@@ -16,6 +16,7 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 
 #[derive(clap::Subcommand)]
+#[command(defer = true)]
 pub enum CrashCommand {
     /// List the ashtray: every report, its kind and whether it was filed.
     List,

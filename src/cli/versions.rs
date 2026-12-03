@@ -9,6 +9,7 @@ use crate::humidor;
 use crate::update::Version;
 
 #[derive(clap::Subcommand)]
+#[command(defer = true)]
 pub enum VersionsCommand {
     /// What the humidor holds, and the installed version (the default).
     List,

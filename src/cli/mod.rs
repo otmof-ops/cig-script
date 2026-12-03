@@ -77,6 +77,9 @@ pub struct Cli {
 }
 
 #[derive(Subcommand)]
+// A command's arguments are built when it is the command being run
+// (`defer`): a start builds every command's name and description, no more.
+#[command(defer = true)]
 pub enum Command {
     /// Run a script for real: every burn journaled, rolled back if it fails (execute).
     Run(RunArgs),
@@ -240,24 +243,16 @@ pub enum Command {
         file: PathBuf,
     },
     /// Run a script on this cig's VM with a recording open from its first instruction, then print what each function's sites saw (decision 0003: what cig-cherry would read). Never trialed and never handed to another cig; `--engine` other than `vm` and `--trial` are refused. The text is not a public format.
-    // Its entry here takes whatever follows and no more: every `cig` builds
-    // this tree, and the command's own arguments (`FeedbackArgs`, all of
-    // `cig run`'s among them) are built and read only when it is the command
-    // being run (`read_feedback_line`), its `--help` included.
-    #[command(
-        hide = true,
-        name = "__feedback",
-        disable_help_flag = true,
-        arg = clap::Arg::new("args")
-            .num_args(0..)
-            .trailing_var_arg(true)
-            .allow_hyphen_values(true)
-            .value_parser(clap::value_parser!(std::ffi::OsString))
-    )]
+    #[command(hide = true, name = "__feedback")]
     InternalFeedback {
-        /// The command's line as `read_feedback_line` read it.
-        #[arg(skip)]
-        line: Option<Box<FeedbackArgs>>,
+        /// Steps the recording lasts; 0, like no `--steps`, is the whole run.
+        #[arg(long, value_name = "N")]
+        steps: Option<u64>,
+        /// Print this function's record alone (0 is the top level).
+        #[arg(long, value_name = "I")]
+        function: Option<usize>,
+        #[command(flatten)]
+        run: RunArgs,
     },
     /// Report a bug: a stub for `ciginstaller bug cig` (no run) or `ciginstaller bug --run <run> --part cig`; `--out FILE` is `ciginstaller report <run> --cig --out FILE`.
     Report {
@@ -485,117 +480,6 @@ pub struct RunArgs {
     pub feedback: Option<run::Feedback>,
 }
 
-/// `cig __feedback`'s own arguments. They are no part of the command tree
-/// every `cig` builds: `read_feedback_line` puts them in a tree of its own.
-#[derive(Args)]
-#[group(skip)]
-pub struct FeedbackArgs {
-    /// Steps the recording lasts; 0, like no `--steps`, is the whole run.
-    #[arg(long, value_name = "N")]
-    pub steps: Option<u64>,
-    /// Print this function's record alone (0 is the top level).
-    #[arg(long, value_name = "I")]
-    pub function: Option<usize>,
-    #[command(flatten)]
-    pub run: RunArgs,
-}
-
-/// The global flags, by the names their fields give them: what
-/// `read_feedback_line` reads again from the command's whole line.
-const GLOBAL_FLAGS: [&str; 4] = ["json", "no_color", "no_doctor", "plain"];
-const GLOBAL_SEAL_KEY_FD: &str = "seal_key_fd";
-
-/// Read the line of `cig __feedback` once the command tree has said that is
-/// the command: `line` (the process's whole line) is parsed again against
-/// that tree with the command's entry replaced by the whole one, and `cli`
-/// gets the command's arguments and every global flag as that parse found
-/// them, wherever on the line they stand. For any other command nothing is
-/// read and nothing changes.
-///
-/// The entry in the tree is one argument that takes the rest of the line, so
-/// no command pays for this one's arguments; this second tree is built on
-/// this path alone. What the command accepts, refuses and prints for
-/// `--help` is this tree's doing, as if the entry had been whole.
-fn read_feedback_line(cli: &mut Cli, line: Vec<std::ffi::OsString>) -> Result<(), clap::Error> {
-    use clap::{CommandFactory as _, FromArgMatches as _};
-    let Command::InternalFeedback { line: read } = &mut cli.command else {
-        return Ok(());
-    };
-    let tree = Cli::command().mut_subcommand("__feedback", |entry| {
-        let whole = FeedbackArgs::augment_args(clap::Command::new("__feedback")).hide(true);
-        match entry.get_about() {
-            Some(about) => whole.about(about.clone()),
-            None => whole,
-        }
-    });
-    let matches = tree.try_get_matches_from(line)?;
-    let Some(("__feedback", own)) = matches.subcommand() else {
-        // The two trees differ in this entry alone, so they name one command.
-        return Err(Cli::command().error(
-            clap::error::ErrorKind::InvalidSubcommand,
-            "this line is not `cig __feedback`'s",
-        ));
-    };
-    let own = FeedbackArgs::from_arg_matches(own)?;
-    // Every global flag is read before any is kept: one that cannot be read
-    // ends the command here, with nothing of this line taken.
-    let [json, no_color, no_doctor, plain] =
-        GLOBAL_FLAGS.map(|name| global_of::<bool>(&matches, name));
-    let (json, no_color, no_doctor, plain) = (json?, no_color?, no_doctor?, plain?);
-    let seal_key_fd = global_of::<i32>(&matches, GLOBAL_SEAL_KEY_FD)?;
-    *read = Some(Box::new(own));
-    cli.json = json == Some(true);
-    cli.no_color = no_color == Some(true);
-    cli.no_doctor = no_doctor == Some(true);
-    cli.plain = plain == Some(true);
-    cli.seal_key_fd = seal_key_fd;
-    Ok(())
-}
-
-/// The global flag `name` as a line's `matches` hold it: `None` when the
-/// line did not give it. A type the flag does not have is an error in every
-/// build and never "not given": a run does not go on without a flag it was
-/// given, the key descriptor least of all.
-///
-/// A name the tree does not hold is an error only where clap checks names,
-/// which it does in a build with debug assertions and in no other
-/// (`verify_arg` in clap's `parser/matches/arg_matches.rs`); without them
-/// such a name reads as not given. The names read are the constants above,
-/// and `the_feedback_command_reads_every_global_flag_wherever_it_stands`
-/// holds them in every build: it compares them with the tree's own global
-/// flags, and reads each flag's value through them.
-fn global_of<T: Clone + Send + Sync + 'static>(
-    matches: &clap::ArgMatches,
-    name: &str,
-) -> Result<Option<T>, clap::Error> {
-    use clap::CommandFactory as _;
-    matches
-        .try_get_one::<T>(name)
-        .map(Option::<&T>::cloned)
-        .map_err(|e| {
-            Cli::command().error(
-                clap::error::ErrorKind::UnknownArgument,
-                format!(
-                    "`cig __feedback` could not read the global flag `{name}` from its line: {e}"
-                ),
-            )
-        })
-}
-
-/// What a line the parser did not take comes to. `--help` and `--version`
-/// are answers, not errors. A malformed invocation is a usage problem and
-/// exits like one (3), not with the parser's own 2, which here means a
-/// script that failed to parse or check.
-fn parse_ended(e: &clap::Error) -> i32 {
-    let code = if e.use_stderr() {
-        exit::USAGE
-    } else {
-        exit::OK
-    };
-    let _ = e.print();
-    code
-}
-
 #[derive(Args)]
 pub struct LightArgs {
     /// Script that declares the chain.
@@ -628,27 +512,193 @@ pub struct LightArgs {
     pub args: Vec<String>,
 }
 
-/// Every word the parser knows (subcommands, aliases, flags, the values of
-/// an enumerated option), so a report's command line can keep them and
-/// reduce everything else to its shape.
-fn known_words(cmd: &clap::Command, out: &mut Vec<String>) {
-    out.push(cmd.get_name().to_string());
-    out.extend(cmd.get_all_aliases().map(str::to_string));
-    for a in cmd.get_arguments() {
-        if let Some(l) = a.get_long() {
-            out.push(format!("--{l}"));
-        }
-        if let Some(s) = a.get_short() {
-            out.push(format!("-{s}"));
-        }
-        for pv in a.get_possible_values() {
-            out.push(pv.get_name().to_string());
-        }
-    }
-    for sub in cmd.get_subcommands() {
-        known_words(sub, out);
-    }
-}
+/// Every word of the built command tree: the names of the commands, their
+/// flags, long and short, and the values of their enumerated options, a
+/// word a line, in byte order with no word twice. The crash reporter keeps
+/// exactly these words of a command line as they are, with its own built-in
+/// words and the configuration's keys (`crate::crash`), and reduces every
+/// other word to its shape.
+///
+/// It is one string and not a list of strings: a list is a table of
+/// pointers, and each pointer is one more address for the loader to settle
+/// at every start of a position-independent binary. A string costs a start
+/// nothing, and a report reads its lines.
+///
+/// `the_words_a_crash_report_keeps_are_the_built_trees` holds it to the
+/// tree: add a flag, a value or a command and it fails, printing the lines
+/// to add here and the lines to take out.
+///
+/// A flag's `true` and `false` are not among them: a built flag offers no
+/// values. A report keeps both all the same, as built-in words of the crash
+/// reporter's.
+pub(crate) const WORDS: &str = "\
+--accept-key
+--accept-unsigned
+--against
+--agent
+--all
+--allow-downgrade
+--allow-sealed-missing
+--allowed-signers
+--apply
+--arg
+--binary
+--boxed
+--branch
+--check
+--continue
+--cwd
+--deep
+--deny-warnings
+--diff
+--dry-run
+--engine
+--family
+--file
+--fix
+--for
+--force
+--forget
+--function
+--gate
+--git
+--give-back
+--group
+--head
+--help
+--json
+--keep
+--kind
+--kinds
+--label
+--last
+--layers
+--manifest
+--markdown
+--matrix
+--max-steps
+--name
+--network
+--no-check
+--no-color
+--no-doctor
+--no-rollback
+--no-trial
+--now
+--only
+--origin
+--out
+--pack
+--per
+--pin
+--plain
+--product
+--profile
+--prune
+--pruned
+--purge
+--queue
+--quick
+--quiet
+--reindex
+--repeat-until-slow
+--repo
+--require-pass
+--root
+--samples
+--save
+--schema
+--seal-key-fd
+--sealed-orphans
+--send
+--series
+--show
+--since
+--statcache
+--stats
+--steps
+--syscalls
+--timings
+--to
+--trial
+--unpin
+--unsealed
+--unset
+--verify
+--version
+--warmup
+--watch
+--with
+--with-key
+--yes
+-V
+-h
+-o
+-y
+__budget
+__crash
+__doctor
+__feedback
+__lower
+add
+announce-fixed
+apply
+auto
+bench
+box
+chains
+check
+cig
+config
+crash
+delete
+discard
+doctor
+du
+eval
+explain
+export
+flush
+gc
+give
+head
+import
+install
+internal-forward
+keep
+key
+language
+light
+list
+log
+mac
+narrow
+parcel
+pass
+pin
+prune
+rekey
+remove
+repl
+report
+report-bundle
+revoke
+run
+runs
+send
+show
+stats
+submit
+tin
+tree
+unburn
+uninstall
+unparcel
+update
+vault
+verify
+versions
+vm";
 
 /// What `cig` does when it starts: the program appended to this binary
 /// runs, when one is there (see [`crate::program`]); anything else is a
@@ -699,23 +749,24 @@ pub fn entry() -> i32 {
 }
 
 pub fn main() -> i32 {
-    {
-        use clap::CommandFactory;
-        let mut words = Vec::new();
-        known_words(&Cli::command(), &mut words);
-        crate::crash::know_words(words);
-    }
-    let mut cli = match Cli::try_parse() {
+    // The words a crash report may keep: a constant, nothing is made.
+    crate::crash::know_listed_words(WORDS);
+    let cli = match Cli::try_parse() {
         Ok(cli) => cli,
-        Err(e) => return parse_ended(&e),
-    };
-    // `cig __feedback` keeps its arguments out of the tree above: its line
-    // is read now, before anything looks at a global flag.
-    if matches!(cli.command, Command::InternalFeedback { .. }) {
-        if let Err(e) = read_feedback_line(&mut cli, std::env::args_os().collect()) {
-            return parse_ended(&e);
+        Err(e) => {
+            // --help and --version are answers, not errors. A malformed
+            // invocation is a usage problem and exits like one (3), not
+            // with the parser's own 2, which here means a script that
+            // failed to parse or check.
+            let code = if e.use_stderr() {
+                exit::USAGE
+            } else {
+                exit::OK
+            };
+            let _ = e.print();
+            return code;
         }
-    }
+    };
     let color = !cli.no_color && std::env::var_os("NO_COLOR").is_none() && stderr_is_tty();
     let ctx = Ctx {
         json: cli.json,
@@ -947,23 +998,11 @@ fn dispatch(ctx: Ctx, command: Command) -> i32 {
             exit::OK
         }
         Command::InternalLower { file } => run::internal_lower(&file),
-        Command::InternalFeedback { line: Some(line) } => {
-            let FeedbackArgs {
-                steps,
-                function,
-                run: args,
-            } = *line;
-            run::internal_feedback(&ctx, args, steps, function)
-        }
-        // `main` reads the line before it dispatches.
-        Command::InternalFeedback { line: None } => {
-            let d = crate::diagnostics::internal(
-                "`cig __feedback` was dispatched with its line unread",
-            )
-            .code("E900");
-            run::report(&ctx, &d, None, None);
-            exit::SCRIPT_ERROR
-        }
+        Command::InternalFeedback {
+            steps,
+            function,
+            run: args,
+        } => run::internal_feedback(&ctx, args, steps, function),
         Command::Report { id, out, send } => report::report(&ctx, id.as_deref(), out, send),
         Command::ReportBundle { id, out, queue } => report::bundle_cmd(&ctx, &id, out, queue),
         Command::Update {
@@ -1063,281 +1102,191 @@ mod tests {
     use super::*;
     use clap::CommandFactory;
 
-    /// The most arguments the entry of a hidden command may carry, its
-    /// subcommands' counted with its own. The largest today is `__crash`
-    /// with nine across its subcommands and `cig run` takes twelve, so the
-    /// bound sits between them: one more than the largest has.
-    const MOST: usize = 10;
-
-    /// The arguments an entry of the command tree carries: its own and
-    /// those of every subcommand under it.
-    fn carried(entry: &clap::Command) -> usize {
-        entry.get_arguments().count() + entry.get_subcommands().map(carried).sum::<usize>()
+    /// An argument a command declares: not a global flag handed down to
+    /// it, and not the help or version flag a built command is given.
+    fn declared(a: &clap::Arg) -> bool {
+        !a.is_global_set() && !matches!(a.get_id().as_str(), "help" | "version")
     }
 
-    #[test]
-    fn a_hidden_commands_entry_in_the_command_tree_stays_small() {
-        // Every `cig` builds the whole command tree before it reads its
-        // line (twice: once for the words a crash report may keep), so what
-        // a hidden command adds to it is paid by every run of every
-        // command. A hidden command that takes `cig run`'s arguments reads
-        // its own line when it is the command (`read_feedback_line`).
-        let tree = Cli::command();
-        let hidden: Vec<(&str, usize)> = tree
-            .get_subcommands()
-            .filter(|sub| sub.is_hide_set())
-            .map(|sub| (sub.get_name(), carried(sub)))
-            .collect();
-        assert!(hidden.iter().any(|(name, _)| *name == "__feedback"));
-        assert!(hidden.iter().any(|(name, _)| *name == "__lower"));
-        for (name, arguments) in &hidden {
-            assert!(
-                *arguments <= MOST,
-                "{name} carries {arguments} arguments, more than {MOST}: {hidden:?}"
-            );
-        }
-        // The bound has room over the largest of them today, and it is one
-        // that a hidden command taking `cig run`'s arguments does not fit
-        // under, nor `cig __feedback`'s whole entry, which is what the tree
-        // once carried.
-        let largest = hidden.iter().map(|(_, n)| *n).max().unwrap_or(0);
-        assert!(largest < MOST, "{hidden:?}");
-        let takes_run = RunArgs::augment_args(clap::Command::new("__budget").hide(true));
-        let whole = FeedbackArgs::augment_args(clap::Command::new("__feedback").hide(true));
-        let run = tree.find_subcommand("run").expect("cig run");
-        for (entry, arguments) in [
-            ("an entry that takes RunArgs", carried(&takes_run)),
-            ("the whole entry of __feedback", carried(&whole)),
-            ("cig run", carried(run)),
-        ] {
-            assert!(arguments > MOST, "{entry} carries {arguments}");
+    /// The whole command tree, every command built.
+    fn built() -> clap::Command {
+        let mut tree = Cli::command();
+        tree.build();
+        tree
+    }
+
+    /// Every command under `cmd`, by its path.
+    fn paths<'a>(cmd: &'a clap::Command, at: &str, out: &mut Vec<(String, &'a clap::Command)>) {
+        for sub in cmd.get_subcommands() {
+            let path = format!("{at} {}", sub.get_name());
+            out.push((path.trim_start().to_string(), sub));
+            paths(sub, &path, out);
         }
     }
 
-    /// `line` as `main` reads it: by the command tree, then, for
-    /// `cig __feedback`, again by `read_feedback_line`.
-    fn read(line: &[&str]) -> Result<Cli, clap::Error> {
-        let mut cli = Cli::try_parse_from(line)?;
-        let line = line.iter().map(std::ffi::OsString::from).collect();
-        read_feedback_line(&mut cli, line)?;
-        Ok(cli)
-    }
-
-    fn feedback_of(cli: &Cli) -> &FeedbackArgs {
-        match &cli.command {
-            Command::InternalFeedback { line: Some(line) } => line,
-            _ => panic!("not `cig __feedback` with its line read"),
-        }
-    }
-
-    #[test]
-    fn the_feedback_commands_line_is_read_when_it_is_the_command() {
-        // Its own flags and `cig run`'s, before the script and after it.
-        let before = [
-            "cig",
-            "__feedback",
-            "--steps",
-            "5",
-            "--max-steps",
-            "9",
-            "s.cig",
-        ];
-        let after = [
-            "cig",
-            "__feedback",
-            "s.cig",
-            "--steps",
-            "5",
-            "--max-steps",
-            "9",
-        ];
-        for line in [before, after] {
-            let cli = read(&line).unwrap_or_else(|e| panic!("{line:?}: {e}"));
-            let own = feedback_of(&cli);
-            assert_eq!((own.steps, own.function), (Some(5), None), "{line:?}");
-            assert_eq!(own.run.file, PathBuf::from("s.cig"), "{line:?}");
-            assert_eq!(own.run.max_steps, Some(9), "{line:?}");
-            assert!(own.run.args.is_empty() && !own.run.dry_run, "{line:?}");
-            assert!(!cli.json && !cli.plain && cli.seal_key_fd.is_none());
-        }
-        // The script's own arguments stay the script's.
-        let line = [
-            "cig",
-            "__feedback",
-            "--function",
-            "2",
-            "s.cig",
-            "--",
-            "--json",
-            "x",
-        ];
-        let cli = read(&line).expect("reads");
-        let own = feedback_of(&cli);
-        assert_eq!((own.steps, own.function), (None, Some(2)));
-        assert_eq!(own.run.args, ["--json", "x"]);
-        assert!(!cli.json);
-        // What the command's own tree refuses is refused, as its error.
-        let refused = [
-            (
-                vec!["cig", "__feedback"],
-                clap::error::ErrorKind::MissingRequiredArgument,
-            ),
-            (
-                vec!["cig", "__feedback", "--bogus", "s.cig"],
-                clap::error::ErrorKind::UnknownArgument,
-            ),
-            (
-                vec!["cig", "__feedback", "--steps", "x", "s.cig"],
-                clap::error::ErrorKind::ValueValidation,
-            ),
-            (
-                vec!["cig", "__feedback", "--trial", "--no-trial", "s.cig"],
-                clap::error::ErrorKind::ArgumentConflict,
-            ),
-            (
-                vec!["cig", "__feedback", "s.cig", "--help"],
-                clap::error::ErrorKind::DisplayHelp,
-            ),
-            (
-                vec!["cig", "__feedback", "-h"],
-                clap::error::ErrorKind::DisplayHelp,
-            ),
-        ];
-        for (line, kind) in refused {
-            // The command tree itself takes the line: the error is the
-            // second reading's.
-            assert!(Cli::try_parse_from(&line).is_ok(), "{line:?}");
-            let e = read(&line)
-                .err()
-                .unwrap_or_else(|| panic!("{line:?} was read"));
-            assert_eq!(e.kind(), kind, "{line:?}");
-            // An error that shows a usage shows this command's.
-            let text = e.render().to_string();
-            if text.contains("Usage:") {
-                assert!(text.contains("Usage: cig __feedback"), "{line:?}: {text}");
+    /// Every word `cmd` and the commands under it say: names, aliases,
+    /// flags and the values of enumerated options.
+    fn words_of(cmd: &clap::Command, out: &mut Vec<String>) {
+        out.push(cmd.get_name().to_string());
+        out.extend(cmd.get_all_aliases().map(str::to_string));
+        for a in cmd.get_arguments() {
+            if let Some(l) = a.get_long() {
+                out.push(format!("--{l}"));
+            }
+            if let Some(s) = a.get_short() {
+                out.push(format!("-{s}"));
+            }
+            for pv in a.get_possible_values() {
+                out.push(pv.get_name().to_string());
             }
         }
-        // Another command's line is not read again.
-        let mut cli = Cli::try_parse_from(["cig", "run", "s.cig"]).expect("reads");
-        assert!(read_feedback_line(&mut cli, vec!["cig".into(), "__feedback".into()]).is_ok());
-        assert!(matches!(cli.command, Command::Run(_)));
+        for sub in cmd.get_subcommands() {
+            words_of(sub, out);
+        }
     }
 
     #[test]
-    fn the_feedback_command_reads_every_global_flag_wherever_it_stands() {
-        // The names `read_feedback_line` reads are the tree's global flags.
-        let tree = Cli::command();
-        let globals: Vec<&str> = tree
-            .get_arguments()
-            .filter(|a| a.is_global_set())
-            .map(|a| a.get_id().as_str())
+    fn the_words_a_crash_report_keeps_are_the_built_trees() {
+        // The tree is built first: an unbuilt one holds the top level's
+        // names alone.
+        let mut tree = Vec::new();
+        words_of(&built(), &mut tree);
+        tree.sort_unstable();
+        tree.dedup();
+        let listed: Vec<&str> = WORDS.lines().collect();
+        let add: Vec<&str> = tree
+            .iter()
+            .map(String::as_str)
+            .filter(|w| !listed.contains(w))
             .collect();
-        let read_again: Vec<&str> = GLOBAL_FLAGS
-            .into_iter()
-            .chain([GLOBAL_SEAL_KEY_FD])
+        let remove: Vec<&str> = listed
+            .iter()
+            .copied()
+            .filter(|w| !tree.iter().any(|t| t == w))
             .collect();
-        fn sorted(mut names: Vec<&str>) -> Vec<&str> {
-            names.sort_unstable();
-            names
-        }
-        assert_eq!(sorted(globals), sorted(read_again));
-        let flags = [
-            "--json",
-            "--no-color",
-            "--no-doctor",
-            "--plain",
-            "--seal-key-fd",
-            "7",
-        ];
-        let places: [Vec<&str>; 3] = [
-            [&["cig"][..], &flags, &["__feedback", "s.cig"]].concat(),
-            [&["cig", "__feedback"][..], &flags, &["s.cig"]].concat(),
-            [&["cig", "__feedback", "s.cig"][..], &flags].concat(),
-        ];
-        for line in places {
-            let cli = read(&line).unwrap_or_else(|e| panic!("{line:?}: {e}"));
-            assert!(
-                cli.json && cli.no_color && cli.no_doctor && cli.plain,
-                "{line:?}"
-            );
-            assert_eq!(cli.seal_key_fd, Some(7), "{line:?}");
-            assert_eq!(feedback_of(&cli).run.file, PathBuf::from("s.cig"));
-        }
-        // One flag alone sets that flag alone.
-        let cli = read(&["cig", "__feedback", "s.cig", "--plain"]).expect("reads");
-        assert!(cli.plain && !cli.json && !cli.no_color && !cli.no_doctor);
-        assert_eq!(cli.seal_key_fd, None);
-    }
-
-    #[test]
-    fn a_global_flag_that_cannot_be_read_is_an_error_and_not_a_flag_not_given() {
-        let line = ["cig", "--seal-key-fd", "7", "--json", "check", "s.cig"];
-        let matches = Cli::command().try_get_matches_from(line).expect("reads");
-        // Given, and not given.
+        assert!(
+            add.is_empty() && remove.is_empty(),
+            "`WORDS` (src/cli/mod.rs) is not the built command tree's words.\nAdd these lines, each where byte order puts it:\n{}\nTake these lines out:\n{}\n",
+            add.join("\n"),
+            remove.join("\n")
+        );
+        // A word a line, in byte order, none twice, nothing else.
         assert_eq!(
-            global_of::<i32>(&matches, GLOBAL_SEAL_KEY_FD).ok(),
-            Some(Some(7))
+            listed, tree,
+            "`WORDS` holds the tree's words out of order, or one twice"
         );
-        assert_eq!(global_of::<bool>(&matches, "json").ok(), Some(Some(true)));
-        assert_eq!(global_of::<bool>(&matches, "plain").ok(), Some(Some(false)));
-        let none = Cli::command()
-            .try_get_matches_from(["cig", "check", "s.cig"])
-            .expect("reads");
-        assert_eq!(global_of::<i32>(&none, GLOBAL_SEAL_KEY_FD).ok(), Some(None));
-        let refused = |read: Result<bool, clap::Error>, what: &str| {
-            let e = read.expect_err("an unreadable flag is an error");
-            assert!(e.use_stderr(), "{what}");
-            assert_eq!(parse_ended_code(&e), exit::USAGE, "{what}");
-            let text = e.render().to_string();
-            assert!(
-                text.contains("could not read the global flag"),
-                "{what}: {text}"
-            );
-        };
-        // A type the flag does not have is an error in every build: the
-        // error comes back, where "not given" would let the run go on
-        // without the key descriptor it was given.
-        refused(
-            global_of::<bool>(&matches, GLOBAL_SEAL_KEY_FD).map(|fd| fd.is_some()),
-            "the descriptor as a flag",
-        );
-        refused(
-            global_of::<i32>(&matches, "json").map(|flag| flag.is_some()),
-            "a flag as a number",
-        );
-        // A name the tree does not hold is an error where clap checks
-        // names. Its `verify_arg` does that under `#[cfg(debug_assertions)]`
-        // alone, so a build without them (a release) reads such a name as
-        // an argument not given. This crate's setting stands for clap's:
-        // no profile here sets the two apart. The names `read_feedback_line`
-        // reads are constants, which
-        // `the_feedback_command_reads_every_global_flag_wherever_it_stands`
-        // holds in every build.
-        let unknown = [
-            (
-                "seal_key",
-                global_of::<i32>(&matches, "seal_key").map(|fd| fd.is_some()),
-            ),
-            (
-                "jsn",
-                global_of::<bool>(&matches, "jsn").map(|flag| flag.is_some()),
-            ),
-        ];
-        for (name, read) in unknown {
-            if cfg!(debug_assertions) {
-                refused(read, name);
-            } else {
-                assert_eq!(read.ok(), Some(false), "{name}");
-            }
+        assert_eq!(WORDS, tree.join("\n"), "`WORDS` is not one word a line");
+        // A flag of `cig run`, flags of commands one and two levels down,
+        // the names of commands two levels down, an enumerated value, a
+        // hidden command and its own two flags, a global flag. (No command
+        // has an alias.)
+        for word in [
+            "run",
+            "--max-steps",
+            "--allowed-signers",
+            "--sealed-orphans",
+            "--purge",
+            "key",
+            "export",
+            "announce-fixed",
+            "vm",
+            "tree",
+            "__lower",
+            "__feedback",
+            "--steps",
+            "--function",
+            "--seal-key-fd",
+        ] {
+            assert!(listed.contains(&word), "{word} is not found");
+        }
+        for word in ["true", "false", "AcmeCorp", "--max-step", ""] {
+            assert!(!listed.contains(&word), "{word:?} is found");
         }
     }
 
-    /// The exit status `parse_ended` gives an error, without printing it.
-    fn parse_ended_code(e: &clap::Error) -> i32 {
-        if e.use_stderr() {
-            exit::USAGE
-        } else {
-            exit::OK
+    #[test]
+    fn a_start_builds_no_commands_arguments_but_its_own() {
+        // As a start has it: every command is there by name, with its
+        // description, and none has an argument or a subcommand yet. So a
+        // command costs a start its name, however many arguments it takes.
+        let tree = Cli::command();
+        let mut names = Vec::new();
+        for sub in tree.get_subcommands() {
+            let arguments = sub.get_arguments().count();
+            assert_eq!(arguments, 0, "{} has arguments at start", sub.get_name());
+            assert_eq!(sub.get_subcommands().count(), 0, "{}", sub.get_name());
+            assert!(sub.get_about().is_some(), "{}", sub.get_name());
+            names.push(sub.get_name().to_string());
         }
+        assert!(names.len() > 30, "{names:?}");
+        // What a command says of itself is the same before it is built and
+        // after: clap applies an `Args` struct's own description when the
+        // command is built, over the variant's, so a doc comment on such a
+        // struct would change that command's `--help` and nothing else.
+        let said = |cmd: &clap::Command| {
+            let text = |s: Option<&clap::builder::StyledStr>| s.map(ToString::to_string);
+            (text(cmd.get_about()), text(cmd.get_long_about()))
+        };
+        let after = built();
+        for sub in tree.get_subcommands() {
+            let name = sub.get_name();
+            let then = after.find_subcommand(name).expect(name);
+            assert_eq!(
+                said(sub),
+                said(then),
+                "{name} says another thing once built"
+            );
+        }
+        // The same of every other enum of commands: one that lost its
+        // `defer` would build its commands' arguments when its parent is.
+        fn deferred<S: clap::Subcommand>(of: &str) {
+            let held = S::augment_subcommands(clap::Command::new("held"));
+            assert!(held.get_subcommands().count() > 0, "{of}");
+            for sub in held.get_subcommands() {
+                let arguments = sub.get_arguments().count();
+                assert_eq!(arguments, 0, "{of} {} has arguments", sub.get_name());
+                assert_eq!(sub.get_subcommands().count(), 0, "{of} {}", sub.get_name());
+            }
+        }
+        deferred::<crash::CrashCommand>("crash");
+        deferred::<versions::VersionsCommand>("versions");
+        deferred::<boxcmd::BoxCommand>("box");
+        deferred::<pass::PassCommand>("pass");
+        deferred::<tin::TinCommand>("tin");
+        deferred::<tin::KeyCommand>("tin key");
+        deferred::<vault_admin::VaultCommand>("tin vault");
+        // Built, every command has what it declares.
+        let tree = built();
+        let mut all = Vec::new();
+        paths(&tree, "", &mut all);
+        let own = |path: &str| -> Vec<String> {
+            let (_, cmd) = all.iter().find(|(p, _)| p == path).expect(path);
+            let declared = cmd.get_arguments().filter(|a| declared(a));
+            declared.map(|a| a.get_id().to_string()).collect()
+        };
+        assert_eq!(own("run").len(), 12, "{:?}", own("run"));
+        assert!(own("run").contains(&"max_steps".to_string()));
+        assert_eq!(own("check"), ["file", "deny_warnings"]);
+        assert_eq!(own("__lower"), ["file"]);
+        let feedback = own("__feedback");
+        assert_eq!(feedback.len(), 2 + own("run").len(), "{feedback:?}");
+        assert_eq!(feedback[..3], ["steps", "function", "file"], "{feedback:?}");
+        assert_eq!(own("crash delete"), ["id", "all"]);
+        assert_eq!(own("tin key export"), ["out"]);
+        assert_eq!(own("tin vault uninstall"), ["purge", "yes", "dry_run"]);
+        assert_eq!(own("box apply"), ["run", "seq"]);
+        // Every name a start has is a built command, and the built tree
+        // has the commands under them besides.
+        for name in &names {
+            assert!(all.iter().any(|(path, _)| path == name), "{name}");
+        }
+        assert!(all.len() > names.len() + 25, "{} commands", all.len());
+    }
+
+    #[test]
+    fn the_whole_command_tree_is_well_formed() {
+        // With arguments deferred, clap looks at a command's declaration
+        // when that command is first built: here, for all of them.
+        Cli::command().debug_assert();
     }
 }

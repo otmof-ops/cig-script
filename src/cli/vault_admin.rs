@@ -12,6 +12,7 @@
 use super::{exit, Ctx};
 
 #[derive(clap::Subcommand)]
+#[command(defer = true)]
 pub enum VaultCommand {
     /// Make the `_cigtin` account, the store, the service and the sudo rule for gc (needs sudo).
     Install {

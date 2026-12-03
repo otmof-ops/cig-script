@@ -11499,6 +11499,53 @@ fn a_crash_report_cwd_is_a_placeholder() {
     );
 }
 
+/// The words a report may keep are made when a report is, not at every
+/// start: a crash after `cig` has read its line still keeps what the parser
+/// knows (a flag of `cig run`, a value of an enumerated option, a flag of a
+/// command two levels down) and reduces what it does not.
+#[cfg(unix)]
+#[test]
+fn a_crash_after_the_start_keeps_the_parsers_words_in_its_report() {
+    let sb = Sandbox::new();
+    sb.write("x.cig", "exhale \"never\"\n");
+    let line = [
+        "run",
+        "--engine",
+        "tree",
+        "--max-steps",
+        "5",
+        "x.cig",
+        "--",
+        "AcmeCorp",
+        "--sealed-orphans",
+        "--client-acme",
+    ];
+    // The hook is the tree-walker's: a panic once the run has begun.
+    let out = sb.cig_in(".", &line, &[("CIG_INTERNAL_PANIC", "eval")]);
+    assert_eq!(out.status.code(), Some(70), "{out:?}");
+    let list: Vec<serde_json::Value> =
+        serde_json::from_str(&sb.run_ok(&["--json", "__crash", "list"])).unwrap();
+    assert_eq!(list.len(), 1, "one crash, one report: {list:?}");
+    assert_eq!(
+        list[0]["command"],
+        serde_json::json!([
+            "cig",
+            "run",
+            "--engine",
+            "tree",
+            "--max-steps",
+            "5",
+            "<script>",
+            "--",
+            "<arg>",
+            "--sealed-orphans",
+            "<flag>"
+        ]),
+        "{}",
+        list[0]
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_path_touched_twice_does_not_trip_the_rollback_tripwire() {
