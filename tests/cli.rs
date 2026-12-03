@@ -10301,9 +10301,12 @@ fn a_key_handed_over_on_a_descriptor_seals_and_is_never_written() {
         "a key file was made: {}",
         key_file.display()
     );
-    // Nothing open, no key on it, or cig's own stream: usage errors.
+    // Nothing open, no key on it, or cig's own stream: usage errors. The
+    // first closes descriptor 9 itself (`9<&-`): a child can be handed a
+    // descriptor this test never opened (another test's pipe, on a system
+    // that cannot make one close-on-exec in the same step as it opens it).
     for (redirect, fd, says) in [
-        ("", "9", "nothing is open on descriptor 9"),
+        ("9<&-", "9", "nothing is open on descriptor 9"),
         ("3<not-a-key", "3", "did not hold a tin key"),
         ("", "1", "cig's own output"),
         ("", "x", "invalid value"),
