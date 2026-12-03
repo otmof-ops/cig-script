@@ -53,17 +53,20 @@ pub struct Interp {
     /// ask. Zero sends the next fast arm (and the next [`tick`]) to the
     /// general path. With no budget it starts at `u64::MAX` and a run
     /// would need 2^64 steps to bring it to zero; then `tick` resets it
-    /// from the count. `pub(crate)` for the VM's two fast arms, which
-    /// are the only writers of `left` outside this module and write
-    /// nothing else: the count is derived (see [`base`](Self::base)).
+    /// from the count. `pub(crate)` for the VM's three `steps` arms (the
+    /// two fast arms, and the general arm where the countdown holds the
+    /// charge), which are the only writers of `left` outside this module
+    /// and write nothing else: the count is derived (see
+    /// [`base`](Self::base)).
     pub(crate) left: u64,
     /// The count's seat: `steps() == base.wrapping_sub(left)`. `base` is
-    /// chosen by every writer so a `left -= n` by a fast arm advances the
-    /// count by `n`, so the fast arms write only `left`. Private to this
+    /// chosen by every writer so a `left -= n` by a `steps` arm advances
+    /// the count by `n`, so those arms write only `left`. Private to this
     /// module: outside readers go through [`steps()`](Self::steps);
-    /// outside writers (the general `Op::STEPS` arm, native code, tests)
-    /// go through [`tick`], [`add_steps`], [`set_steps`] or
-    /// [`set_max_steps`]. The invariant
+    /// outside writers (the general `Op::STEPS` arm where the countdown
+    /// does not hold the charge, native code, tests) go through
+    /// [`tick`], [`add_steps`], [`set_steps`] or [`set_max_steps`]. The
+    /// invariant
     /// `left == stop_from_max(max_steps).saturating_sub(steps())` holds
     /// at every writer boundary.
     base: u64,
