@@ -16,16 +16,51 @@ concurrency:
 
 jobs:
   # A docs-only change (docs/** and *.md where the job does not build or test docs) skips the heavy
-  # jobs: the macOS/Windows/ARM test matrix, alpine, the passes rounds, the fuzz run and the
-  # freebsd VM. The Linux `test` matrix entry still runs (cargo test exercises README/doc
+  # jobs: the macOS/Windows/ARM test jobs, alpine, the passes rounds, the fuzz run and the
+  # freebsd VM. The `ubuntu-latest` test jobs still run (cargo test exercises README/doc
   # examples), and `reuse` still runs because the licence headers cover docs too. One `ci-ok`
-  # verdict always reports. Plain `git`, no third-party action.
+  # verdict always reports. Plain `git` and `jq`, no third-party action.
   changes:
     name: what changed
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       code_changed: ${{ steps.filter.outputs.code_changed }}
-      test_oses: ${{ steps.filter.outputs.test_oses }}
+      test_jobs: ${{ steps.filter.outputs.test_jobs }}
+    # The test jobs, one row each: the system, the legs the job runs (the steps of `test` are
+    # keyed on them) and its time limit in minutes, about twice what it takes. A system's rows
+    # together are the one job it had: the rows only say which legs share a runner, so that no
+    # job takes longer than a pull request should wait (15 minutes). cargo runs test binaries one
+    # after another, so the way to a shorter job is a second runner, not a flag.
+    #   lint           cargo fmt, cargo clippy
+    #   units          the unit tests of every library and binary, the doc tests, the examples
+    #   tests-l        the test files named `l*`: `lower_bc` and four short ones
+    #   tests-rest     every other test file
+    #   engine-vm      the suites that run scripts, again with the VM as the engine
+    #   release-suite  the suite as users run cig, the heavy tests, the differential suite
+    #   release-run    cargo run --release, the benchmark gates, the portability probe
+    # `units`, `tests-l` and `tests-rest` together are `cargo test --workspace`. The step below
+    # fails when a system's rows do not hold each of its legs exactly once.
+    # The account runs 20 jobs at once, 5 of them on macOS: these rows are 5 macOS jobs, and a
+    # sixth would wait for one of them to finish.
+    env:
+      TEST_JOBS: |
+        [
+          {"os": "ubuntu-latest",    "legs": ["lint", "units", "tests-l", "release-run"], "minutes": 25},
+          {"os": "ubuntu-latest",    "legs": ["tests-rest", "engine-vm"],                 "minutes": 25},
+          {"os": "ubuntu-latest",    "legs": ["release-suite"],                           "minutes": 25},
+          {"os": "ubuntu-24.04-arm", "legs": ["lint", "units", "tests-l", "release-run"], "minutes": 25},
+          {"os": "ubuntu-24.04-arm", "legs": ["tests-rest"],                              "minutes": 20},
+          {"os": "macos-latest",     "legs": ["lint", "units", "release-run"],            "minutes": 20},
+          {"os": "macos-latest",     "legs": ["tests-l", "tests-rest"],                   "minutes": 20},
+          {"os": "macos-15-intel",   "legs": ["units", "tests-l"],                        "minutes": 25},
+          {"os": "macos-15-intel",   "legs": ["tests-rest"],                              "minutes": 25},
+          {"os": "macos-15-intel",   "legs": ["lint", "release-run"],                     "minutes": 20},
+          {"os": "windows-latest",   "legs": ["lint", "units", "release-run"],            "minutes": 25},
+          {"os": "windows-latest",   "legs": ["tests-l", "tests-rest"],                   "minutes": 25},
+          {"os": "windows-11-arm",   "legs": ["lint", "units", "release-run"],            "minutes": 25},
+          {"os": "windows-11-arm",   "legs": ["tests-l", "tests-rest"],                   "minutes": 25}
+        ]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -63,67 +98,100 @@ jobs:
           done <<EOF
           $files
           EOF
-          if [ "$code_changed" = true ]; then
-            test_oses='["ubuntu-latest","ubuntu-24.04-arm","macos-latest","macos-15-intel","windows-latest","windows-11-arm"]'
-          else
-            test_oses='["ubuntu-latest"]'
+          # Every system runs each of its legs exactly once, whatever the rows say shares a runner.
+          if ! printf '%s' "$TEST_JOBS" | jq -e '
+            def legs_of($os):
+              ["lint", "units", "tests-l", "tests-rest", "release-run"]
+              + (if $os == "ubuntu-latest" then ["engine-vm", "release-suite"] else [] end) | sort;
+            ["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest", "macos-15-intel", "windows-latest", "windows-11-arm"] as $oses
+            | . as $rows
+            | ($rows | map(.os) | unique) == ($oses | sort)
+              and all($oses[]; . as $os | ([$rows[] | select(.os == $os) | .legs[]] | sort) == legs_of($os))
+              and all($rows[]; (.minutes | type) == "number")
+          ' >/dev/null; then
+            echo "::error::TEST_JOBS does not give every system each of its legs exactly once"
+            exit 1
           fi
+          # A docs-only change keeps the `ubuntu-latest` rows and no other.
+          test_jobs=$(printf '%s' "$TEST_JOBS" | jq -c --argjson code "$code_changed" 'map(select($code or .os == "ubuntu-latest"))')
           echo "code_changed=$code_changed" >> "$GITHUB_OUTPUT"
-          echo "test_oses=$test_oses" >> "$GITHUB_OUTPUT"
+          echo "test_jobs=$test_jobs" >> "$GITHUB_OUTPUT"
           echo "code_changed=$code_changed"
-          echo "test_oses=$test_oses"
+          echo "test_jobs=$test_jobs"
 
+  # One job for each row of TEST_JOBS: a step runs when the row names its leg.
   test:
-    name: test (${{ matrix.os }})
+    name: "test (${{ matrix.os }}: ${{ join(matrix.legs, ' ') }})"
     needs: changes
     runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.minutes }}
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.changes.outputs.test_oses) }}
+        include: ${{ fromJSON(needs.changes.outputs.test_jobs) }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust (pinned by rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - if: contains(matrix.legs, 'lint')
+        run: cargo fmt --all --check
+      - if: contains(matrix.legs, 'lint')
+        run: cargo clippy --workspace --all-targets -- -D warnings
       # The box needs unprivileged user namespaces, which Ubuntu's AppArmor
       # restricts by default; the tests fall back and say so where it
       # cannot be lifted.
       - if: runner.os == 'Linux'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-      - run: cargo test --workspace
+      # `cargo test --workspace` in three parts that can run on different runners. Without a
+      # target option it runs the unit tests, every test file and the doc tests, and builds the
+      # examples: the first three steps are the unit tests, the doc tests and the examples, and
+      # the two patterns after them are each other's complement, so a new test file is in one
+      # of them without an edit here. A pattern that matches no test file is an error.
+      - if: contains(matrix.legs, 'units')
+        run: cargo test --workspace --lib --bins
+      - if: contains(matrix.legs, 'units')
+        run: cargo test --workspace --doc
+      - if: contains(matrix.legs, 'units')
+        run: cargo build --workspace --examples
+      - if: contains(matrix.legs, 'tests-l')
+        run: cargo test --workspace --test 'l*'
+      - if: contains(matrix.legs, 'tests-rest')
+        run: cargo test --workspace --test '[!l]*'
       # The suites that run scripts through `cig run`, once more with the VM
       # as its engine (#254): every test that holds the tree-walker to an
       # output holds the VM to it too. (`engines` compares the two on what
-      # a run leaves, journals included; this is the rest of the suite.)
-      - if: matrix.os == 'ubuntu-latest'
+      # a run leaves, journals included; this is the rest of the suite.) It
+      # shares a job with `tests-rest`, which has just built these eight.
+      - if: contains(matrix.legs, 'engine-vm')
         run: cargo test --test cli --test programs --test walker --test steps --test hops --test wall --test pack --test foreign
         env:
           CIG_ENGINE: vm
       # Release inlining changes which frames a backtrace keeps, and the
       # crash tests read them: run the suite once as users run cig.
-      - if: matrix.os == 'ubuntu-latest'
+      - if: contains(matrix.legs, 'release-suite')
         run: cargo test --release
       # The heavy tests (half a million and a million files) once, where
       # the disk is fast enough for them to be a measurement.
-      - if: matrix.os == 'ubuntu-latest'
+      - if: contains(matrix.legs, 'release-suite')
         run: cargo test --release --test cli -- --ignored
       # The differential suite skips when its reference binary cannot be had; here it must run, so a
       # reference release that disappears fails the build instead of passing silently.
-      - if: matrix.os == 'ubuntu-latest'
+      - if: contains(matrix.legs, 'release-suite')
         run: cargo test --release --test differential
         env:
           CIG_REQUIRE_DIFFERENTIAL: "1"
       # And the VM against that same release (#254): the reference is the
       # tree-walker as released, which does not know the variable.
-      - if: matrix.os == 'ubuntu-latest'
+      - if: contains(matrix.legs, 'release-suite')
         run: cargo test --release --test differential
         env:
           CIG_REQUIRE_DIFFERENTIAL: "1"
           CIG_ENGINE: vm
-      - run: cargo run --release -- run examples/hello.cig -- ci
-      - run: cargo run --release -- chains examples/tasks.cig
+      # The release build as `cargo run` makes it: the gates and the probe below run that binary.
+      - if: contains(matrix.legs, 'release-run')
+        run: cargo run --release -- run examples/hello.cig -- ci
+      - if: contains(matrix.legs, 'release-run')
+        run: cargo run --release -- chains examples/tasks.cig
       # The benchmark gates (#145): every case's output is its expect file and
       # every unburn restores the exact bytes (correctness), and no kernel case
       # stores more than 10% above main's bytes per byte burned (disk). A trip
@@ -131,19 +199,19 @@ jobs:
       # printed in the log and never fail it: a shared runner's clock is not a
       # gate (#153). One sample: the disk ratio is a count of bytes, not a time.
       - name: benchmark gates
-        if: matrix.os == 'ubuntu-latest'
-        timeout-minutes: 30
+        if: contains(matrix.legs, 'release-run') && matrix.os == 'ubuntu-latest'
+        timeout-minutes: 10
         run: target/release/cig bench bench/bench.toml --samples 1 --gate correctness,disk
       # The portability probe: the kernel's promises checked on disk the way
       # a user would, one scenario each. A FAIL line fails the job.
       - name: portability probe
-        if: runner.os != 'Windows'
+        if: contains(matrix.legs, 'release-run') && runner.os != 'Windows'
         shell: bash
         run: |
           CIG="$PWD/target/release/cig" bash tests/portability/probe.sh | tee probe.txt
           ! grep -q '^FAIL' probe.txt
       - name: portability probe (PowerShell)
-        if: runner.os == 'Windows'
+        if: contains(matrix.legs, 'release-run') && runner.os == 'Windows'
         shell: pwsh
         run: |
           $lines = pwsh -NoProfile -File tests/portability/probe.ps1 "$PWD\target\release\cig.exe"
@@ -152,25 +220,55 @@ jobs:
 
   # musl, BusyBox, and root: the tests that lock a directory with chmod step
   # aside as root and say so.
+  #
+  # Three jobs: the release build takes about 8 minutes here and the suite about 17, and no
+  # job should take more than 15. `cargo test --workspace` is split as in `test`, with the
+  # test files in three patterns that between them match every name once: `[hm]*`, `l*` and
+  # `[!hlm]*`. The two test files that read CIG_MMAP_BIN, `heap_pages` and `mmap_gate`, are
+  # in `[hm]*`, which runs in the job that builds the release binary. The other two jobs set
+  # the same variables and build no release binary: a test there that starts to read
+  # CIG_MMAP_BIN finds no file and fails, and belongs in a test file the first job runs.
   test-alpine:
-    name: test (alpine, musl, as root)
+    name: "test (alpine, musl, as root: ${{ matrix.part }})"
     needs: changes
     if: needs.changes.outputs.code_changed == 'true'
     runs-on: ubuntu-latest
     container: alpine:latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [release-build tests-hm probe, units tests-l, tests-rest]
     steps:
       - uses: actions/checkout@v4
       - run: apk add --no-cache bash curl gcc musl-dev python3 git nodejs procps strace
       - run: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-      - run: |
+      - if: matrix.part == 'release-build tests-hm probe'
+        run: |
           . "$HOME/.cargo/env"
           cargo build --release
-          CIG_MMAP_BIN="$PWD/target/release/cig" cargo test --workspace
+          CIG_MMAP_BIN="$PWD/target/release/cig" cargo test --workspace --test '[hm]*'
         # musl links mimalloc (#146): the mmap gate must run here, not skip. The gate and the
         # heap's memory budget are held on the optimized binary, the one that ships.
         env:
           CIG_REQUIRE_MMAP_GATE: "1"
-      - run: |
+      - if: matrix.part == 'units tests-l'
+        run: |
+          . "$HOME/.cargo/env"
+          CIG_MMAP_BIN="$PWD/target/release/cig" cargo test --workspace --lib --bins
+          CIG_MMAP_BIN="$PWD/target/release/cig" cargo test --workspace --doc
+          cargo build --workspace --examples
+          CIG_MMAP_BIN="$PWD/target/release/cig" cargo test --workspace --test 'l*'
+        env:
+          CIG_REQUIRE_MMAP_GATE: "1"
+      - if: matrix.part == 'tests-rest'
+        run: |
+          . "$HOME/.cargo/env"
+          CIG_MMAP_BIN="$PWD/target/release/cig" cargo test --workspace --test '[!hlm]*'
+        env:
+          CIG_REQUIRE_MMAP_GATE: "1"
+      - if: matrix.part == 'release-build tests-hm probe'
+        run: |
           . "$HOME/.cargo/env"
           CIG="$PWD/target/release/cig" bash tests/portability/probe.sh | tee probe.txt
           ! grep -q '^FAIL' probe.txt
@@ -184,6 +282,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code_changed == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust (pinned by rust-toolchain.toml)
@@ -209,6 +308,7 @@ jobs:
     needs: [changes, passes-issue]
     if: needs.changes.outputs.code_changed == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust (pinned by rust-toolchain.toml)
@@ -232,11 +332,16 @@ jobs:
 
   # cig-pass's verifier is the one place that decides "trusted": each fuzz
   # target runs for a minute on every push, after replaying the corpus.
+  #
+  # The two fuzz jobs wait for `reuse`, which takes seconds: the jobs that start with it fill
+  # the 20 the account runs at once, and these two are short enough to take the first runners
+  # that come free and still be done before the longest test job.
   fuzz-cig-pass:
     name: fuzz (cig-pass)
-    needs: changes
+    needs: [changes, reuse]
     if: needs.changes.outputs.code_changed == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
@@ -253,9 +358,10 @@ jobs:
   # is mapped: its reader is fuzzed for a minute on every push.
   fuzz-cig-native:
     name: fuzz (cig-native)
-    needs: changes
+    needs: [changes, reuse]
     if: needs.changes.outputs.code_changed == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
@@ -265,12 +371,17 @@ jobs:
 
   # No hosted runner: a VM. It must not hold a merge back when the VM itself
   # misbehaves, so its failure is reported, not fatal; the log says.
+  #
+  # One VM for all of it. Installing its packages is the slow and uneven part (under a minute
+  # to 16), and a second VM would pay that twice. The job takes about 17 minutes when the
+  # mirror is quick; the limit leaves room for when it is not.
   test-freebsd:
     name: test (freebsd)
     needs: changes
     if: needs.changes.outputs.code_changed == 'true'
     runs-on: ubuntu-latest
     continue-on-error: true
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: vmactions/freebsd-vm@v1
@@ -288,6 +399,7 @@ jobs:
     name: licence headers (REUSE)
     needs: changes
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: fsfe/reuse-action@v5
@@ -298,6 +410,7 @@ jobs:
     if: always()
     needs: [changes, test, test-alpine, passes-issue, passes-verify, fuzz-cig-pass, fuzz-cig-native, test-freebsd, reuse]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: every needed job passed or was skipped
         env:
