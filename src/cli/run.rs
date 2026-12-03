@@ -849,13 +849,79 @@ fn lower_in_foreground(script: &std::path::Path) {
 }
 
 /// How many steps of this run are recorded from its first instruction, if any:
-/// what the variable asks for (`var`). A compiled program records nothing
-/// (decision 0004, section 3).
-pub(crate) fn feedback_steps(compiled: bool, var: Option<u64>) -> Option<u64> {
+/// the command's own word first (`flag`, of `cig __feedback`), then what the
+/// variable asks for (`var`). A compiled program records nothing (decision
+/// 0004, section 3).
+pub(crate) fn feedback_steps(compiled: bool, flag: Option<u64>, var: Option<u64>) -> Option<u64> {
     if compiled {
         return None;
     }
-    var
+    flag.or(var)
+}
+
+/// What `cig __feedback` asked of a run.
+#[derive(Clone, Copy)]
+pub struct Feedback {
+    /// The steps the recording lasts, from the run's first instruction.
+    pub steps: u64,
+    /// The one function whose record is printed, by its index; every
+    /// function that has a record without it.
+    pub only: Option<usize>,
+}
+
+/// `cig __feedback`: `cig run --engine vm --no-trial` of the same arguments,
+/// recorded from its first instruction, with the record printed when the
+/// script has ended (`crate::vm::feedback::print` says in what form; it is not
+/// a public one). The run is a run in every way: its exit status, its output,
+/// its record and its journal are that run's. A script the lowering declines
+/// runs on the tree-walker, which records nothing, and the command says so in
+/// place of a record. `--steps 0` is the whole run, as no `--steps` is.
+///
+/// The command is about this cig's VM, so the run never leaves this cig: it
+/// is never trialed against the script's last good version and never falls
+/// back to it (both hand this process's own arguments to a cig that has no
+/// such command), and a pin does not send it elsewhere. `--engine` with
+/// anything but `vm`, and `--trial`, are refused (E800); `CIG_ENGINE` and the
+/// config's `engine` and `trial` are not read.
+pub fn internal_feedback(
+    ctx: &Ctx,
+    mut args: super::RunArgs,
+    steps: Option<u64>,
+    function: Option<usize>,
+) -> i32 {
+    let refused = match args.engine {
+        Some(engine) if engine != EngineArg::Vm => Some((
+            format!(
+                "`cig __feedback` runs the script on the VM and takes no other engine (`--engine {}`)",
+                engine.as_str()
+            ),
+            "leave --engine out, or give --engine vm",
+        )),
+        _ if args.trial => Some((
+            "`cig __feedback` runs the script on this cig and takes no `--trial`".to_string(),
+            "leave --trial out: a trial may hand the run to the script's last good cig, which has no such command",
+        )),
+        _ => None,
+    };
+    if let Some((message, hint)) = refused {
+        let d = crate::diagnostics::usage(message)
+            .code("E800")
+            .with_hint(hint);
+        report(ctx, &d, None, None);
+        return exit::USAGE;
+    }
+    args.engine = Some(EngineArg::Vm);
+    // No trial before the run and, as the fallback is offered only to a run
+    // that could have been trialed, no fallback after it.
+    args.no_trial = true;
+    args.trial = false;
+    args.feedback = Some(Feedback {
+        steps: steps
+            .filter(|n| *n > 0)
+            .unwrap_or(crate::vm::feedback::WHOLE),
+        only: function,
+    });
+    run(ctx, args, None)
 }
 
 fn run_source_inner(
@@ -1305,8 +1371,9 @@ fn run_source_inner(
     // module was parsed.
     let mut result = match (&module, &parsed) {
         (Some(module), _) => {
+            let flag = args.feedback.map(|f| f.steps);
             let var = crate::vm::feedback::steps_from_env();
-            if let Some(steps) = feedback_steps(compiled.is_some(), var) {
+            if let Some(steps) = feedback_steps(compiled.is_some(), flag, var) {
                 interp.recordings =
                     Some(Box::new(crate::vm::feedback::Recordings::from_start(steps)));
             }
@@ -1319,6 +1386,32 @@ fn run_source_inner(
         )
         .code("E900")),
     };
+    if let Some(asked) = args.feedback {
+        // `cig __feedback`: the record, when the script has ended. It follows
+        // the script's own output and comes before what the end of the run
+        // writes: a failed run's error and rollback (with anything its
+        // `unburn` blocks exhale), a dry run's plan, `--json`'s object.
+        let written = match &module {
+            Some(module) => crate::vm::feedback::print(
+                interp.recordings.as_deref(),
+                module,
+                asked.only,
+                &mut *interp.out,
+            ),
+            None => writeln!(interp.out, "feedback: the run was not on the VM"),
+        }
+        .and_then(|()| interp.out.flush());
+        // A record that cannot be written changes nothing of the run, and is
+        // said. A reader that went away is not an error, as for `exhale`.
+        if let Err(e) = written {
+            if e.kind() != std::io::ErrorKind::BrokenPipe {
+                eprintln!(
+                    "{} could not write the feedback record: {e}",
+                    ctx.yellow("warning:")
+                );
+            }
+        }
+    }
     if result.is_ok() {
         if let Some(chain_name) = &chain {
             result = light_named_chain(&mut interp, chain_name, || match &parsed {
@@ -2141,15 +2234,22 @@ mod engine_tests {
 
     #[test]
     fn a_compiled_program_is_never_asked_to_record() {
-        for var in [None, Some(1), Some(crate::vm::feedback::WHOLE)] {
-            assert_eq!(feedback_steps(true, var), None, "{var:?}");
+        for asked in [None, Some(1), Some(crate::vm::feedback::WHOLE)] {
+            assert_eq!(feedback_steps(true, None, asked), None, "{asked:?}");
+            assert_eq!(feedback_steps(true, asked, None), None, "{asked:?}");
         }
     }
 
     #[test]
     fn a_script_records_what_the_variable_asks_for() {
-        assert_eq!(feedback_steps(false, Some(9)), Some(9));
-        assert_eq!(feedback_steps(false, None), None);
+        assert_eq!(feedback_steps(false, None, Some(9)), Some(9));
+        assert_eq!(feedback_steps(false, None, None), None);
+    }
+
+    #[test]
+    fn the_feedback_commands_steps_come_before_the_variables() {
+        assert_eq!(feedback_steps(false, Some(5), None), Some(5));
+        assert_eq!(feedback_steps(false, Some(5), Some(9)), Some(5));
     }
 
     /// The choice table: for every cell of (engine asked, cache state,

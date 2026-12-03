@@ -321,6 +321,7 @@ pub fn main(p: Opened) -> i32 {
         timings: None,
         stats: None,
         args: o.args,
+        feedback: None,
     };
     // A stage `b` or `c` program runs its bytecode on the VM (a stage
     // `c` program's native code is called from there), or its script on
