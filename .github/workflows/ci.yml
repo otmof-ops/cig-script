@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+# 2026-12-03: a macOS runner could not resolve static.crates.io and cargo's three retries ran out.
+env:
+  CARGO_NET_RETRY: "10"
+
 # A new push to a pull request cancels its earlier run. A push to main finishes.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -405,10 +409,14 @@ jobs:
       - uses: fsfe/reuse-action@v5
 
   # The one verdict every pull request reports: did every needed job pass or skip.
+  #
+  # `test-freebsd` is not among them. It is advisory (`continue-on-error`) and its result never
+  # counted here, so the verdict does not wait for the VM either: `test (freebsd)` reports as a
+  # check of its own, after the verdict when the VM is slow.
   ci-ok:
     name: ci
     if: always()
-    needs: [changes, test, test-alpine, passes-issue, passes-verify, fuzz-cig-pass, fuzz-cig-native, test-freebsd, reuse]
+    needs: [changes, test, test-alpine, passes-issue, passes-verify, fuzz-cig-pass, fuzz-cig-native, reuse]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -418,10 +426,8 @@ jobs:
         run: |
           set -euo pipefail
           printf '%s\n' "$NEEDS"
-          # test-freebsd has continue-on-error: treat its result as advisory; everything else must
-          # be success or skipped.
           failed=$(printf '%s' "$NEEDS" \
-            | jq -r 'to_entries | map(select(.key != "test-freebsd" and .value.result != "success" and .value.result != "skipped")) | map(.key) | join(" ")')
+            | jq -r 'to_entries | map(select(.value.result != "success" and .value.result != "skipped")) | map(.key) | join(" ")')
           if [ -n "$failed" ]; then
             echo "::error::failed or cancelled: $failed"
             exit 1
