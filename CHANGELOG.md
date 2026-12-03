@@ -63,6 +63,24 @@ project follows semantic versioning.
     a function started in every script the VM runs, and floors on the
     scripts with a site and on the sites in all.
 
+- **Compacting the runs index looks at no run folder** (#299, its first
+  step). When the index of runs has doubled, a `cig run` rewrites it.
+  The rewrite made three lookups for every run kept and two writes for
+  every line; it now carries each line's own facts over and writes
+  through one buffer. For that run in a home of 10,000 runs: 50,681
+  system calls down to 441, and its CPU time from 112 ms to 45 ms. A
+  run that does not compact is unchanged.
+  - **Fixed with it:** after a compaction, a run's record that had been
+    changed behind the index was taken as up to date, because the
+    rewrite paired the record it had cached with a new look at the
+    file. A line now keeps the time and size it had, so the change is
+    seen. And a run's box flag is no longer dropped by a compaction
+    that comes before the run has made its box folder.
+  - **What a compaction no longer does:** it looked into every run's
+    folder, and so picked up a box folder whose flag had never reached
+    the index. That now waits for a rewrite from the folders
+    (`cig runs --reindex`, or a listing that rewrites).
+
 - **The benchmarks run again** ([the paper of
   2026-11-26](docs/BENCHMARKS-2026-11-26.md), its samples under
   `bench/results/2026-11-26/`): the same 25 programs, machine, core and
