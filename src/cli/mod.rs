@@ -553,9 +553,17 @@ fn read_feedback_line(cli: &mut Cli, line: Vec<std::ffi::OsString>) -> Result<()
 }
 
 /// The global flag `name` as a line's `matches` hold it: `None` when the
-/// line did not give it. A name or a type the tree does not hold is an
-/// error and never "not given": a run does not go on without a flag it was
+/// line did not give it. A type the flag does not have is an error in every
+/// build and never "not given": a run does not go on without a flag it was
 /// given, the key descriptor least of all.
+///
+/// A name the tree does not hold is an error only where clap checks names,
+/// which it does in a build with debug assertions and in no other
+/// (`verify_arg` in clap's `parser/matches/arg_matches.rs`); without them
+/// such a name reads as not given. The names read are the constants above,
+/// and `the_feedback_command_reads_every_global_flag_wherever_it_stands`
+/// holds them in every build: it compares them with the tree's own global
+/// flags, and reads each flag's value through them.
 fn global_of<T: Clone + Send + Sync + 'static>(
     matches: &clap::ArgMatches,
     name: &str,
@@ -1276,24 +1284,51 @@ mod tests {
             .try_get_matches_from(["cig", "check", "s.cig"])
             .expect("reads");
         assert_eq!(global_of::<i32>(&none, GLOBAL_SEAL_KEY_FD).ok(), Some(None));
-        // A name the tree does not hold, and a type the flag does not have:
-        // the error comes back, where "not given" would let the run go on
-        // without the key descriptor it was given.
-        let unread = [
-            global_of::<i32>(&matches, "seal_key").map(|fd| fd.is_some()),
-            global_of::<bool>(&matches, GLOBAL_SEAL_KEY_FD).map(|fd| fd.is_some()),
-            global_of::<bool>(&matches, "jsn").map(|flag| flag.is_some()),
-            global_of::<i32>(&matches, "json").map(|flag| flag.is_some()),
-        ];
-        for (n, read) in unread.into_iter().enumerate() {
+        let refused = |read: Result<bool, clap::Error>, what: &str| {
             let e = read.expect_err("an unreadable flag is an error");
-            assert!(e.use_stderr(), "{n}");
-            assert_eq!(parse_ended_code(&e), exit::USAGE, "{n}");
+            assert!(e.use_stderr(), "{what}");
+            assert_eq!(parse_ended_code(&e), exit::USAGE, "{what}");
             let text = e.render().to_string();
             assert!(
                 text.contains("could not read the global flag"),
-                "{n}: {text}"
+                "{what}: {text}"
             );
+        };
+        // A type the flag does not have is an error in every build: the
+        // error comes back, where "not given" would let the run go on
+        // without the key descriptor it was given.
+        refused(
+            global_of::<bool>(&matches, GLOBAL_SEAL_KEY_FD).map(|fd| fd.is_some()),
+            "the descriptor as a flag",
+        );
+        refused(
+            global_of::<i32>(&matches, "json").map(|flag| flag.is_some()),
+            "a flag as a number",
+        );
+        // A name the tree does not hold is an error where clap checks
+        // names. Its `verify_arg` does that under `#[cfg(debug_assertions)]`
+        // alone, so a build without them (a release) reads such a name as
+        // an argument not given. This crate's setting stands for clap's:
+        // no profile here sets the two apart. The names `read_feedback_line`
+        // reads are constants, which
+        // `the_feedback_command_reads_every_global_flag_wherever_it_stands`
+        // holds in every build.
+        let unknown = [
+            (
+                "seal_key",
+                global_of::<i32>(&matches, "seal_key").map(|fd| fd.is_some()),
+            ),
+            (
+                "jsn",
+                global_of::<bool>(&matches, "jsn").map(|flag| flag.is_some()),
+            ),
+        ];
+        for (name, read) in unknown {
+            if cfg!(debug_assertions) {
+                refused(read, name);
+            } else {
+                assert_eq!(read.ok(), Some(false), "{name}");
+            }
         }
     }
 
