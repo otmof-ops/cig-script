@@ -5,6 +5,30 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **cig-cherry's feedback, the first code: the VM can record what a
+  function's sites saw** (#279, decision 0003). `src/vm/feedback.rs`
+  holds a function's record, one entry for each instruction: the kinds
+  of value an arithmetic or a comparison met, the shapes a field read
+  found, a call's callee, a method's receiver. While a recording is
+  open the machine runs its frames on the general path with an
+  observer in front of every instruction, for 1,024 steps; a run makes
+  at most eight. Nothing opens a recording in an ordinary run yet (that
+  is decision 0004's warm test, still to come); an internal variable
+  opens one from a run's first instruction, for the tests.
+  - **A run that records nothing executes what it did before.** The
+    drivers and fast loops of both of the VM's machines are the same
+    instructions in a build with this change and a build without. Counted
+    on 27 programs, with and without a step budget, the 21 compute
+    programs come to 1.0000 of their instructions, and a traced run
+    shows every function of the VM executing the same count. A run pays
+    once, about 1,100 instructions, for looking the variable up.
+  - **A recording changes nothing a script can see.** The VM's own
+    tests run under all four body styles with recordings open, and
+    4,697 recorded runs of 61 scripts gave the output, error, position
+    and step count of the same runs unrecorded.
+  - **What one recording costs:** 0.3 to 2.8 million instructions on the
+    compute programs, 0.6 million on `closures`.
+
 - **The benchmarks run again** ([the paper of
   2026-11-26](docs/BENCHMARKS-2026-11-26.md), its samples under
   `bench/results/2026-11-26/`): the same 25 programs, machine, core and

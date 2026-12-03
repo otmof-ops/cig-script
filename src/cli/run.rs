@@ -848,6 +848,16 @@ fn lower_in_foreground(script: &std::path::Path) {
     }
 }
 
+/// How many steps of this run are recorded from its first instruction, if any:
+/// what the variable asks for (`var`). A compiled program records nothing
+/// (decision 0004, section 3).
+pub(crate) fn feedback_steps(compiled: bool, var: Option<u64>) -> Option<u64> {
+    if compiled {
+        return None;
+    }
+    var
+}
+
 fn run_source_inner(
     ctx: &Ctx,
     args: super::RunArgs,
@@ -1294,7 +1304,14 @@ fn run_source_inner(
     // tree-walker. One of the two is always there: a script without a
     // module was parsed.
     let mut result = match (&module, &parsed) {
-        (Some(module), _) => crate::vm::run_script(&mut interp, module),
+        (Some(module), _) => {
+            let var = crate::vm::feedback::steps_from_env();
+            if let Some(steps) = feedback_steps(compiled.is_some(), var) {
+                interp.recordings =
+                    Some(Box::new(crate::vm::feedback::Recordings::from_start(steps)));
+            }
+            crate::vm::run_script(&mut interp, module)
+        }
         (None, Some(program)) => interp.run_program(program),
         (None, None) => Err(Diagnostic::new(
             Kind::Internal,
@@ -2121,6 +2138,19 @@ fn trial_before_run(
 #[cfg(test)]
 mod engine_tests {
     use super::*;
+
+    #[test]
+    fn a_compiled_program_is_never_asked_to_record() {
+        for var in [None, Some(1), Some(crate::vm::feedback::WHOLE)] {
+            assert_eq!(feedback_steps(true, var), None, "{var:?}");
+        }
+    }
+
+    #[test]
+    fn a_script_records_what_the_variable_asks_for() {
+        assert_eq!(feedback_steps(false, Some(9)), Some(9));
+        assert_eq!(feedback_steps(false, None), None);
+    }
 
     /// The choice table: for every cell of (engine asked, cache state,
     /// auto_lower, seen), what does the run do?
