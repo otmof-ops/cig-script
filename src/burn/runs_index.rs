@@ -70,7 +70,8 @@ enum Line {
         size: u64,
         /// The run may have box layers under it (`overlay::prepare` wrote
         /// the flag before it made them): the sweep visits flagged runs
-        /// only. Written from the folder when the index is rewritten.
+        /// only. Read from the folder when the index is rewritten from a
+        /// scan of the folders; a compaction carries it over as it stands.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         boxed: bool,
         /// The runs folder's own `(mtime_ns, nlink)` when this line was
@@ -268,6 +269,7 @@ pub fn list() -> io::Result<Vec<RunRecord>> {
 #[derive(Debug)]
 struct CachedEntry {
     rec: Box<RunRecord>,
+    pinned: bool,
     mtime_ns: u64,
     size: u64,
     boxed: bool,
@@ -295,6 +297,7 @@ fn read_index_as_map() -> io::Result<std::collections::HashMap<String, CachedEnt
         match line {
             Line::Set {
                 rec,
+                pinned,
                 mtime_ns,
                 size,
                 boxed,
@@ -305,6 +308,7 @@ fn read_index_as_map() -> io::Result<std::collections::HashMap<String, CachedEnt
                     rec.id.clone(),
                     CachedEntry {
                         rec,
+                        pinned,
                         mtime_ns,
                         size,
                         boxed,
@@ -382,6 +386,8 @@ fn upsert_with(rec: &RunRecord, sync: bool) {
 /// and checked on the next read. Returns None if the file cannot be
 /// stat'ed (the caller treats that as "unknown, re-read next time").
 fn stat_run_json(run_dir: &Path) -> Option<(u64, u64)> {
+    #[cfg(test)]
+    FOLDER_LOOKS.with(|c| c.set(c.get() + 1));
     let meta = fs::metadata(run_dir.join("run.json")).ok()?;
     let mtime_ns = meta
         .modified()
@@ -470,6 +476,14 @@ pub fn rebuild_from_folders() -> io::Result<usize> {
 /// the end of `upsert`/`remove` when the file has grown past the
 /// compaction heuristic (#178). Best effort: a failure here is noted,
 /// not fatal (the folder is the source of truth).
+///
+/// No run folder is looked at (#299). Each run's line is written with
+/// the pin, the time and size of `run.json` and the box flag its lines
+/// had, so the rewrite costs the same whatever the folders hold, and a
+/// record that changed behind the index still differs from its line: the
+/// next `list()` reads it. Bringing the index level with the folders is
+/// the work of the rewrites that start from them (`list()` on a miss,
+/// `rebuild_from_folders`).
 pub fn compact() -> io::Result<()> {
     let map = match read_index_as_map() {
         Ok(m) => m,
@@ -477,20 +491,20 @@ pub fn compact() -> io::Result<()> {
         // rebuild it on its next call.
         Err(_) => return Ok(()),
     };
-    let mut view: Vec<RunRecord> = map
-        .into_values()
-        .map(|c| {
-            let mut rec = *c.rec;
-            // The compaction preserves the folder path the index knows,
-            // so pinned/stat lookups reach the same file next time.
-            if rec.loaded_from.is_none() {
-                rec.loaded_from = Some(runs_dir().join(&rec.id));
-            }
-            rec
-        })
-        .collect();
-    view.sort_by(|a, b| b.started.cmp(&a.started).then_with(|| b.id.cmp(&a.id)));
-    write_fresh(&view)
+    write_lines(
+        &mut map.values().map(|c| {
+            (
+                &*c.rec,
+                Facts {
+                    pinned: c.pinned,
+                    mtime_ns: c.mtime_ns,
+                    size: c.size,
+                    boxed: c.boxed,
+                },
+            )
+        }),
+        Source::Lines,
+    )
 }
 
 /// Where the index's size at its last fresh write is kept, so an append
@@ -528,10 +542,81 @@ fn compact_if_grown() -> io::Result<()> {
     Ok(())
 }
 
+/// What one line caches of its run's folder, as a writer of the whole
+/// index gets it: whether the pin file is there, the time and size of
+/// `run.json`, and whether there is a `box` folder.
+#[derive(Clone, Copy)]
+struct Facts {
+    pinned: bool,
+    mtime_ns: u64,
+    size: u64,
+    boxed: bool,
+}
+
+impl Facts {
+    /// The facts as the run's folder has them now: three lookups.
+    fn of_folder(dir: &Path) -> Facts {
+        let pinned = dir.join(crate::burn::runs::PIN_FILE).exists();
+        let (mtime_ns, size) = stat_run_json(dir).unwrap_or((0, 0));
+        let boxed = dir.join("box").exists();
+        #[cfg(test)]
+        FOLDER_LOOKS.with(|c| c.set(c.get() + 2));
+        Facts {
+            pinned,
+            mtime_ns,
+            size,
+            boxed,
+        }
+    }
+}
+
+/// Where the view a whole index is written from came from.
+#[derive(Clone, Copy)]
+enum Source {
+    /// A scan of the run folders: each run's facts were read in its
+    /// folder, and the index is brought level with what is there.
+    Folders,
+    /// The index's own lines (a compaction): each run's facts are the
+    /// ones its lines had, and no folder was looked at.
+    Lines,
+}
+
 /// Write the full view (from a folder scan), replacing whatever was
 /// there. Used when `--prune` or the retention pass has already reshaped
-/// the history and we want one line per run again.
+/// the history and we want one line per run again. Each run's facts are
+/// read from its folder, under the index lock.
 pub fn write_fresh(view: &[RunRecord]) -> io::Result<()> {
+    write_lines(
+        &mut view.iter().map(|rec| {
+            let dir = rec
+                .loaded_from
+                .clone()
+                .unwrap_or_else(|| runs_dir().join(&rec.id));
+            (rec, Facts::of_folder(&dir))
+        }),
+        Source::Folders,
+    )
+}
+
+/// How much of a rewritten index is gathered before it is handed to the
+/// system: a whole index is written in pieces of this size, not in two
+/// writes a line.
+const REWRITE_BUFFER: usize = 64 * 1024;
+
+/// Write a whole index, replacing whatever was there: one `set` line a
+/// record, oldest first, each with the facts it is handed. The one
+/// writer of a whole index, fed from the folders or from the lines
+/// (`_from`; nothing written depends on it yet). `view` is read under the
+/// index lock, after the runs folder's stamp is taken.
+///
+/// The lines go to a temporary file through a buffer, and the file takes
+/// the index's place only once every byte has been written and flushed:
+/// a write that fails, the buffer's last one included, returns its error
+/// and leaves the index as it was.
+fn write_lines(
+    view: &mut dyn Iterator<Item = (&RunRecord, Facts)>,
+    _from: Source,
+) -> io::Result<()> {
     let p = path();
     let home = home_dir();
     fs::create_dir_all(&home)?;
@@ -542,7 +627,7 @@ pub fn write_fresh(view: &[RunRecord]) -> io::Result<()> {
     }
     let _lock = exclusive_lock(&lock_path())?;
     let tmp = p.with_extension("jsonl.tmp");
-    let mut f = fs::OpenOptions::new()
+    let f = fs::OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(true)
@@ -552,32 +637,35 @@ pub fn write_fresh(view: &[RunRecord]) -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
     }
+    let mut out = io::BufWriter::with_capacity(REWRITE_BUFFER, f);
     let (dir_mtime_ns, dir_nlink) = dir_stamp();
     // Oldest first, so the end of the file is the newest run, as it is
     // when lines are appended as runs finish: `last_good` reads from there.
-    let mut ordered: Vec<&RunRecord> = view.iter().collect();
-    ordered.sort_by(|a, b| a.started.cmp(&b.started).then_with(|| a.id.cmp(&b.id)));
-    for rec in ordered {
-        let dir = rec
-            .loaded_from
-            .clone()
-            .unwrap_or_else(|| runs_dir().join(&rec.id));
-        let pinned = dir.join(crate::burn::runs::PIN_FILE).exists();
-        let (mtime_ns, size) = stat_run_json(&dir).unwrap_or((0, 0));
+    let mut ordered: Vec<(&RunRecord, Facts)> = view.collect();
+    ordered.sort_by(|a, b| {
+        a.0.started
+            .cmp(&b.0.started)
+            .then_with(|| a.0.id.cmp(&b.0.id))
+    });
+    for (rec, facts) in ordered {
         let line = Line::Set {
-            pinned,
-            mtime_ns,
-            size,
-            boxed: dir.join("box").exists(),
+            pinned: facts.pinned,
+            mtime_ns: facts.mtime_ns,
+            size: facts.size,
+            boxed: facts.boxed,
             dir_mtime_ns,
             dir_nlink,
             rec: Box::new(rec.clone()),
         };
         let text = serde_json::to_string(&line)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        f.write_all(text.as_bytes())?;
-        f.write_all(b"\n")?;
+        out.write_all(text.as_bytes())?;
+        out.write_all(b"\n")?;
     }
+    // The buffer's last bytes. They are written like any others: where
+    // that fails the error is returned here, before the flush to the disk
+    // and before the rename.
+    let f = out.into_inner().map_err(io::IntoInnerError::into_error)?;
     f.sync_all()?;
     drop(f);
     fs::rename(&tmp, &p)?;
@@ -852,6 +940,10 @@ fn file_id(meta: &fs::Metadata) -> u64 {
 thread_local! {
     /// How many bytes of the index this thread has read from a mark on.
     static INDEX_BYTES_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How many times this thread has looked into a run's folder for what
+    /// a line caches of it: the pin file, `run.json`'s time and size, the
+    /// `box` folder, as a writer of the whole index reads them.
+    static FOLDER_LOOKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The index's bytes `from..to`.
@@ -1438,6 +1530,243 @@ mod tests {
         drop(f);
         assert_eq!(boxed_runs(), None);
         let _ = ids;
+    }
+
+    /// How many times this thread has looked into a run's folder for a
+    /// line's facts.
+    fn folder_looks() -> u64 {
+        FOLDER_LOOKS.with(std::cell::Cell::get)
+    }
+
+    /// The one `set` line the index has for the run `id`, as text.
+    fn line_of(id: &str) -> String {
+        let text = fs::read_to_string(path()).unwrap();
+        let needle = format!("\"id\":\"{id}\"");
+        let found: Vec<&str> = text
+            .lines()
+            .filter(|l| l.starts_with("{\"op\":\"set\"") && l.contains(&needle))
+            .collect();
+        assert_eq!(found.len(), 1, "the lines for {id}: {found:?}");
+        found[0].to_string()
+    }
+
+    #[test]
+    fn a_compaction_keeps_each_lines_own_stat_of_its_record() {
+        let _home = Home::new();
+        let first = saved(0);
+        let second = saved(1);
+        // The first run's record changes behind the index: another status
+        // and another length, and no line says so.
+        let rj = runs_dir().join(&first.id).join("run.json");
+        let before = fs::read_to_string(&rj).unwrap();
+        let mut record: serde_json::Value = serde_json::from_str(&before).unwrap();
+        record["status"] = serde_json::Value::from("failed");
+        let after = serde_json::to_string_pretty(&record).unwrap();
+        assert_ne!(after.len(), before.len());
+        fs::write(&rj, &after).unwrap();
+        compact().unwrap();
+        // The first run's line still carries the time and size of the
+        // record it was written with, so the listing reads the record.
+        let listed = list().unwrap();
+        let status = |id: &str| listed.iter().find(|r| r.id == id).map(|r| r.status.clone());
+        assert_eq!(
+            status(&first.id).as_deref(),
+            Some("failed"),
+            "the status in the run's folder"
+        );
+        assert_eq!(status(&second.id).as_deref(), Some("ok"));
+    }
+
+    #[test]
+    fn a_compaction_looks_at_no_run_folder() {
+        let _home = Home::new();
+        for n in 0..50 {
+            saved(n);
+        }
+        // One run saved again, so the rewrite has a line to drop.
+        saved(7);
+        assert_eq!(line_count(), Some(51));
+        let before = folder_looks();
+        compact().unwrap();
+        assert_eq!(
+            folder_looks() - before,
+            0,
+            "a compaction's looks into the run folders"
+        );
+        assert_eq!(line_count(), Some(50));
+        assert_eq!(live_count(), Some(50));
+        // A rewrite that starts from the folders reads each run's three
+        // facts there.
+        let before = folder_looks();
+        assert_eq!(rebuild_from_folders().unwrap(), 50);
+        assert_eq!(folder_looks() - before, 150);
+    }
+
+    #[test]
+    fn a_compaction_keeps_pins_and_box_flags_as_the_lines_have_them() {
+        let _home = Home::new();
+        let pinned = saved(0);
+        fs::write(
+            runs_dir()
+                .join(&pinned.id)
+                .join(crate::burn::runs::PIN_FILE),
+            b"",
+        )
+        .unwrap();
+        upsert(&pinned);
+        // Flagged before its layers are made, as `overlay::prepare` does:
+        // the run's folder has no `box` yet.
+        let flagged = saved(1);
+        mark_boxed(&flagged.id, true);
+        let cleared = saved(2);
+        mark_boxed(&cleared.id, true);
+        mark_boxed(&cleared.id, false);
+        let plain = saved(3);
+        compact().unwrap();
+        assert_eq!(line_count(), Some(4));
+        assert!(
+            line_of(&pinned.id).contains("\"pinned\":true"),
+            "{}",
+            line_of(&pinned.id)
+        );
+        for other in [&flagged, &cleared, &plain] {
+            assert!(!line_of(&other.id).contains("\"pinned\""));
+        }
+        assert_eq!(boxed_runs(), Some(vec![flagged.id.clone()]));
+        assert!(line_of(&flagged.id).contains("\"boxed\":true"));
+    }
+
+    #[test]
+    fn a_rewrite_from_the_folders_still_reads_the_folders() {
+        let _home = Home::new();
+        let ids: Vec<String> = (0..3).map(|n| saved(n).id).collect();
+        assert_eq!(boxed_runs(), Some(vec![]));
+        // A `box` folder and a pin that no line names: only the folders
+        // know of them.
+        fs::create_dir_all(runs_dir().join(&ids[1]).join("box")).unwrap();
+        fs::write(
+            runs_dir().join(&ids[2]).join(crate::burn::runs::PIN_FILE),
+            b"",
+        )
+        .unwrap();
+        assert_eq!(rebuild_from_folders().unwrap(), 3);
+        assert_eq!(boxed_runs(), Some(vec![ids[1].clone()]));
+        assert!(line_of(&ids[2]).contains("\"pinned\":true"));
+        // And each line has the time and size of its record as it is now.
+        for id in &ids {
+            let (mtime_ns, size) = stat_run_json(&runs_dir().join(id)).unwrap();
+            let line = line_of(id);
+            assert!(
+                line.contains(&format!("\"mtime_ns\":{mtime_ns},\"size\":{size},")),
+                "{line}"
+            );
+        }
+    }
+
+    /// A finished run saved without a flush: quick, for a home of hundreds.
+    fn saved_unsynced(n: u32) -> RunRecord {
+        let mut rec = RunRecord::damaged(
+            &format!("20260101T{:06}-{:06x}", n, n),
+            &io::Error::other("stub"),
+        );
+        rec.format = crate::burn::runs::RECORD_FORMAT;
+        rec.status = "ok".to_string();
+        rec.started = format!("2026-01-01T00:{:02}:{:02}.000Z", n / 60 % 60, n % 60);
+        rec.error = None;
+        rec.save_unsynced().unwrap();
+        rec
+    }
+
+    /// What the index says of every run: its id, its line's facts and its
+    /// record, in id order.
+    fn view() -> Vec<(String, bool, u64, u64, bool, String)> {
+        let mut all: Vec<_> = read_index_as_map()
+            .unwrap()
+            .into_iter()
+            .map(|(id, c)| {
+                let rec = serde_json::to_string(&c.rec).unwrap();
+                (id, c.pinned, c.mtime_ns, c.size, c.boxed, rec)
+            })
+            .collect();
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn a_rewritten_index_is_whole_below_the_buffer_and_across_it() {
+        let _home = Home::new();
+        let buffer = REWRITE_BUFFER as u64;
+        let tmp = path().with_extension("jsonl.tmp");
+        let mut runs: u32 = 0;
+        // First an index that fits the buffer with room to spare, so its
+        // only write is the buffer's last; then one that fills the buffer
+        // more than twice over and still ends with a part of one.
+        for across in [false, true] {
+            while runs < 3 || (across && fs::metadata(path()).unwrap().len() <= 3 * buffer) {
+                saved_unsynced(runs);
+                runs += 1;
+            }
+            // Lines a rewrite folds into one: a run saved again, a flag.
+            let again = saved_unsynced(1);
+            mark_boxed(&again.id, true);
+            let before = view();
+            assert_eq!(before.len(), runs as usize);
+            compact().unwrap();
+            let text = fs::read_to_string(path()).unwrap();
+            let len = text.len() as u64;
+            if across {
+                assert!(len > 2 * buffer, "an index of {len} bytes");
+                assert_ne!(len % buffer, 0);
+            } else {
+                assert!(len < buffer, "an index of {len} bytes");
+            }
+            assert!(text.ends_with('\n'));
+            assert_eq!(text.lines().count(), runs as usize);
+            assert_eq!(view(), before, "the view a compaction leaves");
+            assert!(!tmp.exists());
+            let fresh = fs::read_to_string(fresh_size_path()).unwrap();
+            assert_eq!(fresh.trim().parse::<u64>().ok(), Some(len));
+            // The other rewrite, from the folders, through the same writer.
+            assert_eq!(rebuild_from_folders().unwrap(), runs as usize);
+            let text = fs::read_to_string(path()).unwrap();
+            assert!(text.ends_with('\n'));
+            assert_eq!(text.lines().count(), runs as usize);
+            let ids = |v: Vec<(String, bool, u64, u64, bool, String)>| {
+                v.into_iter().map(|r| (r.0, r.5)).collect::<Vec<_>>()
+            };
+            assert_eq!(ids(view()), ids(before), "the runs a rebuild leaves");
+        }
+    }
+
+    /// The temporary file is made a link to `/dev/full`, where every write
+    /// fails for want of room. The index here is smaller than the buffer,
+    /// so the one write is the buffer's last.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_rewrite_whose_last_bytes_cannot_be_written_replaces_nothing() {
+        use std::os::unix::fs::MetadataExt;
+        let home = Home::new();
+        // Not as root, who could change the device's mode through the link.
+        if fs::metadata(home._tmp.path()).unwrap().uid() == 0 {
+            return;
+        }
+        for n in 0..3 {
+            saved(n);
+        }
+        saved(1);
+        let before = fs::read(path()).unwrap();
+        assert!((before.len()) < REWRITE_BUFFER);
+        let tmp = path().with_extension("jsonl.tmp");
+        std::os::unix::fs::symlink("/dev/full", &tmp).unwrap();
+        let e = compact().expect_err("a rewrite that could not be written");
+        assert_eq!(e.kind(), io::ErrorKind::StorageFull, "{e}");
+        assert_eq!(fs::read(path()).unwrap(), before, "the index as it was");
+        assert!(fs::symlink_metadata(&tmp).unwrap().is_symlink());
+        assert_eq!(live_count(), Some(3));
+        // With the way clear again the same rewrite goes through.
+        fs::remove_file(&tmp).unwrap();
+        compact().unwrap();
+        assert_eq!(line_count(), Some(3));
     }
 
     /// A run of the script `script` that ended `status`, saved.
