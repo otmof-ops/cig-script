@@ -372,31 +372,16 @@ jobs:
   # No hosted runner: a VM. It must not hold a merge back when the VM itself
   # misbehaves, so its failure is reported, not fatal; the log says.
   #
-  # Two VMs side by side: the test files in one, everything else in the other. The two
-  # scripts together are the one script this job had, with `cargo test --workspace` split as
-  # in `test`.
+  # One VM for all of it. Installing its packages is the slow and uneven part (under a minute
+  # to 16), and a second VM would pay that twice. The job takes about 17 minutes when the
+  # mirror is quick; the limit leaves room for when it is not.
   test-freebsd:
-    name: "test (freebsd: ${{ matrix.part }})"
+    name: test (freebsd)
     needs: changes
     if: needs.changes.outputs.code_changed == 'true'
     runs-on: ubuntu-latest
     continue-on-error: true
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - part: units release-build probe
-            run: |
-              cargo test --workspace --lib --bins
-              cargo test --workspace --doc
-              cargo build --workspace --examples
-              cargo build --release
-              CIG="$PWD/target/release/cig" bash tests/portability/probe.sh | tee probe.txt
-              ! grep -q '^FAIL' probe.txt
-          - part: tests
-            run: |
-              cargo test --workspace --test '*'
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: vmactions/freebsd-vm@v1
@@ -404,7 +389,11 @@ jobs:
           release: "14.3"
           usesh: true
           prepare: pkg install -y rust bash python3 git
-          run: ${{ matrix.run }}
+          run: |
+            cargo test --workspace
+            cargo build --release
+            CIG="$PWD/target/release/cig" bash tests/portability/probe.sh | tee probe.txt
+            ! grep -q '^FAIL' probe.txt
 
   reuse:
     name: licence headers (REUSE)
