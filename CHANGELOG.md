@@ -5,6 +5,18 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **The VM's general path charges steps as its fast loops do: a compare
+  and a subtraction** (#279, the first step of decision 0004's
+  sampling). At every statement of a function whose registers carry
+  cells, a `steps` instruction on the general path tested the budget,
+  added to the count and rewrote the countdown. It now does what the
+  fast arms do, and the rest moved to a function that runs only where
+  the countdown ends. Counted on 27 programs, with and without a step
+  budget: `closures` executes 4.2 million instructions fewer (42 a
+  turn, 1.3%), `nbody` 1.7 million, `caught` 0.5 million, `trees` 0.3
+  million, `callbacks` and `lists` 0.2 million, and nothing executes
+  more. The fast loops are the instructions they were.
+
 - **cig-cherry's feedback, the first code: the VM can record what a
   function's sites saw** (#279, decision 0003). `src/vm/feedback.rs`
   holds a function's record, one entry for each instruction: the kinds

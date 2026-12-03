@@ -3514,17 +3514,13 @@ impl<T: Tier> Machine<'_, T> {
             Op::STEPS => {
                 self.interp.debug_check_left();
                 self.set_nest(d.a);
-                // The charge in one add when the budget holds all of it;
-                // otherwise step by step, so E515 is `tick`'s own.
+                // The countdown, as the fast arms keep it: a compare and a
+                // subtraction. A `steps` it does not hold is dealt with apart.
                 let n = u64::from(d.b_u);
-                let i = &mut *self.interp;
-                if i.max_steps() == 0 || i.steps().saturating_add(n) <= i.max_steps() {
-                    i.add_steps(n);
-                } else {
-                    for _ in 0..d.b_u {
-                        self.interp.tick(span)?;
-                    }
+                if self.interp.left < n {
+                    return self.steps_at_the_stop(d, span);
                 }
+                self.interp.left -= n;
             }
 
             Op::WIDE => return Err(broken("a bare `wide`", span).into()),
@@ -3922,6 +3918,24 @@ impl<T: Tier> Machine<'_, T> {
             _ => return Err(broken("an instruction sent to the wrong group", span).into()),
         }
         Ok(Flow::Next(next))
+    }
+
+    /// A `steps` the countdown did not hold (`left < n`): the budget's own
+    /// logic, as the arm had it. The charge in one add when the budget holds
+    /// all of it; otherwise step by step, so E515 is `tick`'s own.
+    #[cold]
+    #[inline(never)]
+    fn steps_at_the_stop(&mut self, d: &DecodedInstr, span: Span) -> Result<Flow, Fault> {
+        let n = u64::from(d.b_u);
+        let i = &mut *self.interp;
+        if i.max_steps() == 0 || i.steps().saturating_add(n) <= i.max_steps() {
+            i.add_steps(n);
+        } else {
+            for _ in 0..d.b_u {
+                self.interp.tick(span)?;
+            }
+        }
+        Ok(Flow::Next(d.pc as usize + d.width as usize))
     }
 
     /// Set the current frame's loop nesting, keeping the interpreter's loop
