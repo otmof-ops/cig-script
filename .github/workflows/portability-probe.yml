@@ -8,6 +8,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# 2026-12-03: a macOS runner could not resolve static.crates.io and cargo's three retries ran out.
+env:
+  CARGO_NET_RETRY: "10"
 jobs:
   hosted:
     name: ${{ matrix.os }}

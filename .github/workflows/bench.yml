@@ -92,6 +92,10 @@ on:
 # history branch was refused. Without one, this workflow runs with exactly what
 # the calling job grants: write for the nightly, read for a pull request.
 
+# 2026-12-03: a macOS runner could not resolve static.crates.io and cargo's three retries ran out.
+env:
+  CARGO_NET_RETRY: "10"
+
 jobs:
   bench:
     name: bench (${{ inputs.mode }}${{ inputs.series && format(', {0}', inputs.series) || '' }})
