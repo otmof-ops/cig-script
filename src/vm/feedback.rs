@@ -17,6 +17,9 @@
 //! the runtime's own caches (`Proto::hints`, `Proto::sites`). Nothing here
 //! is on a fast loop's path: a run that records nothing asks
 //! [`live`] once, where it starts.
+//!
+//! [`print`] writes the records out for `cig __feedback`: what cig-cherry
+//! would read of them.
 
 use super::{compiled, Cell, Program, Proto};
 use crate::interp::Interp;
@@ -115,6 +118,58 @@ impl Seen {
     }
 }
 
+impl std::fmt::Display for Seen {
+    /// What a site holds as `cig __feedback` prints it after the pc and the
+    /// mnemonic ([`print`]), and nothing the site does not hold:
+    ///
+    /// - `operands <left> <right>`, each set as [`TagSet`] prints itself;
+    /// - `field`, then ` <shape>` for each shape seen, then ` more` when the
+    ///   mark is set. A shape is its keys, first to last, each as a string
+    ///   literal, between braces: its number is this run's own;
+    /// - `call fn<callee>`, or `call -` before a function of the program was
+    ///   the callee, then ` more` when the mark is set;
+    /// - `method <receiver> <kind>:<row>`, the two halves of the method's
+    ///   slot, or `method <receiver> -` when no method was found.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Seen::Nothing => f.write_str("nothing"),
+            Seen::Operands { left, right } => write!(f, "operands {left} {right}"),
+            Seen::Field { shapes, more } => {
+                f.write_str("field")?;
+                for shape in shapes.into_iter().filter(|s| *s != shape::NONE) {
+                    f.write_str(" {")?;
+                    for (n, key) in shape::keys(shape).iter().enumerate() {
+                        if n > 0 {
+                            f.write_str(", ")?;
+                        }
+                        write!(f, "{:?}", &**key)?;
+                    }
+                    f.write_str("}")?;
+                }
+                if more {
+                    f.write_str(" more")?;
+                }
+                Ok(())
+            }
+            Seen::Call { callee, more } => {
+                if callee == NO_CALLEE {
+                    f.write_str("call -")?;
+                } else {
+                    write!(f, "call fn{callee}")?;
+                }
+                if more {
+                    f.write_str(" more")?;
+                }
+                Ok(())
+            }
+            Seen::Method { receiver, slot: 0 } => write!(f, "method {receiver} -"),
+            Seen::Method { receiver, slot } => {
+                write!(f, "method {receiver} {}:{}", slot >> 16, slot & 0xffff)
+            }
+        }
+    }
+}
+
 /// One function's record: per pc, what a recording saw there.
 pub(crate) struct Record {
     /// A recording was started on this function: it gets no second one (0003 section 3).
@@ -159,7 +214,6 @@ impl Record {
     }
 
     /// Every pc that saw something, ascending.
-    #[cfg(test)]
     pub(crate) fn sites(&self) -> impl Iterator<Item = (usize, Seen)> + '_ {
         self.seen
             .iter()
@@ -229,9 +283,13 @@ impl Recordings {
     }
 
     /// How many recordings the run has started.
-    #[cfg(test)]
     pub(crate) fn made(&self) -> u32 {
         self.made
+    }
+
+    /// The steps one recording of this run lasts.
+    pub(crate) fn w(&self) -> u64 {
+        self.w
     }
 
     /// A function a recording was started on may get another: never, outside
@@ -450,6 +508,85 @@ pub(crate) fn steps_from_env() -> Option<u64> {
         .and_then(|value| steps_named(&value))
 }
 
+/// What `cig __feedback` prints: every function a recording reached, or `only`.
+/// Every line ends with one newline.
+///
+/// 1. `feedback: recordings=<made> steps=<all|N>`: the recordings the run
+///    started, and the steps one lasts (`all` is [`WHOLE`]). A run nothing
+///    asked to record prints `recordings=0 steps=-`.
+/// 2. For each function that has a record, by ascending index,
+///    `fn<index> <label> <started|reached>`: the name a closure of it
+///    carries, or `-`; `started` when a recording was started on it,
+///    `reached` when one only passed through it.
+/// 3. Under it, for each pc that saw something, ascending: two spaces, then
+///    `<pc> <mnemonic> ` and what the site holds ([`Seen`]'s `Display`).
+/// 4. With `only`, that function alone: `fn<i> <label> no record` when no
+///    recording reached it, and `fn<i> no such function` when the module
+///    has none.
+///
+/// Each word is read from the run's recordings and the functions' records:
+/// a kind, a shape or a callee the observer did not write is not printed.
+/// The text is for people and for cig-cherry's own tools. It is not a public
+/// format and may change with any release.
+pub(crate) fn print(
+    recordings: Option<&Recordings>,
+    program: &Program,
+    only: Option<usize>,
+    out: &mut dyn std::io::Write,
+) -> std::io::Result<()> {
+    let made = recordings.map_or(0, Recordings::made);
+    match recordings.map(Recordings::w) {
+        None => writeln!(out, "feedback: recordings={made} steps=-")?,
+        Some(WHOLE) => writeln!(out, "feedback: recordings={made} steps=all")?,
+        Some(w) => writeln!(out, "feedback: recordings={made} steps={w}")?,
+    }
+    let label = |i: usize| {
+        let head = program.heads.get(i);
+        head.and_then(|h| h.label.as_deref()).unwrap_or("-")
+    };
+    let recorded = |i: usize| {
+        let proto = program.funcs.get(i)?;
+        Some((proto, proto.record.get()?))
+    };
+    let Some(i) = only else {
+        for i in 0..program.heads.len() {
+            if let Some((proto, record)) = recorded(i) {
+                print_function(i, label(i), proto, record, out)?;
+            }
+        }
+        return Ok(());
+    };
+    if i >= program.heads.len() {
+        return writeln!(out, "fn{i} no such function");
+    }
+    match recorded(i) {
+        Some((proto, record)) => print_function(i, label(i), proto, record, out),
+        None => writeln!(out, "fn{i} {} no record", label(i)),
+    }
+}
+
+/// One function of [`print`]: its line, and a line for each pc that saw something.
+fn print_function(
+    index: usize,
+    label: &str,
+    proto: &Proto,
+    record: &Record,
+    out: &mut dyn std::io::Write,
+) -> std::io::Result<()> {
+    let state = if record.started() {
+        "started"
+    } else {
+        "reached"
+    };
+    writeln!(out, "fn{index} {label} {state}")?;
+    for (pc, seen) in record.sites() {
+        let instr = proto.code.get(pc).and_then(Option::as_ref);
+        let mnemonic = instr.map_or("-", |d| d.op.mnemonic());
+        writeln!(out, "  {pc} {mnemonic} {seen}")?;
+    }
+    Ok(())
+}
+
 /// How this thread's test runs record.
 #[cfg(test)]
 #[derive(Clone, Copy)]
@@ -655,6 +792,63 @@ mod tests {
                 slot: b
             }
         );
+    }
+
+    #[test]
+    fn a_site_prints_its_kind_and_what_it_holds_and_nothing_else() {
+        let shape_of = |keys: &[&str]| {
+            let mut entries = shape::Entries::new();
+            for key in keys {
+                entries.add_field(key, Value::Int(0));
+            }
+            entries.shape()
+        };
+        let (xy, y) = (shape_of(&["x", "y"]), shape_of(&["y"]));
+        assert_ne!(xy, shape::NONE);
+        assert_ne!(y, shape::NONE);
+        let no_shape = Seen::Nothing.field(shape::NONE);
+        let callee = Seen::Nothing.call(Some(3));
+        let list = Seen::Nothing.method(TagSet::LIST, Some(0x2_0001));
+        let printed = [
+            (Seen::Nothing.operands(INT, FLOAT), "operands {int} {float}"),
+            (
+                Seen::Nothing.operands(INT, INT).operands(FLOAT, FLOAT),
+                "operands {int, float} {int, float}",
+            ),
+            (
+                Seen::Nothing.operands(INT, TagSet::NONE),
+                "operands {int} {}",
+            ),
+            (Seen::Nothing.field(xy), "field {\"x\", \"y\"}"),
+            (
+                Seen::Nothing.field(xy).field(y),
+                "field {\"x\", \"y\"} {\"y\"}",
+            ),
+            (
+                Seen::Nothing.field(xy).field(y).field(shape_of(&["z"])),
+                "field {\"x\", \"y\"} {\"y\"} more",
+            ),
+            (Seen::Nothing.field(shape::EMPTY), "field {}"),
+            (
+                Seen::Nothing.field(shape_of(&["a b", "q\"t"])),
+                "field {\"a b\", \"q\\\"t\"}",
+            ),
+            (no_shape, "field more"),
+            (no_shape.field(y), "field {\"y\"} more"),
+            (callee, "call fn3"),
+            (callee.call(Some(4)), "call fn3 more"),
+            (Seen::Nothing.call(None), "call - more"),
+            (list, "method {list} 2:1"),
+            (
+                list.method(TagSet::LIST, Some(0x2_0010)),
+                "method {list} 2:16",
+            ),
+            (Seen::Nothing.method(TagSet::MAP, None), "method {map} -"),
+            (Seen::Nothing, "nothing"),
+        ];
+        for (seen, want) in printed {
+            assert_eq!(seen.to_string(), want, "{seen:?}");
+        }
     }
 
     #[test]

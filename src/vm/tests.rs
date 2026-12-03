@@ -9283,3 +9283,130 @@ fn a_recording_reads_a_register_through_its_cell() {
         "{adds:?}"
     );
 }
+
+/// What `cig __feedback` would print after the run on `i`, by line.
+fn printed_record(i: &Interp, p: &Program, only: Option<usize>) -> Vec<String> {
+    let mut buf = Vec::new();
+    feedback::print(i.recordings.as_deref(), p, only, &mut buf).expect("a Vec takes every write");
+    let text = String::from_utf8(buf).expect("utf-8");
+    assert!(text.ends_with('\n') && !text.contains("\n\n"), "{text:?}");
+    text.lines().map(str::to_string).collect()
+}
+
+/// The printed lines of function `f` alone, checked against its record:
+/// one line a site, each the site's pc and its instruction's mnemonic, in
+/// the record's order. Returns the lines without their pc.
+fn printed_sites(i: &Interp, p: &Program, f: usize) -> Vec<String> {
+    let lines = printed_record(i, p, Some(f));
+    let proto = p.funcs.get(f).expect("the function ran");
+    let record = proto.recorded().expect("the function has a record");
+    let sites: Vec<(usize, Seen)> = record.sites().collect();
+    assert!(!sites.is_empty(), "fn{f} saw nothing");
+    assert_eq!(lines.len(), sites.len() + 2, "{lines:#?}");
+    let mut out = Vec::new();
+    for (line, (pc, seen)) in lines[2..].iter().zip(sites) {
+        let op = proto.code[pc].as_ref().expect("an instruction").op;
+        let rest = line
+            .strip_prefix(&format!("  {pc} "))
+            .unwrap_or_else(|| panic!("{line:?} is not of pc {pc}"));
+        assert!(rest.starts_with(&format!("{} ", op.mnemonic())), "{line:?}");
+        assert_ne!(seen, Seen::Nothing);
+        out.push(rest.to_string());
+    }
+    out
+}
+
+#[test]
+fn a_run_prints_what_each_site_saw_with_shapes_by_their_keys() {
+    let p = script_program(S1);
+    let mut i = interp();
+    let r = recorded(TestPlan::WHOLE, || run(&mut i, &p));
+    assert!(r.is_ok());
+    let (get, add) = (func_named(&p, "get"), func_named(&p, "add"));
+    let lines = printed_record(&i, &p, None);
+    assert_eq!(lines[0], "feedback: recordings=1 steps=all");
+    // The functions by ascending index, each with its sites under it.
+    let heads: Vec<&str> = lines[1..]
+        .iter()
+        .filter(|l| !l.starts_with(' '))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        heads,
+        [
+            "fn0 - started",
+            format!("fn{get} get reached").as_str(),
+            format!("fn{add} add reached").as_str()
+        ]
+    );
+    let mut whole = vec![lines[0].clone()];
+    for f in [0, get, add] {
+        let alone = printed_record(&i, &p, Some(f));
+        assert_eq!(alone[0], lines[0]);
+        whole.extend_from_slice(&alone[1..]);
+    }
+    assert_eq!(lines, whole);
+    // Every other line is a site: two spaces, its pc, its mnemonic.
+    let sites: Vec<String> = [0, get, add]
+        .into_iter()
+        .flat_map(|f| printed_sites(&i, &p, f))
+        .collect();
+    assert_eq!(sites.len(), lines.len() - 4);
+    let ending = |end: &str| sites.iter().filter(|l| l.as_str() == end).count();
+    assert_eq!(ending("getfield field {\"x\", \"y\"}"), 1, "{sites:#?}");
+    assert_eq!(
+        ending("add operands {int, float} {int, float}"),
+        1,
+        "{sites:#?}"
+    );
+    assert_eq!(ending("getindex operands {list} {int}"), 1, "{sites:#?}");
+    assert_eq!(ending(&format!("call call fn{get}")), 1, "{sites:#?}");
+    assert_eq!(ending(&format!("call call fn{add}")), 2, "{sites:#?}");
+    let push = crate::stdlib::method_slot(&Value::List(Default::default()), "push")
+        .expect("a list has push");
+    assert_eq!(push >> 16, 2);
+    let method = format!("callm method {{list}} 2:{}", push & 0xffff);
+    assert_eq!(ending(&method), 1, "{sites:#?}");
+    assert!(!lines.iter().any(|l| l.contains("more")), "{lines:#?}");
+}
+
+#[test]
+fn one_functions_record_prints_alone_and_a_function_without_one_says_so() {
+    let p = script_program(S4);
+    let mut i = interp();
+    let r = recorded(TestPlan::WHOLE, || run(&mut i, &p));
+    assert!(r.is_ok());
+    let header = "feedback: recordings=1 steps=all";
+    let (once, never) = (func_named(&p, "once"), func_named(&p, "never"));
+    let lines = printed_record(&i, &p, Some(once));
+    assert_eq!(lines[0], header);
+    assert_eq!(lines[1], format!("fn{once} once reached"));
+    // Its sites and nothing of function 0: the comparison and the addition
+    // that ran, and no line for the multiplication that did not.
+    let sites = printed_sites(&i, &p, once);
+    assert!(sites.iter().all(|l| !l.starts_with("mul")), "{sites:#?}");
+    let adds: Vec<&String> = sites.iter().filter(|l| l.starts_with("add")).collect();
+    assert_eq!(adds.len(), 1, "{sites:#?}");
+    assert!(adds[0].ends_with(" operands {int} {int}"), "{sites:#?}");
+    assert!(!lines.iter().any(|l| l.starts_with("fn0 ")), "{lines:#?}");
+    assert_eq!(
+        printed_record(&i, &p, Some(never)),
+        [header.to_string(), format!("fn{never} never no record")]
+    );
+    assert_eq!(
+        printed_record(&i, &p, Some(99)),
+        [header, "fn99 no such function"]
+    );
+    // A run nothing asked to record: no recording, no steps, no function.
+    let p = script_program(S4);
+    let mut i = interp();
+    assert!(run(&mut i, &p).is_ok());
+    assert_eq!(
+        printed_record(&i, &p, None),
+        ["feedback: recordings=0 steps=-"]
+    );
+    assert_eq!(
+        printed_record(&i, &p, Some(0)),
+        ["feedback: recordings=0 steps=-", "fn0 - no record"]
+    );
+}

@@ -110,5 +110,5 @@ Only a compiled program has native bodies today, and a compiled program records 
 - [ ] With record 0004's setting on and a function warm, a recording runs W steps on the general path and ends; a run makes no more than its bound of them.
 - [x] Counted on `closures` and the other compute programs: with no recording open, the general path executes what it did before. (The drivers and fast loops of both machines are the same instructions in the two builds, and a traced run shows every function of the VM executing the same count. A run pays once, about 1,100 instructions, for looking one variable up.)
 - [x] The observer writes one per-pc record a function, of the shape section 5 names, on the runtime's side. (`src/vm/feedback.rs`: `Record`, `observe`.)
-- [ ] An internal command prints a function's record (what cherry would read).
+- [x] An internal command prints a function's record (what cherry would read). (`cig __feedback <script>`, hidden; `tests/feedback.rs`.)
 - [ ] The VM's unit tests pass under all four body styles with recording on. The differential suite (`tests/engines.rs`, `tests/differential.rs`) passes with recording on and off, on every script it holds.

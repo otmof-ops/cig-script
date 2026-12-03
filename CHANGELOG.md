@@ -28,6 +28,19 @@ project follows semantic versioning.
     and step count of the same runs unrecorded.
   - **What one recording costs:** 0.3 to 2.8 million instructions on the
     compute programs, 0.6 million on `closures`.
+  - **An internal command prints what a run recorded** (decision 0003's
+    fourth box). `cig __feedback <script>` runs the script on the VM
+    with a recording open from its first instruction and prints, after
+    the script's own output, each function's record: one line a site,
+    with the kinds of value, the keys of the shapes, the callee or the
+    receiver it saw. `--steps N` records for N steps and `--function I`
+    prints one function. The command is hidden, never trials or falls
+    back to another cig, and refuses an engine other than the VM. What
+    it prints is not a public format: cig's own tests read it. Its
+    entry in the command tree costs a run that does not use it about
+    20,000 instructions, 0.8% of a one-line script's, because every
+    start builds the whole tree twice. #297 is the work that removes
+    that for every command.
 
 - **The benchmarks run again** ([the paper of
   2026-11-26](docs/BENCHMARKS-2026-11-26.md), its samples under
