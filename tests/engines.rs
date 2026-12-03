@@ -11,6 +11,15 @@
 //! error and where, burns, whether it was rolled back); and its journal,
 //! line for line. Each real run's record is read for the engine it names.
 //!
+//! Decision 0003: the same holds with a recording open. Every script runs
+//! again through `cig __feedback`, which is `cig run --engine vm` with a
+//! recording open from the run's first instruction and the record printed
+//! after the script's own output: for the whole run, and for three steps.
+//! What is above the record is compared as any run is, with the
+//! tree-walker's run and with the VM's own with no recording open; the
+//! record is read for the recording that was made, because a recording
+//! that never opened would leave the same output.
+//!
 //! The corpus is the scripts written to fail and to resolve names
 //! (`tests/walker`), the step-budget scripts (`tests/steps`), the language
 //! tour (`tests/scripts`), the examples, the compute programs that finish
@@ -289,20 +298,46 @@ fn recorded(made: &[PathBuf], cwd: &Path) -> String {
     normal(&out.join("\n"), cwd)
 }
 
-/// What `cig run [--dry-run] --engine <engine> <script>` did in a fresh
-/// folder, with `tin` as its state: its exit status, stdout and stderr,
-/// the files it left, and what its record and journal say.
-fn run(script: &Path, budget: &str, engine: &str, dry: bool, tin: &Tin) -> String {
+/// One `cig` of the corpus in a fresh folder: how it ended, what it
+/// printed, the folder it ran in, the files it left there, and what the
+/// records and journals of the run folders it made in its tin say.
+struct Ran {
+    code: i32,
+    stdout: String,
+    stderr: String,
+    cwd: tempfile::TempDir,
+    files: String,
+    recorded: String,
+}
+
+impl Ran {
+    /// What the run left, with `stdout` as what it printed there: its exit
+    /// status, stdout and stderr, the files it left, and what its record
+    /// and journal say.
+    fn text(&self, stdout: &str) -> String {
+        let cwd = self.cwd.path();
+        format!(
+            "exit {}\n--- stdout\n{}--- stderr\n{}--- files\n{}\n--- recorded\n{}\n",
+            self.code,
+            normal(stdout, cwd),
+            normal(&self.stderr, cwd),
+            self.files,
+            self.recorded
+        )
+    }
+}
+
+/// `cig <args> <script>` on a copy of `script` in a fresh folder, with
+/// `tin` as its state and `vars` set over the sandbox's own. No variable
+/// of the caller's that chooses an engine or asks for a recording reaches
+/// it: a run is recorded only when `args` or `vars` ask.
+fn start(script: &Path, budget: &str, args: &[&str], vars: &[(&str, &str)], tin: &Tin) -> Ran {
     let cwd = tempfile::tempdir().expect("tempdir");
     let name = script.file_name().expect("name");
     fs::copy(script, cwd.path().join(name)).expect("copy script");
     let before = run_folders(tin);
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_cig"));
-    cmd.arg("run").arg("--engine").arg(engine);
-    if dry {
-        cmd.arg("--dry-run");
-    }
-    let mut child = cmd
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cig"))
+        .args(args)
         .arg(name)
         .current_dir(cwd.path())
         .env("HOME", cwd.path())
@@ -323,6 +358,8 @@ fn run(script: &Path, budget: &str, engine: &str, dry: bool, tin: &Tin) -> Strin
         )
         .env_remove("CI")
         .env_remove("CIG_ENGINE")
+        .env_remove("CIG_INTERNAL_FEEDBACK")
+        .envs(vars.iter().copied())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -338,21 +375,185 @@ fn run(script: &Path, budget: &str, engine: &str, dry: bool, tin: &Tin) -> Strin
     };
     let out = child.wait_with_output().expect("output");
     let made: Vec<PathBuf> = run_folders(tin).difference(&before).cloned().collect();
-    format!(
-        "exit {}\n--- stdout\n{}--- stderr\n{}--- files\n{}\n--- recorded\n{}\n",
-        status.code().unwrap_or(-1),
-        normal(&String::from_utf8_lossy(&out.stdout), cwd.path()),
-        normal(&String::from_utf8_lossy(&out.stderr), cwd.path()),
-        files_in(cwd.path()),
-        recorded(&made, cwd.path())
-    )
+    Ran {
+        code: status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&out.stdout).to_string(),
+        stderr: String::from_utf8_lossy(&out.stderr).to_string(),
+        files: files_in(cwd.path()),
+        recorded: recorded(&made, cwd.path()),
+        cwd,
+    }
+}
+
+/// What `cig run [--dry-run] --engine <engine> <script>` did in a fresh
+/// folder, with `tin` as its state: its exit status, stdout and stderr,
+/// the files it left, and what its record and journal say. No recording is
+/// open in it, whatever the caller's own environment holds.
+fn run(script: &Path, budget: &str, engine: &str, dry: bool, tin: &Tin) -> String {
+    let mut args = vec!["run", "--engine", engine];
+    if dry {
+        args.push("--dry-run");
+    }
+    let ran = start(script, budget, &args, &[], tin);
+    ran.text(&ran.stdout)
+}
+
+/// What `cig __feedback --steps <steps> [--dry-run] <script>` did: the run
+/// as [`run`] gives one, without the record the command printed after the
+/// script's own output, and that record's lines. The command is
+/// `cig run --engine vm` with a recording open from the run's first
+/// instruction for `steps` steps; `0` is the whole run.
+fn run_recorded(
+    script: &Path,
+    budget: &str,
+    steps: &str,
+    dry: bool,
+    tin: &Tin,
+) -> (String, Vec<String>) {
+    let mut args = vec!["__feedback", "--steps", steps];
+    if dry {
+        args.push("--dry-run");
+    }
+    let ran = start(script, budget, &args, &[], tin);
+    let (own, record) = cut_record(&ran.stdout);
+    (ran.text(own), record)
+}
+
+/// What `cig __feedback` prints in place of a record when the run was on
+/// the tree-walker, which records nothing.
+const NOT_ON_THE_VM: &str = "feedback: the run was not on the VM";
+
+/// What `cig __feedback` printed, parted in two: what the script printed,
+/// and the lines of the record after it. The record starts at the last
+/// line the command heads one with and is the rest of the output; with no
+/// such line all of it is the script's. The text is what `print` in
+/// `src/vm/feedback.rs` writes, which is not a public format: this file,
+/// `tests/differential.rs` and `tests/feedback.rs` read it, and a change to
+/// it is a change to all three.
+fn cut_record(stdout: &str) -> (&str, Vec<String>) {
+    let at = ["feedback: recordings=", NOT_ON_THE_VM]
+        .iter()
+        .filter_map(|head| stdout.rfind(head))
+        .max();
+    match at {
+        Some(at) => (
+            &stdout[..at],
+            stdout[at..].lines().map(str::to_string).collect(),
+        ),
+        None => (stdout, Vec::new()),
+    }
+}
+
+/// A record's line for a function: `fn<index> <label> started|reached`.
+fn is_function_line(line: &str) -> bool {
+    line.strip_prefix("fn")
+        .and_then(|rest| rest.split_once(' '))
+        .is_some_and(|(index, rest)| {
+            index.parse::<usize>().is_ok()
+                && (rest.ends_with(" started") || rest.ends_with(" reached"))
+        })
+}
+
+/// A record's line for a site: two spaces, the pc, and what the site saw.
+fn is_site_line(line: &str) -> bool {
+    line.strip_prefix("  ")
+        .and_then(|rest| rest.split_once(' '))
+        .is_some_and(|(pc, saw)| pc.parse::<usize>().is_ok() && !saw.is_empty())
+}
+
+/// The two scripts of the corpus the lowering declines: each reads a name
+/// before its declaration has run, so `--engine vm` runs it on the
+/// tree-walker with the reason recorded, and no recording can be made.
+const DECLINED: [&str; 2] = [
+    "tests/walker/err-name-before-chain.cig",
+    "tests/walker/resolve-shadow.cig",
+];
+
+/// The scripts of the corpus that start no run: they do not parse or do
+/// not check, so no engine runs them and the tin holds no record of them.
+const NEVER_RUN: [&str; 2] = [
+    "tests/walker/err-check-names.cig",
+    "tests/walker/err-closure-late-name.cig",
+];
+
+/// What a script of the corpus is to a recording.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    /// The VM runs it: a recording is made.
+    Vm,
+    /// The lowering declines it: the tree-walker runs it, nothing is recorded.
+    Declined,
+    /// No run starts.
+    NeverRuns,
+}
+
+fn kind_of(name: &str) -> Kind {
+    if DECLINED.contains(&name) {
+        Kind::Declined
+    } else if NEVER_RUN.contains(&name) {
+        Kind::NeverRuns
+    } else {
+        Kind::Vm
+    }
+}
+
+/// How many sites `record` holds, the record `cig __feedback --steps
+/// <steps>` printed for a script of `kind`; or why it is not the record
+/// such a script leaves. For a script the VM runs that is: one recording
+/// was made, for the steps asked, and it was started on the top level; and
+/// every line under the first is a function's or a site's.
+fn sites_recorded(kind: Kind, steps: &str, record: &[String]) -> Result<usize, String> {
+    match kind {
+        Kind::NeverRuns if record.is_empty() => Ok(0),
+        Kind::NeverRuns => Err(format!("no run starts, yet a record: {record:?}")),
+        Kind::Declined if record == [NOT_ON_THE_VM] => Ok(0),
+        Kind::Declined => Err(format!(
+            "the tree-walker runs it, yet the command printed {record:?}"
+        )),
+        Kind::Vm => {
+            let steps = if steps == "0" { "all" } else { steps };
+            let head = format!("feedback: recordings=1 steps={steps}");
+            if record.first() != Some(&head) {
+                return Err(format!(
+                    "no recording was made: the record starts with {:?}, not {head:?}",
+                    record.first()
+                ));
+            }
+            if record.get(1).map(String::as_str) != Some("fn0 - started") {
+                return Err(format!(
+                    "no recording was started on the top level: {:?} follows {head:?}",
+                    record.get(1)
+                ));
+            }
+            let mut sites = 0;
+            for line in &record[1..] {
+                if is_site_line(line) {
+                    sites += 1;
+                } else if !is_function_line(line) {
+                    return Err(format!("{line:?} is not a line of a record"));
+                }
+            }
+            Ok(sites)
+        }
+    }
 }
 
 /// The first lines where two outputs part, for the failure message.
 fn first_difference(a: &str, b: &str) -> String {
+    first_difference_of(("tree", a), ("vm", b))
+}
+
+/// [`first_difference`] of two outputs, each under the name given with it.
+fn first_difference_of((left, a): (&str, &str), (right, b): (&str, &str)) -> String {
+    let width = left.len().max(right.len()) + 1;
     for (i, (x, y)) in a.lines().zip(b.lines()).enumerate() {
         if x != y {
-            return format!("line {}:\n  tree: {x}\n  vm:   {y}", i + 1);
+            return format!(
+                "line {}:\n  {:<width$} {x}\n  {:<width$} {y}",
+                i + 1,
+                format!("{left}:"),
+                format!("{right}:")
+            );
         }
     }
     format!(
@@ -432,11 +633,7 @@ fn a_run_on_the_vm_matches_the_tree_walker_cold_and_warm() {
     // list is a lowering that lost ground.
     let names: Vec<&str> = on_tree.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(
-        names,
-        [
-            "tests/walker/err-name-before-chain.cig",
-            "tests/walker/resolve-shadow.cig"
-        ],
+        names, DECLINED,
         "asked for the VM, ran on the tree-walker: {on_tree:#?}"
     );
     for (name, why) in &on_tree {
@@ -474,6 +671,203 @@ fn a_dry_run_on_the_vm_plans_what_the_tree_walker_plans() {
         "the VM's dry run and the tree-walker's differ on:\n{}",
         differ.join("\n")
     );
+}
+
+/// What running the corpus with a recording open came to.
+#[derive(Default)]
+struct Recorded {
+    /// A recorded run that left something else than the tree-walker's run
+    /// or than the VM's with no recording open.
+    differ: Vec<String>,
+    /// A run whose record does not show the recording its script is to have.
+    unrecorded: Vec<String>,
+    /// A script whose runs' records do not name the engine its kind says.
+    engines: Vec<String>,
+    /// Scripts the VM ran with a recording open, how many of them have a
+    /// site in the whole run's record, and the sites in those records.
+    on_the_vm: usize,
+    with_sites: usize,
+    sites: usize,
+}
+
+/// Every script of the corpus four times, as real runs or as dry runs: on
+/// the tree-walker; on the VM with no recording open; through
+/// `cig __feedback` with a recording open for the whole run, on a new tin
+/// (the run lowers the script); and through it again with a recording of
+/// three steps, on that tin (the run loads the module, and after three
+/// steps the recording loop hands the frames back to the driver). Each
+/// recorded run is compared with the first two in everything a run leaves,
+/// and its record is read for the recording that was made.
+fn the_corpus_recorded(dry: bool) -> Recorded {
+    let mut all = Recorded::default();
+    let (corpus, _written) = corpus();
+    for (script, name, budget) in corpus {
+        let kind = kind_of(&name);
+        let tree = run(&script, budget, "tree", dry, &Tin::new());
+        let plain = run(&script, budget, "vm", dry, &Tin::new());
+        let tin = Tin::new();
+        let whole = run_recorded(&script, budget, "0", dry, &tin);
+        let short = run_recorded(&script, budget, "3", dry, &tin);
+        for (what, steps, (text, record)) in [
+            ("the whole run recorded", "0", &whole),
+            ("three steps recorded", "3", &short),
+        ] {
+            if tree != *text {
+                all.differ.push(format!(
+                    "{name} ({what}) and the tree-walker, {}",
+                    first_difference_of(("tree", &tree), ("recorded", text))
+                ));
+            }
+            if plain != *text {
+                all.differ.push(format!(
+                    "{name} ({what}) and the VM with no recording open, {}",
+                    first_difference_of(("vm", &plain), ("recorded", text))
+                ));
+            }
+            match sites_recorded(kind, steps, record) {
+                Ok(sites) if steps == "0" && kind == Kind::Vm => {
+                    all.on_the_vm += 1;
+                    all.with_sites += usize::from(sites > 0);
+                    all.sites += sites;
+                }
+                Ok(_) => {}
+                Err(why) => all.unrecorded.push(format!("{name} ({what}): {why}")),
+            }
+        }
+        // What the two recorded runs' records say ran them. A dry run
+        // leaves no record: there the command's own lines are what shows
+        // the VM ran.
+        let engines = tin.engines();
+        let as_its_kind = match (kind, engines.as_slice()) {
+            (_, []) if dry => true,
+            (Kind::NeverRuns, []) => true,
+            (Kind::Declined, [first, second]) => {
+                first["engine"] == "tree" && second["engine"] == "tree"
+            }
+            (Kind::Vm, [first, second]) => {
+                first["engine"] == "vm"
+                    && first["module"] == "lowered"
+                    && second["engine"] == "vm"
+                    && second["module"] == "cached"
+            }
+            _ => false,
+        };
+        if !as_its_kind {
+            all.engines.push(format!(
+                "{name}: {kind:?}, and its records name {engines:?}"
+            ));
+        }
+    }
+    println!(
+        "{} scripts recorded on the VM, {} of them with a site in the record, {} sites",
+        all.on_the_vm, all.with_sites, all.sites
+    );
+    all
+}
+
+impl Recorded {
+    /// Each recorded run left what the unrecorded runs left, and a
+    /// recording was made in every run the VM ran. The last is what a
+    /// comparison alone cannot show: a recording that never opens, or an
+    /// observer that writes nothing, leaves the same output as no
+    /// recording at all.
+    fn hold(&self) {
+        assert!(
+            self.differ.is_empty(),
+            "a run with a recording open differs on:\n{}",
+            self.differ.join("\n")
+        );
+        assert!(
+            self.unrecorded.is_empty(),
+            "the record does not show the recording on:\n{}",
+            self.unrecorded.join("\n")
+        );
+        assert!(
+            self.engines.is_empty(),
+            "a first recorded run should lower and keep, a second load from the tin, each on its script's engine:\n{}",
+            self.engines.join("\n")
+        );
+        let floors = [
+            ("scripts recorded on the VM", self.on_the_vm, 70),
+            (
+                "scripts with a site in the record",
+                self.with_sites,
+                SITES_FLOOR,
+            ),
+            ("sites in the records", self.sites, SITE_TOTAL_FLOOR),
+        ];
+        let under: Vec<String> = floors
+            .iter()
+            .filter(|(_, count, floor)| count < floor)
+            .map(|(what, count, floor)| format!("{count} {what}, under the floor of {floor}"))
+            .collect();
+        assert!(
+            under.is_empty(),
+            "the observer wrote too little for the records to mean much:\n{}",
+            under.join("\n")
+        );
+    }
+}
+
+/// The fewest scripts of the corpus whose whole run's record holds a site.
+const SITES_FLOOR: usize = 60;
+
+/// The fewest sites the whole-run records of the corpus hold together: a
+/// floor under the count, which was 512 for the real runs and 515 for the
+/// dry runs when this was written, with room for a script or two to change
+/// and for a system where a burn's write or its program fails. An observer
+/// that goes silent for a kind of site can leave most scripts with some
+/// site and far fewer in all. To count again, run either corpus test with
+/// `--nocapture`: it prints the three numbers these floors are under.
+const SITE_TOTAL_FLOOR: usize = 400;
+
+#[test]
+fn a_run_on_the_vm_with_a_recording_open_matches_the_tree_walker() {
+    the_corpus_recorded(false).hold();
+}
+
+#[test]
+fn a_dry_run_on_the_vm_with_a_recording_open_plans_what_the_tree_walker_plans() {
+    the_corpus_recorded(true).hold();
+}
+
+#[test]
+fn the_recording_variable_changes_nothing_on_the_tree_walker() {
+    let asks = [("CIG_INTERNAL_FEEDBACK", "all")];
+    let (corpus, _written) = corpus();
+    let closures = corpus
+        .iter()
+        .find(|(_, name, _)| name == "bench/compute/closures.cig")
+        .expect("the corpus holds closures");
+    let burn = corpus
+        .iter()
+        .find(|(_, name, _)| name.starts_with("tests/lower/burns.rs: "))
+        .expect("the corpus holds a burn program");
+    for (script, name, budget) in [closures, burn] {
+        // The variable asks for a recording of the whole run, and the
+        // tree-walker reads nothing of it.
+        let plain = run(script, budget, "tree", false, &Tin::new());
+        let tin = Tin::new();
+        let asked = start(script, budget, &["run", "--engine", "tree"], &asks, &tin);
+        assert_eq!(plain, asked.text(&asked.stdout), "{name}");
+        let engines = tin.engines();
+        assert_eq!(engines.len(), 1, "{name}: {engines:?}");
+        assert_eq!(engines[0]["engine"], "tree", "{name}");
+        // Asked twice over, by the variable and by the command, on a run
+        // that only the tree-walker makes (a script that is not checked
+        // runs as written): no recording is made, the command says so,
+        // and the run is the tree-walker's.
+        let unchecked = ["run", "--engine", "tree", "--no-check"];
+        let unchecked = start(script, budget, &unchecked, &[], &Tin::new());
+        let tin = Tin::new();
+        let asked = start(script, budget, &["__feedback", "--no-check"], &asks, &tin);
+        let (own, record) = cut_record(&asked.stdout);
+        assert_eq!(record, [NOT_ON_THE_VM], "{name}");
+        assert_eq!(unchecked.text(&unchecked.stdout), asked.text(own), "{name}");
+        let engines = tin.engines();
+        assert_eq!(engines.len(), 1, "{name}: {engines:?}");
+        assert_eq!(engines[0]["engine"], "tree", "{name}");
+    }
 }
 
 #[test]
