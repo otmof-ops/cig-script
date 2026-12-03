@@ -482,15 +482,42 @@ pub fn path_of(report: &CrashReport) -> PathBuf {
 const SECRET_FLAGS: &[&str] = &["token", "key", "secret", "password", "passwd", "auth"];
 
 /// Words a command line may carry as they are: the subcommands, flags and
-/// values the binary registers when it starts (`know_words`), cig's own
-/// names, the configuration keys and their values. Everything else travels
-/// as its shape: `<script>`, `<path>`, `<run>`, `<flag>`, `<arg>`.
-static KNOWN: OnceLock<HashSet<String>> = OnceLock::new();
+/// values the binary's parser knows (`know_listed_words`, `know_words`),
+/// cig's own names, the configuration keys and their values. Everything else
+/// travels as its shape: `<script>`, `<path>`, `<run>`, `<flag>`, `<arg>`.
+static KNOWN: OnceLock<ParserWords> = OnceLock::new();
 
-/// Register the words the command line may say; the binary calls it once
+/// The words a binary's parser knows, as the binary registered them.
+enum ParserWords {
+    /// A constant: one string, a word a line. Nothing is made, allocated or
+    /// hashed for it, at a start or when a report is made, and a report
+    /// asks it by reading its lines. `cig` registers its own this way
+    /// (`crate::cli::WORDS`).
+    Lines(&'static str),
+    /// A set made when the binary started, for a binary that walks its
+    /// parser for the words (cigcompile and cigar do).
+    Set(HashSet<String>),
+}
+
+impl ParserWords {
+    fn hold(&self, word: &str) -> bool {
+        match self {
+            ParserWords::Lines(words) => words.lines().any(|known| known == word),
+            ParserWords::Set(words) => words.contains(word),
+        }
+    }
+}
+
+/// Register the words the command line may say; a binary calls it once
 /// with what its parser knows.
 pub fn know_words<I: IntoIterator<Item = String>>(words: I) {
-    let _ = KNOWN.set(words.into_iter().collect());
+    let _ = KNOWN.set(ParserWords::Set(words.into_iter().collect()));
+}
+
+/// Register the words the command line may say as a constant: one string,
+/// a word a line. A binary calls this or `know_words`, once.
+pub fn know_listed_words(words: &'static str) {
+    let _ = KNOWN.set(ParserWords::Lines(words));
 }
 
 const BUILTIN_WORDS: &[&str] = &[
@@ -631,7 +658,7 @@ const BUILTIN_WORDS: &[&str] = &[
 fn known(word: &str) -> bool {
     BUILTIN_WORDS.contains(&word)
         || crate::config::KEYS.iter().any(|(k, _, _)| *k == word)
-        || KNOWN.get().is_some_and(|s| s.contains(word))
+        || KNOWN.get().is_some_and(|words| words.hold(word))
 }
 
 fn is_run_id(s: &str) -> bool {
@@ -1453,6 +1480,58 @@ mod tests {
             ["cig", "run", "<script>", "--", "<arg>"]
         );
         assert_eq!(urlencode("a b&c"), "a%20b%26c");
+    }
+
+    #[test]
+    fn a_report_keeps_the_parsers_words_and_reduces_the_rest() {
+        // What `cig` registers when it starts: its constant list.
+        know_listed_words(crate::cli::WORDS);
+        // A flag of `cig run`, an enumerated value, a hidden command and a
+        // flag of a command two levels down are kept; the rest is reduced.
+        let line = [
+            "cig",
+            "run",
+            "--max-steps",
+            "9",
+            "--engine",
+            "vm",
+            "clients/AcmeCorp/AcmeDeploy.cig",
+            "--client-acme",
+        ];
+        assert_eq!(
+            redact_command(line.map(String::from)),
+            [
+                "cig",
+                "run",
+                "--max-steps",
+                "9",
+                "--engine",
+                "vm",
+                "<script>",
+                "<flag>"
+            ]
+        );
+        assert_eq!(redact_arg("__lower"), "__lower");
+        assert_eq!(redact_arg("--sealed-orphans"), "--sealed-orphans");
+        assert_eq!(redact_arg("--purge=AcmeCorp"), "--purge=<value>");
+        assert_eq!(redact_arg("--acme-purge=AcmeCorp"), "<flag>=<value>");
+        assert_eq!(redact_arg("AcmeCorp"), "<arg>");
+    }
+
+    #[test]
+    fn a_registered_list_and_a_registered_set_answer_alike() {
+        let words = ["--all", "-o", "__lower", "run", "vm"];
+        let listed = ParserWords::Lines("--all\n-o\n__lower\nrun\nvm");
+        let set = ParserWords::Set(words.map(String::from).into());
+        for word in words {
+            assert!(listed.hold(word) && set.hold(word), "{word}");
+        }
+        // Not a part of a word, not two lines at once, not another case.
+        for word in [
+            "", "-", "--al", "--alll", "ru", "runs", "run\nvm", "vm\n", "RUN",
+        ] {
+            assert!(!listed.hold(word) && !set.hold(word), "{word:?}");
+        }
     }
 
     #[test]

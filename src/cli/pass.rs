@@ -15,6 +15,7 @@ use cig_pass::{Form, Input, Pass};
 use std::path::PathBuf;
 
 #[derive(clap::Subcommand)]
+#[command(defer = true)]
 pub enum PassCommand {
     /// The passes kept here, newest first.
     List {

@@ -5,6 +5,31 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A start builds the command tree once, and a command's arguments
+  only when it is the command** (#297). Every `cig` built the whole
+  command tree twice before it read its line: once to collect the words
+  a crash report may keep, once to parse. Together with the walk, the
+  hashing and the drops that was 57% of the instructions cig executes
+  for a one-line script. The crash reporter's words are now a constant
+  in the binary, held to the built tree by a test that prints what to
+  add when a flag is added; and every `Subcommand` enum is declared
+  with `defer`, so `cig run` builds `run`'s arguments and no other
+  command's.
+  - **A one-line script:** 2.48 million instructions in cig down to
+    1.47 million, and 0.4 ms off the wall time of every start (least
+    of 240 runs 1,577 to 1,275 microseconds on the VM, 827 to 513 for
+    `cig --version`). CPU time 2,025 to 1,580 microseconds, page faults
+    475 to 371.
+  - **Nothing a user sees changes:** the help, the usage and the error
+    text of all 81 command paths are byte for byte what they were, 430
+    captures in all.
+  - **A loop that allocates and frees gains less than that,** because
+    what a turn pays the allocator depends on the heap the script
+    starts with, and that heap is now less churned: `closures` runs 3.6
+    instructions a turn more in the allocator (0.11%), so the start's
+    gain is used up at about 277,000 turns. The VM executes the same
+    counts. #302 is that work.
+
 - **The VM's general path charges steps as its fast loops do: a compare
   and a subtraction** (#279, the first step of decision 0004's
   sampling). At every statement of a function whose registers carry
@@ -48,11 +73,9 @@ project follows semantic versioning.
     receiver it saw. `--steps N` records for N steps and `--function I`
     prints one function. The command is hidden, never trials or falls
     back to another cig, and refuses an engine other than the VM. What
-    it prints is not a public format: cig's own tests read it. Its
-    entry in the command tree costs a run that does not use it about
-    20,000 instructions, 0.8% of a one-line script's, because every
-    start builds the whole tree twice. #297 is the work that removes
-    that for every command.
+    it prints is not a public format: cig's own tests read it. A run
+    that does not use it pays nothing for it: a command's arguments are
+    built only when it is the command being run (#297, above).
   - **The differential suites run with a recording open** (decision
     0003's fifth box). Every script of `tests/engines.rs` (89) and of the
     suite against 1.20.0 (24) also runs through `cig __feedback`, once

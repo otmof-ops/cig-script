@@ -47,6 +47,7 @@ fn statcache_verify_and_drop() -> Vec<String> {
 }
 
 #[derive(clap::Subcommand)]
+#[command(defer = true)]
 pub enum TinCommand {
     /// How many objects the tin holds and how many bytes (the default).
     Du,
@@ -147,6 +148,7 @@ pub enum TinCommand {
 }
 
 #[derive(clap::Subcommand)]
+#[command(defer = true)]
 pub enum KeyCommand {
     /// Write the key, wrapped with a passphrase, so a backup can carry it.
     Export {

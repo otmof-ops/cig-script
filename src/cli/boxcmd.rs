@@ -14,6 +14,7 @@ use crate::burn::runs::RunRecord;
 use crate::burn::{Kernel, Mode};
 
 #[derive(clap::Subcommand)]
+#[command(defer = true)]
 pub enum BoxCommand {
     /// The layers kept and not applied (the default).
     List,
