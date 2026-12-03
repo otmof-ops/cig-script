@@ -41,6 +41,15 @@ project follows semantic versioning.
     20,000 instructions, 0.8% of a one-line script's, because every
     start builds the whole tree twice. #297 is the work that removes
     that for every command.
+  - **The differential suites run with a recording open** (decision
+    0003's fifth box). Every script of `tests/engines.rs` (89) and of the
+    suite against 1.20.0 (24) also runs through `cig __feedback`, once
+    recorded for the whole run and once for three steps, and must leave
+    what the same run leaves unrecorded and what the tree-walker leaves:
+    output, exit status, files, the tin, the run's record. A recording
+    that never opened would pass that, so the tests read the record too:
+    a function started in every script the VM runs, and floors on the
+    scripts with a site and on the sites in all.
 
 - **The benchmarks run again** ([the paper of
   2026-11-26](docs/BENCHMARKS-2026-11-26.md), its samples under
