@@ -3076,6 +3076,110 @@ fn the_countdown_tracks_the_budget_through_every_writer() {
 }
 
 #[test]
+fn the_general_steps_arm_counts_down_as_the_fast_arms_do() {
+    // A function whose registers carry a cell runs every `steps` on the
+    // general arm. One made of `steps` of 1, 3 and 200 is held to the
+    // tree-walker under every budget: the count after each of its
+    // instructions (the function is run up to and with each `steps` in
+    // turn), the countdown, and where E515 is raised.
+    const CHARGES: [u16; 3] = [1, 3, 200];
+    let upto = |k: usize| {
+        let mut code = vec![abc(Op::CELLNEW, 0, 0, 0)];
+        code.extend(CHARGES.iter().take(k).map(|n| steps(0, *n)));
+        code.extend([abc(Op::LOADNULL, 0, 0, 0), ret(0)]);
+        module(main_fn(1, code))
+    };
+    // A script of `n` statements: the tree-walker counts a step for each.
+    let script = |n: u64| {
+        let mut src = String::from("roll x = 0\n");
+        for _ in 1..n {
+            src.push_str("x = x + 1\n");
+        }
+        src
+    };
+    let total: u64 = CHARGES.iter().map(|n| u64::from(*n)).sum();
+    for k in 1..=CHARGES.len() {
+        let m = upto(k);
+        let p = program(&m);
+        let after: u64 = CHARGES.iter().take(k).map(|n| u64::from(*n)).sum();
+        let src = script(after);
+        let (done, counted) = walker_stop(&src, 0);
+        assert!(done.is_none());
+        assert_eq!(counted, after, "the script's steps");
+        // Budget 0 is none.
+        for budget in 0..=total + 1 {
+            let label = format!("{k} `steps`, budget {budget}");
+            let (w, w_steps) = walker_stop(&src, budget);
+            let mut i = interp();
+            i.set_max_steps(budget);
+            let r = run(&mut i, &p);
+            assert!(
+                p.funcs.get(0).is_some_and(|f| !f.plain),
+                "the function's registers carry a cell"
+            );
+            assert_eq!(i.steps(), w_steps, "{label}: the count");
+            let stop = if budget == 0 { u64::MAX } else { budget };
+            assert_eq!(i.left, stop.saturating_sub(w_steps), "{label}: left");
+            i.debug_check_left();
+            let code = |e: Option<&Diagnostic>| e.map(|e| e.code);
+            assert_eq!(code(r.as_ref().err()), code(w.as_ref()), "{label}");
+            if let Err(e) = &r {
+                assert_eq!(e.code, "E515", "{label}");
+                assert_eq!(w_steps, budget + 1, "{label}: the step past the budget");
+                // Raised at the `steps` that holds the step past the budget.
+                let mut held = 0;
+                let at = CHARGES.iter().position(|n| {
+                    held += u64::from(*n);
+                    held > budget
+                });
+                assert_eq!(at_pc(e), at.map(|at| at as u32 + 1), "{label}");
+            }
+            // And with each style of body and each plan of recordings.
+            let (v, v_steps) = vm_stop(&m, budget);
+            assert_eq!(v_steps, w_steps, "{label}: the count in every style");
+            assert_eq!(code(v.as_ref()), code(w.as_ref()), "{label}: every style");
+        }
+    }
+}
+
+#[test]
+fn the_general_steps_arm_goes_on_at_the_next_instruction_where_the_count_ends() {
+    // With no budget the countdown still comes to zero, 2^64 steps in. A
+    // count three short of that: the `steps` of 3 is held, and the `steps`
+    // of 1 and of 200 are not (`left < n`). With no budget those two
+    // count what the count can still hold and the run goes on at the
+    // instruction after each: the `loadint` between them runs, and the
+    // `ret` after the second returns what it loaded.
+    let code = vec![
+        abc(Op::CELLNEW, 0, 0, 0),
+        steps(0, 3),
+        steps(0, 1),
+        Instr::asbx(Op::LOADINT, 0, 7),
+        steps(0, 200),
+        ret(0),
+    ];
+    let m = module(main_fn(1, code));
+    let p = program(&m);
+    let mut i = interp();
+    i.set_max_steps(0);
+    i.set_steps(u64::MAX - 3);
+    assert_eq!(i.left, 3);
+    let r = run(&mut i, &p);
+    assert!(
+        p.funcs.get(0).is_some_and(|f| !f.plain),
+        "the function's registers carry a cell"
+    );
+    match r {
+        Ok(Value::Int(7)) => {}
+        Ok(v) => panic!("returned {}", v.repr()),
+        Err(e) => panic!("raised {} {}", e.code, e.message),
+    }
+    assert_eq!(i.steps(), u64::MAX);
+    assert_eq!(i.left, 0);
+    i.debug_check_left();
+}
+
+#[test]
 fn a_fast_steps_with_left_at_zero_goes_to_the_general_path() {
     // The countdown says "the general path takes the next one" by the
     // simple expedient of `left == 0`. This happens after a budget is
