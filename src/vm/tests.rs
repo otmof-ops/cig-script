@@ -3,6 +3,7 @@
 
 //! The VM core against hand-built modules, and against the tree-walker.
 
+use super::feedback::{Recordings, Seen, TestPlan};
 use super::*;
 use crate::burn::{Kernel, Mode};
 use crate::diagnostics::Kind;
@@ -11,6 +12,7 @@ use cig_bytecode::{
     verify_module, wide_prefix, BurnRegion, HandlerEntry, Instr, Module, RegionLabel, RegionRow,
     UpvalDesc, UpvalKind, RESERVED_U32,
 };
+use cig_native::tagset::TagSet;
 use indexmap::IndexMap;
 
 // ----- builders --------------------------------------------------------------------
@@ -106,29 +108,75 @@ fn driven<T>(m: &Module, mut f: impl FnMut(&Rc<Program>) -> T) -> Vec<T> {
 
 /// The tests' styles of body, each by its name: the interpreter is
 /// handed one instruction at a time, it is handed one as a guess that
-/// failed, and calls are left to the VM's own loop.
-const STYLES: [(&str, bool, bool, bool); 4] = [
-    ("the whole function, calls carried", false, false, false),
+/// failed, and calls are left to the VM's own loop. Then the same four
+/// with recordings of two steps started wherever a driver can start one
+/// (decision 0003).
+type Style = (&'static str, bool, bool, bool, Option<TestPlan>);
+const STYLES: [Style; 8] = [
+    (
+        "the whole function, calls carried",
+        false,
+        false,
+        false,
+        None,
+    ),
     (
         "the whole function, calls left to the VM",
         false,
         false,
         true,
+        None,
     ),
-    ("one instruction at a time", true, false, false),
-    ("one instruction as a failed guess", false, true, false),
+    ("one instruction at a time", true, false, false, None),
+    (
+        "one instruction as a failed guess",
+        false,
+        true,
+        false,
+        None,
+    ),
+    (
+        "the whole function, calls carried, with recordings",
+        false,
+        false,
+        false,
+        Some(TestPlan::SHORT),
+    ),
+    (
+        "the whole function, calls left to the VM, with recordings",
+        false,
+        false,
+        true,
+        Some(TestPlan::SHORT),
+    ),
+    (
+        "one instruction at a time, with recordings",
+        true,
+        false,
+        false,
+        Some(TestPlan::SHORT),
+    ),
+    (
+        "one instruction as a failed guess, with recordings",
+        false,
+        true,
+        false,
+        Some(TestPlan::SHORT),
+    ),
 ];
 
 /// `f` with the tests' bodies in `style`.
-fn in_style<T>(style: (&str, bool, bool, bool), f: impl FnOnce() -> T) -> T {
-    let (_, one, again, leave) = style;
+fn in_style<T>(style: Style, f: impl FnOnce() -> T) -> T {
+    let (_, one, again, leave, plan) = style;
     super::native::ONE_AT_A_TIME.with(|c| c.set(one));
     super::native::THROUGH_AGAIN.with(|c| c.set(again));
     super::native::LEAVE_AT_CALLS.with(|c| c.set(leave));
+    feedback::TEST.with(|c| c.set(plan));
     let out = f();
     super::native::ONE_AT_A_TIME.with(|c| c.set(false));
     super::native::THROUGH_AGAIN.with(|c| c.set(false));
     super::native::LEAVE_AT_CALLS.with(|c| c.set(false));
+    feedback::TEST.with(|c| c.set(None));
     out
 }
 
@@ -142,7 +190,22 @@ fn exec(m: &Module) -> Result<Value, Diagnostic> {
     // And with every call and return made by the general path.
     let general = no_quick(|| run(&mut interp(), &program(m)));
     assert_results_agree(&bare, &general);
+    // And bare with a recording open: one of the whole run, which the
+    // run's own starter carries, and short ones wherever the driver
+    // can start one.
+    for plan in [TestPlan::WHOLE, TestPlan::SHORT] {
+        let with = recorded(plan, || run(&mut interp(), &program(m)));
+        assert_results_agree(&bare, &with);
+    }
     bare
+}
+
+/// `f` with this thread's runs recording as `plan` says (decision 0003).
+fn recorded<T>(plan: TestPlan, f: impl FnOnce() -> T) -> T {
+    feedback::TEST.with(|c| c.set(Some(plan)));
+    let out = f();
+    feedback::TEST.with(|c| c.set(None));
+    out
 }
 
 /// `f` with every call and return left to the general path: none is
@@ -177,8 +240,21 @@ fn exec_with(m: &Module, args: Vec<Value>) -> Result<Value, Diagnostic> {
             args.iter().map(fresh).collect(),
         )
     });
+    let with: Vec<_> = [TestPlan::WHOLE, TestPlan::SHORT]
+        .into_iter()
+        .map(|plan| {
+            recorded(plan, || {
+                run_function(
+                    &mut interp(),
+                    &program(m),
+                    0,
+                    args.iter().map(fresh).collect(),
+                )
+            })
+        })
+        .collect();
     let bare = run_function(&mut interp(), &program(m), 0, args);
-    for d in &theirs {
+    for d in theirs.iter().chain(&with) {
         assert_results_agree(&bare, d);
     }
     assert_results_agree(&bare, &general);
@@ -1188,6 +1264,16 @@ fn script_agrees_under_bodies(src: &str, budget: u64) -> String {
         want,
         "{src}: with no body, every call and return on the general path"
     );
+    for (plan, name) in [
+        (TestPlan::WHOLE, "a recording of the whole run"),
+        (TestPlan::SHORT, "short recordings"),
+    ] {
+        assert_eq!(
+            recorded(plan, || run_one(&open(&bytes))),
+            want,
+            "{src}: with no body, {name}"
+        );
+    }
     for style in STYLES {
         let got = in_style(style, || {
             super::stack_starts_here(2 << 20);
@@ -2763,6 +2849,11 @@ fn vm_stop(m: &Module, budget: u64) -> (Option<Diagnostic>, u64) {
         assert_results_agree(&bare, &d);
         assert_eq!(steps, d_steps, "the driven run counted other steps");
     }
+    for plan in [TestPlan::WHOLE, TestPlan::SHORT] {
+        let (r, r_steps) = recorded(plan, || stop(&program(m)));
+        assert_results_agree(&bare, &r);
+        assert_eq!(steps, r_steps, "the recorded run counted other steps");
+    }
     (bare.err(), steps)
 }
 
@@ -3620,11 +3711,26 @@ fn walker_run(src: &str, vars: &[(&str, Value)]) -> (String, Option<Diagnostic>)
 /// run's pair.
 fn vm_run(m: &Module, args: Vec<Value>) -> (String, Result<Value, Diagnostic>) {
     let theirs = driven(m, |p| vm_run_bare(p, args.iter().map(fresh).collect()));
+    let with: Vec<_> = [TestPlan::WHOLE, TestPlan::SHORT]
+        .into_iter()
+        .map(|plan| {
+            recorded(plan, || {
+                vm_run_bare(&program(m), args.iter().map(fresh).collect())
+            })
+        })
+        .collect();
     let (bare_out, bare_res) = vm_run_bare(&program(m), args);
     for (out, res) in &theirs {
         assert_eq!(
             &bare_out, out,
             "bare and driven runs printed different text"
+        );
+        assert_results_agree(&bare_res, res);
+    }
+    for (out, res) in &with {
+        assert_eq!(
+            &bare_out, out,
+            "bare and recorded runs printed different text"
         );
         assert_results_agree(&bare_res, res);
     }
@@ -8559,4 +8665,621 @@ fn a_ceiling_below_the_window_runs_the_checked_registers_alike() {
     assert_eq!((e.code, i.steps(), i.loop_depth), ("E515", 8, 0));
     let e = err(&sum_loop(257, 253, 10));
     assert_eq!(e.code, "E514", "{}", e.message);
+}
+
+// ----- feedback: what a recording writes (decision 0003) -----
+
+/// `src` as the lowering makes it, opened.
+fn script_program(src: &str) -> Rc<Program> {
+    let ast = crate::syntax::parse(src).expect("parses");
+    let bytes = match crate::lower::module_bytes(&ast, "t.cig") {
+        Ok(b) => b,
+        Err(_) => panic!("{src}: does not lower"),
+    };
+    match super::open(bytes) {
+        Ok(p) => p,
+        Err(e) => panic!("{src}: does not open: {}", e.message),
+    }
+}
+
+/// The index of the function `name` names, found by its label.
+fn func_named(p: &Program, name: &str) -> usize {
+    let pull = format!("<pull {name}>");
+    p.heads
+        .iter()
+        .position(|h| h.label.as_deref().is_some_and(|l| l == name || l == pull))
+        .unwrap_or_else(|| panic!("no function is named {name}"))
+}
+
+/// What a recording saw at each instruction of `proto` whose opcode is one
+/// of `ops`, by ascending pc.
+fn seen_at(proto: &Proto, ops: &[Op]) -> Vec<Seen> {
+    let record = proto.recorded().expect("the function has a record");
+    proto
+        .code
+        .iter()
+        .flatten()
+        .filter(|d| ops.contains(&d.op))
+        .map(|d| record.at(d.pc as usize))
+        .collect()
+}
+
+/// An operand site that saw a float on either side.
+fn saw_float(seen: &Seen) -> bool {
+    match seen {
+        Seen::Operands { left, right } => {
+            TagSet::FLOAT.within(*left) || TagSet::FLOAT.within(*right)
+        }
+        _ => false,
+    }
+}
+
+/// Every site of `proto`'s record.
+fn sites_of(proto: &Proto) -> Vec<Seen> {
+    let record = proto.recorded().expect("the function has a record");
+    record.sites().map(|(_, seen)| seen).collect()
+}
+
+/// The names a script's top level returned.
+fn names_of(r: Result<Value, Diagnostic>) -> IndexMap<String, Value> {
+    match r {
+        Ok(Value::Map(names)) => IndexMap::clone(&names.borrow()),
+        Ok(v) => panic!("the top level returned {}", v.type_name()),
+        Err(e) => panic!("did not run: {} {}", e.code, e.message),
+    }
+}
+
+/// How many recordings the run on `i` started.
+fn made(i: &Interp) -> u32 {
+    i.recordings.as_deref().map_or(0, Recordings::made)
+}
+
+/// What a script prints on the VM under `plan`, the recordings its run
+/// started, and whether function 0's record is started.
+fn printed_under(src: &str, plan: Option<TestPlan>) -> (String, u32, bool) {
+    let p = script_program(src);
+    let buf = Buf::default();
+    let mut i = interp();
+    i.out = Box::new(buf.clone());
+    let run_it = |i: &mut Interp| run_script(i, &p).err();
+    let e = match plan {
+        Some(plan) => recorded(plan, || run_it(&mut i)),
+        None => run_it(&mut i),
+    };
+    assert!(e.is_none(), "{src}: {:?}", e.map(|d| d.message));
+    let started = p
+        .funcs
+        .get(0)
+        .and_then(Proto::recorded)
+        .is_some_and(feedback::Record::started);
+    (buf.text(), made(&i), started)
+}
+
+const S1: &str = "pull get(m) {\n  snuff m.y\n}\npull add(a, b) {\n  snuff a + b\n}\nroll a = {x: 0, y: 0}\nroll xs = [1, 2, 3]\nroll t = 0\nfor i in 0..4 {\n  t += get({x: i, y: i * 2})\n}\nroll u = add(1, 2)\nroll v = add(1.5, 2.5)\nroll w = xs[1]\nxs.push(4)\n";
+const S2: &str = "pull mixed(a, b) {\n  snuff a + b\n}\npull alike(a, b) {\n  snuff a + b\n}\nroll p = mixed(1, 2.5)\nroll q = alike(1, 2)\nroll r = alike(1.5, 2.5)\n";
+const S3: &str = "pull get(m) {\n  snuff m.x\n}\nroll a = {x: 1, y: 2}\nroll b = {y: 3, x: 4}\nroll c = {z: 0, x: 5, y: 6}\nroll d = json.parse(\"{\\\"q\\\": 0, \\\"x\\\": 7}\")\nroll t = ";
+const S4: &str = "pull never(a) {\n  snuff a + 1\n}\npull once(a) {\n  if a > 100 {\n    snuff a * 2\n  }\n  snuff a + 1\n}\nroll r = once(1)\n";
+const S5: &str = "pull inc(n) {\n  snuff n + 1\n}\nroll t = 0\nfor i in 0..200 {\n  t = inc(t)\n}\nroll z = t + 0.5\n";
+const S6: &str = "roll t = 0\nfor i in 0..50 {\n  t = t + i\n  exhale t\n}\n";
+const S7: &str = "roll xs = [1, 2, 3]\nstick ys = xs.map(pack(x) => x + 1)\n";
+const S8: &str = "roll n = 0\nfor i in 0..5 {\n  try {\n    cough \"x\"\n  } ashtray {\n    n += 1\n  }\n}\nroll z = n + 0.5\n";
+const S9: &str = "pull counter(start) {\n  roll n = start\n  roll m = n + 1\n  snuff pack() => n + m\n}\nroll f = counter(1)\nroll g = counter(2.5)\n";
+const S10: &str = "pull deep(n) {\n  if n == 0 {\n    cough \"down\"\n  }\n  snuff deep(n - 1)\n}\nroll r = deep(5)\n";
+
+const INT_FLOAT: TagSet = TagSet::INT.join(TagSet::FLOAT);
+
+/// The recordings one run of `m`'s top level with `args` started, and
+/// whether function 0 has a record after it.
+fn made_by(p: &Rc<Program>, args: Vec<Value>) -> (u32, bool) {
+    let mut i = interp();
+    let r = run_function(&mut i, p, 0, args);
+    assert!(r.is_ok());
+    let has = p.funcs.get(0).is_some_and(|f| f.recorded().is_some());
+    (made(&i), has)
+}
+
+#[test]
+fn a_driven_run_in_a_recording_style_leaves_a_record() {
+    // What keeps the recording styles from passing with nothing recorded:
+    // what each style made of a counted loop of four turns.
+    let m = for_module(1);
+    let args = || vec![Value::Int(0), Value::Int(4)];
+    let got = driven(&m, |p| {
+        let plan = feedback::TEST.with(std::cell::Cell::get);
+        (plan.is_some(), made_by(p, args()))
+    });
+    assert_eq!(got.len(), 8);
+    for (style, (planned, (made, has))) in STYLES.into_iter().zip(got) {
+        let (name, one, again, _, plan) = style;
+        assert_eq!(planned, plan.is_some(), "{name}");
+        if plan.is_none() {
+            // No plan: no recording and no record.
+            assert_eq!((made, has), (0, false), "{name}");
+        } else if one || again {
+            // The body hands back after every instruction, so the driver
+            // reaches its general path, and the hook, at each one the fast
+            // loop does not take.
+            assert!(made >= 1 && has, "{name}: made {made}");
+        } else {
+            // The body carries the whole function: the driver reaches its
+            // general path at floor 0 only where the body hands an
+            // instruction back, which here is the function's return. These
+            // two styles record little, and for many scripts nothing; what
+            // they hold is that a recording started where a body handed
+            // back changes nothing a script can see.
+            assert_eq!((made, has), (1, true), "{name}");
+        }
+    }
+    // Bare: short recordings on the plain machine, and one of the whole
+    // run on the run's own starter.
+    let (short, has) = recorded(TestPlan::SHORT, || made_by(&program(&m), args()));
+    assert!(short >= 1 && has, "short recordings: made {short}");
+    let whole = recorded(TestPlan::WHOLE, || made_by(&program(&m), args()));
+    assert_eq!(whole, (1, true), "a recording of the whole run");
+}
+
+/// What `src` prints and the recordings its run started: bare under `plan`,
+/// or with the tests' bodies in `style`.
+fn made_in(src: &str, style: Option<Style>, plan: Option<TestPlan>) -> (String, u32) {
+    let go = || {
+        let p = script_program(src);
+        if style.is_some() {
+            super::stack_starts_here(2 << 20);
+            p.attach_test_bodies_for_every_pc();
+        }
+        let buf = Buf::default();
+        let mut i = interp();
+        i.out = Box::new(buf.clone());
+        let e = run_script(&mut i, &p).err();
+        assert!(e.is_none(), "{src}: {:?}", e.map(|d| d.message));
+        (buf.text(), made(&i))
+    };
+    match (style, plan) {
+        (Some(style), _) => in_style(style, go),
+        (None, Some(plan)) => recorded(plan, go),
+        (None, None) => go(),
+    }
+}
+
+#[test]
+fn a_recording_that_outlives_its_machine_does_not_stop_the_next() {
+    // One recording a function, two steps each, asked wherever a driver
+    // can. The lambda's is started in the machine `map` runs it on, which
+    // ends before two steps of the run have passed: whoever looks next
+    // closes it, and `g`, called after, still gets its own.
+    let src = "pull g() {\n  exhale \"g\"\n  snuff 1\n}\nexhale \"a\"\nroll p = 1\nroll q = 2\nroll u = 3\nroll xs = [1, 2, 3]\nstick ys = xs.map(pack(x) => x + 1)\nroll t = 0\nfor i in 0..10 {\n  t = t + i\n}\nexhale t\nroll r = g()\nexhale r\n";
+    let plan = TestPlan {
+        w: 2,
+        most: u32::MAX,
+        every: true,
+        again: false,
+    };
+    let p = script_program(src);
+    let mut i = interp();
+    let r = recorded(plan, || run(&mut i, &p));
+    assert!(r.is_ok());
+    let started = |f: usize| {
+        p.funcs
+            .get(f)
+            .and_then(Proto::recorded)
+            .is_some_and(feedback::Record::started)
+    };
+    assert!(started(0), "the top level");
+    assert!(started(func_named(&p, "g")), "g, called after the callback");
+    // The top level, the lambda and `g`.
+    assert_eq!(made(&i), 3);
+    assert!(!i.recordings.as_deref().is_some_and(Recordings::live));
+}
+
+#[test]
+fn a_callback_does_not_quiet_the_recordings_after_it() {
+    // Fifty statements the fast loop does not take, each a place a driver
+    // can start a recording, after a builtin called a lambda back.
+    let tail = "roll t = 0\nfor i in 0..50 {\n  t = t + i\n  exhale t\n}\n";
+    let with = format!("roll xs = [1, 2, 3]\nstick ys = xs.map(pack(x) => x + 1)\n{tail}");
+    let without = format!("roll xs = [1, 2, 3]\nstick ys = [2, 3, 4]\n{tail}");
+    let (want, none) = made_in(&with, None, None);
+    assert_eq!(none, 0);
+    let mut ways: Vec<(&str, Option<Style>, Option<TestPlan>)> =
+        vec![("bare, short recordings", None, Some(TestPlan::SHORT))];
+    for style in STYLES {
+        let (name, one, again, _, plan) = style;
+        if plan.is_some() && (one || again) {
+            ways.push((name, Some(style), None));
+        }
+    }
+    assert_eq!(ways.len(), 3);
+    for (name, style, plan) in ways {
+        let (out, after_none) = made_in(&without, style, plan);
+        assert_eq!(out, want, "{name}");
+        let (out, after_one) = made_in(&with, style, plan);
+        assert_eq!(out, want, "{name}");
+        assert!(after_none >= 50, "{name}: made {after_none}");
+        assert!(
+            after_one >= after_none,
+            "{name}: {after_one} with a callback, {after_none} without"
+        );
+    }
+}
+
+#[test]
+fn a_recording_writes_what_each_kind_of_site_saw() {
+    let p = script_program(S1);
+    let mut i = interp();
+    let names = names_of(recorded(TestPlan::WHOLE, || run(&mut i, &p)));
+    let shape = shape_of(&names, "a");
+    assert_ne!(shape, crate::shape::NONE);
+    let (get_i, add_i) = (func_named(&p, "get"), func_named(&p, "add"));
+    let add = p.funcs.get(add_i).expect("add ran");
+    assert_eq!(
+        seen_at(add, &[Op::ADD]),
+        vec![Seen::Operands {
+            left: INT_FLOAT,
+            right: INT_FLOAT
+        }]
+    );
+    let get = p.funcs.get(get_i).expect("get ran");
+    assert_eq!(
+        seen_at(get, &[Op::GETFIELD]),
+        vec![Seen::Field {
+            shapes: [shape, 0],
+            more: false
+        }]
+    );
+    let top = p.funcs.get(0).expect("the top level ran");
+    let calls = seen_at(top, &[Op::CALL]);
+    let callees: Vec<u32> = calls
+        .iter()
+        .map(|seen| match seen {
+            Seen::Call {
+                callee,
+                more: false,
+            } => *callee,
+            other => panic!("a call site holds {other:?}"),
+        })
+        .collect();
+    let (get_u, add_u) = (get_i as u32, add_i as u32);
+    assert!(
+        callees.iter().all(|c| *c == get_u || *c == add_u),
+        "{callees:?}"
+    );
+    assert!(callees.contains(&get_u) && callees.contains(&add_u));
+    assert_eq!(
+        seen_at(top, &[Op::GETINDEX]),
+        vec![Seen::Operands {
+            left: TagSet::LIST,
+            right: TagSet::INT
+        }]
+    );
+    let push = crate::stdlib::method_slot(&Value::List(Default::default()), "push")
+        .expect("a list has push");
+    assert_eq!(
+        seen_at(top, &[Op::CALLM]),
+        vec![Seen::Method {
+            receiver: TagSet::LIST,
+            slot: push
+        }]
+    );
+}
+
+#[test]
+fn a_site_that_saw_int_plus_float_is_told_from_one_that_saw_each_alone() {
+    let p = script_program(S2);
+    let r = recorded(TestPlan::WHOLE, || run(&mut interp(), &p));
+    assert!(r.is_ok());
+    let mixed = p.funcs.get(func_named(&p, "mixed")).expect("mixed ran");
+    assert_eq!(
+        seen_at(mixed, &[Op::ADD]),
+        vec![Seen::Operands {
+            left: TagSet::INT,
+            right: TagSet::FLOAT
+        }]
+    );
+    let alike = p.funcs.get(func_named(&p, "alike")).expect("alike ran");
+    assert_eq!(
+        seen_at(alike, &[Op::ADD]),
+        vec![Seen::Operands {
+            left: INT_FLOAT,
+            right: INT_FLOAT
+        }]
+    );
+}
+
+#[test]
+fn a_field_site_keeps_both_shapes_it_saw_and_marks_what_has_none() {
+    let field_under = |ending: &str| {
+        let p = script_program(&format!("{S3}{ending}\n"));
+        let names = names_of(recorded(TestPlan::WHOLE, || run(&mut interp(), &p)));
+        let get = p.funcs.get(func_named(&p, "get")).expect("get ran");
+        let seen = seen_at(get, &[Op::GETFIELD]);
+        assert_eq!(seen.len(), 1, "{ending}");
+        (seen[0], shape_of(&names, "a"), shape_of(&names, "b"), names)
+    };
+    let (seen, a, b, names) = field_under("get(a) + get(b) + get(a)");
+    assert_ne!(a, crate::shape::NONE);
+    assert_ne!(b, crate::shape::NONE);
+    assert_ne!(a, b);
+    assert_ne!(shape_of(&names, "c"), crate::shape::NONE);
+    assert_eq!(shape_of(&names, "d"), crate::shape::NONE);
+    assert_eq!(
+        seen,
+        Seen::Field {
+            shapes: [a, b],
+            more: false
+        }
+    );
+    let (seen, a, b, _) = field_under("get(a) + get(b) + get(c)");
+    assert_eq!(
+        seen,
+        Seen::Field {
+            shapes: [a, b],
+            more: true
+        }
+    );
+    let (seen, a, _, _) = field_under("get(a) + get(d)");
+    assert_eq!(
+        seen,
+        Seen::Field {
+            shapes: [a, 0],
+            more: true
+        }
+    );
+}
+
+#[test]
+fn a_site_no_recording_reached_has_no_record() {
+    let p = script_program(S4);
+    let r = recorded(TestPlan::WHOLE, || run(&mut interp(), &p));
+    assert!(r.is_ok());
+    let never = p.funcs.get(func_named(&p, "never"));
+    assert!(never.is_none_or(|f| f.recorded().is_none()));
+    let once = p.funcs.get(func_named(&p, "once")).expect("once ran");
+    assert_eq!(seen_at(once, &[Op::MUL, Op::MULK]), vec![Seen::Nothing]);
+    let adds = seen_at(once, &[Op::ADD, Op::ADDK]);
+    assert_eq!(adds.len(), 1);
+    assert!(matches!(adds[0], Seen::Operands { .. }), "{adds:?}");
+    // With no plan the run has no recordings and no function a record.
+    let p = script_program(S4);
+    let mut i = interp();
+    assert!(run(&mut i, &p).is_ok());
+    assert!(i.recordings.is_none());
+    for f in 0..p.heads.len() {
+        assert!(p.funcs.get(f).is_none_or(|f| f.recorded().is_none()));
+    }
+}
+
+#[test]
+fn a_recording_ends_after_its_steps_and_the_fast_loop_has_the_frame_again() {
+    // Eight steps of the run, then the driver has the frames.
+    let short = TestPlan {
+        w: 8,
+        most: 1,
+        every: false,
+        again: false,
+    };
+    let p = script_program(S5);
+    let mut i = interp();
+    let before = quick();
+    let ended = recorded(short, || run(&mut i, &p));
+    assert_eq!(made(&i), 1);
+    assert!(quick().0 > before.0, "the fast loop made no call");
+    let top = p.funcs.get(0).expect("the top level ran");
+    assert!(!sites_of(top).iter().any(saw_float), "{:?}", sites_of(top));
+    let inc = p.funcs.get(func_named(&p, "inc")).expect("inc ran");
+    assert!(
+        sites_of(inc).iter().any(|seen| matches!(
+            seen,
+            Seen::Operands { left, .. } if *left == TagSet::INT
+        )),
+        "{:?}",
+        sites_of(inc)
+    );
+    let ended_steps = i.steps();
+
+    // The whole run in the recording: the fast loop never runs.
+    let p = script_program(S5);
+    let mut i = interp();
+    let before = quick();
+    let whole = recorded(TestPlan::WHOLE, || run(&mut i, &p));
+    assert_eq!(quick(), before, "the fast loop ran in a recording");
+    let top = p.funcs.get(0).expect("the top level ran");
+    assert!(sites_of(top).iter().any(saw_float), "{:?}", sites_of(top));
+    let whole_steps = i.steps();
+
+    let p = script_program(S5);
+    let mut i = interp();
+    let bare = run(&mut i, &p);
+    assert!(bare.is_ok());
+    assert!(i.recordings.is_none());
+    assert_results_agree(&bare, &ended);
+    assert_results_agree(&bare, &whole);
+    assert_eq!(ended_steps, i.steps());
+    assert_eq!(whole_steps, i.steps());
+}
+
+#[test]
+fn a_run_makes_no_more_recordings_than_its_bound() {
+    let plan = TestPlan {
+        w: 2,
+        most: 3,
+        every: true,
+        again: true,
+    };
+    let (bare, none, _) = printed_under(S6, None);
+    assert_eq!(none, 0);
+    let (out, made, _) = printed_under(S6, Some(plan));
+    assert_eq!(made, 3);
+    assert_eq!(out, bare);
+}
+
+#[test]
+fn a_function_gets_one_recording_however_often_it_is_asked_for() {
+    let plan = TestPlan {
+        w: 2,
+        most: u32::MAX,
+        every: true,
+        again: false,
+    };
+    let (bare, _, _) = printed_under(S6, None);
+    let (out, made, started) = printed_under(S6, Some(plan));
+    assert_eq!(made, 1);
+    assert!(started);
+    assert_eq!(out, bare);
+}
+
+#[test]
+fn a_callee_a_recording_passes_through_writes_its_own_record() {
+    let p = script_program(S5);
+    let r = recorded(TestPlan::WHOLE, || run(&mut interp(), &p));
+    assert!(r.is_ok());
+    let top = p.funcs.get(0).and_then(Proto::recorded);
+    assert!(top.is_some_and(feedback::Record::started));
+    let inc = p.funcs.get(func_named(&p, "inc")).expect("inc ran");
+    let record = inc.recorded().expect("inc has a record");
+    assert!(!record.started());
+    assert!(sites_of(inc)
+        .iter()
+        .any(|seen| matches!(seen, Seen::Operands { .. })));
+}
+
+#[test]
+fn a_builtins_callback_runs_as_before_while_a_recording_is_open() {
+    let p = script_program(S7);
+    let mut i = interp();
+    let whole = recorded(TestPlan::WHOLE, || run(&mut i, &p));
+    assert_eq!(made(&i), 1);
+    let top = p.funcs.get(0).expect("the top level ran");
+    let callm = seen_at(top, &[Op::CALLM]);
+    assert_eq!(callm.len(), 1);
+    assert!(
+        matches!(callm[0], Seen::Method { receiver, .. } if receiver == TagSet::LIST),
+        "{callm:?}"
+    );
+    // The lambda ran in a machine of its own for each element: no record.
+    let others: Vec<&Proto> = (1..p.heads.len()).filter_map(|f| p.funcs.get(f)).collect();
+    assert!(!others.is_empty(), "the lambda never ran");
+    assert!(others.iter().all(|f| f.recorded().is_none()));
+    let p = script_program(S7);
+    let mut bare_i = interp();
+    let bare = run(&mut bare_i, &p);
+    assert!(bare.is_ok());
+    assert_results_agree(&bare, &whole);
+    assert_eq!(i.steps(), bare_i.steps());
+}
+
+#[test]
+fn a_recorded_run_gives_back_what_a_run_gives_back() {
+    let given_back = |src: &str, plan: Option<TestPlan>| {
+        let p = script_program(src);
+        let mut i = interp();
+        let r = match plan {
+            Some(plan) => recorded(plan, || run(&mut i, &p)),
+            None => run(&mut i, &p),
+        };
+        assert_eq!(i.loop_depth, 0, "{src}: the loop depth is given back");
+        assert_eq!(
+            i.call_depth_for_tests(),
+            0,
+            "{src}: the depth is given back"
+        );
+        assert!(i.vm_regs.is_some(), "{src}: the registers are given back");
+        assert_eq!(made(&i), u32::from(plan.is_some()));
+        r.err().map(|d| (d.code, d.message, d.line, d.col))
+    };
+    assert_eq!(given_back(S5, Some(TestPlan::WHOLE)), None);
+    let bare = given_back(S10, None);
+    assert!(bare.is_some(), "the script raises");
+    assert_eq!(given_back(S10, Some(TestPlan::WHOLE)), bare);
+}
+
+#[test]
+fn an_error_a_try_takes_does_not_end_the_recording() {
+    let p = script_program(S8);
+    let mut i = interp();
+    let r = recorded(TestPlan::WHOLE, || run(&mut i, &p));
+    assert!(r.is_ok());
+    assert_eq!(made(&i), 1);
+    // The recording was open after five errors: it saw `n + 0.5`.
+    let top = p.funcs.get(0).expect("the top level ran");
+    assert!(sites_of(top).iter().any(saw_float), "{:?}", sites_of(top));
+    let out = script_agrees_under_bodies(&format!("{S8}exhale n, z\n"), 0);
+    assert_eq!(out, "5 5.5\n");
+}
+
+#[test]
+fn the_step_budget_stops_a_recorded_run_at_the_same_step() {
+    let src = S5.replace("0..200", "0..20");
+    let (done, total) = walker_stop(&src, 0);
+    assert!(done.is_none());
+    let stop = |budget: u64, plan: Option<TestPlan>| {
+        let p = script_program(&src);
+        let mut i = interp();
+        i.set_max_steps(budget);
+        let r = match plan {
+            Some(plan) => recorded(plan, || run(&mut i, &p)),
+            None => run(&mut i, &p),
+        };
+        // A recording was made, not only asked for.
+        assert_eq!(made(&i) >= 1, plan.is_some());
+        assert_eq!(i.recordings.is_some(), plan.is_some());
+        (r.err(), i.steps())
+    };
+    let key = |d: Option<Diagnostic>| d.map(|d| (d.code, d.message, d.line, d.col));
+    let mut stopped = 0;
+    for budget in 1..=total + 1 {
+        let (w, w_steps) = walker_stop(&src, budget);
+        stopped += u64::from(w.is_some());
+        let want = (key(w), w_steps);
+        for (name, plan) in [
+            ("bare", None),
+            ("a recording of the whole run", Some(TestPlan::WHOLE)),
+            ("short recordings", Some(TestPlan::SHORT)),
+        ] {
+            let (d, steps) = stop(budget, plan);
+            assert_eq!((key(d), steps), want, "{name}, budget {budget}");
+        }
+    }
+    assert!(stopped > 0, "no budget stopped the run");
+}
+
+#[test]
+fn the_observer_leaves_hints_and_sites_as_the_run_left_them() {
+    let p = script_program(S1);
+    let r = recorded(TestPlan::WHOLE, || run(&mut interp(), &p));
+    assert!(r.is_ok());
+    let at = |proto: &Proto, op: Op| -> usize {
+        let pcs: Vec<usize> = proto
+            .code
+            .iter()
+            .flatten()
+            .filter(|d| d.op == op)
+            .map(|d| d.pc as usize)
+            .collect();
+        assert_eq!(pcs.len(), 1, "{op:?}");
+        pcs[0]
+    };
+    let get = p.funcs.get(func_named(&p, "get")).expect("get ran");
+    let field = at(get, Op::GETFIELD);
+    // The general path never writes the site, and keeps the place of `y`.
+    assert_eq!(get.sites[field].get(), 0);
+    assert_eq!(get.hints[field].get(), 1);
+    let top = p.funcs.get(0).expect("the top level ran");
+    let push = crate::stdlib::method_slot(&Value::List(Default::default()), "push")
+        .expect("a list has push");
+    assert_eq!(top.hints[at(top, Op::CALLM)].get(), push);
+}
+
+#[test]
+fn a_recording_reads_a_register_through_its_cell() {
+    let p = script_program(S9);
+    let r = recorded(TestPlan::WHOLE, || run(&mut interp(), &p));
+    assert!(r.is_ok());
+    let counter = p.funcs.get(func_named(&p, "counter")).expect("counter ran");
+    assert!(!counter.plain);
+    let adds = seen_at(counter, &[Op::ADD, Op::ADDK]);
+    assert_eq!(adds.len(), 1);
+    assert!(
+        matches!(adds[0], Seen::Operands { left, .. } if left == INT_FLOAT),
+        "{adds:?}"
+    );
 }

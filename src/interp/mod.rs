@@ -78,6 +78,8 @@ pub struct Interp {
     /// The bytecode VM's register vectors, kept between two runs of it
     /// (each callback from a builtin into a compiled function is one).
     pub(crate) vm_regs: Option<crate::vm::Regs>,
+    /// The run's recordings (decision 0003): `None` in a run that records nothing.
+    pub(crate) recordings: Option<Box<crate::vm::feedback::Recordings>>,
 }
 
 /// E701: `name` changes the world outside every burn block. The
@@ -139,6 +141,7 @@ impl Interp {
             recs: Vec::new(),
             script_path: None,
             vm_regs: None,
+            recordings: None,
         }
     }
 
