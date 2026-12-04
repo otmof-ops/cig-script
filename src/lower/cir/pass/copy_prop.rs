@@ -45,20 +45,31 @@ fn copy_prop_func(f: &mut Func, flag: &[bool]) {
     }
     // Resolve chains: a load of `a` replaced by a load of `b` which is
     // itself a copy of `c` (`stick a = b; stick c = a`) walks to `c`'s
-    // source. Capped to guard against a cycle the lowering should not
-    // produce.
-    let keys: Vec<ValueId> = rename.keys().copied().collect();
+    // source. Every chain is walked to its end: a walk that stops in
+    // the middle leaves a use on a load this pass then removes. Every
+    // key a walk passes is set to the end it reached, so a link is
+    // walked once however long the chains are. A chain has at most
+    // one link a key, so the bound is the number of keys, and it is
+    // only there for a cycle, which the lowering does not produce.
+    // The keys are taken in order: a map's own order is new for every
+    // map, and what a pass makes is a function of what it was given.
+    let mut keys: Vec<ValueId> = rename.keys().copied().collect();
+    keys.sort_unstable();
+    let links = keys.len();
+    let mut passed: Vec<ValueId> = Vec::new();
     for k in keys {
-        let mut cur = rename[&k];
-        let mut steps = 0;
-        while let Some(&nx) = rename.get(&cur) {
-            if nx == cur || steps > 1024 {
+        passed.clear();
+        let mut cur = k;
+        while let Some(&next) = rename.get(&cur) {
+            if next == cur || passed.len() > links {
                 break;
             }
-            cur = nx;
-            steps += 1;
+            passed.push(cur);
+            cur = next;
         }
-        rename.insert(k, cur);
+        for p in &passed {
+            rename.insert(*p, cur);
+        }
     }
     rewrite_block_uses(&mut f.body, &rename);
     let renamed: HashSet<ValueId> = rename.keys().copied().collect();

@@ -5,6 +5,22 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A long chain of copies lowers, and the same way in every process**
+  (#312). `copy-prop` turns a use of a `stick` that is a plain copy into
+  a use of what it was copied from, and resolves chains of copies to
+  their first value. It walked the keys of a hash map to do it and gave
+  a walk up after 1,024 links. In a function with a longer chain a walk
+  stopped in the middle, or did not, by the order the keys came in,
+  which is new for every process. Where it stopped, the IR no longer
+  verified, the lowering failed, the script ran on the tree-walker, and
+  the module cache kept that verdict for every later run.
+  - **The answer was never wrong;** the script lost the VM. Of six
+    processes given one function of 3,000 chained copies, one lowered
+    it and five did not.
+  - Every chain is now walked to its end, each link once, with the
+    keys taken in order. A chain of 1,024 links or fewer lowers to the
+    bytes it lowered to before.
+
 - **The loader holds mapped code to the code it read eight bytes at a
   time.** Before native code is made callable the loader compares the
   mapping with the bytes it checked. That was a slice's `==`, which is

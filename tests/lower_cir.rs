@@ -320,6 +320,39 @@ fn copy_prop_propagates_through_chains_and_leaves_mutables_alone() {
     assert!(text.contains("load $0:a!"), "mutable load kept: {text}");
 }
 
+/// A chain of copies of any length collapses to its first value, and
+/// the same way every time. The pass resolves chains by walking a map
+/// whose order is new for every map: a walk that gave up after a fixed
+/// number of links left, in some orders, a use of a load the pass then
+/// removed, and the IR no longer verified (V1).
+#[test]
+fn copy_prop_resolves_a_chain_of_any_length_the_same_every_time() {
+    const LINKS: usize = 3000;
+    let mut src = String::from("pull f(x) {\n  stick a0 = x\n");
+    for i in 1..=LINKS {
+        src.push_str(&format!("  stick a{i} = a{}\n", i - 1));
+    }
+    src.push_str(&format!("  snuff a{LINKS}\n}}\nexhale f(7)\n"));
+    let mut texts = Vec::new();
+    for round in 0..8 {
+        let mut m = lower_source(&src, "chain.cig").unwrap();
+        let before = print::print(&m).matches("load ").count();
+        run_passes(&mut m, &[&pass::CopyProp as &dyn Pass])
+            .unwrap_or_else(|e| panic!("round {round}: the IR verifies after the pass: {e:#?}"));
+        let text = print::print(&m);
+        assert_eq!(
+            before - text.matches("load ").count(),
+            LINKS + 1,
+            "round {round}: every load of a copy is removed, and no other"
+        );
+        texts.push(text);
+    }
+    assert!(
+        texts.iter().all(|t| *t == texts[0]),
+        "one text, whatever order the map was walked in"
+    );
+}
+
 /// Negative: a value `copy-prop` propagates must be visible where it
 /// lands. A broken twin that lifts a value out of an `if.then` into the
 /// enclosing block is caught by V1 (`%r used where it is not defined`).
