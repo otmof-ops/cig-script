@@ -19,6 +19,20 @@
 //! The mapping is never writable, never anonymous and never changed
 //! with `mprotect`: no page is ever both writable and executable. Only
 //! the code is mapped; the tables and the footer are read as data.
+//!
+//! **Code that lies in no file of its own.** A program's code is mapped
+//! from the file the program runs. Code kept anywhere else (an entry of
+//! the tin's native cache, a file that can be written after it was
+//! read) is not mapped from where it is kept. [`sealed`] makes a
+//! memory file, writes into it the bytes its caller read and checked,
+//! seals it against every change, and gives it out only once the
+//! seals have been read back from it; [`Mapped::map`] maps that file
+//! as it maps any other. What is new is that a file is made. What
+//! stands is the rest: the mapping is of a file, from its descriptor,
+//! never `MAP_ANONYMOUS`; it is read and execute from the start and
+//! never changed with `mprotect`; and the file is written once, through
+//! its descriptor, before it is sealed and before any of it is mapped,
+//! so no page of the code is ever mapped writable.
 
 use crate::format::{Arch, Tables, MAX_ARGS};
 use crate::Context;
@@ -263,7 +277,9 @@ pub enum MapError {
     /// This target has no loader: Linux on x86-64 and aarch64 have one.
     Unsupported,
     /// The system refused: the file's length could not be read, or
-    /// `mmap` failed (a file system mounted `noexec` gives `EPERM`).
+    /// `mmap` failed (a file system mounted `noexec` gives `EPERM`), or
+    /// [`sealed`] got no memory file, could not fill it, or found it
+    /// without its seals.
     Refused(std::io::Error),
     /// What [`Mapped::arm`] was given does not fit the mapping or this
     /// machine.
@@ -358,7 +374,9 @@ impl Mapped {
     /// file is not shortened. The image a process is running is such a
     /// file to exactly the extent the process's own code is: the system
     /// maps that code from the same file in the same way, and Linux
-    /// refuses to open a running executable for writing.
+    /// refuses to open a running executable for writing. A memory file
+    /// from [`sealed`] is such a file by its seals, for as long as it
+    /// exists.
     ///
     /// **The bytes are the code generator's.** `code` and `tables` are
     /// the code and the tables of one native section made by cig's code
@@ -437,6 +455,47 @@ impl Mapped {
             bodies,
         })
     }
+}
+
+/// A memory file that `bytes` were written to, sealed against every
+/// change: it cannot be written, grown or shortened, and the seals
+/// cannot be taken off. It has no name in any file system and is
+/// closed on `exec`.
+///
+/// It is for code that is kept where it could change after it was
+/// checked. The caller hands over the very bytes it checked, and
+/// [`Mapped::map`]`(&file, 0, bytes.len())` maps them from here: the
+/// kernel then refuses, for as long as the file exists, every write to
+/// it, every shared mapping that could write it, and every change of
+/// its length, through this descriptor or any other.
+///
+/// In order: the file is made (`memfd_create` with `MFD_CLOEXEC`,
+/// `MFD_ALLOW_SEALING` and `MFD_NOEXEC_SEAL`, and without the last on
+/// a kernel that answers `EINVAL` because it does not know it, before
+/// 6.3); `bytes` are written; the four seals are added (`F_SEAL_WRITE`,
+/// `F_SEAL_GROW`, `F_SEAL_SHRINK`, `F_SEAL_SEAL`); and the seals are
+/// read back. The file is given out only when all four are found on
+/// it. `MFD_NOEXEC_SEAL` says the file cannot be run as a program,
+/// which it never is; mapping it read and execute is not that, and is
+/// allowed.
+///
+/// **What the file holds is settled by [`Mapped::arm`], not here.**
+/// Between the file's making and its sealing another process of the
+/// same user can reach it through this process's descriptors and write
+/// to it. So the file is not read back here, and a caller does not
+/// take its contents on trust: it arms the mapping with the very bytes
+/// it checked. `arm` compares the mapping with those bytes, as it does
+/// for every file, and for this one the comparison is made after the
+/// seals, of bytes that can no longer change.
+///
+/// [`MapError::Unsupported`] on a target without a loader;
+/// [`MapError::Refused`] when the system gives no such file, the bytes
+/// cannot be written, or it will not seal it.
+///
+/// This is safe: it makes a file and returns it. Nothing is mapped and
+/// nothing can be run.
+pub fn sealed(bytes: &[u8]) -> Result<std::fs::File, MapError> {
+    sys::sealed(bytes)
 }
 
 /// What a call needs of an entry.
@@ -559,16 +618,17 @@ impl Code {
 ))]
 mod sys {
     //! Linux on x86-64 and aarch64: `mmap`, the comparison, the call,
-    //! `munmap`, and the two `extern "C"` glue functions between a body
-    //! and a [`super::Host`]. Every `unsafe` block of the crate but one
-    //! (the `value::agrees` helper) is here.
+    //! `munmap`, the sealed memory file, and the two `extern "C"` glue
+    //! functions between a body and a [`super::Host`]. Every `unsafe`
+    //! block of the crate but one (the `value::agrees` helper) is here.
 
     use super::MapError;
     use super::{Host, Stop};
     use crate::Context;
     use std::any::Any;
     use std::cell::RefCell;
-    use std::os::unix::io::AsRawFd;
+    use std::io::Write;
+    use std::os::unix::io::{AsRawFd, FromRawFd};
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
     /// An entry, in the target's C convention.
@@ -824,6 +884,80 @@ mod sys {
         }
     }
 
+    /// The seals a memory file holds before [`sealed`] gives it out: no
+    /// write and no writable shared mapping, no change of its length
+    /// either way, and no change of its seals.
+    pub(super) const SEALS: libc::c_int =
+        libc::F_SEAL_SEAL | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_WRITE;
+
+    /// The memory file's name. It names no file anywhere: it is what
+    /// `/proc/<pid>/maps` shows beside the mapping.
+    const NAME: &core::ffi::CStr = c"cig-native";
+
+    /// [`super::sealed`].
+    pub(super) fn sealed(bytes: &[u8]) -> Result<std::fs::File, MapError> {
+        sealed_as(bytes, libc::MFD_NOEXEC_SEAL, SEALS)
+    }
+
+    /// [`super::sealed`], with what it asks for as arguments: `first`
+    /// is the flag asked for beside the two every memory file here is
+    /// made with, and left out when the kernel answers `EINVAL`; `add`
+    /// is the seals added. Whatever is asked, a file is given out only
+    /// when it holds all of [`SEALS`]. The tests call it with a flag no
+    /// kernel knows and with a seal too few; nothing else calls it but
+    /// [`sealed`].
+    pub(super) fn sealed_as(
+        bytes: &[u8],
+        first: libc::c_uint,
+        add: libc::c_int,
+    ) -> Result<std::fs::File, MapError> {
+        let refused = || MapError::Refused(std::io::Error::last_os_error());
+        let flags = libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING;
+        // SAFETY: a foreign call that reads `NAME`, a C string that
+        // lives as long as the program, and takes flags by value. It
+        // touches no memory of this process, and returns a new
+        // descriptor or -1, tested before it is used.
+        let mut fd = unsafe { libc::memfd_create(NAME.as_ptr(), flags | first) };
+        if fd == -1 {
+            let e = std::io::Error::last_os_error();
+            // A kernel that does not know a flag says `EINVAL`. Any
+            // other answer is a refusal, and stands.
+            if e.raw_os_error() != Some(libc::EINVAL) {
+                return Err(MapError::Refused(e));
+            }
+            // SAFETY: as the call above, without `first`.
+            fd = unsafe { libc::memfd_create(NAME.as_ptr(), flags) };
+            if fd == -1 {
+                return Err(refused());
+            }
+        }
+        // SAFETY: `fd` is the descriptor `memfd_create` just returned,
+        // tested not to be -1, and nothing else owns it or knows its
+        // number: from here `file` does, and closes it.
+        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+        // Before the seals: once sealed, the file takes no write.
+        file.write_all(bytes).map_err(MapError::Refused)?;
+        // SAFETY: a foreign call on a descriptor `file` owns and keeps
+        // open for the length of the call, with two integers. It
+        // changes the file's seals and no memory.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, add) } == -1 {
+            return Err(refused());
+        }
+        // SAFETY: as the call above; `F_GET_SEALS` takes no argument
+        // and changes nothing.
+        let held = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GET_SEALS) };
+        if held == -1 {
+            return Err(refused());
+        }
+        // The file leaves here only with every seal read back from it.
+        if held & SEALS != SEALS {
+            return Err(MapError::Refused(std::io::Error::other(
+                "the memory file does not hold its seals",
+            )));
+        }
+        Ok(file)
+    }
+
     /// A mapping: `len` bytes at `ptr`, read and execute, until it is
     /// dropped.
     pub(super) struct Inner {
@@ -976,6 +1110,11 @@ mod sys {
     use crate::Context;
     use std::any::Any;
 
+    /// There is no memory file to seal where nothing could map it.
+    pub(super) fn sealed(_bytes: &[u8]) -> Result<std::fs::File, MapError> {
+        Err(MapError::Unsupported)
+    }
+
     /// No value of it exists: `map` never makes one.
     pub(super) enum Inner {}
 
@@ -1082,4 +1221,4 @@ mod sys {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

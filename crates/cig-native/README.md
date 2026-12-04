@@ -22,6 +22,14 @@ The compiler writes a section with this crate and the runtime reads it
 with this crate, so the two cannot disagree about a byte. It depends on
 `libc`, on the targets that have a loader, and on nothing else.
 
+A script that is not built into a program can have native code too:
+`cig cherry warm` keeps the bodies of its planned loops in the tin, one
+signed entry for each bytecode module, and a later `cig run` loads
+them. This crate holds that entry's layout ([below](#an-entry-of-the-tins-native-cache))
+and the sealed memory file its code is mapped from
+([the loader](#the-loader-and-who-answers-for-what)). The keys and the
+MACs are `cig`'s.
+
 ## The layout (version 2)
 
 A section's body, every integer little-endian:
@@ -112,6 +120,76 @@ back equal; what `parse` takes, `to_bytes` writes back as the same
 bytes. A body is hostile data to the reader: it never panics, never
 reads out of bounds and allocates nothing the body's own length does not
 bound.
+
+## An entry of the tin's native cache
+
+One file for each bytecode module (`src/cache.rs`): a header, one row
+for each body, and then a section of bodies exactly as
+`Section::to_bytes` wrote it. Every integer is little-endian. The
+section inside keeps its own magic, version and interface: this is
+another format around it, with its own magic and its own number.
+
+| offset | size | field |
+|---:|---:|---|
+| 0 | 8 | magic, ASCII `CIGNCAC1` |
+| 8 | 4 | format: `1` |
+| 12 | 4 | `interface`: the code's interface version |
+| 16 | 4 | `arch`: `1` x86-64, `2` aarch64 |
+| 20 | 4 | `rows`: how many bodies, from 1 to 65,536 |
+| 24 | 4 | `bytecode`: the version of the bytecode format the module is in |
+| 28 | 4 | `lower_version`: the lowering's version |
+| 32 | 4 | `lower_level`: the lowering's level |
+| 36 | 4 | `section`: the format version of the section inside |
+| 40 | 32 | `module`: the BLAKE3 in the bytecode module's header |
+| 72 | 32 | `name`: the entry's own name in the cache |
+| 104 | 8 | `section_len`: at most 64 MiB |
+| 112 | 32 | `built_for`: the version of cig the code was made for |
+| 144 | 64 | `generator`: what made the code |
+| 208 | 32 | `mac`: the header's MAC |
+| 240 | 48 x `rows` | a row a body |
+| 240 + 48 x `rows` | `section_len` | the section |
+
+**A row:**
+
+| offset | size | field |
+|---:|---:|---|
+| 0 | 4 | `func`: the function's index in the module |
+| 4 | 4 | `offset`: where the body's code starts in the section's code |
+| 8 | 4 | `len`: how long it is |
+| 12 | 4 | zero |
+| 16 | 32 | `mac`: the body's MAC |
+
+`built_for` and `generator` are UTF-8 text of at least one byte, with
+no control character (U+0000 to U+001F, U+007F to U+009F), padded with
+zeros to their field. A text that does not fit is refused, never cut.
+
+The rows are the section's bodies end to end (`cache::extents`): in
+function order, the first at the code's first byte, each running to
+the next one's offset and the last to the end of the code. So they
+cover the code with no gap and no overlap, and each body's bytes can
+be checked by themselves.
+
+**What the MACs cover is the layout's; the key is not here.** A row's
+MAC covers the entry's name, the row's first twelve bytes
+(`cache::row_cover`) and that body's code. The header's MAC covers the
+header's first 208 bytes, every row, and the part of the section that
+is not code (`cache::tables_part`). So every byte of the file is under
+a MAC. `cig` computes and checks them with a key of its own.
+
+**There is one encoding of an entry,** as of a section: `Entry::parse`
+of what `Entry::to_bytes` wrote gives the entry back, and `to_bytes`
+of what `parse` took gives the same bytes. An entry is hostile data to
+the reader: it never panics, never reads out of bounds, and allocates
+nothing the entry's own length does not bound; a count past its cap is
+refused from the header alone. `parse` refuses a wrong magic or
+format, a length that does not add up to the bytes, a reserved byte
+that is not zero, a text that is not text, a section `Tables::parse`
+refuses, a header that names another machine, module, interface or
+section version than its section, and rows that are not its section's
+bodies. What it cannot check is what needs the key, and what only a
+reader knows: its own versions (`cache::Versions::differs` names the
+first that is not the reader's) and the name it looked the entry up
+by.
 
 ## The context, the entry convention and the body signature
 
@@ -288,21 +366,74 @@ section of its own executable, whose sha256 its section table gives and
 whose footer names the module it was compiled from. Whoever can write
 that file can already replace the runtime in it.
 
-Every `unsafe` block is in `src/loader.rs`: the `mmap`, the comparison
-with what was read, the call and the `munmap`.
+**Code that lies in no file of its own: `loader::sealed`.** An entry of
+the tin's native cache is a file that can be written after it was
+read, so its code is not mapped from it. `sealed(bytes)` is safe. It
+makes a memory file (`memfd_create`, closed on `exec`, with no name in
+any file system), writes into it the bytes its caller read and
+checked, adds four seals (`F_SEAL_WRITE`, `F_SEAL_GROW`,
+`F_SEAL_SHRINK`, `F_SEAL_SEAL`), reads the seals back, and gives the
+file out only when all four are on it. From then on the kernel refuses
+every write to the file, every shared mapping that could write it and
+every change of its length, through any descriptor, and no seal comes
+off. `Mapped::map(&file, 0, len)` maps it as it maps any file, and
+`arm`'s comparison, made after the seals, is of bytes that can no
+longer change.
+
+What is new with it is that a file is made. What stands:
+
+- The mapping is of a file, from its descriptor: never `MAP_ANONYMOUS`.
+- It is read and execute from the start, and never changed with
+  `mprotect`.
+- No page of the code is ever mapped writable. The memory file is
+  written once, through its descriptor, before it is sealed and before
+  any of it is mapped.
+
+The file is asked for with `MFD_NOEXEC_SEAL`, so it cannot be run as a
+program and that cannot be changed; mapping it read and execute is not
+running it, and is allowed. A kernel that does not know the flag
+(before 6.3) answers `EINVAL` and is asked again without it.
+
+Every `unsafe` block is in `src/loader.rs` but one. There: the `mmap`,
+the comparison with what was read, the call of an entry and of a body,
+the glue between a body and the runtime's helpers, the `munmap`, and
+the memory file's (`memfd_create`, taking its descriptor into a
+`File`, and the two `fcntl` calls that add the seals and read them
+back). The one outside is in `src/value.rs`: `value::agrees` reads the
+tag and payload bytes of four values to hold a runtime's value type to
+the crate's constants. The crate denies `unsafe` everywhere else, and
+`format`, `cache` and the tests' fixture forbid it.
 
 **Targets.** Linux on x86-64 and aarch64. On every other target the
-crate compiles, the format and the context are whole, and `Mapped::map`
-returns `MapError::Unsupported`.
+crate compiles, the formats and the context are whole, and
+`Mapped::map` and `loader::sealed` return `MapError::Unsupported`.
 
 **When the system refuses.** A `noexec` mount or a policy that reports
 an error gives `MapError::Refused`, and a program runs its bytecode. A
-seccomp filter that kills a process for mapping executable memory kills
-it here too: nothing can fall back from that.
+system that gives no memory file, or will not seal one, gives
+`MapError::Refused` from `sealed`, and a run goes on with its bytecode
+the same way. A seccomp filter that kills a process for mapping
+executable memory kills it here too: nothing can fall back from that.
+
+The sealed memory file was measured on Linux 7.0, x86-64, with
+`vm.memfd_noexec` at 0: it took its seals, mapped read and execute, and
+refused every later change. The kernel's documentation says settings 1
+and 2 allow a memory file made with `MFD_NOEXEC_SEAL`; they have not
+been measured.
 
 ## Tests
 
-`cargo test -p cig-native` pins the layout byte for byte against the
-tables above, holds the writer and the reader to every rule, changes
-valid bodies at random, and on Linux runs real machine code through the
-loader. `fuzz/` holds a `cargo fuzz` target for the reader.
+`cargo test -p cig-native` pins both layouts byte for byte against the
+tables above, holds each writer and reader to every rule, changes
+valid bodies and entries at random, and on Linux runs real machine code
+through the loader. For an entry it tries every other value of every
+byte of the header and rows, every prefix, and counts past their caps.
+For the sealed memory file it tries every change of one (a write, a
+write through a second handle, a punched hole, a shared writable
+mapping, a longer and a shorter length, another seal) and holds each
+to being refused. `fuzz/` holds a `cargo fuzz` target for the
+section's reader.
+
+`fixture::stopping_section` (hidden from the documentation) is a
+section for tests that have no compiler: bodies that each return
+`Stop::At(0)` at once, which is a correct body for any function.
