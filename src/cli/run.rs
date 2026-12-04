@@ -565,12 +565,15 @@ struct Attached {
     /// The bodies in the tables of the entry that was offered: 0 for an
     /// entry whose head did not pass its checks, which was not offered.
     bodies: usize,
+    /// The typed entries' rows in those tables: 0 likewise.
+    entries: usize,
 }
 
 impl Drop for Attached {
     fn drop(&mut self) {
-        let worked = native_worked_line(self.module.native_worked());
-        note_attached(&stats_line(self.bodies, worked));
+        let held = self.module.native_worked();
+        let (worked, unit) = (native_worked_line(held), unit_word(held));
+        note_attached(&stats_line(self.bodies, worked, self.entries, unit));
     }
 }
 
@@ -593,17 +596,36 @@ fn native_worked_line(held: Option<crate::vm::Worked>) -> (bool, usize, u64, usi
     }
 }
 
+/// What the line says of the entries' unit, from what the program holds
+/// when the run has ended: `yes` when a call found a typed entry for the
+/// types of its arguments, with room on the stack to run it, and the
+/// unit was loaded for it; `refused` when such a call came and the unit
+/// did not load; `no` when no call got that far, and with no native code
+/// held. It is read from where the unit is kept: nothing is counted at a
+/// call.
+fn unit_word(held: Option<crate::vm::Worked>) -> &'static str {
+    match held.map(|worked| worked.unit) {
+        Some(crate::vm::Unit::Loaded) => "yes",
+        Some(crate::vm::Unit::Refused) => "refused",
+        Some(crate::vm::Unit::NotAsked) | None => "no",
+    }
+}
+
 /// The line a run that found an entry leaves: the bodies in the tables
-/// that were offered, and what [`native_worked_line`] gives. `refused`
-/// is 0 in every run where nothing is wrong: a warmed run is told from
-/// one that fell back by `steps` above 0, `entered` at least 1 and
+/// that were offered, what [`native_worked_line`] gives, the typed
+/// entries' rows in those tables, and what came of their unit
+/// ([`unit_word`]). `refused` is 0 and `unit` is never `refused` in a
+/// run where nothing is wrong: a warmed run is told from one that fell
+/// back by `steps` above 0 and `entered` at least 1, or `unit=yes`, with
 /// `refused=0`.
 fn stats_line(
     bodies: usize,
     (loaded, entered, steps, refused): (bool, usize, u64, usize),
+    entries: usize,
+    unit: &str,
 ) -> String {
     format!(
-        "attached={bodies} loaded={} entered={entered} steps={steps} refused={refused}\n",
+        "attached={bodies} loaded={} entered={entered} steps={steps} refused={refused} entries={entries} unit={unit}\n",
         if loaded { "yes" } else { "no" }
     )
 }
@@ -645,14 +667,24 @@ fn note_attached(line: &str) {
 /// module exactly as it was opened, so that run is the run of a script
 /// with no entry. One that passes is offered through the door a stage `c`
 /// program's section takes (`load_bytecode`): the tables are taken when
-/// the run's first frame asks for native code, and each body's code is
-/// read, checked, sealed and mapped the first time a frame of its
-/// function is on top, so a function the run never enters costs no read
-/// of its code. Under `CIG_VALIDATE=1` every body is loaded here, and the
-/// entry is taken whole or not at all. Whatever stops a load, the run
-/// goes on with its bytecode and says nothing: a body that does not load
-/// leaves its function on the bytecode and the others as they are, and an
-/// entry never stops a start, as a stage `c` program's section can.
+/// the run first asks for native code, and each body's code is read,
+/// checked, sealed and mapped the first time a frame of its function is
+/// on top, so a function the run never enters costs no read of its code.
+/// The typed entries' code is one unit, loaded the same way the first
+/// time a call finds a typed entry for the types of its arguments: a run
+/// that makes no such call never reads it. Under `CIG_VALIDATE=1` the
+/// unit and every body are loaded here, and the entry is taken whole or
+/// not at all. Whatever stops a load, the run goes on with its bytecode
+/// and says nothing: a body that does not load leaves its function on the
+/// bytecode and the others as they are, a unit that does not load leaves
+/// every function with a typed entry on its bytecode and the bodies as
+/// they are, and an entry never stops a start, as a stage `c` program's
+/// section can.
+///
+/// Only the run's own machine calls a typed entry of the cache. A
+/// function a builtin calls back (`xs.map(f)`, a sort's key) runs on a
+/// machine of its own until it returns: it enters bodies there, and a
+/// typed function it calls runs its bytecode.
 ///
 /// A run `CIG_INTERNAL_FEEDBACK` records attaches nothing, as one `cig
 /// __feedback` records looks for nothing (the caller's part): a recording
@@ -670,20 +702,21 @@ fn attach_native(
     if !crate::program::native_by_env() || crate::vm::feedback::steps_from_env().is_some() {
         return None;
     }
-    let bodies = match found.head() {
+    let (bodies, entries) = match found.head() {
         Some(head) => {
-            let bodies = head.bodies();
+            let held = (head.bodies(), head.entries());
             module.offer_native(crate::native::Source::cached(head));
             if crate::program::validate_by_env() {
                 let _ = module.load_native();
             }
-            bodies
+            held
         }
-        None => 0,
+        None => (0, 0),
     };
     Some(Attached {
         module: std::rc::Rc::clone(module),
         bodies,
+        entries,
     })
 }
 
@@ -2402,34 +2435,75 @@ mod engine_tests {
                 entered,
                 steps,
                 refused,
+                ..crate::vm::Worked::default()
             })
         };
         assert_eq!(native_worked_line(worked(0, 0, 0)), (true, 0, 0, 0));
         assert_eq!(native_worked_line(worked(2, 77, 0)), (true, 2, 77, 0));
     }
 
-    /// The line has five fields, the last of them the functions whose
-    /// body was asked for and not used: read from the program's
-    /// `Worked`, and three zeros after `loaded=no` with none.
+    /// The line's first five fields, the last of them the functions
+    /// whose body was asked for and not used: read from the program's
+    /// `Worked`, and three zeros after `loaded=no` with none. The two
+    /// that follow are of the typed entries.
     #[test]
     fn the_stats_line_has_five_fields_and_says_what_was_refused() {
         let worked = crate::vm::Worked {
             entered: 2,
             steps: 77,
             refused: 1,
+            ..crate::vm::Worked::default()
         };
         assert_eq!(native_worked_line(Some(worked)), (true, 2, 77, 1));
         assert_eq!(
-            stats_line(3, native_worked_line(Some(worked))),
-            "attached=3 loaded=yes entered=2 steps=77 refused=1\n"
+            stats_line(3, native_worked_line(Some(worked)), 0, "no"),
+            "attached=3 loaded=yes entered=2 steps=77 refused=1 entries=0 unit=no\n"
         );
         assert_eq!(
-            stats_line(3, native_worked_line(None)),
-            "attached=3 loaded=no entered=0 steps=0 refused=0\n"
+            stats_line(3, native_worked_line(None), 0, "no"),
+            "attached=3 loaded=no entered=0 steps=0 refused=0 entries=0 unit=no\n"
         );
         assert_eq!(
-            stats_line(0, native_worked_line(None)),
-            "attached=0 loaded=no entered=0 steps=0 refused=0\n"
+            stats_line(0, native_worked_line(None), 0, "no"),
+            "attached=0 loaded=no entered=0 steps=0 refused=0 entries=0 unit=no\n"
+        );
+    }
+
+    /// The line ends with the typed entries' rows in the tables that
+    /// were offered and what came of their unit: `yes` when it was
+    /// loaded for a call, `refused` when a call asked and it did not
+    /// load, `no` when no call asked and when the program holds no
+    /// native code. The rows are the offer's, whatever the run did.
+    #[test]
+    fn the_stats_line_says_the_entries_and_what_came_of_their_unit() {
+        use crate::vm::{Unit, Worked};
+        let held = |unit| {
+            Some(Worked {
+                entries: 2,
+                unit,
+                ..Worked::default()
+            })
+        };
+        assert_eq!(unit_word(None), "no");
+        assert_eq!(unit_word(held(Unit::NotAsked)), "no");
+        assert_eq!(unit_word(held(Unit::Loaded)), "yes");
+        assert_eq!(unit_word(held(Unit::Refused)), "refused");
+        let line = |held| stats_line(1, native_worked_line(held), 2, unit_word(held));
+        assert_eq!(
+            line(held(Unit::Loaded)),
+            "attached=1 loaded=yes entered=0 steps=0 refused=0 entries=2 unit=yes\n"
+        );
+        assert_eq!(
+            line(held(Unit::Refused)),
+            "attached=1 loaded=yes entered=0 steps=0 refused=0 entries=2 unit=refused\n"
+        );
+        assert_eq!(
+            line(held(Unit::NotAsked)),
+            "attached=1 loaded=yes entered=0 steps=0 refused=0 entries=2 unit=no\n"
+        );
+        assert_eq!(
+            line(None),
+            "attached=1 loaded=no entered=0 steps=0 refused=0 entries=2 unit=no\n"
         );
     }
 
@@ -2442,7 +2516,7 @@ mod engine_tests {
         let old = std::env::var_os(NATIVE_STATS_ENV);
         let tmp = tempfile::tempdir().expect("tempdir");
         let stats = tmp.path().join("native-stats.txt");
-        let line = stats_line(3, (true, 2, 77, 0));
+        let line = stats_line(3, (true, 2, 77, 0), 0, "no");
         std::env::remove_var(NATIVE_STATS_ENV);
         note_attached(&line);
         std::env::set_var(NATIVE_STATS_ENV, "");
@@ -2450,7 +2524,7 @@ mod engine_tests {
         assert!(!stats.exists());
         std::env::set_var(NATIVE_STATS_ENV, &stats);
         note_attached(&line);
-        note_attached(&stats_line(0, (false, 0, 0, 0)));
+        note_attached(&stats_line(0, (false, 0, 0, 0), 0, "no"));
         let written = std::fs::read_to_string(&stats).expect("the line");
         match old {
             Some(v) => std::env::set_var(NATIVE_STATS_ENV, v),
@@ -2458,7 +2532,7 @@ mod engine_tests {
         }
         assert_eq!(
             written,
-            "attached=3 loaded=yes entered=2 steps=77 refused=0\nattached=0 loaded=no entered=0 steps=0 refused=0\n"
+            "attached=3 loaded=yes entered=2 steps=77 refused=0 entries=0 unit=no\nattached=0 loaded=no entered=0 steps=0 refused=0 entries=0 unit=no\n"
         );
     }
 

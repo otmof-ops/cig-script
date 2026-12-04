@@ -104,7 +104,7 @@ mod native;
 mod tests;
 
 use native::{has_body_room, BodyEntry, Has};
-pub use native::{stack_starts_here, Native, Worked};
+pub use native::{stack_starts_here, Native, Unit, Worked};
 
 use cig_native::{Context as NativeCtx, Host, Stop as NativeStop};
 
@@ -261,7 +261,8 @@ pub struct Program {
     /// the first time a call could use it: `Some(None)` once it is
     /// known there is none this run can use. A script's is its entry's
     /// tables, with each body's code loaded at its function's first
-    /// frame ([`Native::lazy`]).
+    /// frame and the typed entries' code at the first call that could
+    /// use one ([`Native::lazy`]).
     native: OnceCell<Option<Native>>,
     /// Where that code lies, until it is loaded.
     native_source: std::cell::Cell<Option<crate::native::Source>>,
@@ -269,6 +270,9 @@ pub struct Program {
     /// one when a frame comes on top. `false` keeps a program without
     /// bodies from loading its section before a call needs it.
     has_bodies: std::cell::Cell<bool>,
+    /// The native code that was offered is an entry of the native
+    /// cache: the run's own machine is [`Late`].
+    late: std::cell::Cell<bool>,
 }
 
 /// The loaded functions, by pre-order index.
@@ -553,6 +557,7 @@ fn load_as(v: Verified<'_>, hash: Option<[u8; 32]>) -> Result<Rc<Program>, Diagn
         native: OnceCell::new(),
         native_source: std::cell::Cell::new(None),
         has_bodies: std::cell::Cell::new(false),
+        late: std::cell::Cell::new(false),
     }))
 }
 
@@ -593,28 +598,35 @@ pub fn open(bytes: Vec<u8>) -> Result<Rc<Program>, Diagnostic> {
         native: OnceCell::new(),
         native_source: std::cell::Cell::new(None),
         has_bodies: std::cell::Cell::new(false),
+        late: std::cell::Cell::new(false),
     });
     program.ready(0, Span::default())?;
     Ok(program)
 }
 
 impl Program {
-    /// Give a stage `c` program's module where its native code lies. The
-    /// code is loaded the first time the run calls one of the script's
+    /// Give a module where its native code lies: a stage `c` program's
+    /// section, or a script's entry of the native cache. The code is
+    /// loaded the first time the run calls one of the script's
     /// functions; a run that calls none never reads it.
+    ///
+    /// An entry of the cache makes the run's own machine [`Late`], the
+    /// one machine that calls an entry's typed entries.
     pub fn offer_native(&self, source: crate::native::Source) {
         // One read of the section's footer: a program with no body
         // loads its native code at its first call, as before, and one
         // with a body before its first frame runs.
         self.has_bodies.set(source.bodies() > 0);
+        self.late.set(source.is_cached());
         self.native_source.set(Some(source));
         self.stamp();
     }
 
     /// What the program's native code did, read when a run has ended
     /// ([`Native::worked`]): the functions whose body is held, the steps
-    /// the bodies counted, and the functions whose body was asked for
-    /// and is not used. `None` with no native code loaded: none was
+    /// the bodies counted, the functions whose body was asked for and
+    /// is not used, the typed entries' rows, and what came of the unit
+    /// of an entry's. `None` with no native code loaded: none was
     /// offered, it was never asked for, or it could not be loaded. For
     /// an entry of the native cache, loaded says that the program holds
     /// the entry's tables, not that any code was mapped.
@@ -658,12 +670,14 @@ impl Program {
     /// section is damaged; a section this machine cannot load is not an
     /// error, and the program runs its bytecode.
     ///
-    /// For an entry of the native cache this loads every body, which an
-    /// ordinary run does a function at a time, and takes the entry whole
-    /// or not at all: one body that does not load is `Err` with the
-    /// loader's reason and of the loader's kind, a refusal by the system
-    /// included ([`crate::native::Unused::Refused`]), and the program
-    /// then holds no native code.
+    /// For an entry of the native cache this loads the entries' unit and
+    /// every body, which an ordinary run does at the first call that
+    /// could use a typed entry and a function at a time, and takes the
+    /// entry whole or not at all: a unit or a body that does not load is
+    /// `Err` with the loader's reason and of the loader's kind, a
+    /// refusal by the system included
+    /// ([`crate::native::Unused::Refused`]), and the program then holds
+    /// no native code.
     pub fn load_native(&self) -> Result<(), crate::native::Unused> {
         let loaded = self.native_from_source();
         let damaged = match &loaded {
@@ -700,10 +714,14 @@ impl Program {
 
     /// Every body of `native` can be entered: its function loads, each
     /// of its resume points starts an instruction of it, and, for an
-    /// entry of the native cache, its code loads. What a run finds out
+    /// entry of the native cache, its code loads; and before the bodies,
+    /// that entry's unit of typed entries loads. What a run finds out
     /// one function at a time (a body that cannot be entered is not
     /// used), `CIG_VALIDATE=1` finds out before anything runs.
     fn check_bodies(&self, native: &Native) -> Result<(), crate::native::Unused> {
+        // The entries' unit first, as it is first in the code: an entry
+        // of the cache whose unit does not load is not used.
+        native.check_unit()?;
         for func in native.with_bodies() {
             let damaged = |what: String| crate::native::Unused::Damaged(what);
             self.ready(func, Span::default()).map_err(|d| {
@@ -824,6 +842,24 @@ impl Program {
     }
 }
 
+/// A body's host: its state and its own methods, written once and made
+/// for each machine that enters bodies: [`BodyHost`] on [`Bodied`], and
+/// `LateHost` on [`Late`] (at the end of this file).
+///
+/// A macro, and not a parameter of the host's type. With the host and
+/// its machine's functions generic over the machine, the release build
+/// of [`Bodied`]'s host came out as other machine code than it does
+/// written for `Bodied` alone, and through what it shares with them
+/// (a value's drop) so did the loop of the machine without bodies:
+/// measured, function by function. Made twice from one text, `Bodied`'s
+/// copy is the code it was, and the copy for `Late` is beside it.
+///
+/// The text stands where it stood and as it was formatted, so what it
+/// expands to for `Bodied` is token for token what was written there
+/// before: hence no reformatting inside.
+#[rustfmt::skip]
+macro_rules! body_host {
+    ($Host:ident, $Tier:ident) => {
 /// The runtime side of the helpers [`cig_native::Helpers`] (Interface
 /// 2.3): the VM gives a body one of these, borrowing the machine, and
 /// the body calls `run` and `list` through it.
@@ -844,8 +880,8 @@ impl Program {
 /// src)` is `mov` and `clear(ctx, reg)` sets a register to null, both
 /// for registers that carry no cell: where native code would have to
 /// share or free a value that owns memory, which is the runtime's.
-struct BodyHost<'a, 'i, 'p> {
-    m: &'a mut Machine<'i, Bodied>,
+struct $Host<'a, 'i, 'p> {
+    m: &'a mut Machine<'i, $Tier>,
     program: &'p Rc<Program>,
     proto: &'p Proto,
     base: usize,
@@ -868,7 +904,7 @@ struct BodyHost<'a, 'i, 'p> {
     quick_raised: bool,
 }
 
-impl BodyHost<'_, '_, '_> {
+impl $Host<'_, '_, '_> {
     /// Count what the body took from the budget since the host last
     /// gave it, and set the frame's loop nesting from `ctx.nest`. The
     /// "last given" mark is then moved to the current `ctx.steps_left`,
@@ -982,7 +1018,7 @@ impl BodyHost<'_, '_, '_> {
     }
 }
 
-impl BodyHost<'_, '_, '_> {
+impl $Host<'_, '_, '_> {
     /// Register `r` of the body's frame, to write.
     #[inline(always)]
     fn slot(&mut self, r: u8) -> Option<&mut Value> {
@@ -1173,6 +1209,10 @@ impl BodyHost<'_, '_, '_> {
         }
     }
 }
+    };
+}
+
+body_host!(BodyHost, Bodied);
 
 /// `*slot = value.clone()`, with each kind's copy written straight into
 /// the slot: its tag and its payload, and for a value that owns memory
@@ -1200,7 +1240,12 @@ fn copy_into(slot: &mut Value, value: &Value) {
     }
 }
 
-impl Host for BodyHost<'_, '_, '_> {
+/// A body's host as the loader calls it ([`Host`]): made for each
+/// machine that enters bodies, as [`body_host`] is, and for its reason.
+#[rustfmt::skip]
+macro_rules! body_host_helpers {
+    ($Host:ident) => {
+impl Host for $Host<'_, '_, '_> {
     fn run(&mut self, ctx: &mut NativeCtx, from: u32, to: u32) -> NativeStop {
         // 2.3: count what the body took, and sync the frame's nesting.
         self.absorb_ctx(ctx);
@@ -1525,6 +1570,10 @@ impl Host for BodyHost<'_, '_, '_> {
         }
     }
 }
+    };
+}
+
+body_host_helpers!(BodyHost);
 
 /// Whether [`Host::quick`] may run an instruction of this kind: one the
 /// fast path runs that goes on at the next instruction and nowhere
@@ -1795,6 +1844,11 @@ pub(crate) fn run_function(
     if feedback::live(interp) {
         return run_frame_recorded(interp, program, index, args);
     }
+    // Once a run: a script whose native code is an entry of the native
+    // cache runs on the machine that loads an entry's code.
+    if program.late.get() {
+        return run_frame_on::<Late>(interp, program, index, Rc::from(Vec::new()), args, true);
+    }
     run_frame(interp, program, index, Rc::from(Vec::new()), args, true)
 }
 
@@ -1846,7 +1900,7 @@ fn run_frame(
     }
 }
 
-/// [`run_frame`] on one of the two machines. Never inlined: each
+/// [`run_frame`] on one of the machines. Never inlined: each
 /// machine's loop is a function of its own, so nothing that changes on
 /// the machine with bodies moves a line of the code a program without
 /// them runs.
@@ -2091,13 +2145,23 @@ enum Pending {
     Raise(Diagnostic),
 }
 
-/// Which of the VM's two machines this is. The machine and every
+/// Which of the VM's three machines this is. The machine and every
 /// function of it are compiled once for each, from one source: a
 /// program without bodies runs the one that has no word of them in it,
-/// which is the machine it always ran on.
+/// which is the machine it always ran on; a compiled program with
+/// bodies runs the second; and a script whose native code is an entry
+/// of the native cache runs the third ([`Late`]), so that what loading
+/// an entry's code late takes is in no function the other two run.
 trait Tier: Sized {
     /// The machine's loop looks for a body when a frame comes on top.
     const BODIED: bool;
+    /// The machine of a script whose native code is an entry of the
+    /// native cache: it calls a typed entry in the entries' unit, loaded
+    /// at the first call that could use one
+    /// ([`Machine::call_native`]), and enters a body in the body's own
+    /// code ([`Machine::enter_body_at`]). Where this is `false` neither
+    /// is compiled in.
+    const LATE: bool;
     /// The fast loop from `pc` in a function with a body: as
     /// [`Machine::run_fast`], and it stops before a resume point of the
     /// body as well. Only a bodied machine is ever asked.
@@ -2129,6 +2193,7 @@ struct Bodied;
 
 impl Tier for Plain {
     const BODIED: bool = false;
+    const LATE: bool = false;
 
     fn fast_to_resume(
         _: &mut Machine<'_, Self>,
@@ -2157,6 +2222,7 @@ impl Tier for Plain {
 
 impl Tier for Bodied {
     const BODIED: bool = true;
+    const LATE: bool = false;
 
     fn fast_to_resume(
         m: &mut Machine<'_, Self>,
@@ -2290,7 +2356,18 @@ impl Machine<'_, Bodied> {
             }
         }
     }
+}
 
+/// What a machine that enters bodies has and the other does not: made
+/// for [`Bodied`] here and for [`Late`] at the end of this file, from
+/// one text, as [`body_host`] is and for its reason. `$enter` is how the
+/// machine enters a body's code: [`Native::enter_body`] for a compiled
+/// program's, [`Native::enter_late`] for a body of an entry of the
+/// native cache.
+#[rustfmt::skip]
+macro_rules! bodied_machine {
+    ($Tier:ident, $Host:ident, $enter:ident) => {
+impl Machine<'_, $Tier> {
     /// [`Machine::run_fast`] for a function with a body: the instruction
     /// at `pc` always runs (when the fast path runs it), from the
     /// function's own code, and every one after it is read from
@@ -2545,7 +2622,7 @@ impl Machine<'_, Bodied> {
         })?;
         // The host borrows this machine exclusively for the body's run.
         let (stop, raised, last_given, quick_raised) = {
-            let mut host = BodyHost {
+            let mut host = $Host {
                 m: self,
                 program,
                 proto,
@@ -2557,7 +2634,7 @@ impl Machine<'_, Bodied> {
                 raised: None,
                 quick_raised: false,
             };
-            let stop = native.enter_body(body, at, &mut ctx, &mut host);
+            let stop = native.$enter(body, at, &mut ctx, &mut host);
             (stop, host.raised, host.last_given, host.quick_raised)
         };
         // Count the steps the body took since the host last gave it a
@@ -2620,6 +2697,10 @@ impl Machine<'_, Bodied> {
         }
     }
 }
+    };
+}
+
+bodied_machine!(Bodied, BodyHost, enter_body);
 
 impl<T: Tier> Machine<'_, T> {
     /// Make the register stack `len` long when it is shorter. It is never
@@ -4216,6 +4297,10 @@ impl<T: Tier> Machine<'_, T> {
         d: &DecodedInstr,
         base: usize,
     ) -> Option<Result<(), Fault>> {
+        let native = match T::LATE {
+            false => native,
+            true => native.typed()?,
+        };
         let at = base.saturating_add(d.a as usize);
         let first = at.saturating_add(1);
         let (entry, ret, slots) = native.entry(func, n, |k, ty| {
@@ -4229,6 +4314,9 @@ impl<T: Tier> Machine<'_, T> {
         })?;
         let args = slots.get(..n)?;
         if !native::has_room(self.interp.calls_left()) {
+            return None;
+        }
+        if T::LATE && native.late_unit().is_none() {
             return None;
         }
         if let Err(e) = self.interp.enter_call(Span::default()) {
@@ -4245,7 +4333,10 @@ impl<T: Tier> Machine<'_, T> {
             }
             self.forget_cells(params, base.saturating_add(proto.reg_count));
         }
-        let result = native.run(self.interp, entry, ret, args);
+        let result = match T::LATE {
+            false => native.run(self.interp, entry, ret, args),
+            true => native.run_unit(self.interp, entry, ret, args),
+        };
         self.interp.leave_call();
         let v = match result {
             Ok(v) => v,
@@ -6427,3 +6518,46 @@ fn past_nops(proto: &Proto, next: usize, max: usize) -> usize {
     }
     pc
 }
+
+// ----- the machine of an entry of the native cache ---------------------
+
+/// The machine of a script whose native code is an entry of the native
+/// cache, chosen once a run ([`run_function`]): the machine with bodies,
+/// with the two things an entry's code needs and a compiled program's
+/// does not. Only the run's own machine is this one. A builtin's
+/// callback and a recorded run are on one of the other two: they find
+/// no row of the entry's typed entries, so a typed function runs its
+/// bytecode there, and they enter an entry's body through
+/// [`Native::enter_body`]'s second arm.
+struct Late;
+
+impl Tier for Late {
+    const BODIED: bool = true;
+    const LATE: bool = true;
+
+    fn fast_to_resume(
+        m: &mut Machine<'_, Self>,
+        proto: &Proto,
+        pc: usize,
+        base: usize,
+        body: &BodyEntry,
+    ) -> Result<usize, Fault> {
+        m.run_fast_between(proto, pc, base, body)
+    }
+
+    fn enter(
+        m: &mut Machine<'_, Self>,
+        program: &Rc<Program>,
+        proto: &Proto,
+        base: usize,
+        pc: usize,
+        body: &BodyEntry,
+        at: u32,
+    ) -> Result<BodyFlow, Fault> {
+        m.enter_body_at(program, proto, base, pc, body, at)
+    }
+}
+
+body_host!(LateHost, Late);
+body_host_helpers!(LateHost);
+bodied_machine!(Late, LateHost, enter_late);

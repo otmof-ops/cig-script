@@ -1,15 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
-//! `cig cherry warm`: a script's planned loops compiled to native code
-//! once, kept in the tin, and loaded by every later `cig run`.
+//! `cig cherry warm`: a script's typed entries and planned loops
+//! compiled to native code once, kept in the tin, and loaded by every
+//! later `cig run`.
 //!
 //! `cig` links no code generator. The compiler is another executable,
 //! `cig-cherry`, and what crosses between the two is small: its answer to
-//! `--versions`, a bytecode module going in on standard input, and a
-//! stage `c` section of bodies coming back on standard output. `cig`
-//! keeps the tin to itself: it finds the module, checks what comes back,
-//! has the cache sign and install it, and loads the entry once, as a run
+//! `--versions`; the script's text going in on standard input and a
+//! stage `c` section coming back on standard output, with the script's
+//! typed entries, their sites and its bodies (`entries`); and, where
+//! that question gives nothing to keep, the script's bytecode module
+//! going in and a section of bodies coming back (`bodies`). `cig` keeps
+//! the tin to itself: it finds the module, checks what comes back, has
+//! the cache sign and install it, and loads the entry once, as a run
 //! would, before it says the script is warmed.
 //!
 //! [`warm`] is all of it and prints nothing. In order:
@@ -21,17 +25,38 @@
 //! 2. The compiler is found where `ciginstaller` is looked for.
 //! 3. It is asked what it was built for, first. One built for another
 //!    cig is refused before anything is compiled.
-//! 4. It is handed the module and answers with a section, or with
-//!    nothing when the plan gives no loop native code.
-//! 5. Nothing: any earlier entry is removed. A section: it is taken only
-//!    whole ([`accept`]), installed, and proved ([`prove`]).
+//! 4. It is handed the script's text and asked for the typed entries
+//!    ([`Ask::Entries`]): the section a compiled program of the script
+//!    would carry. That section is taken only whole, and only when its
+//!    footer names the module that is kept ([`accept`]): the compiler
+//!    lowered the text itself, and nothing but that hash holds its
+//!    lowering to this cig's.
+//! 5. Where the first question gives nothing to keep, the compiler is
+//!    handed the kept module and asked for its bodies ([`Ask::Bodies`]),
+//!    as it was before there were typed entries, and the script keeps
+//!    its loops alone. That is so for a compiler that does not know the
+//!    first command (exit status 2), one that does not take the text
+//!    (exit status 3), one whose section names another module, and one
+//!    that answers nothing. None of the four is a failure, and nothing
+//!    is said of it unless it is asked for. Anything else the first
+//!    question comes to (the generator failing, a crash, no answer in
+//!    time, a section refused for any other reason) is a failure of
+//!    `warm`, and the bodies are not asked for: a defect is not hidden
+//!    by what would have been kept without it. The answer to this second
+//!    question is held to what was asked: bodies, and no typed entry and
+//!    no site. One that holds either is a failure of `warm` too, and not
+//!    a second fallback.
+//! 6. Nothing from either: any earlier entry is removed. A section: it
+//!    is installed, and proved ([`prove`]).
 //!
 //! `warm` never runs the script, and `cig run` never starts the compiler.
 //!
-//! The compiler is given nothing but the module: it is started with an
-//! empty environment, so no path into the tin and no key's name reaches
-//! it. It is never left running: past its time limit it is killed and
-//! reaped, and so it is when `warm` stops for any other reason.
+//! The compiler is given nothing but the text or the module: it is
+//! started with an empty environment, so no path into the tin and no
+//! key's name reaches it. It is never left running: past its time limit
+//! it is killed and reaped, and so it is when `warm` stops for any other
+//! reason. Both questions are put the same way and held to the same
+//! limits ([`ask`]).
 //!
 //! What the compiler writes is another program's output. None of it is
 //! printed under `cig`'s name as it came: standard error loses its
@@ -68,7 +93,8 @@ const HERE: bool = crate::native::LOADS;
 /// How long the compiler has to say what it was built for.
 const VERSIONS_LIMIT: Duration = Duration::from_secs(10);
 
-/// How long the compiler has to compile one module.
+/// How long the compiler has to answer `entries`, and as long again to
+/// answer `bodies` where it is asked that too.
 const BODIES_LIMIT: Duration = Duration::from_secs(60);
 
 /// The most that is kept of the answer to `--versions`.
@@ -99,14 +125,28 @@ pub enum Warmed {
     /// An entry is installed and has been loaded once as a run would
     /// load it.
     Installed {
-        /// The bodies the proof loaded.
+        /// The bodies the proof loaded: the bodies of the entry's tables
+        /// (`Head::bodies`), not its rows, which count the entries' unit
+        /// as well.
         bodies: usize,
-        /// The functions that have a body.
+        /// The typed entries the installed tables hold, one for each row
+        /// of argument types (`Head::entries`), not one a function. The
+        /// proof loaded the unit that holds them all. 0 for an entry of
+        /// bodies alone.
+        entries: usize,
+        /// The functions that have a body or a typed entry, each counted
+        /// once.
         functions: usize,
         /// The length of the native code.
         bytes: u64,
-        /// What the compiler reported: a line a function, then a total.
+        /// What the compiler reported for the section that was kept: a
+        /// line a function, then a total.
         report: String,
+        /// Why the typed entries were not kept, when the compiler was
+        /// asked for them and its bodies alone were installed: one line,
+        /// for `--verbose`. `None` when the typed entries were kept, and
+        /// when the compiler had none to give.
+        loops_alone: Option<String>,
     },
     /// Nothing was installed, and any earlier entry is gone: why.
     Nothing {
@@ -114,6 +154,10 @@ pub enum Warmed {
         why: String,
         /// What the compiler reported, when it was asked.
         report: String,
+        /// Why the typed entries were not kept, when the compiler was
+        /// asked for them, gave none to keep, and then had no loop to
+        /// give either: one line, for `--verbose`, as for an install.
+        loops_alone: Option<String>,
     },
 }
 
@@ -177,7 +221,36 @@ pub(crate) enum Unanswered {
         /// Its standard error.
         said: String,
     },
+    /// Asked for the typed entries, it did not take its command line
+    /// (exit status 2): a compiler from before the command, which
+    /// answers any command it does not know that way. Only
+    /// [`Ask::Entries`] comes to this.
+    Unknown,
+    /// Asked for the typed entries, it did not accept the script's text
+    /// (exit status 3): the last line it wrote on standard error, as a
+    /// terminal can be shown it, and empty when it wrote none. Only
+    /// [`Ask::Entries`] comes to this.
+    NotTaken(String),
 }
+
+/// What the compiler is asked to compile, and so what it is handed on
+/// standard input ([`ask`]), and what its answer may hold ([`accept`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Ask<'a> {
+    /// `cig-cherry entries`: the script's text, the bytes `cig` read and
+    /// checked. The answer is the section a compiled program of the
+    /// script would carry: its typed entries, their sites, and its
+    /// bodies. Its sites are held to this text.
+    Entries(&'a str),
+    /// `cig-cherry bodies`: the module kept for the script. The answer
+    /// is a section of bodies alone, and one with a typed entry or a
+    /// site is refused.
+    Bodies(&'a [u8]),
+}
+
+/// How a failure of the first question starts, so the message says
+/// which of the two the compiler was asked.
+const ENTRIES_ASKED: &str = "asked for the typed entries, ";
 
 /// The machine's name on the compiler's command line.
 fn machine(arch: Arch) -> &'static str {
@@ -421,12 +494,13 @@ fn talk(
 }
 
 /// How a compiler that did not exit with 0 ended, as the rest of a
-/// sentence about it.
-fn ended(status: ExitStatus) -> String {
+/// sentence about it. `handed` is what it was given to compile: `the
+/// module`, or `the script`.
+fn ended(status: ExitStatus, handed: &str) -> String {
     match status.code() {
         Some(2) => "it did not take its command line (exit status 2)".to_string(),
-        Some(3) => "it did not accept the module (exit status 3)".to_string(),
-        Some(4) => "its generator failed on the module (exit status 4)".to_string(),
+        Some(3) => format!("it did not accept {handed} (exit status 3)"),
+        Some(4) => format!("its generator failed on {handed} (exit status 4)"),
         Some(code) => format!("it ended with exit status {code}"),
         None => {
             #[cfg(unix)]
@@ -458,12 +532,17 @@ fn last_line(said: &str) -> Option<String> {
 /// affair), ran past `limit`, ended with another status than 0, or whose
 /// output could not be read to its end or did not end.
 fn unusable(answer: &Answer, limit: Duration, most: &str) -> Option<String> {
+    unusable_of(answer, limit, most, "the module")
+}
+
+/// [`unusable`], for a compiler that was handed `handed` to compile.
+fn unusable_of(answer: &Answer, limit: Duration, most: &str, handed: &str) -> Option<String> {
     let what = match answer.status {
         _ if answer.over => format!("it answered with more than {most}"),
         None => format!("it did not answer in {} and was stopped", said_of(limit)),
         Some(status) if !status.success() => match last_line(&answer.err) {
-            Some(line) => format!("{}: {line}", ended(status)),
-            None => ended(status),
+            Some(line) => format!("{}: {line}", ended(status, handed)),
+            None => ended(status, handed),
         },
         Some(_) if answer.broken => "its output could not be read to its end".to_string(),
         Some(_) if answer.open => "it ended and its output did not".to_string(),
@@ -607,11 +686,25 @@ fn another_cigs(theirs: &Versions, machines: &[String]) -> Option<String> {
     }
 }
 
-/// `cig-cherry bodies`: write the module, read the section (at most
-/// `MAX_SECTION` bytes) and the report from standard error, wait at most
-/// 60 seconds, then kill it. The section is empty when the plan compiled
-/// nothing. The report is always asked for.
-pub(crate) fn ask(compiler: &Path, module: &[u8]) -> Result<(Vec<u8>, String), Unanswered> {
+/// `cig-cherry entries` or `cig-cherry bodies`: write what the command
+/// takes (the script's text, or the kept module), read the section (at
+/// most `MAX_SECTION` bytes) and the report from standard error, wait at
+/// most 60 seconds, then kill it. The section is empty when nothing was
+/// compiled. The report is always asked for.
+///
+/// Both commands are started the same way ([`talk`]) and held to the
+/// same limits: the time, the length of the answer and of the report,
+/// the empty environment, and standard error kept to what a terminal
+/// can be shown.
+///
+/// `entries` has two answers that `bodies` has not, each an exit status
+/// of its own and neither a failure: [`Unanswered::Unknown`] and
+/// [`Unanswered::NotTaken`]. An answer that was cut for its length is
+/// said first, as everywhere: the pipe was closed on the compiler, and
+/// the status it ended with after that is not its answer. Every other
+/// failure of `entries` is [`Unanswered::Failed`], and says which
+/// question it was.
+pub(crate) fn ask(compiler: &Path, what: Ask<'_>) -> Result<(Vec<u8>, String), Unanswered> {
     let Some(host) = Arch::host() else {
         return Err(Unanswered::Failed {
             what: "it has no machine to compile for here".to_string(),
@@ -619,100 +712,351 @@ pub(crate) fn ask(compiler: &Path, module: &[u8]) -> Result<(Vec<u8>, String), U
         });
     };
     let limit = limit(BODIES_LIMIT);
-    let args = ["bodies", "--arch", machine(host), "--report"];
+    let (command, input, handed, lead) = match what {
+        Ask::Entries(text) => ("entries", text.as_bytes(), "the script", ENTRIES_ASKED),
+        Ask::Bodies(module) => ("bodies", module, "the module", ""),
+    };
+    let args = [command, "--arch", machine(host), "--report"];
     let answer =
-        talk(compiler, &args, module, limit, cache::MAX_SECTION).map_err(Unanswered::NotStarted)?;
-    match unusable(&answer, limit, "64 MiB, which no entry holds") {
+        talk(compiler, &args, input, limit, cache::MAX_SECTION).map_err(Unanswered::NotStarted)?;
+    if let (Ask::Entries(_), false, Some(status)) = (what, answer.over, answer.status) {
+        match status.code() {
+            Some(2) => return Err(Unanswered::Unknown),
+            Some(3) => {
+                return Err(Unanswered::NotTaken(
+                    last_line(&answer.err).unwrap_or_default(),
+                ))
+            }
+            _ => {}
+        }
+    }
+    match unusable_of(&answer, limit, "64 MiB, which no entry holds", handed) {
         Some(what) => Err(Unanswered::Failed {
-            what,
+            what: format!("{lead}{what}"),
             said: answer.err,
         }),
         None => Ok((answer.out, answer.err)),
     }
 }
 
-/// A section is taken only when `Tables::parse` reads it (which holds
-/// its `VERSION` and `INTERFACE` to this cig's), its machine is this one,
-/// its footer names the hash of the module that was sent, it has no entry
-/// and no site, its rule is `Loops`, it has a body and no more bodies
-/// than an entry holds, every body is for a function of the module, and `cache::extents` holds (the bodies in
-/// function order, their offsets strictly ascending from the code's
-/// start). `Ok(None)` for an empty answer; `Err` is the sentence that
-/// says what was wrong with it.
-pub(crate) fn accept(section: &[u8], module: &[u8]) -> Result<Option<Tables>, String> {
+/// Why a section is not taken ([`weigh`]).
+#[derive(Debug, PartialEq, Eq)]
+enum Refused {
+    /// It reads as a section, it is for this machine, and its footer
+    /// names another module than the one it is held to. Nothing more of
+    /// it was looked at: what its tables say is about a module `cig`
+    /// does not have.
+    AnotherModule,
+    /// Anything else: the sentence that says what.
+    Other(String),
+}
+
+impl Refused {
+    /// The sentence that says what was wrong with the section.
+    fn sentence(self) -> String {
+        match self {
+            Refused::AnotherModule => "its section was compiled from another module".to_string(),
+            Refused::Other(what) => what,
+        }
+    }
+}
+
+/// What is wrong with the first of `sites` that is no place in `text`,
+/// the script's text the section was compiled from; `None` when every
+/// site is one. A site is where native code leaves, and its span is
+/// where the error raised there is shown: the line it names is printed,
+/// with as many spaces before the mark as its column says.
+///
+/// A site is a place in the text when:
+///
+/// - it does not start after it ends, and it ends at or before the
+///   text's last byte;
+/// - its line is one the text has, counted as the lexer counts: from 1,
+///   one more after each `\n`, so a text that ends with a line's end has
+///   an empty line after it, where its end is;
+/// - its column is on that line or one past the line's last character,
+///   counted from 1 in characters, as the lexer counts.
+///
+/// The line and column are **not** held to be those of the span's first
+/// byte, because in this language they are not always that: an
+/// expression inside a string's `${...}` is lexed from the fragment's
+/// first byte, so its spans count their bytes from there, while their
+/// line and column are the file's. A recount would refuse a correct
+/// section for a script that has one.
+///
+/// A span with no place (line 0, which `Span`'s default is) is taken: an
+/// error there is shown on the first line, so its column is held to the
+/// first line's.
+///
+/// The text is walked once, and only the lines the sites name are
+/// counted, whatever the number of sites.
+fn misplaced(text: &str, sites: &[cig_native::Site]) -> Option<String> {
+    if sites.is_empty() {
+        return None;
+    }
+    // The line an error at the site is shown on.
+    let shown = |site: &cig_native::Site| site.line.max(1) as usize;
+    let mut named: Vec<usize> = sites.iter().map(shown).collect();
+    named.sort_unstable();
+    named.dedup();
+    // Each named line the text has, with its count of characters, in
+    // order of line; and how many lines the text has.
+    let mut counts: Vec<(usize, usize)> = Vec::with_capacity(named.len());
+    let mut wanted = named.into_iter().peekable();
+    let mut lines = 0usize;
+    for line in text.split('\n') {
+        lines += 1;
+        if wanted.next_if_eq(&lines).is_some() {
+            counts.push((lines, line.chars().count()));
+        }
+    }
+    sites.iter().enumerate().find_map(|(at, site)| {
+        if site.start > site.end {
+            return Some(format!(
+                "site {at} starts at byte {}, after its end at byte {}",
+                site.start, site.end
+            ));
+        }
+        if site.end as usize > text.len() {
+            return Some(format!(
+                "site {at} ends at byte {}, and the script has {}",
+                site.end,
+                counted(text.len(), "byte")
+            ));
+        }
+        let found = counts
+            .binary_search_by_key(&shown(site), |&(line, _)| line)
+            .ok()
+            .and_then(|i| counts.get(i));
+        let Some(&(_, characters)) = found else {
+            return Some(format!(
+                "site {at} is on line {}, and the script has {}",
+                site.line,
+                counted(lines, "line")
+            ));
+        };
+        if site.col as usize > characters.saturating_add(1) {
+            let has = counted(characters, "character");
+            return Some(match site.line {
+                0 => format!(
+                    "site {at} is at column {} with no line, and the first line has {has}",
+                    site.col
+                ),
+                line => format!(
+                    "site {at} is at column {} of line {line}, which has {has}",
+                    site.col
+                ),
+            });
+        }
+        None
+    })
+}
+
+/// `n` of a thing, with its plural where there is not exactly one.
+fn counted(n: usize, one: &str) -> String {
+    match n {
+        1 => format!("1 {one}"),
+        _ => format!("{n} {one}s"),
+    }
+}
+
+/// The functions `tables` give native code: those with a body or a
+/// typed entry, each counted once however many rows of argument types
+/// it has entries for. The top level is one of them when it has a body,
+/// as it was when a section held bodies alone.
+fn functions_of(tables: &Tables) -> usize {
+    let bodies = tables.bodies.iter().map(|body| body.func);
+    let entries = tables.entries.iter().map(|entry| entry.func);
+    bodies
+        .chain(entries)
+        .collect::<std::collections::BTreeSet<u32>>()
+        .len()
+}
+
+/// A section is taken only whole, and only as an answer to the question
+/// it was the answer to: `to` is what the compiler was asked. In this
+/// order, and the first thing wrong is what is said:
+///
+/// - `Tables::parse` reads it, which holds its `VERSION` and `INTERFACE`
+///   to this cig's, its entries to their order (by function, then by
+///   argument types, one argument count a function, at most `MAX_ARGS`
+///   arguments), every offset to an instruction's start inside the code,
+///   and its sites to their form;
+/// - its machine is this one;
+/// - its footer names the hash of `module`, the module kept for the
+///   script;
+/// - as an answer to [`Ask::Bodies`], it holds no typed entry and no
+///   site: the compiler was handed the module and asked for its bodies,
+///   and `cig` does not rest on a compiler giving only what it was asked
+///   for;
+/// - its rule is `Loops`;
+/// - it has an entry or a body;
+/// - `cache::extents` holds: the entries' unit, when there is an entry,
+///   is the code before the first body and is not empty, every entry's
+///   offset is inside it, and the bodies follow in function order, their
+///   offsets strictly ascending to the code's end;
+/// - it has no more rows than an entry of the tin holds, the unit's row
+///   counted with the bodies' (they are the rows `install` writes);
+/// - every entry is for a function of the module, not the top level,
+///   and takes as many arguments as that function has parameters;
+/// - every body is for a function of the module;
+/// - as an answer to [`Ask::Entries`], every site is a place in the text
+///   the compiler was handed ([`misplaced`]): it ends inside the text,
+///   on a line the text has, at a column on that line.
+///
+/// What it cannot hold a section to is what no reader can: that an
+/// entry's offset starts a function of the entry convention that reads
+/// exactly its arguments, and that a site's place is the one its
+/// instruction came from. Both are the generator's to keep, as they are
+/// for a compiled program.
+///
+/// `Ok(None)` for an empty answer to either question; `Err` is the
+/// sentence that says what was wrong with it.
+pub(crate) fn accept(section: &[u8], module: &[u8], to: Ask<'_>) -> Result<Option<Tables>, String> {
+    weigh(section, module, to).map_err(Refused::sentence)
+}
+
+/// [`accept`], with a section for another module told apart from every
+/// other refusal: an answer to `entries` that names another module is
+/// the compiler's lowering differing from this cig's, which `warm`
+/// answers by asking for the bodies of its own module.
+fn weigh(section: &[u8], module: &[u8], to: Ask<'_>) -> Result<Option<Tables>, Refused> {
+    let other = |what: String| Err(Refused::Other(what));
     if section.is_empty() {
         return Ok(None);
     }
     if section.len() as u64 > cache::MAX_SECTION {
-        return Err("its section is longer than an entry holds".to_string());
+        return other("its section is longer than an entry holds".to_string());
     }
-    let reader = cig_bytecode::Reader::open(module.to_vec())
-        .map_err(|e| format!("the module it was handed does not read: {e}"))?;
-    let tables =
-        Tables::parse(section).map_err(|e| format!("what it answered is no section: {e}"))?;
+    let reader = match cig_bytecode::Reader::open(module.to_vec()) {
+        Ok(reader) => reader,
+        Err(e) => return other(format!("the module it was handed does not read: {e}")),
+    };
+    let tables = match Tables::parse(section) {
+        Ok(tables) => tables,
+        Err(e) => return other(format!("what it answered is no section: {e}")),
+    };
     if Arch::host() != Some(tables.arch) {
-        return Err("its code is for another machine".to_string());
+        return other("its code is for another machine".to_string());
     }
     if tables.module != reader.hash() {
-        return Err("its section was compiled from another module".to_string());
+        return Err(Refused::AnotherModule);
     }
-    if !tables.entries.is_empty() {
-        return Err(format!(
-            "its section holds {} typed entries, and an entry of the tin holds bodies alone",
-            tables.entries.len()
-        ));
-    }
-    if !tables.sites.is_empty() {
-        return Err(format!(
-            "its section holds {} sites, and an entry of the tin holds none",
-            tables.sites.len()
-        ));
+    // Asked for the bodies, the compiler gives bodies and nothing else:
+    // typed entries are compiled from the script's text, which this
+    // question did not hand it, and a site is a typed entry's.
+    if let Ask::Bodies(_) = to {
+        let alone = "and it was asked for the bodies alone";
+        match tables.entries.len() {
+            0 => {}
+            1 => return other(format!("its section holds 1 typed entry, {alone}")),
+            n => return other(format!("its section holds {n} typed entries, {alone}")),
+        }
+        if !tables.sites.is_empty() {
+            return other(format!(
+                "its section holds {}, {alone}",
+                counted(tables.sites.len(), "site")
+            ));
+        }
     }
     if tables.rule != Rule::Loops {
-        return Err(format!(
+        return other(format!(
             "its bodies are under the rule {:?}, and the tin holds the plan's (Loops)",
             tables.rule
         ));
     }
-    if tables.bodies.is_empty() {
-        return Err(
+    if tables.entries.is_empty() && tables.bodies.is_empty() {
+        return other(
             "its section holds no body: a compiler with nothing to give answers nothing"
                 .to_string(),
         );
     }
-    if tables.bodies.len() > cache::MAX_ROWS as usize {
-        return Err(format!(
-            "its section holds {} bodies, and an entry of the tin holds {} at the most",
-            tables.bodies.len(),
-            cache::MAX_ROWS
-        ));
+    // The rows `install` would write: the count that is held to what an
+    // entry holds is theirs, the unit's row with the bodies'.
+    let rows = match cache::extents(&tables) {
+        Ok(rows) => rows.len(),
+        Err(e) => return other(format!("its section is not one an entry holds: {e}")),
+    };
+    if rows > cache::MAX_ROWS as usize {
+        return other(match tables.entries.is_empty() {
+            true => format!(
+                "its section holds {} bodies, and an entry of the tin holds {} at the most",
+                tables.bodies.len(),
+                cache::MAX_ROWS
+            ),
+            false => format!(
+                "its section holds the entries' unit and {} bodies, and an entry of the tin holds {} rows at the most",
+                tables.bodies.len(),
+                cache::MAX_ROWS
+            ),
+        });
     }
     let functions = reader.len();
+    for (at, entry) in tables.entries.iter().enumerate() {
+        if entry.func == 0 {
+            return other(format!(
+                "entry {at} is for the top level, which nothing calls"
+            ));
+        }
+        if entry.func as usize >= functions {
+            return other(format!(
+                "entry {at} is for function {}, and the module has {functions}",
+                entry.func
+            ));
+        }
+        let parameters = match reader.head(entry.func) {
+            Ok(head) => usize::from(head.arity),
+            Err(e) => {
+                return other(format!(
+                    "entry {at} is for function {}, which does not read: {e}",
+                    entry.func
+                ))
+            }
+        };
+        if entry.args.len() != parameters {
+            return other(format!(
+                "entry {at} takes {}, and function {} has {}",
+                counted(entry.args.len(), "argument"),
+                entry.func,
+                counted(parameters, "parameter")
+            ));
+        }
+    }
     if let Some((at, body)) = tables
         .bodies
         .iter()
         .enumerate()
         .find(|(_, b)| b.func as usize >= functions)
     {
-        return Err(format!(
+        return other(format!(
             "body {at} is for function {}, and the module has {functions}",
             body.func
         ));
     }
-    cache::extents(&tables).map_err(|e| format!("its section is not one an entry holds: {e}"))?;
+    // Each site a place in the text the compiler was handed.
+    if let Ask::Entries(text) = to {
+        if let Some(what) = misplaced(text, &tables.sites) {
+            return other(what);
+        }
+    }
     Ok(Some(tables))
 }
 
 /// What a run does with the entry of `module` (the kept module's bytes),
-/// short of calling into it, and for every body where a run loads only
-/// the bodies it enters: the module opened as `cig run` opens it, `find`,
-/// `Found::head`, every body read back against the MAC of its row, then
+/// short of calling into it, and for all of its code where a run loads
+/// only what it uses (a body its function enters, and the entries' unit
+/// at the first call that could use a typed entry): the module opened as
+/// `cig run` opens it, `find`, `Found::head`, the unit, where the entry
+/// has one, and every body read back against the MAC of its row, then
 /// the load, twice over: the loader's own answer ([`loads`]), which
-/// loads every body and is the one place a refusal by the system shows,
-/// and then the run's door (`offer_native`, `load_native`) on a second
-/// `find` and head, which loads every body again and holds each to its
-/// function's instructions. On any failure the entry is removed, and
-/// where that fails too the error says so. The bodies that were loaded.
+/// loads the unit and every body and is the one place a refusal by the
+/// system shows, and then the run's door (`offer_native`, `load_native`)
+/// on a second `find` and head, which loads them again and holds each
+/// body to its function's instructions. On any failure the entry is
+/// removed, and where that fails too the error says so.
+///
+/// The bodies that were loaded: the entry's bodies (`Head::bodies`), not
+/// its rows. An entry of typed entries alone proves with 0.
 pub(crate) fn prove(module: &[u8]) -> Result<usize, Unproved> {
     prove_with(module, loads)
 }
@@ -735,12 +1079,14 @@ fn prove_with(
 }
 
 /// The loader's own answer for an entry's head, of the module `reader`
-/// holds: its tables held to the module, and then every body read,
-/// checked, sealed, mapped and made callable by the function a run's
-/// load calls ([`crate::native::Lazy::load`]), and let go. The first
-/// body that does not load is the answer, with nothing of the VM between
+/// holds: its tables held to the module, and then the entries' unit,
+/// where the tables hold an entry, and every body, each read, checked,
+/// sealed, mapped and made callable by the function a run's load calls
+/// ([`crate::native::Lazy::unit`], [`crate::native::Lazy::load`]), and
+/// let go. The unit is first, as it is first in the code. The first of
+/// them that does not load is the answer, with nothing of the VM between
 /// the loader and the caller. `Program::load_native` gives the same
-/// answer for an entry's bodies; this is asked first because it is the
+/// answer for an entry's code; this is asked first because it is the
 /// loader's alone, and it is where a test puts a refusal in.
 fn loads(
     head: nativecache::Head,
@@ -750,7 +1096,11 @@ fn loads(
     let arity = |i: u32| reader.head(i).ok().map(|h| h.arity as usize);
     match crate::native::Source::cached(head).load(hash, arity)? {
         crate::native::Loaded::Entry(lazy) => {
-            (0..lazy.tables().bodies.len()).try_for_each(|body| lazy.load(body).map(|_| ()))
+            if !lazy.tables().entries.is_empty() {
+                lazy.unit().map(|_| ())?;
+            }
+            let mut bodies = lazy.tables().bodies.iter().enumerate();
+            bodies.try_for_each(|(index, body)| lazy.load(index, body.func).map(|_| ()))
         }
         // An entry's head loads to an entry.
         crate::native::Loaded::Section(..) => Ok(()),
@@ -770,13 +1120,17 @@ fn load_as_a_run(
             .ok_or_else(|| gone("the entry is not found by the module it was installed for".into()))
     };
     // Every byte under its MAC, or nothing: the proof a load asks for.
-    // The head covers the header, the rows and the tables; each body is
-    // under the MAC of its row. A body that does not read back is the
-    // tin's or the disk's, and is told here, before the loader is asked:
-    // what the loader then refuses is the loader's to say.
+    // The head covers the header, the rows and the tables; the entries'
+    // unit and each body are under the MAC of their own row. A unit or a
+    // body that does not read back is the tin's or the disk's, and is
+    // told here, before the loader is asked: what the loader then
+    // refuses is the loader's to say.
     let unread = || gone("the entry does not read back with its MACs".into());
     let head = found()?.head().ok_or_else(unread)?;
     let bodies = head.bodies();
+    if head.entries() != 0 && head.unit().is_none() {
+        return Err(unread());
+    }
     if (0..bodies).any(|body| head.body(body).is_none()) {
         return Err(unread());
     }
@@ -787,8 +1141,8 @@ fn load_as_a_run(
     direct(head, hash, &reader).map_err(Why::Unused)?;
     // Then the run's own door, on a head of its own (the loader took the
     // first): every body's function loads, every resume point starts an
-    // instruction of it, and every body's code loads again, against its
-    // function.
+    // instruction of it, and the entry's code loads again, each body
+    // against its function.
     let head = found()?.head().ok_or_else(unread)?;
     program.offer_native(crate::native::Source::cached(head));
     program.load_native().map_err(Why::Unused)?;
@@ -811,8 +1165,9 @@ fn coded(code: &'static str, message: String, hint: String, subject: &Path) -> D
 /// - the system refusing the memory file or its mapping is `E2381`;
 /// - a section that was accepted and that the load finds damaged (a
 ///   resume point that starts no instruction of its function, which only
-///   the load can tell) is the compiler's answer being one this cig does
-///   not run: `E2382`, with what the load said;
+///   the load can tell, or a unit the loader does not arm) is the
+///   compiler's answer being one this cig does not run: `E2382`, with
+///   what the load said;
 /// - anything else is the tin's or the disk's: one plain line, and no
 ///   code of this family.
 ///
@@ -1016,6 +1371,7 @@ pub(crate) fn warm_as(script: &Path, raised: bool) -> Result<Warmed, Stopped> {
         Ok(Warmed::Nothing {
             why,
             report: String::new(),
+            loops_alone: None,
         })
     };
     // Before anything is read: a compiler found on the caller's `PATH`
@@ -1110,6 +1466,14 @@ pub(crate) fn warm_as(script: &Path, raised: bool) -> Result<Warmed, Stopped> {
         Unanswered::Failed { what, said } => {
             built_for_another(&compiler, false, &what, said, script)
         }
+        // The two answers only `entries` has: `versions` gives neither.
+        Unanswered::Unknown | Unanswered::NotTaken(_) => built_for_another(
+            &compiler,
+            false,
+            "asked with `--versions`, it gave no answer to use",
+            String::new(),
+            script,
+        ),
     })?;
     if let Some(what) = another_cigs(&theirs, &machines) {
         return Err(built_for_another(
@@ -1120,27 +1484,45 @@ pub(crate) fn warm_as(script: &Path, raised: bool) -> Result<Warmed, Stopped> {
             script,
         ));
     }
-    let (section, report) = ask(&compiler, &module).map_err(|e| match e {
-        Unanswered::NotStarted(e) => not_started(e),
-        Unanswered::Failed { what, said } => compiler_failed(&compiler, &what, said, script),
-    })?;
-    let accepted = accept(&section, &module)
-        .map_err(|what| compiler_failed(&compiler, &what, report.clone(), script))?;
-    let Some(tables) = accepted else {
-        // The plan compiles none of it: an entry from an earlier `warm`
-        // of the same module goes, so the script stays on the plain
-        // machine.
-        nativecache::remove(&hash).map_err(|e| {
-            Stopped::Tin(format!(
-                "cannot remove the earlier native code of {} from the tin: {e}",
-                script.display()
-            ))
-        })?;
-        return Ok(Warmed::Nothing {
-            why: "the plan gives none of its loops native code".to_string(),
-            report,
-        });
-    };
+    // The typed entries first, from the script's text as it was read
+    // and checked.
+    let (section, tables, report, loops_alone) =
+        match typed(&compiler, script, &source, &module).map_err(|e| e.stopped(&not_started))? {
+            Typed::Taken {
+                section,
+                tables,
+                report,
+            } => (section, tables, report, None),
+            // Nothing to keep from that question, and no failure: the
+            // bodies of the kept module, as before there were typed
+            // entries.
+            Typed::LoopsAlone(why) => {
+                let bodies = Ask::Bodies(&module);
+                let (section, report) = ask(&compiler, bodies).map_err(|e| {
+                    Unstarted::of(e, &compiler, script, "it gave no answer to use")
+                        .stopped(&not_started)
+                })?;
+                let accepted = accept(&section, &module, bodies)
+                    .map_err(|what| compiler_failed(&compiler, &what, report.clone(), script))?;
+                let Some(tables) = accepted else {
+                    // The plan compiles none of it: an entry from an
+                    // earlier `warm` of the same module goes, so the
+                    // script stays on the plain machine.
+                    nativecache::remove(&hash).map_err(|e| {
+                        Stopped::Tin(format!(
+                            "cannot remove the earlier native code of {} from the tin: {e}",
+                            script.display()
+                        ))
+                    })?;
+                    return Ok(Warmed::Nothing {
+                        why: "the plan gives none of its loops native code".to_string(),
+                        report,
+                        loops_alone: why,
+                    });
+                };
+                (section, tables, report, why)
+            }
+        };
     nativecache::install(&hash, &section, &tables, &theirs).map_err(|e| {
         Stopped::Tin(format!(
             "cannot keep the native code of {} in the tin: {e}",
@@ -1151,10 +1533,124 @@ pub(crate) fn warm_as(script: &Path, raised: bool) -> Result<Warmed, Stopped> {
     let bodies = prove(&module).map_err(|why| unproved(&why, &compiler, script))?;
     Ok(Warmed::Installed {
         bodies,
-        functions: tables.bodies.len(),
+        entries: tables.entries.len(),
+        functions: functions_of(&tables),
         bytes: u64::from(tables.code_len),
         report,
+        loops_alone,
     })
+}
+
+/// A start of the compiler that stopped `warm`: one that could not be
+/// started at all, which is said as a missing compiler is, or what it
+/// came to otherwise.
+enum Unstarted {
+    /// The compiler could not be started.
+    NotStarted(std::io::Error),
+    /// Anything else, as `warm` says it.
+    Stopped(Stopped),
+}
+
+impl Unstarted {
+    /// What a question that was not answered stops `warm` with: `E2382`,
+    /// but for a compiler that could not be started. `neither` is said
+    /// for the two answers only `entries` has, where the question was
+    /// another and neither can come.
+    fn of(e: Unanswered, compiler: &Path, script: &Path, neither: &str) -> Unstarted {
+        match e {
+            Unanswered::NotStarted(e) => Unstarted::NotStarted(e),
+            Unanswered::Failed { what, said } => {
+                Unstarted::Stopped(compiler_failed(compiler, &what, said, script))
+            }
+            Unanswered::Unknown | Unanswered::NotTaken(_) => {
+                Unstarted::Stopped(compiler_failed(compiler, neither, String::new(), script))
+            }
+        }
+    }
+
+    fn stopped(self, not_started: &impl Fn(std::io::Error) -> Stopped) -> Stopped {
+        match self {
+            Unstarted::NotStarted(e) => not_started(e),
+            Unstarted::Stopped(stopped) => stopped,
+        }
+    }
+}
+
+/// What asking for the typed entries came to, where it did not stop
+/// `warm`.
+enum Typed {
+    /// A section [`accept`] takes for the kept module: it, its tables,
+    /// and what the compiler reported.
+    Taken {
+        section: Vec<u8>,
+        tables: Tables,
+        report: String,
+    },
+    /// Nothing to keep, and no failure: the bodies of the kept module
+    /// are asked for. With why, in one line for `--verbose`, where there
+    /// is something to say: nothing is said of a compiler that answered
+    /// nothing, which had no typed entry and no body to give for the
+    /// text and named no module that could be held to the kept one.
+    LoopsAlone(Option<String>),
+}
+
+/// Ask `compiler` for the typed entries of `script`, whose text is
+/// `source` and whose kept module is `module`, and weigh the answer:
+///
+/// | the answer | what it comes to |
+/// |---|---|
+/// | a section [`accept`] takes | [`Typed::Taken`] |
+/// | nothing | [`Typed::LoopsAlone`], with nothing to say |
+/// | a section whose footer names another module | [`Typed::LoopsAlone`]: the compiler lowered the text to another module |
+/// | exit status 2 | [`Typed::LoopsAlone`]: this compiler has no typed entries |
+/// | exit status 3 | [`Typed::LoopsAlone`]: the compiler's last line |
+/// | a section refused for any other reason; exit status 4; a crash; no answer in time; an answer past its length | `E2382` |
+fn typed(compiler: &Path, script: &Path, source: &str, module: &[u8]) -> Result<Typed, Unstarted> {
+    let name = script.display();
+    let entries = Ask::Entries(source);
+    let (section, report) = match ask(compiler, entries) {
+        Ok(answer) => answer,
+        Err(Unanswered::Unknown) => {
+            return Ok(Typed::LoopsAlone(Some(
+                "this cig-cherry has no typed entries: kept its loops alone".to_string(),
+            )))
+        }
+        Err(Unanswered::NotTaken(line)) => {
+            return Ok(Typed::LoopsAlone(Some(match line.is_empty() {
+                true => {
+                    format!("cig-cherry did not accept {name} for typed entries (exit status 3)")
+                }
+                false => line,
+            })))
+        }
+        Err(e) => {
+            return Err(Unstarted::of(
+                e,
+                compiler,
+                script,
+                "it gave no answer to use",
+            ))
+        }
+    };
+    match weigh(&section, module, entries) {
+        Ok(Some(tables)) => Ok(Typed::Taken {
+            section,
+            tables,
+            report,
+        }),
+        Ok(None) => Ok(Typed::LoopsAlone(None)),
+        // Never installed: its code is for a module this cig does not
+        // keep for the script.
+        Err(Refused::AnotherModule) => Ok(Typed::LoopsAlone(Some(format!(
+            "cig-cherry lowered {name} to another module: kept its loops alone"
+        )))),
+        Err(Refused::Other(what)) => Err(Unstarted::Stopped(compiler_failed(
+            compiler,
+            &format!("{ENTRIES_ASKED}{what}"),
+            report,
+            script,
+        ))),
+    }
 }
 
 #[cfg(test)]
@@ -1416,13 +1912,13 @@ mod tests {
         let good = section(host, hash, &[(0, 0), (1, 8)]);
         let bytes = |s: &Section| s.to_bytes().expect("a section");
         // Taken: the section's own tables come back.
-        let tables = accept(&bytes(&good), &module)
+        let tables = accept(&bytes(&good), &module, Ask::Bodies(&module))
             .expect("taken")
             .expect("a section");
         assert_eq!(tables, Tables::parse(&bytes(&good)).expect("parses"));
         assert_eq!(tables.bodies.len(), 2);
         // No answer is no section, and no failure.
-        assert_eq!(accept(&[], &module), Ok(None));
+        assert_eq!(accept(&[], &module, Ask::Bodies(&module)), Ok(None));
         // Refused, each with a sentence of its own.
         let changed = |change: fn(&mut Section)| {
             let mut s = section(host, hash, &[(0, 0), (1, 8)]);
@@ -1446,7 +1942,7 @@ mod tests {
                         ret: cig_native::Ty::Int,
                     })
                 })),
-                "its section holds 1 typed entries, and an entry of the tin holds bodies alone",
+                "its section holds 1 typed entry, and it was asked for the bodies alone",
             ),
             (
                 "a site added",
@@ -1463,7 +1959,7 @@ mod tests {
                         in_loop: true,
                     })
                 })),
-                "its section holds 1 sites, and an entry of the tin holds none",
+                "its section holds 1 site, and it was asked for the bodies alone",
             ),
             (
                 "the rule for tests",
@@ -1513,14 +2009,15 @@ mod tests {
                 resumes: vec![0],
             })
             .collect();
-        let said = accept(&bytes(&crowded), &module).expect_err("too many bodies");
+        let said =
+            accept(&bytes(&crowded), &module, Ask::Bodies(&module)).expect_err("too many bodies");
         assert_eq!(
             said,
             "its section holds 16385 bodies, and an entry of the tin holds 16384 at the most"
         );
         let mut sentences = std::collections::BTreeSet::new();
         for (what, section, sentence) in &cases {
-            let said = accept(section, &module).expect_err(what);
+            let said = accept(section, &module, Ask::Bodies(&module)).expect_err(what);
             assert!(said.starts_with(sentence), "{what}: {said}");
             sentences.insert(*sentence);
         }
@@ -1529,8 +2026,446 @@ mod tests {
         // another script's module is another module's.
         let another = lowered("exhale 1\n");
         assert_eq!(
-            accept(&bytes(&good), &another),
+            accept(&bytes(&good), &another, Ask::Bodies(&another)),
             Err("its section was compiled from another module".to_string())
+        );
+    }
+
+    /// The top level and three functions: `same` and `sum` take one
+    /// argument, `both` takes two, and `sum` has a loop in it.
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    const TYPED: &str = "pull same(x) {\n  snuff x\n}\npull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\npull both(a, b) {\n  snuff a + b\n}\nexhale same(1) + sum(3) + both(1, 2)\n";
+
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn a_section_with_entries_is_accepted_only_whole() {
+        use cig_native::fixture::entry_section;
+        let host = Arch::host().expect("a loader here");
+        let module = lowered(TYPED);
+        let hash = cig_bytecode::module_hash(&module).expect("a module's hash");
+        let reader = cig_bytecode::Reader::open(module.clone()).expect("reads");
+        let arity = |func: u32| reader.head(func).expect("a function").arity;
+        assert_eq!(reader.len(), 4, "the top level, `same`, `sum` and `both`");
+        assert_eq!((arity(1), arity(2), arity(3)), (1, 1, 2));
+        let fixture = |module: [u8; 32], entries: &[u32], bodies: &[u32]| {
+            entry_section(host, module, entries, 1, bodies).expect("a loader here")
+        };
+        let bytes = |s: &Section| s.to_bytes().expect("a section");
+        // Taken, with what it holds: an entry for `same` and a body for
+        // `sum`; entries alone; and a site beside them.
+        let good = fixture(hash, &[1], &[2]);
+        let tables = accept(&bytes(&good), &module, Ask::Entries(TYPED))
+            .expect("taken")
+            .expect("a section");
+        assert_eq!(tables, Tables::parse(&bytes(&good)).expect("parses"));
+        assert_eq!((tables.entries.len(), tables.bodies.len()), (1, 1));
+        let alone = accept(
+            &bytes(&fixture(hash, &[1, 2], &[])),
+            &module,
+            Ask::Entries(TYPED),
+        )
+        .expect("entries with no body are a section")
+        .expect("a section");
+        assert_eq!((alone.entries.len(), alone.bodies.len()), (2, 0));
+        let mut sited = fixture(hash, &[1], &[2]);
+        assert_eq!(TYPED.get(17..24), Some("snuff x"));
+        sited.sites.push(cig_native::Site {
+            start: 17,
+            end: 24,
+            line: 2,
+            col: 3,
+            kind: cig_native::Exit::Budget,
+            op: 0,
+            left: cig_native::Ty::Null,
+            right: cig_native::Ty::Null,
+            in_loop: true,
+        });
+        let with_site = accept(&bytes(&sited), &module, Ask::Entries(TYPED))
+            .expect("a site is the entries' own")
+            .expect("a section");
+        assert_eq!(with_site.sites, sited.sites);
+        // Refused, each with a sentence of its own, and each for the one
+        // thing wrong with it.
+        let mut in_a_body = fixture(hash, &[1], &[2]);
+        in_a_body.entries[0].offset = in_a_body.bodies[0].offset;
+        let mut no_unit = fixture(hash, &[], &[1, 2]);
+        no_unit.entries.push(cig_native::Entry {
+            func: 1,
+            offset: 0,
+            args: vec![cig_native::Ty::Int],
+            ret: cig_native::Ty::Int,
+        });
+        let mut every = fixture(hash, &[1], &[2]);
+        every.rule = Rule::Every;
+        // A unit and as many bodies as an entry has rows: one row too
+        // many, which a count of the bodies alone would let through to
+        // the tin.
+        let most: Vec<u32> = (0..cache::MAX_ROWS).collect();
+        let crowded = fixture(hash, &[1], &most);
+        assert_eq!(crowded.bodies.len(), cache::MAX_ROWS as usize);
+        let cases: Vec<(&str, Section, &str)> = vec![
+            (
+                "an entry for the top level",
+                fixture(hash, &[0], &[2]),
+                "entry 0 is for the top level, which nothing calls",
+            ),
+            (
+                "an entry for a function the module has not",
+                fixture(hash, &[1, 4], &[2]),
+                "entry 1 is for function 4, and the module has 4",
+            ),
+            (
+                "an entry with another argument count than its function's",
+                fixture(hash, &[1, 3], &[2]),
+                "entry 1 takes 1 argument, and function 3 has 2 parameters",
+            ),
+            (
+                "an entry with an offset in a body",
+                in_a_body,
+                "its section is not one an entry holds: its rows: an entry lies outside the entries' unit",
+            ),
+            (
+                "an entry and no code before the first body",
+                no_unit,
+                "its section is not one an entry holds: its rows: the entries' unit is empty",
+            ),
+            (
+                "a body for no function",
+                fixture(hash, &[1], &[2, 4]),
+                "body 1 is for function 4, and the module has 4",
+            ),
+            (
+                "another module",
+                fixture([9; 32], &[1], &[2]),
+                "its section was compiled from another module",
+            ),
+            (
+                "the rule for tests",
+                every,
+                "its bodies are under the rule Every, and the tin holds the plan's (Loops)",
+            ),
+            (
+                "a unit and one body too many",
+                crowded,
+                "its section holds the entries' unit and 16384 bodies, and an entry of the tin holds 16384 rows at the most",
+            ),
+        ];
+        let mut sentences = std::collections::BTreeSet::new();
+        for (what, section, sentence) in &cases {
+            let said = accept(&bytes(section), &module, Ask::Entries(TYPED)).expect_err(what);
+            assert_eq!(&said, sentence, "{what}");
+            sentences.insert(*sentence);
+        }
+        assert_eq!(sentences.len(), cases.len(), "a sentence a refusal");
+        // One row fewer is an entry the tin holds: the unit and the
+        // bodies are counted together, and nothing else was wrong with it
+        // but the functions its bodies name.
+        let fewer = fixture(hash, &[1], &most[..most.len() - 1]);
+        assert_eq!(
+            accept(&bytes(&fewer), &module, Ask::Entries(TYPED)),
+            Err("body 4 is for function 4, and the module has 4".to_string())
+        );
+    }
+
+    /// A site's place: `(start, end, line, column)`.
+    type Place = (u32, u32, u32, u32);
+
+    /// A place native code could leave from, shown as where a step
+    /// budget ran out: `(start, end, line, column)`.
+    fn site_at(place: Place) -> cig_native::Site {
+        let (start, end, line, col) = place;
+        cig_native::Site {
+            start,
+            end,
+            line,
+            col,
+            kind: cig_native::Exit::Budget,
+            op: 0,
+            left: cig_native::Ty::Null,
+            right: cig_native::Ty::Null,
+            in_loop: false,
+        }
+    }
+
+    /// The same bytes are an answer to one question and not to the
+    /// other: a section with a typed entry or a site answers `entries`,
+    /// and is refused as an answer to `bodies`, which is asked for the
+    /// bodies of the kept module and nothing else.
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn a_section_is_held_to_the_question_it_answers() {
+        use cig_native::fixture::entry_section;
+        let host = Arch::host().expect("a loader here");
+        let module = lowered(TYPED);
+        let hash = cig_bytecode::module_hash(&module).expect("a module's hash");
+        let bytes = |entries: &[u32], bodies: &[u32], sites: &[Place]| {
+            let mut section = entry_section(host, hash, entries, 1, bodies).expect("a loader here");
+            section.sites = sites.iter().copied().map(site_at).collect();
+            section.to_bytes().expect("a section")
+        };
+        let entries = Ask::Entries(TYPED);
+        let bodies = Ask::Bodies(&module);
+        // Bodies alone answer either question, and are the same tables.
+        let alone = bytes(&[], &[1, 2], &[]);
+        let taken = accept(&alone, &module, bodies).expect("bodies answer `bodies`");
+        assert_eq!(Ok(taken.clone()), accept(&alone, &module, entries));
+        assert_eq!(
+            taken.map(|t| (t.entries.len(), t.bodies.len())),
+            Some((0, 2))
+        );
+        // Nothing answers either.
+        assert_eq!(accept(&[], &module, bodies), Ok(None));
+        assert_eq!(accept(&[], &module, entries), Ok(None));
+        // A typed entry, typed entries alone, and a site with no typed
+        // entry: each answers `entries`, and none answers `bodies`.
+        let snuff = (17, 24, 2, 3);
+        let cases: [(&str, Vec<u8>, &str); 4] = [
+            (
+                "a typed entry and a body",
+                bytes(&[1], &[2], &[]),
+                "its section holds 1 typed entry, and it was asked for the bodies alone",
+            ),
+            (
+                "typed entries alone",
+                bytes(&[1, 2], &[], &[]),
+                "its section holds 2 typed entries, and it was asked for the bodies alone",
+            ),
+            (
+                "a site and no typed entry",
+                bytes(&[], &[1, 2], &[snuff]),
+                "its section holds 1 site, and it was asked for the bodies alone",
+            ),
+            (
+                "two sites and no typed entry",
+                bytes(&[], &[1, 2], &[snuff, snuff]),
+                "its section holds 2 sites, and it was asked for the bodies alone",
+            ),
+        ];
+        for (what, section, sentence) in &cases {
+            let taken = accept(section, &module, entries).expect(what);
+            assert_eq!(taken, Tables::parse(section).ok(), "{what}");
+            assert_eq!(
+                accept(section, &module, bodies),
+                Err(sentence.to_string()),
+                "{what}"
+            );
+        }
+        // Typed entries and sites both: the typed entries are said.
+        assert_eq!(
+            accept(&bytes(&[1], &[2], &[snuff]), &module, bodies),
+            Err("its section holds 1 typed entry, and it was asked for the bodies alone".into())
+        );
+        // An answer to `bodies` for another module is that first, as it
+        // was: nothing more of it is looked at.
+        let another = entry_section(host, [9; 32], &[1], 1, &[2])
+            .expect("a loader here")
+            .to_bytes()
+            .expect("a section");
+        assert_eq!(
+            accept(&another, &module, bodies),
+            Err("its section was compiled from another module".to_string())
+        );
+    }
+
+    /// A site's span is held to the text it is a place in: it ends
+    /// inside the text, its line is one the text has, and its column is
+    /// on that line or one past the line's last character, counted as
+    /// the lexer counts (lines from 1, split at `\n`; columns from 1, in
+    /// characters). The line and column are not held to be those of
+    /// `start`: a span inside a `${...}` counts its bytes from the
+    /// fragment's start and its line and column in the file.
+    #[test]
+    fn a_sites_place_is_held_to_the_text() {
+        // Four lines: `ab`, three characters in six bytes, an empty one,
+        // and `xyz`, which ends the text.
+        let text = "ab\nçd☕\n\nxyz";
+        assert_eq!(text.len(), 14);
+        let said = |text: &str, places: &[Place]| {
+            let sites: Vec<cig_native::Site> = places.iter().copied().map(site_at).collect();
+            misplaced(text, &sites)
+        };
+        // Places in the text, in no order of line.
+        let places = [
+            (11, 14, 4, 1),
+            (0, 2, 1, 1),
+            // One past a line's last character.
+            (0, 2, 1, 3),
+            (3, 9, 2, 4),
+            // The empty line's one column.
+            (10, 10, 3, 1),
+            // The text's end.
+            (14, 14, 4, 4),
+            // A span with no place.
+            (0, 0, 0, 0),
+            // A line and column that are not those of the first byte.
+            (5, 5, 4, 2),
+            (0, 2, 1, 1),
+        ];
+        assert_eq!(said(text, &places), None);
+        assert_eq!(said(text, &[]), None);
+        let cases: [(Place, &str); 12] = [
+            (
+                (0, 15, 1, 1),
+                "site 1 ends at byte 15, and the script has 14 bytes",
+            ),
+            (
+                (14, 15, 4, 4),
+                "site 1 ends at byte 15, and the script has 14 bytes",
+            ),
+            (
+                (4_000_000_000, 4_000_000_000, 1, 1),
+                "site 1 ends at byte 4000000000, and the script has 14 bytes",
+            ),
+            (
+                (3, 2, 1, 1),
+                "site 1 starts at byte 3, after its end at byte 2",
+            ),
+            (
+                (0, 2, 1, 4),
+                "site 1 is at column 4 of line 1, which has 2 characters",
+            ),
+            (
+                (0, 2, 1, 4_000_000_000),
+                "site 1 is at column 4000000000 of line 1, which has 2 characters",
+            ),
+            // Characters, not bytes: the line's six bytes would let a
+            // column of seven through.
+            (
+                (3, 9, 2, 5),
+                "site 1 is at column 5 of line 2, which has 3 characters",
+            ),
+            (
+                (10, 10, 3, 2),
+                "site 1 is at column 2 of line 3, which has 0 characters",
+            ),
+            (
+                (11, 14, 4, 5),
+                "site 1 is at column 5 of line 4, which has 3 characters",
+            ),
+            (
+                (0, 0, 5, 1),
+                "site 1 is on line 5, and the script has 4 lines",
+            ),
+            (
+                (0, 0, u32::MAX, 1),
+                "site 1 is on line 4294967295, and the script has 4 lines",
+            ),
+            // No line: shown on the first, and held to it.
+            (
+                (0, 0, 0, 4),
+                "site 1 is at column 4 with no line, and the first line has 2 characters",
+            ),
+        ];
+        for (place, sentence) in cases {
+            // After a site that is a place: the one named is the wrong one.
+            assert_eq!(
+                said(text, &[(0, 2, 1, 1), place]).as_deref(),
+                Some(sentence),
+                "{place:?}"
+            );
+        }
+        // The first that is wrong, in the order of the sites.
+        assert_eq!(
+            said(text, &[(0, 2, 1, 1), (0, 0, 9, 1), (0, 99, 1, 1)]).as_deref(),
+            Some("site 1 is on line 9, and the script has 4 lines")
+        );
+        // A text that ends with a line's end has one more line, an empty
+        // one, where only the text's end is.
+        assert_eq!(said("ab\n", &[(3, 3, 2, 1)]), None);
+        assert_eq!(
+            said("ab\n", &[(3, 3, 2, 2)]).as_deref(),
+            Some("site 0 is at column 2 of line 2, which has 0 characters")
+        );
+        assert_eq!(
+            said("ab\n", &[(3, 3, 3, 1)]).as_deref(),
+            Some("site 0 is on line 3, and the script has 2 lines")
+        );
+        // A text of nothing is one empty line.
+        assert_eq!(said("", &[(0, 0, 1, 1)]), None);
+        assert_eq!(
+            said("", &[(0, 1, 1, 1)]).as_deref(),
+            Some("site 0 ends at byte 1, and the script has 0 bytes")
+        );
+        assert_eq!(
+            said("", &[(0, 0, 2, 1)]).as_deref(),
+            Some("site 0 is on line 2, and the script has 1 line")
+        );
+        // A carriage return before a line's end is a character of the
+        // line, as the lexer counts it.
+        assert_eq!(said("ab\r\ncd", &[(0, 2, 1, 4)]), None);
+        assert_eq!(
+            said("ab\r\ncd", &[(0, 2, 1, 5)]).as_deref(),
+            Some("site 0 is at column 5 of line 1, which has 3 characters")
+        );
+    }
+
+    /// `accept` holds the sites of an answer to `entries` to the text
+    /// that was handed over: one site moved past the text's end, and one
+    /// with a column of four thousand million, are each refused.
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn an_answer_to_entries_has_its_sites_held_to_the_scripts_text() {
+        use cig_native::fixture::entry_section;
+        let host = Arch::host().expect("a loader here");
+        let module = lowered(TYPED);
+        let hash = cig_bytecode::module_hash(&module).expect("a module's hash");
+        let len = TYPED.len() as u32;
+        let with = |sites: &[Place]| {
+            let mut section = entry_section(host, hash, &[1], 1, &[2]).expect("a loader here");
+            section.sites = sites.iter().copied().map(site_at).collect();
+            accept(
+                &section.to_bytes().expect("a section"),
+                &module,
+                Ask::Entries(TYPED),
+            )
+        };
+        // `snuff x`, on the second line; and the text's end, which is the
+        // one column of the empty line after the last line's end.
+        let snuff = (17, 24, 2, 3);
+        let lines = TYPED.split('\n').count() as u32;
+        let taken = with(&[snuff, (len, len, lines, 1)]).expect("places in the text");
+        assert_eq!(taken.map(|t| t.sites.len()), Some(2));
+        assert_eq!(
+            with(&[snuff, (len, len + 1, lines, 1)]),
+            Err(format!(
+                "site 1 ends at byte {}, and the script has {len} bytes",
+                len + 1
+            ))
+        );
+        assert_eq!(
+            with(&[snuff, (17, 24, 2, 4_000_000_000)]),
+            Err("site 1 is at column 4000000000 of line 2, which has 9 characters".to_string())
+        );
+        assert_eq!(
+            with(&[snuff, (17, 24, lines + 1, 1)]),
+            Err(format!(
+                "site 1 is on line {}, and the script has {lines} lines",
+                lines + 1
+            ))
+        );
+        // The text is the one the answer is held to: the same section
+        // against a shorter text has a site past its end.
+        let mut section = entry_section(host, hash, &[1], 1, &[2]).expect("a loader here");
+        section.sites = vec![site_at(snuff)];
+        assert_eq!(
+            accept(
+                &section.to_bytes().expect("a section"),
+                &module,
+                Ask::Entries("exhale 1\n")
+            ),
+            Err("site 0 ends at byte 24, and the script has 9 bytes".to_string())
         );
     }
 
@@ -1706,7 +2641,7 @@ mod tests {
             .expect("a loader here")
             .to_bytes()
             .expect("a section");
-        let tables = accept(&section, &module)
+        let tables = accept(&section, &module, Ask::Bodies(&module))
             .expect("taken")
             .expect("a section");
         let made_by = Versions {
@@ -1774,7 +2709,7 @@ mod tests {
             .expect("a loader here")
             .to_bytes()
             .expect("a section");
-        let tables = accept(&section, &module)
+        let tables = accept(&section, &module, Ask::Bodies(&module))
             .expect("taken")
             .expect("a section");
         let made_by = Versions {
@@ -1838,7 +2773,7 @@ mod tests {
             cig_native::fixture::stopping_section(host, hash, &[0, 1]).expect("a loader here");
         change(&mut section);
         let section = section.to_bytes().expect("a section");
-        let tables = accept(&section, &module)
+        let tables = accept(&section, &module, Ask::Bodies(&module))
             .expect("taken")
             .expect("a section");
         let made_by = Versions {
@@ -1849,6 +2784,198 @@ mod tests {
         let path = nativecache::path_of(&nativecache::name_of(&hash, host));
         assert!(path.is_file());
         (module, hash, path)
+    }
+
+    /// The fixture's section for [`TYPED`], installed as `warm` installs
+    /// one: a typed entry for each function of `typed` and a stopping
+    /// body for each function of `bodies`. The module, its hash, the
+    /// entry's path, and where the unit's first byte lies in that file.
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    fn installed_typed(typed: &[u32], bodies: &[u32]) -> (Vec<u8>, [u8; 32], PathBuf, u64) {
+        let host = Arch::host().expect("a loader here");
+        let module = lowered(TYPED);
+        let hash = cig_bytecode::module_hash(&module).expect("a module's hash");
+        let section = cig_native::fixture::entry_section(host, hash, typed, 1, bodies)
+            .expect("a loader here")
+            .to_bytes()
+            .expect("a section");
+        let tables = accept(&section, &module, Ask::Entries(TYPED))
+            .expect("taken")
+            .expect("a section");
+        let made_by = Versions {
+            generator: "fixture".to_string(),
+            ..nativecache::this_cig()
+        };
+        nativecache::install(&hash, &section, &tables, &made_by).expect("installs");
+        let path = nativecache::path_of(&nativecache::name_of(&hash, host));
+        assert!(path.is_file());
+        // The unit starts the code, which follows the header and the
+        // rows: the unit's row and a row a body.
+        let rows = tables.bodies.len() + 1;
+        let unit_at = (cache::HEADER_LEN + rows * cache::ROW_LEN) as u64;
+        (module, hash, path, unit_at)
+    }
+
+    /// One bit of the byte at `at` of the tin's file `path` flipped, in
+    /// place, and the file left with the mode it had.
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    fn flip(path: &Path, at: u64) {
+        use std::os::unix::fs::{FileExt, PermissionsExt};
+        let mode = fs::metadata(path).expect("the entry").permissions();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("writable");
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .expect("opens");
+        let mut byte = [0u8; 1];
+        file.read_exact_at(&mut byte, at).expect("reads");
+        file.write_all_at(&[byte[0] ^ 0x01], at).expect("writes");
+        drop(file);
+        fs::set_permissions(path, mode).expect("as it was");
+    }
+
+    /// A proof loads the entries' unit as well as every body, where a
+    /// run loads the unit at the first call that could use a typed
+    /// entry: an entry with a unit proves, and with one bit of the unit
+    /// changed in the tin's file neither the loader nor the proof takes
+    /// it, and the entry is removed. So for an entry of typed entries
+    /// alone, which has no body for a proof to stop on.
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn proving_loads_the_unit_and_every_body() {
+        let _home = Home::new();
+        // (typed entries, bodies): `same` typed with bodies for the top
+        // level and `sum`; and `same` and `sum` typed with no body.
+        for (typed, bodies) in [(&[1][..], &[0, 2][..]), (&[1, 2][..], &[][..])] {
+            let (module, hash, path, unit_at) = installed_typed(typed, bodies);
+            let reader = cig_bytecode::Reader::open(module.clone()).expect("reads");
+            let head = || {
+                nativecache::find(&hash)
+                    .expect("found")
+                    .head()
+                    .expect("the head's MAC holds")
+            };
+            assert_eq!(head().entries(), typed.len());
+            assert_eq!(head().bodies(), bodies.len());
+            // Whole: the loader takes the unit and every body, and the
+            // proof says how many bodies it loaded.
+            assert_eq!(loads(head(), &hash, &reader), Ok(()));
+            match prove(&module) {
+                Ok(loaded) => assert_eq!(loaded, bodies.len()),
+                Err(why) => panic!("the entry as installed loads: {why:?}"),
+            }
+            assert!(path.is_file(), "a proof that holds leaves the entry");
+            // One bit of the unit's first byte changed in place. The head
+            // still passes, and so does every body: no byte of code is
+            // under the head's MAC, and each body is under its own row's.
+            flip(&path, unit_at);
+            assert_eq!(head().entries(), typed.len(), "the head reads no code");
+            assert!((0..bodies.len()).all(|body| head().body(body).is_some()));
+            // The loader is asked for the unit, and does not take it.
+            assert!(
+                matches!(loads(head(), &hash, &reader), Err(Unused::Damaged(_))),
+                "the loader took a unit that is not the one signed"
+            );
+            // The proof fails on it as the tin's, and removes the entry.
+            let why = prove(&module).expect_err("a damaged unit does not prove");
+            assert!(matches!(why.why, Why::Gone(_)), "{why:?}");
+            assert_eq!(why.left, None, "{why:?}");
+            assert!(!path.exists(), "the entry is removed");
+            assert!(matches!(
+                unproved(&why, Path::new("cig-cherry"), Path::new("s.cig")),
+                Stopped::Tin(_)
+            ));
+        }
+    }
+
+    /// What a proof stops on for the unit is told apart as it is for a
+    /// body: a unit that does not read back is the tin's or the disk's
+    /// (a plain line), and is found before the loader is asked; a
+    /// refusal by the system is `E2381`; a unit the loader finds damaged
+    /// is the compiler's answer, `E2382`. The loader's answers are put
+    /// in here, above the loader: nothing in a test can make the system
+    /// refuse, and a section that reads back and does not load is one
+    /// `accept` does not take.
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn a_unit_that_does_not_prove_is_told_by_what_stopped_it() {
+        let _home = Home::new();
+        let compiler = Path::new("/bin/cig-cherry");
+        let script = Path::new("s.cig");
+        // The system refuses.
+        let (module, _, path, _) = installed_typed(&[1], &[2]);
+        let why = prove_with(&module, |head, _, _| {
+            assert_eq!((head.entries(), head.bodies()), (1, 1));
+            Err(Unused::Refused(
+                "Operation not permitted (os error 1)".to_string(),
+            ))
+        })
+        .expect_err("a refusal does not prove");
+        assert!(!path.exists(), "the entry is removed");
+        match unproved(&why, compiler, script) {
+            Stopped::Failed(d, _) => assert_eq!(d.code, "E2381"),
+            other => panic!("{other:?}"),
+        }
+        // The loader finds the unit damaged: the compiler's answer.
+        let (module, _, path, _) = installed_typed(&[1], &[2]);
+        let why = prove_with(&module, |_, _, _| {
+            Err(Unused::Damaged(
+                "entry 0 starts no instruction of the unit".to_string(),
+            ))
+        })
+        .expect_err("a unit that does not load does not prove");
+        assert!(!path.exists(), "the entry is removed");
+        match unproved(&why, compiler, script) {
+            Stopped::Failed(d, _) => {
+                assert_eq!(d.code, "E2382");
+                assert_eq!(
+                    d.message,
+                    "/bin/cig-cherry failed on s.cig: its section does not load in this cig: entry 0 starts no instruction of the unit"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        // The unit does not read back: told before the loader is asked,
+        // as the tin's, for an entry with a body and for one without.
+        for (typed, bodies) in [(&[1][..], &[2][..]), (&[1, 2][..], &[][..])] {
+            let (module, _, path, unit_at) = installed_typed(typed, bodies);
+            flip(&path, unit_at);
+            let asked = std::cell::Cell::new(0);
+            let why = prove_with(&module, |_, _, _| {
+                asked.set(asked.get() + 1);
+                Ok(())
+            })
+            .expect_err("a unit that does not read back does not prove");
+            assert_eq!(asked.get(), 0, "the loader was asked about a damaged unit");
+            match &why.why {
+                Why::Gone(what) => {
+                    assert_eq!(what, "the entry does not read back with its MACs")
+                }
+                other => panic!("the tin's: {other:?}"),
+            }
+            assert_eq!(why.left, None, "{why:?}");
+            assert!(!path.exists(), "the entry is removed");
+            match unproved(&why, compiler, script) {
+                Stopped::Tin(line) => assert_eq!(
+                    line,
+                    "the native code of s.cig was installed and did not read back, so it was removed: the entry does not read back with its MACs"
+                ),
+                other => panic!("no code of the family: {other:?}"),
+            }
+        }
     }
 
     #[cfg(all(
@@ -1958,7 +3085,7 @@ mod tests {
         // is not so much as read: one that is not there says the same.
         for script in [script.clone(), dir.path().join("not-there.cig")] {
             match warm_as(&script, true) {
-                Ok(Warmed::Nothing { why, report }) => {
+                Ok(Warmed::Nothing { why, report, .. }) => {
                     assert_eq!(
                         why,
                         "cig is running with more rights than its caller, and with those it starts no compiler and keeps no native code"
@@ -2008,7 +3135,7 @@ mod tests {
         modcache::store_refusal(&key, reason).expect("keeps the refusal");
         // Said as it was kept, before any compiler is looked for.
         match warm(&script) {
-            Ok(Warmed::Nothing { why, report }) => {
+            Ok(Warmed::Nothing { why, report, .. }) => {
                 assert_eq!(why, reason);
                 assert_eq!(report, "");
             }
@@ -2121,6 +3248,91 @@ mod tests {
         assert_eq!(
             unusable(&answer, limit, "1000 bytes").as_deref(),
             Some("it did not accept the module (exit status 3): bad [2J module")
+        );
+    }
+
+    /// `entries` and `bodies` are one command line but for its first
+    /// word, and each is handed its own input. Exit status 2 and 3 are
+    /// answers to `entries` and failures of `bodies`; status 4 is a
+    /// failure of both, and says what the compiler was handed.
+    #[cfg(unix)]
+    #[test]
+    fn exit_status_two_and_three_are_answers_to_entries_alone() {
+        let Some(host) = Arch::host() else {
+            return;
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let args = dir.path().join("args");
+        let exe = |body: &str| {
+            stand_in(
+                dir.path(),
+                &format!("echo \"$*\" > '{}'\n{body}", args.display()),
+            )
+        };
+        let asked = || fs::read_to_string(&args).expect("it was started");
+        let failed = |answer: Result<(Vec<u8>, String), Unanswered>| match answer {
+            Err(Unanswered::Failed { what, said }) => (what, said),
+            other => panic!("a failure: {other:?}"),
+        };
+        // A compiler that answers with what it was handed, and reports.
+        let echo = exe("cat\necho report >&2");
+        assert_eq!(
+            ask(&echo, Ask::Entries("the text")).ok(),
+            Some((b"the text".to_vec(), "report\n".to_string()))
+        );
+        assert_eq!(
+            asked(),
+            format!("entries --arch {} --report\n", machine(host))
+        );
+        assert_eq!(
+            ask(&echo, Ask::Bodies(b"the module")).ok(),
+            Some((b"the module".to_vec(), "report\n".to_string()))
+        );
+        assert_eq!(
+            asked(),
+            format!("bodies --arch {} --report\n", machine(host))
+        );
+        // Status 2: a compiler from before `entries`.
+        let two = exe("echo 'usage: cig-cherry bodies' >&2\nexit 2");
+        assert!(matches!(
+            ask(&two, Ask::Entries("the text")),
+            Err(Unanswered::Unknown)
+        ));
+        assert_eq!(
+            failed(ask(&two, Ask::Bodies(b"the module"))),
+            (
+                "it did not take its command line (exit status 2): usage: cig-cherry bodies"
+                    .to_string(),
+                "usage: cig-cherry bodies\n".to_string()
+            )
+        );
+        // Status 3: its last line, with nothing a terminal obeys.
+        let three = exe("printf 'reading\\nnot \\033[2Jtaken\\n' >&2\nexit 3");
+        match ask(&three, Ask::Entries("the text")) {
+            Err(Unanswered::NotTaken(line)) => assert_eq!(line, "not [2Jtaken"),
+            other => panic!("status 3 from `entries`: {other:?}"),
+        }
+        assert_eq!(
+            failed(ask(&three, Ask::Bodies(b"the module"))).0,
+            "it did not accept the module (exit status 3): not [2Jtaken"
+        );
+        match ask(&exe("exit 3"), Ask::Entries("the text")) {
+            Err(Unanswered::NotTaken(line)) => assert_eq!(line, ""),
+            other => panic!("status 3 from `entries`: {other:?}"),
+        }
+        // Status 4, and any other: a failure of either.
+        let four = exe("echo 'no such block' >&2\nexit 4");
+        assert_eq!(
+            failed(ask(&four, Ask::Entries("the text"))).0,
+            "asked for the typed entries, its generator failed on the script (exit status 4): no such block"
+        );
+        assert_eq!(
+            failed(ask(&four, Ask::Bodies(b"the module"))).0,
+            "its generator failed on the module (exit status 4): no such block"
+        );
+        assert_eq!(
+            failed(ask(&exe("exit 9"), Ask::Entries("the text"))).0,
+            "asked for the typed entries, it ended with exit status 9"
         );
     }
 

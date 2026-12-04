@@ -36,6 +36,7 @@ use cig_native::{
     MAX_FRAME,
 };
 use std::cell::{Cell, OnceCell, Ref, RefCell};
+use std::rc::Rc;
 
 /// A pc that is no resume point, in [`BodyEntry::resume_at`]. `u32::MAX`,
 /// so a `.get(pc).copied().filter(...)` is a load and a compare.
@@ -165,6 +166,13 @@ impl BodyEntry {
     /// kept its place in any program that did other work between two
     /// entries: the rest of the run supplied steps faster than the body
     /// could fail.
+    ///
+    /// Always inlined. It has one caller in the source, a host's
+    /// `again`, and the host is made once for each machine that enters
+    /// bodies: left to the compiler it became a function of its own
+    /// when the second machine came, and a compiled program's `again`
+    /// paid the call.
+    #[inline(always)]
     pub(crate) fn missed(&self, at: u32) -> bool {
         let n = self.misses.get().saturating_add(1);
         if n < MISS_WINDOW {
@@ -258,6 +266,28 @@ pub struct Worked {
     /// and whose body is not used: its code did not load, or one of its
     /// resume points starts no instruction of the function.
     pub refused: usize,
+    /// The typed entries' rows: a compiled program's own, or those of
+    /// an entry of the native cache.
+    pub entries: usize,
+    /// What came of the entries' unit of an entry of the native cache.
+    /// [`Unit::NotAsked`] for a compiled program, which has none.
+    pub unit: Unit,
+}
+
+/// What came of the entries' unit of an entry of the native cache, read
+/// when a run has ended. Nothing is counted at a call: this is the cell
+/// the unit is kept in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Unit {
+    /// No call found a typed entry for its arguments' types with room on
+    /// the stack to run it: the unit was never read.
+    #[default]
+    NotAsked,
+    /// Such a call came, and the unit was loaded for it.
+    Loaded,
+    /// Such a call came, and the unit did not load: every function with
+    /// a typed entry ran its bytecode from then on.
+    Refused,
 }
 
 /// A program's native code, as the VM calls it.
@@ -269,9 +299,12 @@ pub struct Native {
     /// holds no machine code and runs its bodies as plain Rust.
     code: Option<Code>,
     /// An entry of the native cache: its bodies, each loaded the first
-    /// time a frame of its function is on top ([`Native::body_of`]).
-    /// `None` for a compiled program and in tests.
-    lazy: Option<crate::native::Lazy>,
+    /// time a frame of its function is on top ([`Native::body_of`]), and
+    /// its entries' unit, loaded at the first call that could use a
+    /// typed entry ([`Native::late_unit`]). Shared with the rows of its
+    /// typed entries ([`Native::typed`]). `None` for a compiled program
+    /// and in tests.
+    lazy: Option<Rc<crate::native::Lazy>>,
     /// For each body of an entry's tables, at the tables' index, that
     /// body's own code: one mapping with the body alone in it, at index
     /// 0. A cell is filled once, by the load in [`Native::body_of`],
@@ -312,6 +345,20 @@ pub struct Native {
     /// ([`Rule::Every`], a build for tests): its bodies are entered
     /// whatever their guesses do, so that every one of them runs.
     patient: bool,
+    /// For an entry of the native cache that holds typed entries: their
+    /// rows (`rows`, `of`), in a `Native` of their own that has no code,
+    /// no site and no body. They are kept out of this one so that no
+    /// machine but the entry's ([`Native::typed`]) finds a row it has no
+    /// code to run: here `rows` is empty and [`Native::entry`] answers
+    /// `None`. `None` for a compiled program, in the rows' own `Native`
+    /// and in the unit's.
+    typed: Option<Box<Native>>,
+    /// In the rows' own `Native` ([`Native::typed`]): the entries' unit,
+    /// its code and the entry's sites, held as a compiled program's are
+    /// (`code`, `sites`), or why it did not load. Empty until a call
+    /// first finds a row for its arguments ([`Native::late_unit`]);
+    /// written once, and never elsewhere.
+    unit: OnceCell<Result<Box<Native>, crate::native::Unused>>,
     /// The tests' native code: every function has a body, in plain
     /// Rust, and every instruction of it is a resume point.
     #[cfg(test)]
@@ -345,7 +392,15 @@ impl Native {
     /// (`crate::native::Source::load`), as [`Native::new`]'s were.
     /// Nothing is read and nothing is mapped here: each body of the
     /// tables gets an empty cell for its code ([`Native::own`]).
+    ///
+    /// The tables' typed entries are not this `Native`'s rows: it has
+    /// none, and no site. They are the rows of a second one, which holds
+    /// no code until the entries' unit is loaded ([`Native::typed`],
+    /// [`Native::late_unit`]). A function with a typed entry is marked
+    /// as having one all the same ([`Native::has`]), so its calls take
+    /// the way that asks.
     pub(crate) fn lazy(lazy: crate::native::Lazy, funcs: usize) -> Native {
+        let lazy = Rc::new(lazy);
         let tables = lazy.tables();
         let mut raw: Vec<Option<(usize, Vec<u32>)>> = (0..funcs).map(|_| None).collect();
         for (index, body) in tables.bodies.iter().enumerate() {
@@ -354,12 +409,22 @@ impl Native {
             }
         }
         let bodies = (0..funcs).map(|_| OnceCell::new()).collect();
-        let (sites, entries) = (tables.sites.clone(), tables.entries.clone());
         let patient = tables.rule == Rule::Every;
         let own = tables.bodies.iter().map(|_| OnceCell::new()).collect();
-        let mut native = Native::build(None, sites, entries, funcs, raw, bodies);
+        let mut native = Native::build(None, Vec::new(), Vec::new(), funcs, raw, bodies);
         native.patient = patient;
         native.own = own;
+        if !tables.entries.is_empty() {
+            let entries = tables.entries.clone();
+            let mut typed = Native::build(None, Vec::new(), entries, funcs, Vec::new(), Vec::new());
+            typed.lazy = Some(Rc::clone(&lazy));
+            for (has, &(_, count)) in native.has.iter_mut().zip(&typed.of) {
+                if count != 0 {
+                    has.0 |= Has::ENTRY;
+                }
+            }
+            native.typed = Some(Box::new(typed));
+        }
         native.lazy = Some(lazy);
         native
     }
@@ -403,6 +468,8 @@ impl Native {
             raw,
             bodies,
             patient: false,
+            typed: None,
+            unit: OnceCell::new(),
             #[cfg(test)]
             every_pc: false,
         }
@@ -434,6 +501,20 @@ impl Native {
         native.every_pc = true;
         native.patient = true;
         native
+    }
+
+    /// For tests only: forget the last row of an entry's typed entries,
+    /// so that the rows are one fewer than the entries of the unit's
+    /// code. The one test that asks is of a target with a loader.
+    #[cfg(all(
+        test,
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(crate) fn forget_a_typed_row_for_tests(&mut self) {
+        if let Some(typed) = self.typed.as_deref_mut() {
+            typed.rows.pop();
+        }
     }
 
     /// How many entries it has.
@@ -475,7 +556,18 @@ impl Native {
     /// counted, and how many functions with a body in the tables were
     /// asked for theirs and have none in use.
     pub(crate) fn worked(&self) -> Worked {
-        let mut worked = Worked::default();
+        let mut worked = Worked {
+            entries: self.rows.len(),
+            ..Worked::default()
+        };
+        if let Some(typed) = &self.typed {
+            worked.entries = typed.rows.len();
+            worked.unit = match typed.unit.get() {
+                None => Unit::NotAsked,
+                Some(Ok(_)) => Unit::Loaded,
+                Some(Err(_)) => Unit::Refused,
+            };
+        }
         for (cell, row) in self.bodies.iter().zip(&self.raw) {
             match cell.get() {
                 Some(Some(body)) => {
@@ -536,7 +628,12 @@ impl Native {
                 // in the cell at its index in the tables, where
                 // `enter_body` finds it.
                 if let Some(lazy) = &self.lazy {
-                    let placed = lazy.load(*index).and_then(|own| {
+                    // The function that asks is named to the load, which
+                    // refuses a body made for another. A function past
+                    // what a body can be for is given the one number no
+                    // body has.
+                    let asked = u32::try_from(func).unwrap_or(u32::MAX);
+                    let placed = lazy.load(*index, asked).and_then(|own| {
                         let cell = self.own.get(*index);
                         cell.and_then(|cell| cell.set(own).ok()).ok_or_else(|| {
                             crate::native::Unused::Damaged(format!(
@@ -552,6 +649,42 @@ impl Native {
                 Some(body)
             })
             .as_ref()
+    }
+
+    /// Enter `body`, a body of an entry of the native cache, at resume
+    /// index `at`: in the body's own code, where it is alone, at index 0
+    /// ([`Native::own`]). The machine of an entry calls this where the
+    /// others call [`Native::enter_body`]: the lookup is in line here,
+    /// with no other way beside it, where `enter_body` reaches the same
+    /// code through a call ([`Native::enter_own`]) so that the arm a
+    /// compiled program runs stays as it was.
+    ///
+    /// A body is held only when its code was loaded into its cell
+    /// ([`Native::body_of`]), so the cell is found filled. Where it is
+    /// not: a test's plain-Rust body, which [`Native::enter_body`] runs;
+    /// outside tests, [`Stop::Defect`]`(0)`.
+    #[inline]
+    pub(crate) fn enter_late<H: Host>(
+        &self,
+        body: &BodyEntry,
+        at: u32,
+        ctx: &mut Context,
+        host: &mut H,
+    ) -> Stop {
+        match self.own.get(body.code_index).and_then(OnceCell::get) {
+            Some(own) => own.enter(0, at, ctx, host).unwrap_or(Stop::Defect(0)),
+            None => {
+                #[cfg(test)]
+                {
+                    self.enter_body(body, at, ctx, host)
+                }
+                #[cfg(not(test))]
+                {
+                    let _ = (at, ctx, host);
+                    Stop::Defect(0)
+                }
+            }
+        }
     }
 
     /// Enter a body of an entry of the native cache in its own code,
@@ -713,6 +846,104 @@ impl Native {
                 }
                 Some((first.saturating_add(k), *ret, slots))
             })
+    }
+
+    /// The typed entries of an entry of the native cache: their rows,
+    /// with no code yet ([`Native::late_unit`]). `None` for a compiled
+    /// program, whose rows are its own, and for an entry that holds no
+    /// typed entry. Only the machine of an entry asks.
+    #[inline(always)]
+    pub(super) fn typed(&self) -> Option<&Native> {
+        self.typed.as_deref()
+    }
+
+    /// The entries' unit, for the rows of an entry of the native cache
+    /// (`self` is what [`Native::typed`] gave): its code and its sites,
+    /// loaded now the first time and found by one load after that.
+    /// `None` when it did not load, this time or before: it is asked for
+    /// once, and nothing asks the tin again.
+    #[inline(always)]
+    pub(super) fn late_unit(&self) -> Option<&Native> {
+        match self.unit.get() {
+            Some(Ok(unit)) => Some(unit),
+            Some(Err(_)) => None,
+            None => self.load_unit(),
+        }
+    }
+
+    /// [`Native::late_unit`] the first time: the unit read, checked,
+    /// sealed, mapped and made callable ([`crate::native::Lazy::unit`]),
+    /// and held with the entry's sites as a compiled program's code is
+    /// held, so that [`Native::run`] runs in it as it does in a
+    /// program's. Entry `i` of these rows is entry `i` of the unit's
+    /// code, both in the tables' order: a unit with another count of
+    /// entries than there are rows is not used.
+    #[cold]
+    #[inline(never)]
+    fn load_unit(&self) -> Option<&Native> {
+        use crate::native::Unused;
+        self.unit
+            .get_or_init(|| {
+                let Some(lazy) = &self.lazy else {
+                    return Err(Unused::Damaged(
+                        "these typed entries are of no entry of the native cache".to_string(),
+                    ));
+                };
+                let code = lazy.unit()?;
+                if code.len() != self.rows.len() {
+                    return Err(Unused::Damaged(format!(
+                        "the entries' unit has {} entries, and the tables have {}",
+                        code.len(),
+                        self.rows.len()
+                    )));
+                }
+                let sites = lazy.tables().sites.clone();
+                let unit = Native::build(Some(code), sites, Vec::new(), 0, Vec::new(), Vec::new());
+                Ok(Box::new(unit))
+            })
+            .as_deref()
+            .ok()
+    }
+
+    /// [`Native::run`] in the entries' unit, for the rows of an entry of
+    /// the native cache: the machine of an entry calls this where the
+    /// others call `run`, after [`Native::late_unit`] gave the unit for
+    /// the same call. Without a unit it is an internal error, and runs
+    /// nothing.
+    #[inline(never)]
+    pub(super) fn run_unit(
+        &self,
+        interp: &mut Interp,
+        entry: usize,
+        ret: Ty,
+        args: &[u64],
+    ) -> Result<Value, Diagnostic> {
+        match self.unit.get() {
+            Some(Ok(unit)) => unit.run(interp, entry, ret, args),
+            _ => Err(internal(
+                "the VM called a typed entry of the native cache with no unit loaded".to_string(),
+            )),
+        }
+    }
+
+    /// The entries' unit of an entry of the native cache loads: loaded
+    /// now when it was not asked for before. `Ok` with no typed entry to
+    /// load one for; otherwise the loader's own reason, of its own kind.
+    pub(crate) fn check_unit(&self) -> Result<(), crate::native::Unused> {
+        use crate::native::Unused;
+        let Some(typed) = self.typed() else {
+            return Ok(());
+        };
+        if typed.late_unit().is_some() {
+            return Ok(());
+        }
+        Err(match typed.unit.get() {
+            Some(Err(Unused::Damaged(why))) => {
+                Unused::Damaged(format!("the entries' unit did not load: {why}"))
+            }
+            Some(Err(other)) => other.clone(),
+            _ => Unused::Damaged("the entries' unit did not load".to_string()),
+        })
     }
 
     /// Run entry `entry` on `args`: its result, or the error the
@@ -1087,7 +1318,8 @@ mod tests {
             Worked {
                 entered: 1,
                 steps: 7,
-                refused: 1
+                refused: 1,
+                ..Worked::default()
             }
         );
     }
@@ -1280,5 +1512,52 @@ mod tests {
             let named = matches!(o, 0..=4 | 7..=10);
             assert_eq!(bin_op(o).is_some(), named, "{o}");
         }
+    }
+
+    /// A cell of an entry's own code is filled once, by the load of the
+    /// function it is for. One that was filled before the function asks
+    /// is not that load's: the function is left with no body, with the
+    /// reason kept as damage, the code that was there is not entered for
+    /// it, and the functions beside it load as they would.
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn a_cell_that_was_filled_before_leaves_its_function_with_no_body() {
+        use crate::native::tests::cached::{install, lazy, Home};
+        use crate::native::Unused;
+        let _home = Home::new();
+        let module = [7u8; 32];
+        install(module, &[1, 2, 3]);
+        let arity = |i: u32| (i <= 3).then_some(0usize);
+        let native = Native::lazy(lazy(&module, arity), 4);
+        let code = ten_nops();
+
+        // The cell of the second body (function 2), filled by hand with
+        // that body's own code, before the function asks for it.
+        let early = native
+            .lazy
+            .as_ref()
+            .expect("an entry")
+            .load(1, 2)
+            .unwrap_or_else(|e| panic!("the body loads: {e}"));
+        assert!(native.own[1].set(early).is_ok(), "the cell was empty");
+
+        assert!(native.body_of(2, &code).is_none(), "a body was held");
+        assert_eq!(
+            native.unloaded(2),
+            Some(Unused::Damaged(
+                "body 1 has no place of its own, or was loaded before".to_string()
+            ))
+        );
+        // Asked again, it is not loaded again.
+        assert!(native.body_of(2, &code).is_none());
+        // Its neighbors are held, each in a cell of its own.
+        assert!(native.body_of(1, &code).is_some());
+        assert!(native.body_of(3, &code).is_some());
+        assert!(native.unloaded(1).is_none() && native.unloaded(3).is_none());
+        let worked = native.worked();
+        assert_eq!((worked.entered, worked.refused), (2, 1));
     }
 }

@@ -9,6 +9,7 @@
 
 use super::*;
 use crate::format::{Body, Rule, Section, FOOTER_LEN};
+use crate::format::{Entry as Typed, Exit, Site, Ty};
 
 /// The length of [`section`]'s code.
 const CODE_LEN: u32 = 48;
@@ -961,4 +962,496 @@ fn every_error_says_what_is_wrong() {
     }
     assert!(section.to_string().starts_with("its section: "));
     let _: &dyn std::error::Error = &section;
+}
+
+// ----- the entries' unit ----------------------------------------------------
+
+/// The code of [`with_entries`]: a unit of 12 bytes and bodies of 8 and
+/// 16.
+const UNIT_LEN: u32 = 12;
+
+/// A section with two typed entries, a site, and two bodies after the
+/// entries' code: 36 bytes of code, each its own offset. Its second
+/// entry starts on the unit's last byte.
+fn with_entries() -> Section {
+    Section {
+        arch: Arch::X86_64,
+        module: [7; 32],
+        code: (0..36).collect(),
+        entries: vec![
+            Typed {
+                func: 1,
+                offset: 0,
+                args: vec![Ty::Int],
+                ret: Ty::Int,
+            },
+            Typed {
+                func: 4,
+                offset: UNIT_LEN - 1,
+                args: vec![Ty::Int, Ty::Float],
+                ret: Ty::Null,
+            },
+        ],
+        sites: vec![Site {
+            start: 3,
+            end: 9,
+            line: 2,
+            col: 5,
+            kind: Exit::Budget,
+            op: 0,
+            left: Ty::Null,
+            right: Ty::Null,
+            in_loop: true,
+        }],
+        bodies: vec![
+            Body {
+                func: 0,
+                offset: UNIT_LEN,
+                resumes: vec![0],
+            },
+            Body {
+                func: 4,
+                offset: 20,
+                resumes: vec![0, 6],
+            },
+        ],
+        rule: Rule::Loops,
+    }
+}
+
+fn tables_of(section: &Section) -> Tables {
+    Tables::parse(&section.to_bytes().unwrap()).unwrap()
+}
+
+/// An entry of `section`, its rows the section's extents, with MACs
+/// that are no key's, as [`entry`]'s are: a row's is its index from
+/// `0xA0`, going round past `0xFF`.
+fn entry_of(section: &Section) -> Entry {
+    let section = section.to_bytes().unwrap();
+    let tables = Tables::parse(&section).unwrap();
+    let rows = extents(&tables)
+        .unwrap()
+        .into_iter()
+        .enumerate()
+        .map(|(i, (func, offset, len))| Row {
+            func,
+            offset,
+            len,
+            mac: [0xA0u8.wrapping_add(i as u8); MAC_LEN],
+        })
+        .collect::<Vec<_>>();
+    Entry {
+        header: Header {
+            versions: versions(),
+            arch: tables.arch,
+            rows: rows.len() as u32,
+            module: tables.module,
+            name: [9; 32],
+            section_len: section.len() as u64,
+        },
+        mac: [0xAB; MAC_LEN],
+        rows,
+        section,
+    }
+}
+
+#[test]
+fn the_unit_is_the_first_row_when_there_are_entries() {
+    assert_eq!(UNIT, 0xFFFF_FFFF);
+    let section = with_entries();
+    let tables = tables_of(&section);
+    assert_eq!((tables.entries.len(), tables.sites.len()), (2, 1));
+    let places = extents(&tables).unwrap();
+    assert_eq!(places, [(UNIT, 0, 12), (0, 12, 8), (4, 20, 16)]);
+    // End to end over the code, none empty, and every entry in the
+    // first.
+    let mut at = 0;
+    for (_, offset, len) in &places {
+        assert_eq!(*offset, at);
+        assert!(*len > 0);
+        at += len;
+    }
+    assert_eq!(at, tables.code_len);
+    assert!(tables.entries.iter().all(|e| e.offset < places[0].2));
+
+    // With no body the unit is all of the code.
+    let mut alone = section.clone();
+    alone.bodies.clear();
+    let tables = tables_of(&alone);
+    assert_eq!(extents(&tables).unwrap(), [(UNIT, 0, 36)]);
+
+    // With no entry there is no unit: a row a body, the first from the
+    // code's first byte, whatever sites the tables hold.
+    let mut none = section.clone();
+    none.entries.clear();
+    none.bodies[0].offset = 0;
+    let tables = tables_of(&none);
+    assert_eq!(tables.sites.len(), 1);
+    assert_eq!(extents(&tables).unwrap(), [(0, 0, 20), (4, 20, 16)]);
+
+    // One entry is enough for a unit, and the unit ends where the first
+    // body starts wherever its entries lie in it.
+    let mut one = section.clone();
+    one.entries.truncate(1);
+    assert_eq!(extents(&tables_of(&one)).unwrap()[0], (UNIT, 0, 12));
+
+    // The fixture's section, for each machine, where there is a loader:
+    // two entries and two bodies.
+    for arch in [Arch::X86_64, Arch::Aarch64] {
+        let Some(section) = crate::fixture::entry_section(arch, [5; 32], &[1, 3], 1, &[0, 3])
+        else {
+            continue;
+        };
+        let tables = tables_of(&section);
+        let unit = tables.bodies[0].offset;
+        let stop = tables.bodies[1].offset - unit;
+        assert_eq!(
+            extents(&tables).unwrap(),
+            [(UNIT, 0, unit), (0, unit, stop), (3, unit + stop, stop)]
+        );
+        assert_eq!(unit + 2 * stop, tables.code_len);
+        let alone = crate::fixture::entry_section(arch, [5; 32], &[1, 3], 1, &[]).unwrap();
+        let tables = tables_of(&alone);
+        assert_eq!(extents(&tables).unwrap(), [(UNIT, 0, tables.code_len)]);
+        assert_eq!(tables.code_len, unit);
+    }
+}
+
+#[test]
+fn extents_refuses_entries_with_no_unit_and_an_entry_outside_it() {
+    let empty = CacheError::Rows("the entries' unit is empty");
+    let outside = CacheError::Rows("an entry lies outside the entries' unit");
+    let named = CacheError::Rows("a body's function is the number that names the unit");
+    let ascending =
+        CacheError::Rows("the bodies' offsets are not strictly ascending inside the code");
+    let good = tables_of(&with_entries());
+    assert!(extents(&good).is_ok());
+
+    // An entry, and a first body that starts the code: no code is the
+    // entries'.
+    let mut tables = good.clone();
+    tables.bodies[0].offset = 0;
+    assert_eq!(extents(&tables), Err(empty.clone()));
+    // The same with no body and no code.
+    let mut tables = good.clone();
+    tables.bodies.clear();
+    tables.code_len = 0;
+    assert_eq!(extents(&tables), Err(empty));
+
+    // An entry in a body: on the first body's first byte, inside it, in
+    // the last body, and past the code.
+    for (entry, offset) in [
+        (1, UNIT_LEN),
+        (1, UNIT_LEN + 1),
+        (0, UNIT_LEN),
+        (1, 20),
+        (0, 35),
+        (1, 36),
+        (0, u32::MAX),
+    ] {
+        let mut tables = good.clone();
+        tables.entries[entry].offset = offset;
+        assert_eq!(
+            extents(&tables),
+            Err(outside.clone()),
+            "entry {entry} at {offset}"
+        );
+    }
+    // The unit's last byte is inside it.
+    let mut tables = good.clone();
+    tables.entries[0].offset = UNIT_LEN - 1;
+    assert!(extents(&tables).is_ok());
+    // A unit that got shorter leaves an entry outside it.
+    let mut tables = good.clone();
+    tables.bodies[0].offset = UNIT_LEN - 1;
+    assert_eq!(extents(&tables), Err(outside.clone()));
+    // With no body the unit is the code, and an entry past the code is
+    // outside it.
+    let mut tables = good.clone();
+    tables.bodies.clear();
+    tables.entries[1].offset = 36;
+    assert_eq!(extents(&tables), Err(outside));
+
+    // A body whose function is the number that names the unit, with
+    // entries and with none.
+    let mut tables = good.clone();
+    tables.bodies[1].func = UNIT;
+    assert_eq!(extents(&tables), Err(named.clone()));
+    let mut tables = Tables::parse(&section()).unwrap();
+    tables.bodies[2].func = UNIT;
+    assert_eq!(extents(&tables), Err(named.clone()));
+    tables.bodies.truncate(1);
+    tables.bodies[0].func = UNIT;
+    assert_eq!(extents(&tables), Err(named));
+    // The number below it is a function's.
+    let mut tables = good.clone();
+    tables.bodies[1].func = UNIT - 1;
+    assert_eq!(extents(&tables).unwrap()[2], (UNIT - 1, 20, 16));
+
+    // What was refused of the bodies is refused with a unit before
+    // them: a first body past the code, and bodies that do not ascend.
+    for (body, offset) in [(0, 36), (0, 20), (0, 24), (0, u32::MAX), (1, 12), (1, 36)] {
+        let mut tables = good.clone();
+        tables.bodies[body].offset = offset;
+        for entry in &mut tables.entries {
+            entry.offset = 0;
+        }
+        assert_eq!(
+            extents(&tables),
+            Err(ascending.clone()),
+            "body {body} at {offset}"
+        );
+    }
+    let mut tables = good.clone();
+    tables.bodies[1].func = 0;
+    assert_eq!(
+        extents(&tables),
+        Err(CacheError::Rows("the bodies are not in function order"))
+    );
+}
+
+#[test]
+fn an_entry_with_a_unit_has_one_encoding_and_its_first_row_is_the_units() {
+    let entry = entry_of(&with_entries());
+    assert_eq!(entry.header.rows, 3, "the unit's row and two bodies'");
+    let bytes = entry.to_bytes().unwrap();
+    assert_eq!(bytes.len(), HEADER_LEN + 3 * ROW_LEN + entry.section.len());
+    assert_eq!(&bytes[8..12], &[1, 0, 0, 0], "format 1");
+    assert_eq!(&bytes[20..24], &[3, 0, 0, 0]);
+    #[rustfmt::skip]
+    let rows: [[u8; 16]; 3] = [
+        // func                    offset         len            zero
+        [0xFF, 0xFF, 0xFF, 0xFF,   0, 0, 0, 0,    12, 0, 0, 0,   0, 0, 0, 0],
+        [0, 0, 0, 0,               12, 0, 0, 0,   8, 0, 0, 0,    0, 0, 0, 0],
+        [4, 0, 0, 0,               20, 0, 0, 0,   16, 0, 0, 0,   0, 0, 0, 0],
+    ];
+    for (i, (want, mac)) in rows.iter().zip(0xA0u8..).enumerate() {
+        let at = HEADER_LEN + ROW_LEN * i;
+        assert_eq!(&bytes[at..at + 16], want, "row {i}");
+        assert_eq!(&bytes[at + 16..at + ROW_LEN], &[mac; 32], "row {i}'s MAC");
+    }
+    assert_eq!(row_cover(UNIT, 0, 12), bytes[HEADER_LEN..HEADER_LEN + 12]);
+    let (read, tables) = Entry::parse(&bytes).unwrap();
+    assert_eq!(read, entry);
+    assert_eq!(tables, tables_of(&with_entries()));
+    assert_eq!(read.to_bytes().unwrap(), bytes);
+    // The tables part is what follows the code: the entry table and the
+    // sites are in it.
+    let part = tables_part(&entry.section, &tables);
+    assert_eq!(part, &entry.section[36..]);
+    assert!(part.len() >= 2 * crate::format::ENTRY_LEN + crate::format::SITE_LEN + FOOTER_LEN);
+
+    // Entries alone: one row, the unit's.
+    let mut alone = with_entries();
+    alone.bodies.clear();
+    let entry = entry_of(&alone);
+    assert_eq!(
+        (entry.header.rows, entry.rows[0].func, entry.rows[0].len),
+        (1, UNIT, 36)
+    );
+    let bytes = entry.to_bytes().unwrap();
+    assert_eq!(Entry::parse(&bytes).unwrap().0, entry);
+}
+
+#[test]
+fn rows_that_leave_the_unit_out_or_put_one_in_are_refused_both_ways() {
+    let rows = CacheError::Rows("they are not the section's bodies");
+    // Both ways: the writer, and the reader of the same thing as bytes
+    // put together from the parts.
+    let both_refuse = |entry: &Entry, said: &CacheError, what: &str| {
+        assert_eq!(entry.to_bytes(), Err(said.clone()), "{what}");
+        let mut bytes = entry.header.to_bytes().unwrap().to_vec();
+        bytes.extend_from_slice(&entry.mac);
+        for row in &entry.rows {
+            bytes.extend_from_slice(&row.to_bytes());
+        }
+        bytes.extend_from_slice(&entry.section);
+        assert_eq!(read(&bytes), Err(said.clone()), "{what}");
+    };
+    let good = entry_of(&with_entries());
+
+    // The bodies' rows alone, as an entry with no unit would have them.
+    let mut entry = good.clone();
+    entry.rows.remove(0);
+    entry.header.rows = 2;
+    both_refuse(&entry, &rows, "no row for the unit");
+    // The unit's code given to the first body.
+    entry.rows[0].offset = 0;
+    entry.rows[0].len = 20;
+    both_refuse(&entry, &rows, "the unit's code in the first body's row");
+
+    // The unit's row under a function's number, and after the bodies'.
+    let mut entry = good.clone();
+    entry.rows[0].func = 1;
+    both_refuse(&entry, &rows, "the unit's row under a function's number");
+    let mut entry = good.clone();
+    entry.rows.rotate_left(1);
+    both_refuse(&entry, &rows, "the unit's row last");
+    // Each of the unit's row's numbers, one more or one less.
+    for field in 0..3 {
+        for up in [false, true] {
+            let mut entry = good.clone();
+            let r = &mut entry.rows[0];
+            let value = match field {
+                0 => &mut r.func,
+                1 => &mut r.offset,
+                _ => &mut r.len,
+            };
+            *value = if up {
+                value.wrapping_add(1)
+            } else {
+                value.wrapping_sub(1)
+            };
+            both_refuse(&entry, &rows, "a number of the unit's row");
+        }
+    }
+
+    // A unit's row where the section has no entry.
+    let mut entry = self::entry();
+    entry.rows[0].func = UNIT;
+    both_refuse(&entry, &rows, "a unit's row and no entry");
+    let mut entry = self::entry();
+    entry.rows.insert(
+        0,
+        Row {
+            func: UNIT,
+            offset: 0,
+            len: 16,
+            mac: [0; MAC_LEN],
+        },
+    );
+    entry.header.rows = 4;
+    both_refuse(
+        &entry,
+        &rows,
+        "a unit's row before the bodies' and no entry",
+    );
+
+    // A section whose entries have no unit is no entry's section.
+    let mut section = with_entries();
+    section.bodies[0].offset = 0;
+    for e in &mut section.entries {
+        e.offset = 0;
+    }
+    let mut entry = good.clone();
+    entry.section = section.to_bytes().unwrap();
+    entry.header.section_len = entry.section.len() as u64;
+    both_refuse(
+        &entry,
+        &CacheError::Rows("the entries' unit is empty"),
+        "an entry and a first body at the code's first byte",
+    );
+}
+
+#[test]
+fn the_units_row_counts_toward_the_most_rows() {
+    // One byte of code for each body, after a unit of four bytes.
+    let section_of = |bodies: u32| Section {
+        arch: Arch::X86_64,
+        module: [7; 32],
+        code: vec![0xC3; 4 + bodies as usize],
+        entries: vec![Typed {
+            func: 0,
+            offset: 0,
+            args: vec![],
+            ret: Ty::Null,
+        }],
+        sites: Vec::new(),
+        bodies: (0..bodies)
+            .map(|func| Body {
+                func,
+                offset: 4 + func,
+                resumes: vec![0],
+            })
+            .collect(),
+        rule: Rule::Loops,
+    };
+    // One body fewer than the most rows: the unit's row is the last an
+    // entry holds.
+    let full = section_of(MAX_ROWS - 1);
+    let tables = tables_of(&full);
+    assert_eq!(extents(&tables).unwrap().len(), MAX_ROWS as usize);
+    let entry = entry_of(&full);
+    assert_eq!(entry.header.rows, MAX_ROWS);
+    let bytes = entry.to_bytes().unwrap();
+    assert_eq!(Entry::parse(&bytes).unwrap().0, entry);
+    // One body more, and the rows are one too many: the section has its
+    // extents, and no entry holds them.
+    let over = section_of(MAX_ROWS);
+    let tables = tables_of(&over);
+    assert_eq!(extents(&tables).unwrap().len(), MAX_ROWS as usize + 1);
+    let entry = entry_of(&over);
+    assert_eq!(entry.header.rows, MAX_ROWS + 1);
+    assert_eq!(entry.header.to_bytes(), Err(CacheError::TooMany("bodies")));
+    assert_eq!(entry.to_bytes(), Err(CacheError::TooMany("bodies")));
+    // As many bodies with no entry is an entry: the bodies alone are
+    // not too many.
+    let mut bodies = over.clone();
+    bodies.entries.clear();
+    bodies.code.drain(..4);
+    for body in &mut bodies.bodies {
+        body.offset -= 4;
+    }
+    assert_eq!(entry_of(&bodies).header.rows, MAX_ROWS);
+    assert!(entry_of(&bodies).to_bytes().is_ok());
+}
+
+#[test]
+fn a_changed_bit_of_an_entry_with_a_unit_is_refused_or_is_another_entry() {
+    let entry = entry_of(&with_entries());
+    let good = entry.to_bytes().unwrap();
+    let rows_end = HEADER_LEN + 3 * ROW_LEN;
+    let tables_at = rows_end + 36;
+    let mut taken = 0;
+    for at in 0..good.len() {
+        for bit in 0..8 {
+            let mut bytes = good.clone();
+            bytes[at] ^= 1 << bit;
+            if let Ok((read, _)) = Entry::parse(&bytes) {
+                assert_ne!(read, entry, "byte {at}, bit {bit}");
+                assert!(read_then_written_is_the_same(&bytes));
+                taken += 1;
+                continue;
+            }
+            // A row's place is held to the section, the unit's as a
+            // body's: no bit of its twelve bytes or its zero is free.
+            let in_rows = (HEADER_LEN..rows_end).contains(&at);
+            assert!(
+                !in_rows || (at - HEADER_LEN) % ROW_LEN < 16,
+                "a bit of a row's MAC was refused: byte {at}"
+            );
+        }
+    }
+    // No bit of a row's place was taken.
+    for row in 0..3 {
+        for byte in 0..16 {
+            for bit in 0..8 {
+                let mut bytes = good.clone();
+                bytes[HEADER_LEN + row * ROW_LEN + byte] ^= 1 << bit;
+                assert!(read(&bytes).is_err(), "row {row}, byte {byte}, bit {bit}");
+            }
+        }
+    }
+    // Every bit of the code makes another entry.
+    assert!(taken >= 36 * 8, "{taken}");
+    for at in rows_end..tables_at {
+        let mut bytes = good.clone();
+        bytes[at] ^= 1;
+        assert!(read(&bytes).is_ok(), "a byte of code: {at}");
+    }
+    // An entry's offset moved out of the unit is refused: the second
+    // entry's, in the table that follows the code and its padding.
+    let table = tables_at + 4;
+    let mut bytes = good.clone();
+    let at = table + crate::format::ENTRY_LEN + 4;
+    assert_eq!(
+        bytes[at..at + 4],
+        [11, 0, 0, 0],
+        "the second entry's offset"
+    );
+    bytes[at] = 12;
+    assert_eq!(
+        read(&bytes),
+        Err(CacheError::Rows("an entry lies outside the entries' unit"))
+    );
 }

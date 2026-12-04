@@ -6,9 +6,9 @@
 //!
 //! `cig cherry warm` keeps a script's native code in the tin, one file
 //! for each bytecode module, and a later `cig run` loads it. The file
-//! is a header, one row for each body, and then a stage `c` section of
-//! bodies ([`crate::format`]) exactly as [`Section::to_bytes`] wrote
-//! it:
+//! is a header, the rows, and then a stage `c` section
+//! ([`crate::format`]) exactly as [`Section::to_bytes`] wrote it: the
+//! script's typed entries, when it has any, and its bodies:
 //!
 //! ```text
 //! offset  length  field
@@ -16,7 +16,7 @@
 //!      8       4  FORMAT
 //!     12       4  interface      the code's INTERFACE
 //!     16       4  arch           Arch::as_u32
-//!     20       4  rows           how many bodies
+//!     20       4  rows           how many rows
 //!     24       4  bytecode       the version of the bytecode format the module is in
 //!     28       4  lower_version  the lowering's version
 //!     32       4  lower_level    the lowering's level
@@ -27,7 +27,7 @@
 //!    112      32  built_for      the version of cig the code was made for
 //!    144      64  generator      what made the code
 //!    208      32  mac            the header's MAC
-//!    240  48 x rows              a row a body: func, offset, len, zero, then its MAC
+//!    240  48 x rows              a row: func, offset, len, zero, then its MAC
 //!      .     section_len         the section
 //! ```
 //!
@@ -35,20 +35,36 @@
 //! text, at least one byte, with no control character, padded with
 //! zeros to their field.
 //!
-//! **A row gives one body its extent and its own MAC.** A section
+//! **A row gives one extent of the code and its own MAC.** A section
 //! records where a body starts and not where it ends, so the rows say
 //! it ([`extents`]): a body runs from its offset to the next body's,
-//! the last to the end of the code, and the first starts the code. The
-//! rows therefore cover the code with no gap and no overlap. A body has
-//! no relocation and calls the runtime only through the context it is
-//! handed, so one body's bytes stand alone: they can be checked, and
-//! loaded, without the others.
+//! and the last to the end of the code. A body has no relocation and
+//! calls the runtime only through the context it is handed, so one
+//! body's bytes stand alone: they can be checked, and loaded, without
+//! the others.
+//!
+//! **The typed entries' code is one unit, and has one row: the first.**
+//! Typed entries call one another directly, so their code cannot be
+//! checked or loaded a function at a time. It is the start of a
+//! section's code, before the first body, as the code generator lays a
+//! section out. When the tables hold an entry the first row is that
+//! unit's: its `func` is [`UNIT`], its offset 0, and its length where
+//! the first body starts, or the code's length when there is no body.
+//! Every entry's offset lies inside it. With no entry there is no such
+//! row and the first body starts the code. Either way the rows cover
+//! the code in order, with no gap and no overlap, and none is empty.
+//!
+//! **Format 1 holds both.** An entry with no typed entry has exactly
+//! the bytes it had before an entry could hold a unit: the header, a
+//! row and a row's MAC are what they were, and no reserved byte was
+//! given a meaning.
 //!
 //! **What the MACs cover is stated here; the key is not here.** A row's
-//! MAC covers the entry's name, [`row_cover`] and that body's code. The
-//! header's MAC covers the header's first 208 bytes, every row, and the
-//! part of the section that is not code ([`tables_part`]). So every
-//! byte of the file is under a MAC, and a body's bytes are under its
+//! MAC covers the entry's name, [`row_cover`] and that extent's code.
+//! The header's MAC covers the header's first 208 bytes, every row, and
+//! the part of the section that is not code ([`tables_part`]), which
+//! holds the entry table and the sites. So every byte of the file is
+//! under a MAC, and a body's bytes, and the unit's, are under their
 //! own. The cache in `cig` computes and checks them with a key of its
 //! own; this module never sees it.
 //!
@@ -85,12 +101,12 @@ pub const ROW_LEN: usize = 48;
 /// A MAC's length.
 pub const MAC_LEN: usize = 32;
 
-/// The most rows an entry holds: a reader allocates no more, and a run
-/// maps no more. Each row a run uses is a mapping of its own, and a
-/// process may hold only so many (Linux's `vm.max_map_count`, 65,530
-/// where it was never raised). This is a quarter of that, so a run that
-/// used every row of an entry still leaves the rest of the process its
-/// mappings.
+/// The most rows an entry holds, the unit's row counted with the
+/// bodies': a reader allocates no more, and a run maps no more. Each
+/// row a run uses is a mapping of its own, and a process may hold only
+/// so many (Linux's `vm.max_map_count`, 65,530 where it was never
+/// raised). This is a quarter of that, so a run that used every row of
+/// an entry still leaves the rest of the process its mappings.
 pub const MAX_ROWS: u32 = 1 << 14;
 
 /// The longest section an entry holds: a reader allocates no more.
@@ -163,7 +179,9 @@ pub struct Header {
     pub versions: Versions,
     /// The machine the code is for.
     pub arch: Arch,
-    /// How many bodies the entry holds: at least one.
+    /// How many rows the entry holds: one for each body, and one more
+    /// for the entries' unit when the section has an entry. At least
+    /// one.
     pub rows: u32,
     /// The BLAKE3 in the header of the bytecode module the code was
     /// compiled from.
@@ -175,17 +193,19 @@ pub struct Header {
     pub section_len: u64,
 }
 
-/// One body's row: which function it is for, where its code lies in
-/// the section's code, and the MAC of exactly that code.
+/// One row: a body's, or the entries' unit's. Which function the body
+/// is for, where the extent lies in the section's code, and the MAC of
+/// exactly that code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
-    /// The function's index in the bytecode module.
+    /// The function's index in the bytecode module; [`UNIT`] in the
+    /// unit's row.
     pub func: u32,
-    /// The offset of the body's first byte in the code.
+    /// The offset of the extent's first byte in the code.
     pub offset: u32,
-    /// The body's length in bytes.
+    /// The extent's length in bytes.
     pub len: u32,
-    /// The body's MAC.
+    /// The extent's MAC.
     pub mac: [u8; MAC_LEN],
 }
 
@@ -196,7 +216,8 @@ pub struct Entry {
     pub header: Header,
     /// The header's MAC.
     pub mac: [u8; MAC_LEN],
-    /// A row a body, in function order.
+    /// The unit's row, when the section has an entry; then a row a
+    /// body, in function order.
     pub rows: Vec<Row>,
     /// The section, as [`Section::to_bytes`](crate::format::Section::to_bytes)
     /// wrote it.
@@ -215,7 +236,8 @@ pub enum CacheError {
     BadFormat(u32),
     /// The architecture's code names none: the code found.
     BadArch(u32),
-    /// More than an entry holds: `"bodies"` or `"bytes of section"`.
+    /// More than an entry holds: `"bodies"` (its rows, the unit's
+    /// counted with the bodies') or `"bytes of section"`.
     TooMany(&'static str),
     /// The header, the rows and the section do not add up to the
     /// entry, or a count is not what it counts.
@@ -226,8 +248,8 @@ pub enum CacheError {
     /// character, or is not padded with zeros: `"built_for"` or
     /// `"generator"`.
     BadText(&'static str),
-    /// The rows are not the extents of the section's bodies: what is
-    /// wrong.
+    /// The rows are not the extents of the section's code, or the
+    /// section's code has none an entry holds: what is wrong.
     Rows(&'static str),
     /// The section inside is not one: why.
     Section(FormatError),
@@ -325,7 +347,7 @@ fn text_at(field: &[u8], what: &'static str) -> Result<String, CacheError> {
 }
 
 impl Header {
-    /// What a header's counts may not pass, and that it has a body.
+    /// What a header's counts may not pass, and that it has a row.
     fn check(&self) -> Result<(), CacheError> {
         if self.rows == 0 {
             return Err(CacheError::Rows("an entry holds at least one body"));
@@ -433,8 +455,8 @@ impl Row {
 
     /// A row, from the [`ROW_LEN`] bytes it lies in. Refused: bytes of
     /// another length, and a reserved word that is not zero. What the
-    /// row says is held to nothing here: a reader holds it to the
-    /// section ([`extents`]) and to its MAC.
+    /// row says is held to nothing here, a `func` of [`UNIT`] included:
+    /// a reader holds it to the section ([`extents`]) and to its MAC.
     pub fn parse(row: &[u8]) -> Result<Row, CacheError> {
         if row.len() != ROW_LEN {
             return Err(CacheError::BadLength);
@@ -451,23 +473,55 @@ impl Row {
     }
 }
 
-/// Each body's place in a section's code, from the section's tables:
-/// `(func, offset, len)`, in function order. A body runs from its
-/// offset to the next body's, and the last to the end of the code.
+/// The `func` of the row that is the entries' unit. No body has it.
+pub const UNIT: u32 = u32::MAX;
+
+/// Each row's place in a section's code, from the section's tables:
+/// the unit first, `(UNIT, 0, len)`, when the tables hold an entry;
+/// then each body's `(func, offset, len)`, in function order. The unit
+/// runs from the code's first byte to the first body's, or to the end
+/// of the code when there is no body. A body runs from its offset to
+/// the next body's, and the last to the end of the code.
 ///
-/// Refused: bodies that are not in function order, a first body that
-/// does not start the code, and offsets that are not strictly ascending
-/// inside the code. So what is returned covers the code with no gap and
-/// no overlap, and no extent is empty.
+/// Refused: bodies that are not in function order; a body whose
+/// function is [`UNIT`]; offsets that are not strictly ascending inside
+/// the code; tables with no entry whose first body does not start the
+/// code; tables with an entry and no code before the first body; and
+/// an entry whose offset is not inside the unit. So what is returned
+/// covers the code with no gap and no overlap, no extent is empty, and
+/// every entry lies in the first.
+///
+/// Tables with no entry get the rows they got before a section could
+/// hold a unit, and are refused for what they were refused for then,
+/// and for one thing more: a body for function [`UNIT`].
 pub fn extents(tables: &Tables) -> Result<Vec<(u32, u32, u32)>, CacheError> {
-    let mut out = Vec::with_capacity(tables.bodies.len());
+    // Where the unit ends: where the first body starts, or with the
+    // code. `None` when there is no entry, and so no unit.
+    let unit = if tables.entries.is_empty() {
+        None
+    } else {
+        let first = tables.bodies.first();
+        Some(first.map_or(tables.code_len, |body| body.offset))
+    };
+    let mut out = Vec::with_capacity(tables.bodies.len() + usize::from(unit.is_some()));
+    if let Some(len) = unit {
+        if len == 0 {
+            return Err(CacheError::Rows("the entries' unit is empty"));
+        }
+        if tables.entries.iter().any(|entry| entry.offset >= len) {
+            return Err(CacheError::Rows("an entry lies outside the entries' unit"));
+        }
+        // A first body past the code's end is refused below, with the
+        // bodies.
+        out.push((UNIT, 0, len));
+    }
     let mut before: Option<u32> = None;
     for (i, body) in tables.bodies.iter().enumerate() {
         if before.is_some_and(|func| func >= body.func) {
             return Err(CacheError::Rows("the bodies are not in function order"));
         }
         before = Some(body.func);
-        if i == 0 && body.offset != 0 {
+        if i == 0 && unit.is_none() && body.offset != 0 {
             return Err(CacheError::Rows("the first body does not start the code"));
         }
         let end = tables
@@ -481,11 +535,17 @@ pub fn extents(tables: &Tables) -> Result<Vec<(u32, u32, u32)>, CacheError> {
         }
         out.push((body.func, body.offset, end - body.offset));
     }
+    // In function order only the last body can have the largest number.
+    if before == Some(UNIT) {
+        return Err(CacheError::Rows(
+            "a body's function is the number that names the unit",
+        ));
+    }
     Ok(out)
 }
 
 /// The 12 bytes a row's MAC covers between the entry's name and the
-/// body's code: `func`, `offset` and `len`.
+/// extent's code: `func`, `offset` and `len`.
 pub fn row_cover(func: u32, offset: u32, len: u32) -> [u8; 12] {
     let mut out = [0u8; 12];
     put32(&mut out, 0, func);
@@ -559,7 +619,7 @@ impl Entry {
     /// field that is not text; a section [`Tables::parse`] refuses;
     /// a header that names another machine, module, interface or
     /// section version than its section; and rows that are not the
-    /// [`extents`] of the section's bodies.
+    /// [`extents`] of the section's code.
     ///
     /// What it cannot check is what needs a key (the MACs) and what
     /// only a reader knows (its own versions, and the name it looked

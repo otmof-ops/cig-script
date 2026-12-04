@@ -15,6 +15,12 @@
 //! binary run again as a child (`helper_install`), with the scratch home
 //! in the child's environment, so no test changes its own.
 //!
+//! The tests of a script's typed entries install the fixture's section
+//! with entries: each takes one `int` and answers it plus a number the
+//! test picks. With 0 that is a correct entry for a function that
+//! returns its argument; with 1 the entry answers differently from its
+//! function, which is how a test sees that the entry ran.
+//!
 //! What tells a run that loaded its entry from one that fell back is
 //! `CIG_INTERNAL_NATIVE_STATS`: a file the run appends one line to when
 //! it found an entry. Every test that expects native code reads it.
@@ -39,13 +45,22 @@ const LOADS: bool = cfg!(all(
 const SCRIPT_VAR: &str = "CIG_TEST_NATIVE_CACHE_SCRIPT";
 /// The functions the entry has a body for, by index, with commas between.
 const FUNCS_VAR: &str = "CIG_TEST_NATIVE_CACHE_FUNCS";
+/// The functions the entry has a typed entry for, the same way: unset or
+/// empty for none.
+const ENTRIES_VAR: &str = "CIG_TEST_NATIVE_CACHE_ENTRIES";
+/// What each typed entry adds to its argument.
+const ADD_VAR: &str = "CIG_TEST_NATIVE_CACHE_ADD";
+/// Where the typed entries leave, when they are to leave at once and not
+/// to answer: the site's start, end, line and column, with commas
+/// between. The site is of the remainder of two ints.
+const LEAVE_VAR: &str = "CIG_TEST_NATIVE_CACHE_LEAVE";
 /// The file a run that found an entry appends its line to.
 const STATS_VAR: &str = "CIG_INTERNAL_NATIVE_STATS";
 
 /// What a run that found no entry, or was not to look for one, wrote.
 const NO_LINE: [&str; 0] = [];
 /// The line of a run that found an entry which did not pass its checks.
-const MISS: &str = "attached=0 loaded=no entered=0 steps=0 refused=0";
+const MISS: &str = "attached=0 loaded=no entered=0 steps=0 refused=0 entries=0 unit=no";
 
 fn skipped() -> bool {
     if !LOADS {
@@ -146,12 +161,24 @@ impl Sandbox {
     /// Install an entry for the module of `s.cig`, with a stopping body
     /// for each function of `funcs`: the helper, as a child.
     fn install(&self, funcs: &[u32]) {
-        let list: Vec<String> = funcs.iter().map(u32::to_string).collect();
+        self.install_typed(&[], 0, funcs);
+    }
+
+    /// Install an entry for the module of `s.cig`, with a typed entry
+    /// that adds `add` for each function of `entries` and a stopping
+    /// body for each function of `funcs`: the helper, as a child.
+    fn install_typed(&self, entries: &[u32], add: i64, funcs: &[u32]) {
+        let list = |of: &[u32]| {
+            let of: Vec<String> = of.iter().map(u32::to_string).collect();
+            of.join(",")
+        };
         let helper = self
             .command(&std::env::current_exe().expect("this test binary"))
             .args(["--ignored", "--exact", "helper_install"])
             .env(SCRIPT_VAR, self.path().join("s.cig"))
-            .env(FUNCS_VAR, list.join(","))
+            .env(FUNCS_VAR, list(funcs))
+            .env(ENTRIES_VAR, list(entries))
+            .env(ADD_VAR, add.to_string())
             .output()
             .expect("run the helper");
         let said = text(&helper.stdout);
@@ -164,11 +191,53 @@ impl Sandbox {
     }
 
     /// A sandbox whose tin holds the module of `source` and an entry for
+    /// it with a typed entry for each function of `entries` that leaves
+    /// as soon as it is called, at a site of the remainder of two ints
+    /// that lies where `at` is found in `source`.
+    fn leaving(source: &str, entries: &[u32], at: &str) -> Sandbox {
+        let start = source.find(at).expect("the place is in the script");
+        let before = &source[..start];
+        let line = before.matches('\n').count() + 1;
+        let col = start - before.rfind('\n').map_or(0, |end| end + 1) + 1;
+        let site = format!("{start},{},{line},{col}", start + at.len());
+        let s = Sandbox::with(source);
+        s.keep();
+        let list: Vec<String> = entries.iter().map(u32::to_string).collect();
+        let helper = s
+            .command(&std::env::current_exe().expect("this test binary"))
+            .args(["--ignored", "--exact", "helper_install"])
+            .env(SCRIPT_VAR, s.path().join("s.cig"))
+            .env(FUNCS_VAR, "")
+            .env(ENTRIES_VAR, list.join(","))
+            .env(LEAVE_VAR, site)
+            .output()
+            .expect("run the helper");
+        let said = text(&helper.stdout);
+        assert!(
+            helper.status.success() && said.contains("1 passed"),
+            "the helper did not install:\n{said}\n{}",
+            text(&helper.stderr)
+        );
+        assert_eq!(s.entries().len(), 1, "one entry in the native cache");
+        s
+    }
+
+    /// A sandbox whose tin holds the module of `source` and an entry for
     /// it with a body for each function of `funcs`.
     fn warmed(source: &str, funcs: &[u32]) -> Sandbox {
         let s = Sandbox::with(source);
         s.keep();
         s.install(funcs);
+        s
+    }
+
+    /// A sandbox whose tin holds the module of `source` and an entry for
+    /// it with a typed entry that adds `add` for each function of
+    /// `entries` and a body for each function of `funcs`.
+    fn typed(source: &str, entries: &[u32], add: i64, funcs: &[u32]) -> Sandbox {
+        let s = Sandbox::with(source);
+        s.keep();
+        s.install_typed(entries, add, funcs);
         s
     }
 
@@ -297,6 +366,48 @@ impl Sandbox {
     }
 }
 
+#[cfg(unix)]
+impl Sandbox {
+    /// `cig ARGS` under a limit of `limit` open descriptors: a shell
+    /// lowers its own limit and then becomes `cig`, which keeps it.
+    fn cig_limited(&self, limit: u32, args: &[&str]) -> Output {
+        let mut c = self.command(Path::new("sh"));
+        c.args(["-c", "ulimit -n \"$0\" && exec \"$@\""])
+            .arg(limit.to_string())
+            .arg(env!("CARGO_BIN_EXE_cig"))
+            .args(args);
+        c.output().expect("run cig under a limit")
+    }
+
+    /// [`Sandbox::seen`], of `cig ARGS` under a limit of `limit` open
+    /// descriptors, and how many run folders it made. A run that could
+    /// not finish its record under the limit has a folder and may have
+    /// no record to read: its record is then `None`. What is read of a
+    /// record is read afterwards, under no limit.
+    fn seen_limited(&self, limit: u32, args: &[&str]) -> (Seen, usize) {
+        let before = self.runs();
+        let out = self.cig_limited(limit, args);
+        let new: Vec<String> = self
+            .runs()
+            .into_iter()
+            .filter(|id| !before.contains(id))
+            .collect();
+        assert!(new.len() <= 1, "one run at most: {new:?}");
+        let readable = |id: &&String| {
+            let out = self.cig(&["runs", id, "--json"]);
+            serde_json::from_slice::<serde_json::Value>(&out.stdout).is_ok()
+        };
+        let seen = Seen {
+            code: out.status.code(),
+            stdout: steady_stdout(&self.normal(&text(&out.stdout))),
+            stderr: self.normal(&text(&out.stderr)),
+            files: self.written(),
+            record: new.first().filter(readable).map(|id| self.record(id)),
+        };
+        (seen, new.len())
+    }
+}
+
 fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).to_string()
 }
@@ -387,7 +498,8 @@ fn lowered(source: &str) -> (Vec<u8>, [u8; 32]) {
 /// Not a test of its own: the tests here run it as a child, in their
 /// scratch home. It lowers the script as `cig run` does and installs,
 /// for that module, the fixture's section with a stopping body for each
-/// function named.
+/// function named and, where the caller names any, a typed entry for
+/// each of those.
 #[test]
 #[ignore = "a helper the tests beside it run as a child, in their scratch home"]
 fn helper_install() {
@@ -395,14 +507,40 @@ fn helper_install() {
     else {
         return;
     };
-    let funcs: Vec<u32> = funcs
-        .split(',')
-        .map(|f| f.trim().parse().expect("a function's index"))
-        .collect();
+    let list = |text: &str| -> Vec<u32> {
+        text.split(',')
+            .filter(|f| !f.trim().is_empty())
+            .map(|f| f.trim().parse().expect("a function's index"))
+            .collect()
+    };
+    let funcs = list(&funcs);
+    let entries = list(&std::env::var(ENTRIES_VAR).unwrap_or_default());
+    let add: i64 = std::env::var(ADD_VAR)
+        .ok()
+        .map_or(0, |add| add.parse().expect("a number to add"));
     let source = fs::read_to_string(script).expect("the script");
     let (_, hash) = lowered(&source);
     let arch = Arch::host().expect("a machine native code is made for");
-    let section = native::fixture::stopping_section(arch, hash, &funcs)
+    let leave = std::env::var(LEAVE_VAR).ok().filter(|at| !at.is_empty());
+    let section = match leave {
+        None => native::fixture::entry_section(arch, hash, &entries, add, &funcs),
+        Some(at) => {
+            let at = list(&at);
+            let site = native::Site {
+                start: at[0],
+                end: at[1],
+                line: at[2],
+                col: at[3],
+                kind: native::Exit::Operator,
+                op: native::op::REM,
+                left: native::Ty::Int,
+                right: native::Ty::Int,
+                in_loop: false,
+            };
+            native::fixture::leaving_section(arch, hash, &entries, site, &funcs)
+        }
+    };
+    let section = section
         .expect("a target with a loader")
         .to_bytes()
         .expect("a section");
@@ -416,7 +554,11 @@ fn helper_install() {
     let head = nativecache::find(&hash)
         .and_then(|found| found.head())
         .expect("the entry's head");
-    assert_eq!(head.bodies(), funcs.len());
+    assert_eq!(
+        (head.entries(), head.bodies()),
+        (entries.len(), funcs.len())
+    );
+    assert_eq!(head.unit().is_some(), !entries.is_empty());
     assert!((0..head.bodies()).all(|index| head.body(index).is_some()));
 }
 
@@ -1049,8 +1191,8 @@ fn can_trace() -> bool {
 /// line its script said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Did {
-    /// A read of the entry through the handle the run opened on it:
-    /// where in the file, and how many bytes.
+    /// A read of the entry through a descriptor the run has open on it
+    /// at that moment: where in the file, and how many bytes.
     Read { at: u64, len: u64 },
     /// A memory file was made.
     MemoryFile,
@@ -1150,6 +1292,9 @@ struct Layout {
     resumes_at: u64,
     /// The file's length.
     len: u64,
+    /// The entries' unit's place, when the entry has typed entries: its
+    /// first byte, which is the code's, and its length.
+    unit: Option<(u64, u64)>,
     /// Each body's place: its first byte, and its length.
     bodies: Vec<(u64, u64)>,
 }
@@ -1170,17 +1315,31 @@ impl Layout {
             - (resumes % 2) * native::format::RESUME_LEN
             - resumes * native::format::RESUME_LEN;
         let code_at = code_at as u64;
+        // The unit's row is the first, exactly when the tables hold an
+        // entry; a row a body follows.
+        let mut rows = parsed
+            .rows
+            .iter()
+            .map(|row| (code_at + u64::from(row.offset), u64::from(row.len)));
+        let unit = match tables.entries.is_empty() {
+            true => None,
+            false => rows.next(),
+        };
         Layout {
             code_at,
             tables_at: code_at + u64::from(tables.code_len),
             resumes_at: resumes_at as u64,
             len: bytes.len() as u64,
-            bodies: parsed
-                .rows
-                .iter()
-                .map(|row| (code_at + u64::from(row.offset), u64::from(row.len)))
-                .collect(),
+            unit,
+            bodies: rows.collect(),
         }
+    }
+
+    /// The entries' unit loaded: read, its own bytes and no other, put
+    /// in a memory file, and mapped.
+    fn unit_loaded(&self) -> [Did; 3] {
+        let (at, len) = self.unit.expect("an entry with typed entries");
+        [Did::Read { at, len }, Did::MemoryFile, Did::Mapped]
     }
 
     /// The two reads of the head: the header with the rows, from the
@@ -1236,7 +1395,7 @@ fn a_run_reads_no_body_before_its_functions_first_frame() {
     if skipped() {
         return;
     }
-    let one_entered = ["attached=3 loaded=yes entered=1 steps=0 refused=0"];
+    let one_entered = ["attached=3 loaded=yes entered=1 steps=0 refused=0 entries=0 unit=no"];
     let s = Sandbox::warmed(CALLS_ONE, THREE);
     let out = s.cig(&["run", "s.cig"]);
     assert_eq!(text(&out.stdout), "before\n42\n", "{}", text(&out.stderr));
@@ -1245,7 +1404,7 @@ fn a_run_reads_no_body_before_its_functions_first_frame() {
     // With a body for the top level too, that body is entered at the
     // run's first frame; the function the run never calls has a body
     // and it is not entered.
-    let two_entered = ["attached=3 loaded=yes entered=2 steps=0 refused=0"];
+    let two_entered = ["attached=3 loaded=yes entered=2 steps=0 refused=0 entries=0 unit=no"];
     let top = Sandbox::warmed(UNCALLED, &[0, 1, 2]);
     let out = top.cig(&["run", "s.cig"]);
     assert_eq!(text(&out.stdout), "42\n", "{}", text(&out.stderr));
@@ -1285,6 +1444,163 @@ fn a_run_reads_no_body_before_its_functions_first_frame() {
     assert_eq!(top.take_lines(), two_entered, "the traced run");
 }
 
+/// One thing a traced run did with its entry's file, or one line its
+/// script said: what [`steps`] reads of a trace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Step {
+    /// The entry's file was opened.
+    Opened,
+    /// It was read through that descriptor: where, and how many bytes.
+    Read { at: u64, len: u64 },
+    /// That descriptor was closed.
+    Closed,
+    /// A memory file was made.
+    MemoryFile,
+    /// The script wrote this to its standard output.
+    Said(String),
+}
+
+/// What a run traced with [`LAZY`] did with its entry's file, in the
+/// order it did it: each time it opened the file, each positioned read
+/// through that descriptor, each time it closed it, every memory file it
+/// made, and every write to the standard output.
+fn steps(lines: &[String]) -> Vec<Step> {
+    let cache = format!("/tin/{}/", nativecache::DIR);
+    let mut entry: Option<String> = None;
+    let mut out = Vec::new();
+    for line in lines {
+        // `<pid> <call>(<arguments>) = <result>`
+        let rest = line.split_once(' ').map_or(line.as_str(), |(_, rest)| rest);
+        let Some((call, after)) = rest.trim_start().split_once('(') else {
+            continue;
+        };
+        let Some((args, result)) = after.rsplit_once(" = ") else {
+            continue;
+        };
+        let Some(args) = args.trim_end().strip_suffix(')') else {
+            continue;
+        };
+        let result = result.split_whitespace().next().unwrap_or("");
+        let first = args.split(", ").next().unwrap_or("");
+        match call {
+            "open" | "openat" if args.contains(&cache) && result != "-1" => {
+                assert_eq!(entry, None, "the entry opened twice at once: {line}");
+                entry = Some(result.to_string());
+                out.push(Step::Opened);
+            }
+            "close" if entry.as_deref() == Some(first) => {
+                entry = None;
+                out.push(Step::Closed);
+            }
+            "memfd_create" if result != "-1" => out.push(Step::MemoryFile),
+            // `pread64(fd, "...", count, offset)`
+            "pread64" if entry.as_deref() == Some(first) => {
+                let mut ends = args.rsplitn(3, ", ");
+                let number = |text: Option<&str>| -> u64 {
+                    text.and_then(|t| t.trim().parse().ok())
+                        .unwrap_or_else(|| panic!("no number where one is read: {line}"))
+                };
+                let at = number(ends.next());
+                let len = number(ends.next());
+                out.push(Step::Read { at, len });
+            }
+            // `write(1, "before\n", 7)`
+            "write" if first == "1" => {
+                let text = args
+                    .split_once('"')
+                    .and_then(|(_, text)| text.rsplit_once('"'))
+                    .map_or("", |(text, _)| text);
+                out.push(Step::Said(text.replace("\\n", "\n")));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(entry, None, "the run ended with its entry open");
+    out
+}
+
+/// A run holds its entry's file open only while it reads it. Where the
+/// entry is found the file is opened, the head is read in two reads, and
+/// the file is closed, before the script does anything. A body's first
+/// frame opens it again, reads that body's bytes in one read and closes
+/// it, and only then is the memory file made. So no descriptor of the
+/// entry is open while the script runs, and none is open with a memory
+/// file's. The same for the entries' unit, at the first call that could
+/// use a typed entry.
+#[test]
+fn a_run_has_its_entry_open_only_while_it_reads_it() {
+    if skipped() || !can_trace() {
+        return;
+    }
+    let read = |what: Did| match what {
+        Did::Read { at, len } => Step::Read { at, len },
+        other => panic!("not a read: {other:?}"),
+    };
+    let said = |line: &str| Step::Said(format!("{line}\n"));
+
+    let s = Sandbox::warmed(CALLS_ONE, THREE);
+    let at = Layout::of(&s);
+    let mut want = vec![Step::Opened];
+    want.extend(at.head().into_iter().map(read));
+    want.extend([Step::Closed, said("before")]);
+    want.extend([
+        Step::Opened,
+        read(at.body(1)),
+        Step::Closed,
+        Step::MemoryFile,
+        said("42"),
+    ]);
+    assert_eq!(
+        steps(&traced_as(&s, LAZY, &[])),
+        want,
+        "the entry is closed after its head, and again after the one body"
+    );
+
+    // A unit and a body: each read has an open and a close of its own.
+    let typed = Sandbox::typed(TYPED_CALL, SAME, 1, ONE);
+    let at = Layout::of(&typed);
+    let (unit_at, unit_len) = at.unit.expect("a unit");
+    let mut want = vec![Step::Opened];
+    want.extend(at.head().into_iter().map(read));
+    want.extend([Step::Closed, said("before")]);
+    want.extend([
+        Step::Opened,
+        Step::Read {
+            at: unit_at,
+            len: unit_len,
+        },
+        Step::Closed,
+        Step::MemoryFile,
+        said("42"),
+    ]);
+    want.extend([
+        Step::Opened,
+        read(at.body(0)),
+        Step::Closed,
+        Step::MemoryFile,
+        said("45"),
+    ]);
+    assert_eq!(
+        steps(&traced_as(&typed, LAZY, &[])),
+        want,
+        "the unit and the body, each under an open and a close of its own"
+    );
+
+    // A body that does not pass is read under an open and a close too,
+    // and nothing is made of it.
+    let warm = Sandbox::warmed(CALLS_ONE, THREE);
+    let entry = warm.entries().pop().expect("the entry");
+    let at = Layout::of(&warm);
+    let mut bytes = fs::read(&entry).expect("read the entry");
+    bytes[at.bodies[1].0 as usize] ^= 0x01;
+    fs::write(&entry, &bytes).expect("write the entry");
+    let mut want = vec![Step::Opened];
+    want.extend(at.head().into_iter().map(read));
+    want.extend([Step::Closed, said("before")]);
+    want.extend([Step::Opened, read(at.body(1)), Step::Closed, said("42")]);
+    assert_eq!(steps(&traced_as(&warm, LAZY, &[])), want, "a damaged body");
+}
+
 /// A function the run never enters costs no read of its body: the same
 /// three functions with bodies and a script that calls none of them.
 /// The entry is read twice, for its head, and neither read touches a
@@ -1299,7 +1615,7 @@ fn a_function_never_entered_costs_no_read_of_its_body() {
     if skipped() {
         return;
     }
-    let none_entered = ["attached=3 loaded=yes entered=0 steps=0 refused=0"];
+    let none_entered = ["attached=3 loaded=yes entered=0 steps=0 refused=0 entries=0 unit=no"];
     let s = Sandbox::warmed(CALLS_NONE, THREE);
     let out = s.cig(&["run", "s.cig"]);
     assert_eq!(text(&out.stdout), "before\n42\n", "{}", text(&out.stderr));
@@ -1349,7 +1665,7 @@ fn a_damaged_body_is_one_function_on_its_bytecode() {
     bytes[at.bodies[1].0 as usize] ^= 0x01;
     fs::write(&entry, &bytes).expect("write the entry");
 
-    let one_refused = ["attached=3 loaded=yes entered=2 steps=0 refused=1"];
+    let one_refused = ["attached=3 loaded=yes entered=2 steps=0 refused=1 entries=0 unit=no"];
     let got = warm.seen(&["run", "s.cig"], &[]);
     assert_eq!(got, want, "the run with a damaged body");
     assert_eq!(warm.take_lines(), one_refused, "two bodies of three");
@@ -1452,7 +1768,7 @@ fn cig_validate_loads_every_body_at_the_attach() {
         return;
     }
     let validate = [(program::VALIDATE_ENV, "1")];
-    let all_entered = ["attached=3 loaded=yes entered=3 steps=0 refused=0"];
+    let all_entered = ["attached=3 loaded=yes entered=3 steps=0 refused=0 entries=0 unit=no"];
     let s = Sandbox::warmed(CALLS_NONE, THREE);
     let out = s.cig_env(&["run", "s.cig"], &validate);
     assert_eq!(text(&out.stdout), "before\n42\n", "{}", text(&out.stderr));
@@ -1490,6 +1806,171 @@ fn cig_validate_loads_every_body_at_the_attach() {
     assert_eq!(s.take_lines(), all_entered, "the traced run");
 }
 
+/// An entry costs a run no descriptor it would not otherwise hold: under
+/// a limit on open descriptors, the same kept script leaves the same
+/// with an entry as without. The limit is the lowest at which the run
+/// with no entry succeeds, found by trying, and the two above it: what
+/// each run prints, how it ends, the files it wrote, its record and its
+/// journal are the same in the two tins. A run that could not open its
+/// entry, or one body of it, at such a limit runs that much on its
+/// bytecode and says nothing.
+#[cfg(unix)]
+#[test]
+fn a_run_at_its_descriptor_limit_is_the_same_with_an_entry_as_without() {
+    if skipped() {
+        return;
+    }
+    let run: &[&str] = &["run", "s.cig"];
+    let plain = Sandbox::with(CALLS_EACH);
+    plain.keep();
+    let warm = Sandbox::warmed(CALLS_EACH, THREE);
+
+    let lowest = (3..=64)
+        .find(|limit| {
+            let out = plain.cig_limited(*limit, run);
+            out.status.code() == Some(0) && text(&out.stdout) == EACH_SAYS
+        })
+        .expect("a run with no entry succeeds under some limit of 64 or fewer");
+    for limit in [lowest, lowest + 1, lowest + 2] {
+        let want = plain.seen_limited(limit, run);
+        assert_eq!(
+            (want.0.code, want.0.stdout.as_str()),
+            (Some(0), EACH_SAYS),
+            "no entry, {limit} descriptors: {}",
+            want.0.stderr
+        );
+        let got = warm.seen_limited(limit, run);
+        assert_eq!(
+            got, want,
+            "the run with an entry under a limit of {limit} descriptors (the lowest a run with no entry succeeds under is {lowest})"
+        );
+    }
+
+    // The entry is one a run loads: under a limit with room to spare
+    // every body is entered, and the run is still the run with no entry.
+    warm.take_lines();
+    let want = plain.seen_limited(lowest + 16, run);
+    assert!(want.0.record.is_some(), "with room, the run is recorded");
+    let got = warm.seen_limited(lowest + 16, run);
+    assert_eq!(got, want, "with room to spare");
+    assert_eq!(
+        warm.take_lines(),
+        ["attached=3 loaded=yes entered=3 steps=0 refused=0 entries=0 unit=no"],
+        "the entry was loaded"
+    );
+}
+
+/// The script whose entry the helper below loads, as the helper reads it.
+const REFUSED_VAR: &str = "CIG_TEST_NATIVE_CACHE_REFUSED";
+
+/// Not a test of its own: the test below runs it as a child whose limit
+/// on a file's size is zero, with the signal a write past that limit
+/// raises ignored. In such a process every read succeeds and a memory
+/// file is made, and the write that fills it is refused by the system.
+/// It loads the entry of the script named, which the parent installed
+/// under no limit, through the loader a run uses and through a
+/// validating load, and holds every answer to a refusal with the
+/// system's own reason.
+#[test]
+#[ignore = "a helper the test beside it runs as a child, under a limit"]
+fn helper_refused() {
+    use cigscript::native::{Loaded, Source, Unused};
+    let Some(script) = std::env::var_os(REFUSED_VAR) else {
+        return;
+    };
+    let source = fs::read_to_string(script).expect("the script");
+    let (module, hash) = lowered(&source);
+    let head = || {
+        nativecache::find(&hash)
+            .and_then(|found| found.head())
+            .expect("the entry's head")
+    };
+    // Reading writes nothing: the entry is whole under the limit.
+    let whole = head();
+    let typed = whole.entries() > 0;
+    assert_eq!(whole.unit().is_some(), typed);
+    assert!((0..whole.bodies()).all(|index| whole.body(index).is_some()));
+
+    let reader = bc::Reader::open(module.clone()).expect("the module reads");
+    let arity = |i: u32| reader.head(i).ok().map(|h| usize::from(h.arity));
+    let lazy = match Source::cached(whole).load(&hash, arity) {
+        Ok(Loaded::Entry(lazy)) => lazy,
+        Ok(Loaded::Section(..)) => panic!("an entry loaded as a program's section"),
+        Err(e) => panic!("the entry's tables are taken: {e}"),
+    };
+    // "File too large", the answer to a write past the limit.
+    let too_large = "os error 27";
+    let refused = |what: &str, loaded: Result<native::Code, Unused>| match loaded {
+        Err(Unused::Refused(why)) => {
+            assert!(why.contains(too_large), "{what}: refused with `{why}`")
+        }
+        Err(other) => panic!("{what}: the system's refusal came back as {other:?}"),
+        Ok(_) => panic!("{what} loaded: the limit refused nothing"),
+    };
+    if typed {
+        refused("the unit", lazy.unit());
+    }
+    let bodies = lazy.tables().bodies.len();
+    assert!(typed || bodies > 0, "an entry with something to load");
+    for (index, body) in lazy.tables().bodies.iter().enumerate() {
+        refused(&format!("body {index}"), lazy.load(index, body.func));
+    }
+
+    // The run's own door, as `CIG_VALIDATE=1` and `cig cherry warm`'s
+    // proof go through it: the refusal comes back a refusal.
+    let program = cigscript::vm::open(module).expect("the module opens");
+    program.offer_native(Source::cached(head()));
+    match program.load_native() {
+        Err(Unused::Refused(why)) => {
+            assert!(why.contains(too_large), "a validating load: `{why}`")
+        }
+        other => panic!("a validating load under the limit: {other:?}"),
+    }
+}
+
+/// A refusal by the system, for real, stays a refusal: with the write to
+/// a memory file refused (a limit of zero on a file's size, which stops
+/// nothing a load reads), the loader's answer for the entries' unit and
+/// for every body is `Unused::Refused` with the system's reason, and so
+/// is a validating load's, for an entry with typed entries and for one
+/// of bodies alone. That is the answer `cig cherry warm` names `E2381`
+/// and not `E2382`.
+///
+/// `warm` itself is not run under the limit: no limit lets it write its
+/// entry and refuses the memory file, which is no larger; and a limit on
+/// descriptors does not tell the memory file from the entry's own file,
+/// each of which needs one.
+#[cfg(unix)]
+#[test]
+fn the_systems_refusal_of_a_memory_file_is_a_refusal_and_not_damage() {
+    if skipped() {
+        return;
+    }
+    let entries = [
+        (
+            "typed entries and a body",
+            Sandbox::typed(TYPED_CALL, SAME, 1, ONE),
+        ),
+        ("bodies alone", Sandbox::warmed(CALLS_EACH, THREE)),
+    ];
+    for (what, s) in entries {
+        let helper = s
+            .command(Path::new("sh"))
+            .args(["-c", "trap '' XFSZ; ulimit -f 0 && exec \"$@\"", "sh"])
+            .arg(std::env::current_exe().expect("this test binary"))
+            .args(["--ignored", "--exact", "helper_refused"])
+            .env(REFUSED_VAR, s.path().join("s.cig"))
+            .output()
+            .expect("run the helper");
+        let said = text(&helper.stdout);
+        assert!(
+            helper.status.success() && said.contains("1 passed"),
+            "{what}: the helper under the limit:\n{said}\n{}",
+            text(&helper.stderr)
+        );
+    }
+}
+
 /// A run that stops before its first instruction: the entry was found
 /// and offered, and its code never asked for. The line says so.
 #[test]
@@ -1502,7 +1983,565 @@ fn a_run_that_never_began_asks_for_no_code() {
     assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
     assert_eq!(
         s.take_lines(),
-        ["attached=3 loaded=no entered=0 steps=0 refused=0"],
+        ["attached=3 loaded=no entered=0 steps=0 refused=0 entries=0 unit=no"],
         "a run that never began"
     );
+}
+
+// ----- a script's typed entries -------------------------------------------
+
+/// `same` returns its argument, and `one` has a loop: functions 1 and 2
+/// of the module. The top level says `before` and then goes on as
+/// `$calls` says.
+macro_rules! typed_functions {
+    ($calls:literal) => {
+        concat!(
+            "pull same(x) {\n  snuff x\n}\n",
+            "pull one(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\n",
+            "exhale \"before\"\n",
+            $calls
+        )
+    };
+}
+
+/// Calls `same` with an int, and `one`.
+const TYPED_CALL: &str = typed_functions!("exhale same(41)\nexhale one(10)\n");
+/// Calls `same` with an int, and nothing else.
+const TYPED_ONLY: &str = typed_functions!("exhale same(41)\n");
+/// Calls neither.
+const TYPED_NONE: &str = typed_functions!("exhale 42\n");
+/// Calls `same` with a string: no typed entry is for one.
+const TYPED_OTHER: &str = typed_functions!("exhale same(\"a\")\n");
+/// `same`, among the functions of those scripts.
+const SAME: &[u32] = &[1];
+/// `one`.
+const ONE: &[u32] = &[2];
+
+/// A warmed script runs its typed entry. With an entry that is right
+/// for its function (it adds 0) everything the run leaves is what the
+/// run with no entry leaves; with one that adds 1 the run prints the
+/// entry's answer, so the entry is what ran. The line says the entry's
+/// one row and that its unit was loaded for a call, and the body of
+/// the other function was entered as it is with no typed entry.
+///
+/// With `strace`: the unit is read (its own bytes, in one read), put in
+/// a memory file and mapped after the script's first write and before
+/// the answer, and the body after that, at its function's first frame.
+#[test]
+fn a_warmed_script_runs_its_typed_entry() {
+    if skipped() {
+        return;
+    }
+    let ran = ["attached=1 loaded=yes entered=1 steps=0 refused=0 entries=1 unit=yes"];
+    let plain = Sandbox::with(TYPED_CALL);
+    plain.keep();
+    let want = plain.seen(&["run", "s.cig"], &[]);
+    assert_eq!(want.code, Some(0), "{}", want.stderr);
+    assert_eq!(want.stdout, "before\n41\n45\n");
+
+    // An entry that answers as its function does.
+    let right = Sandbox::typed(TYPED_CALL, SAME, 0, ONE);
+    let got = right.seen(&["run", "s.cig"], &[]);
+    assert_eq!(got, want, "the run with a typed entry");
+    assert_eq!(right.take_lines(), ran, "the unit was loaded for a call");
+
+    // An entry that answers one more: what the run prints is the entry's.
+    let warm = Sandbox::typed(TYPED_CALL, SAME, 1, ONE);
+    let out = warm.cig(&["run", "s.cig"]);
+    assert_eq!(
+        text(&out.stdout),
+        "before\n42\n45\n",
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(warm.take_lines(), ran, "the entry ran");
+
+    if !can_trace() {
+        return;
+    }
+    let at = Layout::of(&warm);
+    let mut want = at.head();
+    want.push(said("before"));
+    want.extend(at.unit_loaded());
+    want.push(said("42"));
+    want.extend(at.loaded(0));
+    want.push(said("45"));
+    assert_eq!(
+        did(&traced_as(&warm, LAZY, &[])),
+        want,
+        "the unit at the first call that could use an entry, and not before"
+    );
+    assert_eq!(warm.take_lines(), ran, "the traced run");
+}
+
+/// A script whose entry holds typed entries and no body runs its typed
+/// entry all the same, and holds no body: the line says nothing was
+/// attached as a body, none entered, and the unit loaded.
+#[test]
+fn a_script_with_entries_and_no_body_runs_its_entry_and_holds_no_body() {
+    if skipped() {
+        return;
+    }
+    let s = Sandbox::typed(TYPED_ONLY, SAME, 1, &[]);
+    let out = s.cig(&["run", "s.cig"]);
+    assert_eq!(text(&out.stdout), "before\n42\n", "{}", text(&out.stderr));
+    assert_eq!(
+        s.take_lines(),
+        ["attached=0 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=yes"],
+        "an entry with a unit and no body"
+    );
+}
+
+/// A run that calls no typed function reads no unit: the entry is read
+/// twice, for its head, no memory file is made, and the line says
+/// `unit=no`. The same holds for a run that calls the function with an
+/// argument no typed entry is for: the bytecode answers.
+///
+/// Without `strace` the trace is not read: what the runs print and
+/// their lines are held all the same.
+#[test]
+fn a_run_that_calls_no_typed_function_reads_no_unit() {
+    if skipped() {
+        return;
+    }
+    let cases = [
+        (
+            "no call",
+            TYPED_NONE,
+            "before\n42\n",
+            "attached=0 loaded=no entered=0 steps=0 refused=0 entries=1 unit=no",
+        ),
+        (
+            "a call with another type",
+            TYPED_OTHER,
+            "before\na\n",
+            "attached=0 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=no",
+        ),
+    ];
+    let trace = can_trace();
+    for (what, source, says, line) in cases {
+        let s = Sandbox::typed(source, SAME, 1, &[]);
+        let out = s.cig(&["run", "s.cig"]);
+        assert_eq!(text(&out.stdout), says, "{what}: {}", text(&out.stderr));
+        assert_eq!(s.take_lines(), [line], "{what}: the line");
+        if !trace {
+            continue;
+        }
+        let at = Layout::of(&s);
+        let got = did(&traced_as(&s, LAZY, &[]));
+        assert!(
+            got.iter().all(|did| at.touches_no_code(did)),
+            "{what}: the unit was read or made ready: {got:#?}"
+        );
+        let reads = got
+            .iter()
+            .filter(|did| matches!(did, Did::Read { .. }))
+            .count();
+        assert_eq!(reads, 2, "{what}: the head's two reads: {got:#?}");
+        assert_eq!(s.take_lines(), [line], "{what}: the traced run");
+    }
+}
+
+/// A recorded run, and a run with `CIG_NATIVE=0`, use no typed entry:
+/// with an entry whose typed entry answers one more than its function,
+/// each prints what the run with no entry prints and writes no line.
+/// The run that neither records nor is told off prints the entry's
+/// answer: the entry was there to use.
+#[test]
+fn a_recorded_run_and_cig_native_0_use_no_entry() {
+    if skipped() {
+        return;
+    }
+    let plain = Sandbox::with(TYPED_CALL);
+    plain.keep();
+    let warm = Sandbox::typed(TYPED_CALL, SAME, 1, ONE);
+    let same = |what: &str, args: &[&str], vars: &[(&str, &str)]| {
+        let want = plain.seen(args, vars);
+        assert_eq!(want.code, Some(0), "{what}: {}", want.stderr);
+        let got = warm.seen(args, vars);
+        assert_eq!(got, want, "{what}: the run with an entry");
+        assert_eq!(warm.lines(), NO_LINE, "{what} wrote a line");
+    };
+    same(
+        "CIG_NATIVE=0",
+        &["run", "s.cig"],
+        &[(program::NATIVE_ENV, "0")],
+    );
+    same("cig __feedback", &["__feedback", "s.cig"], &[]);
+    same(
+        "CIG_INTERNAL_FEEDBACK=all",
+        &["run", "s.cig"],
+        &[("CIG_INTERNAL_FEEDBACK", "all")],
+    );
+
+    let out = warm.cig(&["run", "s.cig"]);
+    assert_eq!(
+        text(&out.stdout),
+        "before\n42\n45\n",
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(
+        warm.take_lines(),
+        ["attached=1 loaded=yes entered=1 steps=0 refused=0 entries=1 unit=yes"]
+    );
+}
+
+/// The unit's bytes changed in the tin: every function with a typed
+/// entry runs its bytecode, the body beside it is entered, and what the
+/// run leaves is what the run with no entry leaves. The line says the
+/// unit was refused, and no body was.
+#[test]
+fn a_damaged_unit_is_its_functions_on_their_bytecode() {
+    if skipped() {
+        return;
+    }
+    let plain = Sandbox::with(TYPED_CALL);
+    plain.keep();
+    let want = plain.seen(&["run", "s.cig"], &[]);
+    assert_eq!(want.code, Some(0), "{}", want.stderr);
+
+    let warm = Sandbox::typed(TYPED_CALL, SAME, 1, ONE);
+    let entry = warm.entries().pop().expect("the entry");
+    let at = Layout::of(&warm);
+    let mut bytes = fs::read(&entry).expect("read the entry");
+    bytes[at.unit.expect("a unit").0 as usize] ^= 0x01;
+    fs::write(&entry, &bytes).expect("write the entry");
+
+    let got = warm.seen(&["run", "s.cig"], &[]);
+    assert_eq!(got, want, "the run with a damaged unit");
+    assert_eq!(
+        warm.take_lines(),
+        ["attached=1 loaded=yes entered=1 steps=0 refused=0 entries=1 unit=refused"]
+    );
+    assert_eq!(
+        fs::read(&entry).expect("read the entry"),
+        bytes,
+        "the run left the entry as it found it"
+    );
+}
+
+/// Three functions with a loop each, called once each, and then a loop
+/// that needs more steps than the run is given.
+const BUDGET: &str = "\
+pull one(n) {
+  roll t = 0
+  for i in 0..n {
+    t += i
+  }
+  snuff t
+}
+pull two(n) {
+  roll t = 0
+  for i in 0..n {
+    t += i * 2
+  }
+  snuff t
+}
+pull three(n) {
+  roll t = 0
+  for i in 0..n {
+    t += i * 3
+  }
+  snuff t
+}
+exhale one(10)
+exhale two(10)
+exhale three(10)
+roll total = 0
+for i in 0..100000 {
+  total += two(i % 7)
+}
+exhale total
+";
+
+/// A run of an entry one of whose bodies does not pass, under a step
+/// budget that runs out: what it prints, how it ends, the files it
+/// wrote, its record and its journal are those of the same run with no
+/// entry, and its line says one body was refused and two entered. The
+/// function whose body was refused is the one the loop is calling when
+/// the budget is spent.
+#[test]
+fn a_partly_refused_entry_under_a_step_budget_is_the_run_with_no_entry() {
+    if skipped() {
+        return;
+    }
+    let args: &[&str] = &["run", "--max-steps", "5000", "s.cig"];
+    let plain = Sandbox::with(BUDGET);
+    plain.keep();
+    let want = plain.seen(args, &[]);
+    assert_eq!(want.code, Some(1), "{}", want.stderr);
+    assert_eq!(
+        want.stdout, "45\n90\n135\n",
+        "the budget ran out in the loop"
+    );
+    assert!(want.record.is_some(), "the run is recorded");
+
+    let warm = Sandbox::warmed(BUDGET, THREE);
+    let entry = warm.entries().pop().expect("the entry");
+    let at = Layout::of(&warm);
+    // The first byte of the second body's code.
+    let mut bytes = fs::read(&entry).expect("read the entry");
+    bytes[at.bodies[1].0 as usize] ^= 0x01;
+    fs::write(&entry, &bytes).expect("write the entry");
+
+    let got = warm.seen(args, &[]);
+    assert_eq!(got, want, "the run with a body refused, under the budget");
+    assert_eq!(
+        warm.take_lines(),
+        ["attached=3 loaded=yes entered=2 steps=0 refused=1 entries=0 unit=no"],
+        "two bodies of three"
+    );
+}
+
+// ----- a unit that does not load, as the script can see it ----------------
+
+/// `same` returns its argument (function 1, the one with a typed entry);
+/// `deep` recurses through it (function 2). The top level calls `same`
+/// more often than the depth limit allows calls to nest, then goes deep.
+macro_rules! many_calls_then_deep {
+    ($depth:literal) => {
+        concat!(
+            "pull same(x) {\n  snuff x\n}\n",
+            "pull deep(n) {\n  if n == 0 {\n    snuff same(0)\n  }\n  snuff deep(n - 1) + same(n)\n}\n",
+            "exhale \"before\"\n",
+            "roll total = 0\n",
+            "for i in 0..12000 {\n  total += same(i)\n}\n",
+            "exhale total\n",
+            "try {\n  exhale deep(",
+            $depth,
+            ")\n} ashtray e {\n  exhale e.message, e.line\n}\n",
+            "exhale same(7)\n",
+            "exhale deep(",
+            $depth,
+            ")\n"
+        )
+    };
+}
+
+/// A unit that does not load is not seen by the script. A typed function
+/// is called 12,000 times in a loop, three times what the depth limit
+/// lets calls nest, and then recursed through: with the depth well
+/// inside the limit, past it (caught, then not caught), and under a step
+/// budget that runs out in the loop and one that runs out in the
+/// recursion, everything the run leaves is what the run with no entry
+/// leaves. A call that finds its unit refused is not counted before it
+/// is given back to the bytecode: counted and given back, each such call
+/// would leave the depth one deeper, and the loop would end at the limit.
+#[test]
+fn a_unit_that_does_not_load_is_not_seen_by_the_depth_or_a_budget() {
+    if skipped() {
+        return;
+    }
+    // Each case: the script, the arguments, how the run with no entry
+    // ends and what it prints before it does.
+    let whole = "before\n71994000\n4501500\n7\n4501500\n";
+    let cases: [(&str, &str, &[&str], i32, &str); 5] = [
+        (
+            "inside the depth",
+            many_calls_then_deep!("3000"),
+            &["run", "s.cig"],
+            0,
+            whole,
+        ),
+        (
+            "past the depth",
+            many_calls_then_deep!("5000"),
+            &["run", "s.cig"],
+            1,
+            "before\n71994000\ncall depth exceeded 4000; is there unbounded recursion? 8\n7\n",
+        ),
+        (
+            "a budget spent in the loop",
+            many_calls_then_deep!("3000"),
+            &["run", "--max-steps", "5000", "s.cig"],
+            1,
+            "before\n",
+        ),
+        (
+            "a budget spent in the first recursion",
+            many_calls_then_deep!("3000"),
+            &["run", "--max-steps", "40000", "s.cig"],
+            1,
+            "before\n71994000\n",
+        ),
+        (
+            "a budget spent in the second recursion",
+            many_calls_then_deep!("3000"),
+            &["run", "--max-steps", "50000", "s.cig"],
+            1,
+            "before\n71994000\n4501500\n7\n",
+        ),
+    ];
+    for (what, source, args, code, says) in cases {
+        let plain = Sandbox::with(source);
+        plain.keep();
+        let want = plain.seen(args, &[]);
+        assert_eq!(want.code, Some(code), "{what}, no entry: {}", want.stderr);
+        assert_eq!(want.stdout, says, "{what}, no entry: {}", want.stderr);
+
+        let warm = Sandbox::typed(source, SAME, 0, &[]);
+        let entry = warm.entries().pop().expect("the entry");
+        let at = Layout::of(&warm);
+        let mut bytes = fs::read(&entry).expect("read the entry");
+        bytes[at.unit.expect("a unit").0 as usize] ^= 0x01;
+        fs::write(&entry, &bytes).expect("write the entry");
+
+        let got = warm.seen(args, &[]);
+        assert_eq!(got, want, "{what}: the run with a unit that does not load");
+        assert_eq!(
+            warm.take_lines(),
+            ["attached=0 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=refused"],
+            "{what}: the unit was asked for and refused"
+        );
+    }
+}
+
+// ----- a typed entry that leaves -------------------------------------------
+
+/// `rem` fails on every argument, with a remainder by zero in its own
+/// line (function 1). The top level calls it, caught and then not.
+const LEAVES: &str = "\
+pull rem(x) {
+  snuff x % 0
+}
+exhale \"before\"
+try {
+  exhale rem(41)
+} ashtray e {
+  exhale e.message, e.line
+}
+exhale rem(7)
+exhale \"after\"
+";
+
+/// A typed entry of the cache that leaves at a site raises what the
+/// tree-walker raises there. The entry for `rem` leaves as soon as it is
+/// called, at a site of the remainder of two ints that lies where the
+/// function's own remainder by zero does. Everything the run leaves is
+/// what the run with no entry leaves: the error a `try` catches, with
+/// its line, and the one that ends the run, at its line and column. The
+/// line says the unit was loaded for a call: the entry is what ran.
+#[test]
+fn a_typed_entry_that_leaves_at_a_site_is_the_functions_own_error() {
+    if skipped() {
+        return;
+    }
+    let plain = Sandbox::with(LEAVES);
+    plain.keep();
+    let want = plain.seen(&["run", "s.cig"], &[]);
+    assert_eq!(want.code, Some(1), "{}", want.stderr);
+    assert!(want.stdout.starts_with("before\n"), "{}", want.stdout);
+    assert!(
+        want.stdout.trim_end().ends_with(" 2") && !want.stdout.contains("after"),
+        "the caught error is of line 2, and the run ends at the next: {}",
+        want.stdout
+    );
+    assert!(
+        want.stderr.contains("s.cig:2:"),
+        "the error is at the function's line, not the call's: {}",
+        want.stderr
+    );
+
+    let warm = Sandbox::leaving(LEAVES, &[1], "x % 0");
+    let got = warm.seen(&["run", "s.cig"], &[]);
+    assert_eq!(got, want, "the run with an entry that leaves at its site");
+    assert_eq!(
+        warm.take_lines(),
+        ["attached=0 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=yes"],
+        "the entry ran, and left"
+    );
+}
+
+// ----- CIG_VALIDATE=1 with a unit ------------------------------------------
+
+/// `CIG_VALIDATE=1` loads the entries' unit and every body where the
+/// entry is found, before the script does anything: with a typed entry
+/// and a body, and a script that calls neither function, the unit and
+/// the body are each read, put in a memory file and mapped before the
+/// script's first write, the unit first, and nothing after it. The line
+/// says the unit was loaded and the body held.
+///
+/// A unit that does not pass under it is the entry not used at all: the
+/// run is on its bytecode, with nothing said, and leaves what the run
+/// with no entry leaves.
+///
+/// Without `strace` the trace is not read: what the runs print and their
+/// lines are held all the same.
+#[test]
+fn cig_validate_loads_the_unit_and_every_body_at_the_attach() {
+    if skipped() {
+        return;
+    }
+    let validate = [(program::VALIDATE_ENV, "1")];
+    let all = ["attached=1 loaded=yes entered=1 steps=0 refused=0 entries=1 unit=yes"];
+    let s = Sandbox::typed(TYPED_NONE, SAME, 1, ONE);
+    let out = s.cig_env(&["run", "s.cig"], &validate);
+    assert_eq!(text(&out.stdout), "before\n42\n", "{}", text(&out.stderr));
+    assert_eq!(s.take_lines(), all, "the unit and the body are held");
+    // Without the variable the same run asks for neither.
+    let out = s.cig(&["run", "s.cig"]);
+    assert_eq!(text(&out.stdout), "before\n42\n", "{}", text(&out.stderr));
+    assert_eq!(
+        s.take_lines(),
+        ["attached=1 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=no"],
+        "a run that calls neither function"
+    );
+
+    // A script that calls both runs its typed entry after a validating
+    // load as it does without one.
+    let calls = Sandbox::typed(TYPED_CALL, SAME, 1, ONE);
+    let out = calls.cig_env(&["run", "s.cig"], &validate);
+    assert_eq!(
+        text(&out.stdout),
+        "before\n42\n45\n",
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(calls.take_lines(), all);
+
+    // The unit damaged: the run with the variable is the run with no
+    // entry and the variable.
+    let plain = Sandbox::with(TYPED_CALL);
+    plain.keep();
+    let want = plain.seen(&["run", "s.cig"], &validate);
+    assert_eq!(want.code, Some(0), "{}", want.stderr);
+    assert_eq!(want.stdout, "before\n41\n45\n");
+    let damaged = Sandbox::typed(TYPED_CALL, SAME, 1, ONE);
+    let entry = damaged.entries().pop().expect("the entry");
+    let at = Layout::of(&damaged);
+    let mut bytes = fs::read(&entry).expect("read the entry");
+    bytes[at.unit.expect("a unit").0 as usize] ^= 0x01;
+    fs::write(&entry, &bytes).expect("write the entry");
+    let got = damaged.seen(&["run", "s.cig"], &validate);
+    assert_eq!(got, want, "a damaged unit under CIG_VALIDATE=1");
+    assert_eq!(
+        damaged.take_lines(),
+        ["attached=1 loaded=no entered=0 steps=0 refused=0 entries=1 unit=no"],
+        "the entry was found and is not used: no body of it either"
+    );
+
+    if !can_trace() {
+        return;
+    }
+    let at = Layout::of(&s);
+    let got = did(&traced_as(&s, LAZY, &validate));
+    let first = got
+        .iter()
+        .position(|did| matches!(did, Did::Said(_)))
+        .expect("the script said something");
+    let (attach, run) = got.split_at(first);
+    assert_eq!(
+        run,
+        [said("before"), said("42")],
+        "nothing is loaded once the script runs"
+    );
+    let mut want = at.head();
+    want.extend(at.unit_loaded());
+    want.extend(at.loaded(0));
+    assert_eq!(
+        attach, want,
+        "the unit and then the body, before the script's first write"
+    );
+    assert_eq!(s.take_lines(), all, "the traced run");
 }

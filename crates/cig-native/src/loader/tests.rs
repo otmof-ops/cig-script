@@ -430,7 +430,7 @@ fn there_is_no_loader_on_this_target() {
 ))]
 pub(crate) mod on_linux {
     use super::*;
-    use crate::fixture::stopping_section;
+    use crate::fixture::{counting_section, entry_section, leaving_section, stopping_section};
     use crate::format::{op, Body, Entry, Exit, Rule, Section, Site, Ty};
     use crate::{Host, Stop};
 
@@ -1365,13 +1365,66 @@ pub(crate) mod on_linux {
     /// here: the crate keeps its `unsafe` in this module.
     pub(crate) fn armed_fixture(funcs: &[u32]) -> Code {
         let (body, tables) = fixture(funcs);
-        let (_keep, file) = file_with(65_536, &body);
+        armed_in_a_file(&body, &tables)
+    }
+
+    /// The fixture's section with a typed entry for each of `entries`,
+    /// adding `add`, and a stopping body for each of `bodies`, in a
+    /// file where a program keeps one, mapped and armed.
+    pub(crate) fn armed_entry_fixture(entries: &[u32], add: i64, bodies: &[u32]) -> Code {
+        let arch = Arch::host().expect("a target with a loader");
+        let section =
+            entry_section(arch, [5; 32], entries, add, bodies).expect("a target with a loader");
+        let body = section.to_bytes().expect("a section");
+        let tables = Tables::parse(&body).expect("its tables");
+        armed_in_a_file(&body, &tables)
+    }
+
+    /// The fixture's section with a typed entry for each of `entries`
+    /// that leaves at once at `site`, and a stopping body for each of
+    /// `bodies`, in a file where a program keeps one, mapped and armed.
+    pub(crate) fn armed_leaving_fixture(entries: &[u32], site: Site, bodies: &[u32]) -> Code {
+        let arch = Arch::host().expect("a target with a loader");
+        let section =
+            leaving_section(arch, [5; 32], entries, site, bodies).expect("a target with a loader");
+        let body = section.to_bytes().expect("a section");
+        let tables = Tables::parse(&body).expect("its tables");
+        armed_in_a_file(&body, &tables)
+    }
+
+    /// The fixture's section with a typed entry for each of `entries`
+    /// that takes a step and leaves at `site` when the budget is spent,
+    /// and a stopping body for each of `bodies`, in a file where a
+    /// program keeps one, mapped and armed.
+    pub(crate) fn armed_counting_fixture(entries: &[u32], site: Site, bodies: &[u32]) -> Code {
+        let arch = Arch::host().expect("a target with a loader");
+        let section =
+            counting_section(arch, [5; 32], entries, site, bodies).expect("a target with a loader");
+        let body = section.to_bytes().expect("a section");
+        let tables = Tables::parse(&body).expect("its tables");
+        armed_in_a_file(&body, &tables)
+    }
+
+    /// A section of the fixture's, `body`, with its `tables`, in a file
+    /// where a program keeps one, mapped and armed. Only the four
+    /// functions above call it, each with a section the fixture made.
+    fn armed_in_a_file(body: &[u8], tables: &Tables) -> Code {
+        let (_keep, file) = file_with(65_536, body);
         let mapped = Mapped::map(&file, 65_536, tables.code_len as usize).expect("mapped");
         // SAFETY: the file is this test's own and nothing writes it
-        // after `file_with`; the code is the fixture's, a function of
+        // after `file_with`; the code is the fixture's: a function of
         // the body signature at each body's offset, that reads nothing
-        // and returns a stop's bits.
-        unsafe { mapped.arm(&body[..tables.code_len as usize], &tables) }.expect("armed")
+        // and returns a stop's bits; and a function of the entry
+        // convention at each entry's offset, one of three. An adding
+        // entry reads its one argument slot, writes the result slot,
+        // touches nothing else and returns 0. A leaving entry reads its
+        // one argument slot, writes the context's `site` and `left`,
+        // and returns its status. A counting entry reads and writes the
+        // context's `steps_left`, and then either reads its one
+        // argument slot, writes the result slot and returns 0, or
+        // writes the context's `site` and returns the budget's status.
+        // None of them calls anything or uses the stack.
+        unsafe { mapped.arm(&body[..tables.code_len as usize], tables) }.expect("armed")
     }
 
     #[test]
