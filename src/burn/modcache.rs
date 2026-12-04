@@ -55,7 +55,7 @@ pub const KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// run, and a larger file in an entry's place is never read.
 pub const MAX_MODULE: u64 = crate::program::MAX_PAYLOAD2;
 
-const MAGIC: [u8; 8] = *b"CIGMOD1\0";
+pub(super) const MAGIC: [u8; 8] = *b"CIGMOD1\0";
 const FORMAT: u32 = 1;
 /// The check gave warnings for this script: a run prints them, so it
 /// checks the script again instead of taking the entry on its word alone.
@@ -63,13 +63,13 @@ const FLAG_WARNED: u32 = 1;
 /// The entry's payload is not a module but a refusal: the UTF-8 reason the
 /// lowering did not take this script, so a later run under `auto` picks
 /// the tree-walker without trying it again.
-const FLAG_REFUSED: u32 = 1 << 1;
+pub(super) const FLAG_REFUSED: u32 = 1 << 1;
 /// Every flag the format knows: a bit this build does not recognise is a
 /// miss.
 const KNOWN_FLAGS: u32 = FLAG_WARNED | FLAG_REFUSED;
 const BUILD_LEN: usize = 16;
 /// magic, format, flags, the build, the key, the payload's length, the MAC.
-const HEADER_LEN: usize = 8 + 4 + 4 + BUILD_LEN + 32 + 8 + 32;
+pub(super) const HEADER_LEN: usize = 8 + 4 + 4 + BUILD_LEN + 32 + 8 + 32;
 const MAC_AT: usize = HEADER_LEN - 32;
 /// The optimization level entries are keyed under: the one `cig run`
 /// lowers at.
@@ -165,7 +165,7 @@ pub enum Hit {
     Refused { reason: String },
 }
 
-fn path_of(key: &Key) -> PathBuf {
+pub(super) fn path_of(key: &Key) -> PathBuf {
     let name = key.hex();
     root().join(&name[..2]).join(name)
 }
@@ -193,17 +193,18 @@ fn mac(mac_key: &[u8; 32], header: &[u8; HEADER_LEN], cover: &[u8]) -> blake3::H
     h.finalize()
 }
 
-/// The module key: 32 random bytes in the keys directory, owner-only, made
-/// the first time an entry is stored. `None` where there is no usable key:
-/// the cache is then off for this run. A lookup makes nothing: where no
-/// key was ever stored, it does not so much as create the keys directory.
-fn mac_key(create: bool) -> Option<[u8; 32]> {
-    let path = super::seal::keys_dir().join(KEY_FILE);
+/// A cache's MAC key, the file `file` in the keys directory (the module
+/// cache's is [`KEY_FILE`]): 32 random bytes, owner-only, made the first
+/// time an entry is stored. `None` where there is no usable key: the cache
+/// is then off for this run. A lookup makes nothing: where no key was ever
+/// stored, it does not so much as create the keys directory.
+pub(super) fn mac_key(file: &str, create: bool) -> Option<[u8; 32]> {
+    let path = super::seal::keys_dir().join(file);
     if !create && fs::symlink_metadata(&path).is_err() {
         return None;
     }
     let dir = super::seal::ensure_keys_dir().ok()?;
-    let path = dir.join(KEY_FILE);
+    let path = dir.join(file);
     if let Some(k) = read_key(&path) {
         return Some(k);
     }
@@ -221,7 +222,7 @@ fn mac_key(create: bool) -> Option<[u8; 32]> {
     // Written under another name and linked into place: the key appears
     // whole or not at all, and two cigs starting together agree on the one
     // that got there first.
-    let tmp = dir.join(format!(".{KEY_FILE}.{}", nonce()?));
+    let tmp = dir.join(format!(".{file}.{}", nonce()?));
     let written = private_file(&tmp).and_then(|mut f| f.write_all(&k));
     if written.is_ok() {
         let _ = fs::hard_link(&tmp, &path);
@@ -232,7 +233,7 @@ fn mac_key(create: bool) -> Option<[u8; 32]> {
 
 /// A number no other writer is using, for a temporary file's name: two
 /// cigs in two containers can share a tin and a process id.
-fn nonce() -> Option<u64> {
+pub(super) fn nonce() -> Option<u64> {
     let mut n = [0u8; 8];
     getrandom::getrandom(&mut n).ok()?;
     Some(u64::from_le_bytes(n))
@@ -306,7 +307,7 @@ pub fn problem() -> Option<String> {
 /// handle. A link is refused, and something that is not a file is never
 /// waited on: a pipe put in a file's place would hold a plain open until
 /// someone wrote to it.
-fn open_plain(path: &Path) -> io::Result<fs::File> {
+pub(super) fn open_plain(path: &Path) -> io::Result<fs::File> {
     let mut opts = fs::OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -331,7 +332,7 @@ fn open_plain(path: &Path) -> io::Result<fs::File> {
 }
 
 /// A new file only its owner can read, refusing to follow a link.
-fn private_file(path: &Path) -> io::Result<fs::File> {
+pub(super) fn private_file(path: &Path) -> io::Result<fs::File> {
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -342,7 +343,7 @@ fn private_file(path: &Path) -> io::Result<fs::File> {
     opts.open(path)
 }
 
-fn private_dirs() -> fs::DirBuilder {
+pub(super) fn private_dirs() -> fs::DirBuilder {
     // Only Unix has a mode to set.
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut b = fs::DirBuilder::new();
@@ -372,7 +373,7 @@ fn is_own_dir(path: &Path) -> bool {
 /// `path` as a folder of the cache's own, made owner-only when it is not
 /// there. A link or anything else in its place is refused, never followed:
 /// nothing is written through it.
-fn own_dir(path: &Path) -> io::Result<()> {
+pub(super) fn own_dir(path: &Path) -> io::Result<()> {
     if fs::symlink_metadata(path).is_err() {
         match private_dirs().create(path) {
             // Another cig made it between the look and the make.
@@ -425,7 +426,7 @@ pub fn lookup(key: &Key) -> Option<Hit> {
     {
         return None;
     }
-    let mac_key = mac_key(false)?;
+    let mac_key = mac_key(KEY_FILE, false)?;
     if refused {
         // The MAC covers the header and the whole refusal payload: a
         // refusal's text is short, so the file is read in full before the
@@ -462,7 +463,7 @@ pub fn lookup(key: &Key) -> Option<Hit> {
 
 /// Move an old entry's time forward, through the handle it was read by:
 /// only an entry that verified is ever touched, and never by its name.
-fn touch_if_old(file: &fs::File, meta: &fs::Metadata) {
+pub(super) fn touch_if_old(file: &fs::File, meta: &fs::Metadata) {
     if age(meta).is_some_and(|age| age > TOUCH_AFTER) {
         let _ = file.set_modified(SystemTime::now());
     }
@@ -505,8 +506,8 @@ pub fn store_refusal(key: &Key, reason: &str) -> io::Result<()> {
 /// into place. `cover` is what the MAC covers after the header: the
 /// module's header for a module, the whole payload for a refusal.
 fn write_entry(key: &Key, flags: u32, payload: &[u8], cover: &[u8]) -> io::Result<()> {
-    let mac_key =
-        mac_key(true).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no module key"))?;
+    let mac_key = mac_key(KEY_FILE, true)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no module key"))?;
     let path = path_of(key);
     let shard = path.parent().unwrap_or(Path::new("."));
     private_dirs().recursive(true).create(super::tin::dir())?;
@@ -671,7 +672,7 @@ pub struct Stats {
 /// that never finished left beside one. Only real folders are entered and
 /// only plain files are listed, never through a link: nothing outside the
 /// cache is ever counted or removed, whatever is put in its place.
-fn files() -> Vec<(PathBuf, fs::Metadata)> {
+pub(super) fn files() -> Vec<(PathBuf, fs::Metadata)> {
     let mut out = Vec::new();
     let is_dir = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_dir());
     if !is_dir(&root()) {
@@ -702,14 +703,14 @@ fn files() -> Vec<(PathBuf, fs::Metadata)> {
     out
 }
 
-fn is_entry(path: &Path) -> bool {
+pub(super) fn is_entry(path: &Path) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.len() == 64 && n.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// The name [`store`] writes under before it renames: `.<key>.<n>.tmp`.
-fn is_leftover(path: &Path) -> bool {
+pub(super) fn is_leftover(path: &Path) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
         .and_then(|n| n.strip_prefix('.'))
@@ -816,7 +817,7 @@ pub fn clear() -> Stats {
     remove_where(|_, _| true)
 }
 
-fn age(meta: &fs::Metadata) -> Option<Duration> {
+pub(super) fn age(meta: &fs::Metadata) -> Option<Duration> {
     SystemTime::now().duration_since(meta.modified().ok()?).ok()
 }
 
