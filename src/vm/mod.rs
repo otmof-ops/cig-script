@@ -104,7 +104,7 @@ mod native;
 mod tests;
 
 use native::{has_body_room, BodyEntry, Has};
-pub use native::{stack_starts_here, Native};
+pub use native::{stack_starts_here, Native, Worked};
 
 use cig_native::{Context as NativeCtx, Host, Stop as NativeStop};
 
@@ -257,9 +257,11 @@ pub struct Program {
     /// The module's integrity hash, when it was opened from its bytes
     /// ([`open`]): what native code compiled from it names.
     hash: Option<[u8; 32]>,
-    /// A stage `c` program's native code, loaded the first time a call
-    /// could use it: `Some(None)` once it is known there is none this
-    /// run can use.
+    /// A stage `c` program's native code, or a warmed script's, loaded
+    /// the first time a call could use it: `Some(None)` once it is
+    /// known there is none this run can use. A script's is its entry's
+    /// tables, with each body's code loaded at its function's first
+    /// frame ([`Native::lazy`]).
     native: OnceCell<Option<Native>>,
     /// Where that code lies, until it is loaded.
     native_source: std::cell::Cell<Option<crate::native::Source>>,
@@ -610,11 +612,13 @@ impl Program {
     }
 
     /// What the program's native code did, read when a run has ended
-    /// ([`Native::worked`]): the functions whose body was held against
-    /// their code, and the steps the bodies counted. `None` with no
-    /// native code loaded: none was offered, it was never asked for,
-    /// or it could not be loaded.
-    pub fn native_worked(&self) -> Option<(usize, u64)> {
+    /// ([`Native::worked`]): the functions whose body is held, the steps
+    /// the bodies counted, and the functions whose body was asked for
+    /// and is not used. `None` with no native code loaded: none was
+    /// offered, it was never asked for, or it could not be loaded. For
+    /// an entry of the native cache, loaded says that the program holds
+    /// the entry's tables, not that any code was mapped.
+    pub fn native_worked(&self) -> Option<Worked> {
         self.native.get()?.as_ref().map(Native::worked)
     }
 
@@ -650,9 +654,16 @@ impl Program {
     }
 
     /// Load the offered native code now, as `CIG_VALIDATE=1` does before
-    /// anything runs. `Err` when the section is damaged; a section this
-    /// machine cannot load is not an error, and the program runs its
-    /// bytecode.
+    /// anything runs. For a compiled program's section: `Err` when the
+    /// section is damaged; a section this machine cannot load is not an
+    /// error, and the program runs its bytecode.
+    ///
+    /// For an entry of the native cache this loads every body, which an
+    /// ordinary run does a function at a time, and takes the entry whole
+    /// or not at all: one body that does not load is `Err` with the
+    /// loader's reason and of the loader's kind, a refusal by the system
+    /// included ([`crate::native::Unused::Refused`]), and the program
+    /// then holds no native code.
     pub fn load_native(&self) -> Result<(), crate::native::Unused> {
         let loaded = self.native_from_source();
         let damaged = match &loaded {
@@ -678,15 +689,20 @@ impl Program {
             return Ok(None);
         };
         let arity = |i: u32| self.heads.get(i as usize).map(|h| h.arity);
-        let (code, tables) = source.load(&hash, arity)?;
-        Ok(Some(Native::new(code, tables, self.heads.len())))
+        let funcs = self.heads.len();
+        Ok(Some(match source.load(&hash, arity)? {
+            crate::native::Loaded::Section(code, tables) => Native::new(code, tables, funcs),
+            // No code is read and nothing is mapped: a body's code is
+            // loaded at its function's first frame.
+            crate::native::Loaded::Entry(lazy) => Native::lazy(lazy, funcs),
+        }))
     }
 
-    /// Every body of `native` can be entered: its function loads, and
-    /// each of its resume points starts an instruction of it. What a
-    /// run finds out one function at a time (a body that cannot be
-    /// entered is not used), `CIG_VALIDATE=1` finds out before anything
-    /// runs.
+    /// Every body of `native` can be entered: its function loads, each
+    /// of its resume points starts an instruction of it, and, for an
+    /// entry of the native cache, its code loads. What a run finds out
+    /// one function at a time (a body that cannot be entered is not
+    /// used), `CIG_VALIDATE=1` finds out before anything runs.
     fn check_bodies(&self, native: &Native) -> Result<(), crate::native::Unused> {
         for func in native.with_bodies() {
             let damaged = |what: String| crate::native::Unused::Damaged(what);
@@ -701,9 +717,17 @@ impl Program {
                 .get(func)
                 .and_then(|proto| native.body_of(func, &proto.code));
             if entered.is_none() {
-                return Err(damaged(format!(
-                    "the body of fn{func} has a resume point that starts no instruction of it"
-                )));
+                // The loader's own reason, of its own kind: a refusal by
+                // the system stays one.
+                return Err(match native.unloaded(func) {
+                    Some(crate::native::Unused::Damaged(why)) => {
+                        damaged(format!("the body of fn{func} did not load: {why}"))
+                    }
+                    Some(other) => other,
+                    None => damaged(format!(
+                        "the body of fn{func} has a resume point that starts no instruction of it"
+                    )),
+                });
             }
         }
         Ok(())

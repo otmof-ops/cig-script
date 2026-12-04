@@ -16,9 +16,9 @@
 //! executable is in it. The other versions the code depends on are fields
 //! of the header, compared when an entry is found.
 //!
-//! **Trust.** An entry is used only when every byte of it verifies under
-//! this machine's native key, a file of its own in the keys directory:
-//! never the tin's master key and never the module key. Each body's code
+//! **Trust.** A byte of an entry is used only when it verifies under this
+//! machine's native key, a file of its own in the keys directory: never
+//! the tin's master key and never the module key. Each body's code
 //! is under its own MAC, with the entry's name and the body's place; the
 //! header, every row and the section's tables are under the header's. Both
 //! are keyed BLAKE3. `cig` computes them at [`install`]; the compiler holds
@@ -27,9 +27,15 @@
 //! **The order of checks.** [`find`] compares plain values and computes no
 //! hash but the name: the magic and the format, the versions against this
 //! cig's, the machine, the name and the module, then the file's length.
-//! [`Found::read`] holds the bytes it read to that header, checks the rows'
-//! extents, and then the MACs. Only bytes that passed are parsed as a
-//! section and held to what this cig runs from the tin.
+//! [`Found::head`] reads the rows and the part of the section that is not
+//! code, holds the file to that header and the rows to their extents, and
+//! then checks the header's MAC. Only tables that passed are parsed and
+//! held to what this cig runs from the tin. It reads no byte of code.
+//! [`Head::body`] reads one body's code through the same handle and checks
+//! it against the MAC in its row, as the head holds it in memory: a body
+//! is read, and passes or fails, alone. Those two are the only ways an
+//! entry is read: nothing reads one whole but this file's own tests,
+//! which join the two and hold the result to what was installed.
 //!
 //! **A refusal is a miss, and says nothing.** An entry that is missing,
 //! cut short, longer than its header says, not a plain file, for another
@@ -47,7 +53,7 @@ use cig_native::cache::{self, Entry, Header, Row, Versions, HEADER_LEN, HEAD_LEN
 use cig_native::{Arch, Rule, Tables};
 use std::collections::HashSet;
 use std::fs;
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -64,8 +70,6 @@ const NAME_PREFIX: &[u8] = b"cig native cache 1\0";
 /// A temporary file older than this is what a write that never finished
 /// left behind: a live one is seconds old.
 const LEFTOVER_AFTER: Duration = Duration::from_secs(3600);
-/// The variable [`note_attached`] reads: a file to append a run's line to.
-const STATS_ENV: &str = "CIG_INTERNAL_NATIVE_STATS";
 
 /// Where the entries live: `<state>/tin/native`.
 fn root() -> PathBuf {
@@ -163,8 +167,9 @@ fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
 pub struct Found {
     file: fs::File,
     header: Header,
-    /// The file's first [`HEADER_LEN`] bytes as [`find`] read them:
-    /// [`Found::read`] takes nothing that starts otherwise.
+    /// The file's first [`HEADER_LEN`] bytes as [`find`] read them: the
+    /// header's MAC is checked over these, and [`Found::head`] takes no
+    /// file that starts otherwise.
     head: [u8; HEADER_LEN],
 }
 
@@ -179,8 +184,9 @@ pub fn find(module: &[u8; 32]) -> Option<Found> {
 }
 
 /// [`find`], told whether the process runs with more than its caller's
-/// rights.
-pub(crate) fn find_as(module: &[u8; 32], raised: bool) -> Option<Found> {
+/// rights. Private: only [`find`] says what the process's rights are,
+/// and only this module's tests say otherwise.
+fn find_as(module: &[u8; 32], raised: bool) -> Option<Found> {
     if raised {
         return None;
     }
@@ -215,135 +221,249 @@ fn entry_len(header: &Header) -> u64 {
     HEADER_LEN as u64 + u64::from(header.rows) * ROW_LEN as u64 + header.section_len
 }
 
+/// Fill `buf` from `file` at `at`. On Unix the read is positioned: it
+/// neither uses nor moves the handle's own place, so two reads through
+/// one handle cannot cross. Elsewhere it is a seek and a read, which
+/// share the handle's place: of two at once either may come short or
+/// take the other's bytes, and what either took is still held to its
+/// MAC.
+fn read_at(file: &fs::File, buf: &mut [u8], at: u64) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::FileExt::read_exact_at(file, buf, at)
+    }
+    #[cfg(not(unix))]
+    {
+        use std::io::Seek;
+        let mut file = file;
+        file.seek(io::SeekFrom::Start(at))?;
+        file.read_exact(buf)
+    }
+}
+
+/// An entry's head, read and checked with no byte of its code: the header
+/// [`find`] compared, every row, and the section's tables, all of which
+/// passed the header's MAC under this machine's native key; with the open
+/// handle on the entry's file and the key, for the bodies.
+///
+/// Only [`Found::head`] makes one: its fields are private and it has no
+/// other constructor. It is not `Clone`, and it has no `Debug`: it holds
+/// the key. Holding a `Head` is therefore the proof that its rows and its
+/// tables were checked, and a body is checked against the row held here
+/// ([`Head::body`]), never against anything read from the file later.
+pub struct Head {
+    /// The handle [`find`] opened. It stays open as long as the head
+    /// lives, so every body comes from the file the head was read from,
+    /// whatever has taken that file's name since.
+    file: fs::File,
+    /// The native key, read once.
+    key: [u8; 32],
+    /// The entry's name, from the header.
+    name: [u8; 32],
+    /// Where the section starts in the file: after the header and the
+    /// rows.
+    code_at: u64,
+    /// A row a body, in the order of the tables' bodies.
+    rows: Vec<Row>,
+    /// The section's own tables.
+    tables: Tables,
+}
+
 impl Found {
     /// How many bodies the header says; trusted for nothing.
     pub fn bodies(&self) -> usize {
         self.header.rows as usize
     }
 
-    /// The whole entry, read through the handle [`find`] opened, with
-    /// every check made: that it starts with the header `find` compared
-    /// and is exactly as long as that header says; that the rows lie end
-    /// to end from the code's first byte; the header's MAC and each row's;
-    /// and then that the section is one this cig runs from the tin (it
-    /// parses, it is for this machine and for the header's module, it has
-    /// no entry and no site, its rule is [`Rule::Loops`], and the rows are
-    /// its bodies' extents). What comes back is a [`Checked`]: the
-    /// section's bytes and its tables, every byte of which passed a MAC.
-    /// `None` on any failure, with nothing said.
+    /// The head, checked, through the handle [`find`] opened: that the
+    /// file is still exactly as long as its header says and still starts
+    /// with the header `find` compared; that the rows lie end to end from
+    /// the code's first byte, none empty; the header's MAC, over the
+    /// header as `find` read it, the rows and the part of the section
+    /// that is not code; and then that the tables are ones this cig runs
+    /// from the tin (they parse, they are for this machine and for the
+    /// header's module, they have no entry and no site, their rule is
+    /// [`Rule::Loops`], and the rows are their bodies' extents). `None`
+    /// on any failure, with nothing said.
+    ///
+    /// No byte of code is read. The header and the rows are one read
+    /// from the file's first byte and the tables part is another, from
+    /// where the rows say the code ends.
     ///
     /// Moves the file's time forward when it is a day old, as the module
     /// cache does, so the sweep can tell an entry in use.
-    ///
-    /// Two reads of one `Found` at the same time share the handle's
-    /// place in the file: either may be `None`, and neither returns bytes
-    /// that did not pass.
-    pub fn read(&self) -> Option<Checked> {
-        let mut file = &self.file;
+    pub fn head(self) -> Option<Head> {
+        let (head, _, meta) = self.checked()?;
+        modcache::touch_if_old(&head.file, &meta);
+        Some(head)
+    }
+
+    /// What [`Found::head`] checks, and beside the head two things: the
+    /// file's times as they were before any read, for the mark; and the
+    /// buffer the tables were parsed from, which is the section's bytes
+    /// with its code left as zeros and a tables part that passed the
+    /// header's MAC. The tests' whole read fills the bodies into it.
+    fn checked(self) -> Option<(Head, Vec<u8>, fs::Metadata)> {
+        let Found { file, header, head } = self;
+        // The file is as long as its header says, now as when it was
+        // found: one that has grown since is not this entry.
         let meta = file.metadata().ok()?;
-        file.seek(io::SeekFrom::Start(0)).ok()?;
-        let mut head = [0u8; HEADER_LEN];
-        file.read_exact(&mut head).ok()?;
-        if head != self.head {
+        if meta.len() != entry_len(&header) {
             return None;
         }
         // Both lengths are the header's, which `find` held to the entry's
-        // limits and to the file's length.
-        let section_len = usize::try_from(self.header.section_len).ok()?;
-        let mut rows = vec![0u8; self.bodies() * ROW_LEN];
-        file.read_exact(&mut rows).ok()?;
-        // One byte more is asked for than the section has: a file that
-        // holds it is not this entry.
-        let mut section = Vec::with_capacity(section_len);
-        file.take(self.header.section_len + 1)
-            .read_to_end(&mut section)
-            .ok()?;
-        if section.len() != section_len {
+        // limits.
+        let section_len = usize::try_from(header.section_len).ok()?;
+        let rows_len = header.rows as usize * ROW_LEN;
+        // The header again and the rows, in one read: a file rewritten in
+        // place since it was found, under another header rightly signed
+        // over the same rows and tables, is not the entry `find` compared.
+        let mut start = vec![0u8; HEADER_LEN + rows_len];
+        read_at(&file, &mut start, 0).ok()?;
+        let (again, row_bytes) = start.split_at_checked(HEADER_LEN)?;
+        if again != head.as_slice() {
             return None;
         }
+        let code_at = start.len() as u64;
 
-        // The lengths: the rows lie end to end from the code's first byte,
-        // none empty, inside the section.
-        let mut places = Vec::with_capacity(self.bodies());
+        // The lengths: the rows lie end to end from the code's first
+        // byte, none empty.
+        let mut rows = Vec::with_capacity(header.rows as usize);
         let mut code_len: u32 = 0;
-        let mut macs = Vec::with_capacity(self.bodies());
-        for row in rows.chunks_exact(ROW_LEN) {
+        for row in row_bytes.chunks_exact(ROW_LEN) {
             // The format's own reader of a row: its reserved word is zero.
             let row = Row::parse(row).ok()?;
-            let place = (row.func, row.offset, row.len);
-            if place.1 != code_len || place.2 == 0 {
+            if row.offset != code_len || row.len == 0 {
                 return None;
             }
-            code_len = code_len.checked_add(place.2)?;
-            places.push(place);
-            macs.push(row.mac);
+            code_len = code_len.checked_add(row.len)?;
+            rows.push(row);
         }
-        let (code, tables_part) = section.split_at_checked(code_len as usize)?;
 
-        // The MACs, last of what is compared. `blake3::Hash` compares in
+        // The section with its code left out: zeros where the code lies
+        // (pages the system hands over untouched, where the buffer is
+        // mapped fresh), and the tables part read into its end. The
+        // format's reader of a section's tables takes a whole section,
+        // holds its length to the footer's counts, and reads nothing
+        // before the code's end.
+        let mut section = vec![0u8; section_len];
+        let tables_part = section.get_mut(code_len as usize..)?;
+        read_at(&file, tables_part, code_at + u64::from(code_len)).ok()?;
+
+        // The MAC, last of what is compared. `blake3::Hash` compares in
         // constant time.
         let key = modcache::mac_key(KEY_FILE, false)?;
-        let (head, mac) = head.split_at(HEAD_LEN);
-        if header_mac(&key, head, &rows, tables_part)
+        let (said, mac) = head.split_at(HEAD_LEN);
+        if header_mac(&key, said, row_bytes, tables_part)
             != blake3::Hash::from_bytes(mac.try_into().ok()?)
         {
             return None;
         }
-        for (mac, place) in macs.into_iter().zip(&places) {
-            let body = code.get(place.1 as usize..place.1 as usize + place.2 as usize)?;
-            if row_mac(&key, &self.header.name, *place, body) != blake3::Hash::from_bytes(mac) {
-                return None;
-            }
-        }
 
-        // Every byte is now one `install` wrote. What is left is that the
-        // section is one this cig runs from the tin.
+        // The rows and the tables part are now what one `install` wrote
+        // under this header. What is left is that the tables are ones
+        // this cig runs from the tin, and that row `i` is body `i`.
         let tables = Tables::parse(&section).ok()?;
-        if tables.arch != self.header.arch
-            || tables.module != self.header.module
+        if tables.arch != header.arch
+            || tables.module != header.module
             || !tables.entries.is_empty()
             || !tables.sites.is_empty()
             || tables.rule != Rule::Loops
             || tables.code_len != code_len
-            || cache::extents(&tables).ok()? != places
+            || !cache::extents(&tables)
+                .ok()?
+                .into_iter()
+                .eq(rows.iter().map(|row| (row.func, row.offset, row.len)))
         {
             return None;
         }
-        modcache::touch_if_old(&self.file, &meta);
-        Some(Checked { section, tables })
+        let head = Head {
+            file,
+            key,
+            name: header.name,
+            code_at,
+            rows,
+            tables,
+        };
+        Some((head, section, meta))
     }
 }
 
-/// A section read from the native cache with every check made: every byte
-/// of it passed a MAC under this machine's native key, and it is one this
-/// cig runs from the tin.
-///
-/// Only [`Found::read`] makes one, and nothing else can: its fields are
-/// private and it has no other constructor. Holding a `Checked` is
-/// therefore the proof that its bytes were checked, and it is what
-/// [`crate::native::Source::cached`] asks for before the code in it is
-/// mapped and run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Checked {
-    section: Vec<u8>,
-    tables: Tables,
-}
-
-impl Checked {
-    /// The section's bytes, as [`install`] was given them.
-    pub fn section(&self) -> &[u8] {
-        &self.section
-    }
-
+impl Head {
     /// The section's tables.
     pub fn tables(&self) -> &Tables {
         &self.tables
     }
 
-    /// The section's bytes and its tables, apart. What is taken apart is
-    /// no longer a proof: nothing makes a `Checked` of them again.
-    pub fn into_parts(self) -> (Vec<u8>, Tables) {
-        (self.section, self.tables)
+    /// How many bodies the entry has: a row each.
+    pub fn bodies(&self) -> usize {
+        self.tables.bodies.len()
+    }
+
+    /// Body `index`, by its place in [`Head::tables`]' bodies, which is
+    /// its row's: its bytes read through the handle, from where its row
+    /// says and as many as its row says, and checked against its row's
+    /// MAC (the entry's name, the row's function, offset and length, the
+    /// bytes). The row is the one this head holds, which passed the
+    /// header's MAC when the head was made: nothing read now says what
+    /// the bytes have to be. `None` for no such body, a read that comes
+    /// short, or bytes that do not pass.
+    ///
+    /// What is read is that body's extent and nothing beside it, so a
+    /// body passes or fails alone.
+    pub fn body(&self, index: usize) -> Option<CheckedBody> {
+        let row = self.rows.get(index)?;
+        let said = self.tables.bodies.get(index)?;
+        // At most the code's length, which the head held to the section's.
+        let mut code = vec![0u8; row.len as usize];
+        read_at(&self.file, &mut code, self.code_at + u64::from(row.offset)).ok()?;
+        let place = (row.func, row.offset, row.len);
+        if row_mac(&self.key, &self.name, place, &code) != blake3::Hash::from_bytes(row.mac) {
+            return None;
+        }
+        Some(CheckedBody {
+            code,
+            tables: Tables {
+                arch: self.tables.arch,
+                module: self.tables.module,
+                code_len: row.len,
+                entries: Vec::new(),
+                sites: Vec::new(),
+                bodies: vec![cig_native::Body {
+                    func: said.func,
+                    offset: 0,
+                    resumes: said.resumes.clone(),
+                }],
+                rule: self.tables.rule,
+            },
+        })
+    }
+}
+
+/// One body's code, every byte of which passed its row's MAC under this
+/// machine's native key, and tables that hold that body alone: the head's
+/// machine, module and rule, the body's length for the code's, no entry,
+/// no site, and the one body at offset 0 with the function and the resume
+/// points the head's tables give it.
+///
+/// Only [`Head::body`] makes one, and nothing else can: its fields are
+/// private and it has no other constructor, no `Clone` and no `Debug`.
+/// Holding a `CheckedBody` is the proof that its bytes were checked, and
+/// the buffer it owns is the one that was read and hashed.
+pub struct CheckedBody {
+    code: Vec<u8>,
+    tables: Tables,
+}
+
+impl CheckedBody {
+    /// The body's bytes, as [`install`] was given them.
+    pub fn code(&self) -> &[u8] {
+        &self.code
+    }
+
+    /// Tables for this body alone, at offset 0.
+    pub fn tables(&self) -> &Tables {
+        &self.tables
     }
 }
 
@@ -595,8 +715,9 @@ fn still_loads(path: &Path, kept: &HashSet<[u8; 32]>, mine: &Versions) -> bool {
 /// than its own; and a temporary file older than an hour. Folders left
 /// empty go too. Returns what was removed and what is left. Every entry is
 /// safe to remove: `cig cherry warm` makes it again, and until then its
-/// script runs on the bytecode. An entry a run has loaded is safe from it:
-/// what the run mapped is its own copy, not the tin's file.
+/// script runs on the bytecode. An entry a run has taken is safe from it:
+/// a [`Head`] keeps its handle on the file it was read from, whose bytes
+/// last as long as the handle, and what a run maps is its own copy.
 pub fn sweep() -> Stats {
     let kept = kept_modules();
     let mine = this_cig();
@@ -633,30 +754,6 @@ pub fn sweep() -> Stats {
     s
 }
 
-/// What a run did with the entry it found, for a test process to read:
-/// with `CIG_INTERNAL_NATIVE_STATS` set to a file, one line is appended
-/// there. The variable is looked up here and nowhere else, so only a run
-/// that found an entry reads it. Unset outside tests.
-pub fn note_attached(bodies: usize, loaded: bool, entered: usize, steps: u64) {
-    let Some(path) = std::env::var_os(STATS_ENV) else {
-        return;
-    };
-    if path.is_empty() {
-        return;
-    }
-    let line = format!(
-        "attached={bodies} loaded={} entered={entered} steps={steps}\n",
-        if loaded { "yes" } else { "no" }
-    );
-    if let Ok(mut f) = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(Path::new(&path))
-    {
-        let _ = f.write_all(line.as_bytes());
-    }
-}
-
 // A section is made for the machine the tests run on, so they are built
 // only where there is one.
 #[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -669,10 +766,10 @@ mod tests {
     struct Home {
         tmp: tempfile::TempDir,
         _lock: std::sync::MutexGuard<'static, ()>,
-        old: [Option<std::ffi::OsString>; 3],
+        old: [Option<std::ffi::OsString>; 2],
     }
 
-    const VARS: [&str; 3] = ["CIGSCRIPT_HOME", "CIG_KEYS_DIR", STATS_ENV];
+    const VARS: [&str; 2] = ["CIGSCRIPT_HOME", "CIG_KEYS_DIR"];
 
     impl Home {
         fn new() -> Home {
@@ -681,7 +778,6 @@ mod tests {
             let old = VARS.map(std::env::var_os);
             std::env::set_var("CIGSCRIPT_HOME", tmp.path().join("home"));
             std::env::set_var("CIG_KEYS_DIR", tmp.path().join("keys"));
-            std::env::remove_var(STATS_ENV);
             Home {
                 tmp,
                 _lock: lock,
@@ -762,6 +858,64 @@ mod tests {
 
     fn entry_path(module: &[u8; 32]) -> PathBuf {
         path_of(&name_of(module, host()))
+    }
+
+    /// An entry read whole: the section's bytes and its tables, every
+    /// byte of which passed a MAC. For these tests alone. A run takes an
+    /// entry's head and then its bodies, one at a time, and nothing
+    /// outside this module reads an entry whole or holds one of these.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Checked {
+        section: Vec<u8>,
+        tables: Tables,
+    }
+
+    impl Checked {
+        /// The section's bytes, as [`install`] was given them.
+        fn section(&self) -> &[u8] {
+            &self.section
+        }
+
+        /// The section's tables.
+        fn tables(&self) -> &Tables {
+            &self.tables
+        }
+
+        /// The section's bytes and its tables, apart.
+        fn into_parts(self) -> (Vec<u8>, Tables) {
+            (self.section, self.tables)
+        }
+    }
+
+    impl Found {
+        /// The whole entry, as the two reads give it: the head
+        /// ([`Found::head`]'s checks), then every body ([`Head::body`]),
+        /// joined with the tables part into the section's bytes. `None`
+        /// on any failure. It is how the tests that were written for one
+        /// read of a whole entry go through the two reads a run makes.
+        ///
+        /// Moves the file's time forward when it is a day old, and only
+        /// for an entry that passed whole.
+        fn read(&self) -> Option<Checked> {
+            let found = Found {
+                file: self.file.try_clone().ok()?,
+                header: self.header.clone(),
+                head: self.head,
+            };
+            let (head, mut section, meta) = found.checked()?;
+            for (index, row) in head.rows.iter().enumerate() {
+                let body = head.body(index)?;
+                let at = row.offset as usize;
+                section
+                    .get_mut(at..at + row.len as usize)?
+                    .copy_from_slice(body.code());
+            }
+            modcache::touch_if_old(&head.file, &meta);
+            Some(Checked {
+                section,
+                tables: head.tables,
+            })
+        }
     }
 
     fn read_back(module: &[u8; 32]) -> Option<(Vec<u8>, Tables)> {
@@ -1559,31 +1713,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn note_attached_writes_a_line_only_where_the_variable_names_a_file() {
-        let home = Home::new();
-        let stats_file = home.tmp.path().join("native-stats.txt");
-        // Nothing without the variable, and nothing for an empty one.
-        note_attached(3, true, 2, 77);
-        std::env::set_var(STATS_ENV, "");
-        note_attached(3, true, 2, 77);
-        assert!(!stats_file.exists());
-        // With it, the lookup and the read write nothing: only the note.
-        std::env::set_var(STATS_ENV, &stats_file);
-        let module = [3u8; 32];
-        installed(module, 1);
-        assert!(read_back(&module).is_some());
-        assert!(find(&[4u8; 32]).is_none());
-        sweep();
-        assert!(!stats_file.exists(), "something but the note read it");
-        note_attached(3, true, 2, 77);
-        note_attached(0, false, 0, 0);
-        assert_eq!(
-            fs::read_to_string(&stats_file).unwrap(),
-            "attached=3 loaded=yes entered=2 steps=77\nattached=0 loaded=no entered=0 steps=0\n"
-        );
-    }
-
     /// The header `find` compared is the header `read` checks: a file
     /// rewritten in place after it was found, with another header rightly
     /// signed, is not read. Also: `find` itself refuses a file that is not
@@ -1731,5 +1860,310 @@ mod tests {
         }
         fs::write(&path, &files[1]).unwrap();
         assert!(read_back(&module).is_some());
+    }
+
+    /// The head of the entry for `module`, as a run takes it.
+    fn head_of(module: &[u8; 32]) -> Option<Head> {
+        find(module).and_then(Found::head)
+    }
+
+    /// Body `index`'s bytes under `head`, when it passes.
+    fn code_of(head: &Head, index: usize) -> Option<Vec<u8>> {
+        head.body(index).map(|body| body.code().to_vec())
+    }
+
+    /// Write `bytes` over a file where it lies: the same file, so a
+    /// handle opened on it before reads them.
+    fn write_in_place(path: &Path, bytes: &[u8]) {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .and_then(|mut f| f.write_all(bytes))
+            .unwrap();
+    }
+
+    /// Where the code of an entry [`installed`] made starts in its file,
+    /// after the header and three rows; and where its tables part
+    /// starts, after three bodies of 16 bytes.
+    const CODE_AT: usize = HEADER_LEN + 3 * ROW_LEN;
+    const TABLES_AT: usize = CODE_AT + 3 * 16;
+
+    #[test]
+    fn the_head_is_read_and_checked_with_no_byte_of_code() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let (bytes, tables) = installed(module, 1);
+        let path = entry_path(&module);
+        let mut file = fs::read(&path).unwrap();
+        assert_eq!(file[CODE_AT..TABLES_AT], bytes[..3 * 16], "the code");
+        assert_eq!(file[TABLES_AT..], bytes[3 * 16..], "the tables part");
+        // Every byte of the code becomes another byte.
+        for byte in &mut file[CODE_AT..TABLES_AT] {
+            *byte = !*byte;
+        }
+        fs::write(&path, &file).unwrap();
+        let head = head_of(&module).expect("the head stands whatever the code is");
+        assert_eq!(head.tables(), &tables);
+        assert_eq!(head.bodies(), 3);
+        // The code is checked where it is read: no body of it passes, and
+        // the whole read, which reads every body, is a miss.
+        for index in 0..3 {
+            assert!(
+                head.body(index).is_none(),
+                "body {index} of other code passed"
+            );
+        }
+        assert!(read_back(&module).is_none());
+    }
+
+    #[test]
+    fn any_changed_byte_of_the_header_the_rows_or_the_tables_is_no_head() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let (_, tables) = installed(module, 1);
+        let path = entry_path(&module);
+        let good = fs::read(&path).unwrap();
+        // Every byte but the code's: the header, each row, the tables part.
+        for at in (0..CODE_AT).chain(TABLES_AT..good.len()) {
+            for bit in 0..8 {
+                let mut bad = good.clone();
+                bad[at] ^= 1 << bit;
+                // Changed before the entry is found.
+                fs::write(&path, &bad).unwrap();
+                assert!(
+                    head_of(&module).is_none(),
+                    "bit {bit} of byte {at} changed and the head stood"
+                );
+                // And changed under the handle, after it was found.
+                fs::write(&path, &good).unwrap();
+                let found = find(&module).expect("whole again");
+                write_in_place(&path, &bad);
+                assert!(
+                    found.head().is_none(),
+                    "bit {bit} of byte {at} changed after the entry was found and the head stood"
+                );
+            }
+        }
+        fs::write(&path, &good).unwrap();
+        assert_eq!(head_of(&module).expect("whole again").tables(), &tables);
+    }
+
+    #[test]
+    fn a_body_is_read_and_checked_alone() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let (bytes, tables) = installed(module, 1);
+        let path = entry_path(&module);
+        let head = head_of(&module).expect("the head");
+        // Tables for one body of the section: the head's machine, module
+        // and rule, that body's length, and the body at offset 0.
+        let alone = |said: &Body| Tables {
+            arch: host(),
+            module,
+            code_len: 16,
+            entries: Vec::new(),
+            sites: Vec::new(),
+            bodies: vec![Body {
+                func: said.func,
+                offset: 0,
+                resumes: said.resumes.clone(),
+            }],
+            rule: Rule::Loops,
+        };
+        let second = Body {
+            func: 2,
+            offset: 16,
+            resumes: vec![0, 9],
+        };
+        assert_eq!(tables.bodies[1], second, "what the section says of it");
+        for (index, said) in tables.bodies.iter().enumerate() {
+            let body = head.body(index).expect("a body of the entry");
+            assert_eq!(body.code(), &bytes[index * 16..(index + 1) * 16]);
+            assert_eq!(body.tables(), &alone(said), "body {index}");
+        }
+        // Its neighbors' bytes are not its own: with every byte of the
+        // first and the third body changed under the handle, the second
+        // passes as it did, and they do not.
+        let mut file = fs::read(&path).unwrap();
+        for at in (CODE_AT..CODE_AT + 16).chain(CODE_AT + 32..TABLES_AT) {
+            file[at] = !file[at];
+        }
+        write_in_place(&path, &file);
+        let body = head.body(1).expect("the second body, alone");
+        assert_eq!(body.code(), &bytes[16..32]);
+        assert_eq!(body.tables(), &alone(&second));
+        assert!(head.body(0).is_none(), "the first body's bytes changed");
+        assert!(head.body(2).is_none(), "the third body's bytes changed");
+        // No such body.
+        assert!(head.body(3).is_none());
+        assert!(head.body(usize::MAX).is_none());
+    }
+
+    #[test]
+    fn any_changed_byte_of_a_body_refuses_that_body_and_no_other() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        installed(module, 1);
+        let path = entry_path(&module);
+        let good = fs::read(&path).unwrap();
+        // One head taken before any change, and one after each.
+        let held = head_of(&module).expect("the head");
+        for at in CODE_AT..TABLES_AT {
+            let own = (at - CODE_AT) / 16;
+            for bit in 0..8 {
+                let mut bad = good.clone();
+                bad[at] ^= 1 << bit;
+                write_in_place(&path, &bad);
+                let fresh = head_of(&module).expect("the head covers no code");
+                for head in [&held, &fresh] {
+                    for index in 0..3 {
+                        assert_eq!(
+                            head.body(index).is_some(),
+                            index != own,
+                            "bit {bit} of byte {at} changed: body {index}"
+                        );
+                    }
+                }
+            }
+        }
+        write_in_place(&path, &good);
+        assert!((0..3).all(|index| held.body(index).is_some()));
+    }
+
+    /// What ties a body to its entry is the row the head holds, which the
+    /// header's MAC fixed when the head was made. Two entries of one
+    /// module share a name, so every MAC of the first entry's file is
+    /// right for that name; its bodies still do not pass under the
+    /// second entry's head.
+    #[test]
+    fn a_body_of_another_entry_of_the_module_does_not_pass_under_this_head() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let path = entry_path(&module);
+        // Two entries of one module, laid out alike, with other code.
+        let (first, _) = installed(module, 1);
+        let first_file = fs::read(&path).unwrap();
+        let (second, tables) = installed(module, 101);
+        assert_eq!(first_file.len(), fs::read(&path).unwrap().len());
+        let head = head_of(&module).expect("the second entry's head");
+        for index in 0..3 {
+            assert_eq!(
+                code_of(&head, index).as_deref(),
+                Some(&second[index * 16..(index + 1) * 16]),
+                "its own body {index}"
+            );
+        }
+        // The first entry's whole file, written where the second lies:
+        // its header, its rows, its code and its tables.
+        write_in_place(&path, &first_file);
+        for index in 0..3 {
+            assert!(
+                head.body(index).is_none(),
+                "body {index} of another entry passed under this head"
+            );
+        }
+        assert_eq!(head.tables(), &tables);
+        // What lies there is an entry, whole: a head of its own reads its
+        // bodies.
+        let other = head_of(&module).expect("the first entry's head");
+        for index in 0..3 {
+            assert_eq!(
+                code_of(&other, index).as_deref(),
+                Some(&first[index * 16..(index + 1) * 16]),
+                "the first entry's body {index} under its own head"
+            );
+        }
+    }
+
+    #[test]
+    fn a_body_read_after_the_entry_was_replaced_or_removed_is_the_old_entrys() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let (first, _) = installed(module, 1);
+        let head = head_of(&module).expect("the first entry's head");
+        // Replaced: another entry is installed under the name.
+        let (second, _) = installed(module, 101);
+        for index in 0..3 {
+            assert_eq!(
+                code_of(&head, index).as_deref(),
+                Some(&first[index * 16..(index + 1) * 16]),
+                "body {index}, read after the entry was replaced"
+            );
+        }
+        // Removed: the name is gone, and the file with it once the handle
+        // is closed.
+        let head = head_of(&module).expect("the second entry's head");
+        assert!(remove(&module).unwrap());
+        assert!(find(&module).is_none());
+        for index in 0..3 {
+            assert_eq!(
+                code_of(&head, index).as_deref(),
+                Some(&second[index * 16..(index + 1) * 16]),
+                "body {index}, read after the entry was removed"
+            );
+        }
+    }
+
+    #[test]
+    fn the_whole_read_is_the_head_and_every_body() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let (bytes, tables) = installed(module, 1);
+        let path = entry_path(&module);
+        let good = fs::read(&path).unwrap();
+        let checked = find(&module)
+            .and_then(|found| found.read())
+            .expect("it reads");
+        assert_eq!(checked.section(), bytes, "the section as installed");
+        assert_eq!(checked.tables(), &tables);
+        // The same from the two reads: the head's tables; and the bodies
+        // end to end, then the tables part as it lies in the file.
+        let head = head_of(&module).expect("the head");
+        assert_eq!(head.tables(), checked.tables());
+        let mut joined = Vec::new();
+        for index in 0..head.bodies() {
+            joined.extend_from_slice(&code_of(&head, index).expect("a body"));
+        }
+        joined.extend_from_slice(&good[TABLES_AT..]);
+        assert_eq!(joined, checked.section());
+        // Where one of the two refuses, the whole read does: the last
+        // byte of the last body, then the first byte of the tables part.
+        let mut bad = good.clone();
+        bad[TABLES_AT - 1] ^= 1;
+        fs::write(&path, &bad).unwrap();
+        let head = head_of(&module).expect("the head covers no code");
+        assert!(head.body(0).is_some() && head.body(1).is_some() && head.body(2).is_none());
+        assert!(read_back(&module).is_none(), "a body did not pass");
+        let mut bad = good.clone();
+        bad[TABLES_AT] ^= 1;
+        fs::write(&path, &bad).unwrap();
+        assert!(head_of(&module).is_none());
+        assert!(read_back(&module).is_none(), "the head did not pass");
+        fs::write(&path, &good).unwrap();
+        assert_eq!(read_back(&module), Some((bytes, tables)));
+    }
+
+    /// The head marks an entry as in use when it passes, with no body
+    /// read; a head that does not pass leaves the file's time alone.
+    #[test]
+    fn a_head_that_passes_marks_the_entry_in_use_and_one_that_does_not_marks_nothing() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        installed(module, 1);
+        let path = entry_path(&module);
+        let good = fs::read(&path).unwrap();
+        let old = Duration::from_secs(3 * 24 * 3600);
+        let mut bad = good.clone();
+        bad[TABLES_AT] ^= 1;
+        fs::write(&path, &bad).unwrap();
+        set_age(&path, old);
+        let before = modified(&path);
+        assert!(head_of(&module).is_none());
+        assert_eq!(modified(&path), before, "a head that did not pass marked");
+        fs::write(&path, &good).unwrap();
+        set_age(&path, old);
+        let before = modified(&path);
+        assert!(head_of(&module).is_some());
+        assert!(modified(&path) > before, "a head that passed did not mark");
     }
 }

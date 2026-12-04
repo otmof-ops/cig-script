@@ -704,13 +704,15 @@ pub(crate) fn accept(section: &[u8], module: &[u8]) -> Result<Option<Tables>, St
 }
 
 /// What a run does with the entry of `module` (the kept module's bytes),
-/// short of calling into it: the module opened as `cig run` opens it,
-/// `find`, `Found::read`, then the load, twice over: the loader's own
-/// answer ([`loads`]), which is the one place a refusal by the system
-/// shows, and then the run's door (`offer_native`, `load_native`), which
-/// holds every body to its function's instructions. On any failure the
-/// entry is removed, and where that fails too the error says so. The
-/// bodies that were loaded.
+/// short of calling into it, and for every body where a run loads only
+/// the bodies it enters: the module opened as `cig run` opens it, `find`,
+/// `Found::head`, every body read back against the MAC of its row, then
+/// the load, twice over: the loader's own answer ([`loads`]), which
+/// loads every body and is the one place a refusal by the system shows,
+/// and then the run's door (`offer_native`, `load_native`) on a second
+/// `find` and head, which loads every body again and holds each to its
+/// function's instructions. On any failure the entry is removed, and
+/// where that fails too the error says so. The bodies that were loaded.
 pub(crate) fn prove(module: &[u8]) -> Result<usize, Unproved> {
     prove_with(module, loads)
 }
@@ -718,7 +720,7 @@ pub(crate) fn prove(module: &[u8]) -> Result<usize, Unproved> {
 /// [`prove`], with the loader's own answer asked of `direct`.
 fn prove_with(
     module: &[u8],
-    direct: impl Fn(nativecache::Checked, &[u8; 32], &cig_bytecode::Reader) -> Result<(), Unused>,
+    direct: impl Fn(nativecache::Head, &[u8; 32], &cig_bytecode::Reader) -> Result<(), Unused>,
 ) -> Result<usize, Unproved> {
     let Some(hash) = cig_bytecode::module_hash(module) else {
         return Err(Unproved {
@@ -732,44 +734,63 @@ fn prove_with(
     })
 }
 
-/// The loader's own answer for a checked section of the module `reader`
-/// holds: mapped and made callable by the function a run's load calls,
-/// and let go. `Program::load_native` keeps a refusal by the system to
-/// itself (the run goes on with its bytecode); this does not.
+/// The loader's own answer for an entry's head, of the module `reader`
+/// holds: its tables held to the module, and then every body read,
+/// checked, sealed, mapped and made callable by the function a run's
+/// load calls ([`crate::native::Lazy::load`]), and let go. The first
+/// body that does not load is the answer, with nothing of the VM between
+/// the loader and the caller. `Program::load_native` gives the same
+/// answer for an entry's bodies; this is asked first because it is the
+/// loader's alone, and it is where a test puts a refusal in.
 fn loads(
-    checked: nativecache::Checked,
+    head: nativecache::Head,
     hash: &[u8; 32],
     reader: &cig_bytecode::Reader,
 ) -> Result<(), Unused> {
     let arity = |i: u32| reader.head(i).ok().map(|h| h.arity as usize);
-    crate::native::Source::cached(checked)
-        .load(hash, arity)
-        .map(|_| ())
+    match crate::native::Source::cached(head).load(hash, arity)? {
+        crate::native::Loaded::Entry(lazy) => {
+            (0..lazy.tables().bodies.len()).try_for_each(|body| lazy.load(body).map(|_| ()))
+        }
+        // An entry's head loads to an entry.
+        crate::native::Loaded::Section(..) => Ok(()),
+    }
 }
 
 fn load_as_a_run(
     module: &[u8],
     hash: &[u8; 32],
-    direct: impl Fn(nativecache::Checked, &[u8; 32], &cig_bytecode::Reader) -> Result<(), Unused>,
+    direct: impl Fn(nativecache::Head, &[u8; 32], &cig_bytecode::Reader) -> Result<(), Unused>,
 ) -> Result<usize, Why> {
     let gone = |what: String| Why::Gone(what);
     let program = crate::vm::open(module.to_vec())
         .map_err(|d| gone(format!("the kept module does not open: {}", d.message)))?;
-    let found = nativecache::find(hash)
-        .ok_or_else(|| gone("the entry is not found by the module it was installed for".into()))?;
+    let found = || {
+        nativecache::find(hash)
+            .ok_or_else(|| gone("the entry is not found by the module it was installed for".into()))
+    };
     // Every byte under its MAC, or nothing: the proof a load asks for.
-    let checked = found
-        .read()
-        .ok_or_else(|| gone("the entry does not read back with its MACs".into()))?;
-    let bodies = checked.tables().bodies.len();
+    // The head covers the header, the rows and the tables; each body is
+    // under the MAC of its row. A body that does not read back is the
+    // tin's or the disk's, and is told here, before the loader is asked:
+    // what the loader then refuses is the loader's to say.
+    let unread = || gone("the entry does not read back with its MACs".into());
+    let head = found()?.head().ok_or_else(unread)?;
+    let bodies = head.bodies();
+    if (0..bodies).any(|body| head.body(body).is_none()) {
+        return Err(unread());
+    }
     // The loader's own answer first: the one thing `warm` has to tell
     // apart is a refusal by the system, and only this shows it.
     let reader = cig_bytecode::Reader::open(module.to_vec())
         .map_err(|e| gone(format!("the kept module does not read: {e}")))?;
-    direct(checked.clone(), hash, &reader).map_err(Why::Unused)?;
-    // Then the run's own door: with the code loaded, every body's
-    // function loads and every resume point starts an instruction of it.
-    program.offer_native(crate::native::Source::cached(checked));
+    direct(head, hash, &reader).map_err(Why::Unused)?;
+    // Then the run's own door, on a head of its own (the loader took the
+    // first): every body's function loads, every resume point starts an
+    // instruction of it, and every body's code loads again, against its
+    // function.
+    let head = found()?.head().ok_or_else(unread)?;
+    program.offer_native(crate::native::Source::cached(head));
     program.load_native().map_err(Why::Unused)?;
     Ok(bodies)
 }
@@ -1495,7 +1516,7 @@ mod tests {
         let said = accept(&bytes(&crowded), &module).expect_err("too many bodies");
         assert_eq!(
             said,
-            "its section holds 65537 bodies, and an entry of the tin holds 65536 at the most"
+            "its section holds 16385 bodies, and an entry of the tin holds 16384 at the most"
         );
         let mut sentences = std::collections::BTreeSet::new();
         for (what, section, sentence) in &cases {
@@ -1701,8 +1722,11 @@ mod tests {
         );
         assert!(path.is_file(), "a proof that holds leaves the entry");
         // One byte of the file flipped, in place: the first byte of the
-        // code, which is under its row's MAC.
-        let at = (cache::HEADER_LEN + tables.bodies.len() * cache::ROW_LEN) as u64;
+        // last body's code, which is under its row's MAC and which no
+        // read of the head or of an earlier body reaches.
+        let last = tables.bodies.last().expect("a body").offset;
+        let at =
+            (cache::HEADER_LEN + tables.bodies.len() * cache::ROW_LEN) as u64 + u64::from(last);
         let mode = fs::metadata(&path).expect("the entry").permissions();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("writable");
         let mut file = fs::OpenOptions::new()
@@ -1725,6 +1749,78 @@ mod tests {
             unproved(&why, Path::new("cig-cherry"), Path::new("s.cig")),
             Stopped::Tin(_)
         ));
+    }
+
+    /// A proof loads every body of the entry, where a run loads the
+    /// ones it enters: an entry of three bodies proves with three, and
+    /// with its last body damaged in the tin's file neither the loader
+    /// nor the proof takes it, and the entry is removed.
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn proving_loads_every_body() {
+        use std::os::unix::fs::{FileExt, PermissionsExt};
+        let _home = Home::new();
+        let host = Arch::host().expect("a loader here");
+        let module = lowered(
+            "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\npull twice(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i * 2\n  }\n  snuff t\n}\nexhale sum(10) + twice(10)\n",
+        );
+        let hash = cig_bytecode::module_hash(&module).expect("a module's hash");
+        let reader = cig_bytecode::Reader::open(module.clone()).expect("reads");
+        assert_eq!(reader.len(), 3, "the top level and two functions");
+        let section = cig_native::fixture::stopping_section(host, hash, &[0, 1, 2])
+            .expect("a loader here")
+            .to_bytes()
+            .expect("a section");
+        let tables = accept(&section, &module)
+            .expect("taken")
+            .expect("a section");
+        let made_by = Versions {
+            generator: "fixture".to_string(),
+            ..nativecache::this_cig()
+        };
+        let path = nativecache::path_of(&nativecache::name_of(&hash, host));
+        nativecache::install(&hash, &section, &tables, &made_by).expect("installs");
+        let head = || {
+            nativecache::find(&hash)
+                .expect("found")
+                .head()
+                .expect("the head's MAC holds")
+        };
+        // Whole: the loader takes every body, and the proof says three.
+        assert_eq!(loads(head(), &hash, &reader), Ok(()));
+        assert!(matches!(prove(&module), Ok(3)), "three bodies load");
+        assert!(path.is_file(), "a proof that holds leaves the entry");
+
+        // The last body's code overwritten in place. The head still
+        // passes: no byte of code is under its MAC.
+        let last = tables.bodies.last().expect("a body").offset;
+        let at =
+            (cache::HEADER_LEN + tables.bodies.len() * cache::ROW_LEN) as u64 + u64::from(last);
+        let mode = fs::metadata(&path).expect("the entry").permissions();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("writable");
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("opens");
+        file.write_all_at(&[0xCC], at).expect("writes");
+        drop(file);
+        fs::set_permissions(&path, mode).expect("as it was");
+        assert_eq!(head().bodies(), 3, "the head reads no code");
+        // The loader is asked for every body, and stops on the last.
+        match loads(head(), &hash, &reader) {
+            Err(Unused::Damaged(what)) => {
+                assert_eq!(what, "body 2 did not read back with the MAC of its row")
+            }
+            other => panic!("the loader with the last body damaged: {other:?}"),
+        }
+        // The proof fails on it as the tin's, and removes the entry.
+        let why = prove(&module).expect_err("a damaged last body does not prove");
+        assert!(matches!(why.why, Why::Gone(_)), "{why:?}");
+        assert_eq!(why.left, None, "{why:?}");
+        assert!(!path.exists(), "the entry is removed");
     }
 
     /// The fixture's section for [`SCRIPT`]'s two functions, installed as
@@ -1795,25 +1891,25 @@ mod tests {
         // and held against another module it is refused. So the question
         // is really put to the loader.
         let reader = cig_bytecode::Reader::open(module.clone()).expect("reads");
-        let checked = || {
+        let head = || {
             nativecache::find(&hash)
                 .expect("found")
-                .read()
-                .expect("every MAC holds")
+                .head()
+                .expect("the head's MAC holds")
         };
-        assert_eq!(loads(checked(), &hash, &reader), Ok(()));
+        assert_eq!(loads(head(), &hash, &reader), Ok(()));
         assert!(matches!(
-            loads(checked(), &[9; 32], &reader),
+            loads(head(), &[9; 32], &reader),
             Err(Unused::Damaged(_))
         ));
-        // A refusal by the system, which `Program::load_native` would
-        // keep to itself: `prove` takes it from the loader, fails, and
-        // removes the entry. The run's door alone would have passed.
+        // A refusal by the system: `prove` takes it from the loader,
+        // fails, and removes the entry. It is put in here, above the
+        // loader, because nothing in a test can make the system refuse.
         let asked = std::cell::Cell::new(0);
-        let why = prove_with(&module, |checked, hash, reader| {
+        let why = prove_with(&module, |head, hash, reader| {
             asked.set(asked.get() + 1);
-            assert_eq!(checked.tables().bodies.len(), 2);
-            loads(checked, hash, reader)?;
+            assert_eq!(head.bodies(), 2);
+            loads(head, hash, reader)?;
             Err(Unused::Refused(
                 "Operation not permitted (os error 1)".to_string(),
             ))

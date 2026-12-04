@@ -135,7 +135,7 @@ another format around it, with its own magic and its own number.
 | 8 | 4 | format: `1` |
 | 12 | 4 | `interface`: the code's interface version |
 | 16 | 4 | `arch`: `1` x86-64, `2` aarch64 |
-| 20 | 4 | `rows`: how many bodies, from 1 to 65,536 |
+| 20 | 4 | `rows`: how many bodies, from 1 to 16,384 (each one a run uses is a mapping of its own, and this is a quarter of what a process may hold where Linux's `vm.max_map_count` was never raised) |
 | 24 | 4 | `bytecode`: the version of the bytecode format the module is in |
 | 28 | 4 | `lower_version`: the lowering's version |
 | 32 | 4 | `lower_level`: the lowering's level |

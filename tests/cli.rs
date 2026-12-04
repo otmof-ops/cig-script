@@ -8691,8 +8691,13 @@ fn a_format_1_journal_still_unburns() {
     assert_eq!(sb.read("a.txt"), "one\n");
     assert!(!sb.exists("b.txt"));
     // The markers the unburn appended carry no prev either: the file stays format 1.
+    // Asked of each line's own fields, not of the text: a path in the journal can
+    // spell the word by chance (a temporary directory was once named `.tmprevgb8`).
     let after = fs::read_to_string(&jp).unwrap();
-    assert!(!after.contains("prev"), "{after}");
+    for line in after.lines() {
+        let fields: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert!(fields.get("prev").is_none(), "{after}");
+    }
     assert!(after.contains("\"restored\":true"), "{after}");
 }
 
