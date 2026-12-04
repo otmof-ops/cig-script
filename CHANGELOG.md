@@ -5,6 +5,56 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A warmed script loads a function's native code when that function
+  is first entered** (#279). Until now a run that found an entry read,
+  checked, sealed and mapped all of it at its first frame. A run now
+  reads an entry's header, its rows and the section's tables, checks
+  the MAC that covers exactly those, and reads no code. The first time
+  a frame of a function with native code is on top, that function's
+  code alone is read through the handle the run opened, checked against
+  the MAC in its row, copied into a memory file of its own that is then
+  sealed, and mapped.
+  - **A function the run never enters costs no read of its code,** and
+    a script's start no longer grows with the code kept for it.
+  - **What binds a function's code to its entry is its row.** The
+    header's MAC fixes every row when the run starts, and a row's MAC
+    covers the entry's name, the function, the code's place and its
+    bytes. Nothing read later is used unless it is the code this entry
+    was signed with, whatever has happened to the file since. The run
+    keeps its handle, so an entry replaced or swept while a script runs
+    does not reach that run.
+  - **A function whose code does not pass, or that the system will not
+    map, runs its bytecode.** The others keep their native code, and
+    the run says nothing. `cig cherry warm`'s proof and a run under
+    `CIG_VALIDATE=1` load every function's code before anything else
+    and take an entry whole or not at all.
+  - **A compiled program runs no more than it ran.** For a turn of a
+    loop inside native code, through a typed entry and in bytecode, the
+    VM's functions execute the same instructions as before, counted by
+    single-step traces of programs at 10 and 11 turns. At an entry into
+    a function's native code one of them executes three fewer (211 for
+    214): its registers are placed differently now that it has a second
+    arm. A warmed script pays 19 instructions more at each
+    entry into a function's native code than when its entry was loaded
+    whole, and nothing more at a turn inside it.
+  - **An entry holds at most 16,384 functions' code,** where it held
+    65,536: each one a run uses is a mapping of its own, and a process
+    may hold only so many (65,530 where Linux's `vm.max_map_count` was
+    never raised).
+  - **The loader's comparison is one loop with one bound.** Inlined
+    into two callers it had come out of the compiler two ways, one of
+    them a third slower. It is one function now, gathers every
+    difference and tests once at the end, and compiles to wide loads:
+    11 instructions for 32 bytes where it took 24.
+  - **Held by** five tests that run a child `cig` under `strace` (no
+    code is read before a function's first frame; none for a function
+    never entered; a damaged function is alone on its bytecode; a
+    damaged row or tables is a miss before any code is read;
+    `CIG_VALIDATE=1` loads all of it at the attach), by an independent
+    review of the safety argument, and by cig-compile's differential
+    suite run against this change: 4,189 rows, none different,
+    125 scripts warmed, 125 loaded, 105 ran native steps.
+
 - **A long chain of copies lowers, and the same way in every process**
   (#312). `copy-prop` turns a use of a `stick` that is a plain copy into
   a use of what it was copied from, and resolves chains of copies to
@@ -81,11 +131,12 @@ project follows semantic versioning.
     keyed BLAKE3 under `native.key` in the keys directory (never the
     tin's master key, never the module cache's). The compiler holds no
     key and writes nothing in the tin.
-  - **What is run cannot change.** A run checks every byte, copies the
-    code into a memory file, seals that file against writing, growing,
-    shrinking and unsealing, and maps the sealed copy read and execute.
-    The tin's own file is never mapped. The new `unsafe` (the memory
-    file and its seals) is in `cig-native`'s loader.
+  - **What is run cannot change.** A run checks every byte it uses,
+    copies the code into a memory file, seals that file against
+    writing, growing, shrinking and unsealing, and maps the sealed copy
+    read and execute. The tin's own file is never mapped. The new
+    `unsafe` (the memory file and its seals) is in `cig-native`'s
+    loader.
   - **A script that was never warmed pays one `stat`** and makes
     nothing. `CIG_NATIVE=0` runs a warmed script on its bytecode.
   - **With raised rights** (setuid, setgid, file capabilities) a run
@@ -115,7 +166,7 @@ project follows semantic versioning.
   - **A script pinned to another cig is left alone:** that cig runs it,
     so `warm` says `nothing to warm` with the pinned version.
   - **This first version** compiles what stage `c`'s plan picks, with
-    no profile and no guesses, and loads an entry whole. Linux on
+    no profile and no guesses. Linux on
     x86-64 and aarch64; elsewhere the command says cherry is not on
     this system and exits 0.
 

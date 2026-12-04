@@ -63,11 +63,14 @@ What the code holds, checked against it:
 4. **`cig` signs.** The MACs are keyed BLAKE3 under `native.key`, 32
    random bytes in the keys directory, made and guarded as `module.key`
    is. One key never does two jobs. The compiler is handed no key and
-   writes nothing in the tin.
+   writes nothing in the tin. A row's MAC and the header's are under
+   that one key: a row's message begins with the entry's name, which is
+   a hash, and the header's with the format's own first 32 bytes, so
+   one cannot be passed as the other without a hash's preimage.
 5. **A run that has opened its kept module makes one `stat`.** Where
    there is an entry it reads it through one handle and checks every
-   MAC before it offers the code to the VM. The code that was checked is
-   then copied into a memory file, that file is sealed against writing,
+   MAC that covers what it reads, before it uses it. A body's code, once
+   checked, is copied into a memory file, that file is sealed against writing,
    growing, shrinking and unsealing, and the sealed copy is mapped read
    and execute from its descriptor.
 6. **What is mapped, said plainly.** #256 says cherry "writes its native
@@ -79,17 +82,56 @@ What the code holds, checked against it:
    changed with `mprotect`. The tin's own file is not mapped, because
    nothing stops it being written after its MAC was checked, and the
    mapping would show the write.
-7. **Checked bytes are a type.** The cache's read returns a value only
-   it can make, and the code that maps a section from the cache takes
-   that value and nothing else. No path in cig hands unchecked bytes to
-   be mapped.
+7. **Checked bytes are a type.** The cache's two reads, of an entry's
+   head and of one body, each return a value only they can make, and the
+   code that maps a body takes that value and nothing else. No path in
+   cig hands unchecked bytes to be mapped.
 8. **A refused entry is a miss:** the run says nothing and runs the
    bytecode, on the machine it would have used with no entry. With
    raised rights no entry is looked for.
-9. **In this version an entry is loaded whole,** when the run's first
-   frame asks for its native code. The format is a body at a time, so
-   that loading one at its function's first call changes the runtime and
-   nothing on disk.
+9. **An entry is loaded a function at a time, and costs no code at the
+   start.** When a run finds an entry it reads the header, the rows and
+   the section's tables, and checks the header's MAC, which covers
+   exactly those. It reads no code. The first time a frame of a function
+   with a body is on top, that body's bytes are read through the handle
+   the run opened, checked against the MAC in its row, sealed in a
+   memory file of their own, and mapped. A function the run never enters
+   costs nothing beyond its row and its line in the tables.
+
+   What binds a body to its entry is the row: the header's MAC fixes
+   every row when the run starts, and a row's MAC covers the entry's
+   name, the function, the body's place and its bytes. So nothing read
+   later is used unless it is the body this entry was signed with,
+   whatever has happened to the file since. The run keeps its handle, so
+   an entry replaced or swept while a script runs does not reach that
+   run.
+
+   A body that does not pass, or that the system will not map, is not
+   used: that function runs its bytecode, the others keep their native
+   code, and the run says nothing. `cig cherry warm`'s proof and a run
+   under `CIG_VALIDATE=1` load every body before anything else, and take
+   an entry whole or not at all.
+
+   That a body can be mapped alone is the generator's to keep, and cig
+   cannot check it: a body is one function's code with no relocation,
+   reaching the runtime only through the context, so it refers to no
+   byte outside its own extent. It is part of what the section's
+   interface version names, and what holds a real generator to it is
+   cig-compile's differential suite, which runs every script warmed
+   through this load.
+
+   Each body a run enters is a mapping of its own, so an entry holds at
+   most 16,384 rows: a quarter of the mappings a process may hold where
+   Linux's limit was never raised.
+
+   A compiled program is not changed by this: it loads its section
+   whole from its own file, and the VM's functions execute for it no
+   more than they executed before (counted: the same for a turn inside
+   native code, through a typed entry and in bytecode, and three
+   instructions fewer at an entry into a body). A body of an entry keeps
+   its code beside the VM's record of the function and not in it, and
+   is entered out of line, which costs a warmed script a call and a
+   lookup at each entry into a body and a compiled program nothing.
 10. **`cig tin gc` removes** an entry whose module is no longer kept (it
     reads each kept module's hash once), one unread for 30 days, and one
     whose header is not this cig's. An entry a run is using is safe from
@@ -120,10 +162,14 @@ What the code holds, checked against it:
   more top-level command in the command tree, which every start pays
   (#306). The VM's own functions execute the same instructions for a
   turn of a loop.
-- A run with one: reading, checking, copying and mapping the whole
-  entry, by its size. Counted on the 25 compute programs: 63,000
-  instructions for the smallest entry (3.5 KiB) and 818,000 for the
-  largest (155 KiB), of which the MACs are four fifths.
+- A run with one: the header, the rows and the tables at the start, by
+  their size and not the code's; then each body the run enters, by that
+  body's size, once. Loaded whole, as the first version did, the 25
+  compute programs' entries cost 63,000 instructions for the smallest
+  (3.5 KiB) and 818,000 for the largest (155 KiB), of which the MACs
+  were four fifths.
+- A warmed script's entry into a body: 19 instructions more than
+  when the entry was loaded whole. A turn inside a body: nothing.
 - Disk: one file a warmed module.
 - Any edit of a script makes a new module and so discards its entry:
   correct, and coarse.
@@ -175,8 +221,14 @@ builds made by the pinned compiler, 15 runs a side beside a control:
   mapping, a new seal, a write through a reopened handle). Settings 1
   and 2 are read from the kernel's documentation as allowing it and have
   not been measured.
-- **A measured loss from loading whole** on a script with short
-  commands, which brings the second half of point 9 forward.
+- **A script that enters so many bodies that loading them one by one
+  costs more than loading them together.** Bodies can then be sealed in
+  groups; nothing on disk changes, and the limit on rows can go back up.
+- **A system that kills a process where the memory file is made** (a
+  filter that kills on `memfd_create`, a memory limit met by its
+  write). That now lands when a function is first entered, after the
+  script may have burned, where it landed at the run's start. None has
+  been met; a burn's journal is what brings its effects back.
 
 ## Done when
 
@@ -191,4 +243,6 @@ builds made by the pinned compiler, 15 runs a side beside a control:
       differential suite, run warmed, with its floors (4,189 rows, none
       different; 125 scripts warmed, all loaded, 105 ran native steps).
 - [ ] The memory file is measured at `vm.memfd_noexec` 1 and 2.
-- [ ] A body is loaded at its function's first call.
+- [x] A body is loaded at its function's first frame: a function never
+      entered costs no read of its code (held by a test under `strace`),
+      and a damaged body leaves its function alone on the bytecode.
