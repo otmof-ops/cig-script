@@ -19,6 +19,12 @@
 //!   [`Site`], [`Body`], [`Rule`]), written by [`Section::to_bytes`] and
 //!   read by [`Tables::parse`] and [`Section::parse`]. A body is hostile
 //!   data to the reader. No `unsafe`.
+//! - [`mod@cache`]: an entry of the tin's native cache, where
+//!   `cig cherry warm` keeps a script's bodies for later runs: a header,
+//!   a row for each body and a section ([`cache::Entry`],
+//!   [`cache::Header`], [`cache::Row`], [`cache::Versions`]). The layout,
+//!   and nothing that needs a key. An entry is hostile data to the
+//!   reader. No `unsafe`.
 //! - [`Context`]: the 80 bytes native code and the VM share for one
 //!   call (interface 2: with the frame, the helpers and the host added
 //!   for bodies).
@@ -31,9 +37,11 @@
 //!   proven, observed and guessed types that cross the boundary.
 //! - [`loader`]: [`Mapped`], a section's code mapped read and execute
 //!   from a file, [`Code`], a mapping whose entries and bodies can be
-//!   called, and the helpers' table ([`Helpers`], [`Host`]) that stands
-//!   between native code and the runtime. Every `unsafe` block of the
-//!   crate is in this module and in [`mod@value`].
+//!   called, the helpers' table ([`Helpers`], [`Host`]) that stands
+//!   between native code and the runtime, and [`loader::sealed`], a
+//!   memory file sealed against every change, for code that lies in no
+//!   file of its own. Every `unsafe` block of the crate is in this
+//!   module and in [`mod@value`].
 //!
 //! ## Trust
 //!
@@ -42,6 +50,9 @@
 //!
 //! - **Mapping is safe.** [`Mapped::map`] gives back nothing but the
 //!   mapping's length: no reference into it and no way to run it.
+//! - **Sealing is safe.** [`loader::sealed`] gives back a memory file
+//!   that holds the bytes it was handed and can no longer change. It
+//!   maps nothing.
 //! - **Arming is the caller's word.** [`Mapped::arm`] is `unsafe`: its
 //!   caller vouches that the bytes are the code generator's for this
 //!   machine and that the file will not change underneath. It checks
@@ -53,13 +64,17 @@
 //!   nothing.
 //!
 //! The mapping is read and execute, private, and of the code alone:
-//! never writable, never anonymous, never changed with `mprotect`.
+//! never writable, never anonymous, never changed with `mprotect`. That
+//! holds for code mapped from a sealed memory file as for code mapped
+//! from a program's own: the memory file is filled before it is sealed,
+//! and sealed before it is mapped.
 //!
 //! ## Targets
 //!
 //! The loader is built for Linux on x86-64 and aarch64. On every other
-//! target the crate compiles, the format and the context are whole, and
-//! [`Mapped::map`] returns [`MapError::Unsupported`].
+//! target the crate compiles, the formats and the context are whole,
+//! and [`Mapped::map`] and [`loader::sealed`] return
+//! [`MapError::Unsupported`].
 
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
@@ -68,7 +83,10 @@
     deny(clippy::panic, clippy::unwrap_used, clippy::expect_used)
 )]
 
+pub mod cache;
 mod context;
+#[doc(hidden)]
+pub mod fixture;
 pub mod format;
 #[allow(unsafe_code)]
 pub mod loader;

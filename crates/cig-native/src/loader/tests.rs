@@ -4,11 +4,362 @@
 //! The loader's tests. On Linux x86-64 and aarch64 they run real machine
 //! code: three small functions written out instruction by instruction,
 //! put in a section, written to a file where a program's `native`
-//! section would lie, mapped, armed and called. On every other target
-//! they hold `map` to `Unsupported`.
+//! section would lie, mapped, armed and called; and they make sealed
+//! memory files, try every change of one, and run the fixture's code
+//! from one. On every other target they hold `map` and `sealed` to
+//! `Unsupported`.
 
 use super::*;
 use std::io::Write;
+
+#[cfg(not(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+)))]
+#[test]
+fn sealed_is_unsupported_where_there_is_no_loader() {
+    assert!(matches!(sealed(&[0xC3; 64]), Err(MapError::Unsupported)));
+    assert!(matches!(sealed(&[]), Err(MapError::Unsupported)));
+}
+
+// ----- the sealed memory file -------------------------------------------
+//
+// These stand at the module's top, each under the loader's own
+// condition, and take what they share from `on_linux`.
+
+/// The four seals, each by its name.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+const FOUR: [(libc::c_int, &str); 4] = [
+    (libc::F_SEAL_WRITE, "F_SEAL_WRITE"),
+    (libc::F_SEAL_GROW, "F_SEAL_GROW"),
+    (libc::F_SEAL_SHRINK, "F_SEAL_SHRINK"),
+    (libc::F_SEAL_SEAL, "F_SEAL_SEAL"),
+];
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn a_sealed_file_holds_its_bytes_and_maps() {
+    use std::os::unix::fs::FileExt;
+    // Code of more than a page: 3,000 bodies of the fixture's.
+    let funcs: Vec<u32> = (0..3000).collect();
+    let (body, tables) = on_linux::fixture(&funcs);
+    let code = &body[..tables.code_len as usize];
+    assert!(code.len() > 3 * 4096);
+    let file = sealed(code).expect("sealed");
+
+    // Exactly the bytes: as long, and the same.
+    assert_eq!(
+        file.metadata().expect("its length").len(),
+        code.len() as u64
+    );
+    let mut held = vec![0u8; code.len()];
+    file.read_exact_at(&mut held, 0).expect("read back");
+    assert_eq!(held, code);
+    assert_eq!(file.read_at(&mut [0], code.len() as u64).expect("read"), 0);
+
+    // It is mapped as any file is, from its first byte.
+    let mapped = Mapped::map(&file, 0, code.len()).expect("mapped");
+    assert_eq!(mapped.len(), code.len());
+    // The mapping does not need the descriptor.
+    drop(file);
+    // SAFETY: the file is a sealed memory file, which nothing can
+    // change; the code is the fixture's, a function of the body
+    // signature at each body's offset, that reads nothing and returns
+    // a stop's bits.
+    let armed = unsafe { mapped.arm(code, &tables) }.expect("armed");
+    let mut host = on_linux::Recording::unscripted();
+    let mut ctx = Context::new(100, 10);
+    for body in [0, 1, 1500, 2999] {
+        assert_eq!(
+            armed.enter(body, 0, &mut ctx, &mut host),
+            Some(Stop::At(0)),
+            "body {body}"
+        );
+    }
+    assert_eq!(host.calls(), 0);
+    assert_eq!(ctx, Context::new(100, 10));
+}
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn a_sealed_file_refuses_every_change() {
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::FileExt;
+    use std::os::unix::io::AsRawFd;
+
+    let bytes: Vec<u8> = (0..10_000u32).map(|i| i as u8).collect();
+    let len = bytes.len() as u64;
+    let file = sealed(&bytes).expect("sealed");
+    let fd = file.as_raw_fd();
+    let before = on_linux::seals_of(&file);
+    // The same file by a second way in: what any process of this user
+    // could open while this one holds the descriptor.
+    let path = format!("/proc/self/fd/{fd}");
+
+    // Each change that is tried, and what came of it when it was not
+    // refused as a seal refuses, with `EPERM`. Every case is tried
+    // whatever the one before did, so that a seal left off shows as
+    // its own cases and no others.
+    let mut wrong: Vec<String> = Vec::new();
+    let mut refused = |what: &str, done: std::io::Result<()>| match done {
+        Ok(()) => wrong.push(format!("{what}: done")),
+        Err(e) if e.raw_os_error() == Some(libc::EPERM) => {}
+        Err(e) => wrong.push(format!("{what}: {e}")),
+    };
+    let os = |answer: libc::c_int| {
+        if answer == -1 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    };
+
+    // `F_SEAL_WRITE`: no byte changes, by any way of changing one.
+    refused("a write", file.write_at(&[0x90], 0).map(drop));
+    refused(
+        "a write of the last byte",
+        file.write_at(&[0x90], len - 1).map(drop),
+    );
+    refused(
+        "a write through a handle opened again",
+        OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .and_then(|again| again.write_at(&[0x90], 0).map(drop)),
+    );
+    // SAFETY: a foreign call on a descriptor that is open, with
+    // integers: it would free the file's pages, which read as zeros
+    // afterwards, and touches no memory of this process.
+    let punched = unsafe {
+        libc::fallocate(
+            fd,
+            libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE,
+            0,
+            len as libc::off_t,
+        )
+    };
+    refused("a hole punched", os(punched));
+    // SAFETY: a new mapping at an address the system picks, of an open
+    // file. Where the system makes one it is unmapped again at once,
+    // and nothing reads or writes through it.
+    let shared = unsafe {
+        libc::mmap(
+            core::ptr::null_mut(),
+            bytes.len(),
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            fd,
+            0,
+        )
+    };
+    let made = if shared == libc::MAP_FAILED {
+        Err(std::io::Error::last_os_error())
+    } else {
+        // SAFETY: the mapping made just above, whole, and nothing
+        // points into it.
+        unsafe { libc::munmap(shared, bytes.len()) };
+        Ok(())
+    };
+    refused("a shared writable mapping", made);
+    // A shared mapping that only reads is allowed (Linux 6.7 and
+    // later; before, it is refused too). It cannot be made writable
+    // afterwards: that is `EACCES`, the mapping's own answer.
+    // SAFETY: as the mapping above.
+    let reading = unsafe {
+        libc::mmap(
+            core::ptr::null_mut(),
+            bytes.len(),
+            libc::PROT_READ,
+            libc::MAP_SHARED,
+            fd,
+            0,
+        )
+    };
+    if reading != libc::MAP_FAILED {
+        // SAFETY: the mapping made just above, whole; where the system
+        // does make it writable nothing writes through it.
+        let turned =
+            os(unsafe { libc::mprotect(reading, bytes.len(), libc::PROT_READ | libc::PROT_WRITE) });
+        // SAFETY: the mapping made above, whole, and nothing points
+        // into it.
+        unsafe { libc::munmap(reading, bytes.len()) };
+        match turned {
+            Err(e) if e.raw_os_error() == Some(libc::EACCES) => {}
+            other => refused("a shared mapping made writable afterwards", other),
+        }
+    }
+
+    // `F_SEAL_SEAL`: no seal is added, one it has or one it has not.
+    // SAFETY: a foreign call on a descriptor that is open, with two
+    // integers.
+    let added = unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, libc::F_SEAL_FUTURE_WRITE) };
+    refused("a seal added", os(added));
+    // SAFETY: as above.
+    let again = unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, libc::F_SEAL_WRITE) };
+    refused("a seal it has added again", os(again));
+
+    // `F_SEAL_GROW`: it gets no longer. (A write past the end is
+    // refused by this seal and by `F_SEAL_WRITE`, either alone.)
+    refused("a byte longer", file.set_len(len + 1));
+    refused("a page longer", file.set_len(len + 4096));
+    refused(
+        "a write past the end",
+        file.write_at(&[0x90], len).map(drop),
+    );
+
+    // `F_SEAL_SHRINK`: it gets no shorter.
+    refused("a byte shorter", file.set_len(len - 1));
+    refused("emptied", file.set_len(0));
+    refused(
+        "opened again to be emptied",
+        OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&path)
+            .map(drop),
+    );
+
+    assert!(wrong.is_empty(), "not refused: {wrong:#?}");
+
+    // And it is what it was: as long, the same bytes, the same seals.
+    assert_eq!(file.metadata().expect("its length").len(), len);
+    let mut held = vec![0u8; bytes.len()];
+    file.read_exact_at(&mut held, 0).expect("read back");
+    assert_eq!(held, bytes);
+    assert_eq!(on_linux::seals_of(&file), before);
+}
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn a_sealed_file_has_all_four_seals() {
+    for bytes in [&[0xC3u8; 64][..], &[0xC3; 70_000], &[]] {
+        let file = sealed(bytes).expect("sealed");
+        let held = on_linux::seals_of(&file);
+        for (seal, name) in FOUR {
+            assert_eq!(held & seal, seal, "{name} of {} bytes", bytes.len());
+        }
+    }
+    // The seals are read back before the file is given out: where one
+    // fewer was added, or none, there is no file.
+    let fewer = FOUR.map(|(seal, _)| sys::SEALS & !seal);
+    for add in fewer.into_iter().chain([0, libc::F_SEAL_WRITE]) {
+        match sys::sealed_as(&[0xC3; 64], libc::MFD_NOEXEC_SEAL, add) {
+            Err(e @ MapError::Refused(_)) => assert_eq!(
+                e.to_string(),
+                "the system refused the mapping: the memory file does not hold its seals",
+                "{add:#x}"
+            ),
+            Err(e) => panic!("{add:#x}: {e}"),
+            Ok(file) => panic!("given out with the seals {:#x}", on_linux::seals_of(&file)),
+        }
+    }
+    // More than the four is no less.
+    let more = sys::SEALS | libc::F_SEAL_FUTURE_WRITE;
+    assert!(sys::sealed_as(&[0xC3; 64], libc::MFD_NOEXEC_SEAL, more).is_ok());
+}
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn a_sealed_file_has_no_name_and_is_closed_on_exec() {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::io::AsRawFd;
+    let file = sealed(&[0xC3; 64]).expect("sealed");
+    let fd = file.as_raw_fd();
+    // SAFETY: a foreign call that reads a descriptor's flags.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    assert!(flags != -1 && flags & libc::FD_CLOEXEC != 0, "{flags}");
+    // No directory holds it: it has no link, and what the system shows
+    // for it is a memory file's label.
+    assert_eq!(file.metadata().expect("its inode").nlink(), 0);
+    let shown = std::fs::read_link(format!("/proc/self/fd/{fd}")).expect("its label");
+    assert_eq!(shown.to_string_lossy(), "/memfd:cig-native (deleted)");
+}
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn a_sealed_file_is_not_executable_where_the_kernel_can_say_so() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::io::FromRawFd;
+    // Whether this kernel knows `MFD_NOEXEC_SEAL` (6.3 and later): ask
+    // it.
+    // SAFETY: a foreign call that reads a C string literal and takes
+    // flags by value.
+    let probe = unsafe {
+        libc::memfd_create(
+            c"cig-native-test".as_ptr(),
+            libc::MFD_CLOEXEC | libc::MFD_NOEXEC_SEAL,
+        )
+    };
+    let file = sealed(&[0xC3; 64]).expect("sealed");
+    let held = on_linux::seals_of(&file);
+    let mode = file.metadata().expect("its mode").permissions().mode();
+    if probe == -1 {
+        // It does not: the file is sealed all the same.
+        assert_eq!(held & sys::SEALS, sys::SEALS);
+        return;
+    }
+    // SAFETY: the descriptor just returned, not -1, owned by nothing
+    // else: this closes it.
+    drop(unsafe { std::fs::File::from_raw_fd(probe) });
+    assert_eq!(mode & 0o111, 0, "{mode:o}");
+    assert_eq!(held & libc::F_SEAL_EXEC, libc::F_SEAL_EXEC, "{held:#x}");
+    // And it cannot be made executable.
+    let e = file
+        .set_permissions(std::fs::Permissions::from_mode(0o777))
+        .expect_err("made executable");
+    assert_eq!(e.raw_os_error(), Some(libc::EPERM), "{e}");
+    // It is mapped read and execute all the same: running a file as a
+    // program is one thing and mapping it another.
+    assert!(Mapped::map(&file, 0, 64).is_ok());
+}
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn a_kernel_that_does_not_know_the_first_flag_is_asked_again_without_it() {
+    // A flag no kernel takes here: bit 31 is part of a huge page's
+    // size, read only beside `MFD_HUGETLB`. The answer is the one a
+    // kernel before 6.3 gives `MFD_NOEXEC_SEAL`.
+    const UNKNOWN: libc::c_uint = 0x8000_0000;
+    // SAFETY: a foreign call that reads a C string literal and takes
+    // flags by value.
+    let direct = unsafe { libc::memfd_create(c"cig-native-test".as_ptr(), UNKNOWN) };
+    let said = std::io::Error::last_os_error();
+    assert_eq!((direct, said.raw_os_error()), (-1, Some(libc::EINVAL)));
+
+    let bytes = [0xC3u8; 64];
+    let file = sys::sealed_as(&bytes, UNKNOWN, sys::SEALS).expect("made without the flag");
+    let held = on_linux::seals_of(&file);
+    assert_eq!(held & sys::SEALS, sys::SEALS, "{held:#x}");
+    // The second asking keeps what the first asked for besides the
+    // flag: the file is still closed on `exec`.
+    // SAFETY: a foreign call that reads the flags of a descriptor
+    // `file` owns and keeps open; integers only.
+    let flags = unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&file), libc::F_GETFD) };
+    assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC, "{flags:#x}");
+    assert_eq!(file.metadata().expect("its length").len(), 64);
+    assert!(Mapped::map(&file, 0, 64).is_ok());
+}
 
 /// A file of `before` zero bytes and then `bytes`.
 fn file_with(before: usize, bytes: &[u8]) -> (tempfile::NamedTempFile, std::fs::File) {
@@ -41,8 +392,9 @@ fn there_is_no_loader_on_this_target() {
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-mod on_linux {
+pub(crate) mod on_linux {
     use super::*;
+    use crate::fixture::stopping_section;
     use crate::format::{op, Body, Entry, Exit, Rule, Section, Site, Ty};
     use crate::{Host, Stop};
 
@@ -509,7 +861,7 @@ mod on_linux {
 
     /// A host that records how it was called and returns a scripted
     /// list of stops from `run`.
-    struct Recording {
+    pub(super) struct Recording {
         /// Stops `run` returns, one per call, in order. Panics past
         /// the end.
         run_returns: Vec<Stop>,
@@ -524,6 +876,26 @@ mod on_linux {
         /// answers.
         push_calls: Vec<(u32, u32, u32)>,
         push_returns: bool,
+    }
+
+    impl Recording {
+        /// A host with nothing scripted, for a body that calls none of
+        /// it.
+        pub(super) fn unscripted() -> Recording {
+            Recording {
+                run_returns: vec![],
+                run_calls: vec![],
+                list_returns: vec![],
+                again_calls: vec![],
+                push_calls: vec![],
+                push_returns: false,
+            }
+        }
+
+        /// How many calls it recorded (`list` records none).
+        pub(super) fn calls(&self) -> usize {
+            self.run_calls.len() + self.again_calls.len() + self.push_calls.len()
+        }
     }
 
     /// What [`Recording`] keeps in `push_calls` first for a call of
@@ -929,6 +1301,42 @@ mod on_linux {
     }
 
     // ----- end bodies tests -------------------------------------------
+
+    // ----- the fixture -------------------------------------------------
+
+    /// The fixture's section for this machine and the functions
+    /// `funcs`, as bytes, with its tables.
+    pub(super) fn fixture(funcs: &[u32]) -> (Vec<u8>, Tables) {
+        let arch = Arch::host().expect("a target with a loader");
+        let section = stopping_section(arch, [5; 32], funcs).expect("a target with a loader");
+        let body = section.to_bytes().expect("a section");
+        let tables = Tables::parse(&body).expect("its tables");
+        (body, tables)
+    }
+
+    /// The seals `file` holds.
+    pub(super) fn seals_of(file: &std::fs::File) -> libc::c_int {
+        use std::os::unix::io::AsRawFd;
+        // SAFETY: a foreign call that reads the seals of a descriptor
+        // `file` keeps open, and changes nothing.
+        let held = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GET_SEALS) };
+        assert_ne!(held, -1, "{}", std::io::Error::last_os_error());
+        held
+    }
+
+    /// The fixture's section for `funcs`, in a file where a program
+    /// keeps one, mapped and armed. The fixture's own tests arm through
+    /// here: the crate keeps its `unsafe` in this module.
+    pub(crate) fn armed_fixture(funcs: &[u32]) -> Code {
+        let (body, tables) = fixture(funcs);
+        let (_keep, file) = file_with(65_536, &body);
+        let mapped = Mapped::map(&file, 65_536, tables.code_len as usize).expect("mapped");
+        // SAFETY: the file is this test's own and nothing writes it
+        // after `file_with`; the code is the fixture's, a function of
+        // the body signature at each body's offset, that reads nothing
+        // and returns a stop's bits.
+        unsafe { mapped.arm(&body[..tables.code_len as usize], &tables) }.expect("armed")
+    }
 
     #[test]
     fn a_refusal_of_the_system_is_reported_with_its_error() {

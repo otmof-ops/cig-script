@@ -609,6 +609,15 @@ impl Program {
         self.stamp();
     }
 
+    /// What the program's native code did, read when a run has ended
+    /// ([`Native::worked`]): the functions whose body was held against
+    /// their code, and the steps the bodies counted. `None` with no
+    /// native code loaded: none was offered, it was never asked for,
+    /// or it could not be loaded.
+    pub fn native_worked(&self) -> Option<(usize, u64)> {
+        self.native.get()?.as_ref().map(Native::worked)
+    }
+
     /// What the native code has for function `index`, as far as it is
     /// known now: the loaded code's answer; neither, with no code to
     /// load; not known, with code offered and not loaded yet.

@@ -453,10 +453,12 @@ pub fn tin_cmd(ctx: &Ctx, cmd: Option<TinCommand>) -> i32 {
             let referenced = tin::referenced().len();
             // The lowered modules `cig run` keeps beside the objects (#254).
             let modules = crate::burn::modcache::stats();
+            // The native code `cig cherry warm` keeps beside them (#279).
+            let native = crate::burn::nativecache::stats();
             if ctx.json {
                 outln!(
                     "{}",
-                    serde_json::json!({"objects": u.objects, "bytes": u.stored, "stored": u.stored, "recipes": u.recipes, "logical": u.logical, "sealed": u.sealed, "sealed_bytes": u.sealed_bytes, "packs": u.packs, "packed": u.packed, "referenced": referenced, "dir": tin::dir(), "modules": modules.modules, "modules_bytes": modules.bytes, "refusals": modules.refusals, "entries": modules.entries})
+                    serde_json::json!({"objects": u.objects, "bytes": u.stored, "stored": u.stored, "recipes": u.recipes, "logical": u.logical, "sealed": u.sealed, "sealed_bytes": u.sealed_bytes, "packs": u.packs, "packed": u.packed, "referenced": referenced, "dir": tin::dir(), "modules": modules.modules, "modules_bytes": modules.bytes, "refusals": modules.refusals, "entries": modules.entries, "native": native.entries, "native_bytes": native.bytes})
                 );
             } else {
                 outln!(
@@ -503,6 +505,14 @@ pub fn tin_cmd(ctx: &Ctx, cmd: Option<TinCommand>) -> i32 {
                                 if modules.refusals == 1 { "" } else { "s" }
                             )
                         }
+                    );
+                }
+                if native.entries > 0 {
+                    outln!(
+                        "{} native cache entr{} ({} bytes), kept so a warmed script's loops run as native code; each is safe to remove (cig tin gc drops one whose module is gone, another cig's, and the ones not loaded for 30 days)",
+                        native.entries,
+                        if native.entries == 1 { "y" } else { "ies" },
+                        native.bytes
                     );
                 }
             }
@@ -726,10 +736,15 @@ pub fn tin_cmd(ctx: &Ctx, cmd: Option<TinCommand>) -> i32 {
             // no run loaded for 30 days. Each is lowered again if its
             // script ever runs.
             let modules = crate::burn::modcache::sweep();
+            // The native code of a module that is no longer kept, of
+            // another cig, or that no run loaded for 30 days: after the
+            // modules' own sweep, so it sees which modules are left. `cig
+            // cherry warm` makes an entry again.
+            let native = crate::burn::nativecache::sweep();
             if ctx.json {
                 outln!(
                     "{}",
-                    serde_json::json!({"removed": removed, "bytes": bytes, "kept": kept, "modules_removed": modules.entries, "modules_bytes": modules.bytes})
+                    serde_json::json!({"removed": removed, "bytes": bytes, "kept": kept, "modules_removed": modules.entries, "modules_bytes": modules.bytes, "native_removed": native.removed, "native_bytes": native.removed_bytes})
                 );
             } else {
                 eprintln!(
@@ -742,6 +757,14 @@ pub fn tin_cmd(ctx: &Ctx, cmd: Option<TinCommand>) -> i32 {
                         modules.entries,
                         if modules.entries == 1 { "" } else { "s" },
                         modules.bytes
+                    );
+                }
+                if native.removed > 0 {
+                    eprintln!(
+                        "removed {} native cache entr{} ({} bytes): its module is gone, another cig's, or not loaded for 30 days",
+                        native.removed,
+                        if native.removed == 1 { "y" } else { "ies" },
+                        native.removed_bytes
                     );
                 }
             }

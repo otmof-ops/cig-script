@@ -204,7 +204,10 @@
         "E1054",
         "E1055",
         "E1052",
-        "E1053"
+        "E1053",
+        "E2381",
+        "E2382",
+        "E2384"
       ]
     },
     "kind": {
@@ -282,7 +285,8 @@
         "installer",
         "agent",
         "deep-guard",
-        "firmware"
+        "firmware",
+        "cherry"
       ]
     },
     "no": {

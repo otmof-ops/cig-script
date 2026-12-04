@@ -402,6 +402,19 @@ impl Native {
             .filter_map(|(func, b)| b.as_ref().map(|_| func))
     }
 
+    /// What the bodies did, read when a run has ended: how many
+    /// functions had their body held against their own instructions
+    /// (the first time a frame of the function was on top), and the
+    /// steps those bodies' machine code counted. The steps are a
+    /// floor: a body's count starts again at each window of failed
+    /// guesses ([`BodyEntry::missed`]).
+    pub(crate) fn worked(&self) -> (usize, u64) {
+        let held = self.bodies.iter().filter_map(|b| b.get()?.as_ref());
+        held.fold((0, 0), |(entered, steps), b| {
+            (entered + 1, steps.saturating_add(b.own.get()))
+        })
+    }
+
     /// The body of function `func`, when it has one that can be
     /// entered: `code` is the function's decoded code, one place a
     /// word, with an instruction where one starts. The body is held

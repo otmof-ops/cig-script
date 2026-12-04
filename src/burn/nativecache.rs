@@ -1,0 +1,1735 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! The native cache: a script's native code kept under the tin, one entry
+//! for each bytecode module, so that `cig cherry warm` compiles a script's
+//! planned loops once and every later `cig run` loads them (#279).
+//!
+//! It sits beside the module cache ([`super::modcache`]) and works in its
+//! manner. The entry's layout is [`cig_native::cache`]'s; what is here is
+//! everything that needs the tin or a key: where an entry lives, its name,
+//! its MACs, and how it is installed, found, read and swept.
+//!
+//! **The name.** An entry is found by the BLAKE3 over a fixed prefix, the
+//! module's own hash, `cig-native`'s `INTERFACE` and the machine. Anything
+//! that holds a module can compute it, and nothing of the running
+//! executable is in it. The other versions the code depends on are fields
+//! of the header, compared when an entry is found.
+//!
+//! **Trust.** An entry is used only when every byte of it verifies under
+//! this machine's native key, a file of its own in the keys directory:
+//! never the tin's master key and never the module key. Each body's code
+//! is under its own MAC, with the entry's name and the body's place; the
+//! header, every row and the section's tables are under the header's. Both
+//! are keyed BLAKE3. `cig` computes them at [`install`]; the compiler holds
+//! no key.
+//!
+//! **The order of checks.** [`find`] compares plain values and computes no
+//! hash but the name: the magic and the format, the versions against this
+//! cig's, the machine, the name and the module, then the file's length.
+//! [`Found::read`] holds the bytes it read to that header, checks the rows'
+//! extents, and then the MACs. Only bytes that passed are parsed as a
+//! section and held to what this cig runs from the tin.
+//!
+//! **A refusal is a miss, and says nothing.** An entry that is missing,
+//! cut short, longer than its header says, not a plain file, for another
+//! cig, another module or another machine, or that does not verify, gives
+//! `None`: the run stays on the bytecode. Nothing a miss, a refusal or the
+//! sweep does reaches outside `tin/native/` and the native key.
+//!
+//! **A module with no entry costs one `stat`.** [`find`] asks for the
+//! entry's name once and, where there is none, opens nothing, reads no key
+//! and makes nothing.
+
+use super::modcache;
+use cig_bytecode::serialize::HEADER_LEN as MODULE_HEADER_LEN;
+use cig_native::cache::{self, Entry, Header, Row, Versions, HEADER_LEN, HEAD_LEN, ROW_LEN};
+use cig_native::{Arch, Rule, Tables};
+use std::collections::HashSet;
+use std::fs;
+use std::io::{self, Read, Seek, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// The folder under the tin that holds the entries.
+pub const DIR: &str = "native";
+/// The native key's file name, in the keys directory.
+pub const KEY_FILE: &str = "native.key";
+
+/// The tin's folder under the state directory, as [`super::tin::dir`] has
+/// it.
+const TIN: &str = "tin";
+/// What an entry's name is hashed under, before the module's hash.
+const NAME_PREFIX: &[u8] = b"cig native cache 1\0";
+/// A temporary file older than this is what a write that never finished
+/// left behind: a live one is seconds old.
+const LEFTOVER_AFTER: Duration = Duration::from_secs(3600);
+/// The variable [`note_attached`] reads: a file to append a run's line to.
+const STATS_ENV: &str = "CIG_INTERNAL_NATIVE_STATS";
+
+/// Where the entries live: `<state>/tin/native`.
+fn root() -> PathBuf {
+    super::tin::dir().join(DIR)
+}
+
+/// The name of the entry for `module` (the BLAKE3 in the bytecode module's
+/// header) on `arch`: `blake3("cig native cache 1\0" ‖ module ‖ INTERFACE ‖
+/// arch)`, the two integers little-endian.
+pub fn name_of(module: &[u8; 32], arch: Arch) -> [u8; 32] {
+    // One buffer and one call: this is on the path of every run that
+    // opens a kept module.
+    let mut said = [0u8; NAME_PREFIX.len() + 32 + 4 + 4];
+    let (prefix, rest) = said.split_at_mut(NAME_PREFIX.len());
+    prefix.copy_from_slice(NAME_PREFIX);
+    let (hash, rest) = rest.split_at_mut(32);
+    hash.copy_from_slice(module);
+    let (interface, machine) = rest.split_at_mut(4);
+    interface.copy_from_slice(&cig_native::INTERFACE.to_le_bytes());
+    machine.copy_from_slice(&arch.as_u32().to_le_bytes());
+    *blake3::hash(&said).as_bytes()
+}
+
+/// Where the entry named `name` lies: `<state>/tin/native/<first two
+/// hex>/<64 hex>`, as the module cache lays its own out.
+pub fn path_of(name: &[u8; 32]) -> PathBuf {
+    // The digits go to the stack and the path grows once: a run with no
+    // entry pays for this and the `stat` and nothing else.
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut digits = [0u8; 64];
+    for (pair, byte) in digits.chunks_exact_mut(2).zip(name) {
+        pair[0] = HEX[usize::from(byte >> 4)];
+        pair[1] = HEX[usize::from(byte & 15)];
+    }
+    let Ok(digits) = std::str::from_utf8(&digits) else {
+        // Not reached: the digits are ASCII. No entry lies at the folder.
+        return root();
+    };
+    // `tin::dir()` and `root()` spelled out, so the path is allocated
+    // once at its full length; a test holds the two to the same place.
+    let mut path = super::runs::home_dir();
+    path.reserve(TIN.len() + DIR.len() + digits.len() + 8);
+    path.push(TIN);
+    path.push(DIR);
+    path.push(&digits[..2]);
+    path.push(digits);
+    path
+}
+
+/// What this cig is: its `INTERFACE` and section format, the bytecode
+/// format, the lowering's version and level, and its own version. It has
+/// no generator.
+pub fn this_cig() -> Versions {
+    Versions {
+        interface: cig_native::INTERFACE,
+        section: cig_native::VERSION,
+        bytecode: u32::from(cig_bytecode::FORMAT_VERSION),
+        lower_version: crate::lower::VERSION,
+        lower_level: u32::from(crate::lower::DEFAULT_LEVEL),
+        built_for: crate::VERSION.to_string(),
+        generator: String::new(),
+    }
+}
+
+/// The MAC of one body: the entry's name, the body's place, its code.
+fn row_mac(
+    key: &[u8; 32],
+    name: &[u8; 32],
+    (func, offset, len): (u32, u32, u32),
+    code: &[u8],
+) -> blake3::Hash {
+    let mut h = blake3::Hasher::new_keyed(key);
+    h.update(name);
+    h.update(&cache::row_cover(func, offset, len));
+    h.update(code);
+    h.finalize()
+}
+
+/// The header's MAC: the header without its MAC, every row whole, and the
+/// part of the section that is not code.
+fn header_mac(key: &[u8; 32], head: &[u8], rows: &[u8], tables_part: &[u8]) -> blake3::Hash {
+    let mut h = blake3::Hasher::new_keyed(key);
+    h.update(head);
+    h.update(rows);
+    h.update(tables_part);
+    h.finalize()
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+}
+
+/// An entry that is there: its file, open, and its header as read (not yet
+/// trusted).
+pub struct Found {
+    file: fs::File,
+    header: Header,
+    /// The file's first [`HEADER_LEN`] bytes as [`find`] read them:
+    /// [`Found::read`] takes nothing that starts otherwise.
+    head: [u8; HEADER_LEN],
+}
+
+/// The entry for `module`, when one is there: one `stat` of its path, and
+/// `None` when there is none. On a hit the file is opened and its first 240
+/// bytes read; a head that does not parse, whose versions are not this
+/// cig's ([`this_cig`]), that names another machine, another name or
+/// another module, or whose lengths are not the file's, is `None`. With
+/// raised rights nothing is looked for at all.
+pub fn find(module: &[u8; 32]) -> Option<Found> {
+    find_as(module, crate::program::privileged())
+}
+
+/// [`find`], told whether the process runs with more than its caller's
+/// rights.
+pub(crate) fn find_as(module: &[u8; 32], raised: bool) -> Option<Found> {
+    if raised {
+        return None;
+    }
+    let arch = Arch::host()?;
+    let name = name_of(module, arch);
+    let path = path_of(&name);
+    // The one question a module with no entry costs.
+    if !fs::symlink_metadata(&path).ok()?.file_type().is_file() {
+        return None;
+    }
+    let mut file = modcache::open_plain(&path).ok()?;
+    let mut head = [0u8; HEADER_LEN];
+    file.read_exact(&mut head).ok()?;
+    // The magic, the format and the limits on the two counts.
+    let (header, _) = Header::parse(&head).ok()?;
+    // Plain values first: the versions, then the machine.
+    if this_cig().differs(&header.versions).is_some() || header.arch != arch {
+        return None;
+    }
+    if header.name != name || header.module != *module {
+        return None;
+    }
+    if file.metadata().ok()?.len() != entry_len(&header) {
+        return None;
+    }
+    Some(Found { file, header, head })
+}
+
+/// How long the file of an entry with this header is. `Header::parse` held
+/// both counts to their limits, so the sum cannot overflow.
+fn entry_len(header: &Header) -> u64 {
+    HEADER_LEN as u64 + u64::from(header.rows) * ROW_LEN as u64 + header.section_len
+}
+
+impl Found {
+    /// How many bodies the header says; trusted for nothing.
+    pub fn bodies(&self) -> usize {
+        self.header.rows as usize
+    }
+
+    /// The whole entry, read through the handle [`find`] opened, with
+    /// every check made: that it starts with the header `find` compared
+    /// and is exactly as long as that header says; that the rows lie end
+    /// to end from the code's first byte; the header's MAC and each row's;
+    /// and then that the section is one this cig runs from the tin (it
+    /// parses, it is for this machine and for the header's module, it has
+    /// no entry and no site, its rule is [`Rule::Loops`], and the rows are
+    /// its bodies' extents). What comes back is a [`Checked`]: the
+    /// section's bytes and its tables, every byte of which passed a MAC.
+    /// `None` on any failure, with nothing said.
+    ///
+    /// Moves the file's time forward when it is a day old, as the module
+    /// cache does, so the sweep can tell an entry in use.
+    ///
+    /// Two reads of one `Found` at the same time share the handle's
+    /// place in the file: either may be `None`, and neither returns bytes
+    /// that did not pass.
+    pub fn read(&self) -> Option<Checked> {
+        let mut file = &self.file;
+        let meta = file.metadata().ok()?;
+        file.seek(io::SeekFrom::Start(0)).ok()?;
+        let mut head = [0u8; HEADER_LEN];
+        file.read_exact(&mut head).ok()?;
+        if head != self.head {
+            return None;
+        }
+        // Both lengths are the header's, which `find` held to the entry's
+        // limits and to the file's length.
+        let section_len = usize::try_from(self.header.section_len).ok()?;
+        let mut rows = vec![0u8; self.bodies() * ROW_LEN];
+        file.read_exact(&mut rows).ok()?;
+        // One byte more is asked for than the section has: a file that
+        // holds it is not this entry.
+        let mut section = Vec::with_capacity(section_len);
+        file.take(self.header.section_len + 1)
+            .read_to_end(&mut section)
+            .ok()?;
+        if section.len() != section_len {
+            return None;
+        }
+
+        // The lengths: the rows lie end to end from the code's first byte,
+        // none empty, inside the section.
+        let mut places = Vec::with_capacity(self.bodies());
+        let mut code_len: u32 = 0;
+        let mut macs = Vec::with_capacity(self.bodies());
+        for row in rows.chunks_exact(ROW_LEN) {
+            // The format's own reader of a row: its reserved word is zero.
+            let row = Row::parse(row).ok()?;
+            let place = (row.func, row.offset, row.len);
+            if place.1 != code_len || place.2 == 0 {
+                return None;
+            }
+            code_len = code_len.checked_add(place.2)?;
+            places.push(place);
+            macs.push(row.mac);
+        }
+        let (code, tables_part) = section.split_at_checked(code_len as usize)?;
+
+        // The MACs, last of what is compared. `blake3::Hash` compares in
+        // constant time.
+        let key = modcache::mac_key(KEY_FILE, false)?;
+        let (head, mac) = head.split_at(HEAD_LEN);
+        if header_mac(&key, head, &rows, tables_part)
+            != blake3::Hash::from_bytes(mac.try_into().ok()?)
+        {
+            return None;
+        }
+        for (mac, place) in macs.into_iter().zip(&places) {
+            let body = code.get(place.1 as usize..place.1 as usize + place.2 as usize)?;
+            if row_mac(&key, &self.header.name, *place, body) != blake3::Hash::from_bytes(mac) {
+                return None;
+            }
+        }
+
+        // Every byte is now one `install` wrote. What is left is that the
+        // section is one this cig runs from the tin.
+        let tables = Tables::parse(&section).ok()?;
+        if tables.arch != self.header.arch
+            || tables.module != self.header.module
+            || !tables.entries.is_empty()
+            || !tables.sites.is_empty()
+            || tables.rule != Rule::Loops
+            || tables.code_len != code_len
+            || cache::extents(&tables).ok()? != places
+        {
+            return None;
+        }
+        modcache::touch_if_old(&self.file, &meta);
+        Some(Checked { section, tables })
+    }
+}
+
+/// A section read from the native cache with every check made: every byte
+/// of it passed a MAC under this machine's native key, and it is one this
+/// cig runs from the tin.
+///
+/// Only [`Found::read`] makes one, and nothing else can: its fields are
+/// private and it has no other constructor. Holding a `Checked` is
+/// therefore the proof that its bytes were checked, and it is what
+/// [`crate::native::Source::cached`] asks for before the code in it is
+/// mapped and run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked {
+    section: Vec<u8>,
+    tables: Tables,
+}
+
+impl Checked {
+    /// The section's bytes, as [`install`] was given them.
+    pub fn section(&self) -> &[u8] {
+        &self.section
+    }
+
+    /// The section's tables.
+    pub fn tables(&self) -> &Tables {
+        &self.tables
+    }
+
+    /// The section's bytes and its tables, apart. What is taken apart is
+    /// no longer a proof: nothing makes a `Checked` of them again.
+    pub fn into_parts(self) -> (Vec<u8>, Tables) {
+        (self.section, self.tables)
+    }
+}
+
+fn refused(e: cache::CacheError) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, e)
+}
+
+/// An entry's file for `section` under `name`, with every MAC computed.
+/// Refuses what the entry's format refuses: a section whose bodies are not
+/// in order from the code's first byte, tables that are not the section's,
+/// a header that names another module or machine than the section, and a
+/// version or generator that is not text of the field's length.
+fn entry_bytes(
+    key: &[u8; 32],
+    name: &[u8; 32],
+    module: &[u8; 32],
+    section: &[u8],
+    tables: &Tables,
+    made_by: &Versions,
+) -> io::Result<Vec<u8>> {
+    let short = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the tables are not the section's",
+        )
+    };
+    let places = cache::extents(tables).map_err(refused)?;
+    let header = Header {
+        versions: made_by.clone(),
+        arch: tables.arch,
+        rows: u32::try_from(places.len())
+            .map_err(|_| refused(cache::CacheError::TooMany("bodies")))?,
+        module: *module,
+        name: *name,
+        section_len: section.len() as u64,
+    };
+    let head = header.to_bytes().map_err(refused)?;
+    let (code, tables_part) = section
+        .split_at_checked(tables.code_len as usize)
+        .ok_or_else(short)?;
+    let mut rows = Vec::with_capacity(places.len());
+    let mut row_bytes = Vec::with_capacity(places.len() * ROW_LEN);
+    for place in places {
+        let (func, offset, len) = place;
+        let body = code
+            .get(offset as usize..offset as usize + len as usize)
+            .ok_or_else(short)?;
+        let row = Row {
+            func,
+            offset,
+            len,
+            mac: *row_mac(key, name, place, body).as_bytes(),
+        };
+        row_bytes.extend_from_slice(&row.to_bytes());
+        rows.push(row);
+    }
+    let mac = *header_mac(key, &head, &row_bytes, tables_part).as_bytes();
+    Entry {
+        header,
+        mac,
+        rows,
+        section: section.to_vec(),
+    }
+    .to_bytes()
+    .map_err(refused)
+}
+
+/// Put an entry's file in its place: written under a private temporary
+/// name in the entry's folder and renamed over the entry, so the entry
+/// appears whole or not at all and a reader holding the old file keeps it.
+fn place(name: &[u8; 32], bytes: &[u8]) -> io::Result<()> {
+    match place_once(name, bytes) {
+        // A sweep takes a folder it finds empty, and can find this one
+        // empty between its making and the file's: once more.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => place_once(name, bytes),
+        placed => placed,
+    }
+}
+
+fn place_once(name: &[u8; 32], bytes: &[u8]) -> io::Result<()> {
+    let path = path_of(name);
+    let shard = path.parent().unwrap_or(Path::new("."));
+    modcache::private_dirs()
+        .recursive(true)
+        .create(super::tin::dir())?;
+    modcache::own_dir(&root())?;
+    modcache::own_dir(shard)?;
+    let unique = modcache::nonce().ok_or_else(|| io::Error::other("no random number"))?;
+    let tmp = shard.join(format!(".{}.{unique}.tmp", hex::encode(name)));
+    let written = modcache::private_file(&tmp).and_then(|mut f| f.write_all(bytes));
+    let placed = written.and_then(|()| fs::rename(&tmp, &path));
+    if placed.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    placed
+}
+
+/// Install the entry for `module` from a section already accepted, with
+/// `tables` the section's own and `made_by` what the compiler said of
+/// itself: makes the native key if there is none, computes the MACs,
+/// writes a private temporary file in the entry's folder and renames it
+/// over the entry. The entry is named for the section's machine. Returns
+/// the entry's length in the tin, in bytes.
+///
+/// `made_by.generator` has to say something: the entry's format holds no
+/// empty text, so [`this_cig`]'s own answer is refused as it stands.
+pub fn install(
+    module: &[u8; 32],
+    section: &[u8],
+    tables: &Tables,
+    made_by: &Versions,
+) -> io::Result<u64> {
+    let name = name_of(module, tables.arch);
+    let key = modcache::mac_key(KEY_FILE, true)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no native key"))?;
+    let bytes = entry_bytes(&key, &name, module, section, tables, made_by)?;
+    place(&name, &bytes)?;
+    Ok(bytes.len() as u64)
+}
+
+/// Remove the entry for `module` on this machine, if there is one.
+pub fn remove(module: &[u8; 32]) -> io::Result<bool> {
+    let Some(arch) = Arch::host() else {
+        return Ok(false);
+    };
+    match fs::remove_file(path_of(&name_of(module, arch))) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// What the cache holds, and what a sweep took: `entries` and `bytes` are
+/// what is there, `removed` and `removed_bytes` what [`sweep`] removed
+/// (both 0 from [`stats`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub entries: u64,
+    pub bytes: u64,
+    pub removed: u64,
+    pub removed_bytes: u64,
+}
+
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir())
+}
+
+/// The cache's own files under `tin/native/`: an entry, or what a write
+/// that never finished left beside one. Only real folders are entered and
+/// only plain files are listed, never through a link, and a file with any
+/// other name is never counted or removed.
+fn files() -> Vec<(PathBuf, fs::Metadata)> {
+    let mut out = Vec::new();
+    let root = root();
+    if !is_real_dir(&root) {
+        return out;
+    }
+    let Ok(shards) = fs::read_dir(&root) else {
+        return out;
+    };
+    for shard in shards.flatten() {
+        if !is_real_dir(&shard.path()) {
+            continue;
+        }
+        let Ok(inner) = fs::read_dir(shard.path()) else {
+            continue;
+        };
+        for f in inner.flatten() {
+            let path = f.path();
+            if !(modcache::is_entry(&path) || modcache::is_leftover(&path)) {
+                continue;
+            }
+            if let Ok(meta) = fs::symlink_metadata(&path) {
+                if meta.file_type().is_file() {
+                    out.push((path, meta));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The entries and their size, for `cig tin`.
+pub fn stats() -> Stats {
+    let mut s = Stats::default();
+    for (path, meta) in files() {
+        if modcache::is_entry(&path) {
+            s.entries += 1;
+            s.bytes += meta.len();
+        }
+    }
+    s
+}
+
+/// The hash of every module the module cache keeps, read from the
+/// module's own header in each of its files, with no MAC checked: a wrong
+/// answer here keeps or drops an entry and never runs one.
+fn kept_modules() -> HashSet<[u8; 32]> {
+    let mut kept = HashSet::new();
+    for (path, _) in modcache::files() {
+        if !modcache::is_entry(&path) {
+            continue;
+        }
+        let mut head = [0u8; modcache::HEADER_LEN + MODULE_HEADER_LEN];
+        if modcache::open_plain(&path)
+            .and_then(|mut f| f.read_exact(&mut head))
+            .is_err()
+        {
+            continue;
+        }
+        let (cache_head, module_head) = head.split_at(modcache::HEADER_LEN);
+        let refusal =
+            u32_at(cache_head, 12).is_none_or(|flags| flags & modcache::FLAG_REFUSED != 0);
+        if !cache_head.starts_with(&modcache::MAGIC) || refusal {
+            continue;
+        }
+        if let Some(hash) = cig_bytecode::module_hash(module_head) {
+            kept.insert(hash);
+        }
+    }
+    kept
+}
+
+/// Is the file at `path` an entry a run of this cig could still load: its
+/// head is an entry's, under the name its module and machine give it, made
+/// for this cig, for a module that is kept? Read from its header alone.
+fn still_loads(path: &Path, kept: &HashSet<[u8; 32]>, mine: &Versions) -> bool {
+    let mut head = [0u8; HEADER_LEN];
+    if modcache::open_plain(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .is_err()
+    {
+        return false;
+    }
+    let Ok((header, _)) = Header::parse(&head) else {
+        return false;
+    };
+    let named = path.file_name().and_then(|n| n.to_str());
+    named == Some(hex::encode(header.name).as_str())
+        && header.name == name_of(&header.module, header.arch)
+        && mine.differs(&header.versions).is_none()
+        && kept.contains(&header.module)
+}
+
+/// What `cig tin gc` removes, run after the module cache's own sweep: an
+/// entry whose module no kept module has any more; one not read for the
+/// module cache's 30 days ([`modcache::KEEP`]); one whose header is not
+/// this cig's; a file that is no entry's head, or lies under another name
+/// than its own; and a temporary file older than an hour. Folders left
+/// empty go too. Returns what was removed and what is left. Every entry is
+/// safe to remove: `cig cherry warm` makes it again, and until then its
+/// script runs on the bytecode. An entry a run has loaded is safe from it:
+/// what the run mapped is its own copy, not the tin's file.
+pub fn sweep() -> Stats {
+    let kept = kept_modules();
+    let mine = this_cig();
+    let mut s = Stats::default();
+    for (path, meta) in files() {
+        let old = |limit: Duration| modcache::age(&meta).is_some_and(|age| age > limit);
+        if !modcache::is_entry(&path) {
+            if old(LEFTOVER_AFTER) {
+                let _ = fs::remove_file(&path);
+            }
+            continue;
+        }
+        let gone = old(modcache::KEEP) || !still_loads(&path, &kept, &mine);
+        if gone && fs::remove_file(&path).is_ok() {
+            s.removed += 1;
+            s.removed_bytes += meta.len();
+        } else {
+            s.entries += 1;
+            s.bytes += meta.len();
+        }
+    }
+    // Shards left empty go too; one that still holds something stays, and
+    // so does anything that is not a real folder of the cache's.
+    let root = root();
+    if is_real_dir(&root) {
+        if let Ok(shards) = fs::read_dir(&root) {
+            for shard in shards.flatten() {
+                if is_real_dir(&shard.path()) {
+                    let _ = fs::remove_dir(shard.path());
+                }
+            }
+        }
+    }
+    s
+}
+
+/// What a run did with the entry it found, for a test process to read:
+/// with `CIG_INTERNAL_NATIVE_STATS` set to a file, one line is appended
+/// there. The variable is looked up here and nowhere else, so only a run
+/// that found an entry reads it. Unset outside tests.
+pub fn note_attached(bodies: usize, loaded: bool, entered: usize, steps: u64) {
+    let Some(path) = std::env::var_os(STATS_ENV) else {
+        return;
+    };
+    if path.is_empty() {
+        return;
+    }
+    let line = format!(
+        "attached={bodies} loaded={} entered={entered} steps={steps}\n",
+        if loaded { "yes" } else { "no" }
+    );
+    if let Ok(mut f) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(Path::new(&path))
+    {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
+// A section is made for the machine the tests run on, so they are built
+// only where there is one.
+#[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod tests {
+    use super::*;
+    use cig_native::{Body, Section};
+    use std::time::SystemTime;
+
+    /// A scratch state directory and keys directory for one test.
+    struct Home {
+        tmp: tempfile::TempDir,
+        _lock: std::sync::MutexGuard<'static, ()>,
+        old: [Option<std::ffi::OsString>; 3],
+    }
+
+    const VARS: [&str; 3] = ["CIGSCRIPT_HOME", "CIG_KEYS_DIR", STATS_ENV];
+
+    impl Home {
+        fn new() -> Home {
+            let lock = crate::burn::test_env_lock();
+            let tmp = tempfile::tempdir().unwrap();
+            let old = VARS.map(std::env::var_os);
+            std::env::set_var("CIGSCRIPT_HOME", tmp.path().join("home"));
+            std::env::set_var("CIG_KEYS_DIR", tmp.path().join("keys"));
+            std::env::remove_var(STATS_ENV);
+            Home {
+                tmp,
+                _lock: lock,
+                old,
+            }
+        }
+
+        fn made(&self, name: &str) -> bool {
+            fs::symlink_metadata(self.tmp.path().join(name)).is_ok()
+        }
+    }
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            for (name, old) in VARS.iter().zip(&self.old) {
+                match old {
+                    Some(v) => std::env::set_var(name, v),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+    }
+
+    fn host() -> Arch {
+        Arch::host().expect("the tests are built only for a machine with a code")
+    }
+
+    /// A section as `cig cherry warm` installs one: a body of 16 bytes for
+    /// each of `funcs`, no entry, no site, the plan's rule. The code is
+    /// never run; `fill` makes one section's bytes another's.
+    fn section_of(module: [u8; 32], funcs: &[u32], fill: u8) -> Section {
+        Section {
+            arch: host(),
+            module,
+            code: (0..funcs.len() * 16)
+                .map(|i| fill.wrapping_add(i as u8))
+                .collect(),
+            entries: Vec::new(),
+            sites: Vec::new(),
+            bodies: funcs
+                .iter()
+                .enumerate()
+                .map(|(i, func)| Body {
+                    func: *func,
+                    offset: i as u32 * 16,
+                    resumes: if i == 0 {
+                        vec![0]
+                    } else {
+                        vec![0, 8 + i as u32]
+                    },
+                })
+                .collect(),
+            rule: Rule::Loops,
+        }
+    }
+
+    fn written(section: &Section) -> (Vec<u8>, Tables) {
+        let bytes = section.to_bytes().unwrap();
+        let tables = Tables::parse(&bytes).unwrap();
+        (bytes, tables)
+    }
+
+    /// What a compiler built for this cig says of itself.
+    fn made_by() -> Versions {
+        Versions {
+            generator: "a-generator-1.0".to_string(),
+            ..this_cig()
+        }
+    }
+
+    /// Install a section of three bodies for `module`; its bytes and
+    /// tables.
+    fn installed(module: [u8; 32], fill: u8) -> (Vec<u8>, Tables) {
+        let (bytes, tables) = written(&section_of(module, &[0, 2, 5], fill));
+        install(&module, &bytes, &tables, &made_by()).unwrap();
+        (bytes, tables)
+    }
+
+    fn entry_path(module: &[u8; 32]) -> PathBuf {
+        path_of(&name_of(module, host()))
+    }
+
+    fn read_back(module: &[u8; 32]) -> Option<(Vec<u8>, Tables)> {
+        find(module)
+            .and_then(|found| found.read())
+            .map(Checked::into_parts)
+    }
+
+    fn set_age(path: &Path, age: Duration) {
+        let f = fs::OpenOptions::new().write(true).open(path).unwrap();
+        f.set_modified(SystemTime::now() - age).unwrap();
+    }
+
+    fn modified(path: &Path) -> SystemTime {
+        fs::symlink_metadata(path).unwrap().modified().unwrap()
+    }
+
+    fn native_key() -> [u8; 32] {
+        modcache::mac_key(KEY_FILE, false).expect("the native key")
+    }
+
+    /// An installed entry's file with its header changed by `change` and
+    /// the header's MAC made again under the native key.
+    fn with_header(file: &[u8], change: impl FnOnce(&mut Header)) -> Vec<u8> {
+        let (mut header, _) = Header::parse(file).unwrap();
+        let rows_end = HEADER_LEN + header.rows as usize * ROW_LEN;
+        let tables = Tables::parse(&file[rows_end..]).unwrap();
+        change(&mut header);
+        let head = header.to_bytes().unwrap();
+        let mac = header_mac(
+            &native_key(),
+            &head,
+            &file[HEADER_LEN..rows_end],
+            cache::tables_part(&file[rows_end..], &tables),
+        );
+        let mut out = file.to_vec();
+        out[..HEAD_LEN].copy_from_slice(&head);
+        out[HEAD_LEN..HEADER_LEN].copy_from_slice(mac.as_bytes());
+        out
+    }
+
+    /// A real module: a script lowered as `cig run` lowers it.
+    fn lowered(source: &str) -> Vec<u8> {
+        let passes = crate::lower::cir::pass::level(crate::lower::DEFAULT_LEVEL);
+        let m = crate::lower::bc::compile(source, "", &passes).expect("lowers");
+        cig_bytecode::serialize_module(&m)
+    }
+
+    /// Keep a real module in the module cache under the key for `script`;
+    /// the module's own hash.
+    fn keep_module(script: &str, source: &str) -> [u8; 32] {
+        let bytes = lowered(source);
+        modcache::store(&modcache::key_for(script), &bytes, false).unwrap();
+        cig_bytecode::module_hash(&bytes).unwrap()
+    }
+
+    const LOOP_A: &str = "roll total = 0\nfor n in [1, 2, 3] { total = total + n }\nexhale total\n";
+    const LOOP_B: &str = "roll total = 1\nfor n in [4, 5] { total = total * n }\nexhale total\n";
+    const LOOP_C: &str = "roll words = [\"a\", \"b\"]\nfor w in words { exhale w }\n";
+
+    #[test]
+    fn the_name_is_a_hash_of_the_module_the_interface_and_the_machine() {
+        let _home = Home::new();
+        let module = [7u8; 32];
+        let mut said = b"cig native cache 1\0".to_vec();
+        said.extend_from_slice(&module);
+        said.extend_from_slice(&cig_native::INTERFACE.to_le_bytes());
+        said.extend_from_slice(&Arch::X86_64.as_u32().to_le_bytes());
+        let name = name_of(&module, Arch::X86_64);
+        assert_eq!(name, *blake3::hash(&said).as_bytes());
+        assert_ne!(
+            name,
+            name_of(&module, Arch::Aarch64),
+            "the machine is in it"
+        );
+        assert_ne!(
+            name,
+            name_of(&[8u8; 32], Arch::X86_64),
+            "the module is in it"
+        );
+        let hex = hex::encode(name);
+        assert_eq!(
+            path_of(&name),
+            crate::burn::tin::dir()
+                .join("native")
+                .join(&hex[..2])
+                .join(&hex)
+        );
+    }
+
+    #[test]
+    fn an_installed_entry_is_found_and_read() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let (bytes, tables) = written(&section_of(module, &[0, 2, 5], 1));
+        let len = install(&module, &bytes, &tables, &made_by()).unwrap();
+        let path = entry_path(&module);
+        assert_eq!(len, fs::metadata(&path).unwrap().len(), "what it returns");
+        assert_eq!(
+            len as usize,
+            HEADER_LEN + 3 * ROW_LEN + bytes.len(),
+            "a header, a row a body and the section"
+        );
+        let found = find(&module).expect("the entry is where its name says");
+        assert_eq!(found.bodies(), 3);
+        let (section, read_tables) = found.read().expect("it reads").into_parts();
+        assert_eq!(section, bytes);
+        assert_eq!(read_tables, tables);
+        assert_eq!(
+            found.read().map(Checked::into_parts),
+            Some((bytes, tables)),
+            "and reads again"
+        );
+        assert_eq!(stats().entries, 1);
+        assert_eq!(stats().bytes, len);
+        assert!(remove(&module).unwrap());
+        assert!(find(&module).is_none());
+        assert!(!remove(&module).unwrap(), "nothing left to remove");
+    }
+
+    #[test]
+    fn a_module_with_no_entry_costs_one_stat_and_makes_nothing() {
+        let home = Home::new();
+        assert!(find(&[1u8; 32]).is_none());
+        assert!(!remove(&[1u8; 32]).unwrap());
+        assert_eq!(stats(), Stats::default());
+        assert_eq!(sweep(), Stats::default());
+        assert!(
+            !home.made("home") && !home.made("keys"),
+            "a miss left something behind"
+        );
+        // Beside another module's entry too: nothing is made for the miss.
+        installed([2u8; 32], 1);
+        let before = stats();
+        assert!(find(&[1u8; 32]).is_none());
+        assert_eq!(stats(), before);
+        let other = entry_path(&[1u8; 32]);
+        assert!(fs::symlink_metadata(&other).is_err());
+        assert!(
+            other.parent().unwrap() == entry_path(&[2u8; 32]).parent().unwrap()
+                || fs::symlink_metadata(other.parent().unwrap()).is_err(),
+            "the miss made its folder"
+        );
+    }
+
+    #[test]
+    fn any_changed_byte_of_an_entry_is_a_miss() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let (bytes, tables) = installed(module, 1);
+        let path = entry_path(&module);
+        let good = fs::read(&path).unwrap();
+        for at in 0..good.len() {
+            for bit in 0..8 {
+                let mut bad = good.clone();
+                bad[at] ^= 1 << bit;
+                fs::write(&path, &bad).unwrap();
+                assert!(
+                    read_back(&module).is_none(),
+                    "bit {bit} of byte {at} changed and still read"
+                );
+            }
+        }
+        fs::write(&path, &good[..good.len() - 1]).unwrap();
+        assert!(read_back(&module).is_none(), "cut short and still read");
+        let mut longer = good.clone();
+        longer.push(0);
+        fs::write(&path, &longer).unwrap();
+        assert!(read_back(&module).is_none(), "a byte added and still read");
+        // An entry that grows after it was found is refused by the read.
+        fs::write(&path, &good).unwrap();
+        let found = find(&module).expect("whole again");
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .and_then(|mut f| f.write_all(&[0]))
+            .unwrap();
+        assert!(found.read().is_none(), "grown since it was found");
+        fs::write(&path, &good).unwrap();
+        assert_eq!(read_back(&module), Some((bytes, tables)));
+    }
+
+    /// Each body's MAC stands for that body alone, and it is the header's
+    /// MAC over the rows that says which bodies are this entry's: a body
+    /// signed for one entry of a module does not pass in another.
+    #[test]
+    fn a_body_signed_for_another_entry_of_the_module_is_a_miss() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let path = entry_path(&module);
+        // Two entries for one module, laid out alike: other code, and
+        // other places to enter the second body at.
+        let one = section_of(module, &[0, 2, 5], 1);
+        let mut two = section_of(module, &[0, 2, 5], 101);
+        two.bodies[1].resumes = vec![0, 12];
+        let mut files = Vec::new();
+        for section in [&one, &two] {
+            let (bytes, tables) = written(section);
+            install(&module, &bytes, &tables, &made_by()).unwrap();
+            assert_eq!(read_back(&module), Some((bytes, tables)));
+            files.push(fs::read(&path).unwrap());
+        }
+        let (first, second) = (&files[0], &files[1]);
+        assert_eq!(first.len(), second.len());
+        let rows = HEADER_LEN..HEADER_LEN + 3 * ROW_LEN;
+        let code = rows.end..rows.end + 3 * 16;
+        // The second body alone: its row and its code.
+        let mut mixed = first.clone();
+        let row = rows.start + ROW_LEN..rows.start + 2 * ROW_LEN;
+        let body = code.start + 16..code.start + 32;
+        mixed[row.clone()].copy_from_slice(&second[row]);
+        mixed[body.clone()].copy_from_slice(&second[body]);
+        fs::write(&path, &mixed).unwrap();
+        assert!(read_back(&module).is_none(), "one body of another entry");
+        // Every body: the other entry's rows and code under this header
+        // and these tables.
+        let mut mixed = first.clone();
+        mixed[rows.clone()].copy_from_slice(&second[rows]);
+        mixed[code.clone()].copy_from_slice(&second[code]);
+        fs::write(&path, &mixed).unwrap();
+        assert!(read_back(&module).is_none(), "the bodies of another entry");
+        fs::write(&path, first).unwrap();
+        assert!(read_back(&module).is_some());
+    }
+
+    #[test]
+    fn an_entry_built_for_another_cig_is_a_miss_before_any_mac() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let (bytes, tables) = installed(module, 1);
+        let path = entry_path(&module);
+        let good = fs::read(&path).unwrap();
+        type Change = fn(&mut Header);
+        let changes: [(&str, Change); 7] = [
+            ("interface", |h| h.versions.interface += 1),
+            ("section", |h| h.versions.section += 1),
+            ("bytecode", |h| h.versions.bytecode += 1),
+            ("lower_version", |h| h.versions.lower_version += 1),
+            ("lower_level", |h| h.versions.lower_level += 1),
+            ("built_for", |h| h.versions.built_for.push_str("-next")),
+            ("arch", |h| {
+                h.arch = match h.arch {
+                    Arch::X86_64 => Arch::Aarch64,
+                    Arch::Aarch64 => Arch::X86_64,
+                }
+            }),
+        ];
+        for (what, change) in changes {
+            fs::write(&path, with_header(&good, change)).unwrap();
+            assert!(
+                find(&module).is_none(),
+                "another {what} and still found, its MAC made again"
+            );
+        }
+        // The generator is recorded and not compared: the same change
+        // there, with the MAC made the same way, is found and reads.
+        fs::write(
+            &path,
+            with_header(&good, |h| h.versions.generator.push_str("-next")),
+        )
+        .unwrap();
+        assert_eq!(read_back(&module), Some((bytes, tables)));
+        // And without the MAC made again it is found and does not read.
+        let mut unsigned = good.clone();
+        unsigned[144] ^= 1;
+        fs::write(&path, &unsigned).unwrap();
+        assert!(find(&module).is_some_and(|found| found.read().is_none()));
+    }
+
+    #[test]
+    fn an_entry_under_another_name_is_a_miss() {
+        let _home = Home::new();
+        let (mine, other) = ([3u8; 32], [4u8; 32]);
+        installed(mine, 1);
+        // Moved to another module's place: the name inside says whose it is.
+        let to = entry_path(&other);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::copy(entry_path(&mine), &to).unwrap();
+        assert!(find(&other).is_none());
+        // An entry for the right module that says another name, its MAC
+        // made again.
+        let path = entry_path(&mine);
+        let good = fs::read(&path).unwrap();
+        fs::write(
+            &path,
+            with_header(&good, |h| h.name = name_of(&other, host())),
+        )
+        .unwrap();
+        assert!(find(&mine).is_none(), "another name inside and still found");
+        // And one under the right name that says another module.
+        fs::write(&path, with_header(&good, |h| h.module = other)).unwrap();
+        assert!(
+            find(&mine).is_none(),
+            "another module inside and still found"
+        );
+        fs::write(&path, &good).unwrap();
+        assert!(read_back(&mine).is_some());
+    }
+
+    #[test]
+    fn read_refuses_a_section_this_cig_does_not_run_from_the_tin() {
+        let _home = Home::new();
+        let plain = |n: u8| section_of([n; 32], &[0, 2], 1);
+        let mut with_entry = plain(1);
+        with_entry.entries.push(cig_native::Entry {
+            func: 2,
+            offset: 16,
+            args: vec![cig_native::Ty::Int],
+            ret: cig_native::Ty::Int,
+        });
+        let mut with_site = plain(2);
+        with_site.sites.push(cig_native::Site {
+            start: 0,
+            end: 1,
+            line: 1,
+            col: 1,
+            kind: cig_native::Exit::Budget,
+            op: 0,
+            left: cig_native::Ty::Null,
+            right: cig_native::Ty::Null,
+            in_loop: true,
+        });
+        let mut every = plain(3);
+        every.rule = Rule::Every;
+        let mut none = plain(4);
+        none.rule = Rule::None;
+        for (what, section) in [
+            ("an entry", with_entry),
+            ("a site", with_site),
+            ("the rule for tests", every),
+            ("no rule", none),
+        ] {
+            let (bytes, tables) = written(&section);
+            // Rightly signed: `install` signs what the format takes.
+            install(&section.module, &bytes, &tables, &made_by()).unwrap();
+            let found = find(&section.module).expect("it is an entry of this cig's");
+            assert!(found.read().is_none(), "a section with {what} was read");
+        }
+        let (bytes, tables) = written(&plain(5));
+        install(&[5; 32], &bytes, &tables, &made_by()).unwrap();
+        assert_eq!(read_back(&[5; 32]), Some((bytes, tables)));
+    }
+
+    #[test]
+    fn install_refuses_what_an_entry_cannot_say() {
+        let home = Home::new();
+        let module = [3u8; 32];
+        let (bytes, tables) = written(&section_of(module, &[0, 2], 1));
+        let refused = |r: io::Result<u64>| {
+            assert_eq!(r.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        };
+        // This cig's own answer has no generator, and an entry holds no
+        // empty text.
+        refused(install(&module, &bytes, &tables, &this_cig()));
+        // A header for another module than the section's footer names.
+        refused(install(&[4u8; 32], &bytes, &tables, &made_by()));
+        // Tables that are not the section's.
+        let (_, others) = written(&section_of(module, &[0, 2, 5], 1));
+        refused(install(&module, &bytes, &others, &made_by()));
+        let mut shifted = tables.clone();
+        shifted.bodies[1].offset = 8;
+        refused(install(&module, &bytes, &shifted, &made_by()));
+        assert!(!home.made("home"), "a refused install wrote to the tin");
+        assert!(find(&module).is_none());
+    }
+
+    #[test]
+    fn the_key_is_a_file_of_its_own() {
+        let home = Home::new();
+        let keys = home.tmp.path().join("keys");
+        let module = [3u8; 32];
+        // The module cache's key is made by its own first store, and that
+        // makes no native key.
+        modcache::store(&modcache::key_for("aa"), &lowered(LOOP_A), false).unwrap();
+        assert!(fs::symlink_metadata(keys.join(KEY_FILE)).is_err());
+        installed(module, 1);
+        let native = fs::read(keys.join(KEY_FILE)).unwrap();
+        let modules = fs::read(keys.join(modcache::KEY_FILE)).unwrap();
+        assert_eq!(native.len(), 32);
+        assert_ne!(native, modules, "the module key is not the native key");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let mode = |name: &str| fs::metadata(keys.join(name)).unwrap().mode() & 0o7777;
+            assert_eq!(mode(KEY_FILE), 0o600);
+            assert_eq!(mode(KEY_FILE), mode(modcache::KEY_FILE));
+        }
+        // A second install uses the key that is there.
+        installed([4u8; 32], 2);
+        assert_eq!(fs::read(keys.join(KEY_FILE)).unwrap(), native);
+        // An entry verifies under the native key alone: with the module
+        // key in its place nothing reads, and `find`, which reads no key,
+        // still finds.
+        fs::write(keys.join(KEY_FILE), &modules).unwrap();
+        assert!(find(&module).is_some_and(|found| found.read().is_none()));
+        fs::remove_file(keys.join(KEY_FILE)).unwrap();
+        assert!(find(&module).is_some_and(|found| found.read().is_none()));
+        // The key is never replaced under an entry: the next install makes
+        // a new one, and the old entry stays a miss until it is installed
+        // again.
+        installed([5u8; 32], 3);
+        assert!(read_back(&[5u8; 32]).is_some());
+        assert!(read_back(&module).is_none());
+        assert_eq!(
+            fs::read(keys.join(modcache::KEY_FILE)).unwrap(),
+            modules,
+            "the module key was written"
+        );
+    }
+
+    #[test]
+    fn install_replaces_an_entry_whole() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let first = written(&section_of(module, &[0, 2, 5], 1));
+        let second = written(&section_of(module, &[0, 2, 5], 101));
+        install(&module, &first.0, &first.1, &made_by()).unwrap();
+        // A reader that found the first entry reads the first entry, all
+        // of it, after the second is in its place.
+        let early = find(&module).expect("the first entry");
+        install(&module, &second.0, &second.1, &made_by()).unwrap();
+        assert_eq!(early.read().map(Checked::into_parts).as_ref(), Some(&first));
+        assert_eq!(read_back(&module).as_ref(), Some(&second));
+        // Readers while the entry is replaced over and over: each finds an
+        // entry and reads one of the two, whole.
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let readers: Vec<_> = (0..2)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut reads = 0u32;
+                        while !stop.load(std::sync::atomic::Ordering::Relaxed) || reads == 0 {
+                            let read = read_back(&module);
+                            assert!(
+                                read.as_ref() == Some(&first) || read.as_ref() == Some(&second),
+                                "a read during a replace was neither entry"
+                            );
+                            reads += 1;
+                        }
+                        reads
+                    })
+                })
+                .collect();
+            for round in 0..40 {
+                let (bytes, tables) = if round % 2 == 0 { &first } else { &second };
+                install(&module, bytes, tables, &made_by()).unwrap();
+            }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            for reader in readers {
+                assert!(reader.join().unwrap() > 0);
+            }
+        });
+        let shard = entry_path(&module).parent().unwrap().to_path_buf();
+        let left: Vec<_> = fs::read_dir(&shard)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            left,
+            [entry_path(&module).file_name().unwrap().to_os_string()],
+            "the entry alone is left in its folder"
+        );
+    }
+
+    #[test]
+    fn the_sweep_removes_an_entry_whose_module_is_gone_and_keeps_one_that_is_kept() {
+        let _home = Home::new();
+        let stays = keep_module("aa", LOOP_A);
+        let goes = keep_module("ab", LOOP_B);
+        let orphan = [9u8; 32];
+        assert_ne!(stays, goes);
+        let kept_len = HEADER_LEN as u64 + 3 * ROW_LEN as u64 + installed(stays, 1).0.len() as u64;
+        installed(goes, 2);
+        installed(orphan, 3);
+        // A refusal is not a module, whatever its text holds where a
+        // module's hash would lie.
+        let refusal = [b'r'; 64];
+        modcache::store_refusal(
+            &modcache::key_for("ac"),
+            std::str::from_utf8(&refusal).unwrap(),
+        )
+        .unwrap();
+        installed([b'r'; 32], 4);
+        assert_eq!(stats().entries, 4);
+
+        let first = sweep();
+        assert_eq!((first.removed, first.entries), (2, 2));
+        assert!(read_back(&stays).is_some() && read_back(&goes).is_some());
+        assert!(find(&orphan).is_none() && find(&[b'r'; 32]).is_none());
+
+        fs::remove_file(modcache::path_of(&modcache::key_for("ab"))).unwrap();
+        let second = sweep();
+        assert_eq!(
+            second,
+            Stats {
+                entries: 1,
+                bytes: kept_len,
+                removed: 1,
+                removed_bytes: kept_len,
+            }
+        );
+        assert!(find(&goes).is_none(), "its module is gone and it stayed");
+        assert!(
+            read_back(&stays).is_some(),
+            "its module is kept and it went"
+        );
+        assert_eq!(stats().entries, 1);
+    }
+
+    #[test]
+    fn the_sweep_removes_an_entry_unread_for_thirty_days_and_one_of_another_cig() {
+        let _home = Home::new();
+        let fresh = keep_module("aa", LOOP_A);
+        let unread = keep_module("ab", LOOP_B);
+        let theirs = keep_module("ac", LOOP_C);
+        let in_use = keep_module("ad", "exhale 1\n");
+        let long = modcache::KEEP + Duration::from_secs(60);
+        installed(fresh, 1);
+        installed(unread, 2);
+        set_age(&entry_path(&unread), long);
+        // Made for another version of cig: found by no run of this one.
+        let (bytes, tables) = written(&section_of(theirs, &[0], 3));
+        let other_cig = Versions {
+            built_for: "0.0.1".to_string(),
+            ..made_by()
+        };
+        install(&theirs, &bytes, &tables, &other_cig).unwrap();
+        assert!(find(&theirs).is_none());
+        // As old as the unread one, and read since: reading is what keeps it.
+        installed(in_use, 4);
+        set_age(&entry_path(&in_use), long);
+        assert!(read_back(&in_use).is_some(), "an old entry still reads");
+        // A file under an entry's name that is no entry, a write that never
+        // finished, and one in flight.
+        let shard = entry_path(&fresh).parent().unwrap().to_path_buf();
+        let junk = shard.join(hex::encode([0xEEu8; 32]));
+        fs::write(&junk, "not an entry").unwrap();
+        let name = hex::encode(name_of(&fresh, host()));
+        let stale = shard.join(format!(".{name}.456.tmp"));
+        let in_flight = shard.join(format!(".{name}.123.tmp"));
+        fs::write(&stale, "half").unwrap();
+        fs::write(&in_flight, "half").unwrap();
+        set_age(&stale, Duration::from_secs(2 * 3600));
+
+        let swept = sweep();
+        assert_eq!((swept.removed, swept.entries), (3, 2));
+        assert!(read_back(&fresh).is_some() && read_back(&in_use).is_some());
+        assert!(find(&unread).is_none(), "unread for 30 days and it stayed");
+        assert!(
+            fs::symlink_metadata(entry_path(&theirs)).is_err(),
+            "another cig's and it stayed"
+        );
+        assert!(!junk.exists() && !stale.exists());
+        assert!(in_flight.exists(), "a write in flight is left alone");
+        assert_eq!(sweep().removed, 0, "nothing more to take");
+    }
+
+    /// A file's bytes and time, to see that nothing touched it.
+    fn print_of(path: &Path) -> (Vec<u8>, SystemTime) {
+        (fs::read(path).unwrap(), modified(path))
+    }
+
+    #[test]
+    fn the_sweep_touches_nothing_outside_its_folder() {
+        let home = Home::new();
+        let long = modcache::KEEP + Duration::from_secs(60);
+        let module = keep_module("aa", LOOP_A);
+        installed(module, 1);
+        installed([9u8; 32], 2);
+        let tin = crate::burn::tin::dir();
+        let entry_name = hex::encode([0xEEu8; 32]);
+        // Under `modules/`: the kept module, and a file under an entry's
+        // name that is neither cache's. Beside `native/`: the same two
+        // shapes. In a real shard of the cache: a file under another name.
+        let kept = modcache::path_of(&modcache::key_for("aa"));
+        let in_modules = kept.parent().unwrap().join(&entry_name);
+        let beside = tin.join(&entry_name);
+        let beside_tmp = tin.join(format!(".{entry_name}.7.tmp"));
+        let stray = entry_path(&module).parent().unwrap().join("README");
+        // Only Unix adds a link's files to the list.
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut outside = vec![
+            kept,
+            in_modules,
+            beside,
+            beside_tmp,
+            stray.clone(),
+            home.tmp.path().join("keys").join(KEY_FILE),
+            home.tmp.path().join("keys").join(modcache::KEY_FILE),
+        ];
+        // A folder elsewhere, linked in as a shard, holding the cache's
+        // own names.
+        #[cfg(unix)]
+        {
+            let elsewhere = home.tmp.path().join("elsewhere");
+            fs::create_dir_all(&elsewhere).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, root().join("zz")).unwrap();
+            outside.push(elsewhere.join(&entry_name));
+            outside.push(elsewhere.join(format!(".{entry_name}.7.tmp")));
+        }
+        for path in &outside {
+            if !path.exists() {
+                fs::write(path, "someone's").unwrap();
+            }
+            set_age(path, long);
+        }
+        let before: Vec<_> = outside.iter().map(|p| print_of(p)).collect();
+        // Every one of them but `moved` is as it was.
+        let untouched = |moved: Option<&Path>| {
+            outside
+                .iter()
+                .zip(&before)
+                .filter(|(path, _)| Some(path.as_path()) != moved)
+                .all(|(path, print)| path.exists() && print_of(path) == *print)
+        };
+
+        assert_eq!(stats().entries, 2, "only the cache's own are counted");
+        let swept = sweep();
+        assert_eq!((swept.removed, swept.entries), (1, 1), "the orphan alone");
+        assert!(
+            untouched(None),
+            "the sweep changed a file that is not its own"
+        );
+        assert!(read_back(&module).is_some());
+
+        // The same with a link where the cache's own folder goes: nothing
+        // behind it is counted, removed or tidied away.
+        #[cfg(unix)]
+        {
+            let elsewhere = home.tmp.path().join("elsewhere");
+            fs::remove_file(root().join("zz")).unwrap();
+            fs::rename(root(), home.tmp.path().join("moved")).unwrap();
+            fs::create_dir_all(elsewhere.join("ab")).unwrap();
+            fs::create_dir_all(elsewhere.join("cd")).unwrap();
+            let theirs = elsewhere.join("ab").join(&entry_name);
+            fs::write(&theirs, "someone's").unwrap();
+            set_age(&theirs, long);
+            std::os::unix::fs::symlink(&elsewhere, root()).unwrap();
+            assert_eq!(stats(), Stats::default());
+            assert_eq!(sweep(), Stats::default());
+            assert!(theirs.exists() && elsewhere.join("cd").is_dir());
+            // The stray file went aside with the folder it was in.
+            assert!(untouched(Some(&stray)));
+        }
+    }
+
+    #[test]
+    fn nothing_is_looked_for_with_raised_rights() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        installed(module, 1);
+        let path = entry_path(&module);
+        // Old enough that a read would move its time forward.
+        set_age(&path, Duration::from_secs(3 * 24 * 3600));
+        let before = modified(&path);
+        assert!(find_as(&module, true).is_none());
+        assert_eq!(modified(&path), before, "its time moved");
+        // The same entry, without them: found, read, and marked as in use.
+        assert!(find_as(&module, false).is_some_and(|found| found.read().is_some()));
+        assert!(modified(&path) > before);
+    }
+
+    /// The folder the helper below marks its lookups in.
+    #[cfg(target_os = "linux")]
+    const LOOKUPS_VAR: &str = "CIG_TEST_NATIVE_LOOKUPS";
+
+    /// Not a test of its own: the test below runs it as a child under
+    /// `strace`, in a scratch home. Before and after each lookup it asks
+    /// for a name that does not exist, so the trace can be cut there.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "a helper the test beside it runs as a child, under strace"]
+    fn helper_lookups() {
+        let Some(dir) = std::env::var_os(LOOKUPS_VAR) else {
+            return;
+        };
+        let mark = |n: u32| {
+            let _ = fs::symlink_metadata(Path::new(&dir).join(format!("mark-{n}")));
+        };
+        let (absent, there) = ([1u8; 32], [2u8; 32]);
+        installed(there, 1);
+        mark(1);
+        let miss = find_as(&absent, false).is_none();
+        mark(2);
+        let raised_miss = find_as(&absent, true).is_none();
+        mark(3);
+        let plain_miss = find(&absent).is_none();
+        mark(4);
+        let raised_hit = find_as(&there, true).is_none();
+        mark(5);
+        assert!(miss && raised_miss && plain_miss && raised_hit);
+        assert!(read_back(&there).is_some());
+    }
+
+    /// What a lookup asks the system, counted: a module with no entry
+    /// costs one `stat` of the entry's name and nothing else that touches
+    /// a file, and with raised rights nothing is asked at all, whether or
+    /// not there is an entry. No test in the same process can see a
+    /// `stat`, so the lookups are run in a child under `strace`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_lookup_asks_the_file_system_once_and_with_raised_rights_never() {
+        use std::process::{Command, Stdio};
+        use wait_timeout::ChildExt;
+        let traced = Command::new("strace")
+            .arg("-V")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !traced {
+            eprintln!("skipped: strace is not installed");
+            return;
+        }
+        // The child's environment is the one this process has when it
+        // starts: no other test changes it meanwhile.
+        let _lock = crate::burn::test_env_lock();
+        let tmp = tempfile::tempdir().unwrap();
+        let trace = tmp.path().join("trace.txt");
+        let mut child = Command::new("strace")
+            // Every call that names a file, and every call that reads,
+            // writes, lists or closes one.
+            .args(["-f", "-e"])
+            .arg("trace=%file,read,pread64,readv,write,close,fstat,lseek,getdents64")
+            .arg("-o")
+            .arg(&trace)
+            .arg(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "--test-threads=1"])
+            .arg("burn::nativecache::tests::helper_lookups")
+            .env("CIGSCRIPT_HOME", tmp.path().join("home"))
+            .env("CIG_KEYS_DIR", tmp.path().join("keys"))
+            .env(LOOKUPS_VAR, tmp.path())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start strace");
+        if child
+            .wait_timeout(Duration::from_secs(120))
+            .expect("wait")
+            .is_none()
+        {
+            child.kill().ok();
+            child.wait().ok();
+            panic!("the lookups did not finish in 120 s");
+        }
+        let out = child.wait_with_output().expect("the helper's output");
+        let said = String::from_utf8_lossy(&out.stdout);
+        let errors = String::from_utf8_lossy(&out.stderr);
+        if !out.status.success() && errors.contains("ptrace") {
+            eprintln!("skipped: strace may not trace a process here: {errors}");
+            return;
+        }
+        assert!(
+            out.status.success() && said.contains("1 passed"),
+            "the helper did not run:\n{said}\n{errors}"
+        );
+        let text = fs::read_to_string(&trace).expect("the trace");
+        let lines: Vec<&str> = text.lines().collect();
+        // The calls the helper's thread made between two marks.
+        let between = |from: u32, to: u32| -> Vec<&str> {
+            let at = |n: u32| {
+                let mark = format!("/mark-{n}\"");
+                lines
+                    .iter()
+                    .position(|l| l.contains(&mark))
+                    .unwrap_or_else(|| panic!("mark {n} is not in the trace:\n{text}"))
+            };
+            let (from, to) = (at(from), at(to));
+            let thread = lines[from].split_whitespace().next().unwrap();
+            lines[from + 1..to]
+                .iter()
+                .filter(|l| l.split_whitespace().next() == Some(thread))
+                .filter(|l| !l.contains("resumed>"))
+                .copied()
+                .collect()
+        };
+        let one_stat = |calls: Vec<&str>| {
+            let stat = ["statx(", "newfstatat(", "fstatat64(", "lstat(", "lstat64("];
+            assert!(
+                calls.len() == 1
+                    && stat.iter().any(|name| calls[0].contains(name))
+                    && calls[0].contains("/native/")
+                    && calls[0].contains("ENOENT"),
+                "a module with no entry cost other than one stat of its name: {calls:#?}"
+            );
+        };
+        one_stat(between(1, 2));
+        one_stat(between(3, 4));
+        for (from, to, what) in [(2, 3, "no entry"), (4, 5, "an entry")] {
+            let calls = between(from, to);
+            assert!(
+                calls.is_empty(),
+                "with raised rights and {what}, something was asked: {calls:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn note_attached_writes_a_line_only_where_the_variable_names_a_file() {
+        let home = Home::new();
+        let stats_file = home.tmp.path().join("native-stats.txt");
+        // Nothing without the variable, and nothing for an empty one.
+        note_attached(3, true, 2, 77);
+        std::env::set_var(STATS_ENV, "");
+        note_attached(3, true, 2, 77);
+        assert!(!stats_file.exists());
+        // With it, the lookup and the read write nothing: only the note.
+        std::env::set_var(STATS_ENV, &stats_file);
+        let module = [3u8; 32];
+        installed(module, 1);
+        assert!(read_back(&module).is_some());
+        assert!(find(&[4u8; 32]).is_none());
+        sweep();
+        assert!(!stats_file.exists(), "something but the note read it");
+        note_attached(3, true, 2, 77);
+        note_attached(0, false, 0, 0);
+        assert_eq!(
+            fs::read_to_string(&stats_file).unwrap(),
+            "attached=3 loaded=yes entered=2 steps=77\nattached=0 loaded=no entered=0 steps=0\n"
+        );
+    }
+
+    /// The header `find` compared is the header `read` checks: a file
+    /// rewritten in place after it was found, with another header rightly
+    /// signed, is not read. Also: `find` itself refuses a file that is not
+    /// as long as its header says.
+    #[test]
+    fn an_entry_rewritten_in_place_after_it_was_found_is_a_miss() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        installed(module, 1);
+        let path = entry_path(&module);
+        let good = fs::read(&path).unwrap();
+        // The same entry made for another cig, its MAC made again: `find`
+        // refuses it, so `read` must not take it through a handle `find`
+        // opened on the entry that was there before.
+        let other = with_header(&good, |h| h.versions.built_for = "0.0.1".to_string());
+        assert_eq!(other.len(), good.len());
+        let found = find(&module).expect("the entry as installed");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .and_then(|mut f| f.write_all(&other))
+            .unwrap();
+        assert!(
+            found.read().is_none(),
+            "another header under the handle and still read"
+        );
+        assert!(find(&module).is_none(), "another cig's and found");
+        // `find` holds the file's length to the header before any read.
+        fs::write(&path, &good[..good.len() - 1]).unwrap();
+        assert!(find(&module).is_none(), "cut short and still found");
+        let mut longer = good.clone();
+        longer.push(0);
+        fs::write(&path, &longer).unwrap();
+        assert!(find(&module).is_none(), "a byte added and still found");
+        fs::write(&path, &good).unwrap();
+        assert!(read_back(&module).is_some());
+    }
+
+    /// The MACs in an installed file are the ones the format names: a
+    /// row's is over the entry's name, the row's place and that body's
+    /// code; the header's over the head, every row and the tables part.
+    #[test]
+    fn the_macs_are_the_ones_the_format_names() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let (section, tables) = installed(module, 1);
+        let file = fs::read(entry_path(&module)).unwrap();
+        let key = native_key();
+        let name = name_of(&module, host());
+        let rows_end = HEADER_LEN + 3 * ROW_LEN;
+        let code = &section[..tables.code_len as usize];
+        let places = cache::extents(&tables).unwrap();
+        assert_eq!(places.len(), 3);
+        for (i, (func, offset, len)) in places.into_iter().enumerate() {
+            let row = &file[HEADER_LEN + i * ROW_LEN..HEADER_LEN + (i + 1) * ROW_LEN];
+            let mut h = blake3::Hasher::new_keyed(&key);
+            h.update(&name);
+            h.update(&func.to_le_bytes());
+            h.update(&offset.to_le_bytes());
+            h.update(&len.to_le_bytes());
+            h.update(&code[offset as usize..(offset + len) as usize]);
+            assert_eq!(&row[16..], h.finalize().as_bytes(), "row {i}");
+        }
+        let mut h = blake3::Hasher::new_keyed(&key);
+        h.update(&file[..HEAD_LEN]);
+        h.update(&file[HEADER_LEN..rows_end]);
+        h.update(&section[tables.code_len as usize..]);
+        assert_eq!(&file[HEAD_LEN..HEADER_LEN], h.finalize().as_bytes());
+    }
+
+    /// A read that fails leaves no mark: an entry that does not verify
+    /// keeps its time, and a read with no key makes none.
+    #[test]
+    fn a_read_that_fails_marks_no_entry_and_makes_no_key() {
+        let home = Home::new();
+        let keys = home.tmp.path().join("keys");
+        let module = [3u8; 32];
+        installed(module, 1);
+        let path = entry_path(&module);
+        let mut bad = fs::read(&path).unwrap();
+        // The first byte of the first body's code.
+        bad[HEADER_LEN + 3 * ROW_LEN] ^= 1;
+        fs::write(&path, &bad).unwrap();
+        set_age(&path, Duration::from_secs(3 * 24 * 3600));
+        let before = modified(&path);
+        assert!(find(&module).is_some_and(|found| found.read().is_none()));
+        assert_eq!(
+            modified(&path),
+            before,
+            "an entry that did not verify was marked as in use"
+        );
+        fs::remove_file(keys.join(KEY_FILE)).unwrap();
+        assert!(find(&module).is_some_and(|found| found.read().is_none()));
+        assert!(
+            fs::symlink_metadata(keys.join(KEY_FILE)).is_err(),
+            "a read made a key"
+        );
+    }
+
+    /// An entry copied under another entry's name is no run's: the sweep
+    /// takes it and leaves the one under its own name.
+    #[test]
+    fn the_sweep_removes_an_entry_that_lies_under_another_name() {
+        let _home = Home::new();
+        let module = keep_module("aa", LOOP_A);
+        installed(module, 1);
+        let path = entry_path(&module);
+        let other = path.parent().unwrap().join(hex::encode([0xABu8; 32]));
+        fs::copy(&path, &other).unwrap();
+        let swept = sweep();
+        assert_eq!((swept.removed, swept.entries), (1, 1));
+        assert!(!other.exists(), "under another name and it stayed");
+        assert!(read_back(&module).is_some());
+    }
+
+    /// The bodies of one entry under the head and the tables of another
+    /// entry of the same module, laid out alike, both ways round: an old
+    /// entry's tables under a new entry's bodies, and the reverse.
+    #[test]
+    fn the_bodies_of_one_entry_under_the_tables_of_another_are_a_miss() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let path = entry_path(&module);
+        let old = section_of(module, &[0, 2, 5], 1);
+        let mut new = section_of(module, &[0, 2, 5], 101);
+        new.bodies[2].resumes = vec![0, 4];
+        let mut files = Vec::new();
+        for section in [&old, &new] {
+            let (bytes, tables) = written(section);
+            install(&module, &bytes, &tables, &made_by()).unwrap();
+            files.push(fs::read(&path).unwrap());
+        }
+        assert_eq!(files[0].len(), files[1].len());
+        let rows = HEADER_LEN..HEADER_LEN + 3 * ROW_LEN;
+        let code = rows.end..rows.end + 3 * 16;
+        for (tables_of, bodies_of) in [(0, 1), (1, 0)] {
+            let mut mixed = files[tables_of].clone();
+            mixed[rows.clone()].copy_from_slice(&files[bodies_of][rows.clone()]);
+            mixed[code.clone()].copy_from_slice(&files[bodies_of][code.clone()]);
+            fs::write(&path, &mixed).unwrap();
+            assert!(
+                read_back(&module).is_none(),
+                "the bodies of entry {bodies_of} read under the tables of entry {tables_of}"
+            );
+        }
+        fs::write(&path, &files[1]).unwrap();
+        assert!(read_back(&module).is_some());
+    }
+}

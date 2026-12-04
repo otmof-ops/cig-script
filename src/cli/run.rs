@@ -556,6 +556,92 @@ fn open_module(body: Vec<u8>, what: &str) -> Result<std::rc::Rc<crate::vm::Progr
     }
 }
 
+/// A script's run that found an entry for its kept module in the tin's
+/// native cache ([`attach_native`]). When the run is over, by whatever way
+/// it ends, it says once what came of the entry
+/// ([`crate::burn::nativecache::note_attached`]): a line for a test
+/// process to read, and nothing where none asked.
+struct Attached {
+    module: std::rc::Rc<crate::vm::Program>,
+    /// The bodies of the section that was offered: 0 for an entry that
+    /// did not pass its checks, which was not offered.
+    bodies: usize,
+}
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        let (loaded, entered, steps) = native_worked_line(self.module.native_worked());
+        crate::burn::nativecache::note_attached(self.bodies, loaded, entered, steps);
+    }
+}
+
+/// What the line says of the native code, from what the program holds
+/// when the run has ended ([`crate::vm::Program::native_worked`]): whether
+/// any was loaded, the functions whose body was entered, and the steps the
+/// bodies counted. Loaded is read from the program and from nothing
+/// else: an offer the system would not map, and one the run never asked
+/// for, leave the program with no native code, and both say `no`.
+fn native_worked_line(held: Option<(usize, u64)>) -> (bool, usize, u64) {
+    match held {
+        Some((entered, steps)) => (true, entered, steps),
+        None => (false, 0, 0),
+    }
+}
+
+/// Give a script's kept module its native code, when the tin's native
+/// cache has an entry for it (`cig cherry warm` made one): `hash` is the
+/// kept module's own hash, read from the bytes `module` was opened from,
+/// which the module cache's MAC covers.
+///
+/// A module with no entry costs the one `stat` that asks for it
+/// ([`crate::burn::nativecache::find`]), and on a system cig has no
+/// loader for ([`crate::native::LOADS`]) not even that. Nothing else is
+/// done before that answer: `CIG_NATIVE`, `CIG_INTERNAL_FEEDBACK` and
+/// `CIG_VALIDATE` are read only by a run that found an entry.
+///
+/// The entry is read and every check made before anything is offered
+/// ([`crate::burn::nativecache::Found::read`]): an entry that does not
+/// pass leaves the module exactly as it was opened, so that run is the
+/// run of a script with no entry. One that passes is offered through the
+/// door a stage `c` program's section takes (`load_bytecode`), and from
+/// there it is that program's road: the code is loaded when the run's
+/// first frame asks for it, or here under `CIG_VALIDATE=1`. Whatever
+/// stops the load, the run goes on with its bytecode and says nothing: an
+/// entry never stops a start, as a stage `c` program's section can.
+///
+/// A run `CIG_INTERNAL_FEEDBACK` records attaches nothing, as one `cig
+/// __feedback` records looks for nothing (the caller's part): a recording
+/// is of the bytecode, and native code records nothing.
+fn attach_native(
+    module: &std::rc::Rc<crate::vm::Program>,
+    hash: Option<[u8; 32]>,
+) -> Option<Attached> {
+    // Where cig has no loader there is no entry to find, and a run asks
+    // the file system nothing.
+    if !crate::native::LOADS {
+        return None;
+    }
+    let found = crate::burn::nativecache::find(&hash?)?;
+    if !crate::program::native_by_env() || crate::vm::feedback::steps_from_env().is_some() {
+        return None;
+    }
+    let bodies = match found.read() {
+        Some(checked) => {
+            let bodies = checked.tables().bodies.len();
+            module.offer_native(crate::native::Source::cached(checked));
+            if crate::program::validate_by_env() {
+                let _ = module.load_native();
+            }
+            bodies
+        }
+        None => 0,
+    };
+    Some(Attached {
+        module: std::rc::Rc::clone(module),
+        bodies,
+    })
+}
+
 fn run_source(
     ctx: &Ctx,
     args: super::RunArgs,
@@ -1054,10 +1140,21 @@ fn run_source_inner(
     // inline; `auto` leaves it to the child, which skips the
     // early-return when the lookup's module cannot be opened).
     let mut open_failed_on_cached = false;
+    // A kept module's native code, from the tin's native cache: looked
+    // for once, where the kept module is opened (here, or after the check
+    // below), and never for a compiled program, a module this run lowers
+    // itself, or a run `cig __feedback` records. What is attached says
+    // what came of it when this function returns, wherever it returns.
+    let may_attach = compiled.is_none() && args.feedback.is_none();
+    let mut attached: Option<Attached> = None;
     if matches!(initial_plan, ChoiceOutcome::VmCached) {
         if let Some(bytes) = safe_to_use_cached.take() {
             let load_t = t.start();
+            let hash = cig_bytecode::module_hash(&bytes);
             let opened = open_module(bytes, "the kept module");
+            if let (true, Ok(opened)) = (may_attach, &opened) {
+                attached = attach_native(opened, hash);
+            }
             t.end("compile-load", load_t);
             match opened {
                 Ok(opened) => {
@@ -1159,7 +1256,11 @@ fn run_source_inner(
             // check has run by now; open the kept bytes, timed as
             // `compile-load` only.
             let load_t = t.start();
+            let hash = cig_bytecode::module_hash(&bytes);
             let opened = open_module(bytes, "the kept module");
+            if let (true, Ok(opened)) = (may_attach, &opened) {
+                attached = attach_native(opened, hash);
+            }
             t.end("compile-load", load_t);
             if let Ok(m) = opened {
                 module = Some(m);
@@ -1730,6 +1831,9 @@ fn run_source_inner(
             AfterWork::SpawnWait => lower_in_foreground(&args.file),
         }
     }
+    // The run is over: what came of an entry in the native cache is said
+    // here, as it is on every earlier way out of this function.
+    drop(attached);
     code
 }
 
@@ -2238,6 +2342,36 @@ mod engine_tests {
             assert_eq!(feedback_steps(true, None, asked), None, "{asked:?}");
             assert_eq!(feedback_steps(true, asked, None), None, "{asked:?}");
         }
+    }
+
+    /// The stats line says `loaded=yes` for native code the program holds
+    /// when the run has ended, and for nothing else.
+    #[test]
+    fn the_stats_line_says_loaded_only_for_code_the_program_holds() {
+        // None held: nothing was offered, the run never asked for it, or
+        // the system refused the mapping.
+        assert_eq!(native_worked_line(None), (false, 0, 0));
+        // Held, with no body entered yet; and with two that counted steps.
+        assert_eq!(native_worked_line(Some((0, 0))), (true, 0, 0));
+        assert_eq!(native_worked_line(Some((2, 77))), (true, 2, 77));
+    }
+
+    /// `load_native` answers `Ok` whenever the section is not damaged:
+    /// with nothing to load, as with a mapping the system refused. The
+    /// program then holds no native code, and that is what the line reads.
+    #[test]
+    fn a_program_that_holds_no_native_code_says_loaded_no_whatever_load_native_said() {
+        let Ok(ast) = parse("exhale 1\n") else {
+            panic!("the script parses");
+        };
+        assert!(check::check(&ast, &[]).ok(), "the script checks");
+        let Ok((_, module)) = crate::lower::module_loaded(&ast, "") else {
+            panic!("the script lowers");
+        };
+        assert_eq!(module.native_worked(), None, "before anything asked");
+        assert!(module.load_native().is_ok());
+        assert_eq!(module.native_worked(), None, "after a load of nothing");
+        assert_eq!(native_worked_line(module.native_worked()), (false, 0, 0));
     }
 
     #[test]

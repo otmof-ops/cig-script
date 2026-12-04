@@ -1837,19 +1837,19 @@ fn internal_call(args: &[std::ffi::OsString]) -> bool {
 /// A process the system started with more than its caller's rights
 /// (setuid, setgid, file capabilities): a program refuses to run in one.
 #[cfg(target_os = "linux")]
-fn privileged() -> bool {
+pub(crate) fn privileged() -> bool {
     // SAFETY: getauxval reads the process's auxiliary vector; no pointers.
     unsafe { libc::getauxval(libc::AT_SECURE) != 0 }
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
-fn privileged() -> bool {
+pub(crate) fn privileged() -> bool {
     // SAFETY: plain id queries.
     unsafe { libc::getuid() != libc::geteuid() || libc::getgid() != libc::getegid() }
 }
 
 #[cfg(not(unix))]
-fn privileged() -> bool {
+pub(crate) fn privileged() -> bool {
     false
 }
 

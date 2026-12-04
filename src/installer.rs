@@ -27,7 +27,7 @@ const EXE: &str = "ciginstaller.exe";
 #[cfg(not(windows))]
 const EXE: &str = "ciginstaller";
 
-fn is_program(p: &Path) -> bool {
+pub(crate) fn is_program(p: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(p) else {
         return false;
     };
@@ -46,8 +46,8 @@ fn is_program(p: &Path) -> bool {
 }
 
 /// The directories to look in, in order: `PATH`, `$CIGSCRIPT_HOME/bin`,
-/// `~/.cigscript/bin`.
-fn search_dirs() -> Vec<PathBuf> {
+/// `~/.cigscript/bin`. `cig cherry warm` looks for its compiler in the same.
+pub(crate) fn search_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();

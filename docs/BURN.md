@@ -614,6 +614,19 @@ only when it still hashes to its name. A hop lists the objects it stashed
 in its run directory (`tin.pending`) before any exists under its name, so
 a `gc` during the hop keeps them.
 
+`cig tin` and `cig tin gc` also count what cig keeps beside the objects so
+that a script starts faster. A script's lowered module is under
+`tin/modules/`: `gc` removes the ones another build of cig made and the
+ones no run has loaded for about 30 days. The native code `cig cherry warm`
+made for a module is under `tin/native/`, one entry a module. `cig tin`
+counts the entries and their bytes (`native` and `native_bytes` with
+`--json`). `gc`, once it has swept the modules, removes an entry whose
+module is no longer kept, one made for another version of cig, one no run
+has loaded for about 30 days, and a file there that is no entry
+(`native_removed` and `native_bytes` with `--json`). Each is safe to
+remove: a module is lowered again on its script's next run, and a script
+with no native entry runs on the bytecode until it is warmed again.
+
 A `.cigignore` at a pack root (one glob per line, `#` comments) lists what
 hop watching and the tin never look into; `.git`, `node_modules`, `target`,
 `.venv`, `venv`, `__pycache__`, `.gradle`, `.terraform` and `.cigscript` are

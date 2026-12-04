@@ -39,6 +39,7 @@ A code never changes meaning. A retired code is never reused. A code marked *pla
 | `E2000`–`E2099` | agent | `usage` | reserved for cigo's agent family (cig-orchestrator#63): launching an agent, the scrubbed fetch, quote folders, the taint and download rules; owned by cig-orchestrator |
 | `E2100`–`E2199` | deep-guard | `burn` | reserved for the guard's level 5, spyware and anti-forensics checks (cig-orchestrator#57, #58, #89): eBPF enforcement and what it finds; owned by cig-orchestrator |
 | `E2200`–`E2299` | firmware | `burn` | reserved for cigo's firmware checks (cig-orchestrator#61): the firmware status, the measured boot and what a refused flash names; owned by cig-orchestrator |
+| `E2380`–`E2399` | cherry | `runtime` | cig-cherry (cig-script#256, #279): native code for a script's planned loops, kept in the tin. These are what `cig cherry warm` fails with; a run raises none of them |
 
 ## The four kinds of no
 
@@ -3709,3 +3710,69 @@ reserved for the guard's level 5, spyware and anti-forensics checks (cig-orchest
 reserved for cigo's firmware checks (cig-orchestrator#61): the firmware status, the measured boot and what a refused flash names; owned by cig-orchestrator.
 
 *Reserved; nothing emitted yet.*
+
+## cherry (`E2380`–`E2399`)
+
+cig-cherry (cig-script#256, #279): native code for a script's planned loops, kept in the tin. These are what `cig cherry warm` fails with; a run raises none of them.
+
+| code | title | kind of no | what to type next |
+|---|---|---|---|
+| [`E2381`](#e2381-the-system-does-not-let-cig-run-generated-code) | the system does not let cig run generated code | these are MY ciggies | cig run <script> runs it on the VM as before; to warm it, lift what the message names by the system's own error, then cig cherry warm <script> again |
+| [`E2382`](#e2382-the-compiler-failed-on-this-script) | the compiler failed on this script | not one of the four | cig cherry warm --verbose <script> shows all the compiler said: report that with the script (ciginstaller bug cig); cig run <script> runs it on the VM meanwhile |
+| [`E2384`](#e2384-the-compiler-was-built-for-another-cig) | the compiler was built for another cig | not one of the four | install the cig-cherry built for this cig (cig --version) over the one the message names, then cig cherry warm <script> again |
+
+### E2381 the system does not let cig run generated code
+
+*runtime · since 1.26.0 · arises in compile*
+
+**Kind of no:** these are MY ciggies (the door: it knows you and said no; 403 Forbidden; permission denied; a lock; a refusal by policy).
+
+`cig cherry warm` compiled the script's planned loops, kept them in the tin, and then loaded them once as a run would: the code copied into a memory file, the file sealed against every change, and mapped read and execute. The system refused the memory file, its seals or the mapping. No run on this system would load the entry, so it was removed. Nothing is wrong with the script, which runs on the VM as before. A run never raises this: a run that meets the same refusal runs the bytecode and says nothing.
+
+**What to type next:** cig run <script> runs it on the VM as before; to warm it, lift what the message names by the system's own error, then cig cherry warm <script> again
+
+**Known causes**, ranked; doctor checks them in this order:
+
+1. a policy on this system refuses a memory file, its seals, or an executable mapping of one: a security module's profile, or the system-call filter of the container or sandbox the command runs in (no probe; a suggestion, not a finding). **Remedy:** the error in the message says which call was refused (EPERM and EACCES are a policy's); run the command outside the sandbox, or allow cig memfd_create and a read-and-execute mapping of the file it makes
+2. the kernel has no sealed memory files (they arrived in Linux 3.17), or the process has no descriptor or memory left for one (no probe; a suggestion, not a finding). **Remedy:** uname -r shows the kernel and ulimit -n the descriptors; where there is no such file the script stays on the VM
+
+Related: `E2382`, `E2384`.
+
+
+### E2382 the compiler failed on this script
+
+*runtime · since 1.26.0 · arises in compile*
+
+**Kind of no:** not one of the four (a mistake in the text, in the arithmetic, or in CigScript; syntax, type or logic error; an internal error).
+
+`cig cherry warm` handed the script's bytecode module to the compiler, `cig-cherry`, and got no native code it could keep. The compiler ended with a failure or by a signal; or did not answer within 60 seconds and was stopped; or wrote more than 64 MiB, or output that did not end when it did; or answered with a section `cig` does not take whole (for another module or another machine, holding more than the plan's bodies, or not a section at all); or with a section that reads and does not load, because a body of it cannot be entered where it says. The message names the executable that was started. Nothing of its answer is kept, and the script runs as it did before: on the VM, with the native code of an earlier `cig cherry warm` where that is still in the tin. A run never raises this.
+
+**What to type next:** cig cherry warm --verbose <script> shows all the compiler said: report that with the script (ciginstaller bug cig); cig run <script> runs it on the VM meanwhile
+
+**Known causes**, ranked; doctor checks them in this order:
+
+1. a defect in the compiler: its generator failed on this module (exit status 4), or it crashed (no probe; a suggestion, not a finding). **Remedy:** report it with the script and the output of cig cherry warm --verbose <script>
+2. the compiler did not accept the module (exit status 3), or answered for another, or with a section that does not load: the cig-cherry that was started differs from this cig in a way its versions do not show (no probe; a suggestion, not a finding). **Remedy:** the message names the one that was started: cig looks on PATH first, then in the bin folder of the cig home (CIGSCRIPT_HOME/bin, then ~/.cigscript/bin); install the cig-cherry built for this cig over it
+3. the module took more than 60 seconds to compile: a loaded machine, or a very large script (no probe; a suggestion, not a finding). **Remedy:** cig cherry warm <script> again when the machine is idle
+
+Related: `E2381`, `E2384`.
+
+
+### E2384 the compiler was built for another cig
+
+*runtime · since 1.26.0 · arises in compile*
+
+**Kind of no:** not one of the four (a mistake in the text, in the arithmetic, or in CigScript; syntax, type or logic error; an internal error).
+
+Before it compiles anything, `cig cherry warm` asks the compiler what it was built for (`cig-cherry --versions`): the version of cig, the lowering's version and level, the bytecode format, and the native section's format and interface. Native code is loaded only where every one of them is the running cig's own, so a compiler that names another value for one, that does not compile for this machine, or that does not answer the question in plain lines (a name and a value each, a name once, no control character) is refused. The message names the executable and the first value that differs, with the compiler's and this cig's. Nothing was compiled or installed, and the script runs on the VM as before.
+
+**What to type next:** install the cig-cherry built for this cig (cig --version) over the one the message names, then cig cherry warm <script> again
+
+**Known causes**, ranked; doctor checks them in this order:
+
+1. cig was updated and cig-cherry was not, or the other way round (no probe; a suggestion, not a finding). **Remedy:** cig-cherry --versions prints what it was built for and cig --version what this is; update the older of the two
+2. an older cig-cherry is found before the right one: PATH is searched first, then the bin folder of the cig home (CIGSCRIPT_HOME/bin, then ~/.cigscript/bin) (no probe; a suggestion, not a finding). **Remedy:** the message names the one that was found; remove it, or put the folder of the right one before it on PATH (which -a cig-cherry lists the ones on PATH, and not the cig home's)
+3. the executable named cig-cherry is not the compiler, or is too old to answer --versions (no probe; a suggestion, not a finding). **Remedy:** cig-cherry --versions prints nine lines, a name and a value each; install the compiler in place of what does not
+
+Related: `E2381`, `E2382`.
+
