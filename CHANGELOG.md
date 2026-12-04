@@ -5,6 +5,34 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **cig's Linux binaries ask their allocator the ordinary way for
+  ordinary alignments** (#302). The musl builds use mimalloc, and reached
+  it through a crate that sends every request to mimalloc's aligned
+  entry. mimalloc 3 serves that entry from a size class only where the
+  class's block size is a power of two; any other size was allocated
+  larger and aligned inside the block. Half of what cig allocates is of
+  such a size (49% of 4.04 million allocations over 27 programs), and
+  each of those cost 166 to 172 instructions to make and free where the
+  short route costs 65. cig now calls mimalloc itself
+  (`src/allocator.rs`) and asks as Rust's own allocator asks the C
+  library: the plain entry when the alignment is at most 16 and at most
+  the size, the aligned entry otherwise
+  ([decision 0006](docs/decisions/0006-mimalloc-asked-the-ordinary-way.md)).
+  Nothing a script can observe changes.
+  - **What it saves:** 3.39% of the instructions the 25 programs of
+    `bench/compute/` and two more execute (260 million of 7,673
+    million), with no program heavier. `trees` executes 9.3% fewer,
+    `csv` 8.6%, `json` 8.0%, `closures` 7.4%; a one-line script 45,000
+    fewer of its 1.46 million. In wall time `trees` runs 3.7% faster;
+    the others are not told apart from the control.
+  - **What it trades:** the VM's general driver executes 23 more
+    instructions a turn of the `closures` loop, inside a turn that
+    executes 228 fewer in all; a program on that path that allocates
+    little would show the 23, and none of the 27 measured is one.
+  - **Dependencies:** the `mimalloc` crate is gone; `libmimalloc-sys`,
+    which it wrapped, is a direct dependency at the version and with
+    the options it already had.
+
 - **A start builds the command tree once, and a command's arguments
   only when it is the command** (#297). Every `cig` built the whole
   command tree twice before it read its line: once to collect the words
