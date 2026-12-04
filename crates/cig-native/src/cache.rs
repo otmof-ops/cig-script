@@ -85,8 +85,13 @@ pub const ROW_LEN: usize = 48;
 /// A MAC's length.
 pub const MAC_LEN: usize = 32;
 
-/// The most bodies an entry holds: a reader allocates no more rows.
-pub const MAX_ROWS: u32 = 1 << 16;
+/// The most rows an entry holds: a reader allocates no more, and a run
+/// maps no more. Each row a run uses is a mapping of its own, and a
+/// process may hold only so many (Linux's `vm.max_map_count`, 65,530
+/// where it was never raised). This is a quarter of that, so a run that
+/// used every row of an entry still leaves the rest of the process its
+/// mappings.
+pub const MAX_ROWS: u32 = 1 << 14;
 
 /// The longest section an entry holds: a reader allocates no more.
 pub const MAX_SECTION: u64 = 64 << 20;

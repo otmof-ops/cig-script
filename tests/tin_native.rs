@@ -97,7 +97,11 @@ fn helper_install() {
         ..nativecache::this_cig()
     };
     nativecache::install(&hash, &section, &tables, &made_by).expect("installs");
-    assert!(nativecache::find(&hash).is_some_and(|found| found.read().is_some()));
+    // The entry reads back as a run reads it: its head, then every body.
+    let head = nativecache::find(&hash)
+        .and_then(|found| found.head())
+        .expect("the entry's head");
+    assert!((0..head.bodies()).all(|index| head.body(index).is_some()));
 }
 
 /// Keep the script's module (a run on the VM lowers it and keeps it), then

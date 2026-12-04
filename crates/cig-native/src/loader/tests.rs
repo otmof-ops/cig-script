@@ -362,11 +362,13 @@ fn a_kernel_that_does_not_know_the_first_flag_is_asked_again_without_it() {
 }
 
 /// The loader's comparison says what `==` says: for every length up to
-/// forty bytes, equal slices are the same, and a difference at any one
-/// byte, or in the length, is not.
+/// a hundred bytes, equal slices are the same, and a difference at any
+/// one byte, or in the length, is not. A hundred is past three of the
+/// widest steps a compiler makes of the loop, with words and single
+/// bytes left over.
 #[test]
 fn the_comparison_by_words_is_the_comparison_by_bytes() {
-    let bytes: Vec<u8> = (0..40u8)
+    let bytes: Vec<u8> = (0..100u8)
         .map(|i| i.wrapping_mul(37).wrapping_add(11))
         .collect();
     for len in 0..=bytes.len() {

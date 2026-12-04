@@ -387,7 +387,9 @@ impl Mapped {
     /// at most the one result slot; touches no other memory than the
     /// context, those slots and its own stack, of which one call uses at
     /// most [`MAX_FRAME`](crate::MAX_FRAME) bytes and calls nest no
-    /// deeper than the context's `depth_left`; and returns.
+    /// deeper than the context's `depth_left`; and returns. `code` and
+    /// `tables` may be one body of such a section, with tables that hold
+    /// that body alone at offset 0.
     ///
     /// The caller's evidence is where the bytes came from: a section of
     /// the program's own file, whose sha256 the program's section table
@@ -461,9 +463,18 @@ impl Mapped {
 ///
 /// A slice's `==` is the C library's `memcmp`, and musl's goes a byte
 /// at a time: about seven instructions a byte, which was most of what
-/// loading a large section cost (61% for one of 155 KiB). Nothing
-/// compared here is secret, so stopping at the first difference tells
-/// nobody anything.
+/// loading a large section cost (61% for one of 155 KiB).
+///
+/// Every difference is gathered and tested once at the end. The loop
+/// over the words then has one bound and no way out of its own, which
+/// is the shape a compiler turns into wide loads: it runs to the end
+/// whether the bytes differ or not, and they differ only for a file
+/// that was changed. Nothing compared here is secret.
+///
+/// Never inlined: it is one function wherever it is called from, so
+/// what it costs a byte does not depend on its caller (inlined into
+/// two callers it was once compiled two ways, one of them a third
+/// slower).
 // Where there is no loader nothing is mapped, and only the tests call it.
 #[cfg_attr(
     not(all(
@@ -472,20 +483,30 @@ impl Mapped {
     )),
     allow(dead_code)
 )]
+#[inline(never)]
 fn same(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
+    // Both cut at the same place: whole words, then fewer than eight
+    // bytes.
+    let cut = a.len() - a.len() % 8;
+    let (a_words, a_rest) = a.split_at(cut);
+    let (b_words, b_rest) = b.split_at(cut);
     let word = |bytes: &[u8]| {
         let mut w = [0u8; 8];
-        for (d, s) in w.iter_mut().zip(bytes) {
-            *d = *s;
-        }
+        w.copy_from_slice(bytes);
         u64::from_ne_bytes(w)
     };
-    let (mut x, mut y) = (a.chunks_exact(8), b.chunks_exact(8));
-    let words = x.by_ref().zip(y.by_ref()).all(|(p, q)| word(p) == word(q));
-    words && x.remainder() == y.remainder()
+    let words = a_words
+        .chunks_exact(8)
+        .zip(b_words.chunks_exact(8))
+        .fold(0u64, |differ, (p, q)| differ | (word(p) ^ word(q)));
+    let rest = a_rest
+        .iter()
+        .zip(b_rest)
+        .fold(0u8, |differ, (p, q)| differ | (p ^ q));
+    words == 0 && rest == 0
 }
 
 /// A memory file that `bytes` were written to, sealed against every

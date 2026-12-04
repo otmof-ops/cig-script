@@ -61,7 +61,10 @@ pub(crate) struct Between {
 /// pc of each resume point, and (indexed by first-word pc) the resume
 /// index at that pc, or [`NO_RESUME`].
 pub(crate) struct BodyEntry {
-    /// The body's index in the mapped code.
+    /// The body's index in the tables. For a compiled program that is
+    /// its index in the program's one mapped code. For a body of an
+    /// entry of the native cache it finds the body's own code
+    /// ([`Native::own`]), where the body is alone, at index 0.
     code_index: usize,
     /// For each resume index, the first-word pc of that resume point.
     pcs: Vec<u32>,
@@ -241,13 +244,46 @@ impl Has {
     }
 }
 
+/// What the bodies did, read when a run has ended ([`Native::worked`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Worked {
+    /// The functions whose body is held: its code loaded, and held
+    /// against the function's own instructions.
+    pub entered: usize,
+    /// The steps those bodies' machine code counted. A floor: a body's
+    /// count starts again at each window of failed guesses
+    /// ([`BodyEntry::missed`]).
+    pub steps: u64,
+    /// The functions with a body in the tables whose first frame came
+    /// and whose body is not used: its code did not load, or one of its
+    /// resume points starts no instruction of the function.
+    pub refused: usize,
+}
+
 /// A program's native code, as the VM calls it.
 pub struct Native {
     /// The code mapped from the section, when there is one: entries
-    /// ([`Code::call`]) and bodies ([`Code::enter`]). `None` in a
-    /// test-only [`Native`] that holds no machine code and runs its
-    /// bodies as plain Rust.
+    /// ([`Code::call`]) and bodies ([`Code::enter`]). `None` for an
+    /// entry of the native cache, whose bodies each have a mapping of
+    /// their own ([`Native::own`]), and in a test-only [`Native`] that
+    /// holds no machine code and runs its bodies as plain Rust.
     code: Option<Code>,
+    /// An entry of the native cache: its bodies, each loaded the first
+    /// time a frame of its function is on top ([`Native::body_of`]).
+    /// `None` for a compiled program and in tests.
+    lazy: Option<crate::native::Lazy>,
+    /// For each body of an entry's tables, at the tables' index, that
+    /// body's own code: one mapping with the body alone in it, at index
+    /// 0. A cell is filled once, by the load in [`Native::body_of`],
+    /// and is never moved or emptied while the `Native` lives: a body
+    /// that is running and one being loaded for the first time are two
+    /// cells. Empty for a compiled program, whose bodies are in `code`,
+    /// and in tests.
+    own: Box<[OnceCell<Code>]>,
+    /// Why a body of the entry did not load, by function: what
+    /// [`Native::unloaded`] answers. Written where a load fails and
+    /// nowhere else.
+    unloaded: RefCell<Vec<(usize, crate::native::Unused)>>,
     sites: Vec<Site>,
     /// Every entry's row and result type, in the tables' order: an
     /// entry's index here is its index for [`Code::call`].
@@ -267,7 +303,8 @@ pub struct Native {
     /// For each function, its body held against the function's own
     /// instructions, the first time a frame of it is on top: `None`
     /// when one of its resume points starts no instruction of the
-    /// function, and the body is then never entered. A function is read
+    /// function, or when it is a body of an entry and its code did not
+    /// load, and the body is then never entered. A function is read
     /// and verified at its first entry, so its body is looked at then
     /// and not when the section is loaded.
     bodies: Vec<OnceCell<Option<BodyEntry>>>,
@@ -301,6 +338,32 @@ impl Native {
         native
     }
 
+    /// An entry's native code, for a module of `funcs` functions: its
+    /// tables now, and each body's code the first time a frame of its
+    /// function is on top ([`Native::body_of`]). The tables were checked
+    /// against that module when the entry was loaded
+    /// (`crate::native::Source::load`), as [`Native::new`]'s were.
+    /// Nothing is read and nothing is mapped here: each body of the
+    /// tables gets an empty cell for its code ([`Native::own`]).
+    pub(crate) fn lazy(lazy: crate::native::Lazy, funcs: usize) -> Native {
+        let tables = lazy.tables();
+        let mut raw: Vec<Option<(usize, Vec<u32>)>> = (0..funcs).map(|_| None).collect();
+        for (index, body) in tables.bodies.iter().enumerate() {
+            if let Some(slot) = raw.get_mut(body.func as usize) {
+                *slot = Some((index, body.resumes.clone()));
+            }
+        }
+        let bodies = (0..funcs).map(|_| OnceCell::new()).collect();
+        let (sites, entries) = (tables.sites.clone(), tables.entries.clone());
+        let patient = tables.rule == Rule::Every;
+        let own = tables.bodies.iter().map(|_| OnceCell::new()).collect();
+        let mut native = Native::build(None, sites, entries, funcs, raw, bodies);
+        native.patient = patient;
+        native.own = own;
+        native.lazy = Some(lazy);
+        native
+    }
+
     fn build(
         code: Option<Code>,
         sites: Vec<Site>,
@@ -330,6 +393,9 @@ impl Native {
             .collect();
         Native {
             code,
+            lazy: None,
+            own: Box::default(),
+            unloaded: RefCell::new(Vec::new()),
             sites,
             rows,
             of,
@@ -403,22 +469,51 @@ impl Native {
     }
 
     /// What the bodies did, read when a run has ended: how many
-    /// functions had their body held against their own instructions
-    /// (the first time a frame of the function was on top), and the
-    /// steps those bodies' machine code counted. The steps are a
-    /// floor: a body's count starts again at each window of failed
-    /// guesses ([`BodyEntry::missed`]).
-    pub(crate) fn worked(&self) -> (usize, u64) {
-        let held = self.bodies.iter().filter_map(|b| b.get()?.as_ref());
-        held.fold((0, 0), |(entered, steps), b| {
-            (entered + 1, steps.saturating_add(b.own.get()))
-        })
+    /// functions have their body held (its code loaded, and held
+    /// against their own instructions, the first time a frame of the
+    /// function was on top), the steps those bodies' machine code
+    /// counted, and how many functions with a body in the tables were
+    /// asked for theirs and have none in use.
+    pub(crate) fn worked(&self) -> Worked {
+        let mut worked = Worked::default();
+        for (cell, row) in self.bodies.iter().zip(&self.raw) {
+            match cell.get() {
+                Some(Some(body)) => {
+                    worked.entered += 1;
+                    worked.steps = worked.steps.saturating_add(body.own.get());
+                }
+                // Asked, and not held. A function with no body in the
+                // tables is asked too, and is none of these.
+                Some(None) if row.is_some() => worked.refused += 1,
+                _ => {}
+            }
+        }
+        worked
+    }
+
+    /// Why the body of function `func` did not load, when the function
+    /// was asked for its body ([`Native::body_of`]) and loading the
+    /// body's code failed: the loader's own reason. `None` for a body
+    /// that is held, one never asked for, and one that was not read
+    /// because a resume point of it starts no instruction.
+    pub(crate) fn unloaded(&self, func: usize) -> Option<crate::native::Unused> {
+        let unloaded = self.unloaded.borrow();
+        let why = unloaded.iter().find(|(f, _)| *f == func);
+        why.map(|(_, why)| why.clone())
     }
 
     /// The body of function `func`, when it has one that can be
     /// entered: `code` is the function's decoded code, one place a
     /// word, with an instruction where one starts. The body is held
     /// against it the first time, and found by one load after that.
+    ///
+    /// The first time, in order: the function's row of the tables (none,
+    /// no body); its resume points held against the function's
+    /// instructions (a body that cannot be entered is never read); and,
+    /// for a body of an entry of the native cache, its code, loaded
+    /// into the body's own cell ([`Native::own`]). A failed load leaves
+    /// the function with no body for the rest of the run, and touches
+    /// no other function. A compiled program's code is mapped already.
     #[inline]
     pub(crate) fn body_of(&self, func: usize, code: &[Option<DecodedInstr>]) -> Option<&BodyEntry> {
         self.bodies
@@ -433,15 +528,61 @@ impl Native {
                         .collect();
                     return BodyEntry::resolve(*index, &all, code);
                 }
-                BodyEntry::resolve(*index, pcs, code)
+                let body = BodyEntry::resolve(*index, pcs, code)?;
+                // A compiled program's bodies are in its one mapping,
+                // each at its index in the tables: there is nothing to
+                // load. A body of an entry is read, checked, sealed and
+                // mapped here, alone in a mapping of its own, and kept
+                // in the cell at its index in the tables, where
+                // `enter_body` finds it.
+                if let Some(lazy) = &self.lazy {
+                    let placed = lazy.load(*index).and_then(|own| {
+                        let cell = self.own.get(*index);
+                        cell.and_then(|cell| cell.set(own).ok()).ok_or_else(|| {
+                            crate::native::Unused::Damaged(format!(
+                                "body {index} has no place of its own, or was loaded before"
+                            ))
+                        })
+                    });
+                    if let Err(why) = placed {
+                        self.unloaded.borrow_mut().push((func, why));
+                        return None;
+                    }
+                }
+                Some(body)
             })
             .as_ref()
     }
 
+    /// Enter a body of an entry of the native cache in its own code,
+    /// where it is alone, at index 0. `None` when the body has no code
+    /// of its own: a test's plain-Rust body.
+    ///
+    /// Out of line, and marked cold, on purpose. Written into
+    /// [`Native::enter_body`]'s second arm, this lookup and its entry
+    /// were joined by the compiler with the first arm's, the one a
+    /// compiled program runs, and that arm paid for the join: one
+    /// instruction more at each entry into a body, counted. Kept apart,
+    /// a compiled program's arm is laid out as it was when it was the
+    /// only one. A warmed script pays the call.
+    #[cold]
+    #[inline(never)]
+    fn enter_own<H: Host>(
+        &self,
+        body: &BodyEntry,
+        at: u32,
+        ctx: &mut Context,
+        host: &mut H,
+    ) -> Option<Stop> {
+        let own = self.own.get(body.code_index).and_then(OnceCell::get)?;
+        Some(own.enter(0, at, ctx, host).unwrap_or(Stop::Defect(0)))
+    }
+
     /// Enter `body` at resume index `at`: machine code when a section
-    /// is mapped, or a plain-Rust body (test-only) otherwise. Returns
-    /// the stop the body stopped with. A stop's bits that are no stop
-    /// come back as [`Stop::Defect`]`(0)`.
+    /// is mapped; a body of an entry of the native cache in its own
+    /// code; or a plain-Rust body (test-only) otherwise. Returns the
+    /// stop the body stopped with. A stop's bits that are no stop come
+    /// back as [`Stop::Defect`]`(0)`.
     #[inline]
     pub(crate) fn enter_body<H: Host>(
         &self,
@@ -455,6 +596,11 @@ impl Native {
                 .enter(body.code_index, at, ctx, host)
                 .unwrap_or(Stop::Defect(0)),
             None => {
+                // A body of an entry: its own code, loaded when a frame
+                // of its function was first on top, where it is alone.
+                if let Some(stop) = self.enter_own(body, at, ctx, host) {
+                    return stop;
+                }
                 // Test-only body: the interpreter runs everything, again
                 // from wherever `run` stops inside the function's range.
                 // Every pc is a resume point for the driver; one call of
@@ -895,6 +1041,55 @@ mod tests {
         // Not known yet is taken to have both: the exact way is gone.
         assert!(Has::UNKNOWN.entry() && Has::UNKNOWN.body());
         assert!(!Has::NEITHER.entry() && !Has::NEITHER.body());
+    }
+
+    /// The cell a function's body is found in is 144 bytes, as it was
+    /// before an entry's bodies were loaded one at a time. The driver
+    /// indexes the cells by that size at every switch of the frame on
+    /// top, and what the compiler makes of the multiply is part of what
+    /// a compiled program runs each turn. A field added to
+    /// [`BodyEntry`] moves it: an entry's own code is kept beside the
+    /// cells for that reason ([`Native::own`]).
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn the_cell_of_a_functions_body_keeps_its_size() {
+        assert_eq!(std::mem::size_of::<OnceCell<Option<BodyEntry>>>(), 144);
+    }
+
+    #[test]
+    fn what_the_bodies_did_counts_a_body_that_was_asked_for_and_is_not_used() {
+        // Four functions: 1 and 2 have a body, and the second resume
+        // point of 2's starts no instruction; 0 and 3 have none.
+        let raw = vec![None, Some((0, vec![0, 4])), Some((1, vec![0, 99])), None];
+        let bodies = (0..4).map(|_| OnceCell::new()).collect();
+        let native = Native::build(None, Vec::new(), Vec::new(), 4, raw, bodies);
+        let code = ten_nops();
+        // Nothing asked yet: nothing held, nothing refused.
+        assert_eq!(native.worked(), Worked::default());
+        // A function with no body in the tables is asked too, and is
+        // not one whose body was refused.
+        assert!(native.body_of(0, &code).is_none());
+        assert_eq!(native.worked(), Worked::default());
+        // One held, with the steps its machine code counted.
+        let held = native.body_of(1, &code).expect("a body");
+        held.counted(7);
+        assert!(native.own.is_empty(), "the tests' bodies hold no code");
+        // One asked for and not used. Its load was never tried: there
+        // is no reason of the loader's to give.
+        assert!(native.body_of(2, &code).is_none());
+        assert!(
+            native.body_of(2, &code).is_none(),
+            "asked again, as each frame asks"
+        );
+        assert_eq!(native.unloaded(2), None);
+        assert_eq!(
+            native.worked(),
+            Worked {
+                entered: 1,
+                steps: 7,
+                refused: 1
+            }
+        );
     }
 
     #[test]

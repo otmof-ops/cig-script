@@ -117,7 +117,7 @@ fn the_constants_are_the_layouts() {
     assert_eq!(FORMAT, 1);
     assert_eq!((HEADER_LEN, HEAD_LEN, MAC_LEN, ROW_LEN), (240, 208, 32, 48));
     assert_eq!((BUILT_FOR_LEN, GENERATOR_LEN), (32, 64));
-    assert_eq!((MAX_ROWS, MAX_SECTION), (65_536, 64 * 1024 * 1024));
+    assert_eq!((MAX_ROWS, MAX_SECTION), (16_384, 64 * 1024 * 1024));
 }
 
 #[test]
@@ -136,7 +136,7 @@ fn the_header_is_two_hundred_and_forty_bytes_laid_out_as_written() {
             generator: "cig-codegen-0.5.1".to_string(),
         },
         arch: Arch::Aarch64,
-        rows: 0x6162,
+        rows: 0x3D3E,
         module: core::array::from_fn(|i| 0x80 + i as u8),
         name: core::array::from_fn(|i| 0xC0 + i as u8),
         section_len: 0x0371_7273,
@@ -161,7 +161,7 @@ fn the_header_is_two_hundred_and_forty_bytes_laid_out_as_written() {
         (8, 4, &[1, 0, 0, 0]),
         (12, 4, &[0x14, 0x13, 0x12, 0x11]),
         (16, 4, &[2, 0, 0, 0]),
-        (20, 4, &[0x62, 0x61, 0, 0]),
+        (20, 4, &[0x3E, 0x3D, 0, 0]),
         (24, 4, &[0x34, 0x33, 0x32, 0x31]),
         (28, 4, &[0x44, 0x43, 0x42, 0x41]),
         (32, 4, &[0x54, 0x53, 0x52, 0x51]),

@@ -45,7 +45,7 @@ const STATS_VAR: &str = "CIG_INTERNAL_NATIVE_STATS";
 /// What a run that found no entry, or was not to look for one, wrote.
 const NO_LINE: [&str; 0] = [];
 /// The line of a run that found an entry which did not pass its checks.
-const MISS: &str = "attached=0 loaded=no entered=0 steps=0";
+const MISS: &str = "attached=0 loaded=no entered=0 steps=0 refused=0";
 
 fn skipped() -> bool {
     if !LOADS {
@@ -348,8 +348,8 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// A line's fields: `attached`, `loaded`, `entered`, `steps`.
-fn fields(line: &str) -> (u64, bool, u64, u64) {
+/// A line's fields: `attached`, `loaded`, `entered`, `steps`, `refused`.
+fn fields(line: &str) -> (u64, bool, u64, u64, u64) {
     let value = |name: &str| {
         line.split_whitespace()
             .find_map(|f| f.strip_prefix(name)?.strip_prefix('='))
@@ -370,6 +370,7 @@ fn fields(line: &str) -> (u64, bool, u64, u64) {
         loaded,
         number("entered"),
         number("steps"),
+        number("refused"),
     )
 }
 
@@ -411,7 +412,12 @@ fn helper_install() {
         ..nativecache::this_cig()
     };
     nativecache::install(&hash, &section, &tables, &made_by).expect("installs");
-    assert!(nativecache::find(&hash).is_some_and(|found| found.read().is_some()));
+    // The entry reads back as a run reads it: its head, then every body.
+    let head = nativecache::find(&hash)
+        .and_then(|found| found.head())
+        .expect("the entry's head");
+    assert_eq!(head.bodies(), funcs.len());
+    assert!((0..head.bodies()).all(|index| head.body(index).is_some()));
 }
 
 // ----- the scripts ------------------------------------------------------
@@ -585,7 +591,7 @@ fn a_run_with_an_entry_loads_it_and_says_what_the_vm_says() {
         let bodies = funcs.len() as u64;
         assert_eq!(
             fields(&lines[0]),
-            (bodies, true, bodies, 0),
+            (bodies, true, bodies, 0, 0),
             "{what}: the entry's code was loaded and every body entered: {}",
             lines[0]
         );
@@ -841,9 +847,9 @@ fn a_run_that_lowers_its_script_does_not_attach_and_the_next_does() {
     assert_eq!(second.stdout, first.stdout);
     let lines = s.lines();
     assert_eq!(lines.len(), 1, "{lines:?}");
-    let (attached, loaded, entered, _) = fields(&lines[0]);
+    let (attached, loaded, entered, _, refused) = fields(&lines[0]);
     assert!(
-        attached == 5 && loaded && entered >= 1,
+        attached == 5 && loaded && entered >= 1 && refused == 0,
         "the run from the kept module: {}",
         lines[0]
     );
@@ -862,14 +868,21 @@ fn have_strace() -> bool {
 /// Every system call of `cig run s.cig` that names a path or makes a
 /// memory file, a line each, as `strace` writes them.
 fn traced(s: &Sandbox) -> Vec<String> {
+    traced_as(s, "trace=%file,memfd_create", &[])
+}
+
+/// The system calls of `cig run s.cig`, run with `vars` set, that `calls`
+/// names (what `strace -e` takes): a line each, as `strace` writes them.
+fn traced_as(s: &Sandbox, calls: &str, vars: &[(&str, &str)]) -> Vec<String> {
     use wait_timeout::ChildExt;
     let trace = s.path().join("strace.txt");
     let mut child = s
         .command(Path::new("strace"))
-        .args(["-f", "-e", "trace=%file,memfd_create", "-o"])
+        .args(["-f", "-e", calls, "-o"])
         .arg(&trace)
         .arg(env!("CARGO_BIN_EXE_cig"))
         .args(["run", "s.cig"])
+        .envs(vars.iter().copied())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -970,7 +983,7 @@ fn the_first_stat_is_the_only_cost_of_no_entry() {
     assert!(fields(&lines[0]).1, "{}", lines[0]);
 }
 
-// ----- when the code is loaded, and what the line says of it -------------
+// ----- when a body's code is loaded, and what the line says of it --------
 
 /// A script with a function it never calls.
 const UNCALLED: &str = "\
@@ -983,47 +996,513 @@ pull once(n) {
 exhale once(21)
 ";
 
-/// A plain run loads its entry's code at its first frame and holds a
-/// body against its function only when a frame of that function comes
-/// on top; `CIG_VALIDATE=1` loads the code where the entry is found and
-/// holds every body. A run that ends before its first frame never asks
-/// for the code, and says so.
+/// Three functions, and a top level that says `before` and then goes on
+/// as `$calls` says. The entries the tests install for these scripts
+/// have a body for each function and none for the top level, so no body
+/// is asked for before `before` is said.
+macro_rules! three_functions {
+    ($calls:literal) => {
+        concat!(
+            "pull one(n) {\n  snuff n + 1\n}\n",
+            "pull two(n) {\n  snuff n * 2\n}\n",
+            "pull three(n) {\n  snuff n - 3\n}\n",
+            "exhale \"before\"\n",
+            $calls
+        )
+    };
+}
+
+/// Calls the second of the three, once.
+const CALLS_ONE: &str = three_functions!("exhale two(21)\n");
+/// Calls none of the three.
+const CALLS_NONE: &str = three_functions!("exhale 42\n");
+/// Calls each of the three, and the second a second time.
+const CALLS_EACH: &str =
+    three_functions!("exhale one(1)\nexhale two(21)\nexhale three(45)\nexhale two(4)\n");
+/// What `CALLS_EACH` prints.
+const EACH_SAYS: &str = "before\n2\n42\n42\n8\n";
+/// The functions of those three scripts that get a body: each but the
+/// top level.
+const THREE: &[u32] = &[1, 2, 3];
+
+/// The calls a trace of the lazy load is made of: what names a path,
+/// what makes a memory file, a positioned read, a mapping, a write and
+/// a close.
+const LAZY: &str = "trace=%file,memfd_create,pread64,mmap,write,close";
+
+/// Whether a run can be traced here: on Linux, with `strace` installed.
+/// Where it cannot, a test that reads a trace says so and holds what
+/// needs none; `CIG_REQUIRE_NATIVE_TRACE=1` turns that into a failure.
+fn can_trace() -> bool {
+    if cfg!(target_os = "linux") && have_strace() {
+        return true;
+    }
+    assert!(
+        std::env::var_os("CIG_REQUIRE_NATIVE_TRACE").is_none(),
+        "strace is not installed"
+    );
+    eprintln!("skipped: strace is not installed");
+    false
+}
+
+/// One thing a traced run did with its entry or its native code, or one
+/// line its script said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Did {
+    /// A read of the entry through the handle the run opened on it:
+    /// where in the file, and how many bytes.
+    Read { at: u64, len: u64 },
+    /// A memory file was made.
+    MemoryFile,
+    /// A memory file was mapped to be run.
+    Mapped,
+    /// The entry's own file was mapped to be run. No run does.
+    MappedEntry,
+    /// The script wrote this to its standard output.
+    Said(String),
+}
+
+fn said(line: &str) -> Did {
+    Did::Said(format!("{line}\n"))
+}
+
+/// What a run traced with [`LAZY`] did, in the order it did it: every
+/// positioned read of the entry while the handle on it is open, every
+/// memory file, every mapping that can be run of a memory file or of
+/// the entry, and every write to the standard output.
+fn did(lines: &[String]) -> Vec<Did> {
+    let cache = format!("/tin/{}/", nativecache::DIR);
+    // The descriptors that are open on the entry and on memory files.
+    let mut entry: Option<String> = None;
+    let mut memory: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    let number = |text: Option<&str>, line: &str| -> u64 {
+        text.and_then(|t| t.trim().parse().ok())
+            .unwrap_or_else(|| panic!("no number where one is read: {line}"))
+    };
+    for line in lines {
+        // `<pid> <call>(<arguments>) = <result>`
+        let rest = line.split_once(' ').map_or(line.as_str(), |(_, rest)| rest);
+        let Some((call, after)) = rest.trim_start().split_once('(') else {
+            continue;
+        };
+        // The result is what follows the last ` = `; a short call is
+        // padded with spaces before it.
+        let Some((args, result)) = after.rsplit_once(" = ") else {
+            continue;
+        };
+        let Some(args) = args.trim_end().strip_suffix(')') else {
+            continue;
+        };
+        let result = result.split_whitespace().next().unwrap_or("");
+        let first = args.split(", ").next().unwrap_or("");
+        match call {
+            "open" | "openat" if args.contains(&cache) && result != "-1" => {
+                entry = Some(result.to_string());
+            }
+            "memfd_create" if result != "-1" => {
+                memory.push(result.to_string());
+                out.push(Did::MemoryFile);
+            }
+            "close" => {
+                if entry.as_deref() == Some(first) {
+                    entry = None;
+                }
+                memory.retain(|fd| fd != first);
+            }
+            // `pread64(fd, "...", count, offset)`
+            "pread64" if entry.as_deref() == Some(first) => {
+                let mut ends = args.rsplitn(3, ", ");
+                let at = number(ends.next(), line);
+                let len = number(ends.next(), line);
+                out.push(Did::Read { at, len });
+            }
+            // `mmap(addr, length, prot, flags, fd, offset)`
+            "mmap" if args.contains("PROT_EXEC") => {
+                let fd = args.rsplit(", ").nth(1).unwrap_or("");
+                if memory.iter().any(|m| m == fd) {
+                    out.push(Did::Mapped);
+                } else if entry.as_deref() == Some(fd) {
+                    out.push(Did::MappedEntry);
+                }
+            }
+            // `write(1, "before\n", 7)`
+            "write" if first == "1" => {
+                let text = args
+                    .split_once('"')
+                    .and_then(|(_, text)| text.rsplit_once('"'))
+                    .map_or("", |(text, _)| text);
+                out.push(Did::Said(text.replace("\\n", "\n")));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Where the parts of an entry lie in its file.
+struct Layout {
+    /// The code's first byte: after the header and the rows.
+    code_at: u64,
+    /// The first byte of the tables part: after the code.
+    tables_at: u64,
+    /// The first resume point of the tables' first body.
+    resumes_at: u64,
+    /// The file's length.
+    len: u64,
+    /// Each body's place: its first byte, and its length.
+    bodies: Vec<(u64, u64)>,
+}
+
+impl Layout {
+    /// The layout of the sandbox's one entry, read from its file as it
+    /// was installed.
+    fn of(s: &Sandbox) -> Layout {
+        let entry = s.entries().pop().expect("the entry");
+        let bytes = fs::read(entry).expect("read the entry");
+        let (parsed, tables) = native::cache::Entry::parse(&bytes).expect("an entry");
+        let code_at = native::cache::HEADER_LEN + parsed.rows.len() * native::cache::ROW_LEN;
+        let resumes: usize = tables.bodies.iter().map(|b| b.resumes.len()).sum();
+        // The resume table ends the tables, before the footer and the
+        // four bytes that pad an odd count of resume points.
+        let resumes_at = bytes.len()
+            - native::format::FOOTER_LEN
+            - (resumes % 2) * native::format::RESUME_LEN
+            - resumes * native::format::RESUME_LEN;
+        let code_at = code_at as u64;
+        Layout {
+            code_at,
+            tables_at: code_at + u64::from(tables.code_len),
+            resumes_at: resumes_at as u64,
+            len: bytes.len() as u64,
+            bodies: parsed
+                .rows
+                .iter()
+                .map(|row| (code_at + u64::from(row.offset), u64::from(row.len)))
+                .collect(),
+        }
+    }
+
+    /// The two reads of the head: the header with the rows, from the
+    /// file's first byte to the code's; and the tables part, from the
+    /// code's end to the file's.
+    fn head(&self) -> Vec<Did> {
+        vec![
+            Did::Read {
+                at: 0,
+                len: self.code_at,
+            },
+            Did::Read {
+                at: self.tables_at,
+                len: self.len - self.tables_at,
+            },
+        ]
+    }
+
+    /// The read of body `index`: its own bytes, and no other.
+    fn body(&self, index: usize) -> Did {
+        let (at, len) = self.bodies[index];
+        Did::Read { at, len }
+    }
+
+    /// Body `index` loaded: read, put in a memory file, and mapped.
+    fn loaded(&self, index: usize) -> [Did; 3] {
+        [self.body(index), Did::MemoryFile, Did::Mapped]
+    }
+
+    /// `what` read no byte of the code, made no memory file and mapped
+    /// nothing to be run.
+    fn touches_no_code(&self, what: &Did) -> bool {
+        match what {
+            Did::Read { at, len } => at + len <= self.code_at || *at >= self.tables_at,
+            Did::Said(_) => true,
+            Did::MemoryFile | Did::Mapped | Did::MappedEntry => false,
+        }
+    }
+}
+
+/// A body's code is read, checked, put in a memory file and mapped when
+/// a frame of its function first comes on top, and not before. A script
+/// with three functions that have bodies says `before` and then calls
+/// one: the run reads the entry's head where it finds the entry (two
+/// reads, no byte of code), then the script says `before`, and only
+/// then is that one body read (its own bytes, in one read), one memory
+/// file made and one mapping. The other two bodies are never read.
+///
+/// Without `strace` the trace is not read: what the run prints and its
+/// line (three bodies, one entered) are held all the same.
 #[test]
-fn the_code_is_loaded_at_the_first_frame_and_under_cig_validate_at_the_attach() {
+fn a_run_reads_no_body_before_its_functions_first_frame() {
+    if skipped() {
+        return;
+    }
+    let one_entered = ["attached=3 loaded=yes entered=1 steps=0 refused=0"];
+    let s = Sandbox::warmed(CALLS_ONE, THREE);
+    let out = s.cig(&["run", "s.cig"]);
+    assert_eq!(text(&out.stdout), "before\n42\n", "{}", text(&out.stderr));
+    assert_eq!(s.take_lines(), one_entered, "one function of three ran");
+
+    // With a body for the top level too, that body is entered at the
+    // run's first frame; the function the run never calls has a body
+    // and it is not entered.
+    let two_entered = ["attached=3 loaded=yes entered=2 steps=0 refused=0"];
+    let top = Sandbox::warmed(UNCALLED, &[0, 1, 2]);
+    let out = top.cig(&["run", "s.cig"]);
+    assert_eq!(text(&out.stdout), "42\n", "{}", text(&out.stderr));
+    assert_eq!(
+        top.take_lines(),
+        two_entered,
+        "a plain run enters the bodies of the functions it runs"
+    );
+
+    if !can_trace() {
+        return;
+    }
+    let at = Layout::of(&s);
+    let mut want = at.head();
+    want.push(said("before"));
+    want.extend(at.loaded(1));
+    want.push(said("42"));
+    assert_eq!(
+        did(&traced_as(&s, LAZY, &[])),
+        want,
+        "the head where the entry is found, and the one body after `before`"
+    );
+    assert_eq!(s.take_lines(), one_entered, "the traced run");
+
+    // The top level's body is loaded at the run's first frame, before
+    // the script does anything, and the called function's at its own.
+    let at = Layout::of(&top);
+    let mut want = at.head();
+    want.extend(at.loaded(0));
+    want.extend(at.loaded(2));
+    want.push(said("42"));
+    assert_eq!(
+        did(&traced_as(&top, LAZY, &[])),
+        want,
+        "a body for the top level"
+    );
+    assert_eq!(top.take_lines(), two_entered, "the traced run");
+}
+
+/// A function the run never enters costs no read of its body: the same
+/// three functions with bodies and a script that calls none of them.
+/// The entry is read twice, for its head, and neither read touches a
+/// byte between the code's first and the tables' first; no memory file
+/// is made and nothing is mapped to be run.
+///
+/// Without `strace` the trace is not read: what the run prints and its
+/// line (three bodies, none entered, none refused) are held all the
+/// same.
+#[test]
+fn a_function_never_entered_costs_no_read_of_its_body() {
+    if skipped() {
+        return;
+    }
+    let none_entered = ["attached=3 loaded=yes entered=0 steps=0 refused=0"];
+    let s = Sandbox::warmed(CALLS_NONE, THREE);
+    let out = s.cig(&["run", "s.cig"]);
+    assert_eq!(text(&out.stdout), "before\n42\n", "{}", text(&out.stderr));
+    assert_eq!(s.take_lines(), none_entered, "no function of three ran");
+
+    if !can_trace() {
+        return;
+    }
+    let at = Layout::of(&s);
+    let got = did(&traced_as(&s, LAZY, &[]));
+    assert!(
+        got.iter().all(|what| at.touches_no_code(what)),
+        "a body was read, or code was made ready, for a function never entered: {got:#?}"
+    );
+    let mut want = at.head();
+    want.extend([said("before"), said("42")]);
+    assert_eq!(got, want, "the head's two reads and nothing more");
+    assert_eq!(s.take_lines(), none_entered, "the traced run");
+}
+
+/// One byte of one body changed in the tin: that function runs its
+/// bytecode and the others their native code. What the run prints, how
+/// it ends, the files it wrote, its record and its journal are those of
+/// the run with no entry, and its line says two bodies entered and one
+/// refused.
+///
+/// With `strace`: the damaged body is read once, at its function's
+/// first frame, and nothing is made of it, not at that frame and not at
+/// the function's next; the bodies on either side are loaded as they
+/// would be.
+#[test]
+fn a_damaged_body_is_one_function_on_its_bytecode() {
+    if skipped() {
+        return;
+    }
+    let plain = Sandbox::with(CALLS_EACH);
+    plain.keep();
+    let want = plain.seen(&["run", "s.cig"], &[]);
+    assert_eq!(want.code, Some(0), "{}", want.stderr);
+    assert_eq!(want.stdout, EACH_SAYS);
+
+    let warm = Sandbox::warmed(CALLS_EACH, THREE);
+    let entry = warm.entries().pop().expect("the entry");
+    let at = Layout::of(&warm);
+    // The first byte of the second body's code.
+    let mut bytes = fs::read(&entry).expect("read the entry");
+    bytes[at.bodies[1].0 as usize] ^= 0x01;
+    fs::write(&entry, &bytes).expect("write the entry");
+
+    let one_refused = ["attached=3 loaded=yes entered=2 steps=0 refused=1"];
+    let got = warm.seen(&["run", "s.cig"], &[]);
+    assert_eq!(got, want, "the run with a damaged body");
+    assert_eq!(warm.take_lines(), one_refused, "two bodies of three");
+    assert_eq!(
+        fs::read(&entry).expect("read the entry"),
+        bytes,
+        "the run left the entry as it found it"
+    );
+
+    if !can_trace() {
+        return;
+    }
+    let mut want = at.head();
+    want.push(said("before"));
+    want.extend(at.loaded(0));
+    want.push(said("2"));
+    // `two`, the first time: its body is read and does not pass.
+    want.push(at.body(1));
+    want.push(said("42"));
+    want.extend(at.loaded(2));
+    want.push(said("42"));
+    // `two`, the second time: nothing is read.
+    want.push(said("8"));
+    assert_eq!(
+        did(&traced_as(&warm, LAZY, &[])),
+        want,
+        "the damaged body is read once and nothing is made of it"
+    );
+    assert_eq!(warm.take_lines(), one_refused, "the traced run");
+}
+
+/// One byte of a row changed, and in a second entry one byte of the
+/// tables part: the head does not pass, so the run is a miss before any
+/// code is read. The bytes are ones only the header's MAC holds: the
+/// first byte of the second row's own MAC, and the first resume point
+/// of the first body. The script calls every function that has a body,
+/// and still no read of the entry touches its code, no memory file is
+/// made and nothing is mapped to be run.
+///
+/// Without `strace` the trace is not read: what the run prints and its
+/// line (nothing attached) are held all the same.
+#[test]
+fn a_damaged_row_or_tables_part_is_a_miss_before_any_code_is_read() {
+    if skipped() {
+        return;
+    }
+    let trace = can_trace();
+    let second_row_mac = (native::cache::HEADER_LEN + native::cache::ROW_LEN + 16) as u64;
+    for what in ["a row", "the tables part"] {
+        let s = Sandbox::warmed(CALLS_EACH, THREE);
+        let entry = s.entries().pop().expect("the entry");
+        let at = Layout::of(&s);
+        let place = match what {
+            "a row" => second_row_mac,
+            _ => at.resumes_at,
+        };
+        assert!(
+            place < at.code_at || place >= at.tables_at,
+            "{what}: byte {place} is code"
+        );
+        let mut bytes = fs::read(&entry).expect("read the entry");
+        bytes[place as usize] ^= 0x01;
+        fs::write(&entry, &bytes).expect("write the entry");
+
+        let out = s.cig(&["run", "s.cig"]);
+        assert_eq!(text(&out.stdout), EACH_SAYS, "{}", text(&out.stderr));
+        assert_eq!(s.take_lines(), [MISS], "{what} changed: the line");
+
+        if !trace {
+            continue;
+        }
+        let got = did(&traced_as(&s, LAZY, &[]));
+        assert!(
+            got.iter().all(|did| at.touches_no_code(did)),
+            "{what} changed, and code was read or made ready: {got:#?}"
+        );
+        let says: String = got
+            .iter()
+            .filter_map(|did| match did {
+                Did::Said(line) => Some(line.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(says, EACH_SAYS, "{what} changed: the traced run");
+        assert_eq!(s.take_lines(), [MISS], "{what} changed: the traced run");
+    }
+}
+
+/// `CIG_VALIDATE=1` loads every body where the entry is found, before
+/// the script does anything: with three functions that have bodies and
+/// a script that calls none, each body is read, put in a memory file
+/// and mapped before the script's first write, and nothing after it.
+///
+/// Without `strace` the trace is not read: what the run prints and its
+/// line (three bodies, three entered) are held all the same, for that
+/// script and for one with a body for the top level.
+#[test]
+fn cig_validate_loads_every_body_at_the_attach() {
+    if skipped() {
+        return;
+    }
+    let validate = [(program::VALIDATE_ENV, "1")];
+    let all_entered = ["attached=3 loaded=yes entered=3 steps=0 refused=0"];
+    let s = Sandbox::warmed(CALLS_NONE, THREE);
+    let out = s.cig_env(&["run", "s.cig"], &validate);
+    assert_eq!(text(&out.stdout), "before\n42\n", "{}", text(&out.stderr));
+    assert_eq!(s.take_lines(), all_entered, "every body is held");
+
+    let top = Sandbox::warmed(UNCALLED, &[0, 1, 2]);
+    let out = top.cig_env(&["run", "s.cig"], &validate);
+    assert_eq!(text(&out.stdout), "42\n", "{}", text(&out.stderr));
+    assert_eq!(
+        top.take_lines(),
+        all_entered,
+        "CIG_VALIDATE=1 holds every body before the run"
+    );
+
+    if !can_trace() {
+        return;
+    }
+    let at = Layout::of(&s);
+    let got = did(&traced_as(&s, LAZY, &validate));
+    let first = got
+        .iter()
+        .position(|did| matches!(did, Did::Said(_)))
+        .expect("the script said something");
+    let (attach, run) = got.split_at(first);
+    assert_eq!(
+        run,
+        [said("before"), said("42")],
+        "nothing is loaded once the script runs"
+    );
+    let mut want = at.head();
+    for index in 0..3 {
+        want.extend(at.loaded(index));
+    }
+    assert_eq!(attach, want, "every body, before the script's first write");
+    assert_eq!(s.take_lines(), all_entered, "the traced run");
+}
+
+/// A run that stops before its first instruction: the entry was found
+/// and offered, and its code never asked for. The line says so.
+#[test]
+fn a_run_that_never_began_asks_for_no_code() {
     if skipped() {
         return;
     }
     let s = Sandbox::warmed(UNCALLED, &[0, 1, 2]);
-
-    let out = s.cig(&["run", "s.cig"]);
-    assert_eq!(text(&out.stdout), "42\n", "{}", text(&out.stderr));
-    let lines = s.take_lines();
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert_eq!(
-        fields(&lines[0]),
-        (3, true, 2, 0),
-        "a plain run enters the bodies of the functions it runs: {}",
-        lines[0]
-    );
-
-    let out = s.cig_env(&["run", "s.cig"], &[(program::VALIDATE_ENV, "1")]);
-    assert_eq!(text(&out.stdout), "42\n", "{}", text(&out.stderr));
-    let lines = s.take_lines();
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert_eq!(
-        fields(&lines[0]),
-        (3, true, 3, 0),
-        "CIG_VALIDATE=1 holds every body before the run: {}",
-        lines[0]
-    );
-
-    // A run that stops before its first instruction: the entry was
-    // found and offered, and its code never asked for.
     let out = s.cig_env(&["run", "s.cig"], &[("CIG_MAX_STEPS", "many")]);
     assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
     assert_eq!(
         s.take_lines(),
-        ["attached=3 loaded=no entered=0 steps=0"],
+        ["attached=3 loaded=no entered=0 steps=0 refused=0"],
         "a run that never began"
     );
 }
