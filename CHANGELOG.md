@@ -5,6 +5,72 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A warmed script gets its typed entries** (#279). `cig cherry warm`
+  now keeps a script's typed functions as well as its loops: functions
+  compiled whole for a row of argument types, which the VM calls with
+  their arguments unboxed and which call one another directly. It is
+  the code that makes a program like `fib` fast when compiled, and a
+  warmed script had none of it.
+  - **`fib` warmed executes 0.071 of its cold run's instructions**
+    (13.4 million for 189.5 million), and 1.007 of its compiled program's on
+    the same runtime. A turn of a bytecode loop that calls a typed
+    function goes from 5,620 instructions to 2,776.
+  - **The hand-off.** `warm` sends the script's text to `cig-cherry
+    entries` (otmof-ops/cig-compile#128), which lowers it as `cig run`
+    does and answers with the section a compiled program would carry.
+    `warm` takes it only when its footer names the module cig itself
+    keeps for the script, and holds every typed entry to a function of
+    that module with its count of parameters, and every site to a place
+    in the script's text. A compiler that does not know the question, a
+    script it does not take, or an answer for another module falls back
+    to the loops of the kept module, as before; `--verbose` says which.
+    A defect of the compiler is `E2382`, and so is an answer to the
+    fallback's question that holds typed entries.
+  - **In the tin.** Typed entries call one another, so their code is
+    one unit: the start of the section's code, with a row of its own,
+    its extent and its MAC. The format's number does not change: an
+    entry made before this stays good, and a cig from before meets an
+    entry with a unit as a miss.
+  - **In a run.** The unit is read, checked against its MAC, sealed
+    and mapped the first time a call finds a typed entry for the types
+    of its arguments, and not before; that test comes before the call
+    is counted. A unit that does not pass is not used: its functions
+    run their bytecode, the loops keep their native code, and the run
+    says nothing.
+  - **A warmed script runs on a compile of the VM of its own,** and the
+    two a compiled program runs on gained nothing a compiled program
+    executes: for a turn inside native code, through a typed entry,
+    through a body's entry, in bytecode, and on a call that finds no
+    typed entry, the VM's functions execute the same instructions as
+    before, function for function (single-step traces at 10 and 11
+    turns). On its own machine a warmed script also enters a
+    function's native code in line: 220 instructions where it
+    took 233.
+  - **A warmed run holds no descriptor of its entry.** It kept the
+    entry's file open for the run's life, one descriptor more than the
+    same run with no entry: at a limit of five descriptors a run
+    succeeded unwarmed and failed warmed. An entry's file is now opened
+    for each read and closed, and what is read is held to the MAC of
+    the row the run checked at its start. An entry replaced or swept
+    while a script runs no longer serves the functions not yet entered:
+    they run their bytecode.
+  - **Limits.** A script whose entry holds typed entries and no body
+    runs the rest of its bytecode on the warmed machine, which is
+    heavier for bytecode than the plain one it ran on before: a turn of
+    a loop that calls a function with no typed entry is 3,577
+    instructions where it was 3,269 (#315). A typed function called
+    from inside a builtin's callback runs its bytecode (a loop entered
+    from one runs natively, as before). `warm` lowers the script a
+    second time, in the compiler.
+  - **Held by** the cache's and the loader's tests with an entry made
+    by hand for both machines (one that returns, one that leaves at a
+    site); tests that run a child `cig` under `strace` and under a
+    descriptor limit; two independent reviews, one of them with
+    mutants; and cig-compile's differential suite run against this
+    change with every script warmed: 4,381 rows, none different,
+    192 scripts warmed, 190 loaded, 75 ran native steps in
+    a loop, 143 ran a typed entry.
+
 - **A warmed script loads a function's native code when that function
   is first entered** (#279). Until now a run that found an entry read,
   checked, sealed and mapped all of it at its first frame. A run now
