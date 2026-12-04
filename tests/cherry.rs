@@ -8,14 +8,19 @@
 //! and a `PATH` that holds no `cig-cherry`. The compiler is a stand-in: a
 //! shell script at `$CIGSCRIPT_HOME/bin/cig-cherry`, the second place `cig`
 //! looks, which answers `--versions` with this build's own constants and,
-//! for `bodies`, swallows the module and prints a file the test wrote. So
-//! no test needs the real compiler, and none of them changes this
+//! for `bodies`, swallows the module and prints a file the test wrote. For
+//! `entries` it does what the test says: a stand-in that is not told
+//! answers it with status 2, as a compiler from before the command does.
+//! So no test needs the real compiler, and none of them changes this
 //! process's environment.
 //!
 //! The section a stand-in gives back for a script that warms is
 //! `cig_native::fixture::stopping_section`: bodies that each stop where
 //! they are entered, which is a correct body for any function, for the
-//! hash of the module the test lowered itself as `cig run` lowers it.
+//! hash of the module the test lowered itself as `cig run` lowers it. For
+//! `entries` it is `cig_native::fixture::entry_section`: typed entries
+//! that return their one argument, in a unit before those bodies. No test
+//! here runs a script whose entry in the tin holds a typed entry.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -292,13 +297,20 @@ mod with_a_stand_in {
 
     /// Put a stand-in compiler where `cig` looks second: it logs each
     /// start, runs `versions` (shell) for `--versions` and `bodies`
-    /// (shell) for `bodies`.
+    /// (shell) for `bodies`. It is a compiler from before `entries`: it
+    /// answers that command, as any it does not know, with status 2.
     fn stand_in(sb: &Sandbox, versions: &str, bodies: &str) {
+        stand_in_with(sb, versions, "exit 2", bodies);
+    }
+
+    /// [`stand_in`], for a compiler that has `entries`: it runs `entries`
+    /// (shell) for that command.
+    fn stand_in_with(sb: &Sandbox, versions: &str, entries: &str, bodies: &str) {
         let bin = sb.home().join("bin");
         fs::create_dir_all(&bin).expect("the home's bin folder");
         let exe = bin.join("cig-cherry");
         let script = format!(
-            "#!/bin/sh\necho \"$*\" >> '{log}'\ncase \"$1\" in\n--versions)\n{versions}\n;;\nbodies)\n{bodies}\n;;\n*) exit 2 ;;\nesac\n",
+            "#!/bin/sh\necho \"$*\" >> '{log}'\ncase \"$1\" in\n--versions)\n{versions}\n;;\nentries)\n{entries}\n;;\nbodies)\n{bodies}\n;;\n*) exit 2 ;;\nesac\n",
             log = sb.path().join("started").display(),
         );
         // Written beside and renamed in, so the file `cig` starts is never
@@ -391,11 +403,13 @@ mod with_a_stand_in {
         );
         assert_eq!(text(&out.stderr), "", "the report is for --verbose");
         // The compiler was asked what it was built for, then for the
+        // typed entries, which this one does not have, then for the
         // bodies, by the command line the two repositories share.
         assert_eq!(
             started(&sb),
             [
                 "--versions".to_string(),
+                format!("entries --arch {} --report", machine()),
                 format!("bodies --arch {} --report", machine())
             ]
         );
@@ -449,7 +463,10 @@ mod with_a_stand_in {
         let again = sb.cig(&["cherry", "warm", "s.cig", "--verbose"]);
         assert_eq!(again.status.code(), Some(0), "{}", text(&again.stderr));
         assert_eq!(text(&again.stdout), text(&out.stdout));
-        assert_eq!(text(&again.stderr), "fn1 sum: 1 loop\ntotal: 1 function\n");
+        assert_eq!(
+            text(&again.stderr),
+            "this cig-cherry has no typed entries: kept its loops alone\nfn1 sum: 1 loop\ntotal: 1 function\n"
+        );
         assert_eq!(entries(&sb).len(), 1);
     }
 
@@ -668,7 +685,7 @@ mod with_a_stand_in {
                 started_at.elapsed() < std::time::Duration::from_secs(30),
                 "{what}: warm waited on it"
             );
-            assert_eq!(started(&sb).len(), 2, "{what}: asked once for each");
+            assert_eq!(started(&sb).len(), 3, "{what}: asked once for each");
         }
         // The one that never answered was killed and reaped: the system
         // has no such process.
@@ -877,5 +894,728 @@ mod with_a_stand_in {
             );
         }
         assert_eq!(started(&sb), Vec::<String>::new());
+    }
+
+    /// The top level, `same`, which a typed entry can stand for, and
+    /// `sum` with a loop in it. Its text is not ASCII alone, and its last
+    /// line has no end.
+    const TYPED: &str = "# naïve ☕\npull same(x) {\n  snuff x\n}\npull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale same(41) + sum(10)";
+
+    /// What a compiler with `entries` would give for the module `hash`
+    /// names: a typed entry for each function of `typed` and a stopping
+    /// body for each function of `bodies`.
+    fn entry_section(hash: [u8; 32], typed: &[u32], bodies: &[u32]) -> Vec<u8> {
+        cig_native::fixture::entry_section(host(), hash, typed, 0, bodies)
+            .expect("a loader here")
+            .to_bytes()
+            .expect("a section")
+    }
+
+    /// The shell of a compiler that keeps what it was handed on standard
+    /// input in the file `<name>.in`, prints `section`, and reports one
+    /// line on standard error, `<name> report`.
+    fn answer_keeping(sb: &Sandbox, name: &str, section: &[u8]) -> String {
+        let file = sb.path().join(format!("{name}.bin"));
+        fs::write(&file, section).expect("writes");
+        format!(
+            "cat > '{}'\ncat '{}'\necho '{name} report' >&2",
+            handed(sb, name).display(),
+            file.display()
+        )
+    }
+
+    /// Where [`answer_keeping`]'s compiler keeps what it was handed.
+    fn handed(sb: &Sandbox, name: &str) -> PathBuf {
+        sb.path().join(format!("{name}.in"))
+    }
+
+    /// The one entry in the tin, read as its format has it: the entry
+    /// and its section's tables.
+    fn kept(sb: &Sandbox) -> (cig_native::cache::Entry, cig_native::Tables) {
+        let files = entries(sb);
+        assert_eq!(files.len(), 1, "one entry a module: {files:?}");
+        let bytes = fs::read(&files[0]).expect("the entry");
+        cig_native::cache::Entry::parse(&bytes).expect("an entry")
+    }
+
+    /// Whether the entry's first row is the entries' unit.
+    fn has_a_unit(entry: &cig_native::cache::Entry) -> bool {
+        entry
+            .rows
+            .first()
+            .is_some_and(|row| row.func == cig_native::cache::UNIT)
+    }
+
+    /// The two commands a compiler is asked after `--versions`, as its
+    /// log has them.
+    fn asked(command: &str) -> String {
+        format!("{command} --arch {} --report", machine())
+    }
+
+    #[test]
+    fn warm_asks_for_entries_first_and_installs_them() {
+        let sb = Sandbox::new();
+        sb.write("s.cig", TYPED);
+        let (_, hash) = module_of(TYPED);
+        let section = entry_section(hash, &[1], &[2]);
+        let code_len = cig_native::Tables::parse(&section)
+            .expect("parses")
+            .code_len;
+        // The compiler also keeps the environment it was started with.
+        let seen = sb.path().join("env");
+        stand_in_with(
+            &sb,
+            &print(&ours()),
+            &format!(
+                "env > '{}'\n{}",
+                seen.display(),
+                answer_keeping(&sb, "entries", &section)
+            ),
+            &answer_keeping(&sb, "bodies", &stopping(TYPED)),
+        );
+        let out = sb.cig(&["cherry", "warm", "s.cig"]);
+        // What it was asked, first: what it was built for, then the
+        // typed entries, with the script's text on standard input, byte
+        // for byte. It was not asked for the bodies, and never handed
+        // the module.
+        assert_eq!(
+            started(&sb),
+            ["--versions".to_string(), asked("entries")],
+            "{}",
+            text(&out.stderr)
+        );
+        assert_eq!(
+            fs::read(handed(&sb, "entries")).expect("it was handed something"),
+            TYPED.as_bytes(),
+            "the script's text, as it is in its file"
+        );
+        assert!(!handed(&sb, "bodies").exists(), "the module was sent");
+        for line in fs::read_to_string(&seen).expect("it ran").lines() {
+            assert!(
+                !line.starts_with("HOME=") && !line.starts_with("CIG"),
+                "the compiler was handed {line}"
+            );
+        }
+        // And what came of it: the section is installed, unit and body.
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(
+            text(&out.stdout),
+            format!("warmed s.cig: 2 functions, {code_len} bytes of native code\n")
+        );
+        assert_eq!(text(&out.stderr), "", "the report is for --verbose");
+        let (entry, tables) = kept(&sb);
+        assert!(has_a_unit(&entry), "the entry in the tin has a unit");
+        assert_eq!(entry.header.module, hash);
+        assert_eq!(entry.rows.len(), 2, "the unit's row and one body's");
+        assert_eq!(
+            entry.section, section,
+            "the section as the compiler gave it"
+        );
+        assert_eq!((tables.entries.len(), tables.bodies.len()), (1, 1));
+        // Nothing of the script ran to get there.
+        assert_eq!(runs(&sb), Vec::<PathBuf>::new());
+        // With --verbose: what the compiler reported for `entries`, and
+        // no line about a fallback, because there was none.
+        let again = sb.cig(&["cherry", "warm", "--verbose", "s.cig"]);
+        assert_eq!(again.status.code(), Some(0), "{}", text(&again.stderr));
+        assert_eq!(text(&again.stdout), text(&out.stdout));
+        assert_eq!(text(&again.stderr), "entries report\n");
+        assert!(!handed(&sb, "bodies").exists(), "the module was sent");
+    }
+
+    #[test]
+    fn warm_falls_back_to_bodies_when_the_compiler_has_no_entries() {
+        let sb = Sandbox::new();
+        sb.write("s.cig", TYPED);
+        let (module, hash) = module_of(TYPED);
+        let section = stopping(TYPED);
+        let code_len = cig_native::Tables::parse(&section)
+            .expect("parses")
+            .code_len;
+        // A compiler from before: it does not know the command, says so,
+        // and reads nothing of what it is handed.
+        stand_in_with(
+            &sb,
+            &print(&ours()),
+            "echo 'cig-cherry: unknown command `entries`' >&2\nexit 2",
+            &answer_keeping(&sb, "bodies", &section),
+        );
+        let out = sb.cig(&["cherry", "warm", "s.cig"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(
+            text(&out.stdout),
+            format!("warmed s.cig: 3 functions, {code_len} bytes of native code\n")
+        );
+        assert_eq!(text(&out.stderr), "", "a fallback is not an error");
+        // Asked for the entries, then for the bodies, with the module
+        // that is kept for the script.
+        assert_eq!(
+            started(&sb),
+            ["--versions".to_string(), asked("entries"), asked("bodies")]
+        );
+        assert_eq!(
+            fs::read(handed(&sb, "bodies")).expect("it was handed something"),
+            module,
+            "the kept module"
+        );
+        let (entry, tables) = kept(&sb);
+        assert!(!has_a_unit(&entry), "bodies alone");
+        assert_eq!(entry.header.module, hash);
+        assert_eq!((tables.entries.len(), tables.bodies.len()), (0, 3));
+        // With --verbose it is said, before what the compiler reported
+        // for the bodies; the line on standard output is the same.
+        let again = sb.cig(&["cherry", "warm", "--verbose", "s.cig"]);
+        assert_eq!(again.status.code(), Some(0), "{}", text(&again.stderr));
+        assert_eq!(text(&again.stdout), text(&out.stdout));
+        assert_eq!(
+            text(&again.stderr),
+            "this cig-cherry has no typed entries: kept its loops alone\nbodies report\n"
+        );
+        // The same compiler with no loop to give either: nothing to warm,
+        // and with --verbose the fallback is said all the same. Without
+        // it a script whose typed entries were not kept, and that has no
+        // planned loop, could not be told from one with nothing at all.
+        let _ = fs::remove_file(sb.path().join("started"));
+        stand_in_with(
+            &sb,
+            &print(&ours()),
+            "echo 'cig-cherry: unknown command `entries`' >&2\nexit 2",
+            "cat > /dev/null",
+        );
+        let none = sb.cig(&["cherry", "warm", "--verbose", "s.cig"]);
+        assert_eq!(none.status.code(), Some(0), "{}", text(&none.stderr));
+        assert_eq!(
+            text(&none.stdout),
+            "nothing to warm in s.cig: the plan gives none of its loops native code\n"
+        );
+        assert_eq!(
+            text(&none.stderr),
+            "this cig-cherry has no typed entries: kept its loops alone\n"
+        );
+        let quiet = sb.cig(&["cherry", "warm", "s.cig"]);
+        assert_eq!(text(&quiet.stderr), "", "a fallback is not an error");
+    }
+
+    #[test]
+    fn warm_falls_back_when_the_compiler_lowered_another_module() {
+        let sb = Sandbox::new();
+        sb.write("s.cig", TYPED);
+        let (module, hash) = module_of(TYPED);
+        // A whole section, with nothing wrong with it but the module its
+        // footer names.
+        let another = entry_section([7; 32], &[1], &[2]);
+        let section = stopping(TYPED);
+        let code_len = cig_native::Tables::parse(&section)
+            .expect("parses")
+            .code_len;
+        stand_in_with(
+            &sb,
+            &print(&ours()),
+            &answer_keeping(&sb, "entries", &another),
+            &answer_keeping(&sb, "bodies", &section),
+        );
+        let out = sb.cig(&["cherry", "warm", "s.cig"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(
+            text(&out.stdout),
+            format!("warmed s.cig: 3 functions, {code_len} bytes of native code\n")
+        );
+        assert_eq!(text(&out.stderr), "", "a fallback is not an error");
+        assert_eq!(
+            started(&sb),
+            ["--versions".to_string(), asked("entries"), asked("bodies")]
+        );
+        assert_eq!(
+            fs::read(handed(&sb, "bodies")).expect("it was handed something"),
+            module,
+            "the kept module"
+        );
+        // What is in the tin is the answer to `bodies`, for the kept
+        // module: no unit, no typed entry, and no byte of the other
+        // module's section.
+        let (entry, tables) = kept(&sb);
+        assert!(!has_a_unit(&entry), "the other module's code is installed");
+        assert_eq!(entry.header.module, hash);
+        assert_eq!(tables.module, hash);
+        assert_eq!(entry.section, section);
+        assert_eq!((tables.entries.len(), tables.bodies.len()), (0, 3));
+        let again = sb.cig(&["cherry", "warm", "--verbose", "s.cig"]);
+        assert_eq!(again.status.code(), Some(0), "{}", text(&again.stderr));
+        assert_eq!(text(&again.stdout), text(&out.stdout));
+        assert_eq!(
+            text(&again.stderr),
+            "cig-cherry lowered s.cig to another module: kept its loops alone\nbodies report\n"
+        );
+    }
+
+    #[test]
+    fn warm_falls_back_when_the_compiler_does_not_take_the_script() {
+        let sb = Sandbox::new();
+        sb.write("s.cig", TYPED);
+        let section = stopping(TYPED);
+        // Status 3: the compiler did not accept the text. What it wrote
+        // last says why, and holds a terminal's escape.
+        stand_in_with(
+            &sb,
+            &print(&ours()),
+            "echo 'cig-cherry: reading' >&2\nprintf 'cig-cherry: the lowering \\033[2Jdeclines it\\n' >&2\nexit 3",
+            &answer_keeping(&sb, "bodies", &section),
+        );
+        let out = sb.cig(&["cherry", "warm", "s.cig"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert!(
+            text(&out.stdout).starts_with("warmed s.cig: 3 functions, "),
+            "{}",
+            text(&out.stdout)
+        );
+        assert_eq!(text(&out.stderr), "", "a fallback is not an error");
+        assert_eq!(
+            started(&sb),
+            ["--versions".to_string(), asked("entries"), asked("bodies")]
+        );
+        assert!(!has_a_unit(&kept(&sb).0), "bodies alone");
+        // With --verbose: the compiler's last line, with nothing of it
+        // that a terminal would obey, then the report for the bodies.
+        let again = sb.cig(&["cherry", "warm", "--verbose", "s.cig"]);
+        assert_eq!(again.status.code(), Some(0), "{}", text(&again.stderr));
+        assert_eq!(
+            text(&again.stderr),
+            "cig-cherry: the lowering [2Jdeclines it\nbodies report\n"
+        );
+        // A compiler that says nothing: the line says what happened.
+        stand_in_with(
+            &sb,
+            &print(&ours()),
+            "exit 3",
+            &answer_keeping(&sb, "bodies", &section),
+        );
+        let quiet = sb.cig(&["cherry", "warm", "--verbose", "s.cig"]);
+        assert_eq!(quiet.status.code(), Some(0), "{}", text(&quiet.stderr));
+        assert_eq!(
+            text(&quiet.stderr),
+            "cig-cherry did not accept s.cig for typed entries (exit status 3)\nbodies report\n"
+        );
+    }
+
+    #[test]
+    fn warm_asks_bodies_when_entries_gives_nothing() {
+        let sb = Sandbox::new();
+        sb.write("s.cig", TYPED);
+        let (module, _) = module_of(TYPED);
+        let section = stopping(TYPED);
+        // No typed entry and no body from `entries`, and bodies from
+        // `bodies`: installed.
+        stand_in_with(
+            &sb,
+            &print(&ours()),
+            "cat > /dev/null\necho 'entries report' >&2",
+            &answer_keeping(&sb, "bodies", &section),
+        );
+        let out = sb.cig(&["cherry", "warm", "--verbose", "s.cig"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert!(
+            text(&out.stdout).starts_with("warmed s.cig: 3 functions, "),
+            "{}",
+            text(&out.stdout)
+        );
+        // Nothing is said of it, with --verbose either: the report is the
+        // one for what was kept.
+        assert_eq!(text(&out.stderr), "bodies report\n");
+        assert_eq!(
+            started(&sb),
+            ["--versions".to_string(), asked("entries"), asked("bodies")]
+        );
+        assert_eq!(
+            fs::read(handed(&sb, "bodies")).expect("it was handed something"),
+            module,
+            "the kept module"
+        );
+        assert!(!has_a_unit(&kept(&sb).0), "bodies alone");
+        // Nothing from either: nothing to warm, and the earlier entry
+        // goes.
+        let _ = fs::remove_file(sb.path().join("started"));
+        stand_in_with(&sb, &print(&ours()), "cat > /dev/null", "cat > /dev/null");
+        let out = sb.cig(&["cherry", "warm", "s.cig"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(
+            text(&out.stdout),
+            "nothing to warm in s.cig: the plan gives none of its loops native code\n"
+        );
+        assert_eq!(text(&out.stderr), "");
+        assert_eq!(
+            started(&sb),
+            ["--versions".to_string(), asked("entries"), asked("bodies")]
+        );
+        assert_eq!(
+            entries(&sb),
+            Vec::<PathBuf>::new(),
+            "the earlier entry is gone"
+        );
+    }
+
+    #[test]
+    fn warm_fails_when_the_generator_fails_on_entries() {
+        let sb = Sandbox::new();
+        sb.write("s.cig", TYPED);
+        let (_, hash) = module_of(TYPED);
+        let whole = entry_section(hash, &[1], &[2]);
+        let half = sb.path().join("half.bin");
+        fs::write(&half, &whole[..whole.len() / 2]).expect("writes");
+        let top = sb.path().join("top.bin");
+        fs::write(&top, entry_section(hash, &[0], &[2])).expect("writes");
+        let pid = sb.path().join("pid");
+        // A compiler whose `bodies` would give a section that warms: it
+        // is never asked.
+        let bodies = answer_keeping(&sb, "bodies", &stopping(TYPED));
+        let cases: [(&str, String, &str); 8] = [
+            (
+                "its generator fails",
+                "cat > /dev/null\necho 'fn1 entry int' >&2\necho 'cranelift: no such block' >&2\nexit 4".to_string(),
+                "its generator failed on the script (exit status 4): cranelift: no such block",
+            ),
+            (
+                "it is ended by a signal",
+                "kill -9 $$".to_string(),
+                "it was ended by signal 9",
+            ),
+            (
+                "it ends with a status that is none of its own",
+                "cat > /dev/null\nexit 5".to_string(),
+                "it ended with exit status 5",
+            ),
+            (
+                "it prints half a section",
+                format!("cat > /dev/null\ncat '{}'", half.display()),
+                "what it answered is no section: ",
+            ),
+            (
+                "it gives the top level a typed entry",
+                format!("cat > /dev/null\ncat '{}'", top.display()),
+                "entry 0 is for the top level, which nothing calls",
+            ),
+            (
+                "it writes more than an entry holds",
+                "cat > /dev/null\nhead -c 70000000 /dev/zero".to_string(),
+                "it answered with more than 64 MiB, which no entry holds",
+            ),
+            (
+                "it says it does not know the command, after it wrote more than an entry holds",
+                "head -c 70000000 /dev/zero\nexit 2".to_string(),
+                "it answered with more than 64 MiB, which no entry holds",
+            ),
+            (
+                "it never answers",
+                format!("echo $$ > '{}'\nexec sleep 600", pid.display()),
+                "it did not answer in 400 milliseconds and was stopped",
+            ),
+        ];
+        for (what, entries, rest) in &cases {
+            let phrase = &format!(
+                "{} failed on s.cig: asked for the typed entries, {rest}",
+                exe(&sb)
+            );
+            let _ = fs::remove_file(sb.path().join("started"));
+            stand_in_with(&sb, &print(&ours()), entries, &bodies);
+            let started_at = std::time::Instant::now();
+            let out = sb.cig_with(
+                &["cherry", "warm", "s.cig"],
+                &[("CIG_INTERNAL_CHERRY_LIMIT_MS", "400")],
+            );
+            assert_failed(&sb, &out, "E2382", phrase, what);
+            assert!(
+                text(&out.stderr)
+                    .contains("nothing of its answer is kept, and s.cig runs as it did before"),
+                "{what}: {}",
+                text(&out.stderr)
+            );
+            assert!(
+                started_at.elapsed() < std::time::Duration::from_secs(30),
+                "{what}: warm waited on it"
+            );
+            // A defect is not hidden by the fallback: the bodies were
+            // never asked for.
+            assert_eq!(
+                started(&sb),
+                ["--versions".to_string(), asked("entries")],
+                "{what}"
+            );
+            assert!(!handed(&sb, "bodies").exists(), "{what}");
+        }
+        let pid = fs::read_to_string(&pid).expect("the last one started");
+        assert!(
+            !Path::new("/proc").join(pid.trim()).exists(),
+            "the compiler was left running"
+        );
+        // What the compiler wrote is shown whole with --verbose.
+        stand_in_with(&sb, &print(&ours()), &cases[0].1, &bodies);
+        let out = sb.cig(&["cherry", "warm", "--verbose", "s.cig"]);
+        assert!(
+            text(&out.stderr).starts_with("fn1 entry int\ncranelift: no such block\n"),
+            "{}",
+            text(&out.stderr)
+        );
+        let phrase = format!(
+            "{} failed on s.cig: asked for the typed entries, {}",
+            exe(&sb),
+            cases[0].2
+        );
+        assert_failed(&sb, &out, "E2382", &phrase, "verbose");
+    }
+
+    #[test]
+    fn warms_line_counts_functions_with_a_body_or_an_entry() {
+        let sb = Sandbox::new();
+        sb.write("s.cig", TYPED);
+        let (_, hash) = module_of(TYPED);
+        let bodies = answer_keeping(&sb, "bodies", &stopping(TYPED));
+        // (typed entries, bodies, the functions that have either)
+        for (typed, with_body, functions) in [
+            // A typed entry for `same` and a body for `sum`.
+            (&[1][..], &[2][..], "2 functions"),
+            // `sum` has both: it is one function.
+            (&[1, 2][..], &[2][..], "2 functions"),
+            (&[2][..], &[2][..], "1 function"),
+            // Typed entries and no body.
+            (&[1, 2][..], &[][..], "2 functions"),
+        ] {
+            let section = entry_section(hash, typed, with_body);
+            let code_len = cig_native::Tables::parse(&section)
+                .expect("parses")
+                .code_len;
+            stand_in_with(
+                &sb,
+                &print(&ours()),
+                &answer_keeping(&sb, "entries", &section),
+                &bodies,
+            );
+            let out = sb.cig(&["cherry", "warm", "s.cig"]);
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+            assert_eq!(
+                text(&out.stdout),
+                format!("warmed s.cig: {functions}, {code_len} bytes of native code\n"),
+                "typed entries for {typed:?}, bodies for {with_body:?}"
+            );
+            assert!(has_a_unit(&kept(&sb).0));
+        }
+    }
+
+    /// A site's place: `(start, end, line, column)`.
+    type Place = (u32, u32, u32, u32);
+
+    /// [`entry_section`] with `sites` for its sites: places native code
+    /// could leave from, each shown as where a step budget ran out.
+    fn sited_section(hash: [u8; 32], typed: &[u32], bodies: &[u32], sites: &[Place]) -> Vec<u8> {
+        let mut section = cig_native::fixture::entry_section(host(), hash, typed, 0, bodies)
+            .expect("a loader here");
+        section.sites = sites
+            .iter()
+            .map(|&(start, end, line, col)| cig_native::Site {
+                start,
+                end,
+                line,
+                col,
+                kind: cig_native::Exit::Budget,
+                op: 0,
+                left: cig_native::Ty::Null,
+                right: cig_native::Ty::Null,
+                in_loop: false,
+            })
+            .collect();
+        section.to_bytes().expect("a section")
+    }
+
+    /// The fallback asks for the bodies of the kept module, and takes
+    /// bodies and nothing else: an answer to `bodies` that holds a typed
+    /// entry or a site is the compiler's defect, whichever way `warm`
+    /// came to ask, and not a second fallback.
+    #[test]
+    fn warm_fails_when_the_answer_to_bodies_holds_a_typed_entry_or_a_site() {
+        let sb = Sandbox::new();
+        sb.write("s.cig", TYPED);
+        let (_, hash) = module_of(TYPED);
+        // Whole sections for the kept module, each of which `entries`
+        // could have answered with.
+        let one = entry_section(hash, &[1], &[2]);
+        let two = entry_section(hash, &[1, 2], &[0, 2]);
+        let site = sited_section(hash, &[], &[0, 1, 2], &[(30, 37, 3, 3)]);
+        let another = entry_section([7; 32], &[1], &[2]);
+        // Each way `warm` comes to ask for the bodies.
+        let fallbacks: [(&str, String); 4] = [
+            ("a compiler with no `entries`", "exit 2".to_string()),
+            (
+                "a compiler that does not take the text",
+                "echo 'cig-cherry: declined' >&2\nexit 3".to_string(),
+            ),
+            (
+                "a compiler with nothing to give for the text",
+                "cat > /dev/null".to_string(),
+            ),
+            (
+                "a compiler that lowered another module",
+                answer_keeping(&sb, "entries", &another),
+            ),
+        ];
+        let answers: [(&str, &[u8], &str); 3] = [
+            (
+                "a typed entry",
+                &one,
+                "its section holds 1 typed entry, and it was asked for the bodies alone",
+            ),
+            (
+                "two typed entries",
+                &two,
+                "its section holds 2 typed entries, and it was asked for the bodies alone",
+            ),
+            (
+                "a site and no typed entry",
+                &site,
+                "its section holds 1 site, and it was asked for the bodies alone",
+            ),
+        ];
+        for (how, entries) in &fallbacks {
+            for (held, section, rest) in &answers {
+                let what = &format!("{how}, and an answer to `bodies` with {held}");
+                let _ = fs::remove_file(sb.path().join("started"));
+                stand_in_with(
+                    &sb,
+                    &print(&ours()),
+                    entries,
+                    &answer_keeping(&sb, "bodies", section),
+                );
+                let out = sb.cig(&["cherry", "warm", "--verbose", "s.cig"]);
+                let phrase = &format!("{} failed on s.cig: {rest}", exe(&sb));
+                assert_failed(&sb, &out, "E2382", phrase, what);
+                assert!(
+                    text(&out.stderr)
+                        .contains("nothing of its answer is kept, and s.cig runs as it did before"),
+                    "{what}: {}",
+                    text(&out.stderr)
+                );
+                // Nothing was kept, so nothing says its loops were.
+                assert!(
+                    !text(&out.stderr).contains("kept its loops alone"),
+                    "{what}: {}",
+                    text(&out.stderr)
+                );
+                // Asked once for each, and not again.
+                assert_eq!(
+                    started(&sb),
+                    ["--versions".to_string(), asked("entries"), asked("bodies")],
+                    "{what}"
+                );
+            }
+        }
+    }
+
+    /// A site is where native code leaves, and its span is where an
+    /// error is shown. An answer to `entries` has each site held to the
+    /// text the compiler was handed: it ends inside the text, on a line
+    /// the text has, at a column on that line or one past its end.
+    #[test]
+    fn warm_fails_when_a_site_is_no_place_in_the_script() {
+        let sb = Sandbox::new();
+        sb.write("s.cig", TYPED);
+        let (_, hash) = module_of(TYPED);
+        let len = TYPED.len() as u32;
+        let lines = TYPED.split('\n').count() as u32;
+        assert_eq!(lines, 12);
+        // The first line is 9 characters in 12 bytes; the third is
+        // `  snuff x`, and its `snuff x` is bytes 30 to 37; the last is
+        // 25 characters and ends the text.
+        assert_eq!(TYPED.lines().next().map(str::len), Some(12));
+        assert_eq!(TYPED.get(30..37), Some("snuff x"));
+        let bodies = answer_keeping(&sb, "bodies", &stopping(TYPED));
+        // (start, end, line, column), then what is said of it.
+        let cases: [(&str, Place, String); 6] = [
+            (
+                "a site moved past the text's end",
+                (len, len + 1, lines, 26),
+                format!(
+                    "site 1 ends at byte {}, and the script has {len} bytes",
+                    len + 1
+                ),
+            ),
+            (
+                "a site far past the text's end",
+                (4_000_000_000, 4_000_000_000, 3, 3),
+                format!("site 1 ends at byte 4000000000, and the script has {len} bytes"),
+            ),
+            (
+                "a column of four thousand million",
+                (30, 37, 3, 4_000_000_000),
+                "site 1 is at column 4000000000 of line 3, which has 9 characters".to_string(),
+            ),
+            (
+                "a column two past its line's end",
+                (30, 37, 3, 11),
+                "site 1 is at column 11 of line 3, which has 9 characters".to_string(),
+            ),
+            (
+                "a column counted in bytes on a line of longer characters",
+                (0, 1, 1, 13),
+                "site 1 is at column 13 of line 1, which has 9 characters".to_string(),
+            ),
+            (
+                "a line after the last",
+                (30, 37, lines + 1, 1),
+                format!(
+                    "site 1 is on line {}, and the script has {lines} lines",
+                    lines + 1
+                ),
+            ),
+        ];
+        for (what, wild, rest) in &cases {
+            // A site at a real place first: the one refused is named.
+            let section = sited_section(hash, &[1], &[2], &[(30, 37, 3, 3), *wild]);
+            let _ = fs::remove_file(sb.path().join("started"));
+            stand_in_with(
+                &sb,
+                &print(&ours()),
+                &answer_keeping(&sb, "entries", &section),
+                &bodies,
+            );
+            let out = sb.cig(&["cherry", "warm", "s.cig"]);
+            let phrase = &format!(
+                "{} failed on s.cig: asked for the typed entries, {rest}",
+                exe(&sb)
+            );
+            assert_failed(&sb, &out, "E2382", phrase, what);
+            // A defect, not a fallback: the bodies were never asked for.
+            assert_eq!(
+                started(&sb),
+                ["--versions".to_string(), asked("entries")],
+                "{what}"
+            );
+        }
+        // Places in the text are taken: the start of `snuff`; the place
+        // one past a line's last character, counted in characters; the
+        // last line's end, which is the text's; a place with no line and
+        // no column; and a span that counts its bytes from the start of
+        // a `${...}` it lies in while its line and column are the
+        // file's, so that they are not those of its first byte.
+        let places = [
+            (30, 37, 3, 3),
+            (11, 12, 1, 10),
+            (len, len, lines, 26),
+            (0, 0, 0, 0),
+            (2, 7, lines, 8),
+        ];
+        let section = sited_section(hash, &[1], &[2], &places);
+        stand_in_with(
+            &sb,
+            &print(&ours()),
+            &answer_keeping(&sb, "entries", &section),
+            &bodies,
+        );
+        let out = sb.cig(&["cherry", "warm", "s.cig"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert!(
+            text(&out.stdout).starts_with("warmed s.cig: 2 functions, "),
+            "{}",
+            text(&out.stdout)
+        );
+        let (entry, tables) = kept(&sb);
+        assert!(has_a_unit(&entry));
+        assert_eq!(tables.sites.len(), places.len());
     }
 }

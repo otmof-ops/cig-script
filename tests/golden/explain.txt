@@ -3794,7 +3794,7 @@ E2382 the compiler failed on this script  (runtime, cherry family, since 1.26.0)
 
   kind of no: not one of the four  (a mistake in the text, in the arithmetic, or in CigScript; syntax, type or logic error; an internal error)
 
-  `cig cherry warm` handed the script's bytecode module to the compiler, `cig-cherry`, and got no native code it could keep. The compiler ended with a failure or by a signal; or did not answer within 60 seconds and was stopped; or wrote more than 64 MiB, or output that did not end when it did; or answered with a section `cig` does not take whole (for another module or another machine, holding more than the plan's bodies, or not a section at all); or with a section that reads and does not load, because a body of it cannot be entered where it says. The message names the executable that was started. Nothing of its answer is kept, and the script runs as it did before: on the VM, with the native code of an earlier `cig cherry warm` where that is still in the tin. A run never raises this.
+  `cig cherry warm` asked the compiler, `cig-cherry`, for the script's native code and got none it could keep. It asks for the script's typed entries first, handing over the script's text; where that gives nothing to keep it asks for the bodies of the planned loops, handing over the script's bytecode module. A compiler that does not know the first question, does not take the text, lowered it to another module than the one cig keeps, or has nothing to give for it is no failure: the script keeps its loops alone, and `--verbose` says why. This is a failure of either question: the compiler ended with a failure or by a signal; or did not answer within 60 seconds and was stopped; or wrote more than 64 MiB, or output that did not end when it did; or answered with a section `cig` does not take whole (for another machine, with a typed entry or a body for a function the script's module does not have, asked for the bodies and answering for another module, or not a section at all); or with a section that reads and does not load, because a body of it cannot be entered where it says. The message names the executable that was started, and says `asked for the typed entries` when it was the first question that failed; the bodies are not asked for then. Nothing of its answer is kept, and the script runs as it did before: on the VM, with the native code of an earlier `cig cherry warm` where that is still in the tin. A run never raises this.
 
   what to type next: cig cherry warm --verbose <script> shows all the compiler said: report that with the script (ciginstaller bug cig); cig run <script> runs it on the VM meanwhile
 
@@ -3802,10 +3802,13 @@ E2382 the compiler failed on this script  (runtime, cherry family, since 1.26.0)
   1. a defect in the compiler: its generator failed on this module (exit status 4), or it crashed
      probe: none; a suggestion, not a finding
      remedy: report it with the script and the output of cig cherry warm --verbose <script>
-  2. the compiler did not accept the module (exit status 3), or answered for another, or with a section that does not load: the cig-cherry that was started differs from this cig in a way its versions do not show
+  2. the compiler failed on this script's typed entries (the message says `asked for the typed entries`): its generator failed on the script's text (exit status 4), it crashed, or it answered with typed entries cig does not take for the script's module
+     probe: none; a suggestion, not a finding
+     remedy: report it with the script and the output of cig cherry warm --verbose <script>; this cig cherry warm kept nothing, the script's loops included, and cig run <script> runs it as it did before
+  3. the compiler did not accept the module (exit status 3), or answered for another, or, asked for the loops alone, answered with typed entries or sites, or with a section that does not load: the cig-cherry that was started differs from this cig in a way its versions do not show
      probe: none; a suggestion, not a finding
      remedy: the message names the one that was started: cig looks on PATH first, then in the bin folder of the cig home (CIGSCRIPT_HOME/bin, then ~/.cigscript/bin); install the cig-cherry built for this cig over it
-  3. the module took more than 60 seconds to compile: a loaded machine, or a very large script
+  4. the module took more than 60 seconds to compile: a loaded machine, or a very large script
      probe: none; a suggestion, not a finding
      remedy: cig cherry warm <script> again when the machine is idle
 

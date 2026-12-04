@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
-//! `cig cherry`: native code for a script's planned loops, kept in the
-//! tin. `warm` is the one command: [`crate::cherry::warm`] does the work
+//! `cig cherry`: native code for a script's typed entries and planned
+//! loops, kept in the tin. `warm` is the one command: [`crate::cherry::warm`] does the work
 //! and prints nothing, and what a user reads and what `cig` exits with
 //! is decided here.
 //!
@@ -15,6 +15,12 @@
 //! | there is no compiler | | two lines | 127 |
 //! | a code of the `cherry` family | | the diagnostic | 1 |
 //! | the tin or the disk | | one line | 1 |
+//!
+//! With `--verbose`, standard error also has what the compiler reported
+//! and, where `warm` asked for the script's typed entries and kept its
+//! loops alone, one line that says why, before the report. Without it
+//! that says nothing: it is not a failure, and the `warmed` line counts
+//! what was kept.
 
 use super::{exit, run, Ctx};
 use crate::cherry::{Stopped, Warmed};
@@ -27,7 +33,7 @@ pub enum CherryCommand {
     Warm {
         /// The script to warm.
         file: PathBuf,
-        /// Also print what the compiler reported (a line a function, then a total), on standard error.
+        /// Also print, on standard error, what the compiler reported (a line a function, then a total) and, where the script's typed entries were not kept, why.
         #[arg(long)]
         verbose: bool,
     },
@@ -47,7 +53,8 @@ fn counted(n: u64, one: &str) -> String {
     }
 }
 
-/// The line for an installed entry.
+/// The line for an installed entry: `functions` is the functions with a
+/// body or a typed entry.
 fn warmed_line(script: &str, functions: usize, bytes: u64) -> String {
     format!(
         "warmed {script}: {}, {} of native code",
@@ -71,16 +78,32 @@ fn warm(ctx: &Ctx, file: &Path, verbose: bool) -> i32 {
             functions,
             bytes,
             report,
+            loops_alone,
             ..
         }) => {
             if verbose {
+                // Why the typed entries were not kept, before the report
+                // of what was.
+                if let Some(why) = loops_alone {
+                    eprintln!("{why}");
+                }
                 say_report(&report);
             }
             outln!("{}", warmed_line(&name, functions, bytes));
             exit::OK
         }
-        Ok(Warmed::Nothing { why, report }) => {
+        Ok(Warmed::Nothing {
+            why,
+            report,
+            loops_alone,
+        }) => {
             if verbose {
+                // Why the typed entries were not kept, before the report,
+                // as for an install: a fallback that ended with nothing is
+                // still a fallback.
+                if let Some(why) = loops_alone {
+                    eprintln!("{why}");
+                }
                 say_report(&report);
             }
             outln!("nothing to warm in {name}: {why}");

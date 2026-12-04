@@ -49,11 +49,14 @@ What the code holds, checked against it:
    interface and the machine. Any reader that holds the module can
    compute it.
 2. **The entry** is a header (its own magic, a format number, the
-   machine, the versions the code depends on, the counts), one row a
-   body with the body's extent and its own MAC, then a section in the
-   format compiled programs carry, holding bodies only. A body has no
-   relocation and calls the runtime only through the context it is
-   handed, so one body's bytes stand alone
+   machine, the versions the code depends on, the counts), one row an
+   extent of code with that extent and its own MAC, then a section in
+   the format compiled programs carry, holding the script's typed
+   entries, when it has any, and its bodies. The typed entries call one
+   another, so their code is one unit: it is the start of the section's
+   code and has one row, the first. A body has no relocation and calls
+   the runtime only through the context it is handed, so one body's
+   bytes stand alone, and each has a row of its own
    (`crates/cig-native/src/cache.rs`).
 3. **An entry is used only where the header's versions are the reader's
    own:** cig's, the lowering's version and level, the bytecode format's,
@@ -102,9 +105,12 @@ What the code holds, checked against it:
    every row when the run starts, and a row's MAC covers the entry's
    name, the function, the body's place and its bytes. So nothing read
    later is used unless it is the body this entry was signed with,
-   whatever has happened to the file since. The run keeps its handle, so
-   an entry replaced or swept while a script runs does not reach that
-   run.
+   whatever has happened to the file since. The run keeps no handle:
+   it held one at first, and so held one descriptor more than the same
+   run with no entry, which at a descriptor limit made a run succeed
+   unwarmed and fail warmed. The entry's file is opened for each read
+   and closed. An entry replaced or swept while a script runs no longer
+   serves the functions not yet entered, which run their bytecode.
 
    A body that does not pass, or that the system will not map, is not
    used: that function runs its bytecode, the others keep their native
@@ -123,6 +129,30 @@ What the code holds, checked against it:
    Each body a run enters is a mapping of its own, so an entry holds at
    most 16,384 rows: a quarter of the mappings a process may hold where
    Linux's limit was never raised.
+
+   The entries' unit is loaded the same way and as late: the first
+   time a call finds a typed entry for the types of its arguments, and
+   before that call is counted. A unit that does not pass is not used,
+   and the functions it served run their bytecode.
+
+   A warmed script runs on a compile of the VM of its own, so that what
+   it needs at a call and at an entry into a body is in no function a
+   compiled program runs. Only that machine asks for the typed rows, and
+   they are in no structure the other machines are handed: a call cannot
+   commit to an entry whose code is not there. A typed function called
+   from inside a builtin's callback runs its bytecode, since a callback
+   runs on the machines a compiled program uses.
+
+   That machine is shaped like the one a compiled program with bodies
+   runs on, and a script whose entry holds typed entries and no body ran
+   on the plain machine before. On it the rest of such a script's
+   bytecode is heavier: counted, a turn of a bytecode loop that calls a
+   function with no typed entry by the general path is 3,577
+   instructions where it was 3,269, and the loop's own instructions run
+   out of line (1,310 a turn where the plain machine takes 1,102). A
+   second machine for such scripts, shaped like the plain one, is the
+   remedy; it was shown to leave the other machines' code as it is, and
+   is not built yet (#315).
 
    A compiled program is not changed by this: it loads its section
    whole from its own file, and the VM's functions execute for it no
@@ -147,6 +177,10 @@ What the code holds, checked against it:
   same run with no entry are held equal in everything they print, write
   and record, and cig-compile's differential suite holds a warmed run to
   the tree-walker, with a floor of runs that loaded and ran native code.
+- **A typed entry runs a function whole,** with no frame of the VM: it
+  counts its own steps and depth and leaves at a site for anything it
+  cannot do, and the VM raises there what the tree-walker raises. This
+  is the code a compiled program runs, entered from the kept module.
 - **The bytecode** (rule 7) is not touched.
 - **No page is ever writable and executable,** at once or in turn
   (rule 8): the memory file is sealed before it is mapped.
@@ -170,6 +204,26 @@ What the code holds, checked against it:
   were four fifths.
 - A warmed script's entry into a body: 19 instructions more than
   when the entry was loaded whole. A turn inside a body: nothing.
+- Counted on the merged load, against the entry loaded whole:
+  - **The start of a run that enters none of an entry's 30 bodies:**
+    64,402 instructions with small bodies and 65,093 with large, where
+    loading whole cost 2,056,071 and 9,676,328. The code's size does
+    not show. A byte of rows and tables costs about 17 instructions,
+    most of it the MAC.
+  - **A body's first frame:** 31,469 instructions for a body of 3,168
+    bytes, 72,143 for 8,420, 277,742 for 59,864 and 377,806 for
+    86,728, and eight system calls. The MAC is 9.3 instructions a byte
+    for the small body and 4.35 from 60 KiB up; the loader's
+    comparison is 0.35 a byte, where it was 0.75.
+  - **A run that enters all 30 bodies:** 43,376 instructions fewer
+    with small bodies, 725,348 fewer with large.
+  - **The 13 warmed compute programs:** each within 1.001 of its count
+    before, or lighter. The heaviest is `nbody` at 1.0005, which
+    enters a body 20,003 times; the other twelve enter one to three
+    times.
+  - **A compiled program,** whole run on this runtime: `loop` 28,688
+    instructions fewer and `nbody` 156,071 fewer, most of it the
+    comparison at its start.
 - Disk: one file a warmed module.
 - Any edit of a script makes a new module and so discards its entry:
   correct, and coarse.
@@ -198,6 +252,15 @@ builds made by the pinned compiler, 15 runs a side beside a control:
   entry of this cache does not hold.
 
 ## Weighed and not taken
+
+- **A new format number for entries with typed code.** The row that
+  holds the unit is a row like any other, an entry without one keeps its
+  bytes, and a cig from before meets an entry with one as a miss.
+- **The test for the unit inside the function that runs an entry,** or
+  a cell in front of the typed rows. Either is an instruction or two on
+  a compiled program's call. Counted on the change before this one: new
+  code in the other arm of a `match` in a hot function moved the arm a
+  compiled program runs, with its source untouched.
 
 - **One file a function:** a failed `open` at every function's first
   call.
@@ -243,6 +306,9 @@ builds made by the pinned compiler, 15 runs a side beside a control:
       differential suite, run warmed, with its floors (4,189 rows, none
       different; 125 scripts warmed, all loaded, 105 ran native steps).
 - [ ] The memory file is measured at `vm.memfd_noexec` 1 and 2.
+- [x] A warmed script runs its typed entries: cig-compile's suite run
+      against the change, with every script warmed (4,381 rows,
+      none different; 143 scripts ran a typed entry).
 - [x] A body is loaded at its function's first frame: a function never
       entered costs no read of its code (held by a test under `strace`),
       and a damaged body leaves its function alone on the bytecode.

@@ -3,7 +3,8 @@
 
 //! The native cache: a script's native code kept under the tin, one entry
 //! for each bytecode module, so that `cig cherry warm` compiles a script's
-//! planned loops once and every later `cig run` loads them (#279).
+//! typed entries and its planned loops once and every later `cig run`
+//! loads them (#279).
 //!
 //! It sits beside the module cache ([`super::modcache`]) and works in its
 //! manner. The entry's layout is [`cig_native::cache`]'s; what is here is
@@ -19,10 +20,12 @@
 //! **Trust.** A byte of an entry is used only when it verifies under this
 //! machine's native key, a file of its own in the keys directory: never
 //! the tin's master key and never the module key. Each body's code
-//! is under its own MAC, with the entry's name and the body's place; the
-//! header, every row and the section's tables are under the header's. Both
-//! are keyed BLAKE3. `cig` computes them at [`install`]; the compiler holds
-//! no key.
+//! is under its own MAC, with the entry's name and the body's place. The
+//! typed entries call one another, so their code is one unit, the start of
+//! the section's code, under one MAC of the same kind: the first row's.
+//! The header, every row and the section's tables (the entry table and the
+//! sites among them) are under the header's. All are keyed BLAKE3. `cig`
+//! computes them at [`install`]; the compiler holds no key.
 //!
 //! **The order of checks.** [`find`] compares plain values and computes no
 //! hash but the name: the magic and the format, the versions against this
@@ -31,11 +34,23 @@
 //! code, holds the file to that header and the rows to their extents, and
 //! then checks the header's MAC. Only tables that passed are parsed and
 //! held to what this cig runs from the tin. It reads no byte of code.
-//! [`Head::body`] reads one body's code through the same handle and checks
-//! it against the MAC in its row, as the head holds it in memory: a body
-//! is read, and passes or fails, alone. Those two are the only ways an
-//! entry is read: nothing reads one whole but this file's own tests,
-//! which join the two and hold the result to what was installed.
+//! [`Head::body`] reads one body's code and checks it against the MAC in
+//! its row, as the head holds it in memory: a body is read, and passes or
+//! fails, alone. [`Head::unit`] reads the entries' unit the same way,
+//! against the unit's row. Those three are the only ways an entry is
+//! read: nothing reads one whole but this file's own tests, which join
+//! them and hold the result to what was installed.
+//!
+//! **A head holds no descriptor.** [`Found::head`] closes the file before
+//! it returns, and a head keeps the path the file was opened by. A body or
+//! the unit is read by opening that path again as [`find`] opened it,
+//! reading its bytes and closing it. So a run with an entry holds no
+//! descriptor a run without one does not hold, and a script at its limit
+//! of open files runs the same with an entry as without. What makes the
+//! bytes read then this entry's is the MAC in the row the head holds,
+//! whatever the path leads to by that time: an entry that was replaced
+//! by another, removed or cut short gives no body, and its function runs
+//! its bytecode.
 //!
 //! **A refusal is a miss, and says nothing.** An entry that is missing,
 //! cut short, longer than its header says, not a plain file, for another
@@ -134,7 +149,8 @@ pub fn this_cig() -> Versions {
     }
 }
 
-/// The MAC of one body: the entry's name, the body's place, its code.
+/// The MAC of one row, a body's or the unit's: the entry's name, the
+/// extent's place, its code.
 fn row_mac(
     key: &[u8; 32],
     name: &[u8; 32],
@@ -162,10 +178,11 @@ fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }
 
-/// An entry that is there: its file, open, and its header as read (not yet
-/// trusted).
+/// An entry that is there: its file, open, the path it was opened by, and
+/// its header as read (not yet trusted).
 pub struct Found {
     file: fs::File,
+    path: PathBuf,
     header: Header,
     /// The file's first [`HEADER_LEN`] bytes as [`find`] read them: the
     /// header's MAC is checked over these, and [`Found::head`] takes no
@@ -212,7 +229,12 @@ fn find_as(module: &[u8; 32], raised: bool) -> Option<Found> {
     if file.metadata().ok()?.len() != entry_len(&header) {
         return None;
     }
-    Some(Found { file, header, head })
+    Some(Found {
+        file,
+        path,
+        header,
+        head,
+    })
 }
 
 /// How long the file of an entry with this header is. `Header::parse` held
@@ -243,19 +265,24 @@ fn read_at(file: &fs::File, buf: &mut [u8], at: u64) -> io::Result<()> {
 
 /// An entry's head, read and checked with no byte of its code: the header
 /// [`find`] compared, every row, and the section's tables, all of which
-/// passed the header's MAC under this machine's native key; with the open
-/// handle on the entry's file and the key, for the bodies.
+/// passed the header's MAC under this machine's native key; with the path
+/// of the entry's file and the key, for the unit and the bodies.
 ///
 /// Only [`Found::head`] makes one: its fields are private and it has no
 /// other constructor. It is not `Clone`, and it has no `Debug`: it holds
 /// the key. Holding a `Head` is therefore the proof that its rows and its
-/// tables were checked, and a body is checked against the row held here
-/// ([`Head::body`]), never against anything read from the file later.
+/// tables were checked, and a body or the unit is checked against the row
+/// held here ([`Head::body`], [`Head::unit`]), never against anything read
+/// from the file later.
+///
+/// It holds no descriptor: the file it was read from is closed before the
+/// head is given out, and opened again, by its path, for each read.
 pub struct Head {
-    /// The handle [`find`] opened. It stays open as long as the head
-    /// lives, so every body comes from the file the head was read from,
-    /// whatever has taken that file's name since.
-    file: fs::File,
+    /// The path [`find`] opened the entry's file by. A body and the unit
+    /// are read from whatever plain file lies there when they are asked
+    /// for, and only bytes that pass the MAC of a row held here are
+    /// given out.
+    path: PathBuf,
     /// The native key, read once.
     key: [u8; 32],
     /// The entry's name, from the header.
@@ -263,14 +290,20 @@ pub struct Head {
     /// Where the section starts in the file: after the header and the
     /// rows.
     code_at: u64,
-    /// A row a body, in the order of the tables' bodies.
+    /// The file's rows, which are the tables' extents
+    /// ([`cache::extents`]): the row of the entries' unit first, exactly
+    /// when the tables hold an entry, and then a row a body, in the order
+    /// of the tables' bodies.
     rows: Vec<Row>,
     /// The section's own tables.
     tables: Tables,
 }
 
 impl Found {
-    /// How many bodies the header says; trusted for nothing.
+    /// How many rows the header says: a row a body, and one more when
+    /// the entry holds the entries' unit. Trusted for nothing, and not
+    /// the count of bodies where there is a unit: that is
+    /// [`Head::bodies`], of tables that passed.
     pub fn bodies(&self) -> usize {
         self.header.rows as usize
     }
@@ -282,9 +315,15 @@ impl Found {
     /// header as `find` read it, the rows and the part of the section
     /// that is not code; and then that the tables are ones this cig runs
     /// from the tin (they parse, they are for this machine and for the
-    /// header's module, they have no entry and no site, their rule is
-    /// [`Rule::Loops`], and the rows are their bodies' extents). `None`
-    /// on any failure, with nothing said.
+    /// header's module, their rule is [`Rule::Loops`], and the rows are
+    /// their extents as [`cache::extents`] gives them: the entries' unit
+    /// first when the tables hold an entry, every entry inside it, then a
+    /// row a body). `None` on any failure, with nothing said.
+    ///
+    /// What the tables' entries are entries of is not held here: that
+    /// every one is for a function of the module, with that function's
+    /// parameter count, is `cig cherry warm`'s to check before it
+    /// installs and the load's to check against the module it runs.
     ///
     /// No byte of code is read. The header and the rows are one read
     /// from the file's first byte and the tables part is another, from
@@ -292,19 +331,29 @@ impl Found {
     ///
     /// Moves the file's time forward when it is a day old, as the module
     /// cache does, so the sweep can tell an entry in use.
+    ///
+    /// The file is closed before this returns, whatever it returns: the
+    /// head keeps the path, and no descriptor.
     pub fn head(self) -> Option<Head> {
-        let (head, _, meta) = self.checked()?;
-        modcache::touch_if_old(&head.file, &meta);
+        let (head, _, meta, file) = self.checked()?;
+        modcache::touch_if_old(&file, &meta);
         Some(head)
     }
 
-    /// What [`Found::head`] checks, and beside the head two things: the
-    /// file's times as they were before any read, for the mark; and the
+    /// What [`Found::head`] checks, and beside the head three things: the
     /// buffer the tables were parsed from, which is the section's bytes
     /// with its code left as zeros and a tables part that passed the
-    /// header's MAC. The tests' whole read fills the bodies into it.
-    fn checked(self) -> Option<(Head, Vec<u8>, fs::Metadata)> {
-        let Found { file, header, head } = self;
+    /// header's MAC (the tests' whole read fills the bodies into it);
+    /// the file's times as they were before any read, for the mark; and
+    /// the open file, for the mark too, which the caller closes. On a
+    /// failure the file is closed here.
+    fn checked(self) -> Option<(Head, Vec<u8>, fs::Metadata, fs::File)> {
+        let Found {
+            file,
+            path,
+            header,
+            head,
+        } = self;
         // The file is as long as its header says, now as when it was
         // found: one that has grown since is not this entry.
         let meta = file.metadata().ok()?;
@@ -362,12 +411,13 @@ impl Found {
 
         // The rows and the tables part are now what one `install` wrote
         // under this header. What is left is that the tables are ones
-        // this cig runs from the tin, and that row `i` is body `i`.
+        // this cig runs from the tin, and that the rows are the tables'
+        // extents: when the tables hold an entry the first row is the
+        // unit's, from the code's first byte to the first body, and row
+        // `i + 1` is body `i`; when they hold none, row `i` is body `i`.
         let tables = Tables::parse(&section).ok()?;
         if tables.arch != header.arch
             || tables.module != header.module
-            || !tables.entries.is_empty()
-            || !tables.sites.is_empty()
             || tables.rule != Rule::Loops
             || tables.code_len != code_len
             || !cache::extents(&tables)
@@ -378,14 +428,14 @@ impl Found {
             return None;
         }
         let head = Head {
-            file,
+            path,
             key,
             name: header.name,
             code_at,
             rows,
             tables,
         };
-        Some((head, section, meta))
+        Some((head, section, meta, file))
     }
 }
 
@@ -400,27 +450,107 @@ impl Head {
         self.tables.bodies.len()
     }
 
-    /// Body `index`, by its place in [`Head::tables`]' bodies, which is
-    /// its row's: its bytes read through the handle, from where its row
-    /// says and as many as its row says, and checked against its row's
-    /// MAC (the entry's name, the row's function, offset and length, the
-    /// bytes). The row is the one this head holds, which passed the
-    /// header's MAC when the head was made: nothing read now says what
-    /// the bytes have to be. `None` for no such body, a read that comes
-    /// short, or bytes that do not pass.
+    /// How many typed entries the tables hold.
+    pub fn entries(&self) -> usize {
+        self.tables.entries.len()
+    }
+
+    /// How many of the head's rows lie before the bodies': the unit's
+    /// one, when the tables hold an entry, and none when they do not.
+    /// The head was made only of rows that are its tables' extents.
+    fn rows_before_bodies(&self) -> usize {
+        usize::from(!self.tables.entries.is_empty())
+    }
+
+    /// The bytes of one row's extent: the file at the head's path opened
+    /// as [`find`] opened it (a link is refused, what is not a plain file
+    /// is refused and never waited on), read from where the row says and
+    /// as many bytes as it says, in one positioned read, and closed; then
+    /// the bytes checked against the row's MAC (the entry's name, the
+    /// row's function, offset and length, the bytes). `None` when there
+    /// is no such file to open or no descriptor to open it with, for a
+    /// read that comes short, and for bytes that do not pass. `row` is
+    /// one this head holds.
     ///
-    /// What is read is that body's extent and nothing beside it, so a
-    /// body passes or fails alone.
-    pub fn body(&self, index: usize) -> Option<CheckedBody> {
-        let row = self.rows.get(index)?;
-        let said = self.tables.bodies.get(index)?;
+    /// Nothing is asked of the file but those bytes: not its length, its
+    /// header or its rows. Whether it is the file the head was read from
+    /// does not matter and is not looked into; whether the bytes are the
+    /// ones this entry was signed with at this place is what the MAC
+    /// says, and the row it is in has been in memory since the head was
+    /// made.
+    fn extent(&self, row: &Row) -> Option<Vec<u8>> {
         // At most the code's length, which the head held to the section's.
         let mut code = vec![0u8; row.len as usize];
-        read_at(&self.file, &mut code, self.code_at + u64::from(row.offset)).ok()?;
+        {
+            let file = modcache::open_plain(&self.path).ok()?;
+            read_at(&file, &mut code, self.code_at + u64::from(row.offset)).ok()?;
+            // Closed here, before the MAC and before anything is made of
+            // the bytes: no descriptor outlives the read.
+        }
         let place = (row.func, row.offset, row.len);
         if row_mac(&self.key, &self.name, place, &code) != blake3::Hash::from_bytes(row.mac) {
             return None;
         }
+        Some(code)
+    }
+
+    /// The entries' unit: its bytes read from the entry's file, opened
+    /// for this read and closed after it, at the code's first byte, as
+    /// many as the unit's row says, in one positioned read, and checked
+    /// against the unit's row's MAC. The
+    /// row is the one this head holds, which passed the header's MAC
+    /// when the head was made: nothing read now says what the bytes have
+    /// to be. `None` when the entry has no unit (its tables hold no
+    /// entry), when its file is gone or cannot be opened, on a read that
+    /// comes short, or when the bytes do not pass.
+    ///
+    /// What is read is the unit's extent and nothing beside it: no body's
+    /// bytes are read, and the unit passes or fails whatever they are.
+    pub fn unit(&self) -> Option<CheckedUnit> {
+        if self.rows_before_bodies() == 0 {
+            return None;
+        }
+        // The first row is the unit's: it starts the code.
+        let row = self.rows.first()?;
+        let code = self.extent(row)?;
+        Some(CheckedUnit {
+            code,
+            tables: Tables {
+                arch: self.tables.arch,
+                module: self.tables.module,
+                code_len: row.len,
+                entries: self.tables.entries.clone(),
+                sites: self.tables.sites.clone(),
+                bodies: Vec::new(),
+                rule: self.tables.rule,
+            },
+        })
+    }
+
+    /// Body `index`, by its place in [`Head::tables`]' bodies, which
+    /// gives its row (row `index`, or row `index + 1` when the entry has
+    /// a unit, whose row is first): its bytes read from the entry's
+    /// file, opened for this read and closed after it, from where its
+    /// row says and as many as its row says,
+    /// and checked against its row's MAC (the entry's name, the row's
+    /// function, offset and length, the bytes). The row is the one this
+    /// head holds, which passed the header's MAC when the head was made:
+    /// nothing read now says what the bytes have to be. `None` for no
+    /// such body, a file that is gone or cannot be opened, a read that
+    /// comes short, or bytes that do not pass.
+    ///
+    /// So an entry that was replaced by another entry of the module, or
+    /// removed, after the head was taken gives no body from then on; one
+    /// replaced by the same bytes gives them.
+    ///
+    /// What is read is that body's extent and nothing beside it, so a
+    /// body passes or fails alone.
+    pub fn body(&self, index: usize) -> Option<CheckedBody> {
+        // A body of the tables first: `index` is then below the count of
+        // bodies, and the sum below cannot overflow.
+        let said = self.tables.bodies.get(index)?;
+        let row = self.rows.get(index + self.rows_before_bodies())?;
+        let code = self.extent(row)?;
         Some(CheckedBody {
             code,
             tables: Tables {
@@ -467,15 +597,73 @@ impl CheckedBody {
     }
 }
 
+/// The unit's code, every byte of which passed its row's MAC under this
+/// machine's native key, and tables that hold the unit alone: the head's
+/// machine, module, rule, entries and sites, the unit's length for the
+/// code's, and no body. Every entry's offset is inside that code: the
+/// head was made only of tables whose entries all lie in the unit.
+///
+/// Only [`Head::unit`] makes one, and nothing else can: its fields are
+/// private and it has no other constructor, no `Clone` and no `Debug`.
+/// Holding a `CheckedUnit` is the proof that its bytes were checked, and
+/// the buffer it owns is the one that was read and hashed.
+pub struct CheckedUnit {
+    code: Vec<u8>,
+    tables: Tables,
+}
+
+impl CheckedUnit {
+    /// The unit's bytes, as [`install`] was given them: the section's
+    /// code from its first byte to its first body.
+    pub fn code(&self) -> &[u8] {
+        &self.code
+    }
+
+    /// Tables for the unit alone: every entry and site, and no body.
+    pub fn tables(&self) -> &Tables {
+        &self.tables
+    }
+}
+
+/// Stops the build when a type named in it is `Clone` or `Debug`. Each
+/// type is asked for a trait that everything has once, and that a type
+/// which is `Clone`, or `Debug`, has a second time: with two to pick
+/// from the compiler cannot say which is meant, and says so.
+macro_rules! neither_clone_nor_debug {
+    ($($proof:ty),+ $(,)?) => {
+        const _: fn() = || {
+            trait Neither<Which> {
+                fn held() {}
+            }
+            impl<T: ?Sized> Neither<()> for T {}
+            #[allow(dead_code)]
+            struct Cloned;
+            impl<T: ?Sized + Clone> Neither<Cloned> for T {}
+            #[allow(dead_code)]
+            struct Printed;
+            impl<T: ?Sized + std::fmt::Debug> Neither<Printed> for T {}
+            $(let _ = <$proof as Neither<_>>::held;)+
+        };
+    };
+}
+
+// The proof types stay what they are. A copy of one would be a second
+// proof nothing checked for, and a printed one would print the key or
+// stand in for the bytes it holds.
+neither_clone_nor_debug!(Head, CheckedBody, CheckedUnit);
+
 fn refused(e: cache::CacheError) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, e)
 }
 
-/// An entry's file for `section` under `name`, with every MAC computed.
-/// Refuses what the entry's format refuses: a section whose bodies are not
-/// in order from the code's first byte, tables that are not the section's,
-/// a header that names another module or machine than the section, and a
-/// version or generator that is not text of the field's length.
+/// An entry's file for `section` under `name`, with every MAC computed: a
+/// row for each extent [`cache::extents`] gives, the entries' unit first
+/// when the section has an entry. Refuses what the entry's format refuses:
+/// a section whose code is not the entries' unit and then the bodies in
+/// order, end to end, or with an entry outside the unit; more rows than an
+/// entry holds; tables that are not the section's; a header that names
+/// another module or machine than the section; and a version or generator
+/// that is not text of the field's length.
 fn entry_bytes(
     key: &[u8; 32],
     name: &[u8; 32],
@@ -508,14 +696,14 @@ fn entry_bytes(
     let mut row_bytes = Vec::with_capacity(places.len() * ROW_LEN);
     for place in places {
         let (func, offset, len) = place;
-        let body = code
+        let extent = code
             .get(offset as usize..offset as usize + len as usize)
             .ok_or_else(short)?;
         let row = Row {
             func,
             offset,
             len,
-            mac: *row_mac(key, name, place, body).as_bytes(),
+            mac: *row_mac(key, name, place, extent).as_bytes(),
         };
         row_bytes.extend_from_slice(&row.to_bytes());
         rows.push(row);
@@ -565,8 +753,10 @@ fn place_once(name: &[u8; 32], bytes: &[u8]) -> io::Result<()> {
 /// `tables` the section's own and `made_by` what the compiler said of
 /// itself: makes the native key if there is none, computes the MACs,
 /// writes a private temporary file in the entry's folder and renames it
-/// over the entry. The entry is named for the section's machine. Returns
-/// the entry's length in the tin, in bytes.
+/// over the entry. The entry's rows are the section's extents
+/// ([`cache::extents`]): one for the typed entries' unit when the section
+/// has an entry, then one a body. The entry is named for the section's
+/// machine. Returns the entry's length in the tin, in bytes.
 ///
 /// `made_by.generator` has to say something: the entry's format holds no
 /// empty text, so [`this_cig`]'s own answer is refused as it stands.
@@ -715,9 +905,10 @@ fn still_loads(path: &Path, kept: &HashSet<[u8; 32]>, mine: &Versions) -> bool {
 /// than its own; and a temporary file older than an hour. Folders left
 /// empty go too. Returns what was removed and what is left. Every entry is
 /// safe to remove: `cig cherry warm` makes it again, and until then its
-/// script runs on the bytecode. An entry a run has taken is safe from it:
-/// a [`Head`] keeps its handle on the file it was read from, whose bytes
-/// last as long as the handle, and what a run maps is its own copy.
+/// script runs on the bytecode. A run that has taken an entry keeps what
+/// it has loaded, which is its own sealed copy, and is served nothing
+/// more of an entry that is gone: a [`Head`] holds no descriptor, and a
+/// body it cannot read is a function that runs its bytecode.
 pub fn sweep() -> Stats {
     let kept = kept_modules();
     let mine = this_cig();
@@ -888,8 +1079,9 @@ mod tests {
     }
 
     impl Found {
-        /// The whole entry, as the two reads give it: the head
-        /// ([`Found::head`]'s checks), then every body ([`Head::body`]),
+        /// The whole entry, as the reads give it: the head
+        /// ([`Found::head`]'s checks), then the unit when there is one
+        /// ([`Head::unit`]) and every body ([`Head::body`]),
         /// joined with the tables part into the section's bytes. `None`
         /// on any failure. It is how the tests that were written for one
         /// read of a whole entry go through the two reads a run makes.
@@ -899,18 +1091,25 @@ mod tests {
         fn read(&self) -> Option<Checked> {
             let found = Found {
                 file: self.file.try_clone().ok()?,
+                path: self.path.clone(),
                 header: self.header.clone(),
                 head: self.head,
             };
-            let (head, mut section, meta) = found.checked()?;
-            for (index, row) in head.rows.iter().enumerate() {
-                let body = head.body(index)?;
-                let at = row.offset as usize;
+            let (head, mut section, meta, file) = found.checked()?;
+            if head.entries() > 0 {
+                let unit = head.unit()?;
                 section
-                    .get_mut(at..at + row.len as usize)?
+                    .get_mut(..unit.code().len())?
+                    .copy_from_slice(unit.code());
+            }
+            for (index, said) in head.tables.bodies.iter().enumerate() {
+                let body = head.body(index)?;
+                let at = said.offset as usize;
+                section
+                    .get_mut(at..at + body.code().len())?
                     .copy_from_slice(body.code());
             }
-            modcache::touch_if_old(&head.file, &meta);
+            modcache::touch_if_old(&file, &meta);
             Some(Checked {
                 section,
                 tables: head.tables,
@@ -1219,35 +1418,11 @@ mod tests {
     fn read_refuses_a_section_this_cig_does_not_run_from_the_tin() {
         let _home = Home::new();
         let plain = |n: u8| section_of([n; 32], &[0, 2], 1);
-        let mut with_entry = plain(1);
-        with_entry.entries.push(cig_native::Entry {
-            func: 2,
-            offset: 16,
-            args: vec![cig_native::Ty::Int],
-            ret: cig_native::Ty::Int,
-        });
-        let mut with_site = plain(2);
-        with_site.sites.push(cig_native::Site {
-            start: 0,
-            end: 1,
-            line: 1,
-            col: 1,
-            kind: cig_native::Exit::Budget,
-            op: 0,
-            left: cig_native::Ty::Null,
-            right: cig_native::Ty::Null,
-            in_loop: true,
-        });
         let mut every = plain(3);
         every.rule = Rule::Every;
         let mut none = plain(4);
         none.rule = Rule::None;
-        for (what, section) in [
-            ("an entry", with_entry),
-            ("a site", with_site),
-            ("the rule for tests", every),
-            ("no rule", none),
-        ] {
+        for (what, section) in [("the rule for tests", every), ("no rule", none)] {
             let (bytes, tables) = written(&section);
             // Rightly signed: `install` signs what the format takes.
             install(&section.module, &bytes, &tables, &made_by()).unwrap();
@@ -1333,14 +1508,23 @@ mod tests {
         let first = written(&section_of(module, &[0, 2, 5], 1));
         let second = written(&section_of(module, &[0, 2, 5], 101));
         install(&module, &first.0, &first.1, &made_by()).unwrap();
-        // A reader that found the first entry reads the first entry, all
-        // of it, after the second is in its place.
+        // A reader that found the first entry takes the first entry's
+        // head after the second is in its place, and no body under it:
+        // the bodies are read where the second entry now lies. It reads
+        // one entry whole or none, never some of each.
         let early = find(&module).expect("the first entry");
         install(&module, &second.0, &second.1, &made_by()).unwrap();
-        assert_eq!(early.read().map(Checked::into_parts).as_ref(), Some(&first));
+        assert!(
+            early.read().is_none(),
+            "a head of one and bodies of another"
+        );
+        let head = early.head().expect("the head of the entry it found");
+        assert_eq!(head.tables(), &first.1);
+        assert!((0..3).all(|index| head.body(index).is_none()));
         assert_eq!(read_back(&module).as_ref(), Some(&second));
         // Readers while the entry is replaced over and over: each finds an
-        // entry and reads one of the two, whole.
+        // entry and reads one of the two, whole, or none where the entry
+        // was replaced between its head and a body.
         let stop = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|scope| {
             let readers: Vec<_> = (0..2)
@@ -1350,7 +1534,9 @@ mod tests {
                         while !stop.load(std::sync::atomic::Ordering::Relaxed) || reads == 0 {
                             let read = read_back(&module);
                             assert!(
-                                read.as_ref() == Some(&first) || read.as_ref() == Some(&second),
+                                read.is_none()
+                                    || read.as_ref() == Some(&first)
+                                    || read.as_ref() == Some(&second),
                                 "a read during a replace was neither entry"
                             );
                             reads += 1;
@@ -1368,6 +1554,9 @@ mod tests {
                 assert!(reader.join().unwrap() > 0);
             }
         });
+        // With the replacing over, the entry reads whole: the last one
+        // installed.
+        assert_eq!(read_back(&module).as_ref(), Some(&second));
         let shard = entry_path(&module).parent().unwrap().to_path_buf();
         let left: Vec<_> = fs::read_dir(&shard)
             .unwrap()
@@ -2075,33 +2264,91 @@ mod tests {
         }
     }
 
+    /// A head holds no descriptor, so what it reads is what lies at the
+    /// entry's path when it is asked. An entry replaced by another entry
+    /// of the module, or removed, serves no body from then on; the head
+    /// stands, and nothing of the other entry passes under it. Replaced
+    /// by the same bytes, it serves them.
     #[test]
-    fn a_body_read_after_the_entry_was_replaced_or_removed_is_the_old_entrys() {
+    fn a_body_read_after_the_entry_was_replaced_or_removed_is_no_body() {
         let _home = Home::new();
         let module = [3u8; 32];
-        let (first, _) = installed(module, 1);
+        let (first, tables) = installed(module, 1);
         let head = head_of(&module).expect("the first entry's head");
+        assert_eq!(code_of(&head, 1).as_deref(), Some(&first[16..32]));
         // Replaced: another entry is installed under the name.
         let (second, _) = installed(module, 101);
+        for index in 0..3 {
+            assert!(
+                head.body(index).is_none(),
+                "body {index}, read after the entry was replaced by another"
+            );
+        }
+        assert_eq!(head.tables(), &tables, "the head is the one that was taken");
+        // The entry that lies there serves a head of its own.
+        let other = head_of(&module).expect("the second entry's head");
+        for index in 0..3 {
+            assert_eq!(
+                code_of(&other, index).as_deref(),
+                Some(&second[index * 16..(index + 1) * 16])
+            );
+        }
+        // Replaced by the first entry's own bytes: the first head's
+        // bodies pass again, and the second's do not.
+        installed(module, 1);
         for index in 0..3 {
             assert_eq!(
                 code_of(&head, index).as_deref(),
                 Some(&first[index * 16..(index + 1) * 16]),
-                "body {index}, read after the entry was replaced"
+                "body {index}, with its own bytes at the path again"
             );
+            assert!(other.body(index).is_none(), "body {index} of the other");
         }
-        // Removed: the name is gone, and the file with it once the handle
-        // is closed.
-        let head = head_of(&module).expect("the second entry's head");
+        // Removed: the name is gone, and no body is read.
         assert!(remove(&module).unwrap());
         assert!(find(&module).is_none());
         for index in 0..3 {
-            assert_eq!(
-                code_of(&head, index).as_deref(),
-                Some(&second[index * 16..(index + 1) * 16]),
+            assert!(
+                head.body(index).is_none(),
                 "body {index}, read after the entry was removed"
             );
         }
+        // Installed again, it is served again: nothing of a head goes
+        // stale but what the path holds.
+        installed(module, 1);
+        assert!((0..3).all(|index| head.body(index).is_some()));
+    }
+
+    /// What is not a plain file at the entry's path is not opened to be
+    /// read: a link to the entry's own bytes, a folder, and a pipe, which
+    /// is not waited on.
+    #[cfg(unix)]
+    #[test]
+    fn a_body_is_not_read_through_a_link_a_folder_or_a_pipe() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        installed(module, 1);
+        let path = entry_path(&module);
+        let aside = path.with_extension("aside");
+        let head = head_of(&module).expect("the head");
+        // The entry's own file, moved aside and linked to from its name.
+        fs::rename(&path, &aside).unwrap();
+        std::os::unix::fs::symlink(&aside, &path).unwrap();
+        assert!((0..3).all(|index| head.body(index).is_none()), "a link");
+        fs::remove_file(&path).unwrap();
+        // A folder under the name.
+        fs::create_dir(&path).unwrap();
+        assert!((0..3).all(|index| head.body(index).is_none()), "a folder");
+        fs::remove_dir(&path).unwrap();
+        // A pipe under the name, with nobody writing to it.
+        let made = std::process::Command::new("mkfifo").arg(&path).status();
+        if made.is_ok_and(|status| status.success()) {
+            assert!((0..3).all(|index| head.body(index).is_none()), "a pipe");
+            fs::remove_file(&path).unwrap();
+        }
+        // The file under its own name again: served.
+        fs::rename(&aside, &path).unwrap();
+        assert!((0..3).all(|index| head.body(index).is_some()));
     }
 
     #[test]
@@ -2165,5 +2412,876 @@ mod tests {
         let before = modified(&path);
         assert!(head_of(&module).is_some());
         assert!(modified(&path) > before, "a head that passed did not mark");
+    }
+
+    // ----- entries put together by hand ------------------------------------
+
+    /// An entry's file put together by hand, from the format's table and
+    /// with nothing of its writer: the header's fields each at its place,
+    /// a row for each of `places`, and the section. A row's MAC is over
+    /// the entry's name, the row's place and those bytes of the code; the
+    /// header's is over the header, the rows and the section from
+    /// `code_len` on; both under the native key, made here when there is
+    /// none. The header is for `module` on this machine. Nothing holds
+    /// `places` to the section or the section to the header, so a test
+    /// can sign what `install` refuses.
+    fn by_hand(
+        module: &[u8; 32],
+        made_by: &Versions,
+        places: &[(u32, u32, u32)],
+        section: &[u8],
+        code_len: usize,
+    ) -> Vec<u8> {
+        let key = modcache::mac_key(KEY_FILE, true).expect("the native key");
+        let name = name_of(module, host());
+        let mut file = b"CIGNCAC1".to_vec();
+        for word in [
+            1,
+            made_by.interface,
+            host().as_u32(),
+            places.len() as u32,
+            made_by.bytecode,
+            made_by.lower_version,
+            made_by.lower_level,
+            made_by.section,
+        ] {
+            file.extend_from_slice(&word.to_le_bytes());
+        }
+        file.extend_from_slice(module);
+        file.extend_from_slice(&name);
+        file.extend_from_slice(&(section.len() as u64).to_le_bytes());
+        for (text, len) in [(&made_by.built_for, 32), (&made_by.generator, 64)] {
+            let mut field = vec![0u8; len];
+            field[..text.len()].copy_from_slice(text.as_bytes());
+            file.extend_from_slice(&field);
+        }
+        assert_eq!(file.len(), 208, "the header without its MAC");
+        let mut rows = Vec::new();
+        for (func, offset, len) in places {
+            let mut said = Vec::new();
+            for word in [func, offset, len] {
+                said.extend_from_slice(&word.to_le_bytes());
+            }
+            let mut h = blake3::Hasher::new_keyed(&key);
+            h.update(&name);
+            h.update(&said);
+            h.update(&section[*offset as usize..(*offset + *len) as usize]);
+            rows.extend_from_slice(&said);
+            rows.extend_from_slice(&[0; 4]);
+            rows.extend_from_slice(h.finalize().as_bytes());
+        }
+        let mut h = blake3::Hasher::new_keyed(&key);
+        h.update(&file);
+        h.update(&rows);
+        h.update(&section[code_len..]);
+        file.extend_from_slice(h.finalize().as_bytes());
+        file.extend_from_slice(&rows);
+        file.extend_from_slice(section);
+        file
+    }
+
+    /// Put `file` where the entry for `module` lies, as `install` puts
+    /// one there.
+    fn put(module: &[u8; 32], file: &[u8]) {
+        place(&name_of(module, host()), file).expect("placed");
+    }
+
+    /// The extents of the bodies [`section_of`] makes for three
+    /// functions, written out.
+    const THREE: [(u32, u32, u32); 3] = [(0, 0, 16), (2, 16, 16), (5, 32, 16)];
+
+    /// The rows are held to the tables on the reader's side, after the
+    /// header's MAC passed: an entry whose every MAC is right, and whose
+    /// rows lie end to end, gives no head when its rows are not its
+    /// tables' extents.
+    #[test]
+    fn rows_signed_for_other_functions_than_the_tables_say_are_no_head() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let (section, tables) = written(&section_of(module, &[0, 2, 5], 1));
+        let code_len = tables.code_len as usize;
+        // The signing by hand is `install`'s: the same file, byte for
+        // byte, and it gives a head.
+        let good = by_hand(&module, &made_by(), &THREE, &section, code_len);
+        install(&module, &section, &tables, &made_by()).unwrap();
+        assert_eq!(fs::read(entry_path(&module)).unwrap(), good);
+        put(&module, &good);
+        assert_eq!(head_of(&module).expect("signed by hand").tables(), &tables);
+        for (what, places) in [
+            (
+                "the first two functions changed places",
+                [(2, 0, 16), (0, 16, 16), (5, 32, 16)],
+            ),
+            (
+                "the last two functions changed places",
+                [(0, 0, 16), (5, 16, 16), (2, 32, 16)],
+            ),
+            (
+                "a row for a function with no body",
+                [(0, 0, 16), (3, 16, 16), (5, 32, 16)],
+            ),
+            (
+                "eight bytes of the second body given to the first",
+                [(0, 0, 24), (2, 24, 8), (5, 32, 16)],
+            ),
+        ] {
+            put(
+                &module,
+                &by_hand(&module, &made_by(), &places, &section, code_len),
+            );
+            let found = find(&module).expect("its header is this entry's");
+            assert!(found.head().is_none(), "{what}, and the head stood");
+        }
+        // Two rows where the tables have three bodies, covering the code.
+        let two = [(0, 0, 16), (2, 16, 32)];
+        put(
+            &module,
+            &by_hand(&module, &made_by(), &two, &section, code_len),
+        );
+        let found = find(&module).expect("its header is this entry's");
+        assert!(found.head().is_none(), "a row for two bodies");
+        put(&module, &good);
+        assert!(head_of(&module).is_some());
+    }
+
+    /// The tables are held to the header after the header's MAC passed:
+    /// a header for one module rightly signed over a section that names
+    /// another, or over a section for another machine, gives no head.
+    #[test]
+    fn a_header_signed_over_a_section_for_another_module_or_machine_is_no_head() {
+        let _home = Home::new();
+        let (mine, other) = ([3u8; 32], [4u8; 32]);
+        let sign = |section: &Section| {
+            let (bytes, tables) = written(section);
+            by_hand(&mine, &made_by(), &THREE, &bytes, tables.code_len as usize)
+        };
+        // The section of this module on this machine, signed the same
+        // way, gives a head.
+        put(&mine, &sign(&section_of(mine, &[0, 2, 5], 1)));
+        assert!(head_of(&mine).is_some(), "signed by hand");
+
+        put(&mine, &sign(&section_of(other, &[0, 2, 5], 1)));
+        let found = find(&mine).expect("the header names this module");
+        assert!(
+            found.head().is_none(),
+            "a section that names another module"
+        );
+
+        let mut elsewhere = section_of(mine, &[0, 2, 5], 1);
+        elsewhere.arch = match host() {
+            Arch::X86_64 => Arch::Aarch64,
+            Arch::Aarch64 => Arch::X86_64,
+        };
+        put(&mine, &sign(&elsewhere));
+        let found = find(&mine).expect("the header names this machine");
+        assert!(found.head().is_none(), "a section for another machine");
+    }
+
+    /// Cut `path`'s file to `len` bytes where it lies: the same file, so
+    /// a handle opened on it before sees it shorter.
+    fn cut(path: &Path, len: usize) {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .and_then(|f| f.set_len(len as u64))
+            .unwrap();
+    }
+
+    /// A head that passed says nothing of the code that is read later: a
+    /// file cut short under it gives no body whose bytes are gone.
+    #[test]
+    fn a_file_cut_short_under_a_held_head_gives_no_body() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let (bytes, _) = installed(module, 1);
+        let path = entry_path(&module);
+        let good = fs::read(&path).unwrap();
+        let head = head_of(&module).expect("the head");
+        assert!((0..3).all(|index| head.body(index).is_some()));
+        // Before the code's first byte, and to nothing: no body.
+        for len in [CODE_AT, CODE_AT - 1, HEADER_LEN, 0] {
+            cut(&path, len);
+            for index in 0..3 {
+                assert!(
+                    head.body(index).is_none(),
+                    "body {index} of a file cut to {len} bytes"
+                );
+            }
+            write_in_place(&path, &good);
+            assert!((0..3).all(|index| head.body(index).is_some()));
+        }
+        // One byte into the second body, and one byte short of its end:
+        // the first passes, and the two that are cut do not.
+        for len in [CODE_AT + 17, CODE_AT + 31] {
+            cut(&path, len);
+            assert_eq!(code_of(&head, 0).as_deref(), Some(&bytes[..16]));
+            assert!(head.body(1).is_none(), "cut to {len} bytes");
+            assert!(head.body(2).is_none(), "cut to {len} bytes");
+            write_in_place(&path, &good);
+        }
+
+        // Code that is all zeros, which is what a buffer holds that no
+        // read filled: a read that came short is refused as short, not
+        // left to the MAC.
+        let blank = [4u8; 32];
+        let mut section = section_of(blank, &[0, 2, 5], 1);
+        section.code.fill(0);
+        let (bytes, tables) = written(&section);
+        install(&blank, &bytes, &tables, &made_by()).unwrap();
+        let path = entry_path(&blank);
+        let head = head_of(&blank).expect("the head");
+        for index in 0..3 {
+            assert_eq!(code_of(&head, index), Some(vec![0; 16]), "body {index}");
+        }
+        cut(&path, CODE_AT);
+        for index in 0..3 {
+            assert!(
+                head.body(index).is_none(),
+                "body {index} of zeros, with no byte of it left in the file"
+            );
+        }
+        cut(&path, CODE_AT + 24);
+        assert!(head.body(0).is_some());
+        assert!(head.body(1).is_none(), "half of a body of zeros");
+        assert!(head.body(2).is_none());
+    }
+
+    // ----- what an entry was before it could hold a unit -------------------
+
+    /// A section with no typed entry has the rows it always had: a row a
+    /// body, the first from the code's first byte, and the file `install`
+    /// writes for it is the one put together by hand from the format's
+    /// table.
+    #[test]
+    fn a_section_with_no_entry_has_todays_rows() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        // Bodies of equal lengths, and of 16, 8 and 24 bytes.
+        let even = section_of(module, &[0, 2, 5], 1);
+        let mut uneven = section_of(module, &[0, 2, 5], 101);
+        uneven.bodies[2].offset = 24;
+        for (section, places) in [
+            (&even, THREE),
+            (&uneven, [(0, 0, 16), (2, 16, 8), (5, 24, 24)]),
+        ] {
+            let (bytes, tables) = written(section);
+            assert_eq!(cache::extents(&tables).unwrap(), places);
+            let len = install(&module, &bytes, &tables, &made_by()).unwrap();
+            let file = fs::read(entry_path(&module)).unwrap();
+            assert_eq!(len as usize, file.len());
+            assert_eq!(file.len(), HEADER_LEN + 3 * ROW_LEN + bytes.len());
+            assert_eq!(
+                file,
+                by_hand(&module, &made_by(), &places, &bytes, 48),
+                "the file is not the one the format's table gives"
+            );
+            assert_eq!(&file[8..12], &[1, 0, 0, 0], "format 1");
+            assert_eq!(&file[20..24], &[3, 0, 0, 0], "a row a body");
+        }
+        // One body is one row, all of the code.
+        let (bytes, tables) = written(&section_of(module, &[7], 1));
+        assert_eq!(cache::extents(&tables).unwrap(), [(7, 0, 16)]);
+        install(&module, &bytes, &tables, &made_by()).unwrap();
+        assert_eq!(
+            fs::read(entry_path(&module)).unwrap(),
+            by_hand(&module, &made_by(), &[(7, 0, 16)], &bytes, 16)
+        );
+    }
+
+    /// An entry made before an entry could hold a unit (bodies only, a
+    /// row a body, its bytes put together by hand and never through
+    /// `install`) is found, and its head and every body pass.
+    #[test]
+    fn an_entry_from_before_stays_good() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let (bytes, tables) = written(&section_of(module, &[0, 2, 5], 1));
+        let file = by_hand(&module, &made_by(), &THREE, &bytes, 48);
+        put(&module, &file);
+        assert!(find(&module).is_some_and(|found| found.bodies() == 3));
+        let head = head_of(&module).expect("its head");
+        assert_eq!(head.tables(), &tables);
+        assert_eq!((head.entries(), head.bodies()), (0, 3));
+        assert!(head.unit().is_none(), "it has no unit");
+        for index in 0..3 {
+            let body = head.body(index).expect("a body of it");
+            assert_eq!(body.code(), &bytes[index * 16..(index + 1) * 16]);
+            assert_eq!(body.tables().bodies[0].func, tables.bodies[index].func);
+            assert_eq!(
+                body.tables().bodies[0].resumes,
+                tables.bodies[index].resumes
+            );
+        }
+        assert!(head.body(3).is_none());
+        assert_eq!(read_back(&module), Some((bytes, tables)));
+    }
+
+    // ----- an entry with the typed entries' unit ----------------------------
+
+    /// A section with typed entries, as `cig cherry warm` installs one: a
+    /// unit of 24 bytes that two entries lie in, a site, and after the
+    /// unit a body of 16 bytes for each of functions 0 and 3. The code is
+    /// never run; `fill` makes one section's bytes another's.
+    fn unit_section(module: [u8; 32], fill: u8) -> Section {
+        use cig_native::Ty;
+        Section {
+            arch: host(),
+            module,
+            code: (0..56).map(|i| fill.wrapping_add(i as u8)).collect(),
+            entries: vec![
+                cig_native::Entry {
+                    func: 1,
+                    offset: 0,
+                    args: vec![Ty::Int],
+                    ret: Ty::Int,
+                },
+                cig_native::Entry {
+                    func: 3,
+                    offset: 12,
+                    args: vec![Ty::Int, Ty::Float],
+                    ret: Ty::Bool,
+                },
+            ],
+            sites: vec![cig_native::Site {
+                start: 4,
+                end: 9,
+                line: 2,
+                col: 3,
+                kind: cig_native::Exit::Budget,
+                op: 0,
+                left: Ty::Null,
+                right: Ty::Null,
+                in_loop: true,
+            }],
+            bodies: vec![
+                Body {
+                    func: 0,
+                    offset: 24,
+                    resumes: vec![0],
+                },
+                Body {
+                    func: 3,
+                    offset: 40,
+                    resumes: vec![0, 7],
+                },
+            ],
+            rule: Rule::Loops,
+        }
+    }
+
+    /// A row's place: its function, or the unit's number, its offset
+    /// and its length.
+    type Place = (u32, u32, u32);
+
+    /// The rows of an entry made from [`unit_section`], written out: the
+    /// unit's, then the two bodies'.
+    const UNIT_ROWS: [Place; 3] = [(u32::MAX, 0, 24), (0, 24, 16), (3, 40, 16)];
+
+    /// Where the code of such an entry starts in its file, which is where
+    /// the unit starts; where its first body starts; and where its tables
+    /// part starts: the entry table (two entries of 24 bytes), then the
+    /// site table (one site of 24).
+    const UNIT_AT: usize = HEADER_LEN + 3 * ROW_LEN;
+    const UNIT_BODIES_AT: usize = UNIT_AT + 24;
+    const UNIT_TABLES_AT: usize = UNIT_AT + 56;
+
+    /// Tables for one body of [`unit_section`], alone at offset 0.
+    fn body_alone(module: [u8; 32], func: u32, resumes: &[u32]) -> Tables {
+        Tables {
+            arch: host(),
+            module,
+            code_len: 16,
+            entries: Vec::new(),
+            sites: Vec::new(),
+            bodies: vec![Body {
+                func,
+                offset: 0,
+                resumes: resumes.to_vec(),
+            }],
+            rule: Rule::Loops,
+        }
+    }
+
+    #[test]
+    fn an_entry_with_a_unit_is_installed_found_and_read() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let section = unit_section(module, 1);
+        let (bytes, tables) = written(&section);
+        assert_eq!(cache::UNIT, u32::MAX);
+        assert_eq!(cache::extents(&tables).unwrap(), UNIT_ROWS);
+        let len = install(&module, &bytes, &tables, &made_by()).unwrap();
+        let file = fs::read(entry_path(&module)).unwrap();
+        assert_eq!(len as usize, file.len(), "what it returns");
+        assert_eq!(
+            file.len(),
+            HEADER_LEN + 3 * ROW_LEN + bytes.len(),
+            "a header, the unit's row, a row a body, and the section"
+        );
+        // Format 1, and the file the format's table gives: the unit's row
+        // is a row as a body's is, with its MAC over the entry's name,
+        // its place and its bytes.
+        assert_eq!(&file[8..12], &[1, 0, 0, 0]);
+        assert_eq!(
+            &file[HEADER_LEN..HEADER_LEN + 16],
+            &[0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 24, 0, 0, 0, 0, 0, 0, 0],
+            "the first row is the unit's"
+        );
+        assert_eq!(file, by_hand(&module, &made_by(), &UNIT_ROWS, &bytes, 56));
+
+        let found = find(&module).expect("the entry is where its name says");
+        assert_eq!(found.bodies(), 3, "the header counts rows");
+        let head = found.head().expect("its head");
+        // The tables, with their entries and their sites.
+        assert_eq!(head.tables(), &tables);
+        assert_eq!(head.tables().entries, section.entries);
+        assert_eq!(head.tables().sites, section.sites);
+        assert_eq!((head.entries(), head.bodies()), (2, 2));
+
+        // The bodies come from the rows after the unit's.
+        let first = head.body(0).expect("the first body");
+        assert_eq!(first.code(), &bytes[24..40], "not the unit's bytes");
+        assert_eq!(first.tables(), &body_alone(module, 0, &[0]));
+        let second = head.body(1).expect("the second body");
+        assert_eq!(second.code(), &bytes[40..56]);
+        assert_eq!(second.tables(), &body_alone(module, 3, &[0, 7]));
+        assert!(
+            head.body(2).is_none(),
+            "two bodies, whatever the rows count"
+        );
+        assert!(head.body(usize::MAX).is_none());
+
+        // The unit: the code before the first body, and tables that hold
+        // the entries and the sites and no body.
+        let unit = head.unit().expect("its unit");
+        assert_eq!(unit.code(), &bytes[..24]);
+        assert_eq!(
+            unit.tables(),
+            &Tables {
+                arch: host(),
+                module,
+                code_len: 24,
+                entries: section.entries.clone(),
+                sites: section.sites.clone(),
+                bodies: Vec::new(),
+                rule: Rule::Loops,
+            }
+        );
+        assert_eq!(head.unit().expect("and again").code(), &bytes[..24]);
+        // The unit and the bodies, end to end, are the code.
+        let joined = [unit.code(), first.code(), second.code()].concat();
+        assert_eq!(joined, &bytes[..56]);
+        assert_eq!(read_back(&module), Some((bytes, tables)));
+
+        // Entries and no body: one row, the unit's, which is all of the
+        // code.
+        let other = [4u8; 32];
+        let mut alone = unit_section(other, 1);
+        alone.bodies.clear();
+        let (bytes, tables) = written(&alone);
+        assert_eq!(cache::extents(&tables).unwrap(), [(u32::MAX, 0, 56)]);
+        install(&other, &bytes, &tables, &made_by()).unwrap();
+        assert_eq!(
+            fs::read(entry_path(&other)).unwrap(),
+            by_hand(&other, &made_by(), &[(u32::MAX, 0, 56)], &bytes, 56)
+        );
+        let found = find(&other).expect("found");
+        assert_eq!(found.bodies(), 1, "the one row is the unit's");
+        let head = found.head().expect("its head");
+        assert_eq!((head.entries(), head.bodies()), (2, 0));
+        assert_eq!(head.unit().expect("its unit").code(), &bytes[..56]);
+        assert_eq!(head.unit().expect("its unit").tables().code_len, 56);
+        assert!(head.body(0).is_none(), "the unit's row is no body's");
+        assert_eq!(read_back(&other), Some((bytes, tables)));
+        assert_eq!(stats().entries, 2);
+    }
+
+    #[test]
+    fn any_changed_byte_of_the_unit_refuses_the_unit_and_no_body() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let (bytes, tables) = written(&unit_section(module, 1));
+        install(&module, &bytes, &tables, &made_by()).unwrap();
+        let path = entry_path(&module);
+        let good = fs::read(&path).unwrap();
+        assert_eq!(good[UNIT_AT..UNIT_TABLES_AT], bytes[..56], "the code");
+        // One head taken before any change, and one after each.
+        let held = head_of(&module).expect("the head");
+        for at in UNIT_AT..UNIT_BODIES_AT {
+            for bit in 0..8 {
+                let mut bad = good.clone();
+                bad[at] ^= 1 << bit;
+                write_in_place(&path, &bad);
+                let fresh = head_of(&module).expect("the head covers no code");
+                for head in [&held, &fresh] {
+                    assert!(
+                        head.unit().is_none(),
+                        "bit {bit} of byte {at} of the unit changed and it passed"
+                    );
+                    assert!(
+                        head.body(0).is_some() && head.body(1).is_some(),
+                        "bit {bit} of byte {at} of the unit changed: a body"
+                    );
+                }
+            }
+        }
+        // And the other way round: a changed byte of a body refuses that
+        // body, and neither the other nor the unit.
+        for at in UNIT_BODIES_AT..UNIT_TABLES_AT {
+            let own = (at - UNIT_BODIES_AT) / 16;
+            for bit in 0..8 {
+                let mut bad = good.clone();
+                bad[at] ^= 1 << bit;
+                write_in_place(&path, &bad);
+                let fresh = head_of(&module).expect("the head covers no code");
+                for head in [&held, &fresh] {
+                    assert!(head.unit().is_some(), "byte {at} of a body: the unit");
+                    for index in 0..2 {
+                        assert_eq!(
+                            head.body(index).is_some(),
+                            index != own,
+                            "bit {bit} of byte {at} changed: body {index}"
+                        );
+                    }
+                }
+            }
+        }
+        write_in_place(&path, &good);
+
+        // The entry table and the sites are the tables part's first 72
+        // bytes: the first entry's function, and the site's start.
+        assert_eq!(good[UNIT_TABLES_AT..UNIT_TABLES_AT + 4], [1, 0, 0, 0]);
+        assert_eq!(good[UNIT_TABLES_AT + 48..UNIT_TABLES_AT + 52], [4, 0, 0, 0]);
+        // Every byte of them, and of the rest of what is not code (the
+        // header, the rows, the unit's among them, and the tables to the
+        // file's end): no head.
+        for at in (0..UNIT_AT).chain(UNIT_TABLES_AT..good.len()) {
+            for bit in 0..8 {
+                let mut bad = good.clone();
+                bad[at] ^= 1 << bit;
+                // Changed before the entry is found.
+                fs::write(&path, &bad).unwrap();
+                assert!(
+                    head_of(&module).is_none(),
+                    "bit {bit} of byte {at} changed and the head stood"
+                );
+                // And changed under the handle, after it was found.
+                fs::write(&path, &good).unwrap();
+                let found = find(&module).expect("whole again");
+                write_in_place(&path, &bad);
+                assert!(
+                    found.head().is_none(),
+                    "bit {bit} of byte {at} changed after the entry was found and the head stood"
+                );
+            }
+        }
+        fs::write(&path, &good).unwrap();
+        let head = head_of(&module).expect("whole again");
+        assert_eq!(head.tables(), &tables);
+        assert!(head.unit().is_some() && head.body(0).is_some() && head.body(1).is_some());
+    }
+
+    /// What ties the unit to its entry is the row the head holds. Two
+    /// entries of one module share a name, so every MAC of the first
+    /// entry's file is right for that name; its unit still does not pass
+    /// under the second entry's head.
+    #[test]
+    fn a_unit_of_another_entry_of_the_module_does_not_pass() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let path = entry_path(&module);
+        // Two entries of one module that differ in their units alone:
+        // every byte of the unit another byte, the bodies and the tables
+        // the same.
+        let one = unit_section(module, 1);
+        let mut two = unit_section(module, 1);
+        for byte in &mut two.code[..24] {
+            *byte = !*byte;
+        }
+        let (first, _) = written(&one);
+        install(&module, &first, &Tables::parse(&first).unwrap(), &made_by()).unwrap();
+        let first_file = fs::read(&path).unwrap();
+        let (second, tables) = written(&two);
+        install(&module, &second, &tables, &made_by()).unwrap();
+        assert_eq!(first_file.len(), fs::read(&path).unwrap().len());
+
+        let head = head_of(&module).expect("the second entry's head");
+        assert_eq!(head.unit().expect("its own unit").code(), &second[..24]);
+        // The first entry's whole file, written where the second lies:
+        // its header, its rows, its code and its tables.
+        write_in_place(&path, &first_file);
+        assert!(
+            head.unit().is_none(),
+            "the unit of another entry passed under this head"
+        );
+        // The bodies are the same bytes at the same places under the
+        // same name, and pass: only the unit is another's.
+        assert_eq!(code_of(&head, 0).as_deref(), Some(&second[24..40]));
+        assert_eq!(code_of(&head, 1).as_deref(), Some(&second[40..56]));
+        assert_eq!(head.tables(), &tables);
+        // What lies there is an entry, whole: a head of its own reads
+        // its unit.
+        let other = head_of(&module).expect("the first entry's head");
+        assert_eq!(other.unit().expect("its unit").code(), &first[..24]);
+        // And the unit read after the entry was replaced by another, or
+        // removed, is no unit: a head reads what lies at the path.
+        install(&module, &second, &tables, &made_by()).unwrap();
+        assert!(other.unit().is_none(), "replaced by another entry");
+        assert_eq!(head.unit().expect("its own again").code(), &second[..24]);
+        assert!(remove(&module).unwrap());
+        assert!(other.unit().is_none() && head.unit().is_none(), "removed");
+    }
+
+    /// The reader holds the rows to the tables with a unit as without:
+    /// entries whose every MAC is right give no head when their rows are
+    /// not the unit's and then the bodies'.
+    #[test]
+    fn rows_signed_with_no_unit_or_another_over_tables_with_entries_are_no_head() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let (section, tables) = written(&unit_section(module, 1));
+        let good = by_hand(&module, &made_by(), &UNIT_ROWS, &section, 56);
+        put(&module, &good);
+        let head = head_of(&module).expect("signed by hand");
+        assert_eq!(head.tables(), &tables);
+        assert!(head.unit().is_some() && head.body(1).is_some());
+        let unit = u32::MAX;
+        let cases: [(&str, &[Place]); 7] = [
+            (
+                "the unit's code in the first body's row",
+                &[(0, 0, 40), (3, 40, 16)],
+            ),
+            (
+                "the unit's row under a function's number",
+                &[(1, 0, 24), (0, 24, 16), (3, 40, 16)],
+            ),
+            (
+                "the first body's code in the unit's row",
+                &[(unit, 0, 40), (3, 40, 16)],
+            ),
+            (
+                "half of the unit given to the first body",
+                &[(unit, 0, 12), (0, 12, 28), (3, 40, 16)],
+            ),
+            (
+                "four bytes of the first body given to the unit",
+                &[(unit, 0, 28), (0, 28, 12), (3, 40, 16)],
+            ),
+            ("all of the code in the unit's row", &[(unit, 0, 56)]),
+            (
+                "the bodies' functions changed places",
+                &[(unit, 0, 24), (3, 24, 16), (0, 40, 16)],
+            ),
+        ];
+        for (what, places) in cases {
+            put(&module, &by_hand(&module, &made_by(), places, &section, 56));
+            let found = find(&module).expect("its header is this entry's");
+            assert!(found.head().is_none(), "{what}, and the head stood");
+        }
+        // A unit's row over tables with no entry.
+        let (plain, _) = written(&section_of(module, &[0, 2, 5], 1));
+        for places in [
+            [(unit, 0, 16), (2, 16, 16), (5, 32, 16)],
+            [(0, 0, 16), (2, 16, 16), (unit, 32, 16)],
+        ] {
+            put(&module, &by_hand(&module, &made_by(), &places, &plain, 48));
+            let found = find(&module).expect("its header is this entry's");
+            assert!(
+                found.head().is_none(),
+                "a row under the unit's number and no entry"
+            );
+        }
+        put(&module, &good);
+        assert!(head_of(&module).is_some());
+    }
+
+    #[test]
+    fn a_file_cut_short_under_a_held_head_gives_no_unit() {
+        let _home = Home::new();
+        // Code that is all zeros, which is what a buffer holds that no
+        // read filled.
+        for blank in [false, true] {
+            let module = [3 + u8::from(blank); 32];
+            let mut section = unit_section(module, 1);
+            if blank {
+                section.code.fill(0);
+            }
+            let (bytes, tables) = written(&section);
+            install(&module, &bytes, &tables, &made_by()).unwrap();
+            let path = entry_path(&module);
+            let good = fs::read(&path).unwrap();
+            let head = head_of(&module).expect("the head");
+            assert_eq!(head.unit().expect("its unit").code(), &bytes[..24]);
+            // Before the code's first byte; half of the unit; a byte
+            // short of it.
+            for len in [0, UNIT_AT, UNIT_AT + 12, UNIT_BODIES_AT - 1] {
+                cut(&path, len);
+                assert!(head.unit().is_none(), "the unit of a file of {len} bytes");
+                assert!(head.body(0).is_none() && head.body(1).is_none());
+                write_in_place(&path, &good);
+                assert!(head.unit().is_some());
+            }
+            // The unit whole and no byte after it: the unit passes, and
+            // no body.
+            cut(&path, UNIT_BODIES_AT);
+            assert_eq!(head.unit().expect("its unit").code(), &bytes[..24]);
+            assert!(head.body(0).is_none() && head.body(1).is_none());
+        }
+    }
+
+    #[test]
+    fn install_refuses_entries_that_have_no_unit_or_lie_outside_it() {
+        let home = Home::new();
+        let module = [3u8; 32];
+        let refused = |section: &Section, what: &str| {
+            let (bytes, tables) = written(section);
+            let said = install(&module, &bytes, &tables, &made_by());
+            assert_eq!(
+                said.expect_err(what).kind(),
+                io::ErrorKind::InvalidInput,
+                "{what}"
+            );
+        };
+        // An entry, and a first body that starts the code.
+        let mut no_unit = section_of(module, &[0, 2], 1);
+        no_unit.entries.push(cig_native::Entry {
+            func: 2,
+            offset: 16,
+            args: vec![cig_native::Ty::Int],
+            ret: cig_native::Ty::Int,
+        });
+        refused(&no_unit, "an entry and no unit");
+        // An entry on a body's first byte, and inside the last body.
+        for offset in [24, 44] {
+            let mut outside = unit_section(module, 1);
+            outside.entries[1].offset = offset;
+            refused(&outside, "an entry in a body");
+        }
+        assert!(!home.made("home"), "a refused install wrote to the tin");
+        assert!(find(&module).is_none());
+    }
+
+    /// A section with sites and no entry is one this cig runs from the
+    /// tin: it has no unit, and its bodies read as any other's.
+    #[test]
+    fn a_section_with_a_site_and_no_entry_has_no_unit_and_reads() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let mut section = section_of(module, &[0, 2, 5], 1);
+        section.sites = unit_section(module, 1).sites;
+        let (bytes, tables) = written(&section);
+        assert_eq!(cache::extents(&tables).unwrap(), THREE);
+        install(&module, &bytes, &tables, &made_by()).unwrap();
+        let head = head_of(&module).expect("its head");
+        assert_eq!(head.tables().sites, section.sites);
+        assert_eq!((head.entries(), head.bodies()), (0, 3));
+        assert!(head.unit().is_none(), "no entry, no unit");
+        assert!((0..3).all(|index| head.body(index).is_some()));
+        assert_eq!(read_back(&module), Some((bytes, tables)));
+    }
+
+    #[test]
+    fn the_units_row_is_one_of_the_rows_an_entry_holds() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let most = cache::MAX_ROWS as usize;
+        // A unit of four bytes with one entry, then `bodies` bodies of
+        // four bytes each.
+        let with_bodies = |bodies: usize| Section {
+            arch: host(),
+            module,
+            code: (0..4 + bodies * 4).map(|i| i as u8).collect(),
+            entries: vec![cig_native::Entry {
+                func: 0,
+                offset: 0,
+                args: Vec::new(),
+                ret: cig_native::Ty::Null,
+            }],
+            sites: Vec::new(),
+            bodies: (0..bodies)
+                .map(|i| Body {
+                    func: i as u32,
+                    offset: 4 + i as u32 * 4,
+                    resumes: vec![0],
+                })
+                .collect(),
+            rule: Rule::Loops,
+        };
+        // One body more than fits beside the unit: refused, and nothing
+        // written.
+        let (bytes, tables) = written(&with_bodies(most));
+        assert_eq!(cache::extents(&tables).unwrap().len(), most + 1);
+        let said = install(&module, &bytes, &tables, &made_by());
+        assert_eq!(said.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert!(find(&module).is_none());
+        // The unit's row and one fewer bodies' are as many rows as an
+        // entry holds.
+        let (bytes, tables) = written(&with_bodies(most - 1));
+        install(&module, &bytes, &tables, &made_by()).unwrap();
+        let found = find(&module).expect("found");
+        assert_eq!(found.bodies(), most, "every row an entry holds");
+        let head = found.head().expect("its head");
+        assert_eq!((head.entries(), head.bodies()), (1, most - 1));
+        assert_eq!(head.unit().expect("its unit").code(), &bytes[..4]);
+        let last = most - 2;
+        assert_eq!(
+            code_of(&head, last).as_deref(),
+            Some(&bytes[4 + last * 4..8 + last * 4])
+        );
+        assert_eq!(code_of(&head, 0).as_deref(), Some(&bytes[4..8]));
+        assert!(head.body(most - 1).is_none());
+    }
+
+    // ----- a head holds no descriptor ---------------------------------------
+
+    /// How many descriptors this process has open on `path`'s file, by
+    /// what the system says each of its descriptors is on.
+    #[cfg(target_os = "linux")]
+    fn open_on(path: &Path) -> usize {
+        let path = path.canonicalize().expect("the entry's own name");
+        fs::read_dir("/proc/self/fd")
+            .expect("this process's descriptors")
+            .flatten()
+            .filter(|fd| fs::read_link(fd.path()).is_ok_and(|on| on == path))
+            .count()
+    }
+
+    /// An entry that was found is open; its head is not. A head keeps no
+    /// descriptor, and a body or the unit read through it leaves none: the
+    /// file is opened for the read and closed before the bytes come back.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_head_holds_no_descriptor_of_its_entry() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let (bytes, tables) = written(&unit_section(module, 1));
+        install(&module, &bytes, &tables, &made_by()).unwrap();
+        let path = entry_path(&module);
+        assert_eq!(open_on(&path), 0);
+        let found = find(&module).expect("the entry");
+        assert_eq!(open_on(&path), 1, "an entry that was found is open");
+        let head = found.head().expect("its head");
+        assert_eq!(open_on(&path), 0, "the head holds a descriptor");
+        let unit = head.unit().expect("its unit");
+        assert_eq!(open_on(&path), 0, "the unit's read left a descriptor");
+        let bodies: Vec<_> = (0..2)
+            .map(|index| head.body(index).expect("a body"))
+            .collect();
+        assert_eq!(open_on(&path), 0, "a body's read left a descriptor");
+        assert_eq!(unit.code(), &bytes[..24]);
+        assert_eq!(bodies[1].code(), &bytes[40..56]);
+        // A read that does not pass leaves none either.
+        let mut bad = fs::read(&path).unwrap();
+        bad[UNIT_AT] ^= 1;
+        write_in_place(&path, &bad);
+        assert!(head.unit().is_none());
+        assert_eq!(open_on(&path), 0, "a read that did not pass left one");
+        // And an entry whose head does not pass is closed with it.
+        bad[UNIT_TABLES_AT] ^= 1;
+        fs::write(&path, &bad).unwrap();
+        let found = find(&module).expect("its header is this entry's");
+        assert_eq!(open_on(&path), 1);
+        assert!(found.head().is_none());
+        assert_eq!(open_on(&path), 0, "a head that did not pass left one");
     }
 }
