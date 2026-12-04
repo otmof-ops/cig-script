@@ -20,6 +20,7 @@ pub mod ashtray;
 pub mod benchstats;
 pub mod burn;
 pub mod check;
+pub mod cherry;
 pub mod cli;
 pub mod config;
 pub mod crash;

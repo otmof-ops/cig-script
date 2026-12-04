@@ -14,6 +14,7 @@ macro_rules! outln {
 mod bench;
 mod boxcmd;
 mod chains;
+mod cherry;
 mod compiled;
 mod config;
 mod crash;
@@ -337,6 +338,11 @@ pub enum Command {
         #[command(subcommand)]
         command: Option<pass::PassCommand>,
     },
+    /// cig-cherry: a script's planned loops as native code, compiled once and kept in the tin for every later run; warm.
+    Cherry {
+        #[command(subcommand)]
+        command: cherry::CherryCommand,
+    },
     /// The tin: the before-bytes of files hops may change; du, verify, gc.
     Tin {
         #[command(subcommand)]
@@ -624,6 +630,7 @@ pub(crate) const WORDS: &str = "\
 --unpin
 --unsealed
 --unset
+--verbose
 --verify
 --version
 --warmup
@@ -648,6 +655,7 @@ bench
 box
 chains
 check
+cherry
 cig
 config
 crash
@@ -698,7 +706,17 @@ update
 vault
 verify
 versions
-vm";
+vm
+warm";
+
+/// `cig __lower`'s work, in this process: the script's module (or the
+/// reason the lowering keeps none) put in the tin under the key `cig run`
+/// looks it up by, with the same claim and the same clearing of the
+/// first-sighting mark. `cig cherry warm` keeps a script's module with it,
+/// so there is one way a module is kept and not two.
+pub(crate) fn keep_module(script: &std::path::Path) {
+    let _ = run::internal_lower(script);
+}
 
 /// What `cig` does when it starts: the program appended to this binary
 /// runs, when one is there (see [`crate::program`]); anything else is a
@@ -1015,6 +1033,7 @@ fn dispatch(ctx: Ctx, command: Command) -> i32 {
         Command::Box { command } => boxcmd::box_cmd(&ctx, command),
         Command::InternalForward { sock, port } => forward::forward(&sock, port),
         Command::Pass { command } => pass::pass_cmd(&ctx, command),
+        Command::Cherry { command } => cherry::cherry_cmd(&ctx, command),
         Command::Tin { command } => tin::tin_cmd(&ctx, command),
         Command::Parcel { id, out, with_key } => parcel::parcel(&ctx, &id, out, with_key),
         Command::Unparcel {
@@ -1196,6 +1215,9 @@ mod tests {
             "--steps",
             "--function",
             "--seal-key-fd",
+            "cherry",
+            "warm",
+            "--verbose",
         ] {
             assert!(listed.contains(&word), "{word} is not found");
         }
@@ -1251,6 +1273,7 @@ mod tests {
         deferred::<crash::CrashCommand>("crash");
         deferred::<versions::VersionsCommand>("versions");
         deferred::<boxcmd::BoxCommand>("box");
+        deferred::<cherry::CherryCommand>("cherry");
         deferred::<pass::PassCommand>("pass");
         deferred::<tin::TinCommand>("tin");
         deferred::<tin::KeyCommand>("tin key");
@@ -1275,6 +1298,7 @@ mod tests {
         assert_eq!(own("tin key export"), ["out"]);
         assert_eq!(own("tin vault uninstall"), ["purge", "yes", "dry_run"]);
         assert_eq!(own("box apply"), ["run", "seq"]);
+        assert_eq!(own("cherry warm"), ["file", "verbose"]);
         // Every name a start has is a built command, and the built tree
         // has the commands under them besides.
         for name in &names {

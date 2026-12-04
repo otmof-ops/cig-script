@@ -5,6 +5,65 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **`cig cherry warm script.cig`: a script's planned loops as native
+  code, compiled once and loaded by every later run** (#279, #256).
+  The command keeps the script's module in the tin as a second run
+  would, hands it to the compiler (`cig-cherry`, an executable of
+  cig-compile: `cig` links no code generator), checks the section that
+  comes back, signs it into the tin's native cache, and loads the entry
+  once as a run would before it says `warmed <script>: <n> functions,
+  <bytes> bytes of native code`. Every later `cig run` of the script
+  finds the entry and runs those loops as native code on the VM's own
+  frame: the code a stage `c` program runs
+  ([decision 0007](docs/decisions/0007-the-native-cache-in-the-tin.md)).
+  - **Nothing a script can observe changes.** A warmed run and the same
+    run with no entry are held equal in what they print, write, burn
+    and record, and in where a step budget stops them. An entry that is
+    missing, damaged, another cig's or another machine's is a miss with
+    nothing said, and the run is the VM's as before.
+  - **What is kept is signed.** One file a module in `tin/native/`,
+    with a MAC for each function's code and one for everything else,
+    keyed BLAKE3 under `native.key` in the keys directory (never the
+    tin's master key, never the module cache's). The compiler holds no
+    key and writes nothing in the tin.
+  - **What is run cannot change.** A run checks every byte, copies the
+    code into a memory file, seals that file against writing, growing,
+    shrinking and unsealing, and maps the sealed copy read and execute.
+    The tin's own file is never mapped. The new `unsafe` (the memory
+    file and its seals) is in `cig-native`'s loader.
+  - **A script that was never warmed pays one `stat`** and makes
+    nothing. `CIG_NATIVE=0` runs a warmed script on its bytecode.
+  - **With raised rights** (setuid, setgid, file capabilities) a run
+    looks for no entry at all, and `warm` starts no compiler and keeps
+    no native code.
+  - **`warm` runs no line of the script** and burns nothing. Where the
+    plan gives no loop native code it says `nothing to warm in
+    <script>: <why>`, installs nothing and removes an earlier entry.
+    `--verbose` adds the compiler's report.
+  - **The compiler is asked what it was built for first**
+    (`cig-cherry --versions`), and one built for another cig is refused
+    before anything is compiled. It is started with an empty
+    environment, given the module on standard input and nothing else,
+    10 seconds to answer and 60 to compile, and is killed past either.
+  - **Three codes, in a new range `E2380` to `E2399`** (`cherry`,
+    rendered `runtime`), raised by this command and never by a run:
+    `E2381` the system does not let cig run generated code, `E2382` the
+    compiler failed on this script (the message names the executable
+    that was started), `E2384` the compiler was built for another cig.
+    With no compiler installed the command says where it looked and
+    exits 127. Nothing the compiler prints reaches the terminal with a
+    control character in it.
+  - **`cig tin`** counts the native cache's entries and their bytes
+    (`native`, `native_bytes` with `--json`), and `cig tin gc` removes
+    an entry whose module is no longer kept, that another cig made, or
+    that no run has loaded for about 30 days.
+  - **A script pinned to another cig is left alone:** that cig runs it,
+    so `warm` says `nothing to warm` with the pinned version.
+  - **This first version** compiles what stage `c`'s plan picks, with
+    no profile and no guesses, and loads an entry whole. Linux on
+    x86-64 and aarch64; elsewhere the command says cherry is not on
+    this system and exits 0.
+
 - **cig's Linux binaries ask their allocator the ordinary way for
   ordinary alignments** (#302). The musl builds use mimalloc, and reached
   it through a crate that sends every request to mimalloc's aligned

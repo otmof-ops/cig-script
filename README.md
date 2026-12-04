@@ -299,6 +299,18 @@ A script gets onto the VM without a run that does the lowering itself ([measured
 
 Whole processes, start-up included (2.0 ms for `hello`, where CPython takes 7.7), on a 2025 laptop on mains power.
 
+### cig-cherry: the same native code under `cig run` (on `main`)
+
+A script does not have to be built into a program to run its loops as native code. `cig cherry warm script.cig` has the compiler stage c uses compile the script's planned loops once, and keeps them in the tin; every later `cig run script.cig` loads them and runs those loops natively on the VM's own registers.
+
+- **Nothing a script can observe changes.** A warmed run prints, writes, burns, records and stops at a step budget exactly as the same run on the bytecode does. Where an entry is missing, refused or gives up on a loop, the VM runs it.
+- **What is kept is signed, and what is run cannot change.** Each function's code is under its own MAC, with a key only this user reads. A run checks every byte, copies the code into a memory file, seals that file against every change and maps the sealed copy. The tin's own file is never mapped, and no memory is ever both writable and executable.
+- **A script that was never warmed pays one `stat`.**
+- **`cig` links no compiler.** `warm` starts `cig-cherry`, an executable of [cig-compile](https://github.com/otmof-ops/cig-compile), hands it the script's bytecode and nothing else, and checks and signs what comes back. `cig run` never starts it.
+- **This first version** compiles what stage c's plan picks, with no profile and no guesses, on Linux for x86-64 and aarch64. `cig cherry warm` does not run the script. `CIG_NATIVE=0` runs a warmed script on its bytecode.
+
+The reasons are in [decision 0007](docs/decisions/0007-the-native-cache-in-the-tin.md). What comes next (a profile of what is hot, guesses with exits, compiling during a run) is [#279](https://github.com/otmof-ops/cig-script/issues/279).
+
 ## Install
 
 Every release ships static binaries for Linux (x86_64, aarch64, armv7),
@@ -615,12 +627,13 @@ Add a row. The rules for reporting one are in
 | `cig uninstall` | a stub for `ciginstaller uninstall cig`; your `~/.cigscript` data stays |
 | `cig versions [add\|remove\|prune]` | the humidor: every other version of cig, for pinned scripts and old journals |
 | `cig pin <file> [--to 1.2]` | write `# cig 1.2` into a script, so a newer cig hands it to that version |
+| `cig cherry warm script.cig [--verbose]` | compile the script's planned loops to native code once and keep them, signed, in the tin; every later `cig run` of the script loads them. Runs no line of the script. Needs `cig-cherry`, the compiler [cig-compile](https://github.com/otmof-ops/cig-compile) builds. Prints `warmed <script>: <n> functions, <bytes> bytes of native code`, or `nothing to warm in <script>: <why>` |
 | `cig parcel <id> [--out FILE] [--with-key]` / `cig unparcel FILE [--root NAME=PATH] [--show]` | pack a single run, its tin objects and its compensations into one file; import it on another machine |
 | `cig box list\|apply\|discard` | the layers hops kept rather than applied: list, apply (as a new run), discard |
 | `cig pass list\|show\|verify\|narrow\|revoke\|export\|import\|log\|stats\|key\|gc` | passes: what was already checked, for exactly which inputs; `export` and `import` move a pass between machines; `key` prints this machine's allowed-signers line |
 | `cig tin [du]` | how many objects the tin holds and how many bytes (the default) |
 | `cig tin verify [--head]` | re-hash every object against its name, check every recipe, open every sealed object |
-| `cig tin gc` | remove every object no run in the history still refers to, and the lowered modules another build of cig made or no run has loaded for about 30 days |
+| `cig tin gc` | remove every object no run in the history still refers to, the lowered modules another build of cig made or no run has loaded for about 30 days, and the native code whose module is gone, that another cig made, or that no run has loaded for about 30 days |
 | `cig tin head` | the ledger's head, one line, to keep elsewhere for `cig tin verify --head` |
 | `cig tin mac --label L FILE` / `cig tin keep --label L FILE` / `cig tin give --label L --name N` | a keyed MAC over a file, kept under a label; a sealed copy kept under a label and name; the kept copy on stdout |
 | `cig tin key export\|import` | back the tin's seal key up (passphrase-wrapped), or put a backed-up one in place |
@@ -646,7 +659,8 @@ the run to wait for it: the latter for deterministic tests). `vm`
 lowers now and keeps the module; `tree`
 stays the tree-walker. On the VM a module is kept in the tin, checked
 by a MAC under this machine's own key in the keys directory, and the
-next run starts from it. The two engines are held to each other:
+next run starts from it. Where `cig cherry warm` has kept native code
+for that module, the run loads it too (`CIG_NATIVE=0` leaves it alone). The two engines are held to each other:
 `tests/engines.rs` runs a corpus on both and compares what each run
 prints, how it ends, the files it leaves and its journal, and CI runs
 the rest of the suite a second time on the VM. A script the lowering
@@ -694,7 +708,7 @@ from the raw samples, checked by a second script written apart from the first.
 - [docs/PASS.md](docs/PASS.md): passes — one authenticated record for every "already checked", what they carry, and how they are verified later or on another machine.
 - [docs/LOWERING.md](docs/LOWERING.md): the lowering `cig run --engine vm` and cig-compile share: the IR, its passes and its verifier, and the bytecode it becomes.
 - [docs/BYTECODE.md](docs/BYTECODE.md): the bytecode format the VM runs: the contract, rule by rule.
-- [docs/decisions/](docs/decisions/): the decisions with their reasons: the license (0001), `cig run` on the VM (0002).
+- [docs/decisions/](docs/decisions/): the decisions with their reasons: the license (0001), `cig run` on the VM (0002), cig-cherry's feedback, profile and lattice (0003 to 0005), the allocator (0006), the native cache in the tin (0007).
 - [docs/PROGRAMS.md](docs/PROGRAMS.md): compiled programs: a script appended to the `cig` that runs it, its command line, and what differs from `cig run`.
 - [docs/SCIENCE.md](docs/SCIENCE.md): CigScript in the lab.
 - [docs/BENCH.md](docs/BENCH.md): `cig bench` and the `bench/bench.toml` manifest: samples in batches, medians, p10 to p90, CV and peak RSS; cig's own suite and the kernel measures.
