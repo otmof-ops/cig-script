@@ -59,9 +59,10 @@ cig-vault = { path = "crates/cig-vault", version = "0.1.0" }
 
 # The static musl build's own allocator makes every allocation-heavy script 2
 # to 5x slower than the same code on glibc (cig-script#146), so musl alone
-# links mimalloc. Every other target keeps the system allocator.
+# links mimalloc. Every other target keeps the system allocator. The C library
+# is all cig takes: `src/allocator.rs` asks it itself (cig-script#302).
 [target.'cfg(target_env = "musl")'.dependencies]
-mimalloc = { version = "0.1", default-features = false }
+libmimalloc-sys = { version = "0.1.49", default-features = false }
 
 # musl's `memcpy` on x86_64 is the string instruction, which costs tens of
 # cycles to start however little it copies (cig-script#243, step 0): 41% of

@@ -2,10 +2,14 @@
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
 // musl's allocator is slow under an interpreter's allocation pattern; musl
-// builds (the released Linux binaries) use mimalloc instead (#146).
+// builds (the released Linux binaries) use mimalloc instead (#146), asked
+// the way `allocator` asks it (cig-script#302).
+#[cfg(target_env = "musl")]
+mod allocator;
+
 #[cfg(all(target_env = "musl", not(feature = "bench-stats")))]
 #[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static ALLOCATOR: allocator::Mimalloc = allocator::Mimalloc;
 
 // musl's `memcpy` and `memmove` on x86_64 start slowly on the small sizes cig
 // copies most; the static x86_64 build takes both from `crates/cig-copy`
@@ -28,8 +32,8 @@ mod copy {
 // that counts, for `cig bench --stats` (#179). Off in releases.
 #[cfg(all(target_env = "musl", feature = "bench-stats"))]
 #[global_allocator]
-static ALLOCATOR: cigscript::benchstats::Counting<mimalloc::MiMalloc> =
-    cigscript::benchstats::Counting(mimalloc::MiMalloc);
+static ALLOCATOR: cigscript::benchstats::Counting<allocator::Mimalloc> =
+    cigscript::benchstats::Counting(allocator::Mimalloc);
 #[cfg(all(not(target_env = "musl"), feature = "bench-stats"))]
 #[global_allocator]
 static ALLOCATOR: cigscript::benchstats::Counting<std::alloc::System> =
