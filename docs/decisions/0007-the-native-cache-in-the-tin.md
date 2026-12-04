@@ -114,14 +114,42 @@ What the code holds, checked against it:
 
 ## What it costs
 
-- A run with no entry: one `stat`, and nothing made.
+- A run with no entry: one `stat`, and nothing made. Counted: exactly
+  one more system call, and 8,467 more instructions on a run from a
+  kept module, of which about 2,600 are the lookup and about 5,800 one
+  more top-level command in the command tree, which every start pays
+  (#306). The VM's own functions execute the same instructions for a
+  turn of a loop.
 - A run with one: reading, checking, copying and mapping the whole
-  entry, by its size.
+  entry, by its size. Counted on the 25 compute programs: 63,000
+  instructions for the smallest entry (3.5 KiB) and 818,000 for the
+  largest (155 KiB), of which the MACs are four fifths.
 - Disk: one file a warmed module.
 - Any edit of a script makes a new module and so discards its entry:
   correct, and coarse.
-- A new version of cig discards every entry; a cig rebuilt at the same
-  version keeps them.
+- A new version of cig discards every entry. A cig rebuilt at the same
+  version keeps them, and finds one again once it has kept the script's
+  module itself: the module cache's name takes in the executable, so a
+  rebuilt cig lowers the script anew, and the module it gets has the
+  hash the entry is named by.
+
+## What the first version measured (2026-12-04)
+
+On the 25 programs of `bench/compute`, counted in instructions on musl
+builds made by the pinned compiler, 15 runs a side beside a control:
+
+- 13 are warmed and execute 0.56 of their cold instructions at the
+  geometric mean (`mandel` 0.11, `loop` 0.24, `fannkuch` 0.30, `sieve`
+  0.36, `deltablue` 0.43, `nbody` 0.57); over all 25 it is 0.74. In
+  time, the ten whose timing control held take 0.65.
+- Three execute more warmed (`richards` 1.024, `maps` 1.015, `spectral`
+  1.005), and a compiled program of each is slower than its bytecode
+  program by the same ratio: it is the planned native code, not the
+  cache (otmof-ops/cig-compile#117).
+- Over the 13, a compiled program executes 0.99 of the warmed run's
+  instructions: a warmed script runs what its compiled program runs.
+  `fib` is the exception (0.069): its gain is a typed entry, which an
+  entry of this cache does not hold.
 
 ## Weighed and not taken
 
@@ -159,7 +187,8 @@ What the code holds, checked against it:
 - [x] A changed entry, another version's, and one met with raised rights
       are silent misses.
 - [x] The sweep removes an entry with its module.
-- [ ] A run with an entry gives what the tree-walker gives: cig-compile's
-      differential suite, run warmed, with its floors.
+- [x] A run with an entry gives what the tree-walker gives: cig-compile's
+      differential suite, run warmed, with its floors (4,189 rows, none
+      different; 125 scripts warmed, all loaded, 105 ran native steps).
 - [ ] The memory file is measured at `vm.memfd_noexec` 1 and 2.
 - [ ] A body is loaded at its function's first call.
