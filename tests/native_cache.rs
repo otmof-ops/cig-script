@@ -1,0 +1,1029 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! `cig run` and the tin's native cache (src/cli/run.rs, src/native.rs):
+//! a run that opens its script's kept module looks once for an entry
+//! and, where one passes every check, runs the module with the entry's
+//! native code. Everything a script can observe is then compared with
+//! the same run in a tin that has no entry.
+//!
+//! No test here has a compiler. The entry is the fixture's section
+//! (`cig_native::fixture`): a body for each named function that stops at
+//! once, where it was entered, so the VM runs the function's bytecode
+//! from there. That is real machine code, mapped and entered through
+//! the same road a compiled body takes. It is installed by this test
+//! binary run again as a child (`helper_install`), with the scratch home
+//! in the child's environment, so no test changes its own.
+//!
+//! What tells a run that loaded its entry from one that fell back is
+//! `CIG_INTERNAL_NATIVE_STATS`: a file the run appends one line to when
+//! it found an entry. Every test that expects native code reads it.
+
+use cigscript::burn::nativecache;
+use cigscript::cig_bytecode as bc;
+use cigscript::cig_native::{self as native, Arch, Tables};
+use cigscript::program::{self, Build, Encoding, Section, Stage};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{Duration, SystemTime};
+
+/// This target has a loader: the fixture's section is made, and its code
+/// runs. Elsewhere there is nothing to install and the tests say so.
+const LOADS: bool = cfg!(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+));
+
+/// The script whose module the entry is for, as the helper reads it.
+const SCRIPT_VAR: &str = "CIG_TEST_NATIVE_CACHE_SCRIPT";
+/// The functions the entry has a body for, by index, with commas between.
+const FUNCS_VAR: &str = "CIG_TEST_NATIVE_CACHE_FUNCS";
+/// The file a run that found an entry appends its line to.
+const STATS_VAR: &str = "CIG_INTERNAL_NATIVE_STATS";
+
+/// What a run that found no entry, or was not to look for one, wrote.
+const NO_LINE: [&str; 0] = [];
+/// The line of a run that found an entry which did not pass its checks.
+const MISS: &str = "attached=0 loaded=no entered=0 steps=0";
+
+fn skipped() -> bool {
+    if !LOADS {
+        eprintln!("skipped: this target loads no native code");
+    }
+    !LOADS
+}
+
+/// A folder to run in, with a state directory of its own.
+struct Sandbox {
+    dir: tempfile::TempDir,
+}
+
+impl Sandbox {
+    fn new() -> Sandbox {
+        Sandbox {
+            dir: tempfile::tempdir().expect("tempdir"),
+        }
+    }
+
+    /// A sandbox that holds `source` as `s.cig`.
+    fn with(source: &str) -> Sandbox {
+        let s = Sandbox::new();
+        s.write("s.cig", source);
+        s
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        fs::write(self.path().join(name), text).expect("write a file");
+    }
+
+    fn stats_file(&self) -> PathBuf {
+        self.path().join("native-stats")
+    }
+
+    /// `exe` in the sandbox: its own home, the stats file named, and no
+    /// variable of the caller's that chooses an engine, a budget, a
+    /// recording or what is loaded.
+    fn command(&self, exe: &Path) -> Command {
+        let mut c = Command::new(exe);
+        c.current_dir(self.path())
+            .env("HOME", self.path())
+            .env("CIGSCRIPT_HOME", self.path().join("home"))
+            .env("CIG_KEYS_DIR", self.path().join("keys"))
+            .env("XDG_CONFIG_HOME", self.path().join("config"))
+            .env("XDG_DATA_HOME", self.path().join("data"))
+            .env("XDG_STATE_HOME", self.path().join("state"))
+            .env("XDG_CACHE_HOME", self.path().join("cache"))
+            .env("NO_COLOR", "1")
+            .env("CIG_SEAL_KEY", "file")
+            .env("CIG_AUTO_LOWER", "off")
+            .env("CIG_DOCTOR", "0")
+            .env("CIG_REPORTS", "never")
+            .env("CIG_BUDGET_SYNC", "1")
+            .env("CIG_INTERNAL_TRACKER_DIR", self.path().join("tracker"))
+            .env("CIG_UPDATE_MANIFEST", self.path().join("no-releases.json"))
+            .env(STATS_VAR, self.stats_file())
+            .env_remove("CI")
+            .env_remove("CIG_ENGINE")
+            .env_remove("CIG_MAX_STEPS")
+            .env_remove("CIG_INTERNAL_FEEDBACK")
+            .env_remove(program::VALIDATE_ENV)
+            .env_remove(program::NATIVE_ENV)
+            .env_remove(program::SELF_ENV);
+        c
+    }
+
+    /// `cig ARGS`, with `vars` set.
+    fn cig_env(&self, args: &[&str], vars: &[(&str, &str)]) -> Output {
+        let mut c = self.command(Path::new(env!("CARGO_BIN_EXE_cig")));
+        c.args(args);
+        for (name, value) in vars {
+            c.env(name, value);
+        }
+        c.output().expect("run cig")
+    }
+
+    fn cig(&self, args: &[&str]) -> Output {
+        self.cig_env(args, &[])
+    }
+
+    /// Keep the module of `s.cig` in the tin, as `cig __lower` keeps it
+    /// for a later run.
+    fn keep(&self) {
+        let out = self.cig(&["__lower", "s.cig"]);
+        assert!(out.status.success(), "cig __lower: {}", text(&out.stderr));
+        assert_eq!(
+            files_under(&self.path().join("home/tin/modules")).len(),
+            1,
+            "`cig __lower` kept one module"
+        );
+    }
+
+    /// Install an entry for the module of `s.cig`, with a stopping body
+    /// for each function of `funcs`: the helper, as a child.
+    fn install(&self, funcs: &[u32]) {
+        let list: Vec<String> = funcs.iter().map(u32::to_string).collect();
+        let helper = self
+            .command(&std::env::current_exe().expect("this test binary"))
+            .args(["--ignored", "--exact", "helper_install"])
+            .env(SCRIPT_VAR, self.path().join("s.cig"))
+            .env(FUNCS_VAR, list.join(","))
+            .output()
+            .expect("run the helper");
+        let said = text(&helper.stdout);
+        assert!(
+            helper.status.success() && said.contains("1 passed"),
+            "the helper did not install:\n{said}\n{}",
+            text(&helper.stderr)
+        );
+        assert_eq!(self.entries().len(), 1, "one entry in the native cache");
+    }
+
+    /// A sandbox whose tin holds the module of `source` and an entry for
+    /// it with a body for each function of `funcs`.
+    fn warmed(source: &str, funcs: &[u32]) -> Sandbox {
+        let s = Sandbox::with(source);
+        s.keep();
+        s.install(funcs);
+        s
+    }
+
+    /// The entries of the native cache.
+    fn entries(&self) -> Vec<PathBuf> {
+        files_under(&self.path().join("home/tin").join(nativecache::DIR))
+    }
+
+    /// The lines the runs here wrote, oldest first: none when no run
+    /// found an entry.
+    fn lines(&self) -> Vec<String> {
+        fs::read_to_string(self.stats_file())
+            .map(|t| t.lines().map(str::to_string).collect())
+            .unwrap_or_default()
+    }
+
+    /// The lines written since the last call, with the file taken away.
+    fn take_lines(&self) -> Vec<String> {
+        let lines = self.lines();
+        let _ = fs::remove_file(self.stats_file());
+        lines
+    }
+
+    /// Every run recorded here, by id, oldest first.
+    fn runs(&self) -> Vec<String> {
+        let mut ids: Vec<String> = fs::read_dir(self.path().join("home/runs"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// A run's record and its journal as `cig runs <id> --json` gives
+    /// them, without what differs between any two runs ([`steady`]; a
+    /// journal line's time; a snapshot's name in the tin).
+    fn record(&self, id: &str) -> (serde_json::Value, serde_json::Value) {
+        let out = self.cig(&["runs", id, "--json"]);
+        let mut v: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("cig runs {id} --json: {e}\n{}", text(&out.stderr)));
+        let mut run = v["run"].take();
+        steady(&mut run);
+        let mut journal = v["journal"].take();
+        for line in journal.as_array_mut().into_iter().flatten() {
+            if let Some(o) = line.as_object_mut() {
+                o.remove("at");
+            }
+        }
+        // A snapshot is kept in the tin under a name of its own each run.
+        let pack = regex::Regex::new(r#""[^"]*/tin/packs/[^"]*""#).expect("a pattern");
+        let journal = pack
+            .replace_all(&journal.to_string(), "\"<snapshot>\"")
+            .to_string();
+        let journal = serde_json::from_str(&self.normal(&journal)).expect("the journal");
+        let run = serde_json::from_str(&self.normal(&run.to_string())).expect("the record");
+        (run, journal)
+    }
+
+    /// Text a run wrote, without its run id and the sandbox's own name.
+    fn normal(&self, s: &str) -> String {
+        let id = regex::Regex::new(r"\d{8}T\d{6}-[0-9a-f]{6}").expect("a pattern");
+        let mut s = id.replace_all(s, "<run>").to_string();
+        let mut names = vec![self.path().to_string_lossy().to_string()];
+        if let Ok(real) = self.path().canonicalize() {
+            names.push(real.to_string_lossy().to_string());
+        }
+        names.sort_by_key(|n| std::cmp::Reverse(n.len()));
+        for name in names {
+            s = s.replace(&name, "<sandbox>");
+        }
+        s
+    }
+
+    /// The files of the sandbox's own folder that a script could have
+    /// written (not its state directory, the stats file, or the script):
+    /// each name with its bytes.
+    fn written(&self) -> Vec<(String, Vec<u8>)> {
+        let mut out: Vec<(String, Vec<u8>)> = fs::read_dir(self.path())
+            .expect("the sandbox")
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|name| name != "s.cig" && name != "native-stats")
+            .map(|name| {
+                let bytes = fs::read(self.path().join(&name)).expect("read a file");
+                (name, bytes)
+            })
+            .collect();
+        out.sort();
+        out
+    }
+}
+
+/// Everything a run of a script leaves for anyone to see.
+#[derive(Debug, PartialEq)]
+struct Seen {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+    files: Vec<(String, Vec<u8>)>,
+    record: Option<(serde_json::Value, serde_json::Value)>,
+}
+
+impl Sandbox {
+    /// `cig ARGS` with `vars`, and all it left: what it printed, how it
+    /// ended, the files in its folder, and the record and journal of the
+    /// one run it recorded (`None` when it recorded none).
+    fn seen(&self, args: &[&str], vars: &[(&str, &str)]) -> Seen {
+        let before = self.runs();
+        let out = self.cig_env(args, vars);
+        let new: Vec<String> = self
+            .runs()
+            .into_iter()
+            .filter(|id| !before.contains(id))
+            .collect();
+        assert!(new.len() <= 1, "one run at most: {new:?}");
+        Seen {
+            code: out.status.code(),
+            stdout: steady_stdout(&self.normal(&text(&out.stdout))),
+            stderr: self.normal(&text(&out.stderr)),
+            files: self.written(),
+            record: new.first().map(|id| self.record(id)),
+        }
+    }
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).to_string()
+}
+
+/// Take out of a run's record what differs between any two runs: the
+/// id, the folder, the times and the process. The journal's head is a
+/// hash over lines that carry a time: what is kept of it is whether the
+/// run has one.
+fn steady(run: &mut serde_json::Value) {
+    for key in ["id", "cwd", "started", "finished", "pid", "pid_started"] {
+        let had = run.as_object_mut().and_then(|o| o.remove(key));
+        assert!(had.is_some(), "the record has no `{key}`: {run}");
+    }
+    if let Some(head) = run.get_mut("journal_head").filter(|h| h.is_string()) {
+        *head = serde_json::json!("<head>");
+    }
+}
+
+/// What a run printed, with the record `--json` ends it with made
+/// steady as a record read from the tin is.
+fn steady_stdout(stdout: &str) -> String {
+    stdout
+        .split_inclusive('\n')
+        .map(|line| {
+            let object = line
+                .starts_with("{\"run\":")
+                .then(|| serde_json::from_str::<serde_json::Value>(line).ok())
+                .flatten();
+            match object {
+                Some(mut v) => {
+                    steady(&mut v["run"]);
+                    format!("{v}\n")
+                }
+                None => line.to_string(),
+            }
+        })
+        .collect()
+}
+
+/// Every file in the folders of `dir`: a cache's entries, laid out as
+/// `<two hex>/<name>`.
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for shard in fs::read_dir(dir).into_iter().flatten().flatten() {
+        for file in fs::read_dir(shard.path()).into_iter().flatten().flatten() {
+            out.push(file.path());
+        }
+    }
+    out
+}
+
+/// A line's fields: `attached`, `loaded`, `entered`, `steps`.
+fn fields(line: &str) -> (u64, bool, u64, u64) {
+    let value = |name: &str| {
+        line.split_whitespace()
+            .find_map(|f| f.strip_prefix(name)?.strip_prefix('='))
+            .unwrap_or_else(|| panic!("no `{name}` in `{line}`"))
+    };
+    let number = |name: &str| {
+        value(name)
+            .parse::<u64>()
+            .unwrap_or_else(|_| panic!("`{name}` is no number in `{line}`"))
+    };
+    let loaded = match value("loaded") {
+        "yes" => true,
+        "no" => false,
+        other => panic!("loaded={other} in `{line}`"),
+    };
+    (
+        number("attached"),
+        loaded,
+        number("entered"),
+        number("steps"),
+    )
+}
+
+/// The script's module as `cig run` and `cig __lower` lower it: checked,
+/// then lowered under no name. Its bytes and its hash.
+fn lowered(source: &str) -> (Vec<u8>, [u8; 32]) {
+    let ast = cigscript::syntax::parse(source).expect("the script parses");
+    assert!(cigscript::check::check(&ast, &[]).ok(), "the script checks");
+    let module = cigscript::lower::module_bytes(&ast, "").expect("the script lowers");
+    let hash = bc::module_hash(&module).expect("a module has a header");
+    (module, hash)
+}
+
+/// Not a test of its own: the tests here run it as a child, in their
+/// scratch home. It lowers the script as `cig run` does and installs,
+/// for that module, the fixture's section with a stopping body for each
+/// function named.
+#[test]
+#[ignore = "a helper the tests beside it run as a child, in their scratch home"]
+fn helper_install() {
+    let (Some(script), Some(funcs)) = (std::env::var_os(SCRIPT_VAR), std::env::var(FUNCS_VAR).ok())
+    else {
+        return;
+    };
+    let funcs: Vec<u32> = funcs
+        .split(',')
+        .map(|f| f.trim().parse().expect("a function's index"))
+        .collect();
+    let source = fs::read_to_string(script).expect("the script");
+    let (_, hash) = lowered(&source);
+    let arch = Arch::host().expect("a machine native code is made for");
+    let section = native::fixture::stopping_section(arch, hash, &funcs)
+        .expect("a target with a loader")
+        .to_bytes()
+        .expect("a section");
+    let tables = Tables::parse(&section).expect("its tables");
+    let made_by = native::cache::Versions {
+        generator: "a-test".to_string(),
+        ..nativecache::this_cig()
+    };
+    nativecache::install(&hash, &section, &tables, &made_by).expect("installs");
+    assert!(nativecache::find(&hash).is_some_and(|found| found.read().is_some()));
+}
+
+// ----- the scripts ------------------------------------------------------
+
+/// A loop at the top level: one function, the top level itself.
+const LOOP: &str = "\
+roll total = 0
+for i in 0..200 {
+  total += i * 2
+}
+exhale total
+";
+
+/// Calls between functions, a closure among them: the top level, `add`,
+/// `twice`, `counter` and the function `counter` makes.
+const CALLS: &str = "\
+pull add(a, b) {
+  snuff a + b
+}
+pull twice(n) {
+  snuff add(n, n)
+}
+pull counter(start) {
+  roll n = start
+  snuff pack() => n + 1
+}
+roll total = 0
+for i in 0..50 {
+  stick f = counter(i)
+  total = add(total, twice(i)) + f()
+}
+exhale total
+";
+
+/// An error raised in a function and caught by its caller, time and
+/// again, and one that is not caught: the run fails at its line.
+const CAUGHT: &str = "\
+pull risky(n) {
+  if n % 3 == 0 {
+    cough \"no ${n}\"
+  }
+  snuff n
+}
+roll caught = 0
+roll sum = 0
+for i in 1..20 {
+  try {
+    sum += risky(i)
+  } ashtray e {
+    caught += 1
+    exhale e.message, e.line
+  }
+}
+exhale caught, sum
+exhale risky(9)
+";
+
+/// A burn inside a loop and one after it: files written, a journal, a
+/// record that counts them.
+const BURN: &str = "\
+roll total = 0
+for i in 0..3 {
+  total += i
+  burn {
+    fs.write_text(\"w${i}.txt\", \"line ${i}\")
+  }
+}
+burn {
+  fs.write_text(\"sum.txt\", \"${total}\")
+}
+exhale total
+";
+
+/// A loop that needs more steps than the run is given.
+const LONG: &str = "\
+roll total = 0
+for i in 0..100000 {
+  total += i
+}
+exhale total
+";
+
+// ----- the tests ----------------------------------------------------------
+
+/// A script, the functions its entry has a body for, the `cig` arguments
+/// that run it, and the exit status that run ends with.
+struct Case {
+    what: &'static str,
+    source: &'static str,
+    funcs: &'static [u32],
+    args: &'static [&'static str],
+    code: i32,
+}
+
+/// Five scripts, each run from its kept module in two tins that differ
+/// by the entry alone: what it prints, how it ends, the files it wrote,
+/// its record and its journal are the same, and the run with the entry
+/// says it loaded the entry's code and entered it.
+#[test]
+fn a_run_with_an_entry_loads_it_and_says_what_the_vm_says() {
+    if skipped() {
+        return;
+    }
+    let run: &[&str] = &["run", "s.cig"];
+    let case = |what, source, funcs, args, code| Case {
+        what,
+        source,
+        funcs,
+        args,
+        code,
+    };
+    // Every function of each script runs, so every body is entered.
+    let cases = [
+        case("a loop", LOOP, &[0], run, 0),
+        case("calls", CALLS, &[0, 1, 2, 3, 4], run, 0),
+        case("a caught error", CAUGHT, &[0, 1], run, 1),
+        case("a burn", BURN, &[0], run, 0),
+        case(
+            "a budget that runs out mid-loop",
+            LONG,
+            &[0],
+            &["run", "--max-steps", "5000", "s.cig"],
+            1,
+        ),
+        case(
+            "a burn, as --json",
+            BURN,
+            &[0],
+            &["--json", "run", "s.cig"],
+            0,
+        ),
+        case(
+            "a burn, as a dry run",
+            BURN,
+            &[0],
+            &["run", "--dry-run", "s.cig"],
+            0,
+        ),
+    ];
+    for Case {
+        what,
+        source,
+        funcs,
+        args,
+        code,
+    } in cases
+    {
+        // A dry run is not recorded: what shows it ran from the kept
+        // module is that the run beside it loaded the entry.
+        let recorded = !args.contains(&"--dry-run");
+        let plain = Sandbox::with(source);
+        plain.keep();
+        let want = plain.seen(args, &[]);
+        assert_eq!(want.code, Some(code), "{what}, no entry: {}", want.stderr);
+        assert_eq!(want.record.is_some(), recorded, "{what}: its record");
+        if let Some((run, _)) = &want.record {
+            assert_eq!(
+                run["engine"],
+                serde_json::json!({"engine": "vm", "module": "cached"}),
+                "{what}: the run was from the kept module"
+            );
+        }
+        assert_eq!(plain.lines(), NO_LINE, "{what}: no entry, no line");
+
+        let warm = Sandbox::warmed(source, funcs);
+        let got = warm.seen(args, &[]);
+        assert_eq!(got, want, "{what}: the run with an entry");
+
+        let lines = warm.lines();
+        assert_eq!(lines.len(), 1, "{what}: one line a run: {lines:?}");
+        let bodies = funcs.len() as u64;
+        assert_eq!(
+            fields(&lines[0]),
+            (bodies, true, bodies, 0),
+            "{what}: the entry's code was loaded and every body entered: {}",
+            lines[0]
+        );
+    }
+}
+
+/// A run from a kept module with no entry: nothing says so, nothing is
+/// made under the tin for it, and no key is made.
+#[test]
+fn a_run_with_no_entry_writes_no_stats_and_adds_no_mmap() {
+    if skipped() {
+        return;
+    }
+    let s = Sandbox::with(LOOP);
+    s.keep();
+    let out = s.cig(&["run", "s.cig"]);
+    assert_eq!(text(&out.stdout), "39800\n", "{}", text(&out.stderr));
+    assert!(!s.stats_file().exists(), "a run with no entry wrote a line");
+    let tin = s.path().join("home/tin");
+    assert!(
+        !tin.join(nativecache::DIR).exists(),
+        "a run with no entry made the native cache's folder"
+    );
+    let keys: Vec<String> = fs::read_dir(s.path().join("keys"))
+        .expect("the keys directory")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    assert!(
+        !keys.is_empty() && !keys.iter().any(|k| k == nativecache::KEY_FILE),
+        "a run with no entry made the native key: {keys:?}"
+    );
+}
+
+/// One byte of an entry changed: the run is the run with no entry, on
+/// the machine a module without bodies runs on, and its line says that
+/// nothing was attached.
+#[test]
+fn a_damaged_entry_is_a_silent_miss_on_the_plain_machine() {
+    if skipped() {
+        return;
+    }
+    let plain = Sandbox::with(CALLS);
+    plain.keep();
+    let want = plain.seen(&["run", "s.cig"], &[]);
+    assert_eq!(want.code, Some(0), "{}", want.stderr);
+
+    // Bytes that are never run, whatever a reader makes of them: one of
+    // the header's MAC, one of the first row's MAC, and the file's last
+    // (the footer of the section's tables).
+    let head = native::cache::HEAD_LEN;
+    let row_mac = native::cache::HEADER_LEN + 16;
+    for (what, at) in [
+        ("the header's MAC", Some(head)),
+        ("a row's MAC", Some(row_mac)),
+        ("the last byte", None),
+    ] {
+        let warm = Sandbox::warmed(CALLS, &[0, 1, 2, 3, 4]);
+        let entry = warm.entries().pop().expect("the entry");
+        let mut bytes = fs::read(&entry).expect("read the entry");
+        let at = at.unwrap_or(bytes.len() - 1);
+        bytes[at] ^= 0x01;
+        fs::write(&entry, &bytes).expect("write the entry");
+
+        let got = warm.seen(&["run", "s.cig"], &[]);
+        assert_eq!(got, want, "{what} changed: the run");
+        assert_eq!(warm.lines(), [MISS], "{what} changed: the line");
+        assert_eq!(
+            fs::read(&entry).expect("read the entry"),
+            bytes,
+            "{what} changed: the run left the entry as it found it"
+        );
+    }
+}
+
+/// `CIG_NATIVE=0`: the bytecode runs, nothing says an entry was found,
+/// and the entry is not read: its bytes and its time are as they were.
+#[test]
+fn cig_native_0_leaves_the_entry_alone() {
+    if skipped() {
+        return;
+    }
+    let s = Sandbox::warmed(LOOP, &[0]);
+    let entry = s.entries().pop().expect("the entry");
+    // Two days old: a read moves an entry's time forward when it is a
+    // day old, so a read would show.
+    let old = SystemTime::now() - Duration::from_secs(2 * 24 * 3600);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&entry)
+        .and_then(|f| f.set_modified(old))
+        .expect("set the entry's time");
+    let state = || {
+        let meta = fs::metadata(&entry).expect("the entry");
+        (
+            fs::read(&entry).expect("read the entry"),
+            meta.modified().expect("its time"),
+        )
+    };
+    let before = state();
+
+    let out = s.cig_env(&["run", "s.cig"], &[(program::NATIVE_ENV, "0")]);
+    assert_eq!(text(&out.stdout), "39800\n", "{}", text(&out.stderr));
+    assert_eq!(s.lines(), NO_LINE, "CIG_NATIVE=0 wrote a line");
+    let after = state();
+    assert!(
+        after.0 == before.0,
+        "CIG_NATIVE=0 changed the entry's bytes"
+    );
+    assert_eq!(after.1, before.1, "CIG_NATIVE=0 moved the entry's time");
+
+    // Without the variable the same entry is read and loaded: its time
+    // moves, which is what the lines above would have seen.
+    let out = s.cig(&["run", "s.cig"]);
+    assert_eq!(text(&out.stdout), "39800\n", "{}", text(&out.stderr));
+    let lines = s.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(fields(&lines[0]).1, "{}", lines[0]);
+    let after = state();
+    assert!(after.0 == before.0, "a read changed the entry's bytes");
+    assert!(after.1 > before.1, "a read did not move the entry's time");
+}
+
+/// A recorded run attaches nothing: `cig __feedback`, and a run the
+/// variable asks to record, print what they print with no entry, and
+/// write no line.
+#[test]
+fn a_recorded_run_attaches_nothing() {
+    if skipped() {
+        return;
+    }
+    let plain = Sandbox::with(CALLS);
+    plain.keep();
+    let warm = Sandbox::warmed(CALLS, &[0, 1, 2, 3, 4]);
+    let same = |what: &str, args: &[&str], vars: &[(&str, &str)]| {
+        let want = plain.seen(args, vars);
+        assert_eq!(want.code, Some(0), "{what}: {}", want.stderr);
+        let got = warm.seen(args, vars);
+        assert_eq!(got, want, "{what}: the run with an entry");
+        assert_eq!(warm.lines(), NO_LINE, "{what} wrote a line");
+    };
+    same("cig __feedback", &["__feedback", "s.cig"], &[]);
+    same(
+        "CIG_INTERNAL_FEEDBACK=all",
+        &["run", "s.cig"],
+        &[("CIG_INTERNAL_FEEDBACK", "all")],
+    );
+    let record = plain.seen(&["__feedback", "s.cig"], &[]).stdout;
+    assert!(
+        record.contains("feedback: recordings=") && !record.contains("recordings=0"),
+        "`cig __feedback` recorded: {record}"
+    );
+
+    // The entry is one a run that records nothing loads.
+    let got = warm.seen(&["run", "s.cig"], &[]);
+    assert_eq!(got.code, Some(0), "{}", got.stderr);
+    let lines = warm.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(fields(&lines[0]).1, "{}", lines[0]);
+}
+
+/// Run a program just written. A multithreaded test process can hit
+/// ETXTBSY: another test's fork still holds the file open for writing
+/// between its fork and its exec. That passes in a moment; try again.
+fn output(c: &mut Command) -> std::io::Result<Output> {
+    for _ in 0..80 {
+        match c.output() {
+            Err(e) if cfg!(unix) && e.raw_os_error() == Some(26) => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            other => return other,
+        }
+    }
+    c.output()
+}
+
+/// A compiled program runs its own module and looks for no entry, with
+/// one for that very module in the tin.
+#[test]
+fn a_compiled_program_looks_for_no_entry() {
+    if skipped() {
+        return;
+    }
+    let s = Sandbox::warmed(LOOP, &[0]);
+
+    // The stage `b` program a compiler makes of the script: the module
+    // is the kept module, byte for byte, so the entry is for it.
+    let (module, _) = lowered(LOOP);
+    let target = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
+    let mut b = Build::new("s", "s.cig", LOOP, "test-compiler 0", &target);
+    b.stage = Stage::B;
+    b.sections.push(Section {
+        id: "bytecode".to_string(),
+        version: bc::FORMAT_VERSION,
+        encoding: Encoding::Stored,
+        required: true,
+        bytes: module,
+    });
+    let runtime = fs::read(env!("CARGO_BIN_EXE_cig")).expect("read cig");
+    let exe = s
+        .path()
+        .join(format!("s-program{}", std::env::consts::EXE_SUFFIX));
+    fs::write(&exe, program::append2(&runtime, &b).expect("a program")).expect("write it");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).expect("make it runnable");
+    }
+
+    let out = output(&mut s.command(&exe)).expect("run the program");
+    assert_eq!(text(&out.stdout), "39800\n", "{}", text(&out.stderr));
+    assert_eq!(s.lines(), NO_LINE, "a compiled program wrote a line");
+
+    // The script's own run, in the same tin, finds the entry and loads
+    // it: it was there for the program to find.
+    let out = s.cig(&["run", "s.cig"]);
+    assert_eq!(text(&out.stdout), "39800\n", "{}", text(&out.stderr));
+    let lines = s.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(fields(&lines[0]).1, "{}", lines[0]);
+}
+
+/// An entry in a tin that holds no module yet: the run that lowers the
+/// script and keeps its module does not attach, and the next run, from
+/// the kept module, does. The entry was installed under the hash of a
+/// module lowered apart from any run, so the kept module is that module.
+#[test]
+fn a_run_that_lowers_its_script_does_not_attach_and_the_next_does() {
+    if skipped() {
+        return;
+    }
+    let s = Sandbox::with(CALLS);
+    s.install(&[0, 1, 2, 3, 4]);
+    assert!(
+        files_under(&s.path().join("home/tin/modules")).is_empty(),
+        "no module is kept yet"
+    );
+
+    let first = s.seen(&["run", "--engine", "vm", "s.cig"], &[]);
+    assert_eq!(first.code, Some(0), "{}", first.stderr);
+    assert_eq!(
+        first.record.as_ref().map(|(run, _)| run["engine"].clone()),
+        Some(serde_json::json!({"engine": "vm", "module": "lowered"})),
+    );
+    assert_eq!(s.lines(), NO_LINE, "the run that lowered wrote a line");
+
+    let second = s.seen(&["run", "--engine", "vm", "s.cig"], &[]);
+    assert_eq!(second.code, Some(0), "{}", second.stderr);
+    assert_eq!(
+        second.record.as_ref().map(|(run, _)| run["engine"].clone()),
+        Some(serde_json::json!({"engine": "vm", "module": "cached"})),
+    );
+    assert_eq!(second.stdout, first.stdout);
+    let lines = s.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let (attached, loaded, entered, _) = fields(&lines[0]);
+    assert!(
+        attached == 5 && loaded && entered >= 1,
+        "the run from the kept module: {}",
+        lines[0]
+    );
+}
+
+fn have_strace() -> bool {
+    Command::new("strace")
+        .arg("-V")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Every system call of `cig run s.cig` that names a path or makes a
+/// memory file, a line each, as `strace` writes them.
+fn traced(s: &Sandbox) -> Vec<String> {
+    use wait_timeout::ChildExt;
+    let trace = s.path().join("strace.txt");
+    let mut child = s
+        .command(Path::new("strace"))
+        .args(["-f", "-e", "trace=%file,memfd_create", "-o"])
+        .arg(&trace)
+        .arg(env!("CARGO_BIN_EXE_cig"))
+        .args(["run", "s.cig"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("start strace");
+    match child.wait_timeout(Duration::from_secs(120)).expect("wait") {
+        Some(status) => assert!(status.success(), "the script failed under strace"),
+        None => {
+            child.kill().ok();
+            child.wait().ok();
+            panic!("the script did not finish in 120 s");
+        }
+    }
+    let text = fs::read_to_string(&trace).expect("strace output");
+    let _ = fs::remove_file(&trace);
+    text.lines().map(str::to_string).collect()
+}
+
+/// What a module with no entry costs: one question about the entry's
+/// name, answered "no such file", and nothing else that has to do with
+/// the native cache. No folder of it is read, no file under it opened,
+/// the native key is not asked for, and no memory file is made. A run
+/// with an entry, traced the same way, shows what the first would have
+/// shown had it done more.
+///
+/// `CIG_REQUIRE_NATIVE_TRACE=1` turns a skipped trace (no `strace`) into
+/// a failure.
+#[test]
+fn the_first_stat_is_the_only_cost_of_no_entry() {
+    if skipped() {
+        return;
+    }
+    if !cfg!(target_os = "linux") || !have_strace() {
+        assert!(
+            std::env::var_os("CIG_REQUIRE_NATIVE_TRACE").is_none(),
+            "strace is not installed"
+        );
+        eprintln!("skipped: strace is not installed");
+        return;
+    }
+    let call = |line: &str| {
+        let rest = line.split_once(' ').map_or(line, |(_, rest)| rest);
+        rest.split('(').next().unwrap_or("").trim().to_string()
+    };
+    let cache = format!("/tin/{}/", nativecache::DIR);
+    let about_cache = |lines: &[String]| -> Vec<String> {
+        lines
+            .iter()
+            .filter(|l| {
+                l.contains(&cache)
+                    || l.contains(nativecache::KEY_FILE)
+                    || l.contains("memfd_create")
+            })
+            .cloned()
+            .collect()
+    };
+
+    let s = Sandbox::with(LOOP);
+    s.keep();
+    let lines = traced(&s);
+    assert!(
+        lines.iter().any(|l| l.contains("/tin/modules/")),
+        "the trace shows the run's files: {} lines",
+        lines.len()
+    );
+    let ours = about_cache(&lines);
+    assert_eq!(ours.len(), 1, "one call, and no more: {ours:#?}");
+    assert!(
+        matches!(call(&ours[0]).as_str(), "statx" | "newfstatat" | "lstat"),
+        "the one call asks for the entry's name: {}",
+        ours[0]
+    );
+    assert!(
+        ours[0].contains("ENOENT"),
+        "and is told there is none: {}",
+        ours[0]
+    );
+    assert!(!s.stats_file().exists(), "a run with no entry wrote a line");
+
+    // With an entry, the same trace shows the open, the key and the
+    // memory file: the calls the run above did not make.
+    let warm = Sandbox::warmed(LOOP, &[0]);
+    let ours = about_cache(&traced(&warm));
+    let has = |name: &str, what: &str| {
+        ours.iter()
+            .any(|l| call(l).starts_with(name) && l.contains(what))
+    };
+    assert!(has("open", &cache), "the entry is opened: {ours:#?}");
+    assert!(
+        has("open", nativecache::KEY_FILE),
+        "the key is read: {ours:#?}"
+    );
+    assert!(
+        has("memfd_create", "cig-native"),
+        "a memory file is made: {ours:#?}"
+    );
+    let lines = warm.take_lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(fields(&lines[0]).1, "{}", lines[0]);
+}
+
+// ----- when the code is loaded, and what the line says of it -------------
+
+/// A script with a function it never calls.
+const UNCALLED: &str = "\
+pull never(n) {
+  snuff n + 1
+}
+pull once(n) {
+  snuff n * 2
+}
+exhale once(21)
+";
+
+/// A plain run loads its entry's code at its first frame and holds a
+/// body against its function only when a frame of that function comes
+/// on top; `CIG_VALIDATE=1` loads the code where the entry is found and
+/// holds every body. A run that ends before its first frame never asks
+/// for the code, and says so.
+#[test]
+fn the_code_is_loaded_at_the_first_frame_and_under_cig_validate_at_the_attach() {
+    if skipped() {
+        return;
+    }
+    let s = Sandbox::warmed(UNCALLED, &[0, 1, 2]);
+
+    let out = s.cig(&["run", "s.cig"]);
+    assert_eq!(text(&out.stdout), "42\n", "{}", text(&out.stderr));
+    let lines = s.take_lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(
+        fields(&lines[0]),
+        (3, true, 2, 0),
+        "a plain run enters the bodies of the functions it runs: {}",
+        lines[0]
+    );
+
+    let out = s.cig_env(&["run", "s.cig"], &[(program::VALIDATE_ENV, "1")]);
+    assert_eq!(text(&out.stdout), "42\n", "{}", text(&out.stderr));
+    let lines = s.take_lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(
+        fields(&lines[0]),
+        (3, true, 3, 0),
+        "CIG_VALIDATE=1 holds every body before the run: {}",
+        lines[0]
+    );
+
+    // A run that stops before its first instruction: the entry was
+    // found and offered, and its code never asked for.
+    let out = s.cig_env(&["run", "s.cig"], &[("CIG_MAX_STEPS", "many")]);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
+    assert_eq!(
+        s.take_lines(),
+        ["attached=3 loaded=no entered=0 steps=0"],
+        "a run that never began"
+    );
+}
