@@ -457,6 +457,37 @@ impl Mapped {
     }
 }
 
+/// `a` and `b` hold the same bytes, compared eight at a time.
+///
+/// A slice's `==` is the C library's `memcmp`, and musl's goes a byte
+/// at a time: about seven instructions a byte, which was most of what
+/// loading a large section cost (61% for one of 155 KiB). Nothing
+/// compared here is secret, so stopping at the first difference tells
+/// nobody anything.
+// Where there is no loader nothing is mapped, and only the tests call it.
+#[cfg_attr(
+    not(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )),
+    allow(dead_code)
+)]
+fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let word = |bytes: &[u8]| {
+        let mut w = [0u8; 8];
+        for (d, s) in w.iter_mut().zip(bytes) {
+            *d = *s;
+        }
+        u64::from_ne_bytes(w)
+    };
+    let (mut x, mut y) = (a.chunks_exact(8), b.chunks_exact(8));
+    let words = x.by_ref().zip(y.by_ref()).all(|(p, q)| word(p) == word(q));
+    words && x.remainder() == y.remainder()
+}
+
 /// A memory file that `bytes` were written to, sealed against every
 /// change: it cannot be written, grown or shortened, and the seals
 /// cannot be taken off. It has no name in any file system and is
@@ -1032,7 +1063,7 @@ mod sys {
             // bytes, alive as long as `self`; the caller vouched that
             // they do not change while they are read.
             let mapped = unsafe { core::slice::from_raw_parts(self.ptr.cast::<u8>(), self.len) };
-            mapped == bytes
+            super::same(mapped, bytes)
         }
 
         /// Call the function at `offset`.

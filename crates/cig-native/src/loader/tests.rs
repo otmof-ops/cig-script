@@ -361,6 +361,40 @@ fn a_kernel_that_does_not_know_the_first_flag_is_asked_again_without_it() {
     assert!(Mapped::map(&file, 0, 64).is_ok());
 }
 
+/// The loader's comparison says what `==` says: for every length up to
+/// forty bytes, equal slices are the same, and a difference at any one
+/// byte, or in the length, is not.
+#[test]
+fn the_comparison_by_words_is_the_comparison_by_bytes() {
+    let bytes: Vec<u8> = (0..40u8)
+        .map(|i| i.wrapping_mul(37).wrapping_add(11))
+        .collect();
+    for len in 0..=bytes.len() {
+        let a = &bytes[..len];
+        assert!(super::same(a, a), "{len} equal bytes");
+        let apart = a.to_vec();
+        assert!(super::same(a, &apart), "{len} equal bytes, apart");
+        for at in 0..len {
+            let mut b = a.to_vec();
+            b[at] ^= 0x80;
+            assert!(!super::same(a, &b), "{len} bytes differing at {at}");
+            assert!(
+                !super::same(&b, a),
+                "{len} bytes differing at {at}, the other way"
+            );
+        }
+        if len > 0 {
+            assert!(
+                !super::same(a, &a[..len - 1]),
+                "{len} bytes against one fewer"
+            );
+        }
+        let mut longer = a.to_vec();
+        longer.push(0);
+        assert!(!super::same(a, &longer), "{len} bytes against one more");
+    }
+}
+
 /// A file of `before` zero bytes and then `bytes`.
 fn file_with(before: usize, bytes: &[u8]) -> (tempfile::NamedTempFile, std::fs::File) {
     let mut f = tempfile::NamedTempFile::new().expect("a temp file");

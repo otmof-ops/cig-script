@@ -309,6 +309,25 @@ A script does not have to be built into a program to run its loops as native cod
 - **`cig` links no compiler.** `warm` starts `cig-cherry`, an executable of [cig-compile](https://github.com/otmof-ops/cig-compile), hands it the script's bytecode and nothing else, and checks and signs what comes back. `cig run` never starts it.
 - **This first version** compiles what stage c's plan picks, with no profile and no guesses, on Linux for x86-64 and aarch64. `cig cherry warm` does not run the script. `CIG_NATIVE=0` runs a warmed script on its bytecode.
 
+**Measured on 2026-12-04**, the 25 programs of `bench/compute`, each run cold (the VM, from a kept module) and warmed, whole processes, every run's output held to the program's expected output:
+
+| program | cold, ms | warmed, ms | time, warmed ÷ cold | instructions, warmed ÷ cold |
+|---|---:|---:|---:|---:|
+| `mandel` | 26.5 | 4.4 | 0.17 | 0.11 |
+| `fannkuch` | 32.2 | 9.7 | 0.30 | 0.30 |
+| `loop` | 5.0 | 2.3 | 0.45 | 0.24 |
+| `nbody` | 63.2 | 35.5 | 0.56 | 0.57 |
+| `sieve` | | | | 0.36 |
+| `deltablue` | | | | 0.43 |
+
+- **13 of the 25 have loops the plan compiles.** Warmed, they execute 0.56 of their cold run's instructions at the geometric mean; the ten whose timing held take 0.65 of the time. Beside the six above: `strings` 0.89, `lists` 0.94, `regex-ish` 0.95 and `words` 0.97 of their instructions.
+- **Three execute more warmed than cold:** `richards` 1.024, `maps` 1.015 and `spectral` 1.005 of their instructions. Their loops' work is a map's fields or strings, which native code asks the runtime for one call at a time ([cig-compile#117](https://github.com/otmof-ops/cig-compile/issues/117)), and `spectral`'s hot functions have no native code and pay for the machine that has it. In time, no program reads slower by more than this run can resolve. `CIG_NATIVE=0` runs any of them on its bytecode.
+- **The other 12 have nothing to warm** and run exactly as before. `fib` is one of them: what makes it fast as a compiled program is a function compiled whole for its argument types, which a warmed script does not have yet (9.5 ms, against 2.0 ms compiled).
+- **A warmed script runs what its stage c program runs:** over the 13, a stage c program executes 0.99 of the warmed run's instructions, and that 1% is the compiled program's shorter start.
+- **A run that was never warmed** makes one more system call and executes 8,467 more instructions, 0.6% of a start ([#306](https://github.com/otmof-ops/cig-script/issues/306) has where most of that goes). Loading an entry costs a warmed run 63,000 instructions for the smallest of the 13 (3.5 KiB) and 818,000 for the largest (155 KiB).
+
+Instructions are medians of 15 runs a side beside a control, on musl builds made by the pinned compiler. Times are medians of 30, on one core of a 2025 laptop that was not otherwise idle; a copy of the same binary timed in the same rounds agreed within 1.5% for 17 of the 25 programs, the table gives times only for those, and a ratio within about 4% of 1 is not resolved.
+
 The reasons are in [decision 0007](docs/decisions/0007-the-native-cache-in-the-tin.md). What comes next (a profile of what is hot, guesses with exits, compiling during a run) is [#279](https://github.com/otmof-ops/cig-script/issues/279).
 
 ## Install

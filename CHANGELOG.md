@@ -5,6 +5,45 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **The loader holds mapped code to the code it read eight bytes at a
+  time.** Before native code is made callable the loader compares the
+  mapping with the bytes it checked. That was a slice's `==`, which is
+  the C library's `memcmp`, and musl's goes a byte at a time: 7.0
+  instructions a byte, 61% of what loading a 155 KiB section cost. The
+  loader now compares by words itself (0.75 instructions a byte).
+  - **What it saves:** loading the largest entry of the 25 compute
+    programs (`nbody`, 155 KiB) goes from 1,787,016 instructions to
+    818,255, and the smallest (`loop`, 3.5 KiB) from 82,792 to 63,035.
+    Every warmed program executes fewer instructions (19,137 to
+    969,324), and none of the 25 more. A stage `c` program's start
+    goes through the same comparison.
+  - musl's `memcmp` is under every other comparison of strings and
+    bytes cig makes too: #309 is that question.
+
+- **cig-cherry's first version, measured** (#279). On the 25 programs
+  of `bench/compute`, warmed against cold:
+  - **13 have loops the plan compiles,** and warmed they execute 0.56
+    of their cold instructions at the geometric mean: `mandel` 0.11,
+    `loop` 0.24, `fannkuch` 0.30, `sieve` 0.36, `deltablue` 0.43,
+    `nbody` 0.57. In time, `mandel` goes from 26.5 ms to 4.4, `fannkuch`
+    from 32.2 to 9.7, `loop` from 5.0 to 2.3 and `nbody` from 63.2 to
+    35.5 (whole processes, medians of 30).
+  - **Three execute more warmed:** `richards` 1.024, `maps` 1.015,
+    `spectral` 1.005 of their instructions. A stage `c` program of each
+    is slower than its stage `b` program by the same ratio, so it is
+    the planned native code and not the cache
+    (otmof-ops/cig-compile#117).
+  - **The 12 with nothing to warm run as before.** `fib` is one: its
+    gain as a compiled program is a typed entry.
+  - **A run that was never warmed** makes exactly one more system call
+    (an `lstat`), makes no file, and executes 8,467 more instructions:
+    about 5,800 for one more top-level command in the command tree
+    (#306) and about 2,600 for the lookup. The VM's own functions
+    execute the same instructions for a turn of a loop.
+  - **The differential suite** of cig-compile, with every script also
+    warmed and run by `cig run`, compares 4,189 rows with the
+    tree-walker and none differs.
+
 - **`cig cherry warm script.cig`: a script's planned loops as native
   code, compiled once and loaded by every later run** (#279, #256).
   The command keeps the script's module in the tin as a second run
