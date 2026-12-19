@@ -95,7 +95,7 @@ use cig_bytecode::{
 };
 use indexmap::IndexMap;
 use std::cell::{OnceCell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 pub(crate) mod feedback;
@@ -1608,40 +1608,56 @@ fn quick_runs(op: Op) -> bool {
 /// The names `loadg` may load: the interpreter's prelude (its global
 /// builtins and its modules) and `args`.
 pub fn prelude_names() -> Vec<&'static str> {
-    let mut names: Vec<&'static str> = crate::stdlib::prelude()
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect();
+    let mut names = crate::stdlib::prelude_names();
     names.push("args");
     names
 }
 
-/// What a module's operands may name beyond what the verifier checks:
-/// built once per program, each name found by a lookup.
+/// What a module's operands may name beyond what the verifier checks. A
+/// program's start builds nothing for it: a `loadg` name is looked for in
+/// the standard library's own tables, and the catalogue is put under its
+/// names only when a `burn.op` first asks for one.
 struct Known {
     builtins: usize,
-    prelude: HashSet<&'static str>,
     /// The builtin catalogue by name (the first of a name, as a search
     /// from the start finds it).
-    by_name: HashMap<&'static str, &'static Builtin>,
+    by_name: OnceCell<HashMap<&'static str, &'static Builtin>>,
 }
 
 impl Known {
     fn new() -> Known {
-        let catalogue = crate::stdlib::builtin_catalogue();
-        let mut by_name = HashMap::with_capacity(catalogue.len());
-        for b in catalogue.iter().copied() {
-            by_name.entry(b.name).or_insert(b);
-        }
         Known {
-            builtins: catalogue.len(),
-            prelude: prelude_names().into_iter().collect(),
-            by_name,
+            builtins: crate::stdlib::builtin_catalogue().len(),
+            by_name: OnceCell::new(),
         }
     }
 
+    /// Is `name` one `loadg` may load ([`prelude_names`])?
+    fn prelude(&self, name: &str) -> bool {
+        name == "args" || crate::stdlib::is_prelude_name(name)
+    }
+
+    /// The builtin of the catalogue with this name.
+    fn builtin(&self, name: &str) -> Option<&'static Builtin> {
+        self.by_name
+            .get_or_init(|| {
+                let catalogue = crate::stdlib::builtin_catalogue();
+                let mut by_name = HashMap::with_capacity(catalogue.len());
+                for b in catalogue.iter().copied() {
+                    by_name.entry(b.name).or_insert(b);
+                }
+                by_name
+            })
+            .get(name)
+            .copied()
+    }
+
+    /// `math.pow`, which every program keeps: one search of the catalogue.
     fn pow(&self) -> Option<&'static Builtin> {
-        self.by_name.get("math.pow").copied()
+        crate::stdlib::builtin_catalogue()
+            .iter()
+            .copied()
+            .find(|b| b.name == "math.pow")
     }
 }
 
@@ -1721,7 +1737,7 @@ fn build(
             }
             Op::LOADG => {
                 let named = match f.constants.get(d.b_u as usize) {
-                    Some(Constant::Str(s)) => known.prelude.contains(s.as_str()),
+                    Some(Constant::Str(s)) => known.prelude(s.as_str()),
                     _ => false,
                 };
                 if !named {
@@ -1732,9 +1748,7 @@ fn build(
                 let kind = if d.wide { d.c & 0xFF } else { d.c & 0x0F };
                 let callee = match f.constants.get(d.b_u as usize) {
                     Some(Constant::Str(s)) => known
-                        .by_name
-                        .get(s.as_str())
-                        .copied()
+                        .builtin(s.as_str())
                         .filter(|b| burn_op_kind(b.name) == Some(kind as usize)),
                     _ => None,
                 };
