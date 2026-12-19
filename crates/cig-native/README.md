@@ -431,8 +431,10 @@ byte of the header and rows, every prefix, and counts past their caps.
 For the sealed memory file it tries every change of one (a write, a
 write through a second handle, a punched hole, a shared writable
 mapping, a longer and a shorter length, another seal) and holds each
-to being refused. `fuzz/` holds a `cargo fuzz` target for the
-section's reader.
+to being refused. `fuzz/` holds two `cargo fuzz` targets: `parse` for
+the section's reader, and `profile` for the reader of a profile's bytes
+(`src/profile.rs`, whose own comment states that layout), with its
+seeds in `fuzz/corpus/profile/`, which a test holds to the writer.
 
 `fixture::stopping_section` (hidden from the documentation) is a
 section for tests that have no compiler: bodies that each return

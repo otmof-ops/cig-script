@@ -5,6 +5,22 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **`cig-native` gains the bytes of a profile** (#279, slice 3; decision
+  0005's last box): `cig_native::profile`, what earlier runs of a module
+  found warm and what their sites saw, in one canonical form. The reader
+  refuses every other form at the byte it stops (out of order, repeated,
+  reserved bits, a site that saw nothing, a count past the end), never
+  allocates past what the input can hold, and is fuzzed beside the
+  section's reader; the writer refuses what the format cannot hold; a
+  merge of two profiles is the same in either order. Nothing reads or
+  writes a profile yet: the run's export and the compiler's reader come
+  next.
+
+- **The FreeBSD asset is built on FreeBSD 14.4** (it was 14.3), and CI tests
+  on the same. FreeBSD's packages for 14 are now built on 14.4, and `pkg` on 14.3
+  refuses their catalogue, so neither job could install its toolchain. The asset
+  runs on FreeBSD 14.4 and later.
+
 - **A compiled program's start tests the padding before its native
   code eight bytes at a time** (#316). The zeros before section
   `native` run to the next multiple of 64 KiB, so how many there are
@@ -20,11 +36,6 @@ project follows semantic versioning.
     50,483 to 3,809. A copy of `fib`'s stage `c` program padded to
     the first executes 326,065 instructions fewer (13,289,464 to
     12,963,399), and to the second about 50,000 fewer.
-
-- **The FreeBSD asset is built on FreeBSD 14.4** (it was 14.3), and CI tests
-  on the same. FreeBSD's packages for 14 are now built on 14.4, and `pkg` on 14.3
-  refuses their catalogue, so neither job could install its toolchain. The asset
-  runs on FreeBSD 14.4 and later.
 
 - **A warmed script gets its typed entries** (#279). `cig cherry warm`
   now keeps a script's typed functions as well as its loops: functions
