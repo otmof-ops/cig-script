@@ -1209,10 +1209,50 @@ fn zero_gap<F: Read + Seek>(
             "{gap} bytes lie before {before}, more than its alignment needs"
         ));
     }
-    if gap > 0 && read_at(f, start + from, gap)?.iter().any(|b| *b != 0) {
+    if gap == 0 {
+        return Ok(());
+    }
+    // One buffer of the padding's length and one read: it is shorter
+    // than `align`, at most 64 KiB. `read_at` grows its buffer as it
+    // reads, which for 64 KiB is twelve reads.
+    let mut padding = vec![0; gap as usize];
+    f.seek(SeekFrom::Start(start + from))
+        .map_err(|e| e.to_string())?;
+    f.read_exact(&mut padding).map_err(|e| match e.kind() {
+        std::io::ErrorKind::UnexpectedEof => ENDS_EARLY.to_string(),
+        _ => e.to_string(),
+    })?;
+    if !all_zero(&padding) {
         return Err(format!("the padding before {before} is not zero"));
     }
     Ok(())
+}
+
+/// Every byte of `bytes` is zero, tested eight at a time.
+///
+/// The padding before section `native` runs to the next multiple of
+/// [`NATIVE_ALIGN`], so a start tests up to 64 KiB of it, and a test
+/// that stops at the first byte that is not zero goes a byte at a
+/// time: 5.0 instructions a byte on x86-64, where this is 0.22.
+///
+/// There is no early exit: every word is gathered into one and tested
+/// once at the end, as `cig_native`'s loader compares mapped code. The
+/// loop over the words then has one bound and no way out of its own,
+/// which is the shape a compiler turns into wide loads. It runs to the
+/// end whether a byte is set or not, and one is set only in a file
+/// that was changed.
+///
+/// Never inlined: it is one function, compiled one way, whatever its
+/// caller reads the padding from.
+#[inline(never)]
+fn all_zero(bytes: &[u8]) -> bool {
+    let words = bytes.chunks_exact(8);
+    let rest = words.remainder();
+    let words = words.fold(0u64, |set, w| {
+        set | u64::from_ne_bytes(w.try_into().expect("eight bytes"))
+    });
+    let rest = rest.iter().fold(0u8, |set, b| set | b);
+    words == 0 && rest == 0
 }
 
 /// Raw DEFLATE, refused when it does not inflate to exactly `len` bytes:
@@ -1461,6 +1501,9 @@ fn at_trailer<F: Read + Seek>(f: &mut F, at: u64, t: &[u8]) -> Result<Loaded, St
     })
 }
 
+/// What a read says when the file ends before the bytes it was asked for.
+const ENDS_EARLY: &str = "the program ends before its trailer says it does";
+
 /// `len` bytes of `f` from `at`, all of them.
 pub(crate) fn read_at<F: Read + Seek>(f: &mut F, at: u64, len: u64) -> Result<Vec<u8>, String> {
     f.seek(SeekFrom::Start(at)).map_err(|e| e.to_string())?;
@@ -1470,7 +1513,7 @@ pub(crate) fn read_at<F: Read + Seek>(f: &mut F, at: u64, len: u64) -> Result<Ve
         .read_to_end(&mut b)
         .map_err(|e| e.to_string())?;
     if b.len() as u64 != len {
-        return Err("the program ends before its trailer says it does".to_string());
+        return Err(ENDS_EARLY.to_string());
     }
     Ok(b)
 }
@@ -2713,6 +2756,118 @@ mod tests {
         let mut b = good;
         b[l.start as usize + extra.offset as usize - 1] = 1;
         refused(&b, "the padding before section `zz-test` is not zero");
+    }
+
+    /// `zero_gap` on a gap of `len` bytes before `before`, shorter than
+    /// `align`, in a file whose every other byte is set; `set` is the
+    /// one byte of the gap that is not zero, if one is.
+    fn gap_of(len: usize, set: Option<usize>, align: u64, before: &str) -> Result<(), String> {
+        // The gap starts at an odd offset: `start` and `from` add up.
+        let (start, from) = (3, 4);
+        let mut b = vec![0xFF; 7];
+        b.resize(7 + len, 0);
+        b.extend_from_slice(&[0xFF; 9]);
+        if let Some(at) = set {
+            b[7 + at] = 1 << (at % 8);
+        }
+        zero_gap(
+            &mut Cursor::new(b),
+            start,
+            from,
+            from + len as u64,
+            align,
+            before,
+        )
+    }
+
+    /// The longest padding #316 measured before section `native`: whole
+    /// words, no tail.
+    const LONG_GAP: usize = 63_968;
+
+    #[test]
+    fn a_gap_of_zeros_passes_at_every_length() {
+        // No word, one to five words, and every length of tail; the
+        // bytes on either side of the gap are not zero, and not read.
+        for len in (0..=40).chain([LONG_GAP]) {
+            let passed = gap_of(len, None, NATIVE_ALIGN, "section `native`");
+            assert_eq!(passed, Ok(()), "{len} bytes");
+        }
+    }
+
+    #[test]
+    fn one_byte_set_in_a_gap_is_refused_wherever_it_lies() {
+        // Every byte of a word, and every byte of every length of tail.
+        for len in 1..=40 {
+            for at in 0..len {
+                assert_eq!(
+                    gap_of(len, Some(at), NATIVE_ALIGN, "section `native`"),
+                    Err("the padding before section `native` is not zero".to_string()),
+                    "byte {at} of {len}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bytes_that_are_set_never_cancel_out() {
+        // Two equal words and two equal bytes of tail: a fold that
+        // compared (`^`) where it gathers (`|`) would call them zero.
+        assert!(!all_zero(&[1u8; 18]));
+        assert!(!all_zero(&[0x80u8; 16]));
+        assert!(all_zero(&[0u8; 18]));
+    }
+
+    #[test]
+    fn one_byte_set_in_a_long_gap_is_refused() {
+        for at in [0, LONG_GAP / 2, LONG_GAP - 1] {
+            assert_eq!(
+                gap_of(LONG_GAP, Some(at), NATIVE_ALIGN, "section `native`"),
+                Err("the padding before section `native` is not zero".to_string()),
+                "byte {at}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gap_is_refused_in_the_words_it_always_was() {
+        // The longest padding before a body on a multiple of 16, its
+        // last byte set: a word and seven bytes.
+        assert_eq!(
+            gap_of(15, Some(14), ALIGN, "the section table"),
+            Err("the padding before the section table is not zero".to_string())
+        );
+        assert_eq!(
+            gap_of(15, Some(0), ALIGN, "section `zz-test`"),
+            Err("the padding before section `zz-test` is not zero".to_string())
+        );
+        // As long as its alignment: refused before a byte is read, so a
+        // byte that is set does not change the message.
+        assert_eq!(
+            gap_of(16, Some(0), ALIGN, "the section table"),
+            Err("16 bytes lie before the section table, more than its alignment needs".to_string())
+        );
+        assert_eq!(
+            gap_of(65_536, None, NATIVE_ALIGN, "section `native`"),
+            Err(
+                "65536 bytes lie before section `native`, more than its alignment needs"
+                    .to_string()
+            )
+        );
+        // A gap the file ends inside, by one byte and by all of them.
+        for (file, gap) in [(40, 34), (7, LONG_GAP as u64)] {
+            assert_eq!(
+                zero_gap(
+                    &mut Cursor::new(vec![0; file]),
+                    3,
+                    4,
+                    4 + gap,
+                    NATIVE_ALIGN,
+                    "section `native`"
+                ),
+                Err("the program ends before its trailer says it does".to_string()),
+                "{gap} bytes in a file of {file}"
+            );
+        }
     }
 
     /// A native section's body that reads: five bytes of code and no
