@@ -12,9 +12,9 @@ project follows semantic versioning.
   reserved bits, a site that saw nothing, a count past the end), never
   allocates past what the input can hold, and is fuzzed beside the
   section's reader; the writer refuses what the format cannot hold; a
-  merge of two profiles is the same in either order. Nothing reads or
-  writes a profile yet: the run's export and the compiler's reader come
-  next.
+  merge of two profiles is the same in either order. The run's export
+  writes one (`cig __feedback --profile`, below); the compiler's reader
+  comes next.
 
 - **The FreeBSD asset is built on FreeBSD 14.4** (it was 14.3), and CI tests
   on the same. FreeBSD's packages for 14 are now built on 14.4, and `pkg` on 14.3
@@ -166,6 +166,36 @@ project follows semantic versioning.
     goes through the same comparison.
   - musl's `memcmp` is under every other comparison of strings and
     bytes cig makes too: #309 is that question.
+
+- **The internal command can write what a run recorded as a profile**
+  (#279). `cig __feedback --profile FILE <script>` prints the record as
+  before and writes the same records to FILE in the profile's bytes
+  (`cig_native::profile`), which is what cig-cherry reads: the module's
+  hash, every function a recording reached, and for each site the sets
+  of its operands, the keys of a field's shapes, a call's callee or a
+  method call's receiver. `--function` chooses what is printed; the file
+  holds every function.
+  - **The profile says no more than the run saw.** A shape with a key
+    the format has no bytes for (an empty key, one over 4,096 bytes) is
+    left out and its site marked as having seen more, and a site that
+    saw nothing is not written. The header says that the run took no
+    samples and how many steps its recording lasted, 0 for a whole run.
+  - **A script's first run writes the profile its later runs write.**
+    The run that lowers a script holds its module without the hash a
+    profile names it by, and takes the hash from the bytes it lowered.
+    Its profile is, byte for byte, the one a later run writes from the
+    module the tin kept: held on five scripts, and on the two loaders
+    directly.
+  - **A profile that is not written is said, and the command does not
+    end with 0.** A run that ends with a status of its own keeps it; a
+    `--profile` that names no file is refused before anything runs
+    (`E800`).
+  - **The file is written whole, and never through a link.** It is
+    written to a new file beside it, under a short name of its own,
+    and renamed into place, after a run that fails too: a killed run
+    leaves the file that was there or none (and can leave the temporary
+    file). A symlink at FILE is replaced by the file, and the mode of a
+    file that was there is not kept.
 
 - **cig-cherry's first version, measured** (#279). On the 25 programs
   of `bench/compute`, warmed against cold:

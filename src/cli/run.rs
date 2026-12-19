@@ -1024,13 +1024,115 @@ pub(crate) fn feedback_steps(compiled: bool, flag: Option<u64>, var: Option<u64>
 }
 
 /// What `cig __feedback` asked of a run.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Feedback {
     /// The steps the recording lasts, from the run's first instruction.
     pub steps: u64,
     /// The one function whose record is printed, by its index; every
     /// function that has a record without it.
     pub only: Option<usize>,
+    /// The file the run's records are written to as a profile
+    /// (`--profile`), every function's whatever `only` is; none without it.
+    pub profile: Option<std::path::PathBuf>,
+}
+
+/// Why `cig __feedback --profile` wrote no file.
+enum Unwritten {
+    /// The run has no profile: what is said is why.
+    None(String),
+    /// The run has one, and the file could not be made of it.
+    File(String),
+}
+
+/// `cig __feedback --profile`: the run's records as a profile
+/// ([`crate::vm::feedback::profile`]), in its canonical bytes, at `path`
+/// ([`place_whole`]). `lowered` is the hash of the module's bytes when this
+/// run lowered the script itself: such a module was loaded without its
+/// hash, and the profile names it by the one its bytes carry.
+///
+/// No file is written for a run that was not on the VM, which has no
+/// record, for a module with no hash from either, and for a profile the
+/// format has no bytes for (`Profile::to_bytes` says which; the conversion
+/// leaves out what a script can do to make one).
+///
+/// The file is the command's own and not a burn of the script's: a dry run
+/// writes it, and a rollback leaves it.
+fn write_feedback_profile(
+    path: &Path,
+    module: Option<&crate::vm::Program>,
+    recordings: Option<&crate::vm::feedback::Recordings>,
+    lowered: Option<[u8; 32]>,
+) -> Result<(), Unwritten> {
+    let (Some(module), Some(recordings)) = (module, recordings) else {
+        return Err(Unwritten::None("the run was not on the VM".to_string()));
+    };
+    let profile = crate::vm::feedback::profile(recordings, module, lowered)
+        .map_err(|why| Unwritten::None(why.to_string()))?;
+    let bytes = profile
+        .to_bytes()
+        .map_err(|refused| Unwritten::File(refused.to_string()))?;
+    place_whole(path, &bytes).map_err(|e| Unwritten::File(e.to_string()))
+}
+
+/// How many names [`place_whole`] tries for its temporary file.
+const PLACE_TRIES: u32 = 16;
+
+/// `bytes` as the file at `path`, whole or not at all: written to a new
+/// file beside it and renamed over it, so `path` holds the file that was
+/// there or the new one, never a part of one.
+///
+/// The temporary file is `.cigprof.<this process's id>.<n>.tmp`, for the
+/// first `n` from 0 whose name is free. The name does not grow with the
+/// file's own, so a name at the file system's limit is written like any
+/// other. The file is made new and never through a link (`create_new`,
+/// with `O_NOFOLLOW` where there is one): a name that is taken, by a file
+/// or by a link, is passed over and left as it is, and after
+/// [`PLACE_TRIES`] of them the write fails. A write or a rename that fails
+/// takes away the temporary file this call made, and no other.
+///
+/// The edges:
+///
+/// - **A symlink at `path` is replaced by the file.** The rename takes the
+///   link's place, and what the link pointed to is left as it was.
+/// - **The mode of a file that was at `path` is not kept:** the new file
+///   has the mode a new file gets.
+/// - **A run killed during the write can leave the temporary file
+///   behind.** Nothing takes it away later; a later write passes over it.
+fn place_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    if path.file_name().is_none() {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            "it names no file",
+        ));
+    }
+    for n in 0..PLACE_TRIES {
+        let tmp = path.with_file_name(format!(".cigprof.{}.{n}.tmp", std::process::id()));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut file = match opts.open(&tmp) {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        // From here the temporary file is this call's own.
+        let written = file.write_all(bytes);
+        drop(file);
+        let placed = written.and_then(|()| std::fs::rename(&tmp, path));
+        if placed.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        return placed;
+    }
+    Err(std::io::Error::new(
+        ErrorKind::AlreadyExists,
+        "every name for its temporary file is taken",
+    ))
 }
 
 /// `cig __feedback`: `cig run --engine vm --no-trial` of the same arguments,
@@ -1040,6 +1142,15 @@ pub struct Feedback {
 /// its record and its journal are that run's. A script the lowering declines
 /// runs on the tree-walker, which records nothing, and the command says so in
 /// place of a record. `--steps 0` is the whole run, as no `--steps` is.
+///
+/// `--profile FILE` writes the records to FILE as a profile besides
+/// ([`write_feedback_profile`]), when the script has ended, whether it
+/// ended well or not. A FILE that names no file (`..`, or a path that ends
+/// in it) is refused before anything runs (E800). A profile that is not
+/// written is said on standard error, and changes nothing of the run but
+/// the command's exit status: a run that did not end with 0 ends with its
+/// own, and a run that did, with no profile written, ends with 1. The
+/// run's record in the tin says what the run did, either way.
 ///
 /// The command is about this cig's VM, so the run never leaves this cig: it
 /// is never trialed against the script's last good version and never falls
@@ -1052,7 +1163,9 @@ pub fn internal_feedback(
     mut args: super::RunArgs,
     steps: Option<u64>,
     function: Option<usize>,
+    profile: Option<std::path::PathBuf>,
 ) -> i32 {
+    let no_file = profile.as_deref().filter(|p| p.file_name().is_none());
     let refused = match args.engine {
         Some(engine) if engine != EngineArg::Vm => Some((
             format!(
@@ -1065,7 +1178,15 @@ pub fn internal_feedback(
             "`cig __feedback` runs the script on this cig and takes no `--trial`".to_string(),
             "leave --trial out: a trial may hand the run to the script's last good cig, which has no such command",
         )),
-        _ => None,
+        _ => no_file.map(|path| {
+            (
+                format!(
+                    "`cig __feedback` writes its profile to a file, and `--profile {}` names none",
+                    path.display()
+                ),
+                "give --profile the name of a file; the folder it lies in has to be there",
+            )
+        }),
     };
     if let Some((message, hint)) = refused {
         let d = crate::diagnostics::usage(message)
@@ -1084,6 +1205,7 @@ pub fn internal_feedback(
             .filter(|n| *n > 0)
             .unwrap_or(crate::vm::feedback::WHOLE),
         only: function,
+        profile,
     });
     run(ctx, args, None)
 }
@@ -1225,6 +1347,10 @@ fn run_source_inner(
     // what came of it when this function returns, wherever it returns.
     let may_attach = compiled.is_none() && args.feedback.is_none();
     let mut attached: Option<Attached> = None;
+    // The hash of the module's bytes, when this run lowers the script
+    // itself: the module it then runs was loaded without it, and `cig
+    // __feedback --profile` names the module by it.
+    let mut lowered_hash: Option<[u8; 32]> = None;
     if matches!(initial_plan, ChoiceOutcome::VmCached) {
         if let Some(bytes) = safe_to_use_cached.take() {
             let load_t = t.start();
@@ -1359,6 +1485,7 @@ fn run_source_inner(
             let timings = if t.active() { Some(t) } else { None };
             match crate::lower::module_loaded_timed(program, "", timings) {
                 Ok((bytes, m)) => {
+                    lowered_hash = cig_bytecode::module_hash(&bytes);
                     if let Some(key) = &key {
                         // A module that cannot be kept is lowered again
                         // next time; the run goes on either way. A
@@ -1550,7 +1677,7 @@ fn run_source_inner(
     // module was parsed.
     let mut result = match (&module, &parsed) {
         (Some(module), _) => {
-            let flag = args.feedback.map(|f| f.steps);
+            let flag = args.feedback.as_ref().map(|f| f.steps);
             let var = crate::vm::feedback::steps_from_env();
             if let Some(steps) = feedback_steps(compiled.is_some(), flag, var) {
                 interp.recordings =
@@ -1565,7 +1692,9 @@ fn run_source_inner(
         )
         .code("E900")),
     };
-    if let Some(asked) = args.feedback {
+    // `cig __feedback --profile` was asked for a profile and wrote none.
+    let mut unwritten = false;
+    if let Some(asked) = &args.feedback {
         // `cig __feedback`: the record, when the script has ended. It follows
         // the script's own output and comes before what the end of the run
         // writes: a failed run's error and rollback (with anything its
@@ -1588,6 +1717,31 @@ fn run_source_inner(
                     "{} could not write the feedback record: {e}",
                     ctx.yellow("warning:")
                 );
+            }
+        }
+        // The profile is of the same records, read here as the print read
+        // them: before a rollback's compensations run in this interpreter.
+        if let Some(path) = &asked.profile {
+            let written = write_feedback_profile(
+                path,
+                module.as_deref(),
+                interp.recordings.as_deref(),
+                lowered_hash,
+            );
+            if let Err(why) = written {
+                match why {
+                    Unwritten::None(why) => eprintln!(
+                        "{} no feedback profile is written to {}: {why}",
+                        ctx.red("error:"),
+                        path.display()
+                    ),
+                    Unwritten::File(why) => eprintln!(
+                        "{} could not write the feedback profile to {}: {why}",
+                        ctx.red("error:"),
+                        path.display()
+                    ),
+                }
+                unwritten = true;
             }
         }
     }
@@ -1912,6 +2066,12 @@ fn run_source_inner(
     // The run is over: what came of an entry in the native cache is said
     // here, as it is on every earlier way out of this function.
     drop(attached);
+    // A run that did not end with 0 ends with its own status. One that did,
+    // and whose profile `cig __feedback --profile` did not write, does not
+    // end as if it had been written.
+    if unwritten && code == exit::OK {
+        return exit::SCRIPT_ERROR;
+    }
     code
 }
 
@@ -2791,5 +2951,142 @@ mod engine_tests {
             child_pgid, parent_pgid,
             "the child kept the parent's process group"
         );
+    }
+
+    // ----- `cig __feedback --profile`: the file, whole or not at all -----
+
+    /// The names in `dir`, in order.
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .expect("the folder reads")
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The name [`place_whole`] gives its temporary file at its `n`th try.
+    fn temporary(n: u32) -> String {
+        format!(".cigprof.{}.{n}.tmp", std::process::id())
+    }
+
+    #[test]
+    fn a_file_is_placed_whole_and_nothing_is_left_beside_it() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("p.prof");
+        place_whole(&path, b"one").expect("placed");
+        assert_eq!(std::fs::read(&path).expect("reads"), b"one");
+        // A file that is there is replaced whole.
+        place_whole(&path, b"two, and longer").expect("placed");
+        assert_eq!(std::fs::read(&path).expect("reads"), b"two, and longer");
+        assert_eq!(names_in(tmp.path()), ["p.prof"]);
+        // A folder that is not there, and a folder where the file would be:
+        // said, and nothing is left of the try.
+        let nowhere = place_whole(&tmp.path().join("none").join("p.prof"), b"x");
+        assert_eq!(
+            nowhere.map_err(|e| e.kind()),
+            Err(std::io::ErrorKind::NotFound)
+        );
+        std::fs::create_dir(tmp.path().join("held")).expect("a folder");
+        assert!(place_whole(&tmp.path().join("held"), b"x").is_err());
+        assert_eq!(names_in(tmp.path()), ["held", "p.prof"]);
+        assert_eq!(names_in(&tmp.path().join("held")), [""; 0]);
+        // A path that names no file is refused before anything is made.
+        let no_file = place_whole(&tmp.path().join(".."), b"x");
+        assert_eq!(
+            no_file.map_err(|e| e.kind()),
+            Err(std::io::ErrorKind::InvalidInput)
+        );
+        assert_eq!(names_in(tmp.path()), ["held", "p.prof"]);
+    }
+
+    /// The temporary name does not grow with the file's: a name at the
+    /// file system's limit is written like any other.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_name_is_as_long_as_a_name_may_be_is_placed() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let longest = "n".repeat(255);
+        let path = tmp.path().join(&longest);
+        place_whole(&path, b"whole").expect("placed");
+        assert_eq!(std::fs::read(&path).expect("reads"), b"whole");
+        assert_eq!(names_in(tmp.path()), [longest]);
+    }
+
+    #[test]
+    fn a_temporary_name_that_is_taken_is_passed_over_and_left() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("p.prof");
+        std::fs::write(tmp.path().join(temporary(0)), b"another's").expect("write");
+        place_whole(&path, b"mine").expect("placed");
+        assert_eq!(std::fs::read(&path).expect("reads"), b"mine");
+        let theirs = std::fs::read(tmp.path().join(temporary(0))).expect("reads");
+        assert_eq!(theirs, b"another's");
+        assert_eq!(names_in(tmp.path()), [temporary(0), "p.prof".to_string()]);
+        // With every name taken the write fails, the file that was there
+        // stays, and each taken name is left as it was.
+        for n in 1..PLACE_TRIES {
+            std::fs::write(tmp.path().join(temporary(n)), b"another's").expect("write");
+        }
+        let full = place_whole(&path, b"never");
+        assert_eq!(
+            full.map_err(|e| e.kind()),
+            Err(std::io::ErrorKind::AlreadyExists)
+        );
+        assert_eq!(std::fs::read(&path).expect("reads"), b"mine");
+        assert_eq!(names_in(tmp.path()).len(), PLACE_TRIES as usize + 1);
+        for n in 0..PLACE_TRIES {
+            let theirs = std::fs::read(tmp.path().join(temporary(n))).expect("reads");
+            assert_eq!(theirs, b"another's", "{n}");
+        }
+    }
+
+    /// Neither the temporary file nor the file itself is written through a
+    /// link: a link at the temporary's name is passed over, and a link at
+    /// the file's name is replaced by the file.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_is_never_placed_through_a_link() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+        let (path, aside) = (dir.join("p.prof"), dir.join("aside"));
+        std::fs::write(&aside, b"aside").expect("write");
+        // A link where the temporary file would be made, to a file and to
+        // nothing: neither is followed, and both are left.
+        symlink(&aside, dir.join(temporary(0))).expect("a link");
+        symlink(dir.join("nothing"), dir.join(temporary(1))).expect("a link");
+        place_whole(&path, b"mine").expect("placed");
+        assert_eq!(std::fs::read(&path).expect("reads"), b"mine");
+        assert_eq!(std::fs::read(&aside).expect("reads"), b"aside");
+        assert!(!dir.join("nothing").exists());
+        for n in [0, 1] {
+            let link = std::fs::symlink_metadata(dir.join(temporary(n))).expect("is there");
+            assert!(link.file_type().is_symlink(), "{n}");
+        }
+        assert_eq!(
+            names_in(dir),
+            [temporary(0), temporary(1), "aside".into(), "p.prof".into()]
+        );
+        // A link at the file's own name is replaced by the file, and what
+        // it pointed to is left as it was.
+        let linked = dir.join("linked.prof");
+        symlink(&aside, &linked).expect("a link");
+        place_whole(&linked, b"the profile").expect("placed");
+        let now = std::fs::symlink_metadata(&linked).expect("is there");
+        assert!(now.file_type().is_file());
+        assert_eq!(std::fs::read(&linked).expect("reads"), b"the profile");
+        assert_eq!(std::fs::read(&aside).expect("reads"), b"aside");
+        // The mode of the file that was there is not kept: the new file
+        // has what a new file gets here.
+        let fresh = dir.join("fresh");
+        std::fs::write(&fresh, b"").expect("write");
+        let mode = |p: &Path| std::fs::metadata(p).expect("is there").permissions().mode() & 0o777;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).expect("chmod");
+        assert_eq!(mode(&path), 0o400);
+        place_whole(&path, b"again").expect("placed");
+        assert_eq!(std::fs::read(&path).expect("reads"), b"again");
+        assert_eq!(mode(&path), mode(&fresh));
     }
 }
