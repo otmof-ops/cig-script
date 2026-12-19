@@ -180,7 +180,11 @@ pub struct Helpers {
     pub elem: unsafe extern "C" fn(ctx: *mut Context, dst: u32, list: u32, index: u32) -> u32,
 }
 
-// The layout the body is compiled against.
+// The layout the body is compiled against: nine pointers of eight bytes.
+// Held on every target with 64-bit pointers, as the context's is and for
+// the same reason (`context.rs`); with narrower pointers each slot is
+// four bytes, and nothing is compiled against that or mapped there.
+#[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(core::mem::size_of::<Helpers>() == 72);
     assert!(core::mem::align_of::<Helpers>() == core::mem::align_of::<usize>());
@@ -673,6 +677,12 @@ mod sys {
     //! `munmap`, the sealed memory file, and the two `extern "C"` glue
     //! functions between a body and a [`super::Host`]. Every `unsafe`
     //! block of the crate but one (the `value::agrees` helper) is here.
+
+    // Native code is compiled against the 64-bit layout of the context
+    // and the helpers. x86-64 and aarch64 also have targets with 32-bit
+    // pointers (`x86_64-unknown-linux-gnux32`, `aarch64-unknown-linux-gnu_ilp32`):
+    // the loader is not built for them.
+    const _: () = assert!(core::mem::size_of::<usize>() == 8);
 
     use super::MapError;
     use super::{Host, Stop};

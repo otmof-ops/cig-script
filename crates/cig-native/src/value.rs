@@ -124,9 +124,10 @@ const _: () = {
 /// padding byte is read).
 ///
 /// Call with a type of size [`SIZE`] and alignment `8`: the runtime's
-/// own value type, pinned to those by compile-time assertions. The
-/// function returns `false` for a smaller type ([`PAYLOAD`] + 8 bytes
-/// at least are read).
+/// own value type, pinned to those by compile-time assertions where
+/// pointers are 64 bits. The function returns `false` for a smaller
+/// type ([`PAYLOAD`] + 8 bytes at least are read), as the value is on a
+/// 32-bit target.
 pub fn agrees<T>(null: &T, yes: &T, int: (&T, i64), float: (&T, f64)) -> bool {
     if core::mem::size_of::<T>() < PAYLOAD + 8 {
         return false;

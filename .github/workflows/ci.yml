@@ -22,8 +22,9 @@ jobs:
   # A docs-only change (docs/** and *.md where the job does not build or test docs) skips the heavy
   # jobs: the macOS/Windows/ARM test jobs, alpine, the passes rounds, the fuzz run and the
   # freebsd VM. The `ubuntu-latest` test jobs still run (cargo test exercises README/doc
-  # examples), and `reuse` still runs because the licence headers cover docs too. One `ci-ok`
-  # verdict always reports. Plain `git` and `jq`, no third-party action.
+  # examples) without their `targets` leg, and `reuse` still runs because the licence headers
+  # cover docs too. One `ci-ok` verdict always reports. Plain `git` and `jq`, no third-party
+  # action.
   changes:
     name: what changed
     runs-on: ubuntu-latest
@@ -43,6 +44,7 @@ jobs:
     #   engine-vm      the suites that run scripts, again with the VM as the engine
     #   release-suite  the suite as users run cig, the heavy tests, the differential suite
     #   release-run    cargo run --release, the benchmark gates, the portability probe
+    #   targets        cargo check for the release targets that no job here builds
     # `units`, `tests-l` and `tests-rest` together are `cargo test --workspace`. The step below
     # fails when a system's rows do not hold each of its legs exactly once.
     # The account runs 20 jobs at once, 5 of them on macOS: these rows are 5 macOS jobs, and a
@@ -50,20 +52,20 @@ jobs:
     env:
       TEST_JOBS: |
         [
-          {"os": "ubuntu-latest",    "legs": ["lint", "units", "tests-l", "release-run"], "minutes": 25},
-          {"os": "ubuntu-latest",    "legs": ["tests-rest", "engine-vm"],                 "minutes": 25},
-          {"os": "ubuntu-latest",    "legs": ["release-suite"],                           "minutes": 25},
-          {"os": "ubuntu-24.04-arm", "legs": ["lint", "units", "tests-l", "release-run"], "minutes": 25},
-          {"os": "ubuntu-24.04-arm", "legs": ["tests-rest"],                              "minutes": 20},
-          {"os": "macos-latest",     "legs": ["lint", "units", "release-run"],            "minutes": 20},
-          {"os": "macos-latest",     "legs": ["tests-l", "tests-rest"],                   "minutes": 20},
-          {"os": "macos-15-intel",   "legs": ["units", "tests-l"],                        "minutes": 25},
-          {"os": "macos-15-intel",   "legs": ["tests-rest"],                              "minutes": 25},
-          {"os": "macos-15-intel",   "legs": ["lint", "release-run"],                     "minutes": 20},
-          {"os": "windows-latest",   "legs": ["lint", "units", "release-run"],            "minutes": 25},
-          {"os": "windows-latest",   "legs": ["tests-l", "tests-rest"],                   "minutes": 25},
-          {"os": "windows-11-arm",   "legs": ["lint", "units", "release-run"],            "minutes": 25},
-          {"os": "windows-11-arm",   "legs": ["tests-l", "tests-rest"],                   "minutes": 25}
+          {"os": "ubuntu-latest",    "legs": ["lint", "units", "tests-l", "release-run", "targets"], "minutes": 25},
+          {"os": "ubuntu-latest",    "legs": ["tests-rest", "engine-vm"],                            "minutes": 25},
+          {"os": "ubuntu-latest",    "legs": ["release-suite"],                                      "minutes": 25},
+          {"os": "ubuntu-24.04-arm", "legs": ["lint", "units", "tests-l", "release-run"],            "minutes": 25},
+          {"os": "ubuntu-24.04-arm", "legs": ["tests-rest"],                                         "minutes": 20},
+          {"os": "macos-latest",     "legs": ["lint", "units", "release-run"],                       "minutes": 20},
+          {"os": "macos-latest",     "legs": ["tests-l", "tests-rest"],                              "minutes": 20},
+          {"os": "macos-15-intel",   "legs": ["units", "tests-l"],                                   "minutes": 25},
+          {"os": "macos-15-intel",   "legs": ["tests-rest"],                                         "minutes": 25},
+          {"os": "macos-15-intel",   "legs": ["lint", "release-run"],                                "minutes": 20},
+          {"os": "windows-latest",   "legs": ["lint", "units", "release-run"],                       "minutes": 25},
+          {"os": "windows-latest",   "legs": ["tests-l", "tests-rest"],                              "minutes": 25},
+          {"os": "windows-11-arm",   "legs": ["lint", "units", "release-run"],                       "minutes": 25},
+          {"os": "windows-11-arm",   "legs": ["tests-l", "tests-rest"],                              "minutes": 25}
         ]
     steps:
       - uses: actions/checkout@v4
@@ -106,7 +108,7 @@ jobs:
           if ! printf '%s' "$TEST_JOBS" | jq -e '
             def legs_of($os):
               ["lint", "units", "tests-l", "tests-rest", "release-run"]
-              + (if $os == "ubuntu-latest" then ["engine-vm", "release-suite"] else [] end) | sort;
+              + (if $os == "ubuntu-latest" then ["engine-vm", "release-suite", "targets"] else [] end) | sort;
             ["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest", "macos-15-intel", "windows-latest", "windows-11-arm"] as $oses
             | . as $rows
             | ($rows | map(.os) | unique) == ($oses | sort)
@@ -116,8 +118,9 @@ jobs:
             echo "::error::TEST_JOBS does not give every system each of its legs exactly once"
             exit 1
           fi
-          # A docs-only change keeps the `ubuntu-latest` rows and no other.
-          test_jobs=$(printf '%s' "$TEST_JOBS" | jq -c --argjson code "$code_changed" 'map(select($code or .os == "ubuntu-latest"))')
+          # A docs-only change keeps the `ubuntu-latest` rows and no other, less their `targets` leg.
+          test_jobs=$(printf '%s' "$TEST_JOBS" | jq -c --argjson code "$code_changed" '
+            map(select($code or .os == "ubuntu-latest")) | if $code then . else map(.legs -= ["targets"]) end')
           echo "code_changed=$code_changed" >> "$GITHUB_OUTPUT"
           echo "test_jobs=$test_jobs" >> "$GITHUB_OUTPUT"
           echo "code_changed=$code_changed"
@@ -221,6 +224,47 @@ jobs:
           $lines = pwsh -NoProfile -File tests/portability/probe.ps1 "$PWD\target\release\cig.exe"
           $lines
           if ($lines -match '^FAIL') { exit 1 }
+      # The release targets that no job here builds (#319). release.yml builds them when a tag is
+      # pushed, so a change that stopped one compiling was first seen there: cig-native's layout
+      # assertions failed on every 32-bit target from 2026-11-24 until a dry run of the release
+      # on 2026-12-19.
+      #   armv7-unknown-linux-musleabihf  the one 32-bit target; no job here is on 32-bit arm
+      #   aarch64-unknown-linux-musl      the ARM jobs build aarch64 for glibc, alpine musl for x86-64
+      # Every other release target is the machine of a job here (alpine's is
+      # x86_64-unknown-linux-musl; FreeBSD's is the VM's, advisory in both files). A target that
+      # release.yml gains is added to this step unless a job here builds it.
+      #
+      # `cargo check` of the whole binary for both at once: no code is generated and nothing is
+      # linked (73 seconds on four cores of a laptop, from an empty target folder). zstd and
+      # mimalloc build C, so each target needs a C compiler: Ubuntu's cross compilers serve, with
+      # glibc's headers, because nothing is linked. The step is in the shortest `ubuntu-latest`
+      # job (about 10 minutes, where the verdict takes 15 or more), so it takes no runner of its
+      # own and the verdict comes no later. apt can fail for minutes at a time on a runner
+      # (release.yml has the worst of it): three tries, each time-bound. It is the job's last
+      # step, so an apt that does not answer hides none of the job's test results.
+      - name: compile-check the release targets that no job builds
+        if: contains(matrix.legs, 'targets')
+        timeout-minutes: 15
+        env:
+          CC_armv7_unknown_linux_musleabihf: arm-linux-gnueabihf-gcc
+          CC_aarch64_unknown_linux_musl: aarch64-linux-gnu-gcc
+        run: |
+          for i in 1 2 3; do
+            # A try stopped by its time limit can leave dpkg half done: finish it first.
+            [ "$i" -eq 1 ] || sudo dpkg --configure -a || true
+            if timeout 90 sudo apt-get -o Acquire::Retries=3 update \
+              && timeout 150 sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+                gcc-arm-linux-gnueabihf libc6-dev-armhf-cross gcc-aarch64-linux-gnu libc6-dev-arm64-cross; then
+              break
+            fi
+            if [ "$i" -eq 3 ]; then
+              echo "::error::apt could not install the cross compilers in three tries: rerun this job"
+              exit 1
+            fi
+            sleep $((i * 15))
+          done
+          rustup target add armv7-unknown-linux-musleabihf aarch64-unknown-linux-musl
+          cargo check --bin cig --target armv7-unknown-linux-musleabihf --target aarch64-unknown-linux-musl
 
   # musl, BusyBox, and root: the tests that lock a directory with chmod step
   # aside as root and say so.

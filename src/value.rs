@@ -24,7 +24,7 @@ pub type Map = Rc<RefCell<crate::shape::Entries>>;
 /// The representation is stated (`#[repr(C, u8)]`) and the tags are
 /// explicit: native code reads the tag byte and the payload by their
 /// offsets, which are the ones [`cig_native::value`] names. Size and
-/// alignment are asserted below.
+/// alignment are asserted below, on every target with 64-bit pointers.
 #[derive(Clone)]
 #[repr(C, u8)]
 pub enum Value {
@@ -44,11 +44,18 @@ pub enum Value {
 // The layout native code is compiled against (cig-native's `value`
 // module): a 24-byte register, 8-byte aligned, tag at 0 and payload at 8.
 const _: () = {
-    assert!(std::mem::size_of::<Value>() == cig_native::value::SIZE);
-    assert!(std::mem::align_of::<Value>() == 8);
     assert!(cig_native::value::SIZE == 24);
     assert!(cig_native::value::TAG == 0);
     assert!(cig_native::value::PAYLOAD == 8);
+};
+// `Value` has that size and alignment on every target with 64-bit
+// pointers: native code is made for no other. With narrower pointers
+// the payloads that hold pointers are narrower and `Value` has another
+// size; no native code is mapped there to read a frame by these numbers.
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<Value>() == cig_native::value::SIZE);
+    assert!(std::mem::align_of::<Value>() == 8);
 };
 
 /// An ordered list of steps declared with `chain name { ... }`.
