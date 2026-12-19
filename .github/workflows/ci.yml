@@ -418,7 +418,9 @@ jobs:
         # v1.6.1, by commit: the steps below rely on how this version syncs the work tree.
         uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915
         with:
-          release: "14.3"
+          # FreeBSD's packages for 14 are built on 14.4 now, and pkg on 14.3 refuses their
+          # catalogue (package 1404000, userland 1403000). release.yml builds on the same.
+          release: "14.4"
           copyback: false
           cache-after-prepare: true
           cache-after-prepare-key-suffix: ${{ steps.month.outputs.month }}-${{ hashFiles('.github/scripts/freebsd-toolchain.sh', 'rust-toolchain.toml') }}
