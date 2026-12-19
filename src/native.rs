@@ -1079,6 +1079,21 @@ pub(crate) mod tests {
             (String::from_utf8(bytes).expect("text"), ended, counted)
         }
 
+        /// The machine this thread's last run started on as its own.
+        pub fn ran_on() -> Option<crate::vm::Ran> {
+            crate::vm::OWN_MACHINE.with(std::cell::Cell::get)
+        }
+
+        /// `f` with this thread's runs recording from their first
+        /// instruction to their end.
+        pub fn recording<T>(f: impl FnOnce() -> T) -> T {
+            use crate::vm::feedback::{TestPlan, TEST};
+            TEST.with(|c| c.set(Some(TestPlan::WHOLE)));
+            let out = f();
+            TEST.with(|c| c.set(None));
+            out
+        }
+
         /// What a run of `program` prints, on a thread that has said
         /// where its stack is ([`on_a_deep_stack`]).
         pub fn says(program: &Rc<crate::vm::Program>) -> String {
@@ -1731,6 +1746,125 @@ pub(crate) mod tests {
             assert_eq!(sealed_mappings(), before, "nothing of it stays mapped");
             assert_eq!(says(&program), "41\n45\n", "the run is the bytecode's");
             assert_eq!(sealed_mappings(), before);
+        });
+    }
+
+    /// What an entry holds says which machine its script's run is on. An
+    /// entry with typed entries and no body: the machine without bodies
+    /// that calls a typed entry. There the typed function's answer is
+    /// the entry's, with the unit mapped for it; a run that calls no
+    /// typed function maps none; and a function a builtin calls back is
+    /// on no machine of the run's own, with the bytecode's answer. An
+    /// entry with a body, beside typed entries or alone: the machine
+    /// with bodies of an entry, and the body is entered. No entry: the
+    /// plain machine.
+    ///
+    /// A run that records from its first instruction is on neither
+    /// machine of an entry, whatever the entry holds: it is on a
+    /// compiled program's machine with bodies, which finds no typed
+    /// row, so the bytecode answers and no unit is mapped. A validating
+    /// load maps the unit before the run and changes no machine.
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn an_entry_with_no_body_runs_on_the_machine_without_bodies() {
+        use crate::vm::Ran;
+        use cached::*;
+        use warmed::*;
+        on_a_deep_stack(|| {
+            let _home = Home::new();
+            // Typed entries and no body, and a call of the typed function.
+            let calls = "exhale same(41)\nexhale one(10)\nexhale [41].map(pack(x) => same(x))\n";
+            let (module, hash) = typed_module(calls);
+            install_typed(hash, &[1], 1, &[]);
+            let program = crate::vm::open(module.clone()).expect("opens");
+            let before = sealed_mappings();
+            program.offer_native(Source::cached(head(&hash)));
+            assert_eq!(says(&program), "42\n45\n[41]\n", "the entry's answer");
+            assert_eq!(ran_on(), Some(Ran::LatePlain), "entries and no body");
+            assert_eq!(sealed_mappings(), before + 1, "the unit, and no body");
+            let loaded = Worked {
+                entries: 1,
+                unit: Unit::Loaded,
+                ..Worked::default()
+            };
+            assert_eq!(program.native_worked(), Some(loaded));
+
+            // The same entry under a run that records.
+            let program = crate::vm::open(module.clone()).expect("opens");
+            let before = sealed_mappings();
+            program.offer_native(Source::cached(head(&hash)));
+            let said = recording(|| says(&program));
+            assert_eq!(said, "41\n45\n[41]\n", "the bytecode's answer");
+            assert_eq!(ran_on(), Some(Ran::Bodied), "a run that records");
+            assert_eq!(sealed_mappings(), before, "no typed row, no unit");
+
+            // The same script offered no entry.
+            let plain = crate::vm::open(module).expect("opens");
+            assert_eq!(says(&plain), "41\n45\n[41]\n", "the bytecode's answer");
+            assert_eq!(ran_on(), Some(Ran::Plain), "no entry");
+
+            // Typed entries and no body under a validating load: the
+            // unit is mapped before the run, on the same machine.
+            let (module, hash) = typed_module("exhale same(41)\n");
+            install_typed(hash, &[1], 1, &[]);
+            let program = crate::vm::open(module).expect("opens");
+            let before = sealed_mappings();
+            program.offer_native(Source::cached(head(&hash)));
+            assert_eq!(program.load_native(), Ok(()));
+            assert_eq!(sealed_mappings(), before + 1, "the unit, before the run");
+            assert_eq!(says(&program), "42\n", "the entry's answer");
+            assert_eq!(ran_on(), Some(Ran::LatePlain), "a validating load");
+            assert_eq!(sealed_mappings(), before + 1, "and nothing more");
+
+            // Typed entries and no body, and no call of a typed function.
+            let (module, hash) = typed_module("exhale one(10)\n");
+            install_typed(hash, &[1], 1, &[]);
+            let program = crate::vm::open(module).expect("opens");
+            let before = sealed_mappings();
+            program.offer_native(Source::cached(head(&hash)));
+            assert_eq!(says(&program), "45\n");
+            assert_eq!(ran_on(), Some(Ran::LatePlain), "entries and no body");
+            assert_eq!(sealed_mappings(), before, "no call, no unit");
+            let not_asked = Worked {
+                entries: 1,
+                unit: Unit::NotAsked,
+                ..Worked::default()
+            };
+            assert_eq!(program.native_worked(), Some(not_asked));
+
+            // Typed entries and a body.
+            let (module, hash) = typed_module("exhale same(41)\nexhale one(10)\n");
+            install_typed(hash, &[1], 1, &[2]);
+            let program = crate::vm::open(module.clone()).expect("opens");
+            program.offer_native(Source::cached(head(&hash)));
+            let said = recording(|| says(&program));
+            assert_eq!(said, "41\n45\n", "the bytecode's answer");
+            assert_eq!(ran_on(), Some(Ran::Bodied), "a run that records");
+            let program = crate::vm::open(module).expect("opens");
+            let before = sealed_mappings();
+            program.offer_native(Source::cached(head(&hash)));
+            assert_eq!(says(&program), "42\n45\n");
+            assert_eq!(ran_on(), Some(Ran::Late), "entries and a body");
+            assert_eq!(sealed_mappings(), before + 2, "the unit and the body");
+            let both = Worked {
+                entered: 1,
+                entries: 1,
+                unit: Unit::Loaded,
+                ..Worked::default()
+            };
+            assert_eq!(program.native_worked(), Some(both));
+
+            // Bodies alone.
+            let (module, hash) = lowered(&script(&["two"]));
+            install(hash, &[1, 2, 3]);
+            let program = crate::vm::open(module).expect("opens");
+            program.offer_native(Source::cached(head(&hash)));
+            assert_eq!(says(&program), "90\n");
+            assert_eq!(ran_on(), Some(Ran::Late), "bodies and no typed entry");
+            assert_eq!(program.native_worked().map(|w| w.entered), Some(1));
         });
     }
 

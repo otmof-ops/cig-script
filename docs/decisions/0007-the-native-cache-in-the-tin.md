@@ -143,16 +143,22 @@ What the code holds, checked against it:
    from inside a builtin's callback runs its bytecode, since a callback
    runs on the machines a compiled program uses.
 
-   That machine is shaped like the one a compiled program with bodies
-   runs on, and a script whose entry holds typed entries and no body ran
-   on the plain machine before. On it the rest of such a script's
-   bytecode is heavier: counted, a turn of a bytecode loop that calls a
-   function with no typed entry by the general path is 3,577
-   instructions where it was 3,269, and the loop's own instructions run
-   out of line (1,310 a turn where the plain machine takes 1,102). A
-   second machine for such scripts, shaped like the plain one, is the
-   remedy; it was shown to leave the other machines' code as it is, and
-   is not built yet (#315).
+   A warmed script's machine is one of two, chosen when the run starts
+   from what its entry holds (one read of the entry's head, made when
+   the entry is offered). An entry with a body: the machine shaped like
+   the one a compiled program with bodies runs on. An entry with typed
+   entries and no body: a machine shaped like the plain one, with the
+   calls of a typed entry in it and nothing else, since there is no body
+   for its loop to look for (#315). On the first, such a script's
+   bytecode ran out of line, as the machine with bodies runs it: a turn
+   of a bytecode loop that calls a function with no typed entry by the
+   general path was 3,577 instructions, where the plain machine took
+   3,269 before typed entries; on the second it is 3,269 again, and a
+   turn that calls a typed function is 2,301 where it was 2,537. The
+   fourth compile of the VM adds 61,880 bytes to the binary and moves
+   no function of the other three: counted a turn at a time on a
+   compiled program's seven paths and a warmed script's two with
+   bodies, every function executes what it did.
 
    A compiled program is not changed by this: it loads its section
    whole from its own file, and the VM's functions execute for it no

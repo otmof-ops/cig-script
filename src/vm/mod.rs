@@ -271,7 +271,8 @@ pub struct Program {
     /// bodies from loading its section before a call needs it.
     has_bodies: std::cell::Cell<bool>,
     /// The native code that was offered is an entry of the native
-    /// cache: the run's own machine is [`Late`].
+    /// cache: the run's own machine is [`Late`] for an entry with a
+    /// body and [`LatePlain`] for one with none.
     late: std::cell::Cell<bool>,
 }
 
@@ -610,12 +611,14 @@ impl Program {
     /// loaded the first time the run calls one of the script's
     /// functions; a run that calls none never reads it.
     ///
-    /// An entry of the cache makes the run's own machine [`Late`], the
-    /// one machine that calls an entry's typed entries.
+    /// An entry of the cache makes the run's own machine one of the two
+    /// that call an entry's typed entries: [`Late`] when the entry holds
+    /// a body, [`LatePlain`] when it holds none.
     pub fn offer_native(&self, source: crate::native::Source) {
         // One read of the section's footer: a program with no body
         // loads its native code at its first call, as before, and one
-        // with a body before its first frame runs.
+        // with a body before its first frame runs. The same read says
+        // which machine a script's entry runs on ([`run_function`]).
         self.has_bodies.set(source.bodies() > 0);
         self.late.set(source.is_cached());
         self.native_source.set(Some(source));
@@ -844,7 +847,7 @@ impl Program {
 
 /// A body's host: its state and its own methods, written once and made
 /// for each machine that enters bodies: [`BodyHost`] on [`Bodied`], and
-/// `LateHost` on [`Late`] (at the end of this file).
+/// `LateHost` on [`Late`] (beside `Late`, near the end of this file).
 ///
 /// A macro, and not a parameter of the host's type. With the host and
 /// its machine's functions generic over the machine, the release build
@@ -1839,15 +1842,24 @@ pub(crate) fn run_function(
 ) -> Result<Value, Diagnostic> {
     #[cfg(test)]
     feedback::arm_for_tests(interp);
+    #[cfg(test)]
+    OWN_MACHINE.with(|m| m.set(None));
     // Once a run: a recording asked for from the first instruction is carried by
     // the run's own machine, on a starter of its own.
     if feedback::live(interp) {
         return run_frame_recorded(interp, program, index, args);
     }
     // Once a run: a script whose native code is an entry of the native
-    // cache runs on the machine that loads an entry's code.
+    // cache runs on a machine that loads an entry's code. An entry with
+    // no body has typed entries alone: its script runs on the one that
+    // looks for no body, so its bytecode runs as a compiled program's
+    // without bodies does. A call still asks for a typed entry there.
     if program.late.get() {
-        return run_frame_on::<Late>(interp, program, index, Rc::from(Vec::new()), args, true);
+        let upvals = Rc::from(Vec::new());
+        return match program.has_bodies.get() {
+            true => run_frame_on::<Late>(interp, program, index, upvals, args, true),
+            false => run_frame_on::<LatePlain>(interp, program, index, upvals, args, true),
+        };
     }
     run_frame(interp, program, index, Rc::from(Vec::new()), args, true)
 }
@@ -1925,6 +1937,10 @@ fn run_frame_on<T: Tier>(
             proto.arity
         )));
     }
+    #[cfg(test)]
+    if window {
+        OWN_MACHINE.with(|m| m.set(Some(Ran::on::<T>())));
+    }
     let regs = interp.vm_regs.take().unwrap_or_default();
     let mut m: Machine<'_, T> = Machine {
         tier: std::marker::PhantomData,
@@ -1999,6 +2015,8 @@ fn run_frame_recorded(
             proto.arity
         )));
     }
+    #[cfg(test)]
+    OWN_MACHINE.with(|m| m.set(Some(Ran::on::<Bodied>())));
     let regs = interp.vm_regs.take().unwrap_or_default();
     let mut m: Machine<'_, Bodied> = Machine {
         tier: std::marker::PhantomData,
@@ -2145,22 +2163,24 @@ enum Pending {
     Raise(Diagnostic),
 }
 
-/// Which of the VM's three machines this is. The machine and every
+/// Which of the VM's four machines this is. The machine and every
 /// function of it are compiled once for each, from one source: a
 /// program without bodies runs the one that has no word of them in it,
 /// which is the machine it always ran on; a compiled program with
 /// bodies runs the second; and a script whose native code is an entry
-/// of the native cache runs the third ([`Late`]), so that what loading
-/// an entry's code late takes is in no function the other two run.
+/// of the native cache runs the third ([`Late`]) when the entry holds a
+/// body and the fourth ([`LatePlain`]) when it holds none, so that what
+/// loading an entry's code late takes is in no function the first two
+/// run.
 trait Tier: Sized {
     /// The machine's loop looks for a body when a frame comes on top.
     const BODIED: bool;
-    /// The machine of a script whose native code is an entry of the
+    /// A machine of a script whose native code is an entry of the
     /// native cache: it calls a typed entry in the entries' unit, loaded
     /// at the first call that could use one
-    /// ([`Machine::call_native`]), and enters a body in the body's own
-    /// code ([`Machine::enter_body_at`]). Where this is `false` neither
-    /// is compiled in.
+    /// ([`Machine::call_native`]), and, where it is `BODIED` too, enters
+    /// a body in the body's own code ([`Machine::enter_body_at`]). Where
+    /// this is `false` neither is compiled in.
     const LATE: bool;
     /// The fast loop from `pc` in a function with a body: as
     /// [`Machine::run_fast`], and it stops before a resume point of the
@@ -2358,8 +2378,8 @@ impl Machine<'_, Bodied> {
     }
 }
 
-/// What a machine that enters bodies has and the other does not: made
-/// for [`Bodied`] here and for [`Late`] at the end of this file, from
+/// What a machine that enters bodies has and the two that enter none
+/// have not: made for [`Bodied`] here and for [`Late`] beside it, from
 /// one text, as [`body_host`] is and for its reason. `$enter` is how the
 /// machine enters a body's code: [`Native::enter_body`] for a compiled
 /// program's, [`Native::enter_late`] for a body of an entry of the
@@ -5237,8 +5257,39 @@ fn quick_ret<'p, T: Tier>(
     Some(caller)
 }
 
+/// One of the VM's machines, by name: what the tests are told a run
+/// started on.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ran {
+    Plain,
+    Bodied,
+    Late,
+    LatePlain,
+}
+
+#[cfg(test)]
+impl Ran {
+    /// The machine `T` is.
+    fn on<T: Tier>() -> Ran {
+        match (T::LATE, T::BODIED) {
+            (false, false) => Ran::Plain,
+            (false, true) => Ran::Bodied,
+            (true, true) => Ran::Late,
+            (true, false) => Ran::LatePlain,
+        }
+    }
+}
+
 #[cfg(test)]
 thread_local! {
+    /// The machine this thread's last run started on as its own: said
+    /// where the machine is made ([`run_frame_on`], [`run_frame_recorded`]),
+    /// and not where it is chosen. A builtin's callback says nothing.
+    /// `None` again when a run starts ([`run_function`]): a run that
+    /// ended before it had a machine leaves no other run's answer.
+    pub(crate) static OWN_MACHINE: std::cell::Cell<Option<Ran>> =
+        const { std::cell::Cell::new(None) };
     /// Calls this thread's machines made between two runs of the fast
     /// loop ([`quick_call`]).
     pub(crate) static QUICK_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -6522,13 +6573,13 @@ fn past_nops(proto: &Proto, next: usize, max: usize) -> usize {
 // ----- the machine of an entry of the native cache ---------------------
 
 /// The machine of a script whose native code is an entry of the native
-/// cache, chosen once a run ([`run_function`]): the machine with bodies,
-/// with the two things an entry's code needs and a compiled program's
-/// does not. Only the run's own machine is this one. A builtin's
-/// callback and a recorded run are on one of the other two: they find
-/// no row of the entry's typed entries, so a typed function runs its
-/// bytecode there, and they enter an entry's body through
-/// [`Native::enter_body`]'s second arm.
+/// cache with a body for some function, chosen once a run
+/// ([`run_function`]): the machine with bodies, with the two things an
+/// entry's code needs and a compiled program's does not. Only the run's
+/// own machine is this one. A builtin's callback and a recorded run are
+/// on one of the first two: they find no row of the entry's typed
+/// entries, so a typed function runs its bytecode there, and they enter
+/// an entry's body through [`Native::enter_body`]'s second arm.
 struct Late;
 
 impl Tier for Late {
@@ -6561,3 +6612,45 @@ impl Tier for Late {
 body_host!(LateHost, Late);
 body_host_helpers!(LateHost);
 bodied_machine!(Late, LateHost, enter_late);
+
+/// The machine of a script whose entry of the native cache holds typed
+/// entries and no body, chosen once a run ([`run_function`]): the
+/// plain machine's shape, with the calls of a typed entry in it
+/// ([`Machine::call_native`]) and nothing else. There is no body for
+/// its loop to look for, so the script's bytecode runs here as a
+/// compiled program's without bodies runs on [`Plain`]: a call of one
+/// of the script's functions asks for a typed entry, and where the
+/// function has none `call_native` is what finds that out. On [`Late`]
+/// every instruction of such a script would run the way the machine
+/// with bodies runs one, for bodies the entry does not have. As with
+/// `Late`, only the run's own machine is this one.
+struct LatePlain;
+
+impl Tier for LatePlain {
+    const BODIED: bool = false;
+    const LATE: bool = true;
+
+    fn fast_to_resume(
+        _: &mut Machine<'_, Self>,
+        _: &Proto,
+        pc: usize,
+        _: usize,
+        _: &BodyEntry,
+    ) -> Result<usize, Fault> {
+        // Never asked: the general path runs the instruction.
+        Ok(pc)
+    }
+
+    fn enter(
+        _: &mut Machine<'_, Self>,
+        _: &Rc<Program>,
+        _: &Proto,
+        _: usize,
+        pc: usize,
+        _: &BodyEntry,
+        _: u32,
+    ) -> Result<BodyFlow, Fault> {
+        // Never asked: the bytecode goes on where it is.
+        Ok(BodyFlow::At(pc))
+    }
+}
