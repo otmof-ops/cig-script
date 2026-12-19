@@ -17,6 +17,11 @@ project follows semantic versioning.
   its guesses is kept for the next build. The generator's half is
   otmof-ops/cig-compile's decision 0010.
 
+- **The FreeBSD asset is built on FreeBSD 14.4** (it was 14.3), and CI tests
+  on the same. FreeBSD's packages for 14 are now built on 14.4, and `pkg` on 14.3
+  refuses their catalogue, so neither job could install its toolchain. The asset
+  runs on FreeBSD 14.4 and later.
+
 - **A warmed script gets its typed entries** (#279). `cig cherry warm`
   now keeps a script's typed functions as well as its loops: functions
   compiled whole for a row of argument types, which the VM calls with

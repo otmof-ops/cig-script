@@ -202,7 +202,9 @@ jobs:
       - name: build in a FreeBSD VM
         uses: vmactions/freebsd-vm@v1
         with:
-          release: "14.3"
+          # The release ci.yml's FreeBSD job tests on: FreeBSD's packages for 14 are built on
+          # 14.4, and pkg on 14.3 refuses their catalogue.
+          release: "14.4"
           usesh: true
           prepare: pkg install -y rust
           run: |
