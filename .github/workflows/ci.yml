@@ -403,7 +403,9 @@ jobs:
           done
 
   # A native section is read by every program that has one, before anything
-  # is mapped: its reader is fuzzed for a minute on every push.
+  # is mapped, and a profile by whoever is handed one: each reader is fuzzed
+  # for a minute on every push, after replaying its corpus (`profile` has
+  # seeds in the repository; `parse` starts from none).
   fuzz-cig-native:
     name: fuzz (cig-native)
     needs: [changes, reuse]
@@ -415,7 +417,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@nightly
       - run: cargo install cargo-fuzz --locked
       - working-directory: crates/cig-native
-        run: cargo +nightly fuzz run parse -- -max_total_time=60
+        run: |
+          for t in parse profile; do
+            mkdir -p fuzz/corpus/$t
+            cargo +nightly fuzz run $t fuzz/corpus/$t -- -max_total_time=60
+          done
 
   # No hosted runner: a VM. It must not hold a merge back when the VM itself
   # misbehaves, so its failure is reported, not fatal; the log says.

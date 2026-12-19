@@ -5,31 +5,21 @@ project follows semantic versioning.
 
 ## Unreleased
 
-- **The release's armv7 asset compiles again** (#319). It did not on main:
-  cig holds the layout native code is compiled against with
-  compile-time assertions (the context is 80 bytes, the helper table
-  72, a register 24), and they failed wherever a pointer is four bytes,
-  which is every 32-bit target. The next release would have come out
-  without `cig-*-linux-arm`. No release has.
-  - The assertions are now made on every target with 64-bit pointers,
-    and are the same there. Native code is made for no other, and none
-    is mapped on a 32-bit one (the loader is for Linux on x86-64 and
-    aarch64, with 64-bit pointers: the variants of those two with
-    32-bit pointers are refused where the loader is built), so a 32-bit
-    cig has no use for the layout. The tag's release run is the full
-    build of the asset.
-  - **Pull requests now check the release targets that no CI job
-    builds:** `cargo check` of the whole binary for
-    `armv7-unknown-linux-musleabihf` and `aarch64-unknown-linux-musl`,
-    a step of one Ubuntu job. The break went unseen from 2026-11-24
-    until a dry run of the release on 2026-12-19, because only the
-    release built a 32-bit target.
+- **`cig-native` gains the bytes of a profile** (#279, slice 3; decision
+  0005's last box): `cig_native::profile`, what earlier runs of a module
+  found warm and what their sites saw, in one canonical form. The reader
+  refuses every other form at the byte it stops (out of order, repeated,
+  reserved bits, a site that saw nothing, a count past the end), never
+  allocates past what the input can hold, and is fuzzed beside the
+  section's reader; the writer refuses what the format cannot hold; a
+  merge of two profiles is the same in either order. Nothing reads or
+  writes a profile yet: the run's export and the compiler's reader come
+  next.
 
 - **The FreeBSD asset is built on FreeBSD 14.4** (it was 14.3), and CI tests
   on the same. FreeBSD's packages for 14 are now built on 14.4, and `pkg` on 14.3
   refuses their catalogue, so neither job could install its toolchain. The asset
   runs on FreeBSD 14.4 and later.
-
 - **A warmed script gets its typed entries** (#279). `cig cherry warm`
   now keeps a script's typed functions as well as its loops: functions
   compiled whole for a row of argument types, which the VM calls with
@@ -95,6 +85,26 @@ project follows semantic versioning.
     change with every script warmed: 4,381 rows, none different,
     192 scripts warmed, 190 loaded, 75 ran native steps in
     a loop, 143 ran a typed entry.
+
+- **The release's armv7 asset compiles again** (#319). It did not on main:
+  cig holds the layout native code is compiled against with
+  compile-time assertions (the context is 80 bytes, the helper table
+  72, a register 24), and they failed wherever a pointer is four bytes,
+  which is every 32-bit target. The next release would have come out
+  without `cig-*-linux-arm`. No release has.
+  - The assertions are now made on every target with 64-bit pointers,
+    and are the same there. Native code is made for no other, and none
+    is mapped on a 32-bit one (the loader is for Linux on x86-64 and
+    aarch64, with 64-bit pointers: the variants of those two with
+    32-bit pointers are refused where the loader is built), so a 32-bit
+    cig has no use for the layout. The tag's release run is the full
+    build of the asset.
+  - **Pull requests now check the release targets that no CI job
+    builds:** `cargo check` of the whole binary for
+    `armv7-unknown-linux-musleabihf` and `aarch64-unknown-linux-musl`,
+    a step of one Ubuntu job. The break went unseen from 2026-11-24
+    until a dry run of the release on 2026-12-19, because only the
+    release built a 32-bit target.
 
 - **A warmed script loads a function's native code when that function
   is first entered** (#279). Until now a run that found an entry read,

@@ -35,6 +35,13 @@
 //! - [`mod@tagset`]: a set of value tags in a 16-bit word. One set
 //!   over the eleven tags, with bit-OR for the lattice's join, for the
 //!   proven, observed and guessed types that cross the boundary.
+//! - [`mod@profile`]: the bytes of a profile, which is what earlier runs
+//!   of a module found warm and what their sites saw
+//!   ([`profile::Profile`]), written by [`profile::Profile::to_bytes`]
+//!   and read by [`profile::Profile::from_bytes`]. A set in it is
+//!   [`mod@tagset`]'s own bits. The layout, and nothing that needs a
+//!   key or a file; the reader takes nothing in the bytes on trust. No
+//!   `unsafe`.
 //! - [`loader`]: [`Mapped`], a section's code mapped read and execute
 //!   from a file, [`Code`], a mapping whose entries and bodies can be
 //!   called, the helpers' table ([`Helpers`], [`Host`]) that stands
@@ -93,6 +100,7 @@ pub mod fixture;
 pub mod format;
 #[allow(unsafe_code)]
 pub mod loader;
+pub mod profile;
 pub mod tagset;
 #[allow(unsafe_code)]
 pub mod value;
