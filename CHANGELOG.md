@@ -16,6 +16,18 @@ project follows semantic versioning.
   writes a profile yet: the run's export and the compiler's reader come
   next.
 
+- **Decision 0008: exits for guesses** (#279, decision (d);
+  [the record](docs/decisions/0008-exits-for-guesses.md)), the runtime's
+  half of how native code made from what a script was seen to do gives
+  a wrong guess back to the VM. An operand guess never leaves its native
+  code: its miss is counted and reported, so the next build drops it. A
+  guess that keeps a value in a machine register leaves only at a
+  landing or just after the instruction that failed its guard, with the
+  frame whole, marked in the native context so the VM counts it into the
+  give-up rule; nothing is compiled in a run, and what a run learned of
+  its guesses is kept for the next build. The generator's half is
+  otmof-ops/cig-compile's decision 0010.
+
 - **The FreeBSD asset is built on FreeBSD 14.4** (it was 14.3), and CI tests
   on the same. FreeBSD's packages for 14 are now built on 14.4, and `pkg` on 14.3
   refuses their catalogue, so neither job could install its toolchain. The asset

@@ -1,0 +1,177 @@
+<!-- SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script) -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# 0008: Exits for guesses
+
+- Status: accepted
+- Date: 2026-12-20
+- Issues: otmof-ops/cig-script#279 (decision (d)), otmof-ops/cig-script#256
+
+## Context
+
+cig-cherry (#256) compiles a function on the types the VM saw it use, each under a guard. Decision 0003 writes what a site saw, decision 0005 names the sets, and decision 0007 keeps a script's native code in the tin. Decisions 0003 (section 7), 0004 and 0005 (sections 3 and 4) each leave to this one what happens when a guess is wrong.
+
+It is written as two records, because it governs code in two repositories. **This one is the runtime's half:** what a guess's leave is to the VM, what the VM has when it takes one, how leaves are counted and given up on, the mark that tells a guess's leave from any other, and what a run keeps of a guess that failed. **The generator's half is `otmof-ops/cig-compile`'s decision 0010:** which guesses are compiled from which observed sets, where a guess may leave, and how the compiler is handed a profile. Each cites the other for every fact on the other's side.
+
+Measured:
+
+- **How stable types and shapes are on real scripts** (2026-11-25, cigo's thirteen commands: 5,037 sites, 491,134 executions). Every arithmetic, index and method-call site saw one thing. 98.6% of comparison sites did, and 99.7% of call sites. 16% of field sites saw two shapes, and none saw three. Decision 0003's Context has the figures.
+- **How often a guess fails when nothing was observed** (2026-11-25, #279). A guess of "a number" where nothing is proven failed 1.4 times a step on cigo, and the give-up rule never fired, because it set a body's failures against the whole run's steps. #283 corrected the rule to the body's own steps.
+- **What a warmed script gains today** (2026-12-04, decision 0007). `nbody` warmed executes 0.57 of its cold instructions, and enters a body 20,003 times.
+
+What the code holds, checked against it:
+
+- **A body comes back with one of three stops** (`Stop` in `crates/cig-native/src/loader.rs`): `At(pc)`, the bytecode goes on at this pc with the frame whole; `Raised(pc)`; and `Defect(pc)`, a register was not of its proven type. `Stop::from_bits` refuses any other kind.
+- **The VM takes a stop in `enter_body_at`** (`src/vm/mod.rs`). It counts the steps the body took, sets the frame's loop nesting from the context, writes the frame's pc and hands the driver `BodyFlow::At`. The driver (`run_frame_code`) runs the bytecode from there, that instruction first, and enters the body again at the next resume point it reaches.
+- **A failed operand test is not a stop.** Where the function has no captured cell, the instruction is one `quick` runs and the form's types are not proven, the body asks `quick` first, which runs the one instruction where the frame stands and is not counted. Otherwise, and where `quick` declines, the body asks `again`, which counts the failure through `BodyEntry::missed` and runs the one instruction. The body then goes on. It returns only where the instruction raised or the runtime took the frame back.
+- **The give-up rule** (`src/vm/native.rs`). `counted` adds the steps a body's machine code counted to the body's own count. `missed(at)` looks at every 64th failure (`MISS_WINDOW`) and closes the resume point the body was entered at when the body counted under 1,024 steps of its own since the last look (64 times `STEPS_A_MISS`, which is 16). A section built with a body for every function (`Rule::Every`, a build for tests) is entered whatever its guesses do, and skips the count.
+- **Nothing counts a stop `At` that did not come through `again`.**
+- **`again` records nothing.** The observer (`observe` in `src/vm/feedback.rs`) is called from a recording's own loop and from nowhere else.
+- **The context's `flags`** (`crates/cig-native/src/context.rs`) is written by a typed entry on an exit, bit 0 alone. Bodies do not write the field, and a body's context is made new, with `flags` at zero, at each entry.
+- **A function's body arrives once in a run** (`Native::bodies` in `src/vm/native.rs`: one cell a function, written once).
+
+## The decision
+
+### 1. There are two kinds of guess, and only one of them leaves
+
+- **An operand guess** is a test at the instruction, on an operand that stays in the frame. The body takes the guessed type's path when the tag matches. On a miss it asks `again`, which counts the miss, reports it (section 7) and runs the one instruction. It does not ask `quick` first, as an operand test compiled with no profile does and goes on doing: `quick` neither counts nor reports, so a stale guess it answered would pay a call at every execution and be built the same again. The guess does not leave on the miss itself. The body returns only where the instruction raised or the runtime took the frame back (`again` giving the resume point up), and that stop carries no mark.
+- **A held guess** keeps a register in a machine register, on the type it was observed to have, across instructions. It is the only guess that leaves the body.
+
+Which of the two the generator compiles where is `otmof-ops/cig-compile`'s decision 0010, sections 1 and 2.
+
+### 2. A held guess's leave is `Stop::At`, with the frame whole
+
+A held guess that fails returns `Stop::At(pc)`: the way out every body already has. It leaves in two places only, at a landing before anything there ran, and just after the instruction whose result failed its guard (`otmof-ops/cig-compile`'s decision 0010, section 3). To the VM both are one thing: the bytecode goes on at `pc`. A leave on a fact the generator derived from a guess (the same decision, section 1) is that thing too: it carries the mark and is counted as any guess's leave is. `enter_body_at` writes the frame's pc, and the driver runs the bytecode from there, that instruction first, to the next resume point. So a leave at a resume point's own pc is not entered again at once, and a leave anywhere hands the bytecode everything up to the next resume point. In a body that holds a guess, the generator makes the first pc of every loop a resume point (the same section 3). So a leave inside a loop hands the bytecode at most the rest of the turn of the loop it left in, and a leave outside any loop (an entry landing, a function's code before its first loop) the code up to the next loop's first pc, or the rest of the call where no loop follows.
+
+### 3. No snapshot: what the VM has when a guess leaves
+
+#256 says a failed guard falls back to the VM "with the registers, the step count, the open tries and burns, and the journal's position rebuilt from a snapshot". There is no snapshot, because there is nothing to rebuild from one: a body runs on the frame the VM made (`otmof-ops/cig-compile`'s decision 0008, section 1). At a leave:
+
+- **The registers** are in the frame. The body wrote back the ones whose current value it held in a machine register. It did not write the one that failed its guard, whose place keeps what the instruction left there (`otmof-ops/cig-compile`'s decision 0010, section 4).
+- **The steps.** The body wrote its count to the context's `steps_left`. `enter_body_at` takes the difference from what it last gave, once, into the run's count and into the body's own (`counted`).
+- **The loop nesting** is set from the context's `nest`.
+- **The pc** is the stop's, written to the frame.
+- **The open tries, the burns and the journal** never left the VM. Their instructions are the VM's, run through the one kernel (`otmof-ops/cig-compile`'s decision 0008, sections 3 and 8).
+
+**The rule that keeps `E515` exact** is the generator's to keep (`otmof-ops/cig-compile`'s decision 0010, section 4): a leave's pc is the guarded instruction or the one after it, never a `steps` whose mark the body already counted. The VM then counts each mark once, whoever ran it.
+
+### 4. A leave is counted as a miss of its body
+
+Today a landing whose guard fails at every turn would be entered at every turn, for the length of the run, with nothing counted. So:
+
+- **Where `enter_body_at` takes a stop marked as a guess's leave** (section 5), it counts a miss for the body through `missed(at)`, at the resume point the body was entered at, after the body's steps are counted. That is the count `again` makes, in the order `again` makes it.
+- **The rule is the one in the code today, as #283 corrected it:** a body's own steps. No new state is kept.
+- **The rule holds a rate, and closes on it.** It looks at every 64th miss and closes the point where the body missed more than once in 16 of its own steps since the last look.
+- **A landing whose guard always fails counts no step.** In a body that counts nothing else between two looks, it is closed at the first look or the second: after 64 leaves, or after 128 where the body had counted 1,024 steps or more before the first. It is then not entered at every turn for the rest of the run.
+- **A guess that fails no more than once in 16 of its body's steps is kept for the whole run.** The 16 steps are the ones the body counted before the leave: steps the interpreter counts in the rest of the turn do not reach the body's own count. For a guard that fails once a turn inside a loop whose turn counts 16 steps or more before the leave, that is the rule as written: the body is judged to pay, the leave is taken at every turn, and a count for each resume point would not close it either, since the steps are that point's own. Where the steps are another point's, it is the weakness below: a function whose entry landing always fails, and whose loop counts 16 steps or more a call, leaves at that landing at every call of the run.
+- **A build for tests is still entered whatever its guesses do** (`Rule::Every`), so such a build never closes a point.
+
+This bound is needed as soon as a held guess exists. It is part of slice 3 of #279 and does not wait for slice 4.
+
+**The weakness, stated.** The rule's count is one pair a body (`misses` and `own`), not one a resume point. A body with a healthy loop and a failing landing is judged as one: the landing's leaves are set against steps the loop counted, and the loop's own misses against a count the landing filled. So the rule can keep the failing landing, or close the healthy loop's resume point. A test pins that behavior. A pair for each resume point is taken only on a measurement that shows this weakness costing a healthy loop or keeping a failing landing.
+
+### 5. The mark is a bit of the context's flags
+
+The runtime has to tell a guess's leave from a body that stopped at a call, at a return or at anything it has no code for. Only the first is a miss.
+
+- **A body that leaves on a guess sets one bit of the context's `flags` before it returns.** Bodies write nothing there today, and each entry starts with the field at zero. Which bit it is, is named in `cig-native`, where both sides read the context's layout.
+- **No fourth kind of `Stop`, and no change to `INTERFACE`.** The context's layout stands, and the mark refuses no section and no entry that loads today. (Section 8's new field in the entry's header is another matter.)
+- **A runtime that ignored the bit would still resume correctly.** The stop is `At(pc)` with the frame whole. Only the count would be missing.
+- **A cig of an earlier release does not load code that sets it.** An entry is used only where the versions in its header are the reader's own, cig's among them (decision 0007, point 3), and `cig cherry warm` refuses a compiler built for another cig (`otmof-ops/cig-compile`'s decision 0009, point 3). A build of the same release from before the bit would run such code correctly and leave its leaves uncounted: the generator's version is recorded in the entry and is not compared at load (`Versions` in `crates/cig-native/src/cache.rs`).
+
+### 6. Nothing is compiled in a run
+
+A function's body arrives once in a run, and `cig run` never starts the compiler (`otmof-ops/cig-compile`'s decision 0009, point 4). A new build is made only when someone runs `cig cherry warm` again. Inside a run, what a failing guess can cost is held to the rate the give-up rule of section 4 allows, and by nothing else: the guess is not compiled again wider, and no code is swapped in.
+
+### 7. What a run keeps of a guess that failed
+
+- **`again` reports its miss to the observer.** Decision 0003 (section 7) says this is where the observer will write what the operands were, on the runtime's side. A site whose guess missed has its set widened by what it met. A miss of an operand guess made from a profile always reaches `again` (section 1), so a stale guess widens its site's set and the next build drops it. A compiled program still records nothing (decision 0004, section 3): this is a warmed script's run.
+- **A pc keeps a count of the leaves a held guess took there:** one byte, which stops at its largest value, in the function's record (`Seen` in `src/vm/feedback.rs` holds what a site saw, and no count today). It is kept at the pc the stop carries, because that is what the runtime knows: a landing's pc, or the pc after a guarded instruction. That is a pc of the bytecode, so it names the same place to the next build. It does not say which held register failed. There is no "generic" mark. A set is what it is (decision 0005, section 4).
+- **Across runs a count joins by maximum,** as decision 0004 (section 8) joins its buckets. Two runs at once agree whichever writes last, and a guess that fails once a run is not removed by the sum of many runs.
+- **A function keeps the resume points the give-up rule closed,** each by its pc in the bytecode and not by its place in a build's table, which another build numbers otherwise.
+- **Each of the three is a change** in the sense of decision 0004, section 7: a widened set, a count above the kept one, a closed point. A run that made one writes the profile at its end. A count at its largest value changes no more.
+- **The next build reads them** (`otmof-ops/cig-compile`'s decision 0010, section 5): no register is held on a guess across a pc whose count reached a threshold, set by measurement when held guesses are built, and no guess is compiled in the code the body runs from a closed point to the next resume point, which is the region whose misses closed it.
+
+What is kept is still tags, shapes, function indices and counts, and nothing a script computed (decision 0004, section 8). No helper is added to `cig-native` for any of it (decision 0003, section 7).
+
+### 8. An entry says which profile it was built from
+
+The header of an entry of the native cache records the hash of the profile its code was compiled from, and an entry built from no profile says so. This amends decision 0007, point 2, whose header has no such field today and no free byte: its fields fill it to the MAC (`crates/cig-native/src/cache.rs`). So the hash takes a new entry format. An entry of the format before it is a miss, as any refused entry is (decision 0007, point 8), and every warmed script is warmed again. `cig` writes the entry and signs it (decision 0007, point 4), so the hash is of the bytes `cig` handed the compiler. Where the field lies is written in that amendment with the change that builds it. The entry's name is not changed: a set is in a site's record, never in a cache entry's key (decision 0005, "What is not decided here").
+
+### 9. Where a profile comes from, until sampled profiles exist
+
+- **A file the user names to `cig cherry warm`,** exported from a run the user made: the whole-run recording the hidden command `cig __feedback` already makes, written out in the profile's canonical bytes. How the file is named on the command line is decided where it is built.
+- **`cig` hands the profile to the compiler,** and the compiler opens no file. How it is handed is `otmof-ops/cig-compile`'s decision 0010, section 6.
+- **`warm` itself still does not run the script** (`otmof-ops/cig-compile`'s decision 0009, point 6, stands). Whether `warm` may train by running the script is not decided here: a training run burns what the script burns.
+- **Sampled profiles are the route that needs no one's run:** decision 0004's sample and kept profile, which are what is left of slice 1.
+- **What an exported record cannot hold.** A run that `cig __feedback` records is given no native entry: the run looks for none (`src/cli/run.rs`). So its record is of the bytecode and holds no leave and no closed point. What a warmed run learns of its guesses reaches the next build through the kept profile of decision 0004. Until that is built, it reaches no build.
+
+### 10. A site of a typed entry is not an exit for a guess
+
+A typed entry runs a function whole, with no frame of the VM (decision 0007). It leaves at a site with an exit kind (`Site` and `Exit` in `crates/cig-native/src/format.rs`), and the VM raises there what the tree-walker raises (`Native::run` in `src/vm/native.rs`). That path only raises. A guess never uses it: a guess's leave needs a frame to go on in, and has one only in a body.
+
+### 11. The blacklist and `E2383` stay where #256 put them
+
+#256 gives a function that keeps falling back a blacklist and the note `E2383`, in its phase 5. Neither is built or changed here. This record's bounds are the give-up rule inside a run and the kept counts between builds.
+
+## What stays exact
+
+- **Rule 3** (the step budget is exact). The steps a body counted are taken once, where it returns. A leave's pc is never a `steps` the body already counted, so no mark is counted twice and none is skipped. A mark that would overspend the budget is not counted by native code: the body stops at it and the interpreter raises `E515` there, as today. Counting a miss charges no step. The budget tests pass unedited.
+- **Rule 5** (every engine behaves identically). A guess that fails puts the frame back at an exact instruction with everything the bytecode reads in it, and the bytecode does there what it would have done. A wrong guess, a stale profile and a profile that lies change how fast a script runs and nothing a script can observe. The differential suites hold it.
+- **Rule 6** (deterministic cleanup; reference counting, no tracing collector). A leave writes back only values held in machine registers, which own no memory. The register that failed is not written: its place in the frame keeps what the instruction left there, which may own memory, and the frame owns it as it owns every value (`otmof-ops/cig-compile`'s decision 0010, section 4). So a leave frees nothing and leaks nothing. The counts go with the function's record, and the profile is a file.
+- **Rule 7** (only verified bytecode runs, and its bytes never change). A count is in the record beside the bytecode, a closed point is in the body's own table, and the profile is a file. No instruction is rewritten.
+- **Rule 8** (no memory is both writable and executable). Nothing is compiled or changed in a run (section 6). A new build is a new entry, sealed and mapped as decision 0007 says.
+- **Rule 9** (`unsafe` only in the one audited crate for the job). The mark is read from a field in plain Rust: `src/vm/` keeps `forbid(unsafe_code)`. `cig-native` gains a named bit and the profile's bytes as plain data, and no `unsafe`.
+- **Rule 10** (`cig` never links a compiler). The compiler stays a second executable that `cig cherry warm` starts and `cig run` never does. The profile crosses to it as bytes.
+
+## What it costs
+
+- **A read of the mark where a body returns.** It is on the way out of every entry into a body, in a compiled program and in a warmed script alike, and `nbody` enters one 20,003 times. `enter_body_at` is made once for each machine that enters bodies, so each has the read.
+- **The count each change must pass.** Counted, function for function, a turn of a loop executes the same instructions as before in every function but two, on compiled programs and on a warmed run that takes no leave. In `enter_body_at` the difference is the read of the mark. In `again`, on a turn that misses, it is the report to the observer. Both are counted and reported. Anything more, anywhere, and the change does not merge.
+- **A leave** costs the bytecode everything from the leave to the next resume point, and then a way in again. Inside a loop that is at most the rest of the turn of the loop it left in. Outside any loop it is the code up to the next loop's first pc, or the rest of the call where no loop follows (section 2). It is not one crossing. The give-up rule holds leaves to a rate: 64 or 128 of them at one landing only in a body that counts nothing else meanwhile.
+- **A guess the rule keeps is paid for through the whole run** (section 4): one that fails no more than once in 16 of its body's steps.
+- **Every run of an entry pays its bound again** until someone runs `cig cherry warm`. Nothing is compiled in a run, and a kept count changes no entry.
+- **A closed point stays closed.** It and a count at the threshold are kept with the profile, and last while the profile is kept (decision 0004, sections 5, 10 and 11, say when one goes). Nothing in this record opens a point again before that. A healthy point that section 4's weakness closed wrongly is kept the same way. `cig cherry warm` with no profile builds no guess, which is the way back while a profile is a file the user names. Once kept profiles exist, how one is cleared is decided with the kept profile (decision 0004).
+- **One byte a pc that took a leave, and the closed points a function,** in the record and in the profile.
+- **A write of the profile** at the end of a run that widened a set, raised a count or closed a point.
+- **The weakness of section 4:** one count for a body's every resume point.
+- **Two records for one decision.** They have to be kept in step, which is why each cites the other and does not restate it.
+
+## Weighed and not taken
+
+- **A fourth kind of `Stop`.** Cleaner to read. But it changes what a body returns, so `INTERFACE` goes to 3 and every section and every entry is refused (`crates/cig-native/src/format.rs`, `crates/cig-native/src/cache.rs`). A bit of a field that bodies do not write costs no one a rebuild.
+- **A count for each resume point, now.** Exact where section 4 is weak, though it would not close a guard that fails inside a loop whose body counts 16 steps or more a turn before the leave. `counted` runs wherever the VM takes a body's steps, and nothing measured shows a body with a healthy loop and a failing landing on a real script. It is taken when a measurement shows the need.
+- **A snapshot,** as #256 sketched it. A snapshot rebuilds state that native code kept apart. A body keeps none: it runs on the VM's frame, and the tries, the burns and the journal never leave the VM.
+- **Compiling again inside a run.** The median script runs 1.0 ms and the median function takes 1.86 ms to compile (decision 0007's Context), which is why the cache came before any compiler in the run. Compiling during a run is slice 4 of #279 and a later record.
+- **Forgetting a run's give-ups at its end.** The next build would compile the same guess, and every later run would pay for the same misses under the same rule. What a run learned is kept (section 7). Until the kept profile is built this is what happens all the same (section 9).
+- **Jitter in what is compiled, or in when a guess is tried again.** `otmof-ops/cig-compile`'s decision 0010 has it: the compiler's output is a function of its input.
+- **A helper in `cig-native` for recording.** Decision 0003 declined it. `again` is already on the runtime's side.
+
+## What would change it
+
+- **A measurement that shows section 4's weakness costing a healthy loop or keeping a failing landing.** Then the count is kept for each resume point.
+- **A difference from the tree-walker** that a differential suite can show, with any profile. There is no acceptable number of those.
+- **An instruction more in any function but `enter_body_at`, or `again` on a turn that misses,** on a path that takes no leave. Then the mark is read another way, or the change waits.
+- **A script whose guesses hold in most runs and fail in one,** so that a closed point or a count at the threshold costs it more than the misses did. Nothing opens a point again today. A measurement would have to show the case first.
+
+## What is not decided here
+
+- **Whether `cig cherry warm` may train by running the script.** A training run burns what the script burns. Until it is decided, `warm` runs nothing (section 9).
+- **The policy for each CIG.OS profile.** #256 describes three: Standard, cherry on; Hardened, only signed cache entries, with the signing key in the vault; Fortress, cherry off. This record changes none of that and decides none of it.
+- **Tier 3** (#256: a very hot function compiled with the optimizer). The exit here is the one it would use. What it compiles is not this record's.
+- **Which guesses are compiled, and where a held guess may leave:** `otmof-ops/cig-compile`'s decision 0010.
+- **Sampling and the kept profile:** decision 0004. This record adds three kinds of change to its section 7, and two things to what its section 8 keeps.
+- **Compiling during a run** (slice 4 of #279).
+
+## Done when
+
+Slice 3 of #279, in the order it is built:
+
+- [ ] The profile has one byte form (`cig_native::profile`, beside `tagset`): what is written reads back the same, a profile has one encoding, and a set with a reserved bit on is refused. No `unsafe`, and nothing in `cigscript::vm` differs in the disassembly. (Decision 0005's last box.)
+- [ ] `cig __feedback` exports a whole run's record in that form: exported, read back, and equal to the record it prints. The export is an argument of the command, and the test that pins the command tree is updated with it.
+- [ ] `cig-cherry` takes a profile and compiles operand guesses from it (`otmof-ops/cig-compile`'s decision 0010): with no profile its bodies are byte for byte what they were, and its differential suite has zero differences with a profile.
+- [ ] `cig cherry warm` hands over a profile the user names, and the entry's header records its hash: a warmed run loads and gives what the cold run gives, a run that was never warmed costs what it cost before, and the 25 compute programs are measured warmed over cold.
+- [ ] `again` reports its miss to the observer, and a guess's leave is counted: a landing whose guard always fails is closed in a body that counts nothing else (held by a test on test bodies), the weakness of section 4 is pinned by a test, and the budget tests pass unedited. On three compiled programs and three warmed ones a turn executes the same instructions in every function but `enter_body_at` (the read of the mark) and, on a turn that misses, `again` (its report to the observer), both counted and reported. Measured: whether a resume point closes on cigo.
+- [ ] Held guesses are compiled (`otmof-ops/cig-compile`'s decision 0010): a profile that lies at each site in turn gives zero differences, and `nbody` is measured warmed over cold against today's 0.57.
+- [ ] Profiles come from ordinary runs: decision 0004's sampling boxes and decision 0003's first box are ticked, with the quantum and the warm count measured.
+- [ ] The kept profile file is built (decision 0004's boxes) and holds what section 7 names: a script that is run again and again stops writing it, two runs at once and a killed run leave a whole file, and the writes a day on a repeated command are measured.
