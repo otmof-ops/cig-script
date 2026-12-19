@@ -329,7 +329,7 @@ A script does not have to be built into a program to run as native code. `cig ch
 
 Instructions are medians of 15 runs a side beside a control, on musl builds made by the pinned compiler. Times are medians of 30, on one core of a 2025 laptop that was not otherwise idle; a copy of the same binary timed in the same rounds agreed within 1.5% for 17 of the 25 programs, the table gives times only for those, and a ratio within about 4% of 1 is not resolved.
 
-The reasons are in [decision 0007](docs/decisions/0007-the-native-cache-in-the-tin.md). What comes next (a profile of what is hot, guesses with exits, compiling during a run) is [#279](https://github.com/otmof-ops/cig-script/issues/279).
+The reasons are in [decision 0007](docs/decisions/0007-the-native-cache-in-the-tin.md). What comes next (a profile of what is hot, guesses with exits, compiling during a run) is [#279](https://github.com/otmof-ops/cig-script/issues/279); how a guess that fails leaves its native code and what a run keeps of it is [decision 0008](docs/decisions/0008-exits-for-guesses.md).
 
 ## Install
 

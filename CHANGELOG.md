@@ -5,6 +5,18 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Decision 0008: exits for guesses** (#279, decision (d);
+  [the record](docs/decisions/0008-exits-for-guesses.md)), the runtime's
+  half of how native code made from what a script was seen to do gives
+  a wrong guess back to the VM. An operand guess never leaves its native
+  code: its miss is counted and reported, so the next build drops it. A
+  guess that keeps a value in a machine register leaves only at a
+  landing or just after the instruction that failed its guard, with the
+  frame whole, marked in the native context so the VM counts it into the
+  give-up rule; nothing is compiled in a run, and what a run learned of
+  its guesses is kept for the next build. The generator's half is
+  otmof-ops/cig-compile's decision 0010.
+
 - **A warmed script gets its typed entries** (#279). `cig cherry warm`
   now keeps a script's typed functions as well as its loops: functions
   compiled whole for a row of argument types, which the VM calls with
