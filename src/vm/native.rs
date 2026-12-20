@@ -167,11 +167,11 @@ impl BodyEntry {
     /// entries: the rest of the run supplied steps faster than the body
     /// could fail.
     ///
-    /// Always inlined. It has one caller in the source, a host's
-    /// `again`, and the host is made once for each machine that enters
-    /// bodies: left to the compiler it became a function of its own
-    /// when the second machine came, and a compiled program's `again`
-    /// paid the call.
+    /// Always inlined. It has two callers in the source: a host's
+    /// `again`, and [`Self::left`]. The host is made once for each
+    /// machine that enters bodies: left to the compiler this became a
+    /// function of its own when the second machine came, and a compiled
+    /// program's `again` paid the call.
     #[inline(always)]
     pub(crate) fn missed(&self, at: u32) -> bool {
         let n = self.misses.get().saturating_add(1);
@@ -206,6 +206,36 @@ impl BodyEntry {
             }
         }
         true
+    }
+
+    /// Count a guess this body left on, in native code entered at
+    /// resume index `at`: a held guess failed, and the body stopped
+    /// `At` a pc with the mark set
+    /// ([`cig_native::Context::LEFT_ON_A_GUESS`]; decision 0008,
+    /// sections 4 and 5). It is [`Self::missed`], the count a host's
+    /// `again` makes, under the one rule and in the one pair of counts:
+    /// a body's leaves and the operand guesses it missed are judged
+    /// together, against the steps its machine code counted. `true`
+    /// when that closed the resume point. The mark is cleared in `ctx`,
+    /// the context the body returned with. A body that is entered
+    /// whatever its guesses do (`patient`) is not counted against.
+    ///
+    /// The VM calls it where it takes the stop, after the body's steps
+    /// are counted ([`Self::counted`]), as `again` counts its own steps
+    /// first. A landing whose guard fails at every entry counts no
+    /// step: in a body that counts nothing else it is closed at the
+    /// first look, after [`MISS_WINDOW`] leaves, or at the second where
+    /// the body had counted [`MISS_WINDOW`] times [`STEPS_A_MISS`]
+    /// steps or more before the first.
+    ///
+    /// Out of line, and marked cold, on purpose: one function for every
+    /// machine, so that what a machine pays where no guess left is the
+    /// read of the mark, and nothing of the clear or the count.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn left(&self, at: u32, ctx: &mut Context, patient: bool) -> bool {
+        ctx.flags &= !Context::LEFT_ON_A_GUESS;
+        !patient && self.missed(at)
     }
 
     /// The resume index at `pc`, when `pc` is one of the body's resume
@@ -503,6 +533,22 @@ impl Native {
         native
     }
 
+    /// The tests' [`Native`] with one body, for function `func`, whose
+    /// resume points are `pcs` and no other pc: a body as a build
+    /// makes one, entered at its landings alone. It is in plain Rust as
+    /// [`Native::for_tests_every_pc`]'s are, and entered whatever its
+    /// guesses do until a test says otherwise ([`IMPATIENT`]).
+    #[cfg(test)]
+    pub(crate) fn for_tests_resuming_at(funcs: usize, func: usize, pcs: &[u32]) -> Native {
+        let raw = (0..funcs)
+            .map(|i| (i == func).then(|| (i, pcs.to_vec())))
+            .collect();
+        let bodies = (0..funcs).map(|_| OnceCell::new()).collect();
+        let mut native = Native::build(None, Vec::new(), Vec::new(), funcs, raw, bodies);
+        native.patient = true;
+        native
+    }
+
     /// For tests only: forget the last row of an entry's typed entries,
     /// so that the rows are one fewer than the entries of the unit's
     /// code. The one test that asks is of a target with a loader.
@@ -744,6 +790,27 @@ impl Native {
                         return Stop::Defect(pc);
                     }
                     let pc = body.pcs.get(at as usize).copied().unwrap_or(0);
+                    // Steps a body's machine code would have counted
+                    // by the time it is where a test says.
+                    if let Some((here, steps, once)) = OWN_AT.with(Cell::get) {
+                        if here == pc {
+                            ctx.steps_left -= steps;
+                            if once {
+                                OWN_AT.with(|c| c.set(None));
+                            }
+                        }
+                    }
+                    // A held guess that fails at a landing: the body
+                    // leaves `At` the pc it was entered at with nothing
+                    // run, and sets the mark when the test has it set.
+                    if let Some((here, mark)) = LEAVE_AT.with(Cell::get) {
+                        if here == pc {
+                            if mark {
+                                ctx.flags |= Context::LEFT_ON_A_GUESS;
+                            }
+                            return Stop::At(pc);
+                        }
+                    }
                     // What a test has its body ask the host for.
                     if let Some((here, ask, next)) = ASK_AT.with(Cell::get) {
                         let asked_here =
@@ -1123,6 +1190,16 @@ thread_local! {
     /// The tests' bodies are given up when their guesses keep failing,
     /// as a program's are.
     pub(crate) static IMPATIENT: Cell<bool> = const { Cell::new(false) };
+    /// The tests' body, entered at this pc, leaves `At` it at once, as
+    /// a held guess that failed at a landing does: with the mark of a
+    /// guess's leave when the flag is set, and without it as a body
+    /// that stops for any other reason.
+    pub(crate) static LEAVE_AT: Cell<Option<(u32, bool)>> = const { Cell::new(None) };
+    /// The tests' body, entered at this pc, first takes this many
+    /// steps from the context, as its machine code would have counted
+    /// them: at every entry there, or at the next one alone when the
+    /// flag is set.
+    pub(crate) static OWN_AT: Cell<Option<(u32, i64, bool)>> = const { Cell::new(None) };
     /// A body's `run` stops at a call of a compiled function instead of
     /// carrying it through, as it does where the stack has no room: the
     /// VM's own loop makes every call.

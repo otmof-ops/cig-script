@@ -5,6 +5,37 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **`again` reports its miss to the observer, and a guess's leave is
+  counted** (#279, slice 3; decision 0008's fifth box). Two things the VM
+  needs before native code can hold a value on a guess. A body that
+  leaves on a guess sets one bit of the native context's flags before it
+  returns (`cig_native::Context::LEFT_ON_A_GUESS`, bit 1; bit 0 stays
+  an entry's), and the VM counts that leave as a failed guess of the
+  body, under the give-up rule it had and in the same pair of counts: a
+  landing whose guard always fails, in a body that counts nothing else,
+  is closed after 64 leaves, or after 128 where the body had counted
+  1,024 steps of its own or more before the first look, and is not
+  entered again in that run. Until now nothing counted a stop that did
+  not come through `again`, and such a landing would have been entered
+  at every turn. And where a run has a recording open, a miss that
+  `again` is asked about widens its site's record by the operands it
+  met, as the recording's own loop does; a compiled program records
+  nothing. No run reaches either today: no compiler makes held guesses
+  yet, so no body sets the bit, and a recorded run attaches no native
+  code, so it has no body to miss in. What a run pays is the two tests
+  counted below. The
+  rule keeps one pair of counts a body, not one a resume point, so a
+  healthy loop's steps can keep a failing landing, and a failing
+  landing's leaves can close a healthy loop's point: the decision says
+  so, and a test pins both ways. Counted a turn at a time on three
+  compiled programs and three warmed scripts: an entry into a body is 2
+  instructions more (the read of the bit), a miss is 3 more (the test
+  for a recording), and every other function executes what it did.
+  Measured on cigo's thirteen commands, warmed with the 23 bodies
+  `cig cherry warm` makes of it today: 28 misses in 302,872 steps of
+  the bodies' own, never 64 of one body in a run, so no resume point is
+  looked at and none is closed.
+
 - **A warmed script with typed functions and no compiled loop runs its
   bytecode at the plain machine's speed** (#315). A warmed script runs
   on a compile of the VM of its own, and there was one, shaped like the

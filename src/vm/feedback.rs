@@ -16,7 +16,8 @@
 //! value, counts no step, raises nothing, and neither reads nor writes
 //! the runtime's own caches (`Proto::hints`, `Proto::sites`). Nothing here
 //! is on a fast loop's path: a run that records nothing asks
-//! [`live`] once, where it starts.
+//! [`live`] once, where it starts, and pays one test for recordings at
+//! each miss a body hands to its host's `again` ([`missed`]).
 //!
 //! [`print`] writes the records out for `cig __feedback`: what cig-cherry
 //! would read of them. [`profile`] makes of them what cig-cherry does read:
@@ -334,10 +335,19 @@ impl Recordings {
     fn close(&mut self) {
         self.until = None;
     }
+
+    /// A recording is open with the run's count at `steps`: one was
+    /// started and the run has not counted its steps. Nothing is closed
+    /// here: one at its end is closed by whoever looks next
+    /// ([`Self::until`]).
+    fn open_at(&self, steps: u64) -> bool {
+        self.until.is_some_and(|until| steps < until)
+    }
 }
 
-/// A recording is open or asked for in this run. `run_function` asks once a run:
-/// the one thing a run that records nothing pays.
+/// A recording is open or asked for in this run. `run_function` asks once a run.
+/// A run that records nothing pays that, and the test for recordings a host's
+/// `again` makes at each miss ([`missed`]).
 #[inline(always)]
 pub(super) fn live(interp: &Interp) -> bool {
     interp.recordings.as_deref().is_some_and(Recordings::live)
@@ -485,6 +495,40 @@ pub(super) fn observe(
             }
         }
         _ => {}
+    }
+}
+
+/// A guess of a body missed at `d`, and the runtime runs the instruction
+/// in the body's place (`Host::again`; decision 0008, section 7): where a
+/// recording is open, the site's record is widened by what the operands
+/// are, as the recording's own loop widens it in front of an instruction
+/// it runs ([`observe`]). Where none is open, nothing is written and no
+/// record is made.
+///
+/// `uncounted` is the steps the body's machine code has counted that the
+/// run has not taken yet: a recording that those steps end is not open.
+///
+/// A host asks this only in a run that has recordings at all, which is the
+/// one test a run that records nothing pays on a miss. A compiled program
+/// has none (decision 0004, section 3).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn missed(
+    interp: &Interp,
+    uncounted: u64,
+    program: &Rc<Program>,
+    proto: &Proto,
+    d: &DecodedInstr,
+    stack: &[Value],
+    cells: &[Option<Cell>],
+    base: usize,
+) {
+    let steps = interp.steps().saturating_add(uncounted);
+    let open = interp
+        .recordings
+        .as_deref()
+        .is_some_and(|recordings| recordings.open_at(steps));
+    if open {
+        observe(program, proto, d, stack, cells, base);
     }
 }
 
