@@ -212,11 +212,31 @@ impl Interp {
     }
 
     /// Count `n` steps as a bulk add from native code or the general
-    /// `Op::STEPS` arm: saturates on overflow, which the general path
-    /// then meets as "the budget is spent". Routes through [`set_steps`]
-    /// so `base` and `left` are chosen together.
+    /// `Op::STEPS` arm.
+    ///
+    /// Where the countdown holds the charge (`left >= n`) it is taken
+    /// from `left` alone, as the VM's `steps` arms take theirs. `left`
+    /// holds the distance from the count to the stop (the budget's end,
+    /// or `u64::MAX` with no budget), and zero once the count is at the
+    /// stop or past it. So `left >= n` says the count can rise by `n`
+    /// without passing the stop: `base` stands, `steps() == base - left`
+    /// rises by exactly `n`, and the new `left` is the stop less the new
+    /// count. That is the state [`set_steps`] writes for `steps() + n`,
+    /// so this branch keeps what the other keeps: the invariant
+    /// [`debug_check_left`] asserts, and the budget's end, where a
+    /// charge that ends on it leaves `left == 0` and the next [`tick`]
+    /// raises `E515`.
+    ///
+    /// Where it does not (`left < n`), the count saturates on overflow,
+    /// which the general path then meets as "the budget is spent", and
+    /// goes through [`set_steps`] so `base` and `left` are chosen
+    /// together.
     #[inline(always)]
     pub(crate) fn add_steps(&mut self, n: u64) {
+        if self.left >= n {
+            self.left -= n;
+            return;
+        }
         let s = self.steps().saturating_add(n);
         self.set_steps(s);
     }

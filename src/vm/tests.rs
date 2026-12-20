@@ -3436,6 +3436,83 @@ fn the_countdown_tracks_the_budget_through_every_writer() {
 }
 
 #[test]
+fn add_steps_counts_down_where_the_countdown_holds_the_charge() {
+    // `add_steps(n)` takes `n` from the countdown where the countdown holds
+    // it (`left >= n`) and goes through `set_steps` where it does not. On
+    // both sides of `n == left`, with a budget and without, it leaves what
+    // `set_steps(steps() + n)` leaves: the count, the countdown and the
+    // invariant are those of a twin that was set outright.
+    let at = |budget: u64, counted: u64| {
+        let mut i = Interp::new(Kernel::ephemeral(Mode::Run));
+        i.set_max_steps(budget);
+        i.set_steps(counted);
+        i
+    };
+    // (the budget, the steps counted before the add). A budget of 0 is
+    // none, and its stop is `u64::MAX`. In (7, 7), (7, 9) and
+    // (0, u64::MAX) the count is at the stop or past it and nothing is
+    // left.
+    let states = [
+        (100, 0),
+        (100, 11),
+        (100, 99),
+        (7, 6),
+        (7, 7),
+        (7, 9),
+        (0, 0),
+        (0, 3),
+        (0, u64::MAX - 3),
+        (0, u64::MAX),
+    ];
+    let mut held = 0;
+    let mut not_held = 0;
+    for (budget, counted) in states {
+        let stop = if budget == 0 { u64::MAX } else { budget };
+        let left = at(budget, counted).left;
+        assert_eq!(left, stop.saturating_sub(counted), "the state itself");
+        let charges = [left.checked_sub(1), Some(left), left.checked_add(1)];
+        for n in charges.into_iter().flatten() {
+            let label = format!("budget {budget}, {counted} counted, left {left}, n {n}");
+            let mut i = at(budget, counted);
+            let mut twin = at(budget, counted);
+            i.add_steps(n);
+            twin.set_steps(counted.saturating_add(n));
+            assert_eq!(i.steps(), counted.saturating_add(n), "{label}: steps()");
+            assert_eq!(i.steps(), twin.steps(), "{label}: the twin's steps()");
+            assert_eq!(i.left, twin.left, "{label}: the twin's left");
+            assert_eq!(
+                i.left,
+                stop.saturating_sub(i.steps()),
+                "{label}: the invariant"
+            );
+            i.debug_check_left();
+            if n <= left {
+                assert_eq!(i.left, left - n, "{label}: counted down");
+                held += 1;
+            } else {
+                assert_eq!(i.left, 0, "{label}: nothing left");
+                not_held += 1;
+            }
+            // The step after it is the twin's too: E515 where the budget
+            // is spent, and the same count and countdown either way.
+            let after = i.tick(Span::default()).map_err(|e| e.code);
+            assert_eq!(
+                after,
+                twin.tick(Span::default()).map_err(|e| e.code),
+                "{label}: the next tick"
+            );
+            assert_eq!(i.steps(), twin.steps(), "{label}: the count after it");
+            assert_eq!(i.left, twin.left, "{label}: left after it");
+        }
+    }
+    // Both branches were asked. A state with something left gives two
+    // charges the countdown holds, and one with nothing left gives one (a
+    // charge of 0). Every state gives one charge it does not hold, but the
+    // state with no budget and no count, where `left + 1` is past `u64`.
+    assert_eq!((held, not_held), (17, 9));
+}
+
+#[test]
 fn the_general_steps_arm_counts_down_as_the_fast_arms_do() {
     // A function whose registers carry a cell runs every `steps` on the
     // general arm. One made of `steps` of 1, 3 and 200 is held to the
