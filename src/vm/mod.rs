@@ -637,6 +637,13 @@ impl Program {
         self.native.get()?.as_ref().map(Native::worked)
     }
 
+    /// Whether the program holds native code: offered, asked for and
+    /// loaded. One look at a cell, for a run that says what its native
+    /// code did ([`Self::native_worked`]) only where it had some.
+    pub fn native_loaded(&self) -> bool {
+        matches!(self.native.get(), Some(Some(_)))
+    }
+
     /// What the native code has for function `index`, as far as it is
     /// known now: the loaded code's answer; neither, with no code to
     /// load; not known, with code offered and not loaded yet.
