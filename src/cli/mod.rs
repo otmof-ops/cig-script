@@ -252,6 +252,9 @@ pub enum Command {
         /// Print this function's record alone (0 is the top level).
         #[arg(long, value_name = "I")]
         function: Option<usize>,
+        /// Write the run's records to FILE as well, as a profile (`cig_native::profile`'s bytes: what cig-cherry reads): every function's, whatever `--function` prints.
+        #[arg(long, value_name = "FILE")]
+        profile: Option<PathBuf>,
         #[command(flatten)]
         run: RunArgs,
     },
@@ -1019,8 +1022,9 @@ fn dispatch(ctx: Ctx, command: Command) -> i32 {
         Command::InternalFeedback {
             steps,
             function,
+            profile,
             run: args,
-        } => run::internal_feedback(&ctx, args, steps, function),
+        } => run::internal_feedback(&ctx, args, steps, function, profile),
         Command::Report { id, out, send } => report::report(&ctx, id.as_deref(), out, send),
         Command::ReportBundle { id, out, queue } => report::bundle_cmd(&ctx, &id, out, queue),
         Command::Update {
@@ -1197,8 +1201,8 @@ mod tests {
         assert_eq!(WORDS, tree.join("\n"), "`WORDS` is not one word a line");
         // A flag of `cig run`, flags of commands one and two levels down,
         // the names of commands two levels down, an enumerated value, a
-        // hidden command and its own two flags, a global flag. (No command
-        // has an alias.)
+        // hidden command and its own three flags, a global flag. (No
+        // command has an alias.)
         for word in [
             "run",
             "--max-steps",
@@ -1214,6 +1218,7 @@ mod tests {
             "__feedback",
             "--steps",
             "--function",
+            "--profile",
             "--seal-key-fd",
             "cherry",
             "warm",
@@ -1292,8 +1297,12 @@ mod tests {
         assert_eq!(own("check"), ["file", "deny_warnings"]);
         assert_eq!(own("__lower"), ["file"]);
         let feedback = own("__feedback");
-        assert_eq!(feedback.len(), 2 + own("run").len(), "{feedback:?}");
-        assert_eq!(feedback[..3], ["steps", "function", "file"], "{feedback:?}");
+        assert_eq!(feedback.len(), 3 + own("run").len(), "{feedback:?}");
+        assert_eq!(
+            feedback[..4],
+            ["steps", "function", "profile", "file"],
+            "{feedback:?}"
+        );
         assert_eq!(own("crash delete"), ["id", "all"]);
         assert_eq!(own("tin key export"), ["out"]);
         assert_eq!(own("tin vault uninstall"), ["purge", "yes", "dry_run"]);

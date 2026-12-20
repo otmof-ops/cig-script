@@ -6,7 +6,11 @@
 //! own output, what each function's sites saw
 //! (`docs/decisions/0003-feedback-in-the-vm.md`). The run it makes is
 //! `cig run --engine vm`'s; the text after it is what the records hold.
+//! With `--profile FILE` it writes the same records as a profile
+//! (`cig_native::profile`), which is read back here and held to the text.
 
+use cig_native::profile::{self, Profile};
+use cig_native::tagset::TagSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -150,9 +154,14 @@ fn cig_on(script: &str, args: &[&str]) -> Ran {
 /// The record a `cig __feedback` printed after the output `run` printed:
 /// its lines.
 fn record_after(feedback: &Ran, run: &Ran) -> Vec<String> {
-    let (all, own) = (feedback.stdout(), run.stdout());
+    record_in(&feedback.stdout(), &run.stdout())
+}
+
+/// The record in `all`, what a `cig __feedback` printed, after `own`, what
+/// the run alone prints: its lines.
+fn record_in(all: &str, own: &str) -> Vec<String> {
     let record = all
-        .strip_prefix(&own)
+        .strip_prefix(own)
         .unwrap_or_else(|| panic!("{all:?} does not start with the run's {own:?}"));
     assert!(record.ends_with('\n'), "{record:?}");
     record.lines().map(str::to_string).collect()
@@ -374,7 +383,6 @@ fn the_feedback_command_refuses_another_engine_and_a_trial() {
 
 /// Another `cig ARGS` in the folder and the tin of `ran`, set up as
 /// `cig_with` sets one up, and reading a journal written here by hand.
-#[cfg(unix)]
 fn cig_in(ran: &Ran, args: &[&str]) -> Command {
     let (cwd, dir) = (ran.cwd.path(), ran.tin.dir.path());
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cig"));
@@ -543,4 +551,561 @@ fn the_feedback_command_is_quiet_when_its_reader_has_gone() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{stderr}");
     assert_eq!(stderr, "");
+}
+
+// ----- `--profile FILE`: the records as a profile, in `cig_native::profile`'s bytes -----
+
+/// A script with a site of each kind a profile keeps: arithmetic on ints
+/// and on floats, a field read of maps of two shapes and one of maps of
+/// three, a field written to a map with no key, calls of the script's
+/// functions and one of a builtin alone, an index and a method call.
+const KINDS: &str = "pull get(m) {\n  snuff m.y\n}\npull wide(m) {\n  snuff m.k\n}\npull add(a, b) {\n  snuff a + b\n}\npull apply(f, x) {\n  snuff f(x)\n}\npull never(a) {\n  snuff a - 1\n}\nroll xs = [1, 2, 3]\nroll t = get({x: 1, y: 2}) + get({y: 3})\nroll s = wide({k: 1}) + wide({j: 1, k: 2}) + wide({i: 1, j: 2, k: 3})\nroll u = add(1, 2)\nroll v = add(1.5, 2.5)\nroll w = xs[1]\nxs.push(4)\nroll e = {}\ne.q = apply(len, xs)\nexhale t + s + u + w\n";
+
+/// `text` as `name`, run once on the VM in a new folder and a new tin,
+/// which keeps its module there: the next run in them opens that module.
+fn kept(name: &str, text: &str) -> Ran {
+    cig_with(name, text, &["run", "--engine", "vm", name])
+}
+
+/// `cig ARGS` in the folder and the tin of `ran`: how it ended, and what
+/// it printed and said.
+fn then(ran: &Ran, args: &[&str]) -> (Option<i32>, String, String) {
+    let out = cig_in(ran, args).output().expect("cig starts");
+    (
+        out.status.code(),
+        String::from_utf8(out.stdout).expect("utf-8"),
+        normal(&String::from_utf8_lossy(&out.stderr), ran.cwd.path()),
+    )
+}
+
+/// The profile in the file `name` of `ran`'s folder, read back.
+fn profile_in(ran: &Ran, name: &str) -> Profile {
+    let bytes = fs::read(ran.cwd.path().join(name)).expect("the profile's file reads");
+    Profile::from_bytes(&bytes).unwrap_or_else(|refused| panic!("not a profile: {refused}"))
+}
+
+/// The files of `ran`'s folder, by name, in order.
+fn files_of(ran: &Ran) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(ran.cwd.path())
+        .expect("the folder reads")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A shape as a record prints it: its keys, each as a string literal,
+/// between braces.
+fn shape_text(keys: &[String]) -> String {
+    let keys: Vec<String> = keys.iter().map(|key| format!("{key:?}")).collect();
+    format!("{{{}}}", keys.join(", "))
+}
+
+/// A profile as `cig __feedback` prints a record, without what a profile
+/// does not keep: `fn<index> <started|reached>` for a function, and under
+/// it `  <pc> <what the site holds>` for a site, a method call without its
+/// slot. A field's shapes come in the profile's order.
+fn printed(profile: &Profile) -> Vec<String> {
+    let mut lines = Vec::new();
+    for function in &profile.functions {
+        let state = if function.started {
+            "started"
+        } else {
+            "reached"
+        };
+        lines.push(format!("fn{} {state}", function.index));
+        for site in &function.sites {
+            let holds = match &site.seen {
+                profile::Seen::Operands { left, right } => format!("operands {left} {right}"),
+                profile::Seen::Field { shapes, more } => {
+                    let mut text = String::from("field");
+                    for shape in shapes {
+                        text.push(' ');
+                        text.push_str(&shape_text(shape));
+                    }
+                    if *more {
+                        text.push_str(" more");
+                    }
+                    text
+                }
+                profile::Seen::Call { callee, more } => {
+                    let callee = callee.map_or("-".to_string(), |index| format!("fn{index}"));
+                    format!("call {callee}{}", if *more { " more" } else { "" })
+                }
+                profile::Seen::Method { receiver } => format!("method {receiver}"),
+            };
+            lines.push(format!("  {} {holds}", site.pc));
+        }
+    }
+    lines
+}
+
+/// The shapes a printed field site lists, each as its keys. The keys of
+/// the scripts here hold no quote, brace or comma.
+fn shapes_of(mut holds: &str) -> (Vec<Vec<String>>, bool) {
+    let mut shapes = Vec::new();
+    while let Some(rest) = holds.strip_prefix(" {") {
+        let (inside, rest) = rest.split_once('}').expect("a shape's closing brace");
+        let keys = inside
+            .split(", ")
+            .filter(|key| !key.is_empty() || inside == "\"\"");
+        shapes.push(
+            keys.map(|key| key.trim_matches('"').to_string())
+                .collect::<Vec<String>>(),
+        );
+        holds = rest;
+    }
+    assert!(holds.is_empty() || holds == " more", "{holds:?}");
+    (shapes, holds == " more")
+}
+
+/// A printed record's lines after its first, with what a profile does not
+/// keep taken out, as [`printed`] writes a profile: a function without its
+/// label, a site without its mnemonic, a method call without its slot, and
+/// a field's shapes in ascending order, which is the profile's.
+fn kept_of(record: &[String]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in record {
+        let Some(site) = line.strip_prefix("  ") else {
+            let mut words = line.split(' ');
+            let (index, state) = (words.next(), words.next_back());
+            lines.push(format!(
+                "{} {}",
+                index.expect("fn<i>"),
+                state.expect("state")
+            ));
+            continue;
+        };
+        let mut words = site.splitn(3, ' ');
+        let (pc, _mnemonic) = (words.next().expect("a pc"), words.next());
+        let holds = words.next().expect("what the site holds");
+        let holds = if let Some(shapes) = holds.strip_prefix("field") {
+            let (mut shapes, more) = shapes_of(shapes);
+            shapes.sort();
+            let shapes: Vec<String> = shapes.iter().map(|keys| shape_text(keys)).collect();
+            let mut text = String::from("field");
+            for shape in shapes {
+                text.push(' ');
+                text.push_str(&shape);
+            }
+            text + if more { " more" } else { "" }
+        } else if holds.starts_with("method ") {
+            let (set, _slot) = holds.rsplit_once(' ').expect("a slot");
+            set.to_string()
+        } else {
+            holds.to_string()
+        };
+        lines.push(format!("  {pc} {holds}"));
+    }
+    lines
+}
+
+#[test]
+fn the_feedback_command_writes_the_record_it_prints_as_a_profile() {
+    let run = kept("kinds.cig", KINDS);
+    assert_eq!(run.stdout(), "16\n", "{:?}", run.out);
+    // A file that was there is replaced whole.
+    fs::write(run.cwd.path().join("kinds.prof"), b"an older file").expect("write");
+    let args = ["__feedback", "--profile", "kinds.prof", "kinds.cig"];
+    let (code, stdout, stderr) = then(&run, &args);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert_eq!(stderr, run.stderr());
+    let record = record_in(&stdout, &run.stdout());
+    assert_eq!(record[0], "feedback: recordings=1 steps=all");
+    let made = profile_in(&run, "kinds.prof");
+    // The header: this module, a run that took no samples, the whole run.
+    let ast = cigscript::syntax::parse(KINDS).expect("parses");
+    let Ok(module) = cigscript::lower::module_bytes(&ast, "") else {
+        panic!("the script does not lower");
+    };
+    assert_eq!(Some(made.module), cig_bytecode::module_hash(&module));
+    assert_eq!((made.quantum, made.window, made.warm), (0, 0, 0));
+    // Every function and every site the record prints, and no other.
+    assert_eq!(printed(&made), kept_of(&record[1..]), "{record:#?}");
+    for function in &made.functions {
+        assert_eq!(function.bucket, profile::Bucket::Reached, "{function:?}");
+    }
+    // And what was printed held a site of each kind.
+    let heads: Vec<&String> = record[1..].iter().filter(|l| !l.starts_with(' ')).collect();
+    let labels: Vec<&str> = heads
+        .iter()
+        .map(|h| h.split(' ').nth(1).expect("label"))
+        .collect();
+    assert_eq!(labels, ["-", "get", "wide", "add", "apply"], "{heads:?}");
+    assert_eq!(made.functions.len(), 5);
+    assert!(made.functions[0].started);
+    assert!(made.functions[1..].iter().all(|f| !f.started));
+    let index = |n: usize| made.functions[n].index;
+    let seen = |n: usize| -> Vec<&profile::Seen> {
+        made.functions[n].sites.iter().map(|s| &s.seen).collect()
+    };
+    let keys = |shape: &[&str]| shape.iter().map(|k| k.to_string()).collect::<Vec<String>>();
+    assert_eq!(
+        seen(1),
+        [&profile::Seen::Field {
+            shapes: vec![keys(&["x", "y"]), keys(&["y"])],
+            more: false
+        }]
+    );
+    assert_eq!(
+        seen(2),
+        [&profile::Seen::Field {
+            shapes: vec![keys(&["j", "k"]), keys(&["k"])],
+            more: true
+        }]
+    );
+    let both = TagSet::INT.join(TagSet::FLOAT);
+    assert_eq!(
+        seen(3),
+        [&profile::Seen::Operands {
+            left: both,
+            right: both
+        }]
+    );
+    // A site that saw a builtin alone has no callee, and its mark.
+    assert_eq!(
+        seen(4),
+        [&profile::Seen::Call {
+            callee: None,
+            more: true
+        }]
+    );
+    let top = seen(0);
+    let calls = |of: usize| {
+        let want = profile::Seen::Call {
+            callee: Some(index(of)),
+            more: false,
+        };
+        top.iter().filter(|s| ***s == want).count()
+    };
+    assert_eq!(
+        (calls(1), calls(2), calls(3), calls(4)),
+        (2, 3, 2, 1),
+        "{top:#?}"
+    );
+    // The shape of a map with no key is a shape, with no key.
+    let no_key = profile::Seen::Field {
+        shapes: vec![Vec::new()],
+        more: false,
+    };
+    assert_eq!(top.iter().filter(|s| ***s == no_key).count(), 1, "{top:#?}");
+    let list = profile::Seen::Method {
+        receiver: TagSet::LIST,
+    };
+    assert_eq!(top.iter().filter(|s| ***s == list).count(), 1, "{top:#?}");
+    let indexed = profile::Seen::Operands {
+        left: TagSet::LIST,
+        right: TagSet::INT,
+    };
+    assert_eq!(
+        top.iter().filter(|s| ***s == indexed).count(),
+        1,
+        "{top:#?}"
+    );
+    // Nothing is left beside the profile.
+    assert_eq!(files_of(&run), ["kinds.cig", "kinds.prof"]);
+
+    // `--function` chooses what is printed, and the profile is the run's.
+    let alone = [
+        "__feedback",
+        "--function",
+        "1",
+        "--profile",
+        "one.prof",
+        "kinds.cig",
+    ];
+    let (code, stdout, stderr) = then(&run, &alone);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert_eq!(record_in(&stdout, &run.stdout()).len(), 3, "{stdout}");
+    assert_eq!(profile_in(&run, "one.prof"), made);
+}
+
+#[test]
+fn the_feedback_command_writes_the_steps_its_recording_lasted() {
+    let script = fs::read_to_string(root().join("bench/compute/closures.cig")).expect("reads");
+    let run = kept("closures.cig", &script);
+    assert!(run.out.status.success(), "{:?}", run.out);
+    let export = |steps: &[&str]| {
+        let args = [
+            &["__feedback", "--profile", "p.prof"],
+            steps,
+            &["closures.cig"],
+        ]
+        .concat();
+        let (code, stdout, stderr) = then(&run, &args);
+        assert_eq!(code, Some(0), "{stdout}{stderr}");
+        let record = record_in(&stdout, &run.stdout());
+        let made = profile_in(&run, "p.prof");
+        assert_eq!(printed(&made), kept_of(&record[1..]), "{record:#?}");
+        (record[0].clone(), made)
+    };
+    let (head, five) = export(&["--steps", "5"]);
+    assert_eq!(head, "feedback: recordings=1 steps=5");
+    assert_eq!(five.window, 5);
+    assert_eq!(five.functions.len(), 2, "{five:?}");
+    // A whole run says 0, with `--steps 0` and with none.
+    let (head, whole) = export(&["--steps", "0"]);
+    assert_eq!(head, "feedback: recordings=1 steps=all");
+    assert_eq!(whole.window, 0);
+    assert_eq!(whole.functions.len(), 3, "{whole:?}");
+    let (head, unsaid) = export(&[]);
+    assert_eq!(head, "feedback: recordings=1 steps=all");
+    assert_eq!(unsaid, whole);
+    assert_eq!((five.module, five.quantum, five.warm), (whole.module, 0, 0));
+    // More steps than 32 bits count are said as they are: the whole run's
+    // sites, under the steps the recording was given.
+    let (head, long) = export(&["--steps", "5000000000"]);
+    assert_eq!(head, "feedback: recordings=1 steps=5000000000");
+    assert_eq!(long.window, 5_000_000_000);
+    assert_eq!(long.functions, whole.functions);
+}
+
+/// The run that lowers a script holds its module as the lowering loaded it,
+/// and a later run opens the bytes the tin kept: two loaders, which number
+/// the functions and the pcs alike. So the first run's profile, named by
+/// the hash of the bytes it lowered, is the second run's, byte for byte.
+#[test]
+fn the_feedback_command_writes_the_same_profile_on_the_run_that_lowers_the_script() {
+    let read = |name: &str| fs::read_to_string(root().join(name)).expect("the script reads");
+    let scripts = [
+        ("kinds.cig", KINDS.to_string(), &[][..]),
+        ("sites.cig", SITES.to_string(), &[][..]),
+        ("closures.cig", read("bench/compute/closures.cig"), &[][..]),
+        (
+            "closures.cig",
+            read("bench/compute/closures.cig"),
+            &["--steps", "5"][..],
+        ),
+        (
+            "trees.cig",
+            read("bench/compute/trees.cig"),
+            &["--steps", "3000"][..],
+        ),
+        (
+            "richards.cig",
+            read("bench/compute/richards.cig"),
+            &["--steps", "3000"][..],
+        ),
+    ];
+    for (name, text, steps) in scripts {
+        let args =
+            |file: &'static str| [&["__feedback", "--profile", file][..], steps, &[name]].concat();
+        // The first run in a new tin lowers the script, and writes.
+        let first = cig_with(name, &text, &args("first.prof"));
+        assert!(first.out.status.success(), "{name}: {:?}", first.out);
+        assert!(!first.stderr().contains("feedback profile"), "{name}");
+        let (code, stdout, stderr) = then(&first, &args("second.prof"));
+        assert_eq!(code, first.out.status.code(), "{name}: {stderr}");
+        // The two printed the same record, and each run's module came from
+        // where it is said to: lowered here, then kept and opened.
+        assert_eq!(stdout, first.stdout(), "{name}");
+        let mut from: Vec<String> = first
+            .tin
+            .engines()
+            .iter()
+            .map(|engine| engine["module"].as_str().unwrap_or("-").to_string())
+            .collect();
+        from.sort();
+        assert_eq!(from, ["cached", "lowered"], "{name}");
+        // One profile, byte for byte, with a site in it.
+        let bytes = |file: &str| fs::read(first.cwd.path().join(file)).expect("the file reads");
+        assert_eq!(
+            bytes("first.prof"),
+            bytes("second.prof"),
+            "{name} {steps:?}"
+        );
+        let made = profile_in(&first, "first.prof");
+        assert!(made.functions.iter().any(|f| !f.sites.is_empty()), "{name}");
+        // The hash is the one in the header of the module's bytes.
+        let ast = cigscript::syntax::parse(&text).expect("parses");
+        let Ok(module) = cigscript::lower::module_bytes(&ast, "") else {
+            panic!("{name} does not lower");
+        };
+        assert_eq!(
+            Some(made.module),
+            cig_bytecode::module_hash(&module),
+            "{name}"
+        );
+        let mut files = ["first.prof", name, "second.prof"];
+        files.sort_unstable();
+        assert_eq!(files_of(&first), files, "{name}");
+    }
+}
+
+#[test]
+fn the_feedback_command_leaves_out_a_shape_the_profile_cannot_hold() {
+    // A script can write a key that is empty and one longer than a profile
+    // holds. The record holds such a shape and prints it; the profile
+    // leaves it out and marks the site, which then says no more than the
+    // run saw.
+    let long = "k".repeat(profile::MAX_KEY + 1);
+    let script = format!(
+        "pull get(m) {{\n  snuff m.y\n}}\npull far(m) {{\n  snuff m.y\n}}\nroll a = get({{x: 1, y: 2}}) + get({{\"\": 1, y: 2}})\nroll b = far({{\"{long}\": 1, y: 2}})\nexhale a + b\n"
+    );
+    let run = kept("keys.cig", &script);
+    assert_eq!(run.stdout(), "6\n", "{:?}", run.out);
+    let args = ["__feedback", "--profile", "keys.prof", "keys.cig"];
+    let (code, stdout, stderr) = then(&run, &args);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert_eq!(stderr, "");
+    let record = record_in(&stdout, &run.stdout());
+    let fields: Vec<&str> = record
+        .iter()
+        .filter_map(|l| l.split_once(" getfield "))
+        .map(|(_, holds)| holds)
+        .collect();
+    let far = format!("field {{\"{long}\", \"y\"}}");
+    assert_eq!(fields, ["field {\"x\", \"y\"} {\"\", \"y\"}", far.as_str()]);
+    let made = profile_in(&run, "keys.prof");
+    let fields: Vec<&profile::Seen> = made
+        .functions
+        .iter()
+        .flat_map(|f| &f.sites)
+        .map(|s| &s.seen)
+        .filter(|s| matches!(s, profile::Seen::Field { .. }))
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            &profile::Seen::Field {
+                shapes: vec![vec!["x".to_string(), "y".to_string()]],
+                more: true
+            },
+            &profile::Seen::Field {
+                shapes: Vec::new(),
+                more: true
+            }
+        ]
+    );
+    // Every other line of the record is the profile's, as it is.
+    let other = |lines: Vec<String>| -> Vec<String> {
+        let kept = lines.into_iter().filter(|l| !l.contains(" field"));
+        kept.collect()
+    };
+    let printed_record: Vec<String> = record[1..]
+        .iter()
+        .filter(|l| !l.contains(" getfield "))
+        .cloned()
+        .collect();
+    assert_eq!(other(printed(&made)), kept_of(&printed_record));
+}
+
+#[test]
+fn the_feedback_command_writes_the_profile_of_a_run_that_fails() {
+    let script = "pull half(n) {\n  snuff n / 2\n}\nroll t = half([4, 2][0])\ncough \"boom\"\nroll u = half(1.5)\n";
+    let run = kept("fails.cig", script);
+    assert_eq!(run.out.status.code(), Some(1), "{:?}", run.out);
+    let args = ["__feedback", "--profile", "fails.prof", "fails.cig"];
+    let (code, stdout, stderr) = then(&run, &args);
+    // The run's own end: its status and its error, and nothing of the profile.
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert_eq!(stderr, run.stderr());
+    assert!(stderr.contains("boom"), "{stderr}");
+    // The profile is of the steps the run ran: the record it printed.
+    let record = record_in(&stdout, &run.stdout());
+    assert_eq!(record[0], "feedback: recordings=1 steps=all");
+    let made = profile_in(&run, "fails.prof");
+    assert_eq!(printed(&made), kept_of(&record[1..]), "{record:#?}");
+    assert_eq!(made.functions.len(), 2, "{made:?}");
+    let halved: Vec<&profile::Seen> = made.functions[1].sites.iter().map(|s| &s.seen).collect();
+    assert_eq!(
+        halved,
+        [&profile::Seen::Operands {
+            left: TagSet::INT,
+            right: TagSet::INT
+        }]
+    );
+    assert_eq!(files_of(&run), ["fails.cig", "fails.prof"]);
+}
+
+#[test]
+fn the_feedback_command_says_when_it_writes_no_profile() {
+    let said = |stderr: &str, own: &str| -> Vec<String> {
+        let rest = stderr.strip_prefix(own);
+        let rest = rest.unwrap_or_else(|| panic!("{stderr:?} does not start with {own:?}"));
+        rest.lines().map(str::to_string).collect()
+    };
+    let q = kept("q.cig", "roll q = 1 + 2\nexhale q\n");
+    assert_eq!(q.out.status.code(), Some(0), "{:?}", q.out);
+    let first = ["__feedback", "--profile", "q.prof", "q.cig"];
+    let (code, stdout, stderr) = then(&q, &first);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""), "{stdout}");
+    assert_eq!(profile_in(&q, "q.prof").functions.len(), 1);
+
+    // A file that cannot be made: the folder it would lie in is not there.
+    let nowhere = ["__feedback", "--profile", "none/q.prof", "q.cig"];
+    let (code, stdout, stderr) = then(&q, &nowhere);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(stdout.starts_with("3\nfeedback: recordings=1 "), "{stdout}");
+    let lines = said(&stderr, "");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("error: could not write the feedback profile to none/q.prof: "),
+        "{lines:?}"
+    );
+    // And one that cannot replace what is there: a folder. Nothing is left
+    // of the try.
+    fs::create_dir(q.cwd.path().join("held")).expect("a folder");
+    let folder = ["__feedback", "--profile", "held", "q.cig"];
+    let (code, stdout, stderr) = then(&q, &folder);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    let lines = said(&stderr, "");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("error: could not write the feedback profile to held: "),
+        "{lines:?}"
+    );
+    assert_eq!(files_of(&q), ["held", "q.cig", "q.prof"]);
+    assert_eq!(profile_in(&q, "q.prof").functions.len(), 1);
+
+    // A run that ends with a status of its own keeps it, written or not.
+    let leaves = kept("leaves.cig", "roll q = 1 + 2\nexit(7)\n");
+    assert_eq!(leaves.out.status.code(), Some(7), "{:?}", leaves.out);
+    let unwritten = ["__feedback", "--profile", "none/l.prof", "leaves.cig"];
+    let (code, _, stderr) = then(&leaves, &unwritten);
+    assert_eq!(code, Some(7), "{stderr}");
+    assert!(
+        stderr.contains("error: could not write the feedback profile to none/l.prof: "),
+        "{stderr}"
+    );
+    let written = ["__feedback", "--profile", "l.prof", "leaves.cig"];
+    let (code, _, stderr) = then(&leaves, &written);
+    assert_eq!(code, Some(7), "{stderr}");
+    assert!(!stderr.contains("feedback profile"), "{stderr}");
+    assert_eq!(profile_in(&leaves, "l.prof").functions.len(), 1);
+
+    // A run that was not on the VM has no record, and no profile.
+    let script = fs::read_to_string(root().join("tests/walker/resolve-shadow.cig")).expect("reads");
+    let walked = kept("shadow.cig", &script);
+    let args = ["__feedback", "--profile", "shadow.prof", "shadow.cig"];
+    let (code, stdout, stderr) = then(&walked, &args);
+    let own = walked.out.status.code();
+    assert_eq!(code, if own == Some(0) { Some(1) } else { own }, "{stderr}");
+    assert!(
+        stdout.ends_with("feedback: the run was not on the VM\n"),
+        "{stdout}"
+    );
+    assert_eq!(
+        said(&stderr, &walked.stderr()),
+        ["error: no feedback profile is written to shadow.prof: the run was not on the VM"]
+    );
+    assert_eq!(files_of(&walked), ["shadow.cig"]);
+}
+
+#[test]
+fn the_feedback_command_refuses_a_profile_that_names_no_file() {
+    for path in ["..", "sub/.."] {
+        let args = ["__feedback", "--profile", path, "hello.cig"];
+        let ran = cig_on("bench/compute/hello.cig", &args);
+        let stderr = ran.stderr();
+        assert_eq!(ran.out.status.code(), Some(3), "{path}: {:?}", ran.out);
+        assert!(stderr.contains("error[E800 usage]:"), "{path}: {stderr}");
+        assert!(stderr.contains("cig __feedback"), "{path}: {stderr}");
+        assert!(stderr.contains(&format!("`--profile {path}`")), "{stderr}");
+        // Refused before anything ran: no output, and no run in the tin.
+        assert_eq!(ran.stdout(), "", "{path}");
+        assert!(ran.tin.engines().is_empty(), "{path}");
+        assert_eq!(files_of(&ran), ["hello.cig"], "{path}");
+    }
 }

@@ -19,13 +19,15 @@
 //! [`live`] once, where it starts.
 //!
 //! [`print`] writes the records out for `cig __feedback`: what cig-cherry
-//! would read of them.
+//! would read of them. [`profile`] makes of them what cig-cherry does read:
+//! a profile, whose bytes are `cig_native::profile`'s.
 
 use super::{compiled, Cell, Program, Proto};
 use crate::interp::Interp;
 use crate::shape;
 use crate::value::Value;
 use cig_bytecode::{DecodedInstr, Op};
+use cig_native::profile::{self, Profile};
 use cig_native::tagset::TagSet;
 use std::rc::Rc;
 
@@ -587,6 +589,178 @@ fn print_function(
     Ok(())
 }
 
+/// Why a run's records are no profile ([`profile`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoProfile {
+    /// The module was loaded without its hash and nothing else gave one,
+    /// and every index and pc of a profile is some one module's.
+    NoHash,
+    /// The module numbers a function, or a function a pc, past 32 bits.
+    Numbering,
+}
+
+impl std::fmt::Display for NoProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            NoProfile::NoHash => "the module has no hash",
+            NoProfile::Numbering => "the module numbers a function or an instruction past 32 bits",
+        })
+    }
+}
+
+/// What a profile's `window` says of a recording that lasted `steps` steps:
+/// the steps as they are, and 0 for one that lasted the whole run
+/// ([`WHOLE`]). A recording lasts one step at least
+/// ([`Recordings::from_start`]), so 0 says nothing else.
+pub(crate) fn window(steps: u64) -> u64 {
+    match steps {
+        WHOLE => 0,
+        steps => steps,
+    }
+}
+
+/// A run's records as a profile: what `cig __feedback --profile` writes,
+/// in the bytes [`Profile::to_bytes`] gives it. It is read from what
+/// [`print`] is read from, so the two say the same of a run; this one says
+/// it of every function that has a record.
+///
+/// - **`module`** is the module's own hash: the program's, when it was
+///   opened from its bytes, and else `lowered`, the hash in the header of
+///   the bytes it was lowered to (`cig_bytecode::module_hash`), which is
+///   the hash a run that opens those bytes finds. The run that lowers a
+///   script holds its module as the lowering loaded it, without the hash,
+///   and has the bytes; both loaders number the functions and the pcs
+///   alike, so the profile of that run is the profile of the kept module.
+///   With neither there is no profile ([`NoProfile::NoHash`]): an index
+///   and a pc mean nothing for another module, and nothing else says
+///   which this one is.
+/// - **`quantum` and `warm` are 0:** the run took no samples.
+/// - **`window`** is the steps one recording of the run lasted, and 0 for
+///   the whole run ([`window`]).
+/// - **Every function that has a record is written,** one with no site
+///   too: its bucket [`profile::Bucket::Reached`], as no sample was taken
+///   in it, and `started` as [`Record::started`] says.
+/// - **Every pc that saw something is a site,** and a pc that saw nothing
+///   is none ([`site`]).
+///
+/// The profile says no more than the run saw, and holds nothing its
+/// writer refuses for what a script did: where the format has no bytes
+/// for a thing a site holds, the thing is left out and the site's mark
+/// says it saw more than it keeps.
+pub(crate) fn profile(
+    recordings: &Recordings,
+    program: &Program,
+    lowered: Option<[u8; 32]>,
+) -> Result<Profile, NoProfile> {
+    let module = program.hash.or(lowered).ok_or(NoProfile::NoHash)?;
+    let window = window(recordings.w());
+    let mut functions = Vec::new();
+    for i in 0..program.heads.len() {
+        let Some(record) = program.funcs.get(i).and_then(|proto| proto.record.get()) else {
+            continue;
+        };
+        let index = u32::try_from(i).map_err(|_| NoProfile::Numbering)?;
+        let mut sites = Vec::new();
+        for (pc, seen) in record.sites() {
+            let pc = u32::try_from(pc).map_err(|_| NoProfile::Numbering)?;
+            if let Some(seen) = site(seen) {
+                sites.push(profile::Site { pc, seen });
+            }
+        }
+        functions.push(profile::Function {
+            index,
+            bucket: profile::Bucket::Reached,
+            started: record.started(),
+            sites,
+        });
+    }
+    Ok(Profile {
+        module,
+        quantum: 0,
+        window,
+        warm: 0,
+        functions,
+    })
+}
+
+/// What a profile keeps of what one pc saw. `None` for a pc that saw
+/// nothing, which has no site: [`Seen::Nothing`], operands whose two sets
+/// are both empty, a call with no callee and no mark, and a method call
+/// whose receiver's set is empty (a set is empty when every value there
+/// had a tag the lattice has no member for).
+///
+/// - **Operands** are their two sets, as they are.
+/// - **A field's shapes** are each its keys, first to last
+///   ([`shape::keys`]), in the order the site saw them (the writer sorts
+///   them). A shape the format has no bytes for is left out and the mark
+///   set ([`keys_of`]), and so is one past [`profile::MAX_SHAPES`] and one
+///   whose keys a shape before it has. The mark the run set stays set.
+/// - **A call** keeps its callee, and [`NO_CALLEE`] is `None`; its mark is
+///   the run's.
+/// - **A method call** keeps the receiver's set alone: the slot is a row of
+///   this build's tables.
+fn site(seen: Seen) -> Option<profile::Seen> {
+    let kept = match seen {
+        Seen::Nothing => return None,
+        Seen::Operands { left, right } => {
+            if left.is_empty() && right.is_empty() {
+                return None;
+            }
+            profile::Seen::Operands { left, right }
+        }
+        Seen::Field { shapes, mut more } => {
+            let mut kept: Vec<Vec<String>> = Vec::new();
+            for shape in shapes.into_iter().filter(|s| *s != shape::NONE) {
+                match keys_of(shape) {
+                    Some(keys) if kept.len() < profile::MAX_SHAPES && !kept.contains(&keys) => {
+                        kept.push(keys);
+                    }
+                    _ => more = true,
+                }
+            }
+            if kept.is_empty() && !more {
+                return None;
+            }
+            profile::Seen::Field { shapes: kept, more }
+        }
+        Seen::Call { callee, more } => {
+            if callee == NO_CALLEE && !more {
+                return None;
+            }
+            profile::Seen::Call {
+                callee: (callee != NO_CALLEE).then_some(callee),
+                more,
+            }
+        }
+        Seen::Method { receiver, .. } => {
+            if receiver.is_empty() {
+                return None;
+            }
+            profile::Seen::Method { receiver }
+        }
+    };
+    Some(kept)
+}
+
+/// A shape as a profile keeps it: its keys, first to last. The shape of a
+/// map with no key ([`shape::EMPTY`]) is the empty list. `None` for a shape
+/// the format has no bytes for: one with a key that is empty or longer than
+/// [`profile::MAX_KEY`] (a script can write both), and one whose keys this
+/// run cannot say (any other shape [`shape::keys`] gives no key of).
+fn keys_of(shape: u32) -> Option<Vec<String>> {
+    let keys = shape::keys(shape);
+    if keys.is_empty() && shape != shape::EMPTY {
+        return None;
+    }
+    if keys
+        .iter()
+        .any(|key| key.is_empty() || key.len() > profile::MAX_KEY)
+    {
+        return None;
+    }
+    Some(keys.iter().map(|key| key.to_string()).collect())
+}
+
 /// How this thread's test runs record.
 #[cfg(test)]
 #[derive(Clone, Copy)]
@@ -936,6 +1110,374 @@ mod tests {
         let record = Record::new(1);
         let mut recordings = Recordings::from_start(0);
         assert_eq!(recordings.start(&record, 5), Some(6));
+    }
+
+    // ----- the records as a profile -----
+
+    /// The shape a map gets from being given `keys` by name, in order.
+    fn shape_with(keys: &[&str]) -> u32 {
+        let mut entries = shape::Entries::new();
+        for key in keys {
+            entries.add_field(key, Value::Int(0));
+        }
+        entries.shape()
+    }
+
+    fn keys(shape: &[&str]) -> Vec<String> {
+        shape.iter().map(|key| key.to_string()).collect()
+    }
+
+    fn field(shapes: &[&[&str]], more: bool) -> Option<profile::Seen> {
+        Some(profile::Seen::Field {
+            shapes: shapes.iter().map(|shape| keys(shape)).collect(),
+            more,
+        })
+    }
+
+    #[test]
+    fn a_profiles_window_is_the_recordings_steps_and_zero_for_the_whole_run() {
+        assert_eq!(window(WHOLE), 0);
+        assert_eq!(window(1), 1);
+        assert_eq!(window(W), 1024);
+        let past_32_bits = u64::from(u32::MAX) + 1;
+        assert_eq!(window(past_32_bits), past_32_bits);
+        assert_eq!(window(WHOLE - 1), WHOLE - 1);
+        // The steps a run's recordings say are one at least, so no number
+        // of steps is written as the whole run is.
+        assert_eq!(window(Recordings::from_start(0).w()), 1);
+    }
+
+    #[test]
+    fn a_profile_keeps_operands_a_callee_and_a_receiver_as_the_record_has_them() {
+        let both = INT.join(FLOAT);
+        assert_eq!(
+            site(Seen::Nothing.operands(INT, INT).operands(FLOAT, FLOAT)),
+            Some(profile::Seen::Operands {
+                left: both,
+                right: both
+            })
+        );
+        // A negation's right set is empty, and the site saw something.
+        assert_eq!(
+            site(Seen::Nothing.operands(INT, TagSet::NONE)),
+            Some(profile::Seen::Operands {
+                left: INT,
+                right: TagSet::NONE
+            })
+        );
+        let callee = Seen::Nothing.call(Some(3));
+        assert_eq!(
+            site(callee),
+            Some(profile::Seen::Call {
+                callee: Some(3),
+                more: false
+            })
+        );
+        assert_eq!(
+            site(callee.call(Some(4))),
+            Some(profile::Seen::Call {
+                callee: Some(3),
+                more: true
+            })
+        );
+        assert_eq!(
+            site(Seen::Nothing.call(None)),
+            Some(profile::Seen::Call {
+                callee: None,
+                more: true
+            })
+        );
+        // The slot is this build's own: with one and without, the same.
+        let list = profile::Seen::Method {
+            receiver: TagSet::LIST,
+        };
+        let found = Seen::Nothing.method(TagSet::LIST, Some(0x2_0001));
+        assert_eq!(site(found), Some(list.clone()));
+        assert_eq!(site(Seen::Nothing.method(TagSet::LIST, None)), Some(list));
+    }
+
+    #[test]
+    fn a_site_that_saw_nothing_is_no_site_of_a_profile() {
+        let nothing = [
+            Seen::Nothing,
+            Seen::Nothing.operands(TagSet::NONE, TagSet::NONE),
+            Seen::Call {
+                callee: NO_CALLEE,
+                more: false,
+            },
+            Seen::Nothing.method(TagSet::NONE, None),
+            Seen::Nothing.method(TagSet::NONE, Some(0x2_0001)),
+            Seen::Field {
+                shapes: [shape::NONE; 2],
+                more: false,
+            },
+        ];
+        for seen in nothing {
+            assert_eq!(site(seen), None, "{seen:?}");
+        }
+    }
+
+    #[test]
+    fn a_profile_keeps_a_fields_shapes_as_their_keys() {
+        let (xy, y) = (shape_with(&["x", "y"]), shape_with(&["y"]));
+        assert_eq!(site(Seen::Nothing.field(xy)), field(&[&["x", "y"]], false));
+        // In the order the site saw them: the writer sorts.
+        assert_eq!(
+            site(Seen::Nothing.field(y).field(xy)),
+            field(&[&["y"], &["x", "y"]], false)
+        );
+        assert_eq!(
+            site(Seen::Nothing.field(xy).field(y).field(shape_with(&["z"]))),
+            field(&[&["x", "y"], &["y"]], true)
+        );
+        // The shape of a map with no key is a shape, and has no key.
+        assert_eq!(
+            site(Seen::Nothing.field(shape::EMPTY)),
+            field(&[&[]], false)
+        );
+        assert_eq!(
+            site(Seen::Nothing.field(shape::EMPTY).field(y)),
+            field(&[&[], &["y"]], false)
+        );
+        // A receiver with no shape is the mark alone.
+        assert_eq!(site(Seen::Nothing.field(shape::NONE)), field(&[], true));
+    }
+
+    #[test]
+    fn a_shape_the_format_cannot_hold_is_left_out_and_the_mark_set() {
+        let y = shape_with(&["y"]);
+        let longest = "k".repeat(profile::MAX_KEY);
+        let long = "k".repeat(profile::MAX_KEY + 1);
+        let empty_key = shape_with(&["a", ""]);
+        let long_key = shape_with(&[long.as_str(), "b"]);
+        assert_ne!(empty_key, shape::NONE);
+        assert_ne!(long_key, shape::NONE);
+        // The record itself holds the shape, and prints it.
+        let held = Seen::Nothing.field(y).field(empty_key);
+        assert_eq!(held.to_string(), "field {\"y\"} {\"a\", \"\"}");
+        for bad in [empty_key, long_key] {
+            assert_eq!(site(Seen::Nothing.field(bad)), field(&[], true));
+            assert_eq!(
+                site(Seen::Nothing.field(y).field(bad)),
+                field(&[&["y"]], true)
+            );
+            assert_eq!(
+                site(Seen::Nothing.field(bad).field(y)),
+                field(&[&["y"]], true)
+            );
+        }
+        // A key of the longest length the format holds is kept.
+        let at_most = shape_with(&[longest.as_str()]);
+        assert_eq!(
+            site(Seen::Nothing.field(at_most)),
+            field(&[&[longest.as_str()]], false)
+        );
+        // A number that is no shape of this run has no keys to say, and is
+        // not the shape of no key.
+        let unknown = u32::MAX - 1;
+        assert!(shape::keys(unknown).is_empty());
+        assert_eq!(site(Seen::Nothing.field(unknown)), field(&[], true));
+        assert_eq!(
+            site(Seen::Nothing.field(unknown).field(shape::EMPTY)),
+            field(&[&[]], true)
+        );
+        // Whatever a site held, the writer takes what is kept of it.
+        for seen in [
+            Seen::Nothing.field(y).field(empty_key),
+            Seen::Nothing.field(long_key).field(empty_key),
+            Seen::Nothing.field(unknown),
+        ] {
+            let whole = Profile {
+                module: [7; 32],
+                quantum: 0,
+                window: 0,
+                warm: 0,
+                functions: vec![profile::Function {
+                    index: 0,
+                    bucket: profile::Bucket::Reached,
+                    started: true,
+                    sites: vec![profile::Site {
+                        pc: 1,
+                        seen: site(seen).expect("the site saw something"),
+                    }],
+                }],
+            };
+            let bytes = whole.to_bytes().expect("the writer takes it");
+            assert_eq!(Profile::from_bytes(&bytes), Ok(whole));
+        }
+    }
+
+    /// `src` lowered and run from its first instruction with a recording of
+    /// `steps` steps: the module as a run opens it from its bytes (with its
+    /// hash), or as the run that lowers it holds it (without), the run's
+    /// recordings, and the hash in the header of the bytes it was lowered
+    /// to.
+    fn ran(src: &str, steps: u64, opened: bool) -> (Rc<Program>, Box<Recordings>, [u8; 32]) {
+        let ast = crate::syntax::parse(src).expect("parses");
+        let (bytes, loaded) = match crate::lower::module_loaded(&ast, "") {
+            Ok(lowered) => lowered,
+            Err(_) => panic!("{src}: does not lower"),
+        };
+        let hash = cig_bytecode::module_hash(&bytes).expect("the bytes have a header");
+        let program = if opened {
+            super::super::open(bytes).unwrap_or_else(|e| panic!("{src}: {}", e.message))
+        } else {
+            loaded
+        };
+        let mut interp = Interp::new(crate::burn::Kernel::ephemeral(crate::burn::Mode::Run));
+        interp.out = Box::new(std::io::sink());
+        interp.err = Box::new(std::io::sink());
+        interp.recordings = Some(Box::new(Recordings::from_start(steps)));
+        if let Err(e) = super::super::run_script(&mut interp, &program) {
+            panic!("{src}: {}", e.message);
+        }
+        let recordings = interp.recordings.take().expect("the run's recordings");
+        (program, recordings, hash)
+    }
+
+    /// A function that reads a field of two shapes, one that adds, one
+    /// whose one instruction no site is kept for, one nothing calls, and a
+    /// top level that calls the first three and a method.
+    const RECORDED: &str = "pull get(m) {\n  snuff m.y\n}\npull add(a, b) {\n  snuff a + b\n}\npull one() {\n  snuff 1\n}\npull never(a) {\n  snuff a - 1\n}\nroll xs = [1]\nroll t = get({x: 1, y: 2}) + get({y: 3})\nroll u = add(1, 2) + add(1.5, 2.5) + one()\nxs.push(u)\n";
+
+    #[test]
+    fn a_runs_records_are_a_profile_of_every_function_that_has_one() {
+        let (program, recordings, hash) = ran(RECORDED, WHOLE, true);
+        let made = profile(&recordings, &program, None).expect("a profile");
+        assert_eq!(Some(made.module), program.hash);
+        assert_eq!(made.module, hash);
+        assert_eq!((made.quantum, made.window, made.warm), (0, 0, 0));
+        // Function for function and site for site, what the records hold.
+        let mut recorded = Vec::new();
+        for i in 0..program.heads.len() {
+            let Some(record) = program.funcs.get(i).and_then(|proto| proto.record.get()) else {
+                continue;
+            };
+            let sites: Vec<profile::Site> = record
+                .sites()
+                .map(|(pc, seen)| profile::Site {
+                    pc: pc as u32,
+                    seen: site(seen).expect("each site of this script saw something"),
+                })
+                .collect();
+            recorded.push((i as u32, record.started(), sites));
+        }
+        let held: Vec<(u32, bool, Vec<profile::Site>)> = made
+            .functions
+            .iter()
+            .map(|f| (f.index, f.started, f.sites.clone()))
+            .collect();
+        assert_eq!(held, recorded);
+        for function in &made.functions {
+            assert_eq!(function.bucket, profile::Bucket::Reached, "{function:?}");
+        }
+        // The top level was started on, the three it calls were reached,
+        // and the one nothing calls has no record.
+        let label = |f: &profile::Function| {
+            let head = program.heads.get(f.index as usize);
+            let label = head.and_then(|h| h.label.as_deref()).unwrap_or("-");
+            (label.to_string(), f.started, f.sites.len())
+        };
+        let functions: Vec<(String, bool, usize)> = made.functions.iter().map(label).collect();
+        assert_eq!(functions.len(), 4, "{functions:?}");
+        assert_eq!(functions[0].0, "-");
+        assert!(functions[0].1);
+        let of = |name: &str| {
+            let found = functions.iter().find(|f| f.0.contains(name));
+            found.unwrap_or_else(|| panic!("no {name} in {functions:?}"))
+        };
+        assert_eq!((of("get").1, of("get").2), (false, 1));
+        assert_eq!((of("add").1, of("add").2), (false, 1));
+        // A function with a record and no site is written, with none.
+        assert_eq!((of("one").1, of("one").2), (false, 0));
+        assert!(!functions.iter().any(|f| f.0.contains("never")));
+        // A site of each kind.
+        let kinds = |want: fn(&profile::Seen) -> bool| {
+            let all = made.functions.iter().flat_map(|f| &f.sites);
+            all.filter(|site| want(&site.seen)).count()
+        };
+        assert_eq!(
+            kinds(
+                |s| matches!(s, profile::Seen::Field { shapes, more: false } if shapes.len() == 2)
+            ),
+            1
+        );
+        assert_eq!(
+            kinds(|s| matches!(
+                s,
+                profile::Seen::Call {
+                    callee: Some(_),
+                    more: false
+                }
+            )),
+            5
+        );
+        assert_eq!(kinds(|s| matches!(s, profile::Seen::Method { .. })), 1);
+        assert!(kinds(|s| matches!(s, profile::Seen::Operands { .. })) >= 2);
+        // And it is one the writer takes and the reader gives back, with
+        // the functions and sites in the order they were made in.
+        let bytes = made.to_bytes().expect("the writer takes it");
+        assert_eq!(Profile::from_bytes(&bytes), Ok(made));
+    }
+
+    #[test]
+    fn a_profile_says_the_steps_its_recording_lasted() {
+        let (program, recordings, _) = ran(RECORDED, 7, true);
+        let made = profile(&recordings, &program, None).expect("a profile");
+        assert_eq!(made.window, 7);
+        // Seven steps end before the top level's last statements.
+        let (whole_program, whole, _) = ran(RECORDED, WHOLE, true);
+        let whole = profile(&whole, &whole_program, None).expect("a profile");
+        let sites = |p: &Profile| p.functions.iter().map(|f| f.sites.len()).sum::<usize>();
+        assert!(sites(&made) < sites(&whole), "{made:?}");
+        assert_eq!(made.module, whole.module);
+    }
+
+    #[test]
+    fn a_profile_says_a_recording_longer_than_32_bits_of_steps_as_it_is() {
+        // More steps than the script runs: every site the whole run sees.
+        let long = 5_000_000_000;
+        let (program, recordings, _) = ran(RECORDED, long, true);
+        let made = profile(&recordings, &program, None).expect("a profile");
+        assert_eq!(made.window, 5_000_000_000);
+        let bytes = made.to_bytes().expect("the writer takes it");
+        let read = Profile::from_bytes(&bytes).expect("the reader takes it");
+        assert_eq!(read.window, 5_000_000_000);
+        assert_eq!(read, made);
+        // The whole run's profile, but for the steps it says.
+        let (whole_program, whole, _) = ran(RECORDED, WHOLE, true);
+        let mut whole = profile(&whole, &whole_program, None).expect("a profile");
+        assert_eq!(whole.window, 0);
+        whole.window = long;
+        assert_eq!(whole, made);
+    }
+
+    #[test]
+    fn a_module_without_its_hash_takes_the_hash_of_the_bytes_it_was_lowered_to() {
+        let (lowered, recordings, hash) = ran(RECORDED, WHOLE, false);
+        assert_eq!(lowered.hash, None);
+        let fresh = profile(&recordings, &lowered, Some(hash)).expect("a profile");
+        assert_eq!(fresh.module, hash);
+        // The same script's bytes, opened as a later run opens them: the
+        // two loaders number the functions and the pcs alike, so the two
+        // runs have one profile, byte for byte.
+        let (opened, recordings, same) = ran(RECORDED, WHOLE, true);
+        assert_eq!((opened.hash, same), (Some(hash), hash));
+        let kept = profile(&recordings, &opened, None).expect("a profile");
+        assert_eq!(fresh, kept);
+        assert_eq!(fresh.to_bytes(), kept.to_bytes());
+        assert!(fresh.functions.iter().map(|f| f.sites.len()).sum::<usize>() > 8);
+        // A module's own hash is the one written, whatever else is given.
+        let other = profile(&recordings, &opened, Some([9; 32])).expect("a profile");
+        assert_eq!(other, kept);
+    }
+
+    #[test]
+    fn a_module_with_no_hash_from_anywhere_has_no_profile() {
+        let (program, recordings, _) = ran(RECORDED, WHOLE, false);
+        assert_eq!(program.hash, None);
+        assert_eq!(profile(&recordings, &program, None), Err(NoProfile::NoHash));
+        assert_eq!(NoProfile::NoHash.to_string(), "the module has no hash");
     }
 
     #[test]
