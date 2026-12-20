@@ -85,7 +85,8 @@ impl Stop {
 ///
 /// Each field's offset in this table is part of the interface: a body
 /// loads a function pointer by its offset here and calls through it in
-/// the target's C convention.
+/// the target's C convention. [`mod@layout`](crate::layout) states the
+/// offsets as constants.
 #[repr(C)]
 pub struct Helpers {
     /// Offset 0. `run(ctx, from, to)`: run the frame's bytecode from
@@ -180,23 +181,41 @@ pub struct Helpers {
     pub elem: unsafe extern "C" fn(ctx: *mut Context, dst: u32, list: u32, index: u32) -> u32,
 }
 
-// The layout the body is compiled against: nine pointers of eight bytes.
-// Held on every target with 64-bit pointers, as the context's is and for
-// the same reason (`context.rs`); with narrower pointers each slot is
-// four bytes, and nothing is compiled against that or mapped there.
+// The layout the body is compiled against: nine pointers of eight bytes,
+// which `layout` states as constants. Each constant is held to its field
+// on every target with 64-bit pointers, as the context's are and for the
+// same reason (`context.rs`); with narrower pointers each slot is four
+// bytes, and nothing is compiled against that or mapped there.
 #[cfg(target_pointer_width = "64")]
 const _: () = {
-    assert!(core::mem::size_of::<Helpers>() == 72);
-    assert!(core::mem::align_of::<Helpers>() == core::mem::align_of::<usize>());
-    assert!(core::mem::offset_of!(Helpers, run) == 0);
-    assert!(core::mem::offset_of!(Helpers, list) == 8);
-    assert!(core::mem::offset_of!(Helpers, again) == 16);
-    assert!(core::mem::offset_of!(Helpers, push) == 24);
-    assert!(core::mem::offset_of!(Helpers, copy) == 32);
-    assert!(core::mem::offset_of!(Helpers, clear) == 40);
-    assert!(core::mem::offset_of!(Helpers, fields) == 48);
-    assert!(core::mem::offset_of!(Helpers, quick) == 56);
-    assert!(core::mem::offset_of!(Helpers, elem) == 64);
+    use crate::layout;
+
+    assert!(core::mem::size_of::<Helpers>() == layout::HELPERS_SIZE);
+    assert!(core::mem::align_of::<Helpers>() == 8);
+    assert!(core::mem::offset_of!(Helpers, run) == layout::HELPERS_RUN);
+    assert!(core::mem::offset_of!(Helpers, list) == layout::HELPERS_LIST);
+    assert!(core::mem::offset_of!(Helpers, again) == layout::HELPERS_AGAIN);
+    assert!(core::mem::offset_of!(Helpers, push) == layout::HELPERS_PUSH);
+    assert!(core::mem::offset_of!(Helpers, copy) == layout::HELPERS_COPY);
+    assert!(core::mem::offset_of!(Helpers, clear) == layout::HELPERS_CLEAR);
+    assert!(core::mem::offset_of!(Helpers, fields) == layout::HELPERS_FIELDS);
+    assert!(core::mem::offset_of!(Helpers, quick) == layout::HELPERS_QUICK);
+    assert!(core::mem::offset_of!(Helpers, elem) == layout::HELPERS_ELEM);
+
+    // Every helper by name, with no `..`, as the context's fields are.
+    const _: fn(&Helpers) = |it| {
+        let Helpers {
+            run: _,
+            list: _,
+            again: _,
+            push: _,
+            copy: _,
+            clear: _,
+            fields: _,
+            quick: _,
+            elem: _,
+        } = it;
+    };
 };
 
 /// What the helpers are on the runtime's side: safe code the crate's

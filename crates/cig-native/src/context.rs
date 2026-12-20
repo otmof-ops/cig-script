@@ -11,7 +11,8 @@ use crate::loader::Helpers;
 /// helpers find their host by.
 ///
 /// The layout is part of the interface ([`INTERFACE`](crate::INTERFACE)):
-/// native code reads and writes these fields by their offsets, which are
+/// native code reads and writes these fields by their offsets, which
+/// [`mod@layout`](crate::layout) states as constants and which are
 /// asserted below on every target with 64-bit pointers. Native code is
 /// made for no other ([`Arch`](crate::Arch)).
 #[repr(C)]
@@ -89,30 +90,54 @@ impl Context {
     }
 }
 
-// The layout native code is compiled against. It is held on every target
-// with 64-bit pointers, not only where the loader maps code: a code
-// generator reads these offsets from its own build of this crate, on
-// whatever machine it runs. With narrower pointers the three pointers
-// take four bytes each and the fields after `frame` lie elsewhere;
-// nothing is compiled against that layout and nothing is mapped there,
-// so nothing is asserted of it, and offsets for native code are not to
-// be read from such a build.
+// The layout native code is compiled against, which `layout` states as
+// constants. Each constant is held to its field here, on every target
+// with 64-bit pointers and not only where the loader maps code: a code
+// generator is built on macOS and Windows too, and its build fails with
+// every other when a field and its constant part. With narrower pointers
+// the four pointers take four bytes each and the fields after `frame`
+// lie elsewhere; nothing is compiled against that layout and nothing is
+// mapped there, so nothing is asserted of it. The constants say the
+// 64-bit layout there too, and are what a code generator reads on any
+// machine: never `offset_of!` of its own build.
 #[cfg(target_pointer_width = "64")]
 const _: () = {
-    assert!(core::mem::size_of::<Context>() == 80);
+    use crate::layout;
+
+    assert!(core::mem::size_of::<Context>() == layout::CONTEXT_SIZE);
     assert!(core::mem::align_of::<Context>() == 8);
-    assert!(core::mem::offset_of!(Context, steps_left) == 0);
-    assert!(core::mem::offset_of!(Context, depth_left) == 8);
-    assert!(core::mem::offset_of!(Context, site) == 16);
-    assert!(core::mem::offset_of!(Context, flags) == 20);
-    assert!(core::mem::offset_of!(Context, left) == 24);
-    assert!(core::mem::offset_of!(Context, right) == 32);
-    assert!(core::mem::offset_of!(Context, frame) == 40);
-    assert!(core::mem::offset_of!(Context, helpers) == 48);
-    assert!(core::mem::offset_of!(Context, host) == 56);
-    assert!(core::mem::offset_of!(Context, nest) == 64);
-    assert!(core::mem::offset_of!(Context, zero) == 68);
-    assert!(core::mem::offset_of!(Context, sites) == 72);
+    assert!(core::mem::offset_of!(Context, steps_left) == layout::CONTEXT_STEPS_LEFT);
+    assert!(core::mem::offset_of!(Context, depth_left) == layout::CONTEXT_DEPTH_LEFT);
+    assert!(core::mem::offset_of!(Context, site) == layout::CONTEXT_SITE);
+    assert!(core::mem::offset_of!(Context, flags) == layout::CONTEXT_FLAGS);
+    assert!(core::mem::offset_of!(Context, left) == layout::CONTEXT_LEFT);
+    assert!(core::mem::offset_of!(Context, right) == layout::CONTEXT_RIGHT);
+    assert!(core::mem::offset_of!(Context, frame) == layout::CONTEXT_FRAME);
+    assert!(core::mem::offset_of!(Context, helpers) == layout::CONTEXT_HELPERS);
+    assert!(core::mem::offset_of!(Context, host) == layout::CONTEXT_HOST);
+    assert!(core::mem::offset_of!(Context, nest) == layout::CONTEXT_NEST);
+    assert!(core::mem::offset_of!(Context, zero) == layout::CONTEXT_ZERO);
+    assert!(core::mem::offset_of!(Context, sites) == layout::CONTEXT_SITES);
+
+    // Every field by name, with no `..`: a field added to `Context` does
+    // not compile until it is named here, with its constant and its
+    // assertion above.
+    const _: fn(&Context) = |it| {
+        let Context {
+            steps_left: _,
+            depth_left: _,
+            site: _,
+            flags: _,
+            left: _,
+            right: _,
+            frame: _,
+            helpers: _,
+            host: _,
+            nest: _,
+            zero: _,
+            sites: _,
+        } = it;
+    };
 };
 
 #[cfg(test)]
