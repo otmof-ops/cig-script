@@ -228,6 +228,21 @@ project follows semantic versioning.
     it cost 5,600. Nothing changes in what a `MIMALLOC_*` variable
     does, whenever it is set.
 
+- **A compiled program's start reads its trailer, record and table
+  into buffers made once** (#320). Every read through `read_at` went
+  into a buffer that started empty and grew as it filled. The buffer
+  now has room for the whole read before its first byte, up to 1 MiB,
+  so it is made once. The length comes from the program's own file, so
+  room is made for at most 1 MiB on its word: a file that ends before
+  the length it gives is refused as it was, in the same words, whatever
+  length it claims.
+  - **What it saves:** `fib`'s stage `c` program makes 24 `read` calls
+    where it made 44 (3 for 11 on the trailer, the record and the
+    table) and 8 fewer `madvise`, and executes 18,008 instructions
+    fewer (12,949,925 to 12,931,917). The six reads `read_at` makes in
+    the run go from 33,311 instructions to 13,263, and most of what is
+    left is the allocator's.
+
 - **A long chain of copies lowers, and the same way in every process**
   (#312). `copy-prop` turns a use of a `stick` that is a plain copy into
   a use of what it was copied from, and resolves chains of copies to
