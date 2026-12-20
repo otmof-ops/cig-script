@@ -34,6 +34,21 @@
 //! make nothing ([`Entries::insert`]), so the tree's size is bounded by
 //! the keys written in the script, not by its data.
 //!
+//! **Finding a child.** A shape's children are a short list, walked
+//! with a compare of each one's key, while there are at most [`SCAN`]
+//! of them: a record's shape has one child, or a few. The root is
+//! another matter. It gets a child for the first key of every different
+//! literal a script writes, and every empty map that takes a key the
+//! script computes asks it for a child it has not got, which is a walk
+//! of all of them. So a shape with more than [`SCAN`] children keeps
+//! them in a table by key instead, and finding one there, or finding
+//! that there is none, costs a hash of the key however many there are.
+//! Such a shape's list is one number that is no shape's and names its
+//! table ([`TABLE`]): the walk meets it where it checks that a child's
+//! number is a shape's, a check it makes of every child, so a shape
+//! with few children is walked by the code that walked it before there
+//! were tables, with no test added for them.
+//!
 //! **What has no shape.** A map with more than [`MAX_KEYS`] keys is a
 //! dictionary, not a record. A shape that [`MAX_KIDS`] different keys
 //! were already added to gets no more children, and the tree holds at
@@ -43,6 +58,8 @@
 use crate::value::Value;
 use indexmap::IndexMap;
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 
 /// No shape: the map's keys are found by looking them up.
@@ -55,8 +72,30 @@ pub const EMPTY: u32 = 1;
 pub const MAX_KEYS: usize = 32;
 
 /// How many different keys may be added to one shape before the next
-/// new one gives no shape.
-pub const MAX_KIDS: usize = 64;
+/// new one gives no shape. It bounds no lookup (see [`SCAN`]): it is
+/// here so that one shape, the root of a script that writes a great
+/// many different literals, takes at most a 64th of the run's shapes
+/// ([`MAX_SHAPES`]) and leaves the rest to the script's records.
+pub const MAX_KIDS: usize = 1024;
+
+/// How many children a shape has at most while they are found by
+/// walking them. Past it they are in a table by key. Finding a child
+/// in a table, or that there is none, costs what the walk spends on
+/// three to ten children (a compare is cheap where the lengths differ
+/// and a call where they do not), so with this many a key that is not
+/// there is never found missing dearer by the table than by the walk,
+/// and a shape with so few holds no table. Past it one case is dearer
+/// than the walk was: a key found among the shape's first few children
+/// (the first by about 117 instructions, measured).
+const SCAN: usize = 16;
+
+/// In a shape's list of children, a number from here up is no child:
+/// it is the one entry of a list whose children are in a table, and
+/// the table's place among the tree's tables is the number less this.
+/// No shape has such a number.
+const TABLE: u32 = 1 << 31;
+
+const _: () = assert!(MAX_SHAPES <= TABLE as usize);
 
 /// How many shapes a run may make.
 pub const MAX_SHAPES: usize = 1 << 16;
@@ -66,14 +105,66 @@ struct Node {
     parent: u32,
     /// The key that makes this shape of its parent; empty for the root.
     key: Rc<str>,
-    /// The shapes made of this one, one for each key added to it so far.
+    /// The shapes made of this one, one for each key added to it so
+    /// far, while there are at most [`SCAN`]; past that, the one number
+    /// that names their table ([`TABLE`]).
     kids: Vec<u32>,
+}
+
+/// The children of a shape with many, by key. A key here is one the
+/// script wrote; a key from its data is only ever looked up.
+type ByKey = HashMap<Rc<str>, u32, BuildHasherDefault<KeyHasher>>;
+
+/// FxHash's mixing step, a multiply and a rotate per word, as the
+/// scopes hash their names (`interp::env`), with the high half folded
+/// into the low at the end. The table places a key by its hash's low
+/// bits, and a multiply leaves the low bits of short keys that begin
+/// alike (`k1`, `k2`, ..) nearly the same; the high half differs.
+#[derive(Default)]
+struct KeyHasher(u64);
+
+impl KeyHasher {
+    #[inline]
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+impl Hasher for KeyHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks {
+            let mut word = [0u8; 8];
+            word.copy_from_slice(c);
+            self.add(u64::from_le_bytes(word));
+        }
+        let rest = chunks.remainder();
+        if !rest.is_empty() {
+            let mut word = [0u8; 8];
+            word[..rest.len()].copy_from_slice(rest);
+            self.add(u64::from_le_bytes(word));
+        }
+    }
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.add(u64::from(i));
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
 }
 
 /// Every shape of this thread's run, by its number. Number 0 is no
 /// shape and number 1 the root; both are there from the start.
 struct Tree {
     nodes: Vec<Node>,
+    /// The children of each shape that has more than [`SCAN`], by key,
+    /// in the order the shapes came to have that many.
+    tables: Vec<ByKey>,
 }
 
 impl Tree {
@@ -85,7 +176,89 @@ impl Tree {
         };
         Tree {
             nodes: vec![root(), root()],
+            tables: Vec::new(),
         }
+    }
+
+    /// The child under `key` of `from`, whose children are in the table
+    /// `table` names. With `make`, a child that is not there is made,
+    /// unless `from` or the tree has all it may have.
+    #[inline(never)]
+    fn in_table(&mut self, from: u32, table: u32, key: &str, make: bool) -> u32 {
+        let Some(by_key) = table
+            .checked_sub(TABLE)
+            .and_then(|at| self.tables.get_mut(at as usize))
+        else {
+            return NONE;
+        };
+        if let Some(&kid) = by_key.get(key) {
+            return kid;
+        }
+        if !make || by_key.len() >= MAX_KIDS || self.nodes.len() >= MAX_SHAPES {
+            return NONE;
+        }
+        let Ok(made) = u32::try_from(self.nodes.len()) else {
+            return NONE;
+        };
+        let key: Rc<str> = Rc::from(key);
+        by_key.insert(Rc::clone(&key), made);
+        self.nodes.push(Node {
+            parent: from,
+            key,
+            kids: Vec::new(),
+        });
+        made
+    }
+
+    /// Make the child under `key` of `from`, whose list was walked and
+    /// has none under it. The list takes it while it holds fewer than
+    /// [`SCAN`]; the child after that moves them all into a table, and
+    /// the list becomes the table's number. [`NONE`], with nothing
+    /// changed, when the tree has all the shapes it may have.
+    ///
+    /// Called, not inlined: it runs once for each shape of the run, and
+    /// the walk it would lie in runs for every key put.
+    #[inline(never)]
+    fn grow(&mut self, from: u32, key: &str) -> u32 {
+        if self.nodes.len() >= MAX_SHAPES {
+            return NONE;
+        }
+        let (Ok(made), Some(node)) = (
+            u32::try_from(self.nodes.len()),
+            self.nodes.get(from as usize),
+        ) else {
+            return NONE;
+        };
+        let key: Rc<str> = Rc::from(key);
+        let table = if node.kids.len() < SCAN {
+            None
+        } else {
+            let Ok(at) = u32::try_from(self.tables.len()) else {
+                return NONE;
+            };
+            let mut by_key = ByKey::with_capacity_and_hasher(2 * SCAN, Default::default());
+            for &kid in &node.kids {
+                let Some(k) = self.nodes.get(kid as usize) else {
+                    return NONE;
+                };
+                by_key.insert(Rc::clone(&k.key), kid);
+            }
+            by_key.insert(Rc::clone(&key), made);
+            self.tables.push(by_key);
+            Some(TABLE + at)
+        };
+        if let Some(node) = self.nodes.get_mut(from as usize) {
+            match table {
+                Some(table) => node.kids = vec![table],
+                None => node.kids.push(made),
+            }
+        }
+        self.nodes.push(Node {
+            parent: from,
+            key,
+            kids: Vec::new(),
+        });
+        made
     }
 }
 
@@ -95,10 +268,26 @@ thread_local! {
 
 /// The shape of a map of shape `from`, holding `len` keys, once `key`,
 /// which it does not hold, is added at its end: the child of `from`
-/// under `key`. With `make`, a child that is not there yet is made;
+/// under `key`. With `MAKE`, a child that is not there yet is made;
 /// without, there is no shape for it. [`NONE`] as well when `from` is
 /// none, or the map is past what a shape describes (see the module).
-fn child(from: u32, key: &str, len: usize, make: bool) -> u32 {
+///
+/// The walk is the whole of it. What a shape with many children
+/// needs, and the making of a child, are two functions of the tree
+/// that are called, not inlined here. `MAKE` is a parameter of the
+/// function and not an argument so that there are two copies of it,
+/// one for each function that puts a key, each with one caller: a
+/// function with one caller is compiled into it, and so the walk lies
+/// in the code of [`Entries::insert`] and of [`Entries::add_field`],
+/// as it did when the walk was all there was. One copy with two
+/// callers is called by both, and a lookup then pays for the call.
+/// Marking the one copy `inline(always)` does not help: it is copied
+/// into its callers before the thread-local's closure is inlined into
+/// it, and the closure, then called from two places, stays a function.
+/// What a lookup costs rests on this, and nothing in the language holds
+/// the compiler to it: where it holds, a release binary has no symbol
+/// `shape::child` (`nm -C`), and a change here is checked for that.
+fn child<const MAKE: bool>(from: u32, key: &str, len: usize) -> u32 {
     if from == NONE || len >= MAX_KEYS {
         return NONE;
     }
@@ -106,29 +295,22 @@ fn child(from: u32, key: &str, len: usize, make: bool) -> u32 {
         let Ok(mut tree) = tree.try_borrow_mut() else {
             return NONE;
         };
+        let tree = &mut *tree;
         let Some(node) = tree.nodes.get(from as usize) else {
             return NONE;
         };
         for &kid in &node.kids {
-            if tree.nodes.get(kid as usize).is_some_and(|k| &*k.key == key) {
-                return kid;
+            match tree.nodes.get(kid as usize) {
+                Some(k) if &*k.key == key => return kid,
+                Some(_) => {}
+                // No shape's number: the children are in a table.
+                None => return tree.in_table(from, kid, key, MAKE),
             }
         }
-        if !make || node.kids.len() >= MAX_KIDS || tree.nodes.len() >= MAX_SHAPES {
+        if !MAKE {
             return NONE;
         }
-        let Ok(made) = u32::try_from(tree.nodes.len()) else {
-            return NONE;
-        };
-        tree.nodes.push(Node {
-            parent: from,
-            key: Rc::from(key),
-            kids: Vec::new(),
-        });
-        if let Some(node) = tree.nodes.get_mut(from as usize) {
-            node.kids.push(made);
-        }
-        made
+        tree.grow(from, key)
     })
 }
 
@@ -193,12 +375,12 @@ impl Entries {
     /// A new key goes at the end, and the shape follows the tree where
     /// it already leads there; it makes no shape.
     pub fn insert(&mut self, key: String, value: Value) -> Option<Value> {
-        self.put(key, value, false).1
+        self.put(key, value).1
     }
 
     /// [`Entries::insert`], with the entry's place.
     pub fn insert_full(&mut self, key: String, value: Value) -> (usize, Option<Value>) {
-        self.put(key, value, false)
+        self.put(key, value)
     }
 
     /// `map.name = value` for a key the script names itself (a literal's
@@ -208,11 +390,14 @@ impl Entries {
         if self.shape == NONE {
             return self.map.insert(name.to_string(), value);
         }
-        if let Some(slot) = self.map.get_mut(name) {
-            return Some(std::mem::replace(slot, value));
+        // One lookup for both cases: the key goes in, or its value is
+        // replaced, and only a key that was new moves the shape.
+        let len = self.map.len();
+        let (_, old) = self.map.insert_full(name.to_string(), value);
+        if old.is_none() {
+            self.shape = child::<true>(self.shape, name, len);
         }
-        self.shape = child(self.shape, name, self.map.len(), true);
-        self.map.insert(name.to_string(), value)
+        old
     }
 
     /// `map.name = value` for a key a map of this shape does not hold,
@@ -226,7 +411,7 @@ impl Entries {
         self.shape = to;
     }
 
-    fn put(&mut self, key: String, value: Value, make: bool) -> (usize, Option<Value>) {
+    fn put(&mut self, key: String, value: Value) -> (usize, Option<Value>) {
         if self.shape == NONE {
             return self.map.insert_full(key, value);
         }
@@ -234,7 +419,7 @@ impl Entries {
         match self.map.entry(key) {
             indexmap::map::Entry::Occupied(mut e) => (e.index(), Some(e.insert(value))),
             indexmap::map::Entry::Vacant(e) => {
-                self.shape = child(self.shape, e.key(), len, make);
+                self.shape = child::<false>(self.shape, e.key(), len);
                 e.insert(value);
                 (len, None)
             }
@@ -468,5 +653,225 @@ mod tests {
         let mut again = base.clone();
         again.add_field("k0", Value::Null);
         assert_eq!(again.shape(), shapes[0]);
+        // The root is held to the same count: the first key of a
+        // literal past it gives that literal no shape, and the map is
+        // the map it would have been.
+        let room = MAX_KIDS - kids_of(EMPTY);
+        assert!(room > 0, "this thread's root is full");
+        let firsts: Vec<Entries> = (0..MAX_KIDS + 3)
+            .map(|n| {
+                let mut e = Entries::new();
+                e.add_field(&format!("first{n}"), Value::Int(n as i64));
+                e.add_field("second", Value::Null);
+                e
+            })
+            .collect();
+        assert!(firsts[..room].iter().all(|e| e.shape() != NONE));
+        assert!(firsts[room..].iter().all(|e| e.shape() == NONE));
+        assert_eq!(kids_of(EMPTY), MAX_KIDS);
+        for (n, e) in firsts.iter().enumerate() {
+            let first = format!("first{n}");
+            let keys: Vec<&str> = e.keys().map(String::as_str).collect();
+            assert_eq!(keys, [first.as_str(), "second"]);
+        }
+    }
+
+    /// How many shapes this thread's tree holds, the two it starts with
+    /// among them.
+    fn shapes() -> usize {
+        SHAPES.with(|tree| tree.borrow().nodes.len())
+    }
+
+    /// How many children `shape` has.
+    fn kids_of(shape: u32) -> usize {
+        SHAPES.with(|tree| {
+            let tree = tree.borrow();
+            let kids = &tree.nodes[shape as usize].kids;
+            match kids.last() {
+                Some(&table) if table >= TABLE => tree.tables[(table - TABLE) as usize].len(),
+                _ => kids.len(),
+            }
+        })
+    }
+
+    /// Whether `shape`'s children are in a table.
+    fn in_a_table(shape: u32) -> bool {
+        SHAPES.with(|tree| {
+            let tree = tree.borrow();
+            let kids = &tree.nodes[shape as usize].kids;
+            // Only the last of a list may be a table's number, and
+            // every other is a shape's.
+            let children = &kids[..kids.len().saturating_sub(1)];
+            assert!(children.iter().all(|k| (*k as usize) < tree.nodes.len()));
+            assert!(kids
+                .last()
+                .is_none_or(|k| *k >= TABLE || (*k as usize) < tree.nodes.len()));
+            kids.last().is_some_and(|k| *k >= TABLE)
+        })
+    }
+
+    /// The child of `from` under `key` by what a child is: the one node
+    /// with that parent and that key, looked for among every node.
+    fn by_walking_the_tree(from: u32, key: &str) -> u32 {
+        SHAPES.with(|tree| {
+            let tree = tree.borrow();
+            let mut found = tree.nodes.iter().enumerate().skip(EMPTY as usize + 1);
+            let kid = found.find(|(_, n)| n.parent == from && &*n.key == key);
+            assert!(found.all(|(_, n)| n.parent != from || &*n.key != key));
+            kid.map_or(NONE, |(i, _)| i as u32)
+        })
+    }
+
+    #[test]
+    fn a_child_is_found_in_the_table_as_the_walk_finds_it() {
+        // A tree of its own, so that each shape here has the children
+        // this test gave it and no other.
+        std::thread::spawn(children_found_both_ways)
+            .join()
+            .expect("every child was found");
+    }
+
+    fn children_found_both_ways() {
+        // Keys that begin alike, keys of one word and of more, one that
+        // is a start of another, and the empty key.
+        let mut keys: Vec<String> = (0..300).map(|n| format!("k{n}")).collect();
+        keys.extend((0..40).map(|n| format!("a-key-longer-than-a-word-{n}")));
+        keys.extend(["", "k", "a-key-longer-than-a-word-"].map(String::from));
+        // Two pairs with one hash each: the hasher fills a key's last
+        // word with zeros, so a key and the same key with a zero byte
+        // after it are told apart by the compare alone.
+        keys.extend(["k\0", "\0"].map(String::from));
+        let absent = [
+            "k300",
+            "K1",
+            "a-key-longer-than-a-word",
+            "k1 ",
+            "nope",
+            "k1\0",
+        ];
+        for under_the_root in [true, false] {
+            let from = if under_the_root {
+                EMPTY
+            } else {
+                record(&["id"]).shape()
+            };
+            assert_eq!(kids_of(from), 0);
+            let mut made = Vec::new();
+            for (n, key) in keys.iter().enumerate() {
+                // Asked for without making: not there yet.
+                assert_eq!(child::<false>(from, key, 1), NONE, "{key:?}");
+                let shape = child::<true>(from, key, 1);
+                assert_ne!(shape, NONE, "{key:?}");
+                assert_eq!(keys_of_last(shape), (from, key.clone()));
+                made.push(shape);
+                // The child past `SCAN` moves them all to the table.
+                assert_eq!(kids_of(from), n + 1);
+                assert_eq!(in_a_table(from), n + 1 > SCAN, "after {} children", n + 1);
+                // Every child so far is the one it was, found with and
+                // without making, and the one a walk of the tree finds.
+                let around = [0, n / 2, n.saturating_sub(SCAN), n];
+                let all = n <= 2 * SCAN || n + 1 == keys.len();
+                for i in (0..=n).filter(|i| all || around.contains(i)) {
+                    assert_eq!(child::<false>(from, &keys[i], 1), made[i], "{:?}", keys[i]);
+                    assert_eq!(child::<true>(from, &keys[i], 1), made[i], "{:?}", keys[i]);
+                    assert_eq!(by_walking_the_tree(from, &keys[i]), made[i]);
+                }
+                for key in absent {
+                    assert_eq!(child::<false>(from, key, 1), NONE, "{key:?}");
+                    assert_eq!(by_walking_the_tree(from, key), NONE);
+                }
+            }
+            let mut different = made.clone();
+            different.sort_unstable();
+            different.dedup();
+            assert_eq!(different.len(), keys.len());
+        }
+        // A record made after its shape's parent went to the table is
+        // the record it was before.
+        let before = record(&["k0", "x"]);
+        assert_eq!(record(&["k0", "x"]).shape(), before.shape());
+        assert_eq!(
+            names(record(&["k299", "x", "y"]).shape()),
+            ["k299", "x", "y"]
+        );
+    }
+
+    /// The parent of `shape` and the key that makes it of that parent.
+    fn keys_of_last(shape: u32) -> (u32, String) {
+        SHAPES.with(|tree| {
+            let tree = tree.borrow();
+            let node = &tree.nodes[shape as usize];
+            (node.parent, node.key.to_string())
+        })
+    }
+
+    #[test]
+    fn the_tree_holds_no_more_shapes_than_a_run_may_make() {
+        // A tree of its own: this fills it, and a test's thread may be
+        // another test's too.
+        let filled = std::thread::spawn(|| {
+            // Under each of 70 first keys, more second keys than a shape
+            // takes: 70 x (1 + MAX_KIDS) shapes asked for, past the bound.
+            // First, a shape with as many children as a list holds: its
+            // next child would move them to a table.
+            let full = record(&["full"]);
+            for n in 0..SCAN {
+                let mut e = full.clone();
+                e.add_field(&format!("c{n}"), Value::Null);
+                assert_ne!(e.shape(), NONE);
+            }
+            assert!(!in_a_table(full.shape()));
+            let before = shapes();
+            let (mut firsts, mut given, mut refused) = (0, 0, 0);
+            for a in 0..70 {
+                let base = record(&[format!("a{a}").as_str()]);
+                firsts += usize::from(base.shape() != NONE);
+                for b in 0..MAX_KIDS + 2 {
+                    let mut e = base.clone();
+                    e.add_field(&format!("b{b}"), Value::Int(b as i64));
+                    assert_eq!(e.len(), 2);
+                    assert!(e.contains_key(&format!("b{b}")));
+                    if e.shape() == NONE {
+                        refused += 1;
+                    } else {
+                        given += 1;
+                        assert!(b < MAX_KIDS, "a{a} took a child past its limit");
+                    }
+                    assert!(shapes() <= MAX_SHAPES);
+                }
+            }
+            assert_eq!(shapes(), MAX_SHAPES);
+            assert!(refused > 70 * 2, "the bound was never reached");
+            // What was made is still found, and nothing new is made: by
+            // a literal's key, by a named field, or under a new parent.
+            let mut old = record(&["a0", "b0"]);
+            assert_ne!(old.shape(), NONE);
+            assert_eq!(names(old.shape()), ["a0", "b0"]);
+            old.add_field("one-more", Value::Null);
+            assert_eq!(old.shape(), NONE);
+            assert_eq!(record(&["never-written"]).shape(), NONE);
+            // Nor does the shape whose list is full get its table.
+            let mut next = full.clone();
+            next.add_field("c-next", Value::Null);
+            assert_eq!(next.shape(), NONE);
+            assert!(!in_a_table(full.shape()));
+            assert_eq!(kids_of(full.shape()), SCAN);
+            let mut computed = Entries::new();
+            computed.insert("a1".to_string(), Value::Null);
+            assert_ne!(computed.shape(), NONE);
+            computed.insert("never-written".to_string(), Value::Null);
+            assert_eq!(computed.shape(), NONE);
+            assert_eq!(shapes(), MAX_SHAPES);
+            (firsts, given, refused, before)
+        })
+        .join()
+        .expect("the tree filled without a panic");
+        // Every shape but the two the tree starts with is a first key's
+        // or one of those given under it.
+        let (firsts, given, refused, before) = filled;
+        assert!(firsts < 70, "the tree was full before the last first key");
+        assert_eq!(before, 2 + 1 + SCAN);
+        assert_eq!(firsts + given, MAX_SHAPES - before);
+        assert_eq!(given + refused, 70 * (MAX_KIDS + 2));
     }
 }
