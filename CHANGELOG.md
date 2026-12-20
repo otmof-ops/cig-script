@@ -5,6 +5,38 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **`add_steps` counts down as the VM's `steps` arms do** (#279, slice
+  3; the first part of piece 7, profiles from ordinary runs). The steps
+  native code took reach the interpreter's count in one add: at every
+  call of a typed entry, at every entry of a body, and at every miss a
+  body asks the VM about. That add went through `set_steps`, which
+  works the countdown out again from the budget and the count. Where
+  the countdown holds the charge (`left >= n`) it now takes `n` from
+  the countdown and writes nothing else, as the arms do, and goes the
+  old way only where it does not: at the budget's end and past it.
+  Both ways leave the same count, the same countdown and the same E515
+  at the same step; a test holds the one to the other on both sides of
+  `n == left`, with a budget and without. It goes first and alone
+  because the countdown is about to gain a second stop (the point a
+  sample is taken at), and the old way would have worked that out at
+  every native call of a compiled program.
+  - **Counted a turn at a time** on seven compiled programs, four
+    scripts and five warmed scripts with no budget, and on four of
+    them again with the default one: a call of a typed entry, an
+    entry of a body and a miss are 9 instructions fewer each (90 for
+    99, 204 for 213 and 213 for 222 on the two machines that enter
+    bodies, 110 for 119; 9 fewer under a budget too), and every other
+    function of the VM executes what it did, to the instruction. The
+    binary is the same size; eight functions differ in it, by 320
+    bytes of code.
+  - **Whole runs:** a loop of 100,000 turns that enters a body at each
+    executes 899,856 instructions fewer compiled (of 624.3 million)
+    and 899,548 fewer warmed; one that calls a typed function at each,
+    899,875 and 900,494 fewer (of 325 million). `nbody` executes
+    360,004 fewer compiled and 359,526 fewer warmed, of 657 million.
+    `lists` and `spectral`, which enter a body once, are within what
+    one binary differs by between two homes.
+
 - **`again` reports its miss to the observer, and a guess's leave is
   counted** (#279, slice 3; decision 0008's fifth box). Two things the VM
   needs before native code can hold a value on a guess. A body that
