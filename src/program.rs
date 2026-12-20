@@ -1213,8 +1213,8 @@ fn zero_gap<F: Read + Seek>(
         return Ok(());
     }
     // One buffer of the padding's length and one read: it is shorter
-    // than `align`, at most 64 KiB. `read_at` grows its buffer as it
-    // reads, which for 64 KiB is twelve reads.
+    // than `align`, at most 64 KiB. `read_exact` into a buffer of its
+    // own is one call, where `read_at`'s `read_to_end` may make more.
     let mut padding = vec![0; gap as usize];
     f.seek(SeekFrom::Start(start + from))
         .map_err(|e| e.to_string())?;
@@ -1504,10 +1504,28 @@ fn at_trailer<F: Read + Seek>(f: &mut F, at: u64, t: &[u8]) -> Result<Loaded, St
 /// What a read says when the file ends before the bytes it was asked for.
 const ENDS_EARLY: &str = "the program ends before its trailer says it does";
 
+/// The most [`read_at`] makes room for before its first read: as long
+/// as the longest tail and the longest header table a start reads
+/// ([`TAIL`], [`HEADERS`]).
+const AT_ONCE: u64 = if TAIL > HEADERS { TAIL } else { HEADERS };
+
 /// `len` bytes of `f` from `at`, all of them.
+///
+/// The buffer has room for all of them before the first is read, up
+/// to [`AT_ONCE`], so it is not made anew as it fills. How many `read`
+/// calls fill it is the standard library's choice. A buffer that
+/// starts empty is made anew as it fills: the start's three reads (the
+/// trailer, the record and the table) took eleven `read` calls that
+/// way, and take three this way.
+///
+/// `len` comes from the program's own file (its trailer, its table, its
+/// headers), so no more than [`AT_ONCE`] is set aside on its word: a
+/// file that ends before `len` is refused as one that ends early
+/// whatever `len` is, and a read longer than that grows as the file
+/// gives it.
 pub(crate) fn read_at<F: Read + Seek>(f: &mut F, at: u64, len: u64) -> Result<Vec<u8>, String> {
     f.seek(SeekFrom::Start(at)).map_err(|e| e.to_string())?;
-    let mut b = Vec::new();
+    let mut b = Vec::with_capacity(len.min(AT_ONCE) as usize);
     f.by_ref()
         .take(len)
         .read_to_end(&mut b)
@@ -3237,5 +3255,449 @@ mod tests {
         let t = parts(&b).t;
         b[t + 7] = b'3';
         refused(&b, "not at its end");
+    }
+
+    // ----- `read_at` -----
+
+    /// `len` bytes that say where they are: no two parts of a page are
+    /// alike, and no two pages.
+    fn numbered(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i % 251) as u8).collect()
+    }
+
+    /// What a read of a file that ends early gives.
+    fn ends_early<T>() -> Result<T, String> {
+        Err(ENDS_EARLY.to_string())
+    }
+
+    /// A file that keeps what is read of it, and that can end between
+    /// two reads.
+    struct Watched<'a> {
+        file: Cursor<&'a [u8]>,
+        /// For each seek to an offset: the offset, the bytes given from
+        /// there, and the reads that gave them.
+        sought: Vec<(u64, u64, usize)>,
+        /// From its seek of this number on, the file is this long. Its
+        /// length, as a seek to its end gives it, stays what it was: a
+        /// caller holds a read to that length first, so only a file
+        /// that ends after it was measured ends inside a read.
+        cut: Option<(usize, u64)>,
+    }
+
+    impl<'a> Watched<'a> {
+        fn new(bytes: &'a [u8]) -> Watched<'a> {
+            Watched {
+                file: Cursor::new(bytes),
+                sought: Vec::new(),
+                cut: None,
+            }
+        }
+    }
+
+    impl Read for Watched<'_> {
+        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+            let mut room = b.len();
+            if let Some((_, len)) = self.cut.filter(|(from, _)| self.sought.len() > *from) {
+                room = room.min(len.saturating_sub(self.file.position()) as usize);
+            }
+            let n = self.file.read(&mut b[..room])?;
+            if let Some(s) = self.sought.last_mut() {
+                s.1 += n as u64;
+                s.2 += 1;
+            }
+            Ok(n)
+        }
+    }
+
+    impl Seek for Watched<'_> {
+        fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+            if let SeekFrom::Start(at) = to {
+                self.sought.push((at, 0, 0));
+            }
+            self.file.seek(to)
+        }
+    }
+
+    /// What `run` makes of `bytes` when the file ends inside each of
+    /// its reads in turn: for every read, its length and what came of
+    /// it, which is the same with one byte of the read missing and
+    /// with all of them.
+    fn cut_at_each_read<T: PartialEq + std::fmt::Debug>(
+        bytes: &[u8],
+        run: impl Fn(&mut Watched) -> T,
+    ) -> Vec<(u64, T)> {
+        let mut whole = Watched::new(bytes);
+        run(&mut whole);
+        let mut all = Vec::new();
+        for (n, (at, len, _)) in whole.sought.iter().enumerate() {
+            assert_ne!(*len, 0, "read {n} at {at} is of nothing");
+            let cut = |to| {
+                let mut f = Watched::new(bytes);
+                f.cut = Some((n, to));
+                run(&mut f)
+            };
+            let (short, none) = (cut(at + len - 1), cut(*at));
+            assert_eq!(short, none, "read {n}: {len} bytes at {at}");
+            all.push((*len, short));
+        }
+        all
+    }
+
+    #[test]
+    fn a_read_brings_its_bytes_in_a_buffer_made_once() {
+        let file = numbered(AT_ONCE as usize + 70_000);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("numbered");
+        std::fs::write(&path, &file).unwrap();
+        let on_disk = std::fs::File::open(&path).unwrap();
+        // Every length to 40, one past a page, 64 KiB, the most that
+        // room is made for, and one more; from the file's start, from
+        // an odd offset, and up to the file's last byte.
+        for len in (0..=40).chain([4097, 65_536, AT_ONCE, AT_ONCE + 1]) {
+            for at in [0, 4093, file.len() as u64 - len] {
+                let want = &file[at as usize..(at + len) as usize];
+                let mut f = Watched::new(&file);
+                let got = read_at(&mut f, at, len).unwrap();
+                assert!(got == want, "{len} bytes at {at}");
+                // One seek, and up to 8 KiB one read: the first read
+                // the std this builds with makes of a file it knows no
+                // length of. A new toolchain that fails this is a count
+                // to make again, not a defect in `read_at`.
+                let reads = match len {
+                    0 => 0,
+                    1..=8192 => 1,
+                    _ => f.sought[0].2,
+                };
+                assert_eq!(f.sought, [(at, len, reads)], "{len} bytes at {at}");
+                // The same from a file on disk, through the `&File` a
+                // program's own file is read by.
+                let from_disk = read_at(&mut &on_disk, at, len).unwrap();
+                assert!(from_disk == want, "{len} bytes at {at} on disk");
+                // Room for every byte was there before the first: the
+                // buffer is the one that was made, and no longer (as
+                // the std this builds with makes it: `with_capacity`
+                // promises at least the room asked for).
+                if len <= AT_ONCE {
+                    assert_eq!(
+                        (got.capacity(), from_disk.capacity()),
+                        (len as usize, len as usize),
+                        "{len} bytes at {at}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_length_the_file_cannot_hold_is_refused_whatever_it_claims() {
+        let file = numbered(100);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("numbered");
+        std::fs::write(&path, &file).unwrap();
+        let on_disk = std::fs::File::open(&path).unwrap();
+        // Lengths no file has, and one byte more than the file has:
+        // each is refused in the words of a short file, after the
+        // bytes that are there and one read that finds the end. No
+        // more than `AT_ONCE` is set aside for a length on its word
+        // alone. The largest come first: without that bound, room for
+        // them is a panic (capacity overflow) before 2^40 is an abort.
+        for len in [
+            u64::MAX,
+            u64::MAX / 2,
+            1 << 40,
+            101,
+            4096,
+            AT_ONCE,
+            AT_ONCE + 1,
+        ] {
+            for at in [0, 1, 99, 100, 5000] {
+                let there = 100u64.saturating_sub(at);
+                let mut f = Watched::new(&file);
+                assert_eq!(
+                    read_at(&mut f, at, len),
+                    Err("the program ends before its trailer says it does".to_string()),
+                    "{len} bytes at {at}"
+                );
+                let reads = if there > 0 { 2 } else { 1 };
+                assert_eq!(f.sought, [(at, there, reads)], "{len} bytes at {at}");
+                assert_eq!(
+                    read_at(&mut &on_disk, at, len),
+                    ends_early(),
+                    "{len} bytes at {at} on disk"
+                );
+            }
+        }
+        // A file of nothing.
+        assert_eq!(
+            read_at(&mut Cursor::new(Vec::new()), 0, u64::MAX / 2),
+            ends_early()
+        );
+        assert_eq!(read_at(&mut Cursor::new(Vec::new()), 0, 0), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_start_says_the_program_ends_early_at_whichever_read_it_ends_in() {
+        type Start = Result<Option<()>, String>;
+        let early = || -> Start { ends_early() };
+        // What `open` gives for a file that is not a program: cig itself.
+        let cig = || -> Start { Ok(None) };
+        let start = |b: &[u8]| cut_at_each_read(b, |f| read(f).map(|p| p.map(|_| ())));
+        let (t2, t1) = (TRAILER2_LEN, TRAILER_LEN);
+        let prefix = PAYLOAD_START.len() as u64;
+
+        // Format 2 with its trailer at the file's end: the trailer,
+        // the record, the table, then the three paddings `check` holds
+        // to zero (`zero_gap`'s own reads, in the same words).
+        let two = make2(&build_c());
+        let x = parts(&two);
+        let (record, table) = (x.record_len as u64, (x.t - x.table) as u64);
+        let got = start(&two);
+        assert_eq!(
+            got[..3],
+            [(t2, early()), (record, early()), (table, early())]
+        );
+        assert_eq!(got.len(), 6, "{got:?}");
+        assert!(got[3..].iter().all(|(_, r)| *r == early()), "{got:?}");
+
+        // Format 1: the last 56 bytes (no `CIGPROG2`), the trailer, the
+        // payload.
+        let one = append(&tiny_elf(), &sample());
+        let payload = one.len() as u64 - 64 - t1;
+        assert_eq!(
+            start(&one),
+            [(t2, early()), (t1, early()), (payload, early())]
+        );
+
+        // Zeros after the trailer. Both trailers are looked for at the
+        // end; then the image's head and the payload's first bytes,
+        // and a file that ends in either is not seen to be a program;
+        // then the tail, and the program at the trailer found in it.
+        let zeros = [0; 4096];
+        let padded = [&one[..], &zeros].concat();
+        assert_eq!(
+            start(&padded),
+            [
+                (t2, early()),
+                (t1, early()),
+                (64, cig()),
+                (prefix, cig()),
+                (padded.len() as u64 - 64, early()),
+                (payload, early()),
+            ]
+        );
+        let padded = [&two[..], &zeros].concat();
+        let got = start(&padded);
+        assert_eq!(
+            got[..7],
+            [
+                (t2, early()),
+                (t1, early()),
+                (64, cig()),
+                (prefix, cig()),
+                (padded.len() as u64 - 64, early()),
+                (record, early()),
+                (table, early()),
+            ]
+        );
+        assert_eq!(got.len(), 10, "{got:?}");
+        assert!(got[7..].iter().all(|(_, r)| *r == early()), "{got:?}");
+
+        // Signed after it was built: the PE's head, its COFF header,
+        // its optional header and its section table (none of them a
+        // program's read), the payload's first bytes, then the trailer
+        // looked for before the certificate table, as `CIGPROG2` and
+        // as `CIGPROG1`, and the program at it.
+        let headers = [(64, cig()), (24, cig()), (240, cig()), (40, cig())];
+        let signed = sign(append(&tiny_pe(), &sample()));
+        assert_eq!(
+            start(&signed),
+            [
+                &[(t2, early()), (t1, early())][..],
+                &headers,
+                &[
+                    (prefix, cig()),
+                    (t2, early()),
+                    (t1, early()),
+                    (payload, early())
+                ],
+            ]
+            .concat()
+        );
+        let build = with_extra(false);
+        let signed = sign(append2(&tiny_pe(), &build).unwrap());
+        let x = parts(&make2(&build));
+        let (record, table) = (x.record_len as u64, (x.t - x.table) as u64);
+        let got = start(&signed);
+        assert_eq!(
+            got[..10],
+            [
+                &[(t2, early()), (t1, early())][..],
+                &headers,
+                &[
+                    (prefix, cig()),
+                    (t2, early()),
+                    (record, early()),
+                    (table, early())
+                ],
+            ]
+            .concat()
+        );
+        assert_eq!(got.len(), 12, "{got:?}");
+        assert!(got[10..].iter().all(|(_, r)| *r == early()), "{got:?}");
+    }
+
+    #[test]
+    fn an_image_that_ends_inside_a_read_of_its_headers_is_no_image() {
+        // Each is an image that ends where its file does; the lengths
+        // are its reads, and a file that ends inside any of them has
+        // no image that is known.
+        let held = |image: &[u8], reads: &[u64]| {
+            let end = image.len() as u64;
+            assert_eq!(
+                image_of(&mut Cursor::new(image), end).map(|i| i.end),
+                Some(end)
+            );
+            let none: Vec<(u64, Option<Image>)> = reads.iter().map(|len| (*len, None)).collect();
+            assert_eq!(cut_at_each_read(image, |f| image_of(f, end)), none);
+        };
+
+        // ELF: the head, one program header, one section header.
+        let mut elf = tiny_elf();
+        elf.resize(64 + 56 + 64, 0);
+        elf[32..40].copy_from_slice(&64u64.to_le_bytes());
+        elf[54..56].copy_from_slice(&56u16.to_le_bytes());
+        elf[56..58].copy_from_slice(&1u16.to_le_bytes());
+        elf[40..48].copy_from_slice(&120u64.to_le_bytes());
+        elf[58..60].copy_from_slice(&64u16.to_le_bytes());
+        elf[60..62].copy_from_slice(&1u16.to_le_bytes());
+        held(&elf, &[64, 56, 64]);
+
+        // Mach-O: the head, and its load commands (one segment, which
+        // is the file).
+        let mut macho = vec![0u8; 32 + 72];
+        macho[..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+        macho[16..20].copy_from_slice(&1u32.to_le_bytes());
+        macho[20..24].copy_from_slice(&72u32.to_le_bytes());
+        macho[32..36].copy_from_slice(&0x19u32.to_le_bytes());
+        macho[36..40].copy_from_slice(&72u32.to_le_bytes());
+        macho[32 + 48..32 + 56].copy_from_slice(&104u64.to_le_bytes());
+        held(&macho, &[64, 72]);
+
+        // A universal binary: the head, its count, its one slice.
+        let mut fat = vec![0u8; 64];
+        fat[..4].copy_from_slice(&[0xca, 0xfe, 0xba, 0xbe]);
+        fat[4..8].copy_from_slice(&1u32.to_be_bytes());
+        fat[16..20].copy_from_slice(&28u32.to_be_bytes());
+        fat[20..24].copy_from_slice(&36u32.to_be_bytes());
+        held(&fat, &[64, 8, 20]);
+
+        // PE with a COFF string table at its end: the head, the COFF
+        // header, the optional header, the section table, and the
+        // table's own length (four bytes at an offset the headers
+        // give, which nothing holds to the file's length first).
+        let mut pe = tiny_pe();
+        pe[0x4c..0x50].copy_from_slice(&0x3f0u32.to_le_bytes());
+        pe[0x3f0..0x3f4].copy_from_slice(&16u32.to_le_bytes());
+        held(&pe, &[64, 24, 240, 40, 4]);
+    }
+
+    #[test]
+    fn a_section_says_the_program_ends_early_by_every_way_to_it() {
+        let whole = make2(&build_c());
+        let l = read2(&whole).unwrap();
+        let len = |id: &str| l.entry(id).unwrap().length;
+        let (source, bytecode, native) = (len("source"), len("bytecode"), len(NATIVE_SECTION));
+
+        // Each reader of a section, one read a body.
+        let cut = |run: &dyn Fn(&mut Watched) -> Result<(), String>| cut_at_each_read(&whole, run);
+        for id in ["source", "bytecode", NATIVE_SECTION] {
+            assert_eq!(
+                cut(&|f| l.stored(f, id).map(|_| ())),
+                [(len(id), ends_early())],
+                "{id}"
+            );
+            assert_eq!(
+                cut(&|f| l.body(f, id).map(|_| ())),
+                [(len(id), ends_early())],
+                "{id}"
+            );
+        }
+        assert_eq!(
+            cut(&|f| l.bytecode(f).map(|_| ())),
+            [(bytecode, ends_early())]
+        );
+        assert_eq!(cut(&|f| l.source(f).map(|_| ())), [(source, ends_early())]);
+        // `validate`: every body in the table's order, then the script.
+        assert_eq!(
+            cut(&|f| l.validate(f)),
+            [
+                (source, ends_early()),
+                (bytecode, ends_early()),
+                (native, ends_early()),
+                (source, ends_early())
+            ]
+        );
+
+        // The program's own file, as a start keeps it. src/native.rs
+        // reads section `native` from the `Place` it is given, and the
+        // section's footer alone to count its bodies: the two reads
+        // below.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("program");
+        std::fs::write(&path, &whole).unwrap();
+        let opened = || Opened {
+            program: l.clone(),
+            file: std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap(),
+            source: std::cell::OnceCell::new(),
+        };
+        let footer = cig_native::FOOTER_LEN as u64;
+        let o = opened();
+        let place = o.place(NATIVE_SECTION).unwrap();
+        let mut file = place.file;
+        assert_eq!(
+            read_at(&mut file, place.offset, place.len),
+            Ok(native_body())
+        );
+        assert_eq!(
+            read_at(&mut file, place.offset + place.len - footer, footer),
+            Ok(native_body()[(native - footer) as usize..].to_vec())
+        );
+        assert_eq!(o.source(), Ok("exhale \"hi\"\n"));
+        assert_eq!(o.bytecode(), Ok(b"CIGB".to_vec()));
+        assert_eq!(o.body(NATIVE_SECTION), Ok(native_body()));
+
+        // The file ends one byte before the section does, each section
+        // in turn from the last.
+        for id in [NATIVE_SECTION, "bytecode", "source"] {
+            let o = opened();
+            let place = o.place(id).unwrap();
+            assert_eq!(
+                (place.len, &place.sha256),
+                (len(id), &l.entry(id).unwrap().sha256)
+            );
+            o.file.set_len(place.offset + place.len - 1).unwrap();
+            let mut file = place.file;
+            assert_eq!(
+                read_at(&mut file, place.offset, place.len),
+                ends_early(),
+                "{id}"
+            );
+            if id == NATIVE_SECTION {
+                assert_eq!(
+                    read_at(&mut file, place.offset + place.len - footer, footer),
+                    ends_early()
+                );
+            }
+            assert_eq!(o.body(id), ends_early(), "{id}");
+            match id {
+                "bytecode" => assert_eq!(o.bytecode(), ends_early()),
+                "source" => assert_eq!(o.source(), ends_early()),
+                _ => {}
+            }
+        }
     }
 }
