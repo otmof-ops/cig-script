@@ -36,6 +36,22 @@ project follows semantic versioning.
   the bodies' own, never 64 of one body in a run, so no resume point is
   looked at and none is closed.
 
+- **Warmed from a profile, measured** (#279, slice 3). Decision 0008's
+  third and fourth boxes are ticked. Over the 25 compute programs
+  (instructions, the least of 33 runs a case), a warmed run executes
+  0.6631 of the cold one and one warmed from a profile 0.6556: 0.9888 of
+  plain warming, and 0.9785 over the 13 that keep native code. `nbody`
+  goes from 0.5647 of its cold run to 0.4625, its float arithmetic
+  compiled for the type each site saw. `fannkuch` is 2.3% heavier from a
+  profile: its inner loop keeps every test and gains register moves
+  (otmof-ops/cig-compile#137). A run never warmed executes what it did.
+  On cigo a profile's guesses change no failed guess: every one is at a
+  site no guess is made for (a comparison and jump on strings, a field,
+  a map read by a string, a `+` of lists or strings). How often a guess
+  made from nothing fails there, published as 1.4 a step, is 93 in
+  1,000 of the steps the bodies count: the first count took a body's
+  steps only at its return.
+
 - **A warmed script with typed functions and no compiled loop runs its
   bytecode at the plain machine's speed** (#315). A warmed script runs
   on a compile of the VM of its own, and there was one, shaped like the
