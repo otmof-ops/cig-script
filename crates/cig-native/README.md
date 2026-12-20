@@ -235,7 +235,7 @@ bits are a pc and whose bits 32 and up say what happened.
 | 0 | 8 | `steps_left`: steps before the budget is spent |
 | 8 | 8 | `depth_left`: how deep an entry's own calls may nest |
 | 16 | 4 | `site`: on an entry's exit, the site it left from |
-| 20 | 4 | `flags`: on an entry's exit, bit 0 when a function on the way out was called from inside a loop |
+| 20 | 4 | `flags`: on an entry's exit, bit 0 when a function on the way out was called from inside a loop. For a body, zero at every entry; a body that leaves on a guess sets bit 1 (`Context::LEFT_ON_A_GUESS`) before it returns `At`, and the runtime counts that leave as a failed guess of the body. A context is not used again after the stop it came back with; the runtime keeps the field as every entry starts it. A body writes no other bit |
 | 24 | 8 | `left`: on an entry's exit, the left operand's slot. For a body, `Helpers::list` writes the address of the list's first element |
 | 32 | 8 | `right`: on an entry's exit, the right operand's slot. For a body, `Helpers::list` writes how many elements the list has |
 | 40 | 8 | `frame`: for a body, the address of the frame's R(0). Register `r` is at `frame + r * 24`. Valid until the body's next helper call returns |

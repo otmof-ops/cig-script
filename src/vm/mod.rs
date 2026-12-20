@@ -789,6 +789,21 @@ impl Program {
         self.stamp();
     }
 
+    /// For tests only: a body in plain Rust for function `func` alone,
+    /// with `pcs` as its resume points and no other
+    /// ([`Native::for_tests_resuming_at`]): the VM enters it at those
+    /// pcs, as it enters a build's body at its landings.
+    #[cfg(test)]
+    pub(crate) fn attach_test_body_resuming_at(&self, func: usize, pcs: &[u32]) {
+        let _ = self.native.set(Some(Native::for_tests_resuming_at(
+            self.heads.len(),
+            func,
+            pcs,
+        )));
+        self.has_bodies.set(true);
+        self.stamp();
+    }
+
     #[cold]
     #[inline(never)]
     fn first_native(&self) -> Option<&Native> {
@@ -923,6 +938,30 @@ impl $Host<'_, '_, '_> {
         }
         self.last_given = ctx.steps_left;
         self.m.set_nest(ctx.nest);
+    }
+
+    /// A guess missed at `d` in a run that has recordings: where one is
+    /// open, the site's record is widened by the operands the
+    /// instruction is about to be run on (decision 0008, section 7).
+    /// The steps the body counted since the host last took its count
+    /// are not the run's yet, and are handed over with it.
+    ///
+    /// Out of line, and marked cold: what `again` pays in a run that
+    /// records nothing is the test for recordings.
+    #[cold]
+    #[inline(never)]
+    fn report(&self, ctx: &NativeCtx, d: &DecodedInstr) {
+        let uncounted = self.last_given.saturating_sub(ctx.steps_left).max(0) as u64;
+        feedback::missed(
+            self.m.interp,
+            uncounted,
+            self.program,
+            self.proto,
+            d,
+            &self.m.stack,
+            &self.m.cells,
+            self.base,
+        );
     }
 
     /// Give the body a fresh view of the context: `steps_left` set to
@@ -1356,6 +1395,14 @@ impl Host for $Host<'_, '_, '_> {
             self.absorb_ctx(ctx);
             self.refresh_ctx(ctx);
             return NativeStop::At(pc);
+        }
+        // The miss is reported to the observer (decision 0008, section
+        // 7): in a run that has recordings, and written where one is
+        // open. The operands are in the frame, as the instruction is
+        // about to find them, whoever runs it: this host, or the
+        // bytecode where the count below gives the resume point up.
+        if self.m.interp.recordings.is_some() {
+            self.report(ctx, d);
         }
         if !self.patient {
             // The steps the body counted up to this instruction are its
@@ -2613,8 +2660,11 @@ impl Machine<'_, $Tier> {
     /// nesting. After: the steps the body took are counted, and the
     /// frame's nesting is set from `ctx.nest`. On [`Stop::At`], the
     /// frame's pc is set to `pc` and the driver runs the instruction at
-    /// `pc` itself. On [`Stop::Raised`], the frame's pc is set to the
-    /// raising instruction's and the error the host kept is returned.
+    /// `pc` itself; where the body set the mark of a guess's leave in
+    /// the context's flags, the leave is first counted as a failed
+    /// guess of the body ([`BodyEntry::left`]). On [`Stop::Raised`],
+    /// the frame's pc is set to the raising instruction's and the error
+    /// the host kept is returned.
     /// On [`Stop::Defect`], an internal error names the function and pc.
     #[inline(never)]
     fn enter_body_at(
@@ -2708,6 +2758,19 @@ impl Machine<'_, $Tier> {
         }
         match stop {
             NativeStop::At(new_pc) => {
+                // The body left on a guess (decision 0008, sections 4
+                // and 5): a failed guess of this body, counted at the
+                // resume point it was entered at, after its steps were
+                // counted above, as `again` counts one, and the mark
+                // is cleared: both out of line, so a stop without the
+                // mark (a call, a return, a step the budget has not, a
+                // frame the runtime took back) pays the read of the
+                // bit, is no miss and counts nothing. A body that is
+                // entered whatever its guesses do is not counted
+                // against.
+                if ctx.flags & NativeCtx::LEFT_ON_A_GUESS != 0 {
+                    body.left(at, &mut ctx, native.patient());
+                }
                 if let Some(f) = self.frames.last_mut() {
                     f.pc = new_pc as usize;
                 }

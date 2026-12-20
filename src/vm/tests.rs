@@ -416,6 +416,324 @@ fn a_body_is_given_up_on_its_own_steps_whatever_the_rest_of_the_run_counts() {
     );
 }
 
+/// `m` with a plain-Rust body for function `func` alone, whose resume
+/// points are `pcs` and no other pc: the VM enters it there, as it
+/// enters a build's body at its landings.
+fn program_resuming_at(m: &Module, func: usize, pcs: &[u32]) -> Rc<Program> {
+    super::stack_starts_here(2 << 20);
+    let p = program(m);
+    p.attach_test_body_resuming_at(func, pcs);
+    p
+}
+
+/// `f` with the tests' body leaving where `leave` says (a pc, and
+/// whether the leave carries the mark of a guess's), taking the steps
+/// `own` says as its own (a pc, how many, and whether at its next
+/// entry there alone), and given up as a program's bodies are when
+/// `impatient`.
+fn leaving<T>(
+    leave: Option<(u32, bool)>,
+    own: Option<(u32, i64, bool)>,
+    impatient: bool,
+    f: impl FnOnce() -> T,
+) -> T {
+    super::native::LEAVE_AT.with(|c| c.set(leave));
+    super::native::OWN_AT.with(|c| c.set(own));
+    super::native::IMPATIENT.with(|c| c.set(impatient));
+    let out = f();
+    super::native::LEAVE_AT.with(|c| c.set(None));
+    super::native::OWN_AT.with(|c| c.set(None));
+    super::native::IMPATIENT.with(|c| c.set(false));
+    out
+}
+
+#[test]
+fn a_landing_whose_guard_always_fails_is_closed_after_one_window_of_leaves_or_two() {
+    // A counted loop of 500 turns. The loop's first pc is the body's one
+    // resume point, and the body leaves there at every entry with the
+    // mark of a guess's leave and nothing run: a landing whose guard
+    // always fails (decision 0008, section 4). The steps a turn counts
+    // are the interpreter's, and none of them the body's own.
+    let m = for_module(1);
+    let want: String = (0..500).map(|n| format!("{n}\n")).collect();
+    let entries = |own: Option<(u32, i64, bool)>| {
+        let p = program_resuming_at(&m, 0, &[5]);
+        let before = entered();
+        let (out, r) = leaving(Some((5, true)), own, true, || {
+            vm_run_bare(&p, vec![Value::Int(0), Value::Int(500)])
+        });
+        r.expect("ran");
+        assert_eq!(out, want, "the same run");
+        entered() - before
+    };
+    // The body counts nothing else: the first look, at the 64th leave,
+    // closes the point, and the other 436 turns do not enter it.
+    assert_eq!(entries(None), 64);
+    // The body had counted 1,024 steps of its own before the first
+    // look, which keeps the point; the second look, 64 leaves on, has
+    // none to set them against.
+    assert_eq!(entries(Some((5, 1024, true))), 128);
+    // One step fewer and the first look closes it.
+    assert_eq!(entries(Some((5, 1023, true))), 64);
+    // A guard that fails once a turn where the body counted 16 steps of
+    // its own before the leave is kept for the whole run: the steps of
+    // the 64th entry are counted before its leave is, as `again` counts
+    // its own first, and the look has 1,024. At 15 steps it is closed.
+    assert_eq!(entries(Some((5, 16, false))), 500);
+    assert_eq!(entries(Some((5, 15, false))), 64);
+}
+
+/// `pull f(n) { snuff n + n }` called `calls` times from a loop of the
+/// top level, which returns the sum. `f` is function 1: pc 0 is where a
+/// call enters it, pc 1 its `add`, pc 2 its return.
+fn calls_module(calls: i16) -> Module {
+    let mut f = main_fn(
+        8,
+        vec![
+            Instr::abx(Op::CLOSURE, 0, 0),
+            Instr::asbx(Op::LOADINT, 1, 0),
+            Instr::asbx(Op::LOADINT, 2, 0),
+            Instr::asbx(Op::LOADINT, 3, calls),
+            Instr::asbx(Op::LOADINT, 4, 1),
+            steps(1, 0),
+            Instr::asbx(Op::FORPREP, 2, 6),  // pc 6 -> 13
+            steps(1, 1),                     // pc 7: one call
+            abc(Op::MOV, 6, 0, 0),           // pc 8
+            abc(Op::MOV, 7, 5, 0),           // pc 9
+            abc(Op::CALL, 6, 1, 0),          // pc 10
+            abc(Op::ADD, 1, 1, 6),           // pc 11
+            Instr::asbx(Op::FORLOOP, 2, -6), // pc 12 -> 7
+            steps(0, 0),                     // pc 13
+            ret(1),
+        ],
+    );
+    f.children = vec![child_fn(
+        "f",
+        1,
+        3,
+        vec![abc(Op::MOV, 1, 0, 0), abc(Op::ADD, 2, 0, 1), ret(2)],
+    )];
+    module(f)
+}
+
+#[test]
+fn a_healthy_loop_and_a_failing_landing_of_one_body_are_judged_as_one() {
+    // Decision 0008, section 4, the weakness: the give-up rule keeps
+    // one pair of counts a body, not one a resume point. `f` is called
+    // 300 times. Its body has two resume points: pc 0, an entry landing
+    // whose guard fails at every call (a marked leave, nothing run),
+    // and pc 1, which stands for its loop: there the body counts steps
+    // of its own and hands the interpreter the rest of the call.
+    const CALLS: i16 = 300;
+    let m = calls_module(CALLS);
+    let sum = i64::from(CALLS) * i64::from(CALLS - 1);
+    let entries = |pcs: &[u32], leave, own, again: bool| {
+        let p = program_resuming_at(&m, 1, pcs);
+        super::native::THROUGH_AGAIN.with(|c| c.set(again));
+        let before = entered();
+        let (_, r) = leaving(leave, own, true, || vm_run_bare(&p, Vec::new()));
+        super::native::THROUGH_AGAIN.with(|c| c.set(false));
+        assert_eq!(r.expect("ran").repr(), sum.to_string(), "the same run");
+        entered() - before
+    };
+    let landing = Some((0, true));
+
+    // The rule keeps the failing landing. The loop counts 17 steps a
+    // call and misses nothing, and the landing's leaves are set against
+    // them: 63 calls' steps at the first look (a call's leave comes
+    // before its loop), 64 calls' at each one after, never under 1,024.
+    // The landing is entered, and left, at every call of the run.
+    assert_eq!(entries(&[0, 1], landing, Some((1, 17, false)), false), 600);
+    // At 16 steps a call the first look has 1,008 and closes the
+    // landing at the 64th call. Every later look would have had 1,024.
+    assert_eq!(entries(&[0, 1], landing, Some((1, 16, false)), false), 364);
+
+    // The rule closes the healthy loop's resume point. The loop counts
+    // 20 steps a call and misses one operand guess a call (`again`): one
+    // miss in 20 steps, which is kept for the whole run where it is the
+    // body's only resume point.
+    assert_eq!(entries(&[1], None, Some((1, 20, false)), true), 300);
+    // With the failing landing in the same body the misses come two a
+    // call. The 64th is the loop's, at the 32nd call, with 640 steps
+    // counted: the loop's point is the one entered at, and the one
+    // closed. The landing, which made half of those misses and none of
+    // the steps, stays for 64 calls more: 64 entries, then 64.
+    assert_eq!(entries(&[0, 1], landing, Some((1, 20, false)), true), 128);
+}
+
+#[test]
+fn a_stop_without_the_mark_is_no_miss_and_a_build_for_tests_is_entered_whatever_its_leaves_do() {
+    // The loop of 500 turns again, its first pc the one resume point,
+    // the body leaving there at every entry with nothing run.
+    let m = for_module(1);
+    let want: String = (0..500).map(|n| format!("{n}\n")).collect();
+    let entries = |mark: bool, impatient: bool| {
+        let p = program_resuming_at(&m, 0, &[5]);
+        let before = entered();
+        let (out, r) = leaving(Some((5, mark)), None, impatient, || {
+            vm_run_bare(&p, vec![Value::Int(0), Value::Int(500)])
+        });
+        r.expect("ran");
+        assert_eq!(out, want, "the same run");
+        entered() - before
+    };
+    // Without the mark it is a stop as at a call or a return: nothing
+    // is counted, and a program's body is entered at every turn.
+    assert_eq!(entries(false, true), 500);
+    // With the mark, in a build that has a body for every function
+    // (`Rule::Every`): entered whatever its leaves do.
+    assert_eq!(entries(true, false), 500);
+    // With the mark, in a program's body: closed.
+    assert_eq!(entries(true, true), 64);
+}
+
+#[test]
+fn a_leave_closes_the_resume_point_the_body_was_entered_at_and_no_other() {
+    // The loop of 500 turns in a body with two resume points. At pc 3,
+    // before the loop, the body runs one instruction and comes back:
+    // resume index 0, entered once. Pc 5, the loop's first, is resume
+    // index 1, and the body leaves there on a guess at every entry.
+    let m = for_module(1);
+    let want: String = (0..500).map(|n| format!("{n}\n")).collect();
+    let p = program_resuming_at(&m, 0, &[3, 5]);
+    super::native::ONE_AT_A_TIME.with(|c| c.set(true));
+    let before = entered();
+    let (out, r) = leaving(Some((5, true)), None, true, || {
+        vm_run_bare(&p, vec![Value::Int(0), Value::Int(500)])
+    });
+    super::native::ONE_AT_A_TIME.with(|c| c.set(false));
+    r.expect("ran");
+    assert_eq!(out, want, "the same run");
+    // One entry at pc 3, and 64 at pc 5 before the look closes it.
+    assert_eq!(entered() - before, 65);
+    // The point the leaves were counted at is the one closed: the
+    // landing, by its index, and not the first of the body's table.
+    let top = p.funcs.get(0).expect("the top level");
+    let body = p.native().and_then(|native| native.body_of(0, &top.code));
+    let body = body.expect("the top level's body");
+    assert_eq!(body.at(3), Some(0), "the point before the loop stands");
+    assert_eq!(body.at(5), None, "the landing is closed");
+}
+
+#[test]
+fn the_miss_that_gives_a_resume_point_up_is_reported_as_any_other() {
+    // `a + b` at pc 0, the one resume point of a program's body, run
+    // through `Host::again` with a recording open. The body counts no
+    // step of its own, so its 64th miss gives the point up: `again`
+    // runs nothing there, and the bytecode adds.
+    let mut f = main_fn(3, vec![abc(Op::ADD, 2, 0, 1), ret(2)]);
+    f.arity = 2;
+    let m = module(f);
+    let p = program_resuming_at(&m, 0, &[0]);
+    let top = p.funcs.get(0).expect("the top level");
+    let mut i = interp();
+    i.recordings = Some(Box::new(Recordings::from_start(feedback::WHOLE)));
+    assert!(feedback::open(&mut i, top).is_some());
+    // The sum, and how many times the body was entered for it. The
+    // body's counts are the program's, and go on from one call to the
+    // next.
+    let mut add = |a: Value| {
+        super::native::THROUGH_AGAIN.with(|c| c.set(true));
+        let before = entered();
+        let r = leaving(None, None, true, || {
+            let args = vec![a, Value::Int(2)];
+            super::run_frame(&mut i, &p, 0, Rc::from(Vec::new()), args, true)
+        });
+        super::native::THROUGH_AGAIN.with(|c| c.set(false));
+        (r.expect("ran").repr(), entered() - before)
+    };
+    let seen = || top.recorded().map(|record| record.at(0));
+    for _ in 0..63 {
+        assert_eq!(add(Value::Int(1)), ("3".to_string(), 1));
+    }
+    let ints = Seen::Operands {
+        left: TagSet::INT,
+        right: TagSet::INT,
+    };
+    assert_eq!(seen(), Some(ints), "63 misses, every one on ints");
+    // The 64th meets a float. Its count closes the point, and the
+    // site's set has the float all the same: the driver that runs the
+    // instruction in `again`'s place observes nothing.
+    assert_eq!(add(Value::Float(0.5)), ("2.5".to_string(), 1));
+    let widened = Seen::Operands {
+        left: TagSet::INT.join(TagSet::FLOAT),
+        right: TagSet::INT,
+    };
+    assert_eq!(seen(), Some(widened), "the closing miss is reported");
+    // It was the closing one: the body is not entered again.
+    assert_eq!(add(Value::Int(1)), ("3".to_string(), 0));
+}
+
+#[test]
+fn again_reports_its_miss_to_the_observer_where_a_recording_is_open() {
+    // `a + b` at pc 0, which is the body's one resume point; the body
+    // runs it through `Host::again`, as a guess that failed.
+    let mut f = main_fn(3, vec![abc(Op::ADD, 2, 0, 1), ret(2)]);
+    f.arity = 2;
+    let m = module(f);
+    // The driver's own loop, as a call from a builtin starts it: a run
+    // that is recording from its first instruction is carried by the
+    // recording's loop, which enters no body.
+    let add = |i: &mut Interp, p: &Rc<Program>, a: Value, b: Value| {
+        super::native::THROUGH_AGAIN.with(|c| c.set(true));
+        let before = entered();
+        let r = super::run_frame(i, p, 0, Rc::from(Vec::new()), vec![a, b], true);
+        super::native::THROUGH_AGAIN.with(|c| c.set(false));
+        assert_eq!(entered() - before, 1, "the body was entered");
+        r.expect("ran").repr()
+    };
+    fn top(p: &Rc<Program>) -> &Proto {
+        p.funcs.get(0).expect("the top level")
+    }
+    let seen = |p: &Rc<Program>| top(p).recorded().map(|record| record.at(0));
+
+    // A run that records nothing: no record is made.
+    let p = program_resuming_at(&m, 0, &[0]);
+    let mut i = interp();
+    assert_eq!(add(&mut i, &p, Value::Int(1), Value::Int(2)), "3");
+    assert_eq!(seen(&p), None);
+
+    // A run with a recording asked for and none open: nothing either.
+    i.recordings = Some(Box::new(Recordings::from_start(feedback::WHOLE)));
+    assert_eq!(add(&mut i, &p, Value::Int(1), Value::Int(2)), "3");
+    assert_eq!(seen(&p), None);
+
+    // The recording is open: the site's sets are the operands the miss
+    // met, and a second miss on other operands widens them.
+    assert!(feedback::open(&mut i, top(&p)).is_some());
+    assert_eq!(seen(&p), Some(Seen::Nothing), "started, nothing seen");
+    assert_eq!(add(&mut i, &p, Value::Int(1), Value::Int(2)), "3");
+    let ints = Seen::Operands {
+        left: TagSet::INT,
+        right: TagSet::INT,
+    };
+    assert_eq!(seen(&p), Some(ints));
+    assert_eq!(add(&mut i, &p, Value::Float(0.5), Value::Int(2)), "2.5");
+    let widened = Seen::Operands {
+        left: TagSet::INT.join(TagSet::FLOAT),
+        right: TagSet::INT,
+    };
+    assert_eq!(seen(&p), Some(widened));
+
+    // A recording of one step is open until the run has counted one. A
+    // step the body's machine code counted before the miss is one the
+    // run has not taken yet, and it ends the recording all the same:
+    // the miss is not written.
+    let ended = |own: Option<(u32, i64, bool)>| {
+        let p = program_resuming_at(&m, 0, &[0]);
+        let mut i = interp();
+        i.recordings = Some(Box::new(Recordings::from_start(1)));
+        assert!(feedback::open(&mut i, top(&p)).is_some());
+        let sum = leaving(None, own, false, || {
+            add(&mut i, &p, Value::Int(1), Value::Int(2))
+        });
+        assert_eq!(sum, "3");
+        seen(&p)
+    };
+    assert_eq!(ended(None), Some(ints), "open: no step counted yet");
+    assert_eq!(ended(Some((0, 1, false))), Some(Seen::Nothing));
+}
+
 #[test]
 fn a_body_is_not_entered_where_the_stack_has_no_room_and_the_bytecode_runs() {
     let m = for_module(1);

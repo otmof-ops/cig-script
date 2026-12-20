@@ -34,7 +34,9 @@ pub struct Context {
     pub site: u32,
     /// Entries: on an exit, bit 0 is set when a function on the way out
     /// was called from inside one of its caller's loops. The other bits
-    /// are zero. Bodies do not write this field.
+    /// are zero. Bodies: zero at every entry, and a body that leaves on
+    /// a guess sets [`Context::LEFT_ON_A_GUESS`] before it returns. A
+    /// body writes no other bit.
     pub flags: u32,
     /// Entries: on an exit that has one, the left operand's slot.
     /// Bodies: after [`Helpers::list`] returns 1, the address of the
@@ -70,6 +72,34 @@ pub struct Context {
 }
 
 impl Context {
+    /// The bit of [`Context::flags`] that says a body left on a guess:
+    /// a register it held on an observed type failed its guard, and the
+    /// body stopped `At` a pc with the frame whole
+    /// ([`Stop::At`](crate::Stop)) for the bytecode to go on from.
+    ///
+    /// **A body's machine code writes it,** just before it returns from
+    /// such a leave, and at no other return: a stop at a call, at a
+    /// return, at a step mark the budget has no step for, or after the
+    /// runtime took the frame back carries no mark.
+    ///
+    /// **The runtime reads it** where it takes a body's stop, and counts
+    /// the leave as a failed guess of that body. A context is not used
+    /// again after the stop it came back with, so nothing reads the bit
+    /// a second time; the runtime keeps the field as every entry starts
+    /// it. A runtime that did not read the bit would still go on
+    /// correctly: the stop is whole without it, and only the count
+    /// would be missing.
+    ///
+    /// It is bit 1. Bit 0 is what an entry's exit writes, and a body
+    /// and an entry each have a context of their own, so the two could
+    /// share a bit; they do not, so that a value of `flags` says which
+    /// kind of code wrote it. It is in the field's low byte, where
+    /// native code sets it and the runtime tests it with a one-byte
+    /// immediate. The field is zero when a body is entered: the runtime
+    /// makes a new context ([`Context::new`]) for every entry into a
+    /// body, and the helpers a body calls do not write the field.
+    pub const LEFT_ON_A_GUESS: u32 = 1 << 1;
+
     /// A context for one call: `steps_left` steps and calls nested
     /// `depth_left` deep, every other field null or zero.
     pub const fn new(steps_left: i64, depth_left: i64) -> Context {
@@ -154,5 +184,18 @@ mod tests {
         assert!(c.host.is_null());
         assert_eq!((c.nest, c.zero), (0, 0));
         assert!(c.sites.is_null());
+    }
+
+    #[test]
+    fn the_mark_of_a_leave_on_a_guess_is_one_bit_and_not_the_one_an_entry_writes() {
+        // Bit 0 is an entry's: a function on the way out was called
+        // from inside a loop.
+        const ENTRY: u32 = 1;
+        assert_eq!(Context::LEFT_ON_A_GUESS.count_ones(), 1);
+        assert_eq!(Context::LEFT_ON_A_GUESS & ENTRY, 0);
+        // In the low byte: one byte of immediate sets it and tests it.
+        assert!(Context::LEFT_ON_A_GUESS < 1 << 7);
+        // A new context does not carry it.
+        assert_eq!(Context::new(7, 3).flags & Context::LEFT_ON_A_GUESS, 0);
     }
 }
