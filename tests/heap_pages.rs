@@ -185,25 +185,89 @@ fn a_hop_keeps_transparent_huge_pages() {
     );
 }
 
+/// The peak resident set of the address space `cig` got at its `exec`, in
+/// bytes: `VmHWM` of its `/proc/<pid>/status`, read at the stop its exit
+/// makes, while that address space is still there.
+///
+/// `wait4`'s peak is not this. A forked child has its parent's pages
+/// resident until it `exec`s, and the kernel keeps the old address
+/// space's high-water mark across the `exec`, so that figure is at least
+/// what this test process held at the fork; the tests beside this one
+/// run in the same process and hold memory of their own while they run.
+/// Writing `5` to `/proc/self/clear_refs` before the `exec` removes only
+/// an earlier peak, not what the parent still holds. So the child asks to
+/// be traced by this process, which sets one option (stop at exit) at the
+/// stop its `exec` makes, reads its `status` at its exit stop, and lets it
+/// go; signals on the way are passed on. `None` where the system does not
+/// let a process be traced by its parent.
 #[cfg(target_os = "linux")]
-fn peak_of(cig: &Path, script: (&str, &str)) -> u64 {
+fn peak_of(cig: &Path, script: (&str, &str)) -> Option<u64> {
     use std::os::unix::process::CommandExt;
     let dir = tempfile::tempdir().expect("tempdir");
     let mut c = dry_run(dir.path(), cig, &[], script);
-    // SAFETY: runs in the forked child before exec and makes only
-    // async-signal-safe calls (open, write, close) on a constant path.
+    // SAFETY: runs in the forked child before exec and makes one
+    // async-signal-safe system call, with no pointers.
     unsafe {
         c.pre_exec(|| {
-            let fd = libc::open(c"/proc/self/clear_refs".as_ptr(), libc::O_WRONLY);
-            if fd >= 0 {
-                libc::write(fd, b"5".as_ptr().cast(), 1);
-                libc::close(fd);
+            let none: libc::c_long = 0;
+            if libc::ptrace(libc::PTRACE_TRACEME, none, none, none) == -1 {
+                return Err(std::io::Error::last_os_error());
             }
             Ok(())
         });
     }
-    let mut child = c.spawn().expect("start cig");
-    reap_with_peak(&mut child)
+    let child = match c.spawn() {
+        Ok(child) => child,
+        Err(e) if e.raw_os_error() == Some(libc::EPERM) => return None,
+        Err(e) => panic!("start cig: {e}"),
+    };
+    Some(peak_at_exit(child.id() as libc::pid_t))
+}
+
+/// Run the traced `pid` to its end and return `VmHWM` from its `status`
+/// at its exit stop, in bytes; fails the test if it did not exit 0.
+#[cfg(target_os = "linux")]
+fn peak_at_exit(pid: libc::pid_t) -> u64 {
+    let exit_stop = libc::SIGTRAP | (libc::PTRACE_EVENT_EXIT << 8);
+    let none: libc::c_long = 0;
+    let mut peak = None;
+    let mut traced = false;
+    loop {
+        let mut status = 0;
+        // SAFETY: waitpid writes only the status; the child is ours and
+        // is reaped here and nowhere else.
+        assert_eq!(
+            unsafe { libc::waitpid(pid, &mut status, 0) },
+            pid,
+            "waitpid"
+        );
+        if !libc::WIFSTOPPED(status) {
+            assert!(
+                libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+                "hello failed"
+            );
+            return peak.expect("its status was read at its exit stop");
+        }
+        let mut deliver = none;
+        if !traced {
+            // The stop its `exec` makes: from here its exit stops it once
+            // more, and it does not outlive this process.
+            let options = libc::c_long::from(libc::PTRACE_O_TRACEEXIT | libc::PTRACE_O_EXITKILL);
+            // SAFETY: a request on our own stopped child, no pointers.
+            unsafe { libc::ptrace(libc::PTRACE_SETOPTIONS, pid, none, options) };
+            traced = true;
+        } else if status >> 8 == exit_stop {
+            let text = std::fs::read_to_string(format!("/proc/{pid}/status")).expect("status");
+            peak = text.lines().find_map(|l| {
+                let kb = l.strip_prefix("VmHWM:")?.trim().strip_suffix("kB")?.trim();
+                kb.parse::<u64>().ok().map(|k| k * 1024)
+            });
+        } else if libc::WSTOPSIG(status) != libc::SIGTRAP {
+            deliver = libc::c_long::from(libc::WSTOPSIG(status));
+        }
+        // SAFETY: as above; the last argument is the signal to pass on.
+        unsafe { libc::ptrace(libc::PTRACE_CONT, pid, none, deliver) };
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -226,29 +290,18 @@ fn a_hello_peaks_within_its_memory_budget() {
         eprintln!("hello memory budget skipped: an unoptimized build (set CIG_MMAP_BIN)");
         return;
     }
-    let peak = peak_of(&cig, HELLO);
+    let Some(peak) = peak_of(&cig, HELLO) else {
+        assert!(
+            !required,
+            "this system does not let a process be traced by its parent, which is how the peak of cig's own address space is read"
+        );
+        eprintln!("hello memory budget skipped: a process cannot be traced by its parent here");
+        return;
+    };
     assert!(
         peak <= HELLO_PEAK_BUDGET,
         "hello peaked at {:.1} MB, over its budget of {:.1} MB",
         peak as f64 / 1e6,
         HELLO_PEAK_BUDGET as f64 / 1e6
     );
-}
-
-/// Reap `child` with `wait4` and return its peak resident set in bytes;
-/// fails the test if it did not exit 0.
-#[cfg(target_os = "linux")]
-fn reap_with_peak(child: &mut std::process::Child) -> u64 {
-    let pid = child.id() as libc::pid_t;
-    let mut status = 0;
-    // SAFETY: a zeroed rusage is valid; wait4 writes only through the two
-    // out-pointers, and the child is ours and not yet reaped.
-    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-    let got = unsafe { libc::wait4(pid, &mut status, 0, &mut usage) };
-    assert_eq!(got, pid, "wait4");
-    assert!(
-        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
-        "hello failed"
-    );
-    u64::try_from(usage.ru_maxrss).unwrap_or(0) * 1024
 }
