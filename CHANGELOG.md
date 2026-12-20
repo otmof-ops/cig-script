@@ -135,6 +135,21 @@ project follows semantic versioning.
     until a dry run of the release on 2026-12-19, because only the
     release built a 32-bit target.
 
+- **`cig-native` states the layout native code is compiled against as
+  constants** (otmof-ops/cig-compile#132). Internal: nothing a script
+  or a tin sees changes. `cig_native::layout` gives where each field of
+  the context and of the helper table lies, and the two sizes (80 and
+  72 bytes), as plain numbers: the layout of the 64-bit targets, the
+  same in every build of the crate. A code generator writes those
+  offsets into x86-64 and aarch64 code from whatever host it runs on;
+  cig-compile's takes them today with `offset_of!` from its own build,
+  which on a 32-bit host is another layout, and moves to these under
+  that issue. The assertions that hold the layout where pointers are 64
+  bits now hold each constant to its field and name every field, so a
+  field that moves or is added does not compile until its constant
+  moves with it; and every build, whatever its pointer width, checks
+  the constants against the 64-bit layout written out field by field.
+
 - **A warmed script loads a function's native code when that function
   is first entered** (#279). Until now a run that found an entry read,
   checked, sealed and mapped all of it at its first frame. A run now

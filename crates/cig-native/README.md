@@ -237,6 +237,11 @@ bits are a pc and whose bits 32 and up say what happened.
 | 68 | 4 | zero |
 | 72 | 8 | `sites`: for a body, the address of the function's site cells, eight bytes for each pc of its code: what a field instruction at that pc last found in a map that has a shape, the shape in the high half and the field's place among the map's values in the low. Zero until the runtime found one there. Native code reads them; only the runtime writes them |
 
+These offsets, the helper table's below and the two sizes are constants
+in `cig_native::layout`: the layout of the 64-bit targets, the same in
+every build of the crate. A code generator reads them from there on any
+host, never with `offset_of!` from its own build.
+
 One call of any function in a section through its **entry** uses at most
 `MAX_FRAME` (4,096) bytes of stack, so a caller that sets `depth_left`
 knows how much stack it is granting. One call of any **body** uses at

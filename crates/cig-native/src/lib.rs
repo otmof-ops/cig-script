@@ -28,6 +28,10 @@
 //! - [`Context`]: the 80 bytes native code and the VM share for one
 //!   call (interface 2: with the frame, the helpers and the host added
 //!   for bodies).
+//! - [`mod@layout`]: where the context's fields and the helpers' lie
+//!   for native code, as constants: the layout of the 64-bit targets,
+//!   the same numbers in every build of the crate, for a code generator
+//!   on any host.
 //! - [`mod@value`]: what native code knows of a value in a frame
 //!   (interface 2): where its tag and payload are, and the tag number
 //!   of each kind of value a register can carry. [`value::agrees`]
@@ -84,7 +88,9 @@
 //! [`MapError::Unsupported`]. The context's and the helpers' layout is
 //! held to the one native code is compiled against only where pointers
 //! are 64 bits: a 32-bit target compiles the types and never hands them
-//! to native code.
+//! to native code. [`mod@layout`] states that layout on every target:
+//! code made for x86-64 or aarch64 on a 32-bit host takes its offsets
+//! from those constants, never from the host's own build of the types.
 
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
@@ -98,6 +104,7 @@ mod context;
 #[doc(hidden)]
 pub mod fixture;
 pub mod format;
+pub mod layout;
 #[allow(unsafe_code)]
 pub mod loader;
 pub mod profile;
