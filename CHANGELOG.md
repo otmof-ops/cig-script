@@ -32,6 +32,23 @@ project follows semantic versioning.
   on the same. FreeBSD's packages for 14 are now built on 14.4, and `pkg` on 14.3
   refuses their catalogue, so neither job could install its toolchain. The asset
   runs on FreeBSD 14.4 and later.
+
+- **A compiled program's start tests the padding before its native
+  code eight bytes at a time** (#316). The zeros before section
+  `native` run to the next multiple of 64 KiB, so how many there are
+  follows the runtime's own length, and no hash covers them: a start
+  holds every one of them to zero. It tested them a byte at a time
+  (5.0 instructions a byte on x86-64), after reading them into a buffer
+  that grew as it read (twelve reads for 63,968 bytes). It now reads
+  them into one buffer of their length and folds them by words, with no
+  early exit (0.22 instructions a byte). The rule and its message are
+  what they were.
+  - **What it saves:** with 63,968 bytes of padding the check goes
+    from 338,836 instructions to 16,315, and with 7,880 bytes from
+    50,483 to 3,809. A copy of `fib`'s stage `c` program padded to
+    the first executes 326,065 instructions fewer (13,289,464 to
+    12,963,399), and to the second about 50,000 fewer.
+
 - **A warmed script gets its typed entries** (#279). `cig cherry warm`
   now keeps a script's typed functions as well as its loops: functions
   compiled whole for a row of argument types, which the VM calls with
