@@ -456,6 +456,8 @@ fn a_landing_whose_guard_always_fails_is_closed_after_one_window_of_leaves_or_tw
     // are the interpreter's, and none of them the body's own.
     let m = for_module(1);
     let want: String = (0..500).map(|n| format!("{n}\n")).collect();
+    // How many times the body was entered, and how many resume points
+    // the run says it closed when it has ended.
     let entries = |own: Option<(u32, i64, bool)>| {
         let p = program_resuming_at(&m, 0, &[5]);
         let before = entered();
@@ -464,23 +466,24 @@ fn a_landing_whose_guard_always_fails_is_closed_after_one_window_of_leaves_or_tw
         });
         r.expect("ran");
         assert_eq!(out, want, "the same run");
-        entered() - before
+        let closed = p.native_worked().map(|worked| worked.closed);
+        (entered() - before, closed)
     };
     // The body counts nothing else: the first look, at the 64th leave,
     // closes the point, and the other 436 turns do not enter it.
-    assert_eq!(entries(None), 64);
+    assert_eq!(entries(None), (64, Some(1)));
     // The body had counted 1,024 steps of its own before the first
     // look, which keeps the point; the second look, 64 leaves on, has
     // none to set them against.
-    assert_eq!(entries(Some((5, 1024, true))), 128);
+    assert_eq!(entries(Some((5, 1024, true))), (128, Some(1)));
     // One step fewer and the first look closes it.
-    assert_eq!(entries(Some((5, 1023, true))), 64);
+    assert_eq!(entries(Some((5, 1023, true))), (64, Some(1)));
     // A guard that fails once a turn where the body counted 16 steps of
     // its own before the leave is kept for the whole run: the steps of
     // the 64th entry are counted before its leave is, as `again` counts
     // its own first, and the look has 1,024. At 15 steps it is closed.
-    assert_eq!(entries(Some((5, 16, false))), 500);
-    assert_eq!(entries(Some((5, 15, false))), 64);
+    assert_eq!(entries(Some((5, 16, false))), (500, Some(0)));
+    assert_eq!(entries(Some((5, 15, false))), (64, Some(1)));
 }
 
 /// `pull f(n) { snuff n + n }` called `calls` times from a loop of the

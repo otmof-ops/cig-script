@@ -435,8 +435,25 @@ const AT_ZERO: &[u8] = &[0x31, 0xC0, 0xC3];
 const DEFECT_AT_3: &[u8] = &[0x48, 0xB8, 0x03, 0, 0, 0, 0x02, 0, 0, 0, 0xC3];
 
 /// The program of `rest` whose native section also holds a body for
-/// function `func`, made of `code`, with the resume points `resumes`.
+/// function `func`, made of `code`, with the resume points `resumes`,
+/// built with a body for every function: the body is entered whatever
+/// its guesses do.
 fn program_with_body(s: &Sandbox, rest: &str, func: u32, code: &[u8], resumes: &[u32]) -> PathBuf {
+    program_with_body_under(s, rest, func, code, resumes, native::Rule::Every)
+}
+
+/// [`program_with_body`] with the section's rule `rule`. Under
+/// [`native::Rule::Loops`], the plan's, a body's failed guesses and
+/// leaves are counted against it, and the give-up rule can close its
+/// resume points.
+fn program_with_body_under(
+    s: &Sandbox,
+    rest: &str,
+    func: u32,
+    code: &[u8],
+    resumes: &[u32],
+    rule: native::Rule,
+) -> PathBuf {
     let source = format!("{SCRIPT}{rest}");
     let l = lower(&source);
     let mut section = section(&source, &l);
@@ -447,13 +464,79 @@ fn program_with_body(s: &Sandbox, rest: &str, func: u32, code: &[u8], resumes: &
         offset,
         resumes: resumes.to_vec(),
     });
-    section.rule = native::Rule::Every;
+    section.rule = rule;
     s.compile(
         "p",
         &source,
         &section.to_bytes().expect("a section"),
         &l.module,
     )
+}
+
+/// A body that leaves on a guess wherever it is entered: it sets the
+/// mark of a guess's leave (bit 1 of `flags`, at 20) and stops at pc 0
+/// with nothing run: `or dword [rdi + 20], 2; xor eax, eax; ret`.
+const LEAVES_AT_ZERO: &[u8] = &[0x83, 0x4F, 0x14, 0x02, 0x31, 0xC0, 0xC3];
+
+#[test]
+fn a_compiled_program_says_what_its_native_code_did_and_the_points_it_closed() {
+    if !NATIVE {
+        return;
+    }
+    assert_eq!(native::layout::CONTEXT_FLAGS, 20, "where the body writes");
+    assert_eq!(native::Context::LEFT_ON_A_GUESS, 1 << 1, "the bit it sets");
+    let s = Sandbox::new();
+    let rest = "\
+pull bump(n) { snuff n + 1 }
+roll i = 0
+roll t = 0
+while i < 200 {
+  t = bump(t)
+  i += 1
+}
+exhale t
+";
+    let bump = lower(&format!("{SCRIPT}{rest}")).index["bump"];
+    let stats = s.path().join("native-stats");
+    // What a run of `exe` wrote to the stats file, with the variable
+    // set when `asked`, and native code off when not `native_on`.
+    let run = |exe: &Path, asked: bool, native_on: bool| -> String {
+        let _ = fs::remove_file(&stats);
+        let mut c = s.command(exe);
+        if asked {
+            c.env("CIG_INTERNAL_NATIVE_STATS", &stats);
+        }
+        if !native_on {
+            c.env("CIG_NATIVE", "0");
+        }
+        let out = output(&mut c).unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), "200\n", "the same run");
+        fs::read_to_string(&stats).unwrap_or_default()
+    };
+    // `bump`'s body leaves at every call and counts nothing of its own:
+    // the 64th leave closes its one resume point, and the other 136
+    // calls run the bytecode alone.
+    let leaves = program_with_body_under(&s, rest, bump, LEAVES_AT_ZERO, &[0], native::Rule::Loops);
+    assert_eq!(
+        run(&leaves, true, true),
+        "attached=1 loaded=yes entered=1 steps=0 refused=0 entries=6 unit=no closed=1\n"
+    );
+    // Nothing is written where none asked, nor by a run that loaded no
+    // native code.
+    assert_eq!(run(&leaves, false, true), "");
+    assert_eq!(run(&leaves, true, false), "");
+    // A body entered whatever its guesses do closes nothing, and nor
+    // does one that stops without the mark.
+    let patient =
+        program_with_body_under(&s, rest, bump, LEAVES_AT_ZERO, &[0], native::Rule::Every);
+    let stops = program_with_body_under(&s, rest, bump, AT_ZERO, &[0], native::Rule::Loops);
+    for exe in [&patient, &stops] {
+        assert_eq!(
+            run(exe, true, true),
+            "attached=1 loaded=yes entered=1 steps=0 refused=0 entries=6 unit=no closed=0\n"
+        );
+    }
 }
 
 #[test]

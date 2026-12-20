@@ -1381,6 +1381,7 @@ pub(crate) mod tests {
                 entered: 1,
                 steps: 0,
                 refused: 0,
+                bodies: 3,
                 ..Worked::default()
             })
         );
@@ -1396,7 +1397,14 @@ pub(crate) mod tests {
         program.offer_native(Source::cached(head(&hash)));
         assert_eq!(printed(&program), "");
         assert_eq!(sealed_mappings(), before, "no function entered");
-        assert_eq!(program.native_worked(), Some(Worked::default()));
+        assert_eq!(
+            program.native_worked(),
+            Some(Worked {
+                bodies: 3,
+                ..Worked::default()
+            }),
+            "three bodies in the tables, none held"
+        );
     }
 
     /// A body that does not pass its MAC leaves its own function on the
@@ -1430,6 +1438,7 @@ pub(crate) mod tests {
                 entered: 2,
                 steps: 0,
                 refused: 1,
+                bodies: 3,
                 ..Worked::default()
             })
         );
@@ -1466,6 +1475,7 @@ pub(crate) mod tests {
                 entered: 3,
                 steps: 0,
                 refused: 0,
+                bodies: 3,
                 ..Worked::default()
             })
         );
@@ -1684,6 +1694,8 @@ pub(crate) mod tests {
                 entered: 1,
                 steps: 0,
                 refused: 0,
+                bodies: 1,
+                closed: 0,
                 entries: 1,
                 unit: Unit::Refused,
             };
@@ -1720,6 +1732,8 @@ pub(crate) mod tests {
                 entered: 1,
                 steps: 0,
                 refused: 0,
+                bodies: 1,
+                closed: 0,
                 entries: 1,
                 unit: Unit::Loaded,
             };
@@ -1853,6 +1867,7 @@ pub(crate) mod tests {
                 entered: 1,
                 entries: 1,
                 unit: Unit::Loaded,
+                bodies: 1,
                 ..Worked::default()
             };
             assert_eq!(program.native_worked(), Some(both));
@@ -2060,6 +2075,7 @@ pub(crate) mod tests {
                 entered: 3,
                 steps: 0,
                 refused: 0,
+                bodies: 3,
                 ..Worked::default()
             })
         );

@@ -5,6 +5,31 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A run says how many resume points its bodies gave up** (#279, slice
+  3; internal, for tests). The line a warmed run appends to the file
+  `CIG_INTERNAL_NATIVE_STATS` names now ends with `closed=<n>`: the
+  resume points of its held bodies that the give-up rule closed, where a
+  body's failed guesses and leaves outran its own work and the bytecode
+  took the point back. A compiled program writes the same line when it
+  loaded native code, with `attached` the bodies in its section's tables,
+  `loaded=yes` and `unit=no`; until now it wrote none, and cig-compile's
+  differential suite, whose builds from a lying profile are compiled
+  programs, could not hold them to a floor of closed points (its decision
+  0010, sixth box). The count is read from the driver's own table when
+  the run has ended, where a closed point is marked, so nothing is
+  counted where a point closes: no machine runs an instruction more, and
+  a body's cell keeps its 144 bytes. A compiled program that loaded no
+  native code looks at one cell at its end and writes nothing; one that
+  loaded some reads the variable once. Tests: a body whose guard fails
+  at every entry closes its point, and a point closed twice counts once;
+  the VM's always-failing landing says it closed one point, and the
+  landing that is kept says none; a compiled program whose body leaves on
+  a guess at every call (hand-assembled, x86-64) says `closed=1`, while
+  one entered whatever its guesses do, and one that stops without the
+  mark, say `closed=0`, and nothing is written without the variable or
+  with native code off. Each was seen failing with the count held at
+  zero, or with the line written where no native code loaded.
+
 - **`again` reports its miss to the observer, and a guess's leave is
   counted** (#279, slice 3; decision 0008's fifth box). Two things the VM
   needs before native code can hold a value on a guess. A body that

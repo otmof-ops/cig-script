@@ -583,16 +583,23 @@ const NATIVE_STATS_ENV: &str = "CIG_INTERNAL_NATIVE_STATS";
 /// What the line says of the native code, from what the program holds
 /// when the run has ended ([`crate::vm::Program::native_worked`]): whether
 /// any was loaded, the functions whose body's code was loaded and held,
-/// the steps the bodies counted, and the functions whose body was asked
-/// for and not used. Loaded is read from the program and from nothing
+/// the steps the bodies counted, the functions whose body was asked for
+/// and not used, and the resume points of the held bodies that the
+/// give-up rule closed. Loaded is read from the program and from nothing
 /// else: an offer whose tables do not fit the module, and one the run
 /// never asked for, leave the program with no native code, and both say
 /// `no`. For an entry it says the program holds the entry's tables: it
 /// does not say any code was mapped, which `entered` does.
-fn native_worked_line(held: Option<crate::vm::Worked>) -> (bool, usize, u64, usize) {
+fn native_worked_line(held: Option<crate::vm::Worked>) -> (bool, usize, u64, usize, usize) {
     match held {
-        Some(worked) => (true, worked.entered, worked.steps, worked.refused),
-        None => (false, 0, 0, 0),
+        Some(worked) => (
+            true,
+            worked.entered,
+            worked.steps,
+            worked.refused,
+            worked.closed,
+        ),
+        None => (false, 0, 0, 0, 0),
     }
 }
 
@@ -613,38 +620,86 @@ fn unit_word(held: Option<crate::vm::Worked>) -> &'static str {
 
 /// The line a run that found an entry leaves: the bodies in the tables
 /// that were offered, what [`native_worked_line`] gives, the typed
-/// entries' rows in those tables, and what came of their unit
-/// ([`unit_word`]). `refused` is 0 and `unit` is never `refused` in a
-/// run where nothing is wrong: a warmed run is told from one that fell
-/// back by `steps` above 0 and `entered` at least 1, or `unit=yes`, with
-/// `refused=0`.
+/// entries' rows in those tables, what came of their unit
+/// ([`unit_word`]), and last the resume points the give-up rule closed.
+/// `refused` is 0 and `unit` is never `refused` in a run where nothing
+/// is wrong: a warmed run is told from one that fell back by `steps`
+/// above 0 and `entered` at least 1, or `unit=yes`, with `refused=0`.
+/// `closed` above 0 says a body's guesses failed at a resume point until
+/// the bytecode took it back: right in any run, and what a build from a
+/// profile that lies is held to by cig-compile's differential suite.
+///
+/// A compiled program writes the same line ([`Ran`]).
 fn stats_line(
     bodies: usize,
-    (loaded, entered, steps, refused): (bool, usize, u64, usize),
+    (loaded, entered, steps, refused, closed): (bool, usize, u64, usize, usize),
     entries: usize,
     unit: &str,
 ) -> String {
     format!(
-        "attached={bodies} loaded={} entered={entered} steps={steps} refused={refused} entries={entries} unit={unit}\n",
+        "attached={bodies} loaded={} entered={entered} steps={steps} refused={refused} entries={entries} unit={unit} closed={closed}\n",
         if loaded { "yes" } else { "no" }
     )
+}
+
+/// A compiled program's run, which says what its native code did when
+/// the run is over, by whatever way it ends: the line a warmed run
+/// writes ([`stats_line`]), for a test process to read, and nothing
+/// where none asked. Only a program that loaded native code writes one,
+/// and it looks for `CIG_INTERNAL_NATIVE_STATS` before it reads what the
+/// code did: a program with no native code, or none it loaded, pays for
+/// the line with one look at a cell, and one that loaded some with that
+/// look and the variable's.
+///
+/// In the line, `attached` is the bodies in the section's tables,
+/// `loaded` is always `yes`, `entries` is the program's own typed
+/// entries' rows, and `unit` is always `no`: a compiled program's typed
+/// entries are in the section's one mapping and have no unit of their
+/// own. The others read as a warmed run's.
+struct Ran {
+    module: std::rc::Rc<crate::vm::Program>,
+}
+
+impl Drop for Ran {
+    fn drop(&mut self) {
+        if !self.module.native_loaded() {
+            return;
+        }
+        let Some(path) = stats_file() else {
+            return;
+        };
+        let held = self.module.native_worked();
+        let bodies = held.map_or(0, |worked| worked.bodies);
+        let entries = held.map_or(0, |worked| worked.entries);
+        let line = stats_line(bodies, native_worked_line(held), entries, unit_word(held));
+        append_line(&path, &line);
+    }
 }
 
 /// What a run did with the entry it found, for a test process to read:
 /// with `CIG_INTERNAL_NATIVE_STATS` set to a file, `line` is appended
 /// there. The variable is looked up here, so only a run that found an
-/// entry reads it. Unset outside tests.
+/// entry, or a compiled program that loaded native code ([`Ran`]), reads
+/// it. Unset outside tests.
 fn note_attached(line: &str) {
-    let Some(path) = std::env::var_os(NATIVE_STATS_ENV) else {
-        return;
-    };
-    if path.is_empty() {
-        return;
+    if let Some(path) = stats_file() {
+        append_line(&path, line);
     }
+}
+
+/// The file `CIG_INTERNAL_NATIVE_STATS` names, when it names one.
+fn stats_file() -> Option<std::ffi::OsString> {
+    std::env::var_os(NATIVE_STATS_ENV).filter(|path| !path.is_empty())
+}
+
+/// `line` appended to the file at `path`, made where there is none.
+/// Nothing is said where it cannot be: the line is for tests, and a run
+/// does what it did whether or not it was written.
+fn append_line(path: &std::ffi::OsStr, line: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(Path::new(&path))
+        .open(Path::new(path))
     {
         let _ = f.write_all(line.as_bytes());
     }
@@ -1347,6 +1402,14 @@ fn run_source_inner(
     // what came of it when this function returns, wherever it returns.
     let may_attach = compiled.is_none() && args.feedback.is_none();
     let mut attached: Option<Attached> = None;
+    // A compiled program's module, which says what its native code did
+    // when this function returns, wherever it returns ([`Ran`]).
+    let _ran = match (compiled, &module) {
+        (Some(_), Some(module)) => Some(Ran {
+            module: module.clone(),
+        }),
+        _ => None,
+    };
     // The hash of the module's bytes, when this run lowers the script
     // itself: the module it then runs was loaded without it, and `cig
     // __feedback --profile` names the module by it.
@@ -2588,7 +2651,7 @@ mod engine_tests {
     fn the_stats_line_says_loaded_only_for_code_the_program_holds() {
         // None held: nothing was offered, the run never asked for it, or
         // the system refused the mapping.
-        assert_eq!(native_worked_line(None), (false, 0, 0, 0));
+        assert_eq!(native_worked_line(None), (false, 0, 0, 0, 0));
         // Held, with no body entered yet; and with two that counted steps.
         let worked = |entered, steps, refused| {
             Some(crate::vm::Worked {
@@ -2598,8 +2661,8 @@ mod engine_tests {
                 ..crate::vm::Worked::default()
             })
         };
-        assert_eq!(native_worked_line(worked(0, 0, 0)), (true, 0, 0, 0));
-        assert_eq!(native_worked_line(worked(2, 77, 0)), (true, 2, 77, 0));
+        assert_eq!(native_worked_line(worked(0, 0, 0)), (true, 0, 0, 0, 0));
+        assert_eq!(native_worked_line(worked(2, 77, 0)), (true, 2, 77, 0, 0));
     }
 
     /// The line's first five fields, the last of them the functions
@@ -2614,18 +2677,18 @@ mod engine_tests {
             refused: 1,
             ..crate::vm::Worked::default()
         };
-        assert_eq!(native_worked_line(Some(worked)), (true, 2, 77, 1));
+        assert_eq!(native_worked_line(Some(worked)), (true, 2, 77, 1, 0));
         assert_eq!(
             stats_line(3, native_worked_line(Some(worked)), 0, "no"),
-            "attached=3 loaded=yes entered=2 steps=77 refused=1 entries=0 unit=no\n"
+            "attached=3 loaded=yes entered=2 steps=77 refused=1 entries=0 unit=no closed=0\n"
         );
         assert_eq!(
             stats_line(3, native_worked_line(None), 0, "no"),
-            "attached=3 loaded=no entered=0 steps=0 refused=0 entries=0 unit=no\n"
+            "attached=3 loaded=no entered=0 steps=0 refused=0 entries=0 unit=no closed=0\n"
         );
         assert_eq!(
             stats_line(0, native_worked_line(None), 0, "no"),
-            "attached=0 loaded=no entered=0 steps=0 refused=0 entries=0 unit=no\n"
+            "attached=0 loaded=no entered=0 steps=0 refused=0 entries=0 unit=no closed=0\n"
         );
     }
 
@@ -2651,19 +2714,19 @@ mod engine_tests {
         let line = |held| stats_line(1, native_worked_line(held), 2, unit_word(held));
         assert_eq!(
             line(held(Unit::Loaded)),
-            "attached=1 loaded=yes entered=0 steps=0 refused=0 entries=2 unit=yes\n"
+            "attached=1 loaded=yes entered=0 steps=0 refused=0 entries=2 unit=yes closed=0\n"
         );
         assert_eq!(
             line(held(Unit::Refused)),
-            "attached=1 loaded=yes entered=0 steps=0 refused=0 entries=2 unit=refused\n"
+            "attached=1 loaded=yes entered=0 steps=0 refused=0 entries=2 unit=refused closed=0\n"
         );
         assert_eq!(
             line(held(Unit::NotAsked)),
-            "attached=1 loaded=yes entered=0 steps=0 refused=0 entries=2 unit=no\n"
+            "attached=1 loaded=yes entered=0 steps=0 refused=0 entries=2 unit=no closed=0\n"
         );
         assert_eq!(
             line(None),
-            "attached=1 loaded=no entered=0 steps=0 refused=0 entries=2 unit=no\n"
+            "attached=1 loaded=no entered=0 steps=0 refused=0 entries=2 unit=no closed=0\n"
         );
     }
 
@@ -2676,7 +2739,7 @@ mod engine_tests {
         let old = std::env::var_os(NATIVE_STATS_ENV);
         let tmp = tempfile::tempdir().expect("tempdir");
         let stats = tmp.path().join("native-stats.txt");
-        let line = stats_line(3, (true, 2, 77, 0), 0, "no");
+        let line = stats_line(3, (true, 2, 77, 0, 0), 0, "no");
         std::env::remove_var(NATIVE_STATS_ENV);
         note_attached(&line);
         std::env::set_var(NATIVE_STATS_ENV, "");
@@ -2684,7 +2747,7 @@ mod engine_tests {
         assert!(!stats.exists());
         std::env::set_var(NATIVE_STATS_ENV, &stats);
         note_attached(&line);
-        note_attached(&stats_line(0, (false, 0, 0, 0), 0, "no"));
+        note_attached(&stats_line(0, (false, 0, 0, 0, 0), 0, "no"));
         let written = std::fs::read_to_string(&stats).expect("the line");
         match old {
             Some(v) => std::env::set_var(NATIVE_STATS_ENV, v),
@@ -2692,7 +2755,7 @@ mod engine_tests {
         }
         assert_eq!(
             written,
-            "attached=3 loaded=yes entered=2 steps=77 refused=0 entries=0 unit=no\nattached=0 loaded=no entered=0 steps=0 refused=0 entries=0 unit=no\n"
+            "attached=3 loaded=yes entered=2 steps=77 refused=0 entries=0 unit=no closed=0\nattached=0 loaded=no entered=0 steps=0 refused=0 entries=0 unit=no closed=0\n"
         );
     }
 
@@ -2711,7 +2774,10 @@ mod engine_tests {
         assert_eq!(module.native_worked(), None, "before anything asked");
         assert!(module.load_native().is_ok());
         assert_eq!(module.native_worked(), None, "after a load of nothing");
-        assert_eq!(native_worked_line(module.native_worked()), (false, 0, 0, 0));
+        assert_eq!(
+            native_worked_line(module.native_worked()),
+            (false, 0, 0, 0, 0)
+        );
     }
 
     #[test]

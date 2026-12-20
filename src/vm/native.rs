@@ -238,6 +238,22 @@ impl BodyEntry {
         !patient && self.missed(at)
     }
 
+    /// How many of the body's resume points the give-up rule closed
+    /// ([`Self::missed`]), read when a run has ended from the table the
+    /// driver reads, where a closed point is [`NO_RESUME`] and an open
+    /// one never is. Nothing is counted where a point closes, so a
+    /// machine pays nothing for the count. A body's resume points are
+    /// strictly ascending (the section's format holds them so), so each
+    /// pc here is one point, and a point closed twice counts once.
+    fn closed(&self) -> usize {
+        let closed = |pc: &&u32| {
+            self.resume_at
+                .get(**pc as usize)
+                .is_some_and(|cell| cell.get() == NO_RESUME)
+        };
+        self.pcs.iter().filter(closed).count()
+    }
+
     /// The resume index at `pc`, when `pc` is one of the body's resume
     /// points.
     #[inline(always)]
@@ -296,6 +312,13 @@ pub struct Worked {
     /// and whose body is not used: its code did not load, or one of its
     /// resume points starts no instruction of the function.
     pub refused: usize,
+    /// The functions with a body in the tables, held or not.
+    pub bodies: usize,
+    /// The resume points of the held bodies that the give-up rule
+    /// closed ([`BodyEntry::missed`]): a body's failed guesses and
+    /// leaves outran its own work there, and the bytecode has that
+    /// point back for the rest of the run.
+    pub closed: usize,
     /// The typed entries' rows: a compiled program's own, or those of
     /// an entry of the native cache.
     pub entries: usize,
@@ -599,8 +622,10 @@ impl Native {
     /// functions have their body held (its code loaded, and held
     /// against their own instructions, the first time a frame of the
     /// function was on top), the steps those bodies' machine code
-    /// counted, and how many functions with a body in the tables were
-    /// asked for theirs and have none in use.
+    /// counted, how many functions with a body in the tables were
+    /// asked for theirs and have none in use, how many have a body in
+    /// the tables, and how many resume points of the held bodies the
+    /// give-up rule closed.
     pub(crate) fn worked(&self) -> Worked {
         let mut worked = Worked {
             entries: self.rows.len(),
@@ -614,11 +639,13 @@ impl Native {
                 Some(Err(_)) => Unit::Refused,
             };
         }
+        worked.bodies = self.raw.iter().filter(|row| row.is_some()).count();
         for (cell, row) in self.bodies.iter().zip(&self.raw) {
             match cell.get() {
                 Some(Some(body)) => {
                     worked.entered += 1;
                     worked.steps = worked.steps.saturating_add(body.own.get());
+                    worked.closed += body.closed();
                 }
                 // Asked, and not held. A function with no body in the
                 // tables is asked too, and is none of these.
@@ -1372,12 +1399,17 @@ mod tests {
         let bodies = (0..4).map(|_| OnceCell::new()).collect();
         let native = Native::build(None, Vec::new(), Vec::new(), 4, raw, bodies);
         let code = ten_nops();
-        // Nothing asked yet: nothing held, nothing refused.
-        assert_eq!(native.worked(), Worked::default());
+        // Nothing asked yet: nothing held, nothing refused, and two
+        // bodies in the tables.
+        let tables = Worked {
+            bodies: 2,
+            ..Worked::default()
+        };
+        assert_eq!(native.worked(), tables);
         // A function with no body in the tables is asked too, and is
         // not one whose body was refused.
         assert!(native.body_of(0, &code).is_none());
-        assert_eq!(native.worked(), Worked::default());
+        assert_eq!(native.worked(), tables);
         // One held, with the steps its machine code counted.
         let held = native.body_of(1, &code).expect("a body");
         held.counted(7);
@@ -1396,7 +1428,23 @@ mod tests {
                 entered: 1,
                 steps: 7,
                 refused: 1,
-                ..Worked::default()
+                ..tables
+            }
+        );
+        // The held body's guesses fail at its second resume point until
+        // the give-up rule closes it. The window's end starts the
+        // body's own count again, which is why its steps are a floor.
+        for _ in 0..MISS_WINDOW - 1 {
+            assert!(!held.missed(1));
+        }
+        assert!(held.missed(1));
+        assert_eq!(
+            native.worked(),
+            Worked {
+                entered: 1,
+                refused: 1,
+                closed: 1,
+                ..tables
             }
         );
     }
@@ -1412,10 +1460,31 @@ mod tests {
         }
         assert_eq!(b.at(4), Some(1));
         // The window's last, with a step a miss: given up.
+        assert_eq!(b.closed(), 0);
         b.counted(1);
         assert!(b.missed(1));
         assert_eq!(b.at(4), None, "the resume point is one no longer");
         assert_eq!((b.at(0), b.at(7)), (Some(0), Some(2)), "the others stay");
+        assert_eq!(b.closed(), 1);
+    }
+
+    #[test]
+    fn a_resume_point_closed_twice_is_counted_once_and_each_point_once() {
+        let b = entry();
+        let close = |at: u32| {
+            for _ in 0..MISS_WINDOW - 1 {
+                assert!(!b.missed(at));
+            }
+            assert!(b.missed(at), "the window's last closes it");
+        };
+        close(1);
+        // The body was entered there before the point closed, and its
+        // guesses go on failing: the point is closed again.
+        close(1);
+        assert_eq!(b.closed(), 1, "one point");
+        close(2);
+        assert_eq!(b.closed(), 2, "and another");
+        assert_eq!((b.at(0), b.at(4), b.at(7)), (Some(0), None, None));
     }
 
     #[test]

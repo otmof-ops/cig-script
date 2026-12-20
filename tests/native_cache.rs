@@ -60,7 +60,7 @@ const STATS_VAR: &str = "CIG_INTERNAL_NATIVE_STATS";
 /// What a run that found no entry, or was not to look for one, wrote.
 const NO_LINE: [&str; 0] = [];
 /// The line of a run that found an entry which did not pass its checks.
-const MISS: &str = "attached=0 loaded=no entered=0 steps=0 refused=0 entries=0 unit=no";
+const MISS: &str = "attached=0 loaded=no entered=0 steps=0 refused=0 entries=0 unit=no closed=0";
 
 fn skipped() -> bool {
     if !LOADS {
@@ -1395,7 +1395,8 @@ fn a_run_reads_no_body_before_its_functions_first_frame() {
     if skipped() {
         return;
     }
-    let one_entered = ["attached=3 loaded=yes entered=1 steps=0 refused=0 entries=0 unit=no"];
+    let one_entered =
+        ["attached=3 loaded=yes entered=1 steps=0 refused=0 entries=0 unit=no closed=0"];
     let s = Sandbox::warmed(CALLS_ONE, THREE);
     let out = s.cig(&["run", "s.cig"]);
     assert_eq!(text(&out.stdout), "before\n42\n", "{}", text(&out.stderr));
@@ -1404,7 +1405,8 @@ fn a_run_reads_no_body_before_its_functions_first_frame() {
     // With a body for the top level too, that body is entered at the
     // run's first frame; the function the run never calls has a body
     // and it is not entered.
-    let two_entered = ["attached=3 loaded=yes entered=2 steps=0 refused=0 entries=0 unit=no"];
+    let two_entered =
+        ["attached=3 loaded=yes entered=2 steps=0 refused=0 entries=0 unit=no closed=0"];
     let top = Sandbox::warmed(UNCALLED, &[0, 1, 2]);
     let out = top.cig(&["run", "s.cig"]);
     assert_eq!(text(&out.stdout), "42\n", "{}", text(&out.stderr));
@@ -1615,7 +1617,8 @@ fn a_function_never_entered_costs_no_read_of_its_body() {
     if skipped() {
         return;
     }
-    let none_entered = ["attached=3 loaded=yes entered=0 steps=0 refused=0 entries=0 unit=no"];
+    let none_entered =
+        ["attached=3 loaded=yes entered=0 steps=0 refused=0 entries=0 unit=no closed=0"];
     let s = Sandbox::warmed(CALLS_NONE, THREE);
     let out = s.cig(&["run", "s.cig"]);
     assert_eq!(text(&out.stdout), "before\n42\n", "{}", text(&out.stderr));
@@ -1665,7 +1668,8 @@ fn a_damaged_body_is_one_function_on_its_bytecode() {
     bytes[at.bodies[1].0 as usize] ^= 0x01;
     fs::write(&entry, &bytes).expect("write the entry");
 
-    let one_refused = ["attached=3 loaded=yes entered=2 steps=0 refused=1 entries=0 unit=no"];
+    let one_refused =
+        ["attached=3 loaded=yes entered=2 steps=0 refused=1 entries=0 unit=no closed=0"];
     let got = warm.seen(&["run", "s.cig"], &[]);
     assert_eq!(got, want, "the run with a damaged body");
     assert_eq!(warm.take_lines(), one_refused, "two bodies of three");
@@ -1768,7 +1772,8 @@ fn cig_validate_loads_every_body_at_the_attach() {
         return;
     }
     let validate = [(program::VALIDATE_ENV, "1")];
-    let all_entered = ["attached=3 loaded=yes entered=3 steps=0 refused=0 entries=0 unit=no"];
+    let all_entered =
+        ["attached=3 loaded=yes entered=3 steps=0 refused=0 entries=0 unit=no closed=0"];
     let s = Sandbox::warmed(CALLS_NONE, THREE);
     let out = s.cig_env(&["run", "s.cig"], &validate);
     assert_eq!(text(&out.stdout), "before\n42\n", "{}", text(&out.stderr));
@@ -1855,7 +1860,7 @@ fn a_run_at_its_descriptor_limit_is_the_same_with_an_entry_as_without() {
     assert_eq!(got, want, "with room to spare");
     assert_eq!(
         warm.take_lines(),
-        ["attached=3 loaded=yes entered=3 steps=0 refused=0 entries=0 unit=no"],
+        ["attached=3 loaded=yes entered=3 steps=0 refused=0 entries=0 unit=no closed=0"],
         "the entry was loaded"
     );
 }
@@ -1983,7 +1988,7 @@ fn a_run_that_never_began_asks_for_no_code() {
     assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
     assert_eq!(
         s.take_lines(),
-        ["attached=3 loaded=no entered=0 steps=0 refused=0 entries=0 unit=no"],
+        ["attached=3 loaded=no entered=0 steps=0 refused=0 entries=0 unit=no closed=0"],
         "a run that never began"
     );
 }
@@ -2032,7 +2037,7 @@ fn a_warmed_script_runs_its_typed_entry() {
     if skipped() {
         return;
     }
-    let ran = ["attached=1 loaded=yes entered=1 steps=0 refused=0 entries=1 unit=yes"];
+    let ran = ["attached=1 loaded=yes entered=1 steps=0 refused=0 entries=1 unit=yes closed=0"];
     let plain = Sandbox::with(TYPED_CALL);
     plain.keep();
     let want = plain.seen(&["run", "s.cig"], &[]);
@@ -2087,7 +2092,7 @@ fn a_script_with_entries_and_no_body_runs_its_entry_and_holds_no_body() {
     assert_eq!(text(&out.stdout), "before\n42\n", "{}", text(&out.stderr));
     assert_eq!(
         s.take_lines(),
-        ["attached=0 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=yes"],
+        ["attached=0 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=yes closed=0"],
         "an entry with a unit and no body"
     );
 }
@@ -2111,7 +2116,7 @@ fn a_script_with_entries_and_no_body_runs_its_other_bytecode_as_with_no_entry() 
     if skipped() {
         return;
     }
-    let ran = ["attached=0 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=yes"];
+    let ran = ["attached=0 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=yes closed=0"];
     let plain = Sandbox::with(TYPED_LOOP);
     plain.keep();
     let want = plain.seen(&["run", "s.cig"], &[]);
@@ -2151,13 +2156,13 @@ fn a_run_that_calls_no_typed_function_reads_no_unit() {
             "no call",
             TYPED_NONE,
             "before\n42\n",
-            "attached=0 loaded=no entered=0 steps=0 refused=0 entries=1 unit=no",
+            "attached=0 loaded=no entered=0 steps=0 refused=0 entries=1 unit=no closed=0",
         ),
         (
             "a call with another type",
             TYPED_OTHER,
             "before\na\n",
-            "attached=0 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=no",
+            "attached=0 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=no closed=0",
         ),
     ];
     let trace = can_trace();
@@ -2225,7 +2230,7 @@ fn a_recorded_run_and_cig_native_0_use_no_entry() {
     );
     assert_eq!(
         warm.take_lines(),
-        ["attached=1 loaded=yes entered=1 steps=0 refused=0 entries=1 unit=yes"]
+        ["attached=1 loaded=yes entered=1 steps=0 refused=0 entries=1 unit=yes closed=0"]
     );
 }
 
@@ -2254,7 +2259,7 @@ fn a_damaged_unit_is_its_functions_on_their_bytecode() {
     assert_eq!(got, want, "the run with a damaged unit");
     assert_eq!(
         warm.take_lines(),
-        ["attached=1 loaded=yes entered=1 steps=0 refused=0 entries=1 unit=refused"]
+        ["attached=1 loaded=yes entered=1 steps=0 refused=0 entries=1 unit=refused closed=0"]
     );
     assert_eq!(
         fs::read(&entry).expect("read the entry"),
@@ -2331,7 +2336,7 @@ fn a_partly_refused_entry_under_a_step_budget_is_the_run_with_no_entry() {
     assert_eq!(got, want, "the run with a body refused, under the budget");
     assert_eq!(
         warm.take_lines(),
-        ["attached=3 loaded=yes entered=2 steps=0 refused=1 entries=0 unit=no"],
+        ["attached=3 loaded=yes entered=2 steps=0 refused=1 entries=0 unit=no closed=0"],
         "two bodies of three"
     );
 }
@@ -2433,7 +2438,7 @@ fn a_unit_that_does_not_load_is_not_seen_by_the_depth_or_a_budget() {
         assert_eq!(got, want, "{what}: the run with a unit that does not load");
         assert_eq!(
             warm.take_lines(),
-            ["attached=0 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=refused"],
+            ["attached=0 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=refused closed=0"],
             "{what}: the unit was asked for and refused"
         );
     }
@@ -2490,7 +2495,7 @@ fn a_typed_entry_that_leaves_at_a_site_is_the_functions_own_error() {
     assert_eq!(got, want, "the run with an entry that leaves at its site");
     assert_eq!(
         warm.take_lines(),
-        ["attached=0 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=yes"],
+        ["attached=0 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=yes closed=0"],
         "the entry ran, and left"
     );
 }
@@ -2516,7 +2521,7 @@ fn cig_validate_loads_the_unit_and_every_body_at_the_attach() {
         return;
     }
     let validate = [(program::VALIDATE_ENV, "1")];
-    let all = ["attached=1 loaded=yes entered=1 steps=0 refused=0 entries=1 unit=yes"];
+    let all = ["attached=1 loaded=yes entered=1 steps=0 refused=0 entries=1 unit=yes closed=0"];
     let s = Sandbox::typed(TYPED_NONE, SAME, 1, ONE);
     let out = s.cig_env(&["run", "s.cig"], &validate);
     assert_eq!(text(&out.stdout), "before\n42\n", "{}", text(&out.stderr));
@@ -2526,7 +2531,7 @@ fn cig_validate_loads_the_unit_and_every_body_at_the_attach() {
     assert_eq!(text(&out.stdout), "before\n42\n", "{}", text(&out.stderr));
     assert_eq!(
         s.take_lines(),
-        ["attached=1 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=no"],
+        ["attached=1 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=no closed=0"],
         "a run that calls neither function"
     );
 
@@ -2559,7 +2564,7 @@ fn cig_validate_loads_the_unit_and_every_body_at_the_attach() {
     assert_eq!(got, want, "a damaged unit under CIG_VALIDATE=1");
     assert_eq!(
         damaged.take_lines(),
-        ["attached=1 loaded=no entered=0 steps=0 refused=0 entries=1 unit=no"],
+        ["attached=1 loaded=no entered=0 steps=0 refused=0 entries=1 unit=no closed=0"],
         "the entry was found and is not used: no body of it either"
     );
 
