@@ -1295,12 +1295,23 @@ fn subtract_theme(themed: &str, nos: &[(String, String)]) -> String {
     out
 }
 
+/// The doctor's time budget for one diagnosis, as a test sets it
+/// (`BUDGET_HOOK` in `src/doctor.rs`), in milliseconds.
+const DOCTOR_BUDGET: &str = "CIG_INTERNAL_DOCTOR_BUDGET_MS";
+
+/// A budget no runner spends: ten minutes, where a user's is 80 ms.
+const DOCTOR_BUDGET_UNSPENT: &str = "600000";
+
 fn corpus_env(sb: &Sandbox) -> Vec<(String, String)> {
     vec![
         ("PATH".to_string(), "/usr/bin:/bin".to_string()),
         ("HOME".to_string(), sb.path().to_str().unwrap().to_string()),
         // A small budget so the runaway-loop case ends in milliseconds.
         ("CIG_MAX_STEPS".to_string(), "100000".to_string()),
+        // Which probes fit in the doctor's 80 ms depends on how fast the
+        // runner is at that moment, and a golden file holds what every
+        // probe finds (#329).
+        (DOCTOR_BUDGET.to_string(), DOCTOR_BUDGET_UNSPENT.to_string()),
     ]
 }
 
@@ -1398,6 +1409,95 @@ fn corpus_diagnoses_match_golden_output() {
         "doctor output changed; if intended, rerun with CIG_UPDATE_GOLDEN=1\n{}",
         failures.join("\n")
     );
+}
+
+/// What `cig --json run` says of the error of a corpus script that
+/// `run_corpus` has put in the sandbox: the diagnostic, its diagnosis in it.
+fn corpus_json(sb: &Sandbox, name: &str, budget: &str) -> serde_json::Value {
+    let base = corpus_env(sb);
+    let mut envs: Vec<(&str, &str)> = base.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    envs.push((DOCTOR_BUDGET, budget));
+    let out = sb.cig_env(&["--json", "run", name], &envs);
+    let first = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    serde_json::from_str(&first).unwrap_or_else(|e| panic!("{e}: `{first}`"))
+}
+
+/// #329: once a diagnosis has spent its budget it probes no further, and a
+/// cause it did not probe is offered with its check, never as the verdict.
+/// With a budget of nothing the first cause is probed and no other. The
+/// verdict of `e508-missing-parent.cig` is its third cause, so it is not
+/// reached: the text a slow runner printed where the golden file holds
+/// the verdict.
+#[test]
+fn a_spent_doctor_budget_stops_after_the_first_probe() {
+    let sb = Sandbox::new();
+    let name = "e508-missing-parent.cig";
+    let out = run_corpus(&sb, name, &[(DOCTOR_BUDGET, "0")]);
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        err.contains("  = doctor: no known cause matched; cig explain E508 for the general case\n"),
+        "{err}"
+    );
+    assert!(!err.contains("I think"), "{err}");
+    // The first cause carries what its probe found.
+    assert!(
+        err.contains(
+            "  = maybe: the path does not exist (I checked stat of the path named in the message and found nothing at `out/in.csv`, and its parent directory is missing too)\n"
+        ),
+        "{err}"
+    );
+    // The cause the golden file names carries only the check it never had.
+    assert!(
+        err.contains(
+            "the directory itself is missing, not just the file (check stat of the parent directory of the path)\n"
+        ),
+        "{err}"
+    );
+    let dx = &corpus_json(&sb, name, "0")["diagnosis"];
+    assert_eq!(dx["confirmed"], false, "{dx}");
+    let probes = dx["probes"].as_array().unwrap();
+    assert!(probes.len() >= 3, "{dx}");
+    assert_eq!(probes[0]["outcome"], "inconclusive", "{dx}");
+    for p in &probes[1..] {
+        assert_eq!(p["outcome"], "unavailable", "{dx}");
+        assert_eq!(
+            p["evidence"], "not run: the diagnosis budget was spent",
+            "{dx}"
+        );
+    }
+}
+
+/// The other side of #329: with a budget no runner spends, every cause of
+/// the same script is probed, and its text is the golden file's.
+#[test]
+fn an_unspent_doctor_budget_reaches_the_golden_verdict() {
+    let sb = Sandbox::new();
+    let name = "e508-missing-parent.cig";
+    let out = run_corpus(&sb, name, &[(DOCTOR_BUDGET, DOCTOR_BUDGET_UNSPENT)]);
+    let text = normalise(&String::from_utf8_lossy(&out.stderr), sb.path());
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/corpus")
+        .join(name)
+        .with_extension("expect");
+    assert_eq!(text, fs::read_to_string(&golden).unwrap());
+    assert!(
+        text.contains("= doctor: I think the directory itself is missing, not just the file"),
+        "{text}"
+    );
+    let dx = &corpus_json(&sb, name, DOCTOR_BUDGET_UNSPENT)["diagnosis"];
+    assert_eq!(dx["confirmed"], true, "{dx}");
+    assert_eq!(dx["probes"][2]["probe"], "parent-exists", "{dx}");
+    assert_eq!(dx["probes"][2]["outcome"], "confirmed", "{dx}");
+    for p in dx["probes"].as_array().unwrap() {
+        assert_ne!(
+            p["evidence"], "not run: the diagnosis budget was spent",
+            "{dx}"
+        );
+    }
 }
 
 #[test]
@@ -5958,8 +6058,10 @@ fn a_hop_cannot_use_io_uring() {
         let out = sb.cig(&["run", "s.cig"]);
         let err = String::from_utf8_lossy(&out.stderr).to_string();
         if !out.status.success() {
+            // Both scripts ask for `contain`, which cannot be had as root
+            // or off the filter's architectures even where the box can.
             assert!(err.contains("E777"), "{err}");
-            assert!(!box_expected_here(), "{err}");
+            assert!(!contain_expected_here(), "{err}");
             return;
         }
         if fell_back(&err) {

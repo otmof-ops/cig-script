@@ -26,11 +26,54 @@ use crate::diagnostics::Diagnostic;
 use crate::errors::{lookup, lookup_probe, Cause, Code};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Instant;
 
-/// Time budget for one automatic diagnosis. An error must never become
-/// slower than the run that produced it.
+/// Time budget for one automatic diagnosis, in milliseconds. An error must
+/// never become slower than the run that produced it.
+///
+/// The tests set their own, through `CIG_INTERNAL_DOCTOR_BUDGET_MS`. Which
+/// probes fit in the budget depends on how fast the machine is at that
+/// moment, and a golden file holds one answer: on a loaded runner the
+/// first probe of `tests/corpus/e508-missing-parent.cig` took the whole
+/// budget, and the probe that confirms its verdict never ran (#329). So
+/// the tests that compare doctor's text give a diagnosis a budget no
+/// runner spends, and the test of the budget itself gives it none.
 pub const BUDGET_MS: u128 = 80;
+
+/// A test's way to set the budget: a whole number of milliseconds that
+/// stands in for [`BUDGET_MS`], more or fewer. `0` is a budget the first
+/// probe spends, whatever the clock says: the first cause is probed and no
+/// other ([`spent`]). A value that is no whole number changes nothing.
+const BUDGET_HOOK: &str = "CIG_INTERNAL_DOCTOR_BUDGET_MS";
+
+/// The budget of this process's diagnoses: [`BUDGET_MS`], or the hook's.
+/// The environment is read once.
+fn budget() -> u128 {
+    static SET: OnceLock<u128> = OnceLock::new();
+    *SET.get_or_init(|| budget_from(std::env::var(BUDGET_HOOK).ok().as_deref()))
+}
+
+/// [`BUDGET_MS`], or the hook's milliseconds where it holds a whole number.
+/// A hook that is empty, signed with a minus, fractional, padded, or too
+/// large for 64 bits is no whole number, and the budget stays as it is.
+fn budget_from(hook: Option<&str>) -> u128 {
+    hook.and_then(|v| v.parse::<u64>().ok())
+        .map_or(BUDGET_MS, u128::from)
+}
+
+/// Is the budget spent before the probe of cause `i` (counted from 0),
+/// `elapsed_ms` into the diagnosis? Every probe is asked, the first too.
+///
+/// A budget of 0 does not read the clock: two readings a probe apart are
+/// often the same millisecond, so "more than 0 ms" would be true on one
+/// machine and false on the next. It is spent by the first probe, always.
+fn spent(budget_ms: u128, elapsed_ms: u128, i: usize) -> bool {
+    match budget_ms {
+        0 => i > 0,
+        _ => elapsed_ms > budget_ms,
+    }
+}
 
 /// What the diagnosis may look at.
 pub struct Context {
@@ -106,6 +149,11 @@ pub struct Diagnosis {
 /// Diagnose one reported diagnostic. `None` means doctor has nothing to add:
 /// the code is unknown, or no cause has a probe that could run here.
 pub fn diagnose(d: &Diagnostic, cx: &Context) -> Option<Diagnosis> {
+    diagnose_within(d, cx, budget())
+}
+
+/// [`diagnose`], with the budget given in milliseconds.
+fn diagnose_within(d: &Diagnostic, cx: &Context, budget_ms: u128) -> Option<Diagnosis> {
     let node = lookup(d.code)?;
     let started = Instant::now();
     let mut results = Vec::new();
@@ -113,7 +161,7 @@ pub fn diagnose(d: &Diagnostic, cx: &Context) -> Option<Diagnosis> {
         let reads = lookup_probe(&cause.probe)
             .map(|p| p.reads.clone())
             .unwrap_or_default();
-        if started.elapsed().as_millis() > BUDGET_MS {
+        if spent(budget_ms, started.elapsed().as_millis(), i) {
             results.push(ProbeResult {
                 cause: i + 1,
                 probe: cause.probe.clone(),
@@ -880,6 +928,92 @@ mod tests {
             cwd: dir.to_path_buf(),
             source: source.map(str::to_string),
         }
+    }
+
+    /// The diagnosis these tests ask for, with a budget no machine spends:
+    /// they are about what the probes find, not how long the probes took.
+    /// It stands in front of the module's `diagnose`, which would give
+    /// each of them 80 ms on whatever machine runs them.
+    fn diagnose(d: &Diagnostic, cx: &Context) -> Option<Diagnosis> {
+        diagnose_within(d, cx, u128::MAX)
+    }
+
+    #[test]
+    fn the_hook_sets_the_budget_and_a_bad_one_changes_nothing() {
+        assert_eq!(budget_from(None), BUDGET_MS);
+        // More or fewer: the hook's number is the budget.
+        assert_eq!(budget_from(Some("0")), 0);
+        assert_eq!(budget_from(Some("7")), 7);
+        assert_eq!(budget_from(Some("600000")), 600_000);
+        // No whole number: the budget stays as it is.
+        for bad in [
+            "",
+            "soon",
+            "-1",
+            "1.5",
+            " 80",
+            "80 ",
+            "80ms",
+            "18446744073709551616",
+        ] {
+            assert_eq!(budget_from(Some(bad)), BUDGET_MS, "`{bad}`");
+        }
+    }
+
+    #[test]
+    fn a_budget_is_spent_when_more_than_it_has_passed() {
+        // The budget itself is not yet spent; a millisecond more is, and
+        // the first probe is asked like every other.
+        for i in [0, 1, 4] {
+            assert!(!spent(BUDGET_MS, 0, i));
+            assert!(!spent(BUDGET_MS, BUDGET_MS, i));
+            assert!(spent(BUDGET_MS, BUDGET_MS + 1, i));
+        }
+        assert!(!spent(1, 1, 1) && spent(1, 2, 1));
+    }
+
+    #[test]
+    fn a_budget_of_nothing_is_spent_by_the_first_probe_whatever_the_clock_says() {
+        for elapsed_ms in [0, 1, 80, 10_000] {
+            assert!(!spent(0, elapsed_ms, 0), "{elapsed_ms}");
+            for i in 1..5 {
+                assert!(spent(0, elapsed_ms, i), "{elapsed_ms} {i}");
+            }
+        }
+    }
+
+    /// #329's case: the file's parent is missing, which the third cause's
+    /// probe confirms. With the budget spent after the first probe the
+    /// diagnosis has the first cause's evidence and nothing confirmed.
+    #[test]
+    fn a_spent_budget_leaves_the_later_causes_unprobed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = runtime("fs.read_text: out/in.csv: no such file or directory")
+            .code("E508")
+            .with_subject("out/in.csv");
+        let dx = diagnose_within(&d, &cx(tmp.path(), None), 0).expect("the first probe ran");
+        assert!(!dx.confirmed, "{dx:?}");
+        assert!(dx.verdict.is_empty() && dx.why.is_empty(), "{dx:?}");
+        assert_eq!(dx.probes[0].outcome, Outcome::Inconclusive, "{dx:?}");
+        assert!(dx.probes[0].evidence.contains("nothing at"), "{dx:?}");
+        assert!(dx.probes.len() >= 3, "{dx:?}");
+        for p in &dx.probes[1..] {
+            assert_eq!(p.outcome, Outcome::Unavailable, "{dx:?}");
+            assert_eq!(p.evidence, "not run: the diagnosis budget was spent");
+        }
+        // The cause that would have been the verdict is offered with its
+        // check, not with anything found.
+        assert!(
+            dx.if_not
+                .iter()
+                .any(|w| w.starts_with("the directory itself is missing") && w.contains("(check ")),
+            "{dx:?}"
+        );
+        // The same diagnosis with time for every probe.
+        let dx = diagnose_within(&d, &cx(tmp.path(), None), u128::MAX).unwrap();
+        assert!(dx.confirmed, "{dx:?}");
+        assert_eq!(dx.probes[2].outcome, Outcome::Confirmed, "{dx:?}");
+        assert!(dx.verdict.contains("directory itself"), "{dx:?}");
     }
 
     #[test]
