@@ -5759,6 +5759,105 @@ fn a_prelude_value_loads_by_name() {
     assert_eq!((e.code, &e.message), (w.code, &w.message));
 }
 
+/// The loader takes a `loadg` name from the standard library's tables and
+/// builds no value; the interpreter builds the values. The two hold the
+/// same names in the same order, and every name loads the very value the
+/// interpreter holds under it.
+#[test]
+fn every_prelude_name_loads_the_value_the_interpreter_holds_under_it() {
+    let built = crate::stdlib::prelude();
+    let names = prelude_names();
+    let declared: Vec<&str> = built
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(["args"])
+        .collect();
+    assert_eq!(names, declared);
+    let known = Known::new();
+    for name in &names {
+        assert!(known.prelude(name), "{name}");
+    }
+    for name in ["", "Len", "lenn", "fs.read_text", "pi", "argv"] {
+        assert!(!known.prelude(name), "{name:?}");
+    }
+
+    // One program that loads every name, each into its own register.
+    let n = names.len() as u8;
+    let mut a = Asm::default();
+    for (r, name) in names.iter().enumerate() {
+        let k = a.s(name);
+        a.i(Instr::abx(Op::LOADG, r as u8, k));
+    }
+    a.op(Op::NEWLIST, n, n, 0);
+    for r in 0..n {
+        a.op(Op::APPENDLIST, n, r, 0);
+    }
+    a.i(ret(n));
+    let m = module(a.finish("", 0, u32::from(n) + 1));
+    let mut v = interp();
+    v.set_args(&["q".to_string()]);
+    let got = run(&mut v, &program(&m)).expect("runs");
+    let Value::List(got) = got else {
+        panic!("a list")
+    };
+    let got = got.borrow();
+    assert_eq!(got.len(), names.len());
+    for (i, name) in names.iter().enumerate() {
+        let held = v.prelude_value(name, Span::default()).expect(name);
+        let same = match (&got[i], &held) {
+            (Value::Builtin(x), Value::Builtin(y)) => Rc::ptr_eq(x, y),
+            (Value::Module(x), Value::Module(y)) => Rc::ptr_eq(x, y),
+            (Value::List(x), Value::List(y)) => Rc::ptr_eq(x, y),
+            _ => false,
+        };
+        assert!(same, "{name}");
+        // And of the kind the prelude builds it as, under its own name.
+        match (built.get(i).map(|(_, value)| value), &held) {
+            (Some(Value::Builtin(x)), Value::Builtin(y)) => {
+                assert_eq!((x.name, y.name), (*name, *name));
+            }
+            (Some(Value::Module(x)), Value::Module(y)) => {
+                assert_eq!((x.name, y.name), (*name, *name));
+                let items = |m: &crate::value::Module| -> Vec<String> {
+                    m.items
+                        .iter()
+                        .map(|(key, item)| format!("{key}={}", item.repr()))
+                        .collect()
+                };
+                assert_eq!(items(x), items(y), "{name}");
+            }
+            (None, Value::List(_)) => assert_eq!(*name, "args"),
+            _ => panic!("{name} is a {}", held.type_name()),
+        }
+    }
+}
+
+/// The catalogue under its names is made when a `burn.op` first asks, and
+/// answers the first builtin of a name, as a search from the start does.
+#[test]
+fn a_builtin_is_found_by_its_name_as_a_search_of_the_catalogue_finds_it() {
+    let known = Known::new();
+    assert!(
+        known.by_name.get().is_none(),
+        "nothing is built for a start"
+    );
+    let catalogue = crate::stdlib::builtin_catalogue();
+    assert_eq!(known.builtins, catalogue.len());
+    let pow = known.pow().expect("math.pow");
+    assert!(std::ptr::eq(pow, catalogue[catalogue_index("math.pow")]));
+    assert!(known.by_name.get().is_none(), "`pow` is a search");
+    for b in catalogue {
+        let found = known.builtin(b.name).expect(b.name);
+        assert!(
+            std::ptr::eq(found, catalogue[catalogue_index(b.name)]),
+            "{}",
+            b.name
+        );
+    }
+    assert!(known.builtin("math.nope").is_none());
+    assert!(known.builtin("").is_none());
+}
+
 #[test]
 fn an_unknown_prelude_name_is_refused_at_load() {
     for (name, ok) in [

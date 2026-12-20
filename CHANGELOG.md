@@ -185,6 +185,36 @@ project follows semantic versioning.
     suite run against this change: 4,189 rows, none different,
     125 scripts warmed, 125 loaded, 105 ran native steps.
 
+- **A start builds the standard library's names once, and walks the
+  environment for the allocator's options once where it walked it 67
+  times before `main`** (#306, items 4 and 6).
+  `cig run` of a one-line script whose module is cached executes
+  1.25 million instructions where it executed 1.43 million with
+  13 variables in the environment, and 1.39 million for 1.87 million
+  with a shell's 90; `cig --version` 0.62 million for 0.67 million, and
+  0.71 for 1.05 with 90. The same system calls, and four fewer page
+  faults on the VM.
+  - **The names.** To check the names a module loads, the VM's loader
+    built the whole prelude (13 modules, 106 built-ins) and hashed the
+    names, and then the interpreter built it again. The loader now reads
+    the names from the library's own tables and builds nothing; the
+    built-ins under their names, which only an effect in a burn asks
+    for, are hashed when one first asks. 132,000 instructions of a run on
+    the VM. Each module's map is also made at its full size:
+    30,000 instructions of a tree-walked run, which builds the prelude
+    for its check and for its run.
+  - **The allocator's options** (the static 64-bit Linux builds).
+    mimalloc looked for each of its 47 options by comparing the option's
+    name with every variable in the environment, and did so 84 times
+    over in a `cig --version`: 124,000 instructions with 13 variables,
+    4,900 more for each further one. 68 of those walks are made before
+    `main`, 67 of them while cig hands mimalloc its arena; cig now walks the
+    environment once before them, and where no variable begins
+    `MIMALLOC_`, in either case, mimalloc makes them over an empty
+    list. A further variable now costs a run 1,700 instructions where
+    it cost 5,600. Nothing changes in what a `MIMALLOC_*` variable
+    does, whenever it is set.
+
 - **A long chain of copies lowers, and the same way in every process**
   (#312). `copy-prop` turns a use of a `stick` that is a plain copy into
   a use of what it was copied from, and resolves chains of copies to

@@ -50,50 +50,81 @@ pub(crate) const fn b(
 pub(crate) fn module(
     name: &'static str,
     table: &'static [Builtin],
-    consts: &[(&'static str, Value)],
+    consts: &[(&'static str, f64)],
 ) -> Value {
-    let mut items: IndexMap<&'static str, Value> = IndexMap::new();
+    let mut items: IndexMap<&'static str, Value> =
+        IndexMap::with_capacity(table.len() + consts.len());
     for entry in table {
         // Table names are qualified (`fs.read_text`); the item key is the tail.
         let key = entry.name.rsplit('.').next().unwrap_or(entry.name);
         items.insert(key, Value::Builtin(Rc::new(*entry)));
     }
     for (k, v) in consts {
-        items.insert(k, v.clone());
+        items.insert(k, Value::Float(*v));
     }
     Value::Module(Rc::new(Module { name, items }))
 }
 
-/// Everything visible in every script.
-pub fn prelude() -> Vec<(&'static str, Value)> {
-    let mut out: Vec<(&'static str, Value)> = core::GLOBALS
-        .iter()
-        .map(|entry| (entry.name, Value::Builtin(Rc::new(*entry))))
-        .collect();
-    out.push(("fs", module("fs", fs::TABLE, &[])));
-    out.push(("path", module("path", path::TABLE, &[])));
-    out.push(("json", module("json", json::TABLE, &[])));
-    out.push(("text", module("text", text::TABLE, &[])));
-    out.push(("proc", module("proc", proc::TABLE, &[])));
-    out.push(("time", module("time", time::TABLE, &[])));
-    out.push(("hash", module("hash", hash::TABLE, &[])));
-    out.push(("cig", module("cig", cig::TABLE, &[])));
-    out.push(("pass", module("pass", pass::TABLE, &[])));
-    out.push((
+/// Every module of the prelude, in the order it declares them: `each` is
+/// called with the module's name, its functions and its constants. The
+/// prelude, its names and the builtin catalogue are all read from this one
+/// list, so they hold the same modules in the same order. It is a list in
+/// code and not a table of pointers: the binary is static-pie, and a table
+/// of pointers is settled again at every start (cig-script#306).
+#[inline(always)]
+fn each_module(mut each: impl FnMut(&'static str, &'static [Builtin], &[(&'static str, f64)])) {
+    each("fs", fs::TABLE, &[]);
+    each("path", path::TABLE, &[]);
+    each("json", json::TABLE, &[]);
+    each("text", text::TABLE, &[]);
+    each("proc", proc::TABLE, &[]);
+    each("time", time::TABLE, &[]);
+    each("hash", hash::TABLE, &[]);
+    each("cig", cig::TABLE, &[]);
+    each("pass", pass::TABLE, &[]);
+    each(
         "math",
-        module(
-            "math",
-            math::TABLE,
-            &[
-                ("pi", Value::Float(std::f64::consts::PI)),
-                ("e", Value::Float(std::f64::consts::E)),
-            ],
-        ),
-    ));
-    out.push(("env", module("env", env::TABLE, &[])));
-    out.push(("csv", module("csv", csv::TABLE, &[])));
-    out.push(("log", module("log", log::TABLE, &[])));
+        math::TABLE,
+        &[("pi", std::f64::consts::PI), ("e", std::f64::consts::E)],
+    );
+    each("env", env::TABLE, &[]);
+    each("csv", csv::TABLE, &[]);
+    each("log", log::TABLE, &[]);
+}
+
+/// How many modules [`each_module`] lists.
+const MODULES: usize = 13;
+
+/// Everything visible in every script: the global functions, then the
+/// modules. Each call builds the values anew (a module's map of items, a
+/// builtin's `Rc`), so a run makes one call, for its interpreter. A caller
+/// that wants only the names reads [`prelude_names`] or [`is_prelude_name`],
+/// which build no value.
+pub fn prelude() -> Vec<(&'static str, Value)> {
+    let mut out: Vec<(&'static str, Value)> = Vec::with_capacity(core::GLOBALS.len() + MODULES);
+    out.extend(
+        core::GLOBALS
+            .iter()
+            .map(|entry| (entry.name, Value::Builtin(Rc::new(*entry)))),
+    );
+    each_module(|name, table, consts| out.push((name, module(name, table, consts))));
     out
+}
+
+/// The names [`prelude`] declares, in its order, with no value built.
+pub fn prelude_names() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = Vec::with_capacity(core::GLOBALS.len() + MODULES);
+    names.extend(core::GLOBALS.iter().map(|entry| entry.name));
+    each_module(|name, _, _| names.push(name));
+    names
+}
+
+/// Is `name` one [`prelude`] declares? Some thirty names are compared:
+/// nothing is built, hashed or allocated.
+pub fn is_prelude_name(name: &str) -> bool {
+    let mut found = core::GLOBALS.iter().any(|entry| entry.name == name);
+    each_module(|module, _, _| found |= module == name);
+    found
 }
 
 /// The builtin catalogue a bytecode `callb` indexes (cig-compile#31): the
@@ -104,23 +135,9 @@ pub fn prelude() -> Vec<(&'static str, Value)> {
 pub fn builtin_catalogue() -> &'static [&'static Builtin] {
     static CATALOGUE: std::sync::OnceLock<Vec<&'static Builtin>> = std::sync::OnceLock::new();
     CATALOGUE.get_or_init(|| {
-        let tables: [&'static [Builtin]; 14] = [
-            core::GLOBALS,
-            fs::TABLE,
-            path::TABLE,
-            json::TABLE,
-            text::TABLE,
-            proc::TABLE,
-            time::TABLE,
-            hash::TABLE,
-            cig::TABLE,
-            pass::TABLE,
-            math::TABLE,
-            env::TABLE,
-            csv::TABLE,
-            log::TABLE,
-        ];
-        tables.iter().flat_map(|t| t.iter()).collect()
+        let mut all: Vec<&'static Builtin> = core::GLOBALS.iter().collect();
+        each_module(|_, table, _| all.extend(table));
+        all
     })
 }
 
@@ -267,6 +284,69 @@ mod tests {
         assert!(method(&Value::Int(1), "len").is_none());
         assert!(method_slot(&Value::Null, "len").is_none());
         assert!(method_at(&Value::str(""), 0).is_none());
+    }
+
+    /// What every script sees in its outermost scope: these names, in this
+    /// order. The interpreter builds their values, and the VM's loader and
+    /// `cig check` read the same names: all from one list.
+    #[test]
+    fn the_prelude_declares_these_names_in_this_order_and_its_names_are_read_without_building_it() {
+        let want = [
+            "len", "str", "repr", "int", "float", "bool", "type_of", "range", "keys", "values",
+            "entries", "assert", "exit", "stdin", "light", "fs", "path", "json", "text", "proc",
+            "time", "hash", "cig", "pass", "math", "env", "csv", "log",
+        ];
+        let built = prelude();
+        let names: Vec<&str> = built.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, want);
+        assert_eq!(prelude_names(), want);
+        assert_eq!(want.len(), core::GLOBALS.len() + MODULES);
+        // A global is its builtin and a module carries its own name; the
+        // builtins they hold, in order, are the catalogue a `callb` indexes.
+        let mut held: Vec<&str> = Vec::new();
+        for (name, value) in &built {
+            assert!(is_prelude_name(name), "{name}");
+            match value {
+                Value::Builtin(b) => {
+                    assert_eq!(b.name, *name);
+                    held.push(b.name);
+                }
+                Value::Module(m) => {
+                    assert_eq!(m.name, *name);
+                    for (key, item) in &m.items {
+                        if let Value::Builtin(b) = item {
+                            assert_eq!(b.name, format!("{name}.{key}"));
+                            held.push(b.name);
+                        }
+                    }
+                }
+                other => panic!("{name} is a {}", other.type_name()),
+            }
+        }
+        let catalogue: Vec<&str> = builtin_catalogue().iter().map(|b| b.name).collect();
+        assert_eq!(held, catalogue);
+        // A module's constants follow its functions: `math` alone has any.
+        let Some((_, Value::Module(math))) = built.iter().find(|(name, _)| *name == "math") else {
+            panic!("math is a module")
+        };
+        let tail: Vec<String> = math
+            .items
+            .iter()
+            .skip(math::TABLE.len())
+            .map(|(key, value)| format!("{key}={}", value.repr()))
+            .collect();
+        assert_eq!(
+            tail,
+            [
+                format!("pi={}", Value::Float(std::f64::consts::PI).repr()),
+                format!("e={}", Value::Float(std::f64::consts::E).repr()),
+            ]
+        );
+        // `args` is the interpreter's own, declared when a script is given
+        // its arguments; a module's item is not a name of the prelude.
+        for name in ["args", "", "Len", "lenn", "fs.read_text", "read_text", "pi"] {
+            assert!(!is_prelude_name(name), "{name:?}");
+        }
     }
 
     #[test]
