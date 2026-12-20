@@ -5,6 +5,23 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A warmed script with typed functions and no compiled loop runs its
+  bytecode at the plain machine's speed** (#315). A warmed script runs
+  on a compile of the VM of its own, and there was one, shaped like the
+  machine a compiled program with bodies runs on, which runs a loop's
+  other bytecode out of line. A script whose entry holds typed entries
+  and no body has no body for that machine to look for, and paid for
+  the looking. There are now two: the run starts on the one with bodies
+  when its entry holds a body, and on one shaped like the plain
+  machine, with the calls of a typed entry in it, when it holds none.
+  Counted a turn at a time: a bytecode loop that calls a function with
+  no typed entry is 3,269 instructions where it was 3,577 (what it was
+  before typed entries), and one that calls a typed function 2,301
+  where it was 2,537 (and 239 in native code on both). The machines a
+  compiled program runs on, and the one a warmed script with bodies
+  runs on, execute what they did, function for function; the binary is
+  61,880 bytes larger.
+
 - **`cig-native` gains the bytes of a profile** (#279, slice 3; decision
   0005's last box): `cig_native::profile`, what earlier runs of a module
   found warm and what their sites saw, in one canonical form. The reader
@@ -98,14 +115,10 @@ project follows semantic versioning.
     the row the run checked at its start. An entry replaced or swept
     while a script runs no longer serves the functions not yet entered:
     they run their bytecode.
-  - **Limits.** A script whose entry holds typed entries and no body
-    runs the rest of its bytecode on the warmed machine, which is
-    heavier for bytecode than the plain one it ran on before: a turn of
-    a loop that calls a function with no typed entry is 3,577
-    instructions where it was 3,269 (#315). A typed function called
-    from inside a builtin's callback runs its bytecode (a loop entered
-    from one runs natively, as before). `warm` lowers the script a
-    second time, in the compiler.
+  - **Limits.** A typed function called from inside a builtin's
+    callback runs its bytecode (a loop entered from one runs natively,
+    as before). `warm` lowers the script a second time, in the
+    compiler.
   - **Held by** the cache's and the loader's tests with an entry made
     by hand for both machines (one that returns, one that leaves at a
     site); tests that run a child `cig` under `strace` and under a

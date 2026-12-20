@@ -2092,6 +2092,48 @@ fn a_script_with_entries_and_no_body_runs_its_entry_and_holds_no_body() {
     );
 }
 
+/// Calls `same` with an int at every turn of a loop of the top level,
+/// whose frame holds a captured variable, then `one`, then `same` from
+/// inside `map`, and catches an error of its own.
+const TYPED_LOOP: &str = typed_functions!(
+    "roll total = 0\nstick grab = pack() => total\nfor i in 0..5 {\n  total += same(i)\n}\nexhale total, grab()\nexhale one(5)\nexhale [1, 2].map(pack(x) => same(x))\ntry {\n  cough \"no\"\n} ashtray e {\n  exhale e.message, e.line\n}\n"
+);
+
+/// A script whose entry holds typed entries and no body runs the rest
+/// of its bytecode as the run with no entry does: a loop, a function
+/// with no typed entry, a builtin's callback and a caught error. With
+/// an entry that is right for its function everything the run leaves
+/// is what the run with no entry leaves. With one that adds 1 the
+/// loop's five calls each answer one more, and nothing else does: the
+/// function called back from `map` runs its bytecode.
+#[test]
+fn a_script_with_entries_and_no_body_runs_its_other_bytecode_as_with_no_entry() {
+    if skipped() {
+        return;
+    }
+    let ran = ["attached=0 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=yes"];
+    let plain = Sandbox::with(TYPED_LOOP);
+    plain.keep();
+    let want = plain.seen(&["run", "s.cig"], &[]);
+    assert_eq!(want.code, Some(0), "{}", want.stderr);
+    assert_eq!(want.stdout, "before\n10 10\n10\n[1, 2]\nno 21\n");
+
+    let right = Sandbox::typed(TYPED_LOOP, SAME, 0, &[]);
+    let got = right.seen(&["run", "s.cig"], &[]);
+    assert_eq!(got, want, "the run with a typed entry and no body");
+    assert_eq!(right.take_lines(), ran, "the unit was loaded for a call");
+
+    let warm = Sandbox::typed(TYPED_LOOP, SAME, 1, &[]);
+    let out = warm.cig(&["run", "s.cig"]);
+    assert_eq!(
+        text(&out.stdout),
+        "before\n15 15\n10\n[1, 2]\nno 21\n",
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(warm.take_lines(), ran, "the entry ran");
+}
+
 /// A run that calls no typed function reads no unit: the entry is read
 /// twice, for its head, no memory file is made, and the line says
 /// `unit=no`. The same holds for a run that calls the function with an

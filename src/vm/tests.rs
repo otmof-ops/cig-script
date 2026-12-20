@@ -268,6 +268,48 @@ fn entered() -> u64 {
     super::native::ENTERED.with(std::cell::Cell::get)
 }
 
+/// The machine this thread's last run started on as its own.
+fn ran_on() -> Option<Ran> {
+    super::OWN_MACHINE.with(std::cell::Cell::get)
+}
+
+/// A program that was offered no entry of the native cache starts its
+/// run on the machine it always did: the plain one with no body, the
+/// one with bodies with a body for some function. A run that records
+/// from its first instruction is on the machine with bodies whatever
+/// its program has. What a run says of its machine is its own: a run
+/// that ends before it has one says none.
+#[test]
+fn a_run_starts_on_the_machine_its_program_asks_for() {
+    let m = for_module(1);
+    let args = || vec![Value::Int(0), Value::Int(4)];
+    let (out, r) = vm_run_bare(&program(&m), args());
+    r.expect("ran");
+    assert_eq!(out, "0\n1\n2\n3\n");
+    assert_eq!(ran_on(), Some(Ran::Plain), "a program with no body");
+
+    let (out, r) = vm_run_bare(&program_with_test_bodies(&m), args());
+    r.expect("ran");
+    assert_eq!(out, "0\n1\n2\n3\n");
+    assert_eq!(ran_on(), Some(Ran::Bodied), "a program with bodies");
+
+    // The next run of a program with none is on the plain one again:
+    // what was said is the last run's.
+    vm_run_bare(&program(&m), args()).1.expect("ran");
+    assert_eq!(ran_on(), Some(Ran::Plain), "said anew by every run");
+
+    let (out, r) = recorded(TestPlan::WHOLE, || vm_run_bare(&program(&m), args()));
+    r.expect("ran");
+    assert_eq!(out, "0\n1\n2\n3\n");
+    assert_eq!(ran_on(), Some(Ran::Bodied), "a run that records");
+
+    // A run that ends before it has a machine says none, and leaves no
+    // other run's: the function takes two arguments.
+    let (_, r) = vm_run_bare(&program(&m), Vec::new());
+    assert!(r.is_err(), "a run with too few arguments");
+    assert_eq!(ran_on(), None, "a run that never had a machine");
+}
+
 #[test]
 fn a_driven_run_enters_a_body_at_every_instruction_it_goes_on_from() {
     // A counted loop of four turns that prints its number: three

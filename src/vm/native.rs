@@ -347,11 +347,11 @@ pub struct Native {
     patient: bool,
     /// For an entry of the native cache that holds typed entries: their
     /// rows (`rows`, `of`), in a `Native` of their own that has no code,
-    /// no site and no body. They are kept out of this one so that no
-    /// machine but the entry's ([`Native::typed`]) finds a row it has no
-    /// code to run: here `rows` is empty and [`Native::entry`] answers
-    /// `None`. `None` for a compiled program, in the rows' own `Native`
-    /// and in the unit's.
+    /// no site and no body. They are kept out of this one so that none
+    /// but the two machines of an entry ([`Native::typed`]) finds a row
+    /// it has no code to run: here `rows` is empty and [`Native::entry`]
+    /// answers `None`. `None` for a compiled program, in the rows' own
+    /// `Native` and in the unit's.
     typed: Option<Box<Native>>,
     /// In the rows' own `Native` ([`Native::typed`]): the entries' unit,
     /// its code and the entry's sites, held as a compiled program's are
@@ -653,7 +653,7 @@ impl Native {
 
     /// Enter `body`, a body of an entry of the native cache, at resume
     /// index `at`: in the body's own code, where it is alone, at index 0
-    /// ([`Native::own`]). The machine of an entry calls this where the
+    /// ([`Native::own`]). The machine of an entry with bodies calls this where the
     /// others call [`Native::enter_body`]: the lookup is in line here,
     /// with no other way beside it, where `enter_body` reaches the same
     /// code through a call ([`Native::enter_own`]) so that the arm a
@@ -851,7 +851,7 @@ impl Native {
     /// The typed entries of an entry of the native cache: their rows,
     /// with no code yet ([`Native::late_unit`]). `None` for a compiled
     /// program, whose rows are its own, and for an entry that holds no
-    /// typed entry. Only the machine of an entry asks.
+    /// typed entry. Only the two machines of an entry ask.
     #[inline(always)]
     pub(super) fn typed(&self) -> Option<&Native> {
         self.typed.as_deref()
@@ -906,7 +906,7 @@ impl Native {
     }
 
     /// [`Native::run`] in the entries' unit, for the rows of an entry of
-    /// the native cache: the machine of an entry calls this where the
+    /// the native cache: a machine of an entry calls this where the
     /// others call `run`, after [`Native::late_unit`] gave the unit for
     /// the same call. Without a unit it is an internal error, and runs
     /// nothing.
