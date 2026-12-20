@@ -82,6 +82,32 @@ project follows semantic versioning.
   instructions), `closures` 0.10% heavier (298,363) and `strbuild` 0.15%
   heavier (17,845), and neither of those two writes a two-word key.
 
+- **Two tests say what they mean on any runner** (#339, #329; internal,
+  tests only: nothing a user sees changes).
+  - **The doctor's golden text no longer depends on the runner's
+    speed.** A diagnosis has a budget of 80 ms, and once it is spent the
+    later causes are not probed. On a loaded runner the first probe of
+    `e508-missing-parent.cig` took all of it, the third cause was never
+    probed, and `corpus_diagnoses_match_golden_output` got "no known
+    cause matched" where the golden file holds the verdict. The tests
+    now set the budget themselves, through
+    `CIG_INTERNAL_DOCTOR_BUDGET_MS`: a whole number of milliseconds that
+    stands in for the 80, read once. A value that is no whole number
+    changes nothing, and 0 is a budget the first probe spends whatever
+    the clock says. The corpus's environment gives a diagnosis ten
+    minutes, so a golden file holds what every probe finds; without the
+    setting the budget is the 80 ms it was. Two new tests run that
+    script with a budget of nothing (the first cause's evidence, the
+    others "not run", no verdict) and with one no runner spends (the
+    golden text). With a probe slowed by 100 ms the corpus test fails
+    with that runner's text where the setting is not read, and passes
+    where it is. The doctor's unit tests get a budget of their own too.
+  - **`a_hop_cannot_use_io_uring` no longer fails as root.** Both of
+    its scripts ask for `contain`, which is refused as root (`E777`)
+    even where a box can be made. After that refusal the test asserted
+    that no box can be made here, where it meant that `contain` cannot
+    be had here. It asserts that now, as the other `contain` tests do.
+
 - **Warmed from a profile, measured** (#279, slice 3). Decision 0008's
   third and fourth boxes are ticked. Over the 25 compute programs
   (instructions, the least of 33 runs a case), a warmed run executes
