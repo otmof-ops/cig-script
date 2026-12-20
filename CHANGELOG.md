@@ -115,6 +115,26 @@ project follows semantic versioning.
     192 scripts warmed, 190 loaded, 75 ran native steps in
     a loop, 143 ran a typed entry.
 
+- **The release's armv7 asset compiles again** (#319). It did not on main:
+  cig holds the layout native code is compiled against with
+  compile-time assertions (the context is 80 bytes, the helper table
+  72, a register 24), and they failed wherever a pointer is four bytes,
+  which is every 32-bit target. The next release would have come out
+  without `cig-*-linux-arm`. No release has.
+  - The assertions are now made on every target with 64-bit pointers,
+    and are the same there. Native code is made for no other, and none
+    is mapped on a 32-bit one (the loader is for Linux on x86-64 and
+    aarch64, with 64-bit pointers: the variants of those two with
+    32-bit pointers are refused where the loader is built), so a 32-bit
+    cig has no use for the layout. The tag's release run is the full
+    build of the asset.
+  - **Pull requests now check the release targets that no CI job
+    builds:** `cargo check` of the whole binary for
+    `armv7-unknown-linux-musleabihf` and `aarch64-unknown-linux-musl`,
+    a step of one Ubuntu job. The break went unseen from 2026-11-24
+    until a dry run of the release on 2026-12-19, because only the
+    release built a 32-bit target.
+
 - **A warmed script loads a function's native code when that function
   is first entered** (#279). Until now a run that found an entry read,
   checked, sealed and mapped all of it at its first frame. A run now

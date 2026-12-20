@@ -12,7 +12,8 @@ use crate::loader::Helpers;
 ///
 /// The layout is part of the interface ([`INTERFACE`](crate::INTERFACE)):
 /// native code reads and writes these fields by their offsets, which are
-/// asserted below.
+/// asserted below on every target with 64-bit pointers. Native code is
+/// made for no other ([`Arch`](crate::Arch)).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Context {
@@ -88,7 +89,15 @@ impl Context {
     }
 }
 
-// The layout native code is compiled against.
+// The layout native code is compiled against. It is held on every target
+// with 64-bit pointers, not only where the loader maps code: a code
+// generator reads these offsets from its own build of this crate, on
+// whatever machine it runs. With narrower pointers the three pointers
+// take four bytes each and the fields after `frame` lie elsewhere;
+// nothing is compiled against that layout and nothing is mapped there,
+// so nothing is asserted of it, and offsets for native code are not to
+// be read from such a build.
+#[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(core::mem::size_of::<Context>() == 80);
     assert!(core::mem::align_of::<Context>() == 8);

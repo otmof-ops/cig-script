@@ -78,10 +78,13 @@
 //!
 //! ## Targets
 //!
-//! The loader is built for Linux on x86-64 and aarch64. On every other
-//! target the crate compiles, the formats and the context are whole,
-//! and [`Mapped::map`] and [`loader::sealed`] return
-//! [`MapError::Unsupported`].
+//! The loader is built for Linux on x86-64 and aarch64, with 64-bit
+//! pointers. On every other target the crate compiles, the formats are
+//! whole, and [`Mapped::map`] and [`loader::sealed`] return
+//! [`MapError::Unsupported`]. The context's and the helpers' layout is
+//! held to the one native code is compiled against only where pointers
+//! are 64 bits: a 32-bit target compiles the types and never hands them
+//! to native code.
 
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
