@@ -21,6 +21,13 @@
 //! `entries` it is `cig_native::fixture::entry_section`: typed entries
 //! that return their one argument, in a unit before those bodies. No test
 //! here runs a script whose entry in the tin holds a typed entry.
+//!
+//! The tests of `--profile` record a real profile (`cig __feedback
+//! --profile`, in a sandbox of its own) and give the stand-in the
+//! compiler's side of the hand-over: it takes the count from `--profile
+//! <N>`, cuts standard input N bytes before its end, keeps the two parts,
+//! and refuses with status 3 when the last N bytes are not the profile
+//! the test recorded.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -122,6 +129,15 @@ fn the_command_tree_holds_cherry() {
     for word in ["<FILE>", "--verbose", "The script to warm"] {
         assert!(help.contains(word), "{word} is not in:\n{help}");
     }
+    // The option that names a profile, by the name of its value, which
+    // is not the script's `<FILE>`: the line that lists it.
+    assert!(
+        help.lines().any(|l| {
+            l.trim_start().starts_with("--profile <PROFILE> ")
+                && l.contains("Hand the compiler a profile of the script")
+        }),
+        "`cig cherry warm --help` lists --profile:\n{help}"
+    );
     // With no command, and with no script: a usage error, as everywhere.
     for args in [&["cherry"][..], &["cherry", "warm"][..]] {
         let out = sb.cig(args);
@@ -1617,5 +1633,619 @@ mod with_a_stand_in {
         let (entry, tables) = kept(&sb);
         assert!(has_a_unit(&entry));
         assert_eq!(tables.sites.len(), places.len());
+    }
+
+    // ----- `--profile`: a profile the user names --------------------------
+
+    /// What `cig __feedback --profile` writes for a run of `source`: the
+    /// profile of its module, in its canonical bytes. Recorded in a
+    /// sandbox of its own, so the one a test warms in holds no run.
+    fn recorded(source: &str) -> Vec<u8> {
+        let sb = Sandbox::new();
+        sb.write("s.cig", source);
+        let out = sb.cig(&["__feedback", "--profile", "s.cigprof", "s.cig"]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let bytes = fs::read(sb.path().join("s.cigprof")).expect("the profile");
+        let profile = cig_native::profile::Profile::from_bytes(&bytes).expect("a profile");
+        assert_eq!(
+            profile.module,
+            module_of(source).1,
+            "of the script's module"
+        );
+        assert!(!profile.functions.is_empty(), "the run recorded something");
+        bytes
+    }
+
+    /// The shell of a compiler that takes a profile as `cig-cherry` does:
+    /// it keeps standard input whole in `<name>.in`, and where its command
+    /// line holds `--profile <N>` keeps the last N bytes in
+    /// `<name>.profile` and what is before them in `<name>.before`.
+    /// Without the option all of it is `<name>.before` and there is no
+    /// `<name>.profile`. The last N bytes have to be the file
+    /// `expected.cigprof` the test wrote, or it refuses as the compiler
+    /// refuses a profile (status 3). Then it prints `section` and reports
+    /// one line, `<name> report`.
+    fn framed(sb: &Sandbox, name: &str, section: &[u8]) -> String {
+        let at = |end: &str| {
+            sb.path()
+                .join(format!("{name}.{end}"))
+                .display()
+                .to_string()
+        };
+        let file = at("bin");
+        fs::write(&file, section).expect("writes");
+        format!(
+            "n=\nprev=\nfor a in \"$@\"; do\n  if [ \"$prev\" = --profile ]; then n=$a; fi\n  prev=$a\ndone\n\
+             cat > '{all}'\nrm -f '{profile}'\n\
+             if [ -n \"$n\" ]; then\n  size=$(wc -c < '{all}')\n  head -c $((size - n)) '{all}' > '{before}'\n  tail -c \"$n\" '{all}' > '{profile}'\n\
+             \x20 cmp -s '{profile}' '{expected}' || {{ echo \"the last $n bytes of standard input are not the profile\" >&2; exit 3; }}\n\
+             else\n  cp '{all}' '{before}'\nfi\n\
+             cat '{file}'\necho '{name} report' >&2",
+            all = at("in"),
+            before = at("before"),
+            profile = at("profile"),
+            expected = sb.path().join("expected.cigprof").display(),
+        )
+    }
+
+    /// What [`framed`]'s compiler took for `name`: what came before the
+    /// profile, and the profile, when it was handed one.
+    fn taken(sb: &Sandbox, name: &str) -> (Vec<u8>, Option<Vec<u8>>) {
+        let at = |end: &str| sb.path().join(format!("{name}.{end}"));
+        (
+            fs::read(at("before")).expect("it was handed something"),
+            fs::read(at("profile")).ok(),
+        )
+    }
+
+    /// [`asked`], with a profile of `len` bytes handed over.
+    fn asked_with(command: &str, len: usize) -> String {
+        format!("{} --profile {len}", asked(command))
+    }
+
+    /// The bytes of the one entry in the tin.
+    fn kept_bytes(sb: &Sandbox) -> Vec<u8> {
+        let files = entries(sb);
+        assert_eq!(files.len(), 1, "one entry a module: {files:?}");
+        fs::read(&files[0]).expect("the entry")
+    }
+
+    /// `cig cherry warm --profile`: the profile goes to the compiler
+    /// after the module, with its count on the command line; the entry's
+    /// header names the hash of those bytes; and a run of the warmed
+    /// script loads the entry and gives what the run with no entry gives.
+    #[test]
+    fn warm_with_a_profile_hands_it_over_and_the_entry_names_its_hash() {
+        let sb = Sandbox::new();
+        sb.write("s.cig", SCRIPT);
+        let (module, hash) = module_of(SCRIPT);
+        let profile = recorded(SCRIPT);
+        fs::write(sb.path().join("s.cigprof"), &profile).expect("writes");
+        fs::write(sb.path().join("expected.cigprof"), &profile).expect("writes");
+        let section = stopping(SCRIPT);
+        let code_len = cig_native::Tables::parse(&section)
+            .expect("parses")
+            .code_len;
+        // A compiler with no `entries`: it answers that with status 2,
+        // and is asked for the bodies with the same profile.
+        stand_in(&sb, &print(&ours()), &framed(&sb, "bodies", &section));
+        let out = sb.cig(&["cherry", "warm", "--profile", "s.cigprof", "s.cig"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(
+            text(&out.stdout),
+            format!("warmed s.cig: 2 functions, {code_len} bytes of native code\n")
+        );
+        assert_eq!(text(&out.stderr), "", "the report is for --verbose");
+        assert_eq!(
+            started(&sb),
+            [
+                "--versions".to_string(),
+                asked_with("entries", profile.len()),
+                asked_with("bodies", profile.len()),
+            ]
+        );
+        // What it was handed: the kept module, as before, and then the
+        // profile's file, byte for byte.
+        let (before, last) = taken(&sb, "bodies");
+        assert_eq!(before, module, "the module, and nothing of the profile");
+        assert_eq!(last.as_deref(), Some(&profile[..]), "the profile");
+        // The entry says which profile: the BLAKE3 of the bytes handed
+        // over. The rest of it is what the compiler gave.
+        let (entry, _) = kept(&sb);
+        assert_eq!(entry.header.profile, *blake3::hash(&profile).as_bytes());
+        assert_ne!(entry.header.profile, cig_native::cache::NO_PROFILE);
+        assert_eq!(entry.header.module, hash);
+        assert_eq!(entry.section, section);
+        // Nothing of the script ran to get there.
+        assert_eq!(runs(&sb), Vec::<PathBuf>::new());
+        // A run of the warmed script loads the entry, and gives what the
+        // run with no entry gives: the same script in a tin that was
+        // never warmed, from its kept module, and on the tree-walker.
+        let stats = sb.path().join("native-stats");
+        let stats_var = [("CIG_INTERNAL_NATIVE_STATS", stats.to_str().expect("utf-8"))];
+        let warmed = sb.cig_with(&["run", "s.cig"], &stats_var);
+        let cold = Sandbox::new();
+        cold.write("s.cig", SCRIPT);
+        let lowered = cold.cig(&["__lower", "s.cig"]);
+        assert!(lowered.status.success(), "{}", text(&lowered.stderr));
+        let cold_stats = cold.path().join("native-stats");
+        let cold_run = cold.cig_with(
+            &["run", "s.cig"],
+            &[(
+                "CIG_INTERNAL_NATIVE_STATS",
+                cold_stats.to_str().expect("utf-8"),
+            )],
+        );
+        let tree = sb.cig(&["run", "--engine", "tree", "s.cig"]);
+        assert_eq!(warmed.status.code(), Some(0), "{}", text(&warmed.stderr));
+        assert_eq!(text(&warmed.stdout), "45\n");
+        for (what, other) in [("cold", &cold_run), ("the tree-walker", &tree)] {
+            assert_eq!(warmed.status.code(), other.status.code(), "{what}");
+            assert_eq!(text(&warmed.stdout), text(&other.stdout), "{what}");
+            assert_eq!(text(&warmed.stderr), text(&other.stderr), "{what}");
+        }
+        let line = fs::read_to_string(&stats).expect("the warmed run found its entry");
+        assert!(
+            line.starts_with("attached=2 loaded=yes "),
+            "the run did not load the entry: {line}"
+        );
+        assert!(!cold_stats.exists(), "the cold run found an entry");
+        // With --verbose the report is the compiler's, as without a
+        // profile, and the entry is the same entry again.
+        let first = kept_bytes(&sb);
+        let again = sb.cig(&[
+            "cherry",
+            "warm",
+            "--verbose",
+            "--profile",
+            "s.cigprof",
+            "s.cig",
+        ]);
+        assert_eq!(again.status.code(), Some(0), "{}", text(&again.stderr));
+        assert_eq!(text(&again.stdout), text(&out.stdout));
+        assert_eq!(
+            text(&again.stderr),
+            "this cig-cherry has no typed entries: kept its loops alone\nbodies report\n"
+        );
+        assert_eq!(kept_bytes(&sb), first, "one profile, one entry");
+    }
+
+    /// A compiler with `entries` is handed the profile after the script's
+    /// text, and is not asked for the bodies. One that does not take the
+    /// text with that profile (status 3) is asked for the bodies, with
+    /// the profile after the module.
+    #[test]
+    fn warm_hands_the_profile_to_entries_after_the_text() {
+        let sb = Sandbox::new();
+        sb.write("s.cig", TYPED);
+        let (module, hash) = module_of(TYPED);
+        let profile = recorded(TYPED);
+        fs::write(sb.path().join("s.cigprof"), &profile).expect("writes");
+        fs::write(sb.path().join("expected.cigprof"), &profile).expect("writes");
+        let section = entry_section(hash, &[1], &[2]);
+        stand_in_with(
+            &sb,
+            &print(&ours()),
+            &framed(&sb, "entries", &section),
+            &framed(&sb, "bodies", &stopping(TYPED)),
+        );
+        let out = sb.cig(&["cherry", "warm", "--profile", "s.cigprof", "s.cig"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stderr), "");
+        assert_eq!(
+            started(&sb),
+            [
+                "--versions".to_string(),
+                asked_with("entries", profile.len())
+            ]
+        );
+        let (before, last) = taken(&sb, "entries");
+        assert_eq!(before, TYPED.as_bytes(), "the script's text, as it is");
+        assert_eq!(last.as_deref(), Some(&profile[..]), "the profile");
+        let (entry, tables) = kept(&sb);
+        assert!(has_a_unit(&entry), "the typed entries were kept");
+        assert_eq!(entry.header.profile, *blake3::hash(&profile).as_bytes());
+        assert_eq!(entry.section, section);
+        assert_eq!((tables.entries.len(), tables.bodies.len()), (1, 1));
+
+        // The same compiler, refusing the text with the profile: the
+        // bodies, with the profile after the module, and the entry still
+        // names the profile.
+        let _ = fs::remove_file(sb.path().join("started"));
+        stand_in_with(
+            &sb,
+            &print(&ours()),
+            "cat > /dev/null\necho 'the profile is of another module: it names aa, and the module the script lowers to is bb' >&2\nexit 3",
+            &framed(&sb, "bodies", &stopping(TYPED)),
+        );
+        let out = sb.cig(&[
+            "cherry",
+            "warm",
+            "--verbose",
+            "--profile",
+            "s.cigprof",
+            "s.cig",
+        ]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(
+            text(&out.stderr),
+            "the profile is of another module: it names aa, and the module the script lowers to is bb\nbodies report\n"
+        );
+        assert_eq!(
+            started(&sb),
+            [
+                "--versions".to_string(),
+                asked_with("entries", profile.len()),
+                asked_with("bodies", profile.len()),
+            ]
+        );
+        let (before, last) = taken(&sb, "bodies");
+        assert_eq!(before, module, "the kept module");
+        assert_eq!(last.as_deref(), Some(&profile[..]), "the profile");
+        let (entry, _) = kept(&sb);
+        assert!(!has_a_unit(&entry), "bodies alone");
+        assert_eq!(entry.header.profile, *blake3::hash(&profile).as_bytes());
+    }
+
+    /// With no `--profile`, `warm` asks what it asked before there was
+    /// one and hands over what it handed over, and the entry's header
+    /// says it was built from no profile: 32 zeros. The section is the
+    /// one the compiler gave, and the entry differs from the same
+    /// script's entry from a profile in the header's field and MAC alone.
+    #[test]
+    fn warm_without_a_profile_asks_as_before_and_the_entry_says_none() {
+        let sb = Sandbox::new();
+        sb.write("s.cig", SCRIPT);
+        let (module, hash) = module_of(SCRIPT);
+        let section = stopping(SCRIPT);
+        stand_in(&sb, &print(&ours()), &framed(&sb, "bodies", &section));
+        let out = sb.cig(&["cherry", "warm", "s.cig"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        // The command lines of before, with nothing after `--report`.
+        assert_eq!(
+            started(&sb),
+            [
+                "--versions".to_string(),
+                format!("entries --arch {} --report", machine()),
+                format!("bodies --arch {} --report", machine()),
+            ]
+        );
+        // Standard input is the module and nothing else.
+        assert_eq!(
+            fs::read(sb.path().join("bodies.in")).expect("it was handed something"),
+            module
+        );
+        assert_eq!(taken(&sb, "bodies"), (module.clone(), None));
+        let none = kept_bytes(&sb);
+        let (entry, _) = cig_native::cache::Entry::parse(&none).expect("an entry");
+        assert_eq!(entry.header.profile, cig_native::cache::NO_PROFILE);
+        assert_eq!(entry.header.profile, [0u8; 32]);
+        assert_eq!(entry.header.module, hash);
+        assert_eq!(
+            entry.section, section,
+            "the section as the compiler gave it"
+        );
+        assert_eq!(
+            none[8..12],
+            cig_native::cache::FORMAT.to_le_bytes(),
+            "this cig's format"
+        );
+
+        // The same script warmed from a profile, by the same compiler
+        // giving the same section: the same entry but for the 32 bytes
+        // that say which profile, and the header's MAC, which covers them.
+        let profile = recorded(SCRIPT);
+        fs::write(sb.path().join("s.cigprof"), &profile).expect("writes");
+        fs::write(sb.path().join("expected.cigprof"), &profile).expect("writes");
+        let out = sb.cig(&["cherry", "warm", "--profile", "s.cigprof", "s.cig"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let with = kept_bytes(&sb);
+        assert_eq!(with.len(), none.len());
+        let head = cig_native::cache::HEAD_LEN;
+        let field = head - cig_native::cache::PROFILE_LEN;
+        let differ: Vec<usize> = (0..with.len())
+            .filter(|at| with[*at] != none[*at])
+            .collect();
+        assert!(
+            differ
+                .iter()
+                .all(|at| (field..cig_native::cache::HEADER_LEN).contains(at)),
+            "{differ:?}"
+        );
+        assert!(differ.iter().any(|at| *at < head), "the field");
+        assert!(differ.iter().any(|at| *at >= head), "the header's MAC");
+        // And warmed again with none, it is the first entry again, byte
+        // for byte: an entry holds nothing of the profile it replaced.
+        let out = sb.cig(&["cherry", "warm", "s.cig"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(kept_bytes(&sb), none);
+    }
+
+    /// A refusal of the profile: a usage error with the file's name and
+    /// the reason, nothing on standard output, and no compiler started.
+    fn assert_profile_refused(sb: &Sandbox, out: &Output, phrase: &str, what: &str) {
+        let err = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(3), "{what}: {err}");
+        assert!(err.contains("error[E800 usage]: "), "{what}: {err}");
+        assert!(err.contains(phrase), "{what}: `{phrase}` is not in:\n{err}");
+        assert!(
+            err.contains("  = explain: cig explain E800"),
+            "{what}: {err}"
+        );
+        assert!(err.len() < 2000, "{what}: {} bytes of message", err.len());
+        assert_eq!(text(&out.stdout), "", "{what}");
+        assert_eq!(started(sb), Vec::<String>::new(), "{what}: the compiler");
+    }
+
+    /// A profile of another module, a file that is no profile, one cut
+    /// short, a missing file, a folder and a file past the bound each stop
+    /// `warm` before any compiler is started, with nothing kept: the
+    /// native cache holds no entry after, and an entry from an earlier
+    /// `warm` is, byte for byte, what it was.
+    #[test]
+    fn warm_stops_on_a_profile_that_is_not_the_scripts_and_keeps_nothing() {
+        let sb = Sandbox::new();
+        sb.write("s.cig", SCRIPT);
+        let (_, hash) = module_of(SCRIPT);
+        let section = stopping(SCRIPT);
+        let own = recorded(SCRIPT);
+        // A real profile, of another script's module.
+        let other = recorded(BURNING);
+        let other_module = cig_native::profile::Profile::from_bytes(&other)
+            .expect("a profile")
+            .module;
+        assert_ne!(other_module, hash);
+        fs::write(sb.path().join("other.cigprof"), &other).expect("writes");
+        fs::write(sb.path().join("text.cigprof"), "not a profile\n").expect("writes");
+        fs::write(sb.path().join("empty.cigprof"), "").expect("writes");
+        fs::write(sb.path().join("cut.cigprof"), &own[..own.len() - 1]).expect("writes");
+        let mut longer = own.clone();
+        longer.push(0);
+        fs::write(sb.path().join("longer.cigprof"), &longer).expect("writes");
+        fs::create_dir(sb.path().join("folder.cigprof")).expect("a folder");
+        // One byte past the most `warm` reads of a profile, none of them
+        // on the disk.
+        let most = 64 * 1024 * 1024;
+        fs::File::create(sb.path().join("large.cigprof"))
+            .and_then(|f| f.set_len(most + 1))
+            .expect("a sparse file");
+        let another = format!(
+            "other.cigprof is a profile of another module: it names {}, and the module of s.cig is {}",
+            hex(&other_module),
+            hex(&hash)
+        );
+        let cases: [(&str, &str, &str); 7] = [
+            ("another module's", "other.cigprof", &another),
+            (
+                "no profile",
+                "text.cigprof",
+                "text.cigprof is not a profile: it does not start as a profile does, at byte 0",
+            ),
+            ("empty", "empty.cigprof", "empty.cigprof is not a profile: "),
+            ("cut short", "cut.cigprof", "cut.cigprof is not a profile: "),
+            (
+                "a byte too long",
+                "longer.cigprof",
+                "longer.cigprof is not a profile: ",
+            ),
+            (
+                "missing",
+                "nope.cigprof",
+                "cannot read the profile nope.cigprof: No such file or directory",
+            ),
+            (
+                "past the bound",
+                "large.cigprof",
+                "cannot read the profile large.cigprof: it is larger than 64 MiB",
+            ),
+        ];
+        stand_in(&sb, &print(&ours()), &answer(&sb, &section));
+        // In a tin with nothing in it: nothing is kept.
+        for (what, file, phrase) in &cases {
+            let out = sb.cig(&["cherry", "warm", "--profile", file, "s.cig"]);
+            assert_profile_refused(&sb, &out, phrase, what);
+            assert_eq!(entries(&sb), Vec::<PathBuf>::new(), "{what}");
+        }
+        let folder = sb.cig(&["cherry", "warm", "--profile", "folder.cigprof", "s.cig"]);
+        assert_profile_refused(
+            &sb,
+            &folder,
+            "cannot read the profile folder.cigprof: ",
+            "a folder",
+        );
+        // A FIFO with no writer, and a device: each is refused at once as
+        // no regular file, before a byte is read. A cig that waited in
+        // `open` would hold this test, so a writer comes after ten seconds
+        // to let it go on; the refusal it then gives is not this one.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            use std::sync::atomic::{AtomicBool, Ordering};
+            use std::sync::Arc;
+            let fifo = sb.path().join("fifo.cigprof");
+            let made = Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .expect("mkfifo runs");
+            assert!(made.success(), "mkfifo");
+            let done = Arc::new(AtomicBool::new(false));
+            let watch = {
+                let (done, fifo) = (Arc::clone(&done), fifo.clone());
+                std::thread::spawn(move || {
+                    let started = std::time::Instant::now();
+                    while !done.load(Ordering::SeqCst) {
+                        if started.elapsed() > std::time::Duration::from_secs(10) {
+                            let _ = fs::OpenOptions::new()
+                                .write(true)
+                                .custom_flags(libc::O_NONBLOCK)
+                                .open(&fifo);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                })
+            };
+            let out = sb.cig(&["cherry", "warm", "--profile", "fifo.cigprof", "s.cig"]);
+            done.store(true, Ordering::SeqCst);
+            watch.join().expect("the watch ends");
+            assert_profile_refused(
+                &sb,
+                &out,
+                "cannot read the profile fifo.cigprof: it is not a regular file",
+                "a FIFO with no writer",
+            );
+            let device = sb.cig(&["cherry", "warm", "--profile", "/dev/zero", "s.cig"]);
+            assert_profile_refused(
+                &sb,
+                &device,
+                "cannot read the profile /dev/zero: it is not a regular file",
+                "a device",
+            );
+        }
+        // A file that could not be read, or is no profile, stops `warm`
+        // before the script's module is kept: the tin is not so much as
+        // made. (A profile of another module is known only once the
+        // module is.)
+        let fresh = Sandbox::new();
+        fresh.write("s.cig", SCRIPT);
+        fs::write(fresh.path().join("text.cigprof"), "not a profile\n").expect("writes");
+        for file in ["text.cigprof", "nope.cigprof"] {
+            let out = fresh.cig(&["cherry", "warm", "--profile", file, "s.cig"]);
+            assert_eq!(out.status.code(), Some(3), "{file}");
+            assert!(
+                !fresh.home().join("tin").exists(),
+                "{file}: the tin was made"
+            );
+        }
+        // In a tin that holds an entry from an earlier `warm`: it stays,
+        // as it was, and a run still loads it.
+        let out = sb.cig(&["cherry", "warm", "s.cig"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let earlier = kept_bytes(&sb);
+        let _ = fs::remove_file(sb.path().join("started"));
+        for (what, file, phrase) in &cases {
+            let out = sb.cig(&["cherry", "warm", "--profile", file, "s.cig"]);
+            assert_profile_refused(&sb, &out, phrase, what);
+            assert_eq!(kept_bytes(&sb), earlier, "{what}: the earlier entry");
+        }
+        // The script's own profile is taken by the same command.
+        fs::write(sb.path().join("s.cigprof"), &own).expect("writes");
+        let out = sb.cig(&["cherry", "warm", "--profile", "s.cigprof", "s.cig"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let (entry, _) = kept(&sb);
+        assert_eq!(entry.header.profile, *blake3::hash(&own).as_bytes());
+        // A script that does not check is said first, as without a
+        // profile: its errors, and nothing about the file.
+        sb.write("bad.cig", "exhale nope\n");
+        let out = sb.cig(&["cherry", "warm", "--profile", "nope.cigprof", "bad.cig"]);
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+        assert!(!text(&out.stderr).contains("nope.cigprof"));
+    }
+
+    /// Lowercase hex, as a message writes a hash.
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// A compiler from before `--profile` refuses any command line that
+    /// holds it (status 2, usage). `warm` says that the compiler takes no
+    /// profile, by name, and not that it failed on the script; nothing is
+    /// kept; and the same compiler warms the script without the option.
+    #[test]
+    fn warm_says_a_compiler_that_refuses_the_option_takes_no_profile() {
+        let sb = Sandbox::new();
+        sb.write("s.cig", SCRIPT);
+        let profile = recorded(SCRIPT);
+        fs::write(sb.path().join("s.cigprof"), &profile).expect("writes");
+        let section = stopping(SCRIPT);
+        // What such a compiler does with a command line: any argument it
+        // does not know is a usage error, said on standard error.
+        let old = |then: &str| {
+            format!(
+                "for a in \"$@\"; do\n  if [ \"$a\" = --profile ]; then\n    echo 'cig-cherry: reading' >&2\n    echo \"cig-cherry: \\`$1\\` takes no \\`--profile\\` (see \\`cig-cherry --help\\`)\" >&2\n    exit 2\n  fi\ndone\n{then}"
+            )
+        };
+        let phrase = format!(
+            "{} takes no profile: asked for the bodies of s.cig with `--profile`, it did not take its command line (exit status 2): cig-cherry: `bodies` takes no `--profile` (see `cig-cherry --help`)",
+            exe(&sb)
+        );
+        // One from before `entries` too, and one that has `entries`.
+        for (what, entries) in [
+            ("no entries", "exit 2".to_string()),
+            ("entries", old(&answer(&sb, &section))),
+        ] {
+            let _ = fs::remove_file(sb.path().join("started"));
+            stand_in_with(&sb, &print(&ours()), &entries, &old(&answer(&sb, &section)));
+            let out = sb.cig(&["cherry", "warm", "--profile", "s.cigprof", "s.cig"]);
+            assert_failed(&sb, &out, "E2382", &phrase, what);
+            let err = text(&out.stderr);
+            assert!(
+                !err.contains("failed on s.cig"),
+                "{what}: said as a failure on the script:\n{err}"
+            );
+            assert!(
+                err.contains("or warm s.cig without `--profile`; nothing was compiled, and s.cig runs as it did before"),
+                "{what}: {err}"
+            );
+            // Both questions were put with the profile; the answer to the
+            // second is what says the option is not taken.
+            assert_eq!(
+                started(&sb),
+                [
+                    "--versions".to_string(),
+                    asked_with("entries", profile.len()),
+                    asked_with("bodies", profile.len()),
+                ],
+                "{what}"
+            );
+        }
+        // With --verbose, all the compiler wrote, before the message.
+        let out = sb.cig(&[
+            "cherry",
+            "warm",
+            "--verbose",
+            "--profile",
+            "s.cigprof",
+            "s.cig",
+        ]);
+        assert!(
+            text(&out.stderr).starts_with(
+                "cig-cherry: reading\ncig-cherry: `bodies` takes no `--profile` (see `cig-cherry --help`)\n"
+            ),
+            "{}",
+            text(&out.stderr)
+        );
+        assert_failed(&sb, &out, "E2382", &phrase, "verbose");
+        // The same compiler, asked without the option: the script is
+        // warmed, from no profile.
+        let out = sb.cig(&["cherry", "warm", "s.cig"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let (entry, _) = kept(&sb);
+        assert_eq!(entry.header.profile, cig_native::cache::NO_PROFILE);
+        // And with it again: the message, and the entry that was there
+        // stays as it was.
+        let earlier = kept_bytes(&sb);
+        let out = sb.cig(&["cherry", "warm", "--profile", "s.cigprof", "s.cig"]);
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+        assert!(text(&out.stderr).contains(&phrase), "{}", text(&out.stderr));
+        assert_eq!(kept_bytes(&sb), earlier);
+        // A compiler that takes the option and refuses the profile
+        // (status 3) is another thing, and is said as what it is.
+        stand_in(
+            &sb,
+            &print(&ours()),
+            "cat > /dev/null\necho 'the profile is of another module: it names aa, and the module on standard input is bb' >&2\nexit 3",
+        );
+        let out = sb.cig(&["cherry", "warm", "--profile", "s.cigprof", "s.cig"]);
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+        let err = text(&out.stderr);
+        assert!(
+            err.contains(&format!(
+                "{} failed on s.cig: it did not accept the module with the profile (exit status 3): the profile is of another module: it names aa, and the module on standard input is bb",
+                exe(&sb)
+            )),
+            "{err}"
+        );
+        assert!(!err.contains("takes no profile"), "{err}");
+        assert_eq!(kept_bytes(&sb), earlier);
     }
 }

@@ -61,8 +61,21 @@ fn versions() -> Versions {
     }
 }
 
-/// An entry of [`section`], with MACs that are no key's: a row's is its
-/// index from `0xA0`, the header's `0xAB`.
+/// The `profile` of [`entry`]'s header: no profile's hash, each byte its
+/// own.
+const PROFILE: [u8; PROFILE_LEN] = {
+    let mut hash = [0u8; PROFILE_LEN];
+    let mut i = 0;
+    while i < PROFILE_LEN {
+        hash[i] = 0x40 + i as u8;
+        i += 1;
+    }
+    hash
+};
+
+/// An entry of [`section`], compiled from a profile ([`PROFILE`]), with
+/// MACs that are no key's: a row's is its index from `0xA0`, the
+/// header's `0xAB`.
 fn entry() -> Entry {
     let section = section();
     let tables = Tables::parse(&section).unwrap();
@@ -85,6 +98,7 @@ fn entry() -> Entry {
             module: tables.module,
             name: [9; 32],
             section_len: section.len() as u64,
+            profile: PROFILE,
         },
         mac: [0xAB; MAC_LEN],
         rows,
@@ -115,14 +129,15 @@ fn read_head(bytes: &[u8]) -> Result<(), CacheError> {
 #[test]
 fn the_constants_are_the_layouts() {
     assert_eq!(&MAGIC, b"CIGNCAC1");
-    assert_eq!(FORMAT, 1);
-    assert_eq!((HEADER_LEN, HEAD_LEN, MAC_LEN, ROW_LEN), (240, 208, 32, 48));
-    assert_eq!((BUILT_FOR_LEN, GENERATOR_LEN), (32, 64));
+    assert_eq!(FORMAT, 2);
+    assert_eq!((HEADER_LEN, HEAD_LEN, MAC_LEN, ROW_LEN), (272, 240, 32, 48));
+    assert_eq!((BUILT_FOR_LEN, GENERATOR_LEN, PROFILE_LEN), (32, 64, 32));
+    assert_eq!(NO_PROFILE, [0u8; 32]);
     assert_eq!((MAX_ROWS, MAX_SECTION), (16_384, 64 * 1024 * 1024));
 }
 
 #[test]
-fn the_header_is_two_hundred_and_forty_bytes_laid_out_as_written() {
+fn the_header_is_two_hundred_and_seventy_two_bytes_laid_out_as_written() {
     // Every field its own value, and every byte of an integer its own,
     // so that a field at another's place, or in another byte order,
     // shows.
@@ -141,9 +156,10 @@ fn the_header_is_two_hundred_and_forty_bytes_laid_out_as_written() {
         module: core::array::from_fn(|i| 0x80 + i as u8),
         name: core::array::from_fn(|i| 0xC0 + i as u8),
         section_len: 0x0371_7273,
+        profile: core::array::from_fn(|i| 0x60 + i as u8),
     };
     let head = header.to_bytes().unwrap();
-    assert_eq!(head.len(), 208);
+    assert_eq!(head.len(), 240);
 
     // The table of the module's comment, a line a field: its offset, its
     // length, and the bytes that lie there.
@@ -153,13 +169,14 @@ fn the_header_is_two_hundred_and_forty_bytes_laid_out_as_written() {
         module[i] = 0x80 + i as u8;
         name[i] = 0xC0 + i as u8;
     }
+    let profile: [u8; 32] = core::array::from_fn(|i| 0x60 + i as u8);
     let mut built_for = [0u8; 32];
     built_for[..11].copy_from_slice(b"1.25.0-rc.1");
     let mut generator = [0u8; 64];
     generator[..17].copy_from_slice(b"cig-codegen-0.5.1");
     let table: [(usize, usize, &[u8]); 13] = [
         (0, 8, b"CIGNCAC1"),
-        (8, 4, &[1, 0, 0, 0]),
+        (8, 4, &[2, 0, 0, 0]),
         (12, 4, &[0x14, 0x13, 0x12, 0x11]),
         (16, 4, &[2, 0, 0, 0]),
         (20, 4, &[0x3E, 0x3D, 0, 0]),
@@ -181,12 +198,13 @@ fn the_header_is_two_hundred_and_forty_bytes_laid_out_as_written() {
     }
     assert_eq!(next, 144);
     assert_eq!(&head[144..208], &generator, "the field at 144");
+    assert_eq!(&head[208..240], &profile, "the field at 208");
 
-    // The MAC is the header's last 32 bytes, and the header is 240.
+    // The MAC is the header's last 32 bytes, and the header is 272.
     let mac: [u8; 32] = core::array::from_fn(|i| 0xE0 + i as u8);
     let mut whole = head.to_vec();
     whole.extend_from_slice(&mac);
-    assert_eq!(whole.len(), 240);
+    assert_eq!(whole.len(), 272);
     assert_eq!(Header::parse(&whole), Ok((header, mac)));
 
     // x86-64 is 1 where aarch64 is 2.
@@ -199,7 +217,8 @@ fn the_header_is_two_hundred_and_forty_bytes_laid_out_as_written() {
 fn a_row_is_forty_eight_bytes_and_the_section_follows_the_last() {
     let entry = entry();
     let bytes = entry.to_bytes().unwrap();
-    assert_eq!(&bytes[208..240], &[0xAB; 32], "the header's MAC");
+    assert_eq!(&bytes[208..240], &PROFILE, "the header's profile");
+    assert_eq!(&bytes[240..272], &[0xAB; 32], "the header's MAC");
     #[rustfmt::skip]
     let rows: [[u8; 16]; 3] = [
         // func        offset         len            zero
@@ -208,17 +227,17 @@ fn a_row_is_forty_eight_bytes_and_the_section_follows_the_last() {
         [4, 0, 0, 0,   24, 0, 0, 0,   24, 0, 0, 0,   0, 0, 0, 0],
     ];
     for (i, (want, mac)) in rows.iter().zip(0xA0u8..).enumerate() {
-        let at = 240 + 48 * i;
+        let at = 272 + 48 * i;
         assert_eq!(&bytes[at..at + 16], want, "row {i}");
         assert_eq!(&bytes[at + 16..at + 48], &[mac; 32], "row {i}'s MAC");
         assert_eq!(entry.rows[i].to_bytes()[..], bytes[at..at + 48]);
     }
     let section = section();
-    assert_eq!(&bytes[240 + 48 * 3..], &section[..]);
-    assert_eq!(bytes.len(), 240 + 48 * 3 + section.len());
+    assert_eq!(&bytes[272 + 48 * 3..], &section[..]);
+    assert_eq!(bytes.len(), 272 + 48 * 3 + section.len());
     // What a row's MAC covers before its code is the row's first twelve
     // bytes.
-    assert_eq!(row_cover(4, 24, 24), bytes[240 + 96..240 + 96 + 12]);
+    assert_eq!(row_cover(4, 24, 24), bytes[272 + 96..272 + 96 + 12]);
     assert_eq!(
         row_cover(0x0102_0304, 0x0506_0708, 0x090A_0B0C),
         [4, 3, 2, 1, 8, 7, 6, 5, 0x0C, 0x0B, 0x0A, 9]
@@ -271,6 +290,81 @@ fn the_header_reads_from_a_files_first_bytes_alone() {
         Header::parse(&bytes[..HEADER_LEN - 1]),
         Err(CacheError::TooShort)
     );
+}
+
+// ----- the profile the code was compiled from -------------------------------
+
+#[test]
+fn the_header_says_which_profile_and_reads_it_back() {
+    let entry = entry();
+    let with = entry.to_bytes().unwrap();
+    // Any 32 bytes are a header's: none, a hash, and every bit set.
+    for profile in [NO_PROFILE, PROFILE, [0xFF; PROFILE_LEN]] {
+        let mut other = entry.clone();
+        other.header.profile = profile;
+        let head = other.header.to_bytes().unwrap();
+        assert_eq!(&head[208..240], &profile, "the field's bytes");
+        let bytes = other.to_bytes().unwrap();
+        // It reads back, from the header alone and from the entry whole,
+        // and what is read writes the same bytes.
+        let (header, mac) = Header::parse(&bytes).unwrap();
+        assert_eq!(header.profile, profile);
+        assert_eq!((&header, mac), (&other.header, other.mac));
+        let (read, _) = Entry::parse(&bytes).unwrap();
+        assert_eq!(read, other);
+        assert_eq!(read.to_bytes().unwrap(), bytes);
+        // The field is those 32 bytes and no other byte of the file.
+        let differ: Vec<usize> = (0..bytes.len())
+            .filter(|at| bytes[*at] != with[*at])
+            .collect();
+        assert!(
+            differ.iter().all(|at| (208..240).contains(at)),
+            "{differ:?}"
+        );
+        assert_eq!(differ.is_empty(), profile == PROFILE);
+    }
+    // No profile is 32 zeros there, and nothing else is.
+    let mut none = entry.clone();
+    none.header.profile = NO_PROFILE;
+    assert_eq!(none.header.to_bytes().unwrap()[208..240], [0u8; 32]);
+    assert_ne!(none, entry, "an entry from a profile is another entry");
+}
+
+/// An entry as format 1 laid it out, from the parts of a format 2
+/// entry: the same fields to byte 208, no `profile`, the MAC at 208,
+/// and the rows from 240.
+fn of_format_one(entry: &Entry) -> Vec<u8> {
+    let head = entry.header.to_bytes().unwrap();
+    let mut bytes = head[..208].to_vec();
+    put_u32(&mut bytes, 8, 1);
+    bytes.extend_from_slice(&entry.mac);
+    assert_eq!(bytes.len(), 240, "format 1's header");
+    for row in &entry.rows {
+        bytes.extend_from_slice(&row.to_bytes());
+    }
+    bytes.extend_from_slice(&entry.section);
+    bytes
+}
+
+#[test]
+fn an_entry_of_format_one_is_refused_by_its_format() {
+    for entry in [entry(), entry_of(&with_entries())] {
+        let old = of_format_one(&entry);
+        // The shortest entry is longer than this format's header, so
+        // the header is read, and the format is what is said of it.
+        assert!(old.len() >= HEADER_LEN);
+        assert_eq!(read_head(&old), Err(CacheError::BadFormat(1)));
+        assert_eq!(read(&old), Err(CacheError::BadFormat(1)));
+        assert_eq!(
+            CacheError::BadFormat(1).to_string(),
+            "its format is 1, and this reads 2"
+        );
+        // The same bytes with this format's number are no entry either:
+        // nothing of format 1's layout reads as format 2's.
+        let mut renumbered = old.clone();
+        put_u32(&mut renumbered, 8, FORMAT);
+        assert!(matches!(read(&renumbered), Err(CacheError::BadLength)));
+    }
 }
 
 // ----- the rows -------------------------------------------------------------
@@ -482,7 +576,7 @@ fn a_wrong_start_is_refused() {
     let mut bytes = good.clone();
     bytes[..8].copy_from_slice(&crate::format::MAGIC);
     assert_eq!(read(&bytes), Err(CacheError::BadMagic));
-    for format in [0, 2, u32::MAX] {
+    for format in [0, 1, 3, u32::MAX] {
         let mut bytes = good.clone();
         put_u32(&mut bytes, 8, format);
         assert_eq!(read(&bytes), Err(CacheError::BadFormat(format)));
@@ -677,15 +771,16 @@ fn a_changed_byte_of_the_head_is_refused_or_changes_what_is_read() {
         // counts, what the section says too, a row's place and its zero.
         Fixed,
         // Any other value is another entry: what only a key or a reader
-        // can check (three versions, the name, the MACs).
+        // can check (three versions, the name, the MACs), and the
+        // profile's hash, which nothing is held to.
         Free,
         // A text: some values are refused and some are another text.
         Text,
     }
     let held = |at: usize| match at {
-        24..36 | 72..104 | 208..240 => Held::Free,
+        24..36 | 72..104 | 208..272 => Held::Free,
         112..208 => Held::Text,
-        0..240 => Held::Fixed,
+        0..272 => Held::Fixed,
         _ if (at - HEADER_LEN) % ROW_LEN >= 16 => Held::Free,
         _ => Held::Fixed,
     };
@@ -929,7 +1024,7 @@ fn every_error_says_what_is_wrong() {
         (CacheError::BadMagic, "it does not start as an entry does"),
         (
             CacheError::BadFormat(9),
-            "its format is 9, and this reads 1",
+            "its format is 9, and this reads 2",
         ),
         (CacheError::BadArch(7), "its architecture code 7 names none"),
         (
@@ -1048,6 +1143,7 @@ fn entry_of(section: &Section) -> Entry {
             module: tables.module,
             name: [9; 32],
             section_len: section.len() as u64,
+            profile: NO_PROFILE,
         },
         mac: [0xAB; MAC_LEN],
         rows,
@@ -1216,7 +1312,7 @@ fn an_entry_with_a_unit_has_one_encoding_and_its_first_row_is_the_units() {
     assert_eq!(entry.header.rows, 3, "the unit's row and two bodies'");
     let bytes = entry.to_bytes().unwrap();
     assert_eq!(bytes.len(), HEADER_LEN + 3 * ROW_LEN + entry.section.len());
-    assert_eq!(&bytes[8..12], &[1, 0, 0, 0], "format 1");
+    assert_eq!(&bytes[8..12], &[2, 0, 0, 0], "format 2");
     assert_eq!(&bytes[20..24], &[3, 0, 0, 0]);
     #[rustfmt::skip]
     let rows: [[u8; 16]; 3] = [

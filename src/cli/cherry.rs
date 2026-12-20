@@ -12,9 +12,17 @@
 //! | nothing to compile, or not this cig's to warm | `nothing to warm in <script>: <why>` | | 0 |
 //! | the script does not parse or check | | what `cig run` says | 2 |
 //! | the script or its pin cannot be read | | what `cig run` says | 3 |
+//! | the profile `--profile` names cannot be read, is no profile, or is of another module | | the diagnostic (`E800`) | 3 |
 //! | there is no compiler | | two lines | 127 |
 //! | a code of the `cherry` family | | the diagnostic | 1 |
 //! | the tin or the disk | | one line | 1 |
+//!
+//! `--profile <PROFILE>` names a profile of the script's module, in the
+//! bytes `cig __feedback --profile` writes. `warm` reads it, holds it to
+//! the module, and hands it to the compiler after the script's text or
+//! its module; the entry records its hash. Without the option nothing is
+//! read and nothing more is handed over, and the entry says it was built
+//! from no profile.
 //!
 //! With `--verbose`, standard error also has what the compiler reported
 //! and, where `warm` asked for the script's typed entries and kept its
@@ -36,12 +44,19 @@ pub enum CherryCommand {
         /// Also print, on standard error, what the compiler reported (a line a function, then a total) and, where the script's typed entries were not kept, why.
         #[arg(long)]
         verbose: bool,
+        /// Hand the compiler a profile of the script: what a run of it saw at its instructions, as `cig __feedback --profile <PROFILE> <FILE>` writes it. The compiler guesses types from it, each guess under a test. The profile has to be of the script as it is now (any change to its text makes another module), and the kept code records which profile it was built from.
+        #[arg(long, value_name = "PROFILE")]
+        profile: Option<PathBuf>,
     },
 }
 
 pub fn cherry_cmd(ctx: &Ctx, command: CherryCommand) -> i32 {
     match command {
-        CherryCommand::Warm { file, verbose } => warm(ctx, &file, verbose),
+        CherryCommand::Warm {
+            file,
+            verbose,
+            profile,
+        } => warm(ctx, &file, verbose, profile.as_deref()),
     }
 }
 
@@ -71,9 +86,9 @@ fn say_report(report: &str) {
     }
 }
 
-fn warm(ctx: &Ctx, file: &Path, verbose: bool) -> i32 {
+fn warm(ctx: &Ctx, file: &Path, verbose: bool, profile: Option<&Path>) -> i32 {
     let name = file.to_string_lossy().to_string();
-    match crate::cherry::warm(file) {
+    match crate::cherry::warm(file, profile) {
         Ok(Warmed::Installed {
             functions,
             bytes,

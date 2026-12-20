@@ -27,6 +27,12 @@
 //! sites among them) are under the header's. All are keyed BLAKE3. `cig`
 //! computes them at [`install`]; the compiler holds no key.
 //!
+//! **The profile.** The header says which profile the code was compiled
+//! from: the BLAKE3 of the profile's bytes as `cig cherry warm` handed
+//! them to the compiler, and zeros for none ([`install_from`],
+//! [`install`]). It is under the header's MAC with every other field,
+//! and no read here compares it with anything: a run holds no profile.
+//!
 //! **The order of checks.** [`find`] compares plain values and computes no
 //! hash but the name: the magic and the format, the versions against this
 //! cig's, the machine, the name and the module, then the file's length.
@@ -191,7 +197,7 @@ pub struct Found {
 }
 
 /// The entry for `module`, when one is there: one `stat` of its path, and
-/// `None` when there is none. On a hit the file is opened and its first 240
+/// `None` when there is none. On a hit the file is opened and its first 272
 /// bytes read; a head that does not parse, whose versions are not this
 /// cig's ([`this_cig`]), that names another machine, another name or
 /// another module, or whose lengths are not the file's, is `None`. With
@@ -663,7 +669,8 @@ fn refused(e: cache::CacheError) -> io::Error {
 /// order, end to end, or with an entry outside the unit; more rows than an
 /// entry holds; tables that are not the section's; a header that names
 /// another module or machine than the section; and a version or generator
-/// that is not text of the field's length.
+/// that is not text of the field's length. `profile` is the header's own
+/// field, written as it is given.
 fn entry_bytes(
     key: &[u8; 32],
     name: &[u8; 32],
@@ -671,6 +678,7 @@ fn entry_bytes(
     section: &[u8],
     tables: &Tables,
     made_by: &Versions,
+    profile: &[u8; cache::PROFILE_LEN],
 ) -> io::Result<Vec<u8>> {
     let short = || {
         io::Error::new(
@@ -687,6 +695,7 @@ fn entry_bytes(
         module: *module,
         name: *name,
         section_len: section.len() as u64,
+        profile: *profile,
     };
     let head = header.to_bytes().map_err(refused)?;
     let (code, tables_part) = section
@@ -760,16 +769,36 @@ fn place_once(name: &[u8; 32], bytes: &[u8]) -> io::Result<()> {
 ///
 /// `made_by.generator` has to say something: the entry's format holds no
 /// empty text, so [`this_cig`]'s own answer is refused as it stands.
+///
+/// The entry says its code was compiled from no profile
+/// ([`cache::NO_PROFILE`]); [`install_from`] is for code that was.
 pub fn install(
     module: &[u8; 32],
     section: &[u8],
     tables: &Tables,
     made_by: &Versions,
 ) -> io::Result<u64> {
+    install_from(module, section, tables, made_by, &cache::NO_PROFILE)
+}
+
+/// [`install`], for a section compiled from a profile: `profile` is the
+/// BLAKE3 of the profile's bytes as the compiler was handed them, and the
+/// entry's header records it, under the header's MAC with the rest
+/// (decision 0008, section 8). It is the caller's word: the cache holds
+/// it to nothing, and no read of an entry compares it. An entry is one a
+/// module whatever it was compiled from, so this replaces an entry made
+/// from another profile or from none.
+pub fn install_from(
+    module: &[u8; 32],
+    section: &[u8],
+    tables: &Tables,
+    made_by: &Versions,
+    profile: &[u8; cache::PROFILE_LEN],
+) -> io::Result<u64> {
     let name = name_of(module, tables.arch);
     let key = modcache::mac_key(KEY_FILE, true)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no native key"))?;
-    let bytes = entry_bytes(&key, &name, module, section, tables, made_by)?;
+    let bytes = entry_bytes(&key, &name, module, section, tables, made_by, profile)?;
     place(&name, &bytes)?;
     Ok(bytes.len() as u64)
 }
@@ -2432,11 +2461,26 @@ mod tests {
         section: &[u8],
         code_len: usize,
     ) -> Vec<u8> {
+        by_hand_in(Some(&[0; 32]), module, made_by, places, section, code_len)
+    }
+
+    /// [`by_hand`], in either format: with `profile`, this one, whose
+    /// header ends with those 32 bytes before its MAC; with `None`,
+    /// format 1 as it was, its number 1 and its header's MAC at byte 208.
+    /// Both are signed the same way, each over its own header.
+    fn by_hand_in(
+        profile: Option<&[u8; 32]>,
+        module: &[u8; 32],
+        made_by: &Versions,
+        places: &[(u32, u32, u32)],
+        section: &[u8],
+        code_len: usize,
+    ) -> Vec<u8> {
         let key = modcache::mac_key(KEY_FILE, true).expect("the native key");
         let name = name_of(module, host());
         let mut file = b"CIGNCAC1".to_vec();
         for word in [
-            1,
+            if profile.is_some() { 2 } else { 1 },
             made_by.interface,
             host().as_u32(),
             places.len() as u32,
@@ -2455,7 +2499,11 @@ mod tests {
             field[..text.len()].copy_from_slice(text.as_bytes());
             file.extend_from_slice(&field);
         }
-        assert_eq!(file.len(), 208, "the header without its MAC");
+        assert_eq!(file.len(), 208, "the header to its last text");
+        if let Some(profile) = profile {
+            file.extend_from_slice(profile);
+            assert_eq!(file.len(), 240, "the header without its MAC");
+        }
         let mut rows = Vec::new();
         for (func, offset, len) in places {
             let mut said = Vec::new();
@@ -2675,7 +2723,7 @@ mod tests {
                 by_hand(&module, &made_by(), &places, &bytes, 48),
                 "the file is not the one the format's table gives"
             );
-            assert_eq!(&file[8..12], &[1, 0, 0, 0], "format 1");
+            assert_eq!(&file[8..12], &[2, 0, 0, 0], "format 2");
             assert_eq!(&file[20..24], &[3, 0, 0, 0], "a row a body");
         }
         // One body is one row, all of the code.
@@ -2688,9 +2736,10 @@ mod tests {
         );
     }
 
-    /// An entry made before an entry could hold a unit (bodies only, a
-    /// row a body, its bytes put together by hand and never through
-    /// `install`) is found, and its head and every body pass.
+    /// An entry as one was before an entry could hold a unit (bodies
+    /// only, a row a body), its bytes put together by hand and never
+    /// through `install`, is found, and its head and every body pass: a
+    /// unit changed nothing of the rows of an entry without one.
     #[test]
     fn an_entry_from_before_stays_good() {
         let _home = Home::new();
@@ -2714,6 +2763,123 @@ mod tests {
         }
         assert!(head.body(3).is_none());
         assert_eq!(read_back(&module), Some((bytes, tables)));
+    }
+
+    // ----- the profile an entry was built from, and the format before -------
+
+    /// An entry says which profile its code was compiled from: the hash
+    /// `install_from` was given lies at byte 208 of the header, under the
+    /// header's MAC, and `install` writes 32 zeros there. Nothing else of
+    /// the file depends on it but that MAC, and an entry from a profile
+    /// loads as one from none does.
+    #[test]
+    fn an_entry_says_which_profile_it_was_built_from() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let (bytes, tables) = written(&section_of(module, &[0, 2, 5], 1));
+        let profile = *blake3::hash(b"a profile's bytes").as_bytes();
+        let path = entry_path(&module);
+        let field = HEAD_LEN - cache::PROFILE_LEN..HEAD_LEN;
+        assert_eq!(field, 208..240);
+
+        // From no profile: zeros, by `install` and by `install_from`
+        // alike, byte for byte.
+        install(&module, &bytes, &tables, &made_by()).unwrap();
+        let none = fs::read(&path).unwrap();
+        assert_eq!(none[field.clone()], cache::NO_PROFILE);
+        assert_eq!(Header::parse(&none).unwrap().0.profile, cache::NO_PROFILE);
+        install_from(&module, &bytes, &tables, &made_by(), &cache::NO_PROFILE).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), none);
+
+        // From a profile: its hash, in place of the entry from none.
+        let len = install_from(&module, &bytes, &tables, &made_by(), &profile).unwrap();
+        let with = fs::read(&path).unwrap();
+        assert_eq!(len, with.len() as u64);
+        assert_eq!(with.len(), none.len(), "the field is every entry's");
+        assert_eq!(with[field.clone()], profile);
+        assert_eq!(Header::parse(&with).unwrap().0.profile, profile);
+        let differ: Vec<usize> = (0..with.len())
+            .filter(|at| with[*at] != none[*at])
+            .collect();
+        assert!(
+            differ
+                .iter()
+                .all(|at| (field.start..HEADER_LEN).contains(at)),
+            "only the field and the header's MAC differ: {differ:?}"
+        );
+        assert!(
+            differ.iter().any(|at| *at >= HEAD_LEN),
+            "the MAC covers the field"
+        );
+        // It is found and read as any entry is.
+        assert!(find(&module).is_some_and(|found| found.bodies() == 3));
+        assert_eq!(read_back(&module), Some((bytes.clone(), tables.clone())));
+
+        // The field is under the header's MAC: an entry that names
+        // another profile, or none, over the same MAC has no head.
+        for at in field.clone() {
+            let mut bad = with.clone();
+            bad[at] ^= 1;
+            fs::write(&path, &bad).unwrap();
+            assert!(find(&module).is_some(), "byte {at}: a plain value");
+            assert!(head_of(&module).is_none(), "byte {at} is not under the MAC");
+        }
+        let mut cleared = with.clone();
+        cleared[field.clone()].copy_from_slice(&cache::NO_PROFILE);
+        fs::write(&path, &cleared).unwrap();
+        assert!(head_of(&module).is_none(), "the field cleared");
+        // Signed again with the field changed, it is an entry: the hash
+        // is recorded, and held to nothing.
+        let other = with_header(&with, |h| h.profile = [0xFF; 32]);
+        fs::write(&path, &other).unwrap();
+        assert_eq!(read_back(&module), Some((bytes, tables)));
+    }
+
+    /// An entry of the format before (format 1: no `profile`, the
+    /// header's MAC at byte 208), whole and signed under this machine's
+    /// key as that format was signed, is not used: it is not found, a
+    /// lookup leaves it as it is, `install` replaces it, and the sweep
+    /// removes it though its module is kept. It is what an entry of
+    /// another cig is.
+    #[test]
+    fn an_entry_of_the_format_before_is_a_miss_that_warm_replaces_and_the_sweep_removes() {
+        let _home = Home::new();
+        let module = keep_module("old.cig", "exhale 1\n");
+        let (bytes, tables) = written(&section_of(module, &[0], 1));
+        let places = [(0u32, 0u32, 16u32)];
+        let path = entry_path(&module);
+
+        // The same parts in this format are an entry, so nothing below
+        // is refused for anything but the format.
+        let new = by_hand_in(Some(&[0; 32]), &module, &made_by(), &places, &bytes, 16);
+        put(&module, &new);
+        assert_eq!(read_back(&module), Some((bytes.clone(), tables.clone())));
+
+        let old = by_hand_in(None, &module, &made_by(), &places, &bytes, 16);
+        assert_eq!(old.len() + 32, new.len(), "format 1 has no such field");
+        assert_eq!(old[8..12], [1, 0, 0, 0]);
+        assert_eq!(
+            Header::parse(&old).map(|_| ()),
+            Err(cache::CacheError::BadFormat(1))
+        );
+        put(&module, &old);
+        assert!(find(&module).is_none(), "an entry of format 1 was found");
+        assert!(read_back(&module).is_none());
+        assert_eq!(fs::read(&path).unwrap(), old, "a lookup changed the entry");
+
+        // `install` replaces it whole, as it replaces any entry.
+        install(&module, &bytes, &tables, &made_by()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), new, "the entry `install` writes");
+        assert_eq!(read_back(&module), Some((bytes, tables)));
+
+        // And where nothing warmed the script again, the sweep takes it:
+        // its module is kept and it is seconds old, and it is no entry
+        // this cig could load.
+        put(&module, &old);
+        let swept = sweep();
+        assert_eq!((swept.removed, swept.entries), (1, 0));
+        assert_eq!(swept.removed_bytes, old.len() as u64);
+        assert!(fs::symlink_metadata(&path).is_err(), "the entry is gone");
     }
 
     // ----- an entry with the typed entries' unit ----------------------------
@@ -2818,10 +2984,10 @@ mod tests {
             HEADER_LEN + 3 * ROW_LEN + bytes.len(),
             "a header, the unit's row, a row a body, and the section"
         );
-        // Format 1, and the file the format's table gives: the unit's row
+        // Format 2, and the file the format's table gives: the unit's row
         // is a row as a body's is, with its MAC over the entry's name,
         // its place and its bytes.
-        assert_eq!(&file[8..12], &[1, 0, 0, 0]);
+        assert_eq!(&file[8..12], &[2, 0, 0, 0]);
         assert_eq!(
             &file[HEADER_LEN..HEADER_LEN + 16],
             &[0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 24, 0, 0, 0, 0, 0, 0, 0],

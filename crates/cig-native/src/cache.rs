@@ -26,14 +26,24 @@
 //!    104       8  section_len
 //!    112      32  built_for      the version of cig the code was made for
 //!    144      64  generator      what made the code
-//!    208      32  mac            the header's MAC
-//!    240  48 x rows              a row: func, offset, len, zero, then its MAC
+//!    208      32  profile        the BLAKE3 of the profile the code was compiled from
+//!    240      32  mac            the header's MAC
+//!    272  48 x rows              a row: func, offset, len, zero, then its MAC
 //!      .     section_len         the section
 //! ```
 //!
 //! Every integer is little-endian. `built_for` and `generator` are
 //! text, at least one byte, with no control character, padded with
 //! zeros to their field.
+//!
+//! **`profile` says which profile the code was compiled from.** It is
+//! the BLAKE3 of the profile's bytes as `cig` handed them to the
+//! compiler ([`crate::profile`]'s canonical bytes, so two profiles
+//! that hold the same things have one hash), and 32 zeros
+//! ([`NO_PROFILE`]) for code compiled from none. It is recorded and
+//! not compared: a reader has no profile to hold it to, and takes any
+//! 32 bytes there. It lies before the MAC, so the header's MAC covers
+//! it as it covers every field.
 //!
 //! **A row gives one extent of the code and its own MAC.** A section
 //! records where a body starts and not where it ends, so the rows say
@@ -54,14 +64,20 @@
 //! row and the first body starts the code. Either way the rows cover
 //! the code in order, with no gap and no overlap, and none is empty.
 //!
-//! **Format 1 holds both.** An entry with no typed entry has exactly
-//! the bytes it had before an entry could hold a unit: the header, a
-//! row and a row's MAC are what they were, and no reserved byte was
-//! given a meaning.
+//! **Format 2 is format 1 with `profile` in the header.** Format 1's
+//! header had no such field and no free byte: its fields ran to its
+//! MAC at byte 208, and its rows began at 240. The field takes the 32
+//! bytes after `generator`, so the MAC and everything after it lie 32
+//! bytes later, and every field before it is where it was. A row, a
+//! row's MAC, the rows' order and the section are what they were in
+//! format 1, for an entry with a unit and for one without. A format 1
+//! entry is refused by its format number ([`CacheError::BadFormat`]),
+//! before anything else of it is read, as a format 2 entry is by a
+//! reader of format 1: neither reads the other's bytes as its own.
 //!
 //! **What the MACs cover is stated here; the key is not here.** A row's
 //! MAC covers the entry's name, [`row_cover`] and that extent's code.
-//! The header's MAC covers the header's first 208 bytes, every row, and
+//! The header's MAC covers the header's first 240 bytes, every row, and
 //! the part of the section that is not code ([`tables_part`]), which
 //! holds the entry table and the sites. So every byte of the file is
 //! under a MAC, and a body's bytes, and the unit's, are under their
@@ -89,11 +105,13 @@ use core::fmt;
 /// An entry's first eight bytes.
 pub const MAGIC: [u8; 8] = *b"CIGNCAC1";
 
-/// The format of the entry this module writes and reads.
-pub const FORMAT: u32 = 1;
+/// The format of the entry this module writes and reads. 2 since the
+/// header says which profile the code was compiled from; an entry of
+/// format 1 is refused.
+pub const FORMAT: u32 = 2;
 
 /// The header's length, its MAC included.
-pub const HEADER_LEN: usize = 240;
+pub const HEADER_LEN: usize = 272;
 
 /// A row's length.
 pub const ROW_LEN: usize = 48;
@@ -118,12 +136,19 @@ pub const BUILT_FOR_LEN: usize = 32;
 /// The length of the header's `generator` field.
 pub const GENERATOR_LEN: usize = 64;
 
+/// The length of the header's `profile` field: a BLAKE3 hash.
+pub const PROFILE_LEN: usize = 32;
+
+/// The header's `profile` for code compiled from no profile.
+pub const NO_PROFILE: [u8; PROFILE_LEN] = [0; PROFILE_LEN];
+
 /// The header without its MAC: what [`Header::to_bytes`] writes.
 pub const HEAD_LEN: usize = HEADER_LEN - MAC_LEN;
 
 const AT_BUILT_FOR: usize = 112;
 const AT_GENERATOR: usize = AT_BUILT_FOR + BUILT_FOR_LEN;
-const _: () = assert!(AT_GENERATOR + GENERATOR_LEN == HEAD_LEN);
+const AT_PROFILE: usize = AT_GENERATOR + GENERATOR_LEN;
+const _: () = assert!(AT_PROFILE + PROFILE_LEN == HEAD_LEN);
 
 /// What an entry, a compiler and a cig each say of themselves. An
 /// entry is used only where every field but `generator` is the
@@ -191,6 +216,11 @@ pub struct Header {
     pub name: [u8; 32],
     /// The section's length.
     pub section_len: u64,
+    /// The BLAKE3 of the profile the code was compiled from, as its
+    /// bytes were handed to the compiler; [`NO_PROFILE`] for code
+    /// compiled from none. Any 32 bytes are a header's: it is recorded,
+    /// and nothing is held to it.
+    pub profile: [u8; PROFILE_LEN],
 }
 
 /// One row: a body's, or the entries' unit's. Which function the body
@@ -393,9 +423,13 @@ impl Header {
             *d = s;
         }
         let (_, texts) = out.split_at_mut(AT_BUILT_FOR);
-        let (built_for, generator) = texts.split_at_mut(BUILT_FOR_LEN);
+        let (built_for, rest) = texts.split_at_mut(BUILT_FOR_LEN);
+        let (generator, profile) = rest.split_at_mut(GENERATOR_LEN);
         put_text(built_for, &v.built_for, "built_for")?;
         put_text(generator, &v.generator, "generator")?;
+        for (d, s) in profile.iter_mut().zip(self.profile) {
+            *d = s;
+        }
         Ok(out)
     }
 
@@ -434,6 +468,7 @@ impl Header {
             module: bytes32_at(head, 40),
             name: bytes32_at(head, 72),
             section_len: u64_at(head, 104),
+            profile: bytes32_at(head, AT_PROFILE),
         };
         header.check()?;
         Ok((header, bytes32_at(head, HEAD_LEN)))
