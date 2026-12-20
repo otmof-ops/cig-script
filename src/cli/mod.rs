@@ -1307,7 +1307,7 @@ mod tests {
         assert_eq!(own("tin key export"), ["out"]);
         assert_eq!(own("tin vault uninstall"), ["purge", "yes", "dry_run"]);
         assert_eq!(own("box apply"), ["run", "seq"]);
-        assert_eq!(own("cherry warm"), ["file", "verbose"]);
+        assert_eq!(own("cherry warm"), ["file", "verbose", "profile"]);
         // Every name a start has is a built command, and the built tree
         // has the commands under them besides.
         for name in &names {

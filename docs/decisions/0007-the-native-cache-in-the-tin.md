@@ -49,7 +49,8 @@ What the code holds, checked against it:
    interface and the machine. Any reader that holds the module can
    compute it.
 2. **The entry** is a header (its own magic, a format number, the
-   machine, the versions the code depends on, the counts), one row an
+   machine, the versions the code depends on, the counts, and the hash
+   of the profile the code was compiled from), one row an
    extent of code with that extent and its own MAC, then a section in
    the format compiled programs carry, holding the script's typed
    entries, when it has any, and its bodies. The typed entries call one
@@ -58,6 +59,35 @@ What the code holds, checked against it:
    the runtime only through the context it is handed, so one body's
    bytes stand alone, and each has a row of its own
    (`crates/cig-native/src/cache.rs`).
+
+   **The profile's hash** is decision 0008's (section 8), and this is
+   where it lies. It is 32 bytes at byte 208 of the header, after the
+   generator's text and before the header's MAC: the BLAKE3 of the
+   profile's bytes as `cig` handed them to the compiler, which are the
+   bytes of the file the user named to `cig cherry warm --profile`, read
+   and held to be a profile of this module before any compiler was
+   started. Code compiled from no profile has 32 zeros there. The
+   header's MAC covers the field as it covers every field before it, so
+   an entry cannot be made to name another profile, or none, without
+   the key. The field is recorded and compared with nothing: a run has
+   no profile to hold it to, as it has no generator (point 3), and takes
+   an entry whatever it says there. It is not in the entry's name: one
+   module has one entry, and `warm` with another profile, or with none,
+   replaces it (point 11).
+
+   The header had no free byte for it, so the entry's format number
+   went from 1 to 2 with it. The header is 272 bytes where it was 240,
+   its MAC and everything after it lie 32 bytes later, and every field
+   before the new one is where it was. A row, a row's MAC and the
+   section are unchanged. **An entry of format 1 is an entry whose
+   versions are not the reader's own** (point 3), and is met the same
+   way: it is refused by its format number when the header is read,
+   before any version is compared and any MAC checked, the run says
+   nothing and runs the bytecode (point 8), `cig tin gc` removes it
+   (point 10), and `cig cherry warm` writes a format 2 entry over it
+   (point 11). So every script warmed before this is warmed again. A
+   cig that reads format 1 meets a format 2 entry the same way, by the
+   number.
 3. **An entry is used only where the header's versions are the reader's
    own:** cig's, the lowering's version and level, the bytecode format's,
    the section's, the interface's. They are compared as plain values
@@ -66,7 +96,9 @@ What the code holds, checked against it:
 4. **`cig` signs.** The MACs are keyed BLAKE3 under `native.key`, 32
    random bytes in the keys directory, made and guarded as `module.key`
    is. One key never does two jobs. The compiler is handed no key and
-   writes nothing in the tin. A row's MAC and the header's are under
+   writes nothing in the tin. The profile's hash is `cig`'s own too: it
+   is computed from the bytes `cig` read and handed over, and nothing
+   the compiler answers reaches it. A row's MAC and the header's are under
    that one key: a row's message begins with the entry's name, which is
    a hash, and the header's with the format's own first 32 bytes, so
    one cannot be passed as the other without a hash's preimage.
@@ -173,8 +205,8 @@ What the code holds, checked against it:
     whose header is not this cig's. An entry a run is using is safe from
     it, because the run maps its own copy.
 11. **An entry is stored** by a private temporary file and a rename. Two
-    `cig cherry warm` of one module write the same bytes, and the later
-    rename wins.
+    `cig cherry warm` of one module from the same profile, or both from
+    none, write the same bytes; of any two, the later rename wins.
 
 ## What stays exact
 
@@ -233,6 +265,13 @@ What the code holds, checked against it:
 - Disk: one file a warmed module.
 - Any edit of a script makes a new module and so discards its entry:
   correct, and coarse.
+- A new format of the entry discards every entry, as a new version of
+  cig does: format 2, which added the profile's hash, discarded the
+  entries of format 1. The hash costs an entry 32 bytes on disk, and a
+  run that finds one reads and MACs 32 bytes more at its start. That
+  was not counted when it was built (a byte of rows and tables was
+  counted at about 17 instructions, above). A run that finds no entry
+  does what it did: the one `stat`.
 - A new version of cig discards every entry. A cig rebuilt at the same
   version keeps them, and finds one again once it has kept the script's
   module itself: the module cache's name takes in the executable, so a
@@ -261,7 +300,23 @@ builds made by the pinned compiler, 15 runs a side beside a control:
 
 - **A new format number for entries with typed code.** The row that
   holds the unit is a row like any other, an entry without one keeps its
-  bytes, and a cig from before meets an entry with one as a miss.
+  bytes, and a cig from before meets an entry with one as a miss. (The
+  number did change later, for the profile's hash: point 2. That field
+  is in the header of every entry, and the header had no byte for it.)
+- **The profile's hash in a row's reserved word,** the one reserved
+  place the format had. It is four bytes, and it is every row's.
+- **The profile's hash in the entry's name,** so that one module could
+  keep an entry for each profile. A run holds a module and no profile,
+  and could not compute the name; and a set is never part of a cache
+  entry's key (decision 0005).
+- **An `Option` for the field, or a flag beside it.** Zeros are "no
+  profile", so there is one way to write it and nothing to disagree
+  with it. A profile whose BLAKE3 is 32 zeros would be read as none,
+  and finding one is finding a preimage.
+- **Reading format 1 as well.** A format 1 entry holds code compiled
+  from no profile, and a reader of both could have kept it. It would
+  be a second layout to read from hostile bytes, for entries one
+  `cig cherry warm` makes again.
 - **The test for the unit inside the function that runs an entry,** or
   a cell in front of the typed rows. Either is an instruction or two on
   a compiled program's call. Counted on the change before this one: new
@@ -318,3 +373,7 @@ builds made by the pinned compiler, 15 runs a side beside a control:
 - [x] A body is loaded at its function's first frame: a function never
       entered costs no read of its code (held by a test under `strace`),
       and a damaged body leaves its function alone on the bytecode.
+- [x] The header says which profile the code was compiled from, under
+      its MAC: written by `cig cherry warm --profile`, zeros without
+      it, read back the same, and an entry of format 1 is a miss that
+      the sweep removes and `warm` replaces.

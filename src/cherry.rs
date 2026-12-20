@@ -11,10 +11,12 @@
 //! stage `c` section coming back on standard output, with the script's
 //! typed entries, their sites and its bodies (`entries`); and, where
 //! that question gives nothing to keep, the script's bytecode module
-//! going in and a section of bodies coming back (`bodies`). `cig` keeps
-//! the tin to itself: it finds the module, checks what comes back, has
-//! the cache sign and install it, and loads the entry once, as a run
-//! would, before it says the script is warmed.
+//! going in and a section of bodies coming back (`bodies`). Where the
+//! user names a profile, its bytes go in after the text or the module,
+//! with their count on the command line. `cig` keeps the tin to itself:
+//! it finds the module, checks what comes back, has the cache sign and
+//! install it, and loads the entry once, as a run would, before it says
+//! the script is warmed.
 //!
 //! [`warm`] is all of it and prints nothing. In order:
 //!
@@ -22,6 +24,12 @@
 //!    __lower` keeps it, so the next `cig run` starts on the VM. A script
 //!    pinned to a cig this one does not satisfy is left alone: that cig
 //!    runs it, and would find an entry made here built for another.
+//!    A profile the user names (`--profile`) is read between the two:
+//!    after the script checks and before its module is kept, the file is
+//!    read whole and has to read as a profile ([`named`]); once the
+//!    module is kept, the profile has to be of that module
+//!    ([`Named::held_to`]). One that is not stops `warm` there, before
+//!    any compiler is looked for.
 //! 2. The compiler is found where `ciginstaller` is looked for.
 //! 3. It is asked what it was built for, first. One built for another
 //!    cig is refused before anything is compiled.
@@ -47,16 +55,31 @@
 //!    no site. One that holds either is a failure of `warm` too, and not
 //!    a second fallback.
 //! 6. Nothing from either: any earlier entry is removed. A section: it
-//!    is installed, and proved ([`prove`]).
+//!    is installed, and proved ([`prove`]). The entry's header records
+//!    the hash of the profile's bytes the compiler was handed, and zeros
+//!    where it was handed none.
+//!
+//! **A profile goes with both questions,** framed the same way: the
+//! command line gains `--profile <N>`, and the last N bytes of standard
+//! input are the profile, after the text or the module that was all of
+//! it before. With no profile the command line and the input are, byte
+//! for byte, what they were. The two answers `entries` has that are no
+//! failure (exit status 2 and 3) fall back to `bodies` with the profile
+//! as they do without it. A compiler from before the option answers any
+//! command line that holds it with exit status 2, and for `entries` that
+//! is also what a compiler from before that command answers; `bodies` is
+//! as old as the compiler, so exit status 2 from `bodies --profile` says
+//! one thing, and that is where `warm` says the compiler takes no
+//! profile ([`Unanswered::NoProfile`]).
 //!
 //! `warm` never runs the script, and `cig run` never starts the compiler.
 //!
-//! The compiler is given nothing but the text or the module: it is
-//! started with an empty environment, so no path into the tin and no
-//! key's name reaches it. It is never left running: past its time limit
-//! it is killed and reaped, and so it is when `warm` stops for any other
-//! reason. Both questions are put the same way and held to the same
-//! limits ([`ask`]).
+//! The compiler is given nothing but the text or the module, and the
+//! profile after it: it is started with an empty environment, so no path
+//! into the tin and no key's name reaches it. It is never left running:
+//! past its time limit it is killed and reaped, and so it is when `warm`
+//! stops for any other reason. Both questions are put the same way and
+//! held to the same limits ([`ask`]).
 //!
 //! What the compiler writes is another program's output. None of it is
 //! printed under `cig`'s name as it came: standard error loses its
@@ -119,6 +142,18 @@ const LIMIT_HOOK: &str = "CIG_INTERNAL_CHERRY_LIMIT_MS";
 /// Scripts larger than this are not scripts, as `cig run` has it.
 const MAX_SCRIPT_BYTES: u64 = 64 * 1024 * 1024;
 
+/// The most `warm` reads of a profile the user names: 64 MiB, the bound
+/// it already puts on the script's text and on the section the compiler
+/// answers with. The format sets no length of its own (a function is 10
+/// bytes, an operand site 9, and a field site as long as its shapes'
+/// keys), and the file is read whole into memory, hashed, and written
+/// to the compiler's standard input after the text or the module, so
+/// what is read has to have a bound, and this one adds no larger read
+/// than `warm` makes without a profile. A whole-run profile of a script
+/// is of the order of its module: a few bytes for each instruction that
+/// saw something.
+const MAX_PROFILE_BYTES: u64 = 64 * 1024 * 1024;
+
 /// What `cig cherry warm` came to when it did not fail.
 #[derive(Debug)]
 pub enum Warmed {
@@ -166,7 +201,9 @@ pub enum Warmed {
 #[derive(Debug)]
 pub enum Stopped {
     /// The script cannot be read, or its pin cannot: what `cig run` says
-    /// of it, and a usage error's exit status.
+    /// of it, and a usage error's exit status. So is a profile the user
+    /// named that cannot be read, does not read as a profile, or is of
+    /// another module than the script's (`E800`).
     Usage(Diagnostic),
     /// The script does not parse or does not check: its errors, and its
     /// text for the lines they quote. `parsed` is whether it parsed.
@@ -231,10 +268,18 @@ pub(crate) enum Unanswered {
     /// terminal can be shown it, and empty when it wrote none. Only
     /// [`Ask::Entries`] comes to this.
     NotTaken(String),
+    /// Asked for the bodies with a profile, it did not take its command
+    /// line (exit status 2): a compiler from before `--profile`, since
+    /// `bodies` and the rest of that command line are as old as the
+    /// compiler. What it wrote on standard error. Only [`Ask::Bodies`]
+    /// with a profile comes to this: the same status from `entries` is
+    /// [`Unanswered::Unknown`], with a profile or without.
+    NoProfile(String),
 }
 
 /// What the compiler is asked to compile, and so what it is handed on
-/// standard input ([`ask`]), and what its answer may hold ([`accept`]).
+/// standard input ([`ask`]), before a profile where there is one, and
+/// what its answer may hold ([`accept`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Ask<'a> {
     /// `cig-cherry entries`: the script's text, the bytes `cig` read and
@@ -704,7 +749,20 @@ fn another_cigs(theirs: &Versions, machines: &[String]) -> Option<String> {
 /// the status it ended with after that is not its answer. Every other
 /// failure of `entries` is [`Unanswered::Failed`], and says which
 /// question it was.
-pub(crate) fn ask(compiler: &Path, what: Ask<'_>) -> Result<(Vec<u8>, String), Unanswered> {
+///
+/// **With `profile`,** the bytes of a profile of the module, both
+/// commands gain `--profile <N>` after `--report`, N the profile's
+/// length in bytes, and standard input is what it was with those bytes
+/// after it: the compiler takes its last N bytes as the profile
+/// (`otmof-ops/cig-compile`'s decision 0009). With `None` the command
+/// line and the input are what they always were. `bodies` then has one
+/// answer more, [`Unanswered::NoProfile`]: exit status 2, which from
+/// that command can only be the option.
+pub(crate) fn ask(
+    compiler: &Path,
+    what: Ask<'_>,
+    profile: Option<&[u8]>,
+) -> Result<(Vec<u8>, String), Unanswered> {
     let Some(host) = Arch::host() else {
         return Err(Unanswered::Failed {
             what: "it has no machine to compile for here".to_string(),
@@ -716,16 +774,35 @@ pub(crate) fn ask(compiler: &Path, what: Ask<'_>) -> Result<(Vec<u8>, String), U
         Ask::Entries(text) => ("entries", text.as_bytes(), "the script", ENTRIES_ASKED),
         Ask::Bodies(module) => ("bodies", module, "the module", ""),
     };
-    let args = [command, "--arch", machine(host), "--report"];
+    let mut args = vec![command, "--arch", machine(host), "--report"];
+    // The profile follows what the command reads, and its count on the
+    // command line is all that says where it starts.
+    let framed = profile.map(|profile| {
+        (
+            [input, profile].concat(),
+            profile.len().to_string(),
+            format!("{handed} with the profile"),
+        )
+    });
+    let (input, handed) = match &framed {
+        Some((joined, count, handed)) => {
+            args.extend(["--profile", count.as_str()]);
+            (joined.as_slice(), handed.as_str())
+        }
+        None => (input, handed),
+    };
     let answer =
         talk(compiler, &args, input, limit, cache::MAX_SECTION).map_err(Unanswered::NotStarted)?;
-    if let (Ask::Entries(_), false, Some(status)) = (what, answer.over, answer.status) {
-        match status.code() {
-            Some(2) => return Err(Unanswered::Unknown),
-            Some(3) => {
+    if let (false, Some(status)) = (answer.over, answer.status) {
+        match (what, status.code()) {
+            (Ask::Entries(_), Some(2)) => return Err(Unanswered::Unknown),
+            (Ask::Entries(_), Some(3)) => {
                 return Err(Unanswered::NotTaken(
                     last_line(&answer.err).unwrap_or_default(),
                 ))
+            }
+            (Ask::Bodies(_), Some(2)) if profile.is_some() => {
+                return Err(Unanswered::NoProfile(answer.err))
             }
             _ => {}
         }
@@ -1273,6 +1350,161 @@ fn built_for_another(
     )
 }
 
+/// `E2382`, for a compiler that does not take `--profile`: asked for the
+/// bodies of the kept module with a profile after it, it refused its
+/// command line (exit status 2), and that command line holds nothing
+/// else a compiler built for this cig does not know. The message says
+/// that, and not that the compiler failed on the script: with no
+/// profile the same compiler warms it. `said` is what it wrote on
+/// standard error, whose last line the message carries.
+fn takes_no_profile(compiler: &Path, said: String, script: &Path) -> Stopped {
+    let name = script.display();
+    let line = match last_line(&said) {
+        Some(line) => format!(": {line}"),
+        None => String::new(),
+    };
+    Stopped::Failed(
+        coded(
+            "E2382",
+            format!(
+                "{} takes no profile: asked for the bodies of {name} with `--profile`, it did not take its command line (exit status 2){line}",
+                compiler.display()
+            ),
+            format!(
+                "put the cig-cherry that takes `--profile` in its place, or warm {name} without `--profile`; nothing was compiled, and {name} runs as it did before"
+            ),
+            compiler,
+        ),
+        said,
+    )
+}
+
+/// A profile the user named for `warm`: read whole, and read as a
+/// profile.
+struct Named<'a> {
+    /// The file it was read from, as the user named it.
+    file: &'a Path,
+    /// The file's bytes. They read as a profile, and a profile has one
+    /// encoding, so they are its canonical bytes: what the compiler is
+    /// handed, as they are.
+    bytes: Vec<u8>,
+    /// The module the profile says it is of.
+    module: [u8; 32],
+    /// The BLAKE3 of `bytes`: what the entry's header records.
+    hash: [u8; cache::PROFILE_LEN],
+}
+
+/// A refusal of the profile the user named: a usage error (`E800`),
+/// about the file.
+fn profile_refused(file: &Path, message: String, hint: String) -> Stopped {
+    Stopped::Usage(
+        crate::diagnostics::usage(message)
+            .code("E800")
+            .with_subject(file.display().to_string())
+            .with_hint(hint),
+    )
+}
+
+/// The profile in `file`, for a `warm` of `script`: the file read whole,
+/// at most [`MAX_PROFILE_BYTES`] of it, and read by
+/// [`Profile::from_bytes`], which takes nothing in it on trust and
+/// refuses whatever is not a profile's one encoding. A file that cannot
+/// be read, is longer than that, or does not read as a profile stops
+/// `warm`, with the file's name and the reason.
+///
+/// Only a regular file is read. A FIFO with no writer would hold `open`
+/// with nothing to say, and a device can be read without end, so on Unix
+/// the file is opened without waiting for a writer and the kind of what
+/// was opened is checked before a byte is read.
+///
+/// [`Profile::from_bytes`]: cig_native::profile::Profile::from_bytes
+fn named<'a>(file: &'a Path, script: &Path) -> Result<Named<'a>, Stopped> {
+    let name = file.display();
+    let cannot = |reason: String, hint: &str| {
+        profile_refused(
+            file,
+            format!("cannot read the profile {name}: {reason}"),
+            hint.to_string(),
+        )
+    };
+    let unread = |e: std::io::Error| {
+        let hint = match e.kind() {
+            std::io::ErrorKind::NotFound => {
+                "check the path; `--profile` names a file, resolved against the current directory"
+            }
+            std::io::ErrorKind::PermissionDenied => "chmod +r the file, or run as its owner",
+            _ => "the operating system's reason is in the message",
+        };
+        cannot(e.to_string(), hint)
+    };
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let opened = options.open(file).map_err(unread)?;
+    if !opened.metadata().map_err(unread)?.file_type().is_file() {
+        return Err(cannot(
+            "it is not a regular file, and a profile is read from one".to_string(),
+            "write the profile to a file and name that: `cig __feedback --profile <FILE> <script>` writes one",
+        ));
+    }
+    let mut bytes = Vec::new();
+    opened
+        .take(MAX_PROFILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unread)?;
+    if bytes.len() as u64 > MAX_PROFILE_BYTES {
+        return Err(cannot(
+            "it is larger than 64 MiB, which is the most `cig cherry warm` reads of one".to_string(),
+            "a profile of one module is far smaller: check that the path names the profile `cig __feedback --profile` wrote",
+        ));
+    }
+    let profile = cig_native::profile::Profile::from_bytes(&bytes).map_err(|refused| {
+        profile_refused(
+            file,
+            format!("{name} is not a profile: {refused}"),
+            format!(
+                "`cig __feedback --profile <FILE> {0}` writes one from a run of the script; nothing was compiled, and {0} runs as it did before",
+                script.display()
+            ),
+        )
+    })?;
+    Ok(Named {
+        file,
+        hash: *blake3::hash(&bytes).as_bytes(),
+        module: profile.module,
+        bytes,
+    })
+}
+
+impl Named<'_> {
+    /// Hold the profile to the module `warm` compiles for `script`, the
+    /// one whose hash is `module` and that the entry is keyed by: a
+    /// function's index and a site's pc mean nothing for any other. A
+    /// profile of another module stops `warm`, with both hashes.
+    fn held_to(&self, module: &[u8; 32], script: &Path) -> Result<(), Stopped> {
+        if self.module == *module {
+            return Ok(());
+        }
+        let name = script.display();
+        Err(profile_refused(
+            self.file,
+            format!(
+                "{} is a profile of another module: it names {}, and the module of {name} is {}",
+                self.file.display(),
+                hex::encode(self.module),
+                hex::encode(module)
+            ),
+            format!(
+                "a profile is of one module, and any change to a script's text makes another: write it again from a run of {name} as it is now; nothing was compiled, and {name} runs as it did before"
+            ),
+        ))
+    }
+}
+
 /// The script's text, as `cig run` reads it: all of it, valid UTF-8, and
 /// no more than a script is.
 fn read_capped(file: &Path) -> std::io::Result<String> {
@@ -1357,16 +1589,25 @@ fn keep(script: &Path, source: &str) -> Result<Kept, Stopped> {
     }))
 }
 
-/// `cig cherry warm`: all of it, with nothing printed.
-pub fn warm(script: &Path) -> Result<Warmed, Stopped> {
-    warm_as(script, crate::program::privileged())
+/// `cig cherry warm`: all of it, with nothing printed. `profile` is the
+/// file `--profile` names, when the user named one: a profile of the
+/// script's module, which the compiler is handed after the text or the
+/// module, and whose hash the entry records. With `None` everything is
+/// as it was before there was such an option, and the entry says it was
+/// built from no profile.
+pub fn warm(script: &Path, profile: Option<&Path>) -> Result<Warmed, Stopped> {
+    warm_as(script, profile, crate::program::privileged())
 }
 
 /// [`warm`], for a process that was (`raised`) or was not started with
 /// more rights than its caller. With raised rights nothing is done at
-/// all: the script is not read, no module is kept, no compiler is looked
-/// for or started, and no key is made.
-pub(crate) fn warm_as(script: &Path, raised: bool) -> Result<Warmed, Stopped> {
+/// all: the script is not read, nor the profile, no module is kept, no
+/// compiler is looked for or started, and no key is made.
+pub(crate) fn warm_as(
+    script: &Path,
+    profile: Option<&Path>,
+    raised: bool,
+) -> Result<Warmed, Stopped> {
     let nothing = |why: String| {
         Ok(Warmed::Nothing {
             why,
@@ -1442,6 +1683,10 @@ pub(crate) fn warm_as(script: &Path, raised: bool) -> Result<Warmed, Stopped> {
             parsed: true,
         });
     }
+    // The profile the user named, read before anything is kept: a file
+    // that is missing or is no profile stops here, with the tin as it
+    // was.
+    let profile = profile.map(|file| named(file, script)).transpose()?;
     let module = match keep(script, &source)? {
         Kept::Module(module) => module,
         Kept::Declined(reason) => return nothing(reason),
@@ -1456,6 +1701,13 @@ pub(crate) fn warm_as(script: &Path, raised: bool) -> Result<Warmed, Stopped> {
                 script.display()
             ))
         })?;
+    // The profile is of this module or is not used: before any compiler
+    // is looked for, so the refusal is `cig`'s own and says both hashes
+    // whatever compiler is installed.
+    if let Some(profile) = &profile {
+        profile.held_to(&hash, script)?;
+    }
+    let handed = profile.as_ref().map(|profile| profile.bytes.as_slice());
     let Some(compiler) = compiler() else {
         return Err(Stopped::Missing(missing(None)));
     };
@@ -1466,14 +1718,17 @@ pub(crate) fn warm_as(script: &Path, raised: bool) -> Result<Warmed, Stopped> {
         Unanswered::Failed { what, said } => {
             built_for_another(&compiler, false, &what, said, script)
         }
-        // The two answers only `entries` has: `versions` gives neither.
-        Unanswered::Unknown | Unanswered::NotTaken(_) => built_for_another(
-            &compiler,
-            false,
-            "asked with `--versions`, it gave no answer to use",
-            String::new(),
-            script,
-        ),
+        // The answers only a question with something to compile has:
+        // `versions` gives none of them.
+        Unanswered::Unknown | Unanswered::NotTaken(_) | Unanswered::NoProfile(_) => {
+            built_for_another(
+                &compiler,
+                false,
+                "asked with `--versions`, it gave no answer to use",
+                String::new(),
+                script,
+            )
+        }
     })?;
     if let Some(what) = another_cigs(&theirs, &machines) {
         return Err(built_for_another(
@@ -1485,9 +1740,11 @@ pub(crate) fn warm_as(script: &Path, raised: bool) -> Result<Warmed, Stopped> {
         ));
     }
     // The typed entries first, from the script's text as it was read
-    // and checked.
+    // and checked. The profile goes with each question that is asked.
     let (section, tables, report, loops_alone) =
-        match typed(&compiler, script, &source, &module).map_err(|e| e.stopped(&not_started))? {
+        match typed(&compiler, script, &source, &module, handed)
+            .map_err(|e| e.stopped(&not_started))?
+        {
             Typed::Taken {
                 section,
                 tables,
@@ -1498,7 +1755,7 @@ pub(crate) fn warm_as(script: &Path, raised: bool) -> Result<Warmed, Stopped> {
             // entries.
             Typed::LoopsAlone(why) => {
                 let bodies = Ask::Bodies(&module);
-                let (section, report) = ask(&compiler, bodies).map_err(|e| {
+                let (section, report) = ask(&compiler, bodies, handed).map_err(|e| {
                     Unstarted::of(e, &compiler, script, "it gave no answer to use")
                         .stopped(&not_started)
                 })?;
@@ -1523,7 +1780,12 @@ pub(crate) fn warm_as(script: &Path, raised: bool) -> Result<Warmed, Stopped> {
                 (section, tables, report, why)
             }
         };
-    nativecache::install(&hash, &section, &tables, &theirs).map_err(|e| {
+    // The entry says which profile the compiler was handed: the hash of
+    // those bytes, and zeros for none.
+    let built_from = profile
+        .as_ref()
+        .map_or(cache::NO_PROFILE, |profile| profile.hash);
+    nativecache::install_from(&hash, &section, &tables, &theirs, &built_from).map_err(|e| {
         Stopped::Tin(format!(
             "cannot keep the native code of {} in the tin: {e}",
             script.display()
@@ -1555,7 +1817,8 @@ impl Unstarted {
     /// What a question that was not answered stops `warm` with: `E2382`,
     /// but for a compiler that could not be started. `neither` is said
     /// for the two answers only `entries` has, where the question was
-    /// another and neither can come.
+    /// another and neither can come. A compiler that refused `bodies`
+    /// for its profile is said to take none ([`takes_no_profile`]).
     fn of(e: Unanswered, compiler: &Path, script: &Path, neither: &str) -> Unstarted {
         match e {
             Unanswered::NotStarted(e) => Unstarted::NotStarted(e),
@@ -1564,6 +1827,9 @@ impl Unstarted {
             }
             Unanswered::Unknown | Unanswered::NotTaken(_) => {
                 Unstarted::Stopped(compiler_failed(compiler, neither, String::new(), script))
+            }
+            Unanswered::NoProfile(said) => {
+                Unstarted::Stopped(takes_no_profile(compiler, said, script))
             }
         }
     }
@@ -1595,7 +1861,8 @@ enum Typed {
 }
 
 /// Ask `compiler` for the typed entries of `script`, whose text is
-/// `source` and whose kept module is `module`, and weigh the answer:
+/// `source` and whose kept module is `module`, with `profile` after the
+/// text where the user named one, and weigh the answer:
 ///
 /// | the answer | what it comes to |
 /// |---|---|
@@ -1605,10 +1872,22 @@ enum Typed {
 /// | exit status 2 | [`Typed::LoopsAlone`]: this compiler has no typed entries |
 /// | exit status 3 | [`Typed::LoopsAlone`]: the compiler's last line |
 /// | a section refused for any other reason; exit status 4; a crash; no answer in time; an answer past its length | `E2382` |
-fn typed(compiler: &Path, script: &Path, source: &str, module: &[u8]) -> Result<Typed, Unstarted> {
+///
+/// With a profile, exit status 2 is also what a compiler that has
+/// `entries` and no `--profile` gives, and exit status 3 what one gives
+/// that lowered the text to another module than the profile's. Both
+/// still come to [`Typed::LoopsAlone`]: `bodies` is asked next with the
+/// same profile, and says which it was.
+fn typed(
+    compiler: &Path,
+    script: &Path,
+    source: &str,
+    module: &[u8],
+    profile: Option<&[u8]>,
+) -> Result<Typed, Unstarted> {
     let name = script.display();
     let entries = Ask::Entries(source);
-    let (section, report) = match ask(compiler, entries) {
+    let (section, report) = match ask(compiler, entries, profile) {
         Ok(answer) => answer,
         Err(Unanswered::Unknown) => {
             return Ok(Typed::LoopsAlone(Some(
@@ -3083,8 +3362,14 @@ mod tests {
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).expect("chmod");
         // With raised rights: said, and nothing else happens. The script
         // is not so much as read: one that is not there says the same.
-        for script in [script.clone(), dir.path().join("not-there.cig")] {
-            match warm_as(&script, true) {
+        // Neither is a profile: one that is not there says the same too.
+        let no_profile = dir.path().join("not-there.cigprof");
+        for (script, profile) in [
+            (script.clone(), None),
+            (dir.path().join("not-there.cig"), None),
+            (script.clone(), Some(no_profile.as_path())),
+        ] {
+            match warm_as(&script, profile, true) {
                 Ok(Warmed::Nothing { why, report, .. }) => {
                     assert_eq!(
                         why,
@@ -3106,7 +3391,7 @@ mod tests {
         // The same call without them goes on to the compiler, where this
         // is the compiler `cig` finds: so it was the rights that stopped it.
         if compiler().as_deref() == Some(exe.as_path()) {
-            match warm_as(&script, false) {
+            match warm_as(&script, None, false) {
                 Err(Stopped::Failed(d, _)) => assert_eq!(d.code, "E2384"),
                 other => panic!("the stand-in is built for another cig: {other:?}"),
             }
@@ -3134,7 +3419,7 @@ mod tests {
         let reason = "the lowering does not take it yet: a construct";
         modcache::store_refusal(&key, reason).expect("keeps the refusal");
         // Said as it was kept, before any compiler is looked for.
-        match warm(&script) {
+        match warm(&script, None) {
             Ok(Warmed::Nothing { why, report, .. }) => {
                 assert_eq!(why, reason);
                 assert_eq!(report, "");
@@ -3277,7 +3562,7 @@ mod tests {
         // A compiler that answers with what it was handed, and reports.
         let echo = exe("cat\necho report >&2");
         assert_eq!(
-            ask(&echo, Ask::Entries("the text")).ok(),
+            ask(&echo, Ask::Entries("the text"), None).ok(),
             Some((b"the text".to_vec(), "report\n".to_string()))
         );
         assert_eq!(
@@ -3285,7 +3570,7 @@ mod tests {
             format!("entries --arch {} --report\n", machine(host))
         );
         assert_eq!(
-            ask(&echo, Ask::Bodies(b"the module")).ok(),
+            ask(&echo, Ask::Bodies(b"the module"), None).ok(),
             Some((b"the module".to_vec(), "report\n".to_string()))
         );
         assert_eq!(
@@ -3295,11 +3580,11 @@ mod tests {
         // Status 2: a compiler from before `entries`.
         let two = exe("echo 'usage: cig-cherry bodies' >&2\nexit 2");
         assert!(matches!(
-            ask(&two, Ask::Entries("the text")),
+            ask(&two, Ask::Entries("the text"), None),
             Err(Unanswered::Unknown)
         ));
         assert_eq!(
-            failed(ask(&two, Ask::Bodies(b"the module"))),
+            failed(ask(&two, Ask::Bodies(b"the module"), None)),
             (
                 "it did not take its command line (exit status 2): usage: cig-cherry bodies"
                     .to_string(),
@@ -3308,31 +3593,133 @@ mod tests {
         );
         // Status 3: its last line, with nothing a terminal obeys.
         let three = exe("printf 'reading\\nnot \\033[2Jtaken\\n' >&2\nexit 3");
-        match ask(&three, Ask::Entries("the text")) {
+        match ask(&three, Ask::Entries("the text"), None) {
             Err(Unanswered::NotTaken(line)) => assert_eq!(line, "not [2Jtaken"),
             other => panic!("status 3 from `entries`: {other:?}"),
         }
         assert_eq!(
-            failed(ask(&three, Ask::Bodies(b"the module"))).0,
+            failed(ask(&three, Ask::Bodies(b"the module"), None)).0,
             "it did not accept the module (exit status 3): not [2Jtaken"
         );
-        match ask(&exe("exit 3"), Ask::Entries("the text")) {
+        match ask(&exe("exit 3"), Ask::Entries("the text"), None) {
             Err(Unanswered::NotTaken(line)) => assert_eq!(line, ""),
             other => panic!("status 3 from `entries`: {other:?}"),
         }
         // Status 4, and any other: a failure of either.
         let four = exe("echo 'no such block' >&2\nexit 4");
         assert_eq!(
-            failed(ask(&four, Ask::Entries("the text"))).0,
+            failed(ask(&four, Ask::Entries("the text"), None)).0,
             "asked for the typed entries, its generator failed on the script (exit status 4): no such block"
         );
         assert_eq!(
-            failed(ask(&four, Ask::Bodies(b"the module"))).0,
+            failed(ask(&four, Ask::Bodies(b"the module"), None)).0,
             "its generator failed on the module (exit status 4): no such block"
         );
         assert_eq!(
-            failed(ask(&exe("exit 9"), Ask::Entries("the text"))).0,
+            failed(ask(&exe("exit 9"), Ask::Entries("the text"), None)).0,
             "asked for the typed entries, it ended with exit status 9"
+        );
+    }
+
+    /// A profile goes to both commands the same way: `--profile <N>`
+    /// after the command line that was, and the profile's N bytes after
+    /// the input that was. Exit status 2 from `bodies` with a profile is
+    /// a compiler that takes none; from `entries` it is still a compiler
+    /// with no such command, and status 3 still its own answer. A
+    /// failure says the compiler was handed a profile too.
+    #[cfg(unix)]
+    #[test]
+    fn a_profile_follows_the_input_and_its_count_is_on_the_command_line() {
+        let Some(host) = Arch::host() else {
+            return;
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let args = dir.path().join("args");
+        let exe = |body: &str| {
+            stand_in(
+                dir.path(),
+                &format!("echo \"$*\" > '{}'\n{body}", args.display()),
+            )
+        };
+        let asked = || fs::read_to_string(&args).expect("it was started");
+        let failed = |answer: Result<(Vec<u8>, String), Unanswered>| match answer {
+            Err(Unanswered::Failed { what, said }) => (what, said),
+            other => panic!("a failure: {other:?}"),
+        };
+        // Bytes no text holds, so the profile is handed as bytes: a zero,
+        // a line's end, and one that is not UTF-8.
+        let profile: &[u8] = b"a\0profile\n\xFF";
+        // A compiler that answers with what it was handed.
+        let echo = exe("cat");
+        for (what, command, before) in [
+            (Ask::Entries("the text"), "entries", &b"the text"[..]),
+            (Ask::Bodies(b"the module"), "bodies", &b"the module"[..]),
+        ] {
+            let (answer, _) = ask(&echo, what, Some(profile)).expect("answers");
+            assert_eq!(answer, [before, profile].concat(), "{command}");
+            assert_eq!(
+                asked(),
+                format!(
+                    "{command} --arch {} --report --profile {}\n",
+                    machine(host),
+                    profile.len()
+                )
+            );
+            // Its last N bytes are the profile, and the rest is the input
+            // that was, which is how the compiler takes them apart.
+            let (input, last) = answer.split_at(answer.len() - profile.len());
+            assert_eq!((input, last), (before, profile), "{command}");
+            // With none, neither the command line nor the input gains
+            // anything.
+            let (answer, _) = ask(&echo, what, None).expect("answers");
+            assert_eq!(answer, before, "{command}");
+            assert_eq!(
+                asked(),
+                format!("{command} --arch {} --report\n", machine(host))
+            );
+        }
+        // Status 2. From `bodies` with a profile: the option, and what
+        // the compiler wrote is kept. From `bodies` with none, and from
+        // `entries` either way, it is what it was.
+        let two = exe("echo 'unknown argument `--profile`' >&2\nexit 2");
+        match ask(&two, Ask::Bodies(b"the module"), Some(profile)) {
+            Err(Unanswered::NoProfile(said)) => {
+                assert_eq!(said, "unknown argument `--profile`\n")
+            }
+            other => panic!("status 2 from `bodies` with a profile: {other:?}"),
+        }
+        assert_eq!(
+            failed(ask(&two, Ask::Bodies(b"the module"), None)).0,
+            "it did not take its command line (exit status 2): unknown argument `--profile`"
+        );
+        for with in [Some(profile), None] {
+            assert!(matches!(
+                ask(&two, Ask::Entries("the text"), with),
+                Err(Unanswered::Unknown)
+            ));
+        }
+        // Status 3: `entries`' own answer with a profile as without, and
+        // a failure of `bodies` that says a profile was handed over.
+        let three = exe("echo 'the profile is of another module' >&2\nexit 3");
+        match ask(&three, Ask::Entries("the text"), Some(profile)) {
+            Err(Unanswered::NotTaken(line)) => {
+                assert_eq!(line, "the profile is of another module")
+            }
+            other => panic!("status 3 from `entries`: {other:?}"),
+        }
+        assert_eq!(
+            failed(ask(&three, Ask::Bodies(b"the module"), Some(profile))).0,
+            "it did not accept the module with the profile (exit status 3): the profile is of another module"
+        );
+        // Status 4: a failure of both, on what was handed.
+        let four = exe("exit 4");
+        assert_eq!(
+            failed(ask(&four, Ask::Entries("the text"), Some(profile))).0,
+            "asked for the typed entries, its generator failed on the script with the profile (exit status 4)"
+        );
+        assert_eq!(
+            failed(ask(&four, Ask::Bodies(b"the module"), Some(profile))).0,
+            "its generator failed on the module with the profile (exit status 4)"
         );
     }
 

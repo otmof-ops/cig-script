@@ -289,6 +289,43 @@ project follows semantic versioning.
   - musl's `memcmp` is under every other comparison of strings and
     bytes cig makes too: #309 is that question.
 
+- **`cig cherry warm` hands the compiler a profile you name, and the
+  entry records which** (#279). `cig cherry warm --profile PROFILE
+  <script>` reads FILE, a profile `cig __feedback --profile` wrote from
+  a run of the script, and hands its bytes to `cig-cherry` after the
+  script's text or its module, with their count on the command line
+  (`--profile <N>`: the last N bytes of standard input are the profile).
+  The compiler guesses types from it, each guess under a test. With no
+  `--profile`, `warm` asks what it asked and hands over what it handed
+  over, byte for byte. `warm` still runs no line of the script.
+  - **A profile has to be the script's own.** The file is read whole, 64
+    MiB at the most (the bound `warm` already puts on a script's text
+    and on the compiler's answer), read by the profile's own reader, and
+    held to the hash of the module the entry is kept for. A file that
+    cannot be read, is no profile, or is a profile of another module
+    stops `warm` with the file's name and the reason (`E800`, exit
+    status 3), before any compiler is started. No native code is kept,
+    and an entry from an earlier `warm` stays as it was. Any change to
+    a script's text makes another module, so its profile is written
+    again after one.
+  - **A `cig-cherry` from before the option is told apart.** It refuses
+    the command line (exit status 2), and `warm` says that the compiler
+    it started takes no profile, by its path, and not that it failed on
+    the script (`E2382`). The same compiler still warms the script
+    without `--profile`.
+  - **The entry says which profile it was built from.** Its header gains
+    the BLAKE3 of the profile's bytes as they were handed over, 32 zeros
+    for none, under the header's MAC (decision 0007, point 2; decision
+    0008, section 8). No run compares it with anything.
+  - **That is a new format of the entry, 2, and every warmed script is
+    warmed again.** An entry of format 1 is met as an entry of another
+    cig is: it is not used, the run says nothing and goes on with the
+    bytecode, `cig tin gc` removes it, and the next `cig cherry warm`
+    replaces it.
+  - **What a profile gains a script is not measured here.** That waits
+    for the compiler that takes the option (cig-compile's decision
+    0010), and is measured on the 25 compute programs with it.
+
 - **The internal command can write what a run recorded as a profile**
   (#279). `cig __feedback --profile FILE <script>` prints the record as
   before and writes the same records to FILE in the profile's bytes

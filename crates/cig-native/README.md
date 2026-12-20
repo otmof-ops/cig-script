@@ -132,7 +132,7 @@ another format around it, with its own magic and its own number.
 | offset | size | field |
 |---:|---:|---|
 | 0 | 8 | magic, ASCII `CIGNCAC1` |
-| 8 | 4 | format: `1` |
+| 8 | 4 | format: `2` |
 | 12 | 4 | `interface`: the code's interface version |
 | 16 | 4 | `arch`: `1` x86-64, `2` aarch64 |
 | 20 | 4 | `rows`: how many bodies, from 1 to 16,384 (each one a run uses is a mapping of its own, and this is a quarter of what a process may hold where Linux's `vm.max_map_count` was never raised) |
@@ -145,9 +145,10 @@ another format around it, with its own magic and its own number.
 | 104 | 8 | `section_len`: at most 64 MiB |
 | 112 | 32 | `built_for`: the version of cig the code was made for |
 | 144 | 64 | `generator`: what made the code |
-| 208 | 32 | `mac`: the header's MAC |
-| 240 | 48 x `rows` | a row a body |
-| 240 + 48 x `rows` | `section_len` | the section |
+| 208 | 32 | `profile`: the BLAKE3 of the profile the code was compiled from; 32 zeros for none |
+| 240 | 32 | `mac`: the header's MAC |
+| 272 | 48 x `rows` | a row a body |
+| 272 + 48 x `rows` | `section_len` | the section |
 
 **A row:**
 
@@ -163,6 +164,13 @@ another format around it, with its own magic and its own number.
 no control character (U+0000 to U+001F, U+007F to U+009F), padded with
 zeros to their field. A text that does not fit is refused, never cut.
 
+`profile` is the hash of the profile's bytes as `cig` handed them to
+the compiler (`src/profile.rs`'s canonical bytes). It is recorded and
+held to nothing: any 32 bytes are a header's, and a reader compares
+them with nothing. Format 1 had no such field: its header's MAC was at
+208 and its rows began at 240. An entry of format 1 is refused by its
+format number, before anything else of it is read.
+
 The rows are the section's bodies end to end (`cache::extents`): in
 function order, the first at the code's first byte, each running to
 the next one's offset and the last to the end of the code. So they
@@ -172,7 +180,7 @@ be checked by themselves.
 **What the MACs cover is the layout's; the key is not here.** A row's
 MAC covers the entry's name, the row's first twelve bytes
 (`cache::row_cover`) and that body's code. The header's MAC covers the
-header's first 208 bytes, every row, and the part of the section that
+header's first 240 bytes, every row, and the part of the section that
 is not code (`cache::tables_part`). So every byte of the file is under
 a MAC. `cig` computes and checks them with a key of its own.
 

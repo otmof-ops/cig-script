@@ -2587,3 +2587,273 @@ fn cig_validate_loads_the_unit_and_every_body_at_the_attach() {
     );
     assert_eq!(s.take_lines(), all, "the traced run");
 }
+
+// ----- the profile an entry was built from, and the format before -------
+
+/// The hash of the profile an entry is installed as built from, in hex:
+/// what [`helper_install_from`] reads.
+const PROFILE_VAR: &str = "CIG_TEST_NATIVE_CACHE_PROFILE";
+
+/// Not a test of its own: [`Sandbox::install_from`] runs it as a child,
+/// in its scratch home. It installs what [`helper_install`] installs for
+/// a script with no typed entry, a stopping body for each function
+/// named, as code compiled from the profile whose hash the caller names.
+#[test]
+#[ignore = "a helper the tests beside it run as a child, in their scratch home"]
+fn helper_install_from() {
+    let (Some(script), Ok(funcs), Ok(profile)) = (
+        std::env::var_os(SCRIPT_VAR),
+        std::env::var(FUNCS_VAR),
+        std::env::var(PROFILE_VAR),
+    ) else {
+        return;
+    };
+    let funcs: Vec<u32> = funcs
+        .split(',')
+        .filter(|f| !f.trim().is_empty())
+        .map(|f| f.trim().parse().expect("a function's index"))
+        .collect();
+    let profile: [u8; 32] = (0..32)
+        .map(|i| u8::from_str_radix(&profile[2 * i..2 * i + 2], 16).expect("hex"))
+        .collect::<Vec<u8>>()
+        .try_into()
+        .expect("32 bytes");
+    let source = fs::read_to_string(script).expect("the script");
+    let (_, hash) = lowered(&source);
+    let arch = Arch::host().expect("a machine native code is made for");
+    let section = native::fixture::stopping_section(arch, hash, &funcs)
+        .expect("a target with a loader")
+        .to_bytes()
+        .expect("a section");
+    let tables = Tables::parse(&section).expect("its tables");
+    let made_by = native::cache::Versions {
+        generator: "a-test".to_string(),
+        ..nativecache::this_cig()
+    };
+    nativecache::install_from(&hash, &section, &tables, &made_by, &profile).expect("installs");
+}
+
+impl Sandbox {
+    /// Install an entry for the module of `s.cig`, with a stopping body
+    /// for each function of `funcs`, as built from the profile whose
+    /// hash is `profile`: the helper, as a child.
+    fn install_from(&self, funcs: &[u32], profile: &[u8; 32]) {
+        let funcs: Vec<String> = funcs.iter().map(u32::to_string).collect();
+        let hex: String = profile.iter().map(|b| format!("{b:02x}")).collect();
+        let helper = self
+            .command(&std::env::current_exe().expect("this test binary"))
+            .args(["--ignored", "--exact", "helper_install_from"])
+            .env(SCRIPT_VAR, self.path().join("s.cig"))
+            .env(FUNCS_VAR, funcs.join(","))
+            .env(PROFILE_VAR, hex)
+            .output()
+            .expect("run the helper");
+        let said = text(&helper.stdout);
+        assert!(
+            helper.status.success() && said.contains("1 passed"),
+            "the helper did not install:\n{said}\n{}",
+            text(&helper.stderr)
+        );
+        assert_eq!(self.entries().len(), 1, "one entry in the native cache");
+    }
+
+    /// The native key of this sandbox: 32 bytes in a file of the keys
+    /// directory, made by the first install.
+    fn native_key(&self) -> [u8; 32] {
+        fs::read(self.path().join("keys").join(nativecache::KEY_FILE))
+            .expect("the native key")
+            .try_into()
+            .expect("32 bytes")
+    }
+}
+
+/// An entry's header says which profile its code was compiled from, and
+/// what is read of it is written back the same: the header from the
+/// file's first bytes alone, and the entry whole. A run loads such an
+/// entry as it loads one built from no profile and gives what the run
+/// with no entry gives; the field is under the header's MAC, so an entry
+/// whose field was changed is a miss.
+#[test]
+fn an_entry_built_from_a_profile_says_which_and_a_run_loads_it() {
+    if skipped() {
+        return;
+    }
+    use native::cache::{Entry, Header, HEADER_LEN, HEAD_LEN, NO_PROFILE, PROFILE_LEN};
+    let funcs = [0, 1, 2, 3, 4];
+    let plain = Sandbox::with(CALLS);
+    plain.keep();
+    let want = plain.seen(&["run", "s.cig"], &[]);
+    assert_eq!(want.code, Some(0), "{}", want.stderr);
+
+    let profile = *blake3::hash(b"the bytes of a profile").as_bytes();
+    let warm = Sandbox::with(CALLS);
+    warm.keep();
+    warm.install_from(&funcs, &profile);
+    let entry = warm.entries().pop().expect("the entry");
+    let file = fs::read(&entry).expect("read the entry");
+
+    // The header round-trips, alone and in its entry, and the field is
+    // the 32 bytes before the header's MAC.
+    let (header, mac) = Header::parse(&file).expect("a header");
+    assert_eq!(header.profile, profile);
+    assert_eq!(file[HEAD_LEN - PROFILE_LEN..HEAD_LEN], profile);
+    assert_eq!(header.to_bytes().expect("writes")[..], file[..HEAD_LEN]);
+    assert_eq!(mac[..], file[HEAD_LEN..HEADER_LEN]);
+    let (whole, _) = Entry::parse(&file).expect("an entry");
+    assert_eq!((&whole.header, whole.mac), (&header, mac));
+    assert_eq!(whole.to_bytes().expect("writes"), file);
+
+    // An entry built from none says so, and says everything else the
+    // same. (Another sandbox has another key, so its MACs are its own.)
+    let none = Sandbox::warmed(CALLS, &funcs);
+    let none_file = fs::read(none.entries().pop().expect("the entry")).expect("read the entry");
+    let (none_header, _) = Header::parse(&none_file).expect("a header");
+    assert_eq!(none_header.profile, NO_PROFILE);
+    assert_eq!(
+        Header {
+            profile,
+            ..none_header
+        },
+        header,
+        "the profile is all that differs"
+    );
+    assert_eq!(none_file.len(), file.len());
+
+    // The run: what the run with no entry gives, with every body loaded
+    // and entered, as for the entry built from none.
+    for (what, sandbox) in [("from a profile", &warm), ("from none", &none)] {
+        let got = sandbox.seen(&["run", "s.cig"], &[]);
+        assert_eq!(got, want, "{what}: the run");
+        let lines = sandbox.take_lines();
+        assert_eq!(lines.len(), 1, "{what}: {lines:?}");
+        assert_eq!(
+            fields(&lines[0]),
+            (5, true, 5, 0, 0),
+            "{what}: {}",
+            lines[0]
+        );
+    }
+
+    // The field is under the header's MAC: one bit of it changed, or all
+    // of it cleared, and the entry is a miss.
+    let mut flipped = file.clone();
+    flipped[HEAD_LEN - 1] ^= 0x01;
+    let mut cleared = file.clone();
+    cleared[HEAD_LEN - PROFILE_LEN..HEAD_LEN].copy_from_slice(&NO_PROFILE);
+    for (what, bytes) in [
+        ("a bit of the field", flipped),
+        ("the field cleared", cleared),
+    ] {
+        fs::write(&entry, &bytes).expect("write the entry");
+        let got = warm.seen(&["run", "s.cig"], &[]);
+        assert_eq!(got, want, "{what}: the run");
+        assert_eq!(warm.take_lines(), [MISS], "{what}: the line");
+    }
+}
+
+/// An entry as format 1 laid it out, made of the entry in `file` (this
+/// format's) and signed under `key` as format 1 was signed: the same
+/// fields to byte 208, the number 1, no `profile`, the header's MAC at
+/// byte 208 over those 208 bytes, the rows and the tables part, and the
+/// rows and the section as they are.
+fn in_format_one(file: &[u8], key: &[u8; 32]) -> Vec<u8> {
+    use native::cache::{Entry, HEADER_LEN, ROW_LEN};
+    let (entry, tables) = Entry::parse(file).expect("an entry");
+    let rows_end = HEADER_LEN + entry.rows.len() * ROW_LEN;
+    let mut old = file[..208].to_vec();
+    old[8..12].copy_from_slice(&1u32.to_le_bytes());
+    let mut mac = blake3::Hasher::new_keyed(key);
+    mac.update(&old);
+    mac.update(&file[HEADER_LEN..rows_end]);
+    mac.update(native::cache::tables_part(&entry.section, &tables));
+    old.extend_from_slice(mac.finalize().as_bytes());
+    assert_eq!(old.len(), 240, "format 1's header");
+    old.extend_from_slice(&file[HEADER_LEN..]);
+    old
+}
+
+/// An entry of the format before, whole and signed with this machine's
+/// own key, is not used: it is refused by its format number before
+/// anything else of it is read, the run is the run with no entry (it
+/// writes no line, as for an entry of another cig), and the entry is
+/// left as it was. `cig tin gc` removes it while its module is kept, and
+/// an install puts an entry of this format in its place, which the next
+/// run loads.
+#[test]
+fn an_entry_of_the_format_before_is_not_used_and_is_replaced() {
+    if skipped() {
+        return;
+    }
+    use native::cache::{CacheError, Entry, Header, FORMAT};
+    let plain = Sandbox::with(LOOP);
+    plain.keep();
+    let want = plain.seen(&["run", "s.cig"], &[]);
+    assert_eq!(want.code, Some(0), "{}", want.stderr);
+
+    let s = Sandbox::warmed(LOOP, &[0]);
+    let entry = s.entries().pop().expect("the entry");
+    let new = fs::read(&entry).expect("read the entry");
+    assert_eq!(new[8..12], FORMAT.to_le_bytes());
+    // This format's entry, signed the same way over its own header, is
+    // what the cache wrote: so the old one below is signed as the cache
+    // signed format 1, and is refused for its format alone.
+    let key = s.native_key();
+    let (parsed, tables) = Entry::parse(&new).expect("an entry");
+    let rows_end = native::cache::HEADER_LEN + parsed.rows.len() * native::cache::ROW_LEN;
+    let mut mac = blake3::Hasher::new_keyed(&key);
+    mac.update(&new[..native::cache::HEAD_LEN]);
+    mac.update(&new[native::cache::HEADER_LEN..rows_end]);
+    mac.update(native::cache::tables_part(&parsed.section, &tables));
+    assert_eq!(mac.finalize().as_bytes(), &parsed.mac, "the header's MAC");
+
+    let old = in_format_one(&new, &key);
+    assert_eq!(old.len() + 32, new.len());
+    assert_eq!(
+        Header::parse(&old).map(|_| ()),
+        Err(CacheError::BadFormat(1)),
+        "what a reader says of it"
+    );
+    assert_eq!(
+        Entry::parse(&old).map(|_| ()),
+        Err(CacheError::BadFormat(1))
+    );
+    fs::write(&entry, &old).expect("write the entry");
+    let _ = s.take_lines();
+
+    // The run goes on cold, and says nothing of an entry.
+    let got = s.seen(&["run", "s.cig"], &[]);
+    assert_eq!(got, want, "the run");
+    assert_eq!(s.lines(), NO_LINE, "an entry of format 1 was found");
+    assert_eq!(
+        fs::read(&entry).expect("read the entry"),
+        old,
+        "the run changed it"
+    );
+    // Under `CIG_VALIDATE=1` too, which takes an entry whole or not at
+    // all.
+    let got = s.cig_env(&["run", "s.cig"], &[(program::VALIDATE_ENV, "1")]);
+    assert_eq!(text(&got.stdout), "39800\n", "{}", text(&got.stderr));
+    assert_eq!(s.lines(), NO_LINE);
+
+    // The sweep takes it, though its module is kept and it is new.
+    let out = s.cig(&["tin", "gc"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(!entry.exists(), "the sweep left an entry of format 1");
+    assert_eq!(
+        files_under(&s.path().join("home/tin/modules")).len(),
+        1,
+        "its module is kept"
+    );
+
+    // An install over one replaces it, and the next run loads the entry.
+    fs::create_dir_all(entry.parent().expect("its folder")).expect("the folder");
+    fs::write(&entry, &old).expect("write the entry");
+    s.install(&[0]);
+    let now = fs::read(&entry).expect("read the entry");
+    assert_eq!(now[8..12], FORMAT.to_le_bytes(), "replaced");
+    let got = s.seen(&["run", "s.cig"], &[]);
+    assert_eq!(got, want, "the run after the install");
+    let lines = s.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(fields(&lines[0]), (1, true, 1, 0, 0), "{}", lines[0]);
+}
