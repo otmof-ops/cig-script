@@ -191,10 +191,12 @@ mod tests {
         // Bit 0 is an entry's: a function on the way out was called
         // from inside a loop.
         const ENTRY: u32 = 1;
-        assert_eq!(Context::LEFT_ON_A_GUESS.count_ones(), 1);
-        assert_eq!(Context::LEFT_ON_A_GUESS & ENTRY, 0);
         // In the low byte: one byte of immediate sets it and tests it.
-        assert!(Context::LEFT_ON_A_GUESS < 1 << 7);
+        const {
+            assert!(Context::LEFT_ON_A_GUESS.count_ones() == 1);
+            assert!(Context::LEFT_ON_A_GUESS & ENTRY == 0);
+            assert!(Context::LEFT_ON_A_GUESS < 1 << 7);
+        }
         // A new context does not carry it.
         assert_eq!(Context::new(7, 3).flags & Context::LEFT_ON_A_GUESS, 0);
     }
