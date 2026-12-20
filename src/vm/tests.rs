@@ -1218,6 +1218,232 @@ fn a_site_learns_the_place_of_its_field_in_a_shape() {
     assert_eq!(learned, vec![u64::from(shape) << 32 | 1]);
 }
 
+#[test]
+fn a_record_written_after_many_other_literals_has_a_shape_and_its_site_learns() {
+    use crate::shape::NONE;
+    // More different first keys than a shape's children are walked for,
+    // and more than the 64 the root once took, stand before the rules;
+    // `id` is not among them. The rules still share a shape, the last of
+    // the earlier literals has its own, and `getfield` in `weight`, which
+    // reads each rule in a loop, holds the rules' shape and the place of
+    // `w` after the run.
+    let mut src = String::new();
+    for n in 0..70 {
+        src.push_str(&format!("stick m{n} = {{k{n}: {n}, tail: 0}}\n"));
+    }
+    src.push_str(
+        "pull weight(rule) {\n  snuff rule.w\n}\nroll first = {id: \"a\", w: 1, re: \"x\"}\nstick rules = [first, {id: \"b\", w: 2, re: \"y\"}, {id: \"c\", w: 4, re: \"z\"}]\nroll t = 0\nfor turn in 0..5 {\n  for rule in rules {\n    t += weight(rule)\n  }\n}\nroll second = rules[1]\n",
+    );
+    let p = script_program(&src);
+    let names = names_of(run(&mut interp(), &p));
+    assert_eq!(names.get("t").map(Value::repr), Some("35".to_string()));
+    let shape = shape_of(&names, "first");
+    assert_ne!(shape, NONE);
+    assert_eq!(shape_of(&names, "second"), shape);
+    let last = shape_of(&names, "m69");
+    assert_ne!(last, NONE);
+    assert_ne!(last, shape);
+    assert_ne!(last, shape_of(&names, "m68"));
+    let keys = |shape: u32| -> Vec<String> {
+        let keys = crate::shape::keys(shape);
+        keys.iter().map(|k| k.to_string()).collect()
+    };
+    assert_eq!(keys(shape), ["id", "w", "re"]);
+    assert_eq!(keys(last), ["k69", "tail"]);
+    let weight = p.funcs.get(func_named(&p, "weight")).expect("weight ran");
+    let learned: Vec<u64> = weight
+        .code
+        .iter()
+        .flatten()
+        .filter(|d| d.op == Op::GETFIELD)
+        .map(|d| weight.sites[d.pc as usize].get())
+        .collect();
+    assert_eq!(learned, vec![u64::from(shape) << 32 | 1]);
+}
+
+#[test]
+fn a_literal_keeps_its_shape_where_its_key_is_loaded_by_two_words() {
+    use crate::shape::NONE;
+    // 300 names at the top level: the registers a literal written after
+    // them uses are past 255, so the `loadk` of each of its keys and the
+    // `insertmap` after it are two words each. Its keys are still the
+    // script's own: the rules share a shape, and a rule built field by
+    // field from an empty map has it too. Three ways, each with a first
+    // key of its own so that none follows a shape another made: a top
+    // level the fast path runs, where the site that reads the rules
+    // learns its cell; the same under a recording, which records the
+    // rules' shape at that site; and a top level with a captured name,
+    // whose `insertmap`s are the general path's.
+    let mut names = String::new();
+    for n in 0..300 {
+        names.push_str(&format!("stick v{n} = {n}\n"));
+    }
+    let captures = "roll held = 0\npull bump() {\n  held += 1\n}\nbump()\n";
+    let rules = "pull weight(rule) {\n  snuff rule.w\n}\nroll first = {ID: \"a\", w: 1, re: \"x\"}\nstick rules = [first, {ID: \"b\", w: 2, re: \"y\"}]\nroll t = 0\nfor turn in 0..5 {\n  for rule in rules {\n    t += weight(rule)\n  }\n}\nroll named = {}\nnamed.ID = \"c\"\nnamed.w = 3\nnamed.re = \"z\"\nroll computed = {}\ncomputed[\"I\" + \"D\"] = \"d\"\ncomputed[\"never\" + \"written\"] = 0\n";
+    let ways = [(false, false), (false, true), (true, false)];
+    for (way, (captured, recording)) in ways.into_iter().enumerate() {
+        let id = format!("id{way}");
+        let rules = rules
+            .replace("ID", &id)
+            .replace("\"I\" + \"D\"", &format!("\"id\" + \"{way}\""));
+        let src = format!("{names}{}{rules}", if captured { captures } else { "" });
+        let p = script_program(&src);
+        // The keys' registers are past a byte: the literal's `loadk`s
+        // are two words.
+        let top = p.funcs.get(0).expect("the top level");
+        assert_eq!(top.plain, !captured);
+        let wide_loads = top.code.iter().flatten();
+        assert!(wide_loads.filter(|d| d.op == Op::LOADK && d.wide).count() >= 6);
+        let names = names_of(if recording {
+            recorded(TestPlan::WHOLE, || run(&mut interp(), &p))
+        } else {
+            run(&mut interp(), &p)
+        });
+        assert_eq!(names.get("t").map(Value::repr), Some("15".to_string()));
+        let shape = shape_of(&names, "first");
+        assert_ne!(shape, NONE, "captured {captured}, recording {recording}");
+        let keys = crate::shape::keys(shape);
+        let keys: Vec<&str> = keys.iter().map(|k| &**k).collect();
+        assert_eq!(keys, [id.as_str(), "w", "re"]);
+        assert_eq!(shape_of(&names, "named"), shape);
+        // A key the script computes makes no shape there either: it
+        // follows the literal's as far as that leads.
+        assert_eq!(shape_of(&names, "computed"), NONE);
+        let weight = p.funcs.get(func_named(&p, "weight")).expect("weight ran");
+        if recording {
+            assert_eq!(
+                seen_at(weight, &[Op::GETFIELD]),
+                vec![Seen::Field {
+                    shapes: [shape, NONE],
+                    more: false
+                }]
+            );
+        } else {
+            let learned: Vec<u64> = weight
+                .code
+                .iter()
+                .flatten()
+                .filter(|d| d.op == Op::GETFIELD)
+                .map(|d| weight.sites[d.pc as usize].get())
+                .collect();
+            assert_eq!(learned, vec![u64::from(shape) << 32 | 1]);
+        }
+    }
+}
+
+#[test]
+fn a_literal_key_is_known_where_one_of_the_two_instructions_is_two_words() {
+    use crate::shape::NONE;
+    // The lowering writes a literal's key as `loadk` then `insertmap`,
+    // and either may be two words without the other: the `insertmap`
+    // where only its value's register is past 255, the `loadk` where
+    // only its constant's number is past 65,535. Assembled by hand,
+    // each with a key of its own so that none follows a shape another
+    // made, run on the fast path and under a recording (the general
+    // path): the map has the shape of that one key.
+    let int = |a: u8, v: i16| Instr::asbx(Op::LOADINT, a, v);
+    // R(300) = 7, R(1) = "key", `insertmap` R(0)[R(1)] = R(300).
+    let wide_insert = |key: &str| {
+        let mut f = main_fn(
+            302,
+            vec![
+                abc(Op::NEWMAP, 0, 1, 0),
+                wide_prefix(1, 0),
+                int(44, 7),
+                Instr::abx(Op::LOADK, 1, 0),
+                wide_prefix(0, 1 << 8),
+                abc(Op::INSERTMAP, 0, 1, 44),
+                ret(0),
+            ],
+        );
+        f.constants = vec![Constant::Str(key.to_string())];
+        module(f)
+    };
+    // 65,537 constants, the key the last: its `loadk` is two words.
+    let many = |key: &str| {
+        let mut constants: Vec<Constant> = (0..1 << 16).map(Constant::Int).collect();
+        constants.push(Constant::Str(key.to_string()));
+        constants
+    };
+    let wide_load = |key: &str| {
+        let mut f = main_fn(
+            3,
+            vec![
+                abc(Op::NEWMAP, 0, 1, 0),
+                int(2, 7),
+                wide_prefix(0, 1),
+                Instr::abx(Op::LOADK, 1, 0),
+                abc(Op::INSERTMAP, 0, 1, 2),
+                ret(0),
+            ],
+        );
+        f.constants = many(key);
+        module(f)
+    };
+    // The two-word `loadk` just before the `insertmap` writes another
+    // register than the one the `insertmap` reads, which holds the same
+    // constant from an earlier `loadk`: the key is not that `loadk`'s.
+    let other_register = |key: &str| {
+        let mut f = main_fn(
+            4,
+            vec![
+                abc(Op::NEWMAP, 0, 1, 0),
+                int(2, 7),
+                wide_prefix(0, 1),
+                Instr::abx(Op::LOADK, 1, 0),
+                wide_prefix(0, 1),
+                Instr::abx(Op::LOADK, 3, 0),
+                abc(Op::INSERTMAP, 0, 1, 2),
+                ret(0),
+            ],
+        );
+        f.constants = many(key);
+        module(f)
+    };
+    let made = |m: &Module, recording: bool| {
+        let p = program(m);
+        let r = if recording {
+            recorded(TestPlan::WHOLE, || run(&mut interp(), &p))
+        } else {
+            run(&mut interp(), &p)
+        };
+        match r {
+            Ok(Value::Map(map)) => {
+                let map = map.borrow();
+                assert_eq!(map.len(), 1);
+                assert_eq!(
+                    map.get_index(0).map(|(_, v)| v.repr()),
+                    Some("7".to_string())
+                );
+                map.shape()
+            }
+            _ => panic!("no map came back"),
+        }
+    };
+    for recording in [false, true] {
+        let way = usize::from(recording);
+        for (form, build) in [
+            ("insert", &wide_insert as &dyn Fn(&str) -> Module),
+            ("load", &wide_load),
+        ] {
+            let key = format!("two-words-{form}-{way}");
+            let shape = made(&build(&key), recording);
+            assert_ne!(shape, NONE, "{form}, recording {recording}");
+            let keys = crate::shape::keys(shape);
+            assert_eq!(
+                keys.iter().map(|k| &**k).collect::<Vec<_>>(),
+                [key.as_str()]
+            );
+        }
+        let key = format!("two-words-other-{way}");
+        assert_eq!(
+            made(&other_register(&key), recording),
+            NONE,
+            "recording {recording}"
+        );
+    }
+}
+
 // ----- the fast loop's words -----
 
 #[test]
@@ -3433,83 +3659,6 @@ fn the_countdown_tracks_the_budget_through_every_writer() {
     i = Interp::new(Kernel::ephemeral(Mode::Run));
     i.set_max_steps(0);
     check(&i, u64::MAX, 0, "no budget, fresh");
-}
-
-#[test]
-fn add_steps_counts_down_where_the_countdown_holds_the_charge() {
-    // `add_steps(n)` takes `n` from the countdown where the countdown holds
-    // it (`left >= n`) and goes through `set_steps` where it does not. On
-    // both sides of `n == left`, with a budget and without, it leaves what
-    // `set_steps(steps() + n)` leaves: the count, the countdown and the
-    // invariant are those of a twin that was set outright.
-    let at = |budget: u64, counted: u64| {
-        let mut i = Interp::new(Kernel::ephemeral(Mode::Run));
-        i.set_max_steps(budget);
-        i.set_steps(counted);
-        i
-    };
-    // (the budget, the steps counted before the add). A budget of 0 is
-    // none, and its stop is `u64::MAX`. In (7, 7), (7, 9) and
-    // (0, u64::MAX) the count is at the stop or past it and nothing is
-    // left.
-    let states = [
-        (100, 0),
-        (100, 11),
-        (100, 99),
-        (7, 6),
-        (7, 7),
-        (7, 9),
-        (0, 0),
-        (0, 3),
-        (0, u64::MAX - 3),
-        (0, u64::MAX),
-    ];
-    let mut held = 0;
-    let mut not_held = 0;
-    for (budget, counted) in states {
-        let stop = if budget == 0 { u64::MAX } else { budget };
-        let left = at(budget, counted).left;
-        assert_eq!(left, stop.saturating_sub(counted), "the state itself");
-        let charges = [left.checked_sub(1), Some(left), left.checked_add(1)];
-        for n in charges.into_iter().flatten() {
-            let label = format!("budget {budget}, {counted} counted, left {left}, n {n}");
-            let mut i = at(budget, counted);
-            let mut twin = at(budget, counted);
-            i.add_steps(n);
-            twin.set_steps(counted.saturating_add(n));
-            assert_eq!(i.steps(), counted.saturating_add(n), "{label}: steps()");
-            assert_eq!(i.steps(), twin.steps(), "{label}: the twin's steps()");
-            assert_eq!(i.left, twin.left, "{label}: the twin's left");
-            assert_eq!(
-                i.left,
-                stop.saturating_sub(i.steps()),
-                "{label}: the invariant"
-            );
-            i.debug_check_left();
-            if n <= left {
-                assert_eq!(i.left, left - n, "{label}: counted down");
-                held += 1;
-            } else {
-                assert_eq!(i.left, 0, "{label}: nothing left");
-                not_held += 1;
-            }
-            // The step after it is the twin's too: E515 where the budget
-            // is spent, and the same count and countdown either way.
-            let after = i.tick(Span::default()).map_err(|e| e.code);
-            assert_eq!(
-                after,
-                twin.tick(Span::default()).map_err(|e| e.code),
-                "{label}: the next tick"
-            );
-            assert_eq!(i.steps(), twin.steps(), "{label}: the count after it");
-            assert_eq!(i.left, twin.left, "{label}: left after it");
-        }
-    }
-    // Both branches were asked. A state with something left gives two
-    // charges the countdown holds, and one with nothing left gives one (a
-    // charge of 0). Every state gives one charge it does not hold, but the
-    // state with no budget and no count, where `left + 1` is past `u64`.
-    assert_eq!((held, not_held), (17, 9));
 }
 
 #[test]

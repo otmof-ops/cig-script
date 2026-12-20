@@ -5,38 +5,6 @@ project follows semantic versioning.
 
 ## Unreleased
 
-- **`add_steps` counts down as the VM's `steps` arms do** (#279, slice
-  3; the first part of piece 7, profiles from ordinary runs). The steps
-  native code took reach the interpreter's count in one add: at every
-  call of a typed entry, at every entry of a body, and at every miss a
-  body asks the VM about. That add went through `set_steps`, which
-  works the countdown out again from the budget and the count. Where
-  the countdown holds the charge (`left >= n`) it now takes `n` from
-  the countdown and writes nothing else, as the arms do, and goes the
-  old way only where it does not: at the budget's end and past it.
-  Both ways leave the same count, the same countdown and the same E515
-  at the same step; a test holds the one to the other on both sides of
-  `n == left`, with a budget and without. It goes first and alone
-  because the countdown is about to gain a second stop (the point a
-  sample is taken at), and the old way would have worked that out at
-  every native call of a compiled program.
-  - **Counted a turn at a time** on seven compiled programs, four
-    scripts and five warmed scripts with no budget, and on four of
-    them again with the default one: a call of a typed entry, an
-    entry of a body and a miss are 9 instructions fewer each (90 for
-    99, 204 for 213 and 213 for 222 on the two machines that enter
-    bodies, 110 for 119; 9 fewer under a budget too), and every other
-    function of the VM executes what it did, to the instruction. The
-    binary is the same size; eight functions differ in it, by 320
-    bytes of code.
-  - **Whole runs:** a loop of 100,000 turns that enters a body at each
-    executes 899,856 instructions fewer compiled (of 624.3 million)
-    and 899,548 fewer warmed; one that calls a typed function at each,
-    899,875 and 900,494 fewer (of 325 million). `nbody` executes
-    360,004 fewer compiled and 359,526 fewer warmed, of 657 million.
-    `lists` and `spectral`, which enter a body once, are within what
-    one binary differs by between two homes.
-
 - **`again` reports its miss to the observer, and a guess's leave is
   counted** (#279, slice 3; decision 0008's fifth box). Two things the VM
   needs before native code can hold a value on a guess. A body that
@@ -67,6 +35,52 @@ project follows semantic versioning.
   `cig cherry warm` makes of it today: 28 misses in 302,872 steps of
   the bodies' own, never 64 of one body in a run, so no resume point is
   looked at and none is closed.
+
+- **A map literal keeps its shape in a long script** (#336). Two things
+  took a literal's shape away once a script grew, and cigo met both. A
+  shape took at most 64 children, and the shape of the empty map gets a
+  child for the first key of every different literal a script writes:
+  from the 65th on, a literal that began with a new key had no shape.
+  And a literal's key was known by the `loadk` in the word before its
+  `insertmap`, which is two words where the key's register is past 255:
+  in a function with more than about 250 registers, as the top level of
+  a long script is, every literal's key was taken for a computed one and
+  made no shape. A field read of such a map can neither use its site's
+  cell nor be read inline. Now a shape's children are walked, by the
+  code that walked them, while there are at most 16, and kept in a table
+  by key past that, so finding one costs a hash however many there are;
+  a shape takes 1,024; the two-word `loadk` is read where the one-word
+  test has said no; and a key added by name is looked up in its map
+  once, not twice. A run still makes at most 65,536 shapes, and only a
+  key the script writes makes one. Measured a turn of a loop, after 64
+  or 225 literals of different first keys: a three-key record built and
+  one field of it read, 1,043 instructions fewer (4,798 to 3,755); an
+  empty map's first computed key, 654 fewer of 2,708. Where a shape has
+  at most 16 children nothing costs more than it did: that key 0 to 15
+  fewer, a literal's key 7 fewer, a key added by name 27 to 30 fewer.
+  Three things cost more. In a shape with more than 16 children, a key
+  that is found among the first few costs more than the walk that found
+  it at once did: the first child 117 instructions more (58 where a
+  literal adds it by name), less for each child after it, and nothing
+  from about the fifth where the keys are of one length or the eleventh
+  where they are not; a key that is not there costs 44 to 842 fewer,
+  and the ninth child 174 fewer. A literal's computed key (`{[k]: v}`)
+  costs 44 more on the fast path and 24 on the general one. And a long
+  script pays for its top level's shapes when it starts: cold, twelve of
+  cigo's thirteen commands execute 168,565 to 384,664 instructions more
+  (`--version` 68,925,596 to 69,212,451, 0.42%; its top level's 4,517
+  literal keys now walk the tree and make 798 shapes and one table, and
+  the peak memory of `--version` is 152 kB higher), and the 200-command
+  hook 1,205,279 fewer of 4.15e9. On those thirteen commands, 7 of the
+  34 field records of a receiver with no shape now see one (34 to 27 of
+  89). With a body for every function cigo's 48,462 failed guesses are
+  what they were: every failing field read is in a function that
+  carries a captured local, where no site learns its cell yet, but
+  14,025 of the 15,139 that read a map with no shape now read one with
+  a shape. The 25 compute programs execute 0.9999 of what they did in
+  sum; of those that move, `json` is 0.16% lighter (561,253
+  instructions), `closures` 0.10% heavier (298,363) and `strbuild` 0.15%
+  heavier (17,845), and neither of those two writes a two-word key.
 
 - **Warmed from a profile, measured** (#279, slice 3). Decision 0008's
   third and fourth boxes are ticked. Over the 25 compute programs

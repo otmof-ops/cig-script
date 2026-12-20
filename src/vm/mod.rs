@@ -4018,7 +4018,7 @@ impl<T: Tier> Machine<'_, T> {
                 let key = self.get(base, d.b_u, span)?;
                 let v = self.get(base, d.c, span)?;
                 match &key {
-                    Value::Str(k) if literal_key(proto, d, k) => {
+                    Value::Str(k) if written_key(proto, d, k) => {
                         map.borrow_mut().add_field(k, v);
                     }
                     _ => {
@@ -6271,7 +6271,7 @@ fn fast_call<R: FrameRegs + ?Sized>(
                     old
                 }
             } else {
-                map.insert(key.to_string(), v)
+                insert_other(proto, d, &mut map, key, v)
             };
             drop(map);
             drop(old);
@@ -6599,6 +6599,13 @@ fn learn(map: &Entries, site: &std::cell::Cell<u64>, index: usize) {
 /// a map literal is lowered. The register's string is held to the
 /// constant itself, so a jump that lands on the `insertmap` with
 /// another key in the register is not taken for it.
+///
+/// A `loadk` of two words is no instruction among the words this
+/// reads, and the answer for it is no: [`wide_literal_key`] reads that
+/// one, and is asked only after this has said no ([`written_key`] on
+/// the general path, [`insert_other`] on the fast one), so that a
+/// literal's key loaded by one word, the common one, runs the code it
+/// ran before the other was read at all.
 #[inline(always)]
 fn literal_key(proto: &Proto, d: &DecodedInstr, key: &Rc<str>) -> bool {
     let Some(w) = (d.pc as usize)
@@ -6613,6 +6620,68 @@ fn literal_key(proto: &Proto, d: &DecodedInstr, key: &Rc<str>) -> bool {
             proto.consts.get(Operands::bx(*w) as usize),
             Some(Value::Str(k)) if Rc::ptr_eq(k, key)
         )
+}
+
+/// [`literal_key`] for the general path: the one-word `loadk`, or the
+/// two-word one.
+#[inline(always)]
+fn written_key(proto: &Proto, d: &DecodedInstr, key: &Rc<str>) -> bool {
+    literal_key(proto, d, key) || (after_two_words(proto, d) && wide_literal_key(proto, d, key))
+}
+
+/// Whether the instruction before the `insertmap` is one of two words:
+/// the word before it is then no instruction of its own. A key the
+/// script computes comes from an instruction of one word nearly
+/// always, and this says so before [`wide_literal_key`] is called.
+#[inline(always)]
+fn after_two_words(proto: &Proto, d: &DecodedInstr) -> bool {
+    (d.pc as usize)
+        .checked_sub(1)
+        .and_then(|p| proto.words.get(p))
+        .is_some_and(|w| w.op == Op::WIDE)
+}
+
+/// Whether the instruction that ends just before the `insertmap` is a
+/// two-word `loadk` of `key` into the register the `insertmap` reads:
+/// a literal's key where its register or its constant does not fit a
+/// word's field (a function with more than 255 registers, as the top
+/// level of a long script is). Called, not inlined: in such a function
+/// it runs for every key of every literal, but only there.
+#[inline(never)]
+fn wide_literal_key(proto: &Proto, d: &DecodedInstr, key: &Rc<str>) -> bool {
+    let Some(Some(load)) = (d.pc as usize)
+        .checked_sub(2)
+        .and_then(|p| proto.code.get(p))
+    else {
+        return false;
+    };
+    load.op == Op::LOADK
+        && load.wide
+        && load.a == d.b_u
+        && matches!(
+            proto.consts.get(load.b_u as usize),
+            Some(Value::Str(k)) if Rc::ptr_eq(k, key)
+        )
+}
+
+/// The fast path's `insertmap` of a key that no one-word `loadk` just
+/// wrote: one a two-word `loadk` wrote, which goes in by name and
+/// makes its shape, or one the script computed. Called, not inlined:
+/// the branch it stands in called the map's `insert` before, and the
+/// branch beside it, a one-word literal's, keeps the code it had.
+#[inline(never)]
+fn insert_other(
+    proto: &Proto,
+    d: &DecodedInstr,
+    map: &mut Entries,
+    key: &Rc<str>,
+    v: Value,
+) -> Option<Value> {
+    if after_two_words(proto, d) && wide_literal_key(proto, d, key) {
+        map.add_field(key, v)
+    } else {
+        map.insert(key.to_string(), v)
+    }
 }
 
 /// The position of `name` in `map`: the cached one when the key there is
