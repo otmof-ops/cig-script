@@ -64,10 +64,13 @@ pub struct Context {
     pub zero: u32,
     /// Bodies: the address of the function's site cells, one of eight
     /// bytes for each pc of its code: what a field instruction at that
-    /// pc last found in a map that has a shape, the shape in the high
-    /// half and the field's place among the map's values in the low.
-    /// Zero until the runtime has found one there. Native code reads
-    /// the cells; only the runtime writes them. Null for an entry.
+    /// pc last found in a map that has a shape. In a cell, the shape
+    /// ([`layout::FIELD_SHAPE`](crate::layout::FIELD_SHAPE)); how far
+    /// the field's value lies from the map's first, in bytes
+    /// ([`layout::FIELD_OFFSET`](crate::layout::FIELD_OFFSET)); and the
+    /// field's place, which is the runtime's own. Zero until the runtime
+    /// has found one there. Native code reads the cells; only the
+    /// runtime writes them. Null for an entry.
     pub sites: *const u64,
 }
 

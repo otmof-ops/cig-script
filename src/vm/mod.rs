@@ -105,6 +105,7 @@ mod tests;
 use native::{has_body_room, BodyEntry, Has};
 pub use native::{stack_starts_here, Native, Unit, Worked};
 
+use cig_native::layout::field_cell;
 use cig_native::{Context as NativeCtx, Host, Stop as NativeStop};
 
 /// `CIG_VM_STATS=1`: instructions executed and time by opcode, written to
@@ -325,10 +326,12 @@ struct Proto {
     /// ([`crate::stdlib::method_slot`]; 0 before the first call).
     hints: Vec<std::cell::Cell<u32>>,
     /// Per pc, what a `getfield` or `setfield` there last found of a map
-    /// that has a shape: the shape in the high half, the field's place
-    /// in the low ([`shaped`]). True of every map of that shape for the
-    /// whole run, so it is never taken back; zero (no shape) until then.
-    /// Native code reads these cells where they lie.
+    /// that has a shape: the shape, how far the field's value lies from
+    /// the map's first, and the field's place ([`learn`], [`shaped`]).
+    /// True of every map of that shape for the whole run, so it is never
+    /// taken back; zero (no shape) until then. Native code reads these
+    /// cells where they lie, as `cig_native::layout` places what is in
+    /// them.
     sites: Vec<std::cell::Cell<u64>>,
     /// What a recording saw at each pc (decision 0003, section 5): made when a
     /// recording first reaches the function, and never written into the bytecode.
@@ -1645,12 +1648,13 @@ impl Host for $Host<'_, '_, '_> {
             return false;
         };
         // The values lie in one block, each an entry after the last: the
-        // first one's address and an entry's size place every one of them.
+        // first one's address and what a site knows of the shape
+        // ([`learn`]) place every one of them.
         let Some((shape, first)) = entries.record_mut() else {
             return false;
         };
         ctx.left = first as *mut Value as u64;
-        ctx.right = u64::from(shape) | (shape::STEP as u64) << 32;
+        ctx.right = u64::from(shape);
         true
     }
 
@@ -7751,15 +7755,24 @@ fn cmp_le(l: &Value, r: &Value) -> Option<bool> {
 fn shaped(map: &Entries, site: &std::cell::Cell<u64>) -> Option<usize> {
     let found = site.get();
     let shape = map.shape();
-    (shape != shape::NONE && (found >> 32) as u32 == shape).then_some(found as u32 as usize)
+    (shape != shape::NONE && (found >> 32) as u32 == shape).then_some(usize::from(found as u16))
 }
 
 /// A site found its field at `index` of `map`: kept, when the map has a
-/// shape, for the next map of that shape.
+/// shape, for the next map of that shape. The place is what the VM reads
+/// a row by, and the bytes to it from the first value what native code
+/// does.
 #[inline(always)]
 fn learn(map: &Entries, site: &std::cell::Cell<u64>, index: usize) {
-    if let (true, Ok(i)) = (map.shape() != shape::NONE, u32::try_from(index)) {
-        site.set(u64::from(map.shape()) << 32 | u64::from(i));
+    // A map with a shape has no more keys than a record, whose last value
+    // lies within what the cell holds.
+    const { assert!(shape::RECORD * shape::STEP <= 1 << 16) };
+    let Ok(place) = u16::try_from(index) else {
+        return;
+    };
+    if map.shape() != shape::NONE {
+        let offset = place.wrapping_mul(shape::STEP as u16);
+        site.set(field_cell(map.shape(), offset, place));
     }
 }
 

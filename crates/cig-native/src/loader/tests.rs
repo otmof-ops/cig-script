@@ -978,7 +978,7 @@ pub(crate) mod on_linux {
             self.push_calls.push((FIELDS, reg, 0));
             if self.push_returns {
                 ctx.left = 0x1000;
-                ctx.right = 7 | 56 << 32;
+                ctx.right = 7;
             }
             self.push_returns
         }
@@ -1167,7 +1167,7 @@ pub(crate) mod on_linux {
                 assert!(host.run_calls.is_empty() && host.again_calls.is_empty());
                 // `fields` writes its view where the body reads it.
                 if offset == 48 {
-                    let view = if done { (0x1000, 7 | 56 << 32) } else { (0, 0) };
+                    let view = if done { (0x1000, 7) } else { (0, 0) };
                     assert_eq!((ctx.left, ctx.right), view);
                 }
             }

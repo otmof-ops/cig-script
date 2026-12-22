@@ -1253,25 +1253,23 @@ fn the_hosts_fields_gives_a_view_of_a_map_that_has_a_shape() {
                 .expect("asked"),
         )
     };
-    // Two values: the address of the first, the shape, and the bytes
-    // between one value and the next.
+    // Two values: the address of the first, and the shape.
     let m = record(&["x", "y"]);
     let (out, view) = view_at(&m, 7, 0);
     assert_eq!(out, "2");
     let (left, right, _) = view.expect("a view");
     assert_ne!(left, 0);
-    let (shape, step) = (right as u32, (right >> 32) as usize);
+    let shape = u32::try_from(right).expect("the shape alone");
     assert_ne!(shape, NONE);
-    assert!(step >= std::mem::size_of::<Value>(), "{step}");
     // The same literal again: the same shape. Another: another.
     let (_, again) = view_at(&m, 7, 0);
     assert_eq!(again.expect("a view").1 as u32, shape);
     let (_, other) = view_at(&record(&["y", "x"]), 7, 0);
     assert_ne!(other.expect("a view").1 as u32, shape);
-    // One value: nothing lies after it, and the step is a row's as ever.
+    // One value is a view as two are.
     let (out, one) = view_at(&record(&["x"]), 4, 0);
     assert_eq!(out, "1");
-    assert_eq!((one.expect("a view").1 >> 32) as usize, step);
+    assert_ne!(one.expect("a view").1 as u32, NONE);
     // No view of what is no map, of a map with no value yet, and of a
     // map that has no shape (its key was not one the script wrote).
     assert_eq!(view_at(&m, 7, 2).1, None, "an int");
@@ -1308,15 +1306,21 @@ fn the_hosts_fields_gives_a_view_of_a_map_that_has_a_shape() {
     let main = p.funcs.get(0).expect("the top level ran");
     assert_eq!(sites, main.sites.as_ptr() as usize);
     // And after the run the `getfield`'s cell holds this shape and the
-    // field's place, 1.
-    assert_eq!(main.sites[7].get(), u64::from(right as u32) << 32 | 1);
+    // field's place, 1, one entry from the first.
+    assert_eq!(main.sites[7].get(), second_field(right as u32));
 }
 
-/// cig-script#243: what `fields` hands native code places every value of
-/// a record: the first value's address and the step from one to the
-/// next, which is a row's, a map with a shape being a row. Every value
-/// is read where the view says it is, and the slot the runtime writes
-/// for a field is the one the view names. A table is handed no view.
+/// What a site holds that found its field second in a map of `shape`: an
+/// entry, a key and a value, from the first.
+fn second_field(shape: u32) -> u64 {
+    cig_native::layout::field_cell(shape, 40, 1)
+}
+
+/// cig-script#243: what `fields` hands native code and what a site knows
+/// place every value of a record: the first value's address, and at each
+/// field's site how far the field lies from it. Every value is read where
+/// the two say it is, and the slot the runtime writes for a field is that
+/// one. A table is handed no view.
 #[test]
 fn the_hosts_view_places_every_value_of_a_record() {
     use super::native::Ask;
@@ -1345,13 +1349,24 @@ fn the_hosts_view_places_every_value_of_a_record() {
             .expect("asked");
         (made, view)
     };
+    // What a site keeps of a field at `place` of `map`, read as native
+    // code reads it: the shape's four bytes, and the two of the distance.
+    let learned = |map: &crate::shape::Entries, place: usize| -> u64 {
+        use cig_native::layout::{FIELD_OFFSET, FIELD_PLACE, FIELD_SHAPE};
+        let site = std::cell::Cell::new(0);
+        super::learn(map, &site, place);
+        let cell = site.get().to_le_bytes();
+        let two = |at: usize| u16::from_le_bytes([cell[at], cell[at + 1]]);
+        let shape = u32::from(two(FIELD_SHAPE)) | u32::from(two(FIELD_SHAPE + 2)) << 16;
+        assert_eq!(shape, map.shape());
+        assert_eq!(usize::from(two(FIELD_PLACE)), place);
+        assert_eq!(super::shaped(map, &site), Some(place));
+        u64::from(two(FIELD_OFFSET))
+    };
     use crate::shape::{MAX_KEYS, NONE};
     for n in [1, 2, 3, 8, 9, 16, 17, 24, 25, MAX_KEYS] {
         let (made, view) = view_of(n);
         let (first, right, _) = view.unwrap_or_else(|| panic!("no view of {n} fields"));
-        let step = right >> 32;
-        // The step is a row's, always: an entry, a key and a value.
-        assert_eq!(step, 40, "{n} fields");
         let Value::Map(map) = &made else {
             panic!("the top level gave {}", made.repr());
         };
@@ -1359,7 +1374,7 @@ fn the_hosts_view_places_every_value_of_a_record() {
         assert_ne!(map.shape(), NONE, "{n} fields");
         assert_eq!(map.shape(), right as u32, "{n} fields: the view's shape");
         for place in 0..n {
-            let there = first + place as u64 * step;
+            let there = first + learned(&map, place);
             let (key, read) = map.get_index(place).expect("an entry");
             assert_eq!(&**key, format!("field{place}"));
             assert_eq!(read.repr(), (place + 1).to_string());
@@ -1375,8 +1390,8 @@ fn the_hosts_view_places_every_value_of_a_record() {
         }
         let places: Vec<u64> = map.values_mut().map(|v| v as *mut Value as u64).collect();
         assert_eq!(places.len(), n);
-        let at_one_step = |(i, p): (usize, &u64)| *p == first + i as u64 * step;
-        assert!(places.iter().enumerate().all(at_one_step));
+        let at = |(i, p): (usize, &u64)| *p == first + learned(&map, i);
+        assert!(places.iter().enumerate().all(at));
     }
     // One field more than a shape has: no shape, and no view.
     let (made, view) = view_of(MAX_KEYS + 1);
@@ -1390,8 +1405,7 @@ fn the_hosts_view_places_every_value_of_a_record() {
     assert_eq!(last, Some("33".to_string()));
     // A literal of 33 entries with one key twice holds 32 keys, as many
     // as a shape has, but was made with room for 33: a table, which has
-    // no shape, so native code is handed no view of it and no step but
-    // a row's is ever handed out.
+    // no shape, so native code is handed no view of it.
     let mut twice = names(MAX_KEYS);
     twice.push("field0".to_string());
     let pc = 3 * twice.len() as u32 + 1;
@@ -1536,7 +1550,7 @@ fn a_site_learns_the_place_of_its_field_in_a_shape() {
         .filter(|d| d.op == Op::GETFIELD)
         .map(|d| get.sites[d.pc as usize].get())
         .collect();
-    assert_eq!(learned, vec![u64::from(shape) << 32 | 1]);
+    assert_eq!(learned, vec![second_field(shape)]);
 }
 
 /// cig-script#243: a record of more fields than a row of entries holds
@@ -1596,7 +1610,7 @@ fn a_record_past_a_row_keeps_its_shape_and_its_sites_learn() {
                 .collect();
             let want = match shape {
                 NONE => 0,
-                shape => u64::from(shape) << 32 | last as u64,
+                shape => cig_native::layout::field_cell(shape, 40 * last as u16, last as u16),
             };
             assert_eq!(learned, vec![want], "{n} fields");
         }
@@ -1670,7 +1684,7 @@ fn a_record_written_after_many_other_literals_has_a_shape_and_its_site_learns() 
         .filter(|d| d.op == Op::GETFIELD)
         .map(|d| weight.sites[d.pc as usize].get())
         .collect();
-    assert_eq!(learned, vec![u64::from(shape) << 32 | 1]);
+    assert_eq!(learned, vec![second_field(shape)]);
 }
 
 #[test]
@@ -1738,7 +1752,7 @@ fn a_literal_keeps_its_shape_where_its_key_is_loaded_by_two_words() {
                 .filter(|d| d.op == Op::GETFIELD)
                 .map(|d| weight.sites[d.pc as usize].get())
                 .collect();
-            assert_eq!(learned, vec![u64::from(shape) << 32 | 1]);
+            assert_eq!(learned, vec![second_field(shape)]);
         }
     }
 }
@@ -11165,8 +11179,8 @@ fn the_observer_leaves_hints_and_sites_as_the_run_left_them() {
     // it found it there by, as the fast path does.
     assert_eq!(get.hints[field].get(), 1);
     let site = get.sites[field].get();
-    assert_eq!(site as u32, 1);
     assert_ne!((site >> 32) as u32, crate::shape::NONE);
+    assert_eq!(site, second_field((site >> 32) as u32));
     let top = p.funcs.get(0).expect("the top level ran");
     let push = crate::stdlib::method_slot(&Value::List(Default::default()), "push")
         .expect("a list has push");

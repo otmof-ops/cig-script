@@ -80,6 +80,28 @@ pub const CONTEXT_ZERO: usize = 68;
 /// eight bytes.
 pub const CONTEXT_SITES: usize = 72;
 
+/// Where, in a field instruction's cell of
+/// [`Context::sites`](crate::Context::sites), the shape is: a `u32`.
+pub const FIELD_SHAPE: usize = 4;
+
+/// Where, in that cell, the distance of the field's value from the
+/// map's first is, in bytes: a `u16`.
+pub const FIELD_OFFSET: usize = 2;
+
+/// Where, in that cell, the field's place is: a `u16`. Native code never
+/// reads it; it is here so that the constants name the whole cell.
+pub const FIELD_PLACE: usize = 0;
+
+/// A field instruction's cell for a map of `shape`: the field at `place`,
+/// its value `offset` bytes from the map's first. The one way a cell is
+/// written, so that it reads as the constants above say.
+#[inline(always)]
+pub const fn field_cell(shape: u32, offset: u16, place: u16) -> u64 {
+    (shape as u64) << (8 * FIELD_SHAPE)
+        | (offset as u64) << (8 * FIELD_OFFSET)
+        | (place as u64) << (8 * FIELD_PLACE)
+}
+
 /// The size of the helpers' table: 72 bytes, nine function pointers of
 /// eight bytes each.
 pub const HELPERS_SIZE: usize = 72;
@@ -134,6 +156,12 @@ const _: () = {
     assert!(CONTEXT_ZERO == CONTEXT_NEST + 4);
     assert!(CONTEXT_SITES == CONTEXT_ZERO + 4);
     assert!(CONTEXT_SIZE == CONTEXT_SITES + 8);
+
+    // A field's cell: eight bytes, the shape in the last four.
+    assert!(FIELD_PLACE == 0);
+    assert!(FIELD_OFFSET == FIELD_PLACE + 2);
+    assert!(FIELD_SHAPE == FIELD_OFFSET + 2);
+    assert!(field_cell(0x1122_3344, 0x5566, 0x7788) == 0x1122_3344_5566_7788);
 
     assert!(HELPERS_RUN == 0);
     assert!(HELPERS_LIST == HELPERS_RUN + 8);

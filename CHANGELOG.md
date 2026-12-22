@@ -100,6 +100,21 @@ the release does not publish without one (`tests/release_corpus.rs`,
     as before, and an older cig reads one with them as trusting no
     compiler until its next `cig cherry warm`.
 
+- **Compiled code finds a record's field with no multiply** (#339;
+  `cig-native` interface 3). A field instruction keeps, for its site, the
+  shape of the last map it found its field in, and native code read the
+  field's place there, asked with each map how far one value lies from the
+  next, and multiplied. The site holds the distance itself now, so a field
+  of a map of that shape is one compare, one load and one add. How far
+  apart a map's values lie is no longer something native code is told.
+  - The question native code asks of a map is answered from the map's row:
+    34 machine instructions, where it took 40 on 1.26.0 and 63 when small
+    maps became rows (#243).
+  - `richards`, warmed, runs 0.888 of its bytecode's instructions where it
+    ran 1.004, and `nbody` 0.341 where it ran 0.366.
+  - Native code compiled for interface 2 is not used by this cig, nor code
+    for this one by an older cig: a script is warmed again.
+
 - **A lowering left behind by a run no longer holds what the run's caller
   had open** (a fix a job could notice; wrong since 1.26.0). The `cig
   __lower` that a second run of a script leaves behind inherited every

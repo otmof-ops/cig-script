@@ -389,7 +389,8 @@ pub type Key = Rc<str>;
 pub const RECORD: usize = MAX_KEYS;
 
 /// The bytes from one value of a row to the next: an entry, a key and a
-/// value.
+/// value. Native code is told how far a field lies from the first
+/// (`vm::learn`), never this.
 pub(crate) const STEP: usize = std::mem::size_of::<(Key, Value)>();
 
 /// A row of more entries than this takes no key longer than [`SHORT`].
