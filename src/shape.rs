@@ -335,10 +335,15 @@ pub fn keys(shape: u32) -> Vec<Rc<str>> {
     })
 }
 
+/// The most keys a map is looked through for one of them. Counted, a
+/// lookup of a key of two letters, found or not: by its hash about 230
+/// instructions whatever the map holds; key by key 20 to 90 at up to eight.
+const LOOKED_THROUGH: usize = 8;
+
 /// A map's entries, in insertion order, and its shape.
 ///
-/// It reads as the `IndexMap` it holds (every lookup, every walk: it
-/// derefs to it). It is changed only through the functions here, each
+/// It reads as the `IndexMap` it holds (every walk: it derefs to it), but
+/// for the lookups of a key, which are its own. It is changed only through the functions here, each
 /// of which keeps the shape true: one that adds a key at the end moves
 /// the shape along the tree, one that puts a value where a key already
 /// is leaves it, and anything else drops it.
@@ -373,6 +378,45 @@ impl Entries {
     #[inline(always)]
     pub fn shape(&self) -> u32 {
         self.shape
+    }
+
+    /// The place of `key`. A map of a few keys is looked through and not
+    /// asked by a hash: making one of a key costs more than comparing it
+    /// with each ([`LOOKED_THROUGH`]). The question which of the two is part
+    /// of the caller, and each of the two is a function of its own: so a
+    /// large map costs a caller one compare, and the fast loop holds no
+    /// loop over keys.
+    #[inline(always)]
+    pub fn get_index_of(&self, key: &str) -> Option<usize> {
+        match self.map.len() <= LOOKED_THROUGH {
+            true => self.place_among_few(key),
+            false => self.map.get_index_of(key),
+        }
+    }
+
+    /// The value under `key`, looked for as [`Entries::get_index_of`] does.
+    #[inline(always)]
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        match self.map.len() <= LOOKED_THROUGH {
+            true => self.value_among_few(key),
+            false => self.map.get(key),
+        }
+    }
+
+    /// Is there a `key`?
+    #[inline(always)]
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.get_index_of(key).is_some()
+    }
+
+    #[inline(never)]
+    fn place_among_few(&self, key: &str) -> Option<usize> {
+        self.map.keys().position(|k| k == key)
+    }
+
+    #[inline(never)]
+    fn value_among_few(&self, key: &str) -> Option<&Value> {
+        self.map.iter().find(|(k, _)| *k == key).map(|(_, v)| v)
     }
 
     /// `map[key] = value`: the value that was there, if the key was.
@@ -431,9 +475,15 @@ impl Entries {
     }
 
     /// The value under `key`, to change it in place.
-    #[inline]
+    #[inline(always)]
     pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
-        self.map.get_mut(key)
+        match self.map.len() <= LOOKED_THROUGH {
+            true => {
+                let at = self.place_among_few(key)?;
+                self.map.get_index_mut(at).map(|(_, value)| value)
+            }
+            false => self.map.get_mut(key),
+        }
     }
 
     /// The entry at `index`, its value to change in place.
@@ -554,6 +604,38 @@ mod tests {
         e
     }
 
+    #[test]
+    fn a_key_is_found_in_a_map_of_any_size_as_its_hash_finds_it() {
+        // Keys of one length and of several, some the start of others, in
+        // maps on both sides of the size that is looked through.
+        let key = |i: usize| match i % 3 {
+            0 => format!("k{i:03}"),
+            1 => format!("k{i}"),
+            _ => "k".repeat(i),
+        };
+        for n in 0..=2 * LOOKED_THROUGH + 1 {
+            let mut e = Entries::new();
+            for i in 0..n {
+                e.insert(key(i), Value::Int(i as i64));
+            }
+            assert_eq!(e.len(), n, "the keys differ");
+            for i in 0..n + 3 {
+                let k = key(i);
+                let by_hash = e.map.get_index_of(k.as_str());
+                assert_eq!(by_hash.is_some(), i < n);
+                assert_eq!(e.get_index_of(&k), by_hash, "{k} of {n}");
+                assert_eq!(e.contains_key(&k), i < n, "{k} of {n}");
+                let there = |v: Option<&Value>| v.map(|v| v.repr());
+                let want = (i < n).then(|| i.to_string());
+                assert_eq!(there(e.get(&k)), want, "{k} of {n}");
+                assert_eq!(there(e.get_mut(&k).map(|v| &*v)), want, "{k} of {n}");
+            }
+            for absent in ["", "k0", "K000", "zz"] {
+                assert_eq!(e.get_index_of(absent), e.map.get_index_of(absent));
+            }
+        }
+    }
+
     fn names(shape: u32) -> Vec<String> {
         keys(shape).iter().map(|k| k.to_string()).collect()
     }
@@ -577,7 +659,7 @@ mod tests {
         assert_ne!(record(&["x", "y", "vy"]).shape(), a.shape());
         // A key's place in a map is its place in the shape's keys.
         for (i, k) in keys(a.shape()).iter().enumerate() {
-            assert_eq!(a.get_index_of(&**k), Some(i));
+            assert_eq!(a.get_index_of(k), Some(i));
         }
     }
 

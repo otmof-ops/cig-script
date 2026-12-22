@@ -184,7 +184,9 @@ loop is inside a function, and its turn is 208.
 | `fib` as a typed entry, body included | 49.0 | |
 
 The two rows with a cell are `97ad202`'s. The fast loop has since been given
-the functions that have one ([closures.md](closures.md), step C).
+the functions that have one ([closures.md](closures.md), step C). The row of
+the callback is of the same day: a built-in now makes all its calls on one
+machine, which takes 617 instructions off each element.
 
 **The split of a plain call,** by machine instruction, each named by the cig
 source line it was compiled from. The kinds are the question's: L the

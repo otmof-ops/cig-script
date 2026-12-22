@@ -286,7 +286,10 @@ impl BodyEntry {
 /// entry, a body, both or neither ([`Native::has`]). One byte, which
 /// each loaded function carries, so that a call (it may run as native
 /// code) and a frame that comes on top (the driver may have a body to
-/// enter) read it of the function they hold already.
+/// enter) read it of the function they hold already. The loaded
+/// function's own byte says besides whether its registers carry cells:
+/// what the loop across calls and returns asks of a frame that comes on
+/// top is one question ([`Has::drivers`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Has(u8);
 
@@ -299,6 +302,19 @@ impl Has {
     pub(super) const UNKNOWN: Has = Has(Has::ENTRY | Has::BODY);
     const ENTRY: u8 = 1;
     const BODY: u8 = 2;
+    const CELLS: u8 = 4;
+
+    /// This, of a function whose registers carry cells or not.
+    pub(super) fn with_cells(self, cells: bool) -> Has {
+        Has(self.0 & !Has::CELLS | if cells { Has::CELLS } else { 0 })
+    }
+
+    /// The function's frame may be the driver's to run: it has a body, or
+    /// its registers carry cells.
+    #[inline(always)]
+    pub(super) fn drivers(self) -> bool {
+        self.0 & (Has::BODY | Has::CELLS) != 0
+    }
 
     /// The function has an entry: a call of it may run as native code
     /// ([`Native::entry`] says whether one fits the arguments).
@@ -309,7 +325,7 @@ impl Has {
 
     /// The function has a body in the section ([`Native::body_of`]
     /// says whether it is one that can be entered).
-    #[inline(always)]
+    #[cfg(test)]
     pub(super) fn body(self) -> bool {
         self.0 & Has::BODY != 0
     }

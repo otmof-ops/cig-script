@@ -426,10 +426,14 @@ pub fn fold_binary(op: BinOp, a: &Const, b: &Const) -> Option<Const> {
     })
 }
 
-/// `fold_binary` for the unary operators: `not` of a boolean.
+/// `fold_binary` for the unary operators: `not` of a boolean, and `-` of a
+/// number, so a negative literal is a constant. The least integer has no
+/// positive twin: `-` of it stays a runtime `E503`.
 pub fn fold_unary(op: UnOp, x: &Const) -> Option<Const> {
     match (op, x) {
         (UnOp::Not, Const::Bool(b)) => Some(Const::Bool(!b)),
+        (UnOp::Neg, Const::Int(n)) => n.checked_neg().map(Const::Int),
+        (UnOp::Neg, Const::Float(x)) => Some(Const::Float(-x)),
         _ => None,
     }
 }

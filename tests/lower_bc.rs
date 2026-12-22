@@ -3195,3 +3195,137 @@ fn errors_across_a_call_by_index_are_the_interpreters() {
         }
     });
 }
+
+/// Scripts whose builtins call back for one element after another, which
+/// the VM does on one machine for them all: what the one call leaves behind
+/// must not be there for the next.
+fn callback_corpus() -> Vec<(&'static str, String)> {
+    let long = |n: usize| {
+        let items: Vec<String> = (0..n).map(|i| (i * 7 % 11).to_string()).collect();
+        format!("[{}]", items.join(", "))
+    };
+    let mut c: Vec<(&'static str, String)> = Vec::new();
+    for n in [0, 1, 3, 20] {
+        let xs = long(n);
+        c.push((
+            "every builtin that calls back",
+            format!(
+                "pull odd(x) {{\n  snuff x % 2 == 1\n}}\npull say(x) {{\n  exhale x\n}}\nroll xs = {xs}\nexhale xs.map(pack(x) => x + 1), xs.filter(odd)\nexhale xs.reduce(pack(a, x) => a + x, 100), xs.any(odd), xs.all(odd), xs.find(odd)\nexhale xs.sort_by(pack(x) => 0 - x)\nxs.each(say)\n"
+            ),
+        ));
+        c.push((
+            "a builtin called back",
+            format!("roll xs = {xs}\nexhale xs.map(str), xs.map(float)\n"),
+        ));
+        c.push((
+            "a wrong count is an error at the first element and none of an empty list",
+            format!("pull two(a, b) {{\n  snuff a\n}}\nroll xs = {xs}\nexhale xs.map(two)\n"),
+        ));
+    }
+    let mut add = |why: &'static str, src: &str| c.push((why, src.to_string()));
+    add(
+        "a register the last call wrote is null in the next",
+        "pull f(x) {\n  if x > 1 {\n    roll seen = x\n    exhale seen\n  }\n  roll fresh = null\n  if fresh == null {\n    fresh = x\n  }\n  snuff fresh\n}\nexhale [2, 1, 3].map(f)\n",
+    );
+    add(
+        "a variable each call's closure keeps is that call's own",
+        "pull keep(x) {\n  roll y = x * 10\n  roll f = pack() => y\n  y = y + 1\n  snuff f\n}\nroll fs = [1, 2, 3].map(keep)\nfor f in fs {\n  exhale f()\n}\n",
+    );
+    add(
+        "a callback that writes what it captured",
+        "roll n = 0\nroll seen = []\npull take(x) {\n  n = n + x\n  seen.push(n)\n}\n[1, 2, 3].each(take)\nexhale n, seen\n",
+    );
+    add(
+        "a callback that calls back, and one that calls a pull that does",
+        "pull inner(xs) {\n  snuff xs.map(pack(x) => x * 2)\n}\nroll xs = [[1, 2], [], [3]]\nexhale xs.map(pack(ys) => ys.map(pack(y) => y + 1))\nexhale xs.map(inner).map(inner)\n",
+    );
+    add(
+        "a callback whose last call is of a function with a cell, and an error out of one",
+        "pull g(x) {\n  roll n = 6 / x\n  roll h = pack() => n\n  n = n + 1\n  snuff h()\n}\npull f(x) {\n  snuff g(x)\n}\npull plain(x) {\n  roll a = x + 1\n  snuff a\n}\nexhale [1, 2, 3].map(f)\ntry {\n  exhale [1, 0, 3].map(f)\n} ashtray e {\n  exhale e.message\n}\nexhale [1, 2].map(plain), [2, 1].map(f)\n",
+    );
+    add(
+        "what a deep callback made, and shallow ones after it",
+        "pull deep(n) {\n  roll xs = [n, n]\n  if n == 0 {\n    snuff xs\n  }\n  snuff deep(n - 1)\n}\nexhale [3, 0, 2].map(deep)\n",
+    );
+    add(
+        "the list changes while it is walked",
+        "roll xs = [1, 2, 3]\npull grow(x) {\n  xs.push(x + 10)\n  snuff x\n}\nexhale xs.map(grow), xs\n",
+    );
+    add(
+        "an error at the second element, caught, and the same calls again",
+        "pull ten(x) {\n  snuff 10 / x\n}\nfor k in 0..2 {\n  try {\n    exhale [1, 0, 2].map(ten)\n  } ashtray e {\n    exhale e.message, e.line, k\n  }\n}\nexhale [1, 2].map(ten)\n",
+    );
+    add(
+        "an error out of a loop in a callback, and a loop after it",
+        "pull deep(x) {\n  for i in 0..3 {\n    while true {\n      if i == x {\n        cough \"at ${i}\"\n      }\n      break\n    }\n  }\n  snuff x\n}\ntry {\n  exhale [5, 1].map(deep)\n} ashtray e {\n  exhale e.message\n}\nroll t = 0\nfor i in 0..3 {\n  t = t + i\n}\nexhale t\n",
+    );
+    add(
+        "a try in the callback that catches in one element and not in the next",
+        "pull safe(x) {\n  try {\n    snuff 10 / x\n  } ashtray e {\n    snuff e.message\n  } finally {\n    exhale \"done\", x\n  }\n}\nexhale [0, 5, 0].map(safe)\n",
+    );
+    add(
+        "the depth's limit from inside a callback, caught, and calls after it",
+        "pull down(n) {\n  snuff down(n + 1)\n}\ntry {\n  exhale [1].map(down)\n} ashtray e {\n  exhale e.message, e.line\n}\nexhale [1, 2].map(pack(x) => x)\n",
+    );
+    c
+}
+
+/// Each of them is the tree-walker's at -O0 and -O1: with no budget, and,
+/// where the script takes few steps, with every budget from 1 to one past
+/// its total.
+#[test]
+fn a_builtins_callbacks_run_like_the_interpreter_at_every_step_budget() {
+    big_stack(|| {
+        let mut runs = 0;
+        for (why, src) in callback_corpus() {
+            let (_, total) = tree_walker(&src, 0);
+            let budgets = if total <= 400 { total + 1 } else { 0 };
+            for level in [0, 1] {
+                let m = compile(&src, level);
+                for max in std::iter::once(0).chain(1..=budgets) {
+                    let (want, want_steps) = tree_walker(&src, max);
+                    let (got, got_steps) = vm(&m, max);
+                    assert_eq!(got, want, "{why} -O{level} --max-steps {max}:\n{src}");
+                    assert_eq!(got_steps, want_steps, "{why} -O{level} --max-steps {max}");
+                    runs += 1;
+                }
+            }
+        }
+        assert!(runs > 500, "only {runs} runs");
+    });
+}
+
+/// The forms the fast path's second tier runs and the literals the
+/// lowering folds, as scripts write them: each is the tree-walker's, its
+/// errors' messages and columns too, at -O0 and -O1 and at every budget.
+#[test]
+fn everyday_forms_run_like_the_interpreter_at_every_step_budget() {
+    let cases = [
+        "exhale -0.0, 1.0 / -0.0, -2.5, - -3, -(-4), 7 % -1, 3 - -4\n",
+        "roll xs = [1, 2, 3]\nxs[-1] = 9\nexhale xs[-1], xs[-3], xs\n",
+        "roll xs = [1, 2, 3]\nexhale xs[-4]\n",
+        "roll xs = []\nxs[-1] = 1\n",
+        "roll s = \"h\u{e9}llo\"\nfor i in -5..5 {\n  exhale s[i]\n}\nexhale s[5]\n",
+        "roll s = \"\"\nexhale s[-1]\n",
+        "roll s = \"\"\nfor i in 0..3 {\n  s = s + \"ab\"\n  s += \"\u{e9}\"\n}\nexhale s, s.len()\nexhale s + 1\n",
+        "roll n = 9223372036854775807\nn = -n - 1\nexhale n\nexhale -n\n",
+        "roll t = \"a\"\nexhale -t\n",
+        "roll m = {a: 1, b: null}\nexhale m[\"a\"], m[\"b\"], m.has(\"b\"), m.has(\"c\"), m.get(\"c\", -1)\nm[\"c\"] = -1\nexhale m, m.len()\nexhale m[\"zz\"]\n",
+        "roll m = {a: 1}\nexhale m[-1]\n",
+        "roll m = {}\nfor i in 0..12 {\n  m[\"k${i}\"] = i\n  exhale m.has(\"k${i}\"), m.has(\"k${i + 1}\"), m[\"k0\"]\n}\nm.remove(\"k3\")\nexhale m.get(\"k3\", \"gone\"), m[\"k11\"], m.len()\n",
+        "roll m = {get: pack(k) => \"mine ${k}\", len: 3}\nexhale m.get(\"x\"), m.len\n",
+        "try {\n  exhale [1][-2]\n} ashtray e {\n  exhale e.message, e.line\n}\nfor i in -2..-1 {\n  exhale i\n}\n",
+    ];
+    for src in cases {
+        let (_, total) = tree_walker(src, 0);
+        for level in [0, 1] {
+            let m = compile(src, level);
+            for max in 0..=total + 1 {
+                let (want, want_steps) = tree_walker(src, max);
+                let (got, got_steps) = vm(&m, max);
+                assert_eq!(got, want, "-O{level} --max-steps {max}:\n{src}");
+                assert_eq!(got_steps, want_steps, "-O{level} --max-steps {max}:\n{src}");
+            }
+        }
+    }
+}

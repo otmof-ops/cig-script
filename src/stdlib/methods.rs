@@ -465,18 +465,20 @@ fn l_index_of(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic>
 fn l_map(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "map", s)?.borrow().clone();
     let f = expect_func(a, 1, "map", s)?;
+    let mut calls = i.calls(&f, items.len(), s);
     let mut out = Vec::with_capacity(items.len());
     for item in items {
-        out.push(i.call(&f, vec![item], s)?);
+        out.push(calls.call([item])?);
     }
     Ok(Value::list(out))
 }
 fn l_filter(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "filter", s)?.borrow().clone();
     let f = expect_func(a, 1, "filter", s)?;
+    let mut calls = i.calls(&f, items.len(), s);
     let mut out = Vec::new();
     for item in items {
-        if i.call(&f, vec![item.clone()], s)?.truthy() {
+        if calls.call([item.clone()])?.truthy() {
             out.push(item);
         }
     }
@@ -485,25 +487,28 @@ fn l_filter(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 fn l_reduce(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "reduce", s)?.borrow().clone();
     let f = expect_func(a, 1, "reduce", s)?;
+    let mut calls = i.calls(&f, items.len(), s);
     let mut acc = a[2].clone();
     for item in items {
-        acc = i.call(&f, vec![acc, item], s)?;
+        acc = calls.call([acc, item])?;
     }
     Ok(acc)
 }
 fn l_each(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "each", s)?.borrow().clone();
     let f = expect_func(a, 1, "each", s)?;
+    let mut calls = i.calls(&f, items.len(), s);
     for item in items {
-        i.call(&f, vec![item], s)?;
+        calls.call([item])?;
     }
     Ok(Value::Null)
 }
 fn l_any(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "any", s)?.borrow().clone();
     let f = expect_func(a, 1, "any", s)?;
+    let mut calls = i.calls(&f, items.len(), s);
     for item in items {
-        if i.call(&f, vec![item], s)?.truthy() {
+        if calls.call([item])?.truthy() {
             return Ok(Value::Bool(true));
         }
     }
@@ -512,8 +517,9 @@ fn l_any(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 fn l_all(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "all", s)?.borrow().clone();
     let f = expect_func(a, 1, "all", s)?;
+    let mut calls = i.calls(&f, items.len(), s);
     for item in items {
-        if !i.call(&f, vec![item], s)?.truthy() {
+        if !calls.call([item])?.truthy() {
             return Ok(Value::Bool(false));
         }
     }
@@ -522,8 +528,9 @@ fn l_all(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 fn l_find(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "find", s)?.borrow().clone();
     let f = expect_func(a, 1, "find", s)?;
+    let mut calls = i.calls(&f, items.len(), s);
     for item in items {
-        if i.call(&f, vec![item.clone()], s)?.truthy() {
+        if calls.call([item.clone()])?.truthy() {
             return Ok(item);
         }
     }
@@ -562,9 +569,10 @@ fn l_sort(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 fn l_sort_by(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "sort_by", s)?.borrow().clone();
     let f = expect_func(a, 1, "sort_by", s)?;
+    let mut calls = i.calls(&f, items.len(), s);
     let mut keyed = Vec::with_capacity(items.len());
     for item in items {
-        let key = i.call(&f, vec![item.clone()], s)?;
+        let key = calls.call([item.clone()])?;
         keyed.push((key, item));
     }
     keyed.sort_by(|x, y| compare(&x.0, &y.0));

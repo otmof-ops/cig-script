@@ -1808,3 +1808,33 @@ fn captures_that_do_not_add_up_are_a_bug_of_the_lowering_on_every_build() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn a_negative_literal_is_a_constant_and_the_least_integer_still_raises() {
+    use cigscript::lower::cir::ir::fold_unary;
+    use cigscript::syntax::ast::UnOp;
+    let neg = |c: Const| fold_unary(UnOp::Neg, &c);
+    assert!(matches!(neg(Const::Int(1)), Some(Const::Int(-1))));
+    assert!(matches!(
+        neg(Const::Int(i64::MAX)),
+        Some(Const::Int(n)) if n == -i64::MAX
+    ));
+    assert!(
+        neg(Const::Int(i64::MIN)).is_none(),
+        "its own E503, at run time"
+    );
+    assert!(
+        matches!(neg(Const::Float(0.0)), Some(Const::Float(x)) if x == 0.0 && x.is_sign_negative())
+    );
+    assert!(neg(Const::Str("a".into())).is_none() && neg(Const::Null).is_none());
+    // In a script: no `neg` is left of a literal, and one of a variable is.
+    let folded = |src: &str| {
+        let mut m = lower_source(src, "f.cig").unwrap();
+        run_passes(&mut m, &pass::default_passes()).unwrap();
+        print::print(&m)
+    };
+    let text = folded("roll xs = [1, 2]\nexhale xs[-1], -2.5, 3 - -4\n");
+    assert!(!text.contains("neg"), "{text}");
+    let text = folded("roll x = 1\nx = x + 1\nexhale -x\n");
+    assert!(text.contains("neg"), "{text}");
+}

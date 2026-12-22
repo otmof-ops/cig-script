@@ -860,14 +860,14 @@ fn the_hosts_quick_runs_an_element_read_whatever_the_element_is() {
         let (got, answer) = quickly(&m, 10, 12);
         assert_eq!((got.expect("ran").repr().as_str(), answer), (want, Some(1)));
     }
-    // An index from the end is the interpreter's to count: the host
-    // does nothing, and the instruction runs.
+    // An index from the end is counted in the fast path's second tier,
+    // which the host runs too.
     let m = listed(-1, true);
     assert_eq!(exec(&m).expect("ran").repr(), "[1]");
     let (got, answer) = quickly(&m, 10, 12);
     assert_eq!(
         (got.expect("ran").repr().as_str(), answer),
-        ("[1]", Some(0))
+        ("[1]", Some(1))
     );
     // No such element, and no list: not the host's either. The
     // interpreter runs the instruction and raises what it raises.
@@ -876,6 +876,101 @@ fn the_hosts_quick_runs_an_element_read_whatever_the_element_is() {
         let (got, answer) = quickly(&m, 10, 12);
         let e = got.err().expect("raised");
         assert_eq!((e.code, e.line, answer), (want.code, want.line, Some(0)));
+    }
+}
+
+#[test]
+fn the_fast_paths_second_tier_runs_the_everyday_forms_or_leaves_them_whole() {
+    // `R2 = R0 op R1` for each form the second tier has besides calls: what
+    // the interpreter's own code gives, and 1 from the host where the tier
+    // ran it. A case it declines answers 0, has changed nothing, and ends as
+    // the general path ends it.
+    let with = |values: &[Constant], op: Instr| {
+        let mut code: Vec<Instr> = (0..values.len())
+            .map(|i| Instr::abx(Op::LOADK, i as u8, i as u16))
+            .collect();
+        let at = code.len() as u32;
+        code.extend([op, abc(Op::NOP, 0, 0, 0), ret(2)]);
+        let mut f = main_fn(3, code);
+        f.constants = values.to_vec();
+        (module(f), at)
+    };
+    let s = |t: &str| Constant::Str(t.to_string());
+    let (int, float) = (Constant::Int, Constant::Float);
+    let neg = abc(Op::NEG, 2, 0, 0);
+    let index = abc(Op::GETINDEX, 2, 0, 1);
+    let addk = abc(Op::ADDK, 2, 0, 1);
+    let mut ran = 0;
+    for (values, op, want) in [
+        (vec![int(7)], neg, Some("-7")),
+        (vec![int(-7)], neg, Some("7")),
+        (vec![float(2.5)], neg, Some("-2.5")),
+        (vec![float(0.0)], neg, Some("-0.0")),
+        (vec![int(i64::MAX)], neg, Some("-9223372036854775807")),
+        (vec![int(i64::MIN)], neg, None),
+        (vec![s("a")], neg, None),
+        (vec![s("h\u{e9}llo"), int(0)], index, Some("\"h\"")),
+        (vec![s("h\u{e9}llo"), int(1)], index, Some("\"\u{e9}\"")),
+        (vec![s("h\u{e9}llo"), int(4)], index, Some("\"o\"")),
+        (vec![s("h\u{e9}llo"), int(-1)], index, Some("\"o\"")),
+        (vec![s("h\u{e9}llo"), int(-4)], index, Some("\"\u{e9}\"")),
+        (vec![s("h\u{e9}llo"), int(-5)], index, Some("\"h\"")),
+        (vec![s("h\u{e9}llo"), int(5)], index, None),
+        (vec![s("h\u{e9}llo"), int(-6)], index, None),
+        (vec![s("h\u{e9}llo"), int(i64::MIN)], index, None),
+        (vec![s("h\u{e9}llo"), int(i64::MAX)], index, None),
+        (vec![s(""), int(0)], index, None),
+        (vec![s("ab"), s("cd")], addk, Some("\"abcd\"")),
+        (vec![s(""), s("")], addk, Some("\"\"")),
+        (vec![s("ab"), int(1)], addk, None),
+        (vec![int(1), s("ab")], addk, None),
+    ] {
+        let (m, at) = with(&values, op);
+        let (got, answer) = quickly(&m, at, at + 1);
+        let plain = no_quick(|| exec(&m));
+        match want {
+            Some(want) => {
+                assert_eq!(got.expect("ran").repr(), want, "{values:?}");
+                assert_eq!(plain.expect("ran").repr(), want, "{values:?}");
+                assert_eq!(answer, Some(1), "{values:?}: the tier's to run");
+                ran += 1;
+            }
+            None => {
+                let (e, plain) = (got.err().expect("raised"), plain.err().expect("raised"));
+                assert_eq!((e.code, &e.message), (plain.code, &plain.message));
+                assert_eq!(answer, Some(0), "{values:?}: the general path's");
+            }
+        }
+    }
+    assert_eq!(ran, 13);
+}
+
+#[test]
+fn a_store_from_the_end_of_a_list_is_the_general_paths_store() {
+    // `xs = [1, 2, 3]; xs[i] = 9; return xs`.
+    let at = |i: i16| {
+        let mut code = vec![abc(Op::NEWLIST, 0, 3, 0)];
+        for n in 1..=3 {
+            code.extend([Instr::asbx(Op::LOADINT, 1, n), abc(Op::APPENDLIST, 0, 1, 0)]);
+        }
+        code.extend([
+            Instr::asbx(Op::LOADINT, 1, i),
+            Instr::asbx(Op::LOADINT, 2, 9),
+            abc(Op::SETINDEX, 0, 1, 2),
+            abc(Op::NOP, 0, 0, 0),
+            abc(Op::NOP, 0, 0, 0),
+            ret(0),
+        ]);
+        module(main_fn(3, code))
+    };
+    for (i, want) in [(0, "[9, 2, 3]"), (-1, "[1, 2, 9]"), (-3, "[9, 2, 3]")] {
+        let (got, answer) = quickly(&at(i), 9, 12);
+        assert_eq!((got.expect("ran").repr().as_str(), answer), (want, Some(1)));
+        assert_eq!(no_quick(|| exec(&at(i))).expect("ran").repr(), want);
+    }
+    for i in [3, -4] {
+        let (got, answer) = quickly(&at(i), 9, 12);
+        assert_eq!((got.err().expect("raised").code, answer), ("E504", Some(0)));
     }
 }
 
@@ -3203,6 +3298,43 @@ fn callbacks_reuse_one_set_of_registers_and_carry_nothing_over() {
         );
         assert!(i.vm_regs.is_some());
     }
+}
+
+#[test]
+fn a_builtin_makes_all_its_calls_on_one_machine() {
+    // Counted: a call for each element on the builtin's own machine, none
+    // for an empty list, for a builtin called back, or for what calls once.
+    // And the interpreter has its registers back when the builtin is done,
+    // whether it ended, stopped early or raised.
+    let count = |src: &str| {
+        let p = script_program(src);
+        let mut i = interp();
+        let before = super::AGAIN.with(std::cell::Cell::get);
+        let ended = run(&mut i, &p).map(|_| ()).map_err(|e| e.message);
+        assert!(i.vm_regs.is_some(), "the registers came back: {src}");
+        assert_eq!(i.calls_left(), interp().calls_left(), "{src}");
+        (super::AGAIN.with(std::cell::Cell::get) - before, ended)
+    };
+    let f = "pull f(x) {\n  snuff x > 1\n}\n";
+    for (tail, calls) in [
+        ("[].map(f)", 0),
+        ("[1, 2, 3].map(f)", 3),
+        ("[1, 2, 3].filter(f)", 3),
+        ("[1, 2, 3].each(f)", 3),
+        ("[1, 2, 3].sort_by(f)", 3),
+        ("[1, 2, 3].any(f)", 2),
+        ("[1, 2, 3].all(f)", 1),
+        ("[1, 2, 3].find(f)", 2),
+        ("[1, 2, 3].reduce(pack(a, x) => a + x, 0)", 3),
+        ("[1, 2, 3].map(str)", 0),
+        ("[[1, 2], [3]].map(pack(ys) => ys.map(f))", 5),
+    ] {
+        let src = format!("{f}exhale {tail}\n");
+        assert_eq!(count(&src), (calls, Ok(())), "{tail}");
+    }
+    let (calls, ended) = count("exhale [1, 0, 2].map(pack(x) => 10 / x)\n");
+    assert_eq!(calls, 2, "the second raised");
+    assert!(ended.is_err());
 }
 
 #[test]

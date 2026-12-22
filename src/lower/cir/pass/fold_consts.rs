@@ -9,7 +9,8 @@ use std::collections::HashMap;
 
 /// Folds a unary or binary operator over constants, only where the
 /// interpreter cannot fail (`fold_binary`, `fold_unary`): integer `+ - *`
-/// that do not overflow, comparisons of like constants, string `+`, `not`.
+/// that do not overflow, comparisons of like constants, string `+`, `not`,
+/// and `-` of a number.
 /// The folded instruction keeps its id and its span.
 ///
 /// Must not: fold an operation that raises (an overflow stays a runtime

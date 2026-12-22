@@ -840,14 +840,18 @@ open. A lowering writes to them.
   no parameter names), a value like any other: the tree-walker and a builtin's
   callback (`xs.map(f)`, a sort key) call a compiled function, and the
   VM calls an interpreted one, each with the other's arity (`E401`) and
-  depth (`E506`) rules. A callback into a compiled function runs in a
-  VM of its own until it returns. The interpreter keeps one set of a
-  VM's vectors (registers, cells, frames, tries, burns, upvalues) between
-  runs: a callback takes it when it starts and gives it back emptied when
-  it ends, so the callbacks of `xs.map(f)` allocate none of them. Its
-  registers start null, as a new machine's do, and a callback inside a
-  callback finds the set taken and makes its own: two live machines never
-  share one. A set whose registers grew past 16,384 is given back to the
+  depth (`E506`) rules. A builtin that calls a compiled function back for
+  one element after another (`map`, `filter`, `reduce`, `each`, `any`,
+  `all`, `find`, `sort_by`) makes one VM at the first element and gives it
+  back when it is done or raises: each call starts on that VM's first
+  registers, null past its arguments and without a cell, in a frame with
+  nothing open, and is counted and ended as a call from anywhere is. What
+  calls once (a chain's step, the tree-walker) has a VM for that call.
+  The interpreter keeps one set of a VM's vectors (registers, cells,
+  frames, tries, burns, upvalues) between them: a VM takes it when it is
+  made and gives it back emptied, and one made inside another's call finds
+  the set taken and makes its own: two live machines never share one. A set
+  whose registers grew past 16,384 is given back to the
   allocator instead. A call from compiled code to compiled
   code of the same program takes no Rust stack (the VM's frames are a
   list); a callback level takes some, no more than the tree-walker
@@ -972,9 +976,9 @@ open. A lowering writes to them.
   frame's base, which a one-word instruction's register numbers (a byte
   each; `forloop` reaches `A+3`) index with no check, since the verifier
   has proved every register number below the function's `reg_count`. A
-  two-word (`wide`) instruction, and every instruction of a builtin's
-  callback (whose machine starts empty each time), reads the registers
-  with a check. Each arithmetic and comparison opcode handles two ints,
+  two-word (`wide`) instruction, and every instruction of a machine made
+  for fewer than 16 calls (which would not earn back filling the 512),
+  reads the registers with a check. Each arithmetic and comparison opcode handles two ints,
   two floats, and an int with a float (which `interp::ops` computes as
   two floats) where it is matched, `/` of two ints included; overflow, a
   zero divisor, a NaN in an ordering and any other type take the

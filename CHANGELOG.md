@@ -33,6 +33,68 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A builtin that calls back does it on one machine** (#339, #243).
+  `xs.map(f)`, `filter`, `reduce`, `each`, `any`, `all`, `find` and
+  `sort_by` made a machine of the VM for every element and gave it back
+  after it: about 1,000 instructions around a function that may take 100,
+  so `xs.map(f)` was no cheaper than the loop it replaces. The builtin
+  now makes one at the first element and gives it back when it is done or
+  raises. Each call is what it was: the function starts with its
+  registers past the arguments null and without a cell, the depth is
+  counted (`E506`), an error leaves the interpreter's counts as they
+  were, and an empty list still calls nothing and raises nothing. An
+  element of `xs.map(f)` with `f` adding one: 1,389 instructions to 772;
+  `lists` runs 0.744 of what it ran. Tests: every one of the eight over
+  lists of 0, 1, 3 and 20 elements, builtins called back, closures that
+  capture and write, callbacks inside callbacks, errors in the middle of
+  a list caught and the same calls made again, and the depth's limit
+  from inside a callback, each on both engines at every step budget; and
+  how many calls were made on a machine of the builtin's, counted.
+
+- **Everyday forms stay on the VM's fast path** (#243). What the fast
+  loop did not run went the general way at five to ten times the cost.
+  In instructions a turn of a loop, the loop's own taken off:
+
+  | form | before | after |
+  |---|---:|---:|
+  | `xs[-1]` | 1,055 | 168 |
+  | `m.get("k", 0)` | 973 | 574 |
+  | `m.has("k")` | 925 | 532 |
+  | `s[0]` | 841 | 273 |
+  | `s + "x"` | 830 | 349 |
+  | `m.len()` | 579 | 389 |
+  | `-n` | 435 | 100 |
+  | `m[key] = n` | 426 | 224 |
+  | `m[key]` | 358 | 142 |
+
+  - **A negative literal is a constant.** `-1` was the constant 1 and an
+    instruction that negated it at every turn. `-` of the least integer
+    is still its own `E503`.
+  - **The loop's second tier runs** `-x`, an index from the end of a list
+    (read and written), an index into a string, and string `+` with a
+    constant beside string `+` of two variables. An index into a string
+    walks it only as far as the character, and past an end raises what
+    it raised.
+  - **A map of up to eight keys is looked through,** not asked by a hash:
+    a method call on a map hashed two names, at about 230 instructions
+    each.
+
+  Over the 25 compute programs, with the entry above: 0.961 in the
+  mean; `strbuild` 0.603, `lists` 0.744, `dispatch` 0.867, `csv` 0.963;
+  `maps` and `words`, which do nothing but look up in large maps, 1.006.
+  The lowering's version goes to 4. Tests: each form against the general
+  path, with the case it leaves to it, and which of the two ran; a key in
+  a map of 0 to 17 keys against its hash.
+
+- **A program with native code pays less to switch frames.** After a call
+  or a return the loop asked whether the function on top has a body,
+  whether its registers carry cells, and whether a body waits on the
+  frame, 15 instructions a frame: `trees` and `spectral` ran 1.7% and
+  1.2% more instructions with native code than on their bytecode. The
+  function says the first two in one byte, and only a return is asked the
+  third: 1.0% and 0.6%. Over 17 compute programs with native code, with
+  the two entries above: 0.971 in the mean.
+
 - **A running script goes into a recording in the middle of its run and
   comes out again** (#339, phase 2; decision 0003, amended). The recorder
   could only start with the run: a recording asked for later was never

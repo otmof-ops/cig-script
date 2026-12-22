@@ -253,9 +253,10 @@ const DECLINED: [&str; 2] = ["err-name-before-chain.cig", "resolve-shadow.cig"];
 const NEVER_RUN: [&str; 2] = ["err-check-names.cig", "err-closure-late-name.cig"];
 
 /// The scripts of the corpus the VM runs whose whole run's record holds no
-/// site: neither computes, reads a field or calls a function. Every other
+/// site: none of them computes, reads a field or calls a function of its
+/// own (`startup-1.cig` calls a builtin on `-1`, a constant). Every other
 /// script the VM runs must leave at least one.
-const NO_SITES: [&str; 2] = ["hello.cig", "startup-0.cig"];
+const NO_SITES: [&str; 3] = ["hello.cig", "startup-0.cig", "startup-1.cig"];
 
 /// The fewest sites the whole-run records of the corpus hold together: a
 /// floor under the count, which was 216 when this was written, with
