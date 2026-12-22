@@ -33,6 +33,37 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A running script goes into a recording in the middle of its run and
+  comes out again** (#339, phase 2; decision 0003, amended). The recorder
+  could only start with the run: a recording asked for later was never
+  found outside a test build, and a run recorded from its first
+  instruction ran whole on the machine with bodies. Now:
+  - **The step countdown stops at a point as well as at the budget's
+    end.** While a recording is open or asked for the point is held, so
+    the next `steps` of any machine leaves the fast loop and finds the
+    recording. A run that records nothing executes the instructions it
+    executed before.
+  - **The machine a run is on carries its recordings.** One without
+    bodies lends its frames to the one recording loop and has them back
+    when the recording ends; the driver of one with bodies carries where
+    no native code is under it, and a recording asked for under a body
+    waits for it or is spent after its steps. No run starts on another
+    machine for a recording's sake.
+  - **A function a builtin calls back is recorded:** its machine joins
+    the open recording at its first `steps`, and the machine that called
+    the builtin goes on with it afterwards. A lambda that is one
+    expression counts no step and is still not recorded.
+  - **A recording in a script with native code is of its bytecode** for
+    its steps: the loop enters no body and calls no typed entry.
+  - **A recording lasts 256 steps** (it was 1,024; `cig __feedback` with
+    no number still records the whole run), and the run knows whether a
+    recording added anything to a record. A function may be recorded
+    again while its last recording did, four times a run at most, within
+    the eight recordings a run may make.
+
+  `cig __feedback` prints one more thing than it did: the record of a
+  named function handed to `map`, `filter` or a sort.
+
 - **A call of a pull that needs no closure names it in the instruction**
   (#339, research R1 step A; #243). A `call` reads a function value from
   `R(A)`, tests that it is a compiled function of this program, counts

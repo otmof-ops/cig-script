@@ -208,6 +208,35 @@ fn the_feedback_command_runs_the_script_and_prints_its_record() {
     assert_eq!(engines, run.tin.engines());
 }
 
+/// A named function handed to a builtin, which calls it back on a machine
+/// of its own for each element.
+const CALLBACK: &str =
+    "pull bump(x) {\n  snuff x + 1\n}\nroll xs = [1, 2, 3]\nstick ys = xs.map(bump)\nexhale ys\n";
+
+#[test]
+fn the_feedback_command_records_a_callbacks_function() {
+    let args = ["run", "--engine", "vm", "callback.cig"];
+    let run = cig_with("callback.cig", CALLBACK, &args);
+    assert_eq!(run.stdout(), "[2, 3, 4]\n", "{:?}", run.out);
+    let feedback = cig_with("callback.cig", CALLBACK, &["__feedback", "callback.cig"]);
+    assert_eq!(feedback.out.status.code(), Some(0), "{:?}", feedback.out);
+    let record = record_after(&feedback, &run);
+    assert_eq!(record[0], "feedback: recordings=1 steps=all");
+    // The callback's machine joined the recording: its function was
+    // reached, and its `add` saw an int.
+    let head = record
+        .iter()
+        .find(|l| l.ends_with(" bump reached"))
+        .unwrap_or_else(|| panic!("no line of bump in {record:?}"));
+    let sites = sites_under(&record, head);
+    assert!(
+        sites
+            .iter()
+            .any(|s| s.starts_with("add") && s.contains("int")),
+        "{sites:?}"
+    );
+}
+
 /// A script with a site of each kind: a field read, arithmetic on ints and
 /// on floats, an index, calls of two functions and of a builtin's method.
 const SITES: &str = "pull get(m) {\n  snuff m.y\n}\npull add(a, b) {\n  snuff a + b\n}\npull never(a) {\n  snuff a - 1\n}\nroll xs = [1, 2, 3]\nroll t = 0\nfor i in 0..4 {\n  t += get({x: i, y: i * 2})\n}\nroll u = add(1, 2)\nroll v = add(1.5, 2.5)\nroll w = xs[1]\nxs.push(4)\nexhale t + u + w\n";

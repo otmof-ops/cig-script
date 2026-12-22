@@ -199,12 +199,16 @@ impl Record {
         self.started.set(true);
     }
 
-    /// The entry at `pc` with one more observation. Nothing for a pc past
-    /// the function.
-    fn merge(&self, pc: usize, with: impl FnOnce(Seen) -> Seen) {
-        if let Some(entry) = self.seen.get(pc) {
-            entry.set(with(entry.get()));
-        }
+    /// The entry at `pc` with one more observation: `true` when that
+    /// changed what the entry holds. Nothing for a pc past the function.
+    fn merge(&self, pc: usize, with: impl FnOnce(Seen) -> Seen) -> bool {
+        let Some(entry) = self.seen.get(pc) else {
+            return false;
+        };
+        let was = entry.get();
+        let now = with(was);
+        entry.set(now);
+        now != was
     }
 
     /// What `pc` saw: [`Seen::Nothing`] past the function.
@@ -227,11 +231,26 @@ impl Record {
 }
 
 /// The steps a recording lasts (0003 section 2).
-pub(crate) const W: u64 = 1024;
+pub(crate) const W: u64 = 256;
 /// The recordings a run may make (0003 section 3).
 pub(crate) const MOST: u32 = 8;
+/// The recordings a run may start on one function (0003 section 3): the
+/// first, and one more after each that added something.
+pub(crate) const MOST_OF_ONE: u32 = 4;
 /// A recording that lasts the whole run.
 pub(crate) const WHOLE: u64 = u64::MAX;
+
+/// What a run keeps of the recordings it started on one function.
+struct Started {
+    /// The function's index in its program.
+    func: usize,
+    /// How many recordings the run started on it.
+    times: u32,
+    /// The last of them added something to a record: a site that had
+    /// none, a wider set, a shape, a callee. A cell, since the observer
+    /// that reports a miss holds the interpreter shared ([`missed`]).
+    added: std::cell::Cell<bool>,
+}
 
 /// A run's recordings: how long one lasts, how many the run may still make, and
 /// the one that is open.
@@ -239,53 +258,68 @@ pub(crate) struct Recordings {
     w: u64,
     most: u32,
     made: u32,
-    /// A recording is to start on whatever is on top when a driver next looks.
-    asked: bool,
+    /// A recording is to start on whatever is on top when a driver next
+    /// looks: the run's count when it was asked for, which is where its
+    /// steps are counted from.
+    asked: Option<u64>,
     /// The open recording ends when the run's count of steps reaches this.
     until: Option<u64>,
+    /// The functions recordings were started on, in the order of their
+    /// first: as many as the run's bound at most.
+    started: Vec<Started>,
+    /// Which of `started` the last recording was started on.
+    last: Option<usize>,
     /// The tests' plan asks again wherever a driver can start a recording.
     #[cfg(test)]
     every: bool,
     /// The tests' plan lets a function a recording was started on get another.
     #[cfg(test)]
     again: bool,
+    /// The tests' plan asked at once: the recording starts at the first
+    /// instruction of the run's own machine.
+    #[cfg(test)]
+    at_once: bool,
 }
 
 impl Recordings {
-    /// A run that records from its first instruction for `steps` steps (one at least).
-    pub(crate) fn from_start(steps: u64) -> Recordings {
-        let mut recordings = Recordings {
+    /// The recordings of a run whose recordings last `steps` steps (one at
+    /// least): none asked for yet.
+    pub(crate) fn lasting(steps: u64) -> Recordings {
+        Recordings {
             w: steps.max(1),
             most: MOST,
             made: 0,
-            asked: false,
+            asked: None,
             until: None,
+            started: Vec::new(),
+            last: None,
             #[cfg(test)]
             every: false,
             #[cfg(test)]
             again: false,
-        };
-        recordings.ask();
-        recordings
+            #[cfg(test)]
+            at_once: false,
+        }
     }
 
-    /// Ask for a recording on whatever is on top when a driver next looks. `false`,
-    /// with nothing changed, when one is open or asked for already, or the run has
-    /// made its bound.
-    pub(crate) fn ask(&mut self) -> bool {
+    /// Ask, with the run's count at `steps`, for a recording on whatever is
+    /// on top when a driver next looks. `false`, with nothing changed, when
+    /// one is open or asked for already, or the run has made its bound.
+    fn ask(&mut self, steps: u64) -> bool {
         if self.live() || self.made >= self.most {
             return false;
         }
-        self.asked = true;
+        self.asked = Some(steps);
         true
     }
 
     /// A recording is open or asked for: a driver has to look.
     pub(crate) fn live(&self) -> bool {
-        self.asked || self.until.is_some()
+        self.asked.is_some() || self.until.is_some()
     }
 
-    /// How many recordings the run has started.
+    /// How many recordings the run has made: the ones it started, and the
+    /// ones it asked for that no driver took within their steps.
     pub(crate) fn made(&self) -> u32 {
         self.made
     }
@@ -295,8 +329,29 @@ impl Recordings {
         self.w
     }
 
-    /// A function a recording was started on may get another: never, outside
-    /// the tests' plan.
+    /// The last recording this run started on function `func` added
+    /// something to a record, the function's own or a callee's: a site
+    /// that had none, a wider set, a shape, a callee. `false` for a
+    /// function no recording was started on. While it says yes, another
+    /// recording of the function may see more.
+    pub(crate) fn added(&self, func: usize) -> bool {
+        self.of(func).is_some_and(|s| s.added.get())
+    }
+
+    /// What the run keeps of `func`, when a recording was started on it.
+    fn of(&self, func: usize) -> Option<&Started> {
+        self.started.iter().find(|s| s.func == func)
+    }
+
+    /// The recording that is open has added something to a record.
+    fn adds(&self) {
+        if let Some(s) = self.last.and_then(|i| self.started.get(i)) {
+            s.added.set(true);
+        }
+    }
+
+    /// A function a recording was started on may get another whatever the
+    /// last one added: never, outside the tests' plan.
     fn again(&self) -> bool {
         #[cfg(test)]
         return self.again;
@@ -304,18 +359,47 @@ impl Recordings {
         false
     }
 
-    /// Start the recording that was asked for, on the function `record` is
-    /// of, with the run's count at `steps`: where it ends. `None`, with no
-    /// recording started and none asked for any more, when the run has made
-    /// its bound or a recording was started on that function before.
-    fn start(&mut self, record: &Record, steps: u64) -> Option<u64> {
-        self.asked = false;
-        if self.made >= self.most || (record.started() && !self.again()) {
+    /// Function `func`, whose record is `record`, may be started: no
+    /// recording was started on it, or the last one this run started on
+    /// it added something and the run has started fewer than
+    /// [`MOST_OF_ONE`] on it.
+    fn may_start(&self, record: &Record, func: usize) -> bool {
+        if !record.started() || self.again() {
+            return true;
+        }
+        self.added(func) && self.of(func).is_some_and(|s| s.times < MOST_OF_ONE)
+    }
+
+    /// Start the recording that was asked for, on function `func`, whose
+    /// record is `record`: where it ends, which is its steps on from the
+    /// count it was asked for at. `None`, with no recording started and
+    /// none asked for any more, when none was asked for, the run has made
+    /// its bound, or the function may not be started
+    /// ([`Self::may_start`]).
+    fn start(&mut self, record: &Record, func: usize) -> Option<u64> {
+        let asked = self.asked.take()?;
+        if self.made >= self.most || !self.may_start(record, func) {
             return None;
         }
         record.start();
         self.made = self.made.saturating_add(1);
-        let until = steps.saturating_add(self.w);
+        let at = match self.started.iter().position(|s| s.func == func) {
+            Some(at) => at,
+            None => {
+                self.started.push(Started {
+                    func,
+                    times: 0,
+                    added: std::cell::Cell::new(false),
+                });
+                self.started.len() - 1
+            }
+        };
+        if let Some(s) = self.started.get_mut(at) {
+            s.times = s.times.saturating_add(1);
+            s.added.set(false);
+        }
+        self.last = Some(at);
+        let until = asked.saturating_add(self.w);
         self.until = Some(until);
         Some(until)
     }
@@ -332,6 +416,27 @@ impl Recordings {
         None
     }
 
+    /// A driver that can carry a recording has one to carry, with the
+    /// run's count at `steps`: one is open, or one is asked for. One whose
+    /// steps have passed is closed here. An ask whose steps have passed
+    /// with no driver to take it (every `steps` since was counted under a
+    /// body) is spent here: it counts as a recording the run made, and
+    /// nothing is started.
+    fn due(&mut self, steps: u64) -> bool {
+        if self.until(steps).is_some() {
+            return true;
+        }
+        match self.asked {
+            None => false,
+            Some(asked) if steps > asked.saturating_add(self.w) => {
+                self.asked = None;
+                self.made = self.made.saturating_add(1);
+                false
+            }
+            Some(_) => true,
+        }
+    }
+
     fn close(&mut self) {
         self.until = None;
     }
@@ -345,34 +450,103 @@ impl Recordings {
     }
 }
 
-/// A recording is open or asked for in this run. `run_function` asks once a run.
-/// A run that records nothing pays that, and the test for recordings a host's
-/// `again` makes at each miss ([`missed`]).
+/// A recording is open or asked for in this run. The driver of a machine
+/// with bodies asks where a `steps` has answered that one is
+/// ([`at_the_stop`]), and nothing a run that records nothing executes asks.
 #[inline(always)]
 pub(super) fn live(interp: &Interp) -> bool {
     interp.recordings.as_deref().is_some_and(Recordings::live)
 }
 
-/// The end of the recording a driver is to carry now, as a count of the run's steps.
-/// When none is open and one is asked for, it is started here, on `top`: the function
-/// on top of the frame stack (0003 section 2). `None` when none is open and none
-/// could be started.
-pub(super) fn open(interp: &mut Interp, top: &Proto) -> Option<u64> {
-    let steps = interp.steps();
-    let recordings = interp.recordings.as_deref_mut()?;
-    if let Some(until) = recordings.until(steps) {
-        return Some(until);
+/// The point follows the recordings: it is held exactly while one is open or
+/// asked for, so that the next `steps` of any machine brings its driver to
+/// [`at_the_stop`]. Every function here that changes the one ends with this,
+/// and nothing else holds the point or lets it go.
+fn settle(interp: &mut Interp) {
+    let live = live(interp);
+    if live != interp.point_held() {
+        match live {
+            true => interp.hold_point(),
+            false => interp.release_point(),
+        }
     }
-    if !recordings.asked {
-        return None;
-    }
-    recordings.start(top.record(), steps)
 }
 
-/// The open recording has ended.
+/// Ask for a recording on whatever is on top when a driver next looks, and hold
+/// the point so that the next `steps` of any machine brings its driver here.
+/// `false`, with nothing changed, when the run has no recordings, one is open
+/// or asked for already, or the run has made its bound.
+pub(crate) fn ask(interp: &mut Interp) -> bool {
+    let steps = interp.steps();
+    let Some(recordings) = interp.recordings.as_deref_mut() else {
+        return false;
+    };
+    let asked = recordings.ask(steps);
+    settle(interp);
+    asked
+}
+
+/// A run that records from its first instruction for `steps` steps: its
+/// recordings, asked for at the count the run starts with, and the point held.
+/// The run starts on its own machine like any other, and the first `steps`
+/// it counts finds the recording.
+pub(crate) fn record_from_start(interp: &mut Interp, steps: u64) {
+    interp.recordings = Some(Box::new(Recordings::lasting(steps)));
+    ask(interp);
+}
+
+/// A `steps` the countdown did not hold has been counted: is there a
+/// recording for a driver to carry? A recording whose steps have passed is
+/// closed here first, an ask whose steps have passed is spent
+/// ([`Recordings::due`]), and the point is let go with either.
+pub(super) fn at_the_stop(interp: &mut Interp) -> bool {
+    debug_assert_eq!(
+        interp.point_held(),
+        live(interp),
+        "the point and the recordings"
+    );
+    let steps = interp.steps();
+    let Some(recordings) = interp.recordings.as_deref_mut() else {
+        return false;
+    };
+    let due = recordings.due(steps);
+    settle(interp);
+    due
+}
+
+/// The end of the recording a driver is to carry now, as a count of the run's steps.
+/// When none is open and one is asked for, it is started here, on `top`: the function
+/// on top of the frame stack, `func` of its program (0003 section 2). `None` when
+/// none is open and none could be started, and the point is let go.
+pub(super) fn open(interp: &mut Interp, top: &Proto, func: usize) -> Option<u64> {
+    debug_assert_eq!(
+        interp.point_held(),
+        live(interp),
+        "the point and the recordings"
+    );
+    let steps = interp.steps();
+    let recordings = interp.recordings.as_deref_mut()?;
+    let until = match recordings.until(steps) {
+        // The record is made only for a function a recording is asked for on.
+        None if recordings.asked.is_some() => recordings.start(top.record(), func),
+        until => until,
+    };
+    settle(interp);
+    until
+}
+
+/// The open recording has ended, and the point is let go.
 pub(super) fn close(interp: &mut Interp) {
     if let Some(recordings) = interp.recordings.as_deref_mut() {
         recordings.close();
+    }
+    settle(interp);
+}
+
+/// The open recording has added something to a record ([`observe`] said so).
+pub(super) fn adds(interp: &Interp) {
+    if let Some(recordings) = interp.recordings.as_deref() {
+        recordings.adds();
     }
 }
 
@@ -411,7 +585,8 @@ fn shape_of(v: &Value) -> u32 {
 
 /// What the frame at `base` holds at the operands `d` reads, written to `proto`'s record.
 /// It reads registers and writes the record, and does nothing else: it raises nothing,
-/// counts no step, and changes no register, cell, hint or site.
+/// counts no step, and changes no register, cell, hint or site. `true` when the record
+/// holds more than it did: a site that had none, a wider set, a shape, a callee.
 pub(super) fn observe(
     program: &Rc<Program>,
     proto: &Proto,
@@ -419,7 +594,8 @@ pub(super) fn observe(
     stack: &[Value],
     cells: &[Option<Cell>],
     base: usize,
-) {
+) -> bool {
+    let mut added = false;
     // The record is made when a recording first reaches the function.
     let record = proto.record();
     let pc = d.pc as usize;
@@ -437,7 +613,7 @@ pub(super) fn observe(
         | Op::LE
         | Op::GETINDEX => {
             if let (Some(l), Some(r)) = (set(d.b_u), set(d.c)) {
-                record.merge(pc, |seen| seen.operands(l, r));
+                added = record.merge(pc, |seen| seen.operands(l, r));
             }
         }
         Op::ADDK
@@ -451,17 +627,17 @@ pub(super) fn observe(
         | Op::LEK => {
             let k = proto.consts.get(d.c as usize).map(set_of);
             if let (Some(l), Some(r)) = (set(d.b_u), k) {
-                record.merge(pc, |seen| seen.operands(l, r));
+                added = record.merge(pc, |seen| seen.operands(l, r));
             }
         }
         Op::NEG => {
             if let Some(l) = set(d.b_u) {
-                record.merge(pc, |seen| seen.operands(l, TagSet::NONE));
+                added = record.merge(pc, |seen| seen.operands(l, TagSet::NONE));
             }
         }
         Op::EQJ | Op::NEJ | Op::LTJ | Op::LEJ | Op::SETINDEX => {
             if let (Some(l), Some(r)) = (set(d.a), set(d.b_u)) {
-                record.merge(pc, |seen| seen.operands(l, r));
+                added = record.merge(pc, |seen| seen.operands(l, r));
             }
         }
         Op::GETFIELD | Op::SETFIELD => {
@@ -470,7 +646,7 @@ pub(super) fn observe(
                 _ => d.a,
             };
             if let Some(shape) = reg(proto, stack, cells, at(receiver), shape_of) {
-                record.merge(pc, |seen| seen.field(shape));
+                added = record.merge(pc, |seen| seen.field(shape));
             }
         }
         Op::CALL | Op::TAILCALL => {
@@ -478,13 +654,13 @@ pub(super) fn observe(
                 compiled(v, program).and_then(|(_, cf)| u32::try_from(cf.index).ok())
             });
             if let Some(callee) = callee {
-                record.merge(pc, |seen| seen.call(callee));
+                added = record.merge(pc, |seen| seen.call(callee));
             }
         }
         // The callee is in the instruction: its index in the program,
         // which is what a `call`'s site holds of the function it found in
         // `R(A)`. A profile names the callee the same way for both.
-        Op::CALLF => record.merge(pc, |seen| seen.call(Some(d.c))),
+        Op::CALLF => added = record.merge(pc, |seen| seen.call(Some(d.c))),
         Op::CALLM => {
             let name = match proto.consts.get(d.b_u as usize) {
                 Some(Value::Str(name)) => Some(&**name),
@@ -495,11 +671,12 @@ pub(super) fn observe(
                 (set_of(v), slot)
             });
             if let Some((receiver, slot)) = seen {
-                record.merge(pc, |seen| seen.method(receiver, slot));
+                added = record.merge(pc, |seen| seen.method(receiver, slot));
             }
         }
         _ => {}
     }
+    added
 }
 
 /// A guess of a body missed at `d`, and the runtime runs the instruction
@@ -531,12 +708,12 @@ pub(super) fn missed(
         .recordings
         .as_deref()
         .is_some_and(|recordings| recordings.open_at(steps));
-    if open {
-        observe(program, proto, d, stack, cells, base);
+    if open && observe(program, proto, d, stack, cells, base) {
+        adds(interp);
     }
 }
 
-/// What `CIG_INTERNAL_FEEDBACK` asks for: `all` is the whole run, `on` is `W`
+/// What `CIG_INTERNAL_FEEDBACK` asks for: `all` is the whole run, `on` is [`W`]
 /// steps, a number of 1 or more is that many steps. Anything else is nothing.
 ///
 /// A recording covers the instructions in front of which the run has counted
@@ -659,7 +836,7 @@ impl std::fmt::Display for NoProfile {
 /// What a profile's `window` says of a recording that lasted `steps` steps:
 /// the steps as they are, and 0 for one that lasted the whole run
 /// ([`WHOLE`]). A recording lasts one step at least
-/// ([`Recordings::from_start`]), so 0 says nothing else.
+/// ([`Recordings::lasting`]), so 0 says nothing else.
 pub(crate) fn window(steps: u64) -> u64 {
     match steps {
         WHOLE => 0,
@@ -846,8 +1023,9 @@ thread_local! {
 }
 
 /// An interpreter with no recordings gets this thread's plan. A plan without
-/// `every` is asked for at once, so the run's own starter carries it; a plan
-/// with `every` waits for the hook.
+/// `every` is asked for at once, and the run's own machine starts it at its
+/// first instruction ([`starts_in_tests`]); a plan with `every` waits for the
+/// hook.
 #[cfg(test)]
 pub(super) fn arm_for_tests(interp: &mut Interp) {
     if interp.recordings.is_some() {
@@ -856,19 +1034,24 @@ pub(super) fn arm_for_tests(interp: &mut Interp) {
     let Some(plan) = TEST.with(std::cell::Cell::get) else {
         return;
     };
-    let mut recordings = Recordings {
-        w: plan.w.max(1),
-        most: plan.most,
-        made: 0,
-        asked: false,
-        until: None,
-        every: plan.every,
-        again: plan.again,
-    };
-    if !plan.every {
-        recordings.ask();
-    }
+    let mut recordings = Recordings::lasting(plan.w);
+    recordings.most = plan.most;
+    recordings.every = plan.every;
+    recordings.again = plan.again;
+    recordings.at_once = !plan.every;
     interp.recordings = Some(Box::new(recordings));
+    if !plan.every {
+        ask(interp);
+    }
+}
+
+/// This thread's plan asked at once and nothing has started: the machine
+/// that is starting carries the recording from its first instruction. A
+/// recording asked for with no plan is found at a `steps`, as in any build.
+#[cfg(test)]
+pub(super) fn starts_in_tests(interp: &Interp) -> bool {
+    let recordings = interp.recordings.as_deref();
+    recordings.is_some_and(|r| r.at_once && r.made == 0 && r.asked.is_some())
 }
 
 /// The plan asks at every chance and `top` may be started: asks, after
@@ -887,11 +1070,11 @@ pub(super) fn asks_in_tests(interp: &mut Interp, top: &Proto) -> bool {
     }
     // A recording whose machine ended before its steps did is closed here,
     // by whoever looks next; one still open is not this machine's to start.
-    if recordings.until(steps).is_some() {
-        return false;
-    }
+    let open = recordings.until(steps).is_some();
     let may_start = recordings.again || !top.recorded().is_some_and(Record::started);
-    may_start && recordings.ask()
+    let asked = !open && may_start && recordings.ask(steps);
+    settle(interp);
+    asked
 }
 
 #[cfg(test)]
@@ -1107,12 +1290,19 @@ mod tests {
         );
     }
 
+    /// Recordings of `steps` steps, one asked for with the run's count at `at`.
+    fn asked_at(steps: u64, at: u64) -> Recordings {
+        let mut recordings = Recordings::lasting(steps);
+        assert!(recordings.ask(at));
+        recordings
+    }
+
     #[test]
     fn a_recording_is_open_for_its_steps_and_closed_by_whoever_looks_after() {
         let record = Record::new(1);
-        let mut recordings = Recordings::from_start(10);
+        let mut recordings = asked_at(10, 100);
         assert!(recordings.live());
-        assert_eq!(recordings.start(&record, 100), Some(110));
+        assert_eq!(recordings.start(&record, 0), Some(110));
         assert!(record.started());
         assert_eq!(recordings.until(100), Some(110));
         assert_eq!(recordings.until(109), Some(110));
@@ -1122,42 +1312,141 @@ mod tests {
     }
 
     #[test]
+    fn a_recording_ends_its_steps_on_from_the_count_it_was_asked_for_at() {
+        // Asked for at 100 and started by a driver that looked at 103: it
+        // ends at 110 all the same.
+        let record = Record::new(1);
+        let mut recordings = asked_at(10, 100);
+        assert!(recordings.due(103));
+        assert_eq!(recordings.start(&record, 0), Some(110));
+        assert!(recordings.due(109));
+        assert!(!recordings.due(110));
+        assert!(!recordings.live());
+    }
+
+    #[test]
+    fn an_ask_no_driver_took_within_its_steps_is_spent() {
+        let record = Record::new(1);
+        let mut recordings = asked_at(4, 10);
+        assert!(recordings.due(10));
+        assert!(
+            recordings.due(14),
+            "a driver may still take it at its last step"
+        );
+        assert_eq!(recordings.made(), 0);
+        assert!(!recordings.due(15));
+        assert!(!recordings.live(), "the ask is gone");
+        assert_eq!(
+            recordings.made(),
+            1,
+            "and counts as a recording the run made"
+        );
+        assert_eq!(recordings.start(&record, 0), None);
+        assert!(!record.started(), "nothing was started");
+        // The whole run's is never spent.
+        let mut whole = asked_at(WHOLE, 0);
+        assert!(whole.due(u64::MAX));
+        assert_eq!(whole.made(), 0);
+    }
+
+    #[test]
     fn a_run_starts_no_more_recordings_than_its_bound() {
-        let mut recordings = Recordings::from_start(4);
+        let mut recordings = asked_at(4, 0);
         recordings.most = 2;
         let (first, second, third) = (Record::new(1), Record::new(1), Record::new(1));
         assert_eq!(recordings.start(&first, 0), Some(4));
         recordings.close();
-        assert!(recordings.ask());
-        assert_eq!(recordings.start(&second, 10), Some(14));
+        assert!(recordings.ask(10));
+        assert_eq!(recordings.start(&second, 1), Some(14));
         recordings.close();
-        assert!(!recordings.ask());
+        assert!(!recordings.ask(20));
         assert!(!recordings.live());
         assert_eq!(recordings.made(), 2);
-        // And a start nothing asked for is refused by the bound itself.
-        assert_eq!(recordings.start(&third, 20), None);
+        // A start nothing asked for starts nothing, and one that was asked
+        // for is refused by the bound itself.
+        assert_eq!(recordings.start(&third, 2), None);
+        recordings.asked = Some(20);
+        assert_eq!(recordings.start(&third, 2), None);
         assert!(!third.started());
+        assert!(!recordings.live());
         assert_eq!(recordings.made(), 2);
     }
 
     #[test]
-    fn a_function_a_recording_started_on_is_not_started_again() {
+    fn a_function_whose_recording_added_nothing_is_not_started_again() {
         let record = Record::new(1);
-        let mut recordings = Recordings::from_start(4);
-        assert_eq!(recordings.start(&record, 0), Some(4));
+        let mut recordings = asked_at(4, 0);
+        assert_eq!(recordings.start(&record, 7), Some(4));
         recordings.close();
-        assert!(recordings.ask());
+        assert!(!recordings.added(7));
+        assert!(recordings.ask(10));
         assert!(recordings.live());
-        assert_eq!(recordings.start(&record, 10), None);
+        assert_eq!(recordings.start(&record, 7), None);
         assert_eq!(recordings.made(), 1);
         assert!(!recordings.live());
     }
 
     #[test]
+    fn a_function_is_started_again_while_its_last_recording_added_four_times_at_most() {
+        let (record, other) = (Record::new(1), Record::new(1));
+        let mut recordings = Recordings::lasting(4);
+        recordings.most = u32::MAX;
+        assert!(!recordings.added(7), "no recording was started on it");
+        for turn in 0..u64::from(MOST_OF_ONE) {
+            assert!(recordings.ask(turn * 10));
+            assert_eq!(recordings.start(&record, 7), Some(turn * 10 + 4), "{turn}");
+            assert!(
+                !recordings.added(7),
+                "a new recording has added nothing yet"
+            );
+            recordings.adds();
+            assert!(recordings.added(7));
+            recordings.close();
+        }
+        // The fifth is refused though the fourth added.
+        assert!(recordings.ask(100));
+        assert_eq!(recordings.start(&record, 7), None);
+        assert_eq!(recordings.made(), MOST_OF_ONE);
+        // What another function's recording adds is its own.
+        assert!(recordings.ask(200));
+        assert_eq!(recordings.start(&other, 9), Some(204));
+        assert!(!recordings.added(9));
+        assert!(recordings.added(7));
+        recordings.adds();
+        assert!(recordings.added(9));
+        recordings.close();
+        // And the one that follows a recording that added nothing is refused.
+        assert!(recordings.ask(300));
+        assert_eq!(recordings.start(&other, 9), Some(304));
+        recordings.close();
+        assert!(!recordings.added(9));
+        assert!(recordings.ask(400));
+        assert_eq!(recordings.start(&other, 9), None);
+    }
+
+    #[test]
+    fn a_merge_says_whether_the_entry_holds_more_than_it_did() {
+        let record = Record::new(1);
+        assert!(record.merge(0, |seen| seen.operands(INT, INT)), "a first");
+        assert!(!record.merge(0, |seen| seen.operands(INT, INT)), "the same");
+        assert!(record.merge(0, |seen| seen.operands(FLOAT, INT)), "wider");
+        assert!(!record.merge(0, |seen| seen.operands(FLOAT, INT)));
+        assert!(!record.merge(1, |seen| seen.operands(INT, INT)), "past it");
+        let calls = Record::new(1);
+        assert!(calls.merge(0, |seen| seen.call(Some(3))), "a callee");
+        assert!(!calls.merge(0, |seen| seen.call(Some(3))));
+        assert!(calls.merge(0, |seen| seen.call(Some(4))), "another");
+        let fields = Record::new(1);
+        assert!(fields.merge(0, |seen| seen.field(7)), "a shape");
+        assert!(!fields.merge(0, |seen| seen.field(7)));
+        assert!(fields.merge(0, |seen| seen.field(9)), "a second shape");
+    }
+
+    #[test]
     fn a_recording_lasts_one_step_at_least() {
         let record = Record::new(1);
-        let mut recordings = Recordings::from_start(0);
-        assert_eq!(recordings.start(&record, 5), Some(6));
+        let mut recordings = asked_at(0, 5);
+        assert_eq!(recordings.start(&record, 0), Some(6));
     }
 
     // ----- the records as a profile -----
@@ -1186,13 +1475,13 @@ mod tests {
     fn a_profiles_window_is_the_recordings_steps_and_zero_for_the_whole_run() {
         assert_eq!(window(WHOLE), 0);
         assert_eq!(window(1), 1);
-        assert_eq!(window(W), 1024);
+        assert_eq!(window(W), 256);
         let past_32_bits = u64::from(u32::MAX) + 1;
         assert_eq!(window(past_32_bits), past_32_bits);
         assert_eq!(window(WHOLE - 1), WHOLE - 1);
         // The steps a run's recordings say are one at least, so no number
         // of steps is written as the whole run is.
-        assert_eq!(window(Recordings::from_start(0).w()), 1);
+        assert_eq!(window(Recordings::lasting(0).w()), 1);
     }
 
     #[test]
@@ -1375,7 +1664,7 @@ mod tests {
         let mut interp = Interp::new(crate::burn::Kernel::ephemeral(crate::burn::Mode::Run));
         interp.out = Box::new(std::io::sink());
         interp.err = Box::new(std::io::sink());
-        interp.recordings = Some(Box::new(Recordings::from_start(steps)));
+        record_from_start(&mut interp, steps);
         if let Err(e) = super::super::run_script(&mut interp, &program) {
             panic!("{src}: {}", e.message);
         }

@@ -67,9 +67,17 @@ pub struct Interp {
     /// does not hold the charge, native code, tests) go through
     /// [`tick`], [`add_steps`], [`set_steps`] or [`set_max_steps`]. The
     /// invariant
-    /// `left == stop_from_max(max_steps).saturating_sub(steps())` holds
-    /// at every writer boundary.
+    /// `left == stop().saturating_sub(steps())` holds at every writer
+    /// boundary ([`stop`](Self::stop): the budget's end or the point,
+    /// whichever comes first).
     base: u64,
+    /// The count the countdown stops at beside the budget's end.
+    /// `u64::MAX` when there is none; 0 while a recording is open or
+    /// asked for, so that every `steps` of every machine reaches the
+    /// general arm (a held point). Private:
+    /// [`hold_point`](Self::hold_point) and
+    /// [`release_point`](Self::release_point) are its writers.
+    point: u64,
     pub(crate) loop_depth: u32,
     /// Chains being lit right now, outermost first, to catch a chain that
     /// lights itself (E604) and to tag ops with their owner.
@@ -139,6 +147,7 @@ impl Interp {
             max_steps: default_max_steps(),
             left: stop_from_max(default_max_steps()),
             base: stop_from_max(default_max_steps()),
+            point: u64::MAX,
             loop_depth: 0,
             chain_stack: Vec::new(),
             recs: Vec::new(),
@@ -193,8 +202,35 @@ impl Interp {
     pub fn set_max_steps(&mut self, n: u64) {
         let s = self.steps();
         self.max_steps = n;
-        self.left = stop_from_max(n).saturating_sub(s);
+        self.left = self.stop().saturating_sub(s);
         self.base = s.wrapping_add(self.left);
+    }
+
+    /// Where the countdown stops: the budget's end or the point, whichever
+    /// comes first. The invariant is `left == stop().saturating_sub(steps())`.
+    #[inline(always)]
+    fn stop(&self) -> u64 {
+        stop_from_max(self.max_steps).min(self.point)
+    }
+
+    /// Hold the point at the count: nothing is left, so every `steps` of
+    /// every machine reaches the general arm and asks from now on.
+    pub(crate) fn hold_point(&mut self) {
+        let s = self.steps();
+        self.point = 0;
+        self.set_steps(s);
+    }
+
+    /// Let the point go: the countdown runs to the budget's end again.
+    pub(crate) fn release_point(&mut self) {
+        let s = self.steps();
+        self.point = u64::MAX;
+        self.set_steps(s);
+    }
+
+    /// The point is held: a recording is open or asked for.
+    pub(crate) fn point_held(&self) -> bool {
+        self.point == 0
     }
 
     /// The current step budget (0 means none).
@@ -217,8 +253,8 @@ impl Interp {
     /// Where the countdown holds the charge (`left >= n`) it is taken
     /// from `left` alone, as the VM's `steps` arms take theirs. `left`
     /// holds the distance from the count to the stop (the budget's end,
-    /// or `u64::MAX` with no budget), and zero once the count is at the
-    /// stop or past it. So `left >= n` says the count can rise by `n`
+    /// or `u64::MAX` with no budget; nothing while the point is held),
+    /// and zero once the count is at the stop or past it. So `left >= n` says the count can rise by `n`
     /// without passing the stop: `base` stands, `steps() == base - left`
     /// rises by exactly `n`, and the new `left` is the stop less the new
     /// count. That is the state [`set_steps`] writes for `steps() + n`,
@@ -247,7 +283,7 @@ impl Interp {
     /// invariant holds.
     #[inline(always)]
     pub(crate) fn set_steps(&mut self, s: u64) {
-        self.left = stop_from_max(self.max_steps).saturating_sub(s);
+        self.left = self.stop().saturating_sub(s);
         self.base = s.wrapping_add(self.left);
     }
 
@@ -258,7 +294,7 @@ impl Interp {
         let s = self.steps();
         debug_assert_eq!(
             self.left,
-            stop_from_max(self.max_steps).saturating_sub(s),
+            self.stop().saturating_sub(s),
             "left out of step: steps {}, max_steps {}, left {}",
             s,
             self.max_steps,
@@ -269,9 +305,11 @@ impl Interp {
     /// Count one step; over the budget, the loop (or the script) is stopped
     /// with E515 at `span`.
     ///
-    /// The countdown is the test: `left` is the distance to the budget's
-    /// end, so the step that finds it at zero is the one that overspends.
-    /// `left -= 1` advances the count because `steps() == base - left`.
+    /// The countdown is the test: `left` is the distance to the stop, so
+    /// the step that finds it at zero is the one that asks
+    /// ([`at_the_stop`](Self::at_the_stop)): past the budget's end it
+    /// overspends. `left -= 1` advances the count because
+    /// `steps() == base - left`.
     #[inline(always)]
     pub(crate) fn tick(&mut self, span: Span) -> Result<(), Diagnostic> {
         if self.left == 0 {
@@ -282,19 +320,22 @@ impl Interp {
     }
 
     /// A step counted with nothing left: past the budget it is `E515`.
-    /// With no budget the countdown has come round (2^64 steps), and it
-    /// is set again from the count. The step is counted either way: with
+    /// The budget's end is told by the count, since nothing is left
+    /// while the point is held as well: there the step is counted and
+    /// the countdown stays at nothing left. With no budget and no point
+    /// held the countdown has come round (2^64 steps), and it is set
+    /// again from the count. The step is counted in every case: with
     /// `left == 0`, `base += 1` is what the fast arm's `left -= 1` would
     /// have done.
     #[cold]
     #[inline(never)]
     fn at_the_stop(&mut self, span: Span) -> Result<(), Diagnostic> {
         self.base = self.base.wrapping_add(1);
-        if self.max_steps != 0 {
+        let s = self.steps();
+        if self.max_steps != 0 && s > self.max_steps {
             return Err(self.over_budget(span));
         }
-        let s = self.steps();
-        self.left = stop_from_max(self.max_steps).saturating_sub(s);
+        self.left = self.stop().saturating_sub(s);
         self.base = s.wrapping_add(self.left);
         Ok(())
     }

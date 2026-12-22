@@ -751,6 +751,21 @@ fn append_line(path: &std::ffi::OsStr, line: &str) {
 /// A run `CIG_INTERNAL_FEEDBACK` records attaches nothing, as one `cig
 /// __feedback` records looks for nothing (the caller's part): a recording
 /// is of the bytecode, and native code records nothing.
+/// What the environment says of an entry that was found: it is attached
+/// where native code is not turned off (`native`) and
+/// `CIG_INTERNAL_FEEDBACK` does not record the run from its first
+/// instruction (`recorded`).
+fn attaches_by_env(native: bool, recorded: bool) -> bool {
+    native && !recorded
+}
+
+/// A run looks for its kept module's native code: never a compiled
+/// program's run (`compiled`), and never one `cig __feedback` records
+/// (`command`).
+fn may_attach_native(compiled: bool, command: bool) -> bool {
+    !compiled && !command
+}
+
 fn attach_native(
     module: &std::rc::Rc<crate::vm::Program>,
     hash: Option<[u8; 32]>,
@@ -761,7 +776,8 @@ fn attach_native(
         return None;
     }
     let found = crate::burn::nativecache::find(&hash?)?;
-    if !crate::program::native_by_env() || crate::vm::feedback::steps_from_env().is_some() {
+    let recorded = crate::vm::feedback::steps_from_env().is_some();
+    if !attaches_by_env(crate::program::native_by_env(), recorded) {
         return None;
     }
     let (bodies, entries) = match found.head() {
@@ -1407,7 +1423,7 @@ fn run_source_inner(
     // below), and never for a compiled program, a module this run lowers
     // itself, or a run `cig __feedback` records. What is attached says
     // what came of it when this function returns, wherever it returns.
-    let may_attach = compiled.is_none() && args.feedback.is_none();
+    let may_attach = may_attach_native(compiled.is_some(), args.feedback.is_some());
     let mut attached: Option<Attached> = None;
     // A compiled program's module, which says what its native code did
     // when this function returns, wherever it returns ([`Ran`]).
@@ -1750,8 +1766,7 @@ fn run_source_inner(
             let flag = args.feedback.as_ref().map(|f| f.steps);
             let var = crate::vm::feedback::steps_from_env();
             if let Some(steps) = feedback_steps(compiled.is_some(), flag, var) {
-                interp.recordings =
-                    Some(Box::new(crate::vm::feedback::Recordings::from_start(steps)));
+                crate::vm::feedback::record_from_start(&mut interp, steps);
             }
             crate::vm::run_script(&mut interp, module)
         }
@@ -2691,6 +2706,23 @@ fn trial_before_run(
 #[cfg(test)]
 mod engine_tests {
     use super::*;
+
+    /// A recording asked for before the run is of the bytecode from the
+    /// first instruction: such a run attaches no entry of the native
+    /// cache, whether the command asked or the variable did.
+    #[test]
+    fn a_run_recorded_from_its_first_instruction_attaches_nothing() {
+        // The command (`args.feedback`), and a compiled program.
+        assert!(may_attach_native(false, false), "an ordinary run");
+        assert!(!may_attach_native(false, true), "`cig __feedback`");
+        assert!(!may_attach_native(true, false), "a compiled program");
+        assert!(!may_attach_native(true, true));
+        // The variable.
+        assert!(attaches_by_env(true, false), "an ordinary run");
+        assert!(!attaches_by_env(true, true), "`CIG_INTERNAL_FEEDBACK`");
+        assert!(!attaches_by_env(false, false), "native code turned off");
+        assert!(!attaches_by_env(false, true));
+    }
 
     #[test]
     fn a_compiled_program_is_never_asked_to_record() {

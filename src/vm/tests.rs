@@ -288,9 +288,9 @@ fn ran_on() -> Option<Ran> {
 /// A program that was offered no entry of the native cache starts its
 /// run on the machine it always did: the plain one with no body, the
 /// one with bodies with a body for some function. A run that records
-/// from its first instruction is on the machine with bodies whatever
-/// its program has. What a run says of its machine is its own: a run
-/// that ends before it has one says none.
+/// is on the same machine (`a_recorded_run_starts_on_its_programs_own_machine`).
+/// What a run says of its machine is its own: a run that ends before it
+/// has one says none.
 #[test]
 fn a_run_starts_on_the_machine_its_program_asks_for() {
     let m = for_module(1);
@@ -313,7 +313,7 @@ fn a_run_starts_on_the_machine_its_program_asks_for() {
     let (out, r) = recorded(TestPlan::WHOLE, || vm_run_bare(&program(&m), args()));
     r.expect("ran");
     assert_eq!(out, "0\n1\n2\n3\n");
-    assert_eq!(ran_on(), Some(Ran::Bodied), "a run that records");
+    assert_eq!(ran_on(), Some(Ran::Plain), "a run that records");
 
     // A run that ends before it has a machine says none, and leaves no
     // other run's: the function takes two arguments.
@@ -642,8 +642,8 @@ fn the_miss_that_gives_a_resume_point_up_is_reported_as_any_other() {
     let p = program_resuming_at(&m, 0, &[0]);
     let top = p.funcs.get(0).expect("the top level");
     let mut i = interp();
-    i.recordings = Some(Box::new(Recordings::from_start(feedback::WHOLE)));
-    assert!(feedback::open(&mut i, top).is_some());
+    feedback::record_from_start(&mut i, feedback::WHOLE);
+    assert!(feedback::open(&mut i, top, 0).is_some());
     // The sum, and how many times the body was entered for it. The
     // body's counts are the program's, and go on from one call to the
     // next.
@@ -709,13 +709,13 @@ fn again_reports_its_miss_to_the_observer_where_a_recording_is_open() {
     assert_eq!(seen(&p), None);
 
     // A run with a recording asked for and none open: nothing either.
-    i.recordings = Some(Box::new(Recordings::from_start(feedback::WHOLE)));
+    feedback::record_from_start(&mut i, feedback::WHOLE);
     assert_eq!(add(&mut i, &p, Value::Int(1), Value::Int(2)), "3");
     assert_eq!(seen(&p), None);
 
     // The recording is open: the site's sets are the operands the miss
     // met, and a second miss on other operands widens them.
-    assert!(feedback::open(&mut i, top(&p)).is_some());
+    assert!(feedback::open(&mut i, top(&p), 0).is_some());
     assert_eq!(seen(&p), Some(Seen::Nothing), "started, nothing seen");
     assert_eq!(add(&mut i, &p, Value::Int(1), Value::Int(2)), "3");
     let ints = Seen::Operands {
@@ -737,8 +737,8 @@ fn again_reports_its_miss_to_the_observer_where_a_recording_is_open() {
     let ended = |own: Option<(u32, i64, bool)>| {
         let p = program_resuming_at(&m, 0, &[0]);
         let mut i = interp();
-        i.recordings = Some(Box::new(Recordings::from_start(1)));
-        assert!(feedback::open(&mut i, top(&p)).is_some());
+        feedback::record_from_start(&mut i, 1);
+        assert!(feedback::open(&mut i, top(&p), 0).is_some());
         let sum = leaving(None, own, false, || {
             add(&mut i, &p, Value::Int(1), Value::Int(2))
         });
@@ -10510,28 +10510,41 @@ fn a_callee_a_recording_passes_through_writes_its_own_record() {
 }
 
 #[test]
-fn a_builtins_callback_runs_as_before_while_a_recording_is_open() {
-    let p = script_program(S7);
-    let mut i = interp();
-    let whole = recorded(TestPlan::WHOLE, || run(&mut i, &p));
-    assert_eq!(made(&i), 1);
-    let top = p.funcs.get(0).expect("the top level ran");
-    let callm = seen_at(top, &[Op::CALLM]);
-    assert_eq!(callm.len(), 1);
-    assert!(
-        matches!(callm[0], Seen::Method { receiver, .. } if receiver == TagSet::LIST),
-        "{callm:?}"
-    );
-    // The lambda ran in a machine of its own for each element: no record.
-    let others: Vec<&Proto> = (1..p.heads.len()).filter_map(|f| p.funcs.get(f)).collect();
-    assert!(!others.is_empty(), "the lambda never ran");
-    assert!(others.iter().all(|f| f.recorded().is_none()));
-    let p = script_program(S7);
-    let mut bare_i = interp();
-    let bare = run(&mut bare_i, &p);
-    assert!(bare.is_ok());
-    assert_results_agree(&bare, &whole);
-    assert_eq!(i.steps(), bare_i.steps());
+fn a_callback_that_counts_no_step_is_not_recorded() {
+    // A lambda that is one expression counts no step (it is `addk; ret`,
+    // as the tree-walker counts none for it), so its machine never comes
+    // to a `steps` and never joins the recording that is open: it runs as
+    // it always has, and the record says nothing of it. A limit of the
+    // recorder (decision 0003, section 4), held here until it is closed.
+    for plan in [false, true] {
+        let p = script_program(S7);
+        let mut i = interp();
+        let whole = match plan {
+            true => recorded(TestPlan::WHOLE, || run(&mut i, &p)),
+            false => {
+                feedback::record_from_start(&mut i, feedback::WHOLE);
+                run(&mut i, &p)
+            }
+        };
+        assert_eq!(made(&i), 1);
+        let top = p.funcs.get(0).expect("the top level ran");
+        let callm = seen_at(top, &[Op::CALLM]);
+        assert_eq!(callm.len(), 1);
+        assert!(
+            matches!(callm[0], Seen::Method { receiver, .. } if receiver == TagSet::LIST),
+            "{callm:?}"
+        );
+        let others: Vec<&Proto> = (1..p.heads.len()).filter_map(|f| p.funcs.get(f)).collect();
+        assert_eq!(others.len(), 1, "the lambda ran");
+        assert!(!others[0].code.iter().flatten().any(|d| d.op == Op::STEPS));
+        assert!(others[0].recorded().is_none());
+        let p = script_program(S7);
+        let mut bare_i = interp();
+        let bare = run(&mut bare_i, &p);
+        assert!(bare.is_ok());
+        assert_results_agree(&bare, &whole);
+        assert_eq!(i.steps(), bare_i.steps());
+    }
 }
 
 #[test]
@@ -11424,4 +11437,753 @@ fn a_random_module_that_calls_by_index_runs_the_same_on_each_machine_and_in_ever
         beside >= 50 && under >= 100,
         "{beside} beside the loop, {under} carried"
     );
+}
+
+// ----- the hand-over: a recording in the middle of a run (decision 0003, section 2) -----
+
+/// How often a `steps` of this thread's machines was one the countdown
+/// did not hold.
+fn at_the_stop() -> u64 {
+    super::AT_THE_STOP.with(std::cell::Cell::get)
+}
+
+#[test]
+fn the_countdown_tracks_the_budget_and_the_point_through_every_writer() {
+    // The countdown runs to the budget's end or to the point, whichever
+    // comes first: `left == min(the budget's end, the point) - steps()`,
+    // saturating, after every writer. A held point is 0, so nothing is
+    // left while it is held, and the count goes on being counted.
+    let check = |i: &Interp, steps: u64, label: &str| {
+        let end = match i.max_steps() {
+            0 => u64::MAX,
+            max => max,
+        };
+        let point = match i.point_held() {
+            true => 0,
+            false => u64::MAX,
+        };
+        assert_eq!(i.steps(), steps, "{label}: steps()");
+        assert_eq!(
+            i.left,
+            end.min(point).saturating_sub(steps),
+            "{label}: left"
+        );
+        i.debug_check_left();
+    };
+    let span = Span::default();
+    for budget in [0, 100] {
+        for held in [false, true] {
+            let label = |what: &str| format!("budget {budget}, held {held}: {what}");
+            let mut i = Interp::new(Kernel::ephemeral(Mode::Run));
+            i.set_max_steps(budget);
+            if held {
+                i.hold_point();
+            }
+            assert_eq!(i.point_held(), held, "{}", label("the point"));
+            check(&i, 0, &label("at the start"));
+            i.tick(span).expect("inside the budget");
+            check(&i, 1, &label("after tick"));
+            i.add_steps(10);
+            check(&i, 11, &label("after add_steps(10)"));
+            i.set_steps(50);
+            check(&i, 50, &label("after set_steps(50)"));
+            i.set_max_steps(200);
+            check(&i, 50, &label("after set_max_steps(200)"));
+            i.set_max_steps(30);
+            check(&i, 50, &label("after a budget under the count"));
+            i.set_max_steps(budget);
+            check(&i, 50, &label("after the first budget again"));
+            // Held and let go: the count is kept, and the countdown
+            // follows the point.
+            i.hold_point();
+            assert!(i.point_held());
+            assert_eq!(i.left, 0, "{}", label("held"));
+            check(&i, 50, &label("after hold_point"));
+            i.tick(span).expect("a held point is not the budget's end");
+            check(&i, 51, &label("after a tick with the point held"));
+            // A charge the countdown does not hold, with the point held:
+            // the count rises by all of it and nothing is left.
+            i.add_steps(4);
+            check(&i, 55, &label("after add_steps(4) with the point held"));
+            i.release_point();
+            assert!(!i.point_held());
+            check(&i, 55, &label("after release_point"));
+            assert!(i.left > 0, "{}", label("let go"));
+            // And one the countdown does not hold with no point: past
+            // the budget's end where there is one.
+            let left = i.left;
+            i.add_steps(left.saturating_add(1).min(u64::MAX - 55));
+            assert_eq!(i.left, 0, "{}", label("past the stop"));
+            i.debug_check_left();
+        }
+    }
+    // Held, with a budget of M: nothing is left after any step, each tick
+    // counts one, and E515 is raised at the M + 1th and at no other.
+    const M: u64 = 7;
+    let mut i = Interp::new(Kernel::ephemeral(Mode::Run));
+    i.set_max_steps(M);
+    i.hold_point();
+    for step in 1..=M {
+        i.tick(span).expect("inside the budget");
+        check(&i, step, &format!("held, after tick {step}"));
+        assert_eq!(i.left, 0);
+    }
+    let past = i.tick(span).expect_err("E515 at M + 1");
+    assert_eq!(past.code, "E515");
+    check(&i, M + 1, "held, after tick M + 1");
+    let again = i.tick(span).expect_err("still raising");
+    assert_eq!(again.code, "E515");
+    check(&i, M + 2, "held, two past the budget");
+    // Let go three steps in: the budget's end is where it was.
+    let mut i = Interp::new(Kernel::ephemeral(Mode::Run));
+    i.set_max_steps(M);
+    i.hold_point();
+    for _ in 0..3 {
+        i.tick(span).expect("inside the budget");
+    }
+    i.release_point();
+    check(&i, 3, "let go at 3");
+    assert_eq!(i.left, M - 3);
+    for step in 4..=M {
+        i.tick(span).expect("inside the budget");
+        check(&i, step, &format!("let go, after tick {step}"));
+    }
+    assert_eq!(i.tick(span).expect_err("E515 at M + 1").code, "E515");
+    check(&i, M + 1, "let go, after tick M + 1");
+    // Held at the budget's end itself: the next step is the one past it.
+    let mut i = Interp::new(Kernel::ephemeral(Mode::Run));
+    i.set_max_steps(M);
+    i.set_steps(M);
+    i.hold_point();
+    check(&i, M, "held at the budget's end");
+    assert_eq!(i.tick(span).expect_err("E515 at M + 1").code, "E515");
+    check(&i, M + 1, "held at the end, after tick M + 1");
+    // With no budget a held point never raises.
+    let mut i = Interp::new(Kernel::ephemeral(Mode::Run));
+    i.set_max_steps(0);
+    i.hold_point();
+    for step in 1..=3 * M {
+        i.tick(span).expect("no budget");
+        check(&i, step, &format!("no budget, held, after tick {step}"));
+    }
+}
+
+#[test]
+fn a_recording_asked_for_before_the_run_is_found_at_the_first_steps() {
+    // No plan of the tests': the recording is asked for as the command
+    // asks, and the run's own machine finds it at the first `steps` it
+    // counts.
+    let p = script_program(S5);
+    let mut i = interp();
+    feedback::record_from_start(&mut i, 8);
+    assert!(i.point_held());
+    assert_eq!(i.left, 0);
+    let r = run(&mut i, &p);
+    assert!(r.is_ok());
+    assert_eq!(made(&i), 1);
+    let top = p.funcs.get(0).and_then(Proto::recorded);
+    assert!(top.is_some_and(feedback::Record::started));
+    let inc = p.funcs.get(func_named(&p, "inc")).expect("inc ran");
+    assert!(
+        sites_of(inc)
+            .iter()
+            .any(|seen| matches!(seen, Seen::Operands { .. })),
+        "{:?}",
+        sites_of(inc)
+    );
+    // Eight steps: the float the top level adds at its end is not seen.
+    let top = p.funcs.get(0).expect("the top level ran");
+    assert!(!sites_of(top).iter().any(saw_float), "{:?}", sites_of(top));
+    // The count is the unrecorded run's, and the countdown runs to the
+    // budget's end again.
+    let mut bare = interp();
+    assert!(run(&mut bare, &script_program(S5)).is_ok());
+    assert_eq!(i.steps(), bare.steps());
+    assert!(!i.point_held());
+    assert_eq!(i.left, bare.left);
+    assert!(!i.recordings.as_deref().is_some_and(Recordings::live));
+}
+
+#[test]
+fn a_recording_is_carried_on_the_plain_machine_and_the_frames_come_back() {
+    // A program without bodies runs on the plain machine, which lends its
+    // frames to the recording loop and has them back.
+    let ran = |src: &str, steps: Option<u64>| {
+        let p = script_program(src);
+        assert!(!p.has_bodies.get());
+        let buf = Buf::default();
+        let mut i = interp();
+        i.out = Box::new(buf.clone());
+        if let Some(steps) = steps {
+            feedback::record_from_start(&mut i, steps);
+        }
+        let before = quick().0;
+        let r = run(&mut i, &p);
+        assert_eq!(made(&i), u32::from(steps.is_some()), "{src}");
+        // The point is held exactly while a recording is open.
+        let live = i.recordings.as_deref().is_some_and(Recordings::live);
+        assert_eq!(i.point_held(), live, "{src}");
+        let end = r
+            .as_ref()
+            .err()
+            .map(|d| (d.code, d.message.clone(), d.line, d.col));
+        let kept = (i.steps(), i.loop_depth, i.call_depth_for_tests());
+        assert!(i.vm_regs.is_some(), "{src}: the registers are given back");
+        (r.ok(), buf.text(), end, kept, (quick().0 - before, i.left))
+    };
+    let (want, want_out, want_end, want_kept, (_, want_left)) = ran(S5, None);
+    let (got, out, end, kept, (quick_calls, left)) = ran(S5, Some(8));
+    assert!(same(
+        got.as_ref().expect("ran"),
+        want.as_ref().expect("ran"),
+        &mut Vec::new()
+    ));
+    assert_eq!((out, end, kept), (want_out, want_end, want_kept));
+    // The recording ended after eight steps: the countdown runs to the
+    // budget's end again, and the plain machine's fast loop made the calls
+    // after it.
+    assert_eq!(left, want_left);
+    assert!(quick_calls > 100, "{quick_calls} calls by the fast loop");
+    // An error nothing catches, raised inside the recording.
+    let (_, want_out, want_end, want_kept, _) = ran(S10, None);
+    assert!(want_end.is_some(), "the script raises");
+    let (_, out, end, kept, _) = ran(S10, Some(feedback::WHOLE));
+    assert_eq!((out, end, kept), (want_out, want_end, want_kept));
+}
+
+#[test]
+fn a_recording_follows_a_builtins_callback_into_its_machine() {
+    // `map` runs its callback on a machine of its own for each element.
+    // The first `steps` that machine counts finds the recording open, and
+    // it joins: the function's own record holds what its sites saw.
+    let src = "pull bump(x) {\n  snuff x + 1\n}\nroll xs = [1, 2, 3]\nstick ys = xs.map(bump)\n";
+    let p = script_program(src);
+    let mut i = interp();
+    feedback::record_from_start(&mut i, feedback::WHOLE);
+    let whole = run(&mut i, &p);
+    assert_eq!(made(&i), 1);
+    let top = p.funcs.get(0).expect("the top level ran");
+    let callm = seen_at(top, &[Op::CALLM]);
+    assert_eq!(callm.len(), 1);
+    assert!(
+        matches!(callm[0], Seen::Method { receiver, .. } if receiver == TagSet::LIST),
+        "{callm:?}"
+    );
+    let bump = p.funcs.get(func_named(&p, "bump")).expect("bump ran");
+    let record = bump.recorded().expect("the callback has a record");
+    assert!(
+        !record.started(),
+        "the recording was started on the top level"
+    );
+    let adds = seen_at(bump, &[Op::ADD, Op::ADDK]);
+    assert_eq!(adds.len(), 1);
+    assert!(
+        matches!(adds[0], Seen::Operands { left, .. } if left == TagSet::INT),
+        "{adds:?}"
+    );
+    let mut bare_i = interp();
+    let bare = run(&mut bare_i, &script_program(src));
+    assert!(bare.is_ok());
+    assert_results_agree(&bare, &whole);
+    assert_eq!(i.steps(), bare_i.steps());
+}
+
+/// A script that maps a lambda over a list and then goes on at the top
+/// level, and a program of it whose top level a recording was started on
+/// already (a run recorded for one step, which sees nothing): the tests'
+/// hook, which asks once a function, then asks in the lambda and not
+/// before it.
+fn started_at_the_top(tail: &str) -> Rc<Program> {
+    let src =
+        format!("roll xs = [1, 2, 3]\nroll n = 1\nstick ys = xs.map(pack(x) => x + 1)\n{tail}");
+    let p = script_program(&src);
+    let mut first = interp();
+    feedback::record_from_start(&mut first, 1);
+    assert!(run(&mut first, &p).is_ok());
+    assert_eq!(made(&first), 1);
+    let top = p.funcs.get(0).expect("the top level ran");
+    assert!(top.recorded().is_some_and(feedback::Record::started));
+    assert!(sites_of(top).is_empty(), "{:?}", sites_of(top));
+    assert!((1..p.heads.len()).all(|f| p.funcs.get(f).is_none_or(|f| f.recorded().is_none())));
+    p
+}
+
+#[test]
+fn the_machine_that_called_back_joins_when_the_callback_returns() {
+    // The recording is opened inside the lambda, on the machine `map`
+    // started for it, and lasts longer than the run. That machine ends;
+    // the machine that called `map` finds the recording at its next
+    // `steps` and carries it: it sees the float the top level adds.
+    let p = started_at_the_top("roll z = n + 0.5\n");
+    let plan = TestPlan {
+        w: 1 << 40,
+        most: 1,
+        every: true,
+        again: false,
+    };
+    let mut i = interp();
+    let r = recorded(plan, || run(&mut i, &p));
+    assert!(r.is_ok());
+    assert_eq!(made(&i), 1);
+    let lambda = (1..p.heads.len())
+        .filter_map(|f| p.funcs.get(f))
+        .find(|f| f.recorded().is_some())
+        .expect("the lambda has a record");
+    assert!(lambda.recorded().is_some_and(feedback::Record::started));
+    let top = p.funcs.get(0).expect("the top level ran");
+    assert!(sites_of(top).iter().any(saw_float), "{:?}", sites_of(top));
+    // The run ended with the recording open.
+    assert!(i.point_held());
+}
+
+#[test]
+fn a_recording_whose_steps_have_passed_lets_the_point_go() {
+    // A recording of eight steps opened in a callback's machine, which
+    // ends before they have passed. Whoever counts a `steps` next carries
+    // it to its end, the point is let go, and the fast loop has the run
+    // again: it makes the calls of the loop that follows.
+    let p = started_at_the_top(
+        "pull inc(n) {\n  snuff n + 1\n}\nroll t = 0\nfor i in 0..200 {\n  t = inc(t)\n}\n",
+    );
+    let plan = TestPlan {
+        w: 8,
+        most: 1,
+        every: true,
+        again: false,
+    };
+    let mut i = interp();
+    let before = quick().0;
+    let r = recorded(plan, || run(&mut i, &p));
+    assert!(r.is_ok());
+    assert_eq!(made(&i), 1);
+    assert!(!i.point_held());
+    assert!(!i.recordings.as_deref().is_some_and(Recordings::live));
+    assert_eq!(i.left, u64::MAX - i.steps());
+    let quick_calls = quick().0 - before;
+    assert!(quick_calls > 100, "{quick_calls} calls by the fast loop");
+}
+
+thread_local! {
+    /// What `Interp::left` was at each call of `probe()`.
+    static LEFTS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn probe(i: &mut Interp, _: &[Value], _: Span) -> Result<Value, Diagnostic> {
+    LEFTS.with(|l| l.borrow_mut().push(i.left));
+    Ok(Value::Null)
+}
+
+#[test]
+fn no_fast_arm_counts_a_step_while_a_recording_is_open() {
+    // The whole run in a recording: every call is the general path's.
+    let p = script_program(S5);
+    let mut i = interp();
+    feedback::record_from_start(&mut i, feedback::WHOLE);
+    let before = quick();
+    assert!(run(&mut i, &p).is_ok());
+    assert_eq!(made(&i), 1);
+    assert_eq!(quick(), before, "the fast loop ran in a recording");
+    // And the countdown has nothing left at every statement of it: five
+    // statements that each call a built-in of the tests', which is handed
+    // the interpreter.
+    let mut code = Vec::new();
+    for _ in 0..5 {
+        code.extend([steps(0, 1), abc(Op::MOV, 1, 0, 0), abc(Op::CALL, 1, 0, 0)]);
+    }
+    code.extend([abc(Op::LOADNULL, 1, 0, 0), ret(1)]);
+    let mut f = main_fn(2, code);
+    f.arity = 1;
+    let m = module(f);
+    let probe_value = || {
+        Value::Builtin(Rc::new(crate::value::Builtin {
+            name: "probe",
+            effect: crate::value::Effect::Pure,
+            min_args: 0,
+            max_args: Some(0),
+            func: probe,
+            calls_back: false,
+        }))
+    };
+    let lefts = |record: bool| {
+        LEFTS.with(|l| l.borrow_mut().clear());
+        let mut i = interp();
+        if record {
+            feedback::record_from_start(&mut i, feedback::WHOLE);
+        }
+        let r = run_function(&mut i, &program(&m), 0, vec![probe_value()]);
+        assert!(r.is_ok(), "{:?}", r.err().map(|e| e.message));
+        assert_eq!(i.steps(), 5);
+        LEFTS.with(|l| l.borrow().clone())
+    };
+    assert_eq!(lefts(true), vec![0; 5]);
+    let bare: Vec<u64> = (1..=5).map(|k| u64::MAX - k).collect();
+    assert_eq!(lefts(false), bare);
+}
+
+#[test]
+fn a_bodys_run_goes_on_when_a_steps_finds_a_recording() {
+    // A body that carries its whole function runs every `steps` of it in
+    // its own `run`, which is no driver: a `steps` that finds a recording
+    // asked for goes on to the next instruction there, and the recording
+    // waits for a driver.
+    let m = for_module(1);
+    let args = || vec![Value::Int(0), Value::Int(4)];
+    let (want_out, want) = vm_run_bare(&program(&m), args());
+    assert!(want.is_ok());
+    let mut styles = 0;
+    for style in STYLES {
+        let (name, turn, _, plan) = style;
+        if turn != Turn::Whole || plan.is_some() {
+            continue;
+        }
+        styles += 1;
+        let (out, r, made, held) = in_style(style, || {
+            let p = program_with_test_bodies(&m);
+            let buf = Buf::default();
+            let mut i = interp();
+            i.out = Box::new(buf.clone());
+            feedback::record_from_start(&mut i, feedback::WHOLE);
+            let r = run_function(&mut i, &p, 0, args());
+            (buf.text(), r, made(&i), i.point_held())
+        });
+        assert!(r.is_ok(), "{name}: {:?}", r.err().map(|e| e.message));
+        assert_results_agree(&want, &r);
+        assert_eq!(out, want_out, "{name}");
+        // No driver counted a `steps`: the recording is still asked for.
+        assert_eq!((made, held), (0, true), "{name}");
+    }
+    assert_eq!(styles, 2);
+}
+
+#[test]
+fn a_recorded_run_starts_on_its_programs_own_machine() {
+    // No run starts on the machine with bodies for a recording's sake:
+    // the machine a program runs on carries its recordings, or lends its
+    // frames for them.
+    let m = for_module(1);
+    let args = || vec![Value::Int(0), Value::Int(4)];
+    let (out, r) = recorded(TestPlan::WHOLE, || vm_run_bare(&program(&m), args()));
+    r.expect("ran");
+    assert_eq!(out, "0\n1\n2\n3\n");
+    assert_eq!(ran_on(), Some(Ran::Plain), "the tests' plan, no body");
+    let (out, r) = recorded(TestPlan::WHOLE, || {
+        vm_run_bare(&program_with_test_bodies(&m), args())
+    });
+    r.expect("ran");
+    assert_eq!(out, "0\n1\n2\n3\n");
+    assert_eq!(ran_on(), Some(Ran::Bodied), "the tests' plan, bodies");
+    // Asked for as the command asks.
+    let p = program(&m);
+    let mut i = interp();
+    feedback::record_from_start(&mut i, feedback::WHOLE);
+    run_function(&mut i, &p, 0, args()).expect("ran");
+    assert_eq!(ran_on(), Some(Ran::Plain), "asked for before the run");
+    assert_eq!(made(&i), 1);
+    let top = p.funcs.get(0).and_then(Proto::recorded);
+    assert!(top.is_some_and(feedback::Record::started));
+}
+
+#[test]
+fn a_recording_counts_its_steps_without_the_cold_function() {
+    // The recording loop counts a `steps` by the budget's own logic. The
+    // one `steps` that finds the recording is the cold function's, and no
+    // other while the recording is open; the count and E515's place are
+    // the unrecorded run's under every budget.
+    let src = S5.replace("0..200", "0..20");
+    let (done, total) = walker_stop(&src, 0);
+    assert!(done.is_none());
+    let stop = |budget: u64, record: bool| {
+        let p = script_program(&src);
+        let mut i = interp();
+        i.set_max_steps(budget);
+        if record {
+            feedback::record_from_start(&mut i, feedback::WHOLE);
+        }
+        let before = at_the_stop();
+        let e = run(&mut i, &p).err();
+        let e = e.map(|d| (d.code, d.message, d.line, d.col));
+        (e, i.steps(), at_the_stop() - before)
+    };
+    assert_eq!(stop(0, false), (None, total, 0));
+    assert_eq!(stop(0, true), (None, total, 1));
+    for budget in 1..=total + 1 {
+        let (want, want_steps, _) = stop(budget, false);
+        let (got, got_steps, cold) = stop(budget, true);
+        assert_eq!((got, got_steps), (want, want_steps), "budget {budget}");
+        assert_eq!(cold, 1, "budget {budget}");
+    }
+}
+
+#[test]
+fn a_recording_leaves_the_entry_frames_return_to_the_driver() {
+    // A recording open when the top level returns: the recording loop
+    // stops in front of the entry frame's `ret`, the driver runs it, and
+    // the run's value is the unrecorded run's.
+    let p = script_program(S5);
+    let mut i = interp();
+    feedback::record_from_start(&mut i, feedback::WHOLE);
+    let whole = run(&mut i, &p);
+    assert!(whole.is_ok(), "{:?}", whole.err().map(|e| e.message));
+    assert_eq!(made(&i), 1);
+    assert!(i.point_held(), "the recording is open when the run ends");
+    // It saw the last statement in front of the return.
+    let top = p.funcs.get(0).expect("the top level ran");
+    assert!(sites_of(top).iter().any(saw_float), "{:?}", sites_of(top));
+    let mut bare_i = interp();
+    let bare = run(&mut bare_i, &script_program(S5));
+    assert_results_agree(&bare, &whole);
+    assert_eq!(i.steps(), bare_i.steps());
+}
+
+#[test]
+fn an_error_in_a_recording_is_offered_to_the_tries_once() {
+    // An error raised inside a recording comes out of the recording loop
+    // and is offered to the tries by the driver's caller, once: the
+    // handler and the `finally` run once each, and the recording goes on
+    // in the handler.
+    let src = "roll n = 0\nroll f = 0\nroll z = 0\ntry {\n  cough \"x\"\n} ashtray {\n  n += 1\n  z = n + 0.5\n} finally {\n  f += 1\n}\nexhale n, f, z\n";
+    let ran = |record: bool| {
+        let p = script_program(src);
+        let buf = Buf::default();
+        let mut i = interp();
+        i.out = Box::new(buf.clone());
+        if record {
+            feedback::record_from_start(&mut i, feedback::WHOLE);
+        }
+        let r = run(&mut i, &p);
+        assert!(r.is_ok(), "{:?}", r.err().map(|e| e.message));
+        assert_eq!(made(&i), u32::from(record));
+        (buf.text(), i.steps(), p)
+    };
+    let (want, want_steps, _) = ran(false);
+    assert_eq!(want, "1 1 1.5\n");
+    let (got, steps, p) = ran(true);
+    assert_eq!((got, steps), (want, want_steps));
+    let top = p.funcs.get(0).expect("the top level ran");
+    assert!(sites_of(top).iter().any(saw_float), "{:?}", sites_of(top));
+}
+
+#[test]
+fn a_recording_through_nested_callbacks_ends_in_e506() {
+    // pull f(n) { <a step>; snuff [n].map(f) } recurses through a builtin
+    // until E506. Under a recording of the whole run every level is a
+    // machine that joins at its `steps` and lends its frames: the Rust
+    // stack `cig` gives its evaluator holds that too, and the run ends
+    // where the unrecorded run ends.
+    let module_of = || {
+        let mut rec = child_fn(
+            "f",
+            1,
+            4,
+            vec![
+                steps(0, 1),
+                abc(Op::NEWLIST, 1, 1, 0),
+                abc(Op::APPENDLIST, 1, 0, 0),
+                abc(Op::CELLGET, 2, 0, 0),
+                abc(Op::CALLM, 1, 0, 1),
+                ret(1),
+            ],
+        );
+        rec.constants = vec![Constant::Str("map".into())];
+        rec.upvalues = vec![captures(UpvalKind::ParentLocal, 0)];
+        let mut f = main_fn(
+            3,
+            vec![
+                abc(Op::CELLNEW, 0, 0, 0),
+                Instr::abx(Op::CLOSURE, 0, 0),
+                abc(Op::MOV, 1, 0, 0),
+                Instr::asbx(Op::LOADINT, 2, 0),
+                abc(Op::CALL, 1, 1, 0),
+                ret(1),
+            ],
+        );
+        f.children = vec![rec];
+        module(f)
+    };
+    let end = |record: bool| {
+        let m = module_of();
+        std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(move || {
+                let p = program(&m);
+                let mut i = interp();
+                if record {
+                    feedback::record_from_start(&mut i, feedback::WHOLE);
+                }
+                let r = run(&mut i, &p);
+                assert_eq!(i.call_depth_for_tests(), 0, "the depth is given back");
+                let joined = p.funcs.get(1).is_some_and(|f| f.recorded().is_some());
+                (r.err().map(|e| (e.code, e.message)), i.steps(), joined)
+            })
+            .expect("thread")
+            .join()
+            .expect("joined")
+    };
+    let (bare, bare_steps, joined) = end(false);
+    assert_eq!(bare.as_ref().map(|e| e.0), Some("E506"));
+    assert!(!joined);
+    let (got, steps, joined) = end(true);
+    assert_eq!((got, steps), (bare, bare_steps));
+    assert!(joined, "the callbacks' machines joined the recording");
+}
+
+#[test]
+fn a_recording_says_whether_it_added_anything() {
+    // A first recording of a function adds what its sites saw. A second
+    // over the same steps of the same code adds nothing, and the function
+    // is then not started again.
+    let p = script_program(S5);
+    let mut i = interp();
+    feedback::record_from_start(&mut i, 300);
+    assert!(run(&mut i, &p).is_ok());
+    let added = |i: &Interp| i.recordings.as_deref().is_some_and(|r| r.added(0));
+    assert_eq!(made(&i), 1);
+    assert!(added(&i), "the first recording");
+    assert!(!i.recordings.as_deref().is_some_and(|r| r.added(1)));
+    assert!(!i.point_held());
+    // Asked for again: the function is started again, since the last one
+    // added something.
+    assert!(feedback::ask(&mut i));
+    assert!(i.point_held());
+    assert!(run(&mut i, &p).is_ok());
+    assert_eq!(made(&i), 2);
+    assert!(!added(&i), "the second saw what the first saw");
+    assert!(!i.point_held());
+    // And a third time: refused, and the point is let go.
+    assert!(feedback::ask(&mut i));
+    assert!(run(&mut i, &p).is_ok());
+    assert_eq!(made(&i), 2);
+    assert!(!i.point_held());
+}
+
+fn ask(i: &mut Interp, _: &[Value], _: Span) -> Result<Value, Diagnostic> {
+    Ok(Value::Bool(feedback::ask(i)))
+}
+
+/// A builtin of the tests that asks for a recording when it is called.
+fn ask_value() -> Value {
+    Value::Builtin(Rc::new(crate::value::Builtin {
+        name: "ask",
+        effect: crate::value::Effect::Pure,
+        min_args: 0,
+        max_args: Some(0),
+        func: ask,
+        calls_back: false,
+    }))
+}
+
+#[test]
+fn a_recording_asked_for_under_a_body_waits_for_the_driver() {
+    // The top level has a body that carries the whole function. Its `run`
+    // calls the tests' builtin, which asks; it then counts a `steps`
+    // itself, and carries a call of `f`, whose `steps` the driver counts
+    // under the body's floor. Neither starts the recording: native code
+    // is on the stack under both.
+    let mut f = main_fn(
+        6,
+        vec![
+            steps(0, 1),
+            abc(Op::MOV, 1, 0, 0),
+            abc(Op::CALL, 1, 0, 0), // pc 2: ask()
+            steps(0, 1),            // pc 3: the body's `run` counts it
+            Instr::abx(Op::CLOSURE, 2, 0),
+            abc(Op::MOV, 3, 2, 0),
+            Instr::asbx(Op::LOADINT, 4, 5),
+            abc(Op::CALL, 3, 1, 0), // pc 7: f(5), carried
+            steps(0, 1),
+            abc(Op::ADD, 5, 3, 3),
+            ret(5),
+        ],
+    );
+    f.arity = 1;
+    f.children = vec![child_fn(
+        "f",
+        1,
+        2,
+        vec![steps(0, 1), abc(Op::ADD, 1, 0, 0), ret(1)],
+    )];
+    let m = module(f);
+    let bare = run_function(&mut interp(), &program(&m), 0, vec![ask_value()]);
+    assert_eq!(bare.as_ref().map(Value::repr).ok(), Some("20".to_string()));
+
+    let p = program_resuming_at(&m, 0, &[0]);
+    let mut i = interp();
+    i.recordings = Some(Box::new(Recordings::lasting(1 << 40)));
+    let (e, c) = (entered(), carried());
+    let r = run_function(&mut i, &p, 0, vec![ask_value()]);
+    // Which path it took: one body entered, and the call carried under it.
+    assert_eq!((entered() - e, carried() - c), (1, 1));
+    assert_eq!(ran_on(), Some(Ran::Bodied));
+    assert!(r.is_ok(), "{:?}", r.err().map(|e| e.message));
+    assert_results_agree(&bare, &r);
+    assert_eq!(made(&i), 0, "nothing was started under the body");
+    assert!((0..2).all(|f| p.funcs.get(f).is_none_or(|f| f.recorded().is_none())));
+    assert!(i.point_held(), "the recording is still asked for");
+
+    // The next `steps` a driver counts with nothing under it starts the
+    // recording: a run of a program with bodies whose top level has none
+    // to enter, on the same interpreter.
+    let loops = for_module(1);
+    let p = program_resuming_at(&loops, 0, &[]);
+    let buf = Buf::default();
+    i.out = Box::new(buf.clone());
+    let e = entered();
+    let r = run_function(&mut i, &p, 0, vec![Value::Int(0), Value::Int(4)]);
+    assert!(r.is_ok(), "{:?}", r.err().map(|e| e.message));
+    assert_eq!(buf.text(), "0\n1\n2\n3\n");
+    assert_eq!((ran_on(), entered() - e), (Some(Ran::Bodied), 0));
+    assert_eq!(made(&i), 1);
+    let top = p.funcs.get(0).and_then(Proto::recorded);
+    assert!(top.is_some_and(feedback::Record::started));
+}
+
+#[test]
+fn an_ask_no_driver_takes_is_spent_after_its_steps() {
+    // A loop wholly under a body, which asks before it: every `steps` of
+    // it is the body's `run`'s, so no driver can take the recording. When
+    // its eight steps have passed the ask is spent: it counts as one the
+    // run made, nothing is started, and the point is let go, so the rest
+    // of the loop is counted by the fast arms again.
+    let mut f = main_fn(
+        8,
+        vec![
+            steps(0, 1),
+            abc(Op::MOV, 6, 2, 0),
+            abc(Op::CALL, 6, 0, 0), // pc 2: ask()
+            abc(Op::MOV, 2, 0, 0),
+            abc(Op::MOV, 3, 1, 0),
+            Instr::abx(Op::LOADK, 4, 0),
+            steps(1, 0),
+            Instr::asbx(Op::FORPREP, 2, 2),  // pc 7 -> 10
+            steps(1, 1),                     // pc 8: one item
+            Instr::asbx(Op::FORLOOP, 2, -2), // pc 9 -> 8
+            steps(0, 0),                     // pc 10
+            ret(4),
+        ],
+    );
+    f.arity = 3;
+    f.constants = vec![Constant::Int(1)];
+    let m = module(f);
+    let args = || vec![Value::Int(0), Value::Int(40), ask_value()];
+    let mut bare_i = interp();
+    let bare = run_function(&mut bare_i, &program(&m), 0, args());
+    assert!(bare.is_ok(), "{:?}", bare.err().map(|e| e.message));
+    assert_eq!(bare_i.steps(), 41);
+
+    let p = program_resuming_at(&m, 0, &[0]);
+    let mut i = interp();
+    i.recordings = Some(Box::new(Recordings::lasting(8)));
+    let (e, cold) = (entered(), at_the_stop());
+    let r = run_function(&mut i, &p, 0, args());
+    assert_eq!(entered() - e, 1, "the whole function under one body");
+    assert_results_agree(&bare, &r);
+    assert_eq!(i.steps(), bare_i.steps());
+    assert_eq!(made(&i), 1, "the ask counts as a recording the run made");
+    assert!(p.funcs.get(0).is_some_and(|f| f.recorded().is_none()));
+    assert!(!i.point_held(), "the point is let go");
+    assert!(!i.recordings.as_deref().is_some_and(Recordings::live));
+    assert_eq!(i.left, bare_i.left);
+    // Asked for at a count of 1: the `steps` that make the count 2 to 10
+    // ask, and no later one.
+    assert_eq!(at_the_stop() - cold, 9);
 }

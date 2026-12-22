@@ -1437,6 +1437,12 @@ impl Host for $Host<'_, '_, '_> {
                 .step_for_body(self.program, self.proto, d, self.base, span);
             match flow {
                 Ok(Flow::Next(next)) => pc = next,
+                // A `steps` found a recording open or asked for, and left
+                // the frame on top as it was: the range goes on. The
+                // recording waits for the driver under this body.
+                Ok(Flow::Switched) if d.op == Op::STEPS => {
+                    pc = pc.saturating_add(d.width as usize);
+                }
                 Ok(Flow::Return(_)) | Ok(Flow::Switched) => {
                     // 2.3: `run` runs no instruction that can do this.
                     // That it did is an internal error, kept and raised.
@@ -1999,11 +2005,9 @@ pub(crate) fn run_function(
     feedback::arm_for_tests(interp);
     #[cfg(test)]
     OWN_MACHINE.with(|m| m.set(None));
-    // Once a run: a recording asked for from the first instruction is carried by
-    // the run's own machine, on a starter of its own.
-    if feedback::live(interp) {
-        return run_frame_recorded(interp, program, index, args);
-    }
+    // A recording asked for from the first instruction is found by the
+    // run's own machine at the first `steps` it counts, as one asked for
+    // later is: nothing is asked here.
     // Once a run: a script whose native code is an entry of the native
     // cache runs on a machine that loads an entry's code. An entry with
     // no body has typed entries alone: its script runs on the one that
@@ -2134,77 +2138,7 @@ fn run_frame_on<T: Tier>(
         }
         Err(e) => Err(e),
     };
-    m.give_back::<false>();
-    result.map_err(|e| *e)
-}
-
-/// [`run_frame_on`] for the run's own machine when a recording was asked for
-/// from the run's first instruction: the machine carries the recording
-/// ([`Machine::exec_recorded`]), and its driver has the frames when the
-/// recording has ended.
-///
-/// A second copy of `run_frame_on`'s start and end, on the machine with bodies
-/// whatever the program has. That machine's driver already has two callers
-/// (`Machine::exec` and `BodyHost::call_through`), so a third moves nothing,
-/// and the machine a run that records nothing starts on is the code it was:
-/// this function and what it calls add no caller to anything of
-/// `Machine<'_, Plain>`. A program without bodies runs on the machine with
-/// bodies as it does on the other (`body_of_top` finds none).
-#[cold]
-#[inline(never)]
-fn run_frame_recorded(
-    interp: &mut Interp,
-    program: &Rc<Program>,
-    index: usize,
-    args: Vec<Value>,
-) -> Result<Value, Diagnostic> {
-    program.ready(index, Span::default())?;
-    let proto = program
-        .funcs
-        .get(index)
-        .ok_or_else(|| broken("no such function", Span::default()))?;
-    if args.len() != proto.arity {
-        return Err(internal(format!(
-            "the VM was asked to run fn{index} with {} arguments; it takes {}",
-            args.len(),
-            proto.arity
-        )));
-    }
-    #[cfg(test)]
-    OWN_MACHINE.with(|m| m.set(Some(Ran::on::<Bodied>())));
-    let regs = interp.vm_regs.take().unwrap_or_default();
-    let mut m: Machine<'_, Bodied> = Machine {
-        tier: std::marker::PhantomData,
-        interp,
-        stack: regs.stack,
-        cells: regs.cells,
-        frames: regs.frames,
-        tries: regs.tries,
-        burns: regs.burns,
-        upvals: regs.upvals,
-        window: true,
-    };
-    let first = proto.spans.first().copied().unwrap_or_default();
-    let result = match m.grow_to(proto.reg_count, first) {
-        Ok(()) => {
-            for (slot, a) in m.stack.iter_mut().zip(args) {
-                *slot = a;
-            }
-            let mut entry = Frame::new(index, 0, 0, NO_UPVALS, 0, 0);
-            entry.held_calls = 0;
-            m.frames.push(entry);
-            let result = m.exec_recorded(program);
-            // As `run_frame_on`: whatever stopped the run, the
-            // interpreter's depth and loop counters go back to what they
-            // were.
-            while let Some(f) = m.frames.pop() {
-                m.release(&f);
-            }
-            result
-        }
-        Err(e) => Err(e),
-    };
-    m.give_back::<true>();
+    m.give_back();
     result.map_err(|e| *e)
 }
 
@@ -2358,6 +2292,64 @@ trait Tier: Sized {
         body: &BodyEntry,
         at: u32,
     ) -> Result<BodyFlow, Fault>;
+    /// A `steps` of this machine found a recording open or asked for
+    /// ([`Machine::steps_at_the_stop`]), and the frame on top carries the
+    /// pc after it. A machine without bodies carries the recording here,
+    /// to its end: it has no floor and no native code under it, so the
+    /// `steps` is its driver's. A machine with bodies does nothing: a
+    /// `steps` of it may be a body's `run`'s, or a driver's under a floor,
+    /// with native code on the stack under it, so its driver carries, and
+    /// only at floor 0 ([`Machine::run_frame_code`]).
+    fn found(m: &mut Machine<'_, Self>, program: &Rc<Program>) -> Result<(), Fault>;
+    /// The recording that is open or asked for, carried on this machine's
+    /// frames by the one recording loop ([`Machine::record`]) until it
+    /// ends, the entry frame is about to return, or an error is raised.
+    /// The machine with bodies of a compiled program's shape runs the loop
+    /// itself; every other lends it its frames ([`lend`]).
+    fn carry(m: &mut Machine<'_, Self>, program: &Rc<Program>) -> Result<(), Fault>;
+}
+
+/// A machine's frames lent to the recording loop, which is the machine
+/// with bodies' ([`Machine::record`]), and taken back whatever it
+/// answers: an error that leaves the run still finds every frame here,
+/// for [`run_frame_on`] to release.
+///
+/// The two machines are one struct with another marker, so the loan is
+/// six vectors moved each way, once a recording. The loop enters no body
+/// and calls no typed entry of a cache entry (its machine is not
+/// [`Tier::LATE`]), so what it records is the bytecode, callees included.
+/// Lending keeps the recording loop one function: compiled for a machine
+/// without bodies it would be a second caller of the eight groups that
+/// machine's driver has in line.
+#[cold]
+#[inline(never)]
+fn lend<T: Tier>(m: &mut Machine<'_, T>, program: &Rc<Program>) -> Result<(), Fault> {
+    let mut lent: Machine<'_, Bodied> = Machine {
+        tier: std::marker::PhantomData,
+        interp: &mut *m.interp,
+        stack: std::mem::take(&mut m.stack),
+        cells: std::mem::take(&mut m.cells),
+        frames: std::mem::take(&mut m.frames),
+        tries: std::mem::take(&mut m.tries),
+        burns: std::mem::take(&mut m.burns),
+        upvals: std::mem::take(&mut m.upvals),
+        window: m.window,
+    };
+    let out = lent.record(program);
+    let Machine {
+        stack,
+        cells,
+        frames,
+        tries,
+        burns,
+        upvals,
+        window,
+        ..
+    } = lent;
+    (
+        m.stack, m.cells, m.frames, m.tries, m.burns, m.upvals, m.window,
+    ) = (stack, cells, frames, tries, burns, upvals, window);
+    out
 }
 
 /// The machine of a program without bodies.
@@ -2393,6 +2385,15 @@ impl Tier for Plain {
         // Never asked: the bytecode goes on where it is.
         Ok(BodyFlow::At(pc))
     }
+
+    fn found(m: &mut Machine<'_, Self>, program: &Rc<Program>) -> Result<(), Fault> {
+        lend(m, program)
+    }
+
+    fn carry(m: &mut Machine<'_, Self>, program: &Rc<Program>) -> Result<(), Fault> {
+        // Asked by the tests' starts alone: `found` is this machine's door.
+        lend(m, program)
+    }
 }
 
 impl Tier for Bodied {
@@ -2419,6 +2420,15 @@ impl Tier for Bodied {
         at: u32,
     ) -> Result<BodyFlow, Fault> {
         m.enter_body_at(program, proto, base, pc, body, at)
+    }
+
+    fn found(_: &mut Machine<'_, Self>, _: &Rc<Program>) -> Result<(), Fault> {
+        // The driver carries, at floor 0.
+        Ok(())
+    }
+
+    fn carry(m: &mut Machine<'_, Self>, program: &Rc<Program>) -> Result<(), Fault> {
+        m.record(program)
     }
 }
 
@@ -2511,24 +2521,138 @@ fn frame_r0(stack: &mut [Value], base: usize) -> Option<*mut u8> {
 }
 
 impl Machine<'_, Bodied> {
-    /// [`Machine::exec`] for the run's own machine of a run that records from
-    /// its first instruction: the recording loop while a recording is open or
-    /// asked for, the driver while none is and again when it has ended.
+    /// A recording, carried (decision 0003, section 2): this machine's frames
+    /// run on the general path, with the observer in front of every
+    /// instruction, until the run has counted the recording's steps. It is the
+    /// one recording loop: a machine of another kind lends it its frames
+    /// ([`lend`]). It enters no body.
+    ///
+    /// It never ends the machine. It returns when no recording is open and
+    /// none could be started, when the one it carried has ended, and in front
+    /// of a `ret` or a `tailcall` of the machine's entry frame, which the
+    /// driver runs: the recording stays open then, and the point held, so
+    /// whichever machine counts a `steps` next goes on with it. An error comes
+    /// back as the driver's does, the frame's pc where the tries are offered
+    /// it, and is offered once, by whoever offers the driver's.
+    ///
+    /// A `steps` is counted here, by the budget's own logic
+    /// ([`Machine::charge`]), and not by the general arm: with the point held
+    /// that arm would send every one to [`Machine::steps_at_the_stop`].
+    ///
+    /// From the observer down, each turn is otherwise the driver's general
+    /// path (`run_frame_code`) in the driver's order. Keep the two the same.
     #[cold]
     #[inline(never)]
-    fn exec_recorded(&mut self, program: &Rc<Program>) -> Result<Value, Fault> {
+    fn record(&mut self, program: &Rc<Program>) -> Result<(), Fault> {
+        let (mut pc, mut base, mut proto) = self.top(program)?;
+        let func = self.frames.last().map_or(0, |f| f.func);
+        let Some(until) = feedback::open(self.interp, proto, func) else {
+            return Ok(());
+        };
         loop {
-            // `record` answers `Ok(None)` at once when no recording is live.
-            let out = match self.record(program) {
-                Ok(None) => self.run_frame_code(program, 0),
-                over => over,
-            };
-            match out {
-                Ok(Some(v)) => return Ok(v),
-                // The driver left its loop with the run not over: a recording is due.
-                Ok(None) => {}
-                Err(e) => self.unwind::<true>(program, *e)?,
+            if self.interp.steps() >= until {
+                feedback::close(self.interp);
+                return Ok(());
             }
+            let Some(Some(d)) = proto.code.get(pc) else {
+                let span = proto.spans.get(pc).copied().unwrap_or_default();
+                return Err(broken("a pc that starts no instruction", span).into());
+            };
+            if feedback::observe(program, proto, d, &self.stack, &self.cells, base) {
+                feedback::adds(self.interp);
+            }
+            // The entry frame's return is the driver's: it ends the machine.
+            if self.frames.len() == 1 && matches!(d.op, Op::RET | Op::TAILCALL) {
+                if let Some(f) = self.frames.last_mut() {
+                    f.pc = pc;
+                }
+                return Ok(());
+            }
+            #[cfg(feature = "bench-stats")]
+            let timer = matches!(d.op, Op::CALL | Op::CALLF | Op::RET | Op::TAILCALL)
+                .then(|| stats::start(d.op));
+            let switched = match d.op {
+                Op::CALL => self.call_here(program, proto, d, base),
+                Op::CALLF => self.callf_here(program, proto, d, base).map(|()| true),
+                Op::RET => self
+                    .ret_here::<true>(proto, d, base)
+                    .and_then(|v| above_the_entry(v, proto, pc)),
+                Op::TAILCALL => self.tail_here(program, proto, d, base),
+                _ => Ok(false),
+            };
+            // One left to the general path (`Ok(false)`) is counted there.
+            #[cfg(feature = "bench-stats")]
+            if let (Some(timer), false) = (timer, matches!(switched, Ok(false))) {
+                stats::stop(timer);
+            }
+            match switched {
+                Ok(false) => {}
+                Ok(true) => {
+                    (pc, base, proto) = self.top(program)?;
+                    continue;
+                }
+                Err(e) => {
+                    // `ret_here` places its own error.
+                    if d.op != Op::RET {
+                        if let Some(f) = self.frames.last_mut() {
+                            f.pc = pc;
+                        }
+                    }
+                    return Err(e);
+                }
+            }
+            #[cfg(feature = "bench-stats")]
+            let timer = stats::start(d.op);
+            if let Some(f) = self.frames.last_mut() {
+                f.pc = pc;
+            }
+            let span = proto.spans.get(pc).copied().unwrap_or_default();
+            // The step budget, as the general arm keeps it, without the
+            // countdown: nothing is left while the recording is open.
+            if d.op == Op::STEPS {
+                self.interp.debug_check_left();
+                self.set_nest(d.a);
+                let charged = self.charge(d, span);
+                #[cfg(feature = "bench-stats")]
+                stats::stop(timer);
+                charged?;
+                pc += d.width as usize;
+                if let Some(f) = self.frames.last_mut() {
+                    f.pc = pc;
+                }
+                continue;
+            }
+            let flow = self.step_for_body(program, proto, d, base, span);
+            #[cfg(feature = "bench-stats")]
+            stats::stop(timer);
+            match flow? {
+                Flow::Next(next) => {
+                    pc = next;
+                    if let Some(f) = self.frames.last_mut() {
+                        f.pc = next;
+                    }
+                }
+                Flow::Return(v) => {
+                    let out = self.ret::<true>(program, v, span)?;
+                    above_the_entry(out, proto, pc)?;
+                    (pc, base, proto) = self.top(program)?;
+                }
+                Flow::Switched => (pc, base, proto) = self.top(program)?,
+            }
+        }
+    }
+}
+
+/// A return the recording loop made left a frame above the machine's
+/// entry frame, as every one it makes does: `true`, the frame on top is
+/// another. The entry frame's own return is the driver's, so a value out
+/// of the machine here is a defect of the loop.
+fn above_the_entry(out: Option<Value>, proto: &Proto, pc: usize) -> Result<bool, Fault> {
+    match out {
+        None => Ok(true),
+        Some(_) => {
+            let span = proto.spans.get(pc).copied().unwrap_or_default();
+            Err(broken("a recording returned out of its machine", span).into())
         }
     }
 }
@@ -2929,11 +3053,7 @@ impl<T: Tier> Machine<'_, T> {
     /// cell dropped here, as a machine of its own dropped them) and given
     /// back to the interpreter for the next run, unless the stack grew
     /// past [`KEPT_REGISTERS`].
-    ///
-    /// `RECORDED` changes nothing here. It gives the recording loop
-    /// ([`Machine::record`] and what starts it) a copy of this function
-    /// of its own, so the driver's copy keeps the one caller it had.
-    fn give_back<const RECORDED: bool>(self) {
+    fn give_back(self) {
         let Machine {
             interp,
             mut stack,
@@ -3116,125 +3236,38 @@ impl<T: Tier> Machine<'_, T> {
     }
 
     fn exec(&mut self, program: &Rc<Program>) -> Result<Value, Fault> {
+        // The tests' plan of one recording asked for at once: it starts at
+        // this machine's first instruction. In any other build a recording
+        // is found at a `steps` ([`Machine::steps_at_the_stop`]).
+        #[cfg(test)]
+        if feedback::starts_in_tests(self.interp) {
+            self.recorded(program)?;
+        }
         loop {
             match self.run_frame_code(program, 0) {
                 Ok(Some(v)) => return Ok(v),
                 // The driver left its loop with the run not over: a recording
                 // is due. Only the tests' hook makes a driver do that.
-                Ok(None) =>
-                {
+                Ok(None) => {
                     #[cfg(test)]
-                    if let Some(v) = self.recorded(program)? {
-                        return Ok(v);
-                    }
+                    self.recorded(program)?;
                 }
                 Err(e) => self.unwind::<false>(program, *e)?,
             }
         }
     }
 
-    /// A recording, carried to its end (decision 0003, section 2): this machine's
-    /// frames run on the general path, with the observer in front of every
-    /// instruction, until the run has counted the recording's steps. `Ok(None)`
-    /// when no recording is open and none could be started, and when the one it
-    /// carried has ended: the driver has the frames again. `Ok(Some(v))` when the
-    /// entry frame returned `v`. An error comes back as the driver's does, the
-    /// frame's pc where the tries are offered it; the caller offers it and calls
-    /// again, and the recording goes on while it is open.
-    ///
-    /// From the observer down, each turn is the driver's general path
-    /// (`run_frame_code`) in the driver's order. Keep the two the same.
-    #[cold]
-    #[inline(never)]
-    fn record(&mut self, program: &Rc<Program>) -> Result<Option<Value>, Fault> {
-        let (mut pc, mut base, mut proto) = self.top(program)?;
-        let Some(until) = feedback::open(self.interp, proto) else {
-            return Ok(None);
-        };
-        loop {
-            if self.interp.steps() >= until {
-                feedback::close(self.interp);
-                return Ok(None);
-            }
-            let Some(Some(d)) = proto.code.get(pc) else {
-                let span = proto.spans.get(pc).copied().unwrap_or_default();
-                return Err(broken("a pc that starts no instruction", span).into());
-            };
-            feedback::observe(program, proto, d, &self.stack, &self.cells, base);
-            #[cfg(feature = "bench-stats")]
-            let timer = matches!(d.op, Op::CALL | Op::CALLF | Op::RET | Op::TAILCALL)
-                .then(|| stats::start(d.op));
-            let switched = match d.op {
-                Op::CALL => self
-                    .call_here(program, proto, d, base)
-                    .map(|c| c.then_some(None)),
-                Op::CALLF => self
-                    .callf_here(program, proto, d, base)
-                    .map(|()| Some(None)),
-                Op::RET => self.ret_here::<true>(proto, d, base).map(Some),
-                Op::TAILCALL => self
-                    .tail_here(program, proto, d, base)
-                    .map(|c| c.then_some(None)),
-                _ => Ok(None),
-            };
-            // One left to the general path (`Ok(None)`) is counted there.
-            #[cfg(feature = "bench-stats")]
-            if let (Some(timer), false) = (timer, matches!(switched, Ok(None))) {
-                stats::stop(timer);
-            }
-            match switched {
-                Ok(None) => {}
-                Ok(Some(Some(v))) => return Ok(Some(v)),
-                Ok(Some(None)) => {
-                    (pc, base, proto) = self.top(program)?;
-                    continue;
-                }
-                Err(e) => {
-                    // `ret_here` places its own error.
-                    if d.op != Op::RET {
-                        if let Some(f) = self.frames.last_mut() {
-                            f.pc = pc;
-                        }
-                    }
-                    return Err(e);
-                }
-            }
-            #[cfg(feature = "bench-stats")]
-            let timer = stats::start(d.op);
-            if let Some(f) = self.frames.last_mut() {
-                f.pc = pc;
-            }
-            let span = proto.spans.get(pc).copied().unwrap_or_default();
-            let flow = self.step_for_body(program, proto, d, base, span);
-            #[cfg(feature = "bench-stats")]
-            stats::stop(timer);
-            match flow? {
-                Flow::Next(next) => {
-                    pc = next;
-                    if let Some(f) = self.frames.last_mut() {
-                        f.pc = next;
-                    }
-                }
-                Flow::Return(v) => {
-                    if let Some(v) = self.ret::<true>(program, v, span)? {
-                        return Ok(Some(v));
-                    }
-                    (pc, base, proto) = self.top(program)?;
-                }
-                Flow::Switched => (pc, base, proto) = self.top(program)?,
-            }
-        }
-    }
-
-    /// The recording that is due, carried to its end with every error on the
-    /// way offered to the tries: `Some(v)` when the entry frame returned `v`,
-    /// `None` when the recording has ended and the driver has the frames again.
+    /// The recording that is due, carried with every error on the way
+    /// offered to the tries, until the driver has the frames again: the
+    /// recording has ended, or the entry frame is about to return. The
+    /// tests' two starts come here: a plan that asked at once, and the
+    /// driver's hook.
     #[cfg(test)]
-    fn recorded(&mut self, program: &Rc<Program>) -> Result<Option<Value>, Fault> {
+    fn recorded(&mut self, program: &Rc<Program>) -> Result<(), Fault> {
         loop {
-            match self.record(program) {
+            match T::carry(self, program) {
                 Err(e) => self.unwind::<true>(program, *e)?,
-                done => return done,
+                Ok(()) => return Ok(()),
             }
         }
     }
@@ -3455,6 +3488,15 @@ impl<T: Tier> Machine<'_, T> {
                     }
                 }
                 Flow::Switched => {
+                    // A `steps` of a machine with bodies found a recording
+                    // open or asked for, and this loop is the run's own or
+                    // a callback's, with no native code under it: it
+                    // carries. Under a floor the recording waits for the
+                    // driver below. No call comes here (they are made
+                    // above), so an ordinary run does not reach this arm.
+                    if T::BODIED && floor == 0 && feedback::live(self.interp) {
+                        T::carry(self, program)?;
+                    }
                     (pc, base, proto) = self.top(program)?;
                     if T::BODIED {
                         body = body_of_top(program, self.frames.last(), proto);
@@ -3846,7 +3888,7 @@ impl<T: Tier> Machine<'_, T> {
                 // subtraction. A `steps` it does not hold is dealt with apart.
                 let n = u64::from(d.b_u);
                 if self.interp.left < n {
-                    return self.steps_at_the_stop(d, span);
+                    return self.steps_at_the_stop(program, d, span);
                 }
                 self.interp.left -= n;
             }
@@ -4266,11 +4308,48 @@ impl<T: Tier> Machine<'_, T> {
     }
 
     /// A `steps` the countdown did not hold (`left < n`): the budget's own
-    /// logic, as the arm had it. The charge in one add when the budget holds
-    /// all of it; otherwise step by step, so E515 is `tick`'s own.
+    /// logic first ([`Machine::charge`]), and then the one place a machine
+    /// learns that a recording is open or asked for
+    /// ([`feedback::at_the_stop`]): nothing is left while the point is held,
+    /// so every `steps` of every machine comes here then, and none does in a
+    /// run that records nothing but at its budget's end.
+    ///
+    /// Where there is one, the frame on top is given the pc after this
+    /// `steps`, the machine is told ([`Tier::found`]: one without bodies
+    /// carries the recording here and now), and the answer is
+    /// [`Flow::Switched`]: the frame on top carries its own pc, whatever the
+    /// recording did to the frame stack. An error out of the recording is
+    /// returned as this instruction's, and offered to the tries once, by
+    /// whoever offers the caller's.
     #[cold]
     #[inline(never)]
-    fn steps_at_the_stop(&mut self, d: &DecodedInstr, span: Span) -> Result<Flow, Fault> {
+    fn steps_at_the_stop(
+        &mut self,
+        program: &Rc<Program>,
+        d: &DecodedInstr,
+        span: Span,
+    ) -> Result<Flow, Fault> {
+        #[cfg(test)]
+        AT_THE_STOP.with(|n| n.set(n.get() + 1));
+        self.charge(d, span)?;
+        let next = d.pc as usize + d.width as usize;
+        if !feedback::at_the_stop(self.interp) {
+            return Ok(Flow::Next(next));
+        }
+        if let Some(f) = self.frames.last_mut() {
+            f.pc = next;
+        }
+        T::found(self, program)?;
+        Ok(Flow::Switched)
+    }
+
+    /// The steps of the `steps` instruction `d`, counted by the budget's own
+    /// logic: in one add when the budget holds all of them; otherwise step
+    /// by step, so E515 is `tick`'s own. For a `steps` the countdown does not
+    /// hold ([`Machine::steps_at_the_stop`]) and for the recording loop's
+    /// ([`Machine::record`]).
+    #[inline]
+    fn charge(&mut self, d: &DecodedInstr, span: Span) -> Result<(), Fault> {
         let n = u64::from(d.b_u);
         let i = &mut *self.interp;
         if i.max_steps() == 0 || i.steps().saturating_add(n) <= i.max_steps() {
@@ -4280,7 +4359,7 @@ impl<T: Tier> Machine<'_, T> {
                 self.interp.tick(span)?;
             }
         }
-        Ok(Flow::Next(d.pc as usize + d.width as usize))
+        Ok(())
     }
 
     /// Set the current frame's loop nesting, keeping the interpreter's loop
@@ -5619,12 +5698,15 @@ impl Ran {
 #[cfg(test)]
 thread_local! {
     /// The machine this thread's last run started on as its own: said
-    /// where the machine is made ([`run_frame_on`], [`run_frame_recorded`]),
+    /// where the machine is made ([`run_frame_on`]),
     /// and not where it is chosen. A builtin's callback says nothing.
     /// `None` again when a run starts ([`run_function`]): a run that
     /// ended before it had a machine leaves no other run's answer.
     pub(crate) static OWN_MACHINE: std::cell::Cell<Option<Ran>> =
         const { std::cell::Cell::new(None) };
+    /// How often a `steps` of this thread's machines was one the countdown
+    /// did not hold ([`Machine::steps_at_the_stop`]).
+    pub(crate) static AT_THE_STOP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Calls this thread's machines made between two runs of the fast
     /// loop ([`quick_call`]).
     pub(crate) static QUICK_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -7062,10 +7144,11 @@ fn past_nops(proto: &Proto, next: usize, max: usize) -> usize {
 /// cache with a body for some function, chosen once a run
 /// ([`run_function`]): the machine with bodies, with the two things an
 /// entry's code needs and a compiled program's does not. Only the run's
-/// own machine is this one. A builtin's callback and a recorded run are
-/// on one of the first two: they find no row of the entry's typed
-/// entries, so a typed function runs its bytecode there, and they enter
-/// an entry's body through [`Native::enter_body`]'s second arm.
+/// own machine is this one. A builtin's callback is on one of the first
+/// two, and a recording runs on the second ([`lend`]): they find no row
+/// of the entry's typed entries, so a typed function runs its bytecode
+/// there, and a callback enters an entry's body through
+/// [`Native::enter_body`]'s second arm.
 struct Late;
 
 impl Tier for Late {
@@ -7092,6 +7175,17 @@ impl Tier for Late {
         at: u32,
     ) -> Result<BodyFlow, Fault> {
         m.enter_body_at(program, proto, base, pc, body, at)
+    }
+
+    fn found(_: &mut Machine<'_, Self>, _: &Rc<Program>) -> Result<(), Fault> {
+        // The driver carries, at floor 0.
+        Ok(())
+    }
+
+    fn carry(m: &mut Machine<'_, Self>, program: &Rc<Program>) -> Result<(), Fault> {
+        // On this machine's own loop a call would run a typed entry of
+        // the cache entry: the recording is of the bytecode.
+        lend(m, program)
     }
 }
 
@@ -7138,5 +7232,14 @@ impl Tier for LatePlain {
     ) -> Result<BodyFlow, Fault> {
         // Never asked: the bytecode goes on where it is.
         Ok(BodyFlow::At(pc))
+    }
+
+    fn found(m: &mut Machine<'_, Self>, program: &Rc<Program>) -> Result<(), Fault> {
+        lend(m, program)
+    }
+
+    fn carry(m: &mut Machine<'_, Self>, program: &Rc<Program>) -> Result<(), Fault> {
+        // Asked by the tests' starts alone: `found` is this machine's door.
+        lend(m, program)
     }
 }

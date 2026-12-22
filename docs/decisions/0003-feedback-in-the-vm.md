@@ -5,6 +5,7 @@
 
 - Status: accepted
 - Date: 2026-11-25
+- Amended: 2026-12-22, sections 2, 3, 4 and 7: W is 256 steps; how a recording is found in the middle of a run; a function is recorded again while a recording adds something; a callback's machine joins a recording; a recording in a run that holds native code is of the bytecode
 - Issue: otmof-ops/cig-script#279, decision (b)
 
 ## Context
@@ -36,15 +37,26 @@ The driver (which is where a fast loop returns to between its runs) starts the r
 
 **The general path is not only a slow path:** a function whose registers carry cells (one whose variables a closure captured) runs on it always. So what the driver does to know that no recording is open has to cost such a function nothing a count can show. It is measured when it is built, on `closures` at least; if a test in the driver's loop shows, a recording gets a loop of its own (the general path's `step` with the observer in front) and the driver's loop is left as it is.
 
-W is a number of steps, about a thousand, set by measurement when it is built. M2 says what bounds it from below: by its 32nd execution a site had seen everything it would see, but for four comparison sites that took until the 128th, so W has to cover the sites of a loop that many times. What bounds it from above is what a recording costs: W steps at the difference between the general path and the fast loop, once.
+**How a recording is found** (amended 2026-12-22). The step countdown the fast arms keep runs to the lesser of the budget's end and a point of the interpreter's. While a recording is open or asked for the point is held at the count, so nothing is left and the next `steps` of any machine leaves its fast arm for the general arm's cold function, which is the one place a machine learns of a recording. A run that records nothing never comes there but at its budget's end, and executes what it executed before: counted, function by function.
+
+- **A machine without bodies** carries the recording there and then: it lends its frames to the one recording loop, which is the machine with bodies', and has them back when the recording ends, when the machine's entry frame is about to return, or when an error is raised. The error is offered to the tries once, by the code that offers the driver's own.
+- **A machine with bodies** may have native code on the stack under the `steps` (a body's own `run`, or a call a body carries). Its driver carries the recording, and only where nothing is under it. A recording asked for under a body waits for that driver; one that no driver takes within W steps is spent, and counts against the run's bound.
+- **The recording loop counts its own steps** by the budget's logic, so a recorded step costs what it did before the point was held, and `E515` is raised at the step it was.
+- **No run starts on another machine for a recording's sake.** A run recorded from its first instruction (`cig __feedback`, `CIG_INTERNAL_FEEDBACK`) starts on its program's own machine and finds the recording at its first `steps`.
+
+W is 256 steps (amended 2026-12-22; it was 1,024). Counted on 2026-12-22: a recorded step costs 2.44 times a fast one on `closures` and 5.88 times on `nbody`, and a recording costs its steps and nothing else. One recording of 1,024 steps was 0.13% to 2.5% of a run that made one, and more than 1% of the shortest run that turns a function warm, so W fell. A recording of the whole run (`cig __feedback` with no number of steps) is unchanged. M2 says what bounds it from below: by its 32nd execution a site had seen everything it would see, but for four comparison sites that took until the 128th, so W has to cover the sites of a loop that many times. What bounds it from above is what a recording costs: W steps at the difference between the general path and the fast loop, once.
 
 ### 3. A run makes a bounded number of recordings
 
-About eight recordings a run, each W steps; the number is set with W, and the driver keeps to it. A function a recording was started on gets no second one; the kept profile (record 0004) says which functions that already happened to in earlier runs, so a script that is run again and again stops recording.
+Eight recordings a run, each W steps, and the driver keeps to it. A recording that is asked for and that no driver takes within its steps counts as one.
+
+**A function is recorded again while a recording adds something** (amended 2026-12-22; a function a recording was started on got no second one). W is short, so one recording may not cover every site of a function. The run knows of the last recording it started on a function whether it added anything to a record, the function's or a callee's: a site that had none, a wider set, a shape, a callee. While it did, the function may be started again when it is asked for again, four recordings of one function a run at most. A recording that added nothing is the function's last in that run. The kept profile (record 0004) says which functions that already happened to in earlier runs, so a script that is run again and again stops recording.
 
 ### 4. Everything that runs in a recording is recorded, callees included
 
 The general path makes calls and returns as it always has, and the recording follows. A callee the warm function reaches runs on the general path too, and its instructions write to its own record. **A function that was only passed through may have been seen a few times, fewer than M2's 32:** it stays a candidate for a recording of its own if it turns warm, and until then its record is what it is. A guess made from a thin record is still a guess under a guard (record 0005, section 3): it can be wrong and cannot be unsound.
+
+**A function a builtin calls back joins the recording** (amended 2026-12-22). `xs.map(f)` runs `f` on a machine of its own for each element. That machine starts as any does and tests nothing; the first `steps` it counts finds the recording open and its frames go to the recording loop, so `f`'s instructions write to `f`'s record. When the callback returns, the machine that called the builtin finds the recording at its own next `steps` and goes on with it. **A function that counts no step never joins:** a lambda that is one expression has no `steps` in its code, so its machine never comes to the cold function and the record says nothing of it. That is a limit of this record, not closed here.
 
 ### 5. The record is a table of the function's own
 
@@ -62,7 +74,7 @@ Record 0004 writes nothing to the profile for a site no recording visited, and c
 
 ### 7. What is left fixed for a failed guess
 
-Only a compiled program has native bodies today, and a compiled program records nothing (record 0004, section 3). When native code compiled from a profile runs under `cig run` (a later slice of #279), a guess of its that fails comes back to the runtime through `again`, which runs the one instruction on the general path while the body goes on. That is where the same observer will write what the operands were, on the runtime's side. **No helper is added to `cig-native` for recording, and native code itself never records.** How a failed guess is counted and what it leads to is decision (d)'s.
+Only a compiled program has native bodies today, and a compiled program records nothing (record 0004, section 3). When native code compiled from a profile runs under `cig run` (a later slice of #279), a guess of its that fails comes back to the runtime through `again`, which runs the one instruction on the general path while the body goes on. That is where the same observer will write what the operands were, on the runtime's side. **No helper is added to `cig-native` for recording, and native code itself never records.** A recording in a run that holds native code is of the bytecode for its steps (amended 2026-12-22): the recording loop enters no body and calls no typed entry, callees included, and when it ends bodies are entered again. A body that is entered between two `steps` of its driver, or that is running when the recording is asked for, spends those steps unobserved, and the record is thinner for it (section 4). How a failed guess is counted and what it leads to is decision (d)'s.
 
 ## What stays exact
 
@@ -78,7 +90,7 @@ Only a compiled program has native bodies today, and a compiled program records 
 
 - **Nothing on the fast loops.** Not a flag, not a counter, not a load (M3's 2.4% is the figure this avoids).
 - **Nothing a count can show on the general path while no recording is open** (section 2): to be shown by counting, not assumed.
-- **W steps on the general path in place of the fast loop, for each recording,** at most about eight times in a run. How much slower the general path is over those steps is measured when it is built, and W is set from it. A short script pays it never: it is not sampled often enough to start a recording (record 0004).
+- **W steps on the general path in place of the fast loop, for each recording,** at most eight times in a run. The general path with the observer is 2.4 to 5.9 times the fast loop over those steps (section 2), and W is set from it. A short script pays it never: it is not sampled often enough to start a recording (record 0004).
 - **A small allocation when a recording first reaches a function:** the function's record, a few bytes a site.
 - **The observer itself,** in front of the general path's instructions while a recording is open.
 
