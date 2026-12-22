@@ -16,8 +16,46 @@ use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
-pub type List = Rc<RefCell<Vec<Value>>>;
+pub type List = Rc<RefCell<Items>>;
 pub type Map = Rc<RefCell<crate::shape::Entries>>;
+
+/// A list's items. It reads and is changed as the `Vec` it holds (it
+/// derefs to it); what it adds is its drop, which is no deeper on the
+/// stack however deep the list is nested ([`crate::drops`]).
+#[derive(Default)]
+pub struct Items(Vec<Value>, crate::drops::Leave);
+
+impl Drop for Items {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if !crate::drops::enter() {
+            crate::drops::later_all(&mut self.0);
+        }
+    }
+}
+
+impl std::ops::Deref for Items {
+    type Target = Vec<Value>;
+
+    #[inline(always)]
+    fn deref(&self) -> &Vec<Value> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Items {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Vec<Value> {
+        &mut self.0
+    }
+}
+
+impl From<Vec<Value>> for Items {
+    #[inline(always)]
+    fn from(items: Vec<Value>) -> Items {
+        Items(items, crate::drops::Leave::new())
+    }
+}
 
 /// A runtime value.
 ///
@@ -62,6 +100,19 @@ const _: () = {
 pub struct Chain {
     pub name: String,
     pub steps: Vec<ChainStep>,
+}
+
+impl Drop for Chain {
+    /// A step can be a chain, so a chain's steps are dropped as a list's
+    /// items are ([`crate::drops`]).
+    fn drop(&mut self) {
+        let _leave = crate::drops::Leave::new();
+        if crate::drops::enter() {
+            self.steps.clear();
+        } else {
+            crate::drops::later_all(&mut self.steps);
+        }
+    }
 }
 
 pub struct ChainStep {
@@ -179,7 +230,7 @@ impl Value {
     }
 
     pub fn list(items: Vec<Value>) -> Value {
-        Value::List(Rc::new(RefCell::new(items)))
+        Value::List(Rc::new(RefCell::new(Items::from(items))))
     }
 
     /// A map of entries made elsewhere. An empty one is a new map, as a

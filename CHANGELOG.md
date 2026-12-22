@@ -34,7 +34,7 @@ the release does not publish without one (`tests/release_corpus.rs`,
 ## Unreleased
 
 - **A closure copies what nobody writes after it, and a function with a
-  cell runs in the fast loop** (#335, its first part). The register of a
+  cell runs in the fast loop** (#335). The register of a
   captured variable carried a cell, and one such register sent every
   instruction of its function down the VM's general path, at about four
   to ten times the fast loop's price. Now:
@@ -54,6 +54,11 @@ the release does not publish without one (`tests/release_corpus.rs`,
     the instructions that name a register with one, and the general path
     runs those. Which ones is read once, at load, from the verifier's
     own list of the registers an instruction may touch.
+  - **So does a function that has native code besides.** Between two
+    resume points of its body, in the body's `run`, and for the one
+    instruction it asks `quick` for, the loop and the fast path run
+    whatever names no register with a cell, where all of it went down
+    the general path.
   - **A field read or written on the general path keeps the map's shape
     at its site**, as the fast loop does, so native code in such a
     function finds it there at the next turn instead of asking the
@@ -70,7 +75,8 @@ the release does not publish without one (`tests/release_corpus.rs`,
   is made of the blocks it was (#302): the copy it takes lies in a cell
   of its own. Tests: random code over registers of which any may carry a
   cell runs the same four ways (the fast loop with its stops, the
-  general path alone, the same code with no cell, a native body), every
+  general path alone, the same code with no cell, a native body that
+  takes turns with the loop at a few points and one at every point), every
   operand and every window of every instruction the loop runs having
   named a cell; random modules with cells run the same with the loop and
   without it; the register list against the verifier's rules on reads;
@@ -341,6 +347,27 @@ the release does not publish without one (`tests/release_corpus.rs`,
     even where a box can be made. After that refusal the test asserted
     that no box can be made here, where it meant that `contain` cannot
     be had here. It asserts that now, as the other `contain` tests do.
+
+- **A value nested millions of levels deep no longer aborts cig when it
+  is dropped** (#351). `xs = [xs]` in a loop ended the process (exit
+  134, a stack overflow) past 4,200,000 levels, `m = {a: m}` and a
+  closure that holds a closure before 3,000,000, a chain of chains at
+  5,000,000, on both engines: nothing a value points at had a drop of
+  its own, so the compiler's glue called itself once a level. A list's
+  items, a map's entries, a scope, a closure's cell and a chain's steps
+  now count the drops running inside one another (`src/drops.rs`); past
+  64 a container hands its storage over whole, and the outermost drop
+  frees what was handed over in a loop. No script can see a drop, so
+  none sees the change. A container freed costs four instructions more
+  (an add to the count and a branch on its sign, twice), and a list a
+  call more, its glue no longer inlined where it is freed: over the 25
+  compute programs on the VM, instructions are 1.0009 of what they were
+  (the most, `trees`, 1.0060); 1.0063 on a program that makes and frees
+  a million small lists and maps, and 1.028 on a loop that makes
+  nothing but one-item lists. Tests: each kind built past the stack and
+  dropped on both engines; at the call depth's limit; on a 256 KiB
+  stack; by a helper native code calls; at a thread's end; after a drop
+  that unwinds. Each was seen failing with its guard taken out.
 
 - **Warmed from a profile, measured** (#279, slice 3). Decision 0008's
   third and fourth boxes are ticked. Over the 25 compute programs
