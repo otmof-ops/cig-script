@@ -222,7 +222,9 @@ the release does not publish without one (`tests/release_corpus.rs`,
   written, once and then again; a start beside a removal; a pipe and a
   link in a file's place; and, by a trace of its system calls, a run
   late in a home's history making the calls an early one made, in the
-  order that keeps a stopped process harmless. Each was seen failing
+  order that keeps a stopped process harmless; and a home with no index
+  and runs whose records do not read, which a start leaves to the next
+  listing and opens no journal for. Each was seen failing
   against a fault of its own.
 
 - **A builtin that calls back does it on one machine** (#339, #243).

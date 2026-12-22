@@ -536,7 +536,7 @@ pub fn line_count() -> Option<usize> {
 pub fn rebuild_from_folders() -> io::Result<usize> {
     // Asked for by hand: a store that was given up on is tried again.
     runs_good::allow();
-    hold()?.rebuild_from_folders()
+    hold()?.rebuild_from_folders(Damaged::LookedInto)
 }
 
 /// What `cig doctor` says of a `runs-good` that could not be written:
@@ -718,7 +718,7 @@ fn write_fresh_over(view: &[RunRecord], over: Option<Option<(u64, u64)>>) -> io:
     if over.is_some_and(|seen| seen != index_seen()) {
         return Ok(());
     }
-    held.write_fresh(view)
+    held.write_fresh(view, &std::collections::BTreeSet::new())
 }
 
 /// How much of a rewritten index is gathered before it is handed to the
@@ -726,10 +726,22 @@ fn write_fresh_over(view: &[RunRecord], over: Option<Option<(u64, u64)>>) -> io:
 /// writes a line.
 const REWRITE_BUFFER: usize = 64 * 1024;
 
+/// What a rebuild from the folders does with a record that does not read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Damaged {
+    /// The rest of its folder says what the run was (its journal is
+    /// opened): a rebuild asked for by hand.
+    LookedInto,
+    /// Its line says that it is damaged and that its `run.json` is not
+    /// known, so the next listing reads it and says the rest. At a start,
+    /// which opens no other run's journal (1.13.2).
+    LeftForTheListing,
+}
+
 impl Held {
     /// [`rebuild_from_folders`], with the lock held from before the
     /// folders are read: nothing a run saves meanwhile is missed.
-    fn rebuild_from_folders(&self) -> io::Result<usize> {
+    fn rebuild_from_folders(&self, damaged: Damaged) -> io::Result<usize> {
         // Read the folders once; `RunRecord::load` is used as `list()`
         // does.
         let runs = runs_dir();
@@ -739,6 +751,7 @@ impl Held {
             Err(e) => return Err(e),
         };
         let mut out: Vec<RunRecord> = Vec::new();
+        let mut unread = std::collections::BTreeSet::new();
         for entry in dir_entries.flatten() {
             let id = entry.file_name().to_string_lossy().to_string();
             if id.starts_with('.') {
@@ -758,23 +771,40 @@ impl Held {
                     rec.loaded_from = Some(dir.clone());
                     out.push(rec);
                 }
+                Err(e) if damaged == Damaged::LeftForTheListing => {
+                    let mut rec = RunRecord::damaged(&id, &e);
+                    rec.loaded_from = Some(dir.clone());
+                    out.push(rec);
+                    unread.insert(id);
+                }
                 Err(e) => out.push(RunRecord::unreadable(&id, &dir, &e)),
             }
         }
         out.sort_by(|a, b| b.started.cmp(&a.started).then_with(|| b.id.cmp(&a.id)));
         let n = out.len();
-        self.write_fresh(&out)?;
+        self.write_fresh(&out, &unread)?;
         Ok(n)
     }
 
-    fn write_fresh(&self, view: &[RunRecord]) -> io::Result<()> {
+    /// Every record of `view`, each with what its folder holds now. The
+    /// time and size of an `unread` one are written as not known: no
+    /// `run.json` agrees with that, so the next listing reads it.
+    fn write_fresh(
+        &self,
+        view: &[RunRecord],
+        unread: &std::collections::BTreeSet<String>,
+    ) -> io::Result<()> {
         self.write_lines(
             &mut view.iter().map(|rec| {
                 let dir = rec
                     .loaded_from
                     .clone()
                     .unwrap_or_else(|| runs_dir().join(&rec.id));
-                (rec, Facts::of_folder(&dir))
+                let mut facts = Facts::of_folder(&dir);
+                if unread.contains(&rec.id) {
+                    (facts.mtime_ns, facts.size) = (0, 0);
+                }
+                (rec, facts)
             }),
             Fix::Whole,
         )
@@ -1624,7 +1654,7 @@ impl Held {
     /// The index written again from the run folders, with the script
     /// files and the mark.
     fn mark_from_folders(&self) -> Option<Mark> {
-        self.rebuild_from_folders().ok()?;
+        self.rebuild_from_folders(Damaged::LeftForTheListing).ok()?;
         match look() {
             Seen::Level(level) => Some(level.mark),
             Seen::Empty => Some(Mark::empty()),

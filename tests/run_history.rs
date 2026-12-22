@@ -561,6 +561,46 @@ fn a_copied_homes_first_start_is_an_ordinary_start() {
     assert_eq!(s.last_good_in(&again, "hello.cig"), "1.0.0");
 }
 
+/// A home with run folders and no index, one record of each kind cig
+/// cannot read: cut short with nothing else on the disk, and damaged beside
+/// a journal that holds a line. A start opens neither run's journal (a
+/// journal that would block a reader for ever proves it, in
+/// `tests/cli.rs`), so what the run was is said by the listing after it.
+#[test]
+fn a_start_with_no_index_leaves_a_damaged_run_to_the_next_listing() {
+    let s = Sandbox::new();
+    s.write("s.cig", "exhale 1\n");
+    let runs = s.home().join("runs");
+    let (quiet, burned) = ("20200101T000000-aaaaaa", "20200101T000001-bbbbbb");
+    for id in [quiet, burned] {
+        fs::create_dir_all(runs.join(id)).expect("a run's folder");
+        fs::write(runs.join(id).join("run.json"), "{\"id\":").expect("a record cut short");
+    }
+    fs::write(runs.join(burned).join("journal.jsonl"), "{}\n").expect("a journal with a line");
+    s.run("s.cig");
+    let index = fs::read_to_string(s.home().join("runs-index.jsonl")).expect("the index");
+    for id in [quiet, burned] {
+        let line = index
+            .lines()
+            .find(|l| l.contains(id))
+            .expect("the run has a line");
+        let line: serde_json::Value = serde_json::from_str(line).expect("a line of the index");
+        // Damaged, and nothing known of its `run.json`: no listing takes
+        // this line for what the run was.
+        assert_eq!(line["status"], "damaged", "{id}");
+        assert_eq!(line["mtime_ns"], 0, "{id}");
+    }
+    let status = |id: &str| {
+        let listed = s.runs();
+        let run = listed.iter().find(|r| r["id"] == id);
+        run.map(|r| r["status"].clone()).expect("the run is listed")
+    };
+    assert_eq!(status(quiet), "interrupted", "it burned nothing");
+    assert_eq!(status(burned), "damaged");
+    // The listing wrote what it found, and the next one says the same.
+    assert_eq!(status(quiet), "interrupted");
+}
+
 #[test]
 fn runs_that_end_at_once_leave_the_index_whole_and_the_newest_named() {
     let s = Sandbox::new();
