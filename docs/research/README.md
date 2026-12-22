@@ -57,3 +57,4 @@ to the source and the comparator it was measured against.
 |---|---|---|
 | [lua.md](lua.md) | Lua 5.4 (and LuaJIT 2.1 for contrast) | #235 |
 | [luajit.md](luajit.md) | LuaJIT 2.1: the interpreter, the trace compiler, and every file of its `src/` | #243, Part 1 |
+| [released-runtimes.md](released-runtimes.md) | cig itself: its release on musl against a build of `main` and against glibc | #339, R8 |

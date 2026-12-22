@@ -3362,6 +3362,7 @@ building and running compiled programs: the path, the runtime, the target, and a
 | [`E1008`](#e1008-the-runtime-would-tie-programs-to-this-machine's-libc) | the runtime would tie programs to this machine's libc *(cigcompile)* | don't have any over here | fetch cig's static release (cigcompile fetch), or build cigcompile for this machine's -musl target |
 | [`E1009`](#e1009-a-script-whose-name-is-not-printable) | a script whose name is not printable *(cigcompile)* | not one of the four | rename the script to a name that shows as it is, then build again |
 | [`E1010`](#e1010-a-script-that-cannot-be-a-stage-b-program) | a script that cannot be a stage b program *(cigcompile)* | not one of the four | build it without --stage b, or rewrite the construct the message names |
+| [`E1011`](#e1011-native-code-this-target-or-this-runtime-does-not-run) | native code this target or this runtime does not run *(cigcompile)* | not one of the four | leave out --stage for the fastest program that can be had here, or pass a cig that runs stage c with --runtime |
 | [`E1050`](#e1050-a-damaged-program) | a damaged program | not one of the four | compile it again (cigcompile build), or fetch it again from where it came from |
 | [`E1051`](#e1051-a-program-for-another-cig) | a program for another cig | not one of the four | compile it again with the cigcompile for this cig, or keep the binary cigcompile made |
 | [`E1054`](#e1054-a-program-with-raised-rights) | a program with raised rights | these are MY ciggies | run it with sudo instead, and take the bits off its file: chmod u-s,g-s, setcap -r |
@@ -3538,6 +3539,24 @@ A program records the name of the script it was compiled from, and prints it in 
 
 1. the script uses a construct the lowering to bytecode does not cover yet (no probe; a suggestion, not a finding). **Remedy:** build it without --stage b: a stage a program runs the same script on the tree-walker; name the construct in an issue if it should lower
 2. the runtime cigcompile pins is older than its lowering, and that runtime's VM does not run an instruction the script needs (no probe; a suggestion, not a finding). **Remedy:** build with the cigcompile and the cig that were released together, or without --stage b
+
+
+### E1011 native code this target or this runtime does not run
+
+*usage · since 1.26.0 · arises in compile · from cigcompile*
+
+**Kind of no:** not one of the four (a mistake in the text, in the arithmetic, or in CigScript; syntax, type or logic error; an internal error).
+
+`cigcompile build --stage c` asks for a program with native code. Such a program needs a target cig loads native code on (Linux, on x86-64 or aarch64) and a runtime that runs it: a cig says in its own bytes which stages of program it runs, and this one does not say `c`. Nothing was written. Without `--stage`, cigcompile makes the fastest program this target and this runtime can run, and says which stage that is.
+
+**What to type next:** leave out --stage for the fastest program that can be had here, or pass a cig that runs stage c with --runtime
+
+**Known causes**, ranked; doctor checks them in this order:
+
+1. the runtime is a cig from before native code in programs: 1.25.0 and earlier run stages a and b (no probe; a suggestion, not a finding). **Remedy:** use the cigcompile released with a later cig, or pass such a cig with --runtime
+2. the target is macOS, Windows, FreeBSD or 32-bit Arm, where cig loads no native code (no probe; a suggestion, not a finding). **Remedy:** leave out --stage: the program runs its bytecode there
+
+Related: `E1010`.
 
 
 ### E1050 a damaged program
