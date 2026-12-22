@@ -5,7 +5,7 @@
 
 - Status: accepted
 - Date: 2026-12-04
-- Amended: 2026-12-22 (point 12: an entry names its compiler, otmof-ops/cig-script#338)
+- Amended: 2026-12-22 (point 12: an entry names its compiler, otmof-ops/cig-script#338); 2026-12-23 (point 12: a run's own warming accepts a compiler in cig's own places, and what the record keeps of one, record 0009)
 - Issues: otmof-ops/cig-script#279 (decision (f)), otmof-ops/cig-script#256
 
 ## Context
@@ -266,6 +266,19 @@ What the code holds, checked against it:
     still the last `warm` ran. And a launcher whose own file never
     changes is met by its `--versions` answer, which `warm` asks for and
     a run does not, so what changed behind it is seen at the next `warm`.
+
+    **Amended 2026-12-23: a run's own warming moves the trust in two
+    cases** (record [0009](0009-a-script-is-warmed-by-its-own-runs.md)).
+    Where no compiler is trusted yet, it takes the one in cig's own
+    places: beside the running `cig`, `$CIGSCRIPT_HOME/bin`,
+    `~/.cigscript/bin`. And where the trusted one lies in such a place
+    and its bytes changed, it takes the new ones: the installer put them
+    there. It moves the trust from no path to another, and takes nothing
+    that another user could have written. The record keeps more of the
+    trusted compiler for it: the last four marks its bytes were seen
+    under, the hash of its executable and its answer to `--versions`, so
+    the same bytes under another date are the same compiler, and a look
+    that finds a known mark hashes nothing.
 
     With the field the entry's format number went from 2 to 3. The header
     is 304 bytes and its MAC is at 272; a row, a row's MAC and the section
