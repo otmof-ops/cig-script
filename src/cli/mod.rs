@@ -723,8 +723,8 @@ warm";
 /// looks it up by, with the same claim and the same clearing of the
 /// first-sighting mark. `cig cherry warm` keeps a script's module with it,
 /// so there is one way a module is kept and not two.
-pub(crate) fn keep_module(script: &std::path::Path) {
-    let _ = run::internal_lower(script);
+pub(crate) fn keep_module(script: &crate::script::ScriptText) {
+    let _ = run::lower_read(script);
 }
 
 /// What `cig` does when it starts: the program appended to this binary
@@ -802,6 +802,8 @@ pub fn main() -> i32 {
         plain: cli.plain || plain_by_env(),
     };
     // A pinned script is lit by the cig it asks for, whatever is installed.
+    // The script of a command a pin governs is read here, once: the text
+    // its pin is read from is the text the command then works on.
     let pinned_file = match &cli.command {
         Command::Run(a) => Some((
             a.file.clone(),
@@ -813,11 +815,17 @@ pub fn main() -> i32 {
         Command::Chains { file } => Some((file.clone(), "chains", None)),
         _ => None,
     };
+    let mut script = None;
     if let Some((file, verb, engine)) = pinned_file {
+        let read = match run::read_script(&ctx, &file) {
+            Ok(read) => read,
+            Err(code) => return code,
+        };
         let engine = engine.map(run::EngineArg::as_str);
-        if let Some(code) = pin::dispatch_if_pinned(&ctx, &file, verb, engine) {
+        if let Some(code) = pin::dispatch_if_pinned(&ctx, &read, verb, engine) {
             return code;
         }
+        script = Some(read);
     }
     // After a pinned script went to its own cig, which reads the
     // descriptor itself; before anything asks for the key.
@@ -836,7 +844,7 @@ pub fn main() -> i32 {
             | Command::InternalLower { .. }
             | Command::ReportBundle { queue: true, .. }
     );
-    let code = dispatch(ctx, cli.command);
+    let code = dispatch(ctx, cli.command, script);
     // What the ashtray holds goes in the background, after the work: a run
     // never waits on the network.
     if flush_after {
@@ -854,9 +862,20 @@ fn take_key_fd(ctx: &Ctx, fd: i32) -> Option<i32> {
     Some(exit::USAGE)
 }
 
-fn dispatch(ctx: Ctx, command: Command) -> i32 {
+/// Run `command`. `script` is what [`main`] read for a command a pin
+/// governs (`run`, `light`, `check`, `chains`), and `None` for any other.
+fn dispatch(ctx: Ctx, command: Command, script: Option<crate::script::ScriptText>) -> i32 {
+    // The command's script, taken from `main`: it can be asked for once,
+    // and it reads only where `main` did not.
+    let script_of = |file: &std::path::Path| match script {
+        Some(read) => Ok(read),
+        None => run::read_script(&ctx, file),
+    };
     match command {
-        Command::Run(args) => run::run(&ctx, args, None),
+        Command::Run(args) => match script_of(&args.file) {
+            Ok(script) => run::run(&ctx, args, None, script),
+            Err(code) => code,
+        },
         Command::Bench(a) if a.path.first().is_some_and(|p| p.as_os_str() == "history") => {
             if a.path.len() > 2 {
                 eprintln!(
@@ -908,30 +927,40 @@ fn dispatch(ctx: Ctx, command: Command) -> i32 {
                 products: a.products,
             },
         ),
-        Command::Light(a) => run::run(
-            &ctx,
-            RunArgs {
-                file: a.file,
-                dry_run: a.dry_run,
-                no_rollback: a.no_rollback,
-                no_check: a.no_check,
-                max_steps: a.max_steps,
-                trial: a.trial,
-                no_trial: a.no_trial,
-                pin: false,
-                engine: a.engine,
-                timings: None,
-                stats: None,
-                args: a.args,
-                feedback: None,
-            },
-            Some(a.chain),
-        ),
-        Command::Chains { file } => chains::chains(&ctx, &file),
+        Command::Light(a) => match script_of(&a.file) {
+            Ok(script) => run::run(
+                &ctx,
+                RunArgs {
+                    file: a.file,
+                    dry_run: a.dry_run,
+                    no_rollback: a.no_rollback,
+                    no_check: a.no_check,
+                    max_steps: a.max_steps,
+                    trial: a.trial,
+                    no_trial: a.no_trial,
+                    pin: false,
+                    engine: a.engine,
+                    timings: None,
+                    stats: None,
+                    args: a.args,
+                    feedback: None,
+                },
+                Some(a.chain),
+                script,
+            ),
+            Err(code) => code,
+        },
+        Command::Chains { file } => match script_of(&file) {
+            Ok(script) => chains::chains(&ctx, &script),
+            Err(code) => code,
+        },
         Command::Check {
             file,
             deny_warnings,
-        } => run::check(&ctx, &file, deny_warnings),
+        } => match script_of(&file) {
+            Ok(script) => run::check(&ctx, &script, deny_warnings),
+            Err(code) => code,
+        },
         Command::Eval { code } => run::eval(&ctx, &code),
         Command::Repl => repl::repl(&ctx),
         Command::Runs {

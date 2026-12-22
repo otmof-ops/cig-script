@@ -12,6 +12,7 @@
 //! | nothing to compile, or not this cig's to warm | `nothing to warm in <script>: <why>` | | 0 |
 //! | the script does not parse or check | | what `cig run` says | 2 |
 //! | the script or its pin cannot be read | | what `cig run` says | 3 |
+//! | the script is a stream (a pipe, a process substitution, a device) | | the diagnostic (`E810`) | 3 |
 //! | the profile `--profile` names cannot be read, is no profile, or is of another module | | the diagnostic (`E800`) | 3 |
 //! | there is no compiler | | two lines | 127 |
 //! | a code of the `cherry` family | | the diagnostic | 1 |

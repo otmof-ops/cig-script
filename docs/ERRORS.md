@@ -2572,6 +2572,7 @@ the command line and the environment.
 | [`E807`](#e807-pinned-version-not-available) | pinned version not available | don't have any over here | cig versions add <version> when online, or change the pin |
 | [`E808`](#e808-record-from-a-newer-cig) | record from a newer cig | don't have any over here | cig versions add <the version that wrote it>; cig unburn then hands the run to that version |
 | [`E809`](#e809-cannot-read-this-caveat) | cannot read this caveat | not one of the four | write one of: within <path>, until <time>, for <span>, boxed, network none, network <host,host>, args <one pattern per argument> [...], cig >= <version>, build <id>, agent <name>, once, max <n>, needs <kind> |
+| [`E810`](#e810-a-stream-where-a-file-is-needed) | a stream where a file is needed | don't have any over here | save the script to a file and give cig that file |
 
 ### E800 usage error
 
@@ -2744,6 +2745,25 @@ A caveat given to pass.narrow, cig pass narrow or pass.check is not one of the f
 3. a caveat with spaces was split by the shell into several arguments (no probe; a suggestion, not a finding). **Remedy:** quote each caveat: cig pass narrow <id> "within ~/work/site" "for 2h"
 
 Related: `E800`, `E736`.
+
+
+### E810 a stream where a file is needed
+
+*usage · since 1.27.0 · arises in run, check, light, any*
+
+**Kind of no:** don't have any over here (nobody's: right place, right you, nothing there; 404 from the server's side; an empty result).
+
+The script came from a pipe, a named pipe, a process substitution or a device. Such a stream gives its text once, to the cig that reads it, and that cig runs, checks and lists it as it does a file. This command needs more than the one read: another cig would have to read the script again (a pin that names another version, a trial against the version it last went through on), a later run would have to find it again (cig cherry warm), or the command writes into the script (cig pin). Nothing of the script has run, and nothing was written into it.
+
+**What to type next:** save the script to a file and give cig that file
+
+**Known causes**, ranked; doctor checks them in this order:
+
+1. the script is pinned to another version of cig, in its header or by a .cig-version file, and that cig would open the path itself and find nothing (no probe; a suggestion, not a finding). **Remedy:** save the script to a file and give cig that file: the cig it asks for reads it from there
+2. the same text last went through on an older cig that is in the humidor, so the trial would have that cig read it for the comparison (no probe; a suggestion, not a finding). **Remedy:** save the script to a file and run that, or give --no-trial to run it on this cig alone
+3. cig cherry warm or cig pin was given a stream: native code is kept for later runs of a file, and a pin is written into one (no probe; a suggestion, not a finding). **Remedy:** save the script to a file and warm or pin that
+
+Related: `E801`, `E807`.
 
 
 ## update (`E850`–`E869`)

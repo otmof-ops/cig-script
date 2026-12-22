@@ -42,20 +42,23 @@ use std::path::Path;
 /// was named.
 pub fn kept(ctx: &Ctx, file: &Path, only: Option<usize>) -> i32 {
     let name = file.display().to_string();
-    let source = match run::read_source(ctx, file) {
-        Ok(source) => source,
+    // The one read of the script: a stream's text has a module as a
+    // file's has, and its kept profile is found by that module.
+    let script = match run::read_script(ctx, file) {
+        Ok(script) => script,
         Err(code) => return code,
     };
-    let program = match crate::syntax::parse(&source) {
+    let source = script.text();
+    let program = match crate::syntax::parse(source) {
         Ok(program) => program,
         Err(error) => {
-            run::report(ctx, &error, Some(&name), Some(&source));
+            run::report(ctx, &error, Some(&name), Some(source));
             return exit::SYNTAX_ERROR;
         }
     };
     let checked = crate::check::check(&program, &[]);
     if !checked.ok() {
-        run::report_all(ctx, &checked.errors, &name, &source);
+        run::report_all(ctx, &checked.errors, &name, source);
         return exit::SYNTAX_ERROR;
     }
     let stdout = std::io::stdout();

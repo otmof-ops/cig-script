@@ -177,6 +177,7 @@ E800-E849  the command line and the environment
   E807  pinned version not available       usage
   E808  record from a newer cig            usage
   E809  cannot read this caveat            usage
+  E810  a stream where a file is needed    usage
 
 E850-E869  the updater and doctor
   reserved; nothing emitted yet
@@ -2910,6 +2911,28 @@ E809 cannot read this caveat  (usage, usage family, since 1.20.0)
      remedy: quote each caveat: cig pass narrow <id> "within ~/work/site" "for 2h"
 
   arises in: any  ·  related: E800, E736
+
+======== E810 ========
+E810 a stream where a file is needed  (usage, usage family, since 1.27.0)
+
+  kind of no: don't have any over here  (nobody's: right place, right you, nothing there; 404 from the server's side; an empty result)
+
+  The script came from a pipe, a named pipe, a process substitution or a device. Such a stream gives its text once, to the cig that reads it, and that cig runs, checks and lists it as it does a file. This command needs more than the one read: another cig would have to read the script again (a pin that names another version, a trial against the version it last went through on), a later run would have to find it again (cig cherry warm), or the command writes into the script (cig pin). Nothing of the script has run, and nothing was written into it.
+
+  what to type next: save the script to a file and give cig that file
+
+  known causes, ranked; doctor checks them in this order
+  1. the script is pinned to another version of cig, in its header or by a .cig-version file, and that cig would open the path itself and find nothing
+     probe: none; a suggestion, not a finding
+     remedy: save the script to a file and give cig that file: the cig it asks for reads it from there
+  2. the same text last went through on an older cig that is in the humidor, so the trial would have that cig read it for the comparison
+     probe: none; a suggestion, not a finding
+     remedy: save the script to a file and run that, or give --no-trial to run it on this cig alone
+  3. cig cherry warm or cig pin was given a stream: native code is kept for later runs of a file, and a pin is written into one
+     probe: none; a suggestion, not a finding
+     remedy: save the script to a file and warm or pin that
+
+  arises in: run, check, light, any  ·  related: E801, E807
 
 ======== E870 ========
 E870 a known malicious package  (usage, finding family, since 1.11.0)

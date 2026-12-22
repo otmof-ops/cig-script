@@ -951,16 +951,25 @@ mod with_a_stand_in {
         let sb = Sandbox::new();
         stand_in(&sb, &print(&ours()), "exit 2");
         fs::create_dir_all(sb.path().join("folder")).expect("a folder");
-        for path in ["/dev/null", "folder"] {
-            let out = sb.cig(&["cherry", "warm", path]);
-            assert_eq!(out.status.code(), Some(0), "{path}: {}", text(&out.stderr));
-            assert_eq!(
-                text(&out.stdout),
-                format!(
-                    "nothing to warm in {path}: it is not a regular file, and no module is kept for one\n"
-                )
-            );
-        }
+        let out = sb.cig(&["cherry", "warm", "folder"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(
+            text(&out.stdout),
+            "nothing to warm in folder: it is not a regular file, and no module is kept for one\n"
+        );
+        // A device is a stream: what it gives is read once, so no later
+        // run could find what was kept for it (E810; `tests/stream.rs`
+        // holds the pipes).
+        let out = sb.cig(&["cherry", "warm", "/dev/null"]);
+        assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), "");
+        assert!(
+            text(&out.stderr).contains(
+                "error[E810 usage]: cig cherry warm keeps native code for the later runs of a script, but /dev/null is a stream and no later run could read it again"
+            ),
+            "{}",
+            text(&out.stderr)
+        );
         assert_eq!(started(&sb), Vec::<String>::new());
     }
 

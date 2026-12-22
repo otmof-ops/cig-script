@@ -6,7 +6,6 @@
 use super::{exit, Ctx};
 use crate::syntax::ast::{ExprKind, Stmt};
 use crate::syntax::parse;
-use std::path::Path;
 
 pub struct ChainInfo {
     pub name: String,
@@ -41,12 +40,8 @@ pub fn declared(program: &crate::syntax::ast::Program) -> Vec<ChainInfo> {
         .collect()
 }
 
-pub fn chains(ctx: &Ctx, file: &Path) -> i32 {
-    let source = match super::run::read_source(ctx, file) {
-        Ok(s) => s,
-        Err(code) => return code,
-    };
-    chains_source(ctx, &file.to_string_lossy(), &source)
+pub fn chains(ctx: &Ctx, script: &crate::script::ScriptText) -> i32 {
+    chains_source(ctx, &script.path().to_string_lossy(), script.text())
 }
 
 /// The chains a script declares, from its text (a compiled program's own).

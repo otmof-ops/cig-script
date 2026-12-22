@@ -180,9 +180,6 @@ const MAKER_PREFIX: &[u8] = b"cig native maker 1\0";
 /// only shorten them.
 const LIMIT_HOOK: &str = "CIG_INTERNAL_CHERRY_LIMIT_MS";
 
-/// Scripts larger than this are not scripts, as `cig run` has it.
-const MAX_SCRIPT_BYTES: u64 = 64 * 1024 * 1024;
-
 /// The most `warm` reads of a profile the user names: 64 MiB, the bound
 /// it already puts on the script's text and on the section the compiler
 /// answers with. The format sets no length of its own (a function is 10
@@ -1757,26 +1754,6 @@ impl Named<'_> {
     }
 }
 
-/// The script's text, as `cig run` reads it: all of it, valid UTF-8, and
-/// no more than a script is.
-fn read_capped(file: &Path) -> std::io::Result<String> {
-    let mut buf = Vec::new();
-    std::fs::File::open(file)?
-        .take(MAX_SCRIPT_BYTES + 1)
-        .read_to_end(&mut buf)?;
-    if buf.len() as u64 > MAX_SCRIPT_BYTES {
-        return Err(std::io::Error::other(
-            "larger than 64 MiB, which no script is",
-        ));
-    }
-    String::from_utf8(buf).map_err(|_| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "stream did not contain valid UTF-8",
-        )
-    })
-}
-
 /// What `cig run` says of a script it cannot read.
 fn unread(file: &Path, e: &std::io::Error) -> Stopped {
     let hint = match e.kind() {
@@ -1801,11 +1778,12 @@ enum Kept {
 }
 
 /// Keep the script's module as `cig __lower` does (the same claim, keep
-/// and clearing of the first-sighting mark, in this process), and read it
-/// back by the key `cig run` looks it up by.
-fn keep(script: &Path, source: &str) -> Result<Kept, Stopped> {
+/// and clearing of the first-sighting mark, in this process, of the text
+/// this process read), and read it back by the key `cig run` looks it up
+/// by.
+fn keep(script: &crate::script::ScriptText) -> Result<Kept, Stopped> {
     use sha2::{Digest, Sha256};
-    let key = modcache::key_for(&hex::encode(Sha256::digest(source.as_bytes())));
+    let key = modcache::key_for(&hex::encode(Sha256::digest(script.text().as_bytes())));
     let lookup = || match modcache::lookup(&key) {
         Some(modcache::Hit::Module { module, .. }) => Some(Kept::Module(module)),
         Some(modcache::Hit::Refused { reason }) => Some(Kept::Declined(reason)),
@@ -1832,11 +1810,11 @@ fn keep(script: &Path, source: &str) -> Result<Kept, Stopped> {
     if let Some(kept) = lookup() {
         return Ok(kept);
     }
-    let name = script.display();
+    let name = script.path().display();
     Err(Stopped::Tin(match modcache::problem() {
         Some(problem) => format!("no module of {name} is kept in the tin: {problem}"),
         None => format!(
-            "no module of {name} could be kept in the tin: another lowering of it holds its claim, the script changed while it was read, or the tin cannot be written; nothing was warmed"
+            "no module of {name} could be kept in the tin: another lowering of it holds its claim, or the tin cannot be written; nothing was warmed"
         ),
     }))
 }
@@ -1881,16 +1859,34 @@ pub(crate) fn warm_as(script: &Path, asked: Asked<'_>, raised: bool) -> Result<W
                 .to_string(),
         );
     }
-    // A device, a pipe or a process substitution is read once: no module
-    // is kept for one, so a run of it never looks for an entry.
+    // A device, a pipe or a process substitution is read once: native
+    // code kept for its text is found again only by a run that is given
+    // the same text, and no later run can be told to read this one. It is
+    // refused, and asked of the path before the open: a named pipe nobody
+    // writes to would never open.
+    let stream = || {
+        Stopped::Usage(crate::script::stream_refusal(
+            script,
+            "cig cherry warm keeps native code for the later runs of a script",
+            "no later run could read it again",
+            "save the script to a file and warm that",
+        ))
+    };
     match std::fs::metadata(script) {
-        Ok(meta) if !meta.file_type().is_file() => {
+        Ok(meta) if meta.file_type().is_dir() => {
             return nothing("it is not a regular file, and no module is kept for one".to_string())
         }
+        Ok(meta) if !meta.file_type().is_file() => return Err(stream()),
         Ok(_) => {}
         Err(e) => return Err(unread(script, &e)),
     }
-    let source = read_capped(script).map_err(|e| unread(script, &e))?;
+    // The one read of the script: the text that is checked is the text
+    // whose module is kept.
+    let held = crate::script::ScriptText::read(script).map_err(|e| unread(script, &e))?;
+    if held.once() {
+        return Err(stream());
+    }
+    let source = held.text().to_string();
     // A pinned script is run by the cig it asks for, which would find an
     // entry made here built for another cig and take a miss on every run.
     let pin = crate::pin::pin_for(script, &source).map_err(|e| {
@@ -1941,7 +1937,7 @@ pub(crate) fn warm_as(script: &Path, asked: Asked<'_>, raised: bool) -> Result<W
         Asked::File(file) => Some(named(file, script)?),
         Asked::Kept | Asked::None => None,
     };
-    let module = match keep(script, &source)? {
+    let module = match keep(&held)? {
         Kept::Module(module) => module,
         Kept::Declined(reason) => return nothing(reason),
     };

@@ -33,6 +33,43 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A script that comes from a pipe runs** (#362). `cat s.cig | cig run
+  /dev/stdin`, `cig run <(cat s.cig)` and `cat s.cig | cig check
+  /dev/stdin` worked on nothing: `run` printed nothing and ended with 0,
+  `check` said `ok: /dev/stdin (0 statements, 0 warnings)`, `chains`
+  listed no chain, and `cig run` on a named pipe never returned. cig
+  opened the script twice, once to look for its pin and once to run it,
+  and a pipe gives its text once, so the second read was of an empty
+  script. Every command now opens its script once, and the text the pin
+  is read from is the text the command works on. By a pipe on
+  `/dev/stdin`, a process substitution or a named pipe a script runs on
+  both engines with the output, the exit status, the plan and the journal
+  its file has, and `--dry-run`, `check`, `chains` and `light` work on
+  that text. For a file it closes a gap: one that was replaced between
+  the two reads ran under the pin of the file before it.
+
+  Where a script would have to be read again, a stream is refused with
+  the new **`E810`** and what to do (save the script to a file), and
+  nothing runs. That is a pin that names another version of cig (before,
+  that cig was handed the path, read nothing and reported success), a
+  trial against the version the text last went through on when that
+  version is in the humidor (`--no-trial` runs it on this cig alone),
+  `cig cherry warm` (before, `nothing to warm` and 0) and `cig pin`
+  (before, it wrote the pinned text into the pipe and said `pinned:`).
+  A stream leaves no first-sighting mark and starts no lowering, as
+  before, and its run's record names what it was given by (`/dev/stdin`)
+  with the hash of the text that ran. A module kept for that text is
+  found by a later run of the same text, from a file or a stream.
+  `pass.issue` and `pass.memo` with `code: true` have no script file to
+  record in a stream, and say so.
+
+  `stdin()` in a script that was itself standard input (`cig run
+  /dev/stdin`, by a pipe or by a redirected file) is an error that says
+  why: all of standard input was read as the script. Before, by a
+  redirected file on Linux, it returned the script's own text. Tests:
+  `tests/stream.rs`, each with a pipe on `/dev/stdin`, a pipe on another
+  descriptor and a named pipe whose one writer writes once.
+
 - **Bytecode in a function with machine code runs as fast as anywhere
   else** (#339, otmof-ops/cig-compile#139). The VM's fast loop counts two
   `steps` in a row as one. A function that has machine code has a table of
