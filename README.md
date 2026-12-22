@@ -270,7 +270,7 @@ The rows: `cig run` is cig's interpreter; stage a and stage b are programs [cigc
 
 Whole processes, start-up included, on a 2018 laptop on battery. cig's times include a start-up cost that grows with its run history, which this run found ([#252](https://github.com/otmof-ops/cig-script/issues/252)).
 
-**`cig run` runs on the VM by default** on `main` (in no release yet; cig 1.25.0 has the VM behind `cig run --engine vm`, [measured here](docs/ENGINES-1.25.0.md)). A script's first two runs take the tree-walker, the second leaves a `cig __lower` behind that lowers the script and keeps its module in the tin, and every later run takes the VM; `cig run --engine tree` is still there. Measured on another machine than the table above, a run of the source ([the run](docs/ENGINES-2026-11-25.md)): over the 21 compute programs the default takes 0.47 of the tree-walker's time, faster on 19, level on 2 and slower on 0; against `--engine vm` with the module kept, it takes 0.99 on the geometric mean. Against the other languages in the same rounds, cig's time over theirs at the geometric mean, and the programs it is faster on, level on and slower on:
+**`cig run` runs on the VM by default** from 1.26.0 (1.25.0 has the VM behind `cig run --engine vm`, [measured here](docs/ENGINES-1.25.0.md)). A script's first two runs take the tree-walker, the second leaves a `cig __lower` behind that lowers the script and keeps its module in the tin, and every later run takes the VM; `cig run --engine tree` is still there. Measured on another machine than the table above, on the source as it was before the release ([the run](docs/ENGINES-2026-11-25.md)): over the 21 compute programs the default takes 0.47 of the tree-walker's time, faster on 19, level on 2 and slower on 0; against `--engine vm` with the module kept, it takes 0.99 on the geometric mean. Against the other languages in the same rounds, cig's time over theirs at the geometric mean, and the programs it is faster on, level on and slower on:
 
 | time ÷ theirs | Lua | LuaJIT `-joff` | LuaJIT | CPython | Node | Rust |
 |---|---:|---:|---:|---:|---:|---:|
@@ -278,9 +278,9 @@ Whole processes, start-up included, on a 2018 laptop on battery. cig's times inc
 
 A script gets onto the VM without a run that does the lowering itself ([measured here](docs/ENGINES-FIRST-RUNS-2026-11-25.md)). Its first run takes 0.96 of the tree-walker's time on `hello` and 0.97 on a 500-line script. Its second, which starts the lowering in a process of its own, takes 1.13 and 1.10 (1.35 and 1.77 where that process has to share one CPU with it). From its third run on, cigo's 20,992-line script starts in 10.5 ms where the tree-walker takes 30.5, and the 500-line script in 2.7 ms against 3.3.
 
-### Stage c: native code for loops, lists and records (on `main`)
+### Stage c: native code for loops, lists and records (from 1.26.0)
 
-[cigcompile](https://github.com/otmof-ops/cig-compile) can build a script with native code for its loops and for its functions on numbers (`cigcompile build --stage c`). The native code runs on the same registers as cig's VM, so it sits beside anything a script does: what it has no machine code for, the runtime runs, and a loop is compiled only where the compiler counts it as coming out ahead. It is on `main` and in no release yet, so this is a run of the source, on the 2025 laptop of the engine run above and not the 2018 one of this section's first table ([the paper](docs/BENCHMARKS-2026-11-26.md)): the same 25 programs, every side in the same rounds, pinned to one core.
+[cigcompile](https://github.com/otmof-ops/cig-compile) can build a script with native code for its loops and for its functions on numbers (`cigcompile build --stage c`). The native code runs on the same registers as cig's VM, so it sits beside anything a script does: what it has no machine code for, the runtime runs, and a loop is compiled only where the compiler counts it as coming out ahead. This is a run of the source before the release, on the 2025 laptop of the engine run above and not the 2018 one of this section's first table ([the paper](docs/BENCHMARKS-2026-11-26.md)): the same 25 programs, every side in the same rounds, pinned to one core.
 
 | program | stage b, ms | stage c, ms | stage c ÷ stage b | Lua 5.4, ms | CPython 3.12, ms |
 |---|---:|---:|---:|---:|---:|
@@ -299,7 +299,7 @@ A script gets onto the VM without a run that does the lowering itself ([measured
 
 Whole processes, start-up included (2.0 ms for `hello`, where CPython takes 7.7), on a 2025 laptop on mains power.
 
-### cig-cherry: the same native code under `cig run` (on `main`)
+### cig-cherry: the same native code under `cig run` (from 1.26.0)
 
 A script does not have to be built into a program to run as native code. `cig cherry warm script.cig` has the compiler stage c uses compile the script's planned loops and its typed functions once, and keeps them in the tin; every later `cig run script.cig` loads what it uses and runs it natively: a loop on the VM's own registers, a typed function whole, called with its arguments unboxed.
 
