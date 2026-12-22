@@ -102,18 +102,31 @@ impl BodyEntry {
     /// The body with index `code_index` in the mapped code and resume
     /// points `pcs`, held against its function's instructions, `lines`:
     /// one place a word, with an instruction where one starts, and the
-    /// words the fast loop reads. `None` when a resume point starts
-    /// none: such a body is never entered.
+    /// words the fast loop reads of a function without a body
+    /// ([`Word::paired`]). `None` when a resume point starts none: such a
+    /// body is never entered.
+    ///
+    /// Two `steps` counted in one stay so between two resume points, and
+    /// the loop runs a turn there as it does anywhere. Where the second is
+    /// a resume point they are two again: the loop would go on past it.
     fn resolve(code_index: usize, pcs: &[u32], lines: Lines<'_>) -> Option<BodyEntry> {
         let code_len = lines.code.len();
         let resume_at: Box<[Cell<u32>]> = (0..code_len).map(|_| Cell::new(NO_RESUME)).collect();
         let mut code = lines.code.to_vec();
         let mut words = lines.words.to_vec();
+        for before in pcs.iter().filter_map(|pc| pc.checked_sub(1)) {
+            let before = before as usize;
+            if let (Some(word), Some(Some(d))) = (words.get_mut(before), lines.code.get(before)) {
+                if word.is_pair() {
+                    *word = Word::of(d);
+                }
+            }
+        }
         let mut taken = Vec::with_capacity(pcs.len());
         for (at, pc) in pcs.iter().enumerate() {
             let p = *pc as usize;
             let here = (*lines.code.get(p)?)?;
-            let word = *lines.words.get(p)?;
+            let word = *words.get(p)?;
             resume_at.get(p)?.set(u32::try_from(at).ok()?);
             *code.get_mut(p)? = None;
             *words.get_mut(p)? = Word::NONE;
@@ -1380,6 +1393,7 @@ pub(super) fn has_body_room() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vm::Operands;
     use cig_bytecode::{Instr, Op};
 
     /// A body of a ten-word function with resume points at pcs 0, 4
@@ -1641,6 +1655,68 @@ mod tests {
             assert!(b.missed(at));
         }
         assert_eq!(between(&b), [true, false, true, false]);
+    }
+
+    #[test]
+    fn a_bodys_table_keeps_a_pair_of_steps_but_where_a_resume_point_stands_in_it() {
+        // steps, steps, mov, steps, steps, ret: pairs at 0 and at 3.
+        let steps = |n| Instr::abx(Op::STEPS, 1, n);
+        let instrs = [
+            steps(1),
+            steps(2),
+            Instr::abc(Op::MOV, 0, 1, 0),
+            steps(1),
+            steps(3),
+            Instr::abc(Op::RET, 0, 0, 0),
+        ];
+        let (_, code) = cig_bytecode::decode_table(&instrs).expect("decodes");
+        let words = Word::paired(&code, &[]);
+        let lines = Lines {
+            words: &words,
+            code: &code,
+        };
+        // What the loop does at each pc: nothing (it stops), a pair's
+        // steps, one `steps`' own, or any other instruction.
+        let read = |words: &[Word]| -> Vec<String> {
+            words
+                .iter()
+                .map(|w| match w.op {
+                    Op::WIDE => "-".to_string(),
+                    Op::NOP => format!("pair {}", Operands::pair(*w)),
+                    Op::STEPS => format!("steps {}", Operands::bx(*w)),
+                    _ => ".".to_string(),
+                })
+                .collect()
+        };
+        let table = |pcs: &[u32]| {
+            let b = BodyEntry::resolve(0, pcs, lines).expect("a body");
+            let words = read(&b.between().expect("nothing holds it").words);
+            (b, words)
+        };
+        assert_eq!(
+            read(&words),
+            ["pair 3", "steps 2", ".", "pair 4", "steps 3", "."]
+        );
+        for (pcs, want) in [
+            (
+                vec![2],
+                ["pair 3", "steps 2", "-", "pair 4", "steps 3", "."],
+            ),
+            (vec![0], ["-", "steps 2", ".", "pair 4", "steps 3", "."]),
+            (vec![1], ["steps 1", "-", ".", "pair 4", "steps 3", "."]),
+            (vec![3, 4], ["pair 3", "steps 2", ".", "-", "-", "."]),
+        ] {
+            assert_eq!(table(&pcs).1, want, "{pcs:?}");
+        }
+        // A point given up has its instruction back, and not a pair that
+        // would go past the point after it, which stands.
+        let (b, _) = table(&[3, 4]);
+        for _ in 0..MISS_WINDOW - 1 {
+            assert!(!b.missed(0));
+        }
+        assert!(b.missed(0));
+        let words = read(&b.between().expect("nothing holds it").words);
+        assert_eq!(words, ["pair 3", "steps 2", ".", "steps 1", "-", "."]);
     }
 
     #[test]

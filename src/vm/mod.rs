@@ -377,9 +377,10 @@ impl Proto {
     /// The function's instructions as the fast loop of a function
     /// without a body reads them: [`Proto::lines`] with each pair of
     /// `steps` counted at its first. A loop that stops between two
-    /// instructions it is told of (a body's resume point, the end of a
-    /// range a body's `run` names) reads [`Proto::lines`], where every
-    /// instruction is one.
+    /// instructions it is told of (the end of a range a body's `run`
+    /// names) reads [`Proto::lines`], where every instruction is one. A
+    /// body's own table is made of these, with the pairs a resume point
+    /// stands in taken apart ([`native::BodyEntry`]).
     #[inline(always)]
     fn paired_lines(&self) -> Lines<'_> {
         Lines {
@@ -783,7 +784,7 @@ impl Program {
             let entered = self
                 .funcs
                 .get(func)
-                .and_then(|proto| native.body_of(func, proto.lines()));
+                .and_then(|proto| native.body_of(func, proto.paired_lines()));
             if entered.is_none() {
                 // The loader's own reason, of its own kind: a refusal by
                 // the system stays one.
@@ -2548,7 +2549,7 @@ fn body_of_top<'p>(
     if !program.has_bodies.get() {
         return None;
     }
-    program.native()?.body_of(frame?.func, proto.lines())
+    program.native()?.body_of(frame?.func, proto.paired_lines())
 }
 
 /// The address of `R(0)` in a frame at `base`: the first register of
@@ -6040,6 +6041,11 @@ impl Word {
             b,
             c,
         }
+    }
+
+    /// Two `steps` counted in one ([`Word::paired`]).
+    fn is_pair(self) -> bool {
+        self.op == Op::NOP && Operands::pair(self) != 0
     }
 
     /// The words of a decoded function, one a pc.

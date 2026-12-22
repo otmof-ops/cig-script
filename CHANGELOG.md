@@ -33,6 +33,23 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **Bytecode in a function with machine code runs as fast as anywhere
+  else** (#339, otmof-ops/cig-compile#139). The VM's fast loop counts two
+  `steps` in a row as one. A function that has machine code has a table of
+  its own, with no instruction where the machine code can be entered, and
+  that table still had every `steps` apart. So a loop whose guess fails
+  at every turn, once its way in is closed, cost more than the same loop
+  in a script with no machine code. The table holds the pairs now, taken
+  apart only where the second of the two is such a way in. In
+  instructions a turn, with the way in closed, before and after: a loop
+  that compares two strings 207.5 and 179.3 (169.6 with no machine code),
+  one that joins two lists 1,290.9 and 1,273.2 (1,274.8). Over the 25
+  programs compiled with machine code, `strbuild` runs 0.987 of what it
+  ran, `words` 0.992, `richards` 0.996, `nbody` 0.999, and none more than
+  7,000 instructions over. Test: what the table holds for a way in at the
+  first of a pair, at the second, at both and at neither, and after one is
+  given up.
+
 - **A `cig run` costs the same however much its home has run** (#299).
   A start paid for the home's history in four ways: every run since the
   index's marks were written added 22,000 instructions to the next start;
