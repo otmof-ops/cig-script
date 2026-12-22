@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: FSL-1.1-ALv2
 //! `fold-consts`: `2 * 3` becomes `6`.
 
-use super::{snapshot, walk, Pass, Remark};
+use super::{snapshot, walk, Edit, Pass, Remark};
 use crate::lower::cir::ir::*;
 use crate::syntax::span::Span;
 use std::borrow::Cow;
@@ -24,18 +24,21 @@ impl Pass for FoldConsts {
         "fold-consts"
     }
 
-    fn run(&self, m: &mut Module) {
-        for f in &mut m.funcs {
+    fn run(&self, m: &mut Edit<'_>) {
+        for k in 0..m.funcs.len() {
+            let f = &m.funcs[k];
             let mut known = vec![None; f.vals.len()];
             let mut folds = VecDeque::new();
             find(&f.body, &mut known, &mut folds);
+            drop(known);
             if !folds.is_empty() {
-                fold(&mut f.body, &mut folds, &mut f.vals);
+                let body = m.body_mut(k);
+                fold(body.block, &mut folds, body.vals);
             }
         }
     }
 
-    fn run_remarking(&self, m: &mut Module, remarks: &mut Vec<Remark>) {
+    fn run_remarking(&self, m: &mut Edit<'_>, remarks: &mut Vec<Remark>) {
         let before = snapshot(m);
         self.run(m);
         let mut folded = 0usize;

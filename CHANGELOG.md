@@ -59,6 +59,36 @@ the release does not publish without one (`tests/release_corpus.rs`,
   The whole lowering of the 500 lines goes from 15,079,288 instructions to
   10,457,298, and of the largest script from 872,017,762 to 617,725,950.
 
+- **The checks after a pass look at what the pass changed** (#339, #290).
+  The lowering verifies its intermediate code before the first of its five
+  passes and after each one. It verified the whole module every time,
+  whether the pass had changed anything or not. A pass is now handed the
+  module through a type that lends all of it to read and a function's body
+  to write, and notes each body it lends; there is no other way to write,
+  so what a pass changed is known without the pass being asked. After a
+  pass that was lent nothing, nothing runs. After one that was lent some
+  bodies, those functions are verified and compared with their own traces,
+  and what a rule reads of the other functions is what the check before
+  kept. Every rule holds as before, an error is still every rule that is
+  broken in the same words and order, and a pass that breaks one still
+  sends the script to the tree-walker.
+
+  The bytecode's verifier lays out the graph of its `uncharged-cycle` rule
+  only for a function in which something leads back (a jump to its own pc
+  or a lower one, a handler before the end of its range), finds each node's
+  successors once, keeps its room from one function to the next, and reads
+  whether a line row names an instruction's first word from the table it
+  has decoded. It refuses the same modules with the same first error.
+
+  Machine instructions, counted by callgrind:
+
+  | | lines | the lowering before | now | passes and checks before | now | bytecode verified before | now |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | one `exhale` | 1 | 60,317 | 44,913 | 17,669 | 5,050 | 5,815 | 3,071 |
+  | `examples/lab-pipeline.cig` | 105 | 3,249,470 | 2,553,077 | 936,315 | 344,113 | 251,749 | 148,343 |
+  | `bench/engines/lines-500.cig` | 500 | 15,079,354 | 11,032,453 | 4,745,524 | 1,131,912 | 1,201,277 | 776,343 |
+  | the largest script at hand | 20,992 | 872,080,802 | 708,929,278 | 259,048,356 | 118,971,053 | 77,562,756 | 54,718,540 |
+
 - **A map of up to 32 keys is a row of its entries, and a key is the
   string the script holds** (#243). A map was an `IndexMap<String, Value>`
   whatever its size: every map made a hash table, every key put was

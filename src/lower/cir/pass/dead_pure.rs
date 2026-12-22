@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: FSL-1.1-ALv2
 //! `dead-pure`: what nothing uses and nothing needs goes.
 
-use super::{snapshot, walk, Pass, Remark};
+use super::{snapshot, walk, Edit, Pass, Remark};
 use crate::lower::cir::ir::*;
 use crate::lower::ids::{IdMap, IdSet, Ids};
 use crate::syntax::span::Span;
@@ -22,20 +22,20 @@ impl Pass for DeadPure {
         "dead-pure"
     }
 
-    fn run(&self, m: &mut Module) {
-        let vars = &m.vars;
+    fn run(&self, m: &mut Edit<'_>) {
         let mut used = Ids::default();
-        for f in &mut m.funcs {
+        for k in 0..m.funcs.len() {
+            let f = &m.funcs[k];
             used.empty(f.vals.len());
             let mut dead = IdSet::default();
-            find_dead(f, &f.body, vars, &mut used, &mut dead);
+            find_dead(f, &f.body, &m.vars, &mut used, &mut dead);
             if !dead.is_empty() {
-                prune(&mut f.body, &dead);
+                prune(m.body_mut(k).block, &dead);
             }
         }
     }
 
-    fn run_remarking(&self, m: &mut Module, remarks: &mut Vec<Remark>) {
+    fn run_remarking(&self, m: &mut Edit<'_>, remarks: &mut Vec<Remark>) {
         let before = snapshot(m);
         self.run(m);
         let after: IdMap<InstrId, ()> = walk(m).into_iter().map(|(_, s)| (s.id, ())).collect();

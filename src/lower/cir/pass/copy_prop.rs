@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: FSL-1.1-ALv2
 //! `copy-prop`: `stick a = b; use a` becomes `use b`.
 
-use super::Pass;
+use super::{Edit, Pass};
 use crate::lower::cir::ir::*;
 
 /// Copy propagation: a use of a value that is a plain copy of another is
@@ -23,26 +23,30 @@ impl Pass for CopyProp {
         "copy-prop"
     }
 
-    fn run(&self, m: &mut Module) {
+    fn run(&self, m: &mut Edit<'_>) {
         let flag: Vec<bool> = m.vars.iter().map(|v| !v.mutable && !v.captured).collect();
         // By slot: the value it is declared with. A slot named here is one
         // function's alone, so one table serves them all.
         let mut src = vec![None; m.vars.len()];
-        for f in &mut m.funcs {
-            copy_prop_func(f, &flag, &mut src);
+        for k in 0..m.funcs.len() {
+            if let Some(rename) = renames(&m.funcs[k], &flag, &mut src) {
+                rewrite_block(m.body_mut(k).block, &rename);
+            }
         }
     }
 }
 
-fn copy_prop_func(f: &mut Func, flag: &[bool], src: &mut [Option<ValueId>]) {
+/// By value, what is used in its place in `f`; `None` where no load is a
+/// copy, and the function stays as it is.
+fn renames(f: &Func, flag: &[bool], src: &mut [Option<ValueId>]) -> Option<Vec<ValueId>> {
     if !collect_decl_sources(&f.body, flag, src) {
-        return;
+        return None;
     }
     // By value: what is used in its place. A value no copy made is its own.
     let mut rename: Vec<ValueId> = (0..f.vals.len() as u32).map(ValueId).collect();
     let links = collect_load_renames(&f.body, src, &mut rename);
     if links == 0 {
-        return;
+        return None;
     }
     // Resolve chains: a load of `a` replaced by a load of `b` which is
     // itself a copy of `c` (`stick a = b; stick c = a`) walks to `c`'s
@@ -68,8 +72,7 @@ fn copy_prop_func(f: &mut Func, flag: &[bool], src: &mut [Option<ValueId>]) {
             rename[p.0 as usize] = cur;
         }
     }
-    rewrite_block_uses(&mut f.body, &rename);
-    remove_renamed_loads(&mut f.body, &rename);
+    Some(rename)
 }
 
 /// What is used in the place of `v`.
@@ -112,11 +115,17 @@ fn collect_load_renames(b: &Block, src: &[Option<ValueId>], rename: &mut [ValueI
     links
 }
 
-fn rewrite_block_uses(b: &mut Block, rename: &[ValueId]) {
+/// The loads that are copies go, and every use that is left names what is
+/// used in a copy's place.
+fn rewrite_block(b: &mut Block, rename: &[ValueId]) {
+    b.instrs.retain(|i| match (&i.kind, i.result) {
+        (Kind::Load(_), Some(r)) => instead(rename, r) == r,
+        _ => true,
+    });
     for i in &mut b.instrs {
         rewrite_kind_uses(&mut i.kind, rename);
         for blk in i.kind.blocks_mut() {
-            rewrite_block_uses(blk, rename);
+            rewrite_block(blk, rename);
         }
     }
 }
@@ -216,18 +225,6 @@ fn rewrite_kind_uses(k: &mut Kind, rename: &[ValueId]) {
         }
         Kind::Yield(v) | Kind::Ret(v) | Kind::Throw(v) => {
             *v = rn(*v);
-        }
-    }
-}
-
-fn remove_renamed_loads(b: &mut Block, rename: &[ValueId]) {
-    b.instrs.retain(|i| match (&i.kind, i.result) {
-        (Kind::Load(_), Some(r)) => instead(rename, r) == r,
-        _ => true,
-    });
-    for i in &mut b.instrs {
-        for blk in i.kind.blocks_mut() {
-            remove_renamed_loads(blk, rename);
         }
     }
 }

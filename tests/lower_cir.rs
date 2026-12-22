@@ -3,9 +3,12 @@
 //! CIR (cig-compile#3): lowering, the verifier, the passes, the text form.
 
 use cigscript::lower::cir::free::{calls_free, drop_known, is_free, pull_slots};
-use cigscript::lower::cir::ir::{self, Class, Const, FuncKind, Kind, VarId};
+use cigscript::lower::cir::ir::{
+    self, Block, Class, Const, FuncId, FuncKind, Instr, InstrId, Kind, Module, Ty, ValueId,
+    ValueInfo, VarId,
+};
 use cigscript::lower::cir::lower::Fail;
-use cigscript::lower::cir::pass::{self, broken, run_passes, Pass};
+use cigscript::lower::cir::pass::{self, broken, run_passes, Edit, Pass};
 use cigscript::lower::cir::shared::shared;
 use cigscript::lower::cir::verify::{errors, verify, Severity};
 use cigscript::lower::cir::{lower_source, print, LowerError};
@@ -1427,8 +1430,8 @@ impl Pass for Move {
         "move"
     }
 
-    fn run(&self, m: &mut cigscript::lower::cir::Module) {
-        let b = &mut m.funcs[0].body.instrs;
+    fn run(&self, m: &mut Edit<'_>) {
+        let b = &mut m.body_mut(0).block.instrs;
         let i = b.remove(self.from);
         b.insert(self.to, i);
     }
@@ -1465,8 +1468,8 @@ impl Pass for FoldToSix {
         "fold-to-six"
     }
 
-    fn run(&self, m: &mut cigscript::lower::cir::Module) {
-        for i in &mut m.funcs[0].body.instrs {
+    fn run(&self, m: &mut Edit<'_>) {
+        for i in &mut m.body_mut(0).block.instrs {
             if matches!(i.kind, Kind::Binary(..)) {
                 i.kind = Kind::Const(Const::Int(6));
                 return;
@@ -1512,8 +1515,8 @@ impl Pass for EmptyThen {
         "empty-then"
     }
 
-    fn run(&self, m: &mut cigscript::lower::cir::Module) {
-        for i in &mut m.funcs[0].body.instrs {
+    fn run(&self, m: &mut Edit<'_>) {
+        for i in &mut m.body_mut(0).block.instrs {
             if let Kind::If { then, .. } = &mut i.kind {
                 then.instrs.clear();
                 return;
@@ -1549,8 +1552,8 @@ fn a_pure_read_moved_out_of_its_declarations_block_is_caught_v1() {
         fn name(&self) -> &'static str {
             "lift"
         }
-        fn run(&self, m: &mut ir::Module) {
-            let body = &mut m.funcs[0].body;
+        fn run(&self, m: &mut Edit<'_>) {
+            let body = m.body_mut(0).block;
             let holds = |i: &ir::Instr| !i.kind.is_flat();
             let at = body.instrs.iter().position(holds).expect("a block");
             let mut arms = body.instrs[at].kind.blocks_mut();
@@ -1881,4 +1884,385 @@ fn a_negative_literal_is_a_constant_and_the_least_integer_still_raises() {
     assert!(!text.contains("neg"), "{text}");
     let text = folded("roll x = 1\nx = x + 1\nexhale -x\n");
     assert!(text.contains("neg"), "{text}");
+}
+
+// What the checks after a pass look at (cig-script#339): what the pass was
+// lent to write, and of the rest what was kept from the check before.
+
+/// A pass that does what it is given to do with the module it is lent.
+struct By<F: Fn(&mut Edit<'_>)>(&'static str, F);
+
+impl<F: Fn(&mut Edit<'_>)> Pass for By<F> {
+    fn name(&self) -> &'static str {
+        self.0
+    }
+
+    fn run(&self, m: &mut Edit<'_>) {
+        (self.1)(m)
+    }
+}
+
+/// `eff` requires a burn; `calm` does not, and `outer` calls it.
+const THREE: &str = "pull eff(p) {
+  fs.rm(p)
+}
+pull calm(n) {
+  exhale \"calm\", n
+  snuff n
+}
+pull outer(n) {
+  snuff calm(n)
+}
+burn {
+  eff(\"a\")
+}
+exhale outer(1), 1 + 2
+";
+
+/// Where the pull `name` is in the module's list.
+fn at(m: &Module, name: &str) -> usize {
+    let is = |f: &cigscript::lower::cir::ir::Func| f.name.as_deref() == Some(name);
+    m.funcs.iter().position(is).expect("the pull")
+}
+
+/// An instruction of `kind` with a number no instruction has, and no
+/// value: the counter is read and left as it is, so the pass asks for
+/// nothing but the body it goes into.
+fn made(m: &Module, kind: Kind) -> Instr {
+    Instr {
+        id: InstrId(m.next_instr + 1),
+        span: m.funcs[0].body.instrs[0].span,
+        result: None,
+        kind,
+    }
+}
+
+/// Removes the first step mark of `calm`: T3, in a function that is not
+/// the first.
+fn drops_a_mark(m: &mut Edit<'_>) {
+    let calm = at(m, "calm");
+    let b = &mut m.body_mut(calm).block.instrs;
+    let mark = b.iter().position(|i| matches!(i.kind, Kind::Step(_)));
+    b.remove(mark.expect("a step mark"));
+}
+
+#[test]
+fn every_pass_is_checked_by_what_it_was_lent_itself() {
+    let breaks = By("drops-a-mark", drops_a_mark);
+    // Before it: a pass that asks for nothing; one that changes another
+    // function (the fold is in the top level); one that asks for the same
+    // function and leaves its pinned instructions where they are.
+    let idle = By("idle", |_| {});
+    let asks = By("asks", |m| {
+        let calm = at(m, "calm");
+        m.body_mut(calm);
+    });
+    let firsts: [&dyn Pass; 3] = [&idle, &pass::FoldConsts, &asks];
+    for first in firsts {
+        let mut m = lower_source(THREE, "t.cig").unwrap();
+        let e = run_passes(&mut m, &[first, &breaks]).expect_err(first.name());
+        assert_eq!(e.pass, "drops-a-mark", "after {}", first.name());
+        let t3 = |x: &&cigscript::lower::cir::VerifyError| x.code == "T3" && x.func == "calm";
+        assert_eq!(e.errors.iter().filter(t3).count(), 1, "{:#?}", e.errors);
+        // And after it: what follows a pass that changed something is not
+        // checked by that pass's notes either.
+        let mut m = lower_source(THREE, "t.cig").unwrap();
+        let e = run_passes(&mut m, &[&pass::FoldConsts, first, &breaks]).expect_err(first.name());
+        assert_eq!(
+            e.pass,
+            "drops-a-mark",
+            "after fold-consts and {}",
+            first.name()
+        );
+    }
+    let mut m = lower_source(THREE, "t.cig").unwrap();
+    run_passes(&mut m, &firsts).unwrap();
+}
+
+#[test]
+fn a_call_added_in_one_function_is_seen_in_the_one_that_calls_it_v5() {
+    // `calm` now calls `eff` outside every burn: it requires one, and so
+    // does `outer`, which no pass was lent.
+    let adds = By("adds-a-call", |m| {
+        let (calm, eff) = (at(m, "calm"), FuncId(at(m, "eff") as u32));
+        let call = made(
+            m,
+            Kind::CallUser {
+                func: eff,
+                args: vec![],
+            },
+        );
+        m.body_mut(calm).block.instrs.insert(0, call);
+    });
+    let mut m = lower_source(THREE, "t.cig").unwrap();
+    let e = run_passes(&mut m, &[&adds]).unwrap_err();
+    let mut v5: Vec<&str> = e
+        .errors
+        .iter()
+        .filter(|x| x.code == "V5")
+        .map(|x| x.func.as_str())
+        .collect();
+    v5.sort();
+    assert_eq!(v5, ["calm", "outer"], "{:#?}", e.errors);
+}
+
+#[test]
+fn a_function_made_in_a_second_function_is_caught_v10() {
+    // The top level makes `eff`; now `calm` makes it too.
+    let makes = By("makes-it-again", |m| {
+        let (calm, eff) = (at(m, "calm"), FuncId(at(m, "eff") as u32));
+        let closure = made(m, Kind::Closure(eff));
+        m.body_mut(calm).block.instrs.insert(0, closure);
+    });
+    let mut m = lower_source(THREE, "t.cig").unwrap();
+    let e = run_passes(&mut m, &[&makes]).unwrap_err();
+    let twice = |x: &cigscript::lower::cir::VerifyError| {
+        x.code == "V10" && x.message.contains("is made at 2 places")
+    };
+    assert!(e.errors.iter().any(twice), "{:#?}", e.errors);
+}
+
+#[test]
+fn a_number_another_function_holds_is_caught_v1() {
+    // A constant of `calm` takes the number of an instruction of `eff`. It
+    // is pure, so no rule of the transition speaks, and its value's record
+    // names the new number: only the number's second use is wrong.
+    let renumbers = By("renumbers", |m| {
+        let (calm, eff) = (at(m, "calm"), at(m, "eff"));
+        let taken = m.funcs[eff].body.instrs[0].id;
+        let body = m.body_mut(calm);
+        let is_const = |i: &&mut Instr| matches!(i.kind, Kind::Const(_));
+        let c = body
+            .block
+            .instrs
+            .iter_mut()
+            .find(is_const)
+            .expect("a constant");
+        c.id = taken;
+        body.vals[c.result.expect("its value").0 as usize].def = taken;
+    });
+    let mut m = lower_source(THREE, "t.cig").unwrap();
+    let e = run_passes(&mut m, &[&renumbers]).unwrap_err();
+    let codes: Vec<(&str, bool)> = e
+        .errors
+        .iter()
+        .map(|x| (x.code, x.message.contains("appears twice")))
+        .collect();
+    assert_eq!(codes, [("V1", true)], "{:#?}", e.errors);
+}
+
+/// The region of the first burn in `b`.
+fn region(b: &Block) -> Option<cigscript::lower::cir::ir::RegionId> {
+    b.instrs.iter().find_map(|i| match &i.kind {
+        Kind::Burn(n) => Some(n.region),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_region_another_function_holds_is_caught_v8() {
+    let src =
+        "pull inner() {\n  burn {\n    fs.rm(\"x\")\n  }\n}\nburn {\n  fs.rm(\"y\")\n}\ninner()\n";
+    let takes = By("takes-a-region", |m| {
+        let (inner, taken) = (at(m, "inner"), region(&m.funcs[0].body).expect("a burn"));
+        for i in &mut m.body_mut(inner).block.instrs {
+            if let Kind::Burn(n) = &mut i.kind {
+                n.region = taken;
+            }
+        }
+    });
+    let mut m = lower_source(src, "r.cig").unwrap();
+    assert_ne!(
+        region(&m.funcs[0].body),
+        region(&m.funcs[at(&m, "inner")].body)
+    );
+    let e = run_passes(&mut m, &[&takes]).unwrap_err();
+    let codes: Vec<(&str, bool)> = e
+        .errors
+        .iter()
+        .map(|x| (x.code, x.message.contains("is not unique")))
+        .collect();
+    assert_eq!(codes, [("V8", true)], "{:#?}", e.errors);
+}
+
+#[test]
+fn a_compensation_is_judged_again_when_a_function_made_in_it_changes_v8() {
+    // The compensation is the top level's, which no pass is lent; the
+    // lambda made in it now calls a pull the compensation does not make.
+    let src = "pull other() {\n  exhale \"o\"\n}\nburn (s) {\n  s.n = 1\n  fs.mkdir(\"d\")\n} unburn {\n  stick f = pack(x) => x + 1\n  exhale f(s.n)\n}\nother()\n";
+    let calls_out = By("calls-out", |m| {
+        let other = FuncId(at(m, "other") as u32);
+        let lambda = m.funcs.iter().position(|f| f.kind == FuncKind::Lambda);
+        let call = made(
+            m,
+            Kind::CallUser {
+                func: other,
+                args: vec![],
+            },
+        );
+        m.body_mut(lambda.expect("the lambda"))
+            .block
+            .instrs
+            .insert(0, call);
+    });
+    let mut m = lower_source(src, "u.cig").unwrap();
+    let e = run_passes(&mut m, &[&calls_out]).unwrap_err();
+    let codes: Vec<(&str, bool)> = e
+        .errors
+        .iter()
+        .map(|x| (x.code, x.message.contains("in the compensation calls @")))
+        .collect();
+    assert_eq!(codes, [("V8", true)], "{:#?}", e.errors);
+}
+
+#[test]
+fn a_pack_declared_in_a_function_is_caught_v8() {
+    let packs = By("packs", |m| {
+        let calm = at(m, "calm");
+        let pack = made(m, Kind::PackDecl(vec![]));
+        m.body_mut(calm).block.instrs.insert(0, pack);
+    });
+    let mut m = lower_source(THREE, "t.cig").unwrap();
+    let e = run_passes(&mut m, &[&packs]).unwrap_err();
+    let codes: Vec<(&str, bool)> = e
+        .errors
+        .iter()
+        .map(|x| {
+            (
+                x.code,
+                x.message
+                    .contains("pack declared inside a block or a function"),
+            )
+        })
+        .collect();
+    assert_eq!(codes, [("V8", true)], "{:#?}", e.errors);
+}
+
+/// Puts a read of the slot `name`, a value of its own, at `to` in the
+/// block `find` picks of the top level.
+fn reads(
+    name: &'static str,
+    find: fn(&mut Block) -> (&mut Block, usize),
+) -> impl Fn(&mut Edit<'_>) {
+    move |m| {
+        let slot = m
+            .vars
+            .iter()
+            .position(|v| v.name == name)
+            .expect("the slot");
+        let mut load = made(m, Kind::Load(VarId(slot as u32)));
+        let body = m.body_mut(0);
+        load.result = Some(ValueId(body.vals.len() as u32));
+        body.vals.push(ValueInfo {
+            ty: Ty::Dynamic,
+            def: load.id,
+        });
+        let (block, to) = find(body.block);
+        block.instrs.insert(to, load);
+    }
+}
+
+#[test]
+fn a_slot_is_declared_to_the_end_of_its_block_and_no_further_v1() {
+    // `s` is declared in the arm and `e` for the handler. A read of a
+    // slot that never changes is pure, so a pass may put one wherever the
+    // slot is declared: in the block, after the declaration. After the
+    // block the slot is not there to read.
+    let src = "roll c = true\nif c {\n  stick s = 1\n  exhale s\n}\ntry {\n  exhale 1 / 0\n} ashtray e {\n  exhale e\n}\nexhale 2\n";
+    fn arm(b: &mut Block) -> (&mut Block, usize) {
+        let then = b.instrs.iter_mut().find_map(|i| match &mut i.kind {
+            Kind::If { then, .. } => Some(then),
+            _ => None,
+        });
+        let then = then.expect("the if");
+        let end = then.instrs.len();
+        (then, end)
+    }
+    fn after(b: &mut Block, is: fn(&Kind) -> bool) -> (&mut Block, usize) {
+        let k = b.instrs.iter().position(|i| is(&i.kind)).expect("it");
+        (b, k + 1)
+    }
+    fn after_if(b: &mut Block) -> (&mut Block, usize) {
+        after(b, |k| matches!(k, Kind::If { .. }))
+    }
+    fn after_try(b: &mut Block) -> (&mut Block, usize) {
+        after(b, |k| matches!(k, Kind::Try { .. }))
+    }
+    let mut m = lower_source(src, "s.cig").unwrap();
+    run_passes(&mut m, &[&By("reads-in-the-arm", reads("s", arm))]).unwrap();
+    for (name, find) in [
+        ("s", after_if as fn(&mut Block) -> (&mut Block, usize)),
+        ("e", after_try),
+    ] {
+        let mut m = lower_source(src, "s.cig").unwrap();
+        let slot = m.vars.iter().find(|v| v.name == name).expect("the slot");
+        assert!(!slot.mutable && !slot.captured, "{name} is read as pure");
+        let e = run_passes(&mut m, &[&By("reads-after", reads(name, find))]).unwrap_err();
+        let codes: Vec<(&str, bool)> = e
+            .errors
+            .iter()
+            .map(|x| (x.code, x.message.contains("is read before its declaration")))
+            .collect();
+        assert_eq!(codes, [("V1", true)], "{name}: {:#?}", e.errors);
+    }
+}
+
+#[test]
+fn a_pass_is_judged_against_what_the_pass_before_it_left() {
+    // `fold-consts` makes `2 + 3` the constant 5, which T4 proves. A
+    // constant is pure, and the next pass may make it another: judged
+    // against what `fold-consts` was handed, that would be a fold the
+    // interpreter disagrees with, as it is for a pass that does both.
+    let six = By("to-six", |m| {
+        for i in &mut m.body_mut(0).block.instrs {
+            if matches!(i.kind, Kind::Const(Const::Int(5)) | Kind::Binary(..)) {
+                i.kind = Kind::Const(Const::Int(6));
+            }
+        }
+    });
+    let mut m = lower_source("exhale 2 + 3\n", "f.cig").unwrap();
+    run_passes(&mut m, &[&pass::FoldConsts, &six]).unwrap();
+    assert!(print::print(&m).contains("const 6"));
+    let mut m = lower_source("exhale 2 + 3\n", "f.cig").unwrap();
+    let e = run_passes(&mut m, &[&six]).unwrap_err();
+    assert!(e.errors.iter().any(|x| x.code == "T4"), "{:#?}", e.errors);
+}
+
+#[test]
+fn the_warnings_are_the_modules_whichever_functions_a_pass_was_lent_v6() {
+    let src =
+        "pull w() {\n  fs.mkdir(\"d\")\n}\npull calm() {\n  exhale 1 + 2\n}\nw()\ncalm()\nw()\n";
+    let top = By("asks-for-the-top-level", |m| {
+        m.body_mut(0);
+    });
+    let whole = By("asks-for-the-module", |m| {
+        m.module_mut();
+    });
+    // The fold is in `calm`: the top level, whose warnings these are, is
+    // not walked again after it, and is after the other two.
+    let runs: [&[&dyn Pass]; 5] = [
+        &[],
+        &[&pass::FoldConsts],
+        &[&top],
+        &[&pass::FoldConsts, &top, &top],
+        &[&whole, &pass::FoldConsts],
+    ];
+    for passes in runs {
+        let mut m = lower_source(src, "w.cig").unwrap();
+        let found = run_passes(&mut m, passes).unwrap();
+        let lines: Vec<(&str, u32)> = found.iter().map(|w| (w.code, w.span.line)).collect();
+        assert_eq!(lines, [("V6", 7), ("V6", 9)], "{} passes", passes.len());
+    }
+    // A flag is not in a body: a pass that sets one has taken the module.
+    let flags = By("flags", |m| {
+        let calm = at(m, "calm");
+        m.module_mut().funcs[calm].requires_burn = true;
+    });
+    let mut m = lower_source(src, "w.cig").unwrap();
+    let e = run_passes(&mut m, &[&flags]).unwrap_err();
+    assert!(
+        e.errors.iter().any(|x| x.code == "V5" && x.func == "calm"),
+        "{:#?}",
+        e.errors
+    );
 }
