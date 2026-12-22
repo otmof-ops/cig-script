@@ -13,6 +13,7 @@ pub mod lower;
 pub mod names;
 pub mod pass;
 pub mod print;
+pub mod shared;
 pub mod verify;
 
 pub use ir::Module;

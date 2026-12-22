@@ -1,0 +1,217 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# What a function sees of a name it captured, however the name is written:
+# before the capture, after it, by the function itself, by another function,
+# in a loop's next turn, and at a declaration a hoisted pull stands above.
+
+# A pull is there from the block's start, and reads names declared since.
+stick FIXED = "fixed"
+roll moved = 1
+pull reads_above() {
+  snuff "${FIXED} ${moved}"
+}
+moved = 2
+exhale reads_above()
+moved = 3
+exhale reads_above()
+
+# Pulls that name each other out of order, with names declared between.
+stick BASE = 100
+pull first(n) {
+  snuff second(n) + BASE
+}
+roll SCALE = 10
+pull second(n) {
+  snuff third(n) * SCALE
+}
+exhale first(1)
+pull third(n) {
+  snuff n + 1
+}
+SCALE = 20
+exhale first(1)
+
+# A ring of pulls, and one that calls itself.
+pull even(n) {
+  if n == 0 { snuff true }
+  snuff odd(n - 1)
+}
+pull odd(n) {
+  if n == 0 { snuff false }
+  snuff even(n - 1)
+}
+pull down(n) {
+  if n == 0 { snuff "done" }
+  snuff down(n - 1)
+}
+exhale even(10), odd(7), even(3), down(5)
+
+# Assigned before the capture only.
+roll before = 1
+before = before + 1
+before += 5
+stick sees_before = pack() => before
+exhale sees_before()
+
+# Assigned after it, in a loop around both, and in the loop's own turn.
+roll outside = 0
+roll made = []
+for i in 0..3 {
+  outside += 1
+  made.push(pack() => outside)
+}
+exhale made.map(pack(f) => f())
+roll own = []
+for i in 0..3 {
+  roll inside = i
+  inside = inside * 2
+  own.push(pack() => inside)
+}
+exhale own.map(pack(f) => f())
+roll late = []
+for i in 0..3 {
+  roll after = i
+  late.push(pack() => after)
+  after = after + 100
+}
+exhale late.map(pack(f) => f())
+roll items = []
+for x in [1, 2, 3] {
+  items.push(pack() => x)
+  x = x * 7
+}
+exhale items.map(pack(f) => f())
+
+# By the function that captured it, and by two that share it.
+pull pair() {
+  roll n = 0
+  snuff [pack() { n += 1; snuff n }, pack() => n, n]
+}
+stick p = pair()
+p[0]()
+p[0]()
+exhale p[1](), p[2]
+stick q = pair()
+exhale q[0](), p[1](), q[1]()
+
+# Through a function that only passes it on.
+pull outer(a) {
+  roll b = a * 2
+  pull middle() {
+    pull inner() {
+      snuff a + b
+    }
+    snuff inner
+  }
+  stick early = middle()
+  b = 1000
+  snuff [early(), middle()()]
+}
+exhale outer(3)
+
+# A parameter, assigned after its capture and before it.
+pull shifted(n) {
+  stick f = pack() => n
+  n = n + 1
+  snuff f()
+}
+pull settled(n) {
+  n = n + 1
+  stick f = pack() => n
+  snuff f()
+}
+exhale shifted(1), settled(1)
+
+# A list held in the name is one list, copied or not.
+stick bag = []
+pull put(x) {
+  bag.push(x)
+  snuff len(bag)
+}
+put(1)
+bag.push(2)
+exhale put(3), bag
+roll swap = [1]
+stick keep = pack() => swap
+swap = [2]
+exhale keep()
+
+# A binding of a catch, and of a burn.
+roll errs = []
+for i in 0..2 {
+  try {
+    if i == 0 { cough "one" }
+    cough "two"
+  } ashtray e {
+    errs.push(pack() => e.message)
+  }
+}
+exhale errs.map(pack(f) => f())
+burn (state) {
+  state.n = 1
+  stick look = pack() => state.n
+  state.n = 2
+  exhale look()
+}
+
+# A capture in one branch, the write in the other, and one after both.
+pull branch(up) {
+  roll v = 1
+  roll f = null
+  if up {
+    f = pack() => v
+  } else {
+    v = 2
+    f = pack() => v
+  }
+  v = v + 10
+  snuff f()
+}
+exhale branch(true), branch(false)
+
+# A pull made anew each time its block runs keeps that time's names.
+roll kept = []
+for i in 0..3 {
+  stick label = "turn "
+  roll count = i
+  pull tell() {
+    count += 1
+    snuff "${label}${i} ${count}"
+  }
+  tell()
+  kept.push(tell)
+}
+exhale kept.map(pack(f) => f())
+
+# A function is itself, however it was reached.
+pull same() {
+  snuff 1
+}
+stick again = same
+exhale again == same, [same].contains(again)
+
+# A capture of a loop's condition, and one after a loop wrote it.
+roll left = 3
+roll seen = []
+while left > 0 {
+  left -= 1
+  if left == 1 { seen.push(pack() => left) }
+}
+seen.push(pack() => left)
+exhale seen.map(pack(f) => f())
+roll sum = 0
+for i in 1..4 {
+  sum += i
+}
+stick total = pack() => sum
+exhale total()
+# Code that never runs: a pull there waits for a name nothing declares.
+pull early() {
+  snuff "out"
+  stick k = 1
+  pull g(n) {
+    if n > k { snuff n }
+    snuff g(n + 1)
+  }
+}
+exhale early()

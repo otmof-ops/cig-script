@@ -49,8 +49,11 @@
 //!   `steps k-1, 0`, where `break` lands, folded into the next
 //!   statement's mark when that follows at once. The iteration's tick is
 //!   the body's own first mark, after the condition's test;
-//! - a captured slot's register carries a cell, fresh each time its
-//!   block runs, in a register nothing else uses;
+//! - a captured slot that something can write after a closure took it
+//!   ([`crate::lower::cir::shared`]) has a register that carries a cell,
+//!   fresh each time its block runs, in a register nothing else uses. Any
+//!   other captured slot has a register like any slot's, and `closure`
+//!   copies it;
 //! - a `try` is `try.enter`, the body (the handler's range), the catch
 //!   and the finally, each ending with `try.leave 0`; `break`, `continue`
 //!   and `snuff` leave each `try` they cross first (`try.leave 1` for one
@@ -197,6 +200,7 @@ pub fn lower_indexed(m: &ir::Module) -> Result<(bc::Module, Vec<FuncId>), Error>
         m,
         catalogue: &catalogue,
         pull_slot,
+        shared: crate::lower::cir::shared::shared(m),
     };
     let main = m
         .funcs
@@ -305,6 +309,9 @@ struct Cx<'m> {
     m: &'m ir::Module,
     catalogue: &'m HashMap<&'static str, u32>,
     pull_slot: HashMap<FuncId, VarId>,
+    /// By `VarId`: the slot is captured and needs a cell
+    /// ([`crate::lower::cir::shared`]).
+    shared: Vec<bool>,
 }
 
 impl<'m> Cx<'m> {
@@ -661,7 +668,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
             let r = self.alloc();
             self.var_reg.insert(*p, r);
         }
-        // Then the captured slots, before any code: a register with a cell
+        // Then the slots with a cell, before any code: a register with one
         // sits below every call's window, so no callee's frame lies over it
         // (`alloc_top`), wherever in a loop its slot is first declared. A
         // `for` item is its loop window's (`for_each`).
@@ -673,7 +680,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
         });
         for v in 0..self.cx.m.vars.len() {
             let v = VarId(v as u32);
-            if self.captured(v) && !self.var_reg.contains_key(&v) && !items.contains(&v) {
+            if self.celled(v) && !self.var_reg.contains_key(&v) && !items.contains(&v) {
                 let r = self.fresh(1);
                 self.var_reg.insert(v, r);
             }
@@ -691,9 +698,9 @@ impl<'c, 'm> FnLower<'c, 'm> {
         self.prepass();
         self.plan();
         self.liveness();
-        // A captured parameter is a cell from the call's start.
+        // A shared parameter is a cell from the call's start.
         for p in &f.params {
-            if self.captured(*p) {
+            if self.celled(*p) {
                 let r = self.var_reg[p];
                 self.abc(Op::CELLNEW, r, 0, 0)?;
             }
@@ -750,24 +757,49 @@ impl<'c, 'm> FnLower<'c, 'm> {
     }
 
     /// The top level's only normal end (it has no `snuff`): a map of every
-    /// name a statement of its block declares, in the order they are
-    /// declared, each with its value now (a captured one read through its
-    /// cell, as every read of its register is), so a run can declare them
-    /// in the interpreter's globals for `--light`. With no such name it
-    /// returns null.
+    /// name a statement of its block declares, in the order the
+    /// tree-walker declares them (the pulls, then the rest), each with its
+    /// value now (one with a cell read through it, as every read of its
+    /// register is), so a run can declare them in the interpreter's
+    /// globals for `--light`. With no such name it returns null.
     fn top_level_end(&mut self) -> Result<(), Error> {
-        let mut names: Vec<(&'m str, u32)> = Vec::new();
+        let mut slots: Vec<VarId> = Vec::new();
         if self.f.kind == ir::FuncKind::Main {
             for i in &self.f.body.instrs {
                 if let Kind::Decl(v, _) | Kind::MakeChain { name: v, .. } = &i.kind {
-                    let name = self
-                        .var_info(*v)
-                        .map(|x| x.name.as_str())
-                        .ok_or_else(|| Error::Internal(format!("no slot {}", v.0)))?;
-                    let r = self.var(*v)?;
-                    names.push((name, r));
+                    slots.push(*v);
                 }
             }
+            // The pulls first, as the script writes them, wherever among
+            // the statements each is made: the tree-walker declares them
+            // at the top level's start. A slot is numbered where its name
+            // is met, so among the pulls the numbers are that order. (A
+            // function literal bound to a name has a slot in the same map,
+            // and is declared where its statement stands.)
+            let pull = |f: &FuncId| {
+                let f = self.cx.m.funcs.get(f.0 as usize);
+                f.is_some_and(|f| f.kind == ir::FuncKind::Pull)
+            };
+            let pulls: HashSet<VarId> = self
+                .cx
+                .pull_slot
+                .iter()
+                .filter(|(f, _)| pull(f))
+                .map(|(_, v)| *v)
+                .collect();
+            slots.sort_by_key(|v| match pulls.contains(v) {
+                true => (0, v.0),
+                false => (1, 0),
+            });
+        }
+        let mut names: Vec<(&'m str, u32)> = Vec::new();
+        for v in slots {
+            let name = self
+                .var_info(v)
+                .map(|x| x.name.as_str())
+                .ok_or_else(|| Error::Internal(format!("no slot {}", v.0)))?;
+            let r = self.var(v)?;
+            names.push((name, r));
         }
         let r = self.alloc();
         if names.is_empty() {
@@ -867,11 +899,17 @@ impl<'c, 'm> FnLower<'c, 'm> {
         self.cx.m.vars.get(v.0 as usize)
     }
 
-    /// A slot this function owns and some other function reads or writes:
-    /// its register carries a cell.
-    fn captured(&self, v: VarId) -> bool {
-        self.var_info(v)
-            .is_some_and(|x| x.captured && x.owner == self.f.id)
+    /// A slot this function owns whose register carries a cell: some
+    /// closure holds it, and something can write it after the closure
+    /// took it. A slot closures only copy is a register like any other.
+    fn celled(&self, v: VarId) -> bool {
+        self.shared(v) && self.var_info(v).is_some_and(|x| x.owner == self.f.id)
+    }
+
+    /// Whether the slot, whichever function owns it, is one a write can
+    /// change behind the back of whoever read it.
+    fn shared(&self, v: VarId) -> bool {
+        self.cx.shared.get(v.0 as usize).copied().unwrap_or(false)
     }
 
     /// The register of a slot this function owns.
@@ -899,10 +937,10 @@ impl<'c, 'm> FnLower<'c, 'm> {
         if let Some(r) = self.var_reg.get(&v) {
             return Ok(Slot::Reg(*r));
         }
-        // A captured slot's register carries a cell until the frame ends:
+        // A shared slot's register carries a cell until the frame ends:
         // a register no other value has used or will use, or a write to
         // that value would land in the cell the closures read.
-        let r = if self.captured(v) {
+        let r = if self.celled(v) {
             self.fresh(1)
         } else {
             self.alloc()
@@ -1073,8 +1111,8 @@ impl<'c, 'm> FnLower<'c, 'm> {
     ///   made, so it exists before the argument is evaluated, and none of
     ///   its registers is free until the call, so nothing between the
     ///   argument's making and the call writes them (no other value, no
-    ///   other call's window; a slot's register is never in a window, a
-    ///   captured one's least of all). The callee or receiver goes into
+    ///   other call's window; a slot's register is never in a window, one
+    ///   with a cell least of all). The callee or receiver goes into
     ///   the window's first register at the call, as before; a value read
     ///   with no copy (a slot's own register) is moved, as before. A window
     ///   register is a scratch register no one reads but the call, so one
@@ -1126,7 +1164,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
         let ty = |v: ValueId| f.vals.get(v.0 as usize).map_or(Ty::Dynamic, |x| x.ty);
         let own = |v: VarId| {
             self.var_info(v)
-                .is_some_and(|x| x.owner == f.id && !x.captured)
+                .is_some_and(|x| x.owner == f.id && !self.shared(v))
         };
 
         // Comparisons and `not`s read only by the branch right after them.
@@ -1368,9 +1406,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
         // so the value can be made in a register held for another.
         let makes = |def: &Instr, a: ValueId| match &def.kind {
             Kind::Const(_) => !unloaded.contains(&a),
-            Kind::Load(var) => {
-                !alias.contains(&a) && !self.var_info(*var).is_some_and(|x| x.captured)
-            }
+            Kind::Load(var) => !alias.contains(&a) && !self.shared(*var),
             Kind::Unary(..) => !fused.contains_key(&a),
             Kind::Binary(op, ..) => {
                 !matches!(op, BinOp::Range | BinOp::And | BinOp::Or | BinOp::Coalesce)
@@ -1910,13 +1946,13 @@ impl<'c, 'm> FnLower<'c, 'm> {
     // ----- lowering -----------------------------------------------------------------
 
     fn block(&mut self, b: &'m Block) -> Result<(), Error> {
-        // A captured slot declared here gets a fresh cell each time the
+        // A shared slot declared here gets a fresh cell each time the
         // block runs (each turn of a loop), before anything, a hoisted
         // pull included, can capture it.
         let mut fresh = HashSet::new();
         for i in &b.instrs {
             if let Kind::Decl(v, _) | Kind::MakeChain { name: v, .. } = &i.kind {
-                if self.captured(*v) && fresh.insert(*v) {
+                if self.celled(*v) && fresh.insert(*v) {
                     self.span = i.span;
                     // The new cell first: a null written to the
                     // register before it would land in the last turn's
@@ -2782,7 +2818,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
         let state = match b.state {
             Some(s) => {
                 let r = self.var(s)?;
-                if self.captured(s) {
+                if self.celled(s) {
                     self.abc(Op::CELLNEW, r, 0, 0)?;
                 }
                 self.abc(Op::NEWMAP, r, 0, 0)?;
@@ -3101,7 +3137,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
     }
 
     /// `for x in v`: over `a..b` with `forprep`/`forloop`, anything else
-    /// with `iterprep`/`iternext`. The item is `R(A+3)`; a captured one
+    /// with `iterprep`/`iternext`. The item is `R(A+3)`; a shared one
     /// takes a fresh cell at the top of each turn. The body's first
     /// instruction is its `step.iter`, after the exit test, so every turn
     /// is charged.
@@ -3114,10 +3150,10 @@ impl<'c, 'm> FnLower<'c, 'm> {
     ) -> Result<(), Error> {
         let outer = self.nest();
         let (cont, exit) = (self.label(), self.label());
-        let captured = self.captured(var);
-        // A captured item's window is the item's alone, as a captured
-        // slot's register is.
-        let a = if captured {
+        let celled = self.celled(var);
+        // The window of an item with a cell is the item's alone, as a
+        // shared slot's register is.
+        let a = if celled {
             self.fresh(4)
         } else {
             self.alloc_window(4)
@@ -3141,7 +3177,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 exit,
                 open: self.open.len(),
             });
-            if captured {
+            if celled {
                 self.abc(Op::CELLNEW, a + 3, 0, 0)?;
             }
             self.block(body)?;
@@ -3164,7 +3200,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 exit,
                 open: self.open.len(),
             });
-            if captured {
+            if celled {
                 self.abc(Op::CELLNEW, a + 3, 0, 0)?;
             }
             self.block(body)?;
@@ -3176,7 +3212,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
         self.place(exit);
         self.span = i.span;
         self.steps(outer, 0)?;
-        if !captured {
+        if !celled {
             self.var_reg.remove(&var);
             for k in 0..4 {
                 self.free(a + k);
@@ -3214,7 +3250,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
     /// `try.leave 0` (and a jump past the finally); the finally, ending
     /// with `try.leave 0`. The catch and the finally lie outside the range.
     /// The binding's register is the catch slot's, taken before the body;
-    /// a captured binding takes its cell at the catch's first pc.
+    /// a shared binding takes its cell at the catch's first pc.
     fn try_stmt(
         &mut self,
         i: &'m Instr,
@@ -3257,7 +3293,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
         let mut handler_pc = None;
         if let Some((_, cb)) = catch {
             handler_pc = Some(self.code.len() as u32);
-            if binding.is_some_and(|v| self.captured(v)) {
+            if binding.is_some_and(|v| self.celled(v)) {
                 self.span = i.span;
                 self.abc(Op::CELLNEW, catch_reg, 0, 0)?;
             }

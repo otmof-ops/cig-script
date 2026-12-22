@@ -4,6 +4,7 @@
 
 use cigscript::lower::cir::ir::{Class, Const, Kind, VarId};
 use cigscript::lower::cir::pass::{self, broken, run_passes, Pass};
+use cigscript::lower::cir::shared::shared;
 use cigscript::lower::cir::verify::{errors, verify, Severity};
 use cigscript::lower::cir::{lower_source, print, LowerError};
 
@@ -132,6 +133,202 @@ fn closures_capture_and_effects_in_lambdas_are_theirs() {
     // The lambda's effect is legal only when it runs in a burn: the lambda
     // requires one.
     assert!(text.contains("lambda requires_burn"), "{text}");
+}
+
+/// The slots of `src` that need a cell, by name, in the order they are
+/// numbered: of its captured ones, those that are shared.
+fn cells_of(src: &str) -> Vec<String> {
+    let m = lower_source(src, "c.cig").unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    m.vars
+        .iter()
+        .zip(shared(&m))
+        .filter(|(v, shared)| {
+            assert!(v.captured || !shared, "{src}: {} is not captured", v.name);
+            *shared
+        })
+        .map(|(v, _)| v.name.clone())
+        .collect()
+}
+
+#[test]
+fn a_captured_slot_is_shared_where_a_write_can_follow_the_capture() {
+    // A closure that has its slot's last value has a copy of it: the
+    // names each script's cells are for, and why.
+    for (src, want, why) in [
+        (
+            "roll x = 1\nstick f = pack() => x\nexhale f()\n",
+            &[] as &[&str],
+            "never written again",
+        ),
+        (
+            "roll x = 1\nx = 2\nstick f = pack() => x\nexhale f()\n",
+            &[],
+            "written before it is captured",
+        ),
+        (
+            "roll x = 1\nstick f = pack() => x\nx = 2\nexhale f()\n",
+            &["x"],
+            "written after it is captured",
+        ),
+        (
+            "roll x = 1\nstick f = pack() => x\nif f() > 1 {\n  x += 1\n}\n",
+            &["x"],
+            "written after it, on a branch",
+        ),
+        (
+            "roll x = 1\nstick f = pack() {\n  x = 2\n}\nf()\n",
+            &["x"],
+            "written by the closure",
+        ),
+        (
+            "roll x = 1\nstick f = pack() {\n  snuff pack() {\n    x = 2\n  }\n}\nf()()\n",
+            &["x"],
+            "written by a closure in the closure",
+        ),
+        (
+            "roll x = 0\nroll fs = []\nfor i in 0..3 {\n  x = i\n  fs.push(pack() => x)\n}\n",
+            &["x"],
+            "the next turn's write follows this turn's capture",
+        ),
+        (
+            "roll x = 0\nroll fs = []\nfor i in 0..3 {\n  if i == 1 {\n    fs.push(pack() => x)\n  } else {\n    x = i\n  }\n}\n",
+            &["x"],
+            "so it does where the two are on branches of one loop",
+        ),
+        (
+            "roll fs = []\nfor i in 0..3 {\n  roll x = i\n  x += 1\n  fs.push(pack() => x + i)\n}\n",
+            &[],
+            "each turn has a slot of its own, and an item",
+        ),
+        (
+            "roll fs = []\nfor i in 0..3 {\n  roll x = i\n  fs.push(pack() => x)\n  x += 1\n}\n",
+            &["x"],
+            "written after it in the slot's own turn",
+        ),
+        (
+            "roll fs = []\nfor i in 0..3 {\n  roll x = i\n  while x < 5 {\n    x += 2\n    fs.push(pack() => x)\n  }\n}\n",
+            &["x"],
+            "a loop inside the slot's turn holds both",
+        ),
+        (
+            "roll x = 0\nroll fs = []\nfor i in 0..3 {\n  x = i\n  fs.push(pack() => x)\n  for k in 0..2 {\n    fs.push(pack() => x + k)\n  }\n}\n",
+            &["x"],
+            "the write shares a loop with the first capture and with a later one",
+        ),
+        (
+            "pull adder(n) {\n  snuff pack(x) => x + n\n}\nexhale adder(1)(2)\n",
+            &[],
+            "a parameter",
+        ),
+        (
+            "pull next(n) {\n  snuff pack() {\n    n += 1\n    snuff n\n  }\n}\nexhale next(1)()\n",
+            &["n"],
+            "a parameter the closure counts with",
+        ),
+        (
+            "try {\n  cough \"no\"\n} ashtray e {\n  stick f = pack() => e\n  exhale f()\n}\n",
+            &[],
+            "what a catch binds",
+        ),
+        (
+            "stick k = 3\npull f(a) {\n  snuff a + k\n}\nexhale f(1)\n",
+            &[],
+            "a pull made where the name it reads has its value",
+        ),
+        (
+            "pull a(n) {\n  snuff b(n) + 1\n}\npull b(n) {\n  snuff n\n}\nexhale a(1)\n",
+            &[],
+            "a pull made after the one it names",
+        ),
+        (
+            "pull f(n) {\n  if n == 0 {\n    snuff 0\n  }\n  snuff f(n - 1)\n}\nexhale f(3)\n",
+            &["f"],
+            "a pull that names itself is captured before it is made",
+        ),
+        (
+            "pull a(n) {\n  if n == 0 {\n    snuff 0\n  }\n  snuff b(n - 1)\n}\npull b(n) {\n  snuff a(n)\n}\npull c() {\n  snuff a(3)\n}\nexhale c()\n",
+            &["a"],
+            "of a ring one is captured before it is made: `b` is made first",
+        ),
+    ] {
+        assert_eq!(cells_of(src), want, "{why}: {src}");
+    }
+}
+
+#[test]
+fn a_pull_that_waits_for_what_never_runs_is_made_all_the_same() {
+    // Nothing after a `snuff` is lowered, the declaration a pull reads
+    // among it; the pull's body is, and a body that calls it (its own
+    // here). It is made at the head, before what does run.
+    for src in [
+        "pull f() {\n  snuff 0\n  stick k = 1\n  pull g(n) {\n    if n > k {\n      snuff n\n    }\n    snuff g(n + 1)\n  }\n}\nexhale f()\n",
+        "pull f(c) {\n  roll x = 1\n  pull live() {\n    snuff x\n  }\n  exhale live()\n  cough \"out\"\n  stick k = 1\n  pull a(n) {\n    snuff b(n) + k\n  }\n  pull b(n) {\n    snuff a(n) + x\n  }\n}\n",
+        "for i in 0..3 {\n  if i == 1 {\n    break\n    stick k = i\n    pull late() {\n      snuff k\n    }\n    exhale late()\n  }\n}\n",
+    ] {
+        let mut m = lower_source(src, "d.cig").unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        let found = run_passes(&mut m, &pass::default_passes())
+            .unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        assert!(errors(&found).is_empty(), "{src}: {found:#?}");
+        let mut makes = vec![0; m.funcs.len()];
+        for f in &m.funcs {
+            let mut blocks = vec![&f.body];
+            while let Some(b) = blocks.pop() {
+                for i in &b.instrs {
+                    if let Kind::Closure(g) = i.kind {
+                        makes[g.0 as usize] += 1;
+                    }
+                    blocks.extend(i.kind.blocks());
+                }
+            }
+        }
+        assert!(makes[1..].iter().all(|n| *n == 1), "{src}: {makes:?}");
+    }
+}
+
+#[test]
+fn a_pull_is_made_after_what_it_names() {
+    // The closures of a block, each with the statement it is made after,
+    // read off the block: the names its `decl`s give a value, in order.
+    let made = |src: &str| -> Vec<String> {
+        let m = lower_source(src, "c.cig").unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        let main = m.funcs.first().expect("the top level");
+        main.body
+            .instrs
+            .iter()
+            .filter_map(|i| match &i.kind {
+                Kind::Decl(v, _) => m.vars.get(v.0 as usize).map(|v| v.name.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let same = |src: &str, want: &[&str]| assert_eq!(made(src), want, "{src}");
+    // As written, where nothing says otherwise: at the block's head.
+    same(
+        "roll x = 1\npull a() {\n  snuff 1\n}\npull b() {\n  snuff 2\n}\nexhale a() + b() + x\n",
+        &["a", "b", "x"],
+    );
+    // After the last declaration it reads, whichever pull reads it.
+    same(
+        "roll x = 1\nroll y = 2\npull a() {\n  snuff b() + x\n}\npull b() {\n  snuff y\n}\nroll z = 3\nexhale a() + z\n",
+        &["x", "y", "b", "a", "z"],
+    );
+    // After the pulls it names, through any number of them.
+    same(
+        "pull a() {\n  snuff b()\n}\npull b() {\n  snuff c()\n}\npull c() {\n  snuff 1\n}\nexhale a()\n",
+        &["c", "b", "a"],
+    );
+    // A ring is made as it is met, and what names it after it.
+    same(
+        "pull top() {\n  snuff a(2)\n}\npull a(n) {\n  if n < 1 {\n    snuff 0\n  }\n  snuff b(n - 1)\n}\npull b(n) {\n  snuff a(n)\n}\nexhale top()\n",
+        &["b", "a", "top"],
+    );
+    // A ring that reads a declaration waits for it as one.
+    same(
+        "pull a(n) {\n  if n < k {\n    snuff 0\n  }\n  snuff b(n - 1)\n}\npull b(n) {\n  snuff a(n)\n}\nstick other = 1\nexhale other\n"
+            .replacen("pull a", "stick k = 1\npull a", 1)
+            .as_str(),
+        &["k", "b", "a", "other"],
+    );
 }
 
 #[test]

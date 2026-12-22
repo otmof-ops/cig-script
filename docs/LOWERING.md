@@ -155,7 +155,7 @@ arguments, independent of what the inference said.
 runs the format crate's verifier on every module it makes (a module
 that does not verify is the compiler's bug). A slot is a register for
 the whole function; a value has a register from its definition to its
-last use. A read of a slot no closure captures is the slot's register
+last use. A read of a slot with no cell is the slot's register
 itself, with no copy, when nothing writes the slot before the read's
 last reader, and a value stored into such a slot right after it is made
 is made in that slot's register (`add R1, R1, R8`), also when other
@@ -185,7 +185,7 @@ A `call`'s window is taken above every register in
 use, because the callee's frame starts at the window's second register
 and runs over everything above it (`docs/BYTECODE.md`, what
 a call leaves undefined; its verifier refuses a read of such a register
-before a write): a captured slot's register is given at the function's
+before a write): a shared slot's register is given at the function's
 start, below every window, and a window taken early for an argument is
 moved to the top, its arguments with it, when a value made since sits
 above it and outlives the call. `callb`, `callm` and `burn.op` make no
@@ -199,10 +199,17 @@ offset is a comparison and a `test`. A step mark is one `steps`
 instruction, a loop sets its nesting before its condition and back
 after it (folded into the next statement's mark when that follows at
 once), and the line table keeps the IR's span for every instruction.
-A slot a closure captures lives in a cell: a fresh one each time its
-block runs (each turn of a loop), so a closure made in a turn keeps
-that turn's value, and a pull calls itself or a sibling through the
-cell its closure was declared into. `for` over `a..b` counts with
+A slot a closure captures is copied into the closure when nothing can
+write it after the closure is made: what it holds then is what the
+closure would find there whenever it ran. A slot something can write
+later is shared, and lives in a cell: a fresh one each time its block
+runs (each turn of a loop), so a closure made in a turn keeps that
+turn's variable. `src/lower/cir/shared.rs` reads which is which off the
+IR: a slot is shared when a write of it stands after a closure that
+captured it, or a loop inside the slot's scope holds both, or another
+function writes it. Its declaration is a write, so a pull that names
+itself, and one of any ring of pulls that name each other, is shared:
+its closure is made before it is declared. `for` over `a..b` counts with
 `forprep`/`forloop`, and over a list, a map or a string walks the
 interpreter's snapshot with `iterprep`/`iternext`; the item is fresh
 each turn. An index read is one `getindex` and a plain indexed store
@@ -284,6 +291,12 @@ declared yet only where the function cannot run before the declaration:
   before its own declaration is done);
 - any other function made before a declaration it would capture is
   declined.
+
+So nothing names a pull before the last declaration it reads, and the
+lowering makes the pull's closure right after that declaration instead of
+at the block's head: what it captures has its value by then, and is
+copied. Pulls that name each other are made in an order that lets each
+capture the ones it names already made, wherever they are not a ring.
 
 Naming a pull is enough: the lowering does not follow a value to where it
 is called. What is declined is not an error. `cig run --engine vm` runs

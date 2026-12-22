@@ -304,7 +304,10 @@ struct Head {
 struct Proto {
     /// No register of a frame of it ever carries a cell: it has no
     /// `cellnew`, the only instruction that gives a register one. Its
-    /// registers are read and written without looking at `cells`.
+    /// registers are read and written without looking at `cells`. In a
+    /// function that has one, the registers that can carry a cell are
+    /// the `cellnew`s' own, and every instruction that names none of them
+    /// may still be run so ([`Word::paired`]).
     plain: bool,
     /// What the program's native code has for this function: an entry,
     /// a body, both or neither, and both while the program has native
@@ -1786,7 +1789,7 @@ fn build(
             label,
         });
     }
-    let mut plain = true;
+    let mut celled = Vec::new();
     for d in code.iter().flatten() {
         match d.op {
             Op::CALLB if d.b_u as usize >= known.builtins => {
@@ -1816,12 +1819,12 @@ fn build(
                     *slot = Some(callee);
                 }
             }
-            Op::CELLNEW => plain = false,
+            Op::CELLNEW => celled.push(d.a),
             _ => {}
         }
     }
     Ok(Proto {
-        plain,
+        plain: celled.is_empty(),
         native: std::cell::Cell::new(Has::NEITHER),
         hints: (0..f.instrs.len())
             .map(|_| std::cell::Cell::new(0))
@@ -1834,7 +1837,7 @@ fn build(
         arity: f.arity as usize,
         spans: Spans::new(&f.span_base, &f.lines, f.instrs.len()),
         words: Word::table(&code),
-        paired: Word::paired(&code),
+        paired: Word::paired(&code, &celled),
         code,
         consts: f.constants.iter().map(constant).collect(),
         children,
@@ -3259,6 +3262,19 @@ impl<T: Tier> Machine<'_, T> {
                         }
                     }
                 }
+            } else if body.is_none() && !proto.paired_lines().stop(pc) {
+                // Some register of the frame carries a cell. The loop runs
+                // here too, and stops at each instruction that names such
+                // a register ([`Word::LEFT`]): the general path, below,
+                // reads and writes the cell. Its calls and returns are the
+                // general path's as well.
+                #[cfg(test)]
+                let fast = !CELLS_GENERAL.with(std::cell::Cell::get);
+                #[cfg(not(test))]
+                let fast = true;
+                if fast {
+                    pc = self.run_fast(proto, pc, base)?;
+                }
             }
             #[cfg(test)]
             if floor == 0 && feedback::asks_in_tests(self.interp, proto) {
@@ -4040,10 +4056,7 @@ impl<T: Tier> Machine<'_, T> {
                 let hit = match &obj {
                     Value::Map(map) => {
                         let map = map.borrow();
-                        proto
-                            .hints
-                            .get(d.pc as usize)
-                            .and_then(|h| field_index(&map, &name, h))
+                        field_at(proto, d.pc as usize, &map, &name)
                             .and_then(|i| map.get_index(i))
                             .map(|(_, v)| v.clone())
                     }
@@ -4059,11 +4072,25 @@ impl<T: Tier> Machine<'_, T> {
                 let obj = self.get(base, d.a, span)?;
                 let name = name(proto, d.b_u, span)?;
                 let v = self.get(base, d.c, span)?;
-                let hint = proto
-                    .hints
-                    .get(d.pc as usize)
-                    .ok_or_else(|| broken("a pc past the function", span))?;
-                set_field(&obj, &name, v, hint, span)?;
+                let at = d.pc as usize;
+                let has = match &obj {
+                    Value::Map(map) => field_at(proto, at, &map.borrow(), &name),
+                    _ => None,
+                };
+                match (&obj, has) {
+                    (Value::Map(map), Some(i)) => {
+                        if let Some((_, slot)) = map.borrow_mut().get_index_mut(i) {
+                            *slot = v;
+                        }
+                    }
+                    _ => {
+                        let hint = proto
+                            .hints
+                            .get(at)
+                            .ok_or_else(|| broken("a pc past the function", span))?;
+                        set_field(&obj, &name, v, hint, span)?;
+                    }
+                }
             }
             // A trailing `nop` gives the index its position, a second one
             // the object's (`setindex`): `index` and `set_index` raise a
@@ -5383,6 +5410,10 @@ thread_local! {
     /// Every call and return is left to the general path, as all were
     /// before the fast loop had its own.
     pub(crate) static QUICK_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A function whose registers carry cells is left to the general path
+    /// whole, as every one was before the fast loop stopped at the
+    /// instructions that name them ([`Word::LEFT`]).
+    pub(crate) static CELLS_GENERAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The callee as a compiled function of this program, when it is one.
@@ -5478,6 +5509,19 @@ impl Word {
         c: 0,
     };
 
+    /// An instruction the fast loop leaves to the general path whatever
+    /// its registers hold. The loop leaves every `call`, `ret` and
+    /// `tailcall` without looking at what they name, so a word with the
+    /// op of one of them stops it, two-word instructions included, at no
+    /// test of its own. [`Word::NONE`] would not do: the loop reads the
+    /// decoded instruction there and runs it.
+    const LEFT: Word = Word {
+        op: Op::TAILCALL,
+        a: 0,
+        b: 0,
+        c: 0,
+    };
+
     /// The word of a decoded instruction; none for a two-word one. A
     /// `nop` has no operand here whatever its word holds: in these
     /// words a `nop` with a count is the loop's own ([`Word::paired`]),
@@ -5527,7 +5571,14 @@ impl Word {
     /// the general path runs the first from its decoded form, alone,
     /// and stops where the tree-walker does. Two `steps` that count
     /// nothing between them stay two (a count of none is a `nop`).
-    fn paired(code: &[Option<DecodedInstr>]) -> Vec<Word> {
+    ///
+    /// `celled` is the registers the function gives a cell. The loop
+    /// reads and writes the stack alone, so an instruction that names
+    /// one of them is none of the loop's: its word is [`Word::LEFT`],
+    /// where the loop stops, and the general path runs it from its
+    /// decoded form. Every other instruction of the function never meets
+    /// a cell, and its word is the one it would have in any function.
+    fn paired(code: &[Option<DecodedInstr>], celled: &[u32]) -> Vec<Word> {
         let plain = Word::table(code);
         let mut words = plain.clone();
         for (pc, pair) in plain.windows(2).enumerate() {
@@ -5549,6 +5600,16 @@ impl Word {
                 };
             }
         }
+        if !celled.is_empty() {
+            for (word, d) in words.iter_mut().zip(code) {
+                let named = d
+                    .as_ref()
+                    .is_some_and(|d| cig_bytecode::names_register(d, |r| celled.contains(&r)));
+                if named {
+                    *word = Word::LEFT;
+                }
+            }
+        }
         words
     }
 }
@@ -5560,6 +5621,18 @@ impl Word {
 struct Lines<'a> {
     words: &'a [Word],
     code: &'a [Option<DecodedInstr>],
+}
+
+impl Lines<'_> {
+    /// Whether the loop would stop at `pc` with nothing run: what
+    /// switches frames, and [`Word::LEFT`].
+    #[inline(always)]
+    fn stop(self, pc: usize) -> bool {
+        matches!(
+            self.words.get(pc),
+            Some(w) if matches!(w.op, Op::CALL | Op::RET | Op::TAILCALL)
+        )
+    }
 }
 
 /// An instruction's operands as the fast path's arms read them, from
@@ -6599,6 +6672,20 @@ fn learn(map: &Entries, site: &std::cell::Cell<u64>, index: usize) {
     if let (true, Ok(i)) = (map.shape() != shape::NONE, u32::try_from(index)) {
         site.set(u64::from(map.shape()) << 32 | u64::from(i));
     }
+}
+
+/// Where `map` has the field the site at `at` names, as the fast path
+/// finds it: by the map's shape when it is the one the site last met, else
+/// by the name, and the site keeps the shape. A site of a function whose
+/// registers carry cells is read here at first, and by native code after,
+/// which looks at the site alone.
+fn field_at(proto: &Proto, at: usize, map: &Entries, name: &str) -> Option<usize> {
+    let site = proto.sites.get(at)?;
+    shaped(map, site).or_else(|| {
+        let i = field_index(map, name, proto.hints.get(at)?)?;
+        learn(map, site, i);
+        Some(i)
+    })
 }
 
 /// Whether the key an `insertmap` reads from its register is one the
