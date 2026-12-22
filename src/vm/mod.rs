@@ -93,7 +93,6 @@ use cig_bytecode::{
     Function as BcFunction, HandlerEntry, LineEntry, Op, Operand, ParseError, Reader, RegionLabel,
     SpanBase, UpvalDesc, UpvalKind, Verified, VerifyError, LIST_MOST, RESERVED_U32,
 };
-use indexmap::IndexMap;
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -1198,18 +1197,19 @@ impl $Host<'_, '_, '_> {
         };
         let map = map.try_borrow().ok()?;
         let site = proto.sites.get(at)?;
-        let i = match shaped(&map, site) {
-            Some(i) => i,
+        // A map of the site's shape is a row: its field by the place.
+        let found = match shaped(&map, site) {
+            Some(i) => map.field(i)?,
             None => {
                 let Value::Str(name) = proto.consts.get(usize::from(w.c))? else {
                     return None;
                 };
                 let i = field_index(&map, name, proto.hints.get(at)?)?;
                 learn(&map, site, i);
-                i
+                map.get_index(i)?.1
             }
         };
-        copy_into(slot, map.get_index(i)?.1);
+        copy_into(slot, found);
         Some(())
     }
 
@@ -1225,18 +1225,18 @@ impl $Host<'_, '_, '_> {
         let value = regs.get(usize::from(w.c))?;
         let mut map = map.try_borrow_mut().ok()?;
         let site = proto.sites.get(at)?;
-        let i = match shaped(&map, site) {
-            Some(i) => i,
+        let slot = match shaped(&map, site) {
+            Some(i) => map.field_mut(i)?,
             None => {
                 let Value::Str(name) = proto.consts.get(usize::from(w.b))? else {
                     return None;
                 };
                 let i = field_index(&map, name, proto.hints.get(at)?)?;
                 learn(&map, site, i);
-                i
+                map.get_index_mut(i)?.1
             }
         };
-        copy_into(map.get_index_mut(i)?.1, value);
+        copy_into(slot, value);
         Some(())
     }
 
@@ -4417,8 +4417,8 @@ impl<T: Tier> Machine<'_, T> {
                 )?;
             }
             Op::NEWMAP => {
-                let m = IndexMap::with_capacity(d.b_u as usize);
-                self.set(base, d.a, Value::map(m), span)?;
+                let m = Entries::with_capacity(d.b_u as usize);
+                self.set(base, d.a, Value::record(m), span)?;
             }
             Op::APPENDLIST => {
                 let Value::List(list) = self.get(base, d.a, span)? else {
@@ -6759,13 +6759,16 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
             let map = map.try_borrow().ok()?;
             let site = proto.sites.get(pc)?;
             let v = match shaped(&map, site) {
-                Some(i) => map.get_index(i)?.1.clone(),
+                // A map of the site's shape is a row.
+                Some(i) => map.field(i)?.clone(),
                 None => {
                     let Value::Str(name) = proto.consts.get(d.c() as usize)? else {
                         return None;
                     };
                     let i = field_index(&map, name, proto.hints.get(pc)?)?;
-                    learn(&map, site, i);
+                    // The site is found again here, so the read by
+                    // shape above keeps nothing at hand for this one.
+                    learn(&map, proto.sites.get(pc)?, i);
                     map.get_index(i)?.1.clone()
                 }
             };
@@ -6778,18 +6781,18 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
             let v = regs.reg(d.c())?.clone();
             let mut map = map.try_borrow_mut().ok()?;
             let site = proto.sites.get(pc)?;
-            let i = match shaped(&map, site) {
-                Some(i) => i,
+            let slot = match shaped(&map, site) {
+                Some(i) => map.field_mut(i)?,
                 None => {
                     let Value::Str(name) = proto.consts.get(d.b() as usize)? else {
                         return None;
                     };
                     let i = field_index(&map, name, proto.hints.get(pc)?)?;
                     learn(&map, site, i);
-                    i
+                    map.get_index_mut(i)?.1
                 }
             };
-            let old = std::mem::replace(map.get_index_mut(i)?.1, v);
+            let old = std::mem::replace(slot, v);
             drop(map);
             drop(old);
             return Some(next);
@@ -6945,7 +6948,7 @@ fn fast_call<R: FrameRegs + ?Sized>(
             Some(Ok(next))
         }
         Op::NEWMAP => {
-            let made = Value::map(IndexMap::with_capacity(d.b_u as usize));
+            let made = Value::record(Entries::with_capacity(d.b_u as usize));
             put_result(regs, d.a, made);
             Some(Ok(next))
         }
@@ -6998,11 +7001,9 @@ fn fast_call<R: FrameRegs + ?Sized>(
                 (Value::Map(map), Value::Str(key)) => {
                     let mut map = map.try_borrow_mut().ok()?;
                     // A key already there keeps its place (as `insert`
-                    // does) and needs no `String` made for it.
-                    match map.get_mut(key) {
-                        Some(slot) => Some(std::mem::replace(slot, v)),
-                        None => map.insert(key.to_string(), v),
-                    }
+                    // does), and a new one is the string the script
+                    // holds, shared.
+                    map.set(key, v)
                 }
                 // From the end of a list: the first tier has the rest.
                 (Value::List(list), Value::Int(i)) => {
@@ -7858,7 +7859,7 @@ fn insert_other(
     if after_two_words(proto, d) && wide_literal_key(proto, d, key) {
         map.add_field(key, v)
     } else {
-        map.insert(key.to_string(), v)
+        map.insert(Rc::clone(key), v)
     }
 }
 
@@ -7866,14 +7867,10 @@ fn insert_other(
 /// still `name`, else a lookup, which moves the cache (the tree-walker's
 /// field cache, the same rule).
 #[inline(always)]
-fn field_index(
-    map: &IndexMap<String, Value>,
-    name: &str,
-    hint: &std::cell::Cell<u32>,
-) -> Option<usize> {
+fn field_index(map: &Entries, name: &str, hint: &std::cell::Cell<u32>) -> Option<usize> {
     let guess = hint.get() as usize;
     if let Some((k, _)) = map.get_index(guess) {
-        if k == name {
+        if **k == *name {
             return Some(guess);
         }
     }

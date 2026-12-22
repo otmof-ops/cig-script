@@ -6,9 +6,11 @@
 use super::b;
 use crate::diagnostics::{runtime, type_error, Diagnostic};
 use crate::interp::Interp;
+use crate::shape::Entries;
 use crate::syntax::span::Span;
 use crate::value::{
-    expect_func, expect_int, expect_list, expect_map, expect_str, Builtin, Effect, Value,
+    expect_func, expect_int, expect_key, expect_list, expect_map, expect_str, Builtin, Effect,
+    Value,
 };
 use std::cmp::Ordering;
 use std::rc::Rc;
@@ -741,7 +743,9 @@ fn l_repeat(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 fn l_counts(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let list = expect_list(a, 0, "counts", s)?;
     let items = list.borrow();
-    let mut out = indexmap::IndexMap::<String, Value>::new();
+    // A map made of data: it has no shape, and a key that is a string
+    // of the list is that string, shared.
+    let mut out = Entries::unshaped(0);
     for item in items.iter() {
         let key = crate::interp::map_key(item.clone(), s)?;
         match out.get_mut(&key) {
@@ -752,7 +756,11 @@ fn l_counts(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
             }
         }
     }
-    Ok(Value::map(out))
+    if out.is_empty() {
+        // Of an empty list: the new map a script's `{}` is.
+        out.clear();
+    }
+    Ok(Value::record(out))
 }
 /// How many elements equal `x`, by cig's own equality (ints and floats
 /// compare numerically, as `list.contains` does).
@@ -807,7 +815,7 @@ fn m_keys(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         expect_map(a, 0, "keys", s)?
             .borrow()
             .keys()
-            .map(Value::str)
+            .map(|k| Value::Str(Rc::clone(k)))
             .collect(),
     ))
 }
@@ -825,7 +833,7 @@ fn m_entries(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> 
         expect_map(a, 0, "entries", s)?
             .borrow()
             .iter()
-            .map(|(k, v)| Value::list(vec![Value::str(k), v.clone()]))
+            .map(|(k, v)| Value::list(vec![Value::Str(Rc::clone(k)), v.clone()]))
             .collect(),
     ))
 }
@@ -843,8 +851,8 @@ fn m_get(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 }
 fn m_set(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let m = expect_map(a, 0, "set", s)?;
-    let k = expect_str(a, 1, "set", s)?;
-    m.borrow_mut().insert(k.to_string(), a[2].clone());
+    let k = expect_key(a, 1, "set", s)?;
+    m.borrow_mut().set(k, a[2].clone());
     Ok(a[0].clone())
 }
 fn m_remove(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
@@ -872,7 +880,7 @@ fn m_copy(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 /// gives elsewhere.
 fn m_inc(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let map = expect_map(a, 0, "inc", s)?;
-    let key = expect_str(a, 1, "inc", s)?;
+    let key = expect_key(a, 1, "inc", s)?;
     // By default, 1. `by` may be an int or a float.
     enum By {
         Int(i64),
@@ -897,7 +905,7 @@ fn m_inc(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let mut inner = map.borrow_mut();
     let idx = match inner.get_index_of(key) {
         Some(idx) => idx,
-        None => inner.insert_full(key.to_string(), Value::Int(0)).0,
+        None => inner.insert_full(Rc::clone(key), Value::Int(0)).0,
     };
     let (_, slot) = inner.get_index_mut(idx).expect("just-inserted entry");
     let new = match (&slot, &by) {

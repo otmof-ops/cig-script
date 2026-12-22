@@ -12,9 +12,9 @@
 
 use crate::diagnostics::{runtime, type_error, Diagnostic, Kind};
 use crate::interp::Interp;
+use crate::shape::Entries;
 use crate::syntax::span::Span;
 use crate::value::{expect_int, opt_map, Chain, ChainStep, Value};
-use indexmap::IndexMap;
 use std::io::Write;
 use std::rc::Rc;
 use std::time::Instant;
@@ -44,7 +44,7 @@ impl Options {
         };
         if let Some(m) = opt_map(args, 1, "light", span)? {
             for (k, v) in m.borrow().iter() {
-                match (k.as_str(), v) {
+                match (&**k, v) {
                     ("continue_on_error", v) => o.continue_on_error = v.truthy(),
                     ("quiet", v) => o.quiet = v.truthy(),
                     ("retries", Value::Int(n)) => o.retries = (*n).clamp(0, 100),
@@ -340,13 +340,13 @@ fn run_chain_inner(
                 reports.push(report.clone());
                 failed.push(report);
                 if !opts.continue_on_error {
-                    let mut payload = IndexMap::new();
-                    payload.insert("chain".to_string(), Value::str(&chain.name));
-                    payload.insert("step".to_string(), Value::str(&step.label));
-                    payload.insert("index".to_string(), Value::Int(index as i64));
-                    payload.insert("cause".to_string(), crate::interp::error_value(&e, cause));
-                    payload.insert("steps".to_string(), Value::list(reports));
-                    i.cough_payload = Some(Value::map(payload));
+                    let mut payload = Entries::unshaped(5);
+                    payload.insert("chain".into(), Value::str(&chain.name));
+                    payload.insert("step".into(), Value::str(&step.label));
+                    payload.insert("index".into(), Value::Int(index as i64));
+                    payload.insert("cause".into(), crate::interp::error_value(&e, cause));
+                    payload.insert("steps".into(), Value::list(reports));
+                    i.cough_payload = Some(Value::record(payload));
                     // A chain that lights itself is a structural fault, not a
                     // step failure: it surfaces as itself through every level.
                     if e.code == "E604" {
@@ -390,14 +390,14 @@ fn run_chain_inner(
             total
         );
     }
-    let mut m = IndexMap::new();
-    m.insert("chain".to_string(), Value::str(&chain.name));
-    m.insert("ok".to_string(), Value::Bool(failed.is_empty()));
-    m.insert("ms".to_string(), Value::Int(ms));
-    m.insert("steps".to_string(), Value::list(reports));
-    m.insert("failed".to_string(), Value::list(failed));
-    m.insert("result".to_string(), prev);
-    Ok(Value::map(m))
+    let mut m = Entries::unshaped(6);
+    m.insert("chain".into(), Value::str(&chain.name));
+    m.insert("ok".into(), Value::Bool(failed.is_empty()));
+    m.insert("ms".into(), Value::Int(ms));
+    m.insert("steps".into(), Value::list(reports));
+    m.insert("failed".into(), Value::list(failed));
+    m.insert("result".into(), prev);
+    Ok(Value::record(m))
 }
 
 fn step_report(
@@ -409,27 +409,24 @@ fn step_report(
     error: Option<&Diagnostic>,
     retries: i64,
 ) -> Value {
-    let mut m = IndexMap::new();
-    m.insert("name".to_string(), Value::str(label));
-    m.insert("index".to_string(), Value::Int(index as i64));
-    m.insert("ok".to_string(), Value::Bool(ok));
-    m.insert("ms".to_string(), Value::Int(ms));
-    m.insert("retries".to_string(), Value::Int(retries));
-    m.insert("result".to_string(), result.unwrap_or(Value::Null));
-    m.insert(
-        "error".to_string(),
-        error.map(error_map).unwrap_or(Value::Null),
-    );
-    Value::map(m)
+    let mut m = Entries::unshaped(7);
+    m.insert("name".into(), Value::str(label));
+    m.insert("index".into(), Value::Int(index as i64));
+    m.insert("ok".into(), Value::Bool(ok));
+    m.insert("ms".into(), Value::Int(ms));
+    m.insert("retries".into(), Value::Int(retries));
+    m.insert("result".into(), result.unwrap_or(Value::Null));
+    m.insert("error".into(), error.map(error_map).unwrap_or(Value::Null));
+    Value::record(m)
 }
 
 fn error_map(e: &Diagnostic) -> Value {
-    let mut m = IndexMap::new();
-    m.insert("message".to_string(), Value::str(&e.message));
-    m.insert("kind".to_string(), Value::str(e.kind.as_str()));
+    let mut m = Entries::unshaped(3);
+    m.insert("message".into(), Value::str(&e.message));
+    m.insert("kind".into(), Value::str(e.kind.as_str()));
     m.insert(
-        "line".to_string(),
+        "line".into(),
         e.line.map(|l| Value::Int(l as i64)).unwrap_or(Value::Null),
     );
-    Value::map(m)
+    Value::record(m)
 }

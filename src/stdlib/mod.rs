@@ -11,7 +11,7 @@
 mod chain;
 mod cig;
 mod core;
-mod csv;
+pub(crate) mod csv;
 mod env;
 mod fs;
 mod hash;

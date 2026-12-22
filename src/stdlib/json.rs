@@ -7,10 +7,12 @@ use super::b;
 use crate::burn::{Decision, Op};
 use crate::diagnostics::{runtime, type_error, Diagnostic};
 use crate::interp::Interp;
+use crate::shape::{Entries, Key};
 use crate::syntax::span::Span;
 use crate::value::{expect_str, Builtin, Effect, Value};
-use indexmap::IndexMap;
+use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 pub static TABLE: &[Builtin] = &[
     b("json.parse", Effect::Pure, 1, Some(1), parse),
@@ -19,6 +21,9 @@ pub static TABLE: &[Builtin] = &[
     b("json.save", Effect::Write, 2, Some(3), save),
 ];
 
+/// A parsed document as a value. Each key is copied out of the document
+/// into the string the map holds: text that is still to be parsed goes
+/// through [`read`], which makes a key once.
 pub fn to_value(j: serde_json::Value) -> Value {
     match j {
         serde_json::Value::Null => Value::Null,
@@ -33,11 +38,167 @@ pub fn to_value(j: serde_json::Value) -> Value {
         serde_json::Value::String(s) => Value::str(s),
         serde_json::Value::Array(items) => Value::list(items.into_iter().map(to_value).collect()),
         serde_json::Value::Object(map) => {
-            let mut out = IndexMap::with_capacity(map.len());
+            let mut out = Entries::unshaped(map.len());
             for (k, v) in map {
-                out.insert(k, to_value(v));
+                out.insert(Key::from(k.as_str()), to_value(v));
             }
-            Value::map(out)
+            Value::record(settled(out))
+        }
+    }
+}
+
+/// A map read from data, done: with no entry it is the new map a
+/// script's `{}` is, and with any it has no shape.
+fn settled(mut entries: Entries) -> Entries {
+    if entries.is_empty() {
+        entries.clear();
+    }
+    entries
+}
+
+/// JSON text as a value, read in one pass with no document built in
+/// between: the value [`to_value`] gives for what `serde_json` parses,
+/// and its error where the text is no JSON.
+///
+/// A key is made once. An array's objects mostly repeat their keys, and
+/// an object whose key at some place is the key the object before it
+/// has at that place shares that string: found by one compare with the
+/// key at that place, and no table of the keys seen.
+pub fn read(text: &str) -> Result<Value, serde_json::Error> {
+    let mut de = serde_json::Deserializer::from_str(text);
+    let value = Reading(None).deserialize(&mut de)?;
+    de.end()?;
+    Ok(value)
+}
+
+/// [`read`] of bytes.
+pub fn read_slice(bytes: &[u8]) -> Result<Value, serde_json::Error> {
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    let value = Reading(None).deserialize(&mut de)?;
+    de.end()?;
+    Ok(value)
+}
+
+/// One value being read, and the value it most likely repeats the keys
+/// of: the item before it in its array, or what the object before its
+/// own has at its place.
+struct Reading<'t>(Option<&'t Value>);
+
+impl<'de> DeserializeSeed<'de> for Reading<'_> {
+    type Value = Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Reading<'_> {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("any valid JSON value")
+    }
+
+    fn visit_bool<E>(self, b: bool) -> Result<Value, E> {
+        Ok(Value::Bool(b))
+    }
+
+    fn visit_i64<E>(self, i: i64) -> Result<Value, E> {
+        Ok(Value::Int(i))
+    }
+
+    fn visit_u64<E>(self, u: u64) -> Result<Value, E> {
+        // Past an int's range a number is a float, as it is in
+        // `to_value`.
+        Ok(i64::try_from(u).map_or(Value::Float(u as f64), Value::Int))
+    }
+
+    fn visit_f64<E>(self, f: f64) -> Result<Value, E> {
+        Ok(Value::Float(f))
+    }
+
+    fn visit_str<E>(self, s: &str) -> Result<Value, E> {
+        Ok(Value::str(s))
+    }
+
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_none<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+        d.deserialize_any(self)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        // The first item is read against the first item of the list this
+        // one repeats, and each one after against the item before it.
+        let like = match self.0 {
+            Some(Value::List(l)) => l.try_borrow().ok(),
+            _ => None,
+        };
+        let mut items: Vec<Value> = Vec::new();
+        loop {
+            let before = items.last().or_else(|| like.as_ref()?.first());
+            match seq.next_element_seed(Reading(before))? {
+                Some(item) => items.push(item),
+                None => break,
+            }
+        }
+        Ok(Value::list(items))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let like = match self.0 {
+            Some(Value::Map(m)) => m.try_borrow().ok(),
+            _ => None,
+        };
+        let like = like.as_deref();
+        // Room as the object before it had, up to a row: an object after
+        // a large one starts small, and as a row.
+        let room = like.map_or(0, Entries::len).min(crate::shape::RECORD);
+        let mut out = Entries::unshaped(room);
+        // A key the object has twice keeps its first place and takes its
+        // last value, so the place a new key goes to is the count so far.
+        while let Some((key, shared)) = map.next_key_seed(KeyAt(like, out.len()))? {
+            let before = match (shared, like.and_then(|l| l.get_index(out.len()))) {
+                (true, Some((_, value))) => Some(value),
+                _ => None,
+            };
+            let value = map.next_value_seed(Reading(before))?;
+            out.insert(key, value);
+        }
+        Ok(Value::record(settled(out)))
+    }
+}
+
+/// An object's key being read, for the place it goes to if it is new,
+/// and the object whose key at that place it most likely is.
+struct KeyAt<'t>(Option<&'t Entries>, usize);
+
+impl<'de> DeserializeSeed<'de> for KeyAt<'_> {
+    /// The key, and whether it is the other object's string.
+    type Value = (Key, bool);
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(Key, bool), D::Error> {
+        d.deserialize_str(self)
+    }
+}
+
+impl Visitor<'_> for KeyAt<'_> {
+    type Value = (Key, bool);
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a string key")
+    }
+
+    fn visit_str<E>(self, s: &str) -> Result<(Key, bool), E> {
+        match self.0.and_then(|like| like.get_index(self.1)) {
+            Some((key, _)) if **key == *s => Ok((Rc::clone(key), true)),
+            _ => Ok((Key::from(s), false)),
         }
     }
 }
@@ -90,7 +251,7 @@ fn from_value_in(
             seen.push(key);
             let mut out = serde_json::Map::with_capacity(m.borrow().len());
             for (k, v) in m.borrow().iter() {
-                out.insert(k.clone(), from_value_in(v, span, seen)?);
+                out.insert(k.to_string(), from_value_in(v, span, seen)?);
             }
             seen.pop();
             serde_json::Value::Object(out)
@@ -103,9 +264,7 @@ fn from_value_in(
 
 fn parse(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_str(a, 0, "json.parse", s)?;
-    serde_json::from_str::<serde_json::Value>(text)
-        .map(to_value)
-        .map_err(|e| runtime(format!("json.parse: {e}")).code("E511").at(s))
+    read(text).map_err(|e| runtime(format!("json.parse: {e}")).code("E511").at(s))
 }
 
 fn stringify(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
@@ -138,9 +297,7 @@ fn load(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
             })?
         }
     };
-    serde_json::from_str::<serde_json::Value>(&text)
-        .map(to_value)
-        .map_err(|e| runtime(format!("json.load: {p}: {e}")).code("E511").at(s))
+    read(&text).map_err(|e| runtime(format!("json.load: {p}: {e}")).code("E511").at(s))
 }
 
 fn save(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
@@ -185,4 +342,218 @@ fn save(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         i.ghost_put(&p, text.as_bytes(), false);
     }
     Ok(Value::Int(text.len() as i64))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a value is, with the numbers' kinds told apart and the maps'
+    /// shapes named: two values that print alike here are the same value.
+    fn told(v: &Value) -> String {
+        match v {
+            Value::Int(i) => format!("int {i}"),
+            Value::Float(f) => format!("float {:?} {}", f.to_bits(), v.repr()),
+            Value::List(l) => {
+                let items: Vec<String> = l.borrow().iter().map(told).collect();
+                format!("[{}]", items.join(", "))
+            }
+            Value::Map(m) => {
+                let m = m.borrow();
+                let entries: Vec<String> = m
+                    .iter()
+                    .map(|(k, v)| format!("{k:?}: {}", told(v)))
+                    .collect();
+                format!("shape {} {{{}}}", m.shape(), entries.join(", "))
+            }
+            other => other.repr(),
+        }
+    }
+
+    #[test]
+    fn text_read_in_one_pass_is_the_parsed_document_as_a_value() {
+        let texts = [
+            "null",
+            "true",
+            " false ",
+            "0",
+            "-0",
+            "-1",
+            "9223372036854775807",
+            "9223372036854775808",
+            "-9223372036854775808",
+            "-9223372036854775809",
+            "18446744073709551615",
+            "18446744073709551616",
+            "1.0",
+            "1e3",
+            "-2.5e-3",
+            "1e400",
+            "\"\"",
+            "\"a\\n\\u00e9\\ud83d\\ude00 b\"",
+            "[]",
+            "{}",
+            "[{}]",
+            "[[], [[]], {}]",
+            "{\"a\": 1}",
+            "{\"a\": 1, \"b\": [1, 2.5, \"x\", null, true], \"c\": {\"d\": {}}}",
+            // A key twice: the first place, the last value.
+            "{\"a\": 1, \"b\": 2, \"a\": 3}",
+            "{\"a\": 1, \"a\": {\"a\": 2, \"a\": 3}, \"b\": 4}",
+            // Rows that repeat their keys, rows that do not, and rows
+            // that repeat them in another order or in part.
+            "[{\"id\": 1, \"n\": \"a\"}, {\"id\": 2, \"n\": \"b\"}, {\"id\": 3, \"n\": \"c\"}]",
+            "[{\"id\": 1, \"n\": \"a\"}, {\"n\": \"b\", \"id\": 2}, {\"id\": 3}, {\"id\": 4, \"n\": 5, \"x\": 6}]",
+            "[{\"id\": 1}, 2, {\"id\": 3}, [], {\"id\": 4}, {}, {\"id\": 5}]",
+            "[{\"a\": 1, \"a\": 2, \"b\": 3}, {\"a\": 4, \"b\": 5, \"a\": 6}, {\"b\": 7, \"a\": 8, \"b\": 9}]",
+            "[{\"at\": {\"x\": 1, \"y\": 2}, \"k\": [{\"p\": 1}, {\"p\": 2}]}, {\"at\": {\"x\": 3, \"y\": 4}, \"k\": [{\"p\": 3}, {\"q\": 4}]}, {\"at\": [1], \"k\": {\"p\": 5}}]",
+            "{\"\": 1, \"a b\": 2, \"\\u0061\": 3, \"a\": 4}",
+            // No JSON: each with the parser's own words and position.
+            "",
+            "   ",
+            "[1, 2",
+            "[1,]",
+            "{\"a\" 1}",
+            "{\"a\": 1,}",
+            "{a: 1}",
+            "{1: 2}",
+            "[1] 2",
+            "nul",
+            "\"unterminated",
+            "\"bad \\x escape\"",
+            "\"\\ud800\"",
+            "01",
+            "1.",
+            "- 1",
+            "[{\"a\": 1}, {\"a\": }]",
+            "{\"a\": 1}{",
+        ];
+        let deep_ok = format!("{}{}", "[".repeat(100), "]".repeat(100));
+        let too_deep = format!("{}{}", "[{\"a\":".repeat(100), "1");
+        let wide: Vec<String> = (0..40).map(|i| format!("\"key{i}\": {i}")).collect();
+        let wide = format!("[{{{0}}}, {{{0}}}, {{{0}, \"more\": 1}}]", wide.join(", "));
+        let mut all: Vec<&str> = texts.to_vec();
+        all.extend([deep_ok.as_str(), too_deep.as_str(), wide.as_str()]);
+        for text in all {
+            let before = serde_json::from_str::<serde_json::Value>(text).map(to_value);
+            let now = read(text);
+            let from_bytes = read_slice(text.as_bytes());
+            match (&before, &now, &from_bytes) {
+                (Ok(a), Ok(b), Ok(c)) => {
+                    assert_eq!(told(b), told(a), "{text}");
+                    assert_eq!(told(c), told(a), "{text}: from bytes");
+                }
+                (Err(a), Err(b), Err(c)) => {
+                    assert_eq!(b.to_string(), a.to_string(), "{text}");
+                    assert_eq!(c.to_string(), a.to_string(), "{text}: from bytes");
+                }
+                _ => panic!(
+                    "{text}: before {:?}, now {:?}",
+                    before.as_ref().map(told),
+                    now.as_ref().map(told)
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn an_object_shares_the_keys_of_the_one_before_it_in_their_places() {
+        let keys = |v: &Value, i: usize| -> Vec<Key> {
+            let Value::List(l) = v else { panic!("a list") };
+            match &l.borrow()[i] {
+                Value::Map(m) => m.borrow().keys().cloned().collect(),
+                other => panic!("no map: {}", other.repr()),
+            }
+        };
+        let shared = |a: &[Key], b: &[Key]| -> Vec<bool> {
+            a.iter().zip(b).map(|(x, y)| Rc::ptr_eq(x, y)).collect()
+        };
+        // The same keys in the same places: one string each.
+        let v = read("[{\"id\": 1, \"n\": 2}, {\"id\": 3, \"n\": 4}, {\"id\": 5, \"n\": 6}]")
+            .expect("json");
+        assert_eq!(shared(&keys(&v, 0), &keys(&v, 1)), [true, true]);
+        assert_eq!(shared(&keys(&v, 0), &keys(&v, 2)), [true, true]);
+        // Another order: the key at each place is compared and no other,
+        // so neither is shared; a key more is one string more; and an
+        // item that is no object leaves the next with nothing to share.
+        let v = read(
+            "[{\"id\": 1, \"n\": 2}, {\"n\": 3, \"id\": 4}, {\"n\": 5, \"id\": 6, \"x\": 7}, 0, {\"n\": 8}]",
+        )
+        .expect("json");
+        assert_eq!(shared(&keys(&v, 0), &keys(&v, 1)), [false, false]);
+        assert_eq!(shared(&keys(&v, 1), &keys(&v, 2)), [true, true]);
+        assert_eq!(keys(&v, 2).len(), 3);
+        assert_eq!(shared(&keys(&v, 2), &keys(&v, 4)), [false]);
+        // A key twice takes no place of its own: the key after it is
+        // compared with the one at the place it goes to.
+        let v = read("[{\"a\": 1, \"b\": 2}, {\"a\": 3, \"a\": 4, \"b\": 5}]").expect("json");
+        assert_eq!(shared(&keys(&v, 0), &keys(&v, 1)), [true, true]);
+        assert_eq!(v.repr(), "[{a: 1, b: 2}, {a: 4, b: 5}]");
+        // An object inside one shares with the object at its key in the
+        // one before, and a list's first item with that list's first.
+        let v = read(
+            "[{\"at\": {\"x\": 1}, \"ks\": [{\"p\": 1}]}, {\"at\": {\"x\": 2}, \"ks\": [{\"p\": 2}, {\"p\": 3}]}]",
+        )
+        .expect("json");
+        let inner = |i: usize, key: &str| -> Value {
+            let Value::List(l) = &v else { panic!("a list") };
+            let Value::Map(m) = &l.borrow()[i] else {
+                panic!("a map")
+            };
+            let got = m.borrow().get(key).cloned();
+            got.expect("the key")
+        };
+        let at = |i: usize| keys(&Value::list(vec![inner(i, "at")]), 0);
+        assert_eq!(shared(&at(0), &at(1)), [true]);
+        assert_eq!(
+            shared(&keys(&inner(0, "ks"), 0), &keys(&inner(1, "ks"), 0)),
+            [true]
+        );
+        assert_eq!(
+            shared(&keys(&inner(1, "ks"), 0), &keys(&inner(1, "ks"), 1)),
+            [true]
+        );
+        // An object after a large one starts small, and as a row: its
+        // room is the one before it's, up to what a row holds.
+        let large: Vec<String> = (0..500).map(|i| format!("\"key{i}\": {i}")).collect();
+        let text = format!(
+            "[{{\"tags\": {{{0}}}}}, {{\"tags\": {{\"a\": 1}}}}, {{\"tags\": {{{0}}}}}]",
+            large.join(", ")
+        );
+        let v = read(&text).expect("json");
+        let tags = |i: usize| -> Value {
+            let Value::List(l) = &v else { panic!("a list") };
+            let Value::Map(m) = &l.borrow()[i] else {
+                panic!("a map")
+            };
+            let got = m.borrow().get("tags").cloned();
+            got.expect("the key")
+        };
+        let room = |v: &Value| match v {
+            Value::Map(m) => (m.borrow().len(), m.borrow().row_room()),
+            other => panic!("no map: {}", other.repr()),
+        };
+        assert_eq!(room(&tags(0)), (500, None), "a table");
+        let (len, small) = room(&tags(1));
+        assert_eq!(len, 1);
+        assert!(
+            small.is_some_and(|n| n <= crate::shape::RECORD),
+            "{small:?}"
+        );
+        assert_eq!(
+            room(&tags(2)),
+            (500, None),
+            "a table again, grown from a row"
+        );
+        assert_eq!(tags(0).repr(), tags(2).repr());
+        // Read from data, a map has no shape; an empty one is a new map.
+        let Value::Map(first) = inner(0, "at") else {
+            panic!("a map")
+        };
+        assert_eq!(first.borrow().shape(), crate::shape::NONE);
+        let Ok(Value::Map(empty)) = read("{}") else {
+            panic!("a map")
+        };
+        assert_eq!(empty.borrow().shape(), crate::shape::EMPTY);
+    }
 }

@@ -296,7 +296,9 @@ number of frames of glue, whatever the value's depth.
   `Value` would forbid moving a payload out of a matched value, which the VM
   does (`put_result`, `src/vm/mod.rs:6315-6328`).
 - **Five pointees share the guard:** the list's storage; the map's `Entries`
-  (`src/shape.rs:346`); `Chain`, whose step may be another chain
+  (`src/shape.rs:346`; since #243 its entries are a row or, past 32 keys, a
+  boxed table, and a drop too deep hands over whichever holds them); `Chain`,
+  whose step may be another chain
   (`src/interp/eval.rs:1125`); `Scope`; and the inside of a closure's cell
   (`src/vm/mod.rs:462`). Every path through a function crosses one of them:
   its scope's slots, or its upvalue list's cells.

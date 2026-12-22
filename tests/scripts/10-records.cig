@@ -1,0 +1,237 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# A map reads and changes as one map in insertion order, whatever its
+# size and however it was made: from none and one key, through the sizes
+# about which its entries change their store, to 1,000.
+pull build(n) {
+  roll m = {}
+  for i in 0..n {
+    m["k${i}"] = i
+  }
+  snuff m
+}
+pull ends(xs) {
+  if xs.len() <= 4 {
+    snuff xs
+  }
+  snuff [xs[0], xs[1], "..", xs[xs.len() - 2], xs[xs.len() - 1], xs.len()]
+}
+pull total(m) {
+  roll s = 0
+  for k in m {
+    s += m[k]
+  }
+  snuff s
+}
+pull walked(m) {
+  roll seen = []
+  for k in m {
+    seen.push(k)
+  }
+  snuff seen
+}
+for n in [0, 1, 8, 9, 16, 17, 24, 25, 32, 33, 1000] {
+  roll m = build(n)
+  stick mid = "k${n / 2}"
+  stick last = "k${n - 1}"
+  exhale "--", n, m.len(), m.is_empty(), len(m), total(m)
+  exhale ends(m.keys()), ends(m.values()), ends(m.entries())
+  exhale ends(keys(m)), ends(values(m)), ends(entries(m)), ends(walked(m))
+  exhale m.has("k0"), m.has(last), m.has("k${n}"), m.has(""), m.get("k0", "none"), m.get("nope", "none"), m.get("nope")
+  # A value put where a key is keeps the key's place; a new key goes last.
+  if n > 0 {
+    m[mid] = -1
+    m.set("k0", 100)
+    m[last] += 5
+  }
+  m.set("new", "n")
+  m["also"] = "a"
+  m.field = "f"
+  exhale ends(m.keys()), ends(m.values()), m.len()
+  # A key taken out of the middle: the later ones move up, and it is gone.
+  exhale m.remove(mid), m.remove(mid), m.remove("nope"), m.has(mid), m.get(mid, "gone"), m.len()
+  exhale ends(m.keys()), ends(walked(m))
+  # Put again, it is a new key: last.
+  m[mid] = "back"
+  exhale ends(m.keys()), m.get(mid), m.len()
+  # A copy is another map with the same entries; a merge puts over a key
+  # in its place and adds the rest at the end.
+  roll c = m.copy()
+  exhale c == m, c.len(), ends(c.keys()) == ends(m.keys())
+  c.only = 1
+  exhale c == m, c.len() - m.len(), m.has("only")
+  roll g = m.merge({k0: "zero", extra: true, new: "N"})
+  exhale ends(g.keys()), g.get("k0"), g.new, g.extra, m.get("k0", "none"), m.new
+  exhale ends({first: 1, new: 0}.merge(m).keys())
+  # Equal maps: the same keys with equal values, in whatever order.
+  roll again = build(n)
+  roll backwards = {}
+  for i in 0..n {
+    backwards["k${n - 1 - i}"] = n - 1 - i
+  }
+  exhale again == build(n), again == backwards, backwards == again, again == m, again != m
+  if n > 0 {
+    backwards[last] = "other"
+    exhale again == backwards, again.len() == backwards.len()
+    again.remove("k0")
+    exhale again == build(n), build(n) == again
+  }
+  # Out to JSON and back, and out to CSV and back.
+  roll plain = build(n)
+  stick body = json.stringify(plain)
+  roll back = json.parse(body)
+  exhale body.len(), back == plain, ends(back.keys()) == ends(plain.keys()), back.len(), json.stringify(back) == body
+  stick table = csv.stringify([plain, plain, back])
+  roll rows = csv.parse(table, {header: true})
+  exhale table.len(), rows.len()
+  if n > 0 {
+    exhale ends(rows[0].keys()) == ends(plain.keys()), rows[2] == rows[0], rows[1].get(last), rows[0].len()
+  }
+  # Nested: a map in a map, in a list, in a map.
+  roll nest = {inner: plain, list: [plain, {deep: back}], n: n}
+  exhale nest.inner.len(), nest.list[1].deep == nest.inner, nest == {n: n, list: [back, {deep: plain}], inner: back}
+  exhale json.parse(json.stringify(nest)) == nest, json.parse(json.stringify(nest)).list[1].deep.len()
+}
+# A literal: its keys in the order written, a key twice once, with its
+# first place and its last value; keys the script computes among them.
+stick name = "computed"
+exhale {a: 1, b: 2, a: 3}, {a: 1, "a": 2, ["a"]: 3, b: 4}, {[name]: 1, "with space": 2, name: 3, ["${name}"]: 4}
+exhale {a: 1, b: 2, a: 3}.len(), {[1]: "int", [2 + 3]: "sum", "1": "again"}
+exhale {}, {}.len(), {} == {}, {a: {}} == {a: {}}, {a: 1} == {a: 1.0}, {a: 1} == {b: 1}, {a: 1} == {a: 1, b: 2}
+# Keys that are equal strings made in two ways are one key.
+stick ab = "ab"
+stick made = "a" + "b"
+roll one = {}
+one[ab] = 1
+one[made] = 2
+one["a${"b"}"] += 10
+one.ab += 100
+exhale one, one.len(), one.has(made), one[made], one.ab, {ab: 5}[made], {[made]: 6}.ab, {[made]: 7}[ab]
+# A record written by name, of 16 fields, then 17 and 18, then shrunk.
+roll r = {f0: 0, f1: 1, f2: 2, f3: 3, f4: 4, f5: 5, f6: 6, f7: 7, f8: 8, f9: 9, f10: 10, f11: 11, f12: 12, f13: 13, f14: 14, f15: 15}
+exhale r.len(), r.f0, r.f15, r.keys()
+r.f16 = 16
+exhale r.len(), r.f0, r.f15, r.f16, r["f16"], r.has("f16"), r.keys()
+r["f17"] = 17
+r.f3 = "three"
+r.f16 += 1
+exhale r.len(), r.f3, r.f16, r.f17, ends(r.values())
+for i in 2..16 {
+  r.remove("f${i}")
+}
+exhale r, r.len(), r.f16, r.has("f15")
+r.f2 = "two"
+exhale r, r.len()
+roll wide = {a0: 0, a1: 1, a2: 2, a3: 3, a4: 4, a5: 5, a6: 6, a7: 7, a8: 8, a9: 9, a10: 10, a11: 11, a12: 12, a13: 13, a14: 14, a15: 15, a16: 16, a17: 17, a2: "two", a16: "sixteen"}
+exhale wide.len(), wide.a0, wide.a2, wide.a16, wide.a17, wide.keys()
+# And through 24, 25, 32 and 33 fields, each read and written by name.
+roll wider = {b0: 0, b1: 1, b2: 2, b3: 3, b4: 4, b5: 5, b6: 6, b7: 7, b8: 8, b9: 9, b10: 10, b11: 11, b12: 12, b13: 13, b14: 14, b15: 15, b16: 16, b17: 17, b18: 18, b19: 19, b20: 20, b21: 21, b22: 22, b23: 23}
+exhale wider.len(), wider.b0, wider.b23, wider == wider.copy()
+wider.b24 = 24
+exhale wider.len(), wider.b0, wider.b23, wider.b24, ends(wider.keys())
+roll widest = {c0: 0, c1: 1, c2: 2, c3: 3, c4: 4, c5: 5, c6: 6, c7: 7, c8: 8, c9: 9, c10: 10, c11: 11, c12: 12, c13: 13, c14: 14, c15: 15, c16: 16, c17: 17, c18: 18, c19: 19, c20: 20, c21: 21, c22: 22, c23: 23, c24: 24, c25: 25, c26: 26, c27: 27, c28: 28, c29: 29, c30: 30, c31: 31}
+roll same = {}
+for i in 0..32 {
+  same["c${i}"] = i
+}
+exhale widest.len(), widest.c0, widest.c24, widest.c31, widest == same, same == widest
+widest.c31 += 1
+widest.c32 = 32
+same.c32 = 32
+exhale widest.len(), widest.c31, widest.c32, widest == same, ends(widest.keys()), ends(same.values())
+same.c31 = 32
+exhale widest == same, same.remove("c16"), widest == same, same.c17, same.c32, same.len()
+# A literal of 33 entries with one key twice holds 32 keys: read and
+# written by name in a function a loop calls, beside the same 32 keys
+# written once.
+pull ends_of(m) {
+  snuff m.t31 + m.t0
+}
+pull put_last(m, v) {
+  m.t31 = v
+}
+roll twice = {t0: 0, t1: 1, t2: 2, t3: 3, t4: 4, t5: 5, t6: 6, t7: 7, t8: 8, t9: 9, t10: 10, t11: 11, t12: 12, t13: 13, t14: 14, t15: 15, t16: 16, t17: 17, t18: 18, t19: 19, t20: 20, t21: 21, t22: 22, t23: 23, t24: 24, t25: 25, t26: 26, t27: 27, t28: 28, t29: 29, t30: 30, t31: 31, t0: 100}
+roll once = {t0: 0, t1: 1, t2: 2, t3: 3, t4: 4, t5: 5, t6: 6, t7: 7, t8: 8, t9: 9, t10: 10, t11: 11, t12: 12, t13: 13, t14: 14, t15: 15, t16: 16, t17: 17, t18: 18, t19: 19, t20: 20, t21: 21, t22: 22, t23: 23, t24: 24, t25: 25, t26: 26, t27: 27, t28: 28, t29: 29, t30: 30, t31: 31}
+roll mix = 0
+for i in 0..6 {
+  for m in [twice, once] {
+    put_last(m, ends_of(m) + i)
+    mix = (mix * 31 + ends_of(m)) % 1000003
+  }
+}
+exhale mix, twice.t0, once.t0, twice.t31, once.t31, twice.len(), once.len(), twice == once, twice.keys() == once.keys(), ends(twice.keys())
+# One read of a field, of maps made each way.
+pull sum(m) {
+  snuff m.x * 10 + m.y
+}
+roll by_name = {}
+by_name.x = 1
+by_name.y = 2
+roll by_key = {}
+by_key["y"] = 4
+by_key["x"] = 3
+roll seventeen = build(17)
+seventeen.x = 5
+seventeen.y = 6
+roll thirty = build(30)
+thirty.x = 13
+thirty.y = 14
+roll forty = build(40)
+forty.x = 15
+forty.y = 16
+roll shrunk = {z: 0, x: 7, y: 8}
+shrunk.remove("z")
+stick from_json = json.parse('{"y": 10, "x": 9}')
+stick from_csv = csv.parse("x,y\n11,12\n", {header: true})[0]
+roll sums = []
+for round in 0..3 {
+  for m in [{x: 1, y: 1}, by_name, by_key, seventeen, shrunk, from_json, {y: 2, x: 2}, by_name.copy(), by_name.merge({y: 9}), seventeen.copy(), thirty, forty, thirty.copy()] {
+    sums.push(sum(m))
+  }
+}
+exhale sums, float(from_csv.x) * 10 + float(from_csv.y)
+# One write of a field, of maps made each way: there, and not there yet.
+pull bump(m) {
+  m.y = m.y + 1
+  m.n = m.x
+}
+for round in 0..2 {
+  for m in [by_name, by_key, seventeen, shrunk, from_json, thirty, forty] {
+    bump(m)
+  }
+}
+exhale by_name, by_key, shrunk, from_json, seventeen.y, seventeen.n, seventeen.len(), ends(seventeen.keys())
+exhale thirty.y, thirty.n, thirty.len(), forty.y, forty.n, forty.len(), ends(forty.keys())
+# A map changed while it is walked: the walk is of the keys it had.
+roll grown = {a: 1, b: 2, c: 3}
+for k in grown {
+  grown["${k}${k}"] = grown.get(k, 0) * 2
+  grown.remove("b")
+}
+exhale grown
+roll emptied = build(20)
+roll turns = 0
+for k in emptied {
+  turns += 1
+  emptied.remove(k)
+}
+exhale emptied, emptied.len(), turns
+# Rows of a table and objects of an array: the same names, row after row.
+stick people = csv.parse("name,age,name\nann,30,ANN\nbob,,BOB\ncy\n", {header: true})
+exhale people, people[0].keys(), people[2].age, people[1] == {name: "BOB", age: ""}
+stick objects = json.parse('[{"id": 1, "at": {"x": 1, "y": 2}}, {"id": 2, "at": {"x": 3, "y": 4}}, {"at": {"y": 6, "x": 5}, "id": 3}, {"id": 4, "id": 5, "more": [{"id": 6}, {"id": 7, "id": 8}]}]')
+exhale objects, objects[0].at.keys(), objects[2].keys(), objects[3].more[1].id, objects[0] == objects[1], objects[0].at == {y: 2, x: 1}
+exhale json.stringify(objects[2]), json.stringify({b: 1, a: [{d: 1, c: 2}]}, true)
+# Files: a table and a document written in a burn and read back.
+burn {
+  csv.write("out/rows.csv", [build(9), build(9), build(17)])
+  csv.write("out/wide.csv", [build(33), build(33)])
+  json.save("out/doc.json", {small: build(8), big: build(17), bigger: build(25), list: [build(1), {}, build(33), build(33)]})
+}
+stick read = csv.read("out/rows.csv", {header: true})
+exhale read.len(), read[0].keys(), read[2].k8, read[0] == read[1], read[2].len()
+stick wide_rows = csv.read("out/wide.csv", {header: true})
+exhale wide_rows.len(), ends(wide_rows[1].keys()), wide_rows[0] == wide_rows[1], wide_rows[1].k32, wide_rows[0].len()
+stick doc = json.load("out/doc.json")
+exhale doc.keys(), doc.small == build(8), doc.big == build(17), doc.big.len(), total(doc.big)
+exhale doc.bigger == build(25), doc.list[0], doc.list[1], doc.list[2] == doc.list[3], doc.list[3] == build(33), ends(doc.list[3].keys())

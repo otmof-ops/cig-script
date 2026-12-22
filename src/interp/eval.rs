@@ -7,10 +7,10 @@ use super::env::{AssignError, Env, Scope};
 use super::ops::{binary, fast_binary, negate, range_fits};
 use super::{Interp, MAX_CALL_DEPTH};
 use crate::diagnostics::{runtime, type_error, Diagnostic, Kind};
+use crate::shape::{Entries, Key, Named};
 use crate::syntax::ast::*;
 use crate::syntax::span::Span;
 use crate::value::{FnBody, Function, Value};
-use indexmap::IndexMap;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -442,7 +442,7 @@ impl Interp {
                 };
                 let scope = Scope::child(env);
                 let state_value = state.as_ref().map(|name| {
-                    let m = Value::map(IndexMap::new());
+                    let m = Value::record(Entries::new());
                     scope.declare(name, m.clone(), false);
                     m
                 });
@@ -727,16 +727,23 @@ impl Interp {
                 Ok(Value::list(out))
             }
             ExprKind::Map(entries) => {
-                let mut map = IndexMap::with_capacity(entries.len());
+                let mut map = Entries::with_capacity(entries.len());
                 for (key, value) in entries {
-                    let k = match key {
-                        MapKey::Static(s) => s.clone(),
-                        MapKey::Dynamic(e) => map_key(self.eval(e, env)?, e.span)?,
-                    };
-                    let v = self.eval(value, env)?;
-                    map.insert(k, v);
+                    match key {
+                        // A key the script wrote: the map shares the
+                        // key its shape has, and copies nothing.
+                        MapKey::Static(s) => {
+                            let v = self.eval(value, env)?;
+                            map.add_field(s, v);
+                        }
+                        MapKey::Dynamic(e) => {
+                            let k = map_key(self.eval(e, env)?, e.span)?;
+                            let v = self.eval(value, env)?;
+                            map.insert(k, v);
+                        }
+                    }
                 }
-                Ok(Value::map(map))
+                Ok(Value::record(map))
             }
             ExprKind::Unary { op, expr: inner } => {
                 let v = self.eval(inner, env)?;
@@ -916,7 +923,12 @@ impl Interp {
     pub(crate) fn iterate(&mut self, v: Value, span: Span) -> Result<Vec<Value>, Diagnostic> {
         match v {
             Value::List(l) => Ok(l.borrow().clone()),
-            Value::Map(m) => Ok(m.borrow().keys().map(Value::str).collect()),
+            // A key is the map's own string, shared: a walk copies none.
+            Value::Map(m) => Ok(m
+                .borrow()
+                .keys()
+                .map(|k| Value::Str(Rc::clone(k)))
+                .collect()),
             Value::Str(s) => Ok(s.chars().map(|c| Value::str(c.to_string())).collect()),
             other => Err(
                 type_error(format!("cannot iterate over {}", other.type_name()))
@@ -1121,10 +1133,10 @@ impl Interp {
 /// position is `name`, and otherwise the lookup runs and the hint moves, so a
 /// key removed, added or moved since cannot give a wrong answer.
 #[inline]
-fn field_index(map: &IndexMap<String, Value>, name: &str, hint: &Cell<u32>) -> Option<usize> {
+fn field_index(map: &Entries, name: &str, hint: &Cell<u32>) -> Option<usize> {
     let guess = hint.get() as usize;
     if let Some((k, _)) = map.get_index(guess) {
-        if k == name {
+        if **k == *name {
             return Some(guess);
         }
     }
@@ -1134,8 +1146,9 @@ fn field_index(map: &IndexMap<String, Value>, name: &str, hint: &Cell<u32>) -> O
 }
 
 #[inline]
-fn field<'m>(map: &'m IndexMap<String, Value>, name: &str, hint: &Cell<u32>) -> Option<&'m Value> {
-    field_index(map, name, hint).map(|i| &map[i])
+fn field<'m>(map: &'m Entries, name: &str, hint: &Cell<u32>) -> Option<&'m Value> {
+    let (_, value) = map.get_index(field_index(map, name, hint)?)?;
+    Some(value)
 }
 
 /// A burn's label, as the tree-walker and the VM's `burn.enter` read it: a
@@ -1238,10 +1251,14 @@ impl Interp {
 
 /// A map literal's computed key: a string as itself, an int as its digits,
 /// anything else a type error at the key.
-pub(crate) fn map_key(v: Value, span: Span) -> Result<String, Diagnostic> {
+///
+/// The string is the key itself: the map shares it with the script.
+pub(crate) fn map_key(v: Value, span: Span) -> Result<Key, Diagnostic> {
     match v {
-        Value::Str(s) => Ok(s.to_string()),
-        Value::Int(i) => Ok(i.to_string()),
+        Value::Str(s) => Ok(s),
+        // An int's digits go from a buffer of this frame's into the
+        // key: one block, the key's own.
+        Value::Int(i) => Ok(Key::from(crate::value::int_text(i, &mut [0u8; 20]))),
         other => Err(type_error(format!(
             "map keys must be strings, got {}",
             other.type_name()
@@ -1252,9 +1269,14 @@ pub(crate) fn map_key(v: Value, span: Span) -> Result<String, Diagnostic> {
 
 /// `obj.name = new`: a map's key set in place, or added at the end; on
 /// anything else, the type error at `obj_span`.
-pub(crate) fn set_field(
+///
+/// A new key is `name` itself where the caller holds it as a string
+/// ([`Named`]), and the key of the map's shape where it is text.
+/// Called, not inlined: an assignment to a name holds nothing of this.
+#[inline(never)]
+pub(crate) fn set_field<N: Named + ?Sized>(
     obj: &Value,
-    name: &str,
+    name: &N,
     new: Value,
     hint: &Cell<u32>,
     obj_span: Span,
@@ -1262,7 +1284,7 @@ pub(crate) fn set_field(
     match obj {
         Value::Map(map) => {
             let mut map = map.borrow_mut();
-            match field_index(&map, name, hint) {
+            match field_index(&map, name.text(), hint) {
                 Some(i) => {
                     if let Some((_, slot)) = map.get_index_mut(i) {
                         *slot = new;
@@ -1274,9 +1296,12 @@ pub(crate) fn set_field(
             }
             Ok(())
         }
-        other => {
-            Err(type_error(format!("cannot set `.{name}` on {}", other.type_name())).at(obj_span))
-        }
+        other => Err(type_error(format!(
+            "cannot set `.{}` on {}",
+            name.text(),
+            other.type_name()
+        ))
+        .at(obj_span)),
     }
 }
 
@@ -1322,7 +1347,7 @@ pub(crate) fn set_index(
             Ok(())
         }
         (Value::Map(map), Value::Str(key)) => {
-            map.borrow_mut().insert(key.to_string(), new);
+            map.borrow_mut().set(key, new);
             Ok(())
         }
         _ => Err(store_type_error(obj, idx, idx_span, obj_span)),
@@ -1432,26 +1457,25 @@ impl Interp {
 
 /// Build the map bound by `ashtray err`.
 pub fn error_value(diag: &Diagnostic, payload: Option<Value>) -> Value {
-    let mut map = IndexMap::new();
-    if let Some(Value::Map(p)) = &payload {
-        for (k, v) in p.borrow().iter() {
-            map.insert(k.clone(), v.clone());
-        }
-    }
-    map.insert("message".to_string(), Value::str(&diag.message));
-    map.insert("kind".to_string(), Value::str(diag.kind.as_str()));
+    let mut map = match &payload {
+        Some(Value::Map(p)) => p.borrow().clone(),
+        _ => Entries::with_capacity(4),
+    };
+    map.reshape();
+    map.insert("message".into(), Value::str(&diag.message));
+    map.insert("kind".into(), Value::str(diag.kind.as_str()));
     map.insert(
-        "line".to_string(),
+        "line".into(),
         diag.line
             .map(|l| Value::Int(l as i64))
             .unwrap_or(Value::Null),
     );
     if let Some(p) = payload {
         if !matches!(p, Value::Map(_)) {
-            map.insert("value".to_string(), p);
+            map.insert("value".into(), p);
         }
     }
-    Value::map(map)
+    Value::record(map)
 }
 
 fn unknown_name(name: &str, env: &Env, span: Span) -> Diagnostic {

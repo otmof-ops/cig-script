@@ -17,10 +17,10 @@ use crate::interp::env::next_serial;
 use crate::interp::record::RecFrame;
 use crate::interp::Interp;
 use crate::pass::{self, CigCtx, IssueOpts, Keys};
+use crate::shape::Entries;
 use crate::syntax::span::Span;
 use crate::value::{expect_str, opt_map, Builtin, Effect, Value};
 use cig_pass::{Action, IssueError, Network, Pass};
-use indexmap::IndexMap;
 
 pub const TABLE: &[Builtin] = &[
     b("pass.issue", Effect::Read, 3, Some(4), issue).calling_back(),
@@ -68,20 +68,19 @@ fn pass_arg(a: &[Value], i: usize, name: &str, s: Span) -> Result<Pass, Diagnost
 
 /// A pass as a script sees it.
 fn pass_value(p: &Pass, hit: Option<bool>) -> Value {
-    let mut m = IndexMap::new();
-    m.insert("id".to_string(), Value::str(cig_pass::hex(&p.id())));
-    m.insert("root".to_string(), Value::str(cig_pass::hex(&p.root_id())));
-    m.insert("kind".to_string(), Value::str(&p.kind));
-    m.insert("subject".to_string(), Value::str(cig_pass::hex(&p.subject)));
+    let mut m = Entries::unshaped(11);
+    m.insert("id".into(), Value::str(cig_pass::hex(&p.id())));
+    m.insert("root".into(), Value::str(cig_pass::hex(&p.root_id())));
+    m.insert("kind".into(), Value::str(&p.kind));
+    m.insert("subject".into(), Value::str(cig_pass::hex(&p.subject)));
     let result = std::str::from_utf8(&p.result)
         .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok())
-        .map(super::json::to_value)
+        .and_then(|t| super::json::read(t).ok())
         .unwrap_or(Value::Null);
-    m.insert("result".to_string(), result);
-    m.insert("issued".to_string(), Value::str(cig_pass::iso(p.issued_ms)));
+    m.insert("result".into(), result);
+    m.insert("issued".into(), Value::str(cig_pass::iso(p.issued_ms)));
     m.insert(
-        "caveats".to_string(),
+        "caveats".into(),
         Value::list(
             p.caveats
                 .iter()
@@ -89,19 +88,19 @@ fn pass_value(p: &Pass, hit: Option<bool>) -> Value {
                 .collect(),
         ),
     );
-    m.insert("inputs".to_string(), Value::Int(p.inputs.len() as i64));
+    m.insert("inputs".into(), Value::Int(p.inputs.len() as i64));
     m.insert(
-        "form".to_string(),
+        "form".into(),
         Value::str(match p.form {
             cig_pass::Form::Local => "local",
             cig_pass::Form::Shareable => "shareable",
         }),
     );
-    m.insert("token".to_string(), Value::str(p.token()));
+    m.insert("token".into(), Value::str(p.token()));
     if let Some(h) = hit {
-        m.insert("hit".to_string(), Value::Bool(h));
+        m.insert("hit".into(), Value::Bool(h));
     }
-    Value::map(m)
+    Value::record(m)
 }
 
 /// The action a caveat is checked against, from a script's map:
@@ -114,7 +113,7 @@ fn action_arg(a: &[Value], i: usize, name: &str, s: Span) -> Result<Action, Diag
     };
     let m = m.borrow().clone();
     for (k, v) in m.iter() {
-        match (k.as_str(), v) {
+        match (&**k, v) {
             ("boxed", v) => act.boxed = v.truthy(),
             ("network", Value::Str(n)) if n.as_ref() == "none" => act.network = Some(Network::None),
             ("network", Value::List(hosts)) => {
@@ -174,7 +173,7 @@ fn opts_arg(a: &[Value], i: usize, name: &str, s: Span) -> Result<Opts, Diagnost
     let bad = |what: String| type_error(format!("{name}: {what}")).at(s);
     let m = m.borrow().clone();
     for (k, v) in m.iter() {
-        match k.as_str() {
+        match &**k {
             "until" => {
                 let t = match v {
                     Value::Int(ms) => ms.to_owned(),
@@ -210,7 +209,7 @@ fn opts_arg(a: &[Value], i: usize, name: &str, s: Span) -> Result<Opts, Diagnost
                         }
                         other => (other.display(), String::new()),
                     };
-                    o.tools.push((n.clone(), version, build));
+                    o.tools.push((n.to_string(), version, build));
                 }
             }
             "rules" => {
@@ -221,7 +220,7 @@ fn opts_arg(a: &[Value], i: usize, name: &str, s: Span) -> Result<Opts, Diagnost
                     let text = d.display();
                     let digest = cig_pass::from_hex32(&text)
                         .unwrap_or_else(|| cig_pass::hash_bytes(text.as_bytes()));
-                    o.rules.push((n.clone(), digest));
+                    o.rules.push((n.to_string(), digest));
                 }
             }
             other => {
@@ -337,8 +336,7 @@ fn run(i: &mut Interp, a: &[Value], s: Span, name: &str, memo: bool) -> Result<V
     }
     // The work gets a copy of its subject as the pass names it: what it
     // changes in that copy changes nothing outside.
-    let subject_value = serde_json::from_slice::<serde_json::Value>(&canonical)
-        .map(super::json::to_value)
+    let subject_value = super::json::read_slice(&canonical)
         .map_err(|e| type_error(format!("{name}: the subject: {e}")).at(s))?;
     i.recs.push(RecFrame::new(next_serial(), o.until.is_some()));
     if o.code {
@@ -434,16 +432,14 @@ fn keyed_subject(i: &Interp, canonical: &[u8], code: bool) -> Vec<u8> {
 /// A memo (or a dry run) whose work was not vouched for: its result, no
 /// pass. The same keys as a pass map where they mean anything.
 fn unissued(result: &[u8], why: &str) -> Value {
-    let mut m = IndexMap::new();
-    let value = serde_json::from_slice::<serde_json::Value>(result)
-        .map(super::json::to_value)
-        .unwrap_or(Value::Null);
-    m.insert("result".to_string(), value);
-    m.insert("hit".to_string(), Value::Bool(false));
-    m.insert("id".to_string(), Value::Null);
-    m.insert("token".to_string(), Value::Null);
-    m.insert("why".to_string(), Value::str(why));
-    Value::map(m)
+    let mut m = Entries::unshaped(5);
+    let value = super::json::read_slice(result).unwrap_or(Value::Null);
+    m.insert("result".into(), value);
+    m.insert("hit".into(), Value::Bool(false));
+    m.insert("id".into(), Value::Null);
+    m.insert("token".into(), Value::Null);
+    m.insert("why".into(), Value::str(why));
+    Value::record(m)
 }
 
 fn find(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
@@ -477,24 +473,24 @@ fn check(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let mut ctx = CigCtx::new(&keys, &marks, store.as_ref());
     ctx.action = action;
     ctx.globals = Some(i.globals.clone());
-    let mut m = IndexMap::new();
+    let mut m = Entries::unshaped(2);
     match cig_pass::verify(&p, &ctx) {
         Ok(_) => {
             if let Some(r) = i.recorder() {
                 r.pass(p.id());
             }
-            m.insert("ok".to_string(), Value::Bool(true));
-            m.insert("why".to_string(), Value::Null);
+            m.insert("ok".into(), Value::Bool(true));
+            m.insert("why".into(), Value::Null);
         }
         Err(w) => {
             if let Some(r) = i.recorder() {
                 r.open_world("pass.check said no, and the answer can change".to_string());
             }
-            m.insert("ok".to_string(), Value::Bool(false));
-            m.insert("why".to_string(), Value::str(w.to_string()));
+            m.insert("ok".into(), Value::Bool(false));
+            m.insert("why".into(), Value::str(w.to_string()));
         }
     }
-    Ok(Value::map(m))
+    Ok(Value::record(m))
 }
 
 fn narrow(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
@@ -545,9 +541,9 @@ fn show(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         _ => unreachable!("a pass is a map"),
     };
     let inputs: Vec<Value> = p.inputs.iter().map(input_value).collect();
-    m.insert("inputs".to_string(), Value::list(inputs));
+    m.insert("inputs".into(), Value::list(inputs));
     m.insert(
-        "prefix_ids".to_string(),
+        "prefix_ids".into(),
         Value::list(
             p.prefix_ids()
                 .iter()
@@ -562,7 +558,7 @@ fn show(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 /// digest of a value).
 pub(crate) fn input_value(input: &cig_pass::Input) -> Value {
     use cig_pass::Input;
-    let mut m = IndexMap::new();
+    let mut m = Entries::unshaped(2);
     let (kind, what) = match input {
         Input::File { path, .. } => ("file", cig_pass::shown(path)),
         Input::Absent { path } => ("absent", cig_pass::shown(path)),
@@ -581,9 +577,9 @@ pub(crate) fn input_value(input: &cig_pass::Input) -> Value {
         Input::Pass { id } => ("pass", cig_pass::hex(id)),
         Input::Clock { not_after_ms } => ("clock", cig_pass::iso(*not_after_ms)),
     };
-    m.insert("kind".to_string(), Value::str(kind));
-    m.insert("name".to_string(), Value::str(what));
-    Value::map(m)
+    m.insert("kind".into(), Value::str(kind));
+    m.insert("name".into(), Value::str(what));
+    Value::record(m)
 }
 
 fn recording(i: &mut Interp, _: &[Value], _: Span) -> Result<Value, Diagnostic> {

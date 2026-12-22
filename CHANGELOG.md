@@ -33,6 +33,73 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A map of up to 32 keys is a row of its entries, and a key is the
+  string the script holds** (#243). A map was an `IndexMap<String, Value>`
+  whatever its size: every map made a hash table, every key put was
+  hashed and copied into a `String` of its own, and none of that hashing
+  was used by a map of up to eight keys, which was looked through in
+  order anyway. Now a map of up to 32 keys, as many as a shape has, keeps
+  its entries in one row, each a key and its value, with no table and no
+  hash, and a key is looked for by walking the row; a larger map keeps
+  the table, and so does one that takes a key of more than 24 bytes past
+  its eighth entry, so that long keys which look alike (paths,
+  timestamps) are hashed as they were. A map with a shape is always a
+  row. A key is an `Rc<str>`, shared and never copied: the constant of
+  the script that named it, the string a script computed, a key of the
+  map this one was copied or merged from, the key `for k in m` and
+  `keys()` hand out. Order, equality, printing, JSON, CSV, the journal,
+  errors with their positions and the step count are what they were.
+  - **What a record costs,** in instructions a loop turn on the VM:
+    `t = {k: n, w: 2}` 1,782 to 889; `t = {}` then `t[a] = n` 1,453 to
+    741; `m[key]` 143 to 125; `m.has("k")` 533 to 518; `m[key] = v` 225
+    to 206. A two-field record is two blocks, the map and its row,
+    where it was six.
+  - **`json.parse` and `csv.read` make a repeated key once.**
+    `json.parse` and `json.load` read their text in one pass, with no
+    document built in between, and an object whose key at some place is
+    the key the object before it has at that place shares that string:
+    one compare a key, and no table of the keys seen. A row of
+    `csv.read` and `csv.parse` shares its header's names. An object of
+    an array is two blocks after the first, and a row of a table the
+    map, its row and a string a field.
+  - **Programs,** in instructions against the build before, on the VM
+    and on the tree-walker: `json` 0.708 and 0.762, `csv` 0.804 and
+    0.866, `json-deep` 0.826 and 0.889, `maps` 0.858 and 0.951,
+    `dispatch` 0.967 and 0.998, `words` 1.001 and 0.964; the 25
+    together, by their geometric mean, 0.963 and 0.975. Peak memory:
+    `json` 64.9 MB to 48.3, `csv` 33.3 to 25.2, `maps` 22.2 to 19.4.
+    cigo's thirteen commands run 0.977 to 0.9993 of what they ran
+    (`--version` 0.979).
+  - **What costs more.** A field read by a site that knows the map's
+    shape is 1 instruction more and a field written 2 (`m.k` 98.8 to
+    99.8, `m.k = v` 80.8 to 82.8). `nbody` runs 1.007 times its
+    instructions on the VM and `richards` 1.003; no other program of the
+    25 is over 1.002 on either engine. A map of 9 to 32 short keys is
+    looked through where it was hashed: a key the script computed is
+    found in about 125 instructions where it is the first key and about
+    610 where it is the last of 32 keys of one length (a hash finds it
+    in about 390); with keys of several lengths the last of 32 is about
+    320. A program that makes few maps peaks 128 kB higher: the same
+    memory of its own, and more of the larger binary's pages read in.
+  - **For what builds against the library** (`cigscript::shape`):
+    `Entries` no longer derefs to an `IndexMap`; it has `len`,
+    `is_empty`, `iter`, `keys`, `values`, `get_index`, `first` and `last`
+    of its own, and a walk gives `(&Key, &Value)` with `Key = Rc<str>`.
+    `insert` and `insert_full` take a `Key`; `add_field` and `add_known`
+    take a `&str`, a `&String` or a `&Rc<str>` as before, and share the
+    last; `add_known` no longer puts over a key that is there;
+    `reshape` gives the entries back as `&mut Entries`; `into_inner`
+    copies each key into its `String`. New: `set`, `field`, `field_mut`,
+    `unshaped`, `like`, `RECORD`. `Value::map(IndexMap<String, Value>)`
+    is unchanged.
+  - Tests: 730 histories of every change a map has against an
+    `IndexMap`, read every way after each step; the keys' strings by
+    address; blocks a turn counted on both engines; the view native code
+    is handed of records of 2 to 32 fields, and none of a table; long
+    keys past a row's first entries; a script of maps of 0 to 1,000
+    keys through every method, an error script and a step script, each
+    with the output of the build before.
+
 - **A script is lowered for a quarter of what it cost** (#339, #290). Before
   the VM runs a script, cig turns it into an intermediate code, runs five
   passes over it, writes the bytecode and verifies it. That took 126,000

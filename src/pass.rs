@@ -773,16 +773,17 @@ fn write_canonical(v: &crate::value::Value, out: &mut Vec<u8>) -> Result<(), Str
         }
         Value::Map(m) => {
             let m = m.borrow();
-            let mut keys: Vec<&String> = m.keys().collect();
-            keys.sort();
+            // A map's keys differ, so their order is the entries' order.
+            let mut entries: Vec<(&str, &Value)> = m.iter().map(|(k, v)| (&**k, v)).collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
             out.push(b'{');
-            for (i, k) in keys.iter().enumerate() {
+            for (i, (k, v)) in entries.iter().enumerate() {
                 if i > 0 {
                     out.push(b',');
                 }
                 out.extend_from_slice(serde_json::to_string(k).map_err(|e| e.to_string())?.as_bytes());
                 out.push(b':');
-                write_canonical(&m[*k], out)?;
+                write_canonical(v, out)?;
             }
             out.push(b'}');
         }

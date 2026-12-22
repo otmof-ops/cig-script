@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# Maps made, read, changed and walked, for the step-budget test: a
+# literal, fields by name, keys the script computes, through the sizes
+# about which a map's entries leave their row, and a walk of each.
+roll r = {x: 1, y: 2}
+r.z = r.x + r.y
+r["w"] = r.z * 2
+roll total = 0
+for k in r {
+  total += r[k]
+}
+roll m = {}
+for i in 0..26 {
+  m["k${i}"] = i
+  if m.len() == 17 {
+    m.k0 = total
+  }
+  if m.len() == 25 {
+    m.k1 = total
+  }
+}
+for k in m {
+  if m[k] > 23 {
+    total += m[k]
+    m.remove(k)
+  }
+}
+pull field(rec) {
+  snuff rec.x + rec.y
+}
+for rec in [r, {y: 5, x: 4}, m.merge({x: 1, y: 1}), json.parse('{"x": 7, "y": 8}')] {
+  total += field(rec)
+}
+roll copy = m.copy()
+copy.k1 = "one"
+exhale total, m.len(), copy == m, r.keys(), m.has("k25"), copy.k1
