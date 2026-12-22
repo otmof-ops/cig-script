@@ -265,7 +265,9 @@ What the code holds, checked against it:
     changes nothing while the trusted one lies where it was: that one is
     still the last `warm` ran. And a launcher whose own file never
     changes is met by its `--versions` answer, which `warm` asks for and
-    a run does not, so what changed behind it is seen at the next `warm`.
+    a run does not, so what changed behind it is seen at the next `warm`,
+    or by the first run that warms its script after `cig` itself changed
+    (record 0009, section 4).
 
     **Amended 2026-12-23: a run's own warming moves the trust in two
     cases** (record [0009](0009-a-script-is-warmed-by-its-own-runs.md)).

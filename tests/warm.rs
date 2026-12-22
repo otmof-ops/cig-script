@@ -2151,6 +2151,150 @@ fn a_compiler_behind_a_link_is_judged_and_started_where_the_link_ends() {
     );
 }
 
+/// This place as the cig before this one left it. The compiler it
+/// trusted, whose file is `launcher`, said it was built for that cig:
+/// only the version in the kept answer differs, and the maker, which is
+/// a hash of the file and the answer. And the kept profile holds that
+/// cig's word for its judging, which is none of this one's.
+fn left_by_an_older_cig(place: &Place, launcher: &Path) {
+    let file = place.tin.dir.path().join("keys").join("native.key");
+    let mut record = fs::read(&file).expect("the native key's file");
+    let ours = format!("cigscript {}\n", cigscript::VERSION);
+    let older: String = ours
+        .chars()
+        .map(|c| if c.is_ascii_digit() { '0' } else { c })
+        .collect();
+    let at = record
+        .windows(ours.len())
+        .position(|w| w == ours.as_bytes())
+        .expect("the record keeps the compiler's answer");
+    record[at..at + older.len()].copy_from_slice(older.as_bytes());
+    let mut said = versions(true) + "\n";
+    said = said.replace(&ours, &older);
+    assert!(record.ends_with(said.as_bytes()), "the answer ends it");
+    let mut maker = blake3::Hasher::new();
+    maker.update(b"cig native maker 1\0");
+    maker.update(blake3::hash(&fs::read(launcher).expect("reads")).as_bytes());
+    maker.update(said.as_bytes());
+    record[32..64].copy_from_slice(maker.finalize().as_bytes());
+    fs::write(&file, record).expect("writes");
+    place.rewrite_kept(HOT, |kept| kept.judged = [7; 32]);
+}
+
+/// Put a launcher in cig's own folder, as an installer does: a file that
+/// never changes and starts the compiler at `real`. Its path.
+fn a_launcher_of(place: &Place, real: &Path) -> PathBuf {
+    let bin = place.own_bin();
+    fs::create_dir_all(&bin).expect("cig's own folder");
+    let launcher = bin.join("cig-cherry");
+    let text = format!("#!/bin/sh\nexec '{}' \"$@\"\n", real.display());
+    fs::write(&launcher, text).expect("writes");
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).expect("chmod");
+    launcher
+}
+
+/// The stand-in at `real_at`, behind the launcher, saying it was built
+/// for `cigscript`.
+fn behind_the_launcher(place: &Place, real_at: &Path, cigscript: &str) {
+    let ours = format!("cigscript {}\n", cigscript::VERSION);
+    let says = versions(true).replace(&ours, &format!("cigscript {cigscript}\n"));
+    let answer = place.answer(&stopping(HOT));
+    place.stand_in_in(real_at, "started", &print(&says), "exit 2", &answer);
+}
+
+/// What the trust record keeps of a launcher is what the compiler behind
+/// it said to the cig before this one, once an installer has updated the
+/// two together. That is no reason to refuse it: it is asked again, and
+/// taken.
+#[test]
+fn a_launcher_whose_compiler_was_updated_with_cig_is_asked_again() {
+    let place = Place::new(HOT);
+    place.settle();
+    let real_at = place.at("toolchain");
+    behind_the_launcher(&place, &real_at, cigscript::VERSION);
+    let launcher = a_launcher_of(&place, &real_at.join("cig-cherry"));
+    place.run();
+    assert_eq!(place.ended(), ["Kept"]);
+    let trusted = place.trusted().expect("a compiler is trusted");
+    assert_eq!(trusted.1, launcher);
+    let starts = place.started().len();
+
+    left_by_an_older_cig(&place, &launcher);
+    assert_ne!(place.trusted().expect("still").0, trusted.0);
+    place.run();
+    assert_eq!(place.ended(), ["Kept", "Kept"]);
+    let since = place.started()[starts..].to_vec();
+    assert!(asked(&since), "{since:?}");
+    assert_eq!(place.trusted(), Some(trusted));
+    assert_eq!(place.doctor(), Vec::<String>::new());
+    // And that settles it: no later run asks.
+    place.run();
+    assert_eq!(place.processes(), 2);
+}
+
+/// `cig` was updated and the compiler behind the launcher was not: it is
+/// asked once more, says what it said, and is refused, and no later run
+/// asks about this profile again.
+#[test]
+fn a_compiler_an_update_of_cig_left_behind_is_asked_once_and_refused() {
+    let place = Place::new(HOT);
+    place.settle();
+    let real_at = place.at("toolchain");
+    behind_the_launcher(&place, &real_at, cigscript::VERSION);
+    let launcher = a_launcher_of(&place, &real_at.join("cig-cherry"));
+    place.run();
+    assert_eq!(place.ended(), ["Kept"]);
+    let starts = place.started().len();
+
+    left_by_an_older_cig(&place, &launcher);
+    let record = place.trusted();
+    let zeros: String = cigscript::VERSION
+        .chars()
+        .map(|c| if c.is_ascii_digit() { '0' } else { c })
+        .collect();
+    behind_the_launcher(&place, &real_at, &zeros);
+    place.run();
+    let ended = place.ended();
+    assert_eq!(ended.len(), 2, "{ended:?}");
+    assert!(ended[1].contains("was built for another cig"), "{ended:?}");
+    assert_eq!(place.started()[starts..], ["--versions"]);
+    for _ in 0..3 {
+        place.run();
+    }
+    assert_eq!(place.processes(), 2, "judged once");
+    assert_eq!(place.trusted(), record, "the trust moved to it");
+    let said = place.doctor();
+    assert!(
+        said.len() == 1 && said[0].contains("built for another cig"),
+        "{said:?}"
+    );
+}
+
+/// Outside cig's own places the kept answer does refuse: a person warmed
+/// with that file, and no run starts it for a cig it is not for.
+#[test]
+fn a_compiler_elsewhere_that_an_update_left_behind_is_not_started() {
+    let place = Place::new(HOT);
+    place.settle();
+    let path = place.at("path");
+    let answer = place.answer(&stopping(HOT));
+    place.stand_in_in(&path, "started", &print(&versions(true)), "exit 2", &answer);
+    let out = place.cig(&["cherry", "warm", "s.cig"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let starts = place.started().len();
+    left_by_an_older_cig(&place, &path.join("cig-cherry"));
+    let kept = place.kept();
+    place.run();
+    assert_eq!(place.started().len(), starts, "{:?}", place.started());
+    let ended = place.ended();
+    assert!(
+        ended.len() == 1 && ended[0].contains("was built for another cig"),
+        "{ended:?} {kept}"
+    );
+    place.run();
+    assert_eq!(place.processes(), 1);
+}
+
 /// What a person who lists processes sees of the one a run left behind:
 /// `cig cherry __warm --background -- s.cig`, under the name `cig`.
 #[test]

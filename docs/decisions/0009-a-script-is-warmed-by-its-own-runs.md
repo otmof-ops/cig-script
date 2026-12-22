@@ -67,6 +67,8 @@ The header's `judged` is one word: a hash over what the compiler was handed, the
 
 **And only where nobody else could have put it there.** The file and the folder it lies in belong to this user or to root, and neither can be written by anyone else, as far as one `stat` of each tells. Without this, whoever can write the place a person once warmed from would have a program of theirs started by the next run of any settled script, silently and with that person's rights: until now a replaced compiler ran only when somebody typed `cig cherry warm`. A group may write only where it is the process's own, which is the private group many systems give each user. A link is followed first: the file it ends at, that file's folder and the link's own are all held to this, and what is started is the file that was looked at. Folders further up the path are not asked about, and neither is who else is in that group. A compiler passed over for this is one line of `cig doctor`.
 
+**A launcher is asked again when `cig` changes.** What an installer puts in `bin` may be a small program that never changes and starts the compiler that belongs to this `cig`. An update then replaces `cig` and the compiler and leaves that file and its mark as they were, and what the trust record keeps of it is what it said to the cig before this one. So in one of cig's own places a kept answer never refuses a compiler: where it names another cig, the file is hashed and asked once more, 115 million instructions, and the trust goes to what it is now. A compiler that an update of `cig` did leave behind says the same again and has its verdict. Anywhere else the kept answer does refuse, and starts nothing.
+
 It never moves the trust from one path to another. And a compiler whose `--versions` has no line `auto 1` does not know the question, and is judged as one that had nothing to give.
 
 ### 5. The process gives way
@@ -111,7 +113,8 @@ Then an answer that has code takes the place of the entry that is there, whoever
 - **A run that does not ask:** nothing.
 - **The run that asks:** one comparison of two profiles it holds, at most four `stat`s, a few hashes and one process: under 60,000 instructions of its own, and 0.1 to 0.2 million with the kernel's for starting a process, once for a profile and a compiler.
 - **A later run of a script that is judged:** about 13,000 instructions of its own, and 0.04 to 0.07 million with the kernel's, to see that it is.
-- **The process:** the question's cost above, at the lowest priority, and what the compiler takes for the code it keeps. The first question on a machine also hashes the compiler, 115 million instructions for its 19 MB, and once more after each update of it.
+- **The process:** the question's cost above, at the lowest priority, and what the compiler takes for the code it keeps. The first question on a machine also hashes the compiler, 115 million instructions for its 19 MB, and once more after each update of it or of `cig`.
+- **Two versions of `cig` in one home, used in turn** (a project pinned to an older one beside a newer one): one compiler is trusted at a time and an entry's file is one for both, so each run of a hot script in the one after a run in the other asks again and compiles again. Their output is right and nobody waits for it, but it is work for nothing. A home used by one version at a time pays none of it.
 
 ## Weighed and not taken
 

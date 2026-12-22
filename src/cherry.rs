@@ -2365,6 +2365,13 @@ fn own_place(path: &Path) -> bool {
 /// - **No compiler trusted,** or nothing kept to tell by: hashed and
 ///   asked, as `cig cherry warm` does.
 ///
+/// **What the record keeps never refuses a compiler in one of cig's own
+/// places.** The file there may be a launcher (the installer's
+/// `bin/cig-cherry` is one): its bytes and its mark stay while `cig` and
+/// the compiler behind it are updated, and the kept answer is then what
+/// it said to the cig before this one. Such a compiler is asked again.
+/// One that says the same has its verdict, once for a kept profile.
+///
 /// The mark is the one the run saw ([`Unasked::mark`]): a file put there
 /// between the look and the hash is one nobody looked at, and stops the
 /// look as a compiler replaced while it ran does.
@@ -2380,9 +2387,12 @@ fn known_unasked(compiler: &Unasked, script: &Path) -> Result<Known, Stopped> {
             maker_of(&blake3::Hash::from_bytes(stored.exe), &stored.said) == trusted.maker
         })
     };
+    let remembered = |stored: &nativecache::Stored| {
+        known_from(at, script, compiler.mark, stored)
+            .filter(|known| known.is_ok() || !own_place(at))
+    };
     if let Some(trusted) = trusted.as_ref().filter(|t| t.knows(&compiler.mark)) {
-        let stored = kept(trusted);
-        if let Some(known) = stored.and_then(|s| known_from(at, script, compiler.mark, &s)) {
+        if let Some(known) = kept(trusted).as_ref().and_then(remembered) {
             return known;
         }
     }
@@ -2393,7 +2403,7 @@ fn known_unasked(compiler: &Unasked, script: &Path) -> Result<Known, Stopped> {
     if let Some(trusted) = trusted.as_ref().filter(|t| !t.knows(&seen)) {
         match kept(trusted) {
             Some(stored) if stored.exe == *executable.as_bytes() => {
-                if let Some(known) = known_from(at, script, seen, &stored) {
+                if let Some(known) = remembered(&stored) {
                     return known;
                 }
             }
