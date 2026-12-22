@@ -12813,7 +12813,7 @@ fn news(
     p: &Rc<Program>,
     built: Option<&feedback::Built>,
 ) -> Option<cig_native::profile::Profile> {
-    feedback::found(i, p, built).and_then(|found| found.news)
+    feedback::found(i, p, built, 2).and_then(|found| found.news)
 }
 
 /// Steps machine code counted are nobody's sample: the point it carried the
@@ -12865,7 +12865,7 @@ fn a_run_that_was_not_armed_takes_no_sample() {
     run(&mut i, &p).expect("ran");
     assert!(i.samples.is_none() && i.sampling().is_none());
     assert_eq!(i.sample_at_for_tests(), u64::MAX);
-    assert!(feedback::found(&mut i, &p, None).is_none());
+    assert!(feedback::found(&mut i, &p, None, 2).is_none());
     let ast = crate::syntax::parse(SAMPLED).expect("parses");
     let mut w = interp();
     w.run_program(&ast).expect("ran");

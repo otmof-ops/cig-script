@@ -1453,12 +1453,15 @@ pub(crate) struct Built {
 /// no room for is no news.
 ///
 /// Beside it, whether the run agreed with the profile it read
-/// ([`Outcome::agreed`](crate::burn::profiles::Outcome::agreed)): what a run
-/// that has nothing to keep can still say.
+/// ([`Outcome::agreed`](crate::burn::profiles::Outcome::agreed)), with a
+/// function in it sampled `ask`'s count or more
+/// ([`ask_bucket`](crate::burn::profiles::ask_bucket)): what a run that has
+/// nothing to keep can still say.
 pub(crate) fn found(
     interp: &mut Interp,
     program: &Rc<Program>,
     built: Option<&Built>,
+    ask: u8,
 ) -> Option<Found> {
     let marks = match built {
         Some(_) => program.native_marks(),
@@ -1538,7 +1541,7 @@ pub(crate) fn found(
     found
         .functions
         .retain(|f| f.bucket != profile::Bucket::Reached || !f.sites.is_empty() || f.marked());
-    let outcome = crate::burn::profiles::outcome(kept, &found);
+    let outcome = crate::burn::profiles::outcome(kept, &found, ask);
     Some(Found {
         news: outcome.news.then_some(found),
         agreed: outcome.agreed,

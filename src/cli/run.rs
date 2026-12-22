@@ -1274,7 +1274,8 @@ pub(crate) fn warm_command(
 ///
 /// 1. The run was sampled, a function turned warm in it, and it read
 ///    its kept profile.
-/// 2. A function of the profile was sampled 16 times or more in one
+/// 2. A function of the profile was sampled as often as a script of this
+///    length asks for ([`crate::burn::profiles::ask_bucket`]) in one
 ///    run, and what the run found changes nothing of the profile but
 ///    which functions are settled: no site, no set, no bucket, no mark.
 ///    For a script whose runs are alike that is its second sampled run,
@@ -2583,7 +2584,10 @@ fn run_source_inner(
     // not said (`cig doctor` says a profile key or folder it cannot use).
     if let Some(module) = &module {
         let built = attached.as_ref().and_then(|a| a.built);
-        if let Some(found) = crate::vm::feedback::found(&mut interp, module, built.as_ref()) {
+        // How hot a function has to be for a question goes by the
+        // script's length (`profiles::ask_bucket`).
+        let ask = crate::burn::profiles::ask_bucket(source.as_ref().map_or(0, |s| s.len()));
+        if let Some(found) = crate::vm::feedback::found(&mut interp, module, built.as_ref(), ask) {
             // Kept first, where there is something to keep: the process
             // the ask starts judges the profile as this run leaves it.
             let kept = match &found.news {

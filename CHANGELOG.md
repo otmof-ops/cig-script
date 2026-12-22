@@ -111,22 +111,6 @@ the release does not publish without one (`tests/release_corpus.rs`,
   kernel has none). A `cig __lower` that somebody types, or that a run
   waits for, keeps what it is handed.
 
-- **The bytecode writer plans with one table for the module and plain lists
-  for a function** (#339, #290). Before it writes a function, the writer
-  decides where each value is made: which comparison is its branch's jump,
-  which constant is an operand, which value is made in its slot, in a
-  call's window or once before its loop. It asked those questions of some
-  thirty hash tables a function, each filled by another walk over the
-  function. Now what an instruction is asked by its number (its block, its
-  position, the loop around it) lies in one table for the whole module,
-  filled by one walk before the first function is written, and what a value
-  is asked (who reads it, what was decided for it, its register, where it
-  dies) lies in lists of the function's length. The free registers are a
-  set of bits, and a written instruction asks no table that holds nothing.
-  The constants of the pool stay behind the standard keyed hash: their text
-  is the script's own. Not a byte of any module changes: every script at
-  hand gives the module it gave before, at `-O0` and at `-O1`.
-
 @@FIRST@@
 
 - **A script of up to 4 KiB runs on the VM from its first run** (#339).

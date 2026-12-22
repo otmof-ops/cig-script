@@ -110,6 +110,7 @@
 //! never reads another's marks.
 
 use super::{modcache, nativecache};
+use crate::vm::feedback;
 use cig_native::profile::{self, Bucket, Function, Mismatch, Profile};
 use std::collections::HashSet;
 use std::fs;
@@ -448,19 +449,21 @@ pub(crate) struct Outcome {
     /// The kept profile as it stands after the run, where the run agreed
     /// with it and a function of it is hot: what the run found changes
     /// nothing of it but which functions are settled, and a function of it
-    /// was sampled 16 times or more in one run ([`ASK_BUCKET`]). It is the
-    /// first thing a run asks before it starts a compiler nobody asked for
+    /// was sampled as often in one run as makes a question worth its cost
+    /// for a script as long as this one ([`ask_bucket`]). It is the first
+    /// thing a run asks before it starts a compiler nobody asked for
     /// (decision 0009).
     pub(crate) agreed: Option<Profile>,
 }
 
 /// What the findings of a run come to that read `kept` (`None` where there
-/// was none).
-pub(crate) fn outcome(kept: Option<&Profile>, found: &Profile) -> Outcome {
+/// was none). `ask` is the script's own floor for a question
+/// ([`ask_bucket`]).
+pub(crate) fn outcome(kept: Option<&Profile>, found: &Profile, ask: u8) -> Outcome {
     match (kept, after(kept, found)) {
         (Some(kept), Some(mut after)) => {
             let news = after != *kept;
-            let agreed = agrees(kept, &mut after).then_some(after);
+            let agreed = agrees(kept, &mut after, ask).then_some(after);
             Outcome { news, agreed }
         }
         // Nothing was kept, or what was is of another measure and gives
@@ -472,14 +475,51 @@ pub(crate) fn outcome(kept: Option<&Profile>, found: &Profile) -> Outcome {
     }
 }
 
-/// The fewest samples in one run that make a function worth asking a
-/// compiler about, as the bucket a profile keeps them in: 16 samples,
-/// which are 2^18 steps.
-pub(crate) const ASK_BUCKET: u8 = 4;
+/// What a question costs, in machine instructions, however short the
+/// script is: the process, the compiler's start, a small script read,
+/// checked and lowered, and what `cig` pays to look at both (counted;
+/// `docs/research/cost-model.md`, "What a question costs").
+const QUESTION: u64 = 12_000_000;
+
+/// The same, for each byte of the script.
+const QUESTION_A_BYTE: u64 = 3_300;
+
+/// The most machine code saves of one step, in machine instructions: the
+/// greatest of the 25 benchmark programs, whose statements are long sums
+/// (the same page).
+const SAVED_A_STEP: u64 = 200;
+
+/// The runs to come a compile is weighed against, as the compiler weighs
+/// it (cig-compile's decision 0010).
+const RUNS: u64 = 16;
+
+/// The fewest samples in one run that make a function of a script of
+/// `bytes` worth asking a compiler about, as the bucket a profile keeps
+/// them in.
+///
+/// Two to that many samples are as many quanta of steps, and a run cannot
+/// save more than [`SAVED_A_STEP`] of each. The floor is where [`RUNS`]
+/// runs of that pay for the question: below it the answer is no whatever
+/// the compiler finds, and the question alone would cost more than the
+/// script can win. For a script of up to 60 kB that is any function warm
+/// enough to be in the profile; a script of a megabyte needs 64 samples.
+pub(crate) fn ask_bucket(bytes: usize) -> u8 {
+    let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+    let question = QUESTION_A_BYTE
+        .saturating_mul(bytes)
+        .saturating_add(QUESTION);
+    let a_sample = RUNS * feedback::QUANTUM * SAVED_A_STEP;
+    let least = u64::from(feedback::WARM).ilog2() as u8;
+    let mut bucket = least;
+    while bucket < 63 && a_sample.saturating_mul(1 << bucket) < question {
+        bucket += 1;
+    }
+    bucket
+}
 
 /// `after`, the kept profile with a run's findings merged in, holds a
-/// function that was sampled [`ASK_BUCKET`]'s count or more in one run,
-/// and is `kept` but for which functions are settled: the run found no
+/// function that was sampled `ask`'s count or more in one run, and is
+/// `kept` but for which functions are settled: the run found no
 /// site, no wider set, no higher bucket and no mark that the file did
 /// not hold.
 ///
@@ -489,8 +529,8 @@ pub(crate) const ASK_BUCKET: u8 = 4;
 /// comparison itself copies nothing either: `after` is given the file's
 /// word for which functions are settled, compared whole, and given its
 /// own word back.
-fn agrees(kept: &Profile, after: &mut Profile) -> bool {
-    let hot = Bucket::Samples(ASK_BUCKET);
+fn agrees(kept: &Profile, after: &mut Profile, ask: u8) -> bool {
+    let hot = Bucket::Samples(ask);
     if !after.functions.iter().any(|f| f.bucket >= hot) {
         return false;
     }
@@ -1702,7 +1742,7 @@ pub(crate) mod tests {
 
     /// Keeping `found` would change the file of a module kept as `kept`.
     fn would_change(kept: Option<&Profile>, found: &Profile) -> bool {
-        outcome(kept, found).news
+        outcome(kept, found, 4).news
     }
 
     /// What a run is told at its end: that it agreed with the profile it
@@ -1710,7 +1750,8 @@ pub(crate) mod tests {
     /// which functions are settled.
     #[test]
     fn a_run_that_agrees_with_its_kept_profile_is_told_so() {
-        let agreed = |kept: &Profile, found: &Profile| outcome(Some(kept), found).agreed;
+        let ask = 4;
+        let agreed = |kept: &Profile, found: &Profile| outcome(Some(kept), found, ask).agreed;
         let kept = found(vec![warm(1, 4, &[5]), warm(2, 2, &[7])]);
         // The same again, claimed settled: nothing but `settled` changes.
         let again = found(vec![settled(1, &[5]), warm(2, 2, &[7])]);
@@ -1721,12 +1762,13 @@ pub(crate) mod tests {
         // Nothing new at all: agreed, and nothing to write.
         assert!(!would_change(Some(&stands), &again));
         assert_eq!(agreed(&stands, &again), Some(stands.clone()));
-        // A profile no function of which was sampled 16 times in a run
-        // is not one to ask a compiler about, however well a run agrees.
-        let mild = found(vec![warm(1, ASK_BUCKET - 1, &[5]), warm(2, 2, &[7])]);
+        // A profile no function of which was sampled as often as the
+        // script asks for is not one to ask a compiler about, however
+        // well a run agrees.
+        let mild = found(vec![warm(1, ask - 1, &[5]), warm(2, 2, &[7])]);
         assert!(!would_change(Some(&mild), &mild));
         assert_eq!(agreed(&mild, &mild), None);
-        let hot = found(vec![warm(1, ASK_BUCKET, &[5]), warm(2, 2, &[7])]);
+        let hot = found(vec![warm(1, ask, &[5]), warm(2, 2, &[7])]);
         assert!(!would_change(Some(&hot), &hot));
         assert_eq!(agreed(&hot, &hot), Some(hot));
         // A site more, a higher bucket, a function more, a mark: each is
@@ -1749,12 +1791,36 @@ pub(crate) mod tests {
         // With no kept profile there is nothing to agree with, and with
         // one of another measure neither.
         assert!(would_change(None, &again));
-        assert_eq!(outcome(None, &again).agreed, None);
+        assert_eq!(outcome(None, &again, ask).agreed, None);
         let other = Profile {
             quantum: 4096,
             ..again.clone()
         };
         assert_eq!(agreed(&stands, &other), None);
+    }
+
+    /// How often a function must have been sampled goes by the script's
+    /// length: any warm function of a short one, more of a long one, and
+    /// never fewer for more bytes. At the floor sixteen runs of the most
+    /// that can be saved pay for the question, and one bucket under it
+    /// they do not.
+    #[test]
+    fn a_longer_script_asks_only_about_a_hotter_function() {
+        assert_eq!(ask_bucket(0), 2, "as warm as a kept function is");
+        assert_eq!(ask_bucket(4 << 10), 2);
+        assert_eq!(ask_bucket(50_000), 2);
+        assert_eq!(ask_bucket(900_000), 6);
+        assert_eq!(ask_bucket(usize::MAX), 63);
+        let mut last = 0;
+        for bytes in (0..2_000_000).step_by(997) {
+            let ask = ask_bucket(bytes);
+            assert!(ask >= last, "{bytes}");
+            last = ask;
+            let question = QUESTION + QUESTION_A_BYTE * bytes as u64;
+            let saved = |bucket: u8| (RUNS * feedback::QUANTUM * SAVED_A_STEP) << bucket;
+            assert!(saved(ask) >= question, "{bytes}");
+            assert!(ask == 2 || saved(ask - 1) < question, "{bytes}");
+        }
     }
 
     /// What a judging is of: the profile as it is handed over, the
