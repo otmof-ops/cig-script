@@ -4,7 +4,7 @@
 
 use super::Pass;
 use crate::lower::cir::ir::*;
-use std::collections::{HashMap, HashSet};
+use crate::lower::ids::{IdMap, IdSet, New as _};
 
 /// Copy propagation: a use of a value that is a plain copy of another is
 /// replaced by the original. `stick a = b` uses `b`: a later load of `a`
@@ -33,12 +33,12 @@ impl Pass for CopyProp {
 }
 
 fn copy_prop_func(f: &mut Func, flag: &[bool]) {
-    let mut src: HashMap<VarId, ValueId> = HashMap::new();
+    let mut src: IdMap<VarId, ValueId> = IdMap::new();
     collect_decl_sources(&f.body, flag, &mut src);
     if src.is_empty() {
         return;
     }
-    let mut rename: HashMap<ValueId, ValueId> = HashMap::new();
+    let mut rename: IdMap<ValueId, ValueId> = IdMap::new();
     collect_load_renames(&f.body, &src, &mut rename);
     if rename.is_empty() {
         return;
@@ -72,11 +72,11 @@ fn copy_prop_func(f: &mut Func, flag: &[bool]) {
         }
     }
     rewrite_block_uses(&mut f.body, &rename);
-    let renamed: HashSet<ValueId> = rename.keys().copied().collect();
+    let renamed: IdSet<ValueId> = rename.keys().copied().collect();
     remove_renamed_loads(&mut f.body, &renamed);
 }
 
-fn collect_decl_sources(b: &Block, flag: &[bool], out: &mut HashMap<VarId, ValueId>) {
+fn collect_decl_sources(b: &Block, flag: &[bool], out: &mut IdMap<VarId, ValueId>) {
     for i in &b.instrs {
         if let Kind::Decl(v, x) = &i.kind {
             if flag.get(v.0 as usize).copied().unwrap_or(false) {
@@ -91,8 +91,8 @@ fn collect_decl_sources(b: &Block, flag: &[bool], out: &mut HashMap<VarId, Value
 
 fn collect_load_renames(
     b: &Block,
-    src: &HashMap<VarId, ValueId>,
-    rename: &mut HashMap<ValueId, ValueId>,
+    src: &IdMap<VarId, ValueId>,
+    rename: &mut IdMap<ValueId, ValueId>,
 ) {
     for i in &b.instrs {
         if let (Kind::Load(v), Some(r)) = (&i.kind, i.result) {
@@ -106,7 +106,7 @@ fn collect_load_renames(
     }
 }
 
-fn rewrite_block_uses(b: &mut Block, rename: &HashMap<ValueId, ValueId>) {
+fn rewrite_block_uses(b: &mut Block, rename: &IdMap<ValueId, ValueId>) {
     for i in &mut b.instrs {
         rewrite_kind_uses(&mut i.kind, rename);
         for blk in i.kind.blocks_mut() {
@@ -115,7 +115,7 @@ fn rewrite_block_uses(b: &mut Block, rename: &HashMap<ValueId, ValueId>) {
     }
 }
 
-fn rewrite_kind_uses(k: &mut Kind, rename: &HashMap<ValueId, ValueId>) {
+fn rewrite_kind_uses(k: &mut Kind, rename: &IdMap<ValueId, ValueId>) {
     let rn = |v: ValueId| rename.get(&v).copied().unwrap_or(v);
     match k {
         Kind::Step(_)
@@ -214,7 +214,7 @@ fn rewrite_kind_uses(k: &mut Kind, rename: &HashMap<ValueId, ValueId>) {
     }
 }
 
-fn remove_renamed_loads(b: &mut Block, renamed: &HashSet<ValueId>) {
+fn remove_renamed_loads(b: &mut Block, renamed: &IdSet<ValueId>) {
     b.instrs.retain(|i| match (&i.kind, i.result) {
         (Kind::Load(_), Some(r)) => !renamed.contains(&r),
         _ => true,

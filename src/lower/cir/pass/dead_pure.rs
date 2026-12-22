@@ -4,8 +4,8 @@
 
 use super::{snapshot, walk, Pass, Remark};
 use crate::lower::cir::ir::*;
+use crate::lower::ids::{IdMap, IdSet, New as _};
 use crate::syntax::span::Span;
-use std::collections::{HashMap, HashSet};
 
 /// Removes pure instructions whose value nothing uses: those `Kind::class`
 /// calls `Class::Pure` (constants, prelude names, closures, fresh lists,
@@ -26,9 +26,9 @@ impl Pass for DeadPure {
         let vars = &m.vars;
         for f in &mut m.funcs {
             loop {
-                let mut used = HashSet::new();
+                let mut used = IdSet::new();
                 uses(&f.body, &mut used);
-                let mut dead = HashSet::new();
+                let mut dead = IdSet::new();
                 find_dead(f, &f.body, vars, &used, &mut dead);
                 if dead.is_empty() {
                     break;
@@ -41,7 +41,7 @@ impl Pass for DeadPure {
     fn run_remarking(&self, m: &mut Module, remarks: &mut Vec<Remark>) {
         let before = snapshot(m);
         self.run(m);
-        let after: HashMap<InstrId, ()> = walk(m).into_iter().map(|(_, s)| (s.id, ())).collect();
+        let after: IdMap<InstrId, ()> = walk(m).into_iter().map(|(_, s)| (s.id, ())).collect();
         let mut pruned = 0usize;
         let mut details: Vec<Remark> = Vec::new();
         for (id, b) in &before {
@@ -70,7 +70,7 @@ impl Pass for DeadPure {
     }
 }
 
-fn uses(b: &Block, used: &mut HashSet<ValueId>) {
+fn uses(b: &Block, used: &mut IdSet<ValueId>) {
     for i in &b.instrs {
         used.extend(i.kind.uses());
         for blk in i.kind.blocks() {
@@ -85,8 +85,8 @@ fn find_dead(
     f: &Func,
     b: &Block,
     vars: &[VarInfo],
-    used: &HashSet<ValueId>,
-    dead: &mut HashSet<InstrId>,
+    used: &IdSet<ValueId>,
+    dead: &mut IdSet<InstrId>,
 ) {
     for i in &b.instrs {
         if i.result.is_some_and(|r| !used.contains(&r)) && i.kind.class(f, vars) == Class::Pure {
@@ -98,7 +98,7 @@ fn find_dead(
     }
 }
 
-fn prune(b: &mut Block, dead: &HashSet<InstrId>) {
+fn prune(b: &mut Block, dead: &IdSet<InstrId>) {
     b.instrs.retain(|i| !dead.contains(&i.id));
     for i in &mut b.instrs {
         for blk in i.kind.blocks_mut() {

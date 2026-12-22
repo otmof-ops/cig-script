@@ -435,13 +435,13 @@ impl Pass for WrappingFold {
 
     fn run(&self, m: &mut Module) {
         for f in &mut m.funcs {
-            let mut known: HashMap<ValueId, i64> = HashMap::new();
+            let mut known: IdMap<ValueId, i64> = IdMap::default();
             wrap_block(&mut f.body, &mut known);
         }
     }
 }
 
-fn wrap_block(b: &mut Block, known: &mut HashMap<ValueId, i64>) {
+fn wrap_block(b: &mut Block, known: &mut IdMap<ValueId, i64>) {
     use crate::syntax::ast::BinOp;
     for i in &mut b.instrs {
         for blk in i.kind.blocks_mut() {

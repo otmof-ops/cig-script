@@ -34,8 +34,8 @@
 
 use super::effects::kind_of;
 use super::ir::*;
+use crate::lower::ids::{IdMap, IdSet, Marks, New as _};
 use crate::syntax::span::Span;
-use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
@@ -163,25 +163,25 @@ fn operand_spans(k: &Kind) -> Vec<(&'static str, Span)> {
 }
 
 /// The variables an instruction declares.
-fn declared(k: &Kind) -> Vec<VarId> {
+fn declared(k: &Kind, each: &mut impl FnMut(VarId)) {
     match k {
-        Kind::Decl(v, _) => vec![*v],
-        Kind::ForEach { var, .. } => vec![*var],
-        Kind::MakeChain { name, .. } => vec![*name],
+        Kind::Decl(v, _) => each(*v),
+        Kind::ForEach { var, .. } => each(*var),
+        Kind::MakeChain { name, .. } => each(*name),
         Kind::Try {
             catch: Some((Some(v), _)),
             ..
-        } => vec![*v],
-        Kind::Burn(b) => b.state.into_iter().collect(),
-        _ => Vec::new(),
+        } => each(*v),
+        Kind::Burn(b) => b.state.into_iter().for_each(each),
+        _ => {}
     }
 }
 
 /// The variables an instruction names: what it reads, writes or declares.
-fn named(k: &Kind) -> Vec<VarId> {
+fn named(k: &Kind, each: &mut impl FnMut(VarId)) {
     match k {
-        Kind::Load(v) | Kind::Store(v, _) => vec![*v],
-        other => declared(other),
+        Kind::Load(v) | Kind::Store(v, _) => each(*v),
+        other => declared(other, each),
     }
 }
 
@@ -189,15 +189,17 @@ struct Walk<'m> {
     m: &'m Module,
     f: &'m Func,
     errors: Vec<VerifyError>,
-    seen_instr: &'m mut HashSet<InstrId>,
-    defined: HashSet<ValueId>,
-    regions: &'m mut HashSet<RegionId>,
+    seen_instr: &'m mut Marks,
+    defined: Marks,
+    /// The values in scope here.
+    visible: Marks,
+    regions: &'m mut IdSet<RegionId>,
     flags: &'m [bool],
     /// How many `closure` instructions make each function.
-    made: &'m HashMap<FuncId, usize>,
+    made: &'m IdMap<FuncId, usize>,
     /// The slots declared on the way here: parameters, `decl`s and chains
     /// before this point, a loop variable, a catch variable, a state.
-    slots: HashSet<VarId>,
+    slots: Marks,
 }
 
 impl Walk<'_> {
@@ -254,7 +256,7 @@ impl Walk<'_> {
     fn compensation(&mut self, state: Option<VarId>, comp: &Block) {
         let m = self.m;
         // The functions made inside it, and inside those.
-        let mut inner: HashSet<FuncId> = HashSet::new();
+        let mut inner: IdSet<FuncId> = IdSet::new();
         let mut todo: Vec<&Block> = vec![comp];
         while let Some(b) = todo.pop() {
             each(b, &mut |i| {
@@ -267,8 +269,12 @@ impl Walk<'_> {
                 }
             });
         }
-        let mut allowed: HashSet<VarId> = state.into_iter().collect();
-        each(comp, &mut |i| allowed.extend(declared(&i.kind)));
+        let mut allowed: IdSet<VarId> = state.into_iter().collect();
+        each(comp, &mut |i| {
+            declared(&i.kind, &mut |v| {
+                allowed.insert(v);
+            })
+        });
         allowed.extend(
             m.vars
                 .iter()
@@ -279,7 +285,7 @@ impl Walk<'_> {
         let name = |v: VarId| m.vars.get(v.0 as usize).map_or("?", |x| x.name.as_str());
         let mut found: Vec<(Span, String)> = Vec::new();
         each(comp, &mut |i| {
-            for v in named(&i.kind) {
+            named(&i.kind, &mut |v| {
                 if !allowed.contains(&v) {
                     found.push((
                         i.span,
@@ -290,7 +296,7 @@ impl Walk<'_> {
                         ),
                     ));
                 }
-            }
+            });
             if let Kind::CallUser { func, .. } = i.kind {
                 if !inner.contains(&func) {
                     found.push((
@@ -387,46 +393,48 @@ impl Walk<'_> {
         }
     }
 
-    /// `visible`: the values in scope here. `yields`: this block must end
-    /// in `yield` (and only such a block may). `loop_body`: the body of a
-    /// `loop` or `foreach`, which opens with its `step.iter`.
+    /// `yields`: this block must end in `yield` (and only such a block
+    /// may). `loop_body`: the body of a `loop` or `foreach`, which opens
+    /// with its `step.iter`.
+    ///
+    /// What the block defines and declares is in scope to its end, and is
+    /// taken out of the two sets there: a set is never copied, so a walk
+    /// costs what the module is long.
     fn block(
         &mut self,
         b: &Block,
-        visible: &HashSet<ValueId>,
         burn_depth: usize,
         loop_depth: usize,
         yields: bool,
         loop_body: bool,
     ) {
         let m = self.m;
-        let mut scope = visible.clone();
-        let entry = self.slots.clone();
+        let (values, slots) = (self.visible.mark(), self.slots.mark());
         let n = b.instrs.len();
         self.steps(b, loop_body, yields);
         for (k, i) in b.instrs.iter().enumerate() {
             let last = k + 1 == n;
             // V1: ids.
-            if !self.seen_instr.insert(i.id) {
+            if !self.seen_instr.add(i.id.0) {
                 self.err(
                     "V1",
                     i.span,
                     format!("instruction #{} appears twice", i.id.0),
                 );
             }
-            for u in i.kind.uses() {
-                if !scope.contains(&u) {
+            i.kind.each_use(&mut |u| {
+                if !self.visible.contains(u.0) {
                     self.err(
                         "V1",
                         i.span,
                         format!("%{} is used where it is not defined", u.0),
                     );
                 }
-            }
+            });
             // V1: a pure read of a slot follows its declaration, since a
             // pass may move it anywhere its value is in scope.
             if let Kind::Load(v) = &i.kind {
-                if i.kind.class(self.f, &m.vars) == Class::Pure && !self.slots.contains(v) {
+                if i.kind.class(self.f, &m.vars) == Class::Pure && !self.slots.contains(v.0) {
                     self.err(
                         "V1",
                         i.span,
@@ -530,9 +538,7 @@ impl Walk<'_> {
                 }
             }
             // V9: every variable it names.
-            for v in named(&i.kind) {
-                self.var_ok(v, i.span);
-            }
+            named(&i.kind, &mut |v| self.var_ok(v, i.span));
             if let Kind::Store(v, _) = &i.kind {
                 if !m.vars.get(v.0 as usize).is_some_and(|x| x.mutable) {
                     self.err("V9", i.span, format!("a store to the immutable ${}", v.0));
@@ -584,33 +590,38 @@ impl Walk<'_> {
             } else {
                 burn_depth
             };
-            let outer = self.slots.clone();
-            if !matches!(i.kind, Kind::Decl(..) | Kind::MakeChain { .. }) {
-                self.slots.extend(declared(&i.kind));
+            let outer = self.slots.mark();
+            let for_the_rest = matches!(i.kind, Kind::Decl(..) | Kind::MakeChain { .. });
+            let held = &mut self.slots;
+            if !for_the_rest {
+                declared(&i.kind, &mut |v| {
+                    held.add(v.0);
+                });
             }
             match &i.kind {
-                Kind::Short { rhs, .. } => {
-                    self.block(rhs, &scope, inner_burn, loop_depth, true, false)
-                }
+                Kind::Short { rhs, .. } => self.block(rhs, inner_burn, loop_depth, true, false),
                 Kind::Loop { cond, body } => {
-                    self.block(cond, &scope, inner_burn, loop_depth, true, false);
-                    self.block(body, &scope, inner_burn, loop_depth + 1, false, true);
+                    self.block(cond, inner_burn, loop_depth, true, false);
+                    self.block(body, inner_burn, loop_depth + 1, false, true);
                 }
                 Kind::ForEach { body, .. } => {
-                    self.block(body, &scope, inner_burn, loop_depth + 1, false, true)
+                    self.block(body, inner_burn, loop_depth + 1, false, true)
                 }
                 other => {
                     for blk in other.blocks() {
-                        self.block(blk, &scope, inner_burn, loop_depth, false, false);
+                        self.block(blk, inner_burn, loop_depth, false, false);
                     }
                 }
             }
-            self.slots = outer;
-            if matches!(i.kind, Kind::Decl(..) | Kind::MakeChain { .. }) {
-                self.slots.extend(declared(&i.kind));
+            self.slots.back_to(outer);
+            let held = &mut self.slots;
+            if for_the_rest {
+                declared(&i.kind, &mut |v| {
+                    held.add(v.0);
+                });
             }
             if let Some(r) = i.result {
-                if !self.defined.insert(r) {
+                if !self.defined.add(r.0) {
                     self.err("V1", i.span, format!("%{} is defined twice", r.0));
                 }
                 if self.f.vals.get(r.0 as usize).is_none_or(|v| v.def != i.id) {
@@ -620,10 +631,11 @@ impl Walk<'_> {
                         format!("%{}'s record does not name this instruction", r.0),
                     );
                 }
-                scope.insert(r);
+                self.visible.add(r.0);
             }
         }
-        self.slots = entry;
+        self.visible.back_to(values);
+        self.slots.back_to(slots);
         if yields
             && !b
                 .instrs
@@ -720,7 +732,7 @@ pub fn verify(m: &Module) -> Vec<VerifyError> {
         return errors;
     }
     let flags = requires_burn(m);
-    let mut made: HashMap<FuncId, usize> = HashMap::new();
+    let mut made: IdMap<FuncId, usize> = IdMap::new();
     for f in &m.funcs {
         each(&f.body, &mut |i| {
             if let Kind::Closure(g) = i.kind {
@@ -728,8 +740,10 @@ pub fn verify(m: &Module) -> Vec<VerifyError> {
             }
         });
     }
-    let mut seen_instr = HashSet::new();
-    let mut regions = HashSet::new();
+    let mut seen_instr = Marks::with_room(m.next_instr as usize + 1);
+    let mut regions = IdSet::new();
+    // One set for every function: the variables are the module's.
+    let mut slots = Marks::with_room(m.vars.len());
     for f in &m.funcs {
         // V5: the stored flag is the derived one; the top level never.
         let want = flags[f.id.0 as usize] && f.kind != FuncKind::Main;
@@ -760,20 +774,26 @@ pub fn verify(m: &Module) -> Vec<VerifyError> {
             f,
             errors: Vec::new(),
             seen_instr: &mut seen_instr,
-            defined: HashSet::new(),
+            defined: Marks::with_room(f.vals.len()),
+            visible: Marks::with_room(f.vals.len()),
             regions: &mut regions,
             flags: &flags,
             made: &made,
-            slots: f.params.iter().copied().collect(),
+            slots: std::mem::take(&mut slots),
         };
+        w.slots.back_to(0);
+        for v in &f.params {
+            w.slots.add(v.0);
+        }
         if f.span.line < 1 {
             w.err("V2", f.span, "a function without a span".to_string());
         }
-        w.block(&f.body, &HashSet::new(), 0, 0, false, false);
+        w.block(&f.body, 0, 0, false, false);
         errors.extend(w.errors);
+        slots = w.slots;
     }
     // V9: `captured` is set exactly when another function captures it.
-    let mut captured: HashSet<VarId> = HashSet::new();
+    let mut captured: IdSet<VarId> = IdSet::new();
     for f in &m.funcs {
         for v in &f.captures {
             if m.vars.get(v.0 as usize).is_some_and(|x| x.owner != f.id) {
@@ -812,13 +832,22 @@ pub fn errors(found: &[VerifyError]) -> Vec<&VerifyError> {
         .collect()
 }
 
-/// Where an instruction sits: every structured instruction around it and
-/// which of its blocks, outermost first.
-type Place = Vec<(InstrId, &'static str)>;
+/// One block of a function: what it holds, and where it sits. An
+/// instruction's place is its block's: every structured instruction around
+/// it and which of its blocks.
+struct Held {
+    /// The instruction the block belongs to, and which of its blocks it
+    /// is; `None` for the function's own.
+    owner: Option<(InstrId, &'static str)>,
+    /// The block its owner sits in.
+    outer: usize,
+    ids: Vec<InstrId>,
+}
 
 struct Spot {
     id: InstrId,
-    place: Place,
+    /// Which of the trace's blocks it sits in.
+    block: usize,
     class: Class,
     burn_op: bool,
     /// For an operation that may raise: what the interpreter computes
@@ -832,28 +861,42 @@ struct Spot {
 struct FuncTrace {
     /// Its pinned instructions in order, with their places.
     seq: Vec<Spot>,
-    /// Every instruction of each block, by place.
-    blocks: HashMap<Place, Vec<InstrId>>,
+    /// Its blocks, an outer one before the ones inside it; its own first.
+    blocks: Vec<Held>,
     /// Every instruction there is, with the constant it is when it is one.
-    all: HashMap<InstrId, Option<Const>>,
+    all: IdMap<InstrId, Option<Const>>,
     /// The arms of an `if` that never run: the condition is a constant
     /// that picks the other one.
-    dead_arms: HashSet<(InstrId, &'static str)>,
+    dead_arms: IdSet<(InstrId, &'static str)>,
+}
+
+impl FuncTrace {
+    /// The owners of block `at` and of the blocks around it, the innermost
+    /// first.
+    fn owners(&self, at: usize) -> impl Iterator<Item = (InstrId, &'static str)> + '_ {
+        let mut at = at;
+        std::iter::from_fn(move || {
+            let held = self.blocks.get(at)?;
+            let owner = held.owner?;
+            at = held.outer;
+            Some(owner)
+        })
+    }
 }
 
 /// A module's trace, taken before a pass and again after it.
 pub struct Trace {
-    funcs: HashMap<FuncId, FuncTrace>,
+    funcs: IdMap<FuncId, FuncTrace>,
 }
 
 impl Trace {
     pub fn of(m: &Module) -> Trace {
-        let mut funcs = HashMap::new();
+        let mut funcs = IdMap::new();
         for f in &m.funcs {
             // Every value that is a constant, or that the interpreter's
             // arithmetic computes from constants without failing: T4's
             // proof follows a fold through a chain (`2 + 3 * 4`).
-            let mut consts: HashMap<ValueId, Const> = HashMap::new();
+            let mut consts: IdMap<ValueId, Const> = IdMap::new();
             each(&f.body, &mut |i| {
                 let Some(r) = i.result else {
                     return;
@@ -872,7 +915,12 @@ impl Trace {
                 }
             });
             let mut t = FuncTrace::default();
-            trace(m, f, &consts, &f.body, &mut Vec::new(), &mut t);
+            t.blocks.push(Held {
+                owner: None,
+                outer: 0,
+                ids: Vec::new(),
+            });
+            trace(m, f, &consts, &f.body, 0, &mut t);
             funcs.insert(f.id, t);
         }
         Trace { funcs }
@@ -882,15 +930,12 @@ impl Trace {
 fn trace(
     m: &Module,
     f: &Func,
-    consts: &HashMap<ValueId, Const>,
+    consts: &IdMap<ValueId, Const>,
     b: &Block,
-    place: &mut Place,
+    at: usize,
     out: &mut FuncTrace,
 ) {
-    out.blocks
-        .entry(place.clone())
-        .or_default()
-        .extend(b.instrs.iter().map(|i| i.id));
+    out.blocks[at].ids = b.instrs.iter().map(|i| i.id).collect();
     for i in &b.instrs {
         let class = i.kind.class(f, &m.vars);
         out.all.insert(
@@ -915,7 +960,7 @@ fn trace(
             };
             out.seq.push(Spot {
                 id: i.id,
-                place: place.clone(),
+                block: at,
                 class,
                 burn_op: matches!(i.kind, Kind::BurnOp { .. }),
                 proof,
@@ -934,9 +979,13 @@ fn trace(
             }
         }
         for (slot, blk) in i.kind.slots() {
-            place.push((i.id, slot));
-            trace(m, f, consts, blk, place, out);
-            place.pop();
+            let inner = out.blocks.len();
+            out.blocks.push(Held {
+                owner: Some((i.id, slot)),
+                outer: at,
+                ids: Vec::new(),
+            });
+            trace(m, f, consts, blk, inner, out);
         }
     }
 }
@@ -984,29 +1033,30 @@ fn tag(k: &Kind) -> &'static str {
     }
 }
 
-fn show(p: &Place) -> String {
-    if p.is_empty() {
+/// The place of block `at` in words, the outermost first.
+fn show(trace: &FuncTrace, at: usize) -> String {
+    let mut owners: Vec<String> = trace
+        .owners(at)
+        .map(|(id, slot)| format!("#{} {slot}", id.0))
+        .collect();
+    if owners.is_empty() {
         return "the function's own block".to_string();
     }
-    p.iter()
-        .map(|(id, slot)| format!("#{} {slot}", id.0))
-        .collect::<Vec<_>>()
-        .join(" > ")
+    owners.reverse();
+    owners.join(" > ")
 }
 
-/// Did the block at `place` go as a whole, legitimately? Every
+/// Did block `at` of `before` go as a whole, legitimately? Every
 /// instruction it held is gone, and either it is an `if` arm its constant
 /// condition never takes, or the instruction that owned it went too (whose
 /// own removal the same rules judge, one block out). A function's own
 /// block never goes.
-fn block_went(place: &Place, before: &FuncTrace, after: &FuncTrace) -> bool {
-    let Some(owner) = place.last() else {
+fn block_went(at: usize, before: &FuncTrace, after: &FuncTrace) -> bool {
+    let held = &before.blocks[at];
+    let Some(owner) = &held.owner else {
         return false;
     };
-    let emptied = before
-        .blocks
-        .get(place)
-        .is_none_or(|ids| ids.iter().all(|id| !after.all.contains_key(id)));
+    let emptied = held.ids.iter().all(|id| !after.all.contains_key(id));
     emptied && (after.dead_arms.contains(owner) || !after.all.contains_key(&owner.0))
 }
 
@@ -1023,8 +1073,10 @@ fn block_went(place: &Place, before: &FuncTrace, after: &FuncTrace) -> bool {
 ///   as T3 allows.
 ///
 /// Pure instructions are free: they may move, merge or vanish.
-pub fn verify_transition(before: &Trace, m: &Module) -> Vec<VerifyError> {
-    let after = Trace::of(m);
+///
+/// `after` is the trace of `m`, the module as the pass left it. It is the
+/// one the next pass is judged against.
+pub fn verify_transition(before: &Trace, after: &Trace, m: &Module) -> Vec<VerifyError> {
     let mut errors = Vec::new();
     for f in &m.funcs {
         let (Some(bt), Some(at)) = (before.funcs.get(&f.id), after.funcs.get(&f.id)) else {
@@ -1038,15 +1090,15 @@ pub fn verify_transition(before: &Trace, m: &Module) -> Vec<VerifyError> {
             span: f.span,
             message,
         };
-        let before_ids: HashMap<InstrId, &Spot> = b.iter().map(|s| (s.id, s)).collect();
-        let after_ids: HashMap<InstrId, &Spot> = a.iter().map(|s| (s.id, s)).collect();
+        let before_ids: IdMap<InstrId, &Spot> = b.iter().map(|s| (s.id, s)).collect();
+        let after_ids: IdMap<InstrId, &Spot> = a.iter().map(|s| (s.id, s)).collect();
         // T3, T4: what is no longer pinned where it was.
         for s in b {
             if after_ids.contains_key(&s.id) {
                 continue;
             }
             let now = at.all.get(&s.id);
-            let went = block_went(&s.place, bt, at);
+            let went = block_went(s.block, bt, at);
             match s.class {
                 Class::MayRaise => {
                     let fine = match (now, &s.proof) {
@@ -1079,23 +1131,21 @@ pub fn verify_transition(before: &Trace, m: &Module) -> Vec<VerifyError> {
                 }
                 _ if went => {}
                 Class::Step => {
-                    let kept = bt
-                        .blocks
-                        .get(&s.place)
-                        .and_then(|ids| ids.iter().find(|id| at.all.contains_key(id)));
+                    let held = &bt.blocks[s.block].ids;
+                    let kept = held.iter().find(|id| at.all.contains_key(id));
                     errors.push(mk(
                         "T3",
                         match kept {
                             Some(k) => format!(
                                 "step mark #{} was removed from {}, which keeps #{}",
                                 s.id.0,
-                                show(&s.place),
+                                show(bt, s.block),
                                 k.0
                             ),
                             None => format!(
                                 "step mark #{} went with {}, a block that still runs",
                                 s.id.0,
-                                show(&s.place)
+                                show(bt, s.block)
                             ),
                         },
                     ));
@@ -1110,13 +1160,13 @@ pub fn verify_transition(before: &Trace, m: &Module) -> Vec<VerifyError> {
                             "#{} ({}) was removed from {}",
                             s.id.0,
                             s.tag,
-                            show(&s.place)
+                            show(bt, s.block)
                         ),
                     ));
                 }
             }
         }
-        let mut count: HashMap<InstrId, usize> = HashMap::new();
+        let mut count: IdMap<InstrId, usize> = IdMap::new();
         for s in a {
             *count.entry(s.id).or_default() += 1;
         }
@@ -1139,14 +1189,14 @@ pub fn verify_transition(before: &Trace, m: &Module) -> Vec<VerifyError> {
         // T1.
         for s in a {
             if let Some(was) = before_ids.get(&s.id) {
-                if was.place != s.place {
+                if !bt.owners(was.block).eq(at.owners(s.block)) {
                     errors.push(mk(
                         "T1",
                         format!(
                             "#{} moved from {} to {}",
                             s.id.0,
-                            show(&was.place),
-                            show(&s.place)
+                            show(bt, was.block),
+                            show(at, s.block)
                         ),
                     ));
                 }

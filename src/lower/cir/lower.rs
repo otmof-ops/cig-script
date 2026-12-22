@@ -10,6 +10,7 @@
 
 use super::effects::{kind_of, Resolved, Resolver};
 use super::ir::*;
+use crate::lower::ids::{IdMap, New as _};
 use crate::syntax::ast::{
     self, AssignOp, AssignTarget, BinOp, Expr, ExprKind, LambdaBody, Stmt, StrPiece,
 };
@@ -514,7 +515,7 @@ impl Lowerer<'_> {
             return Ok(Vec::new());
         }
         // Where each name this block declares is declared.
-        let mut declared_at: HashMap<VarId, usize> = HashMap::new();
+        let mut declared_at: IdMap<VarId, usize> = IdMap::new();
         {
             let scope = self.cur().scopes.last().expect("pushed");
             for (i, s) in stmts.iter().enumerate() {
@@ -528,7 +529,7 @@ impl Lowerer<'_> {
                 }
             }
         }
-        let index: HashMap<VarId, usize> = pulls
+        let index: IdMap<VarId, usize> = pulls
             .iter()
             .enumerate()
             .map(|(i, (_, _, var))| (*var, i))

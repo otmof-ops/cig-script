@@ -4,8 +4,8 @@
 
 use super::{snapshot, walk, Pass, Remark};
 use crate::lower::cir::ir::*;
+use crate::lower::ids::{IdMap, New as _};
 use crate::syntax::span::Span;
-use std::collections::HashMap;
 
 /// Folds a unary or binary operator over constants, only where the
 /// interpreter cannot fail (`fold_binary`, `fold_unary`): integer `+ - *`
@@ -25,7 +25,7 @@ impl Pass for FoldConsts {
 
     fn run(&self, m: &mut Module) {
         for f in &mut m.funcs {
-            let mut known: HashMap<ValueId, Const> = HashMap::new();
+            let mut known: IdMap<ValueId, Const> = IdMap::new();
             fold_block(&mut f.body, &mut known, &mut f.vals);
         }
     }
@@ -65,7 +65,7 @@ impl Pass for FoldConsts {
     }
 }
 
-fn fold_block(b: &mut Block, known: &mut HashMap<ValueId, Const>, vals: &mut [ValueInfo]) {
+fn fold_block(b: &mut Block, known: &mut IdMap<ValueId, Const>, vals: &mut [ValueInfo]) {
     for i in &mut b.instrs {
         for blk in i.kind.blocks_mut() {
             fold_block(blk, known, vals);

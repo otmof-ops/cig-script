@@ -29,7 +29,8 @@
 //! rule may say shared where no run would show it, and never the reverse.
 
 use super::ir::*;
-use std::collections::hash_map::{Entry, HashMap};
+use crate::lower::ids::{IdMap, New as _};
+use std::collections::hash_map::Entry;
 
 /// Where a write or a capture stands in the walk, and the loops around it,
 /// outermost first.
@@ -50,10 +51,10 @@ struct Walk<'m> {
     /// first says it all: a write before it that shares a loop with a
     /// later one shares that loop with the first, which stands between
     /// them.
-    taken: HashMap<VarId, At>,
+    taken: IdMap<VarId, At>,
     /// By slot: how many loops are around its declaration. The loops
     /// around anything in its scope begin with those.
-    around: HashMap<VarId, usize>,
+    around: IdMap<VarId, usize>,
 }
 
 impl<'m> Walk<'m> {
@@ -65,8 +66,8 @@ impl<'m> Walk<'m> {
             next_loop: 0,
             loops: Vec::new(),
             writes: Vec::new(),
-            taken: HashMap::new(),
-            around: HashMap::new(),
+            taken: IdMap::new(),
+            around: IdMap::new(),
         }
     }
 

@@ -593,6 +593,15 @@ impl Kind {
 
     /// Every value it reads, nested blocks not included.
     pub fn uses(&self) -> Vec<ValueId> {
+        let mut used = Vec::new();
+        self.each_use(&mut |v| used.push(v));
+        used
+    }
+
+    /// Hand every value the instruction reads to `each`, in the order
+    /// [`Self::uses`] lists them.
+    pub fn each_use(&self, each: &mut impl FnMut(ValueId)) {
+        let mut all = |values: &[ValueId]| values.iter().copied().for_each(&mut *each);
         match self {
             Kind::Step(_)
             | Kind::Const(_)
@@ -602,51 +611,47 @@ impl Kind {
             | Kind::Break
             | Kind::Continue
             | Kind::Loop { .. }
-            | Kind::Try { .. } => Vec::new(),
-            Kind::Decl(_, v) | Kind::Store(_, v) | Kind::Unary(_, v) => vec![*v],
-            Kind::Binary(_, a, b) => vec![*a, *b],
-            Kind::Short { subject, .. } => vec![*subject],
-            Kind::MakeList(v) | Kind::PackDecl(v) | Kind::Exhale(v) => v.clone(),
+            | Kind::Try { .. } => {}
+            Kind::Decl(_, v) | Kind::Store(_, v) | Kind::Unary(_, v) => all(&[*v]),
+            Kind::Binary(_, a, b) => all(&[*a, *b]),
+            Kind::Short { subject, .. } => all(&[*subject]),
+            Kind::MakeList(v) | Kind::PackDecl(v) | Kind::Exhale(v) => all(v),
             Kind::MakeMap(kv) => {
-                let mut v = Vec::new();
                 for (k, x) in kv {
                     if let MapKey::Dyn(k, _) = k {
-                        v.push(*k);
+                        all(&[*k]);
                     }
-                    v.push(*x);
+                    all(&[*x]);
                 }
-                v
             }
-            Kind::Interp(p) => p
-                .iter()
-                .filter_map(|p| match p {
-                    Piece::Val(v) => Some(*v),
-                    Piece::Lit(_) => None,
-                })
-                .collect(),
-            Kind::Member { obj, .. } => vec![*obj],
-            Kind::Index { obj, idx, .. } => vec![*obj, *idx],
-            Kind::Key(k) => vec![*k],
-            Kind::SetIndex { obj, idx, val, .. } => vec![*obj, *idx, *val],
-            Kind::SetMember { obj, val, .. } => vec![*obj, *val],
+            Kind::Interp(p) => {
+                for p in p {
+                    if let Piece::Val(v) = p {
+                        all(&[*v]);
+                    }
+                }
+            }
+            Kind::Member { obj, .. } => all(&[*obj]),
+            Kind::Index { obj, idx, .. } => all(&[*obj, *idx]),
+            Kind::Key(k) => all(&[*k]),
+            Kind::SetIndex { obj, idx, val, .. } => all(&[*obj, *idx, *val]),
+            Kind::SetMember { obj, val, .. } => all(&[*obj, *val]),
             Kind::BurnOp { args, .. }
             | Kind::CallBuiltin { args, .. }
-            | Kind::CallUser { args, .. } => args.clone(),
+            | Kind::CallUser { args, .. } => all(args),
             Kind::CallValue { f, args } => {
-                let mut v = vec![*f];
-                v.extend(args);
-                v
+                all(&[*f]);
+                all(args);
             }
             Kind::CallMethod { recv, args, .. } => {
-                let mut v = vec![*recv];
-                v.extend(args);
-                v
+                all(&[*recv]);
+                all(args);
             }
-            Kind::MakeChain { steps, .. } => steps.iter().map(|s| s.1).collect(),
-            Kind::Burn(b) => b.label.into_iter().collect(),
-            Kind::If { cond, .. } => vec![*cond],
-            Kind::ForEach { iter, .. } => vec![*iter],
-            Kind::Yield(v) | Kind::Ret(v) | Kind::Throw(v) => vec![*v],
+            Kind::MakeChain { steps, .. } => steps.iter().for_each(|s| all(&[s.1])),
+            Kind::Burn(b) => all(b.label.as_slice()),
+            Kind::If { cond, .. } => all(&[*cond]),
+            Kind::ForEach { iter, .. } => all(&[*iter]),
+            Kind::Yield(v) | Kind::Ret(v) | Kind::Throw(v) => all(&[*v]),
         }
     }
 }

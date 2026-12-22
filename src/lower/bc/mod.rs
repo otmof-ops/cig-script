@@ -112,6 +112,7 @@
 use crate::lower::cir::ir::{
     self, Block, BurnNode, Const, Func, FuncId, Instr, Kind, Piece, ShortOp, Ty, ValueId, VarId,
 };
+use crate::lower::ids::{IdMap as HashMap, IdSet as HashSet, New as _};
 use crate::syntax::ast::{AssignOp, BinOp, BurnClass, UnOp};
 use crate::syntax::span::Span;
 use cig_bytecode::{
@@ -119,7 +120,7 @@ use cig_bytecode::{
     LineEntry, Op, Operand, RegionLabel, RegionRow, SpanBase, UpvalDesc, UpvalKind, LIST_MOST,
     MAX_FUNCTION_DEPTH, MAX_REG_COUNT, RESERVED_U32,
 };
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap as TextMap};
 use std::fmt;
 
 /// Why a module was not lowered.
@@ -205,7 +206,7 @@ pub fn lower(m: &ir::Module) -> Result<bc::Module, Error> {
 /// verifier's, the VM's and the disassembly's). A CIR function no
 /// `closure` makes is in no module and is not listed.
 pub fn lower_indexed(m: &ir::Module) -> Result<(bc::Module, Vec<FuncId>), Error> {
-    let catalogue: HashMap<&'static str, u32> = crate::stdlib::builtin_catalogue()
+    let catalogue: TextMap<&'static str, u32> = crate::stdlib::builtin_catalogue()
         .iter()
         .enumerate()
         .map(|(i, b)| (b.name, i as u32))
@@ -214,11 +215,19 @@ pub fn lower_indexed(m: &ir::Module) -> Result<(bc::Module, Vec<FuncId>), Error>
     // function calls a pull of an enclosing one through that slot's cell,
     // unless the pull needs no closure and is called by its index.
     let pull_slot = crate::lower::cir::free::pull_slots(m);
+    let shared = crate::lower::cir::shared::shared(m);
+    let mut celled: HashMap<FuncId, Vec<VarId>> = HashMap::new();
+    for (v, info) in m.vars.iter().enumerate() {
+        if shared.get(v).copied().unwrap_or(false) {
+            celled.entry(info.owner).or_default().push(VarId(v as u32));
+        }
+    }
     let cx = Cx {
         m,
         catalogue: &catalogue,
         pull_slot,
-        shared: crate::lower::cir::shared::shared(m),
+        shared,
+        celled,
     };
     let main = m
         .funcs
@@ -363,11 +372,14 @@ fn preorder<'f>(f: &'f bc::Function, out: &mut Vec<&'f bc::Function>) {
 
 struct Cx<'m> {
     m: &'m ir::Module,
-    catalogue: &'m HashMap<&'static str, u32>,
+    catalogue: &'m TextMap<&'static str, u32>,
     pull_slot: HashMap<FuncId, VarId>,
     /// By `VarId`: the slot is captured and needs a cell
     /// ([`crate::lower::cir::shared`]).
     shared: Vec<bool>,
+    /// The slots whose register carries a cell, by the function that owns
+    /// them, ascending.
+    celled: HashMap<FuncId, Vec<VarId>>,
 }
 
 impl<'m> Cx<'m> {
@@ -645,7 +657,7 @@ struct FnLower<'c, 'm> {
     code: Vec<Word>,
     rows: Vec<(u32, Span)>,
     consts: Vec<Constant>,
-    const_index: HashMap<ConstKey<'m>, u32>,
+    const_index: TextMap<ConstKey<'m>, u32>,
     children: Vec<bc::Function>,
     /// Beside `children`: the CIR function each one came from.
     child_ids: Vec<Ids>,
@@ -751,7 +763,7 @@ struct FnLower<'c, 'm> {
     /// literal holds while its loop is lowered.
     hoist: HashMap<ValueId, (ir::InstrId, Lit<'m>)>,
     hoist_at: HashMap<ir::InstrId, Vec<Lit<'m>>>,
-    hoisted: HashMap<(ir::InstrId, Lit<'m>), u32>,
+    hoisted: TextMap<(ir::InstrId, Lit<'m>), u32>,
     /// Comparisons and `not`s whose one reader is the branch right after
     /// them, and that reader.
     fused: HashMap<ValueId, ir::InstrId>,
@@ -773,7 +785,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
             code: Vec::new(),
             rows: Vec::new(),
             consts: Vec::new(),
-            const_index: HashMap::new(),
+            const_index: TextMap::new(),
             children: Vec::new(),
             child_ids: Vec::new(),
             callees: Vec::new(),
@@ -821,7 +833,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
             unloaded: HashSet::new(),
             hoist: HashMap::new(),
             hoist_at: HashMap::new(),
-            hoisted: HashMap::new(),
+            hoisted: TextMap::new(),
             fused: HashMap::new(),
             pending: HashMap::new(),
             pending_not: HashMap::new(),
@@ -847,9 +859,8 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 items.insert(*var);
             }
         });
-        for v in 0..self.cx.m.vars.len() {
-            let v = VarId(v as u32);
-            if self.celled(v) && !self.var_reg.contains_key(&v) && !items.contains(&v) {
+        for &v in self.cx.celled.get(&f.id).into_iter().flatten() {
+            if !self.var_reg.contains_key(&v) && !items.contains(&v) {
                 let r = self.fresh(1);
                 self.var_reg.insert(v, r);
             }

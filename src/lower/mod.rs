@@ -12,6 +12,7 @@
 
 pub mod bc;
 pub mod cir;
+pub mod ids;
 
 use crate::syntax::ast::Program;
 use crate::syntax::span::Span;
