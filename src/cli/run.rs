@@ -925,6 +925,10 @@ pub fn internal_lower(file: &std::path::Path) -> i32 {
     // on every run. The mark goes before the marker does (`_lock` is
     // dropped after this), and after the entry is in place.
     crate::burn::modcache::clear_seen(&key);
+    // Nobody waits for this process: where the run index has grown past
+    // twice its fresh size, its superseded lines go here (#299), so that
+    // no run a user waits for rewrites it.
+    let _ = crate::burn::runs_index::compact_if_grown();
     exit::OK
 }
 
@@ -1654,6 +1658,8 @@ fn run_source_inner(
         config.get("trial")
     };
     let mut trial_note = None;
+    // One look at the run history for the trial and for the sweep below.
+    let history = crate::burn::runs::history();
     let last_good = match source {
         Some(source)
             if compiled.is_none()
@@ -1661,8 +1667,15 @@ fn run_source_inner(
                 && !pin::dispatched()
                 && trial_mode != "never" =>
         {
-            let (handed, note, last) =
-                trial_before_run(ctx, &args, source, parsed.as_ref(), &name, &trial_mode);
+            let (handed, note, last) = trial_before_run(
+                ctx,
+                &args,
+                source,
+                parsed.as_ref(),
+                &name,
+                &trial_mode,
+                &history,
+            );
             if let Some(code) = handed {
                 return code;
             }
@@ -1679,7 +1692,7 @@ fn run_source_inner(
     };
     // What a run that died in a boxed hop left behind goes before this one
     // starts: its layers were never the pack's.
-    crate::burn::runs::sweep_dead_layers();
+    history.sweep_dead_layers();
     if let Err(e) = crate::burn::ensure_private() {
         eprintln!("{} {e}", ctx.red("error[E707 burn]:"));
         eprintln!("  = explain: cig explain E707");
@@ -2519,12 +2532,13 @@ fn trial_before_run(
     program: Option<&Program>,
     name: &str,
     mode: &str,
+    history: &crate::burn::runs::History,
 ) -> (
     Option<i32>,
     Option<serde_json::Value>,
     Option<(Version, std::path::PathBuf)>,
 ) {
-    let Some((last, run_id)) = crate::burn::runs::last_good(&sha256(source)) else {
+    let Some((last, run_id)) = history.last_good(&sha256(source)) else {
         return (None, None, None);
     };
     let current = Version::current();

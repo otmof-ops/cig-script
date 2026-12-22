@@ -270,6 +270,17 @@ pub fn product_doctor(ctx: &Ctx, fix: bool) -> i32 {
         ));
     }
 
+    // The files that name each script's last good run (#299), when they
+    // could not be written.
+    if let Some((said, fix)) = crate::burn::runs_index::store_trouble() {
+        problems.push(problem(
+            "run-history",
+            said,
+            "a file there is another user's, or is no file",
+            Some(&fix),
+        ));
+    }
+
     if ctx.json {
         let findings = json_findings(
             &home,

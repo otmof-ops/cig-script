@@ -33,6 +33,87 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A `cig run` costs the same however much its home has run** (#299).
+  A start paid for the home's history in four ways: every run since the
+  index's marks were written added 22,000 instructions to the next start;
+  about one run in sixty rewrote the whole index while its user waited;
+  the file that remembered each script's last good run held every script
+  and was read whole at every start; and the first start in a home that
+  was copied or restored opened every run folder. A script's last good
+  run is now one small file found by the script's hash
+  (`runs-good/<first two characters>/<script sha256>`), beside a mark
+  (`runs-good/mark`) that says how much of the run index those files
+  account for and that every append moves. A start reads the mark, holds
+  it against one `stat` of the index and one of the runs folder, reads
+  the one file, and confirms it in that run's own record, as before.
+  Nothing of the index is read. **No run rewrites the index:** the
+  rewrite that drops superseded lines happens at the end of a batch of
+  removals, in `cig tin gc`, in a full `cig runs` listing and in the
+  lowering's child, and without any of them the index holds two lines a
+  run kept. **A copied home's first start is an ordinary start:** the
+  mark knows a copy by its runs folder being another folder, and is then
+  held to what a copy keeps (the index's length and last bytes, the count
+  of run folders) and not to inodes and times. **An older cig in the same
+  home** (a pin hands a script to one) reads and writes what it did: the
+  index's lines are unchanged, and it knows nothing of `runs-good`. Its
+  lines are past the mark and are folded in by the next start; an index
+  it rewrote has the files made again from the index's text; a run folder
+  with no line (cig 1.19 and older, or a folder removed by hand) is found
+  by listing the runs folder's names once and opening only what the index
+  does not name. A last line a power cut left unfinished is cut away and
+  the runs it may have ended are read from their records. Only an index
+  that is missing or holds a line that is none of its own is still
+  written again from every run folder. A run's folder is made, and a
+  pruned run's folder removed, under the index lock with its line, and a
+  line is one write, so a start beside a run that is beginning, ending
+  or pruning (`keep_runs`) no longer finds a home it has to repair: of
+  10,000 starts, eight at a time, beside `keep_runs 5`, 0 read more
+  than its own script's file, where 1,754 did before removal went under
+  the lock. **After a power cut** the system may have kept the mark and
+  lost a script's file written just before it, so a mark is believed in
+  full only in the boot it was written in (Linux): behind an older one
+  the index's last 64 KiB are read again, by the first start for its
+  script (8,446,133 instructions, once) and by the first run for the
+  files. **A `runs-good` that cannot be written** (a file in it is
+  another user's) is moved aside whole and made again, once; where that
+  cannot be done either, starts read the index's text and try no repair,
+  and `cig doctor` has a line for it with the remedy.
+  **Counted** (user instructions of `cig run --engine vm` of
+  `bench/compute/hello.cig`, module kept, static release builds, one
+  performance core): over 200 runs one after another from an empty home
+  the least is 1,267,758 and the greatest 1,270,211 (1.002 of it), where
+  they were 1,287,668 and 10,265,276; a start at 1, 100 and 10,000
+  runs kept is 1,267,094, 1,266,968 and 1,267,555; at 1, 1,000 and
+  10,000 scripts run it is 1,268,851, 1,268,642 and 1,269,054, where
+  it was 1,287,118, 4,335,333 and 32,946,055; the first start after
+  `cp -r` of a home of 10,000 runs is 1,282,861, where it was
+  489,310,451; the start after a run killed in its script is
+  1,267,548, where it was 1,434,509. Every case is within 1.2% of a
+  start in a home of one run. **What it costs:** one file of 4 KiB a
+  script that has a good run kept; an index that runs alone no longer
+  compact (12.3 MB at 10,000 runs, 6.5 MB once rewritten); and, after
+  a power cut, the cases `docs/BURN.md` names in which a script's last
+  good run can read as the one before. Nothing under `runs-good` is
+  ever flushed: a run that burns nothing still flushes nothing, and a
+  run that burned flushes what it did. `runs-good` is a cache of the
+  index: removing the whole folder is safe. This
+  takes the place of the marks 1.26.0 keeps (#252: `runs-index.good`,
+  `runs-index.boxed`); a rewrite of the index removes them, and a 1.26.0
+  that is handed a script in the same home makes its own again. What
+  `cig runs`, `unburn`, the trial and `cig tin gc` say is unchanged. Tests: the lookup names
+  the run a read of every run folder names, over three random histories
+  of two hundred steps with older cigs' lines, pruned runs and folders
+  changed by hand, and the two are counted to be two ways; runs that end
+  at once, in one process and in eight; a line cut short, a script file,
+  a mark and an index line that do not read; a copied home; the lines
+  and the record the released 1.25.0 writes; a mark from before this
+  boot beside a script's file a power cut lost; a store that cannot be
+  written, once and then again; a start beside a removal; a pipe and a
+  link in a file's place; and, by a trace of its system calls, a run
+  late in a home's history making the calls an early one made, in the
+  order that keeps a stopped process harmless. Each was seen failing
+  against a fault of its own.
+
 - **A builtin that calls back does it on one machine** (#339, #243).
   `xs.map(f)`, `filter`, `reduce`, `each`, `any`, `all`, `find` and
   `sort_by` made a machine of the VM for every element and gave it back

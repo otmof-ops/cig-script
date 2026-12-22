@@ -1465,12 +1465,15 @@ fn remove_run(r: &runs::RunRecord, how: &str) -> bool {
         let _ = crate::burn::overlay::remove_tree_force(&r.dir().join("box"));
         crate::burn::overlay::sweep_scratch(&r.dir());
     }
-    if crate::burn::overlay::remove_tree_force(&r.dir()).is_ok() {
+    // The folder goes and its line in the index follows, under one hold of
+    // the index lock (#149, #299): the missing-run note never fires against
+    // this id, the next `cig runs` does not see it, and a run that starts
+    // beside this removal never finds the runs folder ahead of the index.
+    let gone = crate::burn::runs_index::remove_with(&r.id, || {
+        crate::burn::overlay::remove_tree_force(&r.dir())
+    });
+    if gone.is_ok() {
         let _ = crate::burn::ledger::append("pruned", &r.id, "", how, 0);
-        // The run folder is gone: drop it from the index too (#149),
-        // so the missing-run note never fires against this id and the
-        // next `cig runs` does not see it.
-        crate::burn::runs_index::remove(&r.id);
         return true;
     }
     false

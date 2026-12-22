@@ -731,6 +731,10 @@ pub fn tin_cmd(ctx: &Ctx, cmd: Option<TinCommand>) -> i32 {
                 }
             }
             let (removed, bytes) = tin::gc(sealed_orphans);
+            // The run index's superseded lines go with the objects no run
+            // needs (#299): written again from the lines it holds, here
+            // where nobody waits for a script. Nothing is said of it.
+            let _ = crate::burn::runs_index::compact();
             let kept = tin::du().objects;
             // The lowered modules another build of cig made, and the ones
             // no run loaded for 30 days. Each is lowered again if its

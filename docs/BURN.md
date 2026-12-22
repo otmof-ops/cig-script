@@ -138,8 +138,10 @@ run (a killed cig is not one: the kernel keeps what it was given):
   (permissions);
 - its record is there and its `journal.jsonl` and `hops/` are not: `cig
   unburn` says there is nothing to unburn;
-- the run index ends mid-line: the next listing rebuilds it from the run
-  folders and says so once.
+- the run index ends mid-line: the next run cuts it back to its last whole
+  line and reads the record of every run the index still calls running; a
+  listing that finds it first rebuilds the index from the run folders and
+  says so once.
 
 A run that burned, or started a `reads: true` hop, is never in any of these
 states: its record and its folder are durable before its first effect, with
@@ -381,7 +383,9 @@ about its own bugs, yours until you send them; `crashes/` from before 1.7.0
 is read too), `reports/` (bundles written by `cig report-bundle <run> --out`), `humidor/`
 (every other version of cig kept for pinned scripts and old journals, one
 directory per version with `index.json` beside them; see `cig versions`),
-`tin/` (below) and `update-check.json`.
+`tin/` (below), `runs-index.jsonl` with `runs-good/` (the run index and
+each script's last good run, both caches of the run folders; see "Quick at
+ten thousand runs" below) and `update-check.json`.
 
 ## The tin
 
@@ -720,23 +724,92 @@ carry such a line to the disk without its record: the default table
 instead when one no longer matches its line; a hand-edited or hand-deleted
 `run.json` is caught on a cheap stat; and a torn tail from a crashed
 append is a cache miss, so the next listing rebuilds the view from the
-folders and says so once. The index is also kept **near its live view**:
-after each append the writer compares the file's size with its size at
-the last fresh write (one `stat`, the size kept in `runs-index.fresh`)
-and compacts past twice that plus 64 KiB, so an append costs the same at
-ten thousand live runs as at ten. **A start reads none of the index but
-its end (1.26.0):** the two things a start asks of it (which runs may
-still hold a boxed hop's layers, at every start, and a script's last
-good run, at `cig run`) are answered from a mark beside it
-(`runs-index.boxed`, `runs-index.good`: how far a scan had read, and
-what it had gathered) and the lines appended since, so starting a run
-costs the same at ten thousand past runs as at none. A mark is believed
-only for the file it was made from, and without one the index is read
-whole, once. A ledger append reads only the
+folders and says so once. **No run rewrites the index (1.27.0).** An
+append costs the same whatever the index holds, and the appending run
+never compacts it. The rewrite that drops superseded lines (a run's start
+line once its end line is there, a pruned run's lines) happens where
+nobody waits for a script: at the end of every batch of removals, in
+`cig tin gc`, and in a full `cig runs` listing and the lowering's child
+when the file is past twice its size at the last rewrite (kept in
+`runs-index.fresh`) plus 64 KiB. With none of them the index holds two
+lines a run kept, and nothing reads it whole at a start. **A start reads
+none of the index (1.27.0):** the two things a start asks of it (which
+runs may still hold a boxed hop's layers, at every start, and a script's
+last good run, at `cig run`) are answered from `runs-good/` beside it.
+`runs-good/<first two characters>/<script sha256>` is one small file a
+script, naming its newest run that went through: the look is one file
+found by the script's hash, the same at one script and at ten thousand,
+and that run's own `run.json` is then read to confirm it.
+`runs-good/mark` says how much of the index those files account for
+(its length, its last 64 bytes, which file it is and when it was
+written), the runs folder's stamp, and the flagged runs; every append
+moves it, and a start holds it against one `stat` of the index and one
+of the runs folder. What the mark does not cover is brought level by
+whoever reads or appends next, under the index lock:
+
+- lines past the mark (an older cig's, which knows nothing of
+  `runs-good`) are folded in, at the cost of those lines;
+- an index an older cig rewrote, or a mark that does not pass its
+  checksum, has the files made again from the index's text;
+- a runs folder that is not as the index's last line left it (a run by
+  cig 1.19 or older, a folder removed by hand) has its names listed once:
+  only the folders the index does not name are opened, a run whose folder
+  is gone gets its `rm` line, and no script's file is read for it;
+- an index that is missing, or holds a line that is none of its own, is
+  written again from the run folders, as it always was.
+
+A copy of the home (`cp -r`, a restore) is known by its runs folder being
+another folder: the mark is then held to what a copy keeps (the index's
+length and bytes, the count of run folders) and not to inodes and times,
+so the first start in a copied home is an ordinary one. A run's folder is
+made, and a pruned run's folder removed, under the index lock with the
+line that says so, so a start beside either waits for the line and has
+nothing to bring level.
+
+Both kinds of file are written in place, in one write, and are never
+flushed: a run that burns nothing still flushes nothing, and a run that
+burned flushes what it always did. **After a power cut** the system may
+have kept the mark and lost a script's file written just before it; the
+file then names the run before, and nothing in it says so. So a mark is
+believed in full only in the boot it was written in (on Linux, where the
+boot's time is read without a system call). A mark whose file is older
+than this boot does not cover the index's last 64 KiB: the first start
+after a boot reads those lines for its script, and the first run writes
+what they say into the files and the mark anew. **What is left:** a
+script's last good run can still read as the one before it after a power
+cut (the trial then compares with an older version than it should, until
+the script next goes through) where more than 64 KiB of index, about 58
+runs, was appended in the seconds the system held the files back; where
+the clock was set ahead of the true time by more than the machine was
+off; and on macOS and Windows, where the rule is not applied. A run that
+burned has its index line flushed, so the 64 KiB always hold it unless
+58 runs followed it within those seconds.
+
+**A `runs-good` that cannot be written** (a file or a folder in it is
+another user's, as after one run with `sudo`, or is no plain file) is
+moved aside whole as `runs-good.aside` and made again from the index,
+once. Where a folder set aside earlier is still there, or the new one
+cannot be made, an empty `runs-good.refused` is left beside the index:
+from then on a start reads the run index's text for its script's last
+good run and tries no repair. `cig doctor` has a line for either state,
+with what to remove; `cig runs --reindex` tries again. A disk with no
+room is neither: the files stay as far as the mark says and the next
+run tries again.
+
+`runs-good` is a cache of the index, as the index is of the run folders.
+Removing it is safe when the whole folder goes (it is made again from the
+index at the next start); removing one file or one folder inside it is
+not, because a script with no file reads as a script that never went
+through. A file there is opened as a plain file and as nothing else: a
+link is refused and a pipe is not waited on. A script whose file names a
+run that is gone (its folder removed by hand) has the index read for its
+next good run at each start until a compaction sets the file right: a
+start writes no script file. A ledger append reads only the
 ledger's last two lines (the head and the subkey it chains on); the
 whole chain is verified where a verdict is read. `cig runs --prune`, `keep_runs`,
 `keep_days` and `history_budget` end with one compaction instead of N
-`rm` lines; `keep_runs` reads the live count from the index first and
+`rm` lines, and the compaction gives a script whose newest good run went
+its next one; `keep_runs` reads the live count from the index first and
 skips the folder scan when it is already under the limit, so every
 `cig run` no longer pays a listing cost (#178). `cig runs --reindex`
 rebuilds the index by hand from the run folders, for an index torn
