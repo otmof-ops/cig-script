@@ -954,6 +954,8 @@ impl Interp {
 
     /// Call a builtin: its arity, the pass recorder's admission, then the
     /// builtin itself, with the call's position on any error that has none.
+    /// The VM's `fast_callb_l` takes the same steps where the first two have
+    /// nothing to do: a step added here is one there.
     pub(crate) fn call_builtin(
         &mut self,
         b: &crate::value::Builtin,

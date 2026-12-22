@@ -4,7 +4,6 @@
 
 use super::Pass;
 use crate::lower::cir::ir::*;
-use std::collections::{HashMap, HashSet};
 
 /// Copy propagation: a use of a value that is a plain copy of another is
 /// replaced by the original. `stick a = b` uses `b`: a later load of `a`
@@ -26,41 +25,39 @@ impl Pass for CopyProp {
 
     fn run(&self, m: &mut Module) {
         let flag: Vec<bool> = m.vars.iter().map(|v| !v.mutable && !v.captured).collect();
+        // By slot: the value it is declared with. A slot named here is one
+        // function's alone, so one table serves them all.
+        let mut src = vec![None; m.vars.len()];
         for f in &mut m.funcs {
-            copy_prop_func(f, &flag);
+            copy_prop_func(f, &flag, &mut src);
         }
     }
 }
 
-fn copy_prop_func(f: &mut Func, flag: &[bool]) {
-    let mut src: HashMap<VarId, ValueId> = HashMap::new();
-    collect_decl_sources(&f.body, flag, &mut src);
-    if src.is_empty() {
+fn copy_prop_func(f: &mut Func, flag: &[bool], src: &mut [Option<ValueId>]) {
+    if !collect_decl_sources(&f.body, flag, src) {
         return;
     }
-    let mut rename: HashMap<ValueId, ValueId> = HashMap::new();
-    collect_load_renames(&f.body, &src, &mut rename);
-    if rename.is_empty() {
+    // By value: what is used in its place. A value no copy made is its own.
+    let mut rename: Vec<ValueId> = (0..f.vals.len() as u32).map(ValueId).collect();
+    let links = collect_load_renames(&f.body, src, &mut rename);
+    if links == 0 {
         return;
     }
     // Resolve chains: a load of `a` replaced by a load of `b` which is
     // itself a copy of `c` (`stick a = b; stick c = a`) walks to `c`'s
     // source. Every chain is walked to its end: a walk that stops in
     // the middle leaves a use on a load this pass then removes. Every
-    // key a walk passes is set to the end it reached, so a link is
+    // value a walk passes is set to the end it reached, so a link is
     // walked once however long the chains are. A chain has at most
-    // one link a key, so the bound is the number of keys, and it is
-    // only there for a cycle, which the lowering does not produce.
-    // The keys are taken in order: a map's own order is new for every
-    // map, and what a pass makes is a function of what it was given.
-    let mut keys: Vec<ValueId> = rename.keys().copied().collect();
-    keys.sort_unstable();
-    let links = keys.len();
+    // `links` links, and the bound is only there for a cycle, which the
+    // lowering does not produce.
     let mut passed: Vec<ValueId> = Vec::new();
-    for k in keys {
+    for k in 0..rename.len() {
         passed.clear();
-        let mut cur = k;
-        while let Some(&next) = rename.get(&cur) {
+        let mut cur = ValueId(k as u32);
+        loop {
+            let next = instead(&rename, cur);
             if next == cur || passed.len() > links {
                 break;
             }
@@ -68,45 +65,54 @@ fn copy_prop_func(f: &mut Func, flag: &[bool]) {
             cur = next;
         }
         for p in &passed {
-            rename.insert(*p, cur);
+            rename[p.0 as usize] = cur;
         }
     }
     rewrite_block_uses(&mut f.body, &rename);
-    let renamed: HashSet<ValueId> = rename.keys().copied().collect();
-    remove_renamed_loads(&mut f.body, &renamed);
+    remove_renamed_loads(&mut f.body, &rename);
 }
 
-fn collect_decl_sources(b: &Block, flag: &[bool], out: &mut HashMap<VarId, ValueId>) {
+/// What is used in the place of `v`.
+fn instead(rename: &[ValueId], v: ValueId) -> ValueId {
+    rename.get(v.0 as usize).copied().unwrap_or(v)
+}
+
+/// Is there a slot declared here that a load may be a copy of?
+fn collect_decl_sources(b: &Block, flag: &[bool], src: &mut [Option<ValueId>]) -> bool {
+    let mut any = false;
     for i in &b.instrs {
         if let Kind::Decl(v, x) = &i.kind {
             if flag.get(v.0 as usize).copied().unwrap_or(false) {
-                out.insert(*v, *x);
+                src[v.0 as usize] = Some(*x);
+                any = true;
             }
         }
         for blk in i.kind.blocks() {
-            collect_decl_sources(blk, flag, out);
+            any |= collect_decl_sources(blk, flag, src);
         }
     }
+    any
 }
 
-fn collect_load_renames(
-    b: &Block,
-    src: &HashMap<VarId, ValueId>,
-    rename: &mut HashMap<ValueId, ValueId>,
-) {
+/// How many loads are copies.
+fn collect_load_renames(b: &Block, src: &[Option<ValueId>], rename: &mut [ValueId]) -> usize {
+    let mut links = 0;
     for i in &b.instrs {
         if let (Kind::Load(v), Some(r)) = (&i.kind, i.result) {
-            if let Some(x) = src.get(v) {
-                rename.insert(r, *x);
+            if let (Some(Some(x)), Some(to)) = (src.get(v.0 as usize), rename.get_mut(r.0 as usize))
+            {
+                *to = *x;
+                links += 1;
             }
         }
         for blk in i.kind.blocks() {
-            collect_load_renames(blk, src, rename);
+            links += collect_load_renames(blk, src, rename);
         }
     }
+    links
 }
 
-fn rewrite_block_uses(b: &mut Block, rename: &HashMap<ValueId, ValueId>) {
+fn rewrite_block_uses(b: &mut Block, rename: &[ValueId]) {
     for i in &mut b.instrs {
         rewrite_kind_uses(&mut i.kind, rename);
         for blk in i.kind.blocks_mut() {
@@ -115,8 +121,8 @@ fn rewrite_block_uses(b: &mut Block, rename: &HashMap<ValueId, ValueId>) {
     }
 }
 
-fn rewrite_kind_uses(k: &mut Kind, rename: &HashMap<ValueId, ValueId>) {
-    let rn = |v: ValueId| rename.get(&v).copied().unwrap_or(v);
+fn rewrite_kind_uses(k: &mut Kind, rename: &[ValueId]) {
+    let rn = |v: ValueId| instead(rename, v);
     match k {
         Kind::Step(_)
         | Kind::Const(_)
@@ -214,14 +220,14 @@ fn rewrite_kind_uses(k: &mut Kind, rename: &HashMap<ValueId, ValueId>) {
     }
 }
 
-fn remove_renamed_loads(b: &mut Block, renamed: &HashSet<ValueId>) {
+fn remove_renamed_loads(b: &mut Block, rename: &[ValueId]) {
     b.instrs.retain(|i| match (&i.kind, i.result) {
-        (Kind::Load(_), Some(r)) => !renamed.contains(&r),
+        (Kind::Load(_), Some(r)) => instead(rename, r) == r,
         _ => true,
     });
     for i in &mut b.instrs {
         for blk in i.kind.blocks_mut() {
-            remove_renamed_loads(blk, renamed);
+            remove_renamed_loads(blk, rename);
         }
     }
 }

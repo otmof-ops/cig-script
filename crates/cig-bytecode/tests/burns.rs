@@ -450,7 +450,7 @@ fn the_burn_instructions_disassemble_whole() {
     verify_module(&m).expect("verifies");
     let want = "; module: t.cig
 
-fn 0 <anonymous> (0 args, 4 regs, main, 4 consts, 0 callees, 0 children, 0 upvals, 0 handlers, 0 lines, 2 regions, 2 region rows):
+fn 0 <anonymous> (0 args, 4 regs, main, 4 consts, 0 callees, 0 lists, 0 children, 0 upvals, 0 handlers, 0 lines, 2 regions, 2 region rows):
   0000   newmap    R0, 0
   0001   burn.enter class=normal, Rg0 (label K3 (\"deploy\"))
   0002   comp.enter R0, K1 (\"fs.rm(s.path)\"), K2 (\"s\")

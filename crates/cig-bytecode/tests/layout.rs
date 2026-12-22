@@ -136,7 +136,7 @@ fn rehash(b: &mut [u8]) {
 
 /// Where directory entry `i` starts.
 fn entry(i: usize) -> usize {
-    72 + 84 * i
+    72 + 92 * i
 }
 
 /// The head's fields: function count, bodies, pool, pool length, line
@@ -200,7 +200,7 @@ fn the_sample_round_trips_and_the_layout_is_as_documented() {
         .map(|k| Instr::from_le_bytes(b[body + 4 * k..body + 4 * k + 4].try_into().unwrap()))
         .collect();
     assert_eq!(words, m.main.instrs);
-    // The table of callees: its count is the entry's last field, and it
+    // The table of callees: its count is the entry's field at 80, and it
     // lies after the children table, one directory index an entry.
     assert_eq!(u32_at(&b, entry(0) + 80), 1);
     let callees = children_of_main(&b) + 4 * 2;

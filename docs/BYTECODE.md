@@ -8,7 +8,8 @@ packages can rely on the rules below without reading the crate's code.
 See otmof-ops/cig-compile#31 for the stage-B issue.
 
 The format's version is `3` (layout 3: a directory of functions read in
-place, each function with a table of the functions it calls by index). A
+place, each function with a table of the functions it calls by index and
+a table of operand lists). A
 reader opens exactly its own version and refuses any other with `E1050`;
 see "Versioning". No release has carried the format yet.
 
@@ -23,7 +24,7 @@ first byte, so a module that starts at an aligned address (a program's
 ```text
 0      header        40 bytes
 40     head          32 bytes
-72     directory     84 bytes per function, in pre-order
+72     directory     92 bytes per function, in pre-order
        bodies        each a multiple of 4 bytes, back to back
        string pool   UTF-8, every name and string constant once
        line region   each function's line rows, delta-coded, back to back
@@ -63,10 +64,10 @@ The payload is everything after the header. It starts with the head:
 
 | offset | size | field | rule |
 |--------|------|-------|------|
-| 40 | 4 | function count `n` | at least 1; `72 + 84 × n` within the file (`BadCount`, `functions`) |
+| 40 | 4 | function count `n` | at least 1; `72 + 92 × n` within the file (`BadCount`, `functions`) |
 | 44 | 4 | source name: pool offset | the source file name, or empty (a string reference, below) |
 | 48 | 4 | source name: length | |
-| 52 | 4 | bodies offset | `72 + 84 × n` |
+| 52 | 4 | bodies offset | `72 + 92 × n` |
 | 56 | 4 | pool offset | the end of the last body |
 | 60 | 4 | pool length | |
 | 64 | 4 | line region offset | pool offset + pool length |
@@ -76,7 +77,7 @@ The head holds what the regions' positions already imply, so a reader
 finds each region with one read and no sum; the parser checks every one
 of them against the layout.
 
-**The directory** follows at offset 72: one 84-byte entry per function,
+**The directory** follows at offset 72: one 92-byte entry per function,
 in **pre-order** (a function, then each of its children's subtrees in
 order). A function's index in the directory is its `fn<i>`, the number
 the verifier's and the loader's errors give. Function 0 is the top level.
@@ -108,6 +109,13 @@ function boundary**:
   (16 with `WIDE`) and a module may have more functions than that (cigo
   has 1,038), so the instruction names an entry of its function's table,
   as it names a constant, and one word serves a module of any size;
+- `lists`: the function's operand lists. A list is a row of one to 64
+  operands, each a register of the frame or a constant of the function's
+  pool: where a value already lies when an instruction reads it. A list
+  form (`CALLM.L`, `CALLB.L`, `INTERP.L`, `LISTOF`, `MAPOF`) names a
+  list by its index and reads every operand of it in place, so nothing
+  is moved into a window first. A lowering writes equal lists of one
+  function once;
 - `regions` — the function's burn-region table;
 - `handlers` — try/catch/finally regions;
 - `instrs` — the instruction stream;
@@ -127,7 +135,7 @@ function does, apart from where its strings and its body sit, and apart
 from its `callees` and `children`, which hold directory indices: those
 change when a function before the one they name is added or removed.
 
-### Function (the directory entry, 84 bytes)
+### Function (the directory entry, 92 bytes)
 
 | offset | size | field | rule |
 |--------|------|-------|------|
@@ -152,6 +160,8 @@ change when a function before the one they name is added or removed.
 | 64 | 4 | line row count | at most a fifth of the length (`BadCount`, `lines`): a row is at least five bytes |
 | 68 | 12 | span_base | `(byte_offset, line, col)` of the first token, three `u32` |
 | 80 | 4 | callee count | entries of the function's `callees` |
+| 84 | 4 | list count | the function's `lists` |
+| 88 | 4 | list operand count | the operands of all its lists together |
 
 **The tree.** The parser checks, before it builds any function, that the
 directory is one tree in pre-order (`ParseError::BadTree`, naming the rule
@@ -175,6 +185,8 @@ the tables in this order, each entry at its fixed width:
 | region rows | 12 | `(u32 pc_start, u32 pc_end, u32 region)` |
 | children | 4 | the child's directory index |
 | callees | 4 | the directory index of a function a `callf` of this one calls |
+| list ends | 4 | for each list, how many of the list operands lie before its end: list `k` is the operands from the end of list `k - 1` (0 for the first) to its own |
+| list operands | 4 | one operand: its index in the low 16 bits (a register of the frame, or a constant of the pool), the top bit set for a constant, bits 16 to 30 zero |
 | regions | 8 | `(u8 class, u8 label kind, two zero bytes, u32 label)` |
 | upvalues | 4 | `(u8 kind, a zero byte, u16 index)` |
 | constant tags | 1 | `1` Bool, `2` Int, `3` Float, `4` Str |
@@ -182,7 +194,13 @@ the tables in this order, each entry at its fixed width:
 
 Every reserved byte and every padding byte is zero (`ParseError::BadPadding`,
 naming it). A constant tag outside 1 to 4 is `BadTag`, `constant`; a
-`Bool` value other than 0 or 1 is `BadTag`, `bool`.
+`Bool` value other than 0 or 1 is `BadTag`, `bool`. A list's end before
+the end of the list before it, or past the list operand count, is
+`BadIndex`, `list end`; a list operand count the last list does not end
+at is `BadOffset`, `list operand count`; an operand with a bit of 16 to
+30 set is `BadTag`, `list operand` (each operand has one encoding). Both
+counts are among those a body's length is made of (`BadOffset`, `body
+length`).
 
 **Line rows.** Each row is five LEB128 numbers (seven bits a byte, low
 bits first, the top bit set on every byte but the last; at most five
@@ -231,10 +249,10 @@ rows`, or `BadOffset`, `line rows length`).
 ### Why these choices
 
 - **A directory of fixed-width entries.** A loader finds any function's
-  body, its counts and its parent with one read at `72 + 84 × i`, without
-  parsing the functions before it. 84 bytes keep every field a plain
+  body, its counts and its parent with one read at `72 + 92 × i`, without
+  parsing the functions before it. 92 bytes keep every field a plain
   `u32` (or smaller, at its natural alignment); on a module of a thousand
-  functions the directory is 84 KB, about 6% of the bytes.
+  functions the directory is 92 KB, about 6% of the bytes.
 - **Pre-order, with both the parent and the children table.** Pre-order
   is the numbering the verifier and the loader already use (`fn<i>`). The
   parent lets the verifier check a function's upvalues against its parent
@@ -250,6 +268,13 @@ rows`, or `BadOffset`, `line rows length`).
   head of every function is in the directory, so a `callf` is verified
   against its callee (kind, arity, upvalue count) without the callee's
   body.
+- **Operand lists as two tables.** A list has no fixed length, and a
+  body's length has to follow from the directory's counts alone (it is
+  checked when the module is opened, before any body is read). So the
+  directory counts the lists and their operands, and the body holds each
+  list's end and then every operand, both at four bytes: list `k` is
+  found at `ends[k - 1]..ends[k]` without reading the lists before it,
+  and the tables after them stay on a 4-byte boundary.
 - **4-byte alignment, instructions first.** A body starts at a multiple of
   4 and its first table is the code words, so they are read where they lie
   (`u32::from_le_bytes`, no `unsafe`, no copy into a staging buffer). The
@@ -279,7 +304,8 @@ A fixed 32-bit word, little-endian on the wire.
 The opcode table is in `crates/cig-bytecode/src/opcode.rs`. Each
 opcode declares a format (ABC / ABx / AsBx) and per-slot operand
 kinds: register, constant, string constant, function (child), callee
-(an entry of `callees`), upvalue, handler, region, builtin index, burn
+(an entry of `callees`), list (an entry of `lists`), upvalue, handler,
+region, builtin index, burn
 class, packed burn op, pc-relative signed jump, a plain immediate, an
 argument count, or the wide-prefix extension.
 
@@ -375,6 +401,9 @@ followed by `TESTN`, not a swapped operand pair.
 | `appendlist` A, B | ABC | `list R(A).push(R(B))` |
 | `insertmap` A, B, C | ABC | `map R(A)[R(B)] = R(C)` |
 | `interp` A, B, C | ABC | string interpolation from `R(B..B+C+1)`; result in `R(A)` |
+| `interp.l` A, L | ABC | `R(A) =` the texts of the operands of `lists[B]`, joined |
+| `listof` A, L | ABC | `R(A) =` a new list of the operands of `lists[B]` |
+| `mapof` A, L | ABC | `R(A) =` a new map of `lists[B]`, a key and a value in turn; every key is a string constant and no two are equal |
 
 ### Calls
 
@@ -384,6 +413,8 @@ followed by `TESTN`, not a swapped operand pair.
 | `callf` A, B, K | ABC | `R(A) = call callees[K](R(A+1..A+1+B))`: the callee is the function the table's entry names, and `R(A)` is written, never read |
 | `callb` A, B, C | ABC | call builtin `B[u8]` with `C` args from `R(A+1..A+1+C)`; result in `R(A)` |
 | `callm` A, K, C | ABC | call method `K[B]` on `R(A)` with `C` args |
+| `callb.l` A, B, L | ABC | `R(A) =` builtin `B` called with the operands of `lists[C]` |
+| `callm.l` A, K, L | ABC | `R(A) =` method `K[B]` called on the first operand of `lists[C]`, with the rest as its arguments |
 | `ret` A | ABC | return `R(A)` |
 | `tailcall` A, B | ABC | tail-call, `B` args from `R(A+1..A+1+B)` |
 
@@ -404,10 +435,26 @@ module to it (`read-before-write`). `callf A, B, K` makes the same
 frame, at `R(A+1)`, with a result row of `R(A)` alone: after it `R(A)`
 is the result and every register from `R(A+1)` up is undefined in the
 same way. `tailcall` ends its frame and
-leaves nothing behind to read. `callb`, `callm` and `burn.op` make no
-frame in this machine (a builtin, a method or a callback that runs
-compiled code runs it in a VM of its own) and leave every register but
-their result as it was.
+leaves nothing behind to read. `callb`, `callm`, `burn.op` and the five
+list forms make no frame in this machine (a builtin, a method or a
+callback that runs compiled code runs it in a VM of its own) and leave
+every register but their result as it was.
+
+**The list forms.** `callm.l`, `callb.l`, `interp.l`, `listof` and
+`mapof` are the forms of `callm`, `callb`, `interp`, `newlist` with its
+`appendlist`s and `newmap` with its `insertmap`s that read their
+operands where they lie. Each names an entry of its function's `lists`
+(`L`: `C` of the two calls, `B` of the other three, 8 bits or 16 with
+`WIDE`) and reads every operand of it, in the list's order, when it
+runs: a register of the frame, or a constant of the pool. It then
+writes `R(A)` and no other register. `R(A)` may be one of the operands
+(`s = s.trim()` is `callm.l s, "trim", [s]`): every operand is read
+before `R(A)` is written, and an instruction that raises leaves `R(A)`
+as it was. They make no frame and leave no register undefined. The
+window forms stay, for what a list does not hold: more than 64
+operands, a builtin called with none, a map with a key made at run time
+or one key twice; and `call`, `callf`, `burn.op`, `exhale`, `pack` and
+`chain.make` have no list form.
 
 ### Closures
 
@@ -490,7 +537,9 @@ The rules (one bullet per `VerifyError` variant, matched by its
   one-register function may hold an unlit burn.
 - **`register-range-out-of-range`** — the inclusive end of a register
   range (`CALL`, `CALLF`, `CALLB`, `CALLM`, `TAILCALL`, `PACK`, `EXHALE`,
-  `CHAIN.MAKE`, `INTERP`, `BURN.OP`) is past `reg_count`.
+  `CHAIN.MAKE`, `INTERP`, `BURN.OP`) is past `reg_count`. A list form
+  has no range: its registers are its list's (the list rules below) and
+  its `R(A)` (`register-out-of-range`).
 - **`const-out-of-range`** — a constant index is past this function's
   constant pool.
 - **`const-not-string`** — an operand of kind `StrConst` indexes a
@@ -519,6 +568,23 @@ The rules (one bullet per `VerifyError` variant, matched by its
   The four rules on the callee read its directory entry (its kind, its
   arity, its upvalue count), not its body, so they hold for a function
   verified alone at its first entry as for the whole module at once.
+- **`list-out-of-range`**: the `L` of a `CALLM.L`, `CALLB.L`,
+  `INTERP.L`, `LISTOF` or `MAPOF` indexes past this function's `lists`.
+- **`list-bad-length`**: a list of the function's `lists` holds no
+  operand, or more than 64. Every list is held to this and to the two
+  rules below, whether an instruction names it or not, so whatever reads
+  the table (an instruction, the VM's loader, a compiler) finds a value
+  under every operand of every list.
+- **`list-register-out-of-range`**: an operand of a list names a
+  register past the function's `reg_count`.
+- **`list-const-out-of-range`**: an operand of a list names a constant
+  past the function's pool.
+- **`mapof-keys`**: the list a `MAPOF` names is not a key and a value in
+  turn with every key a string constant and no two keys equal. The rule
+  names what failed (`VerifyError`'s `why`): `odd-length`,
+  `key-not-a-constant`, `key-not-a-string`, `key-twice` (two keys of one
+  text, by one constant or by two). The VM then makes the map with no
+  key checked and none looked up.
 - **`upvalue-out-of-range`** — a `GETUP`/`SETUP`/`CELLGET`/`CELLSET`
   indexes past the function's upvalue list.
 - **`handler-out-of-range`** — a `TRY.ENTER` indexes past the
@@ -605,7 +671,8 @@ The rules (one bullet per `VerifyError` variant, matched by its
   `try.leave` that entered it, or out with its error. What counts as a
   read is what the VM reads: every register operand an instruction takes
   a value from (a call's callee and arguments, a `callf`'s arguments and
-  not its `R(A)`, the windows of `interp`,
+  not its `R(A)`, every register of a list form's list and not its
+  `R(A)`, the windows of `interp`,
   `exhale`, `pack`, `chain.make` and `burn.op`, the `for` and iterator
   windows, `cellnew`'s own register), a `closure`'s captured parent
   registers, a `burn.enter`'s register label, and `comp.enter`'s state
@@ -635,8 +702,9 @@ Some rules are the VM's, not the format's. The verifier accepts the
 operand; the VM checks it once at module load, or at run time, and
 refuses the module (or the call) with the interpreter's own error.
 
-- **`callb`'s builtin index.** `B` is 8 bits unwidened, 16 bits with
-  `WIDE`. The VM checks every `callb` index against its builtin
+- **`callb`'s and `callb.l`'s builtin index.** `B` is 8 bits unwidened,
+  16 bits with `WIDE`. The VM checks every `callb` and `callb.l` index
+  against its builtin
   catalogue when it loads a module (cig has about 230 builtins today;
   a growing set means the format allows 16 bits). An unknown builtin
   refuses the module with `E1050`.
@@ -731,14 +799,17 @@ open. A lowering writes to them.
   instruction. Only a module whose hash was recomputed after a change can
   reach a refusal at a first call.
 - **Load-time checks.** Each function is decoded once, through
-  `crate::instr::decode`, into a table by pc (the verifier's table). A `callb` index past the
+  `crate::instr::decode`, into a table by pc (the verifier's table). A `callb` or
+  `callb.l` index past the
   builtin catalogue refuses the module with `E1050` (`unknown-builtin
   at fn<i>+<pc>`), and so do a `loadg` name the prelude does not have
   (`unknown-prelude-name`), a `burn.op` whose callee is not a builtin of
   its kind (`unknown-burn-op`), and the burn rules below. A `callf`'s `K`
   is looked up in its function's `callees` here, once: the loaded
   instruction holds the callee's directory index, and a run never reads
-  the table.
+  the table. A function's `lists` are kept as the module has them, one
+  row a list (an operand is four bytes, a register or a constant by its
+  index): nothing of a list is decoded while a run goes.
 - **The builtin catalogue** is `stdlib::builtin_catalogue()`: the
   global functions, then the functions of `fs`, `path`, `json`,
   `text`, `proc`, `time`, `hash`, `cig`, `pass`, `math`, `env`, `csv`
@@ -930,6 +1001,43 @@ open. A lowering writes to them.
   not; a module receiver calls its member. Errors (`E404` and its hint,
   the arity message without the receiver, the method's own) are the
   interpreter's, at the instruction.
+- **The list forms** (`callm.l`, `callb.l`, `interp.l`, `listof`,
+  `mapof`) do what their window forms do, on operands read where they
+  lie, and raise what those raise, at the instruction's position, with
+  the same steps counted (they count none of their own). Every operand
+  is read, in the list's order, and then `R(A)` is written, through its
+  cell when it carries one.
+  - One operand is handed to a builtin or a method as it lies (a slice
+    of the one register or constant). Two or more that a builtin needs
+    side by side are copied for the call, not into registers: on the
+    general path into an array of the call's own for up to four and a
+    vector past that, in the fast loop's second tier into a vector (a
+    lowering writes no such call, below). `interp.l` reads each part in
+    place and writes it into one buffer; `listof` copies each operand
+    into the list it makes.
+  - `callm.l` keeps `callm`'s rules: the site's cache of the receiver's
+    type and method, a map that holds a function under the method's
+    name (called instead, on every call), a module's member. Its site
+    also keeps the shape of the last map receiver that had no key of the
+    method's name: a shape says which keys a map has, so a map of that
+    shape is not looked through again.
+  - `mapof` makes its map at its size and puts each key by name. The
+    first map a site makes asks the tree of shapes for each key; the
+    site keeps the shape that map then has, and every later map of the
+    literal (the same keys in the same order) takes it with no tree
+    asked. A literal whose keys make no shape leaves the site empty.
+  - In a function with cells, a list form whose list (or whose `R(A)`)
+    names a register a `cellnew` names is the general path's, as any
+    instruction that names one is: each operand is read through its
+    cell.
+  - A lowering uses `interp.l`, `listof` and `mapof` wherever a list
+    holds the operands, and `callm.l` and `callb.l` for a call with one
+    operand (a method on its receiver alone, a builtin of one argument),
+    with the answer in the register of the slot it is stored into. A
+    call of two or more operands keeps its window: a builtin takes its
+    arguments side by side, a window has them so already, and counted on
+    this VM standing two operands side by side for a list form costs
+    more than the two moves into a window do.
 - **`exhale A, B`** writes `R(A..A+B)` through the interpreter's writer
   (a space between values, a newline after, `E513` when the reader has
   gone), and `interp A, B, C` joins `R(B..B+C+1)` as string
@@ -962,11 +1070,18 @@ open. A lowering writes to them.
   (whatever the loop walks: `iterprep` leaves a list of what there is to
   visit), `iterprep` where the source is a list, `newlist`,
   `appendlist`, `newmap`, `insertmap` with a string key, `setindex` on a
-  map with a string key, `interp`, `add` of two strings, and `callb` and
-  `callm` of a builtin that cannot call a script function (every builtin
+  map with a string key, `interp`, `interp.l`, `listof`, `mapof`, `add`
+  of two strings, and `callb`, `callm`, `callb.l` and
+  `callm.l` of a builtin that cannot call a script function (every builtin
   except `map`, `filter`, `reduce`, `each`, `any`, `all`, `find`,
-  `sort_by`, `light`, `pass.issue` and `pass.memo`; for `callm`, only
-  when the site's method fits the receiver's type). Anything else, or an
+  `sort_by`, `light`, `pass.issue` and `pass.memo`; for `callm` and
+  `callm.l`, only when the site's method fits the receiver's type; for
+  `callb.l`, only with a count of arguments the builtin takes and while
+  no pass is recording). The five list forms are no cases of the first
+  tier's dispatch, nor of the second's as it was: the second tier hands
+  them on to a function for each. A register a list names is read with a
+  check, since a one-word list form can name a register past 255 and the
+  loop's 512 registers. Anything else, or an
   uncommon case of these (a wrong type, a register held by another
   borrow, an arity error), the loop does not run: it changes nothing and
   leaves the instruction to the general path, which runs it from the
@@ -1224,12 +1339,16 @@ table carries it as the `bytecode` section's version.
   `callf`) was never carried by a release either; this reader refuses it.
   Nothing a cig keeps of a script outlives the change: a kept module is
   keyed by the build that lowered it, and an entry of the native cache
-  names the bytecode's version and the lowering's (3 with this format),
+  names the bytecode's version and the lowering's (3 with that format),
   so what an earlier build kept is made again, not read.
+- Version 3 changed once before any release carried it: the table of
+  operand lists and the five list forms came into it (a directory entry
+  of 92 bytes, 84 before; two tables after `callees` in a body) with no
+  new number. No cig that wrote the earlier bytes was released, and what
+  a cig keeps of a script is keyed by the lowering's version, which went
+  up (5), so nothing kept is read as the other layout.
 - **The format is not final until a release carries it.** Version 3 may
-  still change before one does; a change that moves a byte of the layout
-  or adds an instruction takes the next number, as the table of callees
-  did.
+  still change before one does.
 
 ## What is fixed, what the VM decides
 
@@ -1241,8 +1360,8 @@ table carries it as the `bytecode` section's version.
 - the opcode table, including the discriminants, in `src/opcode.rs`;
 - the module layout (header, head, directory in pre-order, bodies,
   string pool, line region), each function with its own constants,
-  callees, children, regions, handlers, instrs, span_base, lines and
-  region_rows, so an operand index never crosses a function;
+  callees, lists, children, regions, handlers, instrs, span_base, lines
+  and region_rows, so an operand index never crosses a function;
 - every verifier rule named above;
 - one decoder (`crate::instr::decode`): no instruction is ever
   decoded any other way.

@@ -133,6 +133,20 @@ pub struct DecodedInstr {
     pub wide: bool,
 }
 
+impl DecodedInstr {
+    /// The index of the list a list form names (`L`, an entry of its
+    /// function's `lists`): `C` of `callm.l` and `callb.l`, `B` of
+    /// `interp.l`, `listof` and `mapof`. `None` for any other
+    /// instruction.
+    pub fn list(&self) -> Option<u32> {
+        match self.op {
+            Op::CALLB_L | Op::CALLM_L => Some(self.c),
+            Op::INTERP_L | Op::LISTOF | Op::MAPOF => Some(self.b_u),
+            _ => None,
+        }
+    }
+}
+
 /// Decode the instruction at `pc` in `instrs`. Returns the decoded
 /// form and the pc that follows it. Errors are purely structural: a
 /// bad opcode byte, a dangling `WIDE`, or `WIDE` followed by `WIDE`.

@@ -363,6 +363,73 @@ pub enum VerifyError {
         /// The function called.
         callee: u32,
     },
+    /// A list form's `L` (`CALLM.L`, `CALLB.L`, `INTERP.L`, `LISTOF`,
+    /// `MAPOF`) points past the function's `lists`.
+    ListOutOfRange {
+        /// The function this instruction lives in.
+        func: u32,
+        /// The pc.
+        pc: u32,
+        /// The index.
+        index: u32,
+        /// The table's length.
+        max: u32,
+    },
+    /// A list of the function's `lists` holds no operand, or more than
+    /// [`crate::LIST_MOST`]. Every list is held to it, whether an
+    /// instruction names it or not.
+    ListBadLength {
+        /// The function whose table it is.
+        func: u32,
+        /// The list.
+        list: u32,
+        /// How many operands it holds.
+        len: u32,
+        /// The most a list may hold.
+        max: u32,
+    },
+    /// An operand of a list names a register past the function's
+    /// `reg_count`. Every operand of every list is held to it.
+    ListRegisterOutOfRange {
+        /// The function whose table it is.
+        func: u32,
+        /// The list.
+        list: u32,
+        /// The operand's place in the list.
+        operand: u32,
+        /// The register.
+        reg: u32,
+        /// The frame's register count.
+        max: u32,
+    },
+    /// An operand of a list names a constant past the function's pool.
+    /// Every operand of every list is held to it.
+    ListConstOutOfRange {
+        /// The function whose table it is.
+        func: u32,
+        /// The list.
+        list: u32,
+        /// The operand's place in the list.
+        operand: u32,
+        /// The constant's index.
+        index: u32,
+        /// The pool's length.
+        max: u32,
+    },
+    /// The list a `MAPOF` names is not a key and a value in turn with
+    /// every key a string constant and no two keys equal. `why` names
+    /// what failed: `odd-length`, `key-not-a-constant`,
+    /// `key-not-a-string`, `key-twice`.
+    MapofKeys {
+        /// The function this instruction lives in.
+        func: u32,
+        /// The pc.
+        pc: u32,
+        /// The list.
+        list: u32,
+        /// Which rule failed, in one word.
+        why: &'static str,
+    },
     /// An upvalue index used by `GETUP`, `SETUP`, `CELLGET` or `CELLSET`
     /// points past the function's upvalue descriptor list.
     UpvalueOutOfRange {
@@ -574,7 +641,8 @@ pub enum VerifyError {
     /// first. The one case is a call's: after `call A, B, C` every
     /// register past its result row (`R(A+C+1)` and up) is undefined,
     /// because the callee's frame starts at `R(A+1)`; after `callf A, B,
-    /// K`, whose row is `R(A)` alone, `R(A+1)` and up.
+    /// K`, whose row is `R(A)` alone, `R(A+1)` and up. A register a list
+    /// form reads through its list is a read like any other.
     ReadBeforeWrite {
         /// The function.
         func: u32,
@@ -613,6 +681,11 @@ impl VerifyError {
             VerifyError::CalleeArityMismatch { .. } => "callee-arity-mismatch",
             VerifyError::CalleeHasUpvalues { .. } => "callee-has-upvalues",
             VerifyError::CalleeNotAPull { .. } => "callee-not-a-pull",
+            VerifyError::ListOutOfRange { .. } => "list-out-of-range",
+            VerifyError::ListBadLength { .. } => "list-bad-length",
+            VerifyError::ListRegisterOutOfRange { .. } => "list-register-out-of-range",
+            VerifyError::ListConstOutOfRange { .. } => "list-const-out-of-range",
+            VerifyError::MapofKeys { .. } => "mapof-keys",
             VerifyError::UpvalueOutOfRange { .. } => "upvalue-out-of-range",
             VerifyError::HandlerOutOfRange { .. } => "handler-out-of-range",
             VerifyError::HandlerBadRange { .. } => "handler-bad-range",
@@ -652,6 +725,11 @@ impl VerifyError {
             | VerifyError::CalleeArityMismatch { func, .. }
             | VerifyError::CalleeHasUpvalues { func, .. }
             | VerifyError::CalleeNotAPull { func, .. }
+            | VerifyError::ListOutOfRange { func, .. }
+            | VerifyError::ListBadLength { func, .. }
+            | VerifyError::ListRegisterOutOfRange { func, .. }
+            | VerifyError::ListConstOutOfRange { func, .. }
+            | VerifyError::MapofKeys { func, .. }
             | VerifyError::UpvalueOutOfRange { func, .. }
             | VerifyError::HandlerOutOfRange { func, .. }
             | VerifyError::HandlerBadRange { func, .. }
@@ -690,6 +768,8 @@ impl VerifyError {
             | VerifyError::CalleeArityMismatch { pc, .. }
             | VerifyError::CalleeHasUpvalues { pc, .. }
             | VerifyError::CalleeNotAPull { pc, .. }
+            | VerifyError::ListOutOfRange { pc, .. }
+            | VerifyError::MapofKeys { pc, .. }
             | VerifyError::UpvalueOutOfRange { pc, .. }
             | VerifyError::HandlerOutOfRange { pc, .. }
             | VerifyError::BurnUnbalanced { pc, .. }

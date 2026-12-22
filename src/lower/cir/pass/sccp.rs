@@ -5,7 +5,7 @@
 
 use super::Pass;
 use crate::lower::cir::ir::*;
-use std::collections::HashMap;
+use crate::lower::ids::{IdMap, New as _};
 
 /// Sparse conditional constant propagation, in the form CIR's structured
 /// control flow needs: `fold-consts`, run before it, carries the constants,
@@ -34,14 +34,16 @@ impl Pass for Sccp {
 
     fn run(&self, m: &mut Module) {
         for f in &mut m.funcs {
-            let mut known: HashMap<ValueId, bool> = HashMap::new();
+            let mut known: IdMap<ValueId, bool> = IdMap::new();
             collect_bool_consts(&f.body, &mut known);
-            sccp_block(&mut f.body, &known);
+            if !known.is_empty() {
+                sccp_block(&mut f.body, &known);
+            }
         }
     }
 }
 
-fn collect_bool_consts(b: &Block, out: &mut HashMap<ValueId, bool>) {
+fn collect_bool_consts(b: &Block, out: &mut IdMap<ValueId, bool>) {
     for i in &b.instrs {
         if let (Kind::Const(Const::Bool(v)), Some(r)) = (&i.kind, i.result) {
             out.insert(r, *v);
@@ -52,7 +54,7 @@ fn collect_bool_consts(b: &Block, out: &mut HashMap<ValueId, bool>) {
     }
 }
 
-fn sccp_block(b: &mut Block, known: &HashMap<ValueId, bool>) {
+fn sccp_block(b: &mut Block, known: &IdMap<ValueId, bool>) {
     for i in &mut b.instrs {
         for blk in i.kind.blocks_mut() {
             sccp_block(blk, known);

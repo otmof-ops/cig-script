@@ -33,6 +33,113 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A script is lowered for a quarter of what it cost** (#339, #290). Before
+  the VM runs a script, cig turns it into an intermediate code, runs five
+  passes over it, writes the bytecode and verifies it. That took 126,000
+  machine instructions for each line of source, and little of it was the
+  lowering: half was the check that runs after every pass, which copied the
+  set of declared slots at each instruction, and a third was a keyed hash
+  over small numbers the lowering gives out itself.
+
+  | | lines | instructions before | now |
+  |---|---:|---:|---:|
+  | one `exhale` | 4 | 278,667 | 55,734 |
+  | `examples/lab-pipeline.cig` | 105 | 12,562,493 | 3,275,101 |
+  | `bench/engines/lines-500.cig` | 500 | 63,286,752 | 14,794,528 |
+  | the largest script at hand | 20,992 | 3,870,228,494 | 912,172,921 |
+
+  - **The checks stay as they were, and cost less.** After each pass every
+    rule is held as before (a pass that breaks one sends the script to the
+    tree-walker). A block's scope is taken back at its end and never
+    copied, a table by a number is a plain list, and the trace a pass is
+    judged by is the one the pass before it was judged with. What a pass
+    left alone is compared place by place, and only a function whose
+    effects, operations that may raise or step marks changed is judged
+    rule by rule.
+  - **The bytecode is verified once,** where the lowering verified it and
+    dropped the proof, and its caller verified it again.
+  - **The standard library's names are looked up where they lie.** The
+    lowering and `cig check` each built every module's table first, for the
+    few names a script uses: 146,000 instructions of every start's check.
+    A one-line script's whole first run on the VM takes 987,273 where it
+    took 1,343,343.
+
+  The bytes do not change: over the 301 scripts at hand the old and the new
+  lowering write the same modules, print the same intermediate code after
+  each pass and say the same; and they refuse the same things in the same
+  words and the same order over 590,000 intermediate modules broken at
+  random and 59,000 scripts with words changed at random.
+- **A call on one operand, an interpolation and a literal read their
+  operands where they lie** (#243). A builtin call, a method call, an
+  interpolation, a list literal and a map literal each took their
+  operands from a window of registers: every operand was moved or loaded
+  into the window first, and the answer moved out of it after. Moves and
+  constants were 20 to 44% of the VM's instructions in `strings`,
+  `regex-ish`, `words`, `maps`, `csv` and `json`. Every one of those
+  operands lay in a register or was a constant already. Now:
+  - **A function has a table of operand lists** (`lists`, beside its
+    constants and its callees). A list is a row of 1 to 64 operands,
+    each a register of the frame or a constant of the pool, and equal
+    lists of a function are one entry.
+  - **Five instructions name a list**: `callm.l A, K, L`, `callb.l A,
+    B, L`, `interp.l A, L`, `listof A, L` and `mapof A, L`. Each reads
+    every operand of its list where it lies and then writes `R(A)`,
+    which may be one of the operands (`s = s.trim()`), and no other
+    register. The window forms stay for what a list does not hold.
+  - **The lowering** writes `interp.l`, `listof` and `mapof` wherever a
+    list holds the operands (up to 64; a map of keys the script wrote,
+    each once), and `callm.l` and `callb.l` for a call with one operand:
+    a method on its receiver alone, a builtin of one argument. The
+    answer is made in the register of the slot it is stored into, and a
+    constant a list names is never loaded. A call of two or more
+    operands keeps its window: a builtin takes its arguments side by
+    side, a window has them so already, and standing two operands side
+    by side for a list form cost the VM more than the two moves do
+    (`xs.contains(3)`: 286 instructions of the VM's own as a window, 318
+    as a list).
+  - **The verifier** holds every list (`list-bad-length`,
+    `list-register-out-of-range`, `list-const-out-of-range`), every
+    instruction's index (`list-out-of-range`) and a `mapof`'s keys
+    (`mapof-keys`), and reads a list's registers where it follows what a
+    call left undefined (`read-before-write`).
+  - **The VM** runs them in the fast loop's second tier and on the
+    general path, with the window forms' errors at the same positions.
+    One operand is handed to a builtin as it lies. `mapof` keeps its
+    literal's shape at its site, and `callm.l` the shape of the last map
+    it found with no key of the method's name. In the tier `callb.l`
+    calls its builtin without `Interp::call_builtin` between. The first
+    tier's dispatch and `run_fast` are the machine code they were.
+
+  `cig_bytecode::names_register` takes the function's lists, and
+  `registers_read` and `registers_written` say which registers an
+  instruction reads and writes. The bytecode's format stays 3 (no
+  release has carried it): a directory entry is 92 bytes, and a body has
+  two more tables. The lowering's version goes to 5, so what an earlier
+  cig kept of a script is lowered again.
+
+  Measured in counted instructions a turn against a build of the same
+  main (rustc 1.99.1, musl, one core, least of 5): `xs.len()` 316.8 to
+  254.8, `len(xs)` 344.8 to 228.7, `m.len()` 388.8 to 270.8, `a.upper()`
+  562.8 to 480.8, `int(a)` 430.8 to 311.8, `str(n)` 672.8 to 554.7, an
+  interpolation 623.7 to 495.6, `[n, 2]` 554.0 to 427.0 and `{x: n}`
+  1,145.3 to 1,021.2. A method with arguments and a builtin of two are
+  what they were (`a.starts_with("a")` 417.9 and 416.9, `m.has("k")`
+  532.8 and 529.8, `m.get("k", 0)` 574.9 and 571.9). Over the compute
+  set no program runs more than 1.0016 of what it ran: `sieve` 1.0016
+  and `lists` 1.0007 (two instructions a `push`, which keeps its
+  window), `regex-ish` 0.946, `strings` 0.959, `json` 0.964, `maps`
+  0.969, `trees` 0.972, `csv` 0.973, `strbuild` 0.980, `words` 0.985,
+  `json-deep` 0.985, `startup-10` 0.988, `nbody` 0.991, and the programs
+  with no such form (`loop`, `mandel`, `fib`, `fannkuch`, `spectral`,
+  `closures`) 1.000; the geometric mean of the 25 is 0.988. Tests: every
+  refusal by its name, for the whole module and for one function read
+  alone; each form by hand on the VM with a register and a constant in
+  each place, on the second tier, the general path, through a body's
+  host, under a recording and with cells; scripts on both engines at
+  every step budget, with errors, callbacks, cells, an argument that
+  writes what an earlier one read, 64 and 65 operands, maps of 1, 16,
+  17, 32 and 33 keys, and burns with their journals; random modules.
+
 - **A way into machine code is closed on its own failures** (#339, phase 3;
   decision 0008, section 4). The VM stops entering a function's machine
   code at a way in whose guesses fail too often: at each 64th failure it

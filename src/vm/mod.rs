@@ -90,8 +90,8 @@ use crate::value::{Builtin, FnBody, Function, Value};
 use cig_bytecode::opcode::Fmt;
 use cig_bytecode::{
     decode_table, verify_function, verify_upvalues, CalleeHead, Constant, DecodedInstr, FuncKind,
-    Function as BcFunction, HandlerEntry, LineEntry, Op, ParseError, Reader, RegionLabel, SpanBase,
-    UpvalDesc, UpvalKind, Verified, VerifyError, RESERVED_U32,
+    Function as BcFunction, HandlerEntry, LineEntry, Op, Operand, ParseError, Reader, RegionLabel,
+    SpanBase, UpvalDesc, UpvalKind, Verified, VerifyError, LIST_MOST, RESERVED_U32,
 };
 use indexmap::IndexMap;
 use std::cell::{OnceCell, RefCell};
@@ -352,6 +352,11 @@ struct Proto {
     /// The source position of each pc, from the line table.
     spans: Spans,
     consts: Vec<Value>,
+    /// The function's operand lists, as the module has them: what a list
+    /// form (`callm.l`, `callb.l`, `interp.l`, `listof`, `mapof`) reads,
+    /// each operand a register of the frame or an entry of `consts`. Made
+    /// once here, so a run decodes no operand.
+    lists: Vec<Box<[Operand]>>,
     /// Indices into [`Program::funcs`] of this function's children.
     children: Vec<usize>,
     /// The function's try/catch/finally regions, as the module has them.
@@ -1673,7 +1678,12 @@ impl Host for $Host<'_, '_, '_> {
             | Op::NEWLIST
             | Op::NEWMAP
             | Op::APPENDLIST
-            | Op::INSERTMAP => return self.quick_second(at),
+            | Op::INSERTMAP
+            | Op::CALLB_L
+            | Op::CALLM_L
+            | Op::INTERP_L
+            | Op::LISTOF
+            | Op::MAPOF => return self.quick_second(at),
             _ => return self.quick_rest(at),
         };
         match done {
@@ -1886,7 +1896,7 @@ fn build(
     let mut celled = Vec::new();
     for d in code.iter().flatten() {
         match d.op {
-            Op::CALLB if d.b_u as usize >= known.builtins => {
+            Op::CALLB | Op::CALLB_L if d.b_u as usize >= known.builtins => {
                 return Err(refused("unknown-builtin", index, d.pc));
             }
             Op::LOADG => {
@@ -1917,8 +1927,8 @@ fn build(
             _ => {}
         }
     }
-    let words = Word::table(&code, &celled);
-    let paired = Word::paired(&code, &celled);
+    let words = Word::table(&code, &celled, &f.lists);
+    let paired = Word::paired(&code, &celled, &f.lists);
     for d in code.iter_mut().flatten() {
         if d.op == Op::CALLF {
             // The verifier put `K` inside the table.
@@ -1945,6 +1955,7 @@ fn build(
         paired,
         code,
         consts: f.constants.iter().map(constant).collect(),
+        lists: f.lists.iter().map(|l| l.as_slice().into()).collect(),
         children,
         handlers: f.handlers.clone(),
         requires_burn: f.requires_burn,
@@ -4070,6 +4081,14 @@ impl<T: Tier> Machine<'_, T> {
 
             Op::WIDE => return Err(broken("a bare `wide`", span).into()),
 
+            // The list forms, a group of their own, reached from this
+            // one: `step` is part of the driver's loop, and with five
+            // more ways out of its `match` that loop was 450
+            // instructions longer and a callback's call three slower.
+            Op::CALLB_L | Op::CALLM_L | Op::INTERP_L | Op::LISTOF | Op::MAPOF => {
+                return self.list_op(proto, d, base, span);
+            }
+
             op => return Err(not_built(op, span).into()),
         }
         Ok(Flow::Next(next))
@@ -4260,6 +4279,63 @@ impl<T: Tier> Machine<'_, T> {
 
             _ => return Err(broken("an instruction sent to the wrong group", span).into()),
         }
+        Ok(Flow::Next(next))
+    }
+
+    /// The list forms (`callm.l`, `callb.l`, `interp.l`, `listof`,
+    /// `mapof`): every operand of the list read, in the list's order, and
+    /// then `R(A)` written, which may be one of them.
+    ///
+    /// The operands are read where they lie when no register the list
+    /// names carries a cell (a callback runs in a VM of its own, so
+    /// nothing writes these registers during a call). Where one does,
+    /// each operand is read, through its cell, into a row of its own, and
+    /// the instruction runs on that row: the same code either way
+    /// ([`list_form`]).
+    ///
+    /// Never part of [`Machine::basic_op`], which hands the forms here:
+    /// made part of it, every instruction of that group paid for this
+    /// one's frame (7 instructions each, counted on `xs == xs`).
+    #[inline(never)]
+    fn list_op(
+        &mut self,
+        proto: &Proto,
+        d: &DecodedInstr,
+        base: usize,
+        span: Span,
+    ) -> Result<Flow, Fault> {
+        let next = d.pc as usize + d.width as usize;
+        let list = d
+            .list()
+            .and_then(|l| proto.lists.get(l as usize))
+            .ok_or_else(|| broken("a list past the function's table", span))?;
+        let carries = |o: &Operand| match o {
+            Operand::Reg(r) => matches!(
+                self.cells.get(base.saturating_add(usize::from(*r))),
+                Some(Some(_))
+            ),
+            Operand::Const(_) => false,
+        };
+        let v = if !proto.plain && list.iter().any(carries) {
+            let row = list
+                .iter()
+                .map(|o| match *o {
+                    Operand::Reg(r) => self.get(base, u32::from(r), span),
+                    Operand::Const(k) => konst(proto, u32::from(k), span),
+                })
+                .collect::<Result<Vec<Value>, Fault>>()?;
+            let in_a_row = IN_A_ROW
+                .get(..row.len())
+                .ok_or_else(|| broken("a list longer than a list may be", span))?;
+            list_form(self.interp, proto, d, in_a_row, row.as_slice(), &[], span)?
+        } else {
+            let regs = self
+                .stack
+                .get(base..)
+                .ok_or_else(|| broken("a frame past the stack", span))?;
+            list_form(self.interp, proto, d, list, regs, &proto.consts, span)?
+        };
+        self.set(base, d.a, v, span)?;
         Ok(Flow::Next(next))
     }
 
@@ -6086,10 +6162,12 @@ impl Word {
     /// where the loop stops, and the general path runs it from its
     /// decoded form. Every other instruction of the function never meets
     /// a cell, and its word is the one it would have in any function.
-    fn table(code: &[Option<DecodedInstr>], celled: &[u32]) -> Vec<Word> {
+    /// `lists` is the function's operand lists: a list form names the
+    /// registers of its list as well.
+    fn table(code: &[Option<DecodedInstr>], celled: &[u32], lists: &[Vec<Operand>]) -> Vec<Word> {
         let word = |d: &DecodedInstr| {
             let named = |r| celled.contains(&r);
-            match !celled.is_empty() && cig_bytecode::names_register(d, named) {
+            match !celled.is_empty() && cig_bytecode::names_register(d, lists, named) {
                 true => Word::LEFT,
                 false => Word::of(d),
             }
@@ -6112,8 +6190,8 @@ impl Word {
     /// the general path runs the first from its decoded form, alone,
     /// and stops where the tree-walker does. Two `steps` that count
     /// nothing between them stay two (a count of none is a `nop`).
-    fn paired(code: &[Option<DecodedInstr>], celled: &[u32]) -> Vec<Word> {
-        let plain = Word::table(code, celled);
+    fn paired(code: &[Option<DecodedInstr>], celled: &[u32], lists: &[Vec<Operand>]) -> Vec<Word> {
+        let plain = Word::table(code, celled, lists);
         let mut words = plain.clone();
         for (pc, pair) in plain.windows(2).enumerate() {
             let [first, second] = pair else { continue };
@@ -6937,7 +7015,449 @@ fn fast_call<R: FrameRegs + ?Sized>(
             drop(old);
             Some(Ok(past_nops(proto, next, 2)))
         }
+        // The list forms, in functions of their own behind one that is
+        // marked cold ([`list_tier`]): this function's frame, and what
+        // the compiler makes of the arms above, stay what they were.
+        Op::CALLB_L | Op::CALLM_L | Op::INTERP_L | Op::LISTOF | Op::MAPOF => {
+            list_tier(regs, interp, proto, d)
+        }
         _ => None,
+    }
+}
+
+/// One operand of a list, where it lies: a register of the frame or a
+/// constant of the function's pool. `None` for one that is not there,
+/// which the verifier has refused.
+///
+/// A register is read with a check whatever the registers are: a list
+/// names a register by sixteen bits, in a one-word instruction too, and
+/// the fast loop's window holds the first [`REG_WINDOW`].
+#[inline(always)]
+fn operand<'v, R: FrameRegs + ?Sized>(
+    regs: &'v R,
+    consts: &'v [Value],
+    o: Operand,
+) -> Option<&'v Value> {
+    match o {
+        Operand::Reg(r) => regs.regs(u32::from(r), 1)?.first(),
+        Operand::Const(k) => consts.get(usize::from(k)),
+    }
+}
+
+/// How many operands a builtin is handed in an array of the caller's
+/// frame on the general path: a receiver and three arguments. More go
+/// into a vector.
+const SIDE_BY_SIDE: usize = 4;
+
+/// On the general path: `call` with every operand of `list`, in its
+/// order, side by side as a builtin takes its arguments. One operand is
+/// handed over where it
+/// lies. Two to [`SIDE_BY_SIDE`] are copied, each with its count taken,
+/// into an array of this frame; more into a vector. `None`, with nothing
+/// called, when an operand is not there.
+///
+/// The array's copies are given up one by one where they stand
+/// ([`give_up`]), each by its own kind, and the array is then forgotten:
+/// dropped as an array it is a call of the value's drop for every slot,
+/// used or not. `call` stands once here, so it is part of this code and
+/// not a function of its own; what it returns is the caller's to keep
+/// small (a builtin's own result, an error of a hundred bytes and more,
+/// is not to be moved through here).
+#[inline(always)]
+fn side_by_side<R: FrameRegs + ?Sized, T>(
+    regs: &R,
+    consts: &[Value],
+    list: &[Operand],
+    call: impl FnOnce(&[Value]) -> T,
+) -> Option<T> {
+    let n = list.len();
+    let mut few = [Value::Null, Value::Null, Value::Null, Value::Null];
+    let many: Vec<Value>;
+    let copied = n > 1 && n <= SIDE_BY_SIDE;
+    let args: &[Value] = if let [one] = list {
+        std::slice::from_ref(operand(regs, consts, *one)?)
+    } else if copied {
+        for (slot, o) in few.iter_mut().zip(list) {
+            copy_into(slot, operand(regs, consts, *o)?);
+        }
+        few.get(..n)?
+    } else {
+        many = many_side_by_side(regs, consts, list)?;
+        &many
+    };
+    let out = call(args);
+    if copied {
+        for slot in few.iter_mut().take(n) {
+            give_up(slot);
+        }
+    }
+    std::mem::forget(few);
+    Some(out)
+}
+
+/// Every operand of `list` copied into a vector, in its order: what
+/// [`side_by_side`] hands a builtin past [`SIDE_BY_SIDE`], and what the
+/// second tier hands one for any list of two or more.
+#[inline(never)]
+fn many_side_by_side<R: FrameRegs + ?Sized>(
+    regs: &R,
+    consts: &[Value],
+    list: &[Operand],
+) -> Option<Vec<Value>> {
+    let mut many = Vec::with_capacity(list.len());
+    for o in list {
+        many.push(operand(regs, consts, *o)?.clone());
+    }
+    Some(many)
+}
+
+/// Drop the value in `slot` and leave null there, each kind by its own
+/// drop: nothing for what owns nothing, a count taken down for the rest.
+#[inline(always)]
+fn give_up(slot: &mut Value) {
+    match std::mem::replace(slot, Value::Null) {
+        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) => {}
+        Value::Str(s) => drop(s),
+        Value::List(l) => drop(l),
+        Value::Map(m) => drop(m),
+        other => drop(other),
+    }
+}
+
+/// A copy of `v`, each kind's made where it is matched ([`copy_into`]'s
+/// reason, for a value that is built into a list or a map).
+#[inline(always)]
+fn copy_of(v: &Value) -> Value {
+    match v {
+        Value::Null => Value::Null,
+        Value::Bool(b) => Value::Bool(*b),
+        Value::Int(n) => Value::Int(*n),
+        Value::Float(x) => Value::Float(*x),
+        Value::Str(s) => Value::Str(Rc::clone(s)),
+        Value::List(l) => Value::List(Rc::clone(l)),
+        Value::Map(m) => Value::Map(Rc::clone(m)),
+        other => other.clone(),
+    }
+}
+
+/// The second tier's way to the list forms: which of the five, and on to
+/// its function, which takes what this one was given, as it was given
+/// (the three that call nothing take the interpreter too, unused), so
+/// that going on is a jump.
+///
+/// Marked cold, which it is not. A compiler weighs every way out of
+/// [`fast_call`]'s `match` alike unless told otherwise, and five more
+/// ways made each of the others count for less: the string `+` arm's
+/// call to build its string was then no longer made part of the arm in
+/// the copy of `fast_call` the fast loop's window runs (8 instructions
+/// more for every `a + b` of two strings, counted). A way that leads
+/// only to a cold call is weighed as next to nothing, so the arms that
+/// were there are weighed as they were.
+#[cold]
+#[inline(never)]
+fn list_tier<R: FrameRegs + ?Sized>(
+    regs: &mut R,
+    interp: &mut Interp,
+    proto: &Proto,
+    d: &DecodedInstr,
+) -> Option<Result<usize, Fault>> {
+    match d.op {
+        Op::CALLB_L => fast_callb_l(regs, interp, proto, d),
+        Op::CALLM_L => fast_callm_l(regs, interp, proto, d),
+        Op::INTERP_L => fast_interp_l(regs, interp, proto, d),
+        Op::LISTOF => fast_listof(regs, interp, proto, d),
+        Op::MAPOF => fast_mapof(regs, interp, proto, d),
+        _ => None,
+    }
+}
+
+/// `callb.l A, B, L` in the fast loop's second tier: a builtin that
+/// cannot call back, on its operands where they lie. The builtin is
+/// called as [`Interp::call_builtin`] calls it, without that function
+/// between: a count of arguments it does not take, and a call while a
+/// pass records, are left whole to the general path, which goes through
+/// it.
+#[inline(never)]
+fn fast_callb_l<R: FrameRegs + ?Sized>(
+    regs: &mut R,
+    interp: &mut Interp,
+    proto: &Proto,
+    d: &DecodedInstr,
+) -> Option<Result<usize, Fault>> {
+    let pc = d.pc as usize;
+    let b = *crate::stdlib::builtin_catalogue().get(d.b_u as usize)?;
+    let list: &[Operand] = proto.lists.get(d.c as usize)?;
+    if b.calls_back || !b.arity_ok(list.len()) || interp.recording() {
+        return None;
+    }
+    let span = span_of(proto, pc);
+    let f = b.func;
+    // One operand is handed over where it lies: what the lowering
+    // writes. More are copied side by side.
+    let out = match list {
+        [one] => f(
+            interp,
+            std::slice::from_ref(operand(&*regs, &proto.consts, *one)?),
+            span,
+        ),
+        _ => f(
+            interp,
+            &many_side_by_side(&*regs, &proto.consts, list)?,
+            span,
+        ),
+    };
+    match out {
+        Ok(v) => {
+            put_result(regs, d.a, v);
+            Some(Ok(pc + d.width as usize))
+        }
+        Err(e) => Some(Err(e.or_at(span).into())),
+    }
+}
+
+/// `callm.l A, K, L` in the fast loop's second tier, by `callm`'s rules:
+/// the site's method fits the receiver's type, cannot call back and takes
+/// this many arguments, and a map holds no function under its name.
+///
+/// That last is asked of a map on every call. A map's shape says which
+/// keys it has, so the site keeps the shape of the last map it found
+/// with no key of the method's name, and a map of that shape is not
+/// looked through again: no map of it has one.
+#[inline(never)]
+fn fast_callm_l<R: FrameRegs + ?Sized>(
+    regs: &mut R,
+    interp: &mut Interp,
+    proto: &Proto,
+    d: &DecodedInstr,
+) -> Option<Result<usize, Fault>> {
+    let pc = d.pc as usize;
+    let list: &[Operand] = proto.lists.get(d.c as usize)?;
+    let recv = operand(&*regs, &proto.consts, *list.first()?)?;
+    let b = crate::stdlib::method_at(recv, proto.hints.get(pc)?.get())?;
+    if b.calls_back || !b.arity_ok(list.len()) {
+        return None;
+    }
+    if let Value::Map(map) = recv {
+        let map = map.try_borrow().ok()?;
+        let site = proto.sites.get(pc)?;
+        let shape = map.shape();
+        if shape == shape::NONE || site.get() != u64::from(shape) {
+            let Value::Str(name) = proto.consts.get(d.b_u as usize)? else {
+                return None;
+            };
+            match map.get(name) {
+                // The function is called instead: the general path's
+                // case.
+                Some(Value::Func(_) | Value::Builtin(_)) => return None,
+                Some(_) => {}
+                None if shape != shape::NONE => site.set(u64::from(shape)),
+                None => {}
+            }
+        }
+    }
+    let span = span_of(proto, pc);
+    let f = b.func;
+    // The receiver alone is handed over where it lies: what the
+    // lowering writes. With arguments, all are copied side by side.
+    let out = match list {
+        [_] => f(interp, std::slice::from_ref(recv), span),
+        _ => f(
+            interp,
+            &many_side_by_side(&*regs, &proto.consts, list)?,
+            span,
+        ),
+    };
+    match out {
+        Ok(v) => {
+            put_result(regs, d.a, v);
+            Some(Ok(pc + d.width as usize))
+        }
+        Err(e) => Some(Err(e.or_at(span).into())),
+    }
+}
+
+/// `interp.l A, L` in the fast loop's second tier.
+#[inline(never)]
+fn fast_interp_l<R: FrameRegs + ?Sized>(
+    regs: &mut R,
+    _: &mut Interp,
+    proto: &Proto,
+    d: &DecodedInstr,
+) -> Option<Result<usize, Fault>> {
+    let list = proto.lists.get(d.b_u as usize)?;
+    let made = interpolate_list(regs, &proto.consts, list)?;
+    put_result(regs, d.a, made);
+    Some(Ok(d.pc as usize + d.width as usize))
+}
+
+/// `listof A, L` in the fast loop's second tier.
+#[inline(never)]
+fn fast_listof<R: FrameRegs + ?Sized>(
+    regs: &mut R,
+    _: &mut Interp,
+    proto: &Proto,
+    d: &DecodedInstr,
+) -> Option<Result<usize, Fault>> {
+    let list = proto.lists.get(d.b_u as usize)?;
+    let made = list_of(regs, &proto.consts, list)?;
+    put_result(regs, d.a, made);
+    Some(Ok(d.pc as usize + d.width as usize))
+}
+
+/// `mapof A, L` in the fast loop's second tier.
+#[inline(never)]
+fn fast_mapof<R: FrameRegs + ?Sized>(
+    regs: &mut R,
+    _: &mut Interp,
+    proto: &Proto,
+    d: &DecodedInstr,
+) -> Option<Result<usize, Fault>> {
+    let pc = d.pc as usize;
+    let list = proto.lists.get(d.b_u as usize)?;
+    let made = map_of(proto.sites.get(pc)?, list, regs, &proto.consts)?;
+    put_result(regs, d.a, made);
+    Some(Ok(pc + d.width as usize))
+}
+
+/// `interp.l`'s string: every part read in place and written into one
+/// buffer, as [`interpolate`] writes a window's.
+#[inline(always)]
+fn interpolate_list<R: FrameRegs + ?Sized>(
+    regs: &R,
+    consts: &[Value],
+    list: &[Operand],
+) -> Option<Value> {
+    // Every part is there before anything is written.
+    let mut room = 0usize;
+    for o in list {
+        room += operand(regs, consts, *o)?.display_len_hint();
+    }
+    Some(crate::value::build_str(|out| {
+        out.reserve(room);
+        for o in list {
+            if let Some(v) = operand(regs, consts, *o) {
+                v.write_display(out);
+            }
+        }
+    }))
+}
+
+/// `listof`'s list: each operand copied into the list it makes.
+#[inline(always)]
+fn list_of<R: FrameRegs + ?Sized>(regs: &R, consts: &[Value], list: &[Operand]) -> Option<Value> {
+    let mut items = Vec::with_capacity(list.len());
+    for o in list {
+        items.push(copy_of(operand(regs, consts, *o)?));
+    }
+    Some(Value::list(items))
+}
+
+/// `mapof`'s map: a key and a value in turn from `list`, every key a
+/// string the script wrote and no two equal (verified), so each goes in
+/// by name and the map has the shape those keys make in that order.
+///
+/// `site` is the instruction's own: the first map made there asks the
+/// tree of shapes for each key ([`Entries::add_field`]), and the site
+/// keeps the shape the map then has. Every later map of that literal
+/// holds the same keys in the same order, so it takes that shape with
+/// no tree asked ([`Entries::add_known`]). A literal whose keys make no
+/// shape (the tree is full) leaves the site empty and asks each time.
+///
+/// The one place a `mapof` touches a map's entries: both tiers and the
+/// row of a function with cells come here.
+#[inline(always)]
+fn map_of<R: FrameRegs + ?Sized>(
+    site: &std::cell::Cell<u64>,
+    list: &[Operand],
+    regs: &R,
+    consts: &[Value],
+) -> Option<Value> {
+    let known = site.get() as u32;
+    let mut map = Entries::with_capacity(list.len() / 2);
+    for pair in list.chunks_exact(2) {
+        let [key, value] = pair else {
+            return None;
+        };
+        let Value::Str(key) = operand(regs, consts, *key)? else {
+            return None;
+        };
+        let value = copy_of(operand(regs, consts, *value)?);
+        if known == shape::NONE {
+            map.add_field(key, value);
+        } else {
+            map.add_known(key, value, known);
+        }
+    }
+    if known == shape::NONE && map.shape() != shape::NONE {
+        site.set(u64::from(map.shape()));
+    }
+    Some(Value::record(map))
+}
+
+/// The registers `R(0)`, `R(1)`, and on: the list of a row of operands
+/// read out of their cells ([`Machine::list_op`]).
+///
+/// Made when the VM is compiled, where an index past the array stops
+/// the build and nothing can panic in a run; a constant has no `get`.
+#[allow(clippy::indexing_slicing)]
+const IN_A_ROW: [Operand; LIST_MOST] = {
+    let mut row = [Operand::Reg(0); LIST_MOST];
+    let mut i = 0;
+    while i < LIST_MOST {
+        row[i] = Operand::Reg(i as u16);
+        i += 1;
+    }
+    row
+};
+
+/// A list form on the general path: what the window form of each does
+/// there, with the interpreter's own call and its errors at `span`, on
+/// operands read from `list` ([`operand`]). The answer is the caller's
+/// to write.
+fn list_form<R: FrameRegs + ?Sized>(
+    interp: &mut Interp,
+    proto: &Proto,
+    d: &DecodedInstr,
+    list: &[Operand],
+    regs: &R,
+    consts: &[Value],
+    span: Span,
+) -> Result<Value, Fault> {
+    let lost = || -> Fault { broken("a list's operand past its frame or its pool", span).into() };
+    match d.op {
+        Op::CALLB_L => {
+            let b = crate::stdlib::builtin_catalogue()
+                .get(d.b_u as usize)
+                .copied()
+                .ok_or_else(|| broken("a builtin index past the catalogue", span))?;
+            side_by_side(regs, consts, list, |args| {
+                Ok(interp.call_builtin(b, args, span)?)
+            })
+            .ok_or_else(lost)?
+        }
+        Op::CALLM_L => {
+            let name = name(proto, d.b_u, span)?;
+            side_by_side(regs, consts, list, |argv| {
+                if let (Some(recv), Some(hint)) = (argv.first(), proto.hints.get(d.pc as usize)) {
+                    // The site's cache, for the fast loop's next call.
+                    if let Some(slot) = crate::stdlib::method_slot(recv, &name) {
+                        hint.set(slot);
+                    }
+                }
+                Ok(interp.call_method(argv, &name, span)?)
+            })
+            .ok_or_else(lost)?
+        }
+        Op::INTERP_L => interpolate_list(regs, consts, list).ok_or_else(lost),
+        Op::LISTOF => list_of(regs, consts, list).ok_or_else(lost),
+        Op::MAPOF => {
+            let site = proto
+                .sites
+                .get(d.pc as usize)
+                .ok_or_else(|| broken("a pc past the function", span))?;
+            map_of(site, list, regs, consts).ok_or_else(lost)
+        }
+        _ => Err(broken("an instruction sent to the wrong group", span).into()),
     }
 }
 

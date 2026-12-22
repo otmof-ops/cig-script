@@ -15,8 +15,8 @@
 use crate::error::VerifyError;
 use crate::instr::{decode_table, DecodeError, DecodedInstr, FirstWordPcs};
 use crate::module::{
-    Constant, FuncKind, Function, Module, RegionLabel, RegionRow, UpvalDesc, UpvalKind,
-    MAX_FUNCTION_DEPTH, MAX_REG_COUNT, RESERVED_U32,
+    Constant, FuncKind, Function, Module, Operand, RegionLabel, RegionRow, UpvalDesc, UpvalKind,
+    LIST_MOST, MAX_FUNCTION_DEPTH, MAX_REG_COUNT, RESERVED_U32,
 };
 use crate::opcode::{Fmt, Op, OperandKind};
 
@@ -243,6 +243,7 @@ fn check_function(
 
     verify_upvalues(func, &f.upvalues, place.parent)?;
     verify_callees(func, &f.callees, head)?;
+    verify_lists(func, f)?;
 
     // One pass over the instruction stream, so that WIDE pairs and
     // unknown opcodes are caught first and the boundary set and the
@@ -465,6 +466,9 @@ fn verify_instructions(
         if d.op == Op::CALLF {
             verify_callee(func, d, f, head)?;
         }
+        if d.op == Op::MAPOF {
+            verify_mapof(func, d, f)?;
+        }
 
         verify_reg_ranges(func, d, f)?;
 
@@ -524,6 +528,84 @@ fn not_in_module(
         callee,
         max,
     }
+}
+
+/// Every list of a function's table holds one to [`LIST_MOST`] operands,
+/// each a register of the frame or a constant of the pool: whatever
+/// reads a list (an instruction that names it, the VM's loader, a
+/// compiler) finds a value under every operand.
+fn verify_lists(func: u32, f: &Function) -> Result<(), VerifyError> {
+    let n_const = f.constants.len() as u32;
+    for (list, operands) in f.lists.iter().enumerate() {
+        let list = list as u32;
+        if operands.is_empty() || operands.len() > LIST_MOST {
+            return Err(VerifyError::ListBadLength {
+                func,
+                list,
+                len: operands.len() as u32,
+                max: LIST_MOST as u32,
+            });
+        }
+        for (operand, o) in operands.iter().enumerate() {
+            let operand = operand as u32;
+            match *o {
+                Operand::Reg(r) if u32::from(r) >= f.reg_count => {
+                    return Err(VerifyError::ListRegisterOutOfRange {
+                        func,
+                        list,
+                        operand,
+                        reg: u32::from(r),
+                        max: f.reg_count,
+                    });
+                }
+                Operand::Const(k) if u32::from(k) >= n_const => {
+                    return Err(VerifyError::ListConstOutOfRange {
+                        func,
+                        list,
+                        operand,
+                        index: u32::from(k),
+                        max: n_const,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `mapof A, L`: the list is a key and a value in turn, every key a
+/// string constant, and no two keys equal (by their text: two constants
+/// of one text are one key). The VM then makes the map with no key
+/// checked and none looked up.
+fn verify_mapof(func: u32, d: &DecodedInstr, f: &Function) -> Result<(), VerifyError> {
+    let Some(operands) = f.lists.get(d.b_u as usize) else {
+        // `list-out-of-range` has refused it.
+        return Ok(());
+    };
+    let bad = |why: &'static str| VerifyError::MapofKeys {
+        func,
+        pc: d.pc,
+        list: d.b_u,
+        why,
+    };
+    if operands.len() % 2 != 0 {
+        return Err(bad("odd-length"));
+    }
+    let mut keys: Vec<&str> = Vec::with_capacity(operands.len() / 2);
+    for pair in operands.chunks(2) {
+        let Some(Operand::Const(k)) = pair.first() else {
+            return Err(bad("key-not-a-constant"));
+        };
+        let Some(Constant::Str(key)) = f.constants.get(usize::from(*k)) else {
+            return Err(bad("key-not-a-string"));
+        };
+        if keys.contains(&key.as_str()) {
+            return Err(bad("key-twice"));
+        }
+        keys.push(key);
+    }
+    Ok(())
 }
 
 /// `callf A, B, K`: `K` is in the function's `callees`, and the function
@@ -649,6 +731,20 @@ fn check_scalar(
         | OperandKind::Callee
         // `burn.enter`'s class is checked against its region's class.
         | OperandKind::BurnClass => Ok(()),
+        // The list's own operands are checked with the table
+        // (`verify_lists`).
+        OperandKind::List => {
+            let n = f.lists.len() as u32;
+            if raw >= n {
+                return Err(VerifyError::ListOutOfRange {
+                    func,
+                    pc: d.pc,
+                    index: raw,
+                    max: n,
+                });
+            }
+            Ok(())
+        }
         OperandKind::Reg => {
             if raw >= f.reg_count {
                 return Err(VerifyError::RegisterOutOfRange {
@@ -799,12 +895,17 @@ impl Role {
 }
 
 /// Whether `d` reads or writes a register `holds` answers yes for: one of
-/// its operands, or one in a window it spans (a call's arguments, a loop's
-/// four, an `interp`'s parts). What an instruction reaches through a table
-/// of its function is not among them: the registers a `closure`'s child
-/// captures, a `burn.enter`'s label, the register a handler's catch
-/// writes.
-pub fn names_register(d: &DecodedInstr, holds: impl Fn(u32) -> bool) -> bool {
+/// its operands, one in a window it spans (a call's arguments, a loop's
+/// four, an `interp`'s parts), or one its list names (`lists` is its
+/// function's table: a list form reads every register of its list). What
+/// an instruction reaches through another table of its function is not
+/// among them: the registers a `closure`'s child captures, a
+/// `burn.enter`'s label, the register a handler's catch writes.
+pub fn names_register(
+    d: &DecodedInstr,
+    lists: &[Vec<Operand>],
+    holds: impl Fn(u32) -> bool,
+) -> bool {
     let info = d.op.info();
     [(info.a, d.a), (info.b, d.b_u), (info.c, d.c)]
         .into_iter()
@@ -812,6 +913,53 @@ pub fn names_register(d: &DecodedInstr, holds: impl Fn(u32) -> bool) -> bool {
         || roles(d)
             .iter()
             .any(|role| (role.base..role.base.saturating_add(role.count)).any(&holds))
+        || list_registers(d, lists).any(&holds)
+}
+
+/// The registers the list of a list form names, in the list's order; none
+/// for any other instruction, and for an index past the table.
+fn list_registers<'l>(
+    d: &DecodedInstr,
+    lists: &'l [Vec<Operand>],
+) -> impl Iterator<Item = u32> + 'l {
+    d.list()
+        .and_then(|l| lists.get(l as usize))
+        .into_iter()
+        .flatten()
+        .filter_map(|o| o.reg())
+}
+
+/// The registers an instruction reads, whichever way it goes on, pushed
+/// onto `out` (cleared first). `f` is the instruction's function: a list
+/// form reads the registers of its list, a `closure` the registers its
+/// child captures, a `burn.enter` its register label, a `comp.enter` its
+/// state register when it names one. A register is listed once for each
+/// place the instruction names it.
+pub fn registers_read(d: &DecodedInstr, f: &Function, out: &mut Vec<u32>) {
+    reads(d, f, out);
+}
+
+/// The registers an instruction may write, on any way it goes on, pushed
+/// onto `out` (cleared first): its result, a `call`'s result row, what a
+/// loop instruction steps and a `testset` sets, and `cellnew`'s own
+/// register, which takes a cell. A list form writes `R(A)` and no other
+/// register. Not among them: the registers a `call` or a `callf` leaves
+/// undefined above its row, and the register a handler's catch writes.
+pub fn registers_written(d: &DecodedInstr, out: &mut Vec<u32>) {
+    out.clear();
+    let a = d.a;
+    if writes_a(d.op) {
+        out.push(a);
+    }
+    match d.op {
+        Op::TESTSET | Op::CELLNEW | Op::CALLF => out.push(a),
+        Op::CALL => out.extend(a..=a.saturating_add(d.c)),
+        Op::FORPREP => out.push(a.saturating_add(3)),
+        Op::FORLOOP => out.extend([a, a.saturating_add(3)]),
+        Op::ITERPREP => out.extend([a.saturating_add(1), a.saturating_add(2)]),
+        Op::ITERNEXT => out.extend([a.saturating_add(2), a.saturating_add(3)]),
+        _ => {}
+    }
 }
 
 /// Per-opcode roles, by what the spec says each one does.
@@ -1295,6 +1443,11 @@ fn reads(d: &DecodedInstr, f: &Function, out: &mut Vec<u32>) {
         Op::SETFIELD => out.extend([a, c]),
         Op::SETINDEX | Op::INSERTMAP => out.extend([a, b, c]),
         Op::INTERP => range(out, b, c.saturating_add(1)),
+        // Every register of the list, in its order; `R(A)` is only
+        // written.
+        Op::CALLB_L | Op::CALLM_L | Op::INTERP_L | Op::LISTOF | Op::MAPOF => {
+            out.extend(list_registers(d, &f.lists));
+        }
         Op::CALL | Op::TAILCALL => range(out, a, b.saturating_add(1)),
         Op::CALLB => range(out, a.saturating_add(1), c),
         // The arguments alone: `callf` never reads `R(A)`.
@@ -1366,8 +1519,13 @@ fn writes_a(op: Op) -> bool {
             | Op::GETFIELD
             | Op::GETINDEX
             | Op::INTERP
+            | Op::INTERP_L
+            | Op::LISTOF
+            | Op::MAPOF
             | Op::CALLB
             | Op::CALLM
+            | Op::CALLB_L
+            | Op::CALLM_L
             | Op::CLOSURE
             | Op::GETUP
             | Op::CELLGET
@@ -1889,7 +2047,10 @@ mod tests {
         // leaves: for every instruction, in one word and in two.
         let mut f = Function::empty_main();
         f.constants.push(Constant::Str("state".to_string()));
+        // Every list an instruction below can name is this one.
+        f.lists = vec![vec![Operand::Reg(40), Operand::Const(0), Operand::Reg(3)]; 18];
         let mut held = Vec::new();
+        let mut written = Vec::new();
         let ops: Vec<Op> = (0..=255u8)
             .filter_map(Op::from_byte)
             .filter(|op| *op != Op::WIDE)
@@ -1906,10 +2067,21 @@ mod tests {
                     code.push(Instr::abc(op, a, b, c));
                     let (_, code) = crate::instr::decode_table(&code).expect("decodes");
                     let d = code[0].expect("an instruction");
-                    reads(&d, &f, &mut held);
-                    if writes_a(op) || matches!(op, Op::TESTSET | Op::CELLNEW) {
-                        held.push(d.a);
+                    registers_read(&d, &f, &mut held);
+                    if d.list().is_some_and(|l| (l as usize) < f.lists.len()) {
+                        assert!(held.ends_with(&[40, 3]), "{op}: its list's registers");
                     }
+                    registers_written(&d, &mut written);
+                    assert_eq!(
+                        written.contains(&d.a),
+                        writes_a(op)
+                            || matches!(
+                                op,
+                                Op::TESTSET | Op::CELLNEW | Op::CALL | Op::CALLF | Op::FORLOOP
+                            ),
+                        "{op} and its `R(A)`"
+                    );
+                    held.append(&mut written);
                     match op {
                         Op::FORPREP | Op::FORLOOP | Op::ITERPREP | Op::ITERNEXT => {
                             held.extend(d.a..d.a + 4)
@@ -1924,13 +2096,19 @@ mod tests {
                         _ => {}
                     }
                     for r in &held {
-                        assert!(names_register(&d, |x| x == *r), "{op} and R{r}: {d:?}");
+                        assert!(
+                            names_register(&d, &f.lists, |x| x == *r),
+                            "{op} and R{r}: {d:?}"
+                        );
                     }
                     // And nothing past the registers it was given.
-                    let most = [d.a + 4, d.a + d.b_u, d.a + d.c, d.b_u + d.c]
+                    let most = [d.a + 4, d.a + d.b_u, d.a + d.c, d.b_u + d.c, 40]
                         .into_iter()
                         .max();
-                    assert!(!names_register(&d, |x| Some(x) > most), "{op}: {d:?}");
+                    assert!(
+                        !names_register(&d, &f.lists, |x| Some(x) > most),
+                        "{op}: {d:?}"
+                    );
                 }
             }
         }

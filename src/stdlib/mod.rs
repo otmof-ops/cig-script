@@ -127,6 +127,101 @@ pub fn is_prelude_name(name: &str) -> bool {
     found
 }
 
+/// What [`prelude`] declares under a name.
+pub enum Named {
+    /// A global function.
+    Function(&'static Builtin),
+    /// A module.
+    Module,
+}
+
+/// What [`prelude`] declares as `name`, with no value built.
+pub fn named(name: &str) -> Option<Named> {
+    if let Some(entry) = core::GLOBALS.iter().find(|entry| entry.name == name) {
+        return Some(Named::Function(entry));
+    }
+    is_module(name).then_some(Named::Module)
+}
+
+/// Is `name` a module of [`prelude`]'s?
+pub fn is_module(name: &str) -> bool {
+    let mut found = false;
+    each_module(|module, _, _| found |= module == name);
+    found
+}
+
+/// What a module has under a key.
+pub enum Member {
+    Function(&'static Builtin),
+    Constant,
+}
+
+/// What the module `name` has as `key`, with no value built.
+pub fn member(name: &str, key: &str) -> Option<Member> {
+    let mut found = None;
+    each_module(|module, table, consts| {
+        if module == name {
+            found = table
+                .iter()
+                .find(|entry| entry.name.rsplit('.').next() == Some(key))
+                .map(Member::Function)
+                .or_else(|| {
+                    let constant = consts.iter().any(|(k, _)| *k == key);
+                    constant.then_some(Member::Constant)
+                });
+        }
+    });
+    found
+}
+
+/// The names of what the module `name` has, in its order; none where there
+/// is no such module.
+pub fn members(name: &str) -> Vec<&'static str> {
+    let mut keys = Vec::new();
+    each_module(|module, table, consts| {
+        if module == name {
+            let functions = table
+                .iter()
+                .map(|entry| entry.name.rsplit('.').next().unwrap_or(entry.name));
+            keys.extend(functions.chain(consts.iter().map(|(k, _)| *k)));
+        }
+    });
+    keys
+}
+
+/// Does the function `qualified` (`exit`, `fs.rm`) change the world, so
+/// that a script calls it inside a burn?
+pub fn needs_burn(qualified: &str) -> bool {
+    let function = match qualified.split_once('.') {
+        Some((module, key)) => match member(module, key) {
+            Some(Member::Function(b)) => Some(b),
+            _ => None,
+        },
+        None => match named(qualified) {
+            Some(Named::Function(b)) => Some(b),
+            _ => None,
+        },
+    };
+    function.is_some_and(|b| b.effect.needs_burn())
+}
+
+/// Where [`builtin_catalogue`] has the builtin `name`. Only the table of
+/// its module is looked through.
+pub fn builtin_index(name: &str) -> Option<u32> {
+    let place = |table: &[Builtin]| table.iter().position(|entry| entry.name == name);
+    let Some((of, _)) = name.split_once('.') else {
+        return place(core::GLOBALS).map(|at| at as u32);
+    };
+    let (mut before, mut found) = (core::GLOBALS.len(), None);
+    each_module(|module, table, _| {
+        if module == of {
+            found = place(table).map(|at| (before + at) as u32);
+        }
+        before += table.len();
+    });
+    found
+}
+
 /// The builtin catalogue a bytecode `callb` indexes (cig-compile#31): the
 /// global functions, then each module's functions in the order the
 /// prelude declares the modules. An index is valid for the cig it was
@@ -277,6 +372,62 @@ mod tests {
         assert!(method(&Value::Int(1), "len").is_none());
         assert!(method_slot(&Value::Null, "len").is_none());
         assert!(method_at(&Value::str(""), 0).is_none());
+    }
+
+    /// What is found with no value built is what the prelude builds.
+    #[test]
+    fn names_members_and_places_are_found_as_the_prelude_and_the_catalogue_have_them() {
+        for (name, value) in prelude() {
+            match (&value, named(name)) {
+                (Value::Builtin(b), Some(Named::Function(found))) => {
+                    assert_eq!((b.name, b.effect), (found.name, found.effect));
+                    assert_eq!(needs_burn(name), b.effect.needs_burn(), "{name}");
+                    assert!(member(name, name).is_none(), "{name}");
+                    assert!(!is_module(name) && members(name).is_empty(), "{name}");
+                }
+                (Value::Module(m), Some(Named::Module)) => {
+                    assert!(is_module(name) && !needs_burn(name), "{name}");
+                    let keys: Vec<&str> = m.items.keys().copied().collect();
+                    assert_eq!(members(name), keys);
+                    for (key, item) in &m.items {
+                        let qualified = format!("{name}.{key}");
+                        match (item, member(name, key)) {
+                            (Value::Builtin(b), Some(Member::Function(found))) => {
+                                assert_eq!((b.name, b.effect), (found.name, found.effect));
+                                assert_eq!(needs_burn(&qualified), b.effect.needs_burn());
+                            }
+                            (Value::Float(_), Some(Member::Constant)) => {
+                                assert!(!needs_burn(&qualified), "{qualified}");
+                            }
+                            _ => panic!("{name}.{key}"),
+                        }
+                    }
+                    for none in ["", "no_such_member", "fs.read_text"] {
+                        assert!(member(name, none).is_none(), "{name}.{none}");
+                    }
+                }
+                _ => panic!("{name}"),
+            }
+        }
+        for none in ["", "args", "fs.read_text", "no_such_name"] {
+            assert!(named(none).is_none() && !needs_burn(none), "{none}");
+            assert!(member(none, "read_text").is_none(), "{none}");
+        }
+        for (at, b) in builtin_catalogue().iter().enumerate() {
+            assert_eq!(builtin_index(b.name), Some(at as u32), "{}", b.name);
+        }
+        for none in [
+            "",
+            ".",
+            "fs",
+            "fs.",
+            ".len",
+            "math.pi",
+            "fs.read_text.x",
+            "x.len",
+        ] {
+            assert_eq!(builtin_index(none), None, "{none}");
+        }
     }
 
     /// `cig language` and the docs list what a script can call: every

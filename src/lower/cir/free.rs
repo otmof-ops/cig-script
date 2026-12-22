@@ -41,7 +41,7 @@
 
 use super::ir::*;
 use super::lower::Fail;
-use std::collections::HashMap;
+use crate::lower::ids::{IdMap, New as _};
 
 /// Whether calls of `f` with its own number of arguments need no closure:
 /// a pull that captures nothing. True of exactly the free set once
@@ -68,8 +68,8 @@ pub fn calls_free(m: &Module, func: FuncId, args: usize) -> bool {
 /// variable is not the pull's: it is declared after calls that are already
 /// lowered, and it may be assigned again. A direct call that read its
 /// function from there read an empty slot.
-pub fn pull_slots(m: &Module) -> HashMap<FuncId, VarId> {
-    fn block(b: &Block, closures: &mut HashMap<ValueId, FuncId>, out: &mut HashMap<FuncId, VarId>) {
+pub fn pull_slots(m: &Module) -> IdMap<FuncId, VarId> {
+    fn block(b: &Block, closures: &mut IdMap<ValueId, FuncId>, out: &mut IdMap<FuncId, VarId>) {
         for i in &b.instrs {
             match (&i.kind, i.result) {
                 (Kind::Closure(f), Some(v)) => {
@@ -87,10 +87,10 @@ pub fn pull_slots(m: &Module) -> HashMap<FuncId, VarId> {
             }
         }
     }
-    let mut out = HashMap::new();
+    let mut out = IdMap::new();
     for f in &m.funcs {
         // A value's number is its function's own.
-        block(&f.body, &mut HashMap::new(), &mut out);
+        block(&f.body, &mut IdMap::new(), &mut out);
     }
     out
 }

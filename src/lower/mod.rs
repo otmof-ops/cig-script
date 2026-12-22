@@ -12,6 +12,7 @@
 
 pub mod bc;
 pub mod cir;
+pub mod ids;
 
 use crate::syntax::ast::Program;
 use crate::syntax::span::Span;
@@ -19,7 +20,7 @@ use crate::syntax::span::Span;
 /// The lowering's version: bump it whenever the bytes it makes for a given
 /// script can change; it is part of the key lowered modules are cached
 /// under.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// The optimization level [`module_bytes`] lowers at: what `cigcompile
 /// build --stage b` uses without `-O`. Level 0 is lowering only; every
@@ -263,21 +264,17 @@ fn lowered_at_timed(
     ran.map_err(stop_of)?;
     // Bytecode: IR to the bytes the VM reads.
     let bc_t = open();
-    let bc_r = bc::lower_indexed(&ir).map_err(CompileError::Bytecode);
+    let bc_r = bc::lower_unverified(&ir).map_err(CompileError::Bytecode);
     close("compile-bytecode", bc_t);
     let (m, funcs) = bc_r.map_err(stop_of)?;
-    if let Some(n) = not_built(&m.main) {
-        return Err(n);
-    }
     // Verify: the bytes against the VM's rules.
     let verify_t = open();
     let verify_r = cig_bytecode::verify_module(&m);
     close("compile-verify", verify_t);
-    let verified = verify_r.map_err(|e| Stop {
-        what: format!("the bytecode does not verify: {e}"),
-        span: None,
-        bug: true,
-    })?;
+    let verified = verify_r.map_err(|e| stop_of(CompileError::Bytecode(bc::broken(&e))))?;
+    if let Some(n) = not_built(&m.main) {
+        return Err(n);
+    }
     // Load: the Program for the VM, from the verified module.
     let load_t = open();
     let load_r = crate::vm::load(verified);
@@ -299,6 +296,11 @@ fn lowered_at_timed(
 /// built (`vm::NOT_BUILT`), with its line from the function's line table.
 fn not_built(f: &cig_bytecode::Function) -> Option<Stop> {
     use cig_bytecode::decode;
+    // Empty in this cig: no module is read through for it.
+    #[allow(clippy::const_is_empty)]
+    if crate::vm::NOT_BUILT.is_empty() {
+        return None;
+    }
     let mut pc = 0u32;
     while (pc as usize) < f.instrs.len() {
         let Ok(d) = decode(&f.instrs, pc) else {

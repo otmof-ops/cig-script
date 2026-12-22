@@ -36,8 +36,7 @@ pub fn lower_program(
     program: &crate::syntax::ast::Program,
     file: &str,
 ) -> Result<Module, LowerError> {
-    let resolver = effects::Resolver::new();
-    lower::lower(program, file, &resolver).map_err(LowerError::from)
+    lower::lower(program, file).map_err(LowerError::from)
 }
 
 #[derive(Debug)]

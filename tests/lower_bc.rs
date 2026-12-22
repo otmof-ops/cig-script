@@ -2649,7 +2649,9 @@ fn hoist_corpus() -> Vec<(&'static str, String)> {
     for k in 0..260 {
         wide.push_str(&format!("roll v{k} = {k}\n"));
     }
-    wide.push_str("roll t = []\nroll i = 0\nwhile i < 3 {\n  t.push([i, 2.5, \"w\", null, i == 1])\n  i += 1\n}\nexhale t, v0 + v259\n");
+    // A list literal takes its constants from the pool; `exhale` reads its
+    // parts from registers, so its constants are the ones to be made.
+    wide.push_str("roll t = []\nroll i = 0\nwhile i < 3 {\n  t.push([i, 2.5, \"w\", null, i == 1])\n  exhale i, 2.5, \"w\"\n  i += 1\n}\nexhale t, v0 + v259\n");
     vec![
         ("zero-then-twice", "pull f(n) {\n  roll out = []\n  roll i = 0\n  while i < n {\n    out.push([i * 2.5, \"c\", null, i == 3, 70000])\n    i += 1\n  }\n  snuff out\n}\nexhale f(0), f(2), f(0), f(4)\n".into()),
         ("break-and-again", "roll t = []\nfor r in 0..3 {\n  roll k = 0\n  while true {\n    if k >= 2 {\n      break\n    }\n    t.push([k, 100000, -70000])\n    k += 1\n  }\n  for j in 0..r {\n    if j == 1 {\n      continue\n    }\n    t.push([j, -7, false])\n  }\n}\nexhale t\n".into()),
@@ -2704,13 +2706,15 @@ fn loop_text(t: &str) -> String {
 }
 
 /// A constant an instruction in a loop reads from a register is made
-/// once, before the loop, in a register below the loop's call windows;
-/// one stored into a slot is made in the slot; past 255 registers it is
-/// made where it is read.
+/// once, before the loop, in a register below the loop's call windows
+/// (a call that makes a frame has one: the callee's registers lie over
+/// everything above it); one stored into a slot is made in the slot; one
+/// a list form reads is read from the pool and never made; past 255
+/// registers it is made where it is read.
 #[test]
 fn a_loops_constants_are_made_before_it() {
     for level in [0, 1] {
-        let src = "roll is = [true, true, true, true]\nroll m = 0\nroll n = 3\nwhile m <= n {\n  is[m] = false\n  exhale str(m), 2.5, \"x\"\n  m += 1\n}\nexhale is\n";
+        let src = "pull id(x) {\n  snuff x\n}\nroll is = [true, true, true, true]\nroll m = 0\nroll n = 3\nwhile m <= n {\n  is[m] = false\n  exhale id(m), str(m), 2.5, \"x\"\n  m += 1\n}\nexhale is\n";
         let t = bc::disassemble(&compile(src, level));
         let body = loop_text(&t);
         assert!(!body.contains("load"), "-O{level}:\n{t}");
@@ -2731,10 +2735,22 @@ fn a_loops_constants_are_made_before_it() {
             .expect("the constants");
         let window = body
             .lines()
-            .find(|l| l.contains("callb"))
+            .find(|l| l.contains(" callf "))
             .map(reg)
             .expect("a call");
         assert!(made < window, "-O{level}: R{made} >= R{window}:\n{t}");
+        // `str(m)` reads `m` where it lies, and a list form's constant is
+        // an operand of its list: nothing is loaded for either.
+        assert!(body.contains("callb.l"), "-O{level}:\n{t}");
+        let t = bc::disassemble(&compile(
+            "roll t = []\nroll i = 0\nwhile i < 2 {\n  t = [i, 2.5, \"w\", true]\n  i += 1\n}\nexhale t\n",
+            level,
+        ));
+        assert!(!loop_text(&t).contains("load"), "-O{level}:\n{t}");
+        assert!(
+            t.contains("L0 [R1, K0 (float 2.5), K1 (\"w\"), K2 (bool true)]"),
+            "-O{level}:\n{t}"
+        );
         // A constant stored into a slot is made there.
         let t = bc::disassemble(&compile(
             "roll a = 0\nroll i = 0\nwhile i < 2 {\n  a = 4\n  i += 1\n}\nexhale a\n",
@@ -3328,4 +3344,461 @@ fn everyday_forms_run_like_the_interpreter_at_every_step_budget() {
             }
         }
     }
+}
+
+// ----- operands where they lie: the list forms --------------------------------------
+
+/// How many instructions of each mnemonic a module's functions hold.
+fn op_counts(m: &Module) -> std::collections::HashMap<String, usize> {
+    use cigscript::cig_bytecode::decode_table;
+    let mut out = std::collections::HashMap::new();
+    for f in functions(m) {
+        let (_, code) = decode_table(&f.instrs).expect("decodes");
+        for d in code.iter().flatten() {
+            *out.entry(d.op.mnemonic().to_string()).or_insert(0) += 1;
+        }
+    }
+    out
+}
+
+/// `n` names, `v0` on, each declared with its number.
+fn declared(n: usize) -> String {
+    (0..n).map(|k| format!("roll v{k} = {k}\n")).collect()
+}
+
+/// `v0, v1, ..`, `n` of them.
+fn named(n: usize) -> String {
+    (0..n)
+        .map(|k| format!("v{k}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Scripts that hold each list form: a register and a constant in each
+/// place; the answer into an operand's own slot; a method that raises, a
+/// builtin that raises, a wrong count of arguments, a method a map holds
+/// as a value; a builtin that calls back; registers with a cell in a
+/// list; an argument that writes what an earlier one read; 64 and 65
+/// operands; a map literal of one key, sixteen, seventeen, thirty-two and
+/// thirty-three, the same literal in two places, a key twice and a
+/// computed key; and each form inside a `try`, a loop and a callback.
+fn operand_corpus() -> Vec<(&'static str, String)> {
+    let mut c: Vec<(&'static str, String)> = [
+        (
+            "each-place",
+            "roll a = \"ab\"\nroll n = 7\nroll xs = [1, 2, 3]\nroll m = {k: 1, w: 2}\nroll key = \"w\"\nexhale xs.len(), \"abc\".len(), a.len(), m.len()\nexhale a.starts_with(\"a\"), \"abc\".starts_with(a), a.starts_with(a)\nexhale m.has(\"k\"), m.has(key), m.get(\"k\", 0), m.get(key, n), m.get(\"zz\", n), m.get(\"zz\", 2.5)\nexhale len(xs), len(\"abc\"), str(n), str(7), str(2.5), str(true), math.max(n, 2.5), math.max(2.5, n), math.min(n, 3, key.len())\nexhale \"${n} x\", \"x ${n}\", \"${a}${n}${a}\", \"${n}\", \"plain\", \"\"\nexhale [1, n], [n, 1], [a], [\"lit\"], [n, 2.5, true, null, a]\nexhale {k: 1, w: n}, {k: n}, {k: \"lit\"}, {a: a, b: null, c: 2.5}\nexhale xs.contains(3), xs.contains(n), xs.index_of(2), a.slice(0, 1), a.replace(\"a\", key)\n",
+        ),
+        (
+            "own-register",
+            "roll s = \"  ab  \"\nroll xs = [0]\nroll t = 1\nroll n = 7\nroll u = \"u\"\nfor i in 0..3 {\n  s = s.trim()\n  s = s.repeat(2)\n  xs = [xs, 1]\n  t = {a: t}\n  n = str(n)\n  u = \"${u}!${u}\"\n  n = len(n)\n}\nexhale s, xs, t, n, u\n",
+        ),
+        (
+            "own-register-raises",
+            "roll s = \"ab\"\nroll xs = [1]\ntry {\n  s = s.repeat(\"x\")\n} ashtray e {\n  exhale e.message, e.line, s\n}\ntry {\n  xs = len(xs, xs)\n} ashtray e {\n  exhale e.message, e.line, xs\n}\ntry {\n  s = len(7)\n} ashtray e {\n  exhale e.message, e.line, s\n}\ns = s.nope()\nexhale \"not here\"\n",
+        ),
+        (
+            "raises-method",
+            "roll a = \"ab\"\nexhale a.repeat(\"x\")\n",
+        ),
+        (
+            "raises-builtin",
+            "roll n = 7\nexhale 1\nexhale len(n)\n",
+        ),
+        (
+            "raises-count",
+            "roll xs = [1]\nexhale len(xs, xs)\n",
+        ),
+        (
+            "raises-count-method",
+            "roll a = \"ab\"\nexhale a.len(1)\n",
+        ),
+        (
+            "raises-no-method",
+            "roll n = 7\nroll t = n.len()\n",
+        ),
+        (
+            "raises-in-a-loop",
+            "roll vs = [\"ab\", [1, 2], {k: 1}, 7, \"cd\"]\nroll out = []\nfor v in vs {\n  try {\n    out.push(v.len())\n    out.push(len(v))\n    out.push(v.upper())\n  } ashtray e {\n    out.push(e.message)\n    out.push(e.line)\n  } finally {\n    out.push(\"${v}\")\n  }\n}\nexhale out\n",
+        ),
+        (
+            "map-holds-a-function",
+            "roll m = {len: pack() => 42, get: pack(k) => \"mine ${k}\", has: 3}\nroll plain = {a: 1}\nfor i in 0..3 {\n  exhale m.len(), m.get(\"x\"), plain.len(), plain.get(\"a\", 0)\n}\nroll both = [plain, plain, m, plain]\nfor x in both {\n  exhale x.len()\n}\nexhale m.has(\"k\")\n",
+        ),
+        (
+            "calls-back",
+            "roll xs = [3, 1, 2]\nroll k = 10\nexhale xs.map(pack(x) => x + k), xs.filter(pack(x) => x > 1), xs.reduce(pack(a, x) => a + x, 0)\nexhale xs.sort_by(pack(x) => -x), xs.any(pack(x) => x == 2), xs.find(pack(x) => x > 5)\nexhale xs.map(pack(x) => [x, \"${x}\", str(x), {v: x}, [x].len()])\ntry {\n  exhale xs.map(pack(x) => x.len())\n} ashtray e {\n  exhale e.message, e.line\n}\nexhale xs.map(pack(x) => 10 / (x - 1))\n",
+        ),
+        (
+            "cells",
+            "roll c = 1\nstick get = pack() => c\npull bump() {\n  c = c + 1\n  snuff c\n}\nexhale [c, get()], \"${c}\", str(c), {k: c}, math.max(c, 0)\nc = [c, 2]\nexhale get(), c.len(), len(c)\nc = \"${c}!\"\nexhale get()\nc = {a: c}\nexhale get(), c.has(\"a\")\nc = str(7)\nexhale get(), bump(), [c, bump(), c], \"${c}${bump()}${c}\", {a: c, b: bump(), c: c}\n",
+        ),
+        (
+            "an-argument-writes-what-an-earlier-one-read",
+            "roll x = 1\npull bump() {\n  x = x + 1\n  snuff x\n}\nexhale [x, bump(), x]\nexhale math.max(x, bump()), math.min(bump(), x)\nexhale \"${x} ${bump()} ${x}\"\nexhale {a: x, b: bump(), c: x}\nroll s = \"a\"\npull grow() {\n  s = s + \"a\"\n  snuff s\n}\nexhale s.replace(s, grow()), s.starts_with(grow()), [s, grow(), s].len()\nroll t = [x, bump()]\nroll u = {a: s, b: grow()}\nexhale t, u, x, s\n",
+        ),
+        (
+            "an-argument-of-a-plain-slot",
+            "pull f(n) {\n  roll a = n\n  roll b = [a, a + 1]\n  a = b.len()\n  roll c = [a, b, a]\n  b = [b, a]\n  snuff [a, b, c]\n}\nexhale f(5), f(0)\n",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, src): (&'static str, &str)| (name, src.to_string()))
+    .collect();
+    for n in [64usize, 65] {
+        let name: &'static str = if n == 64 { "sixty-four" } else { "sixty-five" };
+        let pieces: String = (0..n / 2).map(|k| format!("${{v{k}}}-")).collect();
+        let odd = if n % 2 == 1 { "${v0}" } else { "" };
+        let src = format!(
+            "{}roll xs = [{}]\nexhale xs.len(), xs[{}]\nexhale math.max({})\nexhale \"{pieces}{odd}\"\nroll ys = []\nys.push({})\nexhale ys.len(), ys[{}]\n",
+            declared(n),
+            named(n),
+            n - 1,
+            named(n),
+            named(n - 1),
+            n - 2,
+        );
+        c.push((name, src));
+        // The answer into the slot of one of the operands, a list form
+        // (64) and a window (65): the slot is read before it is written.
+        let src = format!(
+            "{}roll ys = [7]\nfor i in 0..2 {{\n  ys = [ys, {}]\n}}\nexhale ys.len(), ys[0].len(), ys[0][0], ys[{}]\n",
+            declared(n),
+            named(n - 1),
+            n - 1,
+        );
+        c.push((
+            if n == 64 {
+                "sixty-four-into-its-own-slot"
+            } else {
+                "sixty-five-into-its-own-slot"
+            },
+            src,
+        ));
+        // One more than a method's list holds: the receiver and `n`.
+        let src = format!(
+            "{}roll ys = []\nys.push({})\nexhale ys.len()\n",
+            declared(n),
+            named(n)
+        );
+        c.push((
+            if n == 64 {
+                "sixty-four-pushed"
+            } else {
+                "sixty-five-pushed"
+            },
+            src,
+        ));
+    }
+    for n in [1usize, 16, 17, 32, 33] {
+        let name: &'static str = match n {
+            1 => "one-key",
+            16 => "sixteen-keys",
+            17 => "seventeen-keys",
+            32 => "thirty-two-keys",
+            _ => "thirty-three-keys",
+        };
+        let entries: Vec<String> = (0..n).map(|k| format!("k{k}: i + {k}")).collect();
+        let src = format!(
+            "roll out = []\nfor i in 0..3 {{\n  roll m = {{{}}}\n  out.push(m.k0 + m.k{})\n  out.push(m.len())\n  roll again = {{{}}}\n  out.push(again == m)\n}}\nexhale out\n",
+            entries.join(", "),
+            n - 1,
+            entries.join(", "),
+        );
+        c.push((name, src));
+    }
+    c.push((
+        "one-literal-in-two-places",
+        "pull a(n) {\n  snuff {x: n, y: n + 1}\n}\npull b(n) {\n  snuff {x: n, y: n + 1}\n}\npull c(n) {\n  snuff {y: n, x: n + 1}\n}\nroll out = []\nfor i in 0..4 {\n  roll p = a(i)\n  roll q = b(i)\n  roll r = c(i)\n  out.push(p.x + q.y + r.x + r.y)\n  out.push(p == q)\n  out.push(p == r)\n}\nexhale out\n".to_string(),
+    ));
+    c.push((
+        "a-key-twice-and-a-computed-key",
+        "roll k = \"x\"\nroll n = 7\nfor i in 0..2 {\n  exhale {a: i, a: i + 1}, {a: 1, b: 2, a: 3}, {[k]: i, y: n}, {[n]: i}, {x: 1, [k]: 2}\n}\nexhale {[2.5]: 1}\n".to_string(),
+    ));
+    c.push((
+        "in-a-try-and-a-finally",
+        "pull f(v) {\n  try {\n    roll m = {k: v, n: v.len()}\n    roll xs = [m, len(v), \"${v}\"]\n    snuff xs\n  } ashtray e {\n    snuff [e.message, e.line, \"${v}\", str(v)]\n  } finally {\n    exhale \"left ${v}\", [v].len()\n  }\n}\nexhale f(\"ab\"), f(7), f([1])\n".to_string(),
+    ));
+    c.push((
+        "nothing-to-read",
+        "roll xs = []\nroll m = {}\nfor i in 0..2 {\n  xs = []\n  m = {}\n  xs.push(i)\n  m.set(\"k\", i)\n  roll t = cig.os().len() > 0\n  exhale xs, m, t\n}\n".to_string(),
+    ));
+    c
+}
+
+/// Every script of [`operand_corpus`] prints what the tree-walker prints
+/// and stops where it stops: the same output, error, hint, line and
+/// column and the same count of steps, at -O0 and -O1, with no budget and
+/// with every step budget from 1 to one past the script's total.
+#[test]
+fn list_forms_run_like_the_interpreter_at_every_step_budget() {
+    big_stack(|| {
+        let mut runs = 0;
+        for (name, src) in operand_corpus() {
+            let (_, total) = tree_walker(&src, 0);
+            for level in [0, 1] {
+                let m = compile(&src, level);
+                for max in 0..=total + 1 {
+                    let (want, want_steps) = tree_walker(&src, max);
+                    let (got, got_steps) = vm(&m, max);
+                    assert_eq!(got, want, "{name} -O{level} --max-steps {max}:\n{src}");
+                    assert_eq!(got_steps, want_steps, "{name} -O{level} --max-steps {max}");
+                    runs += 1;
+                }
+            }
+        }
+        println!("{runs} runs agree");
+    });
+}
+
+/// The list forms inside burns: what the run leaves (files, journal,
+/// plan, what a rollback does, the output and the error) is the
+/// tree-walker's, for real and as a dry run, at -O0 and -O1 and at every
+/// step budget.
+#[test]
+fn list_forms_in_a_burn_leave_the_journal_the_interpreter_leaves() {
+    big_stack(|| {
+        let cases = [
+            "roll parts = [\"a\", \"b\"]\nburn (s, \"write\") {\n  s.made = [P0, parts.len()]\n  roll text = \"${parts.join(\"-\")}:${len(parts)}\"\n  fs.write_text(P0, text)\n  s.note = {path: P0, n: text.len()}\n  exhale s.note, [text, str(text.len())]\n} unburn {\n  fs.rm(s.made[0])\n}\nexhale fs.read_text(P0).upper()\n",
+            "roll n = 0\nfor i in 0..3 {\n  burn (s) {\n    s.at = [i, \"${i}\"]\n    fs.append_text(P0, str(i))\n    n = len(fs.read_text(P0))\n    if {k: n}.k == 2 {\n      roll bad = [n].nope()\n    }\n  } unburn {\n    exhale s.at\n  }\n}\nexhale n\n",
+        ];
+        let mut budgets = 0;
+        for src in cases {
+            let total = burns_agree(src, &["a.txt"], 0).0.steps;
+            for max in 1..=total + 1 {
+                burns_agree(src, &["a.txt"], max);
+                budgets += 1;
+            }
+        }
+        println!("{budgets} budgets agree");
+    });
+}
+
+/// What the lowering writes for each form: a list form where a list holds
+/// the operands and the VM runs it for less, each operand where it lies
+/// and the answer in the slot it is stored into; the window form for the
+/// rest.
+#[test]
+fn the_lowering_writes_a_list_form_where_a_list_holds_the_operands() {
+    for level in [0, 1] {
+        let dis = |src: &str| bc::disassemble(&compile(src, level));
+        // One instruction a statement, the answer in the slot, a constant
+        // in the pool: no move, no load, no window.
+        let t = dis("roll a = \"ab\"\nroll n = 7\nroll xs = [1, 2]\nroll m = {k: 1}\nroll t = null\nfor i in 0..2 {\n  t = xs.len()\n  t = len(xs)\n  t = a.upper()\n  t = \"${n} x\"\n  t = [1, n]\n  t = {k: 1, w: n}\n  t = str(n)\n}\nexhale t\n");
+        let body = loop_text(&t);
+        let line = |op: &str| {
+            body.lines()
+                .find(|l| l.contains(op))
+                .unwrap_or_else(|| panic!("-O{level}: no `{op}`:\n{t}"))
+        };
+        for (op, list) in [
+            ("callm.l   R4, K", "(\"len\"), L"),
+            ("callb.l   R4, B0, L", "[R2]"),
+            ("(\"upper\"), L", "[R0]"),
+            ("interp.l  R4, L", "[R1, K"),
+            ("listof    R4, L", "(int 1), R1]"),
+            ("mapof     R4, L", "(\"k\"), K"),
+        ] {
+            assert!(
+                line(op).contains(list),
+                "-O{level}: `{op}` without `{list}`:\n{t}"
+            );
+        }
+        assert!(line("mapof").ends_with("(\"w\"), R1]"), "-O{level}:\n{t}");
+        for never in [
+            " mov ",
+            " loadk ",
+            " loadint ",
+            " callm ",
+            " callb ",
+            " interp ",
+            " newlist ",
+            " newmap ",
+        ] {
+            assert!(
+                !body.contains(never),
+                "-O{level}: a `{}` in the loop:\n{t}",
+                never.trim()
+            );
+        }
+        // A call of two or more operands keeps its window: a builtin takes
+        // its arguments side by side, and a window has them so.
+        let t = dis("roll a = \"ab\"\nroll m = {k: 1}\nroll t = null\nfor i in 0..2 {\n  t = a.starts_with(\"a\")\n  t = m.get(\"k\", 0)\n  t = math.max(i, 2)\n  m.set(\"k\", i)\n}\nexhale t\n");
+        let c = op_counts(&compile("roll a = \"ab\"\nroll m = {k: 1}\nroll t = null\nfor i in 0..2 {\n  t = a.starts_with(\"a\")\n  t = m.get(\"k\", 0)\n  t = math.max(i, 2)\n  m.set(\"k\", i)\n}\nexhale t\n", level));
+        let has = |op: &str| c.get(op).copied().unwrap_or(0);
+        assert_eq!(
+            (has("callm"), has("callb"), has("callm.l"), has("callb.l")),
+            (3, 1, 0, 0),
+            "-O{level}:\n{t}"
+        );
+        // The answer into an operand's own slot.
+        let t = dis("pull f(s, xs, t) {\n  s = s.trim()\n  xs = [xs, 1]\n  t = {a: t}\n  s = \"${s}!\"\n  snuff [s, xs, t]\n}\nexhale f(\" a \", [], 0)\n");
+        for want in [
+            "callm.l   R0, K0 (\"trim\"), L0 [R0]",
+            "listof    R1, L1 [R1, K1 (int 1)]",
+            "mapof     R2, L2 [K2 (\"a\"), R2]",
+            "interp.l  R0, L3 [R0, K3 (\"!\")]",
+        ] {
+            assert!(t.contains(want), "-O{level}: no `{want}`:\n{t}");
+        }
+        // Equal lists of one function are one entry.
+        let t = dis("roll xs = [1]\nroll a = xs.len()\nroll b = len(xs)\nroll c = [xs]\nroll d = xs.first()\nexhale a, b, c, d\n");
+        assert_eq!(t.matches("L1 [R0]").count(), 4, "-O{level}:\n{t}");
+        assert!(
+            t.contains(", 2 lists,"),
+            "-O{level}: `[1]`'s list and that one:\n{t}"
+        );
+        // An argument that writes what an earlier one read: the read is
+        // copied where it stands, before the call, and the list names the
+        // copy; the later read of the same slot is another copy.
+        let t =
+            dis("roll x = 1\npull bump() {\n  x = x + 1\n  snuff x\n}\nexhale [x, bump(), x]\n");
+        let main: Vec<&str> = t.split("\n  fn 1 ").next().unwrap_or("").lines().collect();
+        let at = |what: &str| {
+            main.iter()
+                .position(|l| l.contains(what))
+                .unwrap_or_else(|| panic!("-O{level}: no `{what}`:\n{t}"))
+        };
+        // `x` is `R0`, with a cell: each read of it is a `mov` out of it.
+        let (call, listof) = (at(" call      "), at(" listof "));
+        let copies: Vec<usize> = (0..listof)
+            .filter(|k| main[*k].contains(" mov ") && main[*k].ends_with(", R0"))
+            .collect();
+        assert_eq!(copies.len(), 2, "-O{level}: both reads are copies:\n{t}");
+        assert!(
+            copies[0] < call && call < copies[1],
+            "-O{level}: one read before the call, one after:\n{t}"
+        );
+        assert!(
+            !main[listof].contains("[R0")
+                && !main[listof].contains(" R0]")
+                && !main[listof].contains(" R0,"),
+            "-O{level}: the list names the copies, not the slot:\n{t}"
+        );
+        // Sixty-four operands are a list; sixty-five a window.
+        for (n, listed) in [(64usize, true), (65, false)] {
+            let pieces: String = (0..n).map(|k| format!("${{v{k}}}")).collect();
+            let src = format!(
+                "{}roll xs = [{}]\nroll s = \"{pieces}\"\nexhale xs, s\n",
+                declared(n),
+                named(n),
+            );
+            let c = op_counts(&compile(&src, level));
+            let has = |op: &str| c.get(op).copied().unwrap_or(0);
+            // (Each piece but the last is a value turned to text where it
+            // is made, a one-part `interp` of its own, in both, and so is
+            // `xs` for the `exhale`.)
+            let want = if listed { (1, 1, 0) } else { (0, 0, 1) };
+            assert_eq!(
+                (has("listof"), has("interp.l"), has("newlist")),
+                want,
+                "-O{level}, {n}"
+            );
+            assert_eq!(has("interp"), n + usize::from(!listed), "-O{level}, {n}");
+            assert_eq!(
+                has("appendlist"),
+                if listed { 0 } else { n },
+                "-O{level}, {n}"
+            );
+        }
+        // A map of up to thirty-two keys the script wrote, each once, is a
+        // `mapof`; thirty-three, a key twice or a computed key is not.
+        let keys = |n: usize| {
+            (0..n)
+                .map(|k| format!("k{k}: {k}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        for (src, listed) in [
+            ("exhale {a: 1}\n".to_string(), true),
+            (format!("exhale {{{}}}\n", keys(32)), true),
+            (format!("exhale {{{}}}\n", keys(33)), false),
+            ("exhale {a: 1, a: 2}\n".to_string(), false),
+            ("roll k = \"x\"\nexhale {[k]: 1, b: 2}\n".to_string(), false),
+        ] {
+            let m = compile(&src, level);
+            let c = op_counts(&m);
+            let has = |op: &str| c.get(op).copied().unwrap_or(0);
+            assert_eq!(has("mapof"), usize::from(listed), "-O{level}:\n{src}");
+            // Any other is built entry by entry.
+            assert_eq!(has("insertmap") == 0, listed, "-O{level}:\n{src}");
+            assert_eq!(has("newmap") == 0, listed, "-O{level}:\n{src}");
+        }
+        // Nothing to read: the window form, in the slot.
+        let t = dis("pull f(xs, m, t) {\n  xs = []\n  m = {}\n  t = cig.os()\n  snuff [xs, m, t]\n}\nexhale f(1, 2, 3).len()\n");
+        for want in ["newlist   R0, 0", "newmap    R1, 0", "callb     R2, B"] {
+            assert!(t.contains(want), "-O{level}: no `{want}`:\n{t}");
+        }
+    }
+}
+
+/// A function with more lists than a list form's operand can name writes
+/// the window form past the last one, and a constant past the pool index
+/// a list can hold is loaded into a register the list names: the module
+/// verifies and runs as the tree-walker does.
+#[test]
+fn a_function_past_the_tables_reach_falls_back_to_windows() {
+    big_stack(|| {
+        // Every list of three of 41 names, each list once: 68,921 lists.
+        let mut src = declared(41);
+        src.push_str("roll t = []\nroll s = 0\n");
+        for a in 0..41 {
+            for b in 0..41 {
+                for c in 0..41 {
+                    src.push_str(&format!("t = [v{a}, v{b}, v{c}]\ns += t[0] + t[2]\n"));
+                }
+            }
+        }
+        src.push_str(
+            "roll u = \"${s} ${t}\"\nexhale s, t, u, [s, 5].len(), {k: s}.len(), str(s).len()\n",
+        );
+        let m = compile(&src, 0);
+        assert_eq!(m.main.lists.len(), 1 << 16, "the table is full");
+        let c = op_counts(&m);
+        let has = |op: &str| c.get(op).copied().unwrap_or(0);
+        // The lists past the table's last are built in a window.
+        assert_eq!(has("listof"), 1 << 16);
+        assert_eq!(
+            has("newlist"),
+            1 + 68_921 - (1 << 16) + 1,
+            "`[]`, the rest, and `[s, 5]`"
+        );
+        assert!(
+            has("interp") >= 1 && has("newmap") >= 1 && has("callb") >= 1,
+            "{c:?}"
+        );
+        let (want, want_steps) = tree_walker(&src, 0);
+        let (got, got_steps) = vm(&m, 0);
+        assert_eq!(got, want);
+        assert_eq!(got_steps, want_steps);
+
+        // 80,000 constants: the ones past 65,535 are loaded, and the list
+        // names the registers.
+        let mut src = String::from("roll t = [0, 0]\nroll s = 0\n");
+        for k in 0..40_000 {
+            src.push_str(&format!("t = [{k}, {}]\ns += t[1] - t[0]\n", k + 100_000));
+        }
+        src.push_str("exhale s, t, {k: 99999, w: 139999}\n");
+        let m = compile(&src, 0);
+        assert!(m.main.constants.len() > 70_000);
+        let c = op_counts(&m);
+        let has = |op: &str| c.get(op).copied().unwrap_or(0);
+        assert_eq!(
+            (has("listof"), has("newlist")),
+            (40_001, 0),
+            "every one a list form"
+        );
+        assert!(
+            has("loadk") > 10_000,
+            "the late constants are loaded: {}",
+            has("loadk")
+        );
+        assert!(
+            m.main.lists.len() < 40_000,
+            "lists of two registers are one list"
+        );
+        let (want, want_steps) = tree_walker(&src, 0);
+        let (got, got_steps) = vm(&m, 0);
+        assert_eq!(got, want);
+        assert_eq!(got_steps, want_steps);
+    });
 }

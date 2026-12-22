@@ -29,8 +29,8 @@ pub use sccp::Sccp;
 
 use super::ir::*;
 use super::verify::{errors, verify, verify_transition, Trace, VerifyError};
+use crate::lower::ids::IdMap;
 use crate::syntax::span::Span;
-use std::collections::HashMap;
 
 pub trait Pass {
     fn name(&self) -> &'static str;
@@ -93,8 +93,13 @@ fn run_passes_inner(
         });
     }
     let mut warnings: Vec<VerifyError> = found;
+    // What a pass is judged against is the module as the pass before it
+    // left it, whose trace was taken to judge that one.
+    if passes.is_empty() {
+        return Ok(warnings);
+    }
+    let (mut before, mut after) = (Trace::of(m), Trace::default());
     for p in passes {
-        let before = Trace::of(m);
         match &mut remarks {
             Some(sink) => {
                 let start = sink.len();
@@ -118,7 +123,8 @@ fn run_passes_inner(
             None => p.run(m),
         }
         let mut found = verify(m);
-        found.extend(verify_transition(&before, m));
+        after.take(m);
+        found.extend(verify_transition(&before, &after, m));
         if !errors(&found).is_empty() {
             return Err(PassError {
                 pass: p.name(),
@@ -126,6 +132,7 @@ fn run_passes_inner(
             });
         }
         warnings = found;
+        std::mem::swap(&mut before, &mut after);
     }
     Ok(warnings)
 }
@@ -215,7 +222,7 @@ fn walk_block(b: &Block, func: &str, out: &mut Vec<(String, Summary)>) {
     }
 }
 
-fn snapshot(m: &Module) -> HashMap<InstrId, Summary> {
+fn snapshot(m: &Module) -> IdMap<InstrId, Summary> {
     walk(m).into_iter().map(|(_, s)| (s.id, s)).collect()
 }
 

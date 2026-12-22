@@ -5,7 +5,8 @@
 use super::{snapshot, walk, Pass, Remark};
 use crate::lower::cir::ir::*;
 use crate::syntax::span::Span;
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::VecDeque;
 
 /// Folds a unary or binary operator over constants, only where the
 /// interpreter cannot fail (`fold_binary`, `fold_unary`): integer `+ - *`
@@ -25,8 +26,12 @@ impl Pass for FoldConsts {
 
     fn run(&self, m: &mut Module) {
         for f in &mut m.funcs {
-            let mut known: HashMap<ValueId, Const> = HashMap::new();
-            fold_block(&mut f.body, &mut known, &mut f.vals);
+            let mut known = vec![None; f.vals.len()];
+            let mut folds = VecDeque::new();
+            find(&f.body, &mut known, &mut folds);
+            if !folds.is_empty() {
+                fold(&mut f.body, &mut folds, &mut f.vals);
+            }
         }
     }
 
@@ -65,29 +70,54 @@ impl Pass for FoldConsts {
     }
 }
 
-fn fold_block(b: &mut Block, known: &mut HashMap<ValueId, Const>, vals: &mut [ValueInfo]) {
-    for i in &mut b.instrs {
-        for blk in i.kind.blocks_mut() {
-            fold_block(blk, known, vals);
+/// What folds in `b` and in the blocks inside it, in the order it stands,
+/// with what each becomes. `known` is, by a value's id, the constant it
+/// is or folds to.
+fn find<'a>(
+    b: &'a Block,
+    known: &mut [Option<Cow<'a, Const>>],
+    folds: &mut VecDeque<(InstrId, Const)>,
+) {
+    for i in &b.instrs {
+        for blk in i.kind.blocks() {
+            find(blk, known, folds);
         }
+        let of = |v: &ValueId| known.get(v.0 as usize)?.as_deref();
         let folded = match &i.kind {
             Kind::Const(c) => {
-                if let Some(r) = i.result {
-                    known.insert(r, c.clone());
+                if let Some(k) = i.result.and_then(|r| known.get_mut(r.0 as usize)) {
+                    *k = Some(Cow::Borrowed(c));
                 }
-                None
+                continue;
             }
-            Kind::Unary(op, x) => known.get(x).and_then(|x| fold_unary(*op, x)),
-            Kind::Binary(op, a, b) => match (known.get(a), known.get(b)) {
+            Kind::Unary(op, x) => of(x).and_then(|x| fold_unary(*op, x)),
+            Kind::Binary(op, a, b) => match (of(a), of(b)) {
                 (Some(x), Some(y)) => fold_binary(*op, x, y),
                 _ => None,
             },
-            _ => None,
+            _ => continue,
         };
         if let (Some(c), Some(r)) = (folded, i.result) {
-            vals[r.0 as usize].ty = c.ty();
-            known.insert(r, c.clone());
-            i.kind = Kind::Const(c);
+            if let Some(k) = known.get_mut(r.0 as usize) {
+                *k = Some(Cow::Owned(c.clone()));
+                folds.push_back((i.id, c));
+            }
+        }
+    }
+}
+
+/// Make each of `folds` the constant it becomes. They are met in the order
+/// they were found in.
+fn fold(b: &mut Block, folds: &mut VecDeque<(InstrId, Const)>, vals: &mut [ValueInfo]) {
+    for i in &mut b.instrs {
+        for blk in i.kind.blocks_mut() {
+            fold(blk, folds, vals);
+        }
+        if folds.front().is_some_and(|(id, _)| *id == i.id) {
+            if let (Some((_, c)), Some(r)) = (folds.pop_front(), i.result) {
+                vals[r.0 as usize].ty = c.ty();
+                i.kind = Kind::Const(c);
+            }
         }
     }
 }

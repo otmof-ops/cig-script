@@ -35,7 +35,7 @@ use super::{compiled, Cell, Program, Proto};
 use crate::interp::Interp;
 use crate::shape;
 use crate::value::Value;
-use cig_bytecode::{DecodedInstr, Op};
+use cig_bytecode::{DecodedInstr, Op, Operand};
 use cig_native::profile::{self, Profile};
 use cig_native::tagset::TagSet;
 use std::rc::Rc;
@@ -625,6 +625,27 @@ pub(super) fn observe(
                 record.merge(pc, |seen| seen.method(receiver, slot));
             }
         }
+        // The receiver is the first operand of the list, read where it
+        // lies: a register, or a constant of the function's pool. The
+        // site holds of it what a `callm`'s holds of its `R(A)`.
+        Op::CALLM_L => {
+            let name = match proto.consts.get(d.b_u as usize) {
+                Some(Value::Str(name)) => Some(&**name),
+                _ => None,
+            };
+            let read = |v: &Value| {
+                let slot = name.and_then(|name| crate::stdlib::method_slot(v, name));
+                (set_of(v), slot)
+            };
+            let seen = match proto.lists.get(d.c as usize).and_then(|l| l.first()) {
+                Some(Operand::Reg(r)) => reg(proto, stack, cells, at(u32::from(*r)), read),
+                Some(Operand::Const(k)) => proto.consts.get(usize::from(*k)).map(read),
+                None => None,
+            };
+            if let Some((receiver, slot)) = seen {
+                record.merge(pc, |seen| seen.method(receiver, slot));
+            }
+        }
         _ => debug_assert!(!observes(d.op), "{:?}", d.op),
     }
 }
@@ -664,6 +685,7 @@ fn observes(op: Op) -> bool {
             | Op::TAILCALL
             | Op::CALLF
             | Op::CALLM
+            | Op::CALLM_L
     )
 }
 

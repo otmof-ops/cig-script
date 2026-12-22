@@ -15,6 +15,9 @@ use cig_bytecode::{
 use cig_native::tagset::TagSet;
 use indexmap::IndexMap;
 
+/// The list forms, by modules written by hand.
+mod lists;
+
 // ----- builders --------------------------------------------------------------------
 
 fn interp() -> Interp {
@@ -1717,7 +1720,7 @@ fn a_word_gives_the_fast_loop_the_operands_the_decoded_instruction_has() {
     // loop is handed its decoded form.
     let pair = [wide_prefix(1, 0), abc(Op::MOV, 0, 1, 0), ret(0)];
     let (_, code) = cig_bytecode::decode_table(&pair).expect("decodes");
-    let words = Word::table(&code, &[]);
+    let words = Word::table(&code, &[], &[]);
     assert_eq!(
         words.iter().map(|w| w.op).collect::<Vec<_>>(),
         vec![Op::WIDE, Op::WIDE, Word::LEFT.op]
@@ -1757,7 +1760,7 @@ fn two_steps_in_a_row_are_counted_in_one_in_the_fast_loops_own_words() {
     let (_, code) = cig_bytecode::decode_table(&code).expect("decodes");
     // The function's words: every `steps` counts its own.
     assert_eq!(
-        read(&Word::table(&code, &[])),
+        read(&Word::table(&code, &[], &[])),
         [
             Some((1, 1)),
             Some((1, 1)),
@@ -1778,7 +1781,7 @@ fn two_steps_in_a_row_are_counted_in_one_in_the_fast_loops_own_words() {
     // keeps its word for a jump that lands on it. Two of different
     // nestings are two instructions, and so are the last of a row and
     // two that count nothing.
-    let paired = Word::paired(&code, &[]);
+    let paired = Word::paired(&code, &[], &[]);
     assert_eq!(
         read(&paired),
         [
@@ -1803,7 +1806,7 @@ fn two_steps_in_a_row_are_counted_in_one_in_the_fast_loops_own_words() {
         (1, 2),
         "the nesting of a pair"
     );
-    for words in [&paired, &Word::table(&code, &[])] {
+    for words in [&paired, &Word::table(&code, &[], &[])] {
         assert_eq!(words[10].op, Op::NOP);
         assert_eq!((Operands::a(words[10]), Operands::pair(words[10])), (0, 0));
     }
@@ -1816,7 +1819,7 @@ fn two_steps_in_a_row_are_counted_in_one_in_the_fast_loops_own_words() {
     let code = [steps(0, 0xffff), steps(0, 1), steps(0, 0xfffe), ret(0)];
     let (_, code) = cig_bytecode::decode_table(&code).expect("decodes");
     assert_eq!(
-        read(&Word::paired(&code, &[])),
+        read(&Word::paired(&code, &[], &[])),
         [
             Some((0xffff, 1)),
             Some((0xffff, 2)),
@@ -4142,7 +4145,7 @@ fn an_unverified_module_cannot_be_run() {
 // ----- what is left ---------------------------------------------------------------------
 
 /// The instructions the VM runs.
-const BUILT: [Op; 71] = [
+const BUILT: [Op; 76] = [
     Op::NOP,
     Op::MOV,
     Op::LOADK,
@@ -4197,6 +4200,11 @@ const BUILT: [Op; 71] = [
     Op::INSERTMAP,
     Op::INTERP,
     Op::CALLM,
+    Op::CALLB_L,
+    Op::CALLM_L,
+    Op::INTERP_L,
+    Op::LISTOF,
+    Op::MAPOF,
     Op::GETUP,
     Op::SETUP,
     Op::CELLNEW,
@@ -4461,6 +4469,34 @@ fn random_fn(rng: &mut Rng, depth: u32, arity: u16, parent: Option<(u32, usize)>
             f.children.push(random_fn(rng, depth + 1, a, Some(here)));
         }
     }
+    // Operand lists for the list forms. List 0 is a map's: `K1` ("a")
+    // and a register. The rest are registers of the frame and constants
+    // of the pool, and once in 64 a list that refuses its function
+    // whatever names it: an operand past the frame or the pool, or none.
+    f.lists.push(vec![
+        cig_bytecode::Operand::Const(1),
+        cig_bytecode::Operand::Reg(0),
+    ]);
+    for _ in 0..rng.below(4) {
+        let past = u64::from(rng.below(64) == 0);
+        let len = match past {
+            1 if rng.below(3) == 0 => 0,
+            _ => 1 + rng.below(5),
+        };
+        let list = (0..len)
+            .map(|_| match rng.below(3) {
+                0 => {
+                    let k = rng.below(f.constants.len() as u64 + past);
+                    cig_bytecode::Operand::Const(k as u16)
+                }
+                _ => {
+                    let r = rng.below(u64::from(f.reg_count) + past);
+                    cig_bytecode::Operand::Reg(r as u16)
+                }
+            })
+            .collect();
+        f.lists.push(list);
+    }
     let n = 1 + rng.below(24) as usize;
     let n_handlers = rng.below(4);
     let reg = |rng: &mut Rng| rng.below(u64::from(f.reg_count) + 1) as u8;
@@ -4550,6 +4586,32 @@ fn random_fn(rng: &mut Rng, depth: u32, arity: u16, parent: Option<(u32, usize)>
             // `K` in a table of up to three entries, filled in when the
             // whole module is made.
             Op::CALLF => code.push(abc(op, reg(rng), rng.below(3) as u8, rng.below(3) as u8)),
+            // A list form: a list of the function's, or once in a while
+            // the index past its table. `mapof` mostly names list 0, the
+            // one list made for a map.
+            Op::CALLB_L => {
+                let b = safe[rng.below(safe.len() as u64) as usize];
+                let past = u64::from(rng.below(8) == 0);
+                let l = rng.below(f.lists.len() as u64 + past);
+                code.push(abc(op, reg(rng), b, l as u8));
+            }
+            Op::CALLM_L => {
+                let past = u64::from(rng.below(8) == 0);
+                let l = rng.below(f.lists.len() as u64 + past);
+                code.push(abc(op, reg(rng), rng.below(2) as u8, l as u8));
+            }
+            Op::INTERP_L | Op::LISTOF => {
+                let past = u64::from(rng.below(8) == 0);
+                let l = rng.below(f.lists.len() as u64 + past);
+                code.push(abc(op, reg(rng), l as u8, 0));
+            }
+            Op::MAPOF => {
+                let l = match rng.below(4) {
+                    0 => rng.below(f.lists.len() as u64 + 1),
+                    _ => 0,
+                };
+                code.push(abc(op, reg(rng), l as u8, 0));
+            }
             Op::GETFIELD | Op::CALLM => {
                 let k = rng.below(2) as u8;
                 let (b, c) = if op == Op::GETFIELD {
@@ -5045,7 +5107,9 @@ fn a_function_runs_the_same_whichever_of_its_registers_carry_cells() {
                         seen.insert((d.op, place));
                     }
                 }
-                if cig_bytecode::names_register(d, |x| x == r) && ![d.a, d.b_u, d.c].contains(&r) {
+                if cig_bytecode::names_register(d, &[], |x| x == r)
+                    && ![d.a, d.b_u, d.c].contains(&r)
+                {
                     // In its window, and no operand.
                     seen.insert((d.op, 3));
                 }
@@ -6269,6 +6333,34 @@ fn compiled_and_interpreted_functions_are_interchangeable() {
         exec_with(&module(f), vec![add]).ok().map(|v| v.repr()),
         Some("42".to_string())
     );
+}
+
+/// The same through a call that names its receiver in a list of operands,
+/// which goes to its instruction by another way than `callm` does.
+#[test]
+fn a_reentered_call_through_a_list_counts_depth_as_a_call() {
+    let src = "roll o = {}\no.go = pack() => o.go()\no.go()\n";
+    let ast = crate::syntax::parse(src).expect("parses");
+    let bytes = crate::lower::module_bytes(&ast, "t.cig").expect("lowers");
+    let main = cig_bytecode::parse_module(&bytes).expect("a module").main;
+    for f in std::iter::once(&main).chain(&main.children) {
+        let mut ops = cig_bytecode::instr::walk(&f.instrs).filter_map(|d| Some(d.ok()?.op));
+        assert!(ops.any(|op| op == Op::CALLM_L), "{}", f.name);
+    }
+    let e = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            let p = script_program(src);
+            let mut i = interp();
+            let r = run(&mut i, &p);
+            assert_eq!(i.call_depth_for_tests(), 0, "the depth is given back");
+            r.err().map(|e| (e.code, e.message))
+        })
+        .expect("thread")
+        .join()
+        .expect("joined")
+        .expect("E506");
+    assert_eq!(e.0, "E506");
 }
 
 #[test]
@@ -10489,7 +10581,8 @@ fn a_callback_does_not_quiet_the_recordings_after_it() {
     // can start a recording, after a builtin called a lambda back.
     let tail = "roll t = 0\nfor i in 0..50 {\n  t = t + i\n  exhale t\n}\n";
     let with = format!("roll xs = [1, 2, 3]\nstick ys = xs.map(pack(x) => x + 1)\n{tail}");
-    let without = format!("roll xs = [1, 2, 3]\nstick ys = [2, 3, 4]\n{tail}");
+    // The same instructions, and a lambda nothing calls.
+    let without = format!("roll xs = []\nstick ys = xs.map(pack(x) => x + 1)\n{tail}");
     let (want, none) = made_in(&with, None, None);
     assert_eq!(none, 0);
     let mut ways: Vec<(&str, Option<Style>, Option<TestPlan>)> =

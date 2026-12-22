@@ -1,6 +1,6 @@
 ; module: burns.cig
 
-fn 0 <anonymous> (0 args, 15 regs, main, 17 consts, 1 callees, 2 children, 0 upvals, 0 handlers, 56 lines, 3 regions, 3 region rows):
+fn 0 <anonymous> (0 args, 15 regs, main, 17 consts, 1 callees, 1 lists, 2 children, 0 upvals, 0 handlers, 54 lines, 3 regions, 3 region rows):
   0000   closure   R0, Fn0
   0001   mov       R1, R0
   0002   steps     0, 1
@@ -61,48 +61,44 @@ fn 0 <anonymous> (0 args, 15 regs, main, 17 consts, 1 callees, 2 children, 0 upv
   0055   nop       
   0056   mov       R9, R3
   0057   steps     0, 1
-  0058   loadk     R2, K11 ("a")
-  0059   loadk     R3, K12 ("b")
-  0060   newlist   R4, 2
-  0061   appendlist R4, R2
-  0062   appendlist R4, R3
-  0063   loadk     R2, K13 ("turn-")
-  0064   mov       R5, R4
-  0065   iterprep  R5
-  0066   steps     1, 0
-  0067   iternext  R5, -> 82
-  0068   steps     1, 1
-  0069   steps     1, 1
-  0070   add       R3, R2, R8
-  0071   newmap    R10, 0
-  0072   burn.enter class=normal, Rg2 (label R3)
-  0073   nop       
+  0058   listof    R2, L0 [K11 ("a"), K12 ("b")]
+  0059   loadk     R3, K13 ("turn-")
+  0060   mov       R4, R2
+  0061   iterprep  R4
+  0062   steps     1, 0
+  0063   iternext  R4, -> 78
+  0064   steps     1, 1
+  0065   steps     1, 1
+  0066   add       R8, R3, R7
+  0067   newmap    R10, 0
+  0068   burn.enter class=normal, Rg2 (label R8)
+  0069   nop       
+  0070   steps     1, 1
+  0071   loadk     R13, K14 ("./logs/turns")
+  0072   mov       R14, R7
+  0073   burn.op   R12, K15 ("fs.append_text"), kind=1, argc=2
   0074   steps     1, 1
-  0075   loadk     R13, K14 ("./logs/turns")
-  0076   mov       R14, R8
-  0077   burn.op   R12, K15 ("fs.append_text"), kind=1, argc=2
-  0078   steps     1, 1
-  0079   burn.leave
-  0080   jmp       0, -> 81
-  0081   loop      0, -> 67
-  0082   steps     0, 1
-  0083   loadbool  R2, 1
-  0084   testn     R2, -> 92
-  0085   steps     0, 1
-  0086   loadk     R4, K16 ("inner")
-  0087   loadk     R5, K10 ("deploy")
-  0088   mov       R6, R0
-  0089   chain.make R3, x3
-  0090   nop       
-  0091   mov       R7, R3
-  0092   newmap    R0, 2
-  0093   loadk     R2, K10 ("deploy")
-  0094   insertmap R0, R2, R1
-  0095   loadk     R2, K9 ("ship")
-  0096   insertmap R0, R2, R9
-  0097   ret       R0
+  0075   burn.leave
+  0076   jmp       0, -> 77
+  0077   loop      0, -> 63
+  0078   steps     0, 1
+  0079   loadbool  R2, 1
+  0080   testn     R2, -> 88
+  0081   steps     0, 1
+  0082   loadk     R4, K16 ("inner")
+  0083   loadk     R5, K10 ("deploy")
+  0084   mov       R6, R0
+  0085   chain.make R3, x3
+  0086   nop       
+  0087   mov       R7, R3
+  0088   newmap    R0, 2
+  0089   loadk     R2, K10 ("deploy")
+  0090   insertmap R0, R2, R1
+  0091   loadk     R2, K9 ("ship")
+  0092   insertmap R0, R2, R9
+  0093   ret       R0
 
-  fn 1 deploy (1 args, 4 regs, pull, requires_burn, 2 consts, 0 callees, 0 children, 0 upvals, 0 handlers, 4 lines, 0 regions, 0 region rows):
+  fn 1 deploy (1 args, 4 regs, pull, requires_burn, 2 consts, 0 callees, 0 lists, 0 children, 0 upvals, 0 handlers, 4 lines, 0 regions, 0 region rows):
     0000   steps     0, 1
     0001   loadk     R3, K0 ("a")
     0002   mov       R2, R0
@@ -110,9 +106,9 @@ fn 0 <anonymous> (0 args, 15 regs, main, 17 consts, 1 callees, 2 children, 0 upv
     0004   loadnull  R1
     0005   ret       R1
 
-  fn 2 <anonymous> (1 args, 1 regs, lambda, 0 consts, 0 callees, 0 children, 0 upvals, 0 handlers, 1 lines, 0 regions, 0 region rows):
+  fn 2 <anonymous> (1 args, 1 regs, lambda, 0 consts, 0 callees, 0 lists, 0 children, 0 upvals, 0 handlers, 1 lines, 0 regions, 0 region rows):
     0000   ret       R0
 
-; fn 0 lines: 0@2:1 2@1:1 3@1:8 4@1:19 5@1:1 8@1:8 9@1:19 10@5:1 11@5:10 12@5:13 13@5:1 20@5:10 21@5:1 22@6:3 25@12:12 26@7:5 27@7:5 28@8:5 29@8:12 30@8:5 31@9:5 32@9:8 33@10:7 37@6:3 39@5:1 40@16:1 42@17:3 43@17:12 44@17:3 45@16:1 46@19:1 47@19:22 48@19:1 54@19:14 55@19:22 56@19:1 57@20:1 58@20:11 59@20:16 60@20:10 63@20:1 69@21:3 70@21:12 71@21:3 73@21:12 74@22:5 75@22:20 76@22:5 78@23:5 81@20:1 82@26:1 83@26:4 84@26:1 85@27:3 90@27:17 91@27:3
+; fn 0 lines: 0@2:1 2@1:1 3@1:8 4@1:19 5@1:1 8@1:8 9@1:19 10@5:1 11@5:10 12@5:13 13@5:1 20@5:10 21@5:1 22@6:3 25@12:12 26@7:5 27@7:5 28@8:5 29@8:12 30@8:5 31@9:5 32@9:8 33@10:7 37@6:3 39@5:1 40@16:1 42@17:3 43@17:12 44@17:3 45@16:1 46@19:1 47@19:22 48@19:1 54@19:14 55@19:22 56@19:1 57@20:1 58@20:10 59@20:1 65@21:3 66@21:12 67@21:3 69@21:12 70@22:5 71@22:20 72@22:5 74@23:5 77@20:1 78@26:1 79@26:4 80@26:1 81@27:3 86@27:17 87@27:3
 ; fn 1 lines: 0@3:3 1@3:20 2@3:3 4@2:1
 ; fn 2 lines: 0@19:33
