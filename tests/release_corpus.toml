@@ -34,5 +34,5 @@
 # `release` is the release compared with: take the rows of a release out
 # when the next one is being made.
 #
-# 1.26.0, compared with 1.25.0 on 2026-12-22: 159 scripts, no difference,
-# no row.
+# 1.26.0, compared with 1.25.0 on 2026-12-22: 211 scripts, 1,055 runs, no
+# difference, no row.
