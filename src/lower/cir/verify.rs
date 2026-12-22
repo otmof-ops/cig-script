@@ -1521,7 +1521,9 @@ exhale twice(4), -k, 1 + 2 == 3
         let source = "\
 pull a() { snuff 2 + 3 + 4 + 5 }
 pull b(x, y) { snuff x + y + x + y }
-exhale a(), b(1, 2)
+pull c() { snuff [-2, -3] }
+pull d(x, y) { snuff [x, -y] }
+exhale a(), b(1, 2), c(), d(1, 2)
 ";
         let m = lower_source(source, "t.cig").expect("it lowers");
         let trace = Trace::of(&m);
@@ -1535,5 +1537,9 @@ exhale a(), b(1, 2)
         let sums = [5, 9, 14].map(|n| Some(Const::Int(n)));
         assert_eq!(proofs("a"), sums);
         assert_eq!(proofs("b"), [None, None, None]);
+        // The second value of each is an operator's result in `c`, and a
+        // parameter's read in `d`.
+        assert_eq!(proofs("c"), [-2, -3].map(|n| Some(Const::Int(n))));
+        assert_eq!(proofs("d"), [None]);
     }
 }

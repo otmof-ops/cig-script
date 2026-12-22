@@ -3,7 +3,7 @@
 //! CIR (cig-compile#3): lowering, the verifier, the passes, the text form.
 
 use cigscript::lower::cir::free::{calls_free, drop_known, is_free, pull_slots};
-use cigscript::lower::cir::ir::{Class, Const, FuncKind, Kind, VarId};
+use cigscript::lower::cir::ir::{self, Class, Const, FuncKind, Kind, VarId};
 use cigscript::lower::cir::lower::Fail;
 use cigscript::lower::cir::pass::{self, broken, run_passes, Pass};
 use cigscript::lower::cir::shared::shared;
@@ -1535,6 +1535,50 @@ fn a_pure_read_moved_above_its_declaration_is_caught_v1() {
         "{:#?}",
         e.errors
     );
+}
+
+#[test]
+fn a_pure_read_moved_out_of_its_declarations_block_is_caught_v1() {
+    // A slot is declared to the end of its block and no further: not in
+    // the block around it, and not in the one beside it. What an
+    // `ashtray` binds is declared in its own block.
+    struct Lift {
+        beside: bool,
+    }
+    impl Pass for Lift {
+        fn name(&self) -> &'static str {
+            "lift"
+        }
+        fn run(&self, m: &mut ir::Module) {
+            let body = &mut m.funcs[0].body;
+            let holds = |i: &ir::Instr| !i.kind.is_flat();
+            let at = body.instrs.iter().position(holds).expect("a block");
+            let mut arms = body.instrs[at].kind.blocks_mut();
+            let is_read = |i: &ir::Instr| matches!(i.kind, Kind::Load(_));
+            let place = |b: &&mut ir::Block| b.instrs.iter().position(is_read);
+            let from = arms.iter().position(|b| place(&b).is_some());
+            let from = &mut arms[from.expect("a block with a read")].instrs;
+            let read = from.iter().position(is_read).expect("the read");
+            let read = from.remove(read);
+            match self.beside {
+                true => arms[1].instrs.insert(0, read),
+                false => body.instrs.insert(at + 1, read),
+            }
+        }
+    }
+    let arms = "if 1 == 1 {\n  stick s = 1\n  exhale s\n} else {\n  exhale 2\n}\n";
+    let caught = "try {\n  exhale 1\n} ashtray e {\n  exhale e\n}\n";
+    for (src, beside) in [(arms, false), (arms, true), (caught, false)] {
+        let mut m = lower_source(src, "s.cig").unwrap();
+        let e = run_passes(&mut m, &[&Lift { beside } as &dyn Pass]).unwrap_err();
+        assert!(
+            e.errors
+                .iter()
+                .any(|x| x.code == "V1" && x.message.contains("before its declaration")),
+            "{src} beside: {beside}: {:#?}",
+            e.errors
+        );
+    }
 }
 
 /// A run of `src` through the CIR evaluator after `passes` gives what the
