@@ -50,6 +50,12 @@ the release does not publish without one (`tests/release_corpus.rs`,
   first of a pair, at the second, at both and at neither, and after one is
   given up.
 
+- **A release's jobs no longer write to the release at once.** Each build
+  rewrote the release's text as it added its asset, and one of eight
+  failed on it (v1.12.1, v1.26.0: the job was run again). One job makes
+  the release, every build waits for it, and a build only adds its files,
+  trying again where GitHub refuses.
+
 - **A `cig run` costs the same however much its home has run** (#299).
   A start paid for the home's history in four ways: every run since the
   index's marks were written added 22,000 instructions to the next start;
