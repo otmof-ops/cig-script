@@ -8,9 +8,9 @@ use super::b;
 use crate::burn::{Decision, Op};
 use crate::diagnostics::{runtime, Diagnostic};
 use crate::interp::Interp;
+use crate::shape::{Entries, Key};
 use crate::syntax::span::Span;
 use crate::value::{expect_str, Builtin, Effect, Value};
-use indexmap::IndexMap;
 
 pub static TABLE: &[Builtin] = &[
     b("env.get", Effect::Read, 1, Some(2), get),
@@ -51,11 +51,15 @@ fn all(i: &mut Interp, _: &[Value], _: Span) -> Result<Value, Diagnostic> {
     }
     let mut vars: Vec<(String, String)> = std::env::vars().collect();
     vars.sort();
-    let mut m = IndexMap::with_capacity(vars.len());
+    let mut m = Entries::unshaped(vars.len());
     for (k, v) in vars {
-        m.insert(k, Value::str(v));
+        m.insert(Key::from(k.as_str()), Value::str(v));
     }
-    Ok(Value::map(m))
+    if m.is_empty() {
+        // No variable at all: the new map a script's `{}` is.
+        m.clear();
+    }
+    Ok(Value::record(m))
 }
 
 fn valid_key(key: &str, name: &str, s: Span) -> Result<(), Diagnostic> {

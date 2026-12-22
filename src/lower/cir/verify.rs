@@ -32,6 +32,7 @@
 //! not a `burn.op`. The runtime's E701 is its backstop, as it is the
 //! interpreter's.
 
+use super::edit::Changes;
 use super::effects::kind_of;
 use super::ir::*;
 use crate::lower::ids::{IdMap, IdSet, Ids, Marks, New as _};
@@ -88,6 +89,11 @@ pub fn requires_burn(m: &Module) -> Vec<bool> {
 }
 
 /// What the rules ask of the whole module, found in one walk over it.
+///
+/// The first three are what the rules read. The rest is what each function
+/// gave to them, kept so that a function whose body a pass changed is the
+/// only one read again (`Facts::again`): the three are then made from what
+/// every function gave, as they are the first time.
 struct Facts {
     /// Which functions require a burn (V5).
     flags: Vec<bool>,
@@ -95,42 +101,106 @@ struct Facts {
     made: Vec<u32>,
     /// How many `pack`s there are, in whichever block (V8).
     packs: usize,
+    /// Which functions have a `burn.op` outside their own burns.
+    effects: Vec<bool>,
+    /// Which function calls which outside its own burns.
+    calls: Vec<(u32, u32)>,
+    /// Which function makes which, once for each `closure`.
+    makes: Vec<(u32, u32)>,
+    /// The function of each `pack`.
+    packed: Vec<u32>,
 }
 
 impl Facts {
     fn of(m: &Module) -> Facts {
         let n = m.funcs.len();
-        let (mut flags, mut made, mut packs) = (vec![false; n], vec![0u32; n], 0);
-        // Which function calls which outside its own burns.
-        let mut calls: Vec<(usize, usize)> = Vec::new();
+        let mut facts = Facts {
+            flags: Vec::new(),
+            made: Vec::new(),
+            packs: 0,
+            effects: vec![false; n],
+            calls: Vec::new(),
+            makes: Vec::new(),
+            packed: Vec::new(),
+        };
         for f in &m.funcs {
-            let from = f.id.0 as usize;
-            scan(&f.body, 0, &mut |i, depth| match &i.kind {
-                Kind::BurnOp { .. } if depth == 0 => flags[from] = true,
-                Kind::CallUser { func, .. } if depth == 0 => {
-                    calls.push((from, func.0 as usize));
-                }
-                Kind::Closure(g) => {
-                    if let Some(n) = made.get_mut(g.0 as usize) {
-                        *n += 1;
-                    }
-                }
-                Kind::PackDecl(_) => packs += 1,
-                _ => {}
-            });
+            facts.read(f.id.0, f);
+        }
+        (facts.flags, facts.made) = facts.derived();
+        facts.packs = facts.packed.len();
+        facts
+    }
+
+    /// Take in what the function `f`, the one numbered `from`, gives.
+    fn read(&mut self, from: u32, f: &Func) {
+        scan(&f.body, 0, &mut |i, depth| match &i.kind {
+            Kind::BurnOp { .. } if depth == 0 => self.effects[from as usize] = true,
+            Kind::CallUser { func, .. } if depth == 0 => self.calls.push((from, func.0)),
+            Kind::Closure(g) => self.makes.push((from, g.0)),
+            Kind::PackDecl(_) => self.packed.push(from),
+            _ => {}
+        });
+    }
+
+    /// Take in what the function numbered `from` gave to its walk
+    /// (`Gave`), in place of a second walk for it.
+    fn take(&mut self, from: u32, gave: &mut Gave) {
+        self.effects[from as usize] = gave.effects;
+        self.calls.extend(gave.calls.drain(..).map(|g| (from, g)));
+        self.makes.extend(gave.makes.drain(..).map(|g| (from, g)));
+        self.packed.extend((0..gave.packs).map(|_| from));
+    }
+
+    /// `flags` and `made`, from what every function gave.
+    fn derived(&self) -> (Vec<bool>, Vec<u32>) {
+        let mut flags = self.effects.clone();
+        let mut made = vec![0u32; flags.len()];
+        for (_, g) in &self.makes {
+            if let Some(n) = made.get_mut(*g as usize) {
+                *n += 1;
+            }
         }
         let mut changed = flags.contains(&true);
         while changed {
             changed = false;
-            for (from, to) in &calls {
-                if !flags[*from] && flags.get(*to).copied().unwrap_or(false) {
-                    flags[*from] = true;
+            for (from, to) in &self.calls {
+                let effects = flags.get(*to as usize).copied().unwrap_or(false);
+                if !flags[*from as usize] && effects {
+                    flags[*from as usize] = true;
                     changed = true;
                 }
             }
         }
-        Facts { flags, made, packs }
+        (flags, made)
     }
+
+    /// Let go of what the functions `dirty` names gave: their bodies are
+    /// not what they were, and each is taken in again as it is walked
+    /// (`take`).
+    fn forget(&mut self, dirty: &[bool]) {
+        let is_dirty = |k: &u32| dirty[*k as usize];
+        self.calls.retain(|(from, _)| !is_dirty(from));
+        self.makes.retain(|(from, _)| !is_dirty(from));
+        self.packed.retain(|from| !is_dirty(from));
+    }
+
+    /// Are `flags`, `made` and `packs` what every function gives now?
+    /// Where they are not, a rule may hold or not in a function nothing
+    /// changed, and the whole module is verified to say.
+    fn stand(&self) -> bool {
+        let (flags, made) = self.derived();
+        flags == self.flags && made == self.made && self.packed.len() == self.packs
+    }
+}
+
+/// What one function gives to the facts, met as it is walked: what
+/// `Facts::read` finds in a walk of its own.
+#[derive(Default)]
+struct Gave {
+    effects: bool,
+    calls: Vec<u32>,
+    makes: Vec<u32>,
+    packs: u32,
 }
 
 /// Visit every instruction with its burn depth.
@@ -229,17 +299,74 @@ fn named(k: &Kind, each: &mut impl FnMut(VarId)) {
 struct Walk<'m> {
     m: &'m Module,
     f: &'m Func,
+    /// The place of `f` in the module's list, which is its number.
+    at: u32,
     errors: &'m mut Vec<VerifyError>,
     facts: &'m Facts,
     seen: &'m mut Seen,
 }
 
+/// A set of instruction numbers, one flag for each there is room for, that
+/// a number is taken out of again: what `Ids` is, kept from one check to
+/// the next with a changed function's numbers taken out before it is
+/// walked.
+#[derive(Default)]
+struct Numbers {
+    has: Vec<bool>,
+    /// The numbers past the room.
+    far: IdSet<u32>,
+}
+
+impl Numbers {
+    /// An empty set with room for the numbers `0..n`.
+    fn with_room(n: usize) -> Numbers {
+        Numbers {
+            has: vec![false; n],
+            far: IdSet::new(),
+        }
+    }
+
+    /// Add `id`: `false` where it was there.
+    #[inline]
+    fn add(&mut self, id: u32) -> bool {
+        match self.has.get_mut(id as usize) {
+            Some(has) => !std::mem::replace(has, true),
+            None => self.far.insert(id),
+        }
+    }
+
+    #[inline]
+    fn contains(&self, id: u32) -> bool {
+        match self.has.get(id as usize) {
+            Some(has) => *has,
+            None => self.far.contains(&id),
+        }
+    }
+
+    fn remove(&mut self, id: u32) {
+        match self.has.get_mut(id as usize) {
+            Some(has) => *has = false,
+            None => {
+                self.far.remove(&id);
+            }
+        }
+    }
+}
+
 /// What the walks have met. One for the whole module: the room is made
 /// once, and what is one function's is emptied before the next.
+///
+/// `instrs`, `regions` and `inner` are the module's, and are kept from one
+/// check to the next (`Kept::again`); the rest is one function's.
 #[derive(Default)]
 struct Seen {
-    instrs: Ids,
-    regions: IdSet<RegionId>,
+    /// Every instruction of the module (V1).
+    instrs: Numbers,
+    /// Every region, with the function its burn is in (V8).
+    regions: IdMap<RegionId, u32>,
+    /// A function with a compensation, and a function made in it or in one
+    /// made in it: whose body that compensation was judged by (V8).
+    inner: Vec<(u32, u32)>,
     /// The values the function has defined.
     defined: Ids,
     /// The values in scope here.
@@ -247,6 +374,8 @@ struct Seen {
     /// The slots declared on the way here: parameters, `decl`s and chains
     /// before this point, a loop variable, a catch variable, a state.
     slots: Marks,
+    /// What the function gives to the facts.
+    gave: Gave,
 }
 
 impl Walk<'_> {
@@ -352,6 +481,9 @@ impl Walk<'_> {
         });
         let mut made_inside: Vec<FuncId> = inner.iter().copied().collect();
         made_inside.sort();
+        let host = self.at;
+        let judged_by = made_inside.iter().map(|g| (host, g.0));
+        self.seen.inner.extend(judged_by);
         for g in made_inside {
             let Some(func) = m.funcs.get(g.0 as usize) else {
                 continue;
@@ -475,6 +607,14 @@ impl Walk<'_> {
             }
             _ => {}
         }
+        // What the function gives to the facts, as `Facts::read` finds it.
+        match &i.kind {
+            Kind::BurnOp { .. } if burn_depth == 0 => self.seen.gave.effects = true,
+            Kind::CallUser { func, .. } if burn_depth == 0 => self.seen.gave.calls.push(func.0),
+            Kind::Closure(g) => self.seen.gave.makes.push(g.0),
+            Kind::PackDecl(_) => self.seen.gave.packs += 1,
+            _ => {}
+        }
         // V4, V7: effects only in regions, and as the table says.
         if let Kind::BurnOp {
             kind,
@@ -548,7 +688,9 @@ impl Walk<'_> {
         // V8, V9, V10.
         match &i.kind {
             Kind::Burn(b) => {
-                if b.region == RegionId::ROOT || !self.seen.regions.insert(b.region) {
+                let met = b.region != RegionId::ROOT
+                    && self.seen.regions.insert(b.region, self.at).is_some();
+                if b.region == RegionId::ROOT || met {
                     self.err(
                         "V8",
                         i.span,
@@ -754,106 +896,420 @@ fn pack(m: &Module, all: usize, errors: &mut Vec<VerifyError>) {
 
 /// Every structural rule, every error (never only the first).
 pub fn verify(m: &Module) -> Vec<VerifyError> {
-    let mut errors = Vec::new();
-    let v10 = |message: String| VerifyError {
-        code: "V10",
-        severity: Severity::Error,
-        func: "main".to_string(),
-        span: Span::new(0, 0, 1, 1),
-        message,
-    };
-    if m.funcs.first().is_none_or(|f| f.kind != FuncKind::Main) {
-        errors.push(v10("the first function is not the top level".to_string()));
-        return errors;
-    }
-    if let Some((k, f)) = m
-        .funcs
-        .iter()
-        .enumerate()
-        .find(|(k, f)| f.id.0 as usize != *k)
-    {
-        errors.push(v10(format!("function {k} carries the id @{}", f.id.0)));
-        return errors;
-    }
-    let facts = Facts::of(m);
-    let mut seen = Seen {
-        instrs: Ids::with_room(m.next_instr as usize + 1),
-        ..Seen::default()
-    };
-    for f in &m.funcs {
-        // V5: the stored flag is the derived one; the top level never.
-        let want = facts.flags[f.id.0 as usize] && f.kind != FuncKind::Main;
-        if f.requires_burn != want {
-            errors.push(VerifyError {
-                code: "V5",
-                severity: Severity::Error,
-                func: fname(f),
-                span: f.span,
-                message: format!(
-                    "requires_burn is {}, the call graph says {want}",
-                    f.requires_burn
-                ),
-            });
-        }
-        // V10: one function, one place that makes it.
-        let made = facts.made[f.id.0 as usize];
-        if made > 1 {
-            errors.push(VerifyError {
-                code: "V10",
-                severity: Severity::Error,
-                func: fname(f),
-                span: f.span,
-                message: format!("@{} is made at {made} places", f.id.0),
-            });
-        }
-        seen.defined.empty(f.vals.len());
-        seen.visible.empty(f.vals.len());
-        seen.slots.empty(m.vars.len());
-        for v in &f.params {
-            seen.slots.add(v.0);
-        }
-        let mut w = Walk {
-            m,
-            f,
-            errors: &mut errors,
-            facts: &facts,
-            seen: &mut seen,
+    Kept::of(m).0
+}
+
+/// What the rules that look past one function read of the others, kept
+/// from a check of the whole module for the check after the next pass
+/// (cig-script#339). A pass is lent a function's body and nothing else of
+/// it (`Edit::body_mut`), so everything here is still true of a function
+/// that was not lent:
+///
+/// | rule | reads past the function | kept in |
+/// |---|---|---|
+/// | V1 | every instruction's number, unique in the module | `seen.instrs` |
+/// | V5, V4, V6 | which functions require a burn: each one's own effects and whom it calls outside its burns | `facts.effects`, `facts.calls`, and from them `facts.flags` |
+/// | V8 | every region, unique in the module | `seen.regions` |
+/// | V8 | the bodies of the functions made in a compensation | `seen.inner` |
+/// | V8 | how many `pack`s there are | `facts.packed`, `facts.packs` |
+/// | V10 | how many places make each function | `facts.makes`, `facts.made` |
+///
+/// V9's `captured`, V10's "is a pull" and the captures a `closure`
+/// resolves read a function's number, kind and captures and the module's
+/// variables: none of them is in a body, and a pass that asks for them
+/// (`Edit::module_mut`) has the whole module verified again.
+struct Kept {
+    facts: Facts,
+    seen: Seen,
+}
+
+impl Kept {
+    /// Verify all of `m`. What comes back with the findings is kept only
+    /// where every function was walked, and beside it where each
+    /// function's findings begin.
+    fn of(m: &Module) -> (Vec<VerifyError>, Option<(Kept, Vec<usize>)>) {
+        let mut errors = Vec::new();
+        let v10 = |message: String| VerifyError {
+            code: "V10",
+            severity: Severity::Error,
+            func: "main".to_string(),
+            span: Span::new(0, 0, 1, 1),
+            message,
         };
-        if f.span.line < 1 {
-            w.err("V2", f.span, "a function without a span".to_string());
+        if m.funcs.first().is_none_or(|f| f.kind != FuncKind::Main) {
+            errors.push(v10("the first function is not the top level".to_string()));
+            return (errors, None);
         }
-        w.block(&f.body, 0, 0, false, false);
-    }
-    // V9: `captured` is set exactly when another function captures it.
-    let mut captured = Ids::with_room(m.vars.len());
-    for f in &m.funcs {
-        for v in &f.captures {
-            if m.vars.get(v.0 as usize).is_some_and(|x| x.owner != f.id) {
-                captured.add(v.0);
+        if let Some((k, f)) = m
+            .funcs
+            .iter()
+            .enumerate()
+            .find(|(k, f)| f.id.0 as usize != *k)
+        {
+            errors.push(v10(format!("function {k} carries the id @{}", f.id.0)));
+            return (errors, None);
+        }
+        let facts = Facts::of(m);
+        let mut seen = Seen {
+            instrs: Numbers::with_room(m.next_instr as usize + 1),
+            ..Seen::default()
+        };
+        let mut from = Vec::with_capacity(m.funcs.len());
+        for f in &m.funcs {
+            from.push(errors.len());
+            function(m, f, &facts, &mut seen, &mut errors);
+        }
+        // V9: `captured` is set exactly when another function captures it.
+        let mut captured = Ids::with_room(m.vars.len());
+        for f in &m.funcs {
+            for v in &f.captures {
+                if m.vars.get(v.0 as usize).is_some_and(|x| x.owner != f.id) {
+                    captured.add(v.0);
+                }
             }
         }
+        for (k, v) in m.vars.iter().enumerate() {
+            let want = captured.contains(k as u32);
+            if v.captured != want {
+                errors.push(VerifyError {
+                    code: "V9",
+                    severity: Severity::Error,
+                    func: m
+                        .funcs
+                        .get(v.owner.0 as usize)
+                        .map(fname)
+                        .unwrap_or_default(),
+                    span: v.span,
+                    message: format!(
+                        "${k}:{} is marked captured: {}, and the functions say {want}",
+                        v.name, v.captured
+                    ),
+                });
+            }
+        }
+        pack(m, facts.packs, &mut errors);
+        (errors, Some((Kept { facts, seen }, from)))
     }
-    for (k, v) in m.vars.iter().enumerate() {
-        let want = captured.contains(k as u32);
-        if v.captured != want {
-            errors.push(VerifyError {
-                code: "V9",
-                severity: Severity::Error,
-                func: m
-                    .funcs
-                    .get(v.owner.0 as usize)
-                    .map(fname)
-                    .unwrap_or_default(),
-                span: v.span,
-                message: format!(
-                    "${k}:{} is marked captured: {}, and the functions say {want}",
-                    v.name, v.captured
-                ),
-            });
+
+    /// Do the rules hold over `m`, which is the module this was kept of
+    /// but for the bodies of the functions `changed` names, in the order
+    /// of their numbers (`dirty` says the same by number)? `ids` gives the
+    /// instructions a changed function held before.
+    ///
+    /// `Some`: they hold, and these are the changed functions' warnings,
+    /// each with its function. `None`: a rule is broken, or one holds or
+    /// not by something that is not kept, and the whole module is verified
+    /// to say which and in what words. What is kept is then no longer
+    /// true, and is made again by that.
+    ///
+    /// A function that was not changed is not walked. Its walk reads its
+    /// own body and record, the module's variables, and of the other
+    /// functions what the table above lists: where all of that is what it
+    /// was, so is what the walk finds, which was no error.
+    fn again<'t>(
+        &mut self,
+        m: &Module,
+        changed: &[u32],
+        dirty: &[bool],
+        ids: impl Fn(u32) -> &'t [InstrId],
+    ) -> Option<Vec<(u32, VerifyError)>> {
+        let is_dirty = |k: u32| dirty[k as usize];
+        // V8: a compensation in a function that stays was judged by the
+        // bodies of the functions made in it.
+        self.seen.inner.retain(|(host, _)| !is_dirty(*host));
+        if self.seen.inner.iter().any(|(_, g)| is_dirty(*g)) {
+            return None;
+        }
+        // V1, V8: what the changed functions held is taken out, all of it
+        // before any is walked, since an instruction may have gone from
+        // one of them to another.
+        self.seen.regions.retain(|_, host| !is_dirty(*host));
+        for k in changed {
+            for id in ids(*k) {
+                self.seen.instrs.remove(id.0);
+            }
+        }
+        // Each changed function is walked by the facts as they were kept,
+        // and gives its own anew as it goes. Where the facts made of what
+        // every function gives now are not the kept ones (V5, V10, V8's
+        // count), the walks were by facts that are no longer true, and the
+        // whole module is verified.
+        self.facts.forget(dirty);
+        let mut found = Vec::new();
+        let mut warned = Vec::new();
+        for k in changed {
+            function(
+                m,
+                &m.funcs[*k as usize],
+                &self.facts,
+                &mut self.seen,
+                &mut found,
+            );
+            self.facts.take(*k, &mut self.seen.gave);
+            warned.extend(found.drain(..).map(|e| (*k, e)));
+        }
+        if !self.facts.stand() {
+            return None;
+        }
+        // V8: the top level's `pack` stands where it stood unless the top
+        // level changed; how many there are is as it was.
+        if dirty[0] {
+            pack(m, self.facts.packs, &mut found);
+        }
+        let clean = found.is_empty() && warned.iter().all(|(_, e)| e.severity == Severity::Warn);
+        clean.then_some(warned)
+    }
+}
+
+/// The rules of one function: `f`, which is at its own number in `m`.
+fn function(m: &Module, f: &Func, facts: &Facts, seen: &mut Seen, errors: &mut Vec<VerifyError>) {
+    // V5: the stored flag is the derived one; the top level never.
+    let want = facts.flags[f.id.0 as usize] && f.kind != FuncKind::Main;
+    if f.requires_burn != want {
+        errors.push(VerifyError {
+            code: "V5",
+            severity: Severity::Error,
+            func: fname(f),
+            span: f.span,
+            message: format!(
+                "requires_burn is {}, the call graph says {want}",
+                f.requires_burn
+            ),
+        });
+    }
+    // V10: one function, one place that makes it.
+    let made = facts.made[f.id.0 as usize];
+    if made > 1 {
+        errors.push(VerifyError {
+            code: "V10",
+            severity: Severity::Error,
+            func: fname(f),
+            span: f.span,
+            message: format!("@{} is made at {made} places", f.id.0),
+        });
+    }
+    seen.defined.empty(f.vals.len());
+    seen.visible.empty(f.vals.len());
+    seen.slots.empty(m.vars.len());
+    seen.gave = Gave {
+        calls: std::mem::take(&mut seen.gave.calls),
+        makes: std::mem::take(&mut seen.gave.makes),
+        ..Gave::default()
+    };
+    seen.gave.calls.clear();
+    seen.gave.makes.clear();
+    for v in &f.params {
+        seen.slots.add(v.0);
+    }
+    let mut w = Walk {
+        m,
+        f,
+        at: f.id.0,
+        errors,
+        facts,
+        seen,
+    };
+    if f.span.line < 1 {
+        w.err("V2", f.span, "a function without a span".to_string());
+    }
+    w.block(&f.body, 0, 0, false, false);
+}
+
+/// Each finding with its function, where `from` says where each function's
+/// begin. Asked only of what a module that verifies gave: its warnings,
+/// which are all found in a function's walk.
+fn placed(found: Vec<VerifyError>, from: &[usize]) -> Vec<(u32, VerifyError)> {
+    let mut k = 0;
+    let place = |(j, e)| {
+        while from.get(k + 1).is_some_and(|next| *next <= j) {
+            k += 1;
+        }
+        (k as u32, e)
+    };
+    found.into_iter().enumerate().map(place).collect()
+}
+
+/// A module that verifies, as the driver of the passes holds it between
+/// two of them (cig-script#339): what is kept of the check, the warnings,
+/// and the trace the next pass is judged against.
+///
+/// After a pass, `after` is told what the pass was lent (`Changes`). That
+/// is not the pass's word: a pass has the module only through `Edit`, which
+/// notes every body it lends and lends nothing else unnoted.
+///
+/// - Nothing lent: the module is the one that verified. Nothing runs.
+/// - Bodies lent: those functions are walked and traced again and judged
+///   against their parts of the trace, and what the rules read of the
+///   others is what was kept (`Kept`).
+/// - The module lent whole: everything runs over all of it, as it does
+///   the first time.
+///
+/// What comes back when a rule is broken is always what the whole check
+/// says of the whole module, every error in the order the rules give them:
+/// the walk of the changed functions only decides whether there is
+/// anything to say.
+pub struct Checked {
+    kept: Kept,
+    /// The warnings (V6), each with its function, in the functions' order.
+    warned: Vec<(u32, VerifyError)>,
+    /// The trace of the module as it verified, of the functions lent since.
+    trace: Trace,
+    /// Room for the trace of a module that was lent whole.
+    spare: Trace,
+    /// Room for `judge`: which instructions a function holds.
+    here: Option<Numbers>,
+}
+
+impl Checked {
+    /// Verify all of `m`: `Err` with everything found where a rule is
+    /// broken.
+    pub fn of(m: &Module) -> Result<Checked, Vec<VerifyError>> {
+        match Kept::of(m) {
+            (found, Some((kept, from))) if errors(&found).is_empty() => {
+                let mut trace = Trace::default();
+                trace.unread(m.funcs.len());
+                Ok(Checked {
+                    kept,
+                    warned: placed(found, &from),
+                    trace,
+                    spare: Trace::default(),
+                    here: None,
+                })
+            }
+            (found, _) => Err(found),
         }
     }
-    pack(m, facts.packs, &mut errors);
-    errors
+
+    /// Lend `m`, the module this is the check of, to a pass.
+    pub fn lend<'m>(&'m mut self, m: &'m mut Module) -> super::edit::Edit<'m> {
+        super::edit::Edit::new(m, &mut self.trace)
+    }
+
+    /// The warnings (V6) of the module as it stands.
+    pub fn into_warnings(self) -> Vec<VerifyError> {
+        self.warned.into_iter().map(|(_, e)| e).collect()
+    }
+
+    /// Check `m` as a pass left it, having been lent `changes`: V1 to V11
+    /// over it, and T1 to T4 against the trace of what it was. `Err` with
+    /// everything found where a rule is broken.
+    pub fn after(&mut self, m: &Module, changes: &Changes) -> Result<(), Vec<VerifyError>> {
+        self.after_by(m, changes).map(|_| ())
+    }
+
+    /// `after`, and by which of its ways the module was found to verify.
+    fn after_by(&mut self, m: &Module, changes: &Changes) -> Result<By, Vec<VerifyError>> {
+        if changes.is_none() {
+            return Ok(By::Nothing);
+        }
+        if changes.is_whole() {
+            return self.whole(m).map(|()| By::Whole);
+        }
+        let mut changed = changes.bodies().to_vec();
+        changed.sort_unstable();
+        changed.dedup();
+        let mut dirty = vec![false; m.funcs.len()];
+        for k in &changed {
+            dirty[*k as usize] = true;
+        }
+        // T1 to T4: each changed function against its part of the trace.
+        // A function that was not lent is the one it was, and no rule has
+        // anything to say of it.
+        let mut known = Known::default();
+        let mut parts = Vec::with_capacity(changed.len());
+        let mut moved = Vec::new();
+        for k in &changed {
+            let f = &m.funcs[*k as usize];
+            let Some(Some(before)) = self.trace.funcs.get(*k as usize) else {
+                // `Edit` takes the part before it lends the body.
+                moved.push(VerifyError {
+                    code: "T1",
+                    severity: Severity::Error,
+                    func: fname(f),
+                    span: f.span,
+                    message: "the function was changed, and no trace of it was taken".to_string(),
+                });
+                continue;
+            };
+            // Its pinned instructions are where they were: no rule has
+            // anything to say. What else the part holds (every
+            // instruction of each block, T4's proofs) is the old
+            // function's, so the part goes.
+            if Trace::same(m, f, self.trace.part_of(before)) {
+                parts.push((*k as usize, None));
+                continue;
+            }
+            let taken = self.trace.take_func(m, f, &mut known);
+            let Some(Some(before)) = self.trace.funcs.get(*k as usize) else {
+                continue;
+            };
+            let (was, is) = (self.trace.part_of(before), self.trace.part_of(&taken));
+            let room = m.next_instr as usize + 1;
+            let here = self.here.get_or_insert_with(|| Numbers::with_room(room));
+            judge(f, was, is, here, &mut moved);
+            parts.push((*k as usize, Some(taken)));
+        }
+        // V1 to V11: the changed functions, by what is kept of the rest.
+        let Checked { kept, trace, .. } = &mut *self;
+        let again = match moved.is_empty() {
+            true => kept.again(m, &changed, &dirty, |k| trace.held(k)),
+            false => None,
+        };
+        let by = match again {
+            Some(_) => By::Bodies,
+            None => By::Whole,
+        };
+        match again {
+            Some(warned) => {
+                self.warned.retain(|(k, _)| !dirty[*k as usize]);
+                self.warned.extend(warned);
+                self.warned.sort_by_key(|(k, _)| *k);
+            }
+            None => {
+                let (mut found, kept) = Kept::of(m);
+                found.extend(moved);
+                match kept {
+                    Some((kept, from)) if errors(&found).is_empty() => {
+                        self.kept = kept;
+                        self.warned = placed(found, &from);
+                    }
+                    _ => return Err(found),
+                }
+            }
+        }
+        for (k, taken) in parts {
+            self.trace.put(k, taken);
+        }
+        self.trace.trim();
+        Ok(by)
+    }
+
+    /// Check all of `m`, as the first time, and against the whole trace.
+    fn whole(&mut self, m: &Module) -> Result<(), Vec<VerifyError>> {
+        let (mut found, kept) = Kept::of(m);
+        self.spare.take(m);
+        found.extend(verify_transition(&self.trace, &self.spare, m));
+        match kept {
+            Some((kept, from)) if errors(&found).is_empty() => {
+                self.kept = kept;
+                self.warned = placed(found, &from);
+                std::mem::swap(&mut self.trace, &mut self.spare);
+                Ok(())
+            }
+            _ => Err(found),
+        }
+    }
+}
+
+/// How `Checked::after` found a module to verify.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum By {
+    /// The pass was lent nothing.
+    Nothing,
+    /// By the functions whose bodies the pass was lent.
+    Bodies,
+    /// By the whole module.
+    Whole,
 }
 
 /// The errors only (not the V6 warnings).
@@ -887,15 +1343,31 @@ struct Held {
     ids: std::ops::Range<usize>,
 }
 
+/// Where one function's part of a trace lies in the trace's lists.
+struct Taken {
+    id: FuncId,
+    seq: std::ops::Range<usize>,
+    blocks: std::ops::Range<usize>,
+    ids: std::ops::Range<usize>,
+    proofs: std::ops::Range<usize>,
+}
+
 /// What a pass is judged by: a module's pinned instructions in order, each
 /// with its place, taken before the pass and again after it. One list of
 /// each kind for the whole module, so that a trace is taken again into the
 /// room of an old one.
+///
+/// A function's part is taken when its body is first lent to a pass
+/// (`Edit::body_mut`), before the pass has written to it, and again once
+/// the pass has run; a function no pass asks for is never traced, and the
+/// part of one a pass changed stands until it is lent again. The new part
+/// goes to the end of the lists, and the one it replaces stays in them
+/// unread.
 #[derive(Default)]
 pub struct Trace {
-    /// Where each function's part of `seq` and of `blocks` begins; it ends
-    /// where the next one's does.
-    funcs: Vec<(FuncId, usize, usize)>,
+    /// By a function's place in the module, where its part lies; `None`
+    /// for one whose part is not taken.
+    funcs: Vec<Option<Taken>>,
     /// The pinned instructions of each function in order.
     seq: Vec<Spot>,
     /// The blocks of each function, an outer one before the ones inside
@@ -906,6 +1378,8 @@ pub struct Trace {
     /// `seq`: what the interpreter computes from its constant operands,
     /// where it cannot fail.
     proofs: Vec<(usize, Const)>,
+    /// How much of `ids` is of parts that were replaced.
+    replaced: usize,
 }
 
 /// One function's part of a trace.
@@ -916,6 +1390,9 @@ struct Part<'t> {
     first: usize,
     seq: &'t [Spot],
     blocks: &'t [Held],
+    proofs: &'t [(usize, Const)],
+    /// Every instruction the function held, pinned or not.
+    all: &'t [InstrId],
 }
 
 impl<'t> Part<'t> {
@@ -938,9 +1415,8 @@ impl<'t> Part<'t> {
     /// What the interpreter computes for the `k`th of `seq`, where it is
     /// an operation that may raise and here cannot.
     fn proof(self, k: usize) -> Option<&'t Const> {
-        let proofs = &self.trace.proofs;
-        let at = proofs.binary_search_by_key(&(self.first + k), |p| p.0);
-        at.ok().map(|at| &proofs[at].1)
+        let at = self.proofs.binary_search_by_key(&(self.first + k), |p| p.0);
+        at.ok().map(|at| &self.proofs[at].1)
     }
 
     /// The same pinned instructions in the same order and at the same
@@ -966,23 +1442,147 @@ impl Trace {
 
     /// Take the trace of `m` in place of what this one holds.
     pub fn take(&mut self, m: &Module) {
+        self.unread(0);
+        let mut known = Known::default();
+        for f in &m.funcs {
+            let taken = self.take_func(m, f, &mut known);
+            self.funcs.push(Some(taken));
+        }
+    }
+
+    /// Hold nothing, of a module of `n` functions: each one's part is
+    /// taken when it is asked for (`have`).
+    fn unread(&mut self, n: usize) {
         self.funcs.clear();
+        self.funcs.resize_with(n, || None);
         self.seq.clear();
         self.blocks.clear();
         self.ids.clear();
         self.proofs.clear();
-        let mut known = Known::default();
-        for f in &m.funcs {
-            known.empty(f);
-            let first = self.blocks.len();
-            self.funcs.push((f.id, self.seq.len(), first));
-            self.blocks.push(Held {
-                owner: None,
-                outer: 0,
-                ids: 0..0,
-            });
-            self.walk(m, f, &f.body, first, 0, &mut known);
+        self.replaced = 0;
+    }
+
+    /// Have the part of the function at `at` of `m`: taken now, where it
+    /// is not there. Asked before the function is lent for writing, so
+    /// the part is of the function as the last check left it.
+    pub(super) fn have(&mut self, m: &Module, at: usize) {
+        if let (Some(None), Some(f)) = (self.funcs.get(at), m.funcs.get(at)) {
+            let taken = self.take_func(m, f, &mut Known::default());
+            self.funcs[at] = Some(taken);
         }
+    }
+
+    /// Have the part of every function of `m`: asked before the module is
+    /// lent whole.
+    pub(super) fn have_all(&mut self, m: &Module) {
+        for at in 0..m.funcs.len() {
+            self.have(m, at);
+        }
+    }
+
+    /// Take the part of `f` to the end of the lists. It is no function's
+    /// part until it is put at one's place (`put`).
+    fn take_func<'m>(&mut self, m: &Module, f: &'m Func, known: &mut Known<'m>) -> Taken {
+        known.empty(f);
+        let (seq, first) = (self.seq.len(), self.blocks.len());
+        let (ids, proofs) = (self.ids.len(), self.proofs.len());
+        self.blocks.push(Held {
+            owner: None,
+            outer: 0,
+            ids: 0..0,
+        });
+        self.walk(m, f, &f.body, first, 0, known);
+        Taken {
+            id: f.id,
+            seq: seq..self.seq.len(),
+            blocks: first..self.blocks.len(),
+            ids: ids..self.ids.len(),
+            proofs: proofs..self.proofs.len(),
+        }
+    }
+
+    /// Make `taken` the part of the function at `at`, in place of the one
+    /// there. `None` where no part was taken of the function as it is
+    /// now: one is taken when it is next lent.
+    fn put(&mut self, at: usize, taken: Option<Taken>) {
+        if let Some(old) = std::mem::replace(&mut self.funcs[at], taken) {
+            self.replaced += old.ids.len();
+        }
+    }
+
+    /// Let go of everything where seven eighths of it is parts that were
+    /// replaced, so that what a long run of passes holds is bounded by the
+    /// module and not by the run.
+    fn trim(&mut self) {
+        if self.replaced > 4096 && self.replaced / 7 > (self.ids.len() - self.replaced) {
+            self.unread(self.funcs.len());
+        }
+    }
+
+    /// The instructions the function at `at` held when its part was taken.
+    fn held(&self, at: u32) -> &[InstrId] {
+        match self.funcs.get(at as usize) {
+            Some(Some(taken)) => &self.ids[taken.ids.clone()],
+            _ => &[],
+        }
+    }
+
+    /// The part that lies where `taken` says.
+    fn part_of(&self, taken: &Taken) -> Part<'_> {
+        Part {
+            trace: self,
+            first: taken.seq.start,
+            seq: &self.seq[taken.seq.clone()],
+            blocks: &self.blocks[taken.blocks.clone()],
+            proofs: &self.proofs[taken.proofs.clone()],
+            all: &self.ids[taken.ids.clone()],
+        }
+    }
+
+    /// Would a part of `f` taken now be as `part` is (`Part::is_as`): the
+    /// same pinned instructions in the same order and at the same places?
+    /// Asked of a function a pass was lent, before a new part is taken:
+    /// most passes leave most functions' pinned instructions alone, and
+    /// then no rule has anything to say and no part is needed.
+    fn same(m: &Module, f: &Func, part: Part) -> bool {
+        // How many of the part's pinned instructions and blocks are met.
+        let mut met = (0, 1);
+        Trace::same_block(m, f, &f.body, part, 0, &mut met)
+            && met == (part.seq.len(), part.blocks.len())
+    }
+
+    /// `same` for `b`, block `at` of `f`: `walk`, comparing where that
+    /// takes.
+    fn same_block(
+        m: &Module,
+        f: &Func,
+        b: &Block,
+        part: Part,
+        at: u32,
+        met: &mut (usize, usize),
+    ) -> bool {
+        for i in &b.instrs {
+            if i.kind.class(f, &m.vars).is_pinned() {
+                match part.seq.get(met.0) {
+                    Some(s) if s.id == i.id && s.block == at => met.0 += 1,
+                    _ => return false,
+                }
+            }
+            if i.kind.is_flat() {
+                continue;
+            }
+            for (slot, blk) in i.kind.slots() {
+                let inner = met.1;
+                match part.blocks.get(inner) {
+                    Some(h) if h.outer == at && h.owner == Some((i.id, slot)) => met.1 += 1,
+                    _ => return false,
+                }
+                if !Trace::same_block(m, f, blk, part, inner as u32, met) {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// Take in `b`, block `at` of `f`, whose own block is the trace's
@@ -1016,6 +1616,9 @@ impl Trace {
                     tag: tag(&i.kind),
                 });
             }
+            if i.kind.is_flat() {
+                continue;
+            }
             for (slot, blk) in i.kind.slots() {
                 let inner = (self.blocks.len() - first) as u32;
                 self.blocks.push(Held {
@@ -1030,22 +1633,13 @@ impl Trace {
 
     /// The part of the function `id`.
     fn part(&self, id: FuncId) -> Option<Part<'_>> {
+        let is = |t: &Option<Taken>| t.as_ref().is_some_and(|t| t.id == id);
         // A module that verifies has each function at its own number.
         let k = match self.funcs.get(id.0 as usize) {
-            Some((at, ..)) if *at == id => id.0 as usize,
-            _ => self.funcs.iter().rposition(|f| f.0 == id)?,
+            Some(at) if is(at) => id.0 as usize,
+            _ => self.funcs.iter().rposition(is)?,
         };
-        let (_, seq, blocks) = self.funcs[k];
-        let (seq_end, blocks_end) = match self.funcs.get(k + 1) {
-            Some((_, seq, blocks)) => (*seq, *blocks),
-            None => (self.seq.len(), self.blocks.len()),
-        };
-        Some(Part {
-            trace: self,
-            first: seq,
-            seq: &self.seq[seq..seq_end],
-            blocks: &self.blocks[blocks..blocks_end],
-        })
+        self.funcs[k].as_ref().map(|taken| self.part_of(taken))
     }
 }
 
@@ -1100,43 +1694,72 @@ impl<'m> Known<'m> {
     }
 }
 
-/// What a function that a pass changed holds now.
-struct Now<'m> {
-    /// Every instruction there is, with the constant it is when it is one.
-    all: IdMap<InstrId, Option<&'m Const>>,
+/// What a function that a pass changed holds now, as far as the rules ask.
+struct Now<'a, 'm> {
+    f: &'m Func,
+    /// Which instructions there are.
+    here: &'a Numbers,
+    /// Of the instructions `judge` asks it of, what each is now: the
+    /// constant it is when it is one.
+    asked: IdMap<InstrId, Option<&'m Const>>,
     /// The arms of an `if` that never run: the condition is a constant
-    /// that picks the other one.
-    dead_arms: IdSet<(InstrId, &'static str)>,
+    /// that picks the other one. Found when first asked for.
+    dead_arms: Option<IdSet<(InstrId, &'static str)>>,
 }
 
-impl<'m> Now<'m> {
-    fn of(f: &'m Func) -> Now<'m> {
-        let mut known = Known::default();
-        known.empty(f);
-        let mut all = IdMap::new();
-        each(&f.body, &mut |i| {
-            known.see(i);
-            let c = match &i.kind {
-                Kind::Const(c) => Some(c),
-                _ => None,
-            };
-            all.insert(i.id, c);
-        });
-        let mut dead_arms = IdSet::new();
-        each(&f.body, &mut |i| {
-            if let Kind::If { cond, .. } = &i.kind {
-                match known.get(*cond) {
-                    Some(Const::Bool(true)) => {
-                        dead_arms.insert((i.id, "if.else"));
-                    }
-                    Some(Const::Bool(false)) => {
-                        dead_arms.insert((i.id, "if.then"));
-                    }
-                    _ => {}
+impl<'a, 'm> Now<'a, 'm> {
+    /// `f`, of which `here` holds every instruction, and `wanted` the
+    /// ones whose kind will be asked for.
+    fn of(f: &'m Func, here: &'a Numbers, wanted: &IdSet<InstrId>) -> Now<'a, 'm> {
+        let mut asked = IdMap::new();
+        if !wanted.is_empty() {
+            each(&f.body, &mut |i| {
+                if wanted.contains(&i.id) {
+                    let c = match &i.kind {
+                        Kind::Const(c) => Some(c),
+                        _ => None,
+                    };
+                    asked.insert(i.id, c);
                 }
-            }
+            });
+        }
+        Now {
+            f,
+            here,
+            asked,
+            dead_arms: None,
+        }
+    }
+
+    fn has(&self, id: InstrId) -> bool {
+        self.here.contains(id.0)
+    }
+
+    fn is_dead_arm(&mut self, arm: &(InstrId, &'static str)) -> bool {
+        let f = self.f;
+        let arms = self.dead_arms.get_or_insert_with(|| {
+            let mut known = Known::default();
+            known.empty(f);
+            each(&f.body, &mut |i| {
+                known.see(i);
+            });
+            let mut dead_arms = IdSet::new();
+            each(&f.body, &mut |i| {
+                if let Kind::If { cond, .. } = &i.kind {
+                    match known.get(*cond) {
+                        Some(Const::Bool(true)) => {
+                            dead_arms.insert((i.id, "if.else"));
+                        }
+                        Some(Const::Bool(false)) => {
+                            dead_arms.insert((i.id, "if.then"));
+                        }
+                        _ => {}
+                    }
+                }
+            });
+            dead_arms
         });
-        Now { all, dead_arms }
+        arms.contains(arm)
     }
 }
 
@@ -1201,12 +1824,12 @@ fn show(part: Part, at: u32) -> String {
 /// condition never takes, or the instruction that owned it went too (whose
 /// own removal the same rules judge, one block out). A function's own
 /// block never goes.
-fn block_went(at: u32, before: Part, now: &Now) -> bool {
+fn block_went(at: u32, before: Part, now: &mut Now) -> bool {
     let Some(owner) = &before.blocks[at as usize].owner else {
         return false;
     };
-    let emptied = before.ids(at).iter().all(|id| !now.all.contains_key(id));
-    emptied && (now.dead_arms.contains(owner) || !now.all.contains_key(&owner.0))
+    let emptied = before.ids(at).iter().all(|id| !now.has(*id));
+    emptied && (!now.has(owner.0) || now.is_dead_arm(owner))
 }
 
 /// What a pass may not do, judged against the trace taken before it:
@@ -1227,12 +1850,15 @@ fn block_went(at: u32, before: Part, now: &Now) -> bool {
 /// one the next pass is judged against.
 pub fn verify_transition(before: &Trace, after: &Trace, m: &Module) -> Vec<VerifyError> {
     let mut errors = Vec::new();
+    let mut here: Option<Numbers> = None;
     for f in &m.funcs {
         if let (Some(was), Some(is)) = (before.part(f.id), after.part(f.id)) {
             // Most passes leave most functions' pinned instructions alone,
             // and then no rule has anything to say.
             if !is.is_as(was) {
-                judge(f, was, is, &mut errors);
+                let room = m.next_instr as usize + 1;
+                let here = here.get_or_insert_with(|| Numbers::with_room(room));
+                judge(f, was, is, here, &mut errors);
             }
         }
     }
@@ -1240,9 +1866,20 @@ pub fn verify_transition(before: &Trace, after: &Trace, m: &Module) -> Vec<Verif
 }
 
 /// T1 to T4 for the function `f`: `bt` is its part of the trace before the
-/// pass, `at` its part after it.
-fn judge(f: &Func, bt: Part, at: Part, errors: &mut Vec<VerifyError>) {
-    let now = Now::of(f);
+/// pass, `at` its part after it. `here` is room for the instructions `f`
+/// holds: it comes empty and goes back empty.
+fn judge(f: &Func, bt: Part, at: Part, here: &mut Numbers, errors: &mut Vec<VerifyError>) {
+    for id in at.all {
+        here.add(id.0);
+    }
+    judge_by(f, bt, at, here, errors);
+    for id in at.all {
+        here.remove(id.0);
+    }
+}
+
+/// `judge`, with `here` holding every instruction of `f`.
+fn judge_by(f: &Func, bt: Part, at: Part, here: &Numbers, errors: &mut Vec<VerifyError>) {
     let (b, a) = (bt.seq, at.seq);
     let mk = |code: &'static str, message: String| VerifyError {
         code,
@@ -1253,20 +1890,31 @@ fn judge(f: &Func, bt: Part, at: Part, errors: &mut Vec<VerifyError>) {
     };
     let before_ids: IdMap<InstrId, &Spot> = b.iter().map(|s| (s.id, s)).collect();
     let after_ids: IdMap<InstrId, &Spot> = a.iter().map(|s| (s.id, s)).collect();
+    // What may raise and is no longer pinned: T4 asks what each is now.
+    let gone = b.iter().filter(|s| !after_ids.contains_key(&s.id));
+    let wanted: IdSet<InstrId> = gone
+        .filter(|s| s.class == Class::MayRaise)
+        .map(|s| s.id)
+        .collect();
+    let mut now = Now::of(f, here, &wanted);
     // T3, T4: what is no longer pinned where it was.
     for (k, s) in b.iter().enumerate() {
         if after_ids.contains_key(&s.id) {
             continue;
         }
-        let went = block_went(s.block, bt, &now);
         match s.class {
             Class::MayRaise => {
-                let fine = match (now.all.get(&s.id), bt.proof(k)) {
+                let is_now = match now.has(s.id) {
+                    true => now.asked.get(&s.id).copied(),
+                    false => None,
+                };
+                let fine = match (is_now, bt.proof(k)) {
                     // Still there, and its types now say it cannot raise.
                     (Some(None), _) => true,
-                    _ if went => true,
+                    // Asked once for each, and only where the answer is read.
+                    _ if block_went(s.block, bt, &mut now) => true,
                     (None, Some(_)) => true,
-                    (Some(Some(c)), Some(p)) if *c == p => true,
+                    (Some(Some(c)), Some(p)) if c == p => true,
                     (Some(Some(c)), Some(p)) => {
                         errors.push(mk(
                             "T4",
@@ -1289,10 +1937,10 @@ fn judge(f: &Func, bt: Part, at: Part, errors: &mut Vec<VerifyError>) {
                     ));
                 }
             }
-            _ if went => {}
+            _ if block_went(s.block, bt, &mut now) => {}
             Class::Step => {
                 let held = bt.ids(s.block).iter();
-                let kept = held.copied().find(|id| now.all.contains_key(id));
+                let kept = held.copied().find(|id| now.has(*id));
                 errors.push(mk(
                     "T3",
                     match kept {
@@ -1423,10 +2071,8 @@ exhale twice(4), -k, 1 + 2 == 3
         nested.into_iter().find_map(|b| nth(b, n))
     }
 
-    /// Change one function of `m` in one place, as `r` says.
-    fn change(m: &mut Module, r: &mut impl FnMut(usize) -> usize) {
-        let f = r(m.funcs.len());
-        let body = &mut m.funcs[f].body;
+    /// Change the block `body` of a function in one place, as `r` says.
+    fn change(body: &mut Block, r: &mut impl FnMut(usize) -> usize) {
         let mut blocks = 1;
         each(body, &mut |i| blocks += i.kind.blocks().count());
         let (mut from, mut to) = (r(blocks), r(blocks));
@@ -1480,13 +2126,19 @@ exhale twice(4), -k, 1 + 2 == 3
         for _ in 0..1_500 {
             let mut m = lower_source(SCRIPT, "t.cig").expect("it lowers");
             let before = Trace::of(&m);
-            change(&mut m, &mut r);
+            let f = r(m.funcs.len());
+            change(&mut m.funcs[f].body, &mut r);
             let after = Trace::of(&m);
             for f in &m.funcs {
                 let (was, is) = (before.part(f.id), after.part(f.id));
                 let (was, is) = (was.expect("a part"), is.expect("a part"));
                 let mut found = Vec::new();
-                judge(f, was, is, &mut found);
+                let mut here = Numbers::with_room(m.next_instr as usize + 1);
+                judge(f, was, is, &mut here, &mut found);
+                assert!(here.has.iter().all(|has| !has) && here.far.is_empty());
+                // The comparison that takes no part says what the one of
+                // two parts says.
+                assert_eq!(Trace::same(&m, f, was), is.is_as(was), "{}", fname(f));
                 if is.is_as(was) {
                     same += 1;
                     assert_eq!(found, [], "{}", fname(f));
@@ -1549,6 +2201,7 @@ burn { first(); second(); after(); ring(2); inside(); makes(); plain() }
                     let mut w = Walk {
                         m: &m,
                         f,
+                        at: f.id.0,
                         errors: &mut errors,
                         facts: &facts,
                         seen: &mut seen,
@@ -1589,5 +2242,218 @@ exhale a(), b(1, 2), c(), d(1, 2)
         // parameter's read in `d`.
         assert_eq!(proofs("c"), [-2, -3].map(|n| Some(Const::Int(n))));
         assert_eq!(proofs("d"), [None]);
+    }
+
+    /// More than one function has something the others' rules read: a
+    /// pull that effects and is called, a pull made and called by others,
+    /// lambdas, a compensation that makes functions, two burns.
+    const WIDE: &str = "\
+pull eff(p) { fs.rm(p) }
+pull calm(n) {
+  stick f = pack(x) => x + 1
+  snuff f(n) + 2 * 3
+}
+pull outer(n) {
+  if n > 0 { snuff calm(n) }
+  snuff 0
+}
+roll total = 0
+for i in 0..3 { total += outer(i) }
+burn (s) { s.n = 1
+  eff(\"a\") } unburn {
+  stick g = pack(q) => q + s.n
+  exhale g(1)
+}
+burn { fs.write_text(\"x\", \"y\") }
+eff(\"b\")
+if total > 1 { stick s2 = total
+  exhale s2 }
+exhale total, 1 + 2
+";
+
+    /// Change the module `lent` in one place of one function, as `r`
+    /// says: in a body, among them the changes that only the facts kept
+    /// of another function show; now and then in what is not a body.
+    fn change_lent(lent: &mut super::super::edit::Edit<'_>, r: &mut impl FnMut(usize) -> usize) {
+        let (funcs, next) = (lent.funcs.len(), lent.next_instr);
+        let k = r(funcs);
+        let other = &lent.funcs[r(funcs)];
+        let (taken, span) = match other.body.instrs.first() {
+            Some(i) => (i.id, i.span),
+            None => return,
+        };
+        let fresh = InstrId(next + 1 + r(2) as u32);
+        let place = r(1 << 12);
+        let put = |lent: &mut super::super::edit::Edit<'_>, id: InstrId, kind: Kind| {
+            let body = lent.body_mut(k).block;
+            let at = place % (body.instrs.len() + 1);
+            let result = None;
+            body.instrs.insert(
+                at,
+                Instr {
+                    id,
+                    span,
+                    result,
+                    kind,
+                },
+            );
+        };
+        let callee = FuncId(r(funcs) as u32);
+        match r(16) {
+            0 => put(
+                lent,
+                fresh,
+                Kind::CallUser {
+                    func: callee,
+                    args: vec![],
+                },
+            ),
+            1 => put(lent, fresh, Kind::Closure(callee)),
+            2 => put(lent, taken, Kind::Const(Const::Null)),
+            3 => put(lent, fresh, Kind::PackDecl(vec![])),
+            4 => {
+                let to = RegionId(r(4) as u32);
+                each_mut(lent.body_mut(k).block, &mut |i| {
+                    if let Kind::Burn(b) = &mut i.kind {
+                        b.region = to;
+                    }
+                });
+            }
+            5 => {
+                lent.body_mut(k);
+            }
+            6 if r(4) == 0 => {
+                let f = &mut lent.module_mut().funcs[k];
+                f.requires_burn = !f.requires_burn;
+            }
+            7 if r(4) == 0 => {
+                let vars = &mut lent.module_mut().vars;
+                let v = r(vars.len());
+                vars[v].captured = !vars[v].captured;
+            }
+            8 if r(4) == 0 => {
+                lent.module_mut();
+            }
+            9 => put(lent, fresh, Kind::Const(Const::Int(3))),
+            10 => {
+                // A pure instruction goes: nothing the rules speak of.
+                let body = lent.body_mut(k).block;
+                let pure = |i: &Instr| matches!(i.kind, Kind::Const(_)) && i.result.is_none();
+                body.instrs.retain(|i| !pure(i));
+            }
+            _ => {
+                let mut one = |below: usize| r(below);
+                change(lent.body_mut(k).block, &mut one);
+            }
+        }
+    }
+
+    /// Every instruction of a block, nested blocks included, to write.
+    fn each_mut(b: &mut Block, f: &mut impl FnMut(&mut Instr)) {
+        for i in &mut b.instrs {
+            f(i);
+            for blk in i.kind.blocks_mut() {
+                each_mut(blk, f);
+            }
+        }
+    }
+
+    /// The checks of what a pass was lent say what the whole checks say:
+    /// the same verdict, the same errors in the same order, the same
+    /// warnings, over modules changed at random and pass after pass. And
+    /// most of what verifies is found to by the changed functions alone:
+    /// were it all by the whole module, this would compare the whole
+    /// checks with themselves.
+    #[test]
+    fn the_checks_of_what_was_lent_say_what_the_whole_checks_say() {
+        let mut n = 7u32;
+        let mut r = |below: usize| {
+            n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (n >> 16) as usize % below
+        };
+        let mut by = [0usize; 3];
+        let mut refused = std::collections::BTreeMap::<&str, usize>::new();
+        for _ in 0..2_500 {
+            let mut m = lower_source(WIDE, "t.cig").expect("it lowers");
+            let mut checked = Checked::of(&m).expect("it verifies");
+            assert_eq!(
+                checked.warned.len(),
+                1,
+                "one call that effects outside a burn"
+            );
+            for _ in 0..4 {
+                let before = Trace::of(&m);
+                let mut lent = checked.lend(&mut m);
+                for _ in 0..r(3) {
+                    change_lent(&mut lent, &mut r);
+                }
+                let changes = lent.into_changes();
+                let mut want = verify(&m);
+                want.extend(verify_transition(&before, &Trace::of(&m), &m));
+                match checked.after_by(&m, &changes) {
+                    Ok(how) => {
+                        let warned: Vec<VerifyError> =
+                            checked.warned.iter().map(|(_, e)| e.clone()).collect();
+                        assert_eq!(warned, want, "{how:?}");
+                        by[how as usize] += 1;
+                    }
+                    Err(found) => {
+                        assert!(!errors(&want).is_empty());
+                        assert_eq!(found, want);
+                        for e in errors(&found) {
+                            *refused.entry(e.code).or_default() += 1;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        let [nothing, bodies, whole] = by;
+        assert!(nothing > 500 && bodies > 300 && whole > 50, "{by:?}");
+        // Each rule that reads past one function refused something.
+        for code in ["V1", "V5", "V8", "V10", "T3"] {
+            assert!(
+                refused.get(code).is_some_and(|n| *n > 20),
+                "{code}: {refused:?}"
+            );
+        }
+    }
+
+    /// A long run of passes holds a trace no longer than the module's own
+    /// a few times over: the parts that were replaced are let go, and a
+    /// function is traced again when it is next lent, so a pass after
+    /// that is judged as the first one is.
+    #[test]
+    fn a_long_run_of_passes_holds_a_bounded_trace() {
+        let mut m = lower_source(SCRIPT, "t.cig").expect("it lowers");
+        let whole = Trace::of(&m).ids.len();
+        let mut checked = Checked::of(&m).expect("it verifies");
+        let (mut most, mut let_go) = (0, 0);
+        for _ in 0..4_000 {
+            let mut lent = checked.lend(&mut m);
+            for k in 0..lent.funcs.len() {
+                lent.body_mut(k);
+            }
+            let changes = lent.into_changes();
+            let held = checked.trace.ids.len();
+            assert_eq!(checked.after_by(&m, &changes), Ok(By::Bodies));
+            most = most.max(checked.trace.ids.len());
+            let_go += usize::from(checked.trace.ids.len() < held);
+        }
+        assert!(
+            let_go > 10 && most < 4096 + 9 * whole,
+            "{let_go} {most} {whole}"
+        );
+        // The first step mark of the top level goes: T3, after all that.
+        let mut lent = checked.lend(&mut m);
+        let body = lent.body_mut(0).block;
+        let mark = body
+            .instrs
+            .iter()
+            .position(|i| matches!(i.kind, Kind::Step(_)));
+        body.instrs.remove(mark.expect("a step mark"));
+        let changes = lent.into_changes();
+        let found = checked.after_by(&m, &changes).expect_err("a mark went");
+        assert!(found.iter().any(|e| e.code == "T3"), "{found:#?}");
     }
 }

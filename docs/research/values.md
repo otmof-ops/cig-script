@@ -51,7 +51,8 @@ cig-compile#35.
 3. **A map's key is not that string.** A map is `Rc<RefCell<Entries>>`, and
    `Entries` holds `IndexMap<String, Value>` and a shape number
    (`src/shape.rs:346-349`). An entry is a hash, a 24-byte `String` and a
-   24-byte value: 56 bytes, and the key's own block.
+   24-byte value: 56 bytes, and the key's own block. (Since #243 the key is
+   that string: see "Map keys, shapes and the header" below.)
 4. **Every key put is a new `String`.** `add_field` calls `name.to_string()`
    (`src/shape.rs:391`, `396`), `add_known` does (`410`), and the VM's
    computed-key paths do (`src/vm/mod.rs:6297`, `6690`). A literal `{x: .., y:
@@ -387,6 +388,11 @@ and `Value::Str` holds a `Text`. Nothing else in the enum moves.
 The 16-byte value alone takes a map entry from 56 bytes to 48. The 32 bytes of
 [lua.md](lua.md), entry 5, need the key changed too. That is a second step,
 and the larger gain for records.
+
+What is, since #243: a key is the `Rc<str>` the script holds, shared and never
+copied, and a map of up to 32 keys is a row of 40-byte entries in one block
+with no table and no hash, while a larger one is an `IndexMap<Rc<str>, Value>`
+(`Entries` in `src/shape.rs`).
 
 - **Keys become `Text`.** `Entries` holds `IndexMap<Text, Value, S>`. A key is
   cloned, one increment where there is a `String` allocation today, and a

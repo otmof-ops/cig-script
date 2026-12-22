@@ -52,7 +52,7 @@ pub fn verify_module(m: &Module) -> Result<Verified<'_>, VerifyError> {
     let heads = callee_heads(&m.main);
     let head = |i: u32| heads.get(i as usize).copied();
     let mut counter = 0u32;
-    verify_tree(&m.main, None, &mut counter, 0, &head)?;
+    verify_tree(&m.main, None, &mut counter, 0, &head, &mut Room::default())?;
     Ok(Verified { module: m })
 }
 
@@ -174,7 +174,7 @@ pub fn verify_function<'f>(
             max: MAX_FUNCTION_DEPTH,
         });
     }
-    let code = check_function(f, place, head)?;
+    let code = check_function(f, place, head, &mut Room::default())?;
     Ok(VerifiedFunction {
         function: f,
         index: place.index,
@@ -188,6 +188,7 @@ fn verify_tree(
     counter: &mut u32,
     depth: u32,
     head: &dyn Fn(u32) -> Option<CalleeHead>,
+    room: &mut Room,
 ) -> Result<(), VerifyError> {
     if depth > MAX_FUNCTION_DEPTH {
         return Err(VerifyError::NestedTooDeep {
@@ -207,6 +208,7 @@ fn verify_tree(
             parent,
         },
         head,
+        room,
     )?;
 
     let counts = ParentCounts {
@@ -214,17 +216,39 @@ fn verify_tree(
         upvalues: f.upvalues.len() as u32,
     };
     for c in &f.children {
-        verify_tree(c, Some(counts), counter, depth + 1, head)?;
+        verify_tree(c, Some(counts), counter, depth + 1, head, room)?;
     }
 
     Ok(())
 }
+
+/// Room for the rules of one function, kept from one function of a module
+/// to the next so that it is made once: what `verify_charged_cycles` lays
+/// its graph out in.
+#[derive(Default)]
+struct Room {
+    /// By pc, its innermost handler.
+    inner: Vec<Option<usize>>,
+    /// By handler, the next one out.
+    parent: Vec<Option<usize>>,
+    order: Vec<usize>,
+    open: Vec<usize>,
+    /// By node, the nodes it leads to: four at most, [`NO_NODE`] after
+    /// the last.
+    succ: Vec<[usize; 4]>,
+    indeg: Vec<u32>,
+    queue: Vec<usize>,
+}
+
+/// No node: what ends a node's list in [`Room::succ`].
+const NO_NODE: usize = usize::MAX;
 
 /// Every rule of one function; the decoded table they read.
 fn check_function(
     f: &Function,
     place: Place,
     head: &dyn Fn(u32) -> Option<CalleeHead>,
+    room: &mut Room,
 ) -> Result<Vec<Option<DecodedInstr>>, VerifyError> {
     let func = place.index;
     if f.instrs.is_empty() {
@@ -269,11 +293,11 @@ fn check_function(
 
     verify_handlers(func, f, &pcs)?;
     verify_regions(func, f, &pcs)?;
-    verify_line_table(func, f, &pcs)?;
+    verify_line_table(func, f, &pcs, &code)?;
     verify_instructions(func, f, place.children, &pcs, &code, head)?;
     verify_burn_rows(func, f, &pcs, &code)?;
     verify_termination(func, &pcs, &code)?;
-    verify_charged_cycles(func, f, &code)?;
+    verify_charged_cycles(func, f, &code, room)?;
     verify_reads_after_calls(func, f, &code)?;
 
     Ok(code)
@@ -383,8 +407,16 @@ fn verify_handlers(func: u32, f: &Function, pcs: &FirstWordPcs) -> Result<(), Ve
 
 // ---- line table ------------------------------------------------------
 
-fn verify_line_table(func: u32, f: &Function, pcs: &FirstWordPcs) -> Result<(), VerifyError> {
+fn verify_line_table(
+    func: u32,
+    f: &Function,
+    pcs: &FirstWordPcs,
+    code: &[Option<DecodedInstr>],
+) -> Result<(), VerifyError> {
     let n_instr = pcs.len();
+    // The decoded table holds an instruction at each first word and
+    // nowhere else: what `pcs.contains` finds by a search, for every row.
+    let starts = |pc: u32| matches!(code.get(pc as usize), Some(Some(_)));
     let mut last_pc: Option<u32> = None;
     for (i, l) in f.lines.iter().enumerate() {
         if l.pc >= n_instr || last_pc.is_some_and(|p| p >= l.pc) {
@@ -393,7 +425,7 @@ fn verify_line_table(func: u32, f: &Function, pcs: &FirstWordPcs) -> Result<(), 
                 row: i as u32,
             });
         }
-        if !pcs.contains(l.pc) {
+        if !starts(l.pc) {
             return Err(VerifyError::MidPairReference {
                 func,
                 at: "line.pc",
@@ -869,6 +901,7 @@ fn check_jump(
 /// The list for each opcode is walked row-by-row against
 /// `docs/BYTECODE.md` and is the single source of truth for which
 /// registers the VM may touch.
+#[derive(Clone, Copy, Default)]
 struct Role {
     base: u32,
     count: u32,
@@ -891,6 +924,33 @@ impl Role {
             count,
             call_shape: true,
         }
+    }
+}
+
+/// The roles of one instruction: two at most, so no list is made for them.
+#[derive(Default)]
+struct Roles {
+    held: [Role; 2],
+    len: usize,
+}
+
+impl Roles {
+    fn one(role: Role) -> Self {
+        Roles {
+            held: [role, Role::default()],
+            len: 1,
+        }
+    }
+
+    fn two(first: Role, second: Role) -> Self {
+        Roles {
+            held: [first, second],
+            len: 2,
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &Role> {
+        self.held[..self.len].iter()
     }
 }
 
@@ -968,52 +1028,52 @@ pub fn registers_written(d: &DecodedInstr, out: &mut Vec<u32>) {
 /// `RegRangeCount`, or a per-op convention like FORPREP's 4-slot
 /// state) is listed here. Rows for opcodes whose only register
 /// operands are plain `Reg` (A, B, C) are left to `check_scalar`.
-fn roles(d: &DecodedInstr) -> Vec<Role> {
+fn roles(d: &DecodedInstr) -> Roles {
     match d.op {
         // `call A, B, C`: callee R(A), args R(A+1..A+1+B), results
         // R(A..A+C+1). The widest access is max(B, C) + 1 regs from A.
-        Op::CALL => vec![
+        Op::CALL => Roles::two(
             Role::call(d.a, d.b_u + 1), // callee + args
             Role::new(d.a, d.c + 1),    // results (never lower than 1)
-        ],
+        ),
         // `callb A, B, C`: builtin B, args R(A+1..A+1+C), result R(A).
         // One role covers the C args plus the single-reg result.
-        Op::CALLB => vec![Role::call(d.a, d.c + 1)],
+        Op::CALLB => Roles::one(Role::call(d.a, d.c + 1)),
         // `callm A, K, C`: recv R(A), args R(A+1..A+1+C), result R(A).
-        Op::CALLM => vec![Role::call(d.a, d.c + 1)],
+        Op::CALLM => Roles::one(Role::call(d.a, d.c + 1)),
         // `tailcall A, B`: callee R(A), args R(A+1..A+1+B); no result
         // written here (it leaves the frame).
-        Op::TAILCALL => vec![Role::call(d.a, d.b_u + 1)],
+        Op::TAILCALL => Roles::one(Role::call(d.a, d.b_u + 1)),
         // `callf A, B, K`: result R(A), args R(A+1..A+1+B). R(A) is
         // written and never read; the callee is `callees[K]`.
-        Op::CALLF => vec![Role::call(d.a, d.b_u.saturating_add(1))],
+        Op::CALLF => Roles::one(Role::call(d.a, d.b_u.saturating_add(1))),
         // `pack A, B`: packs R(A..A+B).
-        Op::PACK => vec![Role::new(d.a, d.b_u)],
+        Op::PACK => Roles::one(Role::new(d.a, d.b_u)),
         // `exhale A, B`: exhales R(A..A+B).
-        Op::EXHALE => vec![Role::new(d.a, d.b_u)],
+        Op::EXHALE => Roles::one(Role::new(d.a, d.b_u)),
         // `chain.make A, B`: result R(A); step regs R(A+1..A+1+B).
-        Op::CHAIN_MAKE => vec![Role::new(d.a, d.b_u + 1)],
+        Op::CHAIN_MAKE => Roles::one(Role::new(d.a, d.b_u + 1)),
         // `interp A, B, C`: result R(A); parts R(B..B+C+1).
-        Op::INTERP => vec![Role::new(d.a, 1), Role::new(d.b_u, d.c + 1)],
+        Op::INTERP => Roles::two(Role::new(d.a, 1), Role::new(d.b_u, d.c + 1)),
         // `burn.op A, K, packed`: result R(A); args R(A+1..A+1+argc).
         // Argc sits in the high nibble of C unwidened, or in the high
         // byte of C when a WIDE prefix widens it.
         Op::BURN_OP => {
             let argc = if d.wide { d.c >> 8 } else { d.c >> 4 };
-            vec![Role::new(d.a, argc + 1)]
+            Roles::one(Role::new(d.a, argc + 1))
         }
         // `forprep`/`forloop A, sBx`: the state is a 4-slot window
         // R(A..A+4) (start, limit, step, induction variable).
-        Op::FORPREP | Op::FORLOOP => vec![Role::new(d.a, 4)],
+        Op::FORPREP | Op::FORLOOP => Roles::one(Role::new(d.a, 4)),
         // `iterprep A` and `iternext A, sBx`: 4-slot window R(A..A+4)
         // (source, state, control, item).
-        Op::ITERPREP | Op::ITERNEXT => vec![Role::new(d.a, 4)],
-        _ => Vec::new(),
+        Op::ITERPREP | Op::ITERNEXT => Roles::one(Role::new(d.a, 4)),
+        _ => Roles::default(),
     }
 }
 
 fn verify_reg_ranges(func: u32, d: &DecodedInstr, f: &Function) -> Result<(), VerifyError> {
-    for role in &roles(d) {
+    for role in roles(d).iter() {
         let end = role.base.saturating_add(role.count);
         if end > f.reg_count {
             if role.call_shape && role.base < f.reg_count {
@@ -1260,32 +1320,55 @@ fn verify_termination(
 /// keeps its edge to that handler. A handler that leads back into its own
 /// range therefore needs a charge outside the range on the way.
 ///
-/// The check peels off every node with no remaining predecessor (Kahn's
-/// algorithm, with a queue: no recursion).
+/// A function in which nothing leads back ([`leads_back`]) has no cycle
+/// and is not looked at further. For the rest, the check peels off every
+/// node with no remaining predecessor (Kahn's algorithm, with a queue: no
+/// recursion); each node's successors are found once, in room that is kept
+/// from one function to the next ([`Room`]).
 /// Whatever is left lies on or after a cycle; walking predecessors from it
 /// lands on one, whose lowest pc is reported.
 fn verify_charged_cycles(
     func: u32,
     f: &Function,
     code: &[Option<DecodedInstr>],
+    room: &mut Room,
 ) -> Result<(), VerifyError> {
+    // Most functions have no way back at all, and then no graph is laid
+    // out for them.
+    if !leads_back(f, code) {
+        return Ok(());
+    }
     let n = f.instrs.len();
     let charges = |d: &DecodedInstr| d.op == Op::STEPS && d.b_u >= 1;
+    let Room {
+        inner,
+        parent,
+        order,
+        open,
+        succ,
+        indeg,
+        queue,
+    } = room;
 
     // Handlers by (start ascending, end descending): an outer one comes
     // before the ones it contains (they nest: verified above). One sweep
     // gives each pc its innermost handler and each handler its parent.
     let n_handlers = f.handlers.len();
-    let mut order: Vec<usize> = (0..n_handlers).collect();
+    order.clear();
+    order.extend(0..n_handlers);
     order.sort_by_key(|&i| {
         let h = &f.handlers[i];
         (h.pc_start, core::cmp::Reverse(h.pc_end), i)
     });
-    let mut inner: Vec<Option<usize>> = vec![None; n];
-    let mut parent: Vec<Option<usize>> = vec![None; n_handlers];
-    let mut open: Vec<usize> = Vec::new();
+    inner.clear();
+    inner.resize(n, None);
+    parent.clear();
+    parent.resize(n_handlers, None);
+    open.clear();
     let mut next = order.iter().peekable();
-    for (pc, slot) in inner.iter_mut().enumerate() {
+    // Without a handler every pc's innermost one is none.
+    let swept = if n_handlers == 0 { 0 } else { n };
+    for (pc, slot) in inner.iter_mut().enumerate().take(swept) {
         let pc = pc as u32;
         while open.last().is_some_and(|&h| f.handlers[h].pc_end <= pc) {
             open.pop();
@@ -1303,25 +1386,34 @@ fn verify_charged_cycles(
         }
         *slot = open.last().copied();
     }
+    let (inner, parent) = (&*inner, &*parent);
 
     let total = n + n_handlers;
-    // A node's successors, at most three: pc nodes have a fall-through,
-    // one jump and one handler; handler nodes have handler_pc, finally_pc
+    // A node's successors, at most four: pc nodes have a fall-through,
+    // two jumps and one handler; handler nodes have handler_pc, finally_pc
     // and the parent handler. A charging `steps` has only its handler.
     let live = |u: usize| match code.get(u) {
         Some(Some(_)) => true,
         Some(None) => false,
         None => u < total,
     };
-    let succ = |u: usize, out: &mut Vec<usize>| {
-        out.clear();
+    // Each node's are found once, and read from `succ` after.
+    let succ_of = |u: usize| {
+        let mut out = [NO_NODE; 4];
+        let mut len = 0;
+        let mut push = |v: usize| {
+            if v < total && live(v) {
+                out[len] = v;
+                len += 1;
+            }
+        };
         if let Some(slot) = code.get(u) {
-            let Some(d) = slot else { return };
+            let Some(d) = slot else { return out };
             if charges(d) {
                 if let Some(Some(h)) = inner.get(u) {
-                    out.push(n + h);
+                    push(n + h);
                 }
-                return;
+                return out;
             }
             let pc = i64::from(d.pc);
             let ends = matches!(
@@ -1336,40 +1428,44 @@ fn verify_charged_cycles(
             ];
             for t in targets.into_iter().flatten() {
                 if (0..n as i64).contains(&t) {
-                    out.push(t as usize);
+                    push(t as usize);
                 }
             }
             if let Some(Some(h)) = inner.get(u) {
-                out.push(n + h);
+                push(n + h);
             }
         } else if let Some(h) = f.handlers.get(u - n) {
-            out.push(h.handler_pc as usize);
+            push(h.handler_pc as usize);
             if h.finally_pc != RESERVED_U32 {
-                out.push(h.finally_pc as usize);
+                push(h.finally_pc as usize);
             }
             if let Some(Some(p)) = parent.get(u - n) {
-                out.push(n + p);
+                push(n + p);
             }
         }
-        out.retain(|&v| v < total && live(v));
+        out
     };
+    let listed = |of: [usize; 4]| of.into_iter().take_while(|&v| v != NO_NODE);
 
-    let mut indeg = vec![0u32; total];
-    let mut buf = Vec::with_capacity(3);
+    succ.clear();
+    succ.resize(total, [NO_NODE; 4]);
+    indeg.clear();
+    indeg.resize(total, 0);
     for u in (0..total).filter(|&u| live(u)) {
-        succ(u, &mut buf);
-        for &v in &buf {
+        succ[u] = succ_of(u);
+        for v in listed(succ[u]) {
             indeg[v] += 1;
         }
     }
-    let mut queue: std::collections::VecDeque<usize> =
-        (0..total).filter(|&u| live(u) && indeg[u] == 0).collect();
-    while let Some(u) = queue.pop_front() {
-        succ(u, &mut buf);
-        for &v in &buf {
+    queue.clear();
+    queue.extend((0..total).filter(|&u| live(u) && indeg[u] == 0));
+    let mut peeled = 0;
+    while let Some(&u) = queue.get(peeled) {
+        peeled += 1;
+        for v in listed(succ[u]) {
             indeg[v] -= 1;
             if indeg[v] == 0 {
-                queue.push_back(v);
+                queue.push(v);
             }
         }
     }
@@ -1383,8 +1479,7 @@ fn verify_charged_cycles(
     let left = |u: usize| live(u) && indeg[u] > 0;
     let mut pred: Vec<Vec<usize>> = vec![Vec::new(); total];
     for u in (0..total).filter(|&u| left(u)) {
-        succ(u, &mut buf);
-        for &v in buf.iter().filter(|&&v| left(v)) {
+        for v in listed(succ[u]).filter(|&v| left(v)) {
             pred[v].push(u);
         }
     }
@@ -1405,6 +1500,32 @@ fn verify_charged_cycles(
         func,
         pc: lowest as u32,
     })
+}
+
+/// Does anything in `f` lead back: a jump to its own pc or a lower one, or
+/// a handler whose code or whose finally lies before the end of its range?
+///
+/// Where nothing does, the graph `verify_charged_cycles` describes has no
+/// cycle, charged or not. Give a pc the number `2 * pc`, and a handler's
+/// node `2 * pc_end - 1`, with the outer of two handlers that end together
+/// after the inner. Every edge then goes to a greater number: a
+/// fall-through and a jump forward to a higher pc; a pc to the node of its
+/// innermost handler, whose range it lies in, so `pc < pc_end`; that node
+/// to `handler_pc` and `finally_pc`, neither before `pc_end`; and it to
+/// the next handler out, which ends no earlier (they nest).
+fn leads_back(f: &Function, code: &[Option<DecodedInstr>]) -> bool {
+    let behind = |pc: u32, end: u32| pc != RESERVED_U32 && pc < end;
+    let handled =
+        |h: &crate::HandlerEntry| h.handler_pc < h.pc_end || behind(h.finally_pc, h.pc_end);
+    // Only a jump has an offset to ask the sign of: the operand kinds are
+    // looked up for an instruction one of whose fields is negative.
+    let jumps_back = |d: &DecodedInstr| {
+        (d.b_s < 0 || d.c_s < 0) && {
+            let info = d.op.info();
+            (info.b == OperandKind::Jump && d.b_s < 0) || (info.c == OperandKind::Jump && d.c_s < 0)
+        }
+    };
+    f.handlers.iter().any(handled) || code.iter().flatten().any(jumps_back)
 }
 
 /// The registers an instruction reads, whichever way it goes on: pushed
@@ -1648,11 +1769,18 @@ impl Reads<'_> {
         }
     }
 
-    fn set(&self, u: &mut Undef, r: u32) {
-        if r >= self.lo {
-            let i = (r - self.lo) as usize;
-            if let Some(w) = u.get_mut(i / 64) {
-                *w |= 1 << (i % 64);
+    /// Every register of `first..end` is undefined: a word at a time.
+    /// `first` is not below `lo`.
+    fn set_from(&self, u: &mut Undef, first: u32, end: u32) {
+        if first >= end || first < self.lo {
+            return;
+        }
+        let (from, to) = ((first - self.lo) as usize, (end - self.lo) as usize);
+        for (k, w) in u.iter_mut().enumerate() {
+            let (lo, hi) = (from.max(k * 64), to.min(k * 64 + 64));
+            if lo < hi {
+                let bits = u64::MAX >> (64 - (hi - lo));
+                *w |= bits << (lo - k * 64);
             }
         }
     }
@@ -1819,18 +1947,20 @@ fn verify_reads_after_calls(
             let Some(Some(d)) = code.get(pc as usize).copied() else {
                 break None;
             };
-            reads(&d, f, &mut read);
-            if let Some(&reg) = read.iter().find(|&&x| r.has(&u, x)) {
-                return Err(read_after_call(func, code, pc, reg));
+            // Where no register is undefined, none an instruction reads
+            // is, and what it reads is not asked for.
+            if u.iter().any(|w| *w != 0) {
+                reads(&d, f, &mut read);
+                if let Some(&reg) = read.iter().find(|&&x| r.has(&u, x)) {
+                    return Err(read_after_call(func, code, pc, reg));
+                }
             }
             if !straight(d.op) {
                 break Some(d);
             }
             if let Some(row) = frame_row(&d) {
                 let first = d.a.saturating_add(row).saturating_add(1).max(lo);
-                for x in first..f.reg_count {
-                    r.set(&mut u, x);
-                }
+                r.set_from(&mut u, first, f.reg_count);
                 if tried {
                     r.raise(pc, stack, &u);
                 }

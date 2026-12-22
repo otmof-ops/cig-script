@@ -22,25 +22,29 @@ mod dead_pure;
 mod fold_consts;
 mod sccp;
 
+pub use super::edit::{Body, Edit};
 pub use copy_prop::CopyProp;
 pub use dead_pure::DeadPure;
 pub use fold_consts::FoldConsts;
 pub use sccp::Sccp;
 
 use super::ir::*;
-use super::verify::{errors, verify, verify_transition, Trace, VerifyError};
+use super::verify::{Checked, VerifyError};
 use crate::lower::ids::IdMap;
 use crate::syntax::span::Span;
 
 pub trait Pass {
     fn name(&self) -> &'static str;
-    fn run(&self, m: &mut Module);
+
+    /// Run over the module `m` lends: all of it to read, a function's body
+    /// to write once the pass knows it has something to write there.
+    fn run(&self, m: &mut Edit<'_>);
 
     /// A variant that records what the pass did or left alone, for
     /// `--remarks`. The default calls `run` and records nothing: a pass
     /// that has remarks overrides this. The cost is paid only by the
     /// caller that asked for remarks; `run` itself is unchanged.
-    fn run_remarking(&self, m: &mut Module, _remarks: &mut Vec<Remark>) {
+    fn run_remarking(&self, m: &mut Edit<'_>, _remarks: &mut Vec<Remark>) {
         self.run(m);
     }
 }
@@ -63,6 +67,11 @@ pub struct PassError {
 /// Verify, then run each pass between the two checks. The warnings
 /// (`V6`) are returned; any error stops the pipeline at the pass that
 /// caused it.
+///
+/// The checks after a pass run over what the pass was lent to write
+/// (`Edit`, `Checked::after`): nothing where it asked for nothing, the
+/// functions whose bodies it asked for, all of the module where it asked
+/// for more than bodies.
 pub fn run_passes(m: &mut Module, passes: &[&dyn Pass]) -> Result<Vec<VerifyError>, PassError> {
     run_passes_inner(m, passes, None)
 }
@@ -80,33 +89,31 @@ pub fn run_passes_with_remarks(
     Ok((warnings, remarks))
 }
 
+// Kept out of line: the passes and the checks after them are one stage of
+// a lowering, and one name in a profile of it.
+#[inline(never)]
 fn run_passes_inner(
     m: &mut Module,
     passes: &[&dyn Pass],
     mut remarks: Option<&mut Vec<Remark>>,
 ) -> Result<Vec<VerifyError>, PassError> {
-    let found = verify(m);
-    if !errors(&found).is_empty() {
-        return Err(PassError {
-            pass: "lowering",
-            errors: found,
-        });
-    }
-    let mut warnings: Vec<VerifyError> = found;
-    // What a pass is judged against is the module as the pass before it
-    // left it, whose trace was taken to judge that one.
-    if passes.is_empty() {
-        return Ok(warnings);
-    }
-    let (mut before, mut after) = (Trace::of(m), Trace::default());
+    let lowering = |errors| PassError {
+        pass: "lowering",
+        errors,
+    };
+    let mut checked = Checked::of(m).map_err(lowering)?;
     for p in passes {
-        match &mut remarks {
+        // A pass has the module only as `Edit` lends it, and what it was
+        // lent to write is what is checked after it.
+        let changes = match &mut remarks {
             Some(sink) => {
                 let start = sink.len();
                 // A pass with no remarks of its own is still said, changed
                 // or not, by the printed IR around it.
                 let text = super::print::print(m);
-                p.run_remarking(m, sink);
+                let mut lent = checked.lend(m);
+                p.run_remarking(&mut lent, sink);
+                let changes = lent.into_changes();
                 if sink.len() == start {
                     let same = super::print::print(m) == text;
                     sink.push(Remark {
@@ -119,22 +126,21 @@ fn run_passes_inner(
                         span: Span::default(),
                     });
                 }
+                changes
             }
-            None => p.run(m),
-        }
-        let mut found = verify(m);
-        after.take(m);
-        found.extend(verify_transition(&before, &after, m));
-        if !errors(&found).is_empty() {
-            return Err(PassError {
-                pass: p.name(),
-                errors: found,
-            });
-        }
-        warnings = found;
-        std::mem::swap(&mut before, &mut after);
+            None => {
+                let mut lent = checked.lend(m);
+                p.run(&mut lent);
+                lent.into_changes()
+            }
+        };
+        let broke = |errors| PassError {
+            pass: p.name(),
+            errors,
+        };
+        checked.after(m, &changes).map_err(broke)?;
     }
-    Ok(warnings)
+    Ok(checked.into_warnings())
 }
 
 /// The passes `--emit=cir` runs: `-O1`.

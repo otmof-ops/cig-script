@@ -1,0 +1,109 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# What a map says when it is asked for what it has not got, whatever its
+# size: a field, a key, a key that is no string, a method's arguments.
+pull build(n) {
+  roll m = {}
+  for i in 0..n {
+    m["k${i}"] = i
+  }
+  snuff m
+}
+pull tell(e) {
+  exhale e.kind, e.line, e.message
+}
+for n in [0, 1, 8, 9, 16, 17, 24, 25, 32, 33, 40] {
+  roll m = build(n)
+  try {
+    exhale m.nope
+  } ashtray e {
+    tell(e)
+  }
+  try {
+    exhale m["k${n}"]
+  } ashtray e {
+    tell(e)
+  }
+  try {
+    m.gone += 1
+  } ashtray e {
+    tell(e)
+  }
+  try {
+    m["k${n}"] += 1
+  } ashtray e {
+    tell(e)
+  }
+  try {
+    exhale m[n]
+  } ashtray e {
+    tell(e)
+  }
+  try {
+    m[n] = 1
+  } ashtray e {
+    tell(e)
+  }
+  try {
+    m.set(n, 1)
+  } ashtray e {
+    tell(e)
+  }
+  try {
+    exhale m.has(null)
+  } ashtray e {
+    tell(e)
+  }
+  try {
+    exhale m.merge([n])
+  } ashtray e {
+    tell(e)
+  }
+  try {
+    exhale m.k0.field
+  } ashtray e {
+    tell(e)
+  }
+  exhale m.len(), m.get("k${n}", "none"), m?.nope
+}
+try {
+  exhale {a: 1, [null]: 2}
+} ashtray e {
+  tell(e)
+}
+try {
+  exhale {a: 1, [[1]]: 2}
+} ashtray e {
+  tell(e)
+}
+try {
+  exhale json.parse('[{"a": 1}, {"a": }]')
+} ashtray e {
+  tell(e)
+}
+try {
+  exhale json.parse('{"a": 1, "a"')
+} ashtray e {
+  tell(e)
+}
+try {
+  exhale json.stringify({f: build})
+} ashtray e {
+  tell(e)
+}
+roll self = {a: 1}
+self.me = self
+try {
+  exhale json.stringify(self)
+} ashtray e {
+  tell(e)
+}
+try {
+  cough {code: 7, why: "a map thrown", line: "mine"}
+} ashtray e {
+  exhale e.keys(), e.code, e.why, e.line, e.kind
+}
+# The last one is not caught: its position is the report's.
+stick wide = build(25)
+exhale wide.k24, wide.len()
+exhale wide.k25

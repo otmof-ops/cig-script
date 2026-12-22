@@ -8,9 +8,9 @@ use super::b;
 use crate::burn::{Decision, Op};
 use crate::diagnostics::{runtime, type_error, Diagnostic};
 use crate::interp::Interp;
+use crate::shape::{Entries, Key};
 use crate::syntax::span::Span;
 use crate::value::{expect_list, expect_str, opt_map, Builtin, Effect, Value};
-use indexmap::IndexMap;
 use std::path::PathBuf;
 
 pub static TABLE: &[Builtin] = &[
@@ -32,7 +32,7 @@ fn opts(a: &[Value], i: usize, name: &str, s: Span) -> Result<Opts, Diagnostic> 
     };
     if let Some(m) = opt_map(a, i, name, s)? {
         for (k, v) in m.borrow().iter() {
-            match (k.as_str(), v) {
+            match (&**k, v) {
                 ("header", v) => o.header = v.truthy(),
                 ("sep", Value::Str(sep)) => {
                     o.sep = sep
@@ -103,16 +103,28 @@ pub(crate) fn rows_to_value(rows: Vec<Vec<String>>, header: bool) -> Value {
     let Some(head) = it.next() else {
         return Value::list(vec![]);
     };
+    // The header's names are made into keys once, and every row shares
+    // them. A name the header has twice is one key, at the place of its
+    // first column and with the value of its last, as putting each
+    // column in turn leaves it: `column[place]` is that last column.
+    let mut keys = Entries::unshaped(head.len());
+    let mut column = Vec::with_capacity(head.len());
+    for (i, name) in head.iter().enumerate() {
+        match keys.insert_full(Key::from(name.as_str()), Value::Null) {
+            (_, None) => column.push(i),
+            (place, Some(_)) => {
+                if let Some(last) = column.get_mut(place) {
+                    *last = i;
+                }
+            }
+        }
+    }
     Value::list(
         it.map(|r| {
-            let mut m = IndexMap::with_capacity(head.len());
-            for (i, name) in head.iter().enumerate() {
-                m.insert(
-                    name.clone(),
-                    r.get(i).map(Value::str).unwrap_or(Value::Null),
-                );
-            }
-            Value::map(m)
+            Value::record(keys.like(|place| {
+                let field = column.get(place).and_then(|i| r.get(*i));
+                field.map(Value::str).unwrap_or(Value::Null)
+            }))
         })
         .collect(),
     )
@@ -141,7 +153,7 @@ pub(crate) fn rows_to_text(
     };
     let list = list.borrow();
     let mut out = String::new();
-    let mut columns: Option<Vec<String>> = None;
+    let mut columns: Option<Vec<Key>> = None;
     for (n, row) in list.iter().enumerate() {
         let fields: Vec<String> = match row {
             Value::List(r) => r.borrow().iter().map(|v| v.display()).collect(),
@@ -276,5 +288,82 @@ mod tests {
         assert_eq!(quote("plain", ','), "plain");
         assert_eq!(quote("a,b", ','), "\"a,b\"");
         assert_eq!(quote("q\"q", ','), "\"q\"\"q\"");
+    }
+    /// The rows as each column put in turn into a map of its own would
+    /// leave them: what `rows_to_value` was before the header's names
+    /// were made into keys once.
+    fn by_inserting(rows: &[Vec<String>]) -> String {
+        let (head, rest) = rows.split_first().expect("a header");
+        let rows = rest.iter().map(|r| {
+            let mut m = indexmap::IndexMap::with_capacity(head.len());
+            for (i, name) in head.iter().enumerate() {
+                let field = r.get(i).map(Value::str).unwrap_or(Value::Null);
+                m.insert(name.clone(), field);
+            }
+            Value::map(m)
+        });
+        Value::list(rows.collect()).repr()
+    }
+
+    #[test]
+    fn rows_under_a_header_share_its_names_and_read_as_before() {
+        let table = |head: &[&str], rows: &[&[&str]]| -> Vec<Vec<String>> {
+            let line = |r: &[&str]| r.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+            std::iter::once(line(head))
+                .chain(rows.iter().map(|r| line(r)))
+                .collect()
+        };
+        let wide: Vec<String> = (0..20).map(|i| format!("c{i}")).collect();
+        let wide: Vec<&str> = wide.iter().map(String::as_str).collect();
+        let mut twice = wide.clone();
+        twice[19] = "c3";
+        let tables = [
+            table(&["a", "b"], &[&["1", "2"], &["3", "4"]]),
+            // Short rows, long rows, an empty row, no row at all.
+            table(&["a", "b", "c"], &[&["1"], &["1", "2", "3", "4"], &[]]),
+            table(&["a"], &[]),
+            // A name twice, three times, and an empty name: one key at
+            // its first column's place, with its last column's value.
+            table(&["a", "b", "a"], &[&["1", "2", "3"], &["4", "5"], &["6"]]),
+            table(&["x", "x", "x", ""], &[&["1", "2", "3", "4"], &["5", "6"]]),
+            // More columns than a row of entries holds, with and without
+            // a name twice.
+            table(&wide, &[&wide, &["only"]]),
+            table(&twice, &[&wide, &wide[..5]]),
+        ];
+        for rows in tables {
+            let want = by_inserting(&rows);
+            let got = rows_to_value(rows.clone(), true);
+            assert_eq!(got.repr(), want, "{:?}", rows[0]);
+            // Every row's keys are the first row's own strings.
+            let Value::List(list) = &got else {
+                panic!("a list")
+            };
+            let keys_of = |v: &Value| match v {
+                Value::Map(m) => m.borrow().keys().cloned().collect::<Vec<_>>(),
+                other => panic!("no map: {}", other.repr()),
+            };
+            let list = list.borrow();
+            for row in list.iter().skip(1) {
+                let (first, this) = (keys_of(&list[0]), keys_of(row));
+                assert_eq!(first.len(), this.len());
+                assert!(first
+                    .iter()
+                    .zip(&this)
+                    .all(|(a, b)| std::rc::Rc::ptr_eq(a, b)));
+            }
+            // A row read from data has no shape.
+            for row in list.iter() {
+                let Value::Map(m) = row else { panic!("a map") };
+                assert_eq!(m.borrow().shape(), crate::shape::NONE);
+            }
+        }
+        // No header asked for: lists, as before.
+        let rows = table(&["a", "b"], &[&["1", "2"]]);
+        assert_eq!(
+            rows_to_value(rows, false).repr(),
+            "[[\"a\", \"b\"], [\"1\", \"2\"]]"
+        );
+        assert_eq!(rows_to_value(Vec::new(), true).repr(), "[]");
     }
 }

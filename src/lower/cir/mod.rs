@@ -6,6 +6,7 @@
 //! burn region (or in a function that may only be called from one) after
 //! every pass. Stage B's bytecode is lowered from it.
 
+pub mod edit;
 pub mod effects;
 pub mod free;
 pub mod infer;

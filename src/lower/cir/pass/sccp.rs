@@ -3,7 +3,7 @@
 //! `sccp`: the arm of an `if` that a constant condition never takes is
 //! emptied.
 
-use super::Pass;
+use super::{Edit, Pass};
 use crate::lower::cir::ir::*;
 use crate::lower::ids::{IdMap, New as _};
 
@@ -32,15 +32,44 @@ impl Pass for Sccp {
         "sccp"
     }
 
-    fn run(&self, m: &mut Module) {
-        for f in &mut m.funcs {
+    fn run(&self, m: &mut Edit<'_>) {
+        for k in 0..m.funcs.len() {
+            let f = &m.funcs[k];
             let mut known: IdMap<ValueId, bool> = IdMap::new();
             collect_bool_consts(&f.body, &mut known);
-            if !known.is_empty() {
-                sccp_block(&mut f.body, &known);
+            if !known.is_empty() && has_dead_arm(&f.body, &known) {
+                sccp_block(m.body_mut(k).block, &known);
             }
         }
     }
+}
+
+/// The arm of an `if` that its constant condition never takes.
+fn dead_arm<'a>(k: &'a Kind, known: &IdMap<ValueId, bool>) -> Option<&'a Block> {
+    let Kind::If {
+        cond,
+        then,
+        otherwise,
+    } = k
+    else {
+        return None;
+    };
+    match known.get(cond) {
+        Some(true) => otherwise.as_ref(),
+        Some(false) => Some(then),
+        None => None,
+    }
+}
+
+/// Is there an arm for `sccp_block` to empty: one that never runs, holds
+/// something, and may go? Emptying one arm makes no other arm one that may
+/// go, since what goes with it is nothing that would have held the other.
+fn has_dead_arm(b: &Block, known: &IdMap<ValueId, bool>) -> bool {
+    b.instrs.iter().any(|i| {
+        let here = dead_arm(&i.kind, known);
+        here.is_some_and(|a| !a.instrs.is_empty() && safe_to_clear(a))
+            || i.kind.blocks().any(|blk| has_dead_arm(blk, known))
+    })
 }
 
 fn collect_bool_consts(b: &Block, out: &mut IdMap<ValueId, bool>) {

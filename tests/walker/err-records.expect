@@ -1,0 +1,147 @@
+$ cig run err-records.cig
+exit 1
+--- stdout
+runtime 18 map has no key `nope`
+runtime 23 map has no key `k0`
+runtime 28 map has no key `gone`
+runtime 33 map has no key `k0`
+type 38 map key must be a string, got int
+type 43 map key must be a string, got int
+type 48 set: argument 2 must be a string, got int (0)
+type 53 has: argument 2 must be a string, got null (null)
+type 58 merge: argument 2 must be a map, got list ([0])
+runtime 63 map has no key `k0`
+0 none null
+runtime 18 map has no key `nope`
+runtime 23 map has no key `k1`
+runtime 28 map has no key `gone`
+runtime 33 map has no key `k1`
+type 38 map key must be a string, got int
+type 43 map key must be a string, got int
+type 48 set: argument 2 must be a string, got int (1)
+type 53 has: argument 2 must be a string, got null (null)
+type 58 merge: argument 2 must be a map, got list ([1])
+type 63 int has no member `field`
+1 none null
+runtime 18 map has no key `nope`
+runtime 23 map has no key `k8`
+runtime 28 map has no key `gone`
+runtime 33 map has no key `k8`
+type 38 map key must be a string, got int
+type 43 map key must be a string, got int
+type 48 set: argument 2 must be a string, got int (8)
+type 53 has: argument 2 must be a string, got null (null)
+type 58 merge: argument 2 must be a map, got list ([8])
+type 63 int has no member `field`
+8 none null
+runtime 18 map has no key `nope`
+runtime 23 map has no key `k9`
+runtime 28 map has no key `gone`
+runtime 33 map has no key `k9`
+type 38 map key must be a string, got int
+type 43 map key must be a string, got int
+type 48 set: argument 2 must be a string, got int (9)
+type 53 has: argument 2 must be a string, got null (null)
+type 58 merge: argument 2 must be a map, got list ([9])
+type 63 int has no member `field`
+9 none null
+runtime 18 map has no key `nope`
+runtime 23 map has no key `k16`
+runtime 28 map has no key `gone`
+runtime 33 map has no key `k16`
+type 38 map key must be a string, got int
+type 43 map key must be a string, got int
+type 48 set: argument 2 must be a string, got int (16)
+type 53 has: argument 2 must be a string, got null (null)
+type 58 merge: argument 2 must be a map, got list ([16])
+type 63 int has no member `field`
+16 none null
+runtime 18 map has no key `nope`
+runtime 23 map has no key `k17`
+runtime 28 map has no key `gone`
+runtime 33 map has no key `k17`
+type 38 map key must be a string, got int
+type 43 map key must be a string, got int
+type 48 set: argument 2 must be a string, got int (17)
+type 53 has: argument 2 must be a string, got null (null)
+type 58 merge: argument 2 must be a map, got list ([17])
+type 63 int has no member `field`
+17 none null
+runtime 18 map has no key `nope`
+runtime 23 map has no key `k24`
+runtime 28 map has no key `gone`
+runtime 33 map has no key `k24`
+type 38 map key must be a string, got int
+type 43 map key must be a string, got int
+type 48 set: argument 2 must be a string, got int (24)
+type 53 has: argument 2 must be a string, got null (null)
+type 58 merge: argument 2 must be a map, got list ([24])
+type 63 int has no member `field`
+24 none null
+runtime 18 map has no key `nope`
+runtime 23 map has no key `k25`
+runtime 28 map has no key `gone`
+runtime 33 map has no key `k25`
+type 38 map key must be a string, got int
+type 43 map key must be a string, got int
+type 48 set: argument 2 must be a string, got int (25)
+type 53 has: argument 2 must be a string, got null (null)
+type 58 merge: argument 2 must be a map, got list ([25])
+type 63 int has no member `field`
+25 none null
+runtime 18 map has no key `nope`
+runtime 23 map has no key `k32`
+runtime 28 map has no key `gone`
+runtime 33 map has no key `k32`
+type 38 map key must be a string, got int
+type 43 map key must be a string, got int
+type 48 set: argument 2 must be a string, got int (32)
+type 53 has: argument 2 must be a string, got null (null)
+type 58 merge: argument 2 must be a map, got list ([32])
+type 63 int has no member `field`
+32 none null
+runtime 18 map has no key `nope`
+runtime 23 map has no key `k33`
+runtime 28 map has no key `gone`
+runtime 33 map has no key `k33`
+type 38 map key must be a string, got int
+type 43 map key must be a string, got int
+type 48 set: argument 2 must be a string, got int (33)
+type 53 has: argument 2 must be a string, got null (null)
+type 58 merge: argument 2 must be a map, got list ([33])
+type 63 int has no member `field`
+33 none null
+runtime 18 map has no key `nope`
+runtime 23 map has no key `k40`
+runtime 28 map has no key `gone`
+runtime 33 map has no key `k40`
+type 38 map key must be a string, got int
+type 43 map key must be a string, got int
+type 48 set: argument 2 must be a string, got int (40)
+type 53 has: argument 2 must be a string, got null (null)
+type 58 merge: argument 2 must be a map, got list ([40])
+type 63 int has no member `field`
+40 none null
+type 70 map keys must be strings, got null
+type 75 map keys must be strings, got list
+runtime 80 json.parse: expected value at line 1 column 18
+runtime 85 json.parse: EOF while parsing an object at line 1 column 12
+type 90 json: cannot encode a function
+runtime 97 json: the value contains itself; a list or map that holds itself cannot be encoded
+["code", "why", "line", "message", "kind"] 7 a map thrown 102 cough
+24 25
+--- stderr
+Don't see any cigarettes.
+error[E505 runtime]: map has no key `k25`
+  --> err-records.cig:109:8
+    |
+109 | exhale wide.k25
+    |        ^^^^^^^^
+  = hint: use `?.k25` to get null instead, or check `has("k25")`
+  = explain: cig explain E505
+
+$ cig check err-records.cig
+exit 0
+--- stdout
+--- stderr
+ok: err-records.cig (15 statements, 0 warnings)

@@ -1312,6 +1312,125 @@ fn the_hosts_fields_gives_a_view_of_a_map_that_has_a_shape() {
     assert_eq!(main.sites[7].get(), u64::from(right as u32) << 32 | 1);
 }
 
+/// cig-script#243: what `fields` hands native code places every value of
+/// a record: the first value's address and the step from one to the
+/// next, which is a row's, a map with a shape being a row. Every value
+/// is read where the view says it is, and the slot the runtime writes
+/// for a field is the one the view names. A table is handed no view.
+#[test]
+fn the_hosts_view_places_every_value_of_a_record() {
+    use super::native::Ask;
+    // A literal of `keys` as it is lowered, a read of its last field,
+    // then `return m`: the map itself, so its entries can be looked at.
+    let record = |keys: &[String]| {
+        let mut code = vec![abc(Op::NEWMAP, 0, keys.len() as u8, 0)];
+        for (k, _) in keys.iter().enumerate() {
+            code.push(Instr::asbx(Op::LOADINT, 2, k as i16 + 1));
+            code.push(Instr::abx(Op::LOADK, 1, k as u16));
+            code.push(abc(Op::INSERTMAP, 0, 1, 2));
+        }
+        code.push(abc(Op::GETFIELD, 1, 0, keys.len() as u8 - 1));
+        code.push(ret(0));
+        let mut f = main_fn(3, code);
+        f.constants = keys.iter().map(|k| Constant::Str(k.clone())).collect();
+        module(f)
+    };
+    let names = |n: usize| -> Vec<String> { (0..n).map(|i| format!("field{i}")).collect() };
+    let view_of = |n: usize| {
+        let pc = 3 * n as u32 + 1;
+        super::native::VIEW.with(|v| v.set(None));
+        let made = asked(&record(&names(n)), pc, Ask::Fields(0), pc).expect("ran");
+        let view = super::native::VIEW
+            .with(std::cell::Cell::take)
+            .expect("asked");
+        (made, view)
+    };
+    use crate::shape::{MAX_KEYS, NONE};
+    for n in [2, 3, 8, 9, 16, 17, 24, 25, MAX_KEYS] {
+        let (made, view) = view_of(n);
+        let (first, right, _) = view.unwrap_or_else(|| panic!("no view of {n} fields"));
+        let step = right >> 32;
+        // The step is a row's, always: an entry, a key and a value.
+        assert_eq!(step, 40, "{n} fields");
+        let Value::Map(map) = &made else {
+            panic!("the top level gave {}", made.repr());
+        };
+        let mut map = map.borrow_mut();
+        assert_ne!(map.shape(), NONE, "{n} fields");
+        assert_eq!(map.shape(), right as u32, "{n} fields: the view's shape");
+        for place in 0..n {
+            let there = first + place as u64 * step;
+            let (key, read) = map.get_index(place).expect("an entry");
+            assert_eq!(&**key, format!("field{place}"));
+            assert_eq!(read.repr(), (place + 1).to_string());
+            assert_eq!(
+                read as *const Value as u64, there,
+                "{n}: value {place} is read"
+            );
+            let (_, written) = map.get_index_mut(place).expect("an entry");
+            assert_eq!(
+                written as *mut Value as u64, there,
+                "{n}: value {place} is written"
+            );
+        }
+        let places: Vec<u64> = map.values_mut().map(|v| v as *mut Value as u64).collect();
+        assert_eq!(places.len(), n);
+        let at_one_step = |(i, p): (usize, &u64)| *p == first + i as u64 * step;
+        assert!(places.iter().enumerate().all(at_one_step));
+    }
+    // One field more than a shape has: no shape, and no view.
+    let (made, view) = view_of(MAX_KEYS + 1);
+    assert_eq!(view, None, "a view of a map past a record's keys");
+    let Value::Map(map) = &made else {
+        panic!("the top level gave {}", made.repr());
+    };
+    assert_eq!(map.borrow().shape(), NONE);
+    assert_eq!(map.borrow().len(), MAX_KEYS + 1);
+    let last = map.borrow().get("field32").map(Value::repr);
+    assert_eq!(last, Some("33".to_string()));
+    // A literal of 33 entries with one key twice holds 32 keys, as many
+    // as a shape has, but was made with room for 33: a table, which has
+    // no shape, so native code is handed no view of it and no step but
+    // a row's is ever handed out.
+    let mut twice = names(MAX_KEYS);
+    twice.push("field0".to_string());
+    let pc = 3 * twice.len() as u32 + 1;
+    super::native::VIEW.with(|v| v.set(None));
+    let made = asked(&record(&twice), pc, Ask::Fields(0), pc).expect("ran");
+    let view = super::native::VIEW
+        .with(std::cell::Cell::take)
+        .expect("asked");
+    assert_eq!(view, None, "a view of a table");
+    let Value::Map(map) = &made else {
+        panic!("the top level gave {}", made.repr());
+    };
+    let map = map.borrow();
+    assert_eq!((map.shape(), map.len()), (NONE, MAX_KEYS));
+    assert_eq!(map.get("field0").map(Value::repr), Some("33".to_string()));
+    assert_eq!(map.get_index_of("field0"), Some(0), "the first place");
+    assert_eq!(map.get("field31").map(Value::repr), Some("32".to_string()));
+}
+
+/// cig-script#243: the same literal, 33 entries with one key twice,
+/// read and written by name in a function a loop calls: it runs as the
+/// tree-walker runs it under every body style, beside a record of the
+/// same 32 keys written once, which has their shape.
+#[test]
+fn a_literal_with_a_key_twice_past_a_row_is_a_table_read_alike_on_both_engines() {
+    use crate::shape::{MAX_KEYS, NONE};
+    let fields: Vec<String> = (0..MAX_KEYS).map(|i| format!("k{i}: {i}")).collect();
+    let once = fields.join(", ");
+    let last = MAX_KEYS - 1;
+    let src = format!(
+        "pull get(m) {{\n  snuff m.k{last} + m.k0\n}}\npull put(m, v) {{\n  m.k{last} = v\n}}\nroll a = {{{once}, k0: 100}}\nroll b = {{{once}}}\nroll t = 0\nfor i in 0..6 {{\n  for m in [a, b] {{\n    put(m, get(m) + i)\n    t = (t * 31 + get(m)) % 1000003\n  }}\n}}\nexhale t, a.k0, b.k0, a.k{last}, b.k{last}, a.len(), b.len(), a == b, a.keys() == b.keys()\n"
+    );
+    let printed = script_agrees_under_bodies(&src, 0);
+    assert!(printed.ends_with(" 32 32 false true\n"), "{printed}");
+    let globals = globals_of(&src);
+    assert_eq!(shape_of(&globals, "a"), NONE, "a table has no shape");
+    assert_ne!(shape_of(&globals, "b"), NONE, "a row of 32 has one");
+}
+
 // ----- shapes -----
 
 /// The names `src` leaves at its top level, run on the VM.
@@ -1328,7 +1447,7 @@ fn globals_of(src: &str) -> IndexMap<String, Value> {
     let mut i = interp();
     i.out = Box::new(Buf::default());
     match run(&mut i, &p) {
-        Ok(Value::Map(names)) => IndexMap::clone(&names.borrow()),
+        Ok(Value::Map(names)) => names.borrow().clone().into_inner(),
         Ok(v) => panic!("{src}: the top level gave {}", v.repr()),
         Err(e) => panic!("{src}: {} {}", e.code, e.message),
     }
@@ -1405,7 +1524,7 @@ fn a_site_learns_the_place_of_its_field_in_a_shape() {
         Err(e) => panic!("does not open: {}", e.message),
     };
     let shape = match run(&mut interp(), &p) {
-        Ok(Value::Map(names)) => shape_of(&IndexMap::clone(&names.borrow()), "a"),
+        Ok(Value::Map(names)) => shape_of(&names.borrow().clone().into_inner(), "a"),
         _ => panic!("did not run"),
     };
     assert_ne!(shape, NONE);
@@ -1418,6 +1537,97 @@ fn a_site_learns_the_place_of_its_field_in_a_shape() {
         .map(|d| get.sites[d.pc as usize].get())
         .collect();
     assert_eq!(learned, vec![u64::from(shape) << 32 | 1]);
+}
+
+/// cig-script#243: a record of more fields than a row of entries holds
+/// keeps its shape, and a site reads and writes its fields by their
+/// place, up to the most keys a shape has; one field more and the map
+/// is read by the field's name. Each made by a literal, by fields added
+/// by name and by keys the script computes after a literal went first.
+#[test]
+fn a_record_past_a_row_keeps_its_shape_and_its_sites_learn() {
+    use crate::shape::{MAX_KEYS, NONE};
+    for n in [16, 17, 24, 25, MAX_KEYS, MAX_KEYS + 1] {
+        let fields: Vec<String> = (0..n).map(|i| format!("f{i}: {i}")).collect();
+        let last = n - 1;
+        let by_name: Vec<String> = (0..n).map(|i| format!("b.f{i} = {i}")).collect();
+        let src = format!(
+            "pull get(m) {{\n  snuff m.f{last}\n}}\npull put(m, v) {{\n  m.f{last} = v\n}}\nroll a = {{{}}}\nroll b = {{}}\n{}\nroll c = {{}}\nfor i in 0..{n} {{\n  c[\"f${{i}}\"] = i\n}}\nroll t = 0\nfor i in 0..4 {{\n  for m in [a, b, c] {{\n    put(m, get(m) + 1)\n    t += get(m)\n  }}\n}}\nexhale t, a.f{last}, b.f{last}, c.f{last}, a == b, b == c, a.len()\n",
+            fields.join(", "),
+            by_name.join("\n"),
+        );
+        let printed = script_agrees_under_bodies(&src, 0);
+        let want = last as i64 + 4;
+        let total: i64 = (1..=4).map(|i| 3 * (last as i64 + i)).sum();
+        assert_eq!(
+            printed,
+            format!("{total} {want} {want} {want} true true {n}\n")
+        );
+        let ast = crate::syntax::parse(&src).expect("parses");
+        let bytes = match crate::lower::module_bytes(&ast, "t.cig") {
+            Ok(b) => b,
+            Err(_) => panic!("does not lower"),
+        };
+        let p = super::open(bytes).unwrap_or_else(|e| panic!("does not open: {}", e.message));
+        let mut i = interp();
+        i.out = Box::new(Buf::default());
+        let globals = match run(&mut i, &p) {
+            Ok(Value::Map(names)) => names.borrow().clone().into_inner(),
+            _ => panic!("did not run"),
+        };
+        let shape = shape_of(&globals, "a");
+        assert_eq!(shape != NONE, n <= MAX_KEYS, "{n} fields");
+        assert_eq!(shape_of(&globals, "b"), shape, "{n} fields, by name");
+        assert_eq!(
+            shape_of(&globals, "c"),
+            shape,
+            "{n} fields, by computed keys"
+        );
+        // What the two sites hold after the run: the shape and the last
+        // field's place, or nothing where the map has no shape.
+        for (func, op) in [(1, Op::GETFIELD), (2, Op::SETFIELD)] {
+            let f = p.funcs.get(func).expect("the function ran");
+            let learned: Vec<u64> = f
+                .code
+                .iter()
+                .flatten()
+                .filter(|d| d.op == op)
+                .map(|d| f.sites[d.pc as usize].get())
+                .collect();
+            let want = match shape {
+                NONE => 0,
+                shape => u64::from(shape) << 32 | last as u64,
+            };
+            assert_eq!(learned, vec![want], "{n} fields");
+        }
+    }
+}
+
+/// cig-script#243: a field of a map past a row's size, which has no
+/// shape and whose entries are a table, is read and written by its name
+/// on every path as a row's is. One site meets such maps made three
+/// ways and rows beside them.
+#[test]
+fn a_field_of_a_map_past_a_row_is_read_and_written_on_every_path() {
+    let n = crate::shape::RECORD + 8;
+    let fields: Vec<String> = (0..n).map(|i| format!("f{i}: {i}")).collect();
+    let pairs: Vec<String> = (0..n).map(|i| format!("\\\"f{i}\\\": {i}")).collect();
+    let src = format!(
+        "pull get(m) {{\n  snuff m.f3 + m.f{last}\n}}\npull put(m, v) {{\n  m.f{last} = v\n  m.f3 = m.f3 + 1\n}}\nroll a = {{{lit}}}\nroll b = {{}}\nfor i in 0..{n} {{\n  b[\"f${{i}}\"] = i\n}}\nroll c = json.parse(\"{{{json}}}\")\nroll small = {{f3: 3, f{last}: {last}}}\nroll t = 0\nfor i in 0..4 {{\n  for m in [a, small, b, c] {{\n    put(m, get(m))\n    t = (t * 31 + get(m)) % 1000003\n  }}\n}}\nexhale t, a.f3, a.f{last}, b.f3, c.f{last}, small, a == b, b == c, a.len(), m_missing(a)\npull m_missing(m) {{\n  snuff m?.nope\n}}\n",
+        last = n - 1,
+        lit = fields.join(", "),
+        json = pairs.join(", "),
+    );
+    let printed = script_agrees_under_bodies(&src, 0);
+    assert!(
+        printed.ends_with(&format!("true true {n} null\n")),
+        "{printed}"
+    );
+    // None of the three has a shape, and each is a table.
+    for name in ["a", "b", "c"] {
+        let globals = globals_of(&src);
+        assert_eq!(shape_of(&globals, name), crate::shape::NONE, "{name}");
+    }
 }
 
 #[test]
@@ -2317,7 +2527,7 @@ fn fresh(v: &Value) -> Value {
                 }
                 let out = Value::map(Default::default());
                 made.push((at, out.clone()));
-                let parts: Vec<(String, Value)> = m
+                let parts: Vec<(Rc<str>, Value)> = m
                     .borrow()
                     .iter()
                     .map(|(k, x)| (k.clone(), copy(x, made)))
@@ -10446,7 +10656,7 @@ fn sites_of(proto: &Proto) -> Vec<Seen> {
 /// The names a script's top level returned.
 fn names_of(r: Result<Value, Diagnostic>) -> IndexMap<String, Value> {
     match r {
-        Ok(Value::Map(names)) => IndexMap::clone(&names.borrow()),
+        Ok(Value::Map(names)) => names.borrow().clone().into_inner(),
         Ok(v) => panic!("the top level returned {}", v.type_name()),
         Err(e) => panic!("did not run: {} {}", e.code, e.message),
     }

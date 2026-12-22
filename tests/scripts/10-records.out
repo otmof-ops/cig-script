@@ -1,0 +1,253 @@
+-- 0 0 true 0 0
+[] [] []
+[] [] [] []
+false false false false none none null
+["new", "also", "field"] ["n", "a", "f"] 3
+null null null false gone 3
+["new", "also", "field"] ["new", "also", "field"]
+["new", "also", "field", "k0"] back 4
+true 4 true
+false 1 false
+["new", "also", "..", "k0", "extra", 5] zero N true back n
+["first", "new", "..", "field", "k0", 5]
+true true true false true
+2 true true 0 true
+4 3
+0 true true
+true 0
+-- 1 1 false 1 0
+["k0"] [0] [["k0", 0]]
+["k0"] [0] [["k0", 0]] ["k0"]
+true true false false 0 none null
+["k0", "k0.5", "..", "also", "field", 5] [105, -1, "..", "a", "f", 5] 5
+-1 null null false gone 4
+["k0", "new", "also", "field"] ["k0", "new", "also", "field"]
+["k0", "new", "..", "field", "k0.5", 5] back 5
+true 5 true
+false 1 false
+["k0", "new", "..", "k0.5", "extra", 6] zero N true 105 n
+["first", "new", "..", "field", "k0.5", 6]
+true true true false true
+false true
+false false
+8 true true 1 true
+9 3
+true true 0 1
+1 true true
+true 1
+-- 8 8 false 8 28
+["k0", "k1", "..", "k6", "k7", 8] [0, 1, "..", 6, 7, 8] [["k0", 0], ["k1", 1], "..", ["k6", 6], ["k7", 7], 8]
+["k0", "k1", "..", "k6", "k7", 8] [0, 1, "..", 6, 7, 8] [["k0", 0], ["k1", 1], "..", ["k6", 6], ["k7", 7], 8] ["k0", "k1", "..", "k6", "k7", 8]
+true true false false 0 none null
+["k0", "k1", "..", "also", "field", 11] [100, 1, "..", "a", "f", 11] 11
+-1 null null false gone 10
+["k0", "k1", "..", "also", "field", 10] ["k0", "k1", "..", "also", "field", 10]
+["k0", "k1", "..", "field", "k4", 11] back 11
+true 11 true
+false 1 false
+["k0", "k1", "..", "k4", "extra", 12] zero N true 100 n
+["first", "new", "..", "field", "k4", 12]
+true true true false true
+false true
+false false
+57 true true 8 true
+72 3
+true true 7 8
+8 true true
+true 8
+-- 9 9 false 9 36
+["k0", "k1", "..", "k7", "k8", 9] [0, 1, "..", 7, 8, 9] [["k0", 0], ["k1", 1], "..", ["k7", 7], ["k8", 8], 9]
+["k0", "k1", "..", "k7", "k8", 9] [0, 1, "..", 7, 8, 9] [["k0", 0], ["k1", 1], "..", ["k7", 7], ["k8", 8], 9] ["k0", "k1", "..", "k7", "k8", 9]
+true true false false 0 none null
+["k0", "k1", "..", "also", "field", 13] [100, 1, "..", "a", "f", 13] 13
+-1 null null false gone 12
+["k0", "k1", "..", "also", "field", 12] ["k0", "k1", "..", "also", "field", 12]
+["k0", "k1", "..", "field", "k4.5", 13] back 13
+true 13 true
+false 1 false
+["k0", "k1", "..", "k4.5", "extra", 14] zero N true 100 n
+["first", "new", "..", "field", "k4.5", 14]
+true true true false true
+false true
+false false
+64 true true 9 true
+81 3
+true true 8 9
+9 true true
+true 9
+-- 16 16 false 16 120
+["k0", "k1", "..", "k14", "k15", 16] [0, 1, "..", 14, 15, 16] [["k0", 0], ["k1", 1], "..", ["k14", 14], ["k15", 15], 16]
+["k0", "k1", "..", "k14", "k15", 16] [0, 1, "..", 14, 15, 16] [["k0", 0], ["k1", 1], "..", ["k14", 14], ["k15", 15], 16] ["k0", "k1", "..", "k14", "k15", 16]
+true true false false 0 none null
+["k0", "k1", "..", "also", "field", 19] [100, 1, "..", "a", "f", 19] 19
+-1 null null false gone 18
+["k0", "k1", "..", "also", "field", 18] ["k0", "k1", "..", "also", "field", 18]
+["k0", "k1", "..", "field", "k8", 19] back 19
+true 19 true
+false 1 false
+["k0", "k1", "..", "k8", "extra", 20] zero N true 100 n
+["first", "new", "..", "field", "k8", 20]
+true true true false true
+false true
+false false
+125 true true 16 true
+168 3
+true true 15 16
+16 true true
+true 16
+-- 17 17 false 17 136
+["k0", "k1", "..", "k15", "k16", 17] [0, 1, "..", 15, 16, 17] [["k0", 0], ["k1", 1], "..", ["k15", 15], ["k16", 16], 17]
+["k0", "k1", "..", "k15", "k16", 17] [0, 1, "..", 15, 16, 17] [["k0", 0], ["k1", 1], "..", ["k15", 15], ["k16", 16], 17] ["k0", "k1", "..", "k15", "k16", 17]
+true true false false 0 none null
+["k0", "k1", "..", "also", "field", 21] [100, 1, "..", "a", "f", 21] 21
+-1 null null false gone 20
+["k0", "k1", "..", "also", "field", 20] ["k0", "k1", "..", "also", "field", 20]
+["k0", "k1", "..", "field", "k8.5", 21] back 21
+true 21 true
+false 1 false
+["k0", "k1", "..", "k8.5", "extra", 22] zero N true 100 n
+["first", "new", "..", "field", "k8.5", 22]
+true true true false true
+false true
+false false
+134 true true 17 true
+181 3
+true true 16 17
+17 true true
+true 17
+-- 24 24 false 24 276
+["k0", "k1", "..", "k22", "k23", 24] [0, 1, "..", 22, 23, 24] [["k0", 0], ["k1", 1], "..", ["k22", 22], ["k23", 23], 24]
+["k0", "k1", "..", "k22", "k23", 24] [0, 1, "..", 22, 23, 24] [["k0", 0], ["k1", 1], "..", ["k22", 22], ["k23", 23], 24] ["k0", "k1", "..", "k22", "k23", 24]
+true true false false 0 none null
+["k0", "k1", "..", "also", "field", 27] [100, 1, "..", "a", "f", 27] 27
+-1 null null false gone 26
+["k0", "k1", "..", "also", "field", 26] ["k0", "k1", "..", "also", "field", 26]
+["k0", "k1", "..", "field", "k12", 27] back 27
+true 27 true
+false 1 false
+["k0", "k1", "..", "k12", "extra", 28] zero N true 100 n
+["first", "new", "..", "field", "k12", 28]
+true true true false true
+false true
+false false
+197 true true 24 true
+272 3
+true true 23 24
+24 true true
+true 24
+-- 25 25 false 25 300
+["k0", "k1", "..", "k23", "k24", 25] [0, 1, "..", 23, 24, 25] [["k0", 0], ["k1", 1], "..", ["k23", 23], ["k24", 24], 25]
+["k0", "k1", "..", "k23", "k24", 25] [0, 1, "..", 23, 24, 25] [["k0", 0], ["k1", 1], "..", ["k23", 23], ["k24", 24], 25] ["k0", "k1", "..", "k23", "k24", 25]
+true true false false 0 none null
+["k0", "k1", "..", "also", "field", 29] [100, 1, "..", "a", "f", 29] 29
+-1 null null false gone 28
+["k0", "k1", "..", "also", "field", 28] ["k0", "k1", "..", "also", "field", 28]
+["k0", "k1", "..", "field", "k12.5", 29] back 29
+true 29 true
+false 1 false
+["k0", "k1", "..", "k12.5", "extra", 30] zero N true 100 n
+["first", "new", "..", "field", "k12.5", 30]
+true true true false true
+false true
+false false
+206 true true 25 true
+285 3
+true true 24 25
+25 true true
+true 25
+-- 32 32 false 32 496
+["k0", "k1", "..", "k30", "k31", 32] [0, 1, "..", 30, 31, 32] [["k0", 0], ["k1", 1], "..", ["k30", 30], ["k31", 31], 32]
+["k0", "k1", "..", "k30", "k31", 32] [0, 1, "..", 30, 31, 32] [["k0", 0], ["k1", 1], "..", ["k30", 30], ["k31", 31], 32] ["k0", "k1", "..", "k30", "k31", 32]
+true true false false 0 none null
+["k0", "k1", "..", "also", "field", 35] [100, 1, "..", "a", "f", 35] 35
+-1 null null false gone 34
+["k0", "k1", "..", "also", "field", 34] ["k0", "k1", "..", "also", "field", 34]
+["k0", "k1", "..", "field", "k16", 35] back 35
+true 35 true
+false 1 false
+["k0", "k1", "..", "k16", "extra", 36] zero N true 100 n
+["first", "new", "..", "field", "k16", 36]
+true true true false true
+false true
+false false
+269 true true 32 true
+376 3
+true true 31 32
+32 true true
+true 32
+-- 33 33 false 33 528
+["k0", "k1", "..", "k31", "k32", 33] [0, 1, "..", 31, 32, 33] [["k0", 0], ["k1", 1], "..", ["k31", 31], ["k32", 32], 33]
+["k0", "k1", "..", "k31", "k32", 33] [0, 1, "..", 31, 32, 33] [["k0", 0], ["k1", 1], "..", ["k31", 31], ["k32", 32], 33] ["k0", "k1", "..", "k31", "k32", 33]
+true true false false 0 none null
+["k0", "k1", "..", "also", "field", 37] [100, 1, "..", "a", "f", 37] 37
+-1 null null false gone 36
+["k0", "k1", "..", "also", "field", 36] ["k0", "k1", "..", "also", "field", 36]
+["k0", "k1", "..", "field", "k16.5", 37] back 37
+true 37 true
+false 1 false
+["k0", "k1", "..", "k16.5", "extra", 38] zero N true 100 n
+["first", "new", "..", "field", "k16.5", 38]
+true true true false true
+false true
+false false
+278 true true 33 true
+389 3
+true true 32 33
+33 true true
+true 33
+-- 1000 1000 false 1000 499500
+["k0", "k1", "..", "k998", "k999", 1000] [0, 1, "..", 998, 999, 1000] [["k0", 0], ["k1", 1], "..", ["k998", 998], ["k999", 999], 1000]
+["k0", "k1", "..", "k998", "k999", 1000] [0, 1, "..", 998, 999, 1000] [["k0", 0], ["k1", 1], "..", ["k998", 998], ["k999", 999], 1000] ["k0", "k1", "..", "k998", "k999", 1000]
+true true false false 0 none null
+["k0", "k1", "..", "also", "field", 1003] [100, 1, "..", "a", "f", 1003] 1003
+-1 null null false gone 1002
+["k0", "k1", "..", "also", "field", 1002] ["k0", "k1", "..", "also", "field", 1002]
+["k0", "k1", "..", "field", "k500", 1003] back 1003
+true 1003 true
+false 1 false
+["k0", "k1", "..", "k500", "extra", 1004] zero N true 100 n
+["first", "new", "..", "field", "k500", 1004]
+true true true false true
+false true
+false false
+10781 true true 1000 true
+16560 3
+true true 999 1000
+1000 true true
+true 1000
+{a: 3, b: 2} {a: 3, b: 4} {computed: 4, "with space": 2, name: 3}
+2 {"1": "again", "5": "sum"}
+{} 0 true true true false false
+{ab: 112} 1 true 112 112 5 6 7
+16 0 15 ["f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15"]
+17 0 15 16 16 true ["f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15", "f16"]
+18 three 17 17 [0, 1, "..", 17, 17, 18]
+{f0: 0, f1: 1, f16: 17, f17: 17} 4 17 false
+{f0: 0, f1: 1, f16: 17, f17: 17, f2: "two"} 5
+18 0 two sixteen 17 ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9", "a10", "a11", "a12", "a13", "a14", "a15", "a16", "a17"]
+24 0 23 true
+25 0 23 24 ["b0", "b1", "..", "b23", "b24", 25]
+32 0 24 31 true true
+33 32 32 false ["c0", "c1", "..", "c31", "c32", 33] [0, 1, "..", 31, 32, 33]
+true 16 false 17 32 32
+806730 100 0 646 46 32 32 false true ["t0", "t1", "..", "t30", "t31", 32]
+[11, 12, 34, 56, 78, 100, 22, 12, 19, 56, 144, 166, 144, 11, 12, 34, 56, 78, 100, 22, 12, 19, 56, 144, 166, 144, 11, 12, 34, 56, 78, 100, 22, 12, 19, 56, 144, 166, 144] 122.0
+{x: 1, y: 4, n: 1} {y: 6, x: 3, n: 3} {x: 7, y: 10, n: 7} {y: 12, x: 9, n: 9} 8 5 20 ["k0", "k1", "..", "y", "n", 20]
+16 13 33 18 15 43 ["k0", "k1", "..", "y", "n", 43]
+{a: 1, c: 3, aa: 2, bb: 0, cc: 6}
+{} 0 20
+[{name: "ANN", age: "30"}, {name: "BOB", age: ""}, {name: null, age: null}] ["name", "age"] null true
+[{id: 1, at: {x: 1, y: 2}}, {id: 2, at: {x: 3, y: 4}}, {at: {y: 6, x: 5}, id: 3}, {id: 5, more: [{id: 6}, {id: 8}]}] ["x", "y"] ["at", "id"] 8 false true
+{"at":{"y":6,"x":5},"id":3} {
+  "b": 1,
+  "a": [
+    {
+      "d": 1,
+      "c": 2
+    }
+  ]
+}
+3 ["k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8"] 8 true 9
+2 ["k0", "k1", "..", "k31", "k32", 33] true 32 33
+["small", "big", "bigger", "list"] true true 17 136
+true {k0: 0} {} true true ["k0", "k1", "..", "k31", "k32", 33]

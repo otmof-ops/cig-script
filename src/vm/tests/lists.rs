@@ -817,7 +817,7 @@ fn maps_of(m: &Module) -> Vec<(Vec<String>, u32)> {
         .map(|v| match v {
             Value::Map(map) => {
                 let map = map.borrow();
-                (map.keys().cloned().collect(), map.shape())
+                (map.keys().map(|k| k.to_string()).collect(), map.shape())
             }
             other => panic!("{}", other.type_name()),
         })

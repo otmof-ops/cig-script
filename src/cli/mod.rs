@@ -238,7 +238,7 @@ pub enum Command {
     /// One pass of the history budget (what a run starts in the background after it ends).
     #[command(hide = true, name = "__budget")]
     InternalBudget,
-    /// Lower a script to a module and keep it in the tin, so the next `cig run --engine auto` on the same script starts on the VM (what `--engine auto` leaves behind after a first run; cig-script#259).
+    /// Lower a script to a module and keep it in the tin, so the next `cig run --engine auto` on the same script starts on the VM (what `--engine auto` leaves behind after the second run of a script longer than 4 KiB; cig-script#259).
     #[command(hide = true, name = "__lower")]
     InternalLower {
         /// The script to lower.
@@ -476,7 +476,7 @@ pub struct RunArgs {
     /// Pin this run when it ends, so keep_runs, keep_days and the history budget keep it (the run before a migration or a release).
     #[arg(long)]
     pub pin: bool,
-    /// Which engine runs the script: `auto` (the default: the VM when a module is kept for this script, else the tree-walker with the lowering left to a subprocess for the next run), `vm` (lowered now and kept, then on the VM), or `tree` (the tree-walker); also CIG_ENGINE, and `cig config engine` for a default.
+    /// Which engine runs the script: `auto` (the default: the VM; a script of up to 4 KiB is lowered by its own first run, and a longer one starts on the tree-walker and is on the VM by its third), `vm` (lowered now and kept, then on the VM), or `tree` (the tree-walker); also CIG_ENGINE, and `cig config engine` for a default.
     #[arg(long, value_enum, value_name = "ENGINE")]
     pub engine: Option<run::EngineArg>,
     /// Write where the time went (lower, check, run, burn) as JSON lines to descriptor FD, to CIG_TIMINGS_FD, or to stderr (`--timings`, `--timings=9`).

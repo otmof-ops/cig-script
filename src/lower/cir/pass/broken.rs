@@ -13,9 +13,9 @@ impl Pass for HoistBurnOp {
         "hoist-burn-op"
     }
 
-    fn run(&self, m: &mut Module) {
-        for f in &mut m.funcs {
-            if hoist(&mut f.body) {
+    fn run(&self, m: &mut Edit<'_>) {
+        for k in 0..m.funcs.len() {
+            if hoist(m.body_mut(k).block) {
                 return;
             }
         }
@@ -54,9 +54,9 @@ impl Pass for SwapBurnOps {
         "swap-burn-ops"
     }
 
-    fn run(&self, m: &mut Module) {
-        for f in &mut m.funcs {
-            if swap(&mut f.body) {
+    fn run(&self, m: &mut Edit<'_>) {
+        for k in 0..m.funcs.len() {
+            if swap(m.body_mut(k).block) {
                 return;
             }
         }
@@ -104,9 +104,9 @@ impl Pass for DropBurnOp {
         "drop-burn-op"
     }
 
-    fn run(&self, m: &mut Module) {
-        for f in &mut m.funcs {
-            if drop_one(&mut f.body) {
+    fn run(&self, m: &mut Edit<'_>) {
+        for k in 0..m.funcs.len() {
+            if drop_one(m.body_mut(k).block) {
                 return;
             }
         }
@@ -143,9 +143,9 @@ impl Pass for HoistOutOfIf {
         "hoist-out-of-if"
     }
 
-    fn run(&self, m: &mut Module) {
-        for f in &mut m.funcs {
-            if unwrap_if(&mut f.body) {
+    fn run(&self, m: &mut Edit<'_>) {
+        for k in 0..m.funcs.len() {
+            if unwrap_if(m.body_mut(k).block) {
                 return;
             }
         }
@@ -186,9 +186,9 @@ impl Pass for DropBranchWithEffect {
         "drop-branch-with-effect"
     }
 
-    fn run(&self, m: &mut Module) {
-        for f in &mut m.funcs {
-            if drop_effect_branch(&mut f.body) {
+    fn run(&self, m: &mut Edit<'_>) {
+        for k in 0..m.funcs.len() {
+            if drop_effect_branch(m.body_mut(k).block) {
                 return;
             }
         }
@@ -228,9 +228,9 @@ impl Pass for PropOutOfNestedScope {
         "prop-out-of-nested-scope"
     }
 
-    fn run(&self, m: &mut Module) {
-        for f in &mut m.funcs {
-            if prop_out_once(&mut f.body) {
+    fn run(&self, m: &mut Edit<'_>) {
+        for k in 0..m.funcs.len() {
+            if prop_out_once(m.body_mut(k).block) {
                 return;
             }
         }
@@ -332,12 +332,12 @@ impl Pass for DropStepMark {
         "drop-step-mark"
     }
 
-    fn run(&self, m: &mut Module) {
-        for f in &mut m.funcs {
-            let b = &mut f.body.instrs;
+    fn run(&self, m: &mut Edit<'_>) {
+        for k in 0..m.funcs.len() {
+            let b = &m.funcs[k].body.instrs;
             if b.len() > 1 {
                 if let Some(at) = b.iter().position(|i| matches!(i.kind, Kind::Step(_))) {
-                    b.remove(at);
+                    m.body_mut(k).block.instrs.remove(at);
                     return;
                 }
             }
@@ -355,9 +355,9 @@ impl Pass for EmptyLoopBody {
         "empty-loop-body"
     }
 
-    fn run(&self, m: &mut Module) {
-        for f in &mut m.funcs {
-            if empty_loop(&mut f.body) {
+    fn run(&self, m: &mut Edit<'_>) {
+        for k in 0..m.funcs.len() {
+            if empty_loop(m.body_mut(k).block) {
                 return;
             }
         }
@@ -392,9 +392,9 @@ impl Pass for HoistStepIter {
         "hoist-step-iter"
     }
 
-    fn run(&self, m: &mut Module) {
-        for f in &mut m.funcs {
-            if hoist_iter(&mut f.body) {
+    fn run(&self, m: &mut Edit<'_>) {
+        for k in 0..m.funcs.len() {
+            if hoist_iter(m.body_mut(k).block) {
                 return;
             }
         }
@@ -433,10 +433,10 @@ impl Pass for WrappingFold {
         "wrapping-fold"
     }
 
-    fn run(&self, m: &mut Module) {
-        for f in &mut m.funcs {
+    fn run(&self, m: &mut Edit<'_>) {
+        for k in 0..m.funcs.len() {
             let mut known: IdMap<ValueId, i64> = IdMap::default();
-            wrap_block(&mut f.body, &mut known);
+            wrap_block(m.body_mut(k).block, &mut known);
         }
     }
 }
@@ -480,14 +480,14 @@ impl Pass for DropUnusedRaising {
         "drop-unused-raising"
     }
 
-    fn run(&self, m: &mut Module) {
-        let vars = &m.vars;
-        for f in &mut m.funcs {
+    fn run(&self, m: &mut Edit<'_>) {
+        for k in 0..m.funcs.len() {
+            let f = &m.funcs[k];
             let mut used = std::collections::HashSet::new();
             used_in(&f.body, &mut used);
             let mut dead = std::collections::HashSet::new();
-            unused(f, &f.body, vars, &used, &mut dead);
-            drop_ids(&mut f.body, &dead);
+            unused(f, &f.body, &m.vars, &used, &mut dead);
+            drop_ids(m.body_mut(k).block, &dead);
         }
     }
 }

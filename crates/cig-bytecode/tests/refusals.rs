@@ -790,3 +790,98 @@ fn loadg_names_a_string_constant_and_a_register() {
         VerifyError::RegisterOutOfRange { pc: 0, .. }
     ));
 }
+
+/// A function with a loop around a try, charged or not: `steps` at the
+/// loop's head charges `charge` steps a turn.
+fn loop_around_a_try(charge: u16) -> cig_bytecode::Function {
+    let mut f = cig_bytecode::Function::empty_main();
+    f.reg_count = 8;
+    f.instrs = vec![
+        Instr::abx(Op::STEPS, 1, charge),  // pc 0: head
+        Instr::abc(Op::LOADNULL, 0, 0, 0), // pc 1: try body
+        Instr::abc(Op::NOT, 1, 0, 0),      // pc 2: handler
+        Instr::asbx(Op::TEST, 1, -4),      // pc 3 -> 0
+        Instr::abc(Op::RET, 0, 0, 0),
+    ];
+    f.handlers.push(HandlerEntry {
+        pc_start: 1,
+        pc_end: 2,
+        handler_pc: 2,
+        catch_reg: RESERVED_U32,
+        finally_pc: RESERVED_U32,
+    });
+    f
+}
+
+#[test]
+fn each_function_of_a_module_is_held_to_the_rule_by_its_own_graph() {
+    // The functions of a module are verified one after another in the
+    // same room. Three with a loop around a try, of different lengths: the
+    // top level's is the longest, so what it left lies past the others'
+    // ends. Its second try runs to its last instruction, so that handler
+    // is still open where the top level ends; its code is the charge
+    // before the range.
+    let mut m = base();
+    m.main = loop_around_a_try(1);
+    let pad = Instr::abx(Op::STEPS, 0, 0);
+    m.main.instrs.splice(4..4, [pad; 6]);
+    m.main.instrs[4] = Instr::abx(Op::STEPS, 0, 1);
+    m.main.handlers.push(HandlerEntry {
+        pc_start: 5,
+        pc_end: 11,
+        handler_pc: 4,
+        catch_reg: RESERVED_U32,
+        finally_pc: RESERVED_U32,
+    });
+    m.main.children = vec![loop_around_a_try(1), loop_around_a_try(1)];
+    verify_module(&m).expect("three charged loops verify");
+    // The same with the last one's charge taken away: it alone is refused.
+    m.main.children[1] = loop_around_a_try(0);
+    match verify_module(&m) {
+        Err(VerifyError::UnchargedCycle { func: 2, pc: 0 }) => {}
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    // And with the first one's: the others' loops do not hide it.
+    m.main.children[1] = loop_around_a_try(1);
+    m.main.children[0] = loop_around_a_try(0);
+    match verify_module(&m) {
+        Err(VerifyError::UnchargedCycle { func: 1, pc: 0 }) => {}
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}
+
+#[test]
+fn a_line_row_on_the_second_word_of_a_pair_is_refused() {
+    // WIDE, LOADK, RET: pc 0 and pc 2 are first words, pc 1 is the pair's
+    // second, and no row of the line table may name it.
+    let mut m = base();
+    m.main.constants.push(Constant::Int(0));
+    m.main.reg_count = 1;
+    m.main.instrs = vec![
+        wide_prefix(0, 0),            // pc 0
+        Instr::abx(Op::LOADK, 0, 0),  // pc 1 (second word)
+        Instr::abc(Op::RET, 0, 0, 0), // pc 2
+    ];
+    let row = |pc: u32| LineEntry {
+        pc,
+        span_off: 0,
+        span_len: 1,
+        line_off: 0,
+        col: 1,
+    };
+    m.main.lines = vec![row(0), row(2)];
+    verify_module(&m).expect("rows at first words verify");
+    m.main.lines = vec![row(0), row(1)];
+    let err = verify_module(&m).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            VerifyError::MidPairReference {
+                at: "line.pc",
+                pc: 1,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+}

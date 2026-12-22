@@ -233,9 +233,10 @@ impl Value {
         Value::List(Rc::new(RefCell::new(Items::from(items))))
     }
 
-    /// A map of entries made elsewhere. An empty one is a new map, as a
-    /// script's `{}` is; any other has no shape
-    /// ([`crate::shape::Entries`]).
+    /// A map of entries made elsewhere, each key copied into a string
+    /// the map holds. An empty one is a new map, as a script's `{}` is;
+    /// any other has no shape ([`crate::shape::Entries`]). The runtime's
+    /// own code builds the entries themselves ([`Value::record`]).
     pub fn map(entries: IndexMap<String, Value>) -> Value {
         Value::Map(Rc::new(RefCell::new(entries.into())))
     }
@@ -354,9 +355,20 @@ impl Value {
                 }
                 seen.push(key);
                 let (a, b) = (a.borrow(), b.borrow());
+                // Maps of one shape have the same keys in the same
+                // places: their values are compared place by place, in
+                // the order a lookup of each key would compare them.
+                let same_keys = a.shape() != crate::shape::NONE && a.shape() == b.shape();
                 let eq = a.len() == b.len()
-                    && a.iter()
-                        .all(|(k, v)| b.get(k).is_some_and(|w| v.equals_in(w, seen)));
+                    && match same_keys {
+                        true => a
+                            .values()
+                            .zip(b.values())
+                            .all(|(v, w)| v.equals_in(w, seen)),
+                        false => a
+                            .iter()
+                            .all(|(k, v)| b.get(k).is_some_and(|w| v.equals_in(w, seen))),
+                    };
                 seen.pop();
                 eq
             }
@@ -491,6 +503,29 @@ pub fn push_int(out: &mut String, i: i64) {
     for &d in &digits[at..] {
         out.push(char::from(d));
     }
+}
+
+/// `i` in decimal, written into `digits` from its end, sign first where
+/// there is one: what [`push_int`] appends, with no `String` made. The
+/// most an `i64` takes is twenty bytes.
+pub fn int_text(i: i64, digits: &mut [u8; 20]) -> &str {
+    let mut at = digits.len();
+    let mut n = i.unsigned_abs();
+    loop {
+        at -= 1;
+        // `n % 10` is below 10, so the digit is ASCII.
+        digits[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    if i < 0 {
+        at -= 1;
+        digits[at] = b'-';
+    }
+    // Digits and a sign are ASCII.
+    std::str::from_utf8(&digits[at..]).unwrap_or_default()
 }
 
 thread_local! {
@@ -629,6 +664,23 @@ pub fn expect_str<'a>(
     }
 }
 
+/// [`expect_str`], with the string itself and not its text: for a
+/// builtin that keeps it as a map's key, which the map then shares.
+pub fn expect_key<'a>(
+    args: &'a [Value],
+    i: usize,
+    fname: &str,
+    span: Span,
+) -> Result<&'a crate::shape::Key, Diagnostic> {
+    match args.get(i) {
+        Some(Value::Str(s)) => Ok(s),
+        Some(other) => Err(arg_type(fname, i, "a string", other, span)),
+        None => Err(type_error(format!("{fname}: missing argument {}", i + 1))
+            .code("E401")
+            .at(span)),
+    }
+}
+
 pub fn expect_int(args: &[Value], i: usize, fname: &str, span: Span) -> Result<i64, Diagnostic> {
     match args.get(i) {
         Some(Value::Int(v)) => Ok(*v),
@@ -753,6 +805,59 @@ mod tests {
         assert!(!Value::Null.truthy());
     }
 
+    #[test]
+    fn maps_are_equal_by_their_keys_whatever_their_order_and_their_shapes() {
+        use crate::shape::{Entries, NONE};
+        let record = |fields: &[(&str, i64)]| {
+            let mut e = Entries::new();
+            for (name, v) in fields {
+                e.add_field(name, Value::Int(*v));
+            }
+            Value::record(e)
+        };
+        let shape_of = |v: &Value| match v {
+            Value::Map(m) => m.borrow().shape(),
+            _ => NONE,
+        };
+        // One shape: compared place by place.
+        let (a, b) = (record(&[("x", 1), ("y", 2)]), record(&[("x", 1), ("y", 2)]));
+        assert_eq!(shape_of(&a), shape_of(&b));
+        assert_ne!(shape_of(&a), NONE);
+        assert!(a.equals(&b) && b.equals(&a));
+        assert!(!a.equals(&record(&[("x", 1), ("y", 3)])));
+        // The same keys in another order are another shape and the same
+        // map; a value at another key's place is not.
+        let turned = record(&[("y", 2), ("x", 1)]);
+        assert_ne!(shape_of(&turned), shape_of(&a));
+        assert!(a.equals(&turned) && turned.equals(&a));
+        assert!(!a.equals(&record(&[("y", 1), ("x", 2)])));
+        // A map with no shape, and maps of other keys and other sizes.
+        let mut plain = IndexMap::new();
+        plain.insert("y".to_string(), Value::Float(2.0));
+        plain.insert("x".to_string(), Value::Int(1));
+        let plain = Value::map(plain);
+        assert_eq!(shape_of(&plain), NONE);
+        assert!(a.equals(&plain) && plain.equals(&a));
+        assert!(!a.equals(&record(&[("x", 1), ("z", 2)])));
+        assert!(!a.equals(&record(&[("x", 1)])));
+        assert!(!a.equals(&record(&[("x", 1), ("y", 2), ("z", 3)])));
+        // A map that holds itself, compared with its like of one shape.
+        let (p, q) = (
+            record(&[("n", 1), ("me", 0)]),
+            record(&[("n", 1), ("me", 0)]),
+        );
+        for v in [&p, &q] {
+            let Value::Map(m) = v else { unreachable!() };
+            m.borrow_mut().add_field("me", v.clone());
+        }
+        assert!(p.equals(&q));
+        // Undo the two cycles so the maps are freed.
+        for v in [&p, &q] {
+            let Value::Map(m) = v else { unreachable!() };
+            m.borrow_mut().add_field("me", Value::Null);
+        }
+    }
+
     fn placeholder_builtin(_: &mut Interp, _: &[Value], _: Span) -> Result<Value, Diagnostic> {
         Ok(Value::Null)
     }
@@ -863,6 +968,7 @@ mod writer_tests {
             let mut out = String::from("k");
             push_int(&mut out, i);
             assert_eq!(out, format!("k{i}"));
+            assert_eq!(int_text(i, &mut [0u8; 20]), i.to_string());
             assert_eq!(Value::Int(i).display(), i.to_string());
             assert_eq!(Value::Int(i).repr(), i.to_string());
         }

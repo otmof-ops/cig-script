@@ -709,7 +709,7 @@ fn sensitive_opt(a: &[Value], index: usize, name: &str, s: Span) -> Result<bool,
     };
     let mut sensitive = false;
     for (k, v) in opts.borrow().iter() {
-        match k.as_str() {
+        match &**k {
             "sensitive" => sensitive = v.truthy(),
             other => {
                 return Err(runtime(format!("{name}: unknown option `{other}`"))

@@ -1,0 +1,106 @@
+set	group	repository	folder	script	copied	environment
+compute	benchmark programs	cig-script	bench/compute	closures.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	csv.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	deltablue.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	dispatch.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	fannkuch.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	fib.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	hello.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	json-deep.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	json.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	lists.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	loop.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	mandel.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	maps.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	nbody.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	regex-ish.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	richards.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	sieve.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	spectral.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	startup-0.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	startup-1.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	startup-10.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	strbuild.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	strings.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	trees.cig	folder	
+compute	benchmark programs	cig-script	bench/compute	words.cig	folder	
+everyday	a 500-line script	cig-script	bench/engines	lines-500.cig	folder	
+everyday	examples	cig-script	examples	audit.cig	folder	
+everyday	examples	cig-script	examples	hello.cig	folder	
+everyday	examples	cig-script	examples	lab-manifest.cig	folder	
+everyday	examples	cig-script	examples	lab-measurements.cig	folder	
+everyday	examples	cig-script	examples	lab-pipeline.cig	folder	
+everyday	examples	cig-script	examples	report.cig	folder	
+everyday	examples	cig-script	examples	shell-out.cig	folder	
+everyday	examples	cig-script	examples	tasks.cig	folder	
+everyday	examples	cig-script	examples	tidy-downloads.cig	folder	
+everyday	feature scripts	cig-script	tests/scripts	01-values.cig	folder	
+everyday	feature scripts	cig-script	tests/scripts	02-control.cig	folder	
+everyday	feature scripts	cig-script	tests/scripts	03-functions.cig	folder	
+everyday	feature scripts	cig-script	tests/scripts	04-methods.cig	folder	
+everyday	feature scripts	cig-script	tests/scripts	05-modules.cig	folder	
+everyday	feature scripts	cig-script	tests/scripts	06-fs-read.cig	folder	
+everyday	feature scripts	cig-script	tests/scripts	07-chains.cig	folder	
+everyday	feature scripts	cig-script	tests/scripts	08-finally.cig	folder	
+everyday	error scripts (walker)	cig-script	tests/walker	err-caught-then-thrown.cig	script	CIG_MAX_STEPS=5000
+everyday	error scripts (walker)	cig-script	tests/walker	err-check-names.cig	script	CIG_MAX_STEPS=5000
+everyday	error scripts (walker)	cig-script	tests/walker	err-closure-late-name.cig	script	CIG_MAX_STEPS=5000
+everyday	error scripts (walker)	cig-script	tests/walker	err-name-before-chain.cig	script	CIG_MAX_STEPS=5000
+everyday	error scripts (walker)	cig-script	tests/walker	err-nested-call.cig	script	CIG_MAX_STEPS=5000
+everyday	error scripts (walker)	cig-script	tests/walker	err-steps.cig	script	CIG_MAX_STEPS=5000
+everyday	error scripts (walker)	cig-script	tests/walker	err-type-errors.cig	script	CIG_MAX_STEPS=5000
+everyday	error scripts (walker)	cig-script	tests/walker	resolve-alias.cig	script	CIG_MAX_STEPS=5000
+everyday	error scripts (walker)	cig-script	tests/walker	resolve-cells.cig	script	CIG_MAX_STEPS=5000
+everyday	error scripts (walker)	cig-script	tests/walker	resolve-mixed.cig	script	CIG_MAX_STEPS=5000
+everyday	error scripts (walker)	cig-script	tests/walker	resolve-shadow.cig	script	CIG_MAX_STEPS=5000
+everyday	error scripts (corpus)	cig-script	tests/corpus	e104-too-big.cig	script	CIG_MAX_STEPS=5000
+everyday	error scripts (corpus)	cig-script	tests/corpus	e202-unclosed.cig	script	CIG_MAX_STEPS=5000
+everyday	error scripts (corpus)	cig-script	tests/corpus	e301-typo.cig	script	CIG_MAX_STEPS=5000
+everyday	error scripts (corpus)	cig-script	tests/corpus	e303-outside-burn.cig	script	CIG_MAX_STEPS=5000
+everyday	error scripts (corpus)	cig-script	tests/corpus	e508-missing-file.cig	script	CIG_MAX_STEPS=5000
+everyday	error scripts (corpus)	cig-script	tests/corpus	e508-missing-parent.cig	script	CIG_MAX_STEPS=5000
+everyday	error scripts (corpus)	cig-script	tests/corpus	e514-ceiling.cig	script	CIG_MAX_STEPS=5000
+everyday	error scripts (corpus)	cig-script	tests/corpus	e515-loop.cig	script	CIG_MAX_STEPS=5000
+everyday	error scripts (corpus)	cig-script	tests/corpus	e520-ghost-read.cig	script	CIG_MAX_STEPS=5000
+everyday	error scripts (corpus)	cig-script	tests/corpus	e551-not-on-path.cig	script	CIG_MAX_STEPS=5000
+everyday	error scripts (corpus)	cig-script	tests/corpus	e602-chain.cig	script	CIG_MAX_STEPS=5000
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	call-depth-uncaught.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	call-depth.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	float-div-zero.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	float-inf-and-nan-cond.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	float-mod-is-skipped.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	float-nan-order-uncaught.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	float-nan-order.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	float-ops.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	fn-builtin-one-branch.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	fn-eight-params.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	fn-polymorphic-rows.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	fn-reassign-type.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	fn-returns-bool.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	fn-returns-null.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	int-comparisons-extremes.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	int-div-exact-inexact.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	int-mod-edges.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	int-overflow-caught.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	int-overflow-uncaught.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	int-plus-not-overflow.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	int-unary-neg-min.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	list-elements.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	loop-body-call.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	loop-break-continue.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	loop-for-three-ranges.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	loop-nested.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	loop-while.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	mixed-eq.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	mixed-ops.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	range-too-wide-uncaught.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	range-too-wide.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	range-value-empty.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	recursion-fib.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	recursion-mutual.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	step-budget-inside-fn.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	step-budget-nested.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	step-budget-outside-loop.cig	script	
+everyday	typed corpus, as lowered	cig-compile	tests/corpus/typed	truth-all-types.cig	script	
+everyday	cigo's helper scripts	cig-orchestrator	scripts	bench.cig	folder	
+everyday	cigo's helper scripts	cig-orchestrator	scripts	gen-rules.cig	folder	

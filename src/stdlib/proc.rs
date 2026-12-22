@@ -27,9 +27,9 @@ use super::b;
 use crate::burn::{Decision, Op};
 use crate::diagnostics::{runtime, type_error, Diagnostic};
 use crate::interp::Interp;
+use crate::shape::{Entries, Key};
 use crate::syntax::span::Span;
 use crate::value::{expect_str, opt_map, Builtin, Effect, Value};
-use indexmap::IndexMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -185,7 +185,7 @@ impl Options {
         let mut check: Option<bool> = None;
         let mut ok_given: Option<Option<Vec<i64>>> = None;
         for (k, v) in opts.borrow().iter() {
-            match (k.as_str(), v) {
+            match (&**k, v) {
                 ("cwd", Value::Str(p)) => o.cwd = Some(PathBuf::from(p.to_string())),
                 ("touches", Value::Str(g)) => o.touches = vec![g.to_string()],
                 ("touches", Value::List(l)) => {
@@ -239,7 +239,7 @@ impl Options {
                 }
                 ("env", Value::Map(m)) => {
                     for (ek, ev) in m.borrow().iter() {
-                        o.env.push((ek.clone(), ev.display()));
+                        o.env.push((ek.to_string(), ev.display()));
                     }
                 }
                 ("clean_env", v) => o.clean_env = v.truthy(),
@@ -422,21 +422,21 @@ impl Judgement {
     }
 
     /// Into a result or an error's value: `outside`, `refused`, `changed`.
-    fn insert(&self, m: &mut IndexMap<String, Value>) {
+    fn insert(&self, m: &mut Entries) {
         let outside: Vec<Value> = self
             .outside
             .iter()
             .map(|u| {
-                let mut e = IndexMap::new();
-                e.insert("path".to_string(), Value::str(&u.path));
-                e.insert("kind".to_string(), Value::str(u.kind));
-                Value::map(e)
+                let mut e = Entries::unshaped(2);
+                e.insert("path".into(), Value::str(&u.path));
+                e.insert("kind".into(), Value::str(u.kind));
+                Value::record(e)
             })
             .collect();
-        m.insert("outside".to_string(), Value::list(outside));
+        m.insert("outside".into(), Value::list(outside));
         if let Some(events) = &self.events {
             m.insert(
-                "events".to_string(),
+                "events".into(),
                 Value::list(
                     events
                         .iter()
@@ -447,17 +447,17 @@ impl Judgement {
             );
         }
         m.insert(
-            "refused".to_string(),
+            "refused".into(),
             Value::list(self.refused.iter().map(Value::str).collect()),
         );
-        let mut c = IndexMap::new();
+        let mut c = Entries::unshaped(4);
         for (k, v) in ["written", "removed", "home_written", "home_removed"]
             .iter()
             .zip(self.changed)
         {
-            c.insert(k.to_string(), Value::Int(v as i64));
+            c.insert(Key::from(*k), Value::Int(v as i64));
         }
-        m.insert("changed".to_string(), Value::map(c));
+        m.insert("changed".into(), Value::record(c));
     }
 
     /// One note when the hop wrote outside `expect`: the first few paths,
@@ -1215,7 +1215,7 @@ fn parse_box_spec(
     use crate::burn::overlay::{Apply, BoxSpec, Network};
     let mut spec = BoxSpec::default();
     for (k, v) in m.borrow().iter() {
-        match (k.as_str(), v) {
+        match (&**k, v) {
             ("network", Value::Str(n)) => {
                 spec.network = match n.to_string().as_str() {
                     "on" => Network::On,
@@ -1361,7 +1361,7 @@ fn parse_box_spec(
                 #[cfg(target_os = "linux")]
                 for (k, v) in m.borrow().iter() {
                     match v {
-                        Value::Str(prog) => spec.pass_reads.push((k.clone(), prog.to_string())),
+                        Value::Str(prog) => spec.pass_reads.push((k.to_string(), prog.to_string())),
                         other => {
                             return Err(type_error(format!(
                                 "{name}: box.pass_reads[`{k}`] is a {}; want the program's path as a string",
@@ -2550,14 +2550,14 @@ fn enforce_contract(
 }
 
 fn result_map(code: i32, out: &str, err: &str, duration_ms: i64, simulated: bool) -> Value {
-    let mut m = IndexMap::new();
-    m.insert("code".to_string(), Value::Int(code as i64));
-    m.insert("out".to_string(), Value::str(out));
-    m.insert("err".to_string(), Value::str(err));
-    m.insert("duration_ms".to_string(), Value::Int(duration_ms));
-    m.insert("timed_out".to_string(), Value::Bool(false));
-    m.insert("simulated".to_string(), Value::Bool(simulated));
-    Value::map(m)
+    let mut m = Entries::unshaped(6);
+    m.insert("code".into(), Value::Int(code as i64));
+    m.insert("out".into(), Value::str(out));
+    m.insert("err".into(), Value::str(err));
+    m.insert("duration_ms".into(), Value::Int(duration_ms));
+    m.insert("timed_out".into(), Value::Bool(false));
+    m.insert("simulated".into(), Value::Bool(simulated));
+    Value::record(m)
 }
 
 /// The end of a hop's watch: its report read (the burn protocol), the
@@ -2910,7 +2910,7 @@ fn hop_run(
                             args,
                             o,
                             wants_judgement.then(|| judge_now(l, &refused)),
-                            IndexMap::new(),
+                            Entries::unshaped(0),
                         ) {
                             i.cough_payload = Some(payload);
                             return Err(d);
@@ -2934,8 +2934,8 @@ fn hop_run(
             let err = decode(name, "stderr", &raw.err, Encoding::Lossy, s)?;
             let value = result_map(raw.code, &out, &err, raw.duration_ms, false);
             let base = match &value {
-                Value::Map(m) => IndexMap::clone(&m.borrow()),
-                _ => IndexMap::new(),
+                Value::Map(m) => m.borrow().clone(),
+                _ => Entries::unshaped(0),
             };
             if let Err(d) = enforce_contract(i, name, &hop_label(cmd, args), &raw, o, value, s) {
                 if keep_evidence {
@@ -3130,7 +3130,7 @@ fn home_globs_of(a: &[Value], name: &str, s: Span) -> Result<Vec<String>, Diagno
     };
     let mut out = Vec::new();
     for (k, v) in opts.borrow().iter() {
-        match (k.as_str(), v) {
+        match (&**k, v) {
             ("home", Value::List(l)) => {
                 for item in l.borrow().iter() {
                     match item {
@@ -3265,7 +3265,7 @@ fn apply_layer(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic
             }
         }
     }
-    let mut m = IndexMap::new();
+    let mut m = Entries::unshaped(4);
     let home_paths = |cs: &[crate::burn::overlay::Change]| -> Value {
         Value::list(
             cs.iter()
@@ -3274,11 +3274,11 @@ fn apply_layer(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic
         )
     };
     if !real {
-        m.insert("written".to_string(), Value::Int(kept.written as i64));
-        m.insert("removed".to_string(), Value::Int(kept.removed as i64));
-        m.insert("home".to_string(), home_paths(&home));
-        m.insert("simulated".to_string(), Value::Bool(true));
-        return Ok(Value::map(m));
+        m.insert("written".into(), Value::Int(kept.written as i64));
+        m.insert("removed".into(), Value::Int(kept.removed as i64));
+        m.insert("home".into(), home_paths(&home));
+        m.insert("simulated".into(), Value::Bool(true));
+        return Ok(Value::record(m));
     }
     // The home writes asked for go first (the pack's apply drops the layer,
     // its home with it): outside the pack, so placed as they are and named
@@ -3301,16 +3301,10 @@ fn apply_layer(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic
             .at(s)
             .with_hint("what was applied before the failure is in the journal; the run's rollback puts it back")
     })?;
-    m.insert(
-        "written".to_string(),
-        Value::Int(applied.created.len() as i64),
-    );
-    m.insert(
-        "removed".to_string(),
-        Value::Int(applied.deleted.len() as i64),
-    );
-    m.insert("home".to_string(), home_paths(&placed));
-    Ok(Value::map(m))
+    m.insert("written".into(), Value::Int(applied.created.len() as i64));
+    m.insert("removed".into(), Value::Int(applied.deleted.len() as i64));
+    m.insert("home".into(), home_paths(&placed));
+    Ok(Value::record(m))
 }
 
 /// `proc.discard_layer(layer)`: drop a layer this run kept, with its record
@@ -3334,7 +3328,7 @@ fn keep_as_evidence(
     args: &[String],
     o: &Options,
     judgement: Option<Judgement>,
-    mut base: IndexMap<String, Value>,
+    mut base: Entries,
 ) -> Option<Value> {
     let scratch = crate::burn::overlay::scratch_of(&l.dir);
     let kept = crate::burn::overlay::keep(
@@ -3361,10 +3355,10 @@ fn keep_as_evidence(
         );
     }
     base.insert(
-        "layer".to_string(),
+        "layer".into(),
         Value::str(format!("{}/{}", kept.run, kept.seq)),
     );
-    Some(Value::map(base))
+    Some(Value::record(base))
 }
 
 fn run(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
@@ -3454,9 +3448,9 @@ fn csv(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 /// `KEY=value` lines (an `.env` file, `env`, `git config -l`) as a map.
 fn kv(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     match sugar(i, "proc.kv", a, s)? {
-        None => Ok(Value::map(IndexMap::new())),
+        None => Ok(Value::record(Entries::new())),
         Some((_, out)) => {
-            let mut m = IndexMap::new();
+            let mut m = Entries::unshaped(0);
             for (n, line) in out.lines().enumerate() {
                 let line = line.trim();
                 if line.is_empty() || line.starts_with('#') {
@@ -3481,9 +3475,13 @@ fn kv(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
                     .strip_prefix('"')
                     .and_then(|x| x.strip_suffix('"'))
                     .unwrap_or(v);
-                m.insert(k.trim().to_string(), Value::str(v));
+                m.insert(Key::from(k.trim()), Value::str(v));
             }
-            Ok(Value::map(m))
+            if m.is_empty() {
+                // No line with a key: the new map a script's `{}` is.
+                m.clear();
+            }
+            Ok(Value::record(m))
         }
     }
 }
@@ -3532,8 +3530,7 @@ fn hop_value(raw: &Raw, out: &str, err: &str) -> Value {
     let value = result_map(raw.code, out, err, raw.duration_ms, false);
     if let Value::Map(m) = &value {
         if let Some(layer) = &raw.layer {
-            m.borrow_mut()
-                .insert("layer".to_string(), Value::str(layer));
+            m.borrow_mut().insert("layer".into(), Value::str(layer));
         }
         if let Some(j) = &raw.judged {
             j.insert(m.borrow_mut().reshape());
@@ -3851,23 +3848,23 @@ fn pipe(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         _ => unreachable!(),
     };
     m.insert(
-        "stages".to_string(),
+        "stages".into(),
         Value::list(
             stages
                 .iter()
                 .zip(codes.iter())
                 .enumerate()
                 .map(|(n, ((cmd, args), code))| {
-                    let mut sm = IndexMap::new();
-                    sm.insert("cmd".to_string(), Value::str(hop_label(cmd, args)));
-                    sm.insert("code".to_string(), Value::Int(code.unwrap_or(-1) as i64));
+                    let mut sm = Entries::unshaped(4);
+                    sm.insert("cmd".into(), Value::str(hop_label(cmd, args)));
+                    sm.insert("code".into(), Value::Int(code.unwrap_or(-1) as i64));
                     if signals[n] != 0 {
-                        sm.insert("signal".to_string(), Value::Int(signals[n] as i64));
+                        sm.insert("signal".into(), Value::Int(signals[n] as i64));
                     }
                     if closed_early(n) {
-                        sm.insert("closed_early".to_string(), Value::Bool(true));
+                        sm.insert("closed_early".into(), Value::Bool(true));
                     }
-                    Value::map(sm)
+                    Value::record(sm)
                 })
                 .collect(),
         ),

@@ -334,3 +334,76 @@ fn a_write_on_one_way_only_counts_on_that_way() {
     ]);
     assert_eq!(refused(&m), None);
 }
+
+/// A frame of 200 registers: the registers a call leaves undefined take
+/// more than one word of the rule's set. `R2 = f(R3)`, then a read of
+/// `reg`, which was written before the call.
+fn read_after_a_call_in_a_wide_frame(reg: u8) -> Module {
+    let mut m = module(vec![
+        Instr::abc(Op::LOADNULL, 2, 0, 0),
+        Instr::abc(Op::LOADNULL, 3, 0, 0),
+        Instr::abc(Op::LOADNULL, reg, 0, 0),
+        call_at_2(), // pc 3
+        Instr::abc(Op::MOV, 0, reg, 0),
+        Instr::abc(Op::RET, 0, 0, 0),
+    ]);
+    m.main.reg_count = 200;
+    m
+}
+
+#[test]
+fn every_register_past_a_calls_row_is_undefined_the_first_and_the_last_of_each_word() {
+    // The row is `R2` alone. Past it: `R3`, the first; `R66` and `R67`,
+    // either side of the first word's end; `R130` and `R131`, of the
+    // second's; `R199`, the frame's last.
+    for reg in [3u8, 4, 66, 67, 130, 131, 198, 199] {
+        let m = read_after_a_call_in_a_wide_frame(reg);
+        assert_eq!(refused(&m), Some((4, u32::from(reg), 3)), "R{reg}");
+    }
+    // The call's result is written by the call.
+    assert_eq!(refused(&read_after_a_call_in_a_wide_frame(2)), None);
+    // A register below the callee's was never the callee's frame.
+    assert_eq!(refused(&read_after_a_call_in_a_wide_frame(1)), None);
+}
+
+#[test]
+fn a_read_before_any_call_is_not_one_after_it() {
+    // Nothing is undefined until a call has run: the reads before it are
+    // not asked for, and the one after it still is.
+    let mut m = module(vec![
+        Instr::abc(Op::LOADNULL, 5, 0, 0),
+        Instr::abc(Op::MOV, 0, 5, 0), // pc 1: before the call
+        Instr::abc(Op::LOADNULL, 2, 0, 0),
+        Instr::abc(Op::LOADNULL, 3, 0, 0),
+        call_at_2(),                  // pc 4
+        Instr::abc(Op::MOV, 0, 5, 0), // pc 5: after it
+        Instr::abc(Op::RET, 0, 0, 0),
+    ]);
+    assert_eq!(refused(&m), Some((5, 5, 4)));
+    m.main.instrs[5] = Instr::abc(Op::MOV, 0, 2, 0);
+    assert_eq!(refused(&m), None);
+}
+
+#[test]
+fn a_register_a_high_call_left_is_undefined_whatever_the_low_ones_are() {
+    // Two calls: one low in the frame, so the rule's set begins at `R3`,
+    // and one at `R150`, which leaves only `R151` and up undefined. Where
+    // the read of `R160` stands, every register below `R151` is defined.
+    let mut m = module(vec![
+        Instr::abc(Op::LOADNULL, 150, 0, 0),
+        Instr::abc(Op::LOADNULL, 151, 0, 0),
+        Instr::abc(Op::LOADNULL, 160, 0, 0),
+        Instr::abc(Op::CALL, 150, 1, 0), // pc 3
+        Instr::abc(Op::MOV, 0, 160, 0),  // pc 4
+        Instr::abc(Op::LOADNULL, 2, 0, 0),
+        Instr::abc(Op::LOADNULL, 3, 0, 0),
+        call_at_2(),
+        Instr::abc(Op::RET, 0, 0, 0),
+    ]);
+    m.main.reg_count = 200;
+    assert_eq!(refused(&m), Some((4, 160, 3)));
+    // A register below the high call's is still what it was.
+    m.main.instrs[2] = Instr::abc(Op::LOADNULL, 100, 0, 0);
+    m.main.instrs[4] = Instr::abc(Op::MOV, 0, 100, 0);
+    assert_eq!(refused(&m), None);
+}

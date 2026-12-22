@@ -58,10 +58,37 @@ never takes. Each pass is its own module, with a golden folder under
 `tests/lower/cir/` and a deliberately broken twin that the verifier must
 catch.
 
+The verifier runs over the whole module once, before the first pass.
+A pass does not hold the module: it is handed an `Edit`
+(`src/lower/cir/edit.rs`), which lends all of the module to read, a
+function's body to write through `body_mut`, and everything else (the
+variables, the counters, the list of functions, a function's number,
+kind, captures and flag) through `module_mut`. Each of the two calls
+notes what it lent, and there is no other way to write, so a pass
+cannot change something without its being known; a pass reads first
+and asks for a body once it has something to write there. After a pass
+the rules are held over what it was lent:
+
+- nothing, where it asked for nothing: the module is the one that
+  verified;
+- the functions whose bodies it asked for: each is walked again (V1 to
+  V11) and compared with its own trace (T1 to T4), which is taken when
+  the body is first lent, before the pass writes to it;
+- the whole module, where it asked for more than bodies.
+
+A rule that reads past one function is held by what the check before
+kept of the others: the instruction numbers and the regions in use,
+which functions require a burn, how many places make each function,
+how many `pack`s there are, and which functions a compensation makes.
+Where a changed function gives something else to one of those than it
+did, the whole module is verified again. An error is always the whole
+check's: every rule that is broken, in the order the verifier names
+them, whichever functions the pass was lent.
+
 `--passes-diff` adds a unified diff of what each pass changed, or a
 line that says it did not; `--remarks` says the same thing in
-prose. Neither changes what a program does: the verifier re-reads
-the IR after each pass. A stage `b` program's bytecode is lowered at
+prose. Neither changes what a program does: the verifier holds its
+rules after each pass, as above. A stage `b` program's bytecode is lowered at
 `-O`'s level (`--passes` shapes `--emit` and `--remarks` only), and the
 program records the level, so `verify --script` lowers it again the
 same way; a stage `a` program runs the script, whatever the level.

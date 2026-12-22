@@ -9,6 +9,7 @@ use crate::interp::Interp;
 use crate::syntax::span::Span;
 use crate::value::{expect_int, expect_map, Builtin, Effect, Value};
 use std::io::Read;
+use std::rc::Rc;
 
 pub static GLOBALS: &[Builtin] = &[
     b("len", Effect::Pure, 1, Some(1), len),
@@ -150,7 +151,11 @@ fn range(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic
 
 fn keys(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let m = expect_map(args, 0, "keys", span)?;
-    let v = m.borrow().keys().map(Value::str).collect();
+    let v = m
+        .borrow()
+        .keys()
+        .map(|k| Value::Str(Rc::clone(k)))
+        .collect();
     Ok(Value::list(v))
 }
 
@@ -165,7 +170,7 @@ fn entries(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnost
     let v = m
         .borrow()
         .iter()
-        .map(|(k, v)| Value::list(vec![Value::str(k), v.clone()]))
+        .map(|(k, v)| Value::list(vec![Value::Str(Rc::clone(k)), v.clone()]))
         .collect();
     Ok(Value::list(v))
 }

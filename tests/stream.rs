@@ -776,14 +776,18 @@ fn pin_and_cherry_warm_refuse_a_stream() {
 
 // ----- what is kept ---------------------------------------------------------------
 
-/// Under `--engine auto` a file's first run leaves a first-sighting mark
-/// and its second has a child keep its module. A stream leaves no mark and
-/// starts no child, however often it runs: no later run could be told to
-/// read it. `cig __lower` of a stream keeps nothing either.
+/// Under `--engine auto` a short script's first run keeps its module; a
+/// long one's leaves a first-sighting mark, and its second has a child keep
+/// the module. A stream leaves neither and starts no child, however often it
+/// runs: no later run could be told to read it. A short one is lowered by
+/// each run for itself. `cig __lower` of a stream keeps nothing either.
 #[test]
 fn a_stream_leaves_no_mark_and_starts_no_lowering() {
-    let script = "exhale \"again\"\n";
-    for by in streams() {
+    let short = "exhale \"again\"\n".to_string();
+    // Longer than what a first run lowers for itself.
+    let long = format!("{short}# {}\n", "x".repeat(4096));
+    for (by, script) in streams().flat_map(|by| [(by, &short), (by, &long)]) {
+        let engine = if script.len() <= 4096 { "vm" } else { "tree" };
         let sb = Sandbox::new();
         sb.write("s.cig", script);
         for run in 1..=3 {
@@ -797,7 +801,7 @@ fn a_stream_leaves_no_mark_and_starts_no_lowering() {
             );
             assert_eq!(
                 sb.runs()[0]["engine"]["engine"],
-                "tree",
+                engine,
                 "{by:?}, run {run}"
             );
         }
@@ -807,7 +811,7 @@ fn a_stream_leaves_no_mark_and_starts_no_lowering() {
     }
     // The file, for what the stream is held against: a mark, then a module.
     let sb = Sandbox::new();
-    sb.write("s.cig", script);
+    sb.write("s.cig", &long);
     let wait = [("CIG_AUTO_LOWER", "wait")];
     sb.cig_env(By::File, &["run"], "s.cig", &[], &wait);
     let marks = sb.kept_beside_the_modules();

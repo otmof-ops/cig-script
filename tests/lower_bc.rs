@@ -3802,3 +3802,226 @@ fn a_function_past_the_tables_reach_falls_back_to_windows() {
         assert_eq!(got_steps, want_steps);
     });
 }
+
+// ----- the writer's tables: one for the module, lists for a function -------------
+
+/// The writer asks what an instruction is by its id, in one table for the
+/// whole module. A function is answered only about its own instructions:
+/// a value whose definition names an instruction of another function is
+/// not that instruction's constant, as it was not when each function had
+/// a table of its own.
+#[test]
+fn a_function_is_answered_only_about_its_own_instructions() {
+    let src = "roll k = 7\npull f(a, b) {\n  snuff a + b\n}\nexhale f(1, 2)\nexhale k\n";
+    let mut m = cigscript::lower::cir::lower_source(src, "t.cig").expect("lowers");
+    let seven = m.funcs[0]
+        .body
+        .instrs
+        .iter()
+        .find(|i| matches!(i.kind, Kind::Const(Const::Int(7))))
+        .map(|i| i.id)
+        .expect("the top level's 7");
+    let pull = m
+        .funcs
+        .iter_mut()
+        .find(|f| f.kind == cigscript::lower::cir::ir::FuncKind::Pull)
+        .expect("the pull");
+    let b = pull
+        .body
+        .instrs
+        .iter()
+        .find_map(|i| match i.kind {
+            Kind::Binary(BinOp::Add, _, b) => Some(b),
+            _ => None,
+        })
+        .expect("a + b");
+    // `b`, a read of the parameter, is said to be made by the top level's
+    // constant: an id the pull does not hold.
+    pull.vals[b.0 as usize].def = seven;
+    let module = bc::lower(&m).expect("lowers to bytecode");
+    let dis = bc::disassemble(&module);
+    let (got, _) = vm(&module, 0);
+    assert_eq!(got.printed, "3\n7\n", "{dis}");
+    assert!(
+        !dis.contains("addk"),
+        "`b` is no constant of the pull:\n{dis}"
+    );
+}
+
+/// An id is one instruction's. A module that gives one to two, in two
+/// functions or in one, is refused by the writer itself, whoever hands it
+/// over: written, it would have one of the two answered for the other.
+#[test]
+fn a_module_that_gives_one_id_to_two_instructions_is_refused() {
+    let src = "pull f(a, b) {\n  snuff a + b\n}\nexhale f(1, 2)\nexhale 3\n";
+    for (func, at) in [(1, 0), (0, 1)] {
+        let mut m = cigscript::lower::cir::lower_source(src, "t.cig").expect("lowers");
+        bc::lower(&m).expect("as it was lowered");
+        m.funcs[func].body.instrs[at].id = m.funcs[0].body.instrs[0].id;
+        let refused = match bc::lower(&m) {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("function {func} was written with an id of the top level's"),
+        };
+        assert!(refused.contains("stands in two places"), "{refused}");
+    }
+}
+
+/// A comparison is its branch's jump only when the branch is its one
+/// reader. One that something reads again after the branch is made in a
+/// register, and both read it there.
+#[test]
+fn a_comparison_read_again_after_its_branch_is_made_in_a_register() {
+    for (op, want) in [("<", "y\ntrue\n"), (">", "false\n"), ("==", "false\n")] {
+        let src = format!("roll a = 1\nroll b = 2\nif a {op} b {{\n  exhale \"y\"\n}}\nexhale a\n");
+        let mut m = cigscript::lower::cir::lower_source(&src, "t.cig").expect("lowers");
+        let main = &mut m.funcs[0];
+        let (at, compared) = main
+            .body
+            .instrs
+            .iter()
+            .enumerate()
+            .find_map(|(n, i)| match i.kind {
+                Kind::Binary(BinOp::Lt | BinOp::Gt | BinOp::Eq, ..) => Some((n, i.result?)),
+                _ => None,
+            })
+            .expect("the comparison");
+        assert!(
+            matches!(main.body.instrs[at + 1].kind, Kind::If { cond, .. } if cond == compared),
+            "the branch stands right after its comparison"
+        );
+        // The last `exhale` reads the comparison too: a second reader.
+        let last = main
+            .body
+            .instrs
+            .iter_mut()
+            .rev()
+            .find_map(|i| match &mut i.kind {
+                Kind::Exhale(vs) => Some(vs),
+                _ => None,
+            })
+            .expect("the last exhale");
+        last[0] = compared;
+        let module = bc::lower(&m).expect("lowers to bytecode");
+        let (got, _) = vm(&module, 0);
+        assert_eq!(got.printed, want, "{src}\n{}", bc::disassemble(&module));
+    }
+}
+
+/// What the writer decides for a value lies in lists by the value's
+/// number, and every function numbers its values from zero. A function
+/// lowered after another starts with nothing decided: the first one's
+/// fused comparison, its constants never loaded, its slot reads with no
+/// copy and its hoisted constants are not the second one's, whose values
+/// with the same numbers are plain ones.
+#[test]
+fn a_functions_lists_start_empty() {
+    // Each pull's values 0.. are the kinds the pull before it decided
+    // something else for.
+    let src = "\
+pull first(a, b) {
+  roll n = 0
+  for i in 0..3 {
+    if a < b {
+      n = n + 1000
+    }
+  }
+  snuff n
+}
+pull second(a, b) {
+  roll t = a + b
+  roll u = t * b
+  roll s = [t, u, a]
+  snuff s
+}
+pull third(a, b) {
+  roll n = 0
+  for i in 0..2 {
+    if a < b {
+      n = n + 1000
+    }
+  }
+  snuff n + a
+}
+exhale first(1, 2)
+exhale second(3, 4)
+exhale third(5, 6)
+exhale second(1, 1)
+";
+    for level in [0, 1] {
+        let module = compile(src, level);
+        let (got, _) = vm(&module, 0);
+        let (want, _) = tree_walker(src, 0);
+        assert_eq!(
+            got.printed,
+            want.printed,
+            "-O{level}\n{}",
+            bc::disassemble(&module)
+        );
+        assert!(
+            got.printed.starts_with("3000\n") && got.printed.contains("\n2005\n"),
+            "{}",
+            got.printed
+        );
+    }
+    // A function lowered alone is the function lowered after others: the
+    // same code, whatever was decided before it.
+    let alone = "pull second(a, b) {\n  roll t = a + b\n  roll u = t * b\n  roll s = [t, u, a]\n  snuff s\n}\nexhale second(3, 4)\n";
+    let code = |m: &Module, name: &str| {
+        let f = m
+            .main
+            .children
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap_or_else(|| panic!("no `{name}`"));
+        (f.instrs.clone(), f.constants.clone(), f.reg_count)
+    };
+    for level in [0, 1] {
+        assert_eq!(
+            code(&compile(src, level), "second"),
+            code(&compile(alone, level), "second"),
+            "-O{level}"
+        );
+    }
+}
+
+/// A value's register is free again after the position it is last read
+/// at, not a position sooner and not one later: the frame of a chain of
+/// sums is as small as the values live at once, and each sum is right.
+#[test]
+fn a_register_is_free_right_after_its_values_last_read() {
+    // Each line's values are dead at its end: every line fits the same
+    // registers.
+    let mut src = String::from("pull f(a, b, c) {\n");
+    for _ in 0..40 {
+        src.push_str("  exhale (a + b) * (b + c) - (a + c)\n");
+    }
+    src.push_str("  snuff (a * b) + (b * c)\n}\nexhale f(2, 3, 4)\n");
+    let module = compile(&src, 0);
+    let f = &module.main.children[0];
+    let one = {
+        let short = "pull f(a, b, c) {\n  exhale (a + b) * (b + c) - (a + c)\n  snuff (a * b) + (b * c)\n}\nexhale f(2, 3, 4)\n";
+        compile(short, 0).main.children[0].reg_count
+    };
+    assert_eq!(
+        f.reg_count,
+        one,
+        "forty lines need the registers of one:\n{}",
+        bc::disassemble(&module)
+    );
+    let (got, _) = vm(&module, 0);
+    assert_eq!(got.printed, format!("{}18\n", "29\n".repeat(40)));
+    // A value read once more, later, is still in its register then.
+    let src = "pull g(a, b) {\n  roll s = a + b\n  roll t = [s, a * b, s - b, b - a]\n  roll u = t.len() + s\n  snuff [u, s, t]\n}\nexhale g(5, 7)\n";
+    for level in [0, 1] {
+        let module = compile(src, level);
+        let (got, _) = vm(&module, 0);
+        let (want, _) = tree_walker(src, 0);
+        assert_eq!(
+            got.printed,
+            want.printed,
+            "-O{level}\n{}",
+            bc::disassemble(&module)
+        );
+        assert!(got.printed.starts_with("[16, 12, "), "{}", got.printed);
+    }
+}

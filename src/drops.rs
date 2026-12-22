@@ -307,6 +307,17 @@ mod tests {
         })
     }
 
+    /// `levels` maps whose entries are in a table and not in a row
+    /// (made with room for more than a row holds), each the one value
+    /// of the next.
+    fn tables(levels: usize) -> Value {
+        (0..levels).fold(Value::Null, |v, _| {
+            let mut m = crate::shape::Entries::with_capacity(crate::shape::RECORD + 1);
+            m.insert("a".into(), v);
+            Value::record(m)
+        })
+    }
+
     /// `turns` times a list in a map in a list.
     fn mixed(turns: usize) -> Value {
         (0..turns).fold(Value::Null, |v, _| {
@@ -408,6 +419,34 @@ mod tests {
         on_a_small_stack(|| {
             drop(maps(DEEP));
             assert!(handed() > 0);
+            at_rest();
+        });
+    }
+
+    #[test]
+    fn a_deep_map_whose_entries_are_in_a_table_is_dropped_on_a_small_stack() {
+        on_a_small_stack(|| {
+            // A table is a kilobyte a level: fewer levels than the rows
+            // above, and still ten times what the stack holds frames for.
+            let kept = Value::str("the innermost");
+            let Value::Str(s) = &kept else { unreachable!() };
+            let mut inner = crate::shape::Entries::with_capacity(crate::shape::RECORD + 1);
+            inner.insert("kept".into(), kept.clone());
+            let deep = (0..DEEP / 8).fold(Value::record(inner), |v, _| {
+                let Value::Map(m) = tables(1) else {
+                    unreachable!()
+                };
+                m.borrow_mut().insert("a".into(), v);
+                Value::Map(m)
+            });
+            assert_eq!(Rc::strong_count(s), 2);
+            drop(deep);
+            assert_eq!(Rc::strong_count(s), 1, "every level was dropped");
+            assert!(handed() > 0);
+            assert_eq!(looked(), 1, "one loop, by the outermost drop");
+            at_rest();
+            drop(tables(DEPTH as usize));
+            assert_eq!(looked(), 1, "a table that is not deep hands nothing over");
             at_rest();
         });
     }

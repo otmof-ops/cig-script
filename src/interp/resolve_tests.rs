@@ -424,3 +424,157 @@ fn lazily_resolved_shapes_run_as_checked_and_as_unresolved() {
         );
     }
 }
+
+/// [`allocs_for`] on the VM: the script lowered and opened first, and
+/// only the run counted.
+fn vm_allocs_for(src: &str) -> u64 {
+    let program = crate::syntax::parse(src).expect("parses");
+    assert!(crate::check::check(&program, &[]).ok());
+    let bytes = match crate::lower::module_bytes(&program, "t.cig") {
+        Ok(bytes) => bytes,
+        Err(_) => panic!("{src}: does not lower"),
+    };
+    let opened = crate::vm::open(bytes).expect("opens");
+    let mut interp = Interp::new(Kernel::ephemeral(Mode::Run));
+    interp.out = Box::new(Sink::default());
+    interp.set_max_steps(0);
+    let before = counting::ALLOCS.with(|c| c.get());
+    crate::vm::run(&mut interp, &opened).expect("runs");
+    counting::ALLOCS.with(|c| c.get()) - before
+}
+
+/// How many blocks one turn of a loop with `body` takes, on the
+/// tree-walker and on the VM: the difference between 2,100 turns and
+/// 100, so what the first turns set up (a shape, a site's cell, the
+/// loop's own scope) is not in it.
+fn blocks_a_turn(setup: &str, body: &str) -> [f64; 2] {
+    let script = |n: u32| format!("{setup}\nroll t = null\nfor i in 0..{n} {{\n{body}\n}}\n");
+    let a_turn = |count: fn(&str) -> u64| {
+        (count(&script(2100)) as f64 - count(&script(100)) as f64) / 2000.0
+    };
+    [a_turn(allocs_for), a_turn(vm_allocs_for)]
+}
+
+/// cig-script#243: a record is two blocks, the map and its row of
+/// entries, and a key is the string the script holds, never a copy. Held
+/// by counts of allocations, each the same on both engines.
+#[test]
+fn a_record_is_two_blocks_and_no_key_is_copied() {
+    let setup = "roll a = \"ab\"\nroll b = \"cd\"\nroll c = \"ef\"\nroll d = \"gh\"\nroll kq = \"q\"\nroll kr = \"r\"\nroll k7 = \"k7\"\nroll m3 = {p: 1, q: 2, r: 3}\nroll m8 = {p: 1, q: 2, r: 3, s: 4, u: 5, v: 6, w: 7, x: 8}\nroll big = {}\nfor n in 0..40 {\n  big[\"k${n}\"] = n\n}";
+    // To the nearest block: a run's own lists grow a few times in two
+    // thousand turns, which is a hundredth of a block a turn.
+    let both = |body: &str, want: f64| {
+        let got = blocks_a_turn(setup, body);
+        let near = got.iter().all(|g| (want..want + 0.03).contains(g));
+        assert!(near, "{body:?}: {got:?} blocks a turn, not {want}");
+    };
+    // A literal: the map and a row of its size. It took six: the map,
+    // its entries, its table, a regrown table, and a `String` a key.
+    both("  t = {k: i, w: 2}", 2.0);
+    both("  t = {k: i, w: 2, x: i, y: i, z: i}", 2.0);
+    // An empty map takes its row with its first key; three keys more,
+    // each a string the script holds, take nothing.
+    both("  t = {}", 1.0);
+    both("  t = {}\n  t[a] = i", 2.0);
+    both(
+        "  t = {}\n  t[a] = i\n  t[b] = i\n  t[c] = i\n  t[d] = i",
+        2.0,
+    );
+    // A key that is an int is made once, from no `String`: the map, its
+    // row, the key. On the tree-walker; the VM's general path, which
+    // puts a computed key of a literal, takes blocks of its own.
+    let [tree, _] = blocks_a_turn(setup, "  t = {[i]: 1}");
+    assert!((3.0..3.03).contains(&tree), "{tree} blocks for an int key");
+    // Fields by name: the keys are the shape's.
+    both("  t = {}\n  t.x = i\n  t.y = i\n  t.z = i", 2.0);
+    // `set` keeps the string it is given.
+    both("  t = {}\n  t.set(a, i)\n  t.set(b, i)", 2.0);
+    // A key put where it already is, by each way: nothing.
+    both(
+        "  m3[a] = i\n  m3.p = i\n  m3.set(kq, i)\n  m3[kr] = i",
+        0.0,
+    );
+    both("  big[k7] = i\n  big.k9 = i", 0.0);
+    // A copy and a merge share the keys: the map and its row, whatever
+    // the keys are; a table past a row is the map, the table's box, its
+    // entries and its slots.
+    both("  t = m3.copy()", 2.0);
+    both("  t = m8.copy()", 2.0);
+    both("  t = m3.merge(m3)", 2.0);
+    both("  t = big.copy()", 4.0);
+    // Keys read out are the map's own strings: a list of three and a
+    // list of eight are each the list and its items.
+    both("  t = m3.keys()", 2.0);
+    both("  t = m8.keys()", 2.0);
+    both("  t = big.keys()", 2.0);
+    // The builtin and a walk of the keys take the same for three keys
+    // as for eight, whatever the call around them takes.
+    for body in ["  t = keys(MAP)", "  for k in MAP {\n    t = k\n  }"] {
+        let three = blocks_a_turn(setup, &body.replace("MAP", "m3"));
+        let eight = blocks_a_turn(setup, &body.replace("MAP", "m8"));
+        let same = three.iter().zip(&eight).all(|(a, b)| (a - b).abs() < 0.03);
+        assert!(same, "{body:?} copies a key: {three:?} {eight:?}");
+    }
+}
+
+/// cig-script#243: `json.parse` and `csv.read` make a repeated key once.
+/// Every object of an array after the first, and every row after the
+/// header, is the map and its row, and the values that are strings.
+#[test]
+fn rows_read_from_data_share_their_keys() {
+    let blocks = |work: &dyn Fn()| {
+        let before = counting::ALLOCS.with(|c| c.get());
+        work();
+        counting::ALLOCS.with(|c| c.get()) - before
+    };
+    let json = |n: usize| {
+        let rows: Vec<String> = (0..n)
+            .map(|i| format!("{{\"id\": {i}, \"ok\": true, \"at\": {{\"x\": {i}, \"y\": 2}}}}"))
+            .collect();
+        format!("[{}]", rows.join(","))
+    };
+    let (small, large) = (json(100), json(2100));
+    let read = |text: &str| blocks(&|| drop(crate::stdlib::json::read(text).expect("json")));
+    // An object and the object inside it: two maps, two rows.
+    let an_object = (read(&large) as f64 - read(&small) as f64) / 2000.0;
+    assert!(
+        (4.0..4.02).contains(&an_object),
+        "{an_object} blocks an object of an array"
+    );
+    // The keys are the first object's own strings.
+    let Ok(crate::value::Value::List(list)) = crate::stdlib::json::read(&small) else {
+        panic!("a list");
+    };
+    let list = list.borrow();
+    let keys_of = |v: &crate::value::Value| match v {
+        crate::value::Value::Map(m) => m.borrow().keys().cloned().collect::<Vec<_>>(),
+        _ => panic!("a map"),
+    };
+    let first = keys_of(&list[0]);
+    assert_eq!(
+        first.iter().map(|k| &**k).collect::<Vec<_>>(),
+        ["id", "ok", "at"]
+    );
+    for row in list.iter() {
+        for (a, b) in keys_of(row).iter().zip(&first) {
+            assert!(Rc::ptr_eq(a, b), "a key of a later object is a copy");
+        }
+    }
+    // Rows of a table: the map, its row and one string a field.
+    let csv = |n: usize| -> Vec<Vec<String>> {
+        let mut rows = vec![vec!["series".to_string(), "value".to_string()]];
+        rows.extend((0..n).map(|i| vec![format!("s{i}"), format!("{i}.5")]));
+        rows
+    };
+    let rows_read = |n: usize| {
+        let rows = std::cell::Cell::new(Some(csv(n)));
+        blocks(&|| {
+            let rows = rows.take().expect("read once");
+            drop(crate::stdlib::csv::rows_to_value(rows, true));
+        })
+    };
+    let a_row = (rows_read(2100) as f64 - rows_read(100) as f64) / 2000.0;
+    // Giving back each row's two `String`s and its `Vec` allocates
+    // nothing; the list of rows is sized once.
+    assert_eq!(a_row, 4.0, "blocks a row of a table");
+}
