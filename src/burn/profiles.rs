@@ -82,14 +82,20 @@
 //! the function is not settled over the file's narrower record, and a
 //! later run finds it again.
 //!
-//! **The judging.** A profile's header names what a compiler was last
-//! shown of it, as the hash of those bytes (`Profile::judged`). A
-//! [`keep`] never sets it and never clears it: what a run found changes
-//! what would be handed over, and the hash in the header then no longer
-//! is that one's, which is how a change since the judging is known.
-//! [`judge`] sets it, and only where the file, read again, still hands
-//! over that hash: a judging of bytes another writer has since replaced
-//! is not written over what replaced them.
+//! **The judging.** A profile's header holds one word of whoever last
+//! decided what to compile from it (`Profile::judged`): the BLAKE3 over
+//! a fixed prefix, the hash of the bytes a compiler was handed of the
+//! profile, the path of that compiler's file, and the file's mark
+//! ([`judging`]; decision 0009). So a judging is of a profile and a
+//! compiler, both: a profile that changed, a compiler at another path
+//! and another file at the same path each read as not judged
+//! ([`judged_by`]), and one `stat` of the compiler's file is all a run
+//! needs to tell. A [`keep`] never sets the word and never clears it:
+//! what a run found changes what would be handed over, and the word in
+//! the header then no longer is that one's, which is how a change since
+//! the judging is known. [`judge`] sets it, and only where the file,
+//! read again, still hands over that hash: a judging of bytes another
+//! writer has since replaced is not written over what replaced them.
 //!
 //! **Marks are one compiler's.** A profile's marks say what the native
 //! code of one compiler did (`Profile::maker`). Before it merges, the
@@ -129,6 +135,8 @@ const MOST_PROFILE: usize = MAX_FILE as usize - MAC_LEN;
 const MOST_RECORD: usize = MOST_PROFILE / 2;
 /// What a profile's name is hashed under, before the module's hash.
 const NAME_PREFIX: &[u8] = b"cig kept profile 1\0";
+/// What a judging's word is hashed under, before the handed hash.
+const JUDGED_PREFIX: &[u8] = b"cig profile judged 1\0";
 /// A temporary file older than this is what a write that never finished
 /// left behind: a live one is seconds old.
 const LEFTOVER_AFTER: Duration = Duration::from_secs(3600);
@@ -431,14 +439,118 @@ fn same_marks(had: &Function, has: &Function) -> bool {
 /// `kept` (`None` where there was none): what [`keep`] would make of the
 /// two, the bound and the settling included, is not what `kept` is. What a
 /// run asks before it writes.
+///
+/// Where the run read a kept profile and what it found changes nothing of
+/// it but which functions are settled, that is noted for the end of the
+/// run ([`agreed`]): the profile as it stands once the run has kept what
+/// it found.
 pub(crate) fn would_change(kept: Option<&Profile>, found: &Profile) -> bool {
     let after = after(kept, found);
-    match (kept, after) {
-        (Some(kept), Some(after)) => after != *kept,
+    let (changes, stands) = match (kept, after) {
+        (Some(kept), Some(mut after)) => {
+            let changes = after != *kept;
+            (changes, agrees(kept, &mut after).then_some(after))
+        }
         // Nothing was kept, or what was is of another measure and gives
         // its place to a run that found a function.
-        _ => !found.functions.is_empty(),
+        _ => (!found.functions.is_empty(), None),
+    };
+    // The last answer stands: a run that asks more than once is told
+    // what its latest findings come to.
+    note(stands);
+    changes
+}
+
+thread_local! {
+    /// What [`would_change`] last found a run to agree with, on this
+    /// thread: taken once, by [`agreed`]. Null where there is no note.
+    ///
+    /// It is a pointer to a boxed profile and not the profile, so that
+    /// the thread holds nothing it would have to drop: a thread-local
+    /// with a destructor is registered when it is first used, which was
+    /// counted at about 1,700 instructions in every run that came this
+    /// far, a script with one sample and no warm function among them. A
+    /// pointer is read with one load. A note nobody takes is not freed:
+    /// one profile at the most, in a process that is ending.
+    static AGREED: std::cell::Cell<*mut Profile> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+}
+
+/// Leave `stands` as this thread's note, in the place of the one before
+/// it, which is freed.
+fn note(stands: Option<Profile>) {
+    let new = stands.map_or(std::ptr::null_mut(), |stands| {
+        Box::into_raw(Box::new(stands))
+    });
+    // A thread that is ending has no cell: the note is then nobody's.
+    let old = AGREED.try_with(|agreed| agreed.replace(new)).unwrap_or(new);
+    if !old.is_null() {
+        // SAFETY: a pointer that is not null came from `Box::into_raw`
+        // in this function, on this thread, and is out of the cell now
+        // (or never went in), so this is its one owner.
+        drop(unsafe { Box::from_raw(old) });
     }
+}
+
+/// The fewest samples in one run that make a function worth asking a
+/// compiler about, as the bucket a profile keeps them in: 16 samples,
+/// which are 2^18 steps.
+pub(crate) const ASK_BUCKET: u8 = 4;
+
+/// `after`, the kept profile with a run's findings merged in, holds a
+/// function that was sampled [`ASK_BUCKET`]'s count or more in one run,
+/// and is `kept` but for which functions are settled: the run found no
+/// site, no wider set, no higher bucket and no mark that the file did
+/// not hold.
+///
+/// The cheaper question first: a script with a warm function that never
+/// ran so long (most of them) is told no after one look at each of its
+/// functions' buckets, and nothing is compared or copied for it. The
+/// comparison itself copies nothing either: `after` is given the file's
+/// word for which functions are settled, compared whole, and given its
+/// own word back.
+fn agrees(kept: &Profile, after: &mut Profile) -> bool {
+    let hot = Bucket::Samples(ASK_BUCKET);
+    if !after.functions.iter().any(|f| f.bucket >= hot) {
+        return false;
+    }
+    if after.functions.len() != kept.functions.len() {
+        return false;
+    }
+    let own: Vec<bool> = after.functions.iter().map(|f| f.settled).collect();
+    for (function, was) in after.functions.iter_mut().zip(&kept.functions) {
+        function.settled = was.settled;
+    }
+    let same = *after == *kept;
+    for (function, settled) in after.functions.iter_mut().zip(own) {
+        function.settled = settled;
+    }
+    same
+}
+
+/// The kept profile as it stands after this thread's run, where the run
+/// agreed with it and a function of it is hot: the run was sampled, a
+/// function turned warm in it, it read a kept profile, a function of
+/// that profile was sampled 16 times or more in one run
+/// ([`ASK_BUCKET`]), and what the run found changes nothing of the
+/// profile but which functions are settled ([`would_change`] noted it,
+/// when the run asked whether it had anything to keep). `None` for
+/// every other run,
+/// and at a second call: the note is taken, not read.
+///
+/// This is the first thing a run asks before it starts a compiler nobody
+/// asked for (decision 0009). The answer is of the profile the run read
+/// and what it found; the process that is started reads the file again.
+#[inline]
+pub(crate) fn agreed() -> Option<Profile> {
+    let noted = AGREED
+        .try_with(|agreed| agreed.replace(std::ptr::null_mut()))
+        .unwrap_or(std::ptr::null_mut());
+    if noted.is_null() {
+        return None;
+    }
+    // SAFETY: a pointer that is not null came from `Box::into_raw` in
+    // [`note`], on this thread, and the cell holds null in its place.
+    Some(*unsafe { Box::from_raw(noted) })
 }
 
 /// What the kept profile is with `found` merged into it, held to the
@@ -564,9 +676,9 @@ fn trim(function: &mut Function) {
 /// What [`judge`] came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Judged {
-    /// The file now names the hash as what was last judged.
+    /// The file now holds the word of this judging.
     Written,
-    /// It named it already: nothing was written.
+    /// It held it already: nothing was written.
     Same,
     /// Nothing was written: the kept profile no longer hands over the
     /// bytes of that hash, or there is none. What was judged is not what
@@ -574,45 +686,110 @@ pub enum Judged {
     Changed,
 }
 
-/// Record that the kept profile of `module` was judged as it is: `hash`
-/// is the hash of what a compiler was handed of it ([`handed`], for the
-/// compiler this cig trusts), which whoever decided what to compile
-/// looked at. The file is read again, and `judged` is written into its
-/// header only where what it hands over now still has that hash. Where
-/// another writer changed the profile since the look, nothing is
-/// written and the answer is [`Judged::Changed`]: the hash in the header
-/// stays whatever it was, and is not the hash of what is kept, so the
-/// profile reads as not judged.
+/// The word a judging leaves in a kept profile's header:
+/// `blake3("cig profile judged 1\0" ‖ handed ‖ path ‖ mark)`, with
+/// `handed` the hash of the bytes the compiler was handed of the profile
+/// ([`Handed::hash`]), `path` the bytes of the path of the compiler's
+/// file, and `mark` that file's mark in its 32 bytes (its length, its
+/// modified time and its changed time, as the native key's file has
+/// them). The hash and the mark have a length of their own, so the path
+/// between them needs none.
+///
+/// This is the one place the word is computed: [`judge`] writes what
+/// this gives and [`judged_by`] compares with it, so the two cannot
+/// differ. `None` for a path that has no bytes to hash (one that is not
+/// text, on a system whose paths are not bytes).
+pub fn judging(handed: &[u8; 32], compiler: &Path, mark: &nativecache::Mark) -> Option<[u8; 32]> {
+    let mut said = blake3::Hasher::new();
+    said.update(JUDGED_PREFIX);
+    said.update(handed);
+    said.update(nativecache::compiler_path_bytes(compiler)?);
+    said.update(&mark.said());
+    Some(*said.finalize().as_bytes())
+}
+
+/// `kept` is judged as it stands by the compiler whose file lies at
+/// `compiler` with the mark `mark`: its header holds the word of exactly
+/// that judging ([`judging`]). `maker` is that compiler's maker where it
+/// is the one this cig trusts as it was accepted
+/// ([`nativecache::maker_at`]), and `None` for any other: what a compiler
+/// is handed of a profile holds its own marks and nobody else's
+/// ([`handed`]).
+///
+/// Not judged, then: a profile nobody judged; one that hands over other
+/// bytes than were judged (a run found something since); one judged by
+/// the compiler at another path; and one judged by another file at this
+/// path (its length or one of its times is another).
+pub fn judged_by(
+    kept: &Profile,
+    maker: Option<&[u8; 32]>,
+    compiler: &Path,
+    mark: &nativecache::Mark,
+) -> bool {
+    let word = handed_to(kept, maker).and_then(|handed| judging(&handed.hash, compiler, mark));
+    word == Some(kept.judged)
+}
+
+/// Record that the kept profile of `module` was judged as it is by the
+/// compiler whose file lies at `compiler` with the mark `mark`: `hash`
+/// is the hash of what that compiler was handed of it, or would be
+/// ([`handed`] for its maker where it is the compiler this cig trusts as
+/// it was accepted, and with no mark where it is not:
+/// [`nativecache::maker_at`]), which whoever decided what to compile
+/// looked at. The file is read again, and the word of the judging
+/// ([`judging`]) is written into its header only where what it hands
+/// over now still has that hash. Where another writer changed the
+/// profile since the look, nothing is written and the answer is
+/// [`Judged::Changed`]: the word in the header stays whatever it was,
+/// and is not the word of what is kept, so the profile reads as not
+/// judged.
+///
+/// It is written whatever came of the look: a compiler that failed on
+/// the script, or was refused, is asked about this profile again when
+/// the profile or the compiler's file changes, and at no run before.
 ///
 /// "Changed since it was judged" is, for a reader:
-/// `handed(&kept, &maker).hash != kept.judged`.
+/// `!judged_by(&kept, maker, compiler, &mark)`.
 ///
 /// Refused with raised rights, as [`keep`] is.
-pub fn judge(module: &[u8; 32], hash: &[u8; 32]) -> io::Result<Judged> {
-    judge_as(module, hash, crate::program::privileged())
+pub fn judge(
+    module: &[u8; 32],
+    hash: &[u8; 32],
+    compiler: &Path,
+    mark: &nativecache::Mark,
+) -> io::Result<Judged> {
+    judge_as(module, hash, compiler, mark, crate::program::privileged())
 }
 
 /// [`judge`], told whether the process runs with more than its caller's
 /// rights.
-fn judge_as(module: &[u8; 32], hash: &[u8; 32], raised: bool) -> io::Result<Judged> {
+fn judge_as(
+    module: &[u8; 32],
+    hash: &[u8; 32],
+    compiler: &Path,
+    mark: &nativecache::Mark,
+    raised: bool,
+) -> io::Result<Judged> {
     if raised {
         return Err(raised_rights(
             "cig is running with more rights than its caller, and with those it judges no profile",
         ));
     }
-    let trusted = nativecache::trusted().map(|trusted| trusted.maker);
+    let maker = nativecache::maker_at(compiler, mark);
     let Some(read) = read_again(module) else {
         return Ok(Judged::Changed);
     };
-    let now = handed_to(&read.kept, trusted.as_ref()).map(|handed| handed.hash);
+    let now = handed_to(&read.kept, maker.as_ref()).map(|handed| handed.hash);
     if now != Some(*hash) {
         return Ok(Judged::Changed);
     }
-    if read.kept.judged == *hash {
+    let word = judging(hash, compiler, mark)
+        .ok_or_else(|| invalid("the compiler's path has no bytes to judge by"))?;
+    if read.kept.judged == word {
         return Ok(Judged::Same);
     }
     let judged = Profile {
-        judged: *hash,
+        judged: word,
         ..read.kept
     };
     let mut bytes = judged.to_bytes().map_err(invalid)?;
@@ -675,9 +852,19 @@ pub struct Handed {
 /// entry and the kept profile asks the same question to learn whether
 /// the entry was built from the profile as it stands: it was where this
 /// hash is the one in the entry's header. And the hash is what
-/// [`judge`] is told. `None` for a profile the writer refuses.
+/// [`judge`] is told, and what a judging's word is made of
+/// ([`judging`]). `None` for a profile the writer refuses.
 pub fn handed(kept: &Profile, maker: &[u8; 32]) -> Option<Handed> {
     handed_to(kept, Some(maker))
+}
+
+/// What the compiler whose file lies at `compiler` with the mark `mark`
+/// is handed of `kept`, before its file is hashed: its own marks where it
+/// is the compiler this cig trusts as it was accepted
+/// ([`nativecache::maker_at`]), and no mark where it is any other file.
+/// The hash is the one [`judge`] takes for a judging by that file.
+pub fn handed_at(kept: &Profile, compiler: &Path, mark: &nativecache::Mark) -> Option<Handed> {
+    handed_to(kept, nativecache::maker_at(compiler, mark).as_ref())
 }
 
 /// [`handed`], for the compiler this cig trusts or for none: with no
@@ -985,13 +1172,20 @@ pub(crate) mod tests {
         fs::write(&path, bytes).unwrap();
     }
 
-    /// Record `maker` as the compiler this cig trusts, as a `warm` does.
-    fn trust(home: &Home, maker: &[u8; 32]) {
+    /// The test's compiler: a file in the scratch folder, made where
+    /// there is none, with its mark.
+    fn compiler(home: &Home) -> (PathBuf, nativecache::Mark) {
         let compiler = home.tmp.path().join("cig-cherry");
         if fs::symlink_metadata(&compiler).is_err() {
             fs::write(&compiler, b"a compiler").unwrap();
         }
         let mark = nativecache::Mark::of(&compiler).unwrap();
+        (compiler, mark)
+    }
+
+    /// Record `maker` as the compiler this cig trusts, as a `warm` does.
+    fn trust(home: &Home, maker: &[u8; 32]) {
+        let (compiler, mark) = compiler(home);
         nativecache::trust(maker, mark, &compiler).unwrap();
     }
 
@@ -1402,8 +1596,11 @@ pub(crate) mod tests {
     #[test]
     fn a_judging_is_written_only_over_what_was_judged() {
         let home = Home::new();
+        let (at, mark) = compiler(&home);
+        let judge = |hash: &[u8; 32]| judge(&MODULE, hash, &at, &mark);
+        let word = |hash: &[u8; 32]| judging(hash, &at, &mark).expect("a word");
         // Nothing kept: nothing to judge.
-        assert_eq!(judge(&MODULE, &[7; 32]).unwrap(), Judged::Changed);
+        assert_eq!(judge(&[7; 32]).unwrap(), Judged::Changed);
         assert!(!home.made("home/tin"));
         // Two runs read one file and each keeps: the first's file is
         // looked at, and then the second's lies in its place.
@@ -1422,31 +1619,167 @@ pub(crate) mod tests {
         // The judging of the first is not written over the second: the
         // file is as it was, and reads as not judged.
         let before = fs::read(file_of(&MODULE)).unwrap();
-        assert_eq!(judge(&MODULE, &looked_at).unwrap(), Judged::Changed);
+        assert_eq!(judge(&looked_at).unwrap(), Judged::Changed);
         assert_eq!(fs::read(file_of(&MODULE)).unwrap(), before);
         assert_eq!(read(&MODULE).unwrap().judged, profile::NOT_JUDGED);
-        // A judging of what lies there is written, once.
-        assert_eq!(judge(&MODULE, &lies_now).unwrap(), Judged::Written);
+        // A judging of what lies there is written, once: the word of the
+        // hash, the compiler's path and its file's mark, and not the hash.
+        assert_eq!(judge(&lies_now).unwrap(), Judged::Written);
         let kept = read(&MODULE).unwrap();
-        assert_eq!(kept.judged, lies_now);
+        assert_eq!(kept.judged, word(&lies_now));
+        assert_ne!(kept.judged, lies_now);
         assert_eq!(kept_indexes(), [1, 3]);
-        assert_eq!(judge(&MODULE, &lies_now).unwrap(), Judged::Same);
+        assert_eq!(judge(&lies_now).unwrap(), Judged::Same);
         // It is no part of what is handed over: the hash is the same
         // judged as not.
         assert_eq!(hash_of(), lies_now);
         // A keep that changes nothing leaves the file, judged as it was.
         assert_eq!(keep(&found(vec![warm(3, 2, &[5])])).unwrap(), Kept::Same);
-        assert_eq!(read(&MODULE).unwrap().judged, lies_now);
+        assert_eq!(read(&MODULE).unwrap().judged, word(&lies_now));
         // A keep that changes it leaves the judging: it now names bytes
         // the file no longer hands over, which is how the change shows.
         assert_eq!(keep(&found(vec![warm(4, 2, &[5])])).unwrap(), Kept::Written);
-        assert_eq!(read(&MODULE).unwrap().judged, lies_now);
+        assert_eq!(read(&MODULE).unwrap().judged, word(&lies_now));
         assert_ne!(hash_of(), lies_now);
-        assert_eq!(judge(&MODULE, &lies_now).unwrap(), Judged::Changed);
+        assert_eq!(judge(&lies_now).unwrap(), Judged::Changed);
         // With raised rights nothing is judged, and nothing read.
-        let error = judge_as(&MODULE, &hash_of(), true).unwrap_err();
+        let error = judge_as(&MODULE, &hash_of(), &at, &mark, true).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        assert_eq!(read(&MODULE).unwrap().judged, lies_now);
+        assert_eq!(read(&MODULE).unwrap().judged, word(&lies_now));
+    }
+
+    /// What a run is told at its end: that it agreed with the profile it
+    /// read, where what it found changes nothing of that profile but
+    /// which functions are settled.
+    #[test]
+    fn a_run_that_agrees_with_its_kept_profile_is_noted_once() {
+        let kept = found(vec![warm(1, 4, &[5]), warm(2, 2, &[7])]);
+        // No run asked anything on this thread.
+        assert_eq!(agreed(), None);
+        // The same again, claimed settled: nothing but `settled` changes.
+        let again = found(vec![settled(1, &[5]), warm(2, 2, &[7])]);
+        assert!(would_change(Some(&kept), &again), "it settles one");
+        let stands = agreed().expect("the run agreed");
+        assert_eq!(stands, after(Some(&kept), &again).unwrap());
+        assert!(stands.functions[0].settled && !stands.functions[1].settled);
+        assert_eq!(agreed(), None, "the note is taken, not read");
+        // Nothing new at all: agreed, and nothing to write.
+        assert!(!would_change(Some(&stands), &again));
+        assert_eq!(agreed(), Some(stands.clone()));
+        // A profile no function of which was sampled 16 times in a run
+        // is not one to ask a compiler about, however well a run agrees.
+        let mild = found(vec![warm(1, ASK_BUCKET - 1, &[5]), warm(2, 2, &[7])]);
+        assert!(!would_change(Some(&mild), &mild));
+        assert_eq!(agreed(), None);
+        let hot = found(vec![warm(1, ASK_BUCKET, &[5]), warm(2, 2, &[7])]);
+        assert!(!would_change(Some(&hot), &hot));
+        assert_eq!(agreed(), Some(hot));
+        // A site more, a higher bucket, a function more, a mark: each is
+        // news, and no agreement.
+        let mut marked = settled(1, &[5]);
+        marked.closed = vec![5];
+        let news = [
+            found(vec![warm(1, 4, &[5, 9])]),
+            found(vec![warm(1, 5, &[5])]),
+            found(vec![warm(3, 2, &[5])]),
+            Profile {
+                maker: MAKER,
+                ..found(vec![marked])
+            },
+        ];
+        for found in &news {
+            assert!(would_change(Some(&stands), found), "{found:?}");
+            assert_eq!(agreed(), None, "{found:?}");
+        }
+        // The latest answer stands: an agreement, then news.
+        assert!(!would_change(Some(&stands), &again));
+        assert!(would_change(Some(&stands), &news[0]));
+        assert_eq!(agreed(), None);
+        // With no kept profile there is nothing to agree with, and with
+        // one of another measure neither.
+        assert!(would_change(None, &again));
+        assert_eq!(agreed(), None);
+        let other = Profile {
+            quantum: 4096,
+            ..again.clone()
+        };
+        let _ = would_change(Some(&stands), &other);
+        assert_eq!(agreed(), None);
+    }
+
+    /// The three things a judging is of: the profile as it is handed
+    /// over, the compiler's path, and its file's mark. The same three
+    /// read as judged, and another of any one does not.
+    #[test]
+    fn a_profile_is_judged_by_one_compiler_at_one_path_with_one_mark() {
+        let home = Home::new();
+        let (at, mark) = compiler(&home);
+        assert_eq!(keep(&found(vec![warm(1, 4, &[5])])).unwrap(), Kept::Written);
+        let kept = read(&MODULE).unwrap();
+        let hash = handed_to(&kept, None).unwrap().hash;
+        // Nobody judged it.
+        assert!(!judged_by(&kept, None, &at, &mark));
+        assert_eq!(judge(&MODULE, &hash, &at, &mark).unwrap(), Judged::Written);
+        let kept = read(&MODULE).unwrap();
+        // The same profile, the same path, the same mark.
+        assert!(judged_by(&kept, None, &at, &mark));
+        assert_eq!(kept.judged, judging(&hash, &at, &mark).unwrap());
+        // Another path: the same file under another name.
+        let elsewhere = home.tmp.path().join("bin").join("cig-cherry");
+        assert!(!judged_by(&kept, None, &elsewhere, &mark));
+        // Another mark, each part of it alone: the file at that path was
+        // written, replaced or put there anew.
+        let others = [
+            nativecache::Mark {
+                len: mark.len + 1,
+                ..mark
+            },
+            nativecache::Mark {
+                secs: mark.secs + 1,
+                ..mark
+            },
+            nativecache::Mark {
+                nanos: mark.nanos ^ 1,
+                ..mark
+            },
+            nativecache::Mark {
+                changed_secs: mark.changed_secs + 1,
+                ..mark
+            },
+            nativecache::Mark {
+                changed_nanos: mark.changed_nanos ^ 1,
+                ..mark
+            },
+        ];
+        for other in &others {
+            assert!(!judged_by(&kept, None, &at, other), "{other:?}");
+        }
+        // Another profile: a run found a site more, and the header's word
+        // is no longer of what is handed over.
+        assert_eq!(
+            keep(&found(vec![warm(1, 4, &[5, 9])])).unwrap(),
+            Kept::Written
+        );
+        let grown = read(&MODULE).unwrap();
+        assert_eq!(grown.judged, kept.judged, "a keep leaves the word");
+        assert!(!judged_by(&grown, None, &at, &mark));
+        // Judged again as it stands, by the file that lies there now: a
+        // newer one at the same path, which the first judging is not of.
+        fs::write(&at, b"a newer compiler").unwrap();
+        let newer = nativecache::Mark::of(&at).unwrap();
+        assert_ne!(newer, mark);
+        let hash = handed_to(&grown, None).unwrap().hash;
+        assert_eq!(judge(&MODULE, &hash, &at, &newer).unwrap(), Judged::Written);
+        let kept = read(&MODULE).unwrap();
+        assert!(judged_by(&kept, None, &at, &newer));
+        assert!(!judged_by(&kept, None, &at, &mark));
+        // The word is one function's: of two bytes that differ anywhere
+        // in the three, two words.
+        let word = judging(&hash, &at, &newer).unwrap();
+        assert_ne!(word, judging(&[0; 32], &at, &newer).unwrap());
+        assert_ne!(word, judging(&hash, &elsewhere, &newer).unwrap());
+        assert_ne!(word, judging(&hash, &at, &mark).unwrap());
+        assert_ne!(word, hash);
     }
 
     #[test]
@@ -1465,15 +1798,43 @@ pub(crate) mod tests {
             handed(&kept, &OTHER_MAKER).unwrap().hash,
         );
         assert_ne!(own, other);
+        let (at, mark) = compiler(&home);
+        let judge = |hash: &[u8; 32]| judge(&MODULE, hash, &at, &mark);
         // What another compiler would be handed is not what was judged.
-        assert_eq!(judge(&MODULE, &other).unwrap(), Judged::Changed);
-        assert_eq!(judge(&MODULE, &own).unwrap(), Judged::Written);
-        assert_eq!(read(&MODULE).unwrap().judged, own);
+        assert_eq!(judge(&other).unwrap(), Judged::Changed);
+        assert_eq!(judge(&own).unwrap(), Judged::Written);
+        let kept = read(&MODULE).unwrap();
+        assert_eq!(kept.judged, judging(&own, &at, &mark).unwrap());
+        // A reader that holds the trusted compiler's maker reads it as
+        // judged, and one that holds none (a file no warm accepted) does
+        // not: that one is handed no mark.
+        assert!(judged_by(&kept, Some(&MAKER), &at, &mark));
+        assert!(!judged_by(&kept, None, &at, &mark));
+        assert_eq!(nativecache::maker_at(&at, &mark), Some(MAKER));
+        // A file at another path, and another file at the trusted path,
+        // are not the trusted compiler as it was accepted: they are
+        // handed no mark, and judged by what that hands over.
+        let elsewhere = home.tmp.path().join("bin").join("cig-cherry");
+        assert_eq!(nativecache::maker_at(&elsewhere, &mark), None);
+        let newer = nativecache::Mark {
+            len: mark.len + 1,
+            ..mark
+        };
+        assert_eq!(nativecache::maker_at(&at, &newer), None);
+        assert_eq!(
+            super::judge(&MODULE, &own, &at, &newer).unwrap(),
+            Judged::Changed
+        );
+        assert_eq!(
+            super::judge(&MODULE, &other, &at, &newer).unwrap(),
+            Judged::Written
+        );
+        assert!(judged_by(&read(&MODULE).unwrap(), None, &at, &newer));
         // The trust moves: the judging stands in the file, and is no
         // longer of what is handed over.
         trust(&home, &OTHER_MAKER);
-        assert_eq!(judge(&MODULE, &own).unwrap(), Judged::Changed);
-        assert_eq!(judge(&MODULE, &other).unwrap(), Judged::Written);
+        assert_eq!(judge(&own).unwrap(), Judged::Changed);
+        assert_eq!(judge(&other).unwrap(), Judged::Written);
     }
 
     #[test]
@@ -2174,7 +2535,8 @@ pub(crate) mod tests {
             Kept::Written
         );
         let hash = handed_to(&read(&MODULE).unwrap(), None).unwrap().hash;
-        assert_eq!(judge(&MODULE, &hash).unwrap(), Judged::Written);
+        let (at, mark) = compiler(&_home);
+        assert_eq!(judge(&MODULE, &hash, &at, &mark).unwrap(), Judged::Written);
         let full = fs::read(file_of(&MODULE)).unwrap();
         // The same module, sampled another count of steps apart: its
         // buckets do not join with the kept ones. A run that found no

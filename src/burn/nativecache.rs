@@ -145,6 +145,16 @@ use std::time::Duration;
 
 /// The folder under the tin that holds the entries.
 pub const DIR: &str = "native";
+/// The file in that folder the one process that warms unasked holds
+/// locked while it works ([`warming`]). It holds nothing.
+pub const WARMING_LOCK: &str = "warming.lock";
+/// The file in that folder that says what the last such process failed
+/// on, for `cig doctor` ([`note_failure`]).
+pub const LAST_FAILURE: &str = "last-failure";
+/// What that file starts with.
+const FAILURE_START: &str = "cig last failure 1";
+/// The most that is read of it, and so the most a line of it is shown.
+const MAX_FAILURE: u64 = 8192;
 /// The native key's file name, in the keys directory.
 pub const KEY_FILE: &str = "native.key";
 
@@ -290,7 +300,12 @@ impl Mark {
     /// The mark of the file `path` leads to, through any link, as
     /// starting a program there would follow it: one `stat`.
     pub fn of(path: &Path) -> io::Result<Mark> {
-        let meta = fs::metadata(path)?;
+        Mark::of_meta(&fs::metadata(path)?)
+    }
+
+    /// The mark in what the system said of a file: [`Mark::of`], for a
+    /// caller that asked already and reads more of the answer.
+    fn of_meta(meta: &fs::Metadata) -> io::Result<Mark> {
         #[cfg(unix)]
         let mark = {
             use std::os::unix::fs::MetadataExt;
@@ -320,6 +335,25 @@ impl Mark {
         };
         Ok(mark)
     }
+
+    /// The mark as 32 bytes, each part little-endian in the order the
+    /// native key's file has them: the length, the modified time's
+    /// seconds and nanoseconds, the changed time's. What a judging of a
+    /// kept profile is hashed over, beside the compiler's path
+    /// ([`super::profiles::judging`]).
+    pub(super) fn said(&self) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        let (len, rest) = out.split_at_mut(8);
+        len.copy_from_slice(&self.len.to_le_bytes());
+        let (secs, rest) = rest.split_at_mut(8);
+        secs.copy_from_slice(&self.secs.to_le_bytes());
+        let (nanos, rest) = rest.split_at_mut(4);
+        nanos.copy_from_slice(&self.nanos.to_le_bytes());
+        let (changed_secs, changed_nanos) = rest.split_at_mut(8);
+        changed_secs.copy_from_slice(&self.changed_secs.to_le_bytes());
+        changed_nanos.copy_from_slice(&self.changed_nanos.to_le_bytes());
+        out
+    }
 }
 
 /// The compiler this cig trusts, as the native key's file records it.
@@ -340,14 +374,20 @@ struct Record {
     trusted: Option<Trusted>,
 }
 
+/// A compiler's path as the bytes that are written of it: in the native
+/// key's file, and into the word a judging leaves in a kept profile
+/// ([`super::profiles::judging`]). `None` for a path that has none.
 #[cfg(unix)]
-fn compiler_path_bytes(path: &Path) -> Option<&[u8]> {
+pub(super) fn compiler_path_bytes(path: &Path) -> Option<&[u8]> {
     use std::os::unix::ffi::OsStrExt;
     Some(path.as_os_str().as_bytes())
 }
 
+/// A compiler's path as the bytes that are written of it: in the native
+/// key's file, and into the word a judging leaves in a kept profile
+/// ([`super::profiles::judging`]). `None` for a path that has none.
 #[cfg(not(unix))]
-fn compiler_path_bytes(path: &Path) -> Option<&[u8]> {
+pub(super) fn compiler_path_bytes(path: &Path) -> Option<&[u8]> {
     path.to_str().map(str::as_bytes)
 }
 
@@ -521,6 +561,109 @@ pub fn trusted() -> Option<Trusted> {
     read_record()?.trusted
 }
 
+/// Why a compiler's file is not started with nobody asking
+/// ([`unasked_mark`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unstarted {
+    /// No program lies there: nothing, something that is no plain file,
+    /// a file nobody may execute, or one that cannot be asked about.
+    NotThere,
+    /// A program lies there, and another user could put another in its
+    /// place: what says so, as the rest of a sentence about the path.
+    Others(&'static str),
+}
+
+/// What says that somebody other than this user can write the file or
+/// folder with this metadata, as far as one `stat` tells: it belongs to
+/// another user than this one and root; anyone may write it; or its
+/// group may, and the group is not this process's own. `None` where
+/// nothing says so.
+///
+/// A write bit for this process's own group passes: a system that gives
+/// each user a group of their own leaves that bit on every file the user
+/// makes (a umask of 002), and one `stat` cannot tell such a group from
+/// one with other members.
+#[cfg(unix)]
+fn others_write(meta: &fs::Metadata, folder: bool) -> Option<&'static str> {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: both take nothing and cannot fail.
+    let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let mode = meta.mode();
+    match folder {
+        _ if meta.uid() != user && meta.uid() != 0 => Some(match folder {
+            false => "belongs to another user",
+            true => "lies in a folder that belongs to another user",
+        }),
+        false if mode & 0o002 != 0 => Some("can be written by anyone"),
+        true if mode & 0o002 != 0 => Some("lies in a folder anyone can write"),
+        false if mode & 0o020 != 0 && meta.gid() != group => {
+            Some("can be written by a group that is not yours")
+        }
+        true if mode & 0o020 != 0 && meta.gid() != group => {
+            Some("lies in a folder a group that is not yours can write")
+        }
+        _ => None,
+    }
+}
+
+#[cfg(not(unix))]
+fn others_write(_meta: &fs::Metadata, _folder: bool) -> Option<&'static str> {
+    None
+}
+
+/// The mark of the compiler at `path`, where a process nobody asked for
+/// may start it (decision 0009): a program lies there (a plain file,
+/// through any link, that somebody may execute), and neither the file
+/// nor the folder it lies in can be written by anyone but this user and
+/// root ([`others_write`]). Two `stat`s: the file's, which is also where
+/// the mark comes from, and the folder's.
+///
+/// A compiler started with nobody asking runs as this user the moment a
+/// script's run finds its profile settled. Where another user can
+/// replace its file, that start is theirs to cause, so such a file is
+/// left to `cig cherry warm`, which a person types.
+///
+/// Not asked: the folders further up the path, and whether this
+/// process's own group has other members.
+pub fn unasked_mark(path: &Path) -> Result<Mark, Unstarted> {
+    let meta = fs::metadata(path).map_err(|_| Unstarted::NotThere)?;
+    if !meta.is_file() {
+        return Err(Unstarted::NotThere);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Err(Unstarted::NotThere);
+        }
+    }
+    if let Some(why) = others_write(&meta, false) {
+        return Err(Unstarted::Others(why));
+    }
+    let folder = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .ok_or(Unstarted::NotThere)?;
+    let around = fs::metadata(folder).map_err(|_| Unstarted::NotThere)?;
+    if let Some(why) = others_write(&around, true) {
+        return Err(Unstarted::Others(why));
+    }
+    Mark::of_meta(&meta).map_err(|_| Unstarted::NotThere)
+}
+
+/// The maker of the compiler this cig trusts, where the file at `compiler`
+/// with the mark `mark` is that compiler as it was accepted: the record
+/// names this path and this mark. `None` for any other file: one at
+/// another path, one put at the trusted path since, and every file where
+/// no compiler is trusted. Whose marks a kept profile hands to the
+/// compiler at `compiler` is this maker's, and nobody's where there is
+/// none ([`super::profiles::judge`]).
+pub fn maker_at(compiler: &Path, mark: &Mark) -> Option<[u8; cache::MAKER_LEN]> {
+    trusted()
+        .filter(|trusted| trusted.path == compiler && trusted.mark == *mark)
+        .map(|trusted| trusted.maker)
+}
+
 /// Record that the compiler whose maker is `maker`, whose file at `path`
 /// has the mark `mark`, is the one this cig trusts: from then on an entry
 /// loads only where its header names `maker`, and only while the file at
@@ -543,6 +686,36 @@ pub fn trust(
     mark: Mark,
     path: &Path,
 ) -> io::Result<Option<[u8; cache::MAKER_LEN]>> {
+    trust_from(maker, mark, path, false)
+}
+
+/// [`trust`], for a process nobody asked for (decision 0009): it records
+/// the compiler where none is trusted yet, and where the trusted one
+/// lies at this same `path` (a newer file there is that compiler
+/// updated). Where the record names a compiler at another path, nothing
+/// is written and this is an error: moving the trust from one path to
+/// another is a person's act, which `cig cherry warm` is.
+///
+/// The record is read and then written, as [`trust`] does it: a `warm`
+/// by hand that trusts another path between the two is written over.
+/// That `warm` then finds its entry made by a compiler no longer trusted
+/// and says so.
+pub fn trust_unasked(
+    maker: &[u8; cache::MAKER_LEN],
+    mark: Mark,
+    path: &Path,
+) -> io::Result<Option<[u8; cache::MAKER_LEN]>> {
+    trust_from(maker, mark, path, true)
+}
+
+/// [`trust`]; with `same_path`, only where no compiler is trusted or the
+/// trusted one lies at `path`.
+fn trust_from(
+    maker: &[u8; cache::MAKER_LEN],
+    mark: Mark,
+    path: &Path,
+    same_path: bool,
+) -> io::Result<Option<[u8; cache::MAKER_LEN]>> {
     let refused = |what: &'static str| io::Error::new(io::ErrorKind::InvalidInput, what);
     if !path.is_absolute() {
         return Err(refused("the compiler's path is not absolute"));
@@ -555,6 +728,12 @@ pub fn trust(
     let record = record_or_new()?;
     if record.trusted.as_ref() == Some(&said) {
         return Ok(None);
+    }
+    if same_path && record.trusted.as_ref().is_some_and(|now| now.path != path) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "this cig trusts a compiler at another path, and only cig cherry warm moves that",
+        ));
     }
     let bytes = record_bytes(&record.key, Some(&said))
         .ok_or_else(|| refused("the compiler's path is longer than 4096 bytes"))?;
@@ -574,6 +753,115 @@ pub fn trust(
         .trusted
         .map(|before| before.maker)
         .filter(|before| before != maker))
+}
+
+/// The one process that warms scripts with nobody asking, for this home:
+/// an exclusive lock on `tin/native/warming.lock`, tried and never waited
+/// for. `None` where another process holds it, and where the folder or
+/// the file cannot be made: the caller then does nothing. The lock goes
+/// with the handle, so a process that is killed holds nothing after it,
+/// and no later one has a stale marker to take over.
+pub fn warming() -> Option<fs::File> {
+    modcache::private_dirs()
+        .recursive(true)
+        .create(super::tin::dir())
+        .ok()?;
+    modcache::own_dir(&root()).ok()?;
+    super::lock::try_lock_file(&root().join(WARMING_LOCK))
+        .ok()
+        .flatten()
+}
+
+/// What the last process that warmed unasked failed on
+/// ([`last_failure`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    /// When, in seconds since 1970.
+    pub when: u64,
+    /// The compiler's path.
+    pub compiler: String,
+    /// The script's path.
+    pub script: String,
+    /// What failed, in one line.
+    pub what: String,
+}
+
+/// A value as one line of the failure's file holds it: no control
+/// character, and no more than 1,024 characters.
+fn one_line(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(1024)
+        .collect()
+}
+
+/// Keep what a process that warmed unasked failed on, for `cig doctor`:
+/// `what` failed, on `script`, with the compiler at `compiler`, now. One
+/// file, `tin/native/last-failure`, which the next failure replaces and
+/// a success with the same compiler removes ([`forget_failure`]).
+/// Written under a private temporary name and renamed into place.
+/// Nothing reads it but `cig doctor`, and no run says anything of it.
+pub fn note_failure(compiler: &Path, script: &Path, what: &str) -> io::Result<()> {
+    let when = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let text = format!(
+        "{FAILURE_START}\n{when}\n{}\n{}\n{}\n",
+        one_line(&compiler.to_string_lossy()),
+        one_line(&script.to_string_lossy()),
+        one_line(what)
+    );
+    modcache::private_dirs()
+        .recursive(true)
+        .create(super::tin::dir())?;
+    modcache::own_dir(&root())?;
+    let unique = modcache::nonce().ok_or_else(|| io::Error::other("no random number"))?;
+    let tmp = root().join(format!(".{LAST_FAILURE}.{unique}.tmp"));
+    let written = modcache::private_file(&tmp).and_then(|mut f| f.write_all(text.as_bytes()));
+    let placed = written.and_then(|()| fs::rename(&tmp, root().join(LAST_FAILURE)));
+    if placed.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    placed
+}
+
+/// The failure [`note_failure`] kept, where one is kept and reads: a
+/// plain file of this cig's own form, at most 8 KiB of it.
+pub fn last_failure() -> Option<Failure> {
+    let path = root().join(LAST_FAILURE);
+    if !fs::symlink_metadata(&path).ok()?.file_type().is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    modcache::open_plain(&path)
+        .ok()?
+        .take(MAX_FAILURE)
+        .read_to_string(&mut text)
+        .ok()?;
+    let mut lines = text.lines();
+    if lines.next()? != FAILURE_START {
+        return None;
+    }
+    let when = lines.next()?.parse().ok()?;
+    let mut line = || lines.next().map(one_line);
+    Some(Failure {
+        when,
+        compiler: line()?,
+        script: line()?,
+        what: line()?,
+    })
+}
+
+/// Remove the kept failure where it is of the compiler at `compiler`:
+/// that compiler has since answered a script and the answer was taken.
+/// A failure of another compiler stays.
+pub fn forget_failure(compiler: &Path) {
+    let same = last_failure()
+        .is_some_and(|failure| failure.compiler == one_line(&compiler.to_string_lossy()));
+    if same {
+        let _ = fs::remove_file(root().join(LAST_FAILURE));
+    }
 }
 
 /// An entry that is there: its file, open, the path it was opened by, and
@@ -1447,18 +1735,40 @@ pub fn sweep() -> Stats {
         }
     }
     // Shards left empty go too; one that still holds something stays, and
-    // so does anything that is not a real folder of the cache's.
+    // so does anything that is not a real folder of the cache's. Beside
+    // them, what a note of a failure that was never finished left behind
+    // ([`note_failure`]) goes after the same hour.
     let root = root();
     if is_real_dir(&root) {
         if let Ok(shards) = fs::read_dir(&root) {
             for shard in shards.flatten() {
-                if is_real_dir(&shard.path()) {
-                    let _ = fs::remove_dir(shard.path());
+                let path = shard.path();
+                if is_real_dir(&path) {
+                    let _ = fs::remove_dir(&path);
+                } else if is_failure_leftover(&path) {
+                    let old = fs::symlink_metadata(&path)
+                        .ok()
+                        .filter(|meta| meta.file_type().is_file())
+                        .and_then(|meta| modcache::age(&meta))
+                        .is_some_and(|age| age > LEFTOVER_AFTER);
+                    if old {
+                        let _ = fs::remove_file(&path);
+                    }
                 }
             }
         }
     }
     s
+}
+
+/// A name [`note_failure`] writes under before it renames:
+/// `.last-failure.<digits>.tmp`.
+fn is_failure_leftover(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix(".last-failure."))
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+        .is_some_and(|unique| !unique.is_empty() && unique.bytes().all(|b| b.is_ascii_digit()))
 }
 
 // A section is made for the machine the tests run on, so they are built
@@ -4376,5 +4686,146 @@ mod tests {
         assert_eq!(open_on(&path), 1);
         assert!(found.head().is_none());
         assert_eq!(open_on(&path), 0, "a head that did not pass left one");
+    }
+
+    /// The trust a process nobody asked for may record: from no compiler
+    /// to one, and a newer file at the trusted path. Never another path.
+    #[test]
+    fn an_unasked_trust_never_moves_from_one_path_to_another() {
+        let home = Home::new();
+        let dir = home.tmp.path().join("bin");
+        fs::create_dir_all(&dir).unwrap();
+        let (here, there) = (dir.join("cig-cherry"), dir.join("another"));
+        fs::write(&here, b"a compiler").unwrap();
+        fs::write(&there, b"another compiler").unwrap();
+        let mark = Mark::of(&here).unwrap();
+        // None is trusted: this one is, from here on.
+        assert_eq!(trust_unasked(&[1; 32], mark, &here).unwrap(), None);
+        assert_eq!(
+            trusted().map(|t| (t.maker, t.path)),
+            Some(([1; 32], here.clone()))
+        );
+        assert_eq!(maker_at(&here, &mark), Some([1; 32]));
+        // The same again writes nothing.
+        assert_eq!(trust_unasked(&[1; 32], mark, &here).unwrap(), None);
+        // A newer file at that path is that compiler updated.
+        fs::write(&here, b"a newer compiler").unwrap();
+        let newer = Mark::of(&here).unwrap();
+        assert_eq!(maker_at(&here, &newer), None, "not accepted yet");
+        assert_eq!(
+            trust_unasked(&[2; 32], newer, &here).unwrap(),
+            Some([1; 32])
+        );
+        assert_eq!(maker_at(&here, &newer), Some([2; 32]));
+        assert_eq!(maker_at(&here, &mark), None);
+        // Another path: refused, and the record is as it was, to the byte.
+        let record = fs::read(key_file()).unwrap();
+        let other = Mark::of(&there).unwrap();
+        let error = trust_unasked(&[3; 32], other, &there).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(key_file()).unwrap(), record);
+        assert_eq!(maker_at(&there, &other), None);
+        // `cig cherry warm` moves it: a person typed that.
+        assert_eq!(trust(&[3; 32], other, &there).unwrap(), Some([2; 32]));
+        assert_eq!(maker_at(&there, &other), Some([3; 32]));
+        // And from then on the first path is the other one.
+        let error = trust_unasked(&[2; 32], newer, &here).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn one_process_warms_at_a_time_and_a_dropped_lock_is_free() {
+        let _home = Home::new();
+        let first = warming().expect("the first holds it");
+        assert!(
+            warming().is_none(),
+            "a second is not let in, and does not wait"
+        );
+        assert!(root().join(WARMING_LOCK).is_file());
+        drop(first);
+        let again = warming().expect("free once the holder is gone");
+        drop(again);
+        // The lock's file is no entry: nothing counts it or sweeps it.
+        assert_eq!(stats(), Stats::default());
+        assert_eq!(sweep(), Stats::default());
+        assert!(root().join(WARMING_LOCK).is_file());
+    }
+
+    #[test]
+    fn a_failure_is_one_file_that_the_next_replaces_and_a_success_of_its_compiler_removes() {
+        let _home = Home::new();
+        assert_eq!(last_failure(), None);
+        forget_failure(Path::new("/opt/bin/cig-cherry"));
+        assert!(!root().exists(), "a look at nothing makes nothing");
+        let (compiler, script) = (
+            Path::new("/opt/bin/cig-cherry"),
+            Path::new("/home/me/s.cig"),
+        );
+        note_failure(compiler, script, "it ended with exit status 9").unwrap();
+        let kept = last_failure().expect("kept");
+        assert_eq!(
+            (
+                kept.compiler.as_str(),
+                kept.script.as_str(),
+                kept.what.as_str()
+            ),
+            (
+                "/opt/bin/cig-cherry",
+                "/home/me/s.cig",
+                "it ended with exit status 9"
+            )
+        );
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert!(kept.when <= now && kept.when + 60 > now, "{}", kept.when);
+        // The next failure takes its place: one file, and no other.
+        note_failure(compiler, Path::new("/home/me/t.cig"), "it did not answer").unwrap();
+        let kept = last_failure().expect("kept");
+        assert_eq!(kept.script, "/home/me/t.cig");
+        let names: Vec<String> = fs::read_dir(root())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, [LAST_FAILURE]);
+        // Nothing of another program reaches a line raw: no line's end,
+        // no control character, and no more than a line holds.
+        let long = "x".repeat(5000);
+        note_failure(
+            Path::new("/opt/bin/cig\ncherry"),
+            script,
+            &format!("it said\n\x1b[31mred\x07 {long}"),
+        )
+        .unwrap();
+        let kept = last_failure().expect("kept");
+        assert_eq!(kept.compiler, "/opt/bin/cigcherry");
+        assert!(
+            kept.what.starts_with("it said[31mred x"),
+            "{}",
+            &kept.what[..40]
+        );
+        assert_eq!(kept.what.chars().count(), 1024);
+        // A success of another compiler leaves it; one of the same
+        // compiler removes it.
+        forget_failure(compiler);
+        assert!(last_failure().is_some());
+        forget_failure(Path::new("/opt/bin/cig\ncherry"));
+        assert_eq!(last_failure(), None);
+        assert!(!root().join(LAST_FAILURE).exists());
+        // A file in its place that is not one cig wrote is no failure.
+        fs::write(root().join(LAST_FAILURE), "something else\n1\na\nb\nc\n").unwrap();
+        assert_eq!(last_failure(), None);
+        // The sweep leaves the file, and takes what a note that never
+        // finished left behind once it is an hour old.
+        note_failure(compiler, script, "it ended with exit status 9").unwrap();
+        let young = root().join(".last-failure.123.tmp");
+        let old = root().join(".last-failure.456.tmp");
+        fs::write(&young, "x").unwrap();
+        fs::write(&old, "x").unwrap();
+        set_age(&old, Duration::from_secs(2 * 3600));
+        sweep();
+        assert!(last_failure().is_some());
+        assert!(young.exists() && !old.exists());
     }
 }

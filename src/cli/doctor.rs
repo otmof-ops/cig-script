@@ -379,6 +379,18 @@ pub fn product_doctor(ctx: &Ctx, fix: bool) -> i32 {
             ctx.yellow(&format!("not kept: {why}"))
         );
     }
+    // The process a run starts to warm a script says nothing, to anyone:
+    // what it last failed on is said here and nowhere else, and so is a
+    // compiler that is there and that no run starts.
+    if let Some(failed) = warm_failure() {
+        outln!("  warming       {}", ctx.yellow(&failed));
+    }
+    if let Some(passed) = crate::cherry::passed_over() {
+        outln!(
+            "  warming       {}",
+            ctx.yellow(&format!("not started: {passed}"))
+        );
+    }
     // The ledger and the run index (#177, #178): one line each, named
     // so the operator sees them without `--json`.
     let ledger_label = match ledger_presence {
@@ -525,6 +537,32 @@ pub fn product_doctor(ctx: &Ctx, fix: bool) -> i32 {
         );
     }
     exit::SCRIPT_ERROR
+}
+
+/// The one line for what the process a run starts to warm a script last
+/// failed on (`tin/native/last-failure`): when, on which script, with
+/// which compiler, and what. `None` where nothing is kept: it never
+/// failed, or the same compiler has answered a script since.
+fn warm_failure() -> Option<String> {
+    let failure = crate::burn::nativecache::last_failure()?;
+    Some(warm_failure_line(&failure))
+}
+
+/// [`warm_failure`]'s line for a failure.
+fn warm_failure_line(failure: &crate::burn::nativecache::Failure) -> String {
+    let when = i64::try_from(failure.when)
+        .ok()
+        .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0))
+        .map_or_else(
+            || "at a time that does not read".to_string(),
+            |at| at.format("%Y-%m-%d %H:%M UTC").to_string(),
+        );
+    format!(
+        "last failed {when}, on {} with {}: {}",
+        crate::crash::tilde(Path::new(&failure.script)),
+        crate::crash::tilde(Path::new(&failure.compiler)),
+        failure.what
+    )
 }
 
 fn ask(question: &str) -> bool {
@@ -1399,6 +1437,26 @@ fn json_findings(
                 why,
                 "a run keeps nothing of what it found while no profile can be kept, and cig cherry warm compiles from none; nothing else changes",
                 None,
+            ));
+        }
+        // What a run starts to warm a script says nothing: its last
+        // failure, and a compiler no run starts, are said here.
+        if let Some(failed) = warm_failure() {
+            out.push(finding(
+                "warm-failed",
+                "warn",
+                failed,
+                "the script runs on the VM as before; the compiler is started on it again when the script, what its runs find, or the compiler's file changes, and a success with the same compiler removes this line",
+                Some("cig cherry warm --verbose <script> says what the compiler says".to_string()),
+            ));
+        }
+        if let Some(passed) = crate::cherry::passed_over() {
+            out.push(finding(
+                "warm-compiler",
+                "warn",
+                passed,
+                "a compiler a run starts by itself runs as you with nobody typing anything, so it is one only you or root can replace; scripts are warmed only when you type cig cherry warm",
+                Some("make the file and the folder it lies in yours, with no write bit for others: chmod go-w".to_string()),
             ));
         }
     }

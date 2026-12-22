@@ -243,6 +243,9 @@ pub enum Command {
     InternalLower {
         /// The script to lower.
         file: PathBuf,
+        /// Nobody waits for this process (what a run says that leaves it behind and ends): it takes the lowest priority there is first. Without this it keeps its priority, as a command somebody typed or waits for does.
+        #[arg(long)]
+        background: bool,
     },
     /// Run a script on this cig's VM with a recording open from its first instruction, then print what each function's sites saw (decision 0003: what cig-cherry would read). Never trialed and never handed to another cig; `--engine` other than `vm` and `--trial` are refused. The text is not a public format.
     #[command(hide = true, name = "__feedback")]
@@ -555,6 +558,7 @@ pub(crate) const WORDS: &str = "\
 --allowed-signers
 --apply
 --arg
+--background
 --binary
 --boxed
 --branch
@@ -656,6 +660,7 @@ __crash
 __doctor
 __feedback
 __lower
+__warm
 add
 announce-fixed
 apply
@@ -842,6 +847,9 @@ pub fn main() -> i32 {
             | Command::InternalCrash { .. }
             | Command::InternalBudget
             | Command::InternalLower { .. }
+            | Command::Cherry {
+                command: cherry::CherryCommand::InternalWarm { .. }
+            }
             | Command::ReportBundle { queue: true, .. }
     );
     let code = dispatch(ctx, cli.command, script);
@@ -1053,7 +1061,7 @@ fn dispatch(ctx: Ctx, command: Command, script: Option<crate::script::ScriptText
             runs::budget_pass();
             exit::OK
         }
-        Command::InternalLower { file } => run::internal_lower(&file),
+        Command::InternalLower { file, background } => run::internal_lower(&file, background),
         Command::InternalFeedback {
             function,
             kept: true,
@@ -1257,6 +1265,8 @@ mod tests {
             "vm",
             "tree",
             "__lower",
+            "__warm",
+            "--background",
             "__feedback",
             "--steps",
             "--function",
@@ -1339,7 +1349,8 @@ mod tests {
         assert_eq!(own("run").len(), 12, "{:?}", own("run"));
         assert!(own("run").contains(&"max_steps".to_string()));
         assert_eq!(own("check"), ["file", "deny_warnings"]);
-        assert_eq!(own("__lower"), ["file"]);
+        assert_eq!(own("__lower"), ["file", "background"]);
+        assert_eq!(own("cherry __warm"), ["file", "background"]);
         let feedback = own("__feedback");
         assert_eq!(feedback.len(), 4 + own("run").len(), "{feedback:?}");
         assert_eq!(

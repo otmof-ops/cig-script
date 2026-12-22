@@ -1,0 +1,1610 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! A script whose kept profile has settled is warmed by its own run
+//! (decision 0009): which run starts `cig cherry __warm`, which runs start
+//! nothing, which compiler the process may start, and what it leaves
+//! where the compiler fails, hangs, lies or is killed.
+//!
+//! Every test starts a child `cig` in a tin of its own with
+//! `CIG_SEAL_KEY=file`. The compiler is a stand-in, as in
+//! `tests/cherry.rs`: a shell script named `cig-cherry` that logs each
+//! start with its arguments, answers `--versions` with this build's own
+//! constants and the line `auto 1`, and for `entries` and `bodies` does
+//! what the test says. Unless a test puts it elsewhere it lies in
+//! `$CIGSCRIPT_HOME/bin`, one of cig's own places. The section it gives
+//! back is `cig_native::fixture::stopping_section`: bodies that each
+//! stop where they are entered, which is a correct body for any
+//! function.
+//!
+//! A run is told to wait for the process (`CIG_WARM=wait`) wherever a
+//! test reads what the process left; the tests of not waiting use the
+//! default. `CIG_INTERNAL_WARM_LOG` names a file each `cig cherry __warm`
+//! appends a line to when it starts and one when it ends, so a test
+//! counts processes and not only compilers.
+
+#![cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+
+use cigscript::cig_native::{self, Arch};
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+mod corpus_run;
+use corpus_run::{sandboxed, Tin};
+
+/// `sum` turns its loop 250,000 times: 16 samples or more in one run.
+const HOT: &str =
+    "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(250000)\n";
+
+/// The same with another count: another text, so another module.
+const HOT_TOO: &str =
+    "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(250001)\n";
+
+/// `sum` turns warm (seven samples) and is never sampled 16 times.
+const MILD: &str =
+    "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(60000)\n";
+
+/// No function of it takes a sample.
+const COLD: &str = "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(10)\n";
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).to_string()
+}
+
+fn host() -> Arch {
+    Arch::host().expect("a machine with a loader")
+}
+
+fn machine() -> &'static str {
+    match host() {
+        Arch::X86_64 => "x86-64",
+        Arch::Aarch64 => "aarch64",
+    }
+}
+
+/// A script's module, lowered as `cig run` lowers it, and its hash.
+fn module_of(source: &str) -> (Vec<u8>, [u8; 32]) {
+    let program = cigscript::syntax::parse(source).expect("parses");
+    assert!(cigscript::check::check(&program, &[]).ok(), "checks");
+    let bytes = cigscript::lower::module_bytes(&program, "").expect("lowers");
+    let hash = cigscript::cig_bytecode::module_hash(&bytes).expect("a module's hash");
+    (bytes, hash)
+}
+
+/// The section a compiler would give for `source`: a body that stops at
+/// once for each of its functions.
+fn stopping(source: &str) -> Vec<u8> {
+    let (bytes, hash) = module_of(source);
+    let functions = cigscript::cig_bytecode::Reader::open(bytes)
+        .expect("reads")
+        .len() as u32;
+    let funcs: Vec<u32> = (0..functions).collect();
+    cig_native::fixture::stopping_section(host(), hash, &funcs)
+        .expect("a loader here")
+        .to_bytes()
+        .expect("a section")
+}
+
+/// What `cig-cherry --versions` prints for a compiler built against this
+/// cig; with `auto`, one that takes `--auto`.
+fn versions(auto: bool) -> String {
+    format!(
+        "cig-cherry 0.0.0\ncigscript {}\nlowering {}\nlevel {}\nbytecode {}\nsection {}\ninterface {}\ngenerator stand-in-1\narch x86-64 aarch64{}",
+        cigscript::VERSION,
+        cigscript::lower::VERSION,
+        cigscript::lower::DEFAULT_LEVEL,
+        cigscript::cig_bytecode::FORMAT_VERSION,
+        cig_native::VERSION,
+        cig_native::INTERFACE,
+        if auto { "\nauto 1" } else { "" },
+    )
+}
+
+/// The shell that prints `text`.
+fn print(text: &str) -> String {
+    format!("cat <<'VERSIONS'\n{text}\nVERSIONS")
+}
+
+/// A tin, and a folder with `s.cig` in it that is the run's home too.
+struct Place {
+    tin: Tin,
+    cwd: tempfile::TempDir,
+}
+
+impl Place {
+    fn new(script: &str) -> Place {
+        let cwd = tempfile::tempdir().expect("tempdir");
+        fs::write(cwd.path().join("s.cig"), script).expect("the script");
+        fs::create_dir_all(cwd.path().join("path")).expect("a PATH folder");
+        Place {
+            tin: Tin::new(),
+            cwd,
+        }
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.cwd.path().join(name)
+    }
+
+    /// `cig ARGS` on `cig`, in this place: its home and keys are the
+    /// tin's, `PATH` is a folder of the place's own, and no variable of
+    /// the caller's that this file's tests turn reaches it.
+    fn command_on(&self, cig: &Path, args: &[&str], vars: &[(&str, &str)]) -> Command {
+        let mut command = sandboxed(cig, self.cwd.path(), &self.tin);
+        command
+            .args(args)
+            .env("PATH", self.at("path"))
+            .env("CIG_INTERNAL_WARM_LOG", self.at("warm-log"))
+            .env_remove("CIG_PROFILE")
+            .env_remove("CIG_WARM")
+            .env_remove("CIG_NATIVE")
+            .env_remove("CIG_AUTO_LOWER")
+            .env_remove("CIG_VALIDATE")
+            .env_remove("CIG_MAX_STEPS")
+            .env_remove("CIG_INTERNAL_FEEDBACK")
+            .env_remove("CIG_INTERNAL_CHERRY_LIMIT_MS")
+            .env_remove("CIG_INTERNAL_NATIVE_STATS");
+        for (name, value) in vars {
+            command.env(name, value);
+        }
+        command
+    }
+
+    fn command(&self, args: &[&str], vars: &[(&str, &str)]) -> Command {
+        self.command_on(Path::new(env!("CARGO_BIN_EXE_cig")), args, vars)
+    }
+
+    fn cig(&self, args: &[&str], vars: &[(&str, &str)]) -> Output {
+        self.command(args, vars).output().expect("cig runs")
+    }
+
+    /// `cig run --engine vm NAME` with `vars`; the run's output is held
+    /// to `says`.
+    fn run_of(&self, name: &str, says: &str, vars: &[(&str, &str)]) -> Output {
+        let out = self.cig(&["run", "--engine", "vm", name], vars);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), says);
+        out
+    }
+
+    /// A run of `s.cig`, the hot script, that waits for the process it
+    /// starts, if it starts one.
+    fn run(&self) -> Output {
+        self.run_with(&[])
+    }
+
+    fn run_with(&self, vars: &[(&str, &str)]) -> Output {
+        let mut all = vec![("CIG_WARM", "wait")];
+        all.extend_from_slice(vars);
+        self.run_of("s.cig", "31249875000\n", &all)
+    }
+
+    /// Two runs that settle the kept profile of `s.cig` and ask nothing.
+    fn settle(&self) {
+        for _ in 0..2 {
+            self.run_with(&[("CIG_WARM", "0")]);
+        }
+        assert!(self.settled(), "{}", self.kept());
+        assert_eq!(self.judged(), "-");
+    }
+
+    /// cig's own folder for a compiler in this place:
+    /// `$CIGSCRIPT_HOME/bin`.
+    fn own_bin(&self) -> PathBuf {
+        self.tin.home().join("bin")
+    }
+
+    /// Put a stand-in compiler in `bin`: it appends its arguments to
+    /// `log` at each start, and runs `versions`, `entries` and `bodies`
+    /// (shell) for the command of that name.
+    fn stand_in_in(&self, bin: &Path, log: &str, versions: &str, entries: &str, bodies: &str) {
+        fs::create_dir_all(bin).expect("the compiler's folder");
+        let exe = bin.join("cig-cherry");
+        let script = format!(
+            "#!/bin/sh\necho \"$*\" >> '{log}'\ncase \"$1\" in\n--versions)\n{versions}\n;;\nentries)\n{entries}\n;;\nbodies)\n{bodies}\n;;\n*) exit 2 ;;\nesac\n",
+            log = self.at(log).display(),
+        );
+        // Written beside and renamed in, so the file `cig` starts is
+        // never one this process still holds open for writing.
+        let tmp = bin.join("cig-cherry.new");
+        fs::write(&tmp, script).expect("writes");
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).expect("chmod");
+        fs::rename(&tmp, &exe).expect("renames");
+    }
+
+    /// A stand-in in cig's own folder, from before `entries`, with what
+    /// it does for `--versions` and for `bodies`.
+    fn stand_in(&self, versions: &str, bodies: &str) {
+        self.stand_in_in(&self.own_bin(), "started", versions, "exit 2", bodies);
+    }
+
+    /// A stand-in in cig's own folder that takes `--auto` and answers
+    /// `bodies` with `section`.
+    fn good_stand_in(&self, section: &[u8]) {
+        self.stand_in(&print(&versions(true)), &self.answer(section));
+    }
+
+    /// The shell of a compiler that swallows what it is handed, prints
+    /// `section` (kept in a file of this place) and reports.
+    fn answer(&self, section: &[u8]) -> String {
+        let file = self.at(&format!("section-{}.bin", section.len()));
+        fs::write(&file, section).expect("writes");
+        format!(
+            "cat > /dev/null\ncat '{}'\necho 'fn1 auto saves 12,300,000 carries 8,620: compiled' >&2",
+            file.display()
+        )
+    }
+
+    /// The lines of a log in this place.
+    fn lines(&self, log: &str) -> Vec<String> {
+        fs::read_to_string(self.at(log))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Each start of the stand-in in cig's own folder, with its arguments.
+    fn started(&self) -> Vec<String> {
+        self.lines("started")
+    }
+
+    /// How many `cig cherry __warm` were started.
+    fn processes(&self) -> usize {
+        let log = self.lines("warm-log");
+        log.iter().filter(|line| *line == "started").count()
+    }
+
+    /// What each `cig cherry __warm` that ended came to.
+    fn ended(&self) -> Vec<String> {
+        let log = self.lines("warm-log");
+        log.iter()
+            .filter_map(|line| line.strip_prefix("ended "))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// The entries in the tin's native cache, by path.
+    fn entries(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let shards = fs::read_dir(self.tin.home().join("tin").join("native"));
+        for shard in shards.into_iter().flatten().flatten() {
+            for file in fs::read_dir(shard.path()).into_iter().flatten().flatten() {
+                let name = file.file_name().to_string_lossy().to_string();
+                if name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    out.push(file.path());
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// What `cig __feedback --kept s.cig` prints.
+    fn kept(&self) -> String {
+        let out = self.cig(&["__feedback", "--kept", "s.cig"], &[]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        text(&out.stdout)
+    }
+
+    /// The word in the kept profile's header: `-` where nobody judged it.
+    fn judged(&self) -> String {
+        let kept = self.kept();
+        let head = kept.lines().next().unwrap_or_default();
+        let word = head.split(' ').find_map(|w| w.strip_prefix("judged="));
+        word.unwrap_or_else(|| panic!("no kept profile: {kept}"))
+            .to_string()
+    }
+
+    /// The kept profile calls `sum` settled.
+    fn settled(&self) -> bool {
+        self.kept()
+            .lines()
+            .any(|l| l.starts_with("fn1 ") && l.contains("settled"))
+    }
+
+    /// The compiler this place trusts: its maker and its path, from the
+    /// native key's file.
+    fn trusted(&self) -> Option<(Vec<u8>, PathBuf)> {
+        let record = fs::read(self.tin.dir.path().join("keys").join("native.key")).ok()?;
+        let maker = record.get(32..64)?.to_vec();
+        let path = String::from_utf8(record.get(100..)?.to_vec()).ok()?;
+        Some((maker, PathBuf::from(path)))
+    }
+
+    /// The lines `cig doctor` has about warming.
+    fn doctor(&self) -> Vec<String> {
+        let out = self.cig(&["__doctor"], &[]);
+        text(&out.stdout)
+            .lines()
+            .filter(|l| l.trim_start().starts_with("warming "))
+            .map(|l| l.trim().to_string())
+            .collect()
+    }
+
+    /// Nothing of a warming is anywhere: no process was started, no
+    /// compiler, nothing lies under `tin/native`, no compiler is
+    /// trusted, and the kept profile, where there is one, is not judged.
+    fn untouched(&self, what: &str) {
+        assert_eq!(self.processes(), 0, "{what}: a process was started");
+        assert_eq!(self.started(), Vec::<String>::new(), "{what}");
+        assert!(
+            !self.tin.home().join("tin").join("native").exists(),
+            "{what}: tin/native was made"
+        );
+        assert_eq!(self.trusted(), None, "{what}: a compiler is trusted");
+        let kept = self.kept();
+        assert!(
+            kept == "kept: none\n" || kept.contains(" judged=- "),
+            "{what}: {kept}"
+        );
+        assert_eq!(self.doctor(), Vec::<String>::new(), "{what}");
+    }
+}
+
+/// The three questions a process puts to a compiler that has no typed
+/// entries, in order, for a profile of `bytes` bytes.
+fn asked(log: &[String]) -> bool {
+    let entries = format!("entries --arch {} --report --profile ", machine());
+    let bodies = format!("bodies --arch {} --report --profile ", machine());
+    matches!(log, [versions, first, second]
+        if versions == "--versions"
+            && first.starts_with(&entries) && first.ends_with(" --auto")
+            && second.starts_with(&bodies) && second.ends_with(" --auto"))
+}
+
+#[test]
+fn the_second_sampled_run_of_a_settled_script_starts_one_process_and_later_runs_none() {
+    let place = Place::new(HOT);
+    place.good_stand_in(&stopping(HOT));
+    // The first run keeps the module and a profile that is not settled:
+    // nothing is asked.
+    place.run();
+    assert!(!place.settled(), "{}", place.kept());
+    place.untouched("a script run once");
+    // The second agrees with it, settles it, and starts the process,
+    // once: the compiler is asked with `--auto` and the kept profile,
+    // and what it answers is kept.
+    place.run();
+    assert!(place.settled(), "{}", place.kept());
+    assert_eq!(place.processes(), 1);
+    assert_eq!(place.ended(), ["Kept"]);
+    assert!(asked(&place.started()), "{:?}", place.started());
+    assert_eq!(place.entries().len(), 1, "one entry a module");
+    let judged = place.judged();
+    assert_ne!(judged, "-");
+    assert_eq!(
+        place.trusted().map(|(_, path)| path),
+        Some(place.own_bin().join("cig-cherry")),
+        "the compiler found in cig's own folder is the one trusted"
+    );
+    assert_eq!(place.doctor(), Vec::<String>::new());
+    // The third and later: no process, and the entry is used.
+    let stats = place.at("native-stats");
+    for _ in 0..3 {
+        let _ = fs::remove_file(&stats);
+        place.run_with(&[("CIG_INTERNAL_NATIVE_STATS", stats.to_str().expect("utf-8"))]);
+        let line = fs::read_to_string(&stats).expect("the run found the entry");
+        assert!(line.starts_with("attached=2 loaded=yes "), "{line}");
+    }
+    assert_eq!(place.processes(), 1, "{:?}", place.ended());
+    assert_eq!(place.started().len(), 3);
+    assert_eq!(place.judged(), judged);
+    // What the process kept is byte for byte what `cig cherry warm`
+    // keeps from the same profile and the same answer.
+    let entry = place.entries().remove(0);
+    let unasked = fs::read(&entry).expect("the entry");
+    let by_hand = place.cig(&["cherry", "warm", "s.cig"], &[]);
+    assert_eq!(by_hand.status.code(), Some(0), "{}", text(&by_hand.stderr));
+    assert_eq!(fs::read(&entry).expect("the entry"), unasked);
+    assert_eq!(place.judged(), judged, "and it leaves the same judging");
+    assert_eq!(place.processes(), 1);
+    // The compiler's file changes: one more, from the next run that
+    // agrees, and none after it. The trust follows the file.
+    let before = place.trusted().expect("trusted");
+    let (questions, starts) = (place.started().len(), place.processes());
+    place.stand_in(
+        &print(&versions(true).replace("stand-in-1", "stand-in-2")),
+        &place.answer(&stopping(HOT)),
+    );
+    place.run();
+    assert_eq!(place.processes(), starts + 1, "{:?}", place.ended());
+    assert_eq!(place.started().len(), questions + 3);
+    let after = place.trusted().expect("trusted");
+    assert_eq!(after.1, before.1, "the same path");
+    assert_ne!(after.0, before.0, "another compiler at it");
+    assert_ne!(place.judged(), judged, "judged by the newer file");
+    place.run();
+    place.run();
+    assert_eq!(place.processes(), starts + 1);
+    // The script's text changes: another module, whose first run keeps a
+    // profile and whose second starts one process more.
+    let starts = place.processes();
+    fs::write(place.at("s.cig"), HOT_TOO).expect("the script");
+    place.good_stand_in(&stopping(HOT_TOO));
+    place.run_of("s.cig", "31250125000\n", &[("CIG_WARM", "wait")]);
+    assert_eq!(place.processes(), starts);
+    place.run_of("s.cig", "31250125000\n", &[("CIG_WARM", "wait")]);
+    assert_eq!(place.processes(), starts + 1, "{:?}", place.ended());
+    place.run_of("s.cig", "31250125000\n", &[("CIG_WARM", "wait")]);
+    assert_eq!(place.processes(), starts + 1);
+    assert_eq!(place.entries().len(), 2, "one entry a module");
+}
+
+/// The profile changes under a script whose text does not: one process
+/// more. A profile is of a module and changes only by what runs find, so
+/// the test writes what a run would have found, as a run keeps it: the
+/// file's bytes under the profile key's MAC.
+#[test]
+fn a_profile_that_changes_is_judged_once_more() {
+    let place = Place::new(HOT);
+    place.good_stand_in(&stopping(HOT));
+    place.run();
+    place.run();
+    place.run();
+    assert_eq!(place.processes(), 1);
+    let judged = place.judged();
+    // A loop of `sum` that the profile now says ran hotter.
+    place.rewrite_kept(HOT, |kept| {
+        let sum = kept
+            .functions
+            .iter_mut()
+            .find(|f| f.index == 1)
+            .expect("sum");
+        sum.bucket = cig_native::profile::Bucket::Samples(9);
+    });
+    assert_eq!(place.judged(), judged, "the word stands in the header");
+    place.run();
+    assert_eq!(place.processes(), 2, "{:?}", place.ended());
+    assert_ne!(place.judged(), judged);
+    place.run();
+    place.run();
+    assert_eq!(place.processes(), 2);
+}
+
+impl Place {
+    /// Change the kept profile of the script whose text is `source` as
+    /// `change` says and put it back under its MAC, as a run that found
+    /// that would have kept it.
+    fn rewrite_kept(&self, source: &str, change: impl FnOnce(&mut cig_native::profile::Profile)) {
+        let key: [u8; 32] = fs::read(self.tin.dir.path().join("keys").join("profile.key"))
+            .expect("the profile key")
+            .try_into()
+            .expect("32 bytes");
+        let (_, module) = module_of(source);
+        let name = hex::encode(cigscript::burn::profiles::name_of(&module));
+        let profiles = self.tin.home().join("tin").join("profiles");
+        let file = profiles.join(&name[..2]).join(&name);
+        let bytes = fs::read(&file).expect("the kept profile");
+        let (said, _) = bytes.split_at(bytes.len() - 32);
+        let mut kept = cig_native::profile::Profile::from_bytes(said).expect("a profile");
+        change(&mut kept);
+        let mut bytes = kept.to_bytes().expect("still a profile");
+        let mac = blake3::keyed_hash(&key, &bytes);
+        bytes.extend_from_slice(mac.as_bytes());
+        let tmp = file.with_extension("new");
+        fs::write(&tmp, bytes).expect("writes");
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)).expect("chmod");
+        fs::rename(&tmp, &file).expect("renames");
+    }
+}
+
+#[test]
+fn a_run_that_gains_nothing_starts_nothing_and_writes_nothing() {
+    // A script with no warm function, and one whose warm function was
+    // never sampled 16 times in a run: run again and again, with a
+    // compiler in cig's own folder and every setting on.
+    for (script, says) in [(COLD, "45\n"), (MILD, "1799970000\n")] {
+        let place = Place::new(script);
+        place.good_stand_in(&stopping(script));
+        for _ in 0..4 {
+            place.run_of("s.cig", says, &[("CIG_WARM", "wait")]);
+        }
+        place.untouched(says);
+    }
+    // The hot script, with each thing that keeps a run from asking. The
+    // control at the end shows the same place asks without them.
+    let place = Place::new(HOT);
+    place.good_stand_in(&stopping(HOT));
+    let hot = "31249875000\n";
+    // The setting off, by the variable in each of its words and by the
+    // config.
+    for off in ["0", "off", "false", "OFF"] {
+        place.run_with(&[("CIG_WARM", off)]);
+    }
+    assert!(place.settled(), "{}", place.kept());
+    place.untouched("CIG_WARM off");
+    let set = place.cig(&["config", "warm", "off"], &[]);
+    assert_eq!(set.status.code(), Some(0), "{}", text(&set.stderr));
+    place.run_of("s.cig", hot, &[]);
+    place.run_of("s.cig", hot, &[("CIG_WARM", "wait")]);
+    place.untouched("cig config warm off");
+    // The hidden command itself starts nothing with the setting off.
+    let direct = place.cig(&["cherry", "__warm", "s.cig"], &[]);
+    assert_eq!(
+        (
+            direct.status.code(),
+            text(&direct.stdout),
+            text(&direct.stderr)
+        ),
+        (Some(0), String::new(), String::new())
+    );
+    assert_eq!(place.ended(), ["NotAsked(\"the setting is off\")"]);
+    fs::remove_file(place.at("warm-log")).expect("the log");
+    // `on` is taken, and the setting is then left to the variable again.
+    let set = place.cig(&["config", "warm", "on"], &[]);
+    assert_eq!(set.status.code(), Some(0), "{}", text(&set.stderr));
+    let unset = place.cig(&["config", "warm", "--unset"], &[]);
+    assert_eq!(unset.status.code(), Some(0), "{}", text(&unset.stderr));
+    // Native code turned off.
+    place.run_with(&[("CIG_NATIVE", "0")]);
+    place.untouched("CIG_NATIVE=0");
+    // A dry run.
+    let dry = place.cig(
+        &["run", "--dry-run", "--engine", "vm", "s.cig"],
+        &[("CIG_WARM", "wait")],
+    );
+    assert_eq!(dry.status.code(), Some(0), "{}", text(&dry.stderr));
+    place.untouched("a dry run");
+    // The script from a stream.
+    let stream = fs::File::open(place.at("s.cig")).expect("opens");
+    let out = place
+        .command(
+            &["run", "--engine", "vm", "/dev/stdin"],
+            &[("CIG_WARM", "wait")],
+        )
+        .stdin(Stdio::from(stream))
+        .output()
+        .expect("cig runs");
+    assert_eq!(text(&out.stdout), hot, "{}", text(&out.stderr));
+    place.untouched("a script on standard input");
+    // The tree-walker, and a run `cig __feedback` records.
+    place.cig(
+        &["run", "--engine", "tree", "s.cig"],
+        &[("CIG_WARM", "wait")],
+    );
+    place.cig(&["__feedback", "s.cig"], &[("CIG_WARM", "wait")]);
+    place.untouched("the tree-walker and cig __feedback");
+    // The profile setting off: no run samples, so none agrees.
+    place.run_with(&[("CIG_PROFILE", "off")]);
+    place.untouched("CIG_PROFILE=off");
+    // No compiler: the stand-in is taken away.
+    let exe = place.own_bin().join("cig-cherry");
+    let aside = place.at("cig-cherry.aside");
+    fs::rename(&exe, &aside).expect("moves");
+    place.run();
+    place.untouched("no compiler");
+    fs::rename(&aside, &exe).expect("moves back");
+    // The control: with none of them, the next run asks.
+    place.run();
+    assert_eq!(place.processes(), 1);
+    assert_eq!(place.ended(), ["Kept"]);
+    assert_eq!(place.entries().len(), 1);
+}
+
+#[test]
+fn a_compiler_that_only_path_names_is_never_started_unasked() {
+    let place = Place::new(HOT);
+    // On `PATH` alone, and under the folder the run is started in.
+    let section = stopping(HOT);
+    let on_path = place.at("path");
+    place.stand_in_in(
+        &on_path,
+        "started-path",
+        &print(&versions(true)),
+        "exit 2",
+        &place.answer(&section),
+    );
+    place.stand_in_in(
+        &place.at("bin"),
+        "started-cwd",
+        &print(&versions(true)),
+        "exit 2",
+        &place.answer(&section),
+    );
+    for _ in 0..4 {
+        place.run();
+    }
+    assert!(place.settled());
+    place.untouched("a compiler on PATH alone");
+    assert_eq!(place.lines("started-path"), Vec::<String>::new());
+    assert_eq!(place.lines("started-cwd"), Vec::<String>::new());
+    // The process itself, started by hand, takes neither: `PATH` is not
+    // one of cig's own places, and the folder it is started in is none.
+    let direct = place.cig(&["cherry", "__warm", "s.cig"], &[]);
+    assert_eq!(direct.status.code(), Some(0));
+    assert_eq!(place.ended(), ["NotAsked(\"no compiler\")"]);
+    assert_eq!(place.lines("started-cwd"), Vec::<String>::new());
+    fs::remove_file(place.at("warm-log")).expect("the log");
+    // A person types `cig cherry warm`: that looks on `PATH`, finds it,
+    // and trusts it.
+    let by_hand = place.cig(&["cherry", "warm", "s.cig"], &[]);
+    assert_eq!(by_hand.status.code(), Some(0), "{}", text(&by_hand.stderr));
+    let trusted = on_path.join("cig-cherry");
+    assert_eq!(place.trusted().map(|(_, path)| path), Some(trusted.clone()));
+    assert_eq!(place.lines("started-path").len(), 3);
+    // It judged the kept profile too: the runs that follow ask nothing.
+    assert_ne!(place.judged(), "-");
+    place.run();
+    place.run();
+    assert_eq!(place.processes(), 0);
+    // From then on the trusted compiler is the one a process starts,
+    // where it lies, whatever cig's own folder holds: another script
+    // settles, and the compiler in cig's own folder is not asked.
+    place.good_stand_in(&stopping(HOT_TOO));
+    place.stand_in_in(
+        &on_path,
+        "started-path",
+        &print(&versions(true)),
+        "exit 2",
+        &place.answer(&stopping(HOT_TOO)),
+    );
+    // (Rewriting the trusted compiler made it a newer file at the
+    // trusted path: that is the compiler updated, and it is taken.)
+    fs::write(place.at("s.cig"), HOT_TOO).expect("the script");
+    let too = "31250125000\n";
+    place.run_of("s.cig", too, &[("CIG_WARM", "wait")]);
+    place.run_of("s.cig", too, &[("CIG_WARM", "wait")]);
+    assert_eq!(place.processes(), 1, "{:?}", place.ended());
+    assert_eq!(place.ended(), ["Kept"]);
+    assert_eq!(place.lines("started-path").len(), 6);
+    assert_eq!(place.started(), Vec::<String>::new(), "cig's own folder");
+    assert_eq!(place.trusted().map(|(_, path)| path), Some(trusted.clone()));
+    // The trusted compiler is gone: nothing is started, though cig's own
+    // folder holds one, and the trust stays where a person put it.
+    fs::remove_file(&trusted).expect("removes");
+    place.rewrite_kept(HOT_TOO, |kept| {
+        let sum = kept.functions.iter_mut().find(|f| f.index == 1);
+        sum.expect("sum").bucket = cig_native::profile::Bucket::Samples(9);
+    });
+    let record = fs::read(place.tin.dir.path().join("keys").join("native.key")).expect("the key");
+    place.run_of("s.cig", too, &[("CIG_WARM", "wait")]);
+    place.run_of("s.cig", too, &[("CIG_WARM", "wait")]);
+    assert_eq!(place.processes(), 1, "{:?}", place.ended());
+    assert_eq!(place.started(), Vec::<String>::new());
+    assert_eq!(
+        fs::read(place.tin.dir.path().join("keys").join("native.key")).expect("the key"),
+        record
+    );
+}
+
+#[test]
+fn cigs_own_places_are_the_executables_folder_then_the_two_homes() {
+    let section = stopping(HOT);
+    // `~/.cigscript/bin`, where `HOME` is the place's folder.
+    let place = Place::new(HOT);
+    let user = place.at(".cigscript").join("bin");
+    place.stand_in_in(
+        &user,
+        "started-user",
+        &print(&versions(true)),
+        "exit 2",
+        &place.answer(&section),
+    );
+    place.run();
+    place.run();
+    assert_eq!(place.ended(), ["Kept"]);
+    assert_eq!(
+        place.trusted().map(|(_, path)| path),
+        Some(user.join("cig-cherry"))
+    );
+    // Beside the running executable, before both homes: a `cig` of its
+    // own folder, with a compiler next to it.
+    let place = Place::new(HOT);
+    place.good_stand_in(&section);
+    let beside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a folder for a cig");
+    let cig = beside.path().join("cig");
+    let built = Path::new(env!("CARGO_BIN_EXE_cig"));
+    if fs::hard_link(built, &cig).is_err() {
+        fs::copy(built, &cig).expect("a copy of cig");
+    }
+    place.stand_in_in(
+        beside.path(),
+        "started-beside",
+        &print(&versions(true)),
+        "exit 2",
+        &place.answer(&section),
+    );
+    for _ in 0..2 {
+        let out = place
+            .command_on(
+                &cig,
+                &["run", "--engine", "vm", "s.cig"],
+                &[("CIG_WARM", "wait")],
+            )
+            .output()
+            .expect("cig runs");
+        assert_eq!(text(&out.stdout), "31249875000\n", "{}", text(&out.stderr));
+    }
+    assert_eq!(place.ended(), ["Kept"]);
+    assert_eq!(place.lines("started-beside").len(), 3);
+    assert_eq!(place.started(), Vec::<String>::new(), "cig's own home");
+    assert_eq!(
+        place.trusted().map(|(_, path)| path),
+        Some(beside.path().join("cig-cherry"))
+    );
+}
+
+#[test]
+fn a_compiler_another_user_could_replace_is_passed_over_and_doctor_says_so() {
+    let place = Place::new(HOT);
+    place.good_stand_in(&stopping(HOT));
+    let exe = place.own_bin().join("cig-cherry");
+    let mode = |path: &Path, mode: u32| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod");
+    };
+    // Anyone may write the file.
+    mode(&exe, 0o757);
+    for _ in 0..3 {
+        place.run();
+    }
+    assert_eq!(place.processes(), 0);
+    assert_eq!(place.started(), Vec::<String>::new());
+    assert_eq!(place.trusted(), None);
+    assert_eq!(place.judged(), "-");
+    let said = place.doctor();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with("warming       not started: ")
+            && said[0].contains("cig-cherry can be written by anyone, so no run starts it"),
+        "{said:?}"
+    );
+    let json = place.cig(&["--json", "__doctor"], &[]);
+    let json: serde_json::Value = serde_json::from_str(&text(&json.stdout)).expect("JSON");
+    let finding = json["findings"]
+        .as_array()
+        .and_then(|all| all.iter().find(|f| f["check"] == "warm-compiler"))
+        .unwrap_or_else(|| panic!("no finding in {json}"));
+    assert_eq!(finding["severity"], "warn");
+    // Anyone may write the folder it lies in.
+    mode(&exe, 0o755);
+    mode(&place.own_bin(), 0o777);
+    place.run();
+    assert_eq!(place.processes(), 0);
+    let said = place.doctor();
+    assert!(
+        said.len() == 1 && said[0].contains("lies in a folder anyone can write"),
+        "{said:?}"
+    );
+    // A person can still warm with it.
+    let by_hand = place.cig(&["cherry", "warm", "--no-profile", "s.cig"], &[]);
+    assert_eq!(by_hand.status.code(), Some(0), "{}", text(&by_hand.stderr));
+    assert_eq!(place.entries().len(), 1);
+    // And once it is this user's alone, the next run starts it.
+    mode(&place.own_bin(), 0o755);
+    assert_eq!(place.doctor(), Vec::<String>::new());
+    place.run();
+    assert_eq!(place.processes(), 1);
+    assert_eq!(place.ended(), ["Kept"]);
+}
+
+/// One way a compiler fails a process that asked it.
+struct Failing {
+    /// What it does, for a failed assertion to name.
+    what: &'static str,
+    /// The shell of its `--versions`, its `entries` and its `bodies`; an
+    /// empty `bodies` answers a section of another module.
+    versions: String,
+    entries: String,
+    bodies: String,
+    /// What the run that asks is started with besides.
+    vars: &'static [(&'static str, &'static str)],
+    /// What the line kept for `cig doctor` says of it.
+    phrase: &'static str,
+    /// How often the compiler is started before the look stops.
+    starts: usize,
+}
+
+/// What a compiler that does not answer leaves: no entry, one judging,
+/// one line for `cig doctor`, and no second start until something
+/// changes.
+#[test]
+fn a_compiler_that_fails_is_judged_once_and_said_once_and_not_started_again() {
+    let (_, other) = module_of(HOT_TOO);
+    let another = cig_native::fixture::stopping_section(host(), other, &[0, 1])
+        .expect("a loader here")
+        .to_bytes()
+        .expect("a section");
+    let auto = print(&versions(true));
+    let cases = [
+        Failing {
+            what: "its generator fails",
+            versions: auto.clone(),
+            entries: "cat > /dev/null\necho 'the plan broke' >&2\nexit 4".to_string(),
+            bodies: "exit 9".to_string(),
+            vars: &[],
+            phrase: "its generator failed on the script with the profile (exit status 4): the plan broke",
+            starts: 2,
+        },
+        Failing {
+            what: "it hangs past the limit",
+            versions: auto.clone(),
+            entries: "exec sleep 30".to_string(),
+            bodies: "exit 9".to_string(),
+            vars: &[("CIG_INTERNAL_CHERRY_LIMIT_MS", "2000")],
+            phrase: "it did not answer in 2 seconds and was stopped",
+            starts: 2,
+        },
+        Failing {
+            what: "it answers damaged bytes",
+            versions: auto.clone(),
+            entries: "exit 2".to_string(),
+            bodies: "cat > /dev/null\nprintf 'this is no section of native code at all'".to_string(),
+            vars: &[],
+            phrase: "cig-cherry failed on s.cig: ",
+            starts: 3,
+        },
+        Failing {
+            what: "it answers for another module",
+            versions: auto.clone(),
+            entries: "exit 2".to_string(),
+            bodies: String::new(),
+            vars: &[],
+            phrase: "its section was compiled from another module",
+            starts: 3,
+        },
+        Failing {
+            what: "it does not say auto 1",
+            versions: print(&versions(false)),
+            entries: "exit 9".to_string(),
+            bodies: "exit 9".to_string(),
+            vars: &[],
+            phrase: "does not say `auto 1` in its answer to `--versions`",
+            starts: 1,
+        },
+        Failing {
+            what: "it was built for another cig",
+            versions: print(&versions(true).replace("interface ", "interface 9")),
+            entries: "exit 9".to_string(),
+            bodies: "exit 9".to_string(),
+            vars: &[],
+            phrase: "was built for another cig",
+            starts: 1,
+        },
+    ];
+    for case in cases {
+        let Failing {
+            what,
+            versions,
+            entries,
+            bodies,
+            vars,
+            phrase,
+            starts,
+        } = case;
+        let place = Place::new(HOT);
+        place.settle();
+        let bodies = match bodies.is_empty() {
+            true => place.answer(&another),
+            false => bodies,
+        };
+        place.stand_in_in(&place.own_bin(), "started", &versions, &entries, &bodies);
+        let ran = place.run_with(vars);
+        assert_eq!(text(&ran.stderr), "", "{what}: the run says nothing");
+        assert_eq!(place.processes(), 1, "{what}");
+        let ended = place.ended();
+        assert!(
+            ended.len() == 1 && ended[0].starts_with("Failed(") && ended[0].contains(phrase),
+            "{what}: {ended:?}"
+        );
+        assert_eq!(
+            place.started().len(),
+            starts,
+            "{what}: {:?}",
+            place.started()
+        );
+        assert_eq!(place.entries(), Vec::<PathBuf>::new(), "{what}");
+        // One judging, by this compiler as its file lies there.
+        let judged = place.judged();
+        assert_ne!(judged, "-", "{what}");
+        // One line for `cig doctor`: when, the script, the compiler, what.
+        let said = place.doctor();
+        assert_eq!(said.len(), 1, "{what}: {said:?}");
+        assert!(
+            said[0].starts_with("warming       last failed 20")
+                && said[0].contains(" UTC, on ")
+                && said[0].contains("s.cig with ")
+                && said[0].contains("cig-cherry: ")
+                && said[0].contains(phrase),
+            "{what}: {said:?}"
+        );
+        let json = place.cig(&["--json", "__doctor"], &[]);
+        assert!(text(&json.stdout).contains("\"warm-failed\""), "{what}");
+        // No second start, of the process or of the compiler, at the
+        // runs that follow.
+        for _ in 0..3 {
+            let ran = place.run_with(vars);
+            assert_eq!(text(&ran.stderr), "", "{what}");
+        }
+        assert_eq!(place.processes(), 1, "{what}: {:?}", place.ended());
+        assert_eq!(place.started().len(), starts, "{what}");
+        assert_eq!(place.judged(), judged, "{what}");
+        assert_eq!(place.doctor().len(), 1, "{what}");
+        // The compiler's file changes: it is started once more, and what
+        // it gives now is kept. A success with the same compiler takes
+        // the line away.
+        place.good_stand_in(&stopping(HOT));
+        place.run();
+        assert_eq!(place.processes(), 2, "{what}: {:?}", place.ended());
+        assert_eq!(place.ended().last().map(String::as_str), Some("Kept"));
+        assert_eq!(place.entries().len(), 1, "{what}");
+        assert_eq!(place.doctor(), Vec::<String>::new(), "{what}");
+        place.run();
+        assert_eq!(place.processes(), 2, "{what}");
+    }
+}
+
+#[test]
+fn two_runs_at_once_start_at_most_one_compiler() {
+    let place = Place::new(HOT);
+    place.settle();
+    // A compiler that takes its time to say what it is.
+    place.stand_in(
+        &format!("sleep 3\n{}", print(&versions(true))),
+        &place.answer(&stopping(HOT)),
+    );
+    let runs: Vec<_> = (0..4)
+        .map(|_| {
+            place
+                .command(&["run", "--engine", "vm", "s.cig"], &[("CIG_WARM", "wait")])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("cig starts")
+        })
+        .collect();
+    for run in runs {
+        let out = run.wait_with_output().expect("cig ends");
+        assert_eq!(text(&out.stdout), "31249875000\n", "{}", text(&out.stderr));
+        assert_eq!(text(&out.stderr), "");
+    }
+    // More than one run asked (each one, on a machine that is not
+    // slowed); one process held the lock and looked.
+    let asked = place.processes();
+    assert!((2..=4).contains(&asked), "{asked} processes");
+    let ended = place.ended();
+    assert_eq!(ended.len(), asked);
+    assert_eq!(
+        ended.iter().filter(|e| *e == "Kept").count(),
+        1,
+        "{ended:?}"
+    );
+    assert!(
+        ended
+            .iter()
+            .all(|e| e == "Kept" || e.starts_with("NotAsked(")),
+        "{ended:?}"
+    );
+    let versions = place.started();
+    let versions = versions.iter().filter(|l| *l == "--versions").count();
+    assert_eq!(versions, 1, "{:?}", place.started());
+    assert_eq!(place.started().len(), 3);
+    assert_eq!(place.entries().len(), 1);
+    // And a later run finds it judged.
+    place.run();
+    assert_eq!(place.processes(), asked);
+}
+
+#[test]
+fn a_process_that_finds_another_at_work_ends_at_once_and_a_later_run_asks_again() {
+    let place = Place::new(HOT);
+    fs::write(place.at("t.cig"), HOT_TOO).expect("the other script");
+    let too = "31250125000\n";
+    place.settle();
+    for _ in 0..2 {
+        place.run_of("t.cig", too, &[("CIG_WARM", "0")]);
+    }
+    // The process for `s.cig` holds the lock while its compiler sleeps.
+    place.stand_in(
+        &format!(
+            "touch '{}'\nsleep 8\n{}",
+            place.at("reached").display(),
+            print(&versions(true))
+        ),
+        &place.answer(&stopping(HOT)),
+    );
+    let mut first = place
+        .command(&["cherry", "__warm", "s.cig"], &[])
+        .spawn()
+        .expect("cig cherry __warm starts");
+    wait_for(&place.at("reached"), "the first process's compiler");
+    // The run of the other script asks, and its process ends at once:
+    // before the first, whose compiler is still asleep.
+    place.run_of("t.cig", too, &[("CIG_WARM", "wait")]);
+    assert_eq!(place.ended(), ["NotAsked(\"another is at work\")"]);
+    assert!(first.wait().expect("ends").success());
+    assert_eq!(place.ended().len(), 2);
+    // A later run of it asks again, and this time is answered.
+    place.stand_in(&print(&versions(true)), &place.answer(&stopping(HOT_TOO)));
+    place.run_of("t.cig", too, &[("CIG_WARM", "wait")]);
+    assert_eq!(place.processes(), 3);
+    assert_eq!(place.ended().last().map(String::as_str), Some("Kept"));
+}
+
+/// Wait, so long and no longer, for a file a stand-in makes.
+fn wait_for(file: &Path, what: &str) {
+    let began = Instant::now();
+    while !file.exists() {
+        assert!(
+            began.elapsed() < Duration::from_secs(120),
+            "{what} was not reached in 120 s"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_process_killed_at_any_point_leaves_a_whole_entry_or_none_and_a_later_run_asks_again() {
+    let reached =
+        |place: &Place| format!("touch '{}'\nexec sleep 8", place.at("reached").display());
+    for at in ["--versions", "entries", "bodies"] {
+        let place = Place::new(HOT);
+        place.settle();
+        let auto = print(&versions(true));
+        let section = place.answer(&stopping(HOT));
+        let (versions, entries, bodies) = match at {
+            "--versions" => (reached(&place), "exit 2".to_string(), section),
+            "entries" => (auto, reached(&place), section),
+            _ => (auto, "exit 2".to_string(), reached(&place)),
+        };
+        place.stand_in_in(&place.own_bin(), "started", &versions, &entries, &bodies);
+        let mut process = place
+            .command(&["cherry", "__warm", "s.cig"], &[])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("cig cherry __warm starts");
+        wait_for(&place.at("reached"), at);
+        process.kill().expect("kills the process this test started");
+        let out = process.wait_with_output().expect("reaped");
+        assert_eq!(
+            (text(&out.stdout), text(&out.stderr)),
+            (String::new(), String::new())
+        );
+        // No entry, no judging, no line: nothing says it ever looked.
+        assert_eq!(place.entries(), Vec::<PathBuf>::new(), "{at}");
+        assert_eq!(place.judged(), "-", "{at}");
+        assert_eq!(place.doctor(), Vec::<String>::new(), "{at}");
+        assert_eq!((place.processes(), place.ended().len()), (1, 0), "{at}");
+        // A later run asks again, holds the lock the killed one let go,
+        // and keeps a whole entry that the run after it loads.
+        place.good_stand_in(&stopping(HOT));
+        place.run();
+        assert_eq!(place.processes(), 2, "{at}");
+        assert_eq!(place.ended(), ["Kept"], "{at}");
+        assert_eq!(place.entries().len(), 1, "{at}");
+        let stats = place.at("native-stats");
+        place.run_with(&[("CIG_INTERNAL_NATIVE_STATS", stats.to_str().expect("utf-8"))]);
+        let line = fs::read_to_string(&stats).expect("the run found the entry");
+        assert!(line.starts_with("attached=2 loaded=yes "), "{at}: {line}");
+        assert_eq!(place.processes(), 2, "{at}");
+    }
+}
+
+#[test]
+fn a_script_changed_while_it_is_compiled_keeps_an_entry_of_the_module_that_was_read() {
+    let place = Place::new(HOT);
+    place.settle();
+    // The compiler puts another text in the script's place before it
+    // answers for the one it was handed.
+    let changed = place.at("changed.cig");
+    fs::write(&changed, HOT_TOO).expect("the other text");
+    let bodies = format!(
+        "cp '{}' '{}'\n{}",
+        changed.display(),
+        place.at("s.cig").display(),
+        place.answer(&stopping(HOT))
+    );
+    place.stand_in(&print(&versions(true)), &bodies);
+    let direct = place.cig(&["cherry", "__warm", "s.cig"], &[]);
+    assert_eq!(
+        (
+            direct.status.code(),
+            text(&direct.stdout),
+            text(&direct.stderr)
+        ),
+        (Some(0), String::new(), String::new())
+    );
+    assert_eq!(place.ended(), ["Kept"]);
+    assert_eq!(
+        fs::read_to_string(place.at("s.cig")).expect("reads"),
+        HOT_TOO
+    );
+    // The entry is the old module's: named by its hash, and no other.
+    let (_, old) = module_of(HOT);
+    let name = cigscript::burn::nativecache::name_of(&old, host());
+    let entries = place.entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0].file_name().and_then(|n| n.to_str()),
+        Some(hex::encode(name).as_str())
+    );
+    // The script as it is now runs as its own text says, and finds no
+    // entry: none was made for its module.
+    let stats = place.at("native-stats");
+    let ran = place.run_of(
+        "s.cig",
+        "31250125000\n",
+        &[
+            ("CIG_WARM", "0"),
+            ("CIG_INTERNAL_NATIVE_STATS", stats.to_str().expect("utf-8")),
+        ],
+    );
+    assert_eq!(text(&ran.stderr), "");
+    assert!(!stats.exists(), "the run found an entry");
+}
+
+/// An entry that is there, and what an answer does to it.
+#[test]
+fn an_empty_answer_leaves_an_entry_that_is_there_unless_the_profile_holds_its_losses() {
+    let place = Place::new(HOT);
+    place.settle();
+    place.good_stand_in(&stopping(HOT));
+    // A person warms the script by hand, from no profile: the kept
+    // profile is not judged by it.
+    let by_hand = place.cig(&["cherry", "warm", "--no-profile", "s.cig"], &[]);
+    assert_eq!(by_hand.status.code(), Some(0), "{}", text(&by_hand.stderr));
+    assert_eq!(place.judged(), "-");
+    let entry = place.entries().remove(0);
+    let made_by_hand = fs::read(&entry).expect("the entry");
+    // The process asks, and the compiler says nothing pays: the entry a
+    // person made stays as it is, to the byte, and the profile is judged.
+    let (questions, auto) = (place.started().len(), print(&versions(true)));
+    place.stand_in(&auto, "cat > /dev/null");
+    // (The same compiler's bytes would be the same maker; this one's
+    // differ, so the trust follows the file at the same path.)
+    place.run();
+    assert_eq!(place.ended(), ["Nothing"]);
+    assert_eq!(place.started().len(), questions + 3);
+    assert_eq!(fs::read(&entry).expect("the entry"), made_by_hand);
+    assert_ne!(place.judged(), "-");
+    assert_eq!(place.doctor(), Vec::<String>::new());
+    place.run();
+    assert_eq!(place.processes(), 1);
+    // An answer that is not empty is the script's entry from then on:
+    // built from the kept profile, which the entry now names.
+    let place = Place::new(HOT);
+    place.settle();
+    place.good_stand_in(&stopping(HOT));
+    let by_hand = place.cig(&["cherry", "warm", "--no-profile", "s.cig"], &[]);
+    assert_eq!(by_hand.status.code(), Some(0), "{}", text(&by_hand.stderr));
+    let entry = place.entries().remove(0);
+    let from_none = fs::read(&entry).expect("the entry");
+    assert_eq!(from_none[208..240], [0u8; 32], "built from no profile");
+    place.run();
+    assert_eq!(place.ended(), ["Kept"]);
+    let from_kept = fs::read(&entry).expect("the entry");
+    assert_ne!(from_kept[208..240], [0u8; 32], "built from the kept one");
+}
+
+/// The marks of the trusted compiler's own entry, and an empty answer
+/// from that same compiler: the entry goes.
+#[test]
+fn an_empty_answer_removes_an_entry_whose_losses_the_profile_holds() {
+    let place = Place::new(HOT);
+    place.settle();
+    // One compiler, whose answer a file of the place decides: the
+    // section while `answer` is there, nothing once it is gone. Its own
+    // file never changes, so it stays the trusted compiler as accepted.
+    let section = place.at("answer");
+    fs::write(&section, stopping(HOT)).expect("the section");
+    let bodies = format!(
+        "cat > /dev/null\nif [ -f '{0}' ]; then cat '{0}'; fi",
+        section.display()
+    );
+    place.stand_in(&print(&versions(true)), &bodies);
+    place.run();
+    assert_eq!(place.ended(), ["Kept"]);
+    assert_eq!(place.entries().len(), 1);
+    let maker: [u8; 32] = place.trusted().expect("trusted").0.try_into().expect("32");
+    // A run of that entry lost a point of `sum`: the profile holds it.
+    place.rewrite_kept(HOT, |kept| {
+        kept.maker = maker;
+        let sum = kept.functions.iter_mut().find(|f| f.index == 1);
+        let sum = sum.expect("sum");
+        sum.lost = 1;
+        sum.closed = vec![sum.loops.first().map_or(0, |l| l.pc)];
+    });
+    // The compiler now finds nothing that pays.
+    fs::remove_file(&section).expect("removes");
+    place.run();
+    assert_eq!(place.processes(), 2, "{:?}", place.ended());
+    assert_eq!(place.ended().last().map(String::as_str), Some("Nothing"));
+    assert_eq!(
+        place.entries(),
+        Vec::<PathBuf>::new(),
+        "its losses would go on"
+    );
+    // And it is not asked again.
+    place.run();
+    place.run();
+    assert_eq!(place.processes(), 2);
+}
+
+#[test]
+fn the_run_that_asks_is_byte_for_byte_the_run_that_does_not() {
+    // A script that says something, burns a file, and has a hot loop.
+    let source = "exhale \"RAN\"\nburn {\n  fs.write_text(\"made.txt\", \"x\")\n}\npull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(250000)\n";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = dir.path().join("s.cig");
+    fs::write(&script, source).expect("the script");
+    let section = stopping(source);
+    let runs = |warm: &str| {
+        let tin = Tin::new();
+        // The stand-in, in the tin's own folder.
+        let bin = tin.home().join("bin");
+        fs::create_dir_all(&bin).expect("the compiler's folder");
+        let answer = tin.dir.path().join("section.bin");
+        fs::write(&answer, &section).expect("writes");
+        let log = tin.dir.path().join("started");
+        let exe = bin.join("cig-cherry");
+        fs::write(
+            &exe,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$1\" in\n--versions)\n{}\n;;\nbodies)\ncat > /dev/null\ncat '{}'\n;;\n*) exit 2 ;;\nesac\n",
+                log.display(),
+                print(&versions(true)),
+                answer.display()
+            ),
+        )
+        .expect("writes");
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let vars = [
+            ("CIG_WARM", warm),
+            ("CIG_PROFILE", "on"),
+            ("CIG_NATIVE", "1"),
+        ];
+        let first = corpus_run::start(&script, "", &["run", "--engine", "vm"], &vars, &tin);
+        let second = corpus_run::start(&script, "", &["run", "--engine", "vm"], &vars, &tin);
+        let started = fs::read_to_string(&log).unwrap_or_default().lines().count();
+        (
+            first.text(&first.stdout),
+            second.text(&second.stdout),
+            started,
+        )
+    };
+    let (first_asking, second_asking, started) = runs("wait");
+    assert_eq!(
+        started, 3,
+        "the second run asked, and the compiler was started"
+    );
+    let (first_plain, second_plain, started) = runs("0");
+    assert_eq!(started, 0);
+    assert!(
+        second_asking.contains("RAN\n31249875000\n"),
+        "{second_asking}"
+    );
+    assert_eq!(first_asking, first_plain);
+    assert_eq!(
+        second_asking,
+        second_plain,
+        "{}",
+        corpus_run::first_difference(&second_asking, &second_plain)
+    );
+}
+
+/// The run does not wait for the process, and the process holds nothing
+/// of the run's open: with a compiler that sleeps for ten seconds, the
+/// run's output ends when the run does.
+#[test]
+fn the_run_does_not_wait_and_nothing_holds_its_output_open() {
+    let place = Place::new(HOT);
+    place.settle();
+    place.stand_in_in(
+        &place.own_bin(),
+        "started",
+        &print(&versions(true)),
+        &format!(
+            "touch '{}'\nsleep 10\nexit 2",
+            place.at("reached").display()
+        ),
+        &place.answer(&stopping(HOT)),
+    );
+    // Without a compiler to start, for the time a run takes here.
+    let began = Instant::now();
+    place.run_with(&[("CIG_WARM", "0")]);
+    let plain = began.elapsed();
+    // The run that asks, read to the end of both its pipes, as `cig run
+    // s.cig | cat` reads it: the end comes when every holder has let go.
+    let began = Instant::now();
+    let mut run = place
+        .command(&["run", "--engine", "vm", "s.cig"], &[])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("cig starts");
+    let mut errors = run.stderr.take().expect("a pipe");
+    let errors = std::thread::spawn(move || {
+        let mut said = String::new();
+        errors.read_to_string(&mut said).expect("reads");
+        said
+    });
+    let mut said = String::new();
+    run.stdout
+        .take()
+        .expect("a pipe")
+        .read_to_string(&mut said)
+        .expect("reads");
+    let errors = errors.join().expect("reads");
+    let status = run.wait().expect("ends");
+    let took = began.elapsed();
+    assert!(status.success());
+    assert_eq!((said.as_str(), errors.as_str()), ("31249875000\n", ""));
+    assert!(
+        took < plain + Duration::from_secs(4),
+        "the run and its pipes took {took:?}, and {plain:?} with nothing to start"
+    );
+    // The process was started, and its compiler was still asleep when
+    // the run and both its pipes had ended.
+    wait_for(&place.at("reached"), "the compiler");
+    assert_eq!(place.processes(), 1);
+    assert_eq!(place.ended(), Vec::<String>::new(), "it had ended already");
+    // It goes on by itself, and ends with the script warmed.
+    let began = Instant::now();
+    while place.ended().is_empty() {
+        assert!(began.elapsed() < Duration::from_secs(180), "it never ended");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(place.ended(), ["Kept"]);
+    assert_eq!(place.entries().len(), 1);
+}
+
+/// A process's niceness and scheduling policy, as `/proc/<pid>/stat`
+/// has them: fields 19 and 41.
+fn priority(stat: &str) -> (i64, u32) {
+    let after = stat.rsplit_once(')').expect("a stat line").1;
+    let fields: Vec<&str> = after.split_whitespace().collect();
+    // `after` starts at field 3.
+    (
+        fields[16].parse().expect("nice"),
+        fields[38].parse().expect("policy"),
+    )
+}
+
+#[test]
+fn the_process_gives_way_before_it_starts_a_compiler_unless_somebody_waits_for_it() {
+    let own = priority(&fs::read_to_string("/proc/self/stat").expect("this test's stat"));
+    let place = Place::new(HOT);
+    place.settle();
+    let stat = place.at("stat");
+    // `cat` is the compiler's child: it has what the compiler inherited.
+    place.stand_in(
+        &format!(
+            "cat /proc/self/stat > '{0}.new'\nmv '{0}.new' '{0}'\n{1}",
+            stat.display(),
+            print(&versions(true))
+        ),
+        &place.answer(&stopping(HOT)),
+    );
+    // Nobody waits: niceness 19, and the idle class (policy 5).
+    let run = place.run_with(&[("CIG_WARM", "on")]);
+    assert_eq!(text(&run.stderr), "");
+    wait_for(&stat, "the compiler");
+    let unwaited = priority(&fs::read_to_string(&stat).expect("the stat"));
+    assert_eq!(unwaited, (19, 5), "nice and policy of an unasked compiler");
+    let began = Instant::now();
+    while place.ended().is_empty() {
+        assert!(began.elapsed() < Duration::from_secs(180), "it never ended");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // The run that started it set nothing on itself: a compiler started
+    // by a process somebody waits for has this test's own priority.
+    fs::remove_file(&stat).expect("removes");
+    place.stand_in(
+        &format!(
+            "cat /proc/self/stat > '{0}.new'\nmv '{0}.new' '{0}'\n{1}\n# again",
+            stat.display(),
+            print(&versions(true))
+        ),
+        &place.answer(&stopping(HOT)),
+    );
+    place.run();
+    let waited = priority(&fs::read_to_string(&stat).expect("the stat"));
+    assert_eq!(
+        waited, own,
+        "a process that is waited for keeps its priority"
+    );
+    assert_eq!(place.processes(), 2);
+}
+
+/// `cig __lower` takes the same priority first, before it opens the
+/// script, where it is told that nobody waits for it (`--background`,
+/// which a run says that leaves it behind), and keeps its own where it
+/// is not: a run that waits for it, a test, a person. Read from the
+/// calls it makes, under `strace`; skipped where there is none.
+#[test]
+fn the_lowering_gives_way_before_it_reads_unless_somebody_waits_for_it() {
+    // One that is there and may trace: a machine can have it and forbid
+    // the call it is made of.
+    let have = Command::new("strace")
+        .args(["-o", "/dev/null", "true"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if !have {
+        eprintln!("skipped: no strace that can trace on this machine");
+        return;
+    }
+    let place = Place::new(COLD);
+    let calls = |args: &[&str]| -> Vec<String> {
+        let trace = place.at("trace");
+        let cig = Path::new(env!("CARGO_BIN_EXE_cig"));
+        let mut command = place.command_on(Path::new("strace"), &[], &[]);
+        let status = command
+            .args([
+                "-f",
+                "-e",
+                "trace=setpriority,sched_setscheduler,%file",
+                "-o",
+            ])
+            .arg(&trace)
+            .arg(cig)
+            .args(args)
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("strace runs");
+        assert!(status.success(), "{args:?}");
+        // Every call that names a file (a C library opens one by `open`
+        // or by `openat`, and asks about one in more ways), but for the
+        // start of the command itself, whose arguments name the script.
+        let text = fs::read_to_string(&trace).expect("the trace");
+        text.lines()
+            .filter(|line| !line.contains("execve("))
+            .map(str::to_string)
+            .collect()
+    };
+    for command in [&["__lower"][..], &["cherry", "__warm"][..]] {
+        let with = |more: &[&'static str]| [command, more].concat();
+        let lines = calls(&with(&["--background", "s.cig"]));
+        let at = |what: &str| lines.iter().position(|l| l.contains(what));
+        let nice = at("setpriority(PRIO_PROCESS, 0, 19)");
+        let idle = at("SCHED_IDLE");
+        let script = at("s.cig");
+        assert!(nice.is_some() && idle.is_some(), "{command:?}: {lines:#?}");
+        // The script is asked about and read, and both come after.
+        assert!(script.is_some(), "{command:?}: {lines:#?}");
+        assert!(nice < script && idle < script, "{command:?}: {lines:#?}");
+        let waited = calls(&with(&["s.cig"]));
+        assert!(
+            !waited
+                .iter()
+                .any(|l| l.contains("setpriority(") || l.contains("sched_setscheduler(")),
+            "{command:?} with nobody told to give way: {waited:#?}"
+        );
+    }
+}
+
+#[test]
+fn cig_cherry_warm_by_hand_judges_the_kept_profile_so_no_run_asks_behind_it() {
+    let place = Place::new(HOT);
+    place.settle();
+    place.good_stand_in(&stopping(HOT));
+    let by_hand = place.cig(&["cherry", "warm", "s.cig"], &[]);
+    assert_eq!(by_hand.status.code(), Some(0), "{}", text(&by_hand.stderr));
+    // By hand the compiler is asked without `--auto`: what the plan says
+    // pays by its rates, and no rule of volume.
+    let started = place.started();
+    assert_eq!(started.len(), 3);
+    assert!(
+        started.iter().all(|line| !line.contains("--auto")),
+        "{started:?}"
+    );
+    assert_ne!(place.judged(), "-");
+    for _ in 0..3 {
+        place.run();
+    }
+    assert_eq!(place.processes(), 0);
+    assert_eq!(place.started().len(), 3);
+    // A `warm` that fails after it accepted the compiler judges too: no
+    // run starts that compiler on this profile behind the person's back.
+    let place = Place::new(HOT);
+    place.settle();
+    place.stand_in(&print(&versions(true)), "exit 9");
+    let by_hand = place.cig(&["cherry", "warm", "s.cig"], &[]);
+    assert_eq!(by_hand.status.code(), Some(1));
+    assert_ne!(place.judged(), "-");
+    for _ in 0..2 {
+        place.run();
+    }
+    assert_eq!(place.processes(), 0);
+    // A failure a person saw is not a line of the doctor's.
+    assert_eq!(place.doctor(), Vec::<String>::new());
+}
+
+/// With `--auto`, `entries` can say that nothing pays: a section with no
+/// code that names the kept module. The compiler is started once for
+/// it, and `bodies` is not asked.
+#[test]
+fn an_empty_verdict_from_entries_is_one_question_and_no_second_start() {
+    let place = Place::new(HOT);
+    place.settle();
+    let (_, hash) = module_of(HOT);
+    let nothing = cig_native::Section {
+        arch: host(),
+        module: hash,
+        code: Vec::new(),
+        entries: Vec::new(),
+        sites: Vec::new(),
+        bodies: Vec::new(),
+        rule: cig_native::Rule::Loops,
+    }
+    .to_bytes()
+    .expect("a section with no code");
+    let auto = print(&versions(true));
+    place.stand_in_in(
+        &place.own_bin(),
+        "started",
+        &auto,
+        &place.answer(&nothing),
+        "exit 9",
+    );
+    place.run();
+    assert_eq!(place.ended(), ["Nothing"]);
+    let started = place.started();
+    assert_eq!(started.len(), 2, "{started:?}");
+    assert!(
+        started[1].starts_with("entries ") && started[1].ends_with(" --auto"),
+        "{started:?}"
+    );
+    assert_eq!(place.entries(), Vec::<PathBuf>::new());
+    assert_ne!(place.judged(), "-");
+    assert_eq!(place.doctor(), Vec::<String>::new());
+    place.run();
+    assert_eq!(place.processes(), 1);
+    // Of another module, the same answer says only that the compiler
+    // lowered the text otherwise: the bodies of the kept module are asked
+    // for, as `cig cherry warm` asks.
+    let place = Place::new(HOT);
+    place.settle();
+    let (_, other) = module_of(HOT_TOO);
+    let elsewhere = cig_native::Section {
+        arch: host(),
+        module: other,
+        code: Vec::new(),
+        entries: Vec::new(),
+        sites: Vec::new(),
+        bodies: Vec::new(),
+        rule: cig_native::Rule::Loops,
+    }
+    .to_bytes()
+    .expect("a section with no code");
+    place.stand_in_in(
+        &place.own_bin(),
+        "started",
+        &auto,
+        &place.answer(&elsewhere),
+        &place.answer(&stopping(HOT)),
+    );
+    place.run();
+    assert_eq!(place.ended(), ["Kept"]);
+    assert!(asked(&place.started()), "{:?}", place.started());
+    // By hand, with no `--auto`, a section with nothing in it is no
+    // answer: `warm` says so, as it always did.
+    let place = Place::new(HOT);
+    place.settle();
+    place.stand_in_in(
+        &place.own_bin(),
+        "started",
+        &auto,
+        &place.answer(&nothing),
+        "exit 9",
+    );
+    let by_hand = place.cig(&["cherry", "warm", "s.cig"], &[]);
+    assert_eq!(by_hand.status.code(), Some(1));
+    assert!(
+        text(&by_hand.stderr).contains("its section holds no body"),
+        "{}",
+        text(&by_hand.stderr)
+    );
+}

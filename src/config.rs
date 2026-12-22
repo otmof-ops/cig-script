@@ -166,7 +166,32 @@ pub const KEYS: &[(&str, &str, &str)] = &[
         "on",
         "sign each run's journal (format 3: a keyed chain under the tin's key, plus a ledger line per run) so a script cannot rewrite the record; off writes format 2 for anyone who needs older cigs to read new runs",
     ),
+    (
+        "warm",
+        "on",
+        "whether a script's own runs have it compiled: on (the run that finds the kept profile settled, with a function sampled 16 times or more in one run, starts `cig cherry __warm` once in the background, which asks cig-cherry what pays and keeps that as `cig cherry warm` would; the run does not wait and says nothing), wait (the same, and the run waits for it: for tests and benchmarks), off (no run asks and nothing is started; native code that is kept is still used, and `cig cherry warm` still works); CIG_WARM chooses where this is not set, and 0, false and off turn it off there. A run starts only the cig-cherry this cig trusts or one in cig's own folders, never one that only PATH names, and never with CIG_NATIVE=0",
+    ),
 ];
+
+/// What the `warm` setting says ([`Config::warm`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Warm {
+    /// A run whose kept profile has settled starts `cig cherry __warm` and does
+    /// not wait for it.
+    On,
+    /// No run asks, and nothing is started.
+    Off,
+    /// As `On`, and the run waits for the process: for tests, and for a
+    /// benchmark whose settling waits for it.
+    Wait,
+}
+
+impl Warm {
+    /// A run may start the process.
+    pub fn asks(self) -> bool {
+        self != Warm::Off
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Config {
@@ -237,6 +262,19 @@ impl Config {
         )
     }
 
+    /// What the `warm` setting says: `on` unless the setting says `off`
+    /// or `wait`, or, where the file does not set it, `CIG_WARM` does.
+    /// There the words the environment's other switches take for off
+    /// (`0`, `false` and `off`, in either case) turn it off, `wait`
+    /// waits, and any other word leaves it on.
+    pub fn warm(&self) -> Warm {
+        match self.get("warm").to_ascii_lowercase().as_str() {
+            "off" | "0" | "false" => Warm::Off,
+            "wait" => Warm::Wait,
+            _ => Warm::On,
+        }
+    }
+
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
         let Some((_, _, _)) = KEYS.iter().find(|(k, _, _)| *k == key) else {
             let known: Vec<&str> = KEYS.iter().map(|(k, _, _)| *k).collect();
@@ -272,6 +310,8 @@ impl Config {
             }
             ("profile", "on" | "off") => {}
             ("profile", other) => return Err(format!("profile must be on or off, not `{other}`")),
+            ("warm", "on" | "off" | "wait") => {}
+            ("warm", other) => return Err(format!("warm must be on, off or wait, not `{other}`")),
             ("auto_lower", "on" | "off" | "wait") => {}
             ("auto_lower", other) => {
                 return Err(format!(
@@ -579,5 +619,55 @@ mod tests {
         assert!(c.set("history_keep", "off").is_ok());
         assert!(c.set("history_keep", "30m").is_ok());
         assert!(c.set("history_keep", "nope").is_err());
+    }
+
+    #[test]
+    fn warm_is_on_unless_the_setting_says_off_or_wait() {
+        // The default, and each of the three words; nothing else is set.
+        let key = KEYS.iter().find(|(k, _, _)| *k == "warm");
+        assert_eq!(key.map(|(_, default, _)| *default), Some("on"));
+        // It is the last key: a look for any key before it passes it by.
+        assert_eq!(KEYS.last().map(|(k, _, _)| *k), Some("warm"));
+        assert_eq!(Config::parse("warm = on\n").warm(), Warm::On);
+        assert_eq!(Config::parse("warm = off\n").warm(), Warm::Off);
+        assert_eq!(Config::parse("warm = wait\n").warm(), Warm::Wait);
+        assert!(Warm::On.asks() && Warm::Wait.asks() && !Warm::Off.asks());
+        let mut c = Config::default();
+        for (word, says) in [("off", Warm::Off), ("wait", Warm::Wait), ("on", Warm::On)] {
+            assert!(c.set("warm", word).is_ok());
+            assert_eq!(c.warm(), says);
+        }
+        for word in ["", "0", "no", "false", "OFF", "never", "waits"] {
+            assert_eq!(
+                c.set("warm", word),
+                Err(format!("warm must be on, off or wait, not `{word}`"))
+            );
+        }
+        assert_eq!(c.warm(), Warm::On, "a refused word changed it");
+        // And from `CIG_WARM`, where the file does not set it: the words
+        // the environment's other switches take for off, in either case.
+        let _lock = crate::burn::test_env_lock();
+        let old = std::env::var_os("CIG_WARM");
+        for (word, says) in [
+            ("0", Warm::Off),
+            ("false", Warm::Off),
+            ("OFF", Warm::Off),
+            ("wait", Warm::Wait),
+            ("WAIT", Warm::Wait),
+            ("1", Warm::On),
+            ("", Warm::On),
+            ("offf", Warm::On),
+        ] {
+            std::env::set_var("CIG_WARM", word);
+            assert_eq!(Config::default().warm(), says, "{word:?}");
+            // The file stands over the variable, as for every key.
+            assert_eq!(Config::parse("warm = on\n").warm(), Warm::On);
+            assert_eq!(Config::parse("warm = off\n").warm(), Warm::Off);
+        }
+        match old {
+            Some(old) => std::env::set_var("CIG_WARM", old),
+            None => std::env::remove_var("CIG_WARM"),
+        }
+        assert_eq!(Config::default().warm(), Warm::On);
     }
 }

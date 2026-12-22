@@ -628,7 +628,15 @@ counts the entries and their bytes (`native` and `native_bytes` with
 module is no longer kept, one made for another version of cig, one made by
 another compiler than the one `cig cherry warm` last ran, one no run has
 loaded for about 30 days, and a file there that is no entry
-(`native_removed` and `native_bytes` with `--json`). What ordinary runs
+(`native_removed` and `native_bytes` with `--json`). Beside the entries
+`tin/native/` holds two files of the process a run starts to warm a
+script whose profile has settled (`cig cherry __warm`, see the README's
+cig-cherry section): `warming.lock`, which that process holds locked
+while it works, so that one works at a time, and which holds nothing;
+and `last-failure`, what the last such process failed on (when, on which
+script, with which compiler, and what), which `cig doctor` says in one
+line, the next failure replaces and a success with the same compiler
+removes. `gc` leaves both, and nothing counts them. What ordinary runs
 found of a module, which `cig cherry warm` compiles from, is under
 `tin/profiles/`, one profile a module, at most 32,768 bytes each. `cig tin`
 counts them (`profiles` and `profiles_bytes` with `--json`). `gc`, after

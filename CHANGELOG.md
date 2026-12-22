@@ -33,6 +33,68 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A script that settles is warmed by its own run** (#339). Until now a
+  script ran as native code only after somebody typed `cig cherry warm`.
+  Now the run that finds the profile it keeps settled, with a function
+  sampled 16 times or more in one run, starts `cig cherry __warm <script>`
+  as its last act and does not wait: a hidden command that takes the
+  lowest priority there is, asks `cig-cherry` what pays by what the runs
+  measured (`--auto`, with the kept profile), and keeps the answer by the
+  code `cig cherry warm` keeps one with. The profile is then judged, by
+  the compiler's path and its file's length and times, so a script is
+  asked about once, and again only when its text, what its runs find, or
+  the compiler's file changes; a compiler that fails is not started again
+  before that either. Neither the run nor the process prints anything: a
+  failure is one line of `cig doctor`.
+
+  - **Which compiler is started with nobody asking:** the one this
+    machine trusts, where it lies (a newer file at that path too), or,
+    where none is trusted, `cig-cherry` beside the `cig` executable, in
+    `$CIGSCRIPT_HOME/bin` or in `~/.cigscript/bin`. Never one that only
+    `PATH` names, never one at another path than the trusted one's, and
+    only a file and a folder that are the user's or root's and that
+    nobody else can write (`cig doctor` says where one is passed over
+    for that). A compiler without the line `auto 1` in `--versions` is
+    not asked. `cig cherry warm` is not changed by any of this.
+  - **The setting:** `cig config warm on|off|wait`, default `on`, and
+    `CIG_WARM` where the file does not set it (`0`, `false` and `off`
+    turn it off). `wait` makes the run wait for the process, for tests
+    and benchmarks. `CIG_NATIVE=0` stops the asking too.
+  - **What it costs, counted:** a run with no function that warm executes
+    about 80 instructions more than before (of 1.26 million for
+    `hello`), none of them in the script's own work; the run that asks
+    and starts the process about 60,000 more than one that does not;
+    a later run that finds its profile judged about 11,000.
+  - `cig cherry warm` now judges the kept profile it compiled from, so no
+    run starts a compiler behind it.
+  - The `cig __lower` a run leaves behind takes the lowest priority
+    first, as the new process does: on one CPU the next run no longer
+    waits behind a lowering nobody waits for. One that a run waits for
+    (`auto_lower = wait`) or that somebody types keeps its priority.
+  - The tin: `tin/native/warming.lock` (one process at a time) and
+    `tin/native/last-failure` (the doctor's line). A kept profile's
+    `judged` is now a word made of what the compiler was handed, its
+    path and its file's mark; a profile judged by nothing reads as
+    before.
+
+- **The bytecode writer plans with one table for the module and plain lists
+  for a function** (#339, #290). Before it writes a function, the writer
+  decides where each value is made: which comparison is its branch's jump,
+  which constant is an operand, which value is made in its slot, in a
+  call's window or once before its loop. It asked those questions of some
+  thirty hash tables a function, each filled by another walk over the
+  function. Now what an instruction is asked by its number (its block, its
+  position, the loop around it) lies in one table for the whole module,
+  filled by one walk before the first function is written, and what a value
+  is asked (who reads it, what was decided for it, its register, where it
+  dies) lies in lists of the function's length. The free registers are a
+  set of bits, and a written instruction asks no table that holds nothing.
+  The constants of the pool stay behind the standard keyed hash: their text
+  is the script's own. Not a byte of any module changes: every script at
+  hand gives the module it gave before, at `-O0` and at `-O1`.
+
+@@FIRST@@
+
 - **A script of up to 4 KiB runs on the VM from its first run** (#339).
   Under `auto`, the default, it took three: the tree-walker twice, with a
   `cig __lower` started by the second that lowered the script and kept its
