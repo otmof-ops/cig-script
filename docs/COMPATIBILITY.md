@@ -188,8 +188,9 @@ CIG_CORPUS_EXTRA=/path/to/your/scripts \
 
 **How a script runs.** On each cig: as a dry run; as a real run in a fresh
 folder; and as a real run three times in one tin, because a cig may treat a
-script it has seen before differently (from 1.26.0 the third run is on the
-VM). No engine is named on either side: what a user gets.
+script it has seen before differently (1.26.0 runs it on the VM from its
+third run, and the cig after it runs a short script there from its first).
+No engine is named on either side: what a user gets.
 
 **What is compared**, part by part:
 

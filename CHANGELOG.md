@@ -33,61 +33,67 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
-- **The bytecode writer plans with one table for the module and plain lists
-  for a function** (#339, #290). Before it writes a function, the writer
-  decides where each value is made: which comparison is its branch's jump,
-  which constant is an operand, which value is made in its slot, in a
-  call's window or once before its loop. It asked those questions of some
-  thirty hash tables a function, each filled by another walk over the
-  function. Now what an instruction is asked by its number (its block, its
-  position, the loop around it) lies in one table for the whole module,
-  filled by one walk before the first function is written, and what a value
-  is asked (who reads it, what was decided for it, its register, where it
-  dies) lies in lists of the function's length. The free registers are a
-  set of bits, and a written instruction asks no table that holds nothing.
-  The constants of the pool stay behind the standard keyed hash: their text
-  is the script's own. Not a byte of any module changes: every script at
-  hand gives the module it gave before, at `-O0` and at `-O1`.
+- **A script of up to 4 KiB runs on the VM from its first run** (#339).
+  Under `auto`, the default, it took three: the tree-walker twice, with a
+  `cig __lower` started by the second that lowered the script and kept its
+  module. Now the first run of a short script lowers it, keeps the module
+  and runs it on the VM. A longer script goes as before.
+  - **Against 1.26.0, a script that computes gains from its first run:**
+    the 25 benchmark programs execute 0.48 of the instructions their first
+    run took, `mandel` and `loop` 0.18.
+  - **A script that computes nothing pays 0.2 to 0.4 ms, once** for each
+    text it has had: `hello`'s first run goes from 1.69 to 1.85 ms, a
+    script of 3,468 bytes' from 1.90 to 2.31. Its second run is 0.1 to
+    0.3 ms shorter, because it starts no process. After three runs both
+    have taken the same time, and the machine has done 0.6 of the work.
+  - `auto_lower = off` leaves a script nothing has lowered on the
+    tree-walker, its first run included. A script from a stream leaves
+    nothing in the tin, as before.
+  - The counts, the times and the kits that made them:
+    `docs/ENGINES-FIRST-RUNS-2026-12-23.md`. Why 4 KiB, and which bar it
+    sets aside: decision 0002, the last addendum.
 
-  | the writer alone | lines | instructions before | now |
+- **A script is lowered for an eighth to a tenth of what it cost** (#339,
+  #290). Before the VM runs a script, cig turns it into an intermediate
+  code, runs five passes over it, writes the bytecode and verifies it. That
+  took 126,000 machine instructions for each line of source, and little of
+  it was the lowering: half was the check that runs after every pass, a
+  third was a keyed hash over small numbers the lowering gives out itself.
+
+  | | lines | instructions before | now |
   |---|---:|---:|---:|
-  | one `exhale` | 1 | 14,008 | 6,467 |
-  | `examples/lab-pipeline.cig` | 105 | 1,377,603 | 477,642 |
-  | `bench/engines/lines-500.cig` | 500 | 6,599,814 | 1,972,583 |
-  | the largest script at hand | 20,992 | 382,419,829 | 128,047,826 |
+  | one `exhale` | 1 | 283,844 | 37,582 |
+  | `examples/lab-pipeline.cig` | 105 | 12,559,761 | 1,653,068 |
+  | `bench/engines/lines-500.cig` | 500 | 63,265,078 | 6,415,040 |
+  | the largest script at hand | 20,992 | 3,868,826,368 | 454,538,078 |
 
-  The whole lowering of the 500 lines goes from 15,079,288 instructions to
-  10,457,298, and of the largest script from 872,017,762 to 617,725,950.
+  - **The checks hold every rule they held, and look at what a pass
+    changed.** A pass is handed the module through a type that lends all of
+    it to read and a function's body to write, and notes each body it
+    lends; there is no other way to write. After a pass that was lent
+    nothing, nothing is checked; after one that was lent some bodies, those
+    functions are, and what a rule reads of the others is what the check
+    before kept. An error is still every rule that is broken, in the same
+    words and order, and a pass that breaks one still sends the script to
+    the tree-walker.
+  - **The writer asks plain tables.** Where an instruction stands, what is
+    around it, who reads a value and what was decided for it lay in some
+    thirty hash tables, made anew for every function. One walk fills one
+    table for the module now, and a function's lists are as long as its
+    values. The constants of the pool stay behind the standard keyed hash:
+    their text is the script's own.
+  - **The bytecode is verified once,** where the lowering verified it and
+    dropped the proof, and its caller verified it again; and its verifier
+    lays out a function's graph only where something in it leads back.
+  - **The standard library's names are looked up where they lie.** The
+    lowering and `cig check` each built every module's table first, for the
+    few names a script uses: 146,000 instructions of every start's check.
 
-- **The checks after a pass look at what the pass changed** (#339, #290).
-  The lowering verifies its intermediate code before the first of its five
-  passes and after each one. It verified the whole module every time,
-  whether the pass had changed anything or not. A pass is now handed the
-  module through a type that lends all of it to read and a function's body
-  to write, and notes each body it lends; there is no other way to write,
-  so what a pass changed is known without the pass being asked. After a
-  pass that was lent nothing, nothing runs. After one that was lent some
-  bodies, those functions are verified and compared with their own traces,
-  and what a rule reads of the other functions is what the check before
-  kept. Every rule holds as before, an error is still every rule that is
-  broken in the same words and order, and a pass that breaks one still
-  sends the script to the tree-walker.
-
-  The bytecode's verifier lays out the graph of its `uncharged-cycle` rule
-  only for a function in which something leads back (a jump to its own pc
-  or a lower one, a handler before the end of its range), finds each node's
-  successors once, keeps its room from one function to the next, and reads
-  whether a line row names an instruction's first word from the table it
-  has decoded. It refuses the same modules with the same first error.
-
-  Machine instructions, counted by callgrind:
-
-  | | lines | the lowering before | now | passes and checks before | now | bytecode verified before | now |
-  |---|---:|---:|---:|---:|---:|---:|---:|
-  | one `exhale` | 1 | 60,317 | 44,913 | 17,669 | 5,050 | 5,815 | 3,071 |
-  | `examples/lab-pipeline.cig` | 105 | 3,249,470 | 2,553,077 | 936,315 | 344,113 | 251,749 | 148,343 |
-  | `bench/engines/lines-500.cig` | 500 | 15,079,354 | 11,032,453 | 4,745,524 | 1,131,912 | 1,201,277 | 776,343 |
-  | the largest script at hand | 20,992 | 872,080,802 | 708,929,278 | 259,048,356 | 118,971,053 | 77,562,756 | 54,718,540 |
+  The bytes do not change: over every script at hand and 6,006 generated
+  ones the old and the new lowering write the same modules, print the same
+  intermediate code after each pass and say the same; and they refuse the
+  same things in the same words and the same order over 654,269
+  intermediate modules and 339,279 bytecode modules broken at random.
 
 - **A map of up to 32 keys is a row of its entries, and a key is the
   string the script holds** (#243). A map was an `IndexMap<String, Value>`
@@ -156,42 +162,6 @@ the release does not publish without one (`tests/release_corpus.rs`,
     keys through every method, an error script and a step script, each
     with the output of the build before.
 
-- **A script is lowered for a quarter of what it cost** (#339, #290). Before
-  the VM runs a script, cig turns it into an intermediate code, runs five
-  passes over it, writes the bytecode and verifies it. That took 126,000
-  machine instructions for each line of source, and little of it was the
-  lowering: half was the check that runs after every pass, which copied the
-  set of declared slots at each instruction, and a third was a keyed hash
-  over small numbers the lowering gives out itself.
-
-  | | lines | instructions before | now |
-  |---|---:|---:|---:|
-  | one `exhale` | 4 | 278,667 | 55,734 |
-  | `examples/lab-pipeline.cig` | 105 | 12,562,493 | 3,275,101 |
-  | `bench/engines/lines-500.cig` | 500 | 63,286,752 | 14,794,528 |
-  | the largest script at hand | 20,992 | 3,870,228,494 | 912,172,921 |
-
-  - **The checks stay as they were, and cost less.** After each pass every
-    rule is held as before (a pass that breaks one sends the script to the
-    tree-walker). A block's scope is taken back at its end and never
-    copied, a table by a number is a plain list, and the trace a pass is
-    judged by is the one the pass before it was judged with. What a pass
-    left alone is compared place by place, and only a function whose
-    effects, operations that may raise or step marks changed is judged
-    rule by rule.
-  - **The bytecode is verified once,** where the lowering verified it and
-    dropped the proof, and its caller verified it again.
-  - **The standard library's names are looked up where they lie.** The
-    lowering and `cig check` each built every module's table first, for the
-    few names a script uses: 146,000 instructions of every start's check.
-    A one-line script's whole first run on the VM takes 987,273 where it
-    took 1,343,343.
-
-  The bytes do not change: over the 301 scripts at hand the old and the new
-  lowering write the same modules, print the same intermediate code after
-  each pass and say the same; and they refuse the same things in the same
-  words and the same order over 590,000 intermediate modules broken at
-  random and 59,000 scripts with words changed at random.
 - **A call on one operand, an interpolation and a literal read their
   operands where they lie** (#243). A builtin call, a method call, an
   interpolation, a list literal and a map literal each took their

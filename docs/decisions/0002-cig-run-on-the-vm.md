@@ -349,3 +349,87 @@ parses and checks it, and calls the same `cigscript::lower::module_loaded`
 that `--engine vm` calls, storing the result through the same
 `modcache`. No second mechanism, no new key: the module keyed by
 `auto`'s subprocess is the module `--engine vm` would have made.
+
+## Addendum (#339): a short script is on the VM from its first run
+
+**Decision.** Under `auto`, the first run of a script of up to 4 KiB
+lowers it, keeps the module and runs it on the VM, as `--engine vm` does
+for a script of any length. A longer script goes the way the addendum
+above gives it.
+
+| run of a script under `auto` | up to 4 KiB | longer |
+|---|---|---|
+| first (no module, not seen) | lowered now, the module kept, run on the VM | the tree-walker; an empty mark is left |
+| second | the VM | the tree-walker; `cig __lower` is left behind |
+| later | the VM | the VM |
+
+Nothing else of `auto` changes. A kept refusal runs on the tree-walker,
+a script that is not a plain file leaves nothing in the tin, and with
+`auto_lower = off` no run makes a module, a first run included: a script
+nothing has lowered stays on the tree-walker. A script seen by an older
+cig, with its mark in the tin, is lowered by its next run.
+
+**What changed since #259.** The lowering takes an eighth to a tenth of
+the instructions it took: 6.4 million for the 500-line script, where it
+took 63.3 million. The addendum above says that a cheaper lowering
+cannot by itself pay for a first run, and for the 500-line script that
+still holds: lowered in its first run, it takes 1.9 times the
+tree-walker's instructions. A short script is the other case: its start
+is 4.5 million instructions on either engine, and its lowering is small
+beside them.
+
+**What it costs, and what it buys**, counted and timed over 105 scripts
+against cig 1.26.0 ([a script's first runs](../ENGINES-FIRST-RUNS-2026-12-23.md)):
+
+- **A script that computes gains from its first run.** The 25 benchmark
+  programs execute 0.48 of the instructions of 1.26.0's first run at the
+  geometric mean.
+- **An everyday script pays 0.2 to 0.4 ms once.** `hello`'s first run
+  goes from 1.69 to 1.85 ms, a script of 3,468 bytes' from 1.90 to 2.31.
+  The second run, where 1.26.0 started the lowering in a process of its
+  own, is 0.1 to 0.3 ms shorter, so after three runs both have taken the
+  same time, and the machine has done 0.6 of the work.
+
+**The bar.** Decision 5 above and #259 held a first run to within 10% of
+the tree-walker's, for `hello` and for the 500-line script. The 500-line
+script keeps it (1.02 in time). `hello` does not: its first run takes 1.12
+of the time of this build's tree-walker, 0.19 ms more. #339 sets another
+bar for a script that is run once: no slower than the VM's own cold run
+plus 3%. This is that run. The older bar would keep a script that
+computes for a second on the tree-walker to save one that does nothing a
+fifth of a millisecond.
+
+**Why the length decides.** A run cannot know what its script will do:
+the script that computes for a second gains half of it in its first run,
+and the one that prints a line gains nothing. What a first run can know
+is the most it may lose, and that goes by the script's bytes: 570,000
+instructions and 770 more for each. At 4 KiB that is 3.7 million, about
+half a millisecond, paid once for each text a script has had. By lines it
+would not hold: one of the scripts counted packs 1,500 bytes into 34
+lines and pays for all of them.
+
+**The alternatives, and why each was not taken.**
+
+- *Every script's first run on the VM.* A 500-line script would start in
+  1.9 times the tree-walker's instructions and cigo's 20,992 lines in
+  many times them, which is what #259 set out to avoid.
+- *A first run on the tree-walker for every script, as before.* The
+  scripts that gain most from the VM are the ones that compute, and a
+  script written, run once and thrown away never got there. #339 asks
+  that a script run once is no slower than the VM's own cold run.
+- *Start on the tree-walker and change engines when the run turns out to
+  be long.* The two engines hold a running script in different forms
+  (names in environments, registers in a frame). A change in the middle
+  needs each form made from the other at any statement, which is a third
+  thing to keep exact for a gain of one run a script.
+- *A lower limit.* The scripts between 1 and 4 KiB are the ones that pay
+  most, and also the ones long enough to have a loop worth the VM.
+- *Keeping no module on the first run of a very short script,* since
+  lowering `hello` again takes fewer instructions than storing its
+  module. Timed: it gives back 0.07 ms of the 0.19. The rest is the
+  lowering's code run once from memory, which no rule about storing
+  changes.
+
+**#290's one-CPU case.** A longer script's second run still leaves
+`cig __lower` behind, and on one CPU the two share it. That is now the
+case of scripts over 4 KiB alone.
