@@ -33,6 +33,32 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **The bytecode writer plans with one table for the module and plain lists
+  for a function** (#339, #290). Before it writes a function, the writer
+  decides where each value is made: which comparison is its branch's jump,
+  which constant is an operand, which value is made in its slot, in a
+  call's window or once before its loop. It asked those questions of some
+  thirty hash tables a function, each filled by another walk over the
+  function. Now what an instruction is asked by its number (its block, its
+  position, the loop around it) lies in one table for the whole module,
+  filled by one walk before the first function is written, and what a value
+  is asked (who reads it, what was decided for it, its register, where it
+  dies) lies in lists of the function's length. The free registers are a
+  set of bits, and a written instruction asks no table that holds nothing.
+  The constants of the pool stay behind the standard keyed hash: their text
+  is the script's own. Not a byte of any module changes: every script at
+  hand gives the module it gave before, at `-O0` and at `-O1`.
+
+  | the writer alone | lines | instructions before | now |
+  |---|---:|---:|---:|
+  | one `exhale` | 1 | 14,008 | 6,467 |
+  | `examples/lab-pipeline.cig` | 105 | 1,377,603 | 477,642 |
+  | `bench/engines/lines-500.cig` | 500 | 6,599,814 | 1,972,583 |
+  | the largest script at hand | 20,992 | 382,419,829 | 128,047,826 |
+
+  The whole lowering of the 500 lines goes from 15,079,288 instructions to
+  10,457,298, and of the largest script from 872,017,762 to 617,725,950.
+
 - **A map of up to 32 keys is a row of its entries, and a key is the
   string the script holds** (#243). A map was an `IndexMap<String, Value>`
   whatever its size: every map made a hash table, every key put was

@@ -80,6 +80,100 @@ impl<K> New for IdSet<K> {
     }
 }
 
+/// A table by dense ids: one place for each id there is room for, and
+/// nothing behind an id nothing was put at.
+pub(crate) struct Table<T> {
+    near: Vec<Option<T>>,
+    /// What was put at an id past the room. The lowering gives out none.
+    far: IdMap<u32, T>,
+}
+
+impl<T> Table<T> {
+    /// An empty table with room for the ids `0..n`.
+    pub(crate) fn with_room(n: usize) -> Table<T> {
+        let mut near = Vec::new();
+        near.resize_with(n, || None);
+        Table {
+            near,
+            far: IdMap::new(),
+        }
+    }
+
+    /// Put `value` at `id`, in place of what was there.
+    #[inline]
+    pub(crate) fn put(&mut self, id: u32, value: T) {
+        match self.near.get_mut(id as usize) {
+            Some(place) => *place = Some(value),
+            None => {
+                self.far.insert(id, value);
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, id: u32) -> Option<&T> {
+        match self.near.get(id as usize) {
+            Some(place) => place.as_ref(),
+            None => self.far.get(&id),
+        }
+    }
+}
+
+/// A list by dense ids: one entry for each id of `0..n`, `T::default()`
+/// until something else is put there. It takes no room before the first
+/// put.
+pub(crate) struct List<T> {
+    room: usize,
+    held: Vec<T>,
+}
+
+impl<T: Copy + Default> List<T> {
+    /// A list of `n` default entries.
+    pub(crate) fn with_room(n: usize) -> List<T> {
+        List {
+            room: n,
+            held: Vec::new(),
+        }
+    }
+
+    /// The entry at `id`: the default for an id past the room.
+    #[inline]
+    pub(crate) fn get(&self, id: u32) -> T {
+        self.held.get(id as usize).copied().unwrap_or_default()
+    }
+
+    /// Put `value` at `id`: `false` for an id past the room, which holds
+    /// nothing.
+    #[inline]
+    pub(crate) fn put(&mut self, id: u32, value: T) -> bool {
+        if self.held.is_empty() {
+            self.held.resize(self.room, T::default());
+        }
+        match self.held.get_mut(id as usize) {
+            Some(entry) => {
+                *entry = value;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The entry at `id`, which is the default again.
+    #[inline]
+    pub(crate) fn take(&mut self, id: u32) -> T {
+        self.held
+            .get_mut(id as usize)
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    /// Whether nothing was ever put.
+    #[inline]
+    pub(crate) fn is_untouched(&self) -> bool {
+        self.held.is_empty()
+    }
+}
+
 /// A set of dense ids: one flag for each there is room for.
 #[derive(Default)]
 pub(crate) struct Ids {
@@ -231,6 +325,50 @@ mod tests {
             assert_eq!(ours.len(), std.len());
         }
         assert!(std.iter().all(|(k, v)| ours.get(k) == Some(v)));
+    }
+
+    #[test]
+    fn a_table_by_id_holds_what_was_put_near_and_far() {
+        let mut ours = Table::with_room(50);
+        let mut std = HashMap::new();
+        let mut n = 5u32;
+        for step in 0..3_000u32 {
+            n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            // Most ids in the room, some past it, some far past it.
+            let id = match (n >> 8) % 7 {
+                0 => u32::MAX - (n >> 16) % 3,
+                _ => (n >> 16) % 80,
+            };
+            ours.put(id, step);
+            std.insert(id, step);
+            let asked = (n >> 20) % 90;
+            assert_eq!(ours.get(asked), std.get(&asked));
+        }
+        assert!(std.iter().all(|(k, v)| ours.get(*k) == Some(v)));
+        assert_eq!(Table::<u32>::with_room(0).get(0), None);
+    }
+
+    #[test]
+    fn a_list_by_id_holds_what_was_put_and_the_default_elsewhere() {
+        let mut list = List::<u32>::with_room(8);
+        assert!(list.is_untouched());
+        assert_eq!(list.get(3), 0);
+        assert_eq!(list.take(3), 0);
+        assert!(list.is_untouched(), "a read takes no room");
+        assert!(list.put(3, 7) && list.put(0, 5) && list.put(7, 9));
+        assert!(!list.put(8, 1), "past the room");
+        assert!(!list.is_untouched());
+        assert_eq!(
+            (list.get(0), list.get(3), list.get(7), list.get(8)),
+            (5, 7, 9, 0)
+        );
+        assert_eq!((list.get(1), list.get(u32::MAX)), (0, 0));
+        assert_eq!(list.take(3), 7);
+        assert_eq!(list.get(3), 0, "taken");
+        assert_eq!(list.get(0), 5, "its neighbors stay");
+        // A second list starts empty: nothing is carried over.
+        let other = List::<u32>::with_room(8);
+        assert!((0..8).all(|id| other.get(id) == 0));
     }
 
     #[test]

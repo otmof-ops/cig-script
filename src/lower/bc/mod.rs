@@ -108,11 +108,25 @@
 //! - every instruction gets the span of the CIR instruction it came from,
 //!   and the line table keeps a row wherever the span changes from the
 //!   instruction before it.
+//!
+//! Where what the writer asks lies:
+//! - what an instruction is asked by its id (the instruction, its block
+//!   and its place there, its positions, what it is nested in, the
+//!   outermost loop around it) lies in one table for the whole module,
+//!   filled by one walk before the first function is written
+//!   ([`table::Places`]). The same walk leaves, for each function, who
+//!   reads each of its values;
+//! - what a value is asked by its number lies in lists of its function's
+//!   length ([`values`]): what `plan` decided for it, the register it has,
+//!   the position after which that register is free;
+//! - the free registers are a set of bits ([`regs::RegSet`]);
+//! - the constants of the pool stay behind the standard keyed hash: their
+//!   text is the script's own.
 
 use crate::lower::cir::ir::{
     self, Block, BurnNode, Const, Func, FuncId, Instr, Kind, Piece, ShortOp, Ty, ValueId, VarId,
 };
-use crate::lower::ids::{IdMap as HashMap, IdSet as HashSet, New as _};
+use crate::lower::ids::{IdMap as HashMap, IdSet as HashSet, List, New as _};
 use crate::syntax::ast::{AssignOp, BinOp, BurnClass, UnOp};
 use crate::syntax::span::Span;
 use cig_bytecode::{
@@ -120,8 +134,16 @@ use cig_bytecode::{
     LineEntry, Op, Operand, RegionLabel, RegionRow, SpanBase, UpvalDesc, UpvalKind, LIST_MOST,
     MAX_FUNCTION_DEPTH, MAX_REG_COUNT, RESERVED_U32,
 };
-use std::collections::{BTreeSet, HashMap as TextMap};
+use std::collections::hash_map::Entry;
+use std::collections::HashMap as TextMap;
 use std::fmt;
+
+mod regs;
+mod table;
+mod values;
+use regs::RegSet;
+use table::{Around, BlockAt, ForAt, FuncAt, Place, Places};
+use values::{Deaths, Home, Made};
 
 /// Why a module was not lowered.
 #[derive(Debug, Clone, PartialEq)]
@@ -234,6 +256,7 @@ pub(super) fn lower_unverified(m: &ir::Module) -> Result<(bc::Module, Vec<FuncId
     }
     let cx = Cx {
         m,
+        places: Places::of(m),
         pull_slot,
         shared,
         celled,
@@ -242,7 +265,7 @@ pub(super) fn lower_unverified(m: &ir::Module) -> Result<(bc::Module, Vec<FuncId
         .funcs
         .first()
         .ok_or_else(|| Error::Internal("the module has no top level".into()))?;
-    let (mut main, ids) = cx.function(main, 1)?;
+    let (mut main, ids) = cx.function(0, main, 1)?;
     let mut order = Vec::new();
     ids.preorder(&mut order);
     // The module's numbering exists now: each table of callees takes the
@@ -382,6 +405,8 @@ fn builtin(name: &str) -> Result<u32, Error> {
 
 struct Cx<'m> {
     m: &'m ir::Module,
+    /// Every instruction's place, by its id.
+    places: Places<'m>,
     pull_slot: HashMap<FuncId, VarId>,
     /// By `VarId`: the slot is captured and needs a cell
     /// ([`crate::lower::cir::shared`]).
@@ -396,8 +421,8 @@ impl<'m> Cx<'m> {
     /// fit 16 bits, again with every jump wide. A fused compare-and-jump
     /// whose offset does not fit its signed 8-bit field is lowered again
     /// as a compare into a register and a `test`, which reaches as far as
-    /// any jump.
-    fn function(&self, f: &'m Func, depth: u32) -> Result<(bc::Function, Ids), Error> {
+    /// any jump. `at` is the function's index in the module.
+    fn function(&self, at: usize, f: &'m Func, depth: u32) -> Result<(bc::Function, Ids), Error> {
         if depth > MAX_FUNCTION_DEPTH {
             return Err(Error::Limit {
                 what: format!(
@@ -408,7 +433,7 @@ impl<'m> Cx<'m> {
         }
         let (mut wide, mut far) = (false, HashSet::new());
         loop {
-            match FnLower::new(self, f, depth, wide, far.clone()).run() {
+            match FnLower::new(self, at, f, depth, wide, far.clone()).run() {
                 Ok((x, children, callees)) => {
                     let ids = Ids {
                         id: f.id,
@@ -660,6 +685,9 @@ enum YieldTo {
 
 struct FnLower<'c, 'm> {
     cx: &'c Cx<'m>,
+    /// The function's index in the module: the module's table answers
+    /// for its instructions under it.
+    at: usize,
     f: &'m Func,
     depth: u32,
     wide_jumps: bool,
@@ -674,9 +702,6 @@ struct FnLower<'c, 'm> {
     /// is its place here. The function's table of callees is made from
     /// it when the module's numbering exists.
     callees: Vec<FuncId>,
-    /// The instructions lowered as list forms ([`listed`]): `plan` says
-    /// which, before anything is lowered.
-    listed: HashSet<ir::InstrId>,
     /// The function's table of operand lists, each list once, and where
     /// each is.
     lists: Vec<Vec<Operand>>,
@@ -686,16 +711,21 @@ struct FnLower<'c, 'm> {
     /// The frame's length so far, and the registers below it that are
     /// free.
     frame: u32,
-    free_regs: BTreeSet<u32>,
+    free_regs: RegSet,
     var_reg: HashMap<VarId, u32>,
-    val_reg: HashMap<ValueId, u32>,
-    /// After the instruction with this position finishes, these values
-    /// are dead.
-    dies_at: HashMap<usize, Vec<ValueId>>,
-    start: HashMap<ir::InstrId, usize>,
-    end: HashMap<ir::InstrId, usize>,
-    /// `a..b` values only a `for` reads: lowered as the loop's bounds.
-    ranges: HashMap<ValueId, (ValueId, ValueId, Span)>,
+    /// The function's blocks, its body first, and the number the module's
+    /// table gives the first: an instruction's block is counted from it.
+    blocks: &'c [BlockAt<'m>],
+    first_block: usize,
+    /// What the module's walk left for the function: who reads each of
+    /// its values, its `for`s, its last position.
+    walked: &'c FuncAt,
+    /// By value: what `plan` decided for it, the register it has while it
+    /// is live, and the values that are dead after the instruction with
+    /// each position finishes.
+    made: List<Made>,
+    homes: List<Home>,
+    deaths: Deaths,
     /// `exhale` parts and interpolation pieces to turn to text before or
     /// after an instruction, where the tree-walker evaluates them (keyed
     /// by the instruction, each with the `exhale` or interpolation that
@@ -715,8 +745,6 @@ struct FnLower<'c, 'm> {
     /// A `burn.op` sits outside every burn of this function: it is marked
     /// `requires_burn`.
     bare_op: bool,
-    /// Every instruction by id (a burn's label is its constant's).
-    instr_of: HashMap<ir::InstrId, &'m Instr>,
     /// `pack` roots and chain steps to check where they are evaluated, and
     /// the label each `pack` or `chain.make` takes for the checks' jumps.
     check_before: HashMap<ir::InstrId, Vec<PartCheck>>,
@@ -724,9 +752,6 @@ struct FnLower<'c, 'm> {
     part_to: HashMap<ir::InstrId, Label>,
     /// `pack` statements whose roots run script code.
     pack_runs_code: HashSet<ir::InstrId>,
-    /// The statements directly in the top level's block (none in a pull
-    /// or a lambda).
-    top_level: HashSet<ir::InstrId>,
     /// Where a `snuff` inside a try puts its value before the finallys it
     /// crosses run: a register from `fresh`, which no other value is ever
     /// given, so no finally writes it.
@@ -736,46 +761,22 @@ struct FnLower<'c, 'm> {
     /// lower in the long form (too far for a signed 8-bit offset).
     fused_sites: usize,
     far: HashSet<usize>,
-    /// Slot reads with no copy: the value is the slot's own register
-    /// (`plan` says when that is exact).
-    alias: HashSet<ValueId>,
-    /// Values made straight into the register of the slot the `decl` or
-    /// store right after them writes (their one reader, or the first of
-    /// several that may all read the slot).
-    dest: HashMap<ValueId, VarId>,
-    /// Values whose register is a slot's: never freed with the value.
-    pinned: HashSet<ValueId>,
-    /// Arguments, and callees and receivers, made straight in their
-    /// call's window: the call, the value's place in the window (0 for
-    /// the callee or receiver, `1 + k` for argument `k`), the window's
-    /// length.
-    direct: HashMap<ValueId, (ir::InstrId, u32, u32)>,
-    /// Values made straight in the result register of the value block
-    /// (`and`, `or`, `??`, `?.`) that reads them: its subject, or the
-    /// value its right side yields. Each block's register, taken when the
-    /// first of them is made (or the block's own value is), and whether
-    /// the block's value owns it (it was taken for the block alone).
-    into: HashMap<ValueId, ir::InstrId>,
+    /// Each value block's (`and`, `or`, `??`, `?.`) result register,
+    /// taken when the first value made in it is made (or the block's own
+    /// value is), and whether the block's value owns it (it was taken for
+    /// the block alone).
     short_reg: HashMap<ir::InstrId, (u32, bool)>,
     /// Windows taken before their call, when its first such argument is
     /// made.
     windows: HashMap<ir::InstrId, u32>,
-    /// Binary operations lowered with a constant operand (`addk`, `eqk`,
-    /// ...): `true` when the constant is the left operand of an operation
-    /// whose operands may swap.
-    kform: HashMap<ir::InstrId, bool>,
-    /// Constants every reader takes as an operand: never loaded.
-    unloaded: HashSet<ValueId>,
     /// Constants inside a loop, loaded once before the outermost loop
-    /// around them (`plan` says when that is exact): the loop and the
-    /// literal; each loop's literals, in order; and the register each
-    /// literal holds while its loop is lowered.
-    hoist: HashMap<ValueId, (ir::InstrId, Lit<'m>)>,
+    /// around them (`plan` says when that is exact): each such loop's
+    /// literals, in order, and the register each literal of the loop
+    /// being lowered holds (none for one made where it is read).
     hoist_at: HashMap<ir::InstrId, Vec<Lit<'m>>>,
-    hoisted: TextMap<(ir::InstrId, Lit<'m>), u32>,
+    hoisted: Vec<Option<u32>>,
     /// Comparisons and `not`s whose one reader is the branch right after
-    /// them, and that reader.
-    fused: HashMap<ValueId, ir::InstrId>,
+    /// them, waiting for it.
     pending: HashMap<ValueId, PendingCmp>,
     pending_not: HashMap<ValueId, ValueId>,
     /// The last instruction is `steps k, 0` at this pc.
@@ -785,32 +786,42 @@ struct FnLower<'c, 'm> {
 }
 
 impl<'c, 'm> FnLower<'c, 'm> {
-    fn new(cx: &'c Cx<'m>, f: &'m Func, depth: u32, wide_jumps: bool, far: HashSet<usize>) -> Self {
+    fn new(
+        cx: &'c Cx<'m>,
+        at: usize,
+        f: &'m Func,
+        depth: u32,
+        wide_jumps: bool,
+        far: HashSet<usize>,
+    ) -> Self {
+        let (first_block, blocks) = cx.places.blocks_of(at);
         FnLower {
             cx,
+            at,
             f,
             depth,
             wide_jumps,
-            code: Vec::new(),
-            rows: Vec::new(),
+            // About a word an instruction, and a row a word.
+            code: Vec::with_capacity(cx.places.func(at).positions as usize / 2),
+            rows: Vec::with_capacity(cx.places.func(at).positions as usize / 2),
             consts: Vec::new(),
             const_index: TextMap::new(),
             children: Vec::new(),
             child_ids: Vec::new(),
             callees: Vec::new(),
-            listed: HashSet::new(),
             lists: Vec::new(),
             list_index: HashMap::new(),
             labels: Vec::new(),
             patches: Vec::new(),
             frame: 0,
-            free_regs: BTreeSet::new(),
+            free_regs: RegSet::default(),
             var_reg: HashMap::new(),
-            val_reg: HashMap::new(),
-            dies_at: HashMap::new(),
-            start: HashMap::new(),
-            end: HashMap::new(),
-            ranges: HashMap::new(),
+            blocks,
+            first_block,
+            walked: cx.places.func(at),
+            made: List::with_room(f.vals.len()),
+            homes: List::with_room(f.vals.len()),
+            deaths: Deaths::default(),
             show_before: HashMap::new(),
             show_after: HashMap::new(),
             text_of: HashMap::new(),
@@ -821,29 +832,18 @@ impl<'c, 'm> FnLower<'c, 'm> {
             regions: Vec::new(),
             region_rows: Vec::new(),
             bare_op: false,
-            instr_of: HashMap::new(),
             check_before: HashMap::new(),
             check_after: HashMap::new(),
             part_to: HashMap::new(),
             pack_runs_code: HashSet::new(),
-            top_level: HashSet::new(),
             ret_reg: None,
             span: f.span,
             fused_sites: 0,
             far,
-            alias: HashSet::new(),
-            dest: HashMap::new(),
-            pinned: HashSet::new(),
-            direct: HashMap::new(),
-            into: HashMap::new(),
             short_reg: HashMap::new(),
             windows: HashMap::new(),
-            kform: HashMap::new(),
-            unloaded: HashSet::new(),
-            hoist: HashMap::new(),
             hoist_at: HashMap::new(),
-            hoisted: TextMap::new(),
-            fused: HashMap::new(),
+            hoisted: Vec::new(),
             pending: HashMap::new(),
             pending_not: HashMap::new(),
             steps0: None,
@@ -862,29 +862,15 @@ impl<'c, 'm> FnLower<'c, 'm> {
         // sits below every call's window, so no callee's frame lies over it
         // (`alloc_top`), wherever in a loop its slot is first declared. A
         // `for` item is its loop window's (`for_each`).
-        let mut items = HashSet::new();
-        walk(&f.body, &mut |i| {
-            if let Kind::ForEach { var, .. } = &i.kind {
-                items.insert(*var);
-            }
-        });
-        for &v in self.cx.celled.get(&f.id).into_iter().flatten() {
-            if !self.var_reg.contains_key(&v) && !items.contains(&v) {
-                let r = self.fresh(1);
-                self.var_reg.insert(v, r);
+        if let Some(celled) = self.cx.celled.get(&f.id) {
+            let items: HashSet<VarId> = self.walked.fors.iter().map(|x| x.item).collect();
+            for &v in celled {
+                if !self.var_reg.contains_key(&v) && !items.contains(&v) {
+                    let r = self.fresh(1);
+                    self.var_reg.insert(v, r);
+                }
             }
         }
-        let mut counter = 0;
-        number(&f.body, &mut self.start, &mut self.end, &mut counter);
-        let mut instr_of = HashMap::new();
-        walk(&f.body, &mut |i| {
-            instr_of.insert(i.id, i);
-        });
-        self.instr_of = instr_of;
-        if f.kind == ir::FuncKind::Main {
-            self.top_level = f.body.instrs.iter().map(|i| i.id).collect();
-        }
-        self.prepass();
         self.plan();
         self.liveness();
         // A shared parameter is a cell from the call's start.
@@ -1025,7 +1011,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
     fn alloc_window(&mut self, n: u32) -> u32 {
         let mut run: Option<(u32, u32)> = None;
         let mut first = None;
-        for &r in &self.free_regs {
+        for r in self.free_regs.iter() {
             run = match run {
                 Some((s, len)) if s + len == r => Some((s, len + 1)),
                 _ => Some((r, 1)),
@@ -1043,7 +1029,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
             _ => self.frame,
         });
         for r in first..first + n {
-            if !self.free_regs.remove(&r) && r >= self.frame {
+            if !self.free_regs.remove(r) && r >= self.frame {
                 self.frame = r + 1;
             }
         }
@@ -1056,21 +1042,39 @@ impl<'c, 'm> FnLower<'c, 'm> {
     /// value across the call may sit there (docs/BYTECODE.md, `call`).
     fn alloc_top(&mut self, n: u32) -> u32 {
         let mut top = self.frame;
-        while top > 0 && self.free_regs.contains(&(top - 1)) {
+        while top > 0 && self.free_regs.contains(top - 1) {
             top -= 1;
         }
         for r in top..top + n {
-            if !self.free_regs.remove(&r) && r >= self.frame {
+            if !self.free_regs.remove(r) && r >= self.frame {
                 self.frame = r + 1;
             }
         }
         top
     }
 
+    /// What the module's table holds for an instruction of this function.
+    #[inline]
+    fn place_of(&self, id: ir::InstrId) -> Option<&'c Place<'m>> {
+        self.cx.places.get(self.at, id)
+    }
+
+    /// The instruction of this function with this id.
+    #[inline]
+    fn instr_at(&self, id: ir::InstrId) -> Option<&'m Instr> {
+        self.place_of(id).map(|p| p.instr)
+    }
+
+    /// The instruction that makes a value.
+    #[inline]
+    fn def_of(&self, v: ValueId) -> Option<&'m Instr> {
+        let info = self.f.vals.get(v.0 as usize)?;
+        self.instr_at(info.def)
+    }
+
     /// Whether `call` is lowered to a `call`: its window is a frame's start.
     fn makes_frame(&self, call: ir::InstrId) -> bool {
-        self.instr_of
-            .get(&call)
+        self.instr_at(call)
             .is_some_and(|i| matches!(i.kind, Kind::CallUser { .. } | Kind::CallValue { .. }))
     }
 
@@ -1085,6 +1089,12 @@ impl<'c, 'm> FnLower<'c, 'm> {
         if r < self.frame {
             self.free_regs.insert(r);
         }
+    }
+
+    /// Whether `i` is a statement directly in the top level's block (none
+    /// in a pull or a lambda is).
+    fn top_level(&self, i: &Instr) -> bool {
+        self.f.kind == ir::FuncKind::Main && self.place_of(i.id).is_some_and(|p| p.parent.is_none())
     }
 
     fn var_info(&self, v: VarId) -> Option<&'m ir::VarInfo> {
@@ -1150,10 +1160,34 @@ impl<'c, 'm> FnLower<'c, 'm> {
     }
 
     fn val(&self, v: ValueId) -> Result<u32, Error> {
-        self.val_reg
-            .get(&v)
-            .copied()
+        self.homes
+            .get(v.0)
+            .reg()
             .ok_or_else(|| Error::Internal(format!("%{} is read before it is defined", v.0)))
+    }
+
+    /// The value has this register from here on.
+    #[inline]
+    fn settle(&mut self, v: ValueId, home: Home) {
+        self.homes.put(v.0, home);
+    }
+
+    /// What `plan` decided for a value.
+    #[inline]
+    fn made_of(&self, v: ValueId) -> Made {
+        self.made.get(v.0)
+    }
+
+    /// Whether the value is a comparison or a `not` lowered at its branch.
+    #[inline]
+    fn fused(&self, v: ValueId) -> bool {
+        matches!(self.made_of(v), Made::Fused(_))
+    }
+
+    /// Whether `i` is lowered as a list form ([`listed`]).
+    #[inline]
+    fn listed(&self, i: &Instr) -> bool {
+        self.place_of(i.id).is_some_and(|p| p.listed)
     }
 
     fn define(&mut self, i: &Instr) -> Result<u32, Error> {
@@ -1165,19 +1199,16 @@ impl<'c, 'm> FnLower<'c, 'm> {
         // block alone.
         if matches!(i.kind, Kind::Short { .. }) {
             let r = self.short_home(i.id)?;
-            self.val_reg.insert(v, r);
-            if self.short_reg.get(&i.id).is_some_and(|x| !x.1) {
-                self.pinned.insert(v);
-            }
+            let owned = self.short_reg.get(&i.id).is_none_or(|x| x.1);
+            self.settle(v, if owned { Home::Own(r) } else { Home::Held(r) });
             return Ok(r);
         }
         if let Some(r) = self.placed(v)? {
-            self.val_reg.insert(v, r);
-            self.pinned.insert(v);
+            self.settle(v, Home::Held(r));
             return Ok(r);
         }
         let r = self.alloc();
-        self.val_reg.insert(v, r);
+        self.settle(v, Home::Own(r));
         Ok(r)
     }
 
@@ -1187,32 +1218,31 @@ impl<'c, 'm> FnLower<'c, 'm> {
     /// for another value (the slot, the window, the block): the value
     /// never frees it.
     fn placed(&mut self, v: ValueId) -> Result<Option<u32>, Error> {
-        if let Some(var) = self.dest.get(&v).copied() {
-            if let Slot::Reg(r) = self.slot(var)? {
-                return Ok(Some(r));
+        match self.made_of(v) {
+            Made::Dest(var) => match self.slot(var)? {
+                Slot::Reg(r) => Ok(Some(r)),
+                Slot::Up(_) => Ok(None),
+            },
+            Made::Direct { call, at, n } => {
+                // The call's window is taken now, before the value is
+                // made: no register in it is free again until the call.
+                let w = match self.windows.get(&call) {
+                    Some(w) => *w,
+                    None => {
+                        let w = if self.makes_frame(call) {
+                            self.alloc_top(n)
+                        } else {
+                            self.alloc_window(n)
+                        };
+                        self.windows.insert(call, w);
+                        w
+                    }
+                };
+                Ok(Some(w + at))
             }
+            Made::Into(block) => self.short_home(block).map(Some),
+            _ => Ok(None),
         }
-        if let Some((call, at, n)) = self.direct.get(&v).copied() {
-            // The call's window is taken now, before the value is made:
-            // no register in it is free again until the call.
-            let w = match self.windows.get(&call) {
-                Some(w) => *w,
-                None => {
-                    let w = if self.makes_frame(call) {
-                        self.alloc_top(n)
-                    } else {
-                        self.alloc_window(n)
-                    };
-                    self.windows.insert(call, w);
-                    w
-                }
-            };
-            return Ok(Some(w + at));
-        }
-        if let Some(block) = self.into.get(&v).copied() {
-            return self.short_home(block).map(Some);
-        }
-        Ok(None)
     }
 
     /// A value block's result register, taken the first time it is
@@ -1223,7 +1253,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
         if let Some((r, _)) = self.short_reg.get(&block) {
             return Ok(*r);
         }
-        let own = self.instr_of.get(&block).and_then(|i| i.result);
+        let own = self.instr_at(block).and_then(|i| i.result);
         let (r, owned) = match own {
             Some(v) => match self.placed(v)? {
                 Some(r) => (r, false),
@@ -1235,36 +1265,14 @@ impl<'c, 'm> FnLower<'c, 'm> {
         Ok(r)
     }
 
-    /// What the lowering needs to know before it starts: the `a..b`
-    /// values only a `for` reads.
-    fn prepass(&mut self) {
-        let mut range_def: HashMap<ValueId, (ValueId, ValueId, Span)> = HashMap::new();
-        let mut for_iters = Vec::new();
-        let mut uses: HashMap<ValueId, usize> = HashMap::new();
-        walk(&self.f.body, &mut |i| {
-            i.kind.each_use(&mut |u| *uses.entry(u).or_default() += 1);
-            match &i.kind {
-                Kind::Binary(BinOp::Range, a, b) => {
-                    if let Some(v) = i.result {
-                        range_def.insert(v, (*a, *b, i.span));
-                    }
-                }
-                Kind::ForEach { iter, .. } => for_iters.push(*iter),
-                _ => {}
-            }
-        });
-        for it in for_iters {
-            if uses.get(&it) == Some(&1) {
-                if let Some(r) = range_def.get(&it) {
-                    self.ranges.insert(it, *r);
-                }
-            }
-        }
-    }
-
     /// Where the lowering writes tighter code than one register per value
-    /// and a copy per slot read, decided before it starts. Each rule says
-    /// why the code it saves could not be observed:
+    /// and a copy per slot read, decided before it starts: for a value, its
+    /// [`Made`] (the rules name each by its variant: `fused` is
+    /// [`Made::Fused`], and so on), for a binary operation, its `kform`
+    /// ([`FnLower::k_form`]). First of all, an `a..b` only a `for` reads
+    /// is that loop's bounds ([`Made::Bounds`]): `forprep` checks them as
+    /// the range does. Each rule says why the code it saves could not be
+    /// observed:
     /// - a comparison (or a `not`) whose one reader is the `if` or the
     ///   loop condition's `yield` right after it is that branch's jump
     ///   (`fused`): nothing runs between them, and the jump runs the same
@@ -1351,295 +1359,368 @@ impl<'c, 'm> FnLower<'c, 'm> {
     ///   is read: an operand there would be wide, a fused jump long.
     fn plan(&mut self) {
         let f = self.f;
-        let mut readers: HashMap<ValueId, Vec<ir::InstrId>> = HashMap::new();
-        walk(&f.body, &mut |i| {
-            i.kind
-                .each_use(&mut |u| readers.entry(u).or_default().push(i.id));
-        });
-        let reader_count = |v: ValueId| readers.get(&v).map_or(0, Vec::len);
-        let mut blocks: Vec<(&'m Block, bool)> = Vec::new();
-        all_blocks(&f.body, false, &mut blocks);
-        let mut at: HashMap<ir::InstrId, (usize, usize)> = HashMap::new();
-        for (n, (b, _)) in blocks.iter().enumerate() {
-            for (j, i) in b.instrs.iter().enumerate() {
-                at.insert(i.id, (n, j));
+        let blocks = self.blocks;
+        // The `a..b` values only a `for` reads.
+        for &ForAt { id: by, iter, .. } in &self.walked.fors {
+            if self.walked.readers.count(iter) != 1 {
+                continue;
+            }
+            let Some(def) = self.def_of(iter).filter(|d| d.result == Some(iter)) else {
+                continue;
+            };
+            if let Kind::Binary(BinOp::Range, lo, hi) = def.kind {
+                self.made.put(iter.0, Made::Bounds { by, lo, hi });
             }
         }
-        let def_of = |v: ValueId| {
-            f.vals
-                .get(v.0 as usize)
-                .and_then(|x| self.instr_of.get(&x.def).copied())
-        };
-        let ty = |v: ValueId| f.vals.get(v.0 as usize).map_or(Ty::Dynamic, |x| x.ty);
-        let own = |v: VarId| {
-            self.var_info(v)
-                .is_some_and(|x| x.owner == f.id && !self.shared(v))
-        };
 
-        // Comparisons and `not`s read only by the branch right after them.
-        let mut fused = HashMap::new();
-        for (b, is_cond) in &blocks {
-            for w in b.instrs.windows(2) {
-                let (i, next) = (&w[0], &w[1]);
-                let Some(r) = i.result else { continue };
-                let compare = matches!(
-                    i.kind,
-                    Kind::Binary(
-                        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge,
-                        ..
-                    ) | Kind::Unary(UnOp::Not, _)
-                );
-                if !compare || reader_count(r) != 1 {
-                    continue;
+        // First pass over the blocks. Comparisons and `not`s read only by
+        // the branch right after them; then, of an instruction whose own
+        // comparison is decided, the constant operands: how many of each
+        // constant's reads take it from the pool. One all of whose reads
+        // do is never loaded.
+        let mut k_reads: List<u32> = List::with_room(f.vals.len());
+        for b in blocks {
+            let instrs = &b.block.instrs;
+            for (j, i) in instrs.iter().enumerate() {
+                if let Some(next) = instrs.get(j + 1) {
+                    self.plan_fused(b.is_cond, i, next);
                 }
-                let branch = match &next.kind {
-                    Kind::If { cond, .. } => *cond == r,
-                    Kind::Yield(v) => *is_cond && *v == r,
-                    _ => false,
-                };
-                if branch {
-                    fused.insert(r, next.id);
+                self.count_k_reads(i, &mut k_reads);
+            }
+        }
+        if !k_reads.is_untouched() {
+            for v in 0..f.vals.len() as u32 {
+                let n = k_reads.get(v) as usize;
+                if n > 0 && self.walked.readers.count(ValueId(v)) == n {
+                    self.made.put(v, Made::Unloaded);
                 }
             }
         }
 
-        // Constant operands.
-        let konst = |v: ValueId| {
-            matches!(
-                def_of(v).map(|d| &d.kind),
-                Some(Kind::Const(
-                    Const::Bool(_) | Const::Int(_) | Const::Float(_) | Const::Str(_)
-                ))
-            )
+        // Second pass over the blocks, each instruction in its order.
+        // What a rule reads of another is decided by then: a rule for a
+        // reader asks about a value made earlier in the reader's block,
+        // and every rule for a value is applied where the value is made.
+        for (n, b) in blocks.iter().enumerate() {
+            let instrs = &b.block.instrs;
+            for (j, i) in instrs.iter().enumerate() {
+                // Slot reads with no copy.
+                self.plan_alias(n, j, i);
+                // Values made in the slot the `decl` or store right after
+                // them writes: their one reader, or the first of several
+                // whose others all read the slot after it, as a read of
+                // the slot with no copy would.
+                if let Some(next) = instrs.get(j + 1) {
+                    self.plan_dest(n, j, i, next);
+                }
+                // Arguments, callees and receivers made in their call's
+                // window.
+                self.plan_direct(i);
+                // A value block's subject, and the value its right side
+                // yields, made in the block's result register.
+                self.plan_into(i);
+            }
+        }
+
+        // Constants made once, before the outermost loop around them. The
+        // module's walk left the constants that have a loop around them,
+        // in the order they are lowered: a loop's literals take their
+        // registers in that order. One register a literal of a loop:
+        // equal constants share it.
+        let walked = self.walked;
+        let mut nth_of: TextMap<(ir::InstrId, Lit<'m>), u32> = TextMap::new();
+        for &id in &walked.loop_consts {
+            let Some(place) = self.place_of(id) else {
+                continue;
+            };
+            let (Kind::Const(c), Some(v), Around::Loop(l)) =
+                (&place.instr.kind, place.instr.result, place.around)
+            else {
+                continue;
+            };
+            if matches!(
+                self.made_of(v),
+                Made::Unloaded | Made::Dest(_) | Made::Direct { .. } | Made::Into(_)
+            ) {
+                continue;
+            }
+            let inside = walked.readers.of_value(v).iter().all(|r| {
+                self.place_of(*r)
+                    .is_some_and(|p| p.around == Around::Loop(l))
+            });
+            if !inside {
+                continue;
+            }
+            let lit = Lit::of(c);
+            let lits = self.hoist_at.entry(l).or_default();
+            let nth = *nth_of.entry((l, lit)).or_insert_with(|| {
+                lits.push(lit);
+                lits.len() as u32 - 1
+            });
+            self.made.put(v.0, Made::Hoist(nth));
+        }
+    }
+
+    /// Where an instruction of this function stands: its block, counted
+    /// from the function's body, and its place there.
+    #[inline]
+    fn spot(&self, id: ir::InstrId) -> Option<(usize, usize)> {
+        self.place_of(id)
+            .map(|p| (p.block as usize - self.first_block, p.index as usize))
+    }
+
+    fn ty(&self, v: ValueId) -> Ty {
+        self.f.vals.get(v.0 as usize).map_or(Ty::Dynamic, |x| x.ty)
+    }
+
+    /// A slot this function owns and no function captures.
+    fn own(&self, v: VarId) -> bool {
+        self.var_info(v)
+            .is_some_and(|x| x.owner == self.f.id && !self.shared(v))
+    }
+
+    /// Whether the value is a constant the pool holds.
+    fn pool_const(&self, v: ValueId) -> bool {
+        matches!(
+            self.def_of(v).map(|d| &d.kind),
+            Some(Kind::Const(
+                Const::Bool(_) | Const::Int(_) | Const::Float(_) | Const::Str(_)
+            ))
+        )
+    }
+
+    /// `plan`'s first rule for `i` and the instruction after it: `i` is a
+    /// comparison or a `not` read only by that branch.
+    fn plan_fused(&mut self, is_cond: bool, i: &Instr, next: &Instr) {
+        let Some(r) = i.result else { return };
+        let compare = matches!(
+            i.kind,
+            Kind::Binary(
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge,
+                ..
+            ) | Kind::Unary(UnOp::Not, _)
+        );
+        if !compare || self.walked.readers.count(r) != 1 {
+            return;
+        }
+        let branch = match &next.kind {
+            Kind::If { cond, .. } => *cond == r,
+            Kind::Yield(v) => is_cond && *v == r,
+            _ => false,
         };
+        if branch {
+            self.made.put(r.0, Made::Fused(next.id));
+        }
+    }
+
+    /// Whether the binary operation `i` is lowered with a constant
+    /// operand (`addk`, `eqk`, ...), `plan`'s `kform`: `Some(true)` when
+    /// the constant is the left operand of an operation whose operands
+    /// may swap. Asked once the fused comparisons are known, by `plan`
+    /// (which counts the constant's read) and by the lowering.
+    fn k_form(&self, i: &Instr) -> Option<bool> {
+        let Kind::Binary(op, a, b) = &i.kind else {
+            return None;
+        };
+        if i.result.is_some_and(|r| self.fused(r)) || k_op(*op).is_none() {
+            return None;
+        }
+        if self.pool_const(*b) {
+            return Some(false);
+        }
         let numeric = |v: ValueId| {
             matches!(
-                def_of(v).map(|d| &d.kind),
+                self.def_of(v).map(|d| &d.kind),
                 Some(Kind::Const(Const::Int(_) | Const::Float(_)))
             )
         };
-        let mut kform = HashMap::new();
-        let mut kreads: HashMap<ValueId, usize> = HashMap::new();
-        walk(&f.body, &mut |i| {
-            let Kind::Binary(op, a, b) = &i.kind else {
-                return;
+        let swaps = self.pool_const(*a)
+            && match op {
+                BinOp::Eq | BinOp::Ne => true,
+                BinOp::Add | BinOp::Mul => {
+                    numeric(*a) && matches!(self.ty(*b), Ty::Int | Ty::Float)
+                }
+                _ => false,
             };
-            if i.result.is_some_and(|r| fused.contains_key(&r)) || k_op(*op).is_none() {
-                return;
-            }
-            if konst(*b) {
-                kform.insert(i.id, false);
-                *kreads.entry(*b).or_default() += 1;
-            } else if konst(*a)
-                && match op {
-                    BinOp::Eq | BinOp::Ne => true,
-                    BinOp::Add | BinOp::Mul => numeric(*a) && matches!(ty(*b), Ty::Int | Ty::Float),
-                    _ => false,
+        swaps.then_some(true)
+    }
+
+    /// Count the reads of constants `i` takes from the pool: a binary
+    /// operation's `K`, and a list form's operands (a list form reads a
+    /// constant of the pool from the pool).
+    fn count_k_reads(&self, i: &Instr, k_reads: &mut List<u32>) {
+        let mut read = |v: ValueId| {
+            k_reads.put(v.0, k_reads.get(v.0) + 1);
+        };
+        if let (Some(swap), Kind::Binary(_, a, b)) = (self.k_form(i), &i.kind) {
+            read(if swap { *a } else { *b });
+        }
+        if self.listed(i) {
+            i.kind.each_use(&mut |v| {
+                if self.pool_const(v) {
+                    read(v);
                 }
+            });
+        }
+    }
+
+    /// Where every reader of `v` reads it, when that is in block `n`
+    /// after its `j`-th instruction: the last of those places. A fused
+    /// comparison reads at its branch, a `for`'s range at the `for`; a
+    /// burn reads a register label again each time it enters, so it
+    /// keeps its copy.
+    fn last_reader(&self, v: ValueId, n: usize, j: usize) -> Option<usize> {
+        let mut last = j;
+        for r in self.walked.readers.of_value(v) {
+            let reader = self.instr_at(*r)?;
+            if matches!(reader.kind, Kind::Burn(_)) {
+                return None;
+            }
+            let eff = match reader.result.map(|x| self.made_of(x)) {
+                Some(Made::Fused(branch)) => branch,
+                Some(Made::Bounds { by, .. })
+                    if matches!(reader.kind, Kind::Binary(BinOp::Range, ..)) =>
+                {
+                    by
+                }
+                _ => reader.id,
+            };
+            match self.spot(eff) {
+                Some((m, k)) if m == n && k > j => last = last.max(k),
+                _ => return None,
+            }
+        }
+        Some(last)
+    }
+
+    /// The same for a value made in a slot: a reader may also sit in a
+    /// block nested in a later instruction of block `n`, which then
+    /// must not write the slot anywhere (a loop runs it again). The
+    /// last place, and the places whose nested readers need that.
+    fn slot_readers(&self, v: ValueId, n: usize, j: usize) -> Option<(usize, Vec<usize>)> {
+        let mut last = j;
+        let mut nested = Vec::new();
+        for r in self.walked.readers.of_value(v) {
+            let reader = self.instr_at(*r)?;
+            if matches!(reader.kind, Kind::Burn(_)) {
+                return None;
+            }
+            let made = reader.result.map(|x| self.made_of(x));
+            let mut eff = match made {
+                Some(Made::Fused(branch)) => branch,
+                _ => reader.id,
+            };
+            // A `for`'s range: read at the `for`, in the range's block.
+            if let (Kind::Binary(BinOp::Range, ..), Some(Made::Bounds { by, .. })) =
+                (&reader.kind, made)
             {
-                kform.insert(i.id, true);
-                *kreads.entry(*a).or_default() += 1;
-            }
-        });
-        // The instructions lowered as list forms.
-        let mut listed_at: HashSet<ir::InstrId> = HashSet::new();
-        walk(&f.body, &mut |i| {
-            if listed(&i.kind) {
-                listed_at.insert(i.id);
-            }
-        });
-        // A list form reads a constant of the pool from the pool.
-        walk(&f.body, &mut |i| {
-            if !listed_at.contains(&i.id) {
-                return;
-            }
-            for v in i.kind.uses() {
-                if konst(v) {
-                    *kreads.entry(v).or_default() += 1;
-                }
-            }
-        });
-        let unloaded: HashSet<ValueId> = kreads
-            .into_iter()
-            .filter(|(v, n)| reader_count(*v) == *n)
-            .map(|(v, _)| v)
-            .collect();
-
-        // The instruction each nested instruction sits in.
-        let mut parent: HashMap<ir::InstrId, ir::InstrId> = HashMap::new();
-        walk(&f.body, &mut |i| {
-            for nested in i.kind.blocks() {
-                for x in &nested.instrs {
-                    parent.insert(x.id, i.id);
-                }
-            }
-        });
-        // Where every reader of `v` reads it, when that is in block `n`
-        // after its `j`-th instruction: the last of those places. A fused
-        // comparison reads at its branch, a `for`'s range at the `for`; a
-        // burn reads a register label again each time it enters, so it
-        // keeps its copy.
-        let last_reader = |v: ValueId, n: usize, j: usize| -> Option<usize> {
-            let b = blocks[n].0;
-            let mut last = j;
-            for r in readers.get(&v).into_iter().flatten() {
-                let reader = self.instr_of.get(r).copied();
-                if reader.is_some_and(|x| matches!(x.kind, Kind::Burn(_))) {
+                let (m, _) = self.spot(reader.id)?;
+                if self.spot(by)?.0 != m {
                     return None;
                 }
-                let eff = match reader {
-                    Some(x) if x.result.is_some_and(|r| fused.contains_key(&r)) => {
-                        x.result.and_then(|r| fused.get(&r).copied())
-                    }
-                    Some(x)
-                        if matches!(x.kind, Kind::Binary(BinOp::Range, ..))
-                            && x.result.is_some_and(|r| self.ranges.contains_key(&r)) =>
-                    {
-                        b.instrs.iter().find_map(|y| match y.kind {
-                            Kind::ForEach { iter, .. } if Some(iter) == x.result => Some(y.id),
-                            _ => None,
-                        })
-                    }
-                    Some(x) => Some(x.id),
-                    None => None,
-                };
-                match eff.and_then(|e| at.get(&e)) {
-                    Some(&(m, k)) if m == n && k > j => last = last.max(k),
-                    _ => return None,
-                }
+                eff = by;
             }
-            Some(last)
-        };
-        // The same for a value made in a slot: a reader may also sit in a
-        // block nested in a later instruction of block `n`, which then
-        // must not write the slot anywhere (a loop runs it again). The
-        // last place, and the places whose nested readers need that.
-        let slot_readers = |v: ValueId, n: usize, j: usize| -> Option<(usize, Vec<usize>)> {
-            let mut last = j;
-            let mut nested = Vec::new();
-            for r in readers.get(&v).into_iter().flatten() {
-                let reader = self.instr_of.get(r).copied()?;
-                if matches!(reader.kind, Kind::Burn(_)) {
-                    return None;
-                }
-                let mut eff = match reader.result.and_then(|x| fused.get(&x)) {
-                    Some(branch) => *branch,
-                    None => reader.id,
-                };
-                // A `for`'s range: read at the `for`, in the range's block.
-                if let (Kind::Binary(BinOp::Range, ..), Some(x)) = (&reader.kind, reader.result) {
-                    if self.ranges.contains_key(&x) {
-                        let &(m, _) = at.get(&reader.id)?;
-                        eff = blocks[m].0.instrs.iter().find_map(|y| match y.kind {
-                            Kind::ForEach { iter, .. } if iter == x => Some(y.id),
-                            _ => None,
-                        })?;
-                    }
-                }
-                let mut deep = false;
-                while at.get(&eff).is_some_and(|&(m, _)| m != n) {
-                    eff = *parent.get(&eff)?;
-                    deep = true;
-                }
-                match at.get(&eff) {
-                    Some(&(m, k)) if m == n && k > j => {
-                        last = last.max(k);
-                        if deep {
-                            nested.push(k);
-                        }
-                    }
-                    _ => return None,
-                }
+            let mut deep = false;
+            while self.spot(eff).is_some_and(|(m, _)| m != n) {
+                eff = self.place_of(eff)?.parent?;
+                deep = true;
             }
-            Some((last, nested))
-        };
-        // Nothing after the `from`-th instruction of block `n` and before
-        // its `last`-th writes `var`, and the `last`-th reads before it
-        // writes it.
-        let unwritten = |var: VarId, n: usize, from: usize, last: usize| {
-            let b = blocks[n].0;
-            !b.instrs[from + 1..last]
-                .iter()
-                .any(|x| writes(x, var, true))
-                && !writes(&b.instrs[last], var, false)
-        };
-
-        // Slot reads with no copy.
-        let mut alias = HashSet::new();
-        for (n, (b, _)) in blocks.iter().enumerate() {
-            for (j, i) in b.instrs.iter().enumerate() {
-                let (Kind::Load(var), Some(v)) = (&i.kind, i.result) else {
-                    continue;
-                };
-                if !own(*var) {
-                    continue;
-                }
-                match last_reader(v, n, j) {
-                    Some(last) if last > j && unwritten(*var, n, j, last) => {
-                        alias.insert(v);
+            match self.spot(eff) {
+                Some((m, k)) if m == n && k > j => {
+                    last = last.max(k);
+                    if deep {
+                        nested.push(k);
                     }
-                    _ => {}
                 }
+                _ => return None,
             }
         }
+        Some((last, nested))
+    }
 
-        // Values made in the slot the `decl` or store right after them
-        // writes: their one reader, or the first of several whose others
-        // all read the slot after it, as a read of the slot with no copy
-        // would.
-        let mut dest = HashMap::new();
-        for (n, (b, _)) in blocks.iter().enumerate() {
-            for (j, w) in b.instrs.windows(2).enumerate() {
-                let (i, next) = (&w[0], &w[1]);
-                let Some(v) = i.result else { continue };
-                let (Kind::Decl(var, x) | Kind::Store(var, x)) = &next.kind else {
-                    continue;
-                };
-                if *x != v || !own(*var) {
-                    continue;
-                }
-                let makes = match &i.kind {
-                    Kind::Const(_) => !unloaded.contains(&v),
-                    Kind::Load(_) => !alias.contains(&v),
-                    Kind::Unary(..) => !fused.contains_key(&v),
-                    Kind::Binary(op, ..) => {
-                        !matches!(op, BinOp::Range | BinOp::And | BinOp::Or | BinOp::Coalesce)
-                            && !fused.contains_key(&v)
-                    }
-                    // `getindex` and `getfield` read their operands, then
-                    // write their result only once they have it.
-                    Kind::Index { .. } | Kind::Member { safe: false, .. } => true,
-                    // So does a list form, and a call or a literal with
-                    // nothing to read.
-                    k => writes_only_its_result(k, listed_at.contains(&i.id)),
-                };
-                if !makes {
-                    continue;
-                }
-                let one = reader_count(v) == 1;
-                let many = || match slot_readers(v, n, j) {
-                    Some((last, nested)) if last > j + 1 => {
-                        unwritten(*var, n, j + 1, last)
-                            && nested.iter().all(|k| !writes(&b.instrs[*k], *var, true))
-                    }
-                    _ => false,
-                };
-                if one || many() {
-                    dest.insert(v, *var);
-                }
-            }
+    /// Nothing after the `from`-th instruction of block `n` and before
+    /// its `last`-th writes `var`, and the `last`-th reads before it
+    /// writes it.
+    fn unwritten(&self, var: VarId, n: usize, from: usize, last: usize) -> bool {
+        let b = self.blocks[n].block;
+        !b.instrs[from + 1..last]
+            .iter()
+            .any(|x| writes(x, var, true))
+            && !writes(&b.instrs[last], var, false)
+    }
+
+    /// `plan`'s rule for a slot read with no copy: `i`, the `j`-th
+    /// instruction of block `n`.
+    fn plan_alias(&mut self, n: usize, j: usize, i: &Instr) {
+        let (Kind::Load(var), Some(v)) = (&i.kind, i.result) else {
+            return;
+        };
+        if !self.own(*var) {
+            return;
         }
-        // An instruction that writes only its result register, and only
-        // that one value into it (a value block writes its subject, then
-        // maybe its right side's value: never seen before the block ends),
-        // so the value can be made in a register held for another.
-        let makes = |def: &Instr, a: ValueId| match &def.kind {
-            Kind::Const(_) => !unloaded.contains(&a),
-            Kind::Load(var) => !alias.contains(&a) && !self.shared(*var),
-            Kind::Unary(..) => !fused.contains_key(&a),
+        match self.last_reader(v, n, j) {
+            Some(last) if last > j && self.unwritten(*var, n, j, last) => {
+                self.made.put(v.0, Made::Alias);
+            }
+            _ => {}
+        }
+    }
+
+    /// `plan`'s rule for a value made in the slot the `decl` or store
+    /// right after it writes: `i`, the `j`-th instruction of block `n`,
+    /// and `next`, the one after it.
+    fn plan_dest(&mut self, n: usize, j: usize, i: &Instr, next: &Instr) {
+        let Some(v) = i.result else { return };
+        let (Kind::Decl(var, x) | Kind::Store(var, x)) = &next.kind else {
+            return;
+        };
+        if *x != v || !self.own(*var) {
+            return;
+        }
+        let makes = match &i.kind {
+            Kind::Const(_) => self.made_of(v) != Made::Unloaded,
+            Kind::Load(_) => self.made_of(v) != Made::Alias,
+            Kind::Unary(..) => !self.fused(v),
             Kind::Binary(op, ..) => {
                 !matches!(op, BinOp::Range | BinOp::And | BinOp::Or | BinOp::Coalesce)
-                    && !fused.contains_key(&a)
+                    && !self.fused(v)
+            }
+            // `getindex` and `getfield` read their operands, then
+            // write their result only once they have it.
+            Kind::Index { .. } | Kind::Member { safe: false, .. } => true,
+            // So does a list form, and a call or a literal with
+            // nothing to read.
+            k => writes_only_its_result(k, self.listed(i)),
+        };
+        if !makes {
+            return;
+        }
+        let b = self.blocks[n].block;
+        let one = self.walked.readers.count(v) == 1;
+        let many = || match self.slot_readers(v, n, j) {
+            Some((last, nested)) if last > j + 1 => {
+                self.unwritten(*var, n, j + 1, last)
+                    && nested.iter().all(|k| !writes(&b.instrs[*k], *var, true))
+            }
+            _ => false,
+        };
+        if one || many() {
+            self.made.put(v.0, Made::Dest(*var));
+        }
+    }
+
+    /// An instruction that writes only its result register, and only
+    /// that one value into it (a value block writes its subject, then
+    /// maybe its right side's value: never seen before the block ends),
+    /// so the value can be made in a register held for another.
+    fn makes_alone(&self, def: &Instr, a: ValueId) -> bool {
+        match &def.kind {
+            Kind::Const(_) => self.made_of(a) != Made::Unloaded,
+            Kind::Load(var) => self.made_of(a) != Made::Alias && !self.shared(*var),
+            Kind::Unary(..) => !self.fused(a),
+            Kind::Binary(op, ..) => {
+                !matches!(op, BinOp::Range | BinOp::And | BinOp::Or | BinOp::Coalesce)
+                    && !self.fused(a)
             }
             Kind::Index { .. }
             | Kind::Member { .. }
@@ -1649,186 +1730,175 @@ impl<'c, 'm> FnLower<'c, 'm> {
             | Kind::MakeMap(_)
             | Kind::Interp(_)
             | Kind::Short { .. } => true,
-            k => writes_only_its_result(k, listed_at.contains(&def.id)),
+            k => writes_only_its_result(k, self.listed(def)),
+        }
+    }
+
+    /// A value's one reader is `reader`, and the value is made earlier
+    /// in the same block, by an instruction that can make it in
+    /// another's register.
+    fn made_before(&self, reader: ir::InstrId, a: ValueId) -> bool {
+        let earlier = |def: &Instr| match (self.spot(def.id), self.spot(reader)) {
+            (Some((m, i)), Some((n, j))) => m == n && i < j,
+            _ => false,
         };
-        // A value's one reader is `reader`, and the value is made earlier
-        // in the same block, by an instruction that can make it in
-        // another's register.
-        let made_before = |reader: ir::InstrId, a: ValueId| {
-            let earlier = |def: &Instr| match (at.get(&def.id), at.get(&reader)) {
-                (Some((m, i)), Some((n, j))) => m == n && i < j,
-                _ => false,
-            };
-            reader_count(a) == 1
-                && !dest.contains_key(&a)
-                && def_of(a).is_some_and(|def| earlier(def) && makes(def, a))
+        self.walked.readers.count(a) == 1
+            && !matches!(self.made_of(a), Made::Dest(_))
+            && self
+                .def_of(a)
+                .is_some_and(|def| earlier(def) && self.makes_alone(def, a))
+    }
+
+    /// `plan`'s rule for the arguments, the callee and the receiver of
+    /// `call`, made in its window.
+    fn plan_direct(&mut self, call: &Instr) {
+        let (callee, args) = match &call.kind {
+            Kind::CallBuiltin { args, .. }
+            | Kind::CallUser { args, .. }
+            | Kind::BurnOp { args, .. } => (None, args),
+            Kind::CallValue { f, args } => (Some(*f), args),
+            Kind::CallMethod { recv, args, .. } => (Some(*recv), args),
+            _ => return,
         };
-        // Arguments, callees and receivers made in their call's window.
-        let mut direct = HashMap::new();
-        for (b, _) in &blocks {
-            for call in &b.instrs {
-                // A list form has no window: its operands stay where
-                // they lie.
-                if listed_at.contains(&call.id) {
-                    continue;
+        // A list form has no window: its operands stay where they lie.
+        if self.listed(call) {
+            return;
+        }
+        let n = args.len() as u32 + 1;
+        let places = callee
+            .into_iter()
+            .map(|c| (c, 0))
+            .chain(args.iter().enumerate().map(|(k, a)| (*a, 1 + k as u32)));
+        for (a, at) in places {
+            if self.made_before(call.id, a) {
+                let call = call.id;
+                self.made.put(a.0, Made::Direct { call, at, n });
+            }
+        }
+    }
+
+    /// `plan`'s rule for a value block's subject, asked at the block,
+    /// and for the value its right side yields, asked at the `yield`:
+    /// the block's own instructions are decided before the ones nested
+    /// in it, and a rule for a reader asks about its own block.
+    fn plan_into(&mut self, i: &Instr) {
+        match &i.kind {
+            Kind::Short { subject, .. } => {
+                if self.made_before(i.id, *subject) {
+                    self.made.put(subject.0, Made::Into(i.id));
                 }
-                let (callee, args) = match &call.kind {
-                    Kind::CallBuiltin { args, .. }
-                    | Kind::CallUser { args, .. }
-                    | Kind::BurnOp { args, .. } => (None, args),
-                    Kind::CallValue { f, args } => (Some(*f), args),
-                    Kind::CallMethod { recv, args, .. } => (Some(*recv), args),
-                    _ => continue,
-                };
-                let n = args.len() as u32 + 1;
-                let at = callee
-                    .into_iter()
-                    .map(|c| (c, 0))
-                    .chain(args.iter().enumerate().map(|(k, a)| (*a, 1 + k as u32)));
-                for (a, at) in at {
-                    if made_before(call.id, a) {
-                        direct.insert(a, (call.id, at, n));
+            }
+            Kind::Yield(v) => {
+                // A value block holds one block, its right side.
+                let block = self
+                    .place_of(i.id)
+                    .and_then(|p| p.parent)
+                    .and_then(|b| self.instr_at(b))
+                    .filter(|b| matches!(b.kind, Kind::Short { .. }));
+                if let Some(block) = block {
+                    if self.made_before(i.id, *v) {
+                        self.made.put(v.0, Made::Into(block.id));
                     }
                 }
             }
+            _ => {}
         }
-        // A value block's subject, and the value its right side yields,
-        // made in the block's result register.
-        let mut into = HashMap::new();
-        for (b, _) in &blocks {
-            for block in &b.instrs {
-                let Kind::Short { subject, rhs, .. } = &block.kind else {
-                    continue;
-                };
-                if made_before(block.id, *subject) {
-                    into.insert(*subject, block.id);
-                }
-                for y in &rhs.instrs {
-                    if let Kind::Yield(v) = y.kind {
-                        if made_before(y.id, v) {
-                            into.insert(v, block.id);
-                        }
-                    }
-                }
-            }
-        }
-        // Constants made once, before the outermost loop around them.
-        let mut outer_of: HashMap<ir::InstrId, Option<ir::InstrId>> = HashMap::new();
-        loops_around(&f.body, None, &mut outer_of);
-        let mut hoist = HashMap::new();
-        let mut hoist_at: HashMap<ir::InstrId, Vec<Lit<'m>>> = HashMap::new();
-        walk(&f.body, &mut |i| {
-            let (Kind::Const(c), Some(v)) = (&i.kind, i.result) else {
-                return;
-            };
-            let Some(Some(l)) = outer_of.get(&i.id).copied() else {
-                return;
-            };
-            if unloaded.contains(&v)
-                || dest.contains_key(&v)
-                || direct.contains_key(&v)
-                || into.contains_key(&v)
-            {
-                return;
-            }
-            let inside = readers
-                .get(&v)
-                .into_iter()
-                .flatten()
-                .all(|r| outer_of.get(r) == Some(&Some(l)));
-            if !inside {
-                return;
-            }
-            let lit = Lit::of(c);
-            hoist.insert(v, (l, lit));
-            let lits = hoist_at.entry(l).or_default();
-            if !lits.contains(&lit) {
-                lits.push(lit);
-            }
-        });
-        self.listed = listed_at;
-        self.fused = fused;
-        self.kform = kform;
-        self.unloaded = unloaded;
-        self.alias = alias;
-        self.dest = dest;
-        self.direct = direct;
-        self.into = into;
-        self.hoist = hoist;
-        self.hoist_at = hoist_at;
     }
 
     /// Every value's last use, as the position after which its register
     /// is free. A use inside a loop of a value defined before the loop
     /// keeps it to the loop's end: the next turn reads it again.
     fn liveness(&mut self) {
-        let mut last: HashMap<ValueId, usize> = HashMap::new();
-        let def_pos = |v: ValueId, start: &HashMap<ir::InstrId, usize>| {
-            self.f
-                .vals
-                .get(v.0 as usize)
-                .and_then(|x| start.get(&x.def))
-                .copied()
-                .unwrap_or(0)
-        };
-        let mut uses: Vec<(ValueId, usize)> = Vec::new();
-        // A fused comparison reads its operands at its branch.
-        let remap: HashMap<ir::InstrId, usize> = self
-            .fused
-            .iter()
-            .filter_map(|(r, at)| {
-                let def = self.f.vals.get(r.0 as usize)?.def;
-                Some((def, *self.start.get(at)?))
-            })
-            .collect();
-        collect_uses(
-            &self.f.body,
-            &self.start,
-            &self.end,
-            &self.ranges,
-            &remap,
-            &mut Vec::new(),
-            &mut |v, pos, loops: &[LoopRange]| {
-                uses.push((v, pos));
-                let d = def_pos(v, &self.start);
-                // The outermost enclosing loop that started after the
-                // definition.
-                if let Some(&(_, e)) = loops.iter().find(|(s, _)| *s > d) {
-                    uses.push((v, e));
-                }
-            },
-        );
-        for (v, p) in uses {
-            let e = last.entry(v).or_insert(p);
-            *e = (*e).max(p);
-        }
-        for (i, info) in self.f.vals.iter().enumerate() {
-            let v = ValueId(i as u32);
-            let at = match last.get(&v) {
-                Some(p) => *p,
-                None => match self.start.get(&info.def) {
-                    Some(s) => *s,
+        let f = self.f;
+        let mut last = vec![NO_USE; f.vals.len()];
+        self.last_uses(&f.body, &mut Vec::new(), &mut last);
+        let positions = self.walked.positions as usize + 1;
+        let mut deaths = Deaths::new(positions, f.vals.len());
+        // From the last value down: each position's values in order.
+        for (v, info) in f.vals.iter().enumerate().rev() {
+            let at = match last[v] {
+                // Read by no one: dead once it is made.
+                NO_USE => match self.place_of(info.def) {
+                    Some(p) => p.start,
                     None => continue,
                 },
+                at => at,
             };
-            self.dies_at.entry(at).or_default().push(v);
+            deaths.add(at, v as u32);
+        }
+        self.deaths = deaths;
+    }
+
+    /// The position of the instruction that makes a value.
+    fn def_pos(&self, v: ValueId) -> u32 {
+        let info = self.f.vals.get(v.0 as usize);
+        info.and_then(|x| self.place_of(x.def))
+            .map_or(0, |p| p.start)
+    }
+
+    /// The last position each value of `b` is read at, into `last`:
+    /// every use of a value, with the loops (start, end) around it,
+    /// outermost first.
+    fn last_uses(&self, b: &Block, loops: &mut Vec<LoopRange>, last: &mut [u32]) {
+        for i in &b.instrs {
+            let place = self.place_of(i.id);
+            let own = place.map(|p| p.start);
+            // A fused comparison reads its operands at its branch.
+            let s = match i.result.map(|r| self.made_of(r)) {
+                Some(Made::Fused(branch)) => self.place_of(branch).map(|p| p.start).or(own),
+                _ => own,
+            }
+            .unwrap_or(0);
+            let mut read = |v: ValueId| {
+                let Some(at) = last.get_mut(v.0 as usize) else {
+                    return;
+                };
+                let mut pos = s;
+                // The outermost enclosing loop that started after the
+                // definition.
+                if !loops.is_empty() {
+                    let d = self.def_pos(v);
+                    if let Some(&(_, e)) = loops.iter().find(|(start, _)| *start > d) {
+                        pos = pos.max(e);
+                    }
+                }
+                if *at == NO_USE || *at < pos {
+                    *at = pos;
+                }
+            };
+            i.kind.each_use(&mut |v| {
+                read(v);
+                // A `for` over `a..b` reads the bounds itself.
+                if let Made::Bounds { lo, hi, .. } = self.made_of(v) {
+                    read(lo);
+                    read(hi);
+                }
+            });
+            let is_loop = matches!(i.kind, Kind::Loop { .. } | Kind::ForEach { .. });
+            if is_loop {
+                loops.push((s, place.map_or(s, |p| p.end)));
+            }
+            for nested in i.kind.blocks() {
+                self.last_uses(nested, loops, last);
+            }
+            if is_loop {
+                loops.pop();
+            }
         }
     }
 
+    /// `i` is written: the values dead after its positions give their
+    /// registers back, but one whose register is held for another.
     fn release(&mut self, i: &Instr) {
-        for pos in [self.start.get(&i.id), self.end.get(&i.id)]
-            .into_iter()
-            .flatten()
-            .copied()
-            .collect::<Vec<_>>()
-        {
-            if let Some(vs) = self.dies_at.remove(&pos) {
-                for v in vs {
-                    if let Some(r) = self.val_reg.remove(&v) {
-                        if !self.pinned.remove(&v) {
-                            self.free(r);
-                        }
-                    }
+        let Some(place) = self.place_of(i.id) else {
+            return;
+        };
+        for pos in [place.start, place.end] {
+            let mut next = self.deaths.take(pos);
+            while let Some(v) = next {
+                next = self.deaths.after(v);
+                if let Home::Own(r) = self.homes.take(v.0) {
+                    self.free(r);
                 }
             }
         }
@@ -2038,13 +2108,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
     /// `a op K` with a constant operand. A constant index past 16 bits (a
     /// pool that large) takes the register form, the constant loaded.
     fn binary_k(&mut self, i: &'m Instr, op: BinOp, x: ValueId, k: ValueId) -> Result<(), Error> {
-        let key = match self
-            .f
-            .vals
-            .get(k.0 as usize)
-            .and_then(|v| self.instr_of.get(&v.def))
-            .map(|d| &d.kind)
-        {
+        let key = match self.def_of(k).map(|d| &d.kind) {
             Some(Kind::Const(Const::Bool(b))) => ConstKey::Bool(*b),
             Some(Kind::Const(Const::Int(n))) => ConstKey::Int(*n),
             Some(Kind::Const(Const::Float(f))) => ConstKey::Float(f.to_bits()),
@@ -2060,8 +2124,8 @@ impl<'c, 'm> FnLower<'c, 'm> {
             self.abc(code, r, xr, c)?;
         } else {
             // The register form, operands in the source's order.
-            let kr = match self.val_reg.get(&k) {
-                Some(kr) => (*kr, false),
+            let kr = match self.homes.get(k.0).reg() {
+                Some(kr) => (kr, false),
                 None => {
                     let t = self.alloc();
                     self.abx(Op::LOADK, t, c)?;
@@ -2126,9 +2190,11 @@ impl<'c, 'm> FnLower<'c, 'm> {
     }
 
     fn konst(&mut self, k: ConstKey<'m>) -> u32 {
-        if let Some(i) = self.const_index.get(&k) {
-            return *i;
-        }
+        // One hash a constant, found or new.
+        let entry = match self.const_index.entry(k) {
+            Entry::Occupied(found) => return *found.get(),
+            Entry::Vacant(entry) => entry,
+        };
         let i = self.consts.len() as u32;
         self.consts.push(match k {
             ConstKey::Bool(x) => Constant::Bool(x),
@@ -2136,8 +2202,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
             ConstKey::Float(b) => Constant::Float(f64::from_bits(b)),
             ConstKey::Str(s) => Constant::Str(s.to_string()),
         });
-        self.const_index.insert(k, i);
-        i
+        *entry.insert(i)
     }
 
     /// The line table: a row wherever the position changes from the
@@ -2220,8 +2285,17 @@ impl<'c, 'm> FnLower<'c, 'm> {
     fn instr(&mut self, i: &'m Instr) -> Result<(), Error> {
         // The constants of a loop nest, made once before it, each in a
         // register held until the loop is done.
-        let lits = self.hoist_at.remove(&i.id).unwrap_or_default();
-        for lit in &lits {
+        let lits = match i.kind {
+            Kind::Loop { .. } | Kind::ForEach { .. } if !self.hoist_at.is_empty() => {
+                self.hoist_at.remove(&i.id).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
+        if !lits.is_empty() {
+            self.hoisted.clear();
+            self.hoisted.resize(lits.len(), None);
+        }
+        for (nth, lit) in lits.iter().enumerate() {
             let r = self.alloc();
             if r > 0xFF {
                 // An operand past 255 is a wider instruction, and a
@@ -2231,11 +2305,11 @@ impl<'c, 'm> FnLower<'c, 'm> {
             }
             self.span = i.span;
             self.load_lit(r, *lit)?;
-            self.hoisted.insert((i.id, *lit), r);
+            self.hoisted[nth] = Some(r);
         }
         self.instr_inner(i)?;
-        for lit in &lits {
-            if let Some(r) = self.hoisted.remove(&(i.id, *lit)) {
+        for nth in 0..lits.len() {
+            if let Some(r) = self.hoisted[nth].take() {
                 self.free(r);
             }
         }
@@ -2243,20 +2317,22 @@ impl<'c, 'm> FnLower<'c, 'm> {
     }
 
     fn instr_inner(&mut self, i: &'m Instr) -> Result<(), Error> {
-        if let Some(vs) = self.show_before.remove(&i.id) {
+        // Few instructions have a part to show or to check around them:
+        // a table nothing waits in is not asked.
+        if let Some(vs) = waiting(&mut self.show_before, i.id) {
             self.span = i.span;
             self.show_as_text(&vs)?;
         }
-        if let Some(cs) = self.check_before.remove(&i.id) {
+        if let Some(cs) = waiting(&mut self.check_before, i.id) {
             self.span = i.span;
             self.check_parts(&cs)?;
         }
         self.instr_kind(i)?;
-        if let Some(vs) = self.show_after.remove(&i.id) {
+        if let Some(vs) = waiting(&mut self.show_after, i.id) {
             self.span = i.span;
             self.show_as_text(&vs)?;
         }
-        if let Some(cs) = self.check_after.remove(&i.id) {
+        if let Some(cs) = waiting(&mut self.check_after, i.id) {
             self.span = i.span;
             self.check_parts(&cs)?;
         }
@@ -2337,7 +2413,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
         };
         match part {
             Part::Root => matches!(
-                self.instr_of.get(&info.def).map(|i| &i.kind),
+                self.instr_at(info.def).map(|i| &i.kind),
                 Some(Kind::Const(Const::Str(s))) if !s.trim().is_empty()
             ),
             Part::Step => info.ty == Ty::Func,
@@ -2446,31 +2522,26 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 let k = self.nest();
                 self.steps(k, 1)?;
             }
-            Kind::Const(_) if i.result.is_some_and(|v| self.unloaded.contains(&v)) => {}
+            Kind::Const(_) if i.result.is_some_and(|v| self.made_of(v) == Made::Unloaded) => {}
             Kind::Const(c) => {
-                let made = i
-                    .result
-                    .and_then(|v| self.hoist.get(&v))
-                    .and_then(|key| self.hoisted.get(key))
-                    .copied();
+                let made = match i.result.map(|v| self.made_of(v)) {
+                    Some(Made::Hoist(nth)) => self.hoisted.get(nth as usize).copied().flatten(),
+                    _ => None,
+                };
                 match (made, i.result) {
                     // Made before its loop: that register, never freed
                     // with the value.
-                    (Some(r), Some(v)) => {
-                        self.val_reg.insert(v, r);
-                        self.pinned.insert(v);
-                    }
+                    (Some(r), Some(v)) => self.settle(v, Home::Held(r)),
                     _ => {
                         let r = self.define(i)?;
                         self.load_lit(r, Lit::of(c))?;
                     }
                 }
             }
-            Kind::Load(v) => match i.result.filter(|r| self.alias.contains(r)) {
+            Kind::Load(v) => match i.result.filter(|r| self.made_of(*r) == Made::Alias) {
                 Some(r) => {
                     let s = self.var(*v)?;
-                    self.val_reg.insert(r, s);
-                    self.pinned.insert(r);
+                    self.settle(r, Home::Held(s));
                 }
                 None => {
                     let r = self.define(i)?;
@@ -2500,7 +2571,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 self.free(t);
                 self.abc(Op::INTERP, r, k, 0)?;
             }
-            Kind::Unary(UnOp::Not, x) if i.result.is_some_and(|r| self.fused.contains_key(&r)) => {
+            Kind::Unary(UnOp::Not, x) if i.result.is_some_and(|r| self.fused(r)) => {
                 if let Some(r) = i.result {
                     self.pending_not.insert(r, *x);
                 }
@@ -2514,7 +2585,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 };
                 self.abc(op, r, x, 0)?;
             }
-            Kind::Binary(op, a, b) if i.result.is_some_and(|r| self.fused.contains_key(&r)) => {
+            Kind::Binary(op, a, b) if i.result.is_some_and(|r| self.fused(r)) => {
                 if let Some(r) = i.result {
                     self.pending.insert(
                         r,
@@ -2527,12 +2598,11 @@ impl<'c, 'm> FnLower<'c, 'm> {
                     );
                 }
             }
-            Kind::Binary(op, a, b) if self.kform.contains_key(&i.id) => {
-                let swap = self.kform[&i.id];
-                let (x, k) = if swap { (*b, *a) } else { (*a, *b) };
-                self.binary_k(i, *op, x, k)?;
-            }
             Kind::Binary(op, a, b) => {
+                if let Some(swap) = self.k_form(i) {
+                    let (x, k) = if swap { (*b, *a) } else { (*a, *b) };
+                    return self.binary_k(i, *op, x, k);
+                }
                 let (a, b) = (self.val(*a)?, self.val(*b)?);
                 let (code, negate) = match op {
                     BinOp::Add => (Op::ADD, false),
@@ -2547,7 +2617,10 @@ impl<'c, 'm> FnLower<'c, 'm> {
                     BinOp::Gt => (Op::LE, true),
                     BinOp::Ge => (Op::LT, true),
                     // Read by a `for` as its bounds: nothing to make here.
-                    BinOp::Range if i.result.is_some_and(|v| self.ranges.contains_key(&v)) => {
+                    BinOp::Range
+                        if i.result
+                            .is_some_and(|v| matches!(self.made_of(v), Made::Bounds { .. })) =>
+                    {
                         return Ok(())
                     }
                     BinOp::Range => {
@@ -2607,7 +2680,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                     .funcs
                     .get(fid.0 as usize)
                     .ok_or_else(|| Error::Internal(format!("no function {}", fid.0)))?;
-                let (mut child, ids) = self.cx.function(target, self.depth + 1)?;
+                let (mut child, ids) = self.cx.function(fid.0 as usize, target, self.depth + 1)?;
                 self.span = i.span;
                 // One upvalue per captured slot, in the child's capture
                 // order: this function's register (its cell), or this
@@ -2637,7 +2710,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                         i.span,
                     )
                 })?;
-                if self.listed.contains(&i.id) {
+                if self.listed(i) {
                     let srcs = self.srcs(args)?;
                     self.list_form_of(i, Form::Builtin(index), &srcs)?;
                 } else if args.is_empty() {
@@ -2805,7 +2878,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 finally,
             } => self.try_stmt(i, body, catch.as_ref(), finally.as_ref())?,
             Kind::ForEach { iter, var, body } => self.for_each(i, *iter, *var, body)?,
-            Kind::MakeList(vs) if self.listed.contains(&i.id) => {
+            Kind::MakeList(vs) if self.listed(i) => {
                 let srcs = self.srcs(vs)?;
                 self.list_form_of(i, Form::List, &srcs)?;
             }
@@ -2817,7 +2890,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                     self.abc(Op::APPENDLIST, r, x, 0)?;
                 }
             }
-            Kind::MakeMap(kv) if self.listed.contains(&i.id) => {
+            Kind::MakeMap(kv) if self.listed(i) => {
                 // A key and a value in turn; every key is a constant.
                 let mut srcs = Vec::with_capacity(kv.len() * 2);
                 for (k, x) in kv {
@@ -2849,7 +2922,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                     }
                 }
             }
-            Kind::Interp(pieces) if self.listed.contains(&i.id) => {
+            Kind::Interp(pieces) if self.listed(i) => {
                 // Each piece where it lies: a literal in the pool, a
                 // value in its register, or the text it was turned to
                 // where it was made (`schedule_shows`).
@@ -2969,7 +3042,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 let k = self.konst(ConstKey::Str(name));
                 self.member_store(o, name, k, v, *op, *obj_at)?;
             }
-            Kind::CallMethod { recv, name, args } if self.listed.contains(&i.id) => {
+            Kind::CallMethod { recv, name, args } if self.listed(i) => {
                 // The receiver, then the arguments.
                 let mut srcs = Vec::with_capacity(args.len() + 1);
                 srcs.push(self.src(*recv)?);
@@ -3016,12 +3089,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 self.abc(Op::PACK, w, n, 0)?;
                 // Each root's error at the root: its value's own position.
                 for v in vs {
-                    let at = self
-                        .f
-                        .vals
-                        .get(v.0 as usize)
-                        .and_then(|x| self.instr_of.get(&x.def))
-                        .map_or(i.span, |d| d.span);
+                    let at = self.def_of(*v).map_or(i.span, |d| d.span);
                     self.at(at, |s| s.abc(Op::NOP, 0, 0, 0))?;
                 }
                 for k in 0..n.max(1) {
@@ -3057,7 +3125,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 }
                 // A chain of the script's top level is also declared as a
                 // top-level name, for `--light`.
-                let top = u32::from(self.top_level.contains(&i.id));
+                let top = u32::from(self.top_level(i));
                 self.abc(Op::CHAIN_MAKE, w, 1 + 2 * n, top)?;
                 for (_, _, at) in steps {
                     self.at(*at, |s| s.abc(Op::NOP, 0, 0, 0))?;
@@ -3111,11 +3179,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
         let (label, label_at) = match b.label {
             None => (RegionLabel::None, None),
             Some(v) => {
-                let def = self
-                    .f
-                    .vals
-                    .get(v.0 as usize)
-                    .and_then(|x| self.instr_of.get(&x.def).copied());
+                let def = self.def_of(v);
                 match def.map(|d| &d.kind) {
                     Some(Kind::Const(Const::Str(t))) => {
                         (RegionLabel::Const(self.konst(ConstKey::Str(t))), None)
@@ -3227,12 +3291,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
     /// pool holds (whether or not it is also loaded for another reader),
     /// else in the register the value has.
     fn src(&self, v: ValueId) -> Result<Src<'m>, Error> {
-        let def = self
-            .f
-            .vals
-            .get(v.0 as usize)
-            .and_then(|x| self.instr_of.get(&x.def).copied());
-        match def.map(|d| &d.kind) {
+        match self.def_of(v).map(|d| &d.kind) {
             Some(Kind::Const(c)) if !matches!(c, Const::Null) => Ok(Src::Lit(Lit::of(c))),
             _ => self.val(v).map(Src::Reg),
         }
@@ -3300,54 +3359,40 @@ impl<'c, 'm> FnLower<'c, 'm> {
         if matches!(form, Form::Builtin(_) | Form::Method(_)) && srcs.len() != 1 {
             return self.windowed(r, form, srcs);
         }
-        // Each operand's place, before anything is written: `Err` is a
-        // literal to load.
-        let mut places: Vec<Result<Operand, Lit<'m>>> = Vec::with_capacity(srcs.len());
-        for s in srcs {
-            places.push(match *s {
-                Src::Reg(x) => Ok(Operand::Reg(
-                    u16::try_from(x).map_err(|_| self.too_wide(op))?,
-                )),
+        // Each operand's place, before anything is written; a literal to
+        // load has its place filled in once it is loaded.
+        let mut ops: Vec<Operand> = Vec::with_capacity(srcs.len());
+        let mut loads: Vec<(usize, Lit<'m>)> = Vec::new();
+        for (n, s) in srcs.iter().enumerate() {
+            ops.push(match *s {
+                Src::Reg(x) => Operand::Reg(u16::try_from(x).map_err(|_| self.too_wide(op))?),
                 Src::Lit(lit) => match self.pooled(lit).map(u16::try_from) {
-                    Some(Ok(k)) => Ok(Operand::Const(k)),
-                    _ => Err(lit),
+                    Some(Ok(k)) => Operand::Const(k),
+                    _ => {
+                        loads.push((n, lit));
+                        Operand::Reg(0)
+                    }
                 },
             });
         }
-        let loads = places.iter().any(Result::is_err);
-        let key_loaded = matches!(form, Form::Map) && places.iter().step_by(2).any(Result::is_err);
-        if key_loaded || (loads && self.lists.len() >= LISTS_MOST) {
+        let full = self.lists.len() >= LISTS_MOST;
+        let key_loaded = matches!(form, Form::Map) && loads.iter().any(|(n, _)| n % 2 == 0);
+        if key_loaded || (full && (!loads.is_empty() || !self.list_index.contains_key(&ops))) {
             return self.windowed(r, form, srcs);
         }
-        if !loads {
-            let ops: Vec<Operand> = places
-                .iter()
-                .filter_map(|p| p.as_ref().ok().copied())
-                .collect();
-            if self.lists.len() >= LISTS_MOST && !self.list_index.contains_key(&ops) {
-                return self.windowed(r, form, srcs);
-            }
-        }
         let mut temps = Vec::new();
-        let mut ops = Vec::with_capacity(places.len());
-        for p in places {
-            ops.push(match p {
-                Ok(o) => o,
-                Err(lit) => {
-                    let t = self.alloc();
-                    self.load_lit(t, lit)?;
-                    temps.push(t);
-                    Operand::Reg(u16::try_from(t).map_err(|_| self.too_wide(op))?)
-                }
-            });
+        for (n, lit) in loads {
+            let t = self.alloc();
+            self.load_lit(t, lit)?;
+            temps.push(t);
+            ops[n] = Operand::Reg(u16::try_from(t).map_err(|_| self.too_wide(op))?);
         }
-        let l = match self.list_index.get(&ops) {
-            Some(l) => *l,
-            None => {
-                let l = self.lists.len() as u32;
-                self.lists.push(ops.clone());
-                self.list_index.insert(ops, l);
-                l
+        let next = self.lists.len() as u32;
+        let l = match self.list_index.entry(ops) {
+            Entry::Occupied(found) => *found.get(),
+            Entry::Vacant(entry) => {
+                self.lists.push(entry.key().clone());
+                *entry.insert(next)
             }
         };
         match form {
@@ -3687,7 +3732,8 @@ impl<'c, 'm> FnLower<'c, 'm> {
             self.alloc_window(4)
         };
         self.var_reg.insert(var, a + 3);
-        if let Some(&(lo, hi, range_span)) = self.ranges.get(&iter) {
+        if let Made::Bounds { lo, hi, .. } = self.made_of(iter) {
+            let range_span = self.def_of(iter).map_or(i.span, |d| d.span);
             let (lo, hi) = (self.val(lo)?, self.val(hi)?);
             self.abc(Op::MOV, a, lo, 0)?;
             self.abc(Op::MOV, a + 1, hi, 0)?;
@@ -3867,12 +3913,13 @@ impl<'c, 'm> FnLower<'c, 'm> {
         callee: Option<u32>,
         args: &[ValueId],
     ) -> Result<u32, Error> {
-        let regs: Vec<u32> = args
-            .iter()
-            .map(|a| self.val(*a))
-            .collect::<Result<_, _>>()?;
+        // Every argument has its register before a window is taken; a
+        // value keeps its register while the window is filled.
+        for a in args {
+            self.val(*a)?;
+        }
         let n = args.len() as u32;
-        let w = match self.windows.remove(&call) {
+        let w = match waiting(&mut self.windows, call) {
             // A window taken before its arguments were made: a value made
             // since may sit above it and outlive the call. Then the call
             // takes a window at the top, and its arguments are moved there
@@ -3882,7 +3929,8 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 if let Some(c) = callee {
                     self.abc(Op::MOV, top, c, 0)?;
                 }
-                for (k, r) in regs.into_iter().enumerate() {
+                for (k, a) in args.iter().enumerate() {
+                    let r = self.val(*a)?;
                     self.abc(Op::MOV, top + 1 + k as u32, r, 0)?;
                 }
                 for r in w..=w + n {
@@ -3898,8 +3946,8 @@ impl<'c, 'm> FnLower<'c, 'm> {
         if let Some(c) = callee.filter(|c| *c != w) {
             self.abc(Op::MOV, w, c, 0)?;
         }
-        for (k, r) in regs.into_iter().enumerate() {
-            let at = w + 1 + k as u32;
+        for (k, a) in args.iter().enumerate() {
+            let (r, at) = (self.val(*a)?, w + 1 + k as u32);
             // An argument made in its place needs no move.
             if r != at {
                 self.abc(Op::MOV, at, r, 0)?;
@@ -3911,15 +3959,19 @@ impl<'c, 'm> FnLower<'c, 'm> {
     /// Whether a register above `last` holds a value that outlives `call`:
     /// one in use that is not freed when the call is done.
     fn held_above(&self, call: ir::InstrId, last: u32) -> bool {
-        let dying: HashSet<u32> = [self.start.get(&call), self.end.get(&call)]
-            .into_iter()
-            .flatten()
-            .filter_map(|pos| self.dies_at.get(pos))
-            .flatten()
-            .filter(|v| !self.pinned.contains(v))
-            .filter_map(|v| self.val_reg.get(v).copied())
-            .collect();
-        (last + 1..self.frame).any(|r| !self.free_regs.contains(&r) && !dying.contains(&r))
+        let mut dying = RegSet::default();
+        if let Some(place) = self.place_of(call) {
+            for pos in [place.start, place.end] {
+                let mut next = self.deaths.first_at(pos);
+                while let Some(v) = next {
+                    next = self.deaths.after(v);
+                    if let Home::Own(r) = self.homes.get(v.0) {
+                        dying.insert(r);
+                    }
+                }
+            }
+        }
+        (last + 1..self.frame).any(|r| !self.free_regs.contains(r) && !dying.contains(r))
     }
 
     /// The call's result is `R(w)`; the argument registers are free.
@@ -3928,12 +3980,20 @@ impl<'c, 'm> FnLower<'c, 'm> {
             self.free(w + 1 + k as u32);
         }
         match i.result {
-            Some(v) => {
-                self.val_reg.insert(v, w);
-            }
+            Some(v) => self.settle(v, Home::Own(w)),
             None => self.free(w),
         }
     }
+}
+
+/// What waits in `table` for the instruction `id`, taken out. Most tables
+/// of this kind are empty for a whole function.
+#[inline]
+fn waiting<T>(table: &mut HashMap<ir::InstrId, T>, id: ir::InstrId) -> Option<T> {
+    if table.is_empty() {
+        return None;
+    }
+    table.remove(&id)
 }
 
 /// A binary operator's form with a constant right operand, and whether a
@@ -3953,25 +4013,6 @@ fn k_op(op: BinOp) -> Option<(Op, bool)> {
         BinOp::Ge => (Op::LTK, true),
         _ => return None,
     })
-}
-
-/// Every block of a function, nested ones included, each with whether it
-/// is a `while` loop's condition.
-fn all_blocks<'a>(b: &'a Block, is_cond: bool, out: &mut Vec<(&'a Block, bool)>) {
-    out.push((b, is_cond));
-    for i in &b.instrs {
-        match &i.kind {
-            Kind::Loop { cond, body } => {
-                all_blocks(cond, true, out);
-                all_blocks(body, false, out);
-            }
-            k => {
-                for nested in k.blocks() {
-                    all_blocks(nested, false, out);
-                }
-            }
-        }
-    }
 }
 
 /// Does `i` write the slot `v`: anywhere in it (`deep`), or before it has
@@ -4022,83 +4063,11 @@ fn diverges(b: &Block) -> bool {
     }
 }
 
-/// Number the instructions in the order they are lowered: an
-/// instruction's start before its nested blocks, its end after them.
-fn number(
-    b: &Block,
-    start: &mut HashMap<ir::InstrId, usize>,
-    end: &mut HashMap<ir::InstrId, usize>,
-    counter: &mut usize,
-) {
-    for i in &b.instrs {
-        *counter += 1;
-        start.insert(i.id, *counter);
-        for nested in i.kind.blocks() {
-            number(nested, start, end, counter);
-        }
-        *counter += 1;
-        end.insert(i.id, *counter);
-    }
-}
-
 /// A loop's (start, end) positions.
-type LoopRange = (usize, usize);
+type LoopRange = (u32, u32);
 
-/// Every use of a value, with the loops (start, end) around it,
-/// outermost first.
-fn collect_uses(
-    b: &Block,
-    start: &HashMap<ir::InstrId, usize>,
-    end: &HashMap<ir::InstrId, usize>,
-    ranges: &HashMap<ValueId, (ValueId, ValueId, Span)>,
-    remap: &HashMap<ir::InstrId, usize>,
-    loops: &mut Vec<LoopRange>,
-    f: &mut dyn FnMut(ValueId, usize, &[LoopRange]),
-) {
-    for i in &b.instrs {
-        let s = remap.get(&i.id).or(start.get(&i.id)).copied().unwrap_or(0);
-        for v in i.kind.uses() {
-            f(v, s, loops);
-            // A `for` over `a..b` reads the bounds itself.
-            if let Some((a, b, _)) = ranges.get(&v) {
-                f(*a, s, loops);
-                f(*b, s, loops);
-            }
-        }
-        let is_loop = matches!(i.kind, Kind::Loop { .. } | Kind::ForEach { .. });
-        if is_loop {
-            loops.push((s, end.get(&i.id).copied().unwrap_or(s)));
-        }
-        for nested in i.kind.blocks() {
-            collect_uses(nested, start, end, ranges, remap, loops, f);
-        }
-        if is_loop {
-            loops.pop();
-        }
-    }
-}
-
-/// The outermost loop (`while` or `for`) around each instruction of the
-/// blocks this function lowers, `None` outside every loop. A burn's
-/// compensation is not lowered here: its instructions are left out.
-fn loops_around(
-    b: &Block,
-    outer: Option<ir::InstrId>,
-    out: &mut HashMap<ir::InstrId, Option<ir::InstrId>>,
-) {
-    for i in &b.instrs {
-        out.insert(i.id, outer);
-        let inner = match i.kind {
-            Kind::Loop { .. } | Kind::ForEach { .. } => outer.or(Some(i.id)),
-            _ => outer,
-        };
-        for (slot, nested) in i.kind.slots() {
-            if slot != "burn.compensate" {
-                loops_around(nested, inner, out);
-            }
-        }
-    }
-}
+/// No use of a value was met.
+const NO_USE: u32 = u32::MAX;
 
 /// Every instruction, nested blocks included, in lowering order.
 fn walk<'a>(b: &'a Block, f: &mut dyn FnMut(&'a Instr)) {
