@@ -12807,6 +12807,55 @@ fn a_sample_falls_each_quantum_of_steps_in_the_function_on_top_at_its_steps() {
     }
 }
 
+/// What a run would keep of what it found.
+fn news(
+    i: &mut Interp,
+    p: &Rc<Program>,
+    built: Option<&feedback::Built>,
+) -> Option<cig_native::profile::Profile> {
+    feedback::found(i, p, built).and_then(|found| found.news)
+}
+
+/// Steps machine code counted are nobody's sample: the point it carried the
+/// count past moves on until a quantum of the VM's own steps has gone by.
+#[test]
+fn the_steps_machine_code_counts_bring_no_sample() {
+    // What a `steps` at the point does: is it a sample, and then the next.
+    let sampled = |i: &mut Interp| {
+        let taken = i.sample_due() && i.sample_is_the_vms();
+        if taken {
+            i.sample_from_here();
+        }
+        i.debug_check_left();
+        taken
+    };
+    let mut i = interp();
+    i.arm_samples(100, 1, [0; 32]);
+    i.add_steps(40);
+    i.add_steps_of_code(500);
+    assert!(
+        i.sample_due() && !sampled(&mut i),
+        "40 of 100 were the VM's"
+    );
+    assert_eq!(i.sample_at_for_tests(), 540 + 60);
+    // A loop whose every turn is one step here and a thousand in code.
+    for turn in 1..=60 {
+        i.add_steps_of_code(1_000);
+        i.add_steps(1);
+        assert_eq!(sampled(&mut i), turn == 60, "turn {turn}");
+    }
+    // From a sample a whole quantum on, and one the VM reaches alone.
+    assert_eq!(i.sample_at_for_tests(), i.steps() + 100);
+    i.add_steps(99);
+    assert!(!sampled(&mut i));
+    i.add_steps(1);
+    assert!(sampled(&mut i));
+    // A point more than a quantum past is one sample, as it always was.
+    i.add_steps(1_000);
+    assert!(sampled(&mut i));
+    assert_eq!(i.sample_at_for_tests(), i.steps() + 100);
+}
+
 #[test]
 fn a_run_that_was_not_armed_takes_no_sample() {
     // `Interp::new` arms nothing: a run on the VM that nothing armed, and
@@ -12893,7 +12942,7 @@ fn a_functions_fourth_sample_asks_for_a_recording_of_it_and_the_profile_is_read_
         let mut i = interp();
         let ((r, found), plan) = sampled(TestSampling::every(61, 16), || {
             let r = run(&mut i, &p);
-            (r, feedback::found(&mut i, &p, None))
+            (r, news(&mut i, &p, None))
         });
         r.expect("ran");
         (p, i, found, plan)
@@ -12957,7 +13006,7 @@ fn one_run(p: &Rc<Program>, kept: Option<Profile>) -> (Option<Profile>, u32, Vec
     plan.kept = kept;
     let ((r, found), plan) = sampled(plan, || {
         let r = run(&mut i, p);
-        (r, feedback::found(&mut i, p, None))
+        (r, news(&mut i, p, None))
     });
     r.expect("ran");
     assert!(plan.reads <= 1, "the kept profile is read once a run");
@@ -13180,7 +13229,7 @@ fn a_window_due_while_another_is_asked_for_is_asked_for_at_a_later_sample() {
         assert!(asked(&i));
         // Two windows it was due and did not get: the run saw nothing of
         // it, and does not say that there is nothing.
-        let found = feedback::found(&mut i, &p, None).expect("a warm function");
+        let found = news(&mut i, &p, None).expect("a warm function");
         let f = found.functions.iter().find(|f| f.index as usize == w1);
         assert!(f.is_some_and(|f| !f.settled && f.sites.is_empty()));
     });
@@ -13221,7 +13270,7 @@ fn a_run_that_ends_in_a_recording_saw_all_it_did_and_nothing_goes_on_in_it() {
             feedback::end(&mut i);
             assert!(!i.point_held());
             assert!(!i.recordings.as_deref().is_some_and(Recordings::live));
-            (r, feedback::found(&mut i, &p, None))
+            (r, news(&mut i, &p, None))
         });
         r.expect("ran");
         let index = func_named(&p, "w1") as u32;
@@ -13433,7 +13482,7 @@ fn the_marks_of_a_body_are_kept_only_of_an_entry_built_from_the_kept_profile_as_
         plan.kept = kept;
         let (found, plan) = sampled(plan, || {
             feedback::sample_in_tests(&mut i, &p);
-            feedback::found(&mut i, &p, built.as_ref())
+            news(&mut i, &p, built.as_ref())
         });
         (found, plan.reads)
     };

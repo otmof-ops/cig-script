@@ -435,59 +435,36 @@ fn same_marks(had: &Function, has: &Function) -> bool {
     had.closed == has.closed && had.lost == has.lost && left(had) == left(has)
 }
 
-/// Keeping `found` would change the file of a module that a run read as
-/// `kept` (`None` where there was none): what [`keep`] would make of the
-/// two, the bound and the settling included, is not what `kept` is. What a
-/// run asks before it writes.
-///
-/// Where the run read a kept profile and what it found changes nothing of
-/// it but which functions are settled, that is noted for the end of the
-/// run ([`agreed`]): the profile as it stands once the run has kept what
-/// it found.
-pub(crate) fn would_change(kept: Option<&Profile>, found: &Profile) -> bool {
-    let after = after(kept, found);
-    let (changes, stands) = match (kept, after) {
+/// What a run's findings come to, held against the profile it read.
+pub(crate) struct Outcome {
+    /// Keeping them would change the file: what [`keep`] would make of the
+    /// two, the bound and the settling included, is not what is kept. What
+    /// a run asks before it writes.
+    pub(crate) news: bool,
+    /// The kept profile as it stands after the run, where the run agreed
+    /// with it and a function of it is hot: what the run found changes
+    /// nothing of it but which functions are settled, and a function of it
+    /// was sampled 16 times or more in one run ([`ASK_BUCKET`]). It is the
+    /// first thing a run asks before it starts a compiler nobody asked for
+    /// (decision 0009).
+    pub(crate) agreed: Option<Profile>,
+}
+
+/// What the findings of a run come to that read `kept` (`None` where there
+/// was none).
+pub(crate) fn outcome(kept: Option<&Profile>, found: &Profile) -> Outcome {
+    match (kept, after(kept, found)) {
         (Some(kept), Some(mut after)) => {
-            let changes = after != *kept;
-            (changes, agrees(kept, &mut after).then_some(after))
+            let news = after != *kept;
+            let agreed = agrees(kept, &mut after).then_some(after);
+            Outcome { news, agreed }
         }
         // Nothing was kept, or what was is of another measure and gives
         // its place to a run that found a function.
-        _ => (!found.functions.is_empty(), None),
-    };
-    // The last answer stands: a run that asks more than once is told
-    // what its latest findings come to.
-    note(stands);
-    changes
-}
-
-thread_local! {
-    /// What [`would_change`] last found a run to agree with, on this
-    /// thread: taken once, by [`agreed`]. Null where there is no note.
-    ///
-    /// It is a pointer to a boxed profile and not the profile, so that
-    /// the thread holds nothing it would have to drop: a thread-local
-    /// with a destructor is registered when it is first used, which was
-    /// counted at about 1,700 instructions in every run that came this
-    /// far, a script with one sample and no warm function among them. A
-    /// pointer is read with one load. A note nobody takes is not freed:
-    /// one profile at the most, in a process that is ending.
-    static AGREED: std::cell::Cell<*mut Profile> = const { std::cell::Cell::new(std::ptr::null_mut()) };
-}
-
-/// Leave `stands` as this thread's note, in the place of the one before
-/// it, which is freed.
-fn note(stands: Option<Profile>) {
-    let new = stands.map_or(std::ptr::null_mut(), |stands| {
-        Box::into_raw(Box::new(stands))
-    });
-    // A thread that is ending has no cell: the note is then nobody's.
-    let old = AGREED.try_with(|agreed| agreed.replace(new)).unwrap_or(new);
-    if !old.is_null() {
-        // SAFETY: a pointer that is not null came from `Box::into_raw`
-        // in this function, on this thread, and is out of the cell now
-        // (or never went in), so this is its one owner.
-        drop(unsafe { Box::from_raw(old) });
+        _ => Outcome {
+            news: !found.functions.is_empty(),
+            agreed: None,
+        },
     }
 }
 
@@ -525,32 +502,6 @@ fn agrees(kept: &Profile, after: &mut Profile) -> bool {
         function.settled = settled;
     }
     same
-}
-
-/// The kept profile as it stands after this thread's run, where the run
-/// agreed with it and a function of it is hot: the run was sampled, a
-/// function turned warm in it, it read a kept profile, a function of
-/// that profile was sampled 16 times or more in one run
-/// ([`ASK_BUCKET`]), and what the run found changes nothing of the
-/// profile but which functions are settled ([`would_change`] noted it,
-/// when the run asked whether it had anything to keep). `None` for
-/// every other run,
-/// and at a second call: the note is taken, not read.
-///
-/// This is the first thing a run asks before it starts a compiler nobody
-/// asked for (decision 0009). The answer is of the profile the run read
-/// and what it found; the process that is started reads the file again.
-#[inline]
-pub(crate) fn agreed() -> Option<Profile> {
-    let noted = AGREED
-        .try_with(|agreed| agreed.replace(std::ptr::null_mut()))
-        .unwrap_or(std::ptr::null_mut());
-    if noted.is_null() {
-        return None;
-    }
-    // SAFETY: a pointer that is not null came from `Box::into_raw` in
-    // [`note`], on this thread, and the cell holds null in its place.
-    Some(*unsafe { Box::from_raw(noted) })
 }
 
 /// What the kept profile is with `found` merged into it, held to the
@@ -1648,32 +1599,35 @@ pub(crate) mod tests {
         assert_eq!(read(&MODULE).unwrap().judged, word(&lies_now));
     }
 
+    /// Keeping `found` would change the file of a module kept as `kept`.
+    fn would_change(kept: Option<&Profile>, found: &Profile) -> bool {
+        outcome(kept, found).news
+    }
+
     /// What a run is told at its end: that it agreed with the profile it
     /// read, where what it found changes nothing of that profile but
     /// which functions are settled.
     #[test]
-    fn a_run_that_agrees_with_its_kept_profile_is_noted_once() {
+    fn a_run_that_agrees_with_its_kept_profile_is_told_so() {
+        let agreed = |kept: &Profile, found: &Profile| outcome(Some(kept), found).agreed;
         let kept = found(vec![warm(1, 4, &[5]), warm(2, 2, &[7])]);
-        // No run asked anything on this thread.
-        assert_eq!(agreed(), None);
         // The same again, claimed settled: nothing but `settled` changes.
         let again = found(vec![settled(1, &[5]), warm(2, 2, &[7])]);
         assert!(would_change(Some(&kept), &again), "it settles one");
-        let stands = agreed().expect("the run agreed");
+        let stands = agreed(&kept, &again).expect("the run agreed");
         assert_eq!(stands, after(Some(&kept), &again).unwrap());
         assert!(stands.functions[0].settled && !stands.functions[1].settled);
-        assert_eq!(agreed(), None, "the note is taken, not read");
         // Nothing new at all: agreed, and nothing to write.
         assert!(!would_change(Some(&stands), &again));
-        assert_eq!(agreed(), Some(stands.clone()));
+        assert_eq!(agreed(&stands, &again), Some(stands.clone()));
         // A profile no function of which was sampled 16 times in a run
         // is not one to ask a compiler about, however well a run agrees.
         let mild = found(vec![warm(1, ASK_BUCKET - 1, &[5]), warm(2, 2, &[7])]);
         assert!(!would_change(Some(&mild), &mild));
-        assert_eq!(agreed(), None);
+        assert_eq!(agreed(&mild, &mild), None);
         let hot = found(vec![warm(1, ASK_BUCKET, &[5]), warm(2, 2, &[7])]);
         assert!(!would_change(Some(&hot), &hot));
-        assert_eq!(agreed(), Some(hot));
+        assert_eq!(agreed(&hot, &hot), Some(hot));
         // A site more, a higher bucket, a function more, a mark: each is
         // news, and no agreement.
         let mut marked = settled(1, &[5]);
@@ -1689,22 +1643,17 @@ pub(crate) mod tests {
         ];
         for found in &news {
             assert!(would_change(Some(&stands), found), "{found:?}");
-            assert_eq!(agreed(), None, "{found:?}");
+            assert_eq!(agreed(&stands, found), None, "{found:?}");
         }
-        // The latest answer stands: an agreement, then news.
-        assert!(!would_change(Some(&stands), &again));
-        assert!(would_change(Some(&stands), &news[0]));
-        assert_eq!(agreed(), None);
         // With no kept profile there is nothing to agree with, and with
         // one of another measure neither.
         assert!(would_change(None, &again));
-        assert_eq!(agreed(), None);
+        assert_eq!(outcome(None, &again).agreed, None);
         let other = Profile {
             quantum: 4096,
             ..again.clone()
         };
-        let _ = would_change(Some(&stands), &other);
-        assert_eq!(agreed(), None);
+        assert_eq!(agreed(&stands, &other), None);
     }
 
     /// The three things a judging is of: the profile as it is handed

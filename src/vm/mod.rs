@@ -1006,7 +1006,7 @@ impl $Host<'_, '_, '_> {
     fn absorb_ctx(&mut self, ctx: &NativeCtx) {
         let took = self.last_given.saturating_sub(ctx.steps_left);
         if took > 0 {
-            self.m.interp.add_steps(took.max(0) as u64);
+            self.m.interp.add_steps_of_code(took.max(0) as u64);
             // The body's own work, entered at this resume point, which
             // the guesses that fail there are set against.
             self.pair.counted(took.max(0) as u64);
@@ -3045,7 +3045,7 @@ impl Machine<'_, $Tier> {
         if !matches!(stop, NativeStop::Raised(_)) || quick_raised {
             let took = last_given.saturating_sub(ctx.steps_left);
             if took > 0 {
-                self.interp.add_steps(took.max(0) as u64);
+                self.interp.add_steps_of_code(took.max(0) as u64);
                 pair.counted(took.max(0) as u64);
             }
             self.set_nest(ctx.nest);
@@ -4602,7 +4602,8 @@ impl<T: Tier> Machine<'_, T> {
         // The run's sample (decision 0004, section 1), after the budget's
         // own logic: the function on top, at this `steps`. A function it
         // makes warm may be asked for here, and is then found below.
-        if self.interp.sample_due() {
+        // Steps that machine code counted lead to none.
+        if self.interp.sample_due() && self.interp.sample_is_the_vms() {
             let func = self.frames.last().map(|f| f.func);
             feedback::sample(self.interp, program, func, d.pc);
         }

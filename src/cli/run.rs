@@ -2440,20 +2440,20 @@ fn run_source_inner(
     // not said (`cig doctor` says a profile key or folder it cannot use).
     if let Some(module) = &module {
         let built = attached.as_ref().and_then(|a| a.built);
-        // Kept first, where there is something to keep: the process the
-        // ask starts judges the profile as this run leaves it.
-        let kept = match crate::vm::feedback::found(&mut interp, module, built.as_ref()) {
-            Some(found) => crate::burn::profiles::keep(&found).is_ok(),
-            None => true,
-        };
-        // The last thing a run does, after the script's own work and all
-        // it leaves behind: where its samples agree with the profile it
-        // keeps and nobody judged that profile, it starts the process
-        // that asks a compiler, and does not wait (decision 0009). A run
-        // that took no sample has no table and is done here.
-        if kept && interp.samples.is_some() {
-            if let Some(stands) = crate::burn::profiles::agreed() {
-                warm_after(&args.file, &stands, &config);
+        if let Some(found) = crate::vm::feedback::found(&mut interp, module, built.as_ref()) {
+            // Kept first, where there is something to keep: the process
+            // the ask starts judges the profile as this run leaves it.
+            let kept = match &found.news {
+                Some(news) => crate::burn::profiles::keep(news).is_ok(),
+                None => true,
+            };
+            // The last thing a run does, after the script's own work and
+            // all it leaves behind: where its samples agree with the
+            // profile it keeps and nobody judged that profile, it starts
+            // the process that asks a compiler, and does not wait
+            // (decision 0009).
+            if let (true, Some(stands)) = (kept, &found.agreed) {
+                warm_after(&args.file, stands, &config);
             }
         }
     }

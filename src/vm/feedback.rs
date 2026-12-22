@@ -1451,11 +1451,15 @@ pub(crate) struct Built {
 /// what was read can differ once this is kept, the bound included
 /// ([`crate::burn::profiles::would_change`]): a function the profile has
 /// no room for is no news.
+///
+/// Beside it, whether the run agreed with the profile it read
+/// ([`Outcome::agreed`](crate::burn::profiles::Outcome::agreed)): what a run
+/// that has nothing to keep can still say.
 pub(crate) fn found(
     interp: &mut Interp,
     program: &Rc<Program>,
     built: Option<&Built>,
-) -> Option<Profile> {
+) -> Option<Found> {
     let marks = match built {
         Some(_) => program.native_marks(),
         None => Vec::new(),
@@ -1534,7 +1538,20 @@ pub(crate) fn found(
     found
         .functions
         .retain(|f| f.bucket != profile::Bucket::Reached || !f.sites.is_empty() || f.marked());
-    crate::burn::profiles::would_change(kept, &found).then_some(found)
+    let outcome = crate::burn::profiles::outcome(kept, &found);
+    Some(Found {
+        news: outcome.news.then_some(found),
+        agreed: outcome.agreed,
+    })
+}
+
+/// What a run's samples and recordings came to ([`found`]).
+pub(crate) struct Found {
+    /// What there is to keep, where it is more than the run read.
+    pub(crate) news: Option<Profile>,
+    /// The kept profile as it stands after the run, where the run agreed
+    /// with it and a function of it is hot.
+    pub(crate) agreed: Option<Profile>,
 }
 
 /// A test's sampling: every run this thread starts takes a sample each

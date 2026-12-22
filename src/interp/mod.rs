@@ -87,6 +87,11 @@ pub struct Interp {
     sample_at: u64,
     /// The steps between two samples: 0 in a run that was never armed.
     quantum: u64,
+    /// How many of the VM's own steps were to come when the sample point
+    /// was last set, and how many machine code has counted since
+    /// ([`sample_is_the_vms`](Self::sample_is_the_vms)).
+    sample_owed: u64,
+    sample_code: u64,
     /// The program the run samples, by the address its `Rc` points to:
     /// a sample that falls in another program is credited to no function.
     sampled: usize,
@@ -166,6 +171,8 @@ impl Interp {
             point: u64::MAX,
             sample_at: u64::MAX,
             quantum: 0,
+            sample_owed: 0,
+            sample_code: 0,
             sampled: 0,
             sampled_module: [0; 32],
             loop_depth: 0,
@@ -286,8 +293,37 @@ impl Interp {
     /// held point stays held: the recording's point comes first, and
     /// [`release_point`](Self::release_point) finds the sample point.
     pub(crate) fn sample_from_here(&mut self) {
+        self.sample_after(self.quantum);
+    }
+
+    /// The count has reached the sample point: have a quantum of the VM's
+    /// own steps brought it there? Where they have not, the point moves on
+    /// by what is missing.
+    ///
+    /// Samples are of the VM's own steps. What machine code counts is added
+    /// in one piece when it returns, and a sample due in the middle of it
+    /// would fall on whichever `steps` comes next: a loop that calls a
+    /// compiled function would look as hot as that function is. Those steps
+    /// are nobody's sample.
+    pub(crate) fn sample_is_the_vms(&mut self) -> bool {
+        if self.sample_code == 0 {
+            return true;
+        }
+        let set_at = self.sample_at.saturating_sub(self.sample_owed);
+        let since = self.steps().saturating_sub(set_at);
+        let own = since.saturating_sub(self.sample_code);
+        let left = self.sample_owed.saturating_sub(own);
+        if left > 0 {
+            self.sample_after(left);
+        }
+        left == 0
+    }
+
+    fn sample_after(&mut self, owed: u64) {
         let s = self.steps();
-        self.sample_at = s.saturating_add(self.quantum);
+        self.sample_at = s.saturating_add(owed);
+        self.sample_owed = owed;
+        self.sample_code = 0;
         if self.point != 0 {
             self.point = self.sample_stop();
             self.set_steps(s);
@@ -381,6 +417,15 @@ impl Interp {
         }
         let s = self.steps().saturating_add(n);
         self.set_steps(s);
+    }
+
+    /// Count `n` steps that machine code ran ([`add_steps`](Self::add_steps)).
+    /// None of them brings a sample nearer
+    /// ([`sample_is_the_vms`](Self::sample_is_the_vms)).
+    #[inline(always)]
+    pub(crate) fn add_steps_of_code(&mut self, n: u64) {
+        self.sample_code = self.sample_code.wrapping_add(n);
+        self.add_steps(n);
     }
 
     /// Set the step count to `s` (native code's `E515` entry hands the
