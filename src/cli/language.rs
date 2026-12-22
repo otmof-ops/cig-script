@@ -57,11 +57,16 @@ pub const LEGEND: &[(&str, &str)] = &[
     ("# comment", "comments"),
 ];
 
+/// Where the promise a script can count on is written down.
+const COMPATIBILITY: &str =
+    "https://github.com/otmof-ops/cig-script/blob/main/docs/COMPATIBILITY.md";
+
 pub fn language(ctx: &Ctx) -> i32 {
     let catalogue = crate::stdlib::catalogue();
     if ctx.json {
         let obj = serde_json::json!({
             "version": crate::VERSION,
+            "compatibility": COMPATIBILITY,
             "legend": LEGEND.iter().map(|(s, m)| serde_json::json!({"syntax": s, "meaning": m})).collect::<Vec<_>>(),
             "library": catalogue.iter().map(|(group, rows)| serde_json::json!({
                 "group": group,
@@ -88,6 +93,13 @@ pub fn language(ctx: &Ctx) -> i32 {
     for (syntax, meaning) in LEGEND {
         outln!("  {:<34} {}", syntax, ctx.dim(meaning));
     }
+    outln!();
+    outln!(
+        "  {}",
+        ctx.dim(&format!(
+            "what a 1.x release may change about a script: {COMPATIBILITY}"
+        ))
+    );
     outln!();
     outln!("{}", ctx.bold("standard library"));
     outln!(
