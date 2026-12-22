@@ -1569,7 +1569,7 @@ fn two_steps_in_a_row_are_counted_in_one_in_the_fast_loops_own_words() {
     // keeps its word for a jump that lands on it. Two of different
     // nestings are two instructions, and so are the last of a row and
     // two that count nothing.
-    let paired = Word::paired(&code);
+    let paired = Word::paired(&code, &[]);
     assert_eq!(
         read(&paired),
         [
@@ -1607,7 +1607,7 @@ fn two_steps_in_a_row_are_counted_in_one_in_the_fast_loops_own_words() {
     let code = [steps(0, 0xffff), steps(0, 1), steps(0, 0xfffe), ret(0)];
     let (_, code) = cig_bytecode::decode_table(&code).expect("decodes");
     assert_eq!(
-        read(&Word::paired(&code)),
+        read(&Word::paired(&code, &[])),
         [
             Some((0xffff, 1)),
             Some((0xffff, 2)),
@@ -4007,6 +4007,18 @@ const SAFE_BUILTINS: [&str; 16] = [
     "math.clamp",
 ];
 
+/// The catalogue indexes of [`SAFE_BUILTINS`] a one-word `callb` can name:
+/// looked up once, since each look builds the catalogue.
+fn safe_builtins() -> &'static [u8] {
+    static SAFE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    SAFE.get_or_init(|| {
+        SAFE_BUILTINS
+            .iter()
+            .filter_map(|n| u8::try_from(catalogue_index(n)).ok())
+            .collect()
+    })
+}
+
 /// A random function: registers, constants, children (`depth` levels)
 /// that capture from it, a handler table, and code whose jumps go forward,
 /// except a `loop` back to a `steps` that charges, so every cycle spends
@@ -4079,11 +4091,7 @@ fn random_fn(rng: &mut Rng, depth: u32, arity: u16, parent: Option<(u32, usize)>
     let n = 1 + rng.below(24) as usize;
     let n_handlers = rng.below(4);
     let reg = |rng: &mut Rng| rng.below(u64::from(f.reg_count) + 1) as u8;
-    let safe: Vec<usize> = SAFE_BUILTINS
-        .iter()
-        .map(|n| catalogue_index(n))
-        .filter(|i| *i < 256)
-        .collect();
+    let safe = safe_builtins();
     let mut code: Vec<Instr> = Vec::new();
     let mut loop_heads: Vec<usize> = Vec::new();
     let mut burn_rows: Vec<RegionRow> = Vec::new();
@@ -4163,7 +4171,7 @@ fn random_fn(rng: &mut Rng, depth: u32, arity: u16, parent: Option<(u32, usize)>
             Op::TRY_LEAVE => code.push(abc(op, rng.below(2) as u8, 0, 0)),
             Op::LOADG => code.push(Instr::abx(op, reg(rng), rng.below(5) as u16)),
             Op::CALLB => {
-                let b = safe[rng.below(safe.len() as u64) as usize] as u8;
+                let b = safe[rng.below(safe.len() as u64) as usize];
                 code.push(abc(op, reg(rng), b, rng.below(3) as u8));
             }
             Op::GETFIELD | Op::CALLM => {
@@ -4332,6 +4340,361 @@ fn a_verified_module_never_panics() {
         "no verified module entered a burn with a register label"
     );
     assert!(jumps > 0, "no verified module left a burn by a jump");
+}
+
+/// `f` with every function whose registers carry cells run on the general
+/// path whole.
+fn cells_general<T>(f: impl FnOnce() -> T) -> T {
+    super::CELLS_GENERAL.with(|c| c.set(true));
+    let out = f();
+    super::CELLS_GENERAL.with(|c| c.set(false));
+    out
+}
+
+/// Everything a run of `p` on `i` under `budget` leaves that a script
+/// could show: its value or its error and where that is, the steps, and
+/// what it printed.
+fn left_by(i: &mut Interp, p: &Rc<Program>, budget: u64) -> (String, u64, String) {
+    let out = Buf::default();
+    i.set_steps(0);
+    i.set_max_steps(budget);
+    i.out = Box::new(out.clone());
+    let end = match run(i, p) {
+        Ok(v) => format!("ok {}", v.repr()),
+        Err(e) => format!("{} {} at {:?}:{:?}", e.code, e.message, e.line, e.col),
+    };
+    assert_eq!((i.loop_depth, i.call_depth_for_tests()), (0, 0), "{end}");
+    let printed = String::from_utf8_lossy(&out.0.borrow()).into_owned();
+    (end, i.steps(), printed)
+}
+
+/// Random code over eight registers that hold a value of each kind, of
+/// which the ones `celled` has a bit for carry a cell. Under each cell the
+/// stack keeps another value than the register has, so an instruction that
+/// read or wrote the stack there would show. Ends with a list of what the
+/// eight hold. With `cells` false the same code with a `nop` for every
+/// `cellnew`: no closure holds a cell here, so it is the same program.
+/// `named` is told each instruction that certainly runs when the run ends
+/// well.
+fn over_cells(rng: &mut Rng, celled: u8, cells: bool, mut named: impl FnMut(&Instr)) -> Module {
+    let safe = safe_builtins();
+    const KEYS: [&str; 5] = ["a", "b", "len", "push", "upper"];
+    let mut code = Vec::new();
+    for r in (0..8).filter(|r| celled >> r & 1 == 1) {
+        code.push(Instr::asbx(Op::LOADINT, r, 99));
+        code.push(match cells {
+            true => abc(Op::CELLNEW, r, 0, 0),
+            false => abc(Op::NOP, 0, 0, 0),
+        });
+    }
+    code.extend([
+        Instr::asbx(Op::LOADINT, 0, 2),
+        Instr::asbx(Op::LOADINT, 1, -3),
+        Instr::abx(Op::LOADK, 2, 0),
+        Instr::abx(Op::LOADK, 3, 1),
+        // `[2, -3, 2, -3]`: `R0` is a place in it.
+        abc(Op::NEWLIST, 4, 4, 0),
+        abc(Op::APPENDLIST, 4, 0, 0),
+        abc(Op::APPENDLIST, 4, 1, 0),
+        abc(Op::APPENDLIST, 4, 0, 0),
+        abc(Op::APPENDLIST, 4, 1, 0),
+        abc(Op::NEWMAP, 5, 2, 0),
+        abc(Op::INSERTMAP, 5, 3, 0),
+        abc(Op::SETFIELD, 5, 2, 1),
+        abc(Op::LOADBOOL, 6, 1, 0),
+        abc(Op::LOADNULL, 7, 0, 0),
+    ]);
+    // One instruction that goes on at the next, on any of the eight. A
+    // type it cannot take is an error like any other: every way of running
+    // it has to raise it. `R0..R2` only ever hold numbers, and only a
+    // number goes into the list or the map: nothing comes to hold itself.
+    let one = |rng: &mut Rng| -> Vec<Instr> {
+        use Op::*;
+        let any = |rng: &mut Rng| rng.below(8) as u8;
+        let number = |rng: &mut Rng| rng.below(3) as u8;
+        let other = |rng: &mut Rng| 3 + rng.below(5) as u8;
+        let (a, b, c, o) = (any(rng), any(rng), any(rng), other(rng));
+        let (x, y) = (number(rng), number(rng));
+        let key = 1 + rng.below(2) as u8;
+        vec![match rng.below(35) {
+            0 if a < 3 => abc(MOV, a, x, 0),
+            0 => abc(MOV, a, b, 0),
+            1 => abc(LOADNULL, o, 0, 0),
+            2 => abc(LOADBOOL, o, 1, 0),
+            3 => Instr::asbx(LOADINT, a, rng.below(9) as i16 - 4),
+            4 => Instr::abx(LOADK, o, rng.below(3) as u16),
+            5 => abc(ADD, a, x, y),
+            6 => abc(SUB, a, x, y),
+            7 => abc(MUL, a, x, y),
+            8 => abc(DIV, a, x, y),
+            9 => abc(MOD, a, x, y),
+            10 => abc(POW, a, x, y),
+            11 => abc(NEG, a, x, 0),
+            12 => abc(ADDK, a, x, 0),
+            13 => abc(SUBK, a, x, 0),
+            14 => abc(MULK, a, x, 0),
+            15 => abc(DIVK, a, x, 0),
+            16 => abc(MODK, a, x, 0),
+            17 => abc(POWK, a, x, 0),
+            18 => abc(EQ, o, b, c),
+            19 => abc(LT, o, x, y),
+            20 => abc(LE, o, x, y),
+            21 => abc(NOT, o, b, 0),
+            22 => abc(EQK, o, b, key),
+            23 => abc(LTK, o, x, 0),
+            24 => abc(LEK, o, x, 0),
+            25 => abc(NEWLIST, o, 1, 0),
+            26 => abc(NEWMAP, o, 1, 0),
+            27 => abc(GETFIELD, a, 5, key),
+            28 => abc(SETFIELD, 5, key, x),
+            29 => abc(GETINDEX, a, 4, x),
+            30 => abc(SETINDEX, 4, x, y),
+            31 => abc(APPENDLIST, 4, x, 0),
+            32 => abc(INSERTMAP, 5, 3, x),
+            33 => abc(INTERP, o, b.min(5), rng.below(3) as u8),
+            // A call in a window of its own: what it takes is put there.
+            _ => {
+                return match rng.below(3) {
+                    0 => vec![
+                        abc(MOV, o, 4, 0),
+                        Instr::asbx(LOADINT, o + 1, 7),
+                        abc(CALLM, o, 4, 1),
+                    ],
+                    1 => vec![abc(MOV, o, 3 + rng.below(3) as u8, 0), abc(CALLM, o, 3, 0)],
+                    _ => {
+                        let of = safe.get(rng.below(safe.len() as u64) as usize);
+                        vec![
+                            abc(MOV, o + 1, x, 0),
+                            abc(CALLB, o, of.copied().unwrap_or(0), 1),
+                        ]
+                    }
+                }
+            }
+        }]
+    };
+    for _ in 0..1 + rng.below(4) {
+        let next = one(rng);
+        let n = next.len() as i16;
+        match rng.below(8) {
+            // A jump over it, or into it.
+            0 => {
+                let (a, b) = (rng.below(3) as u8, rng.below(3) as u8);
+                let jump = match rng.below(7) {
+                    0 => abc(Op::EQJ, a, b, n as u8),
+                    1 => abc(Op::LTJ, a, b, n as u8),
+                    2 => abc(Op::LEJ, a, b, n as u8),
+                    3 => abc(Op::NEJ, a, b, n as u8),
+                    4 => Instr::asbx(Op::TEST, a, n),
+                    5 => Instr::asbx(Op::TESTN, a, n),
+                    _ => abc(Op::TESTSET, a, b, n as u8),
+                };
+                named(&jump);
+                code.push(jump);
+                code.extend(next);
+            }
+            // A counted loop of three turns, its four registers anywhere.
+            1 => {
+                let a = rng.below(9) as u8;
+                let (enter, back) = (
+                    Instr::asbx(Op::FORPREP, a, n + 2),
+                    Instr::asbx(Op::FORLOOP, a, -n - 2),
+                );
+                code.push(Instr::asbx(Op::LOADINT, a, 0));
+                code.push(Instr::asbx(Op::LOADINT, a + 1, 3));
+                code.push(Instr::asbx(Op::LOADINT, a + 2, 1));
+                code.push(enter);
+                code.push(steps(0, 1));
+                named(&enter);
+                named(&back);
+                next.iter().for_each(&mut named);
+                code.extend(next);
+                code.push(back);
+            }
+            // A loop over the list, its four registers anywhere past the
+            // numbers.
+            2 => {
+                let a = 3 + rng.below(6) as u8;
+                let (enter, turn) = (
+                    abc(Op::ITERPREP, a, 0, 0),
+                    Instr::asbx(Op::ITERNEXT, a, n + 2),
+                );
+                code.push(abc(Op::MOV, a, 4, 0));
+                code.push(enter);
+                code.push(turn);
+                code.push(steps(0, 1));
+                named(&enter);
+                named(&turn);
+                code.extend(next);
+                code.push(Instr::asbx(Op::LOOP, 0, -n - 3));
+            }
+            // In two words each, as where a register or a constant is past
+            // a byte.
+            3 => {
+                for i in next {
+                    named(&i);
+                    code.extend([wide_prefix(0, 0), i]);
+                }
+            }
+            _ => {
+                next.iter().for_each(&mut named);
+                code.extend(next);
+            }
+        }
+    }
+    code.push(abc(Op::NEWLIST, 12, 8, 0));
+    code.extend((0..8).map(|r| abc(Op::APPENDLIST, 12, r, 0)));
+    code.push(ret(12));
+    let mut f = main_fn(16, code);
+    f.constants = vec![Constant::Float(2.5)];
+    f.constants
+        .extend(KEYS.map(|k| Constant::Str(k.to_string())));
+    module(f)
+}
+
+#[test]
+fn a_function_runs_the_same_whichever_of_its_registers_carry_cells() {
+    // The fast loop reads and writes the stack alone and has to stop at
+    // every instruction that names a register with a cell, whichever of
+    // its operands names it and wherever its window lies. Four ways to run
+    // each program: that one, the general path alone, the same program
+    // with no cell in it, and a body for every function.
+    let mut rng = Rng(0x51_7CC1_B727_2220);
+    let mut seen = std::collections::HashSet::new();
+    let (mut well, mut raised) = (0, 0);
+    let mut i = interp();
+    for n in 0..3_000 {
+        let celled = rng.next() as u8;
+        let mut ran = Vec::new();
+        let from = rng.0;
+        let m = over_cells(&mut rng, celled, true, |i| ran.push(*i));
+        let without = over_cells(&mut Rng(from), celled, false, |_| {});
+        if verify_module(&m).is_err() {
+            continue;
+        }
+        let budget = 60;
+        let p = program(&m);
+        let got = left_by(&mut i, &p, budget);
+        // On the machine whose loop this is about, with no body and no
+        // recording: a run that records takes the general path throughout.
+        assert_eq!(ran_on(), Some(Ran::Plain), "program {n}");
+        assert_eq!(p.funcs.get(0).map(|f| f.plain), Some(celled == 0));
+        let general = cells_general(|| left_by(&mut i, &program(&m), budget));
+        assert_eq!(got, general, "program {n}, the general path: {m:?}");
+        let plain = left_by(&mut i, &program(&without), budget);
+        assert_eq!(got, plain, "program {n}, with no cells: {m:?}");
+        if n % 24 == 0 {
+            for (style, d) in STYLES
+                .iter()
+                .zip(driven(&m, |p| left_by(&mut interp(), p, budget)))
+            {
+                assert_eq!(got, d, "program {n}, {}: {m:?}", style.0);
+            }
+        }
+        if !got.0.starts_with("ok") {
+            raised += 1;
+            continue;
+        }
+        well += 1;
+        for i in &ran {
+            let d = &cig_bytecode::decode_table(&[*i])
+                .expect("one instruction decodes")
+                .1[0]
+                .expect("an instruction");
+            for r in (0..8).filter(|r| celled >> r & 1 == 1) {
+                let info = d.op.info();
+                for (place, kind, at) in [(0, info.a, d.a), (1, info.b, d.b_u), (2, info.c, d.c)] {
+                    if kind == cig_bytecode::OperandKind::Reg && at == r {
+                        seen.insert((d.op, place));
+                    }
+                }
+                if cig_bytecode::names_register(d, |x| x == r) && ![d.a, d.b_u, d.c].contains(&r) {
+                    // In its window, and no operand.
+                    seen.insert((d.op, 3));
+                }
+            }
+        }
+    }
+    assert!(well > 1_000 && raised > 200, "{well} well, {raised} raised");
+    // Each operand of each instruction the loop runs has named a register
+    // with a cell in a run that ended well, and so has each window.
+    use Op::*;
+    for op in [
+        MOV, LOADNULL, LOADBOOL, LOADINT, LOADK, ADD, SUB, MUL, DIV, MOD, POW, NEG, ADDK, SUBK,
+        MULK, DIVK, MODK, POWK, EQ, LT, LE, NOT, EQK, LTK, LEK, EQJ, LTJ, LEJ, NEJ, TEST, TESTN,
+        TESTSET, NEWLIST, NEWMAP, GETFIELD, SETFIELD, GETINDEX, SETINDEX, APPENDLIST, INSERTMAP,
+        INTERP, CALLB, CALLM, FORPREP, FORLOOP, ITERPREP, ITERNEXT,
+    ] {
+        let info = op.info();
+        for (place, kind) in [(0, info.a), (1, info.b), (2, info.c)] {
+            if kind == cig_bytecode::OperandKind::Reg {
+                assert!(seen.contains(&(op, place)), "{op}, operand {place}");
+            }
+        }
+    }
+    for op in [INTERP, CALLB, CALLM, FORPREP, FORLOOP, ITERPREP, ITERNEXT] {
+        assert!(seen.contains(&(op, 3)), "{op}'s window");
+    }
+}
+
+/// `f` and its children with some of the instructions that write one
+/// register, or nothing, made a `cellnew` of any register.
+fn give_cells(rng: &mut Rng, f: &mut BcFunction) {
+    let plain: Vec<usize> = cig_bytecode::instr::walk(&f.instrs)
+        .filter_map(|d| d.ok())
+        .filter(|d| {
+            !d.wide
+                && matches!(
+                    d.op,
+                    Op::NOP | Op::MOV | Op::LOADNULL | Op::LOADBOOL | Op::LOADINT | Op::NOT
+                )
+        })
+        .map(|d| d.pc as usize)
+        .collect();
+    for pc in plain {
+        if rng.below(2) == 0 {
+            f.instrs[pc] = abc(Op::CELLNEW, rng.below(u64::from(f.reg_count)) as u8, 0, 0);
+        }
+    }
+    for c in &mut f.children {
+        give_cells(rng, c);
+    }
+}
+
+#[test]
+fn a_random_module_with_cells_runs_the_same_on_the_general_path() {
+    // The modules of `a_verified_module_never_panics` with cells: closures
+    // that hold one, calls whose windows lie over one, handlers that write
+    // one, burns. What the fast loop runs between the instructions that
+    // name one is what the general path would have run.
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    let (mut held, mut called, mut tried) = (0, 0, 0);
+    while held < 400 && tried < 1_000_000 {
+        tried += 1;
+        let mut m = module(random_fn(&mut rng, 0, 0, None));
+        if verify_module(&m).is_err() {
+            continue;
+        }
+        give_cells(&mut rng, &mut m.main);
+        let mut ops = std::collections::HashSet::new();
+        ops_in(&m.main, &mut ops);
+        // One that names what the prelude has not does not load.
+        let open = || verify_module(&m).ok().and_then(|v| load(v).ok());
+        let (Some(p), Some(again)) = (open(), open()) else {
+            continue;
+        };
+        if !ops.contains(&Op::CELLNEW) {
+            continue;
+        }
+        let budget = 1 + rng.below(60);
+        let dry = || interp_in(Mode::DryRun);
+        let got = left_by(&mut dry(), &p, budget);
+        let general = cells_general(|| left_by(&mut dry(), &again, budget));
+        assert_eq!(got, general, "{m:?}");
+        held += 1;
+        called += usize::from(!m.main.children.is_empty());
+    }
+    assert!(held >= 400, "only {held} of {tried} made a cell");
+    assert!(called >= 20, "only {called} have a function to call");
 }
 
 /// Count, in `f` and its children, each `burn.enter` of a region labeled by
@@ -9555,7 +9918,9 @@ const S5: &str = "pull inc(n) {\n  snuff n + 1\n}\nroll t = 0\nfor i in 0..200 {
 const S6: &str = "roll t = 0\nfor i in 0..50 {\n  t = t + i\n  exhale t\n}\n";
 const S7: &str = "roll xs = [1, 2, 3]\nstick ys = xs.map(pack(x) => x + 1)\n";
 const S8: &str = "roll n = 0\nfor i in 0..5 {\n  try {\n    cough \"x\"\n  } ashtray {\n    n += 1\n  }\n}\nroll z = n + 0.5\n";
-const S9: &str = "pull counter(start) {\n  roll n = start\n  roll m = n + 1\n  snuff pack() => n + m\n}\nroll f = counter(1)\nroll g = counter(2.5)\n";
+/// `n` is written after the closure has it: it lies in a cell, and `n + 1`
+/// reads it there.
+const S9: &str = "pull counter(start) {\n  roll n = start\n  stick now = pack() => n\n  n = n + 1\n  snuff now\n}\nroll f = counter(1)\nroll g = counter(2.5)\n";
 const S10: &str = "pull deep(n) {\n  if n == 0 {\n    cough \"down\"\n  }\n  snuff deep(n - 1)\n}\nroll r = deep(5)\n";
 
 const INT_FLOAT: TagSet = TagSet::INT.join(TagSet::FLOAT);
@@ -10052,9 +10417,12 @@ fn the_observer_leaves_hints_and_sites_as_the_run_left_them() {
     };
     let get = p.funcs.get(func_named(&p, "get")).expect("get ran");
     let field = at(get, Op::GETFIELD);
-    // The general path never writes the site, and keeps the place of `y`.
-    assert_eq!(get.sites[field].get(), 0);
+    // The general path keeps the place of `y`, and at the site the shape
+    // it found it there by, as the fast path does.
     assert_eq!(get.hints[field].get(), 1);
+    let site = get.sites[field].get();
+    assert_eq!(site as u32, 1);
+    assert_ne!((site >> 32) as u32, crate::shape::NONE);
     let top = p.funcs.get(0).expect("the top level ran");
     let push = crate::stdlib::method_slot(&Value::List(Default::default()), "push")
         .expect("a list has push");

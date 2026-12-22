@@ -661,14 +661,30 @@ impl Role {
     }
 }
 
-fn verify_reg_ranges(func: u32, d: &DecodedInstr, f: &Function) -> Result<(), VerifyError> {
-    // Per-opcode roles, by what the spec says each one does.
-    //
-    // Every opcode that names a register range (via `RegRange`,
-    // `RegRangeCount`, or a per-op convention like FORPREP's 4-slot
-    // state) is listed here. Rows for opcodes whose only register
-    // operands are plain `Reg` (A, B, C) are left to `check_scalar`.
-    let roles: Vec<Role> = match d.op {
+/// Whether `d` reads or writes a register `holds` answers yes for: one of
+/// its operands, or one in a window it spans (a call's arguments, a loop's
+/// four, an `interp`'s parts). What an instruction reaches through a table
+/// of its function is not among them: the registers a `closure`'s child
+/// captures, a `burn.enter`'s label, the register a handler's catch
+/// writes.
+pub fn names_register(d: &DecodedInstr, holds: impl Fn(u32) -> bool) -> bool {
+    let info = d.op.info();
+    [(info.a, d.a), (info.b, d.b_u), (info.c, d.c)]
+        .into_iter()
+        .any(|(kind, r)| kind == OperandKind::Reg && holds(r))
+        || roles(d)
+            .iter()
+            .any(|role| (role.base..role.base.saturating_add(role.count)).any(&holds))
+}
+
+/// Per-opcode roles, by what the spec says each one does.
+///
+/// Every opcode that names a register range (via `RegRange`,
+/// `RegRangeCount`, or a per-op convention like FORPREP's 4-slot
+/// state) is listed here. Rows for opcodes whose only register
+/// operands are plain `Reg` (A, B, C) are left to `check_scalar`.
+fn roles(d: &DecodedInstr) -> Vec<Role> {
+    match d.op {
         // `call A, B, C`: callee R(A), args R(A+1..A+1+B), results
         // R(A..A+C+1). The widest access is max(B, C) + 1 regs from A.
         Op::CALL => vec![
@@ -705,9 +721,11 @@ fn verify_reg_ranges(func: u32, d: &DecodedInstr, f: &Function) -> Result<(), Ve
         // (source, state, control, item).
         Op::ITERPREP | Op::ITERNEXT => vec![Role::new(d.a, 4)],
         _ => Vec::new(),
-    };
+    }
+}
 
-    for role in &roles {
+fn verify_reg_ranges(func: u32, d: &DecodedInstr, f: &Function) -> Result<(), VerifyError> {
+    for role in &roles(d) {
         let end = role.base.saturating_add(role.count);
         if end > f.reg_count {
             if role.call_shape && role.base < f.reg_count {
@@ -1706,6 +1724,57 @@ mod tests {
             Instr::abc(Op::RET, 0, 0, 0),
         ];
         verify_module(&m).expect("burn.op inside a region should verify");
+    }
+
+    #[test]
+    fn a_register_an_instruction_reads_or_writes_is_one_it_names() {
+        // `names_register` against the two lists the rules on reads after a
+        // call are made of, and the windows that hold what an instruction
+        // leaves: for every instruction, in one word and in two.
+        let mut f = Function::empty_main();
+        f.constants.push(Constant::Str("state".to_string()));
+        let mut held = Vec::new();
+        let ops: Vec<Op> = (0..=255u8)
+            .filter_map(Op::from_byte)
+            .filter(|op| *op != Op::WIDE)
+            .collect();
+        for op in ops {
+            for (a, b, c) in [(1, 9, 17), (30, 2, 4), (7, 7, 0), (200, 100, 3)] {
+                for high in [None, Some(1u8)] {
+                    let mut code = Vec::new();
+                    code.extend(
+                        high.map(|h| {
+                            crate::instr::wide_prefix(h, u16::from(h) << 8 | u16::from(h))
+                        }),
+                    );
+                    code.push(Instr::abc(op, a, b, c));
+                    let (_, code) = crate::instr::decode_table(&code).expect("decodes");
+                    let d = code[0].expect("an instruction");
+                    reads(&d, &f, &mut held);
+                    if writes_a(op) || matches!(op, Op::TESTSET | Op::CELLNEW) {
+                        held.push(d.a);
+                    }
+                    match op {
+                        Op::FORPREP | Op::FORLOOP | Op::ITERPREP | Op::ITERNEXT => {
+                            held.extend(d.a..d.a + 4)
+                        }
+                        Op::CALL => held.extend(d.a..=d.a + d.c),
+                        Op::CALLB | Op::CALLM | Op::INTERP | Op::BURN_OP | Op::CHAIN_MAKE => {
+                            held.push(d.a)
+                        }
+                        _ => {}
+                    }
+                    for r in &held {
+                        assert!(names_register(&d, |x| x == *r), "{op} and R{r}: {d:?}");
+                    }
+                    // And nothing past the registers it was given.
+                    let most = [d.a + 4, d.a + d.b_u, d.a + d.c, d.b_u + d.c]
+                        .into_iter()
+                        .max();
+                    assert!(!names_register(&d, |x| Some(x) > most), "{op}: {d:?}");
+                }
+            }
+        }
     }
 
     #[test]

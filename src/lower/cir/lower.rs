@@ -60,6 +60,55 @@ pub enum Fail {
     Refused(String, Span),
 }
 
+/// Where one of a block's pulls is made.
+struct Made {
+    /// The pull, by its place among the block's.
+    pull: usize,
+    /// The statement of the block its closure goes after; `None` for the
+    /// block's head.
+    after: Option<usize>,
+}
+
+/// The order a block's pulls are made in: a pull after those it names, but
+/// for a ring of pulls that name each other, which are made as they are
+/// met. `names` is the pulls each names, `need` the last declaration of
+/// the block each waits for, those of the pulls it names among them, so a
+/// pull never goes before one it names.
+fn making_order(names: &[Vec<usize>], need: &[Option<(usize, VarId)>]) -> Vec<Made> {
+    let mut order = Vec::with_capacity(names.len());
+    let mut met = vec![false; names.len()];
+    // Depth first, a pull after what it names; the stack holds a pull and
+    // how many of its names are done.
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    for first in 0..names.len() {
+        if met.get(first).copied().unwrap_or(true) {
+            continue;
+        }
+        stack.push((first, 0));
+        met[first] = true;
+        while let Some((pull, done)) = stack.last_mut() {
+            let next = names.get(*pull).and_then(|n| n.get(*done)).copied();
+            *done += 1;
+            match next {
+                Some(q) if !met.get(q).copied().unwrap_or(true) => {
+                    met[q] = true;
+                    stack.push((q, 0));
+                }
+                Some(_) => {}
+                None => {
+                    let pull = *pull;
+                    stack.pop();
+                    order.push(Made {
+                        pull,
+                        after: need.get(pull).copied().flatten().map(|(at, _)| at),
+                    });
+                }
+            }
+        }
+    }
+    order
+}
+
 struct Builder {
     id: FuncId,
     scopes: Vec<HashMap<String, Entry>>,
@@ -329,7 +378,7 @@ impl Lowerer<'_> {
             .iter()
             .map(|(f, fid, var)| (**f, *fid, *var))
             .collect();
-        for (f, fid, var) in planned {
+        for (f, fid, _) in planned {
             self.func(
                 fid,
                 FuncKind::Pull,
@@ -338,23 +387,26 @@ impl Lowerer<'_> {
                 FnBody::Block(&f.body.stmts),
                 f.span,
             )?;
-            let c = self.value(out, f.span, Kind::Closure(fid), Ty::Func);
-            self.emit(out, f.span, Kind::Decl(var, c), None);
         }
         // The pulls are lowered: can one of them run before a declaration
         // it reads? Then the statements, during which a function made
-        // before a declaration may no longer capture it.
-        self.early_use(stmts, &hoisted)?;
+        // before a declaration may no longer capture it. A pull is made
+        // where the last declaration it reads has run: nothing names it
+        // before that, so nothing can tell, and what it captures has its
+        // value by then ([`super::shared`]).
+        let made = self.early_use(stmts, &hoisted)?;
         for e in self.cur().scopes.last_mut().expect("pushed").values_mut() {
             if e.wait == Wait::Hoist {
                 e.wait = Wait::Later;
             }
         }
-        for s in stmts {
+        self.make_pulls(&hoisted, &made, None, out);
+        for (at, s) in stmts.iter().enumerate() {
             self.stmt(s, out)?;
             if out.instrs.last().is_some_and(|i| i.kind.is_terminator()) {
                 break;
             }
+            self.make_pulls(&hoisted, &made, Some(at), out);
         }
         self.cur().scopes.pop();
         Ok(())
@@ -434,13 +486,19 @@ impl Lowerer<'_> {
     /// statement up to and including that declaration may name the pull.
     /// Naming is enough to refuse (the pull may be called, passed on or
     /// kept there): what is refused runs on the tree-walker, as written.
+    ///
+    /// Comes back with the order the pulls are to be made in: each with
+    /// the statement its closure goes after, the block's head for one
+    /// that reads no declaration of the block. A pull another names comes
+    /// before it, wherever the two do not name each other in a ring, so
+    /// that the other captures it made.
     fn early_use(
         &mut self,
         stmts: &[Stmt],
         pulls: &[(&ast::FnDecl, FuncId, VarId)],
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<Made>, Error> {
         if pulls.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         // Where each name this block declares is declared.
         let mut declared_at: HashMap<VarId, usize> = HashMap::new();
@@ -456,9 +514,6 @@ impl Lowerer<'_> {
                     declared_at.insert(e.var, i);
                 }
             }
-        }
-        if declared_at.is_empty() {
-            return Ok(());
         }
         let index: HashMap<VarId, usize> = pulls
             .iter()
@@ -502,8 +557,9 @@ impl Lowerer<'_> {
                 break;
             }
         }
+        let made = making_order(&names, &need);
         let Some(last) = need.iter().flatten().map(|(i, _)| *i).max() else {
-            return Ok(());
+            return Ok(made);
         };
         for (k, s) in stmts.iter().enumerate().take(last + 1) {
             if matches!(s, Stmt::Pull(_)) {
@@ -528,7 +584,24 @@ impl Lowerer<'_> {
                 }
             }
         }
-        Ok(())
+        Ok(made)
+    }
+
+    /// Make the pulls whose closures go after statement `at` (`None`: at
+    /// the block's head), in the order [`Lowerer::early_use`] gave.
+    fn make_pulls(
+        &mut self,
+        pulls: &[(&ast::FnDecl, FuncId, VarId)],
+        made: &[Made],
+        at: Option<usize>,
+        out: &mut Block,
+    ) {
+        for m in made.iter().filter(|m| m.after == at) {
+            if let Some((f, fid, var)) = pulls.get(m.pull) {
+                let c = self.value(out, f.span, Kind::Closure(*fid), Ty::Func);
+                self.emit(out, f.span, Kind::Decl(*var, c), None);
+            }
+        }
     }
 
     fn stmt(&mut self, s: &Stmt, out: &mut Block) -> Result<(), Error> {

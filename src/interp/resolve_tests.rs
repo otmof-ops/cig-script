@@ -44,7 +44,7 @@ fn run(src: &str, checked: bool) -> String {
     String::from_utf8(bytes).expect("utf-8")
 }
 
-const SCRIPTS: [(&str, &str, &str); 3] = [
+const SCRIPTS: [(&str, &str, &str); 4] = [
     (
         "resolve-mixed",
         include_str!("../../tests/walker/resolve-mixed.cig"),
@@ -54,6 +54,11 @@ const SCRIPTS: [(&str, &str, &str); 3] = [
         "resolve-cells",
         include_str!("../../tests/walker/resolve-cells.cig"),
         include_str!("../../tests/walker/resolve-cells.out"),
+    ),
+    (
+        "resolve-captures",
+        include_str!("../../tests/walker/resolve-captures.cig"),
+        include_str!("../../tests/walker/resolve-captures.out"),
     ),
     (
         "resolve-shadow",

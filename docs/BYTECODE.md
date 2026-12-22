@@ -785,12 +785,15 @@ open. A lowering writes to them.
   that carries a cell is shared, a parent register that does not is
   copied into a cell of the child's own, and a parent upvalue is
   shared. `getup`/`cellget` read an upvalue's cell and `setup`/`cellset`
-  write it. A lowering gives a captured variable's register `cellnew`
-  before its first write in each instance of its scope: for a variable
-  made fresh each turn of a loop, at the top of the turn, before the
-  turn's item or declaration is written, so the closures of earlier
-  turns keep theirs. A register that held a captured variable takes
-  `cellnew` before it is used for another.
+  write it. A copy and a cell are the same thing to a script when
+  nothing writes the variable after the closure took it, so a lowering
+  gives `cellnew` only to the register of a captured variable that
+  something can write later (`docs/LOWERING.md` says which), before its
+  first write in each instance of its scope: for a variable made fresh
+  each turn of a loop, at the top of the turn, before the turn's item or
+  declaration is written, so the closures of earlier turns keep theirs.
+  A register that held a variable with a cell takes `cellnew` before it
+  is used for another.
 - **`forprep A, sBx` / `forloop A, sBx`** run `for i in a..b`. The window
   is `R(A)` start (then the running value), `R(A+1)` limit, `R(A+2)`
   step, `R(A+3)` the item. `forprep` checks the bounds as `a..b` does
@@ -854,29 +857,32 @@ open. A lowering writes to them.
   of the same name does not hide it: the lowering uses `loadg` only for
   a name that resolves to the prelude. `args` before the script's
   arguments are set is the interpreter's `E501`.
-- **The fast loop.** A frame whose function has no `cellnew` (so no
-  register of it carries a cell) runs in a loop that reads and writes
-  registers directly. It runs the moves, constants, arithmetic and
-  compares on numbers, jumps, `steps`, `forloop`, `getup`/`cellget`,
-  reads of a list item, a map key or a field, stores into a list item
-  or a field, and, in a second tier, `iternext` (whatever the loop
-  walks: `iterprep` leaves a list of what there is to visit),
-  `iterprep` where the source is a list, `newlist`, `appendlist`,
-  `newmap`, `insertmap` with a string key, `setindex` on a map with a
-  string key, `interp`, `add` of two strings, and `callb` and `callm`
-  of a builtin that cannot call a
-  script function (every builtin except `map`, `filter`, `reduce`,
-  `each`, `any`, `all`, `find`, `sort_by`, `light`, `pass.issue` and
-  `pass.memo`; for `callm`, only when the site's method fits the
-  receiver's type). Anything else, or an uncommon case of these (a
-  wrong type, a register held by another borrow, an arity error), the
-  loop does not run: it changes nothing and leaves the instruction to
-  the general path, which runs it from the start with its error. A
-  builtin's own error raised in the loop is raised as the general path
-  raises it, at the call, with the frame's pc on the call for the
-  tries. A builtin that can call a script function always takes the
-  general path: the fast loop's Rust frame is never on the stack while
-  the VM runs again inside a call.
+- **The fast loop.** A frame runs in a loop that reads and writes
+  registers directly. The registers a function's `cellnew`s name are the
+  only ones of its frame that can carry a cell; the loop stops at every
+  instruction that names one of them, as an operand or in its window,
+  and the general path runs it through the cell. So a function with a
+  cell pays for it where the cell is used, and its other instructions
+  are the ones of any function. The loop runs the moves, constants,
+  arithmetic and compares on numbers, jumps, `steps`, `forloop`,
+  `getup`/`cellget`, reads of a list item, a map key or a field, stores
+  into a list item or a field, and, in a second tier, `iternext`
+  (whatever the loop walks: `iterprep` leaves a list of what there is to
+  visit), `iterprep` where the source is a list, `newlist`,
+  `appendlist`, `newmap`, `insertmap` with a string key, `setindex` on a
+  map with a string key, `interp`, `add` of two strings, and `callb` and
+  `callm` of a builtin that cannot call a script function (every builtin
+  except `map`, `filter`, `reduce`, `each`, `any`, `all`, `find`,
+  `sort_by`, `light`, `pass.issue` and `pass.memo`; for `callm`, only
+  when the site's method fits the receiver's type). Anything else, or an
+  uncommon case of these (a wrong type, a register held by another
+  borrow, an arity error), the loop does not run: it changes nothing and
+  leaves the instruction to the general path, which runs it from the
+  start with its error. A builtin's own error raised in the loop is
+  raised as the general path raises it, at the call, with the frame's pc
+  on the call for the tries. A builtin that can call a script function
+  always takes the general path: the fast loop's Rust frame is never on
+  the stack while the VM runs again inside a call.
 
   The loop reads each one-word instruction as the word the file holds:
   the opcode and three operand bytes, four bytes in all, where the

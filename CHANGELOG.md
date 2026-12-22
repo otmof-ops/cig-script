@@ -5,6 +5,49 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A closure copies what nobody writes after it, and a function with a
+  cell runs in the fast loop** (#335; #302, the first of its three
+  blocks). A captured variable lived in a cell, a block of its own, and
+  one cell anywhere in a function sent every instruction of the function
+  down the VM's general path, at about four to ten times the fast loop's
+  price. Now:
+  - **A captured variable has a cell only when something can write it
+    after a closure took it**: a statement after the closure in its
+    block or its loop, the closure itself, another function. Any other
+    is copied into the closure, and lies in a register like every
+    variable. No script can tell the two apart.
+  - **A `pull` is made where the last name it reads is declared**, and
+    after the pulls it names, so that what it captures has its value and
+    is copied too. Nothing could name it earlier: a script that tries is
+    left to the tree-walker, as before. Of the 149 functions with a cell
+    in 63 scripts (the compute set, the tests' and the family's tools)
+    27 are left, and of cigo's 88 there are 12; most of the rest are
+    pulls that name themselves.
+  - **The fast loop runs a function that has a cell too.** It stops at
+    the instructions that name a register with one, and the general path
+    runs those. Which ones is read once, at load, from the verifier's
+    own list of the registers an instruction may touch.
+  - **A field read or written on the general path keeps the map's shape
+    at its site**, as the fast loop does, so native code in such a
+    function finds it there at the next turn instead of asking the
+    runtime at every one.
+
+  Measured in counted instructions against a build of the same main: a
+  turn of a loop in a function with a closure 601.7 to 84.7, where the
+  same loop in a function with none costs 84.5; a turn that reads two
+  fields there 1,999 to 357; a turn of a top-level loop that calls a
+  `pull` which reads a top-level name 2,382 to 976. Over the compute set
+  `closures` runs 0.841 of what it ran, the other 24 programs 0.981 to
+  1.000, and the geometric mean is 0.992. The
+  lowering's version goes to 2, so what an earlier cig kept of a script
+  is lowered again. Tests: random code over registers of which any may
+  carry a cell runs the same four ways (the fast loop with its stops,
+  the general path alone, the same code with no cell, a native body),
+  every operand and every window of every instruction the loop runs
+  having named a cell; random modules with cells run the same with the
+  loop and without it; the register list against the verifier's rules on
+  reads; which slots are shared, script by script; the order pulls are
+  made in; and a script of every kind of capture on both engines.
 - **A run says how many resume points its bodies gave up** (#279, slice
   3; internal, for tests). The line a warmed run appends to the file
   `CIG_INTERNAL_NATIVE_STATS` names now ends with `closed=<n>`: the
