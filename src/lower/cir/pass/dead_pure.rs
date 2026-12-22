@@ -4,7 +4,7 @@
 
 use super::{snapshot, walk, Pass, Remark};
 use crate::lower::cir::ir::*;
-use crate::lower::ids::{IdMap, IdSet, New as _};
+use crate::lower::ids::{IdMap, IdSet, Ids};
 use crate::syntax::span::Span;
 
 /// Removes pure instructions whose value nothing uses: those `Kind::class`
@@ -24,15 +24,12 @@ impl Pass for DeadPure {
 
     fn run(&self, m: &mut Module) {
         let vars = &m.vars;
+        let mut used = Ids::default();
         for f in &mut m.funcs {
-            loop {
-                let mut used = IdSet::new();
-                uses(&f.body, &mut used);
-                let mut dead = IdSet::new();
-                find_dead(f, &f.body, vars, &used, &mut dead);
-                if dead.is_empty() {
-                    break;
-                }
+            used.empty(f.vals.len());
+            let mut dead = IdSet::default();
+            find_dead(f, &f.body, vars, &mut used, &mut dead);
+            if !dead.is_empty() {
                 prune(&mut f.body, &dead);
             }
         }
@@ -54,9 +51,10 @@ impl Pass for DeadPure {
                 });
             }
         }
-        // The snapshot is a map: the lines go in source order, so the same
-        // build says the same thing.
-        details.sort_by_key(|r| (r.span.line, r.span.col, r.message.clone()));
+        // The snapshot is a map: the lines go in source order, the shorter
+        // piece first where two begin at one place, so the same build says
+        // the same thing.
+        details.sort_by_key(|r| (r.span.line, r.span.col, r.span.end, r.message.clone()));
         remarks.push(Remark {
             pass: self.name(),
             message: match pruned {
@@ -70,30 +68,24 @@ impl Pass for DeadPure {
     }
 }
 
-fn uses(b: &Block, used: &mut IdSet<ValueId>) {
-    for i in &b.instrs {
-        used.extend(i.kind.uses());
-        for blk in i.kind.blocks() {
-            uses(blk, used);
-        }
-    }
-}
-
 /// The pure instructions of `b` (nested blocks included) whose value
-/// nothing uses.
-fn find_dead(
-    f: &Func,
-    b: &Block,
-    vars: &[VarInfo],
-    used: &IdSet<ValueId>,
-    dead: &mut IdSet<InstrId>,
-) {
-    for i in &b.instrs {
-        if i.result.is_some_and(|r| !used.contains(&r)) && i.kind.class(f, vars) == Class::Pure {
+/// nothing uses, or only what is dead itself. From the last to the first:
+/// a value is used after it is made, so what uses one has been met, and
+/// judged, by the time the walk comes to it.
+fn find_dead(f: &Func, b: &Block, vars: &[VarInfo], used: &mut Ids, dead: &mut IdSet<InstrId>) {
+    for i in b.instrs.iter().rev() {
+        if i.result.is_some_and(|r| !used.contains(r.0)) && i.kind.class(f, vars) == Class::Pure {
             dead.insert(i.id);
+            continue;
         }
-        for blk in i.kind.blocks() {
-            find_dead(f, blk, vars, used, dead);
+        i.kind.each_use(&mut |v| {
+            used.add(v.0);
+        });
+        if !i.kind.is_flat() {
+            let nested: Vec<&Block> = i.kind.blocks().collect();
+            for blk in nested.into_iter().rev() {
+                find_dead(f, blk, vars, used, dead);
+            }
         }
     }
 }

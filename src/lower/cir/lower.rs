@@ -8,9 +8,10 @@
 //! A step mark opens every statement but a `pull`, and every loop body,
 //! where the interpreter's `tick` counts.
 
-use super::effects::{kind_of, Resolved, Resolver};
+use super::effects::kind_of;
 use super::ir::*;
 use crate::lower::ids::{IdMap, New as _};
+use crate::stdlib::{self, Member, Named};
 use crate::syntax::ast::{
     self, AssignOp, AssignTarget, BinOp, Expr, ExprKind, LambdaBody, Stmt, StrPiece,
 };
@@ -117,14 +118,13 @@ struct Builder {
     captures: Vec<VarId>,
 }
 
-struct Lowerer<'r> {
+struct Lowerer {
     file: String,
     funcs: Vec<Option<Func>>,
     vars: Vec<VarInfo>,
     next_instr: u32,
     next_region: u32,
     stack: Vec<Builder>,
-    resolver: &'r Resolver,
     /// Set when the lowering stops because it does not take the script
     /// (not because it found its own bug): what, and where.
     refused: Option<(String, Span)>,
@@ -136,7 +136,7 @@ enum Name {
 }
 
 /// Lower a program that has passed the checker.
-pub fn lower(program: &ast::Program, file: &str, resolver: &Resolver) -> Result<Module, Fail> {
+pub fn lower(program: &ast::Program, file: &str) -> Result<Module, Fail> {
     let mut l = Lowerer {
         file: file.to_string(),
         funcs: vec![None],
@@ -144,7 +144,6 @@ pub fn lower(program: &ast::Program, file: &str, resolver: &Resolver) -> Result<
         next_instr: 0,
         next_region: 0,
         stack: Vec::new(),
-        resolver,
         refused: None,
     };
     let span = program
@@ -200,7 +199,7 @@ pub fn lower(program: &ast::Program, file: &str, resolver: &Resolver) -> Result<
     Ok(m)
 }
 
-impl Lowerer<'_> {
+impl Lowerer {
     fn cur(&mut self) -> &mut Builder {
         self.stack.last_mut().expect("a function is being built")
     }
@@ -298,7 +297,8 @@ impl Lowerer<'_> {
                 return Ok(Name::Var(e.var, e.pull));
             }
         }
-        if self.resolver.get(name).is_some() {
+        // `args` is every script's, and is no name of the prelude's own.
+        if name == "args" || stdlib::is_prelude_name(name) {
             return Ok(Name::Prelude);
         }
         Err(format!(
@@ -923,7 +923,7 @@ impl Lowerer<'_> {
         match &e.kind {
             ExprKind::Ident(m) => {
                 matches!(self.resolve(m), Ok(Name::Prelude))
-                    && matches!(self.resolver.get(m), Some(Resolved::Module(_)))
+                    && matches!(stdlib::named(m), Some(Named::Module))
             }
             _ => false,
         }
@@ -998,10 +998,9 @@ impl Lowerer<'_> {
                     ));
                 }
                 Name::Prelude => {
-                    if let Some(Resolved::Builtin { name, effect }) = self.resolver.get(name) {
-                        let (name, effect) = (*name, *effect);
+                    if let Some(Named::Function(b)) = stdlib::named(name) {
                         let a = self.args(args, out, prefix)?;
-                        return self.builtin(out, span, name, effect, a);
+                        return self.builtin(out, span, b.name, b.effect, a);
                     }
                 }
                 Name::Var(..) => {}
@@ -1026,14 +1025,13 @@ impl Lowerer<'_> {
         // `fs.rm(x)`: a module's member, resolved statically.
         if let ExprKind::Ident(m) = &receiver.kind {
             if let Name::Prelude = self.resolve(m)? {
-                if let Some(Resolved::Module(items)) = self.resolver.get(m) {
-                    match items.get(name) {
-                        Some(Some((full, effect))) => {
-                            let (full, effect) = (*full, *effect);
+                if let Some(Named::Module) = stdlib::named(m) {
+                    match stdlib::member(m, name) {
+                        Some(Member::Function(b)) => {
                             let a = self.args(args, out, prefix)?;
-                            return self.builtin(out, span, full, effect, a);
+                            return self.builtin(out, span, b.name, b.effect, a);
                         }
-                        Some(None) => {}
+                        Some(Member::Constant) => {}
                         None => {
                             return Err(format!(
                                 "module `{m}` has no `{name}` (the checker let it through)"

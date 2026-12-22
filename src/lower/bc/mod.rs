@@ -206,11 +206,21 @@ pub fn lower(m: &ir::Module) -> Result<bc::Module, Error> {
 /// verifier's, the VM's and the disassembly's). A CIR function no
 /// `closure` makes is in no module and is not listed.
 pub fn lower_indexed(m: &ir::Module) -> Result<(bc::Module, Vec<FuncId>), Error> {
-    let catalogue: TextMap<&'static str, u32> = crate::stdlib::builtin_catalogue()
-        .iter()
-        .enumerate()
-        .map(|(i, b)| (b.name, i as u32))
-        .collect();
+    let (module, order) = lower_unverified(m)?;
+    match verify_module(&module) {
+        Ok(_) => Ok((module, order)),
+        Err(e) => Err(broken(&e)),
+    }
+}
+
+/// The lowering wrote a module its own verifier refuses.
+pub(super) fn broken(e: &bc::VerifyError) -> Error {
+    Error::Internal(format!("it does not verify: {e} (rule `{}`)", e.rule()))
+}
+
+/// [`lower_indexed`] for a caller that verifies the module itself, and
+/// goes on with the proof.
+pub(super) fn lower_unverified(m: &ir::Module) -> Result<(bc::Module, Vec<FuncId>), Error> {
     // The slot each pull's closure is declared into, module-wide: a
     // function calls a pull of an enclosing one through that slot's cell,
     // unless the pull needs no closure and is called by its index.
@@ -224,7 +234,6 @@ pub fn lower_indexed(m: &ir::Module) -> Result<(bc::Module, Vec<FuncId>), Error>
     }
     let cx = Cx {
         m,
-        catalogue: &catalogue,
         pull_slot,
         shared,
         celled,
@@ -249,12 +258,6 @@ pub fn lower_indexed(m: &ir::Module) -> Result<(bc::Module, Vec<FuncId>), Error>
         source_name: m.file.clone(),
         main,
     };
-    if let Err(e) = verify_module(&module) {
-        return Err(Error::Internal(format!(
-            "it does not verify: {e} (rule `{}`)",
-            e.rule()
-        )));
-    }
     Ok((module, order))
 }
 
@@ -370,9 +373,15 @@ fn preorder<'f>(f: &'f bc::Function, out: &mut Vec<&'f bc::Function>) {
     }
 }
 
+/// The number a module calls the builtin `name` by, for a call the
+/// lowering itself writes.
+fn builtin(name: &str) -> Result<u32, Error> {
+    crate::stdlib::builtin_index(name)
+        .ok_or_else(|| Error::Internal(format!("no `{name}` in the catalogue")))
+}
+
 struct Cx<'m> {
     m: &'m ir::Module,
-    catalogue: &'m TextMap<&'static str, u32>,
     pull_slot: HashMap<FuncId, VarId>,
     /// By `VarId`: the slot is captured and needs a cell
     /// ([`crate::lower::cir::shared`]).
@@ -1233,9 +1242,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
         let mut for_iters = Vec::new();
         let mut uses: HashMap<ValueId, usize> = HashMap::new();
         walk(&self.f.body, &mut |i| {
-            for u in i.kind.uses() {
-                *uses.entry(u).or_default() += 1;
-            }
+            i.kind.each_use(&mut |u| *uses.entry(u).or_default() += 1);
             match &i.kind {
                 Kind::Binary(BinOp::Range, a, b) => {
                     if let Some(v) = i.result {
@@ -1346,9 +1353,8 @@ impl<'c, 'm> FnLower<'c, 'm> {
         let f = self.f;
         let mut readers: HashMap<ValueId, Vec<ir::InstrId>> = HashMap::new();
         walk(&f.body, &mut |i| {
-            for u in i.kind.uses() {
-                readers.entry(u).or_default().push(i.id);
-            }
+            i.kind
+                .each_use(&mut |u| readers.entry(u).or_default().push(i.id));
         });
         let reader_count = |v: ValueId| readers.get(&v).map_or(0, Vec::len);
         let mut blocks: Vec<(&'m Block, bool)> = Vec::new();
@@ -1645,21 +1651,22 @@ impl<'c, 'm> FnLower<'c, 'm> {
             | Kind::Short { .. } => true,
             k => writes_only_its_result(k, listed_at.contains(&def.id)),
         };
-        // A value's one reader is in block `b` at `j`, and the value is
-        // made earlier in that block, by an instruction that can make it
-        // in another's register.
-        let made_before = |b: &Block, j: usize, a: ValueId| {
+        // A value's one reader is `reader`, and the value is made earlier
+        // in the same block, by an instruction that can make it in
+        // another's register.
+        let made_before = |reader: ir::InstrId, a: ValueId| {
+            let earlier = |def: &Instr| match (at.get(&def.id), at.get(&reader)) {
+                (Some((m, i)), Some((n, j))) => m == n && i < j,
+                _ => false,
+            };
             reader_count(a) == 1
                 && !dest.contains_key(&a)
-                && b.instrs[..j]
-                    .iter()
-                    .find(|x| x.result == Some(a))
-                    .is_some_and(|def| makes(def, a))
+                && def_of(a).is_some_and(|def| earlier(def) && makes(def, a))
         };
         // Arguments, callees and receivers made in their call's window.
         let mut direct = HashMap::new();
         for (b, _) in &blocks {
-            for (j, call) in b.instrs.iter().enumerate() {
+            for call in &b.instrs {
                 // A list form has no window: its operands stay where
                 // they lie.
                 if listed_at.contains(&call.id) {
@@ -1679,7 +1686,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                     .map(|c| (c, 0))
                     .chain(args.iter().enumerate().map(|(k, a)| (*a, 1 + k as u32)));
                 for (a, at) in at {
-                    if made_before(b, j, a) {
+                    if made_before(call.id, a) {
                         direct.insert(a, (call.id, at, n));
                     }
                 }
@@ -1689,16 +1696,16 @@ impl<'c, 'm> FnLower<'c, 'm> {
         // made in the block's result register.
         let mut into = HashMap::new();
         for (b, _) in &blocks {
-            for (j, block) in b.instrs.iter().enumerate() {
+            for block in &b.instrs {
                 let Kind::Short { subject, rhs, .. } = &block.kind else {
                     continue;
                 };
-                if made_before(b, j, *subject) {
+                if made_before(block.id, *subject) {
                     into.insert(*subject, block.id);
                 }
-                for (k, y) in rhs.instrs.iter().enumerate() {
+                for y in &rhs.instrs {
                     if let Kind::Yield(v) = y.kind {
-                        if made_before(rhs, k, v) {
+                        if made_before(y.id, v) {
                             into.insert(v, block.id);
                         }
                     }
@@ -2624,7 +2631,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 self.abx(Op::CLOSURE, r, index)?;
             }
             Kind::CallBuiltin { callee, args } => {
-                let index = *self.cx.catalogue.get(callee.as_str()).ok_or_else(|| {
+                let index = crate::stdlib::builtin_index(callee).ok_or_else(|| {
                     self.refuse(
                         format!("`{callee}`, a builtin this cig does not carry"),
                         i.span,
@@ -3459,11 +3466,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
 
     /// `type_of(R(x))` in a fresh register.
     fn type_name_of(&mut self, x: u32) -> Result<u32, Error> {
-        let f = *self
-            .cx
-            .catalogue
-            .get("type_of")
-            .ok_or_else(|| Error::Internal("no `type_of` in the catalogue".into()))?;
+        let f = builtin("type_of")?;
         let w = self.alloc();
         self.list_form(w, Form::Builtin(f), &[Src::Reg(x)])?;
         Ok(w)
@@ -3602,11 +3605,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
     /// `R(r) = R(o)?.name`: null for null and for a map without the key
     /// (`getfield` is the plain `.`), the plain member read otherwise.
     fn safe_member(&mut self, r: u32, o: u32, name: &'m str, k: u32) -> Result<(), Error> {
-        let keys = *self
-            .cx
-            .catalogue
-            .get("keys")
-            .ok_or_else(|| Error::Internal("no `keys` in the catalogue".into()))?;
+        let keys = builtin("keys")?;
         let to = self.type_name_of(o)?;
         let (null, map, end) = (self.label(), self.label(), self.label());
         self.jump_if_is(to, "null", null, true)?;
@@ -3641,11 +3640,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
     /// loop, so no step to charge. Then two ints that fit are `range(a,
     /// b)`, which makes the same list, or an empty one when `b <= a`.
     fn range_value(&mut self, r: u32, a: u32, b: u32) -> Result<(), Error> {
-        let range = *self
-            .cx
-            .catalogue
-            .get("range")
-            .ok_or_else(|| Error::Internal("no `range` in the catalogue".into()))?;
+        let range = builtin("range")?;
         let w = self.alloc_window(4);
         self.abc(Op::MOV, w, a, 0)?;
         self.abc(Op::MOV, w + 1, b, 0)?;

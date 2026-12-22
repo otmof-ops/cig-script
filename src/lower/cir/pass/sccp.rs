@@ -36,7 +36,9 @@ impl Pass for Sccp {
         for f in &mut m.funcs {
             let mut known: IdMap<ValueId, bool> = IdMap::new();
             collect_bool_consts(&f.body, &mut known);
-            sccp_block(&mut f.body, &known);
+            if !known.is_empty() {
+                sccp_block(&mut f.body, &known);
+            }
         }
     }
 }

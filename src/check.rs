@@ -9,9 +9,9 @@
 //! calls that can never be inside a burn.
 
 use crate::diagnostics::{Diagnostic, Kind};
+use crate::stdlib;
 use crate::syntax::ast::*;
 use crate::syntax::span::Span;
-use crate::value::{Effect, Value};
 use std::cell::{Cell, OnceCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -101,9 +101,6 @@ pub struct Checker<'a> {
     /// The bodies left for their first call, for the tests that enter them.
     #[cfg(test)]
     found: Vec<(Rc<Block>, Vec<String>)>,
-    /// Names the prelude provides (modules and builtins), which a
-    /// compensation may use.
-    prelude: std::collections::HashSet<String>,
     /// Inside an `unburn { }` block: the scope index the block starts at.
     /// Names resolved below it (other than the prelude) are E754.
     comp_floor: Option<usize>,
@@ -117,9 +114,6 @@ pub struct Checker<'a> {
     /// body before the declaration, since the body resolves names when it
     /// runs, by which time the chain exists.
     hoisted_chains: Vec<String>,
-    /// Qualified builtin names with an effect that needs a burn, e.g. `fs.rm`.
-    effectful: HashMap<String, Effect>,
-    modules: HashMap<String, Vec<String>>,
     burn_depth: u32,
     fn_depth: u32,
     loop_depth: u32,
@@ -228,55 +222,26 @@ fn enter_now<'b>(outer: Rc<Outer>, params: &[String], body: &'b Block) -> Checke
 impl<'a> Checker<'a> {
     fn new(extra_globals: &[String], diagnose: bool) -> Self {
         let mut root = Scope::new(false);
-        let mut effectful = HashMap::new();
-        let mut modules = HashMap::new();
-        for (name, value) in crate::stdlib::prelude() {
+        let names = stdlib::prelude_names();
+        root.names.reserve(names.len() + 1 + extra_globals.len());
+        for name in names {
             root.add(name, Binding::Immutable);
-            if !diagnose {
-                continue;
-            }
-            match &value {
-                Value::Module(m) => {
-                    let mut items = Vec::new();
-                    for (k, v) in &m.items {
-                        items.push(k.to_string());
-                        if let Value::Builtin(b) = v {
-                            if b.effect.needs_burn() {
-                                effectful.insert(format!("{name}.{k}"), b.effect);
-                            }
-                        }
-                    }
-                    modules.insert(name.to_string(), items);
-                }
-                Value::Builtin(b) if b.effect.needs_burn() => {
-                    effectful.insert(name.to_string(), b.effect);
-                }
-                _ => {}
-            }
         }
         root.add("args", Binding::Immutable);
         for g in extra_globals {
             root.add(g, Binding::Mutable);
         }
-        let prelude: std::collections::HashSet<String> = if diagnose {
-            root.names.keys().cloned().collect()
-        } else {
-            std::collections::HashSet::new()
-        };
         Self {
             scopes: vec![root, Scope::new(false)],
             outer: None,
             diagnose,
             #[cfg(test)]
             found: Vec::new(),
-            prelude,
             comp_floor: None,
             elided: 0,
             pack_roots: Vec::new(),
             pack_seen: false,
             hoisted_chains: Vec::new(),
-            effectful,
-            modules,
             burn_depth: 0,
             fn_depth: 0,
             loop_depth: 0,
@@ -294,14 +259,11 @@ impl<'a> Checker<'a> {
             diagnose: false,
             #[cfg(test)]
             found: Vec::new(),
-            prelude: std::collections::HashSet::new(),
             comp_floor: None,
             elided: 0,
             pack_roots: Vec::new(),
             pack_seen: false,
             hoisted_chains: Vec::new(),
-            effectful: HashMap::new(),
-            modules: HashMap::new(),
             burn_depth: 0,
             fn_depth: 0,
             loop_depth: 0,
@@ -1006,7 +968,9 @@ impl<'a> Checker<'a> {
                         .iter()
                         .rposition(|sc| sc.names.contains_key(name))
                         .unwrap_or(0);
-                    let outer = idx < floor && !(idx == 0 && self.prelude.contains(name));
+                    // The outermost scope is the prelude's, whose names a
+                    // compensation may use.
+                    let outer = idx < floor && idx != 0;
                     if outer {
                         self.error_code(
                             "E754",
@@ -1054,25 +1018,12 @@ impl<'a> Checker<'a> {
                     if module == "proc" {
                         self.skip_check(args, expr.span);
                     }
-                    if self.modules.contains_key(module)
-                        && self.lookup(module) == Some(Binding::Immutable)
+                    if stdlib::is_module(module) && self.lookup(module) == Some(Binding::Immutable)
                     {
                         let qualified = format!("{module}.{name}");
                         self.pack_check(&qualified, args);
                         self.device_check(&qualified, args);
-                        if let Some(items) = self.modules.get(module) {
-                            if !items.contains(name) {
-                                let hint =
-                                    crate::interp::closest(name, items.iter().map(String::as_str))
-                                        .map(|s| format!("did you mean `{module}.{s}`?"));
-                                self.error_code(
-                                    "E307",
-                                    format!("module `{module}` has no `{name}`"),
-                                    expr.span,
-                                )
-                                .hint = hint;
-                            }
-                        }
+                        self.member_check(module, name, expr.span);
                         self.effect_by_name(&qualified, expr.span);
                     }
                 }
@@ -1081,19 +1032,9 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Member { object, name, .. } => {
                 if let (true, ExprKind::Ident(module)) = (self.diagnose, &object.kind) {
-                    if let Some(items) = self.modules.get(module) {
-                        if self.lookup(module) == Some(Binding::Immutable) && !items.contains(name)
-                        {
-                            let hint =
-                                crate::interp::closest(name, items.iter().map(String::as_str))
-                                    .map(|s| format!("did you mean `{module}.{s}`?"));
-                            self.error_code(
-                                "E307",
-                                format!("module `{module}` has no `{name}`"),
-                                expr.span,
-                            )
-                            .hint = hint;
-                        }
+                    if stdlib::is_module(module) && self.lookup(module) == Some(Binding::Immutable)
+                    {
+                        self.member_check(module, name, expr.span);
                     }
                 }
                 self.expr(object);
@@ -1140,8 +1081,19 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A name that a module does not have.
+    fn member_check(&mut self, module: &str, name: &str, span: Span) {
+        if stdlib::member(module, name).is_some() {
+            return;
+        }
+        let hint = crate::interp::closest(name, stdlib::members(module).into_iter())
+            .map(|s| format!("did you mean `{module}.{s}`?"));
+        let what = format!("module `{module}` has no `{name}`");
+        self.error_code("E307", what, span).hint = hint;
+    }
+
     fn effect_by_name(&mut self, qualified: &str, span: Span) {
-        if !self.effectful.contains_key(qualified) || self.burn_depth > 0 {
+        if self.burn_depth > 0 || !stdlib::needs_burn(qualified) {
             return;
         }
         let msg = format!("{qualified} changes the world, so it must be inside a burn block");

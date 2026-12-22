@@ -33,6 +33,42 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A script is lowered for a quarter of what it cost** (#339, #290). Before
+  the VM runs a script, cig turns it into an intermediate code, runs five
+  passes over it, writes the bytecode and verifies it. That took 126,000
+  machine instructions for each line of source, and little of it was the
+  lowering: half was the check that runs after every pass, which copied the
+  set of declared slots at each instruction, and a third was a keyed hash
+  over small numbers the lowering gives out itself.
+
+  | | lines | instructions before | now |
+  |---|---:|---:|---:|
+  | one `exhale` | 4 | 278,667 | 55,734 |
+  | `examples/lab-pipeline.cig` | 105 | 12,562,493 | 3,275,101 |
+  | `bench/engines/lines-500.cig` | 500 | 63,286,752 | 14,794,528 |
+  | the largest script at hand | 20,992 | 3,870,228,494 | 912,172,921 |
+
+  - **The checks stay as they were, and cost less.** After each pass every
+    rule is held as before (a pass that breaks one sends the script to the
+    tree-walker). A block's scope is taken back at its end and never
+    copied, a table by a number is a plain list, and the trace a pass is
+    judged by is the one the pass before it was judged with. What a pass
+    left alone is compared place by place, and only a function whose
+    effects, operations that may raise or step marks changed is judged
+    rule by rule.
+  - **The bytecode is verified once,** where the lowering verified it and
+    dropped the proof, and its caller verified it again.
+  - **The standard library's names are looked up where they lie.** The
+    lowering and `cig check` each built every module's table first, for the
+    few names a script uses: 146,000 instructions of every start's check.
+    A one-line script's whole first run on the VM takes 987,273 where it
+    took 1,343,343.
+
+  The bytes do not change: over the 301 scripts at hand the old and the new
+  lowering write the same modules, print the same intermediate code after
+  each pass and say the same; and they refuse the same things in the same
+  words and the same order over 590,000 intermediate modules broken at
+  random and 59,000 scripts with words changed at random.
 - **A call on one operand, an interpolation and a literal read their
   operands where they lie** (#243). A builtin call, a method call, an
   interpolation, a list literal and a map literal each took their

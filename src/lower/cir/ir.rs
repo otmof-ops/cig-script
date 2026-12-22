@@ -450,6 +450,31 @@ impl Const {
     }
 }
 
+/// The blocks an instruction holds, each with where it is: three at most
+/// (a `try` with its `catch` and its `finally`), and none for most.
+#[derive(Default)]
+pub struct Slots<'a> {
+    held: [Option<(&'static str, &'a Block)>; 3],
+    /// How many places of `held` are not looked at yet.
+    left: usize,
+}
+
+impl<'a> Iterator for Slots<'a> {
+    type Item = (&'static str, &'a Block);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.left > 0 {
+            let block = self.held[3 - self.left];
+            self.left -= 1;
+            if block.is_some() {
+                return block;
+            }
+        }
+        None
+    }
+}
+
 impl Kind {
     /// What a pass may do with this instruction in `func`: `vals` gives
     /// its operands' types, `vars` its slots.
@@ -503,88 +528,132 @@ impl Kind {
         )
     }
 
+    /// Does it hold no block? Every walk asks this of every instruction,
+    /// and most hold none. Each kind is named, so a new one that holds a
+    /// block cannot be passed over.
+    #[inline]
+    pub fn is_flat(&self) -> bool {
+        match self {
+            Kind::Short { .. }
+            | Kind::Burn(_)
+            | Kind::Try { .. }
+            | Kind::If { .. }
+            | Kind::Loop { .. }
+            | Kind::ForEach { .. } => false,
+            Kind::Step(_)
+            | Kind::Const(_)
+            | Kind::Prelude(_)
+            | Kind::Load(_)
+            | Kind::Decl(..)
+            | Kind::Store(..)
+            | Kind::Unary(..)
+            | Kind::Binary(..)
+            | Kind::MakeList(_)
+            | Kind::MakeMap(_)
+            | Kind::Key(_)
+            | Kind::Interp(_)
+            | Kind::Member { .. }
+            | Kind::Index { .. }
+            | Kind::SetIndex { .. }
+            | Kind::SetMember { .. }
+            | Kind::Closure(_)
+            | Kind::BurnOp { .. }
+            | Kind::CallBuiltin { .. }
+            | Kind::CallUser { .. }
+            | Kind::CallValue { .. }
+            | Kind::CallMethod { .. }
+            | Kind::MakeChain { .. }
+            | Kind::PackDecl(_)
+            | Kind::Exhale(_)
+            | Kind::Yield(_)
+            | Kind::Ret(_)
+            | Kind::Break
+            | Kind::Continue
+            | Kind::Throw(_) => true,
+        }
+    }
+
     /// The nested blocks, in evaluation order.
-    pub fn blocks(&self) -> Vec<&Block> {
-        self.slots().into_iter().map(|(_, b)| b).collect()
+    #[inline]
+    pub fn blocks(&self) -> impl Iterator<Item = &Block> {
+        self.slots().map(|(_, b)| b)
     }
 
     /// The nested blocks with where each one is (`if.then`,
     /// `burn.compensate`), in evaluation order. The transition check
     /// compares these, so moving an instruction out of a branch, or from a
     /// burn's body into its compensation, is seen.
-    pub fn slots(&self) -> Vec<(&'static str, &Block)> {
-        match self {
-            Kind::Short { rhs, .. } => vec![("short.rhs", rhs)],
-            Kind::Burn(b) => {
-                let mut v = vec![("burn.body", &b.body)];
-                if let Some(c) = &b.compensate {
-                    v.push(("burn.compensate", c));
-                }
-                v
-            }
+    #[inline]
+    pub fn slots(&self) -> Slots<'_> {
+        if self.is_flat() {
+            Slots::default()
+        } else {
+            self.held()
+        }
+    }
+
+    fn held(&self) -> Slots<'_> {
+        let held = match self {
+            Kind::Short { rhs, .. } => [Some(("short.rhs", rhs)), None, None],
+            Kind::Burn(b) => [
+                Some(("burn.body", &b.body)),
+                b.compensate.as_ref().map(|c| ("burn.compensate", c)),
+                None,
+            ],
             Kind::Try {
                 body,
                 catch,
                 finally,
-            } => {
-                let mut v = vec![("try.body", body)];
-                if let Some((_, c)) = catch {
-                    v.push(("try.catch", c));
-                }
-                if let Some(f) = finally {
-                    v.push(("try.finally", f));
-                }
-                v
-            }
+            } => [
+                Some(("try.body", body)),
+                catch.as_ref().map(|(_, c)| ("try.catch", c)),
+                finally.as_ref().map(|f| ("try.finally", f)),
+            ],
             Kind::If {
                 then, otherwise, ..
-            } => {
-                let mut v = vec![("if.then", then)];
-                if let Some(o) = otherwise {
-                    v.push(("if.else", o));
-                }
-                v
+            } => [
+                Some(("if.then", then)),
+                otherwise.as_ref().map(|o| ("if.else", o)),
+                None,
+            ],
+            Kind::Loop { cond, body } => {
+                [Some(("loop.cond", cond)), Some(("loop.body", body)), None]
             }
-            Kind::Loop { cond, body } => vec![("loop.cond", cond), ("loop.body", body)],
-            Kind::ForEach { body, .. } => vec![("foreach.body", body)],
-            _ => Vec::new(),
+            Kind::ForEach { body, .. } => [Some(("foreach.body", body)), None, None],
+            _ => return Slots::default(),
+        };
+        Slots { held, left: 3 }
+    }
+
+    #[inline]
+    pub fn blocks_mut(&mut self) -> Vec<&mut Block> {
+        if self.is_flat() {
+            Vec::new()
+        } else {
+            self.held_mut()
         }
     }
 
-    pub fn blocks_mut(&mut self) -> Vec<&mut Block> {
+    fn held_mut(&mut self) -> Vec<&mut Block> {
         match self {
             Kind::Short { rhs, .. } => vec![rhs],
             Kind::Burn(b) => {
                 let b = &mut **b;
-                let mut v = vec![&mut b.body];
-                if let Some(c) = &mut b.compensate {
-                    v.push(c);
-                }
-                v
+                std::iter::once(&mut b.body)
+                    .chain(&mut b.compensate)
+                    .collect()
             }
             Kind::Try {
                 body,
                 catch,
                 finally,
-            } => {
-                let mut v = vec![body];
-                if let Some((_, c)) = catch {
-                    v.push(c);
-                }
-                if let Some(f) = finally {
-                    v.push(f);
-                }
-                v
-            }
+            } => std::iter::once(body)
+                .chain(catch.as_mut().map(|(_, c)| c))
+                .chain(finally)
+                .collect(),
             Kind::If {
                 then, otherwise, ..
-            } => {
-                let mut v = vec![then];
-                if let Some(o) = otherwise {
-                    v.push(o);
-                }
-                v
-            }
+            } => std::iter::once(then).chain(otherwise).collect(),
             Kind::Loop { cond, body } => vec![cond, body],
             Kind::ForEach { body, .. } => vec![body],
             _ => Vec::new(),

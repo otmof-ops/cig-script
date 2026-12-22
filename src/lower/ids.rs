@@ -80,29 +80,31 @@ impl<K> New for IdSet<K> {
     }
 }
 
-/// A set of dense ids that fills as a walk goes in and is taken back as it
-/// comes out, so that a scope is never copied: [`Marks::back_to`] takes out
-/// what was added since [`Marks::mark`].
+/// A set of dense ids: one flag for each there is room for.
 #[derive(Default)]
-pub(crate) struct Marks {
-    /// One flag for each id there is room for.
+pub(crate) struct Ids {
     has: Vec<bool>,
     /// The ids past the room. The lowering gives out none; a pass that made
     /// one up is told so by whoever finds nothing behind it.
     far: IdSet<u32>,
-    /// What is in the set, in the order it was added.
-    added: Vec<u32>,
 }
 
-impl Marks {
+impl Ids {
     /// An empty set with room for the ids `0..n`.
-    pub(crate) fn with_room(n: usize) -> Marks {
-        Marks {
-            has: vec![false; n],
-            ..Marks::default()
-        }
+    pub(crate) fn with_room(n: usize) -> Ids {
+        let mut ids = Ids::default();
+        ids.empty(n);
+        ids
     }
 
+    /// Take everything out, and have room for the ids `0..n`.
+    pub(crate) fn empty(&mut self, n: usize) {
+        self.has.clear();
+        self.has.resize(n, false);
+        self.far.clear();
+    }
+
+    #[inline]
     pub(crate) fn contains(&self, id: u32) -> bool {
         match self.has.get(id as usize) {
             Some(has) => *has,
@@ -111,11 +113,50 @@ impl Marks {
     }
 
     /// Add `id`: `false` where it was there.
+    #[inline]
     pub(crate) fn add(&mut self, id: u32) -> bool {
-        let new = match self.has.get_mut(id as usize) {
+        match self.has.get_mut(id as usize) {
             Some(has) => !std::mem::replace(has, true),
             None => self.far.insert(id),
-        };
+        }
+    }
+
+    fn take(&mut self, id: u32) {
+        match self.has.get_mut(id as usize) {
+            Some(has) => *has = false,
+            None => {
+                self.far.remove(&id);
+            }
+        }
+    }
+}
+
+/// A set of dense ids that fills as a walk goes in and is taken back as it
+/// comes out, so that a scope is never copied: [`Marks::back_to`] takes out
+/// what was added since [`Marks::mark`].
+#[derive(Default)]
+pub(crate) struct Marks {
+    ids: Ids,
+    /// What is in the set, in the order it was added.
+    added: Vec<u32>,
+}
+
+impl Marks {
+    /// Take everything out, and have room for the ids `0..n`.
+    pub(crate) fn empty(&mut self, n: usize) {
+        self.ids.empty(n);
+        self.added.clear();
+    }
+
+    #[inline]
+    pub(crate) fn contains(&self, id: u32) -> bool {
+        self.ids.contains(id)
+    }
+
+    /// Add `id`: `false` where it was there.
+    #[inline]
+    pub(crate) fn add(&mut self, id: u32) -> bool {
+        let new = self.ids.add(id);
         if new {
             self.added.push(id);
         }
@@ -123,18 +164,17 @@ impl Marks {
     }
 
     /// Where the set stands, for [`Marks::back_to`].
+    #[inline]
     pub(crate) fn mark(&self) -> usize {
         self.added.len()
     }
 
     /// Take out everything added since the set stood at `mark`.
+    #[inline]
     pub(crate) fn back_to(&mut self, mark: usize) {
-        for id in self.added.drain(mark.min(self.added.len())..) {
-            match self.has.get_mut(id as usize) {
-                Some(has) => *has = false,
-                None => {
-                    self.far.remove(&id);
-                }
+        while self.added.len() > mark {
+            if let Some(id) = self.added.pop() {
+                self.ids.take(id);
             }
         }
     }
@@ -197,7 +237,8 @@ mod tests {
     fn marks_go_back_to_where_they_stood() {
         // Against copies of a standard set, as a walk through nested blocks
         // would take them; some ids past the room.
-        let mut marks = Marks::with_room(40);
+        let mut marks = Marks::default();
+        marks.empty(40);
         let mut scopes = vec![(0, HashSet::new())];
         let mut n = 11u32;
         for _ in 0..4_000 {

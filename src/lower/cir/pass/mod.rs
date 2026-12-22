@@ -95,10 +95,10 @@ fn run_passes_inner(
     let mut warnings: Vec<VerifyError> = found;
     // What a pass is judged against is the module as the pass before it
     // left it, whose trace was taken to judge that one.
-    let mut before = match passes.is_empty() {
-        true => return Ok(warnings),
-        false => Trace::of(m),
-    };
+    if passes.is_empty() {
+        return Ok(warnings);
+    }
+    let (mut before, mut after) = (Trace::of(m), Trace::default());
     for p in passes {
         match &mut remarks {
             Some(sink) => {
@@ -123,7 +123,7 @@ fn run_passes_inner(
             None => p.run(m),
         }
         let mut found = verify(m);
-        let after = Trace::of(m);
+        after.take(m);
         found.extend(verify_transition(&before, &after, m));
         if !errors(&found).is_empty() {
             return Err(PassError {
@@ -132,7 +132,7 @@ fn run_passes_inner(
             });
         }
         warnings = found;
-        before = after;
+        std::mem::swap(&mut before, &mut after);
     }
     Ok(warnings)
 }
