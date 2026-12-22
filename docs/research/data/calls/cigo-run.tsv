@@ -1,0 +1,4 @@
+instruction	source	times_run
+closure	src/vm/mod.rs:3838-3871	662
+cellnew	src/vm/mod.rs:3891-3898	921
+getup or setup on the general path	src/vm/mod.rs:3883-3890	0

@@ -1,0 +1,128 @@
+program	kind	place	in	instructions	values
+richards	(all)			54246685	
+richards	(bytecode instructions run)				760173
+richards	clone	Value::clone, out of line	<value::Value as core::clone::Clone>::clone	3340016	300002
+richards	drop	drop_glue<Value>, out of line	core::ptr::drop_glue::<value::Value>	2516437	250618
+richards	store	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:6079	Machine::run_fast	1200000	169998
+richards	clone	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:6105	Machine::run_fast	519922	39994
+richards	store	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:6139	Machine::run_fast	410139	160041
+richards	store	put_num<[value::Value; 512]> @ src/vm/mod.rs:6457	Machine::run_fast	350054	90028
+richards	move	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:6119	Machine::run_fast	279958	39994
+richards	clone	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:5940	Machine::run_fast	210112	30016
+richards	clone	Machine::get_abs @ src/vm/mod.rs:2947	Machine::get_abs	210081	30011
+richards	store	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:6061	Machine::run_fast	200035	40007
+richards	clone	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:?	Machine::run_fast	120252	30008
+richards	store	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:6060	Machine::run_fast	40007	40007
+richards	clone	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:5941	Machine::run_fast	30163	30008
+richards	clone	?	<alloc::vec::Vec<value::Value>>::resize	520	510
+richards	clone	vm::fast_call::<[value::Value; 512]> @ src/vm/mod.rs:6256	vm::fast_call::<[value::Value; 512]>	221	20
+richards	clone	?	<alloc::vec::Vec<value::Value>>::extend_trusted::<core::iter::adapters::cloned::Cloned<core::slice::iter::Iter<value::Value>>>	75	5
+richards	clone	vm::run_script @ src/vm/mod.rs:1894	vm::run_script	46	5
+richards	clone	stdlib::methods::l_push @ src/stdlib/methods.rs:382	stdlib::methods::l_push	40	5
+richards	store	put_result<[value::Value; 512]> @ src/vm/mod.rs:6326	vm::fast_call::<[value::Value; 512]>	22	6
+richards	store	put_result<[value::Value; 512]> @ src/vm/mod.rs:6325	vm::fast_call::<[value::Value; 512]>	20	4
+richards	store	put_result<[value::Value; 512]> @ src/vm/mod.rs:?	vm::fast_call::<[value::Value; 512]>	12	7
+richards	clone	{closure#1} @ src/stdlib/methods.rs:439	stdlib::methods::l_get	11	1
+richards	clone	<interp::env::Scope>::get @ src/interp/env.rs:378	<interp::env::Scope>::get	9	1
+richards	move	ret_here<vm::Plain, false> @ src/vm/mod.rs:4720	Machine::run_frame_code	7	1
+richards	store	put_result<[value::Value; 512]> @ src/vm/mod.rs:6324	vm::fast_call::<[value::Value; 512]>	3	1
+richards	store	put_result<[value::Value; 512]> @ src/vm/mod.rs:6320	vm::fast_call::<[value::Value; 512]>	3	1
+deltablue	(all)			10103134	
+deltablue	(bytecode instructions run)				169299
+deltablue	clone	Value::clone, out of line	<value::Value as core::clone::Clone>::clone	290000	29000
+deltablue	store	put_num<[value::Value; 512]> @ src/vm/mod.rs:6457	Machine::run_fast	143668	67072
+deltablue	store	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:6079	Machine::run_fast	114000	19000
+deltablue	drop	drop_glue<Value>, out of line	core::ptr::drop_glue::<value::Value>	102837	12645
+deltablue	move	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:6132	Machine::run_fast	70000	10000
+deltablue	store	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:6061	Machine::run_fast	47590	9518
+deltablue	clone	Machine::get_abs @ src/vm/mod.rs:2947	Machine::get_abs	10560	1508
+deltablue	store	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:6060	Machine::run_fast	9518	9518
+deltablue	clone	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:5940	Machine::run_fast	7210	1030
+deltablue	clone	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:?	Machine::run_fast	4240	1007
+deltablue	store	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:6139	Machine::run_fast	2168	1039
+deltablue	clone	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:5941	Machine::run_fast	1093	1007
+deltablue	clone	?	<alloc::vec::Vec<value::Value>>::resize	520	510
+deltablue	clone	?	<alloc::vec::Vec<value::Value>>::extend_trusted::<core::iter::adapters::cloned::Cloned<core::slice::iter::Iter<value::Value>>>	260	20
+deltablue	clone	stdlib::methods::l_push @ src/stdlib/methods.rs:382	stdlib::methods::l_push	160	20
+deltablue	clone	{closure#0}<[value::Value; 512]> @ src/vm/mod.rs:6373	vm::fast_iternext::<[value::Value; 512]>	140	20
+deltablue	store	vm::fast_iternext::<[value::Value; 512]> @ src/vm/mod.rs:6379	vm::fast_iternext::<[value::Value; 512]>	140	20
+deltablue	clone	?	<value::Value as <[_]>::to_vec_in::ConvertVec>::to_vec::<alloc::alloc::Global>	140	20
+deltablue	clone	vm::fast_call::<[value::Value; 512]> @ src/vm/mod.rs:6256	vm::fast_call::<[value::Value; 512]>	78	7
+deltablue	store	put_result<[value::Value; 512]> @ src/vm/mod.rs:6325	vm::fast_call::<[value::Value; 512]>	78	19
+deltablue	clone	vm::run_script @ src/vm/mod.rs:1894	vm::run_script	64	7
+deltablue	store	put_result<[value::Value; 512]> @ src/vm/mod.rs:?	vm::fast_call::<[value::Value; 512]>	22	19
+deltablue	store	vm::fast_iternext::<[value::Value; 512]> @ src/vm/mod.rs:6378	vm::fast_iternext::<[value::Value; 512]>	20	20
+deltablue	clone	{closure#1} @ src/stdlib/methods.rs:439	stdlib::methods::l_get	11	1
+deltablue	clone	<interp::env::Scope>::get @ src/interp/env.rs:378	<interp::env::Scope>::get	9	1
+deltablue	move	ret_here<vm::Plain, false> @ src/vm/mod.rs:4720	Machine::run_frame_code	7	1
+deltablue	store	put_result<[value::Value; 512]> @ src/vm/mod.rs:6324	vm::fast_call::<[value::Value; 512]>	6	1
+deltablue	store	vm::fast_iterprep::<[value::Value; 512]> @ src/vm/mod.rs:6348	vm::fast_iterprep::<[value::Value; 512]>	5	1
+deltablue	store	put_result<[value::Value; 512]> @ src/vm/mod.rs:6326	vm::fast_call::<[value::Value; 512]>	4	1
+deltablue	store	vm::fast_iterprep::<[value::Value; 512]> @ src/vm/mod.rs:6347	vm::fast_iterprep::<[value::Value; 512]>	3	1
+deltablue	store	put_result<[value::Value; 512]> @ src/vm/mod.rs:6320	vm::fast_call::<[value::Value; 512]>	3	1
+fannkuch	(all)			553457163	
+fannkuch	(bytecode instructions run)				11596983
+fannkuch	clone	Value::clone, out of line	<value::Value as core::clone::Clone>::clone	23812250	2381225
+fannkuch	drop	drop_glue<Value>, out of line	core::ptr::drop_glue::<value::Value>	12439133	1181750
+fannkuch	store	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:6079	Machine::run_fast	7926372	1321062
+fannkuch	move	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:6132	Machine::run_fast	7421141	1060163
+fannkuch	store	put_num<[value::Value; 512]> @ src/vm/mod.rs:6457	Machine::run_fast	3781234	1789815
+fannkuch	clone	?	<value::Value as <[_]>::to_vec_in::ConvertVec>::to_vec::<alloc::alloc::Global>	2257920	322560
+fannkuch	clone	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:5940	Machine::run_fast	1826643	260949
+fannkuch	clone	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:?	Machine::run_fast	1205180	180290
+fannkuch	store	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:6139	Machine::run_fast	521977	260957
+fannkuch	store	put_bool<[value::Value; 512]> @ src/vm/mod.rs:6466	Machine::run_fast	322568	80642
+fannkuch	clone	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:5941	Machine::run_fast	261005	180290
+fannkuch	store	put_result<[value::Value; 512]> @ src/vm/mod.rs:6325	vm::fast_call::<[value::Value; 512]>	161336	40333
+fannkuch	store	put_result<[value::Value; 512]> @ src/vm/mod.rs:?	vm::fast_call::<[value::Value; 512]>	40336	40333
+fannkuch	clone	?	<alloc::vec::Vec<value::Value>>::resize	520	510
+fannkuch	clone	?	<alloc::vec::Vec<value::Value>>::extend_trusted::<core::iter::adapters::cloned::Cloned<core::slice::iter::Iter<value::Value>>>	208	16
+fannkuch	clone	stdlib::methods::l_push @ src/stdlib/methods.rs:382	stdlib::methods::l_push	128	16
+fannkuch	clone	vm::fast_call::<[value::Value; 512]> @ src/vm/mod.rs:6256	vm::fast_call::<[value::Value; 512]>	90	8
+fannkuch	clone	vm::run_script @ src/vm/mod.rs:1894	vm::run_script	74	8
+fannkuch	store	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:6061	Machine::run_fast	70	14
+fannkuch	clone	Machine::get_abs @ src/vm/mod.rs:2947	Machine::get_abs	60	8
+fannkuch	store	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:6060	Machine::run_fast	14	14
+fannkuch	move	ret_here<vm::Plain, false> @ src/vm/mod.rs:4720	Machine::run_frame_code	7	1
+fannkuch	store	put_result<[value::Value; 512]> @ src/vm/mod.rs:6326	vm::fast_call::<[value::Value; 512]>	4	1
+fannkuch	store	put_result<[value::Value; 512]> @ src/vm/mod.rs:6324	vm::fast_call::<[value::Value; 512]>	3	1
+maps	(all)			175241012	
+maps	(bytecode instructions run)				800055
+maps	drop	drop_glue<Value>, out of line	core::ptr::drop_glue::<value::Value>	3755645	300561
+maps	clone	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:?	Machine::run_fast	1500050	100007
+maps	clone	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:5940	Machine::run_fast	1050042	150006
+maps	clone	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:5941	Machine::run_fast	850034	100007
+maps	store	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:6139	Machine::run_fast	800017	250010
+maps	store	put_result<[value::Value; 512]> @ src/vm/mod.rs:6324	vm::fast_call::<[value::Value; 512]>	599994	100000
+maps	clone	vm::fast_call::<[value::Value; 512]> @ src/vm/mod.rs:6291	vm::fast_call::<[value::Value; 512]>	550000	50000
+maps	store	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:6061	Machine::run_fast	499990	99998
+maps	store	put_result<[value::Value; 512]> @ src/vm/mod.rs:6322	vm::fast_call::<[value::Value; 512]>	249995	49999
+maps	store	put_num<[value::Value; 512]> @ src/vm/mod.rs:6457	Machine::run_fast	150015	75005
+maps	store	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:6060	Machine::run_fast	99998	99998
+maps	clone	?	<alloc::vec::Vec<value::Value>>::resize	520	510
+maps	clone	Machine::get_abs @ src/vm/mod.rs:2947	Machine::get_abs	49	7
+maps	clone	vm::fast_call::<[value::Value; 512]> @ src/vm/mod.rs:6256	vm::fast_call::<[value::Value; 512]>	23	2
+maps	clone	vm::run_script @ src/vm/mod.rs:1894	vm::run_script	19	2
+maps	move	ret_here<vm::Plain, false> @ src/vm/mod.rs:4720	Machine::run_frame_code	7	1
+maps	store	put_result<[value::Value; 512]> @ src/vm/mod.rs:6326	vm::fast_call::<[value::Value; 512]>	4	2
+trees	(all)			1555277042	
+trees	(bytecode instructions run)				19773376
+trees	drop	drop_glue<Value>, out of line	core::ptr::drop_glue::<value::Value>	47108627	3087727
+trees	clone	Value::clone, out of line	<value::Value as core::clone::Clone>::clone	14762104	1343498
+trees	clone	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:6067	Machine::run_fast	14718440	1338040
+trees	clone	vm::fast_call::<[value::Value; 512]> @ src/vm/mod.rs:6245	vm::fast_call::<[value::Value; 512]>	13467728	1348956
+trees	store	quick_call<vm::Plain> @ src/vm/mod.rs:5260	Machine::run_fast_frames	13155782	5352160
+trees	store	put_num<[value::Value; 512]> @ src/vm/mod.rs:6457	Machine::run_fast	9223586	4030494
+trees	store	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:6079	Machine::run_fast	8730008	1343498
+trees	move	quick_ret<vm::Plain> @ src/vm/mod.rs:5321	Machine::run_fast_frames	5352160	1338040
+trees	store	put<[value::Value; 512]> @ src/vm/mod.rs:6473	Machine::run_fast	2708828	1354414
+trees	store	fast<[value::Value; 512], vm::Word> @ src/vm/mod.rs:6139	Machine::run_fast	2676080	1338040
+trees	store	put_result<[value::Value; 512]> @ src/vm/mod.rs:6325	vm::fast_call::<[value::Value; 512]>	1348956	674478
+trees	store	put_result<[value::Value; 512]> @ src/vm/mod.rs:?	vm::fast_call::<[value::Value; 512]>	674478	674478
+trees	clone	Machine::get_abs @ src/vm/mod.rs:2947	Machine::get_abs	279241	38313
+trees	store	push<vm::Plain> @ src/vm/mod.rs:4569	Machine::call_here	229233	43664
+trees	clone	Machine::get_abs @ src/vm/mod.rs:2943	Machine::get_abs	98262	10918
+trees	move	ret_here<vm::Plain, false> @ src/vm/mod.rs:4720	Machine::run_frame_code	76419	10917
+trees	clone	?	<alloc::vec::Vec<value::Value>>::resize	647	542
+trees	clone	vm::konst @ src/vm/mod.rs:5406	vm::konst	147	17
+trees	clone	vm::run_script @ src/vm/mod.rs:1894	vm::run_script	48	5

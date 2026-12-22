@@ -1,0 +1,8 @@
+stick n = int(args.get(0, "1000"))
+roll xs = []
+for i in 0..n {
+  xs = [xs]
+}
+exhale "built"
+xs = null
+exhale "dropped"

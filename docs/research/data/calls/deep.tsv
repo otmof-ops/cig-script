@@ -1,0 +1,25 @@
+engine	depth	exit	printed
+vm	1000	0	built, dropped
+vm	1000000	0	built, dropped
+vm	2000000	0	built, dropped
+vm	4000000	0	built, dropped
+vm	8000000	-6	built, dropped
+vm	6000000	-6	built, dropped
+vm	5000000	-6	built, dropped
+vm	4500000	-6	built, dropped
+vm	4250000	-6	built, dropped
+vm	4125000	0	built, dropped
+vm	4187500	0	built, dropped
+vm	4218750	-6	built, dropped
+tree	1000	0	built, dropped
+tree	1000000	0	built, dropped
+tree	2000000	0	built, dropped
+tree	4000000	0	built, dropped
+tree	8000000	-6	built
+tree	6000000	-6	built
+tree	5000000	-6	built
+tree	4500000	-6	built
+tree	4250000	-6	built
+tree	4125000	0	built, dropped
+tree	4187500	0	built, dropped
+tree	4218750	-6	built

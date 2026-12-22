@@ -38,7 +38,7 @@ files: what the file is, and cig's verdict on it.
 
    | license | languages | rule |
    |---|---|---|
-   | MIT, BSD, Apache-2.0 | Lua, LuaJIT, QuickJS, Wren, PyPy, Koka, Lean 4, Lobster, Go, Cranelift, V8, Node | ideas freely; if code is ever adapted rather than reimplemented, its notice goes in `THIRD-PARTY.md` beside it |
+   | MIT, BSD, Apache-2.0, UPL-1.0 | Lua, LuaJIT, QuickJS, Wren, PyPy, Koka, Lean 4, Lobster, Go, Cranelift, V8, Node, Roc (UPL-1.0) | ideas freely; if code is ever adapted rather than reimplemented, its notice goes in `THIRD-PARTY.md` beside it |
    | PSF | CPython | the same as above |
    | Ruby's license (BSD-2 option) | Ruby | the same as above |
    | **GPL** | OpenJDK, anything else under it | **ideas only, never code**: GPL code in cig would force cig out under the GPL, and cig is FSL |
@@ -58,3 +58,7 @@ to the source and the comparator it was measured against.
 | [lua.md](lua.md) | Lua 5.4 (and LuaJIT 2.1 for contrast) | #235 |
 | [luajit.md](luajit.md) | LuaJIT 2.1: the interpreter, the trace compiler, and every file of its `src/` | #243, Part 1 |
 | [released-runtimes.md](released-runtimes.md) | cig itself: its release on musl against a build of `main` and against glibc | #339, R8 |
+| [calls.md](calls.md) | a call and its return: cig against Lua 5.4, CPython 3.15, QuickJS-ng, Wren and LuaJIT 2.1 | #339, R1 |
+| [closures.md](closures.md) | captured variables and closures: cig against Lua 5.4, Wren, QuickJS-ng, CPython 3.15, Koka and Lean 4 | #339, R2 |
+| [values.md](values.md) | the value's size and the string in it: cig against QuickJS-ng, Wren, Lua 5.4, CPython 3.15, Lean 4 and Roc | #339, R5 |
+| [allocation.md](allocation.md) | a list made, read and freed, and the drop of a deep value: cig against CPython 3.15, QuickJS-ng, Lean 4 and Koka | #339, R6 |

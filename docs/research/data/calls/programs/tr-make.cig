@@ -1,0 +1,9 @@
+stick d = int(args.get(0, "10"))
+pull make(d) {
+  if d == 0 {
+    snuff [null, null]
+  }
+  snuff [make(d - 1), make(d - 1)]
+}
+stick t = make(d)
+exhale 1
