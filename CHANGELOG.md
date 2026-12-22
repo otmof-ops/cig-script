@@ -240,6 +240,17 @@ the release does not publish without one (`tests/release_corpus.rs`,
   of a node. The pages are `docs/research/calls.md`, `closures.md`,
   `values.md` and `allocation.md`; their rows, the small programs and
   the script that makes every figure are in `docs/research/data/calls/`.
+
+- **Research: start-up, the one-off rule and the kept profile** (#339, R7:
+  `docs/research/kept-profile.md`, with its rows). What cig may ask of an
+  ordinary run so that it can later compile a script by itself, counted on a
+  prototype: 76 of 79 everyday scripts would never take a sample, and for them
+  the whole of it is 33 to 77 instructions; a benchmark program writes what it
+  learned once; cigo's commands stop writing at the eleventh run of 200. It
+  finds that the kept profile has to be named by the module's hash and read
+  when a function turns warm, where decision 0004 says the module cache's key
+  and the first sample.
+
 - **Why the released runtime was slower than `main`, and what fixes it**
   (#339, its first phase). The issue found the cig that `cigcompile`
   fetches to be the slowest way to run a script, and asked why musl runs
