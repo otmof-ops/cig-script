@@ -329,10 +329,12 @@ impl EngineArg {
     }
 }
 
-/// What the `auto_lower` config decides: `on` spawns a `__lower` child
-/// after the run; `off` does not (the tree-walker runs this script every
-/// time, until something else keeps a module); `wait` runs `cig __lower`
-/// as a child and waits for it, so a test is deterministic.
+/// What the `auto_lower` config decides: under `on` a script of up to
+/// [`LOWERED_AT_ONCE`] is lowered by its own first run and a longer one by
+/// a `__lower` child its second run spawns; under `off` neither (the
+/// tree-walker runs this script every time, until something else keeps a
+/// module); `wait` is `on` with the child waited for, so a test is
+/// deterministic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AutoLower {
     On,
@@ -349,6 +351,17 @@ impl AutoLower {
         }
     }
 }
+
+/// The longest script, in bytes, that `auto` lowers in its own first run.
+///
+/// Lowering costs by the byte, and a first run cannot know whether it is
+/// worth it: a script that computes runs in a fraction of the
+/// tree-walker's time on the VM, and one that does not has paid for
+/// nothing. Up to here the most it can pay is about half a millisecond,
+/// once for each text it has had (docs/ENGINES-FIRST-RUNS-2026-12-23.md);
+/// a longer script starts on the tree-walker, and its module is made
+/// between runs.
+const LOWERED_AT_ONCE: usize = 4 << 10;
 
 /// The engine this run asks for: the flag, else `CIG_ENGINE`, else the
 /// config's `engine`. The variable is read before the config, so one run
@@ -371,9 +384,10 @@ fn engine_asked(flag: Option<EngineArg>, config: &Config) -> Result<EngineArg, D
 }
 
 /// A pure function of (engine the run asks for, whether a module is
-/// cached, whether a refusal is cached, whether the script has been
-/// seen before): what the run actually does, so every cell of
-/// `--engine`'s table can be unit-tested without starting cig at all.
+/// cached, whether a refusal is cached, whether the script is a short
+/// one, whether it has been seen before): what the run actually does, so
+/// every cell of `--engine`'s table can be unit-tested without starting
+/// cig at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChoiceOutcome {
     /// Run this script on the VM, module from the cache.
@@ -399,14 +413,17 @@ pub enum ChoiceOutcome {
 /// not checked runs as written, which only the tree-walker does, and the
 /// cache has nothing to add here.
 ///
-/// Under `auto` with nothing kept for the script, the mark decides
-/// which run starts the lowering: a first sighting only writes the
-/// mark; the second sighting (the mark is there) starts the child.
+/// Under `auto` with nothing kept for the script, a `short` one
+/// ([`LOWERED_AT_ONCE`]) is lowered by the run itself. For a longer one the
+/// mark decides which run starts the lowering: a first sighting only
+/// writes the mark; the second sighting (the mark is there) starts the
+/// child.
 pub(crate) fn choose(
     engine: EngineArg,
     no_check: bool,
     module_cached: bool,
     refusal_cached: bool,
+    short: bool,
     seen: bool,
     auto: AutoLower,
 ) -> ChoiceOutcome {
@@ -421,6 +438,7 @@ pub(crate) fn choose(
         EngineArg::Auto if refusal_cached => ChoiceOutcome::TreeWalker,
         EngineArg::Auto => match (auto, seen) {
             (AutoLower::Off, _) => ChoiceOutcome::TreeWalker,
+            _ if short => ChoiceOutcome::VmLoweringNow,
             (AutoLower::On, false) | (AutoLower::Wait, false) => {
                 ChoiceOutcome::TreeWalkerThenMarkSeen
             }
@@ -1417,14 +1435,16 @@ fn run_source_inner(
     // The mark lives beside the modules under the same key; the first
     // run of a script writes it, the second run reads it, and `__lower`
     // clears it when it keeps a module or a refusal. Read it only where
-    // `choose` uses it: `auto`, no module, no refusal, and
-    // `auto_lower` not `off`. Every other cell is settled without the
-    // mark.
+    // `choose` uses it: `auto`, no module, no refusal, a script that is
+    // not short, and `auto_lower` not `off`. Every other cell is settled
+    // without the mark.
     let module_cached_initially = kept.is_some() || safe_to_use_cached.is_some();
+    let short = source.is_some_and(|text| text.len() <= LOWERED_AT_ONCE);
     let want_seen = !args.no_check
         && engine_choice == EngineArg::Auto
         && !module_cached_initially
         && cached_refusal.is_none()
+        && !short
         && !matches!(auto_lower, AutoLower::Off);
     let seen = want_seen && key.as_ref().is_some_and(modcache::is_seen);
     // What auto picks on this run, and what to do afterwards. `choose` is
@@ -1436,6 +1456,7 @@ fn run_source_inner(
         args.no_check,
         module_cached_initially,
         cached_refusal.is_some(),
+        short,
         seen,
         auto_lower,
     );
@@ -1495,7 +1516,15 @@ fn run_source_inner(
     // its answer (lower now under `vm`, or the `on`/`wait` child under
     // `auto`, or the tree-walker under `off`).
     let plan = if open_failed_on_cached && module.is_none() {
-        choose(engine_choice, args.no_check, false, false, true, auto_lower)
+        choose(
+            engine_choice,
+            args.no_check,
+            false,
+            false,
+            short,
+            true,
+            auto_lower,
+        )
     } else {
         initial_plan
     };
@@ -1603,10 +1632,14 @@ fn run_source_inner(
             // `compile-verify`, `compile-load`); `compile-keep` here
             // times the store.
             let timings = if t.active() { Some(t) } else { None };
+            // A stream leaves nothing behind under `auto`: what it gave is
+            // as a rule given once.
+            let leaves = !once || engine_choice == EngineArg::Vm;
+            let keeps = key.as_ref().filter(|_| leaves);
             match crate::lower::module_loaded_timed(program, "", timings) {
                 Ok((bytes, m)) => {
                     lowered_hash = cig_bytecode::module_hash(&bytes);
-                    if let Some(key) = &key {
+                    if let Some(key) = keeps {
                         // A module that cannot be kept is lowered again
                         // next time; the run goes on either way. A
                         // mark an earlier `auto` run left under this
@@ -1626,7 +1659,7 @@ fn run_source_inner(
                 }
                 Err(crate::lower::Failure::Refused(what)) => {
                     let reason = format!("the lowering does not take it yet: {what}");
-                    if let Some(key) = &key {
+                    if let Some(key) = keeps {
                         if modcache::store_refusal(key, &reason).is_ok() {
                             modcache::clear_seen(key);
                         }
@@ -1635,7 +1668,7 @@ fn run_source_inner(
                 }
                 Err(crate::lower::Failure::Internal(e)) => {
                     let reason = format!("the lowering failed on it: {e}");
-                    if let Some(key) = &key {
+                    if let Some(key) = keeps {
                         if modcache::store_refusal(key, &reason).is_ok() {
                             modcache::clear_seen(key);
                         }
@@ -3033,9 +3066,11 @@ mod engine_tests {
         for engine in [EngineArg::Tree, EngineArg::Vm, EngineArg::Auto] {
             for (cache_mod, cache_ref) in [(false, false), (true, false), (false, true)] {
                 for auto in [AutoLower::On, AutoLower::Off, AutoLower::Wait] {
-                    for seen in [false, true] {
+                    for (short, seen) in
+                        [(false, false), (false, true), (true, false), (true, true)]
+                    {
                         assert_eq!(
-                            choose(engine, true, cache_mod, cache_ref, seen, auto),
+                            choose(engine, true, cache_mod, cache_ref, short, seen, auto),
                             ChoiceOutcome::TreeWalker,
                             "no_check for {engine:?} / mod={cache_mod} ref={cache_ref} seen={seen} auto={auto:?}"
                         );
@@ -3048,7 +3083,15 @@ mod engine_tests {
             for auto in [AutoLower::On, AutoLower::Off, AutoLower::Wait] {
                 for seen in [false, true] {
                     assert_eq!(
-                        choose(EngineArg::Tree, false, cache_mod, cache_ref, seen, auto),
+                        choose(
+                            EngineArg::Tree,
+                            false,
+                            cache_mod,
+                            cache_ref,
+                            seen,
+                            seen,
+                            auto
+                        ),
                         ChoiceOutcome::TreeWalker
                     );
                 }
@@ -3058,18 +3101,18 @@ mod engine_tests {
         for seen in [false, true] {
             for auto in [AutoLower::On, AutoLower::Off, AutoLower::Wait] {
                 assert_eq!(
-                    choose(EngineArg::Vm, false, false, false, seen, auto),
+                    choose(EngineArg::Vm, false, false, false, seen, seen, auto),
                     ChoiceOutcome::VmLoweringNow
                 );
                 assert_eq!(
-                    choose(EngineArg::Vm, false, true, false, seen, auto),
+                    choose(EngineArg::Vm, false, true, false, seen, seen, auto),
                     ChoiceOutcome::VmCached
                 );
                 // A refusal cached: `vm` still lowers now (and finds
                 // the same refusal, which falls back to the
                 // tree-walker in the run path).
                 assert_eq!(
-                    choose(EngineArg::Vm, false, false, true, seen, auto),
+                    choose(EngineArg::Vm, false, false, true, seen, seen, auto),
                     ChoiceOutcome::VmLoweringNow
                 );
             }
@@ -3078,26 +3121,66 @@ mod engine_tests {
         // or a refusal reads the same whether the mark is there.
         for seen in [false, true] {
             assert_eq!(
-                choose(EngineArg::Auto, false, true, false, seen, AutoLower::On),
+                choose(
+                    EngineArg::Auto,
+                    false,
+                    true,
+                    false,
+                    seen,
+                    seen,
+                    AutoLower::On
+                ),
                 ChoiceOutcome::VmCached
             );
             assert_eq!(
-                choose(EngineArg::Auto, false, false, true, seen, AutoLower::On),
+                choose(
+                    EngineArg::Auto,
+                    false,
+                    false,
+                    true,
+                    seen,
+                    seen,
+                    AutoLower::On
+                ),
                 ChoiceOutcome::TreeWalker
             );
         }
         // First sighting: the tree-walker and the mark (on, wait).
         // `off` leaves nothing, not even the mark.
         assert_eq!(
-            choose(EngineArg::Auto, false, false, false, false, AutoLower::On),
+            choose(
+                EngineArg::Auto,
+                false,
+                false,
+                false,
+                false,
+                false,
+                AutoLower::On
+            ),
             ChoiceOutcome::TreeWalkerThenMarkSeen
         );
         assert_eq!(
-            choose(EngineArg::Auto, false, false, false, false, AutoLower::Wait),
+            choose(
+                EngineArg::Auto,
+                false,
+                false,
+                false,
+                false,
+                false,
+                AutoLower::Wait
+            ),
             ChoiceOutcome::TreeWalkerThenMarkSeen
         );
         assert_eq!(
-            choose(EngineArg::Auto, false, false, false, false, AutoLower::Off),
+            choose(
+                EngineArg::Auto,
+                false,
+                false,
+                false,
+                false,
+                false,
+                AutoLower::Off
+            ),
             ChoiceOutcome::TreeWalker
         );
         // Second sighting: the mark is there; the child is started
@@ -3107,15 +3190,39 @@ mod engine_tests {
         // by definition, and `run_source_inner` re-calls `choose`
         // with `seen = true` to get the heal plan.
         assert_eq!(
-            choose(EngineArg::Auto, false, false, false, true, AutoLower::On),
+            choose(
+                EngineArg::Auto,
+                false,
+                false,
+                false,
+                false,
+                true,
+                AutoLower::On
+            ),
             ChoiceOutcome::TreeWalkerThenLower
         );
         assert_eq!(
-            choose(EngineArg::Auto, false, false, false, true, AutoLower::Wait),
+            choose(
+                EngineArg::Auto,
+                false,
+                false,
+                false,
+                false,
+                true,
+                AutoLower::Wait
+            ),
             ChoiceOutcome::TreeWalkerThenLowerWait
         );
         assert_eq!(
-            choose(EngineArg::Auto, false, false, false, true, AutoLower::Off),
+            choose(
+                EngineArg::Auto,
+                false,
+                false,
+                false,
+                false,
+                true,
+                AutoLower::Off
+            ),
             ChoiceOutcome::TreeWalker
         );
         // Heal path for `--engine vm`: a kept module that would not
@@ -3123,9 +3230,39 @@ mod engine_tests {
         // `seen = true` and no module gives `VmLoweringNow`, which is
         // what the heal path reads.
         assert_eq!(
-            choose(EngineArg::Vm, false, false, false, true, AutoLower::On),
+            choose(
+                EngineArg::Vm,
+                false,
+                false,
+                false,
+                false,
+                true,
+                AutoLower::On
+            ),
             ChoiceOutcome::VmLoweringNow
         );
+        // A short script is lowered in its own run, whether it was seen
+        // before or not, unless `auto_lower` is off.
+        for seen in [false, true] {
+            for auto in [AutoLower::On, AutoLower::Wait] {
+                assert_eq!(
+                    choose(EngineArg::Auto, false, false, false, true, seen, auto),
+                    ChoiceOutcome::VmLoweringNow
+                );
+            }
+            assert_eq!(
+                choose(
+                    EngineArg::Auto,
+                    false,
+                    false,
+                    false,
+                    true,
+                    seen,
+                    AutoLower::Off
+                ),
+                ChoiceOutcome::TreeWalker
+            );
+        }
     }
 
     /// `lowered_warned` returns true for an in-script pin that warns

@@ -585,17 +585,17 @@ fn a_variable_that_names_no_engine_is_refused_before_anything_runs() {
     assert!(tin.engines().is_empty(), "and nothing was recorded");
 }
 
-/// #259: `--engine auto` runs the script on the tree-walker on its first
+/// #259: `--engine auto` runs a long script on the tree-walker on its first
 /// run and leaves the lowering to a `__lower` subprocess that keeps the
 /// module for the run after; the third run uses the VM. With
 /// `CIG_AUTO_LOWER=wait` the second run's child is waited for, so this
 /// test sleeps on nothing and leaves no process behind.
 #[test]
-fn auto_runs_on_the_tree_walker_twice_before_the_vm() {
+fn auto_runs_a_long_script_on_the_tree_walker_twice_before_the_vm() {
     let script = root().join("bench/compute/hello.cig");
     let tin = Tin::new();
     let cwd = tempfile::tempdir().expect("tempdir");
-    fs::copy(&script, cwd.path().join("hello.cig")).expect("copy");
+    copy_long(&script, &cwd.path().join("hello.cig"));
     let base = |cmd: &mut Command| {
         cmd.current_dir(cwd.path())
             .env("HOME", cwd.path())
@@ -651,6 +651,68 @@ fn auto_runs_on_the_tree_walker_twice_before_the_vm() {
     assert_eq!(engines.len(), 3);
     assert_eq!(engines[2]["engine"], "vm");
     assert_eq!(engines[2]["module"], "cached");
+}
+
+/// The most bytes a script has that `auto` lowers in its own first run.
+const AT_ONCE: usize = 4096;
+
+/// `text` with a comment after it that makes the script `bytes` long, or
+/// a byte longer than what `auto` lowers in its own first run.
+fn padded(text: &str, bytes: usize) -> String {
+    let text = format!("{}\n# ", text.trim_end());
+    let rest = bytes.checked_sub(text.len() + 1).expect("a shorter text");
+    format!("{text}{}\n", "x".repeat(rest))
+}
+
+fn long(text: &str) -> String {
+    padded(text, AT_ONCE + 1)
+}
+
+/// The repository's `script` as a long one, written to `to`.
+fn copy_long(script: &Path, to: &Path) {
+    let text = fs::read_to_string(script).expect("the script");
+    fs::write(to, long(&text)).expect("write");
+}
+
+/// `auto` lowers a short script in its own first run, keeps the module and
+/// runs it on the VM; the second run finds it kept. No mark is left, and no
+/// process. A byte over the line the script is a long one.
+#[test]
+fn auto_lowers_a_short_script_in_its_first_run() {
+    let text = "exhale \"hi\"\n";
+    for (script, short) in [
+        (text.to_string(), true),
+        (padded(text, AT_ONCE), true),
+        (padded(text, AT_ONCE + 1), false),
+    ] {
+        let tin = Tin::new();
+        let cwd = tempfile::tempdir().expect("tempdir");
+        fs::write(cwd.path().join("s.cig"), &script).expect("write");
+        let base = with_env(&cwd, &tin, "wait");
+        for _ in 0..2 {
+            let mut c = Command::new(env!("CARGO_BIN_EXE_cig"));
+            base(&mut c);
+            let out = c.args(["run", "s.cig"]).output().expect("run");
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "hi\n");
+        }
+        let engines = tin.engines();
+        let ran: Vec<_> = engines
+            .iter()
+            .map(|e| (&e["engine"], &e["module"]))
+            .collect();
+        let (vm, tree) = (serde_json::json!("vm"), serde_json::json!("tree"));
+        let (lowered, cached) = (serde_json::json!("lowered"), serde_json::json!("cached"));
+        let null = serde_json::Value::Null;
+        let want = match short {
+            true => [(&vm, &lowered), (&vm, &cached)],
+            false => [(&tree, &null), (&tree, &null)],
+        };
+        assert_eq!(ran, want, "{} bytes", script.len());
+        assert!(engines.iter().all(|e| e["asked"].is_null()), "{engines:?}");
+        let left = count_modules_and_marks(&tin.home().join("tin").join("modules"));
+        assert_eq!(left, (1, 0), "{} bytes: a module and no mark", script.len());
+    }
 }
 
 /// Count the modules and the first-sighting marks under the tin's
@@ -736,15 +798,15 @@ fn auto_remembers_a_refusal_and_does_not_retry_it() {
 }
 
 /// The default path: `cig run` with no `--engine`, no `CIG_ENGINE` and
-/// no config picks `auto`. Three runs: tree, tree + child keeps the
-/// module, vm. This proves the default is `auto`, which no other test
-/// does (every other new test sets the engine).
+/// no config picks `auto`. A long script's three runs: tree, tree + child
+/// keeps the module, vm. This proves the default is `auto`, which no other
+/// test does for a long script (every other one sets the engine).
 #[test]
 fn the_default_engine_is_auto() {
     let script = root().join("bench/compute/hello.cig");
     let tin = Tin::new();
     let cwd = tempfile::tempdir().expect("tempdir");
-    fs::copy(&script, cwd.path().join("hello.cig")).expect("copy");
+    copy_long(&script, &cwd.path().join("hello.cig"));
     let base = |cmd: &mut Command| {
         cmd.current_dir(cwd.path())
             .env("HOME", cwd.path())
@@ -851,28 +913,31 @@ fn no_check_runs_on_the_tree_walker_even_with_a_kept_module() {
 }
 
 /// Three runs under `auto` print, record and leave behind the same
-/// thing as the tree-walker: a first sighting (tree + mark), a second
-/// sighting (tree + the `wait` child keeps the module) and a third
-/// (VM). This reuses the comparison the main
+/// thing as the tree-walker. A long script: a first sighting (tree +
+/// mark), a second sighting (tree + the `wait` child keeps the module) and
+/// a third (VM). A short one: the VM from the first. This reuses the
+/// comparison the main
 /// `a_run_on_the_vm_matches_the_tree_walker_cold_and_warm` test does,
 /// against the `auto` engine.
 #[test]
 fn auto_matches_the_tree_walker_through_three_runs() {
-    let script = root().join("bench/compute/hello.cig");
-    let name = "bench/compute/hello.cig".to_string();
-    let tree = run(&script, "0", "tree", false, &Tin::new());
-    let tin = Tin::new();
-    let first = run_auto(&script, "0", false, &tin);
-    let second = run_auto(&script, "0", false, &tin);
-    let third = run_auto(&script, "0", false, &tin);
-    assert_eq!(tree, first, "first: {}", first_difference(&tree, &first));
-    assert_eq!(tree, second, "second: {}", first_difference(&tree, &second));
-    assert_eq!(tree, third, "third: {}", first_difference(&tree, &third));
-    let engines = tin.engines();
-    assert_eq!(engines[0]["engine"], "tree", "{name}: first = tree");
-    assert_eq!(engines[1]["engine"], "tree", "{name}: second = still tree");
-    assert_eq!(engines[2]["engine"], "vm", "{name}: third = vm");
-    assert_eq!(engines[2]["module"], "cached");
+    let hello = root().join("bench/compute/hello.cig");
+    let folder = tempfile::tempdir().expect("tempdir");
+    let longer = folder.path().join("hello.cig");
+    copy_long(&hello, &longer);
+    for (script, engines) in [
+        (&hello, ["vm", "vm", "vm"]),
+        (&longer, ["tree", "tree", "vm"]),
+    ] {
+        let tree = run(script, "0", "tree", false, &Tin::new());
+        let tin = Tin::new();
+        for (n, engine) in engines.iter().enumerate() {
+            let auto = run_auto(script, "0", false, &tin);
+            assert_eq!(tree, auto, "run {n}: {}", first_difference(&tree, &auto));
+            assert_eq!(tin.engines()[n]["engine"], *engine, "run {n}");
+        }
+        assert_eq!(tin.engines()[2]["module"], "cached");
+    }
 }
 
 /// Two `__lower` of one script spawned together keep one module and
@@ -1097,7 +1162,7 @@ fn a_symlinked_script_is_lowered_for_the_next_run() {
     let real = tempfile::tempdir().expect("real");
     let link = tempfile::tempdir().expect("link");
     let script = real.path().join("hello.cig");
-    std::fs::write(&script, "exhale \"hi\"\n").expect("write");
+    std::fs::write(&script, long("exhale \"hi\"\n")).expect("write");
     let via = link.path().join("via.cig");
     std::os::unix::fs::symlink(&script, &via).expect("symlink");
     let tin = Tin::new();
@@ -1310,11 +1375,11 @@ fn other_engines_leave_no_mark_and_vm_clears_a_mark_auto_left() {
         let (_, marks) = count_modules_and_marks(&modules_of(&tin));
         assert_eq!(marks, 0, "--no-check left a mark");
     }
-    // After a first `auto` run (a mark is written), `--engine vm`
+    // After a long script's first `auto` run (a mark is written), `--engine vm`
     // keeps a module and clears the mark.
     let tin = Tin::new();
     let cwd = tempfile::tempdir().unwrap();
-    fs::copy(&script, cwd.path().join("hello.cig")).unwrap();
+    copy_long(&script, &cwd.path().join("hello.cig"));
     let base = with_env(&cwd, &tin, "wait");
     let mut a = Command::new(env!("CARGO_BIN_EXE_cig"));
     base(&mut a);
@@ -1375,7 +1440,7 @@ fn an_edited_script_is_seen_for_the_first_time_again() {
     let tin = Tin::new();
     let cwd = tempfile::tempdir().unwrap();
     let script = cwd.path().join("s.cig");
-    fs::write(&script, "exhale \"hi\"\n").unwrap();
+    fs::write(&script, long("exhale \"hi\"\n")).unwrap();
     let base = with_env(&cwd, &tin, "wait");
     let mut a = Command::new(env!("CARGO_BIN_EXE_cig"));
     base(&mut a);
@@ -1388,7 +1453,7 @@ fn an_edited_script_is_seen_for_the_first_time_again() {
     let modules = tin.home().join("tin").join("modules");
     let (mods, marks) = count_modules_and_marks(&modules);
     assert_eq!((mods, marks), (0, 1), "first run: a mark, no module");
-    fs::write(&script, "exhale \"hi2\"\n").unwrap();
+    fs::write(&script, long("exhale \"hi2\"\n")).unwrap();
     let mut b = Command::new(env!("CARGO_BIN_EXE_cig"));
     base(&mut b);
     assert!(b
@@ -1465,9 +1530,17 @@ fn a_run_whose_mark_cannot_be_made_still_runs_cleanly() {
 #[test]
 fn a_damaged_kept_module_under_auto_heals_at_once() {
     let script = root().join("bench/compute/hello.cig");
+    // A long script's module is made again by the child, a short one's by
+    // the run itself.
+    heals(|to| copy_long(&script, to), ["tree", "vm"]);
+    let short = |to: &Path| fs::copy(&script, to).map(|_| ()).unwrap();
+    heals(short, ["vm", "vm"]);
+}
+
+fn heals(write: impl Fn(&Path), then: [&str; 2]) {
     let tin = Tin::new();
     let cwd = tempfile::tempdir().unwrap();
-    fs::copy(&script, cwd.path().join("hello.cig")).unwrap();
+    write(&cwd.path().join("hello.cig"));
     let base = with_env(&cwd, &tin, "wait");
     // Warm under `--engine vm` to keep a module (no mark).
     let mut w = Command::new(env!("CARGO_BIN_EXE_cig"));
@@ -1517,20 +1590,21 @@ fn a_damaged_kept_module_under_auto_heals_at_once() {
         .success());
     let engines = tin.engines();
     assert_eq!(engines.len(), 3);
-    assert_eq!(engines[1]["engine"], "tree", "heal ran on tree");
-    assert_eq!(engines[2]["engine"], "vm", "then on the vm");
+    assert_eq!(engines[1]["engine"], then[0], "the run that heals");
+    assert_eq!(engines[2]["engine"], then[1], "the run after it");
     assert_eq!(engines[2]["module"], "cached");
 }
 
-/// A script given as `/dev/stdin` under `auto` runs on the tree-walker
-/// each time, leaves no mark, and keeps no module.
+/// A script given as `/dev/stdin` under `auto` leaves no mark and keeps no
+/// module, however often it comes: a short one is lowered by each run for
+/// itself, a long one runs on the tree-walker each time.
 #[cfg(unix)]
 #[test]
 fn a_dev_stdin_script_leaves_no_mark_and_no_module() {
     let tin = Tin::new();
     let cwd = tempfile::tempdir().unwrap();
     let base = with_env(&cwd, &tin, "wait");
-    for _ in 0..2 {
+    for script in ["exhale \"hi\"\n".to_string(), long("exhale \"hi\"\n")] {
         let mut c = Command::new(env!("CARGO_BIN_EXE_cig"));
         base(&mut c);
         // Feed the script on stdin.
@@ -1544,7 +1618,7 @@ fn a_dev_stdin_script_leaves_no_mark_and_no_module() {
         {
             use std::io::Write;
             let mut stdin = child.stdin.take().expect("stdin");
-            stdin.write_all(b"exhale \"hi\"\n").unwrap();
+            stdin.write_all(script.as_bytes()).unwrap();
         }
         let out = child.wait_with_output().expect("wait");
         assert!(out.status.success(), "{out:?}");
@@ -1554,6 +1628,7 @@ fn a_dev_stdin_script_leaves_no_mark_and_no_module() {
     assert_eq!((mods, marks), (0, 0), "no mark, no module for /dev/stdin");
     let engines = tin.engines();
     assert_eq!(engines.len(), 2);
-    assert_eq!(engines[0]["engine"], "tree");
+    assert_eq!(engines[0]["engine"], "vm");
+    assert_eq!(engines[0]["module"], "lowered");
     assert_eq!(engines[1]["engine"], "tree");
 }

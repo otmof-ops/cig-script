@@ -34,7 +34,7 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     (
         "engine",
         "auto",
-        "which engine `cig run` uses: auto (the tree-walker when nothing is kept for the script, with a `__lower` subprocess left behind to lower it for the next run; the VM from then on), vm (lowered now and kept, then on the VM; a script the lowering does not take runs on the tree-walker and its record says so), or tree (the tree-walker, always); `--engine` and CIG_ENGINE choose for one run",
+        "which engine `cig run` uses: auto (the VM; a script of up to 4 KiB is lowered by its own first run, and a longer one runs on the tree-walker until the `__lower` subprocess its second run leaves behind has lowered it), vm (lowered now and kept, then on the VM; a script the lowering does not take runs on the tree-walker and its record says so), or tree (the tree-walker, always); `--engine` and CIG_ENGINE choose for one run",
     ),
     (
         "profile",
@@ -44,7 +44,7 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     (
         "auto_lower",
         "on",
-        "under `--engine auto`, how the module is made for the next run: on (a `cig __lower` child after the run, never waited for), wait (run `cig __lower` as a child, waited for and reaped, so a test is deterministic), off (no child is started; auto stays the tree-walker until something else keeps a module)",
+        "under `--engine auto`, whether a script's module is made: on (a script of up to 4 KiB by its own first run; a longer one by a `cig __lower` child that its second run starts and does not wait for), wait (the same, with that child waited for and reaped, so a test is deterministic), off (nothing is lowered and no child is started; auto stays the tree-walker until something else keeps a module)",
     ),
     (
         "issues_repo",
