@@ -1146,9 +1146,9 @@ fn give_way() {
         // two and a pointer to a priority, which is zero for the idle
         // class and lives through the call. Each says so or fails.
         unsafe {
-            // `PRIO_PROCESS` is 0 on Linux, whatever type a C library
-            // gives it.
-            let which = libc::c_long::from(libc::PRIO_PROCESS);
+            // A word of a system call, whatever type a C library gives
+            // the constant (and a `long` is 32 bits on 32-bit ARM).
+            let which = libc::PRIO_PROCESS as libc::c_long;
             let (this, lowest): (libc::c_long, libc::c_long) = (0, 19);
             let _ = libc::syscall(libc::SYS_setpriority, which, this, lowest);
             let idle: libc::c_int = 0;
@@ -1200,8 +1200,8 @@ pub(crate) fn limit_cpu(child: u32, seconds: u64) {
         // structure it is handed, which live on this stack through the
         // call, for a process this one started and has not reaped.
         unsafe {
-            let who = libc::c_long::from(child);
-            let which = libc::c_long::from(libc::RLIMIT_CPU);
+            let who = child as libc::c_long;
+            let which = libc::RLIMIT_CPU as libc::c_long;
             let mut has = [u64::MAX; 2];
             let none = std::ptr::null::<[u64; 2]>();
             let _ = libc::syscall(libc::SYS_prlimit64, who, which, none, has.as_mut_ptr());
