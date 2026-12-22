@@ -142,3 +142,116 @@ fn the_wall_names_only_tests_that_exist() {
         );
     }
 }
+
+/// The headings a released section may use, as the CHANGELOG's
+/// introduction lists them: its lines that start "- `### ".
+fn listed_headings(changelog: &str) -> Vec<&str> {
+    changelog
+        .lines()
+        .take_while(|l| !l.starts_with("## "))
+        .filter_map(|l| l.strip_prefix("- `### "))
+        .filter_map(|l| l.split_once('`').map(|(heading, _)| heading))
+        .collect()
+}
+
+/// What the released sections of `changelog` from 1.26.0 on hold that the
+/// list does not allow: a heading that is not one of it, and an entry
+/// above a section's first heading, which is an entry under none.
+fn outside_the_headings(changelog: &str) -> Vec<String> {
+    let listed = listed_headings(changelog);
+    let mut out = Vec::new();
+    // The section a line is in, when it is one this rule holds, and
+    // whether a heading of the list has been seen in it.
+    let mut held: Option<&str> = None;
+    let mut under = false;
+    for line in changelog.lines() {
+        if let Some(title) = line.strip_prefix("## ") {
+            let version = title.split_whitespace().next().unwrap_or_default();
+            let mut parts = version.split('.').map(|n| n.parse::<u64>().ok());
+            let from_1_26 = match (parts.next(), parts.next(), parts.next()) {
+                (Some(Some(major)), Some(Some(minor)), Some(Some(_))) => (major, minor) >= (1, 26),
+                _ => false,
+            };
+            held = from_1_26.then_some(version);
+            under = false;
+        } else if let (Some(version), Some(heading)) = (held, line.strip_prefix("### ")) {
+            under = listed.contains(&heading);
+            if !under {
+                out.push(format!(
+                    "{version}: `### {heading}` is not a heading of the list"
+                ));
+            }
+        } else if let (Some(version), false, true) = (held, under, line.starts_with("- ")) {
+            let entry: String = line.chars().take(60).collect();
+            out.push(format!(
+                "{version}: an entry under no heading of the list: {entry}"
+            ));
+        }
+    }
+    out
+}
+
+/// A released section from 1.26.0 on sorts its entries under the headings
+/// the CHANGELOG's introduction lists, the three a user of scripts reads
+/// among them (docs/COMPATIBILITY.md), and uses no other. "Unreleased" and
+/// the sections before 1.26.0 are as they were written.
+#[test]
+fn a_released_section_uses_only_the_headings_the_changelog_lists() {
+    let changelog = read("CHANGELOG.md");
+    let listed = listed_headings(&changelog);
+    for heading in [
+        "Fixes that change what a script did",
+        "Now refused",
+        "Deprecated",
+    ] {
+        assert!(
+            listed.contains(&heading),
+            "the CHANGELOG's introduction does not list `### {heading}`: {listed:?}"
+        );
+    }
+    let compat = read("docs/COMPATIBILITY.md");
+    for heading in &listed {
+        assert!(
+            compat.contains(&format!("\"{heading}\"")),
+            "docs/COMPATIBILITY.md does not name the heading \"{heading}\""
+        );
+    }
+    let outside = outside_the_headings(&changelog);
+    assert!(
+        outside.is_empty(),
+        "CHANGELOG.md, in a released section from 1.26.0 on:\n{}",
+        outside.join("\n")
+    );
+
+    // The rule itself, on a changelog that breaks it in each way.
+    let intro = "# Changelog\n\n- `### Added`: new things.\n- `### Now refused`: refusals.\n\n";
+    let sorted = format!(
+        "{intro}## Unreleased\n\n- **Not sorted yet.**\n\n### Anything\n\n\
+         ## 1.26.0 — 2026-12-23\n\nA paragraph about the release.\n\n\
+         ### Added\n\n- **A function.** Text\n  - a point of it\n\n### Now refused\n\n- **A path check.**\n\n\
+         ## 1.25.0 — 2026-11-23\n\n- **Before the rule.**\n\n### Language\n\n- **Old.**\n"
+    );
+    assert_eq!(listed_headings(&sorted), ["Added", "Now refused"]);
+    assert_eq!(outside_the_headings(&sorted), Vec::<String>::new());
+    let other_heading =
+        sorted.replace("### Now refused\n\n- **A path", "### Changed\n\n- **A path");
+    assert_eq!(
+        outside_the_headings(&other_heading),
+        [
+            "1.26.0: `### Changed` is not a heading of the list",
+            "1.26.0: an entry under no heading of the list: - **A path check.**"
+        ]
+    );
+    let unsorted = sorted.replace("### Added\n\n- **A function.**", "- **A function.**");
+    assert_eq!(
+        outside_the_headings(&unsorted),
+        ["1.26.0: an entry under no heading of the list: - **A function.** Text"]
+    );
+    let later = sorted.replace("## 1.25.0 —", "## 2.0.0 —");
+    assert_eq!(
+        outside_the_headings(&later).len(),
+        3,
+        "{:?}",
+        outside_the_headings(&later)
+    );
+}

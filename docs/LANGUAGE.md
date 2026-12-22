@@ -31,15 +31,20 @@ fetching and verifying the release first when it is not there, and says so
 and nothing on the shelf is a refusal (`E807`) with the command that fetches
 it, never a silent run on the wrong version. `cig versions` lists the
 shelf, `cig versions add 1.1.1` stocks it, `cig pin s.cig` writes a pin for
-the installed version. A run is put back by the cig that wrote its journal:
-`cig unburn` reads the record's version and hands over the same way
-(`E808` when that cig is not on the shelf).
+the installed version. A run an older cig made is put back by the installed
+one, which reads every older journal. A journal of a newer format than it
+reads goes to the cig that wrote it, handed over the same way (`E808` when
+that cig is not on the shelf).
 
-Every part of the language and library knows the release it arrived in.
-`cig check` reads a pinned script against that table and warns (`E309`)
-when the script uses something newer than its pin allows, before anything
-runs; `cig pin <file>` with no `--to` writes `# cig >=X.Y.Z`, the lowest
-version that has everything the script uses.
+A table says which release the parts of the language and library arrived in.
+`cig check` reads a pinned script against it and warns (`E309`) when the
+script uses something newer than its pin allows, before anything runs;
+`cig pin <file>` with no `--to` writes `# cig >=X.Y.Z`, the lowest version
+that has everything the script uses. The table holds no method and nothing
+that arrived after 1.22.0 yet
+([#352](https://github.com/otmof-ops/cig-script/issues/352)): give a script
+that calls something newer its pin by hand. What a script with no pin can
+count on is in [COMPATIBILITY.md](COMPATIBILITY.md).
 
 **The trial.** A script's *last good* version is the cig that lit the newest
 run of that exact source which went through. Before a run on a newer cig,

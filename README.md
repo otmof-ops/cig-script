@@ -647,7 +647,7 @@ Add a row. The rules for reporting one are in
 | `cig update [--check]` | a stub for `ciginstaller update [--check]`; the installer says which reports are fixed once it has updated cig |
 | `cig uninstall` | a stub for `ciginstaller uninstall cig`; your `~/.cigscript` data stays |
 | `cig versions [add\|remove\|prune]` | the humidor: every other version of cig, for pinned scripts and old journals |
-| `cig pin <file> [--to 1.2]` | write `# cig 1.2` into a script, so a newer cig hands it to that version |
+| `cig pin <file> [--to 1.2]` | write `# cig 1.2` into a script, so a newer cig hands it to that version; what a newer cig may change about a script that is not pinned is written down in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) |
 | `cig cherry warm script.cig [--verbose] [--profile PROFILE]` | compile the script's planned loops to native code once and keep them, signed, in the tin; every later `cig run` of the script loads them. Runs no line of the script. Needs `cig-cherry`, the compiler [cig-compile](https://github.com/otmof-ops/cig-compile) builds. Prints `warmed <script>: <n> functions, <bytes> bytes of native code`, or `nothing to warm in <script>: <why>`. `--profile PROFILE` hands the compiler a profile of the script (what `cig __feedback --profile FILE script.cig` wrote) to guess types from; a file that is no profile of this script stops it (exit 3) |
 | `cig parcel <id> [--out FILE] [--with-key]` / `cig unparcel FILE [--root NAME=PATH] [--show]` | pack a single run, its tin objects and its compensations into one file; import it on another machine |
 | `cig box list\|apply\|discard` | the layers hops kept rather than applied: list, apply (as a new run), discard |
@@ -719,6 +719,7 @@ from the raw samples, checked by a second script written apart from the first.
 
 - [docs/LEXICON.md](docs/LEXICON.md): every word, what it means, the manual's name. The source of truth for the vocabulary.
 - [docs/LANGUAGE.md](docs/LANGUAGE.md): the language, statement by statement.
+- [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md): what a 1.x release may change about a script that ran on the release before, the ways out (the pin, the humidor, the trial), and the corpus every release is held to before it is published.
 - [docs/DOCTOR.md](docs/DOCTOR.md): automatic diagnosis on every error, and why it never fixes.
 - [docs/SMOKE.md](docs/SMOKE.md): the lexicon, explained by a smoker.
 - [docs/REPORTS.md](docs/REPORTS.md): the tool reports its own bugs: whose fault it is, the tripwires, the ashtray, the anonymised repro, one issue per bug, the fix announced back.

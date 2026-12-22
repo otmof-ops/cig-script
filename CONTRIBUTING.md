@@ -119,6 +119,34 @@ A bot records it; you will not be asked again.
 4. Open the pull request against `main`. Describe what changed and why; link
    the issue. One logical change per pull request.
 
+## Cutting a release
+
+What a release may change about a script that ran on the one before is in
+[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). The checklist holds a release to it:
+
+1. Sort "Unreleased" under the headings the CHANGELOG's introduction lists, and
+   use no other. An entry that changes what a script that ran does goes under
+   "Fixes that change what a script did", "Now refused", "Deprecated" or
+   "Messages", and says what cig did before.
+2. Whatever the release adds to the language or the library joins the table in
+   `src/since.rs` with the release's version, so `cig pin` and `cig check` know it.
+3. Run the corpus against the release before, with its Linux asset checked
+   against its `.sha256`:
+
+   ```
+   CIG_CORPUS_AGAINST=/path/to/cig-v1.25.0-linux-x86_64 \
+     cargo test --release --test release_corpus -- --nocapture
+   ```
+
+   Each difference it prints is a script that ran one way and now runs another.
+   Fix it, or give it a row in `tests/release_corpus.toml` that names its
+   CHANGELOG entry and its heading. Take out the rows of the release before.
+4. Set the version (`Cargo.toml`, the README's "Status"), title the section
+   `## X.Y.Z — date`, and tag `vX.Y.Z` on a commit whose CI is green.
+5. `release.yml` runs the corpus again (`corpus`) and waits for that commit's CI
+   (`ci-green`). Nothing is published unless both pass. A change to the release
+   path itself gets one dry run first (`workflow_dispatch`).
+
 ## Style
 
 Rust: rustfmt and clippy decide. Prose: plain words, short sentences, no

@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# The differences that are meant (#348, docs/COMPATIBILITY.md).
+#
+# `tests/release_corpus.rs` runs every script of the corpus on the release
+# before and on this build, and a script that runs differently on the two
+# fails the release unless a row here says the difference is meant. A row:
+#
+#   [[meant]]
+#   script  = "tests/scripts/01-values.cig"   # its name in the corpus, or "*" for any script
+#   differs = "output"                        # the part of the run that differs (below)
+#   old     = "0.30000000000000004"           # optional: text of the first line that differs, on the release before
+#   new     = "0.3"                           # optional: the same on this build ("*" needs one of the two)
+#   because = "#123"                          # the change: an issue, or the heading of its CHANGELOG entry
+#   heading = "Fixes that change what a script did"   # the heading of the release notes the entry is under
+#   release = "1.26.0"                        # the release the row is for
+#
+# `differs` is one of:
+#   exit     the exit status
+#   output   standard output
+#   said     standard error: a dry run's plan, what a rollback put back, a diagnostic's code, kind and position
+#   files    the files in the run's folder
+#   record   the run's record: mode, status, diagnostic, burns, irreversible, rolled_back, args
+#   journal  the run's journal, line for line
+#
+# `heading` is one of "Fixes that change what a script did", "Now refused",
+# "Deprecated", "Messages": the headings for what a script that ran can see.
+# The wording of a diagnostic needs no row: it is not compared. Neither does
+# a script that needs a newer cig than the release before, past where that
+# release stopped.
+#
+# A row that matches nothing is printed by the test, and fails it once its
+# `release` is the release compared with: take the rows of a release out
+# when the next one is being made.
+#
+# 1.26.0, compared with 1.25.0 on 2026-12-22: 159 scripts, no difference,
+# no row.
