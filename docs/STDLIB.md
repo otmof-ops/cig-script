@@ -1,6 +1,6 @@
 # Standard library reference
 
-Generated from `cig --json language` (CigScript 1.25.0) by `scripts/gen-stdlib-doc.py`. Do not edit by hand.
+Generated from `cig --json language` (CigScript 1.26.0) by `scripts/gen-stdlib-doc.py`. Do not edit by hand.
 
 Functions marked **burn** change the world and can only be called inside a `burn { }` block. `read` functions look at the world without changing it; `pure` functions touch nothing.
 
@@ -132,6 +132,21 @@ The cig a script runs under: its version as `cig --version` prints it, the platf
 | `cig.os` | 0 | pure |
 | `cig.arch` | 0 | pure |
 | `cig.run_id` | 0 | read |
+
+## pass
+
+**Passes.** `pass.issue(kind, subject, pack(s) { ... })` runs its work with a recorder: every file, folder, variable and program it reads is noted, and the pass it returns holds while all of them stay as they were. `pass.memo` finds a pass that still holds, else does the work. A hop inside the work needs `reads: [paths]`; anything a recording cannot see makes the work open-world (E731). See docs/PASS.md.
+
+| function | args | effect |
+|---|---|---|
+| `pass.issue` | 3-4 | read |
+| `pass.find` | 2-3 | read |
+| `pass.memo` | 3-4 | read |
+| `pass.check` | 1-2 | read |
+| `pass.narrow` | 2 | pure |
+| `pass.spend` | 1-2 | read |
+| `pass.show` | 1 | pure |
+| `pass.recording` | 0 | pure |
 
 ## math
 

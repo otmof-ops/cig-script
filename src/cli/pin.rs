@@ -11,14 +11,19 @@ use crate::pin::{self, Constraint, Pin};
 use crate::update::Version;
 use std::path::Path;
 
-/// `cig pin <file> [--to 1.1]`: write a `# cig:` header. Without `--to`,
-/// the installed version's major.minor, which is what the script was
-/// just written against.
+/// `cig pin <file> [--to 1.1]`: write a `# cig` header. Without `--to`,
+/// the lowest version that has everything the script uses, and the name
+/// that decided it is said; a method called on a receiver the text does
+/// not give the kind of counts as the newest method of its name, because
+/// a pin that is too high is safe and one that is too low is not
+/// (`src/since.rs`). A script that does not parse gets the installed
+/// version's major.minor.
 pub fn pin_cmd(ctx: &Ctx, file: &Path, to: Option<String>) -> i32 {
     let source = match super::run::read_source(ctx, file) {
         Ok(s) => s,
         Err(code) => return code,
     };
+    let mut decided_by: Option<String> = None;
     let constraint = match &to {
         Some(t) => match Constraint::parse(t) {
             Ok(c) => c.to_string(),
@@ -30,20 +35,25 @@ pub fn pin_cmd(ctx: &Ctx, file: &Path, to: Option<String>) -> i32 {
         },
         None => match crate::syntax::parse(&source) {
             Ok(program) => {
-                let min = crate::since::minimum(&program);
                 let uses = crate::since::uses(&program);
-                if !ctx.json && !uses.is_empty() {
+                let (min, by) = crate::since::decided(&uses);
+                if let (false, Some(by)) = (ctx.json, &by) {
                     eprintln!(
                         "{}",
                         ctx.dim(&format!(
-                            "the script uses {}",
+                            "the script uses {}; {by} decides the pin",
                             uses.iter()
-                                .map(|u| format!("{} (from {})", u.what, u.since))
+                                .map(|u| if u.readings.is_empty() {
+                                    format!("{} (from {})", u.what, u.since)
+                                } else {
+                                    format!("{} (from {} if it is {})", u.what, u.at_most, u.row())
+                                })
                                 .collect::<Vec<_>>()
                                 .join(", ")
                         ))
                     );
                 }
+                decided_by = by;
                 format!(">={min}")
             }
             Err(_) => {
@@ -68,7 +78,7 @@ pub fn pin_cmd(ctx: &Ctx, file: &Path, to: Option<String>) -> i32 {
     if ctx.json {
         outln!(
             "{}",
-            serde_json::json!({"file": file, "pin": constraint, "was": had})
+            serde_json::json!({"file": file, "pin": constraint, "was": had, "decided_by": decided_by})
         );
     } else {
         match had {

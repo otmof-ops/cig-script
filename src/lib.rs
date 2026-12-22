@@ -26,6 +26,7 @@ pub mod config;
 pub mod crash;
 pub mod diagnostics;
 pub mod doctor;
+mod drops;
 pub mod errors;
 pub mod humidor;
 pub mod installer;

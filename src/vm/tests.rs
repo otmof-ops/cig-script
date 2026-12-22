@@ -97,8 +97,9 @@ fn program_with_test_bodies(m: &Module) -> Rc<Program> {
 /// return under the body; the same with every such call left to the
 /// VM's own loop, as where the stack has no room; one that hands it one
 /// instruction and comes back, so the body and the bytecode take turns
-/// at every instruction; and one that hands it one instruction as a
-/// guess that failed (`Host::again`).
+/// at every instruction; one that hands it one instruction as a guess
+/// that failed (`Host::again`); and one that asks for one as machine code
+/// does (`Host::quick`).
 fn driven<T>(m: &Module, mut f: impl FnMut(&Rc<Program>) -> T) -> Vec<T> {
     STYLES
         .into_iter()
@@ -106,60 +107,64 @@ fn driven<T>(m: &Module, mut f: impl FnMut(&Rc<Program>) -> T) -> Vec<T> {
         .collect()
 }
 
-/// The tests' styles of body, each by its name: the interpreter is
-/// handed one instruction at a time, it is handed one as a guess that
-/// failed, and calls are left to the VM's own loop. Then the same four
-/// with recordings of two steps started wherever a driver can start one
-/// (decision 0003).
-type Style = (&'static str, bool, bool, bool, Option<TestPlan>);
-const STYLES: [Style; 8] = [
+/// What a tests' body does each time it is entered: it hands the
+/// interpreter the rest of the function, or one instruction; it hands it
+/// one as a guess that failed; or it asks the host's `quick` for one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Turn {
+    Whole,
+    One,
+    Again,
+    Quick,
+}
+
+/// The tests' styles of body, each by its name: what the body does at a
+/// turn, whether calls are left to the VM's own loop, and the recordings.
+/// The four of them that leave a record are there again with recordings
+/// of two steps started wherever a driver can start one (decision 0003).
+type Style = (&'static str, Turn, bool, Option<TestPlan>);
+const STYLES: [Style; 9] = [
     (
         "the whole function, calls carried",
-        false,
-        false,
+        Turn::Whole,
         false,
         None,
     ),
     (
         "the whole function, calls left to the VM",
-        false,
-        false,
+        Turn::Whole,
         true,
         None,
     ),
-    ("one instruction at a time", true, false, false, None),
+    ("one instruction at a time", Turn::One, false, None),
     (
         "one instruction as a failed guess",
-        false,
-        true,
+        Turn::Again,
         false,
         None,
     ),
+    ("one instruction through `quick`", Turn::Quick, false, None),
     (
         "the whole function, calls carried, with recordings",
-        false,
-        false,
+        Turn::Whole,
         false,
         Some(TestPlan::SHORT),
     ),
     (
         "the whole function, calls left to the VM, with recordings",
-        false,
-        false,
+        Turn::Whole,
         true,
         Some(TestPlan::SHORT),
     ),
     (
         "one instruction at a time, with recordings",
-        true,
-        false,
+        Turn::One,
         false,
         Some(TestPlan::SHORT),
     ),
     (
         "one instruction as a failed guess, with recordings",
-        false,
-        true,
+        Turn::Again,
         false,
         Some(TestPlan::SHORT),
     ),
@@ -167,14 +172,16 @@ const STYLES: [Style; 8] = [
 
 /// `f` with the tests' bodies in `style`.
 fn in_style<T>(style: Style, f: impl FnOnce() -> T) -> T {
-    let (_, one, again, leave, plan) = style;
-    super::native::ONE_AT_A_TIME.with(|c| c.set(one));
-    super::native::THROUGH_AGAIN.with(|c| c.set(again));
+    let (_, turn, leave, plan) = style;
+    super::native::ONE_AT_A_TIME.with(|c| c.set(turn == Turn::One));
+    super::native::THROUGH_AGAIN.with(|c| c.set(turn == Turn::Again));
+    super::native::THROUGH_QUICK.with(|c| c.set(turn == Turn::Quick));
     super::native::LEAVE_AT_CALLS.with(|c| c.set(leave));
     feedback::TEST.with(|c| c.set(plan));
     let out = f();
     super::native::ONE_AT_A_TIME.with(|c| c.set(false));
     super::native::THROUGH_AGAIN.with(|c| c.set(false));
+    super::native::THROUGH_QUICK.with(|c| c.set(false));
     super::native::LEAVE_AT_CALLS.with(|c| c.set(false));
     feedback::TEST.with(|c| c.set(None));
     out
@@ -612,7 +619,7 @@ fn a_leave_closes_the_resume_point_the_body_was_entered_at_and_no_other() {
     // The point the leaves were counted at is the one closed: the
     // landing, by its index, and not the first of the body's table.
     let top = p.funcs.get(0).expect("the top level");
-    let body = p.native().and_then(|native| native.body_of(0, &top.code));
+    let body = p.native().and_then(|native| native.body_of(0, top.lines()));
     let body = body.expect("the top level's body");
     assert_eq!(body.at(3), Some(0), "the point before the loop stands");
     assert_eq!(body.at(5), None, "the landing is closed");
@@ -1508,7 +1515,7 @@ fn a_word_gives_the_fast_loop_the_operands_the_decoded_instruction_has() {
     // loop is handed its decoded form.
     let pair = [wide_prefix(1, 0), abc(Op::MOV, 0, 1, 0), ret(0)];
     let (_, code) = cig_bytecode::decode_table(&pair).expect("decodes");
-    let words = Word::table(&code);
+    let words = Word::table(&code, &[]);
     assert_eq!(
         words.iter().map(|w| w.op).collect::<Vec<_>>(),
         vec![Op::WIDE, Op::WIDE, Op::RET]
@@ -1548,7 +1555,7 @@ fn two_steps_in_a_row_are_counted_in_one_in_the_fast_loops_own_words() {
     let (_, code) = cig_bytecode::decode_table(&code).expect("decodes");
     // The function's words: every `steps` counts its own.
     assert_eq!(
-        read(&Word::table(&code)),
+        read(&Word::table(&code, &[])),
         [
             Some((1, 1)),
             Some((1, 1)),
@@ -1594,7 +1601,7 @@ fn two_steps_in_a_row_are_counted_in_one_in_the_fast_loops_own_words() {
         (1, 2),
         "the nesting of a pair"
     );
-    for words in [&paired, &Word::table(&code)] {
+    for words in [&paired, &Word::table(&code, &[])] {
         assert_eq!(words[10].op, Op::NOP);
         assert_eq!((Operands::a(words[10]), Operands::pair(words[10])), (0, 0));
     }
@@ -2094,7 +2101,7 @@ fn fresh(v: &Value) -> Value {
                 made.push((at, out.clone()));
                 let parts: Vec<Value> = l.borrow().iter().map(|x| copy(x, made)).collect();
                 if let Value::List(o) = &out {
-                    *o.borrow_mut() = parts;
+                    *o.borrow_mut() = parts.into();
                 }
                 out
             }
@@ -4597,9 +4604,12 @@ fn over_cells(rng: &mut Rng, celled: u8, cells: bool, mut named: impl FnMut(&Ins
 fn a_function_runs_the_same_whichever_of_its_registers_carry_cells() {
     // The fast loop reads and writes the stack alone and has to stop at
     // every instruction that names a register with a cell, whichever of
-    // its operands names it and wherever its window lies. Four ways to run
-    // each program: that one, the general path alone, the same program
-    // with no cell in it, and a body for every function.
+    // its operands names it and wherever its window lies. So does what
+    // runs beside a body: the loop between two of its resume points, the
+    // loop in its `run`, and its `quick`. Five ways to run each program:
+    // the loop with no body, the general path alone, the same program with
+    // no cell in it, a body with a few resume points, and, for some, a
+    // body in each of the tests' styles.
     let mut rng = Rng(0x51_7CC1_B727_2220);
     let mut seen = std::collections::HashSet::new();
     let (mut well, mut raised) = (0, 0);
@@ -4624,6 +4634,20 @@ fn a_function_runs_the_same_whichever_of_its_registers_carry_cells() {
         assert_eq!(got, general, "program {n}, the general path: {m:?}");
         let plain = left_by(&mut i, &program(&without), budget);
         assert_eq!(got, plain, "program {n}, with no cells: {m:?}");
+        // A body that hands back after one instruction: the loop runs on
+        // from there to the next resume point.
+        let at: Vec<u32> = cig_bytecode::instr::walk(&m.main.instrs)
+            .map(|d| d.expect("it verified").pc)
+            .filter(|_| rng.below(4) == 0)
+            .collect();
+        for turn in [Turn::One, Turn::Whole, Turn::Quick] {
+            super::stack_starts_here(2 << 20);
+            let p = program(&m);
+            p.attach_test_body_resuming_at(0, &at);
+            let style = ("", turn, false, None);
+            let beside = in_style(style, || left_by(&mut i, &p, budget));
+            assert_eq!(got, beside, "program {n}, {turn:?} at {at:?}: {m:?}");
+        }
         if n % 24 == 0 {
             for (style, d) in STYLES
                 .iter()
@@ -4657,6 +4681,12 @@ fn a_function_runs_the_same_whichever_of_its_registers_carry_cells() {
         }
     }
     assert!(well > 1_000 && raised > 200, "{well} well, {raised} raised");
+    let [between, inside] = super::CELLS_BESIDE.with(std::cell::Cell::get);
+    let quick = super::native::QUICK_RAN.with(std::cell::Cell::get);
+    assert!(
+        between > 1_000 && inside > 1_000 && quick > 1_000,
+        "beside a body: {between} between, {inside} in `run`, {quick} by `quick`"
+    );
     // Each operand of each instruction the loop runs has named a register
     // with a cell in a run that ended well, and so has each window.
     use Op::*;
@@ -9268,7 +9298,7 @@ fn int_division_and_mixed_numbers_run_on_the_fast_path_with_binarys_values() {
 
 #[test]
 fn a_register_write_drops_the_old_value_only_when_it_owns_something() {
-    let list = Rc::new(RefCell::new(vec![Value::Int(1)]));
+    let list = Rc::new(RefCell::new(vec![Value::Int(1)].into()));
     let mut slot = Value::List(Rc::clone(&list));
     assert_eq!(Rc::strong_count(&list), 2);
     overwrite(&mut slot, Value::Int(5));
@@ -9987,14 +10017,14 @@ fn a_driven_run_in_a_recording_style_leaves_a_record() {
         let plan = feedback::TEST.with(std::cell::Cell::get);
         (plan.is_some(), made_by(p, args()))
     });
-    assert_eq!(got.len(), 8);
+    assert_eq!(got.len(), STYLES.len());
     for (style, (planned, (made, has))) in STYLES.into_iter().zip(got) {
-        let (name, one, again, _, plan) = style;
+        let (name, turn, _, plan) = style;
         assert_eq!(planned, plan.is_some(), "{name}");
         if plan.is_none() {
             // No plan: no recording and no record.
             assert_eq!((made, has), (0, false), "{name}");
-        } else if one || again {
+        } else if turn != Turn::Whole {
             // The body hands back after every instruction, so the driver
             // reaches its general path, and the hook, at each one the fast
             // loop does not take.
@@ -10082,8 +10112,8 @@ fn a_callback_does_not_quiet_the_recordings_after_it() {
     let mut ways: Vec<(&str, Option<Style>, Option<TestPlan>)> =
         vec![("bare, short recordings", None, Some(TestPlan::SHORT))];
     for style in STYLES {
-        let (name, one, again, _, plan) = style;
-        if plan.is_some() && (one || again) {
+        let (name, turn, _, plan) = style;
+        if plan.is_some() && turn != Turn::Whole {
             ways.push((name, Some(style), None));
         }
     }
@@ -10645,4 +10675,41 @@ fn one_functions_record_prints_alone_and_a_function_without_one_says_so() {
         printed_record(&i, &p, Some(0)),
         ["feedback: recordings=0 steps=-", "fn0 - no record"]
     );
+}
+
+/// cig-script#351. What `pull wrap(f) { snuff pack() => f }` makes on
+/// the VM, called on its own result: a closure whose one cell holds the
+/// closure made before it. 200,000 of them are dropped on a stack that
+/// holds a frame of glue each for a few thousand.
+#[test]
+fn closures_that_hold_one_another_through_their_cells_are_dropped_on_a_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            let p = program(&module(main_fn(
+                1,
+                vec![Instr::asbx(Op::LOADINT, 0, 1), ret(0)],
+            )));
+            let globals = crate::interp::env::Scope::root();
+            let kept = Value::str("the innermost");
+            let outermost = (0..200_000).fold(kept.clone(), |inside, _| {
+                Value::Func(Rc::new(Function {
+                    name: None,
+                    params: Vec::new(),
+                    body: FnBody::Compiled(CompiledFn {
+                        program: Rc::clone(&p),
+                        index: 0,
+                        arity: 0,
+                        upvals: Rc::from(vec![cell(inside)]),
+                    }),
+                    closure: Rc::clone(&globals),
+                }))
+            });
+            drop(outermost);
+            let Value::Str(s) = &kept else { unreachable!() };
+            assert_eq!(Rc::strong_count(s), 1, "every cell was dropped");
+        })
+        .expect("a thread")
+        .join()
+        .expect("the thread ends well");
 }

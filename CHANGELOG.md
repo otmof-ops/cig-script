@@ -33,73 +33,46 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
-- **A closure copies what nobody writes after it, and a function with a
-  cell runs in the fast loop** (#335, its first part). The register of a
-  captured variable carried a cell, and one such register sent every
-  instruction of its function down the VM's general path, at about four
-  to ten times the fast loop's price. Now:
-  - **A captured variable has a cell only when something can write it
-    after a closure took it**: a statement after the closure in its
-    block or its loop, the closure itself, another function. Any other
-    is copied into the closure, and lies in a register like every
-    variable. No script can tell the two apart.
-  - **A `pull` is made where the last name it reads is declared**, and
-    after the pulls it names, so that what it captures has its value and
-    is copied too. Nothing could name it earlier: a script that tries is
-    left to the tree-walker, as before. Of the 149 functions with a cell
-    in 63 scripts (the compute set, the tests' and the family's tools)
-    27 are left, and of cigo's 88 there are 12; most of the rest are
-    pulls that name themselves.
-  - **The fast loop runs a function that has a cell too.** It stops at
-    the instructions that name a register with one, and the general path
-    runs those. Which ones is read once, at load, from the verifier's
-    own list of the registers an instruction may touch.
-  - **A field read or written on the general path keeps the map's shape
-    at its site**, as the fast loop does, so native code in such a
-    function finds it there at the next turn instead of asking the
-    runtime at every one.
+## 1.26.0 — 2026-12-23
 
-  Measured in counted instructions against a build of the same main: a
-  turn of a loop in a function with a closure 601.7 to 84.7, where the
-  same loop in a function with none costs 84.5; a turn that reads two
-  fields there 1,999 to 357; a turn of a top-level loop that calls a
-  `pull` which reads a top-level name 2,382 to 976. Over the compute set
-  `closures` runs 0.841 of what it ran, the other 24 programs 0.981 to
-  1.000, and the geometric mean is 0.992. The lowering's version goes to
-  2, so what an earlier cig kept of a script is lowered again. A closure
-  is made of the blocks it was (#302): the copy it takes lies in a cell
-  of its own. Tests: random code over registers of which any may carry a
-  cell runs the same four ways (the fast loop with its stops, the
-  general path alone, the same code with no cell, a native body), every
-  operand and every window of every instruction the loop runs having
-  named a cell; random modules with cells run the same with the loop and
-  without it; the register list against the verifier's rules on reads;
-  which slots are shared, script by script; the order pulls are made in;
-  and a script of every kind of capture on both engines.
-- **A run says how many resume points its bodies gave up** (#279, slice
-  3; internal, for tests). The line a warmed run appends to the file
-  `CIG_INTERNAL_NATIVE_STATS` names now ends with `closed=<n>`: the
-  resume points of its held bodies that the give-up rule closed, where a
-  body's failed guesses and leaves outran its own work and the bytecode
-  took the point back. A compiled program writes the same line when it
-  loaded native code, with `attached` the bodies in its section's tables,
-  `loaded=yes` and `unit=no`; until now it wrote none, and cig-compile's
-  differential suite, whose builds from a lying profile are compiled
-  programs, could not hold them to a floor of closed points (its decision
-  0010, sixth box). The count is read from the driver's own table when
-  the run has ended, where a closed point is marked, so nothing is
-  counted where a point closes: no machine runs an instruction more, and
-  a body's cell keeps its 144 bytes. A compiled program that loaded no
-  native code looks at one cell at its end and writes nothing; one that
-  loaded some reads the variable once. Tests: a body whose guard fails
-  at every entry closes its point, and a point closed twice counts once;
-  the VM's always-failing landing says it closed one point, and the
-  landing that is kept says none; a compiled program whose body leaves on
-  a guess at every call (hand-assembled, x86-64) says `closed=1`, while
-  one entered whatever its guesses do, and one that stops without the
-  mark, say `closed=0`, and nothing is written without the variable or
-  with native code off. Each was seen failing with the count held at
-  zero, or with the line written where no native code loaded.
+`cig run` runs on the bytecode VM by default, and a script's hot loops and
+typed functions can run as native code. Over the 25 programs of
+`bench/compute`, a script that has been run before executes 0.46 of the
+machine instructions it did on 1.25.0 and takes 0.47 of the time, and each of
+the 25 is faster (one laptop, each release's own default engine, medians of 21
+runs; a second copy of this build agreed within 2% on every program longer than
+5 ms).
+
+No script has to change for it.
+[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) says for the first time what a
+1.x release may change about a script that ran on the one before, and every
+release from this one on is held to it before it is published: 211 scripts,
+each as a dry run, for real, and three times in one tin, 1,055 runs, do the
+same on 1.25.0 and on this cig.
+
+**The VM is the default engine** (#259, #254). A script's first two runs take
+the tree-walker, the second leaves a process behind that lowers the script, and
+every later run starts from the kept module. `--engine tree` and `cig config
+engine tree` are there as before.
+
+**`cig cherry warm script.cig`** (#279) compiles what the script spends its
+time in, once, and keeps it signed in the tin; every later run loads it. It
+needs `cig-cherry`, the compiler
+[cig-compile](https://github.com/otmof-ops/cig-compile) builds. A run uses only
+what the compiler this machine trusts has made (#338).
+
+**Six methods do a loop in one call:** `list.count`, `list.counts`,
+`list.extend`, `list.repeat`, `map.inc` and `string.count`.
+
+**A variable a function captures no longer slows its loops** (#335). A turn of
+a loop beside a closure took seven times the instructions of any other; it
+takes the same.
+
+**`cig pin` and `cig check` know every method,** every option of a hop, and
+everything that arrived since 1.22.0 (#352), so a pin names a release the
+script runs on.
+
+### Added
 
 - **Native code is used only where the compiler that made it is the one
   this machine trusts** (#338). `cig cherry warm` keeps a script's native
@@ -149,37 +122,6 @@ the release does not publish without one (`tests/release_corpus.rs`,
   script; a run asks once about the compiler; an entry of format 2 is
   refused by its number; the key is read whatever follows it in its
   file; a `warm` overtaken by another says so.
-
-- **`again` reports its miss to the observer, and a guess's leave is
-  counted** (#279, slice 3; decision 0008's fifth box). Two things the VM
-  needs before native code can hold a value on a guess. A body that
-  leaves on a guess sets one bit of the native context's flags before it
-  returns (`cig_native::Context::LEFT_ON_A_GUESS`, bit 1; bit 0 stays
-  an entry's), and the VM counts that leave as a failed guess of the
-  body, under the give-up rule it had and in the same pair of counts: a
-  landing whose guard always fails, in a body that counts nothing else,
-  is closed after 64 leaves, or after 128 where the body had counted
-  1,024 steps of its own or more before the first look, and is not
-  entered again in that run. Until now nothing counted a stop that did
-  not come through `again`, and such a landing would have been entered
-  at every turn. And where a run has a recording open, a miss that
-  `again` is asked about widens its site's record by the operands it
-  met, as the recording's own loop does; a compiled program records
-  nothing. No run reaches either today: no compiler makes held guesses
-  yet, so no body sets the bit, and a recorded run attaches no native
-  code, so it has no body to miss in. What a run pays is the two tests
-  counted below. The
-  rule keeps one pair of counts a body, not one a resume point, so a
-  healthy loop's steps can keep a failing landing, and a failing
-  landing's leaves can close a healthy loop's point: the decision says
-  so, and a test pins both ways. Counted a turn at a time on three
-  compiled programs and three warmed scripts: an entry into a body is 2
-  instructions more (the read of the bit), a miss is 3 more (the test
-  for a recording), and every other function executes what it did.
-  Measured on cigo's thirteen commands, warmed with the 23 bodies
-  `cig cherry warm` makes of it today: 28 misses in 302,872 steps of
-  the bodies' own, never 64 of one body in a run, so no resume point is
-  looked at and none is closed.
 
 - **What 1.x may change about a script that ran yesterday is written
   down, and a release is held to it** (#348). `docs/COMPATIBILITY.md` is
@@ -231,6 +173,294 @@ the release does not publish without one (`tests/release_corpus.rs`,
   headings and no other. Each was seen failing against a fault of its
   own, 31 in all, and the comparison of the whole corpus against a
   stand-in release that prints one line more.
+
+- **`E1011`: native code this target or this runtime does not run**
+  (#339). The registry has cigcompile's new refusal: `cigcompile build
+  --stage c` is to be a program with native code or an error, and no
+  longer a stage `b` program with a note. `cig explain E1011` says which
+  targets and which cigs run it and what to type instead.
+
+- **A warmed script gets its typed entries** (#279). `cig cherry warm`
+  now keeps a script's typed functions as well as its loops: functions
+  compiled whole for a row of argument types, which the VM calls with
+  their arguments unboxed and which call one another directly. It is
+  the code that makes a program like `fib` fast when compiled, and a
+  warmed script had none of it.
+  - **`fib` warmed executes 0.071 of its cold run's instructions**
+    (13.4 million for 189.5 million), and 1.007 of its compiled program's on
+    the same runtime. A turn of a bytecode loop that calls a typed
+    function goes from 5,620 instructions to 2,776.
+  - **The hand-off.** `warm` sends the script's text to `cig-cherry
+    entries` (otmof-ops/cig-compile#128), which lowers it as `cig run`
+    does and answers with the section a compiled program would carry.
+    `warm` takes it only when its footer names the module cig itself
+    keeps for the script, and holds every typed entry to a function of
+    that module with its count of parameters, and every site to a place
+    in the script's text. A compiler that does not know the question, a
+    script it does not take, or an answer for another module falls back
+    to the loops of the kept module, as before; `--verbose` says which.
+    A defect of the compiler is `E2382`, and so is an answer to the
+    fallback's question that holds typed entries.
+  - **In the tin.** Typed entries call one another, so their code is
+    one unit: the start of the section's code, with a row of its own,
+    its extent and its MAC. The format's number does not change: an
+    entry made before this stays good, and a cig from before meets an
+    entry with a unit as a miss.
+  - **In a run.** The unit is read, checked against its MAC, sealed
+    and mapped the first time a call finds a typed entry for the types
+    of its arguments, and not before; that test comes before the call
+    is counted. A unit that does not pass is not used: its functions
+    run their bytecode, the loops keep their native code, and the run
+    says nothing.
+  - **A warmed script runs on a compile of the VM of its own,** and the
+    two a compiled program runs on gained nothing a compiled program
+    executes: for a turn inside native code, through a typed entry,
+    through a body's entry, in bytecode, and on a call that finds no
+    typed entry, the VM's functions execute the same instructions as
+    before, function for function (single-step traces at 10 and 11
+    turns). On its own machine a warmed script also enters a
+    function's native code in line: 220 instructions where it
+    took 233.
+  - **A warmed run holds no descriptor of its entry.** It kept the
+    entry's file open for the run's life, one descriptor more than the
+    same run with no entry: at a limit of five descriptors a run
+    succeeded unwarmed and failed warmed. An entry's file is now opened
+    for each read and closed, and what is read is held to the MAC of
+    the row the run checked at its start. An entry replaced or swept
+    while a script runs no longer serves the functions not yet entered:
+    they run their bytecode.
+  - **Limits.** A typed function called from inside a builtin's
+    callback runs its bytecode (a loop entered from one runs natively,
+    as before). `warm` lowers the script a second time, in the
+    compiler.
+  - **Held by** the cache's and the loader's tests with an entry made
+    by hand for both machines (one that returns, one that leaves at a
+    site); tests that run a child `cig` under `strace` and under a
+    descriptor limit; two independent reviews, one of them with
+    mutants; and cig-compile's differential suite run against this
+    change with every script warmed: 4,381 rows, none different,
+    192 scripts warmed, 190 loaded, 75 ran native steps in
+    a loop, 143 ran a typed entry.
+
+- **`cig cherry warm` hands the compiler a profile you name, and the
+  entry records which** (#279). `cig cherry warm --profile PROFILE
+  <script>` reads FILE, a profile `cig __feedback --profile` wrote from
+  a run of the script, and hands its bytes to `cig-cherry` after the
+  script's text or its module, with their count on the command line
+  (`--profile <N>`: the last N bytes of standard input are the profile).
+  The compiler guesses types from it, each guess under a test. With no
+  `--profile`, `warm` asks what it asked and hands over what it handed
+  over, byte for byte. `warm` still runs no line of the script.
+  - **A profile has to be the script's own.** The file is read whole, 64
+    MiB at the most (the bound `warm` already puts on a script's text
+    and on the compiler's answer), read by the profile's own reader, and
+    held to the hash of the module the entry is kept for. A file that
+    cannot be read, is no profile, or is a profile of another module
+    stops `warm` with the file's name and the reason (`E800`, exit
+    status 3), before any compiler is started. No native code is kept,
+    and an entry from an earlier `warm` stays as it was. Any change to
+    a script's text makes another module, so its profile is written
+    again after one.
+  - **A `cig-cherry` from before the option is told apart.** It refuses
+    the command line (exit status 2), and `warm` says that the compiler
+    it started takes no profile, by its path, and not that it failed on
+    the script (`E2382`). The same compiler still warms the script
+    without `--profile`.
+  - **The entry says which profile it was built from.** Its header gains
+    the BLAKE3 of the profile's bytes as they were handed over, 32 zeros
+    for none, under the header's MAC (decision 0007, point 2; decision
+    0008, section 8). No run compares it with anything.
+  - **That is a new format of the entry, 2, and every warmed script is
+    warmed again.** An entry of format 1 is met as an entry of another
+    cig is: it is not used, the run says nothing and goes on with the
+    bytecode, `cig tin gc` removes it, and the next `cig cherry warm`
+    replaces it.
+  - **What a profile gains a script is not measured here.** That waits
+    for the compiler that takes the option (cig-compile's decision
+    0010), and is measured on the 25 compute programs with it.
+
+- **`cig cherry warm script.cig`: a script's planned loops as native
+  code, compiled once and loaded by every later run** (#279, #256).
+  The command keeps the script's module in the tin as a second run
+  would, hands it to the compiler (`cig-cherry`, an executable of
+  cig-compile: `cig` links no code generator), checks the section that
+  comes back, signs it into the tin's native cache, and loads the entry
+  once as a run would before it says `warmed <script>: <n> functions,
+  <bytes> bytes of native code`. Every later `cig run` of the script
+  finds the entry and runs those loops as native code on the VM's own
+  frame: the code a stage `c` program runs
+  ([decision 0007](docs/decisions/0007-the-native-cache-in-the-tin.md)).
+  - **Nothing a script can observe changes.** A warmed run and the same
+    run with no entry are held equal in what they print, write, burn
+    and record, and in where a step budget stops them. An entry that is
+    missing, damaged, another cig's or another machine's is a miss with
+    nothing said, and the run is the VM's as before.
+  - **What is kept is signed.** One file a module in `tin/native/`,
+    with a MAC for each function's code and one for everything else,
+    keyed BLAKE3 under `native.key` in the keys directory (never the
+    tin's master key, never the module cache's). The compiler holds no
+    key and writes nothing in the tin.
+  - **What is run cannot change.** A run checks every byte it uses,
+    copies the code into a memory file, seals that file against
+    writing, growing, shrinking and unsealing, and maps the sealed copy
+    read and execute. The tin's own file is never mapped. The new
+    `unsafe` (the memory file and its seals) is in `cig-native`'s
+    loader.
+  - **A script that was never warmed pays one `stat`** and makes
+    nothing. `CIG_NATIVE=0` runs a warmed script on its bytecode.
+  - **With raised rights** (setuid, setgid, file capabilities) a run
+    looks for no entry at all, and `warm` starts no compiler and keeps
+    no native code.
+  - **`warm` runs no line of the script** and burns nothing. Where the
+    plan gives no loop native code it says `nothing to warm in
+    <script>: <why>`, installs nothing and removes an earlier entry.
+    `--verbose` adds the compiler's report.
+  - **The compiler is asked what it was built for first**
+    (`cig-cherry --versions`), and one built for another cig is refused
+    before anything is compiled. It is started with an empty
+    environment, given the module on standard input and nothing else,
+    10 seconds to answer and 60 to compile, and is killed past either.
+  - **Three codes, in a new range `E2380` to `E2399`** (`cherry`,
+    rendered `runtime`), raised by this command and never by a run:
+    `E2381` the system does not let cig run generated code, `E2382` the
+    compiler failed on this script (the message names the executable
+    that was started), `E2384` the compiler was built for another cig.
+    With no compiler installed the command says where it looked and
+    exits 127. Nothing the compiler prints reaches the terminal with a
+    control character in it.
+  - **`cig tin`** counts the native cache's entries and their bytes
+    (`native`, `native_bytes` with `--json`), and `cig tin gc` removes
+    an entry whose module is no longer kept, that another cig made, or
+    that no run has loaded for about 30 days.
+  - **A script pinned to another cig is left alone:** that cig runs it,
+    so `warm` says `nothing to warm` with the pinned version.
+  - **This first version** compiles what stage `c`'s plan picks, with
+    no profile and no guesses. Linux on
+    x86-64 and aarch64; elsewhere the command says cherry is not on
+    this system and exits 0.
+
+- **Six bulk built-ins: the loops scripts still write, done once in
+  Rust.** The paper of 2026-11-15 showed where cig gets its speed:
+  the built-ins written in Rust (`join`, `split`, `replace`, `find`,
+  `sort`), not the loops around them. These add the few that common
+  scripts and cigo's `orchestrate.cig` still write as loops, each a
+  whole loop done once:
+  - `xs.repeat(n)` on a list: a new list of `n` copies of `xs` end
+    to end (`[true].repeat(n + 1)`), one allocation of the right
+    size; a negative `n` is the message a string's `repeat` gives,
+    the value ceiling (E514) stops a request too big to build, and
+    the copies share what the elements share (a nested list is one
+    list in every copy, as it is after `xs + xs`);
+  - `xs.counts()` on a list: a map from each value to how many
+    times it appears, in first-seen order; an element is a key as
+    it would be for any map (a string, or an int as its digits, so
+    `"1"` and `1` are one key), and one that cannot be a key is the
+    existing type error for a map key;
+  - `m.inc(key)` and `m.inc(key, by)`: add 1 (or `by`) to an
+    entry, creating it at 0 first, in one lookup; the new value is
+    returned; the key is a string, as it is for `get` and `set`; an
+    entry that is not a number is a type error and stays as it was,
+    and an int that would overflow is the error `+` gives (E503);
+    `by` may be an int or a float;
+  - `xs.count(x)` on a list: how many elements equal `x`, by cig's
+    own equality;
+  - `s.count(sub)` on a string: how many times `sub` occurs
+    without overlap; an empty `sub` is 0;
+  - `xs.extend(ys)`: append every element of `ys` in place, sized
+    once; `xs.extend(xs)` works (the elements to append are
+    snapshotted first); the receiver is returned, as `push` does.
+
+  All six are pure, so they may be called anywhere a burn is not
+  needed, and they behave identically on both engines (the same Rust
+  code serves the tree-walker and the VM). The benchmark programs
+  are not rewritten to use them; instead `bench/micro/` has a pair
+  of programs (loop and built-in) for each, `bench/ref/idiom/` has
+  cig versions of `sieve` and `words` using them beside Python's and
+  JavaScript's idiomatic ones, and `bench/micro-builtins.sh` runs
+  the pairs. (#255)
+
+- **`cig run --engine auto`, the new default: the VM when a module is
+  kept, the tree-walker otherwise, and the lowering for the next run
+  left to a child process.** `cig run` picks `auto` when no `--engine`,
+  no `CIG_ENGINE` and no `cig config engine` names another. On a first
+  run of a script the tree-walker runs it now, paying nothing for the
+  lowering, and a hidden `cig __lower <script>` child is left behind to
+  lower the script and keep the module under the same `modcache` key
+  `--engine vm` would have used. The next `cig run` finds the module
+  and starts on the VM. One lowering at a time per script: a marker
+  beside the modules, taken with `create_new` and stale after ten
+  minutes, keeps twenty first runs that start together from starting
+  twenty lowerings; `cig tin gc` removes stale markers and old
+  leftovers. A script the lowering refuses is remembered: the reason
+  is kept under the same key, so a later run on `auto` picks the
+  tree-walker without starting another lowering (the record's
+  `engine.why` carries the reason). A new `auto_lower` config key (and
+  `CIG_AUTO_LOWER`) turns the child off (`off`: nothing is spawned, no
+  module appears) or asks the run to wait for the lowering (`wait`:
+  run `cig __lower` as a child and wait for its status, so no test
+  sleeps on a background process). `cig run --timings` now splits
+  `compile` into each stage of the lowering: `compile-cir`,
+  `compile-passes`, `compile-bytecode`, `compile-verify`,
+  `compile-load`, `compile-keep`; a run from a kept module prints
+  `module`, then `compile-load`. `--engine vm` and `--engine tree`
+  mean what they meant; `--no-check` still runs the tree-walker,
+  before the cache is read at all; a compiled program is untouched.
+  The engine the run picked is recorded as before. The decision and
+  what was weighed are in `docs/decisions/0002-cig-run-on-the-vm.md`.
+  (#259, #254)
+
+### Performance
+
+- **A closure copies what nobody writes after it, and a function with a
+  cell runs in the fast loop** (#335). The register of a
+  captured variable carried a cell, and one such register sent every
+  instruction of its function down the VM's general path, at about four
+  to ten times the fast loop's price. Now:
+  - **A captured variable has a cell only when something can write it
+    after a closure took it**: a statement after the closure in its
+    block or its loop, the closure itself, another function. Any other
+    is copied into the closure, and lies in a register like every
+    variable. No script can tell the two apart.
+  - **A `pull` is made where the last name it reads is declared**, and
+    after the pulls it names, so that what it captures has its value and
+    is copied too. Nothing could name it earlier: a script that tries is
+    left to the tree-walker, as before. Of the 149 functions with a cell
+    in 63 scripts (the compute set, the tests' and the family's tools)
+    27 are left, and of cigo's 88 there are 12; most of the rest are
+    pulls that name themselves.
+  - **The fast loop runs a function that has a cell too.** It stops at
+    the instructions that name a register with one, and the general path
+    runs those. Which ones is read once, at load, from the verifier's
+    own list of the registers an instruction may touch.
+  - **So does a function that has native code besides.** Between two
+    resume points of its body, in the body's `run`, and for the one
+    instruction it asks `quick` for, the loop and the fast path run
+    whatever names no register with a cell, where all of it went down
+    the general path.
+  - **A field read or written on the general path keeps the map's shape
+    at its site**, as the fast loop does, so native code in such a
+    function finds it there at the next turn instead of asking the
+    runtime at every one.
+
+  Measured in counted instructions against a build of the same main: a
+  turn of a loop in a function with a closure 601.7 to 84.7, where the
+  same loop in a function with none costs 84.5; a turn that reads two
+  fields there 1,999 to 357; a turn of a top-level loop that calls a
+  `pull` which reads a top-level name 2,382 to 976. Over the compute set
+  `closures` runs 0.841 of what it ran, the other 24 programs 0.981 to
+  1.000, and the geometric mean is 0.992. The lowering's version goes to
+  2, so what an earlier cig kept of a script is lowered again. A closure
+  is made of the blocks it was (#302): the copy it takes lies in a cell
+  of its own. Tests: random code over registers of which any may carry a
+  cell runs the same four ways (the fast loop with its stops, the
+  general path alone, the same code with no cell, a native body that
+  takes turns with the loop at a few points and one at every point), every
+  operand and every window of every instruction the loop runs having
+  named a cell; random modules with cells run the same with the loop and
+  without it; the register list against the verifier's rules on reads;
+  which slots are shared, script by script; the order pulls are made in;
+  and a script of every kind of capture on both engines.
+
 - **A map literal keeps its shape in a long script** (#336). Two things
   took a literal's shape away once a script grew, and cigo met both. A
   shape took at most 64 children, and the shape of the empty map gets a
@@ -310,37 +540,6 @@ the release does not publish without one (`tests/release_corpus.rs`,
   compiled program got none by default. A release from `main` fixes both.
   The study, its rows and the script that makes its ratios are in
   `docs/research/released-runtimes.md`.
-- **`E1011`: native code this target or this runtime does not run**
-  (#339). The registry has cigcompile's new refusal: `cigcompile build
-  --stage c` is to be a program with native code or an error, and no
-  longer a stage `b` program with a note. `cig explain E1011` says which
-  targets and which cigs run it and what to type instead.
-
-- **Two tests say what they mean on any runner** (#339, #329; internal,
-  tests only: nothing a user sees changes).
-  - **The doctor's golden text no longer depends on the runner's
-    speed.** A diagnosis has a budget of 80 ms, and once it is spent the
-    later causes are not probed. On a loaded runner the first probe of
-    `e508-missing-parent.cig` took all of it, the third cause was never
-    probed, and `corpus_diagnoses_match_golden_output` got "no known
-    cause matched" where the golden file holds the verdict. The tests
-    now set the budget themselves, through
-    `CIG_INTERNAL_DOCTOR_BUDGET_MS`: a whole number of milliseconds that
-    stands in for the 80, read once. A value that is no whole number
-    changes nothing, and 0 is a budget the first probe spends whatever
-    the clock says. The corpus's environment gives a diagnosis ten
-    minutes, so a golden file holds what every probe finds; without the
-    setting the budget is the 80 ms it was. Two new tests run that
-    script with a budget of nothing (the first cause's evidence, the
-    others "not run", no verdict) and with one no runner spends (the
-    golden text). With a probe slowed by 100 ms the corpus test fails
-    with that runner's text where the setting is not read, and passes
-    where it is. The doctor's unit tests get a budget of their own too.
-  - **`a_hop_cannot_use_io_uring` no longer fails as root.** Both of
-    its scripts ask for `contain`, which is refused as root (`E777`)
-    even where a box can be made. After that refusal the test asserted
-    that no box can be made here, where it meant that `contain` cannot
-    be had here. It asserts that now, as the other `contain` tests do.
 
 - **Warmed from a profile, measured** (#279, slice 3). Decision 0008's
   third and fourth boxes are ticked. Over the 25 compute programs
@@ -375,34 +574,6 @@ the release does not publish without one (`tests/release_corpus.rs`,
   runs on, execute what they did, function for function; the binary is
   61,880 bytes larger.
 
-- **`cig-native` gains the bytes of a profile** (#279, slice 3; decision
-  0005's last box): `cig_native::profile`, what earlier runs of a module
-  found warm and what their sites saw, in one canonical form. The reader
-  refuses every other form at the byte it stops (out of order, repeated,
-  reserved bits, a site that saw nothing, a count past the end), never
-  allocates past what the input can hold, and is fuzzed beside the
-  section's reader; the writer refuses what the format cannot hold; a
-  merge of two profiles is the same in either order. The run's export
-  writes one (`cig __feedback --profile`, below); the compiler's reader
-  comes next.
-
-- **Decision 0008: exits for guesses** (#279, decision (d);
-  [the record](docs/decisions/0008-exits-for-guesses.md)), the runtime's
-  half of how native code made from what a script was seen to do gives
-  a wrong guess back to the VM. An operand guess never leaves its native
-  code: its miss is counted and reported, so the next build drops it. A
-  guess that keeps a value in a machine register leaves only at a
-  landing or just after the instruction that failed its guard, with the
-  frame whole, marked in the native context so the VM counts it into the
-  give-up rule; nothing is compiled in a run, and what a run learned of
-  its guesses is kept for the next build. The generator's half is
-  otmof-ops/cig-compile's decision 0010.
-
-- **The FreeBSD asset is built on FreeBSD 14.4** (it was 14.3), and CI tests
-  on the same. FreeBSD's packages for 14 are now built on 14.4, and `pkg` on 14.3
-  refuses their catalogue, so neither job could install its toolchain. The asset
-  runs on FreeBSD 14.4 and later.
-
 - **A compiled program's start tests the padding before its native
   code eight bytes at a time** (#316). The zeros before section
   `native` run to the next multiple of 64 KiB, so how many there are
@@ -418,103 +589,6 @@ the release does not publish without one (`tests/release_corpus.rs`,
     50,483 to 3,809. A copy of `fib`'s stage `c` program padded to
     the first executes 326,065 instructions fewer (13,289,464 to
     12,963,399), and to the second about 50,000 fewer.
-
-- **A warmed script gets its typed entries** (#279). `cig cherry warm`
-  now keeps a script's typed functions as well as its loops: functions
-  compiled whole for a row of argument types, which the VM calls with
-  their arguments unboxed and which call one another directly. It is
-  the code that makes a program like `fib` fast when compiled, and a
-  warmed script had none of it.
-  - **`fib` warmed executes 0.071 of its cold run's instructions**
-    (13.4 million for 189.5 million), and 1.007 of its compiled program's on
-    the same runtime. A turn of a bytecode loop that calls a typed
-    function goes from 5,620 instructions to 2,776.
-  - **The hand-off.** `warm` sends the script's text to `cig-cherry
-    entries` (otmof-ops/cig-compile#128), which lowers it as `cig run`
-    does and answers with the section a compiled program would carry.
-    `warm` takes it only when its footer names the module cig itself
-    keeps for the script, and holds every typed entry to a function of
-    that module with its count of parameters, and every site to a place
-    in the script's text. A compiler that does not know the question, a
-    script it does not take, or an answer for another module falls back
-    to the loops of the kept module, as before; `--verbose` says which.
-    A defect of the compiler is `E2382`, and so is an answer to the
-    fallback's question that holds typed entries.
-  - **In the tin.** Typed entries call one another, so their code is
-    one unit: the start of the section's code, with a row of its own,
-    its extent and its MAC. The format's number does not change: an
-    entry made before this stays good, and a cig from before meets an
-    entry with a unit as a miss.
-  - **In a run.** The unit is read, checked against its MAC, sealed
-    and mapped the first time a call finds a typed entry for the types
-    of its arguments, and not before; that test comes before the call
-    is counted. A unit that does not pass is not used: its functions
-    run their bytecode, the loops keep their native code, and the run
-    says nothing.
-  - **A warmed script runs on a compile of the VM of its own,** and the
-    two a compiled program runs on gained nothing a compiled program
-    executes: for a turn inside native code, through a typed entry,
-    through a body's entry, in bytecode, and on a call that finds no
-    typed entry, the VM's functions execute the same instructions as
-    before, function for function (single-step traces at 10 and 11
-    turns). On its own machine a warmed script also enters a
-    function's native code in line: 220 instructions where it
-    took 233.
-  - **A warmed run holds no descriptor of its entry.** It kept the
-    entry's file open for the run's life, one descriptor more than the
-    same run with no entry: at a limit of five descriptors a run
-    succeeded unwarmed and failed warmed. An entry's file is now opened
-    for each read and closed, and what is read is held to the MAC of
-    the row the run checked at its start. An entry replaced or swept
-    while a script runs no longer serves the functions not yet entered:
-    they run their bytecode.
-  - **Limits.** A typed function called from inside a builtin's
-    callback runs its bytecode (a loop entered from one runs natively,
-    as before). `warm` lowers the script a second time, in the
-    compiler.
-  - **Held by** the cache's and the loader's tests with an entry made
-    by hand for both machines (one that returns, one that leaves at a
-    site); tests that run a child `cig` under `strace` and under a
-    descriptor limit; two independent reviews, one of them with
-    mutants; and cig-compile's differential suite run against this
-    change with every script warmed: 4,381 rows, none different,
-    192 scripts warmed, 190 loaded, 75 ran native steps in
-    a loop, 143 ran a typed entry.
-
-- **The release's armv7 asset compiles again** (#319). It did not on main:
-  cig holds the layout native code is compiled against with
-  compile-time assertions (the context is 80 bytes, the helper table
-  72, a register 24), and they failed wherever a pointer is four bytes,
-  which is every 32-bit target. The next release would have come out
-  without `cig-*-linux-arm`. No release has.
-  - The assertions are now made on every target with 64-bit pointers,
-    and are the same there. Native code is made for no other, and none
-    is mapped on a 32-bit one (the loader is for Linux on x86-64 and
-    aarch64, with 64-bit pointers: the variants of those two with
-    32-bit pointers are refused where the loader is built), so a 32-bit
-    cig has no use for the layout. The tag's release run is the full
-    build of the asset.
-  - **Pull requests now check the release targets that no CI job
-    builds:** `cargo check` of the whole binary for
-    `armv7-unknown-linux-musleabihf` and `aarch64-unknown-linux-musl`,
-    a step of one Ubuntu job. The break went unseen from 2026-11-24
-    until a dry run of the release on 2026-12-19, because only the
-    release built a 32-bit target.
-
-- **`cig-native` states the layout native code is compiled against as
-  constants** (otmof-ops/cig-compile#132). Internal: nothing a script
-  or a tin sees changes. `cig_native::layout` gives where each field of
-  the context and of the helper table lies, and the two sizes (80 and
-  72 bytes), as plain numbers: the layout of the 64-bit targets, the
-  same in every build of the crate. A code generator writes those
-  offsets into x86-64 and aarch64 code from whatever host it runs on;
-  cig-compile's takes them today with `offset_of!` from its own build,
-  which on a 32-bit host is another layout, and moves to these under
-  that issue. The assertions that hold the layout where pointers are 64
-  bits now hold each constant to its field and name every field, so a
-  field that moves or is added does not compile until its constant
-  moves with it; and every build, whatever its pointer width, checks
-  the constants against the 64-bit layout written out field by field.
 
 - **A warmed script loads a function's native code when that function
   is first entered** (#279). Until now a run that found an entry read,
@@ -611,22 +685,6 @@ the release does not publish without one (`tests/release_corpus.rs`,
     the run go from 33,311 instructions to 13,263, and most of what is
     left is the allocator's.
 
-- **A long chain of copies lowers, and the same way in every process**
-  (#312). `copy-prop` turns a use of a `stick` that is a plain copy into
-  a use of what it was copied from, and resolves chains of copies to
-  their first value. It walked the keys of a hash map to do it and gave
-  a walk up after 1,024 links. In a function with a longer chain a walk
-  stopped in the middle, or did not, by the order the keys came in,
-  which is new for every process. Where it stopped, the IR no longer
-  verified, the lowering failed, the script ran on the tree-walker, and
-  the module cache kept that verdict for every later run.
-  - **The answer was never wrong;** the script lost the VM. Of six
-    processes given one function of 3,000 chained copies, one lowered
-    it and five did not.
-  - Every chain is now walked to its end, each link once, with the
-    keys taken in order. A chain of 1,024 links or fewer lowers to the
-    bytes it lowered to before.
-
 - **The loader holds mapped code to the code it read eight bytes at a
   time.** Before native code is made callable the loader compares the
   mapping with the bytes it checked. That was a slice's `==`, which is
@@ -641,73 +699,6 @@ the release does not publish without one (`tests/release_corpus.rs`,
     goes through the same comparison.
   - musl's `memcmp` is under every other comparison of strings and
     bytes cig makes too: #309 is that question.
-
-- **`cig cherry warm` hands the compiler a profile you name, and the
-  entry records which** (#279). `cig cherry warm --profile PROFILE
-  <script>` reads FILE, a profile `cig __feedback --profile` wrote from
-  a run of the script, and hands its bytes to `cig-cherry` after the
-  script's text or its module, with their count on the command line
-  (`--profile <N>`: the last N bytes of standard input are the profile).
-  The compiler guesses types from it, each guess under a test. With no
-  `--profile`, `warm` asks what it asked and hands over what it handed
-  over, byte for byte. `warm` still runs no line of the script.
-  - **A profile has to be the script's own.** The file is read whole, 64
-    MiB at the most (the bound `warm` already puts on a script's text
-    and on the compiler's answer), read by the profile's own reader, and
-    held to the hash of the module the entry is kept for. A file that
-    cannot be read, is no profile, or is a profile of another module
-    stops `warm` with the file's name and the reason (`E800`, exit
-    status 3), before any compiler is started. No native code is kept,
-    and an entry from an earlier `warm` stays as it was. Any change to
-    a script's text makes another module, so its profile is written
-    again after one.
-  - **A `cig-cherry` from before the option is told apart.** It refuses
-    the command line (exit status 2), and `warm` says that the compiler
-    it started takes no profile, by its path, and not that it failed on
-    the script (`E2382`). The same compiler still warms the script
-    without `--profile`.
-  - **The entry says which profile it was built from.** Its header gains
-    the BLAKE3 of the profile's bytes as they were handed over, 32 zeros
-    for none, under the header's MAC (decision 0007, point 2; decision
-    0008, section 8). No run compares it with anything.
-  - **That is a new format of the entry, 2, and every warmed script is
-    warmed again.** An entry of format 1 is met as an entry of another
-    cig is: it is not used, the run says nothing and goes on with the
-    bytecode, `cig tin gc` removes it, and the next `cig cherry warm`
-    replaces it.
-  - **What a profile gains a script is not measured here.** That waits
-    for the compiler that takes the option (cig-compile's decision
-    0010), and is measured on the 25 compute programs with it.
-
-- **The internal command can write what a run recorded as a profile**
-  (#279). `cig __feedback --profile FILE <script>` prints the record as
-  before and writes the same records to FILE in the profile's bytes
-  (`cig_native::profile`), which is what cig-cherry reads: the module's
-  hash, every function a recording reached, and for each site the sets
-  of its operands, the keys of a field's shapes, a call's callee or a
-  method call's receiver. `--function` chooses what is printed; the file
-  holds every function.
-  - **The profile says no more than the run saw.** A shape with a key
-    the format has no bytes for (an empty key, one over 4,096 bytes) is
-    left out and its site marked as having seen more, and a site that
-    saw nothing is not written. The header says that the run took no
-    samples and how many steps its recording lasted, 0 for a whole run.
-  - **A script's first run writes the profile its later runs write.**
-    The run that lowers a script holds its module without the hash a
-    profile names it by, and takes the hash from the bytes it lowered.
-    Its profile is, byte for byte, the one a later run writes from the
-    module the tin kept: held on five scripts, and on the two loaders
-    directly.
-  - **A profile that is not written is said, and the command does not
-    end with 0.** A run that ends with a status of its own keeps it; a
-    `--profile` that names no file is refused before anything runs
-    (`E800`).
-  - **The file is written whole, and never through a link.** It is
-    written to a new file beside it, under a short name of its own,
-    and renamed into place, after a run that fails too: a killed run
-    leaves the file that was there or none (and can leave the temporary
-    file). A symlink at FILE is replaced by the file, and the mode of a
-    file that was there is not kept.
 
 - **cig-cherry's first version, measured** (#279). On the 25 programs
   of `bench/compute`, warmed against cold:
@@ -732,66 +723,6 @@ the release does not publish without one (`tests/release_corpus.rs`,
   - **The differential suite** of cig-compile, with every script also
     warmed and run by `cig run`, compares 4,189 rows with the
     tree-walker and none differs.
-
-- **`cig cherry warm script.cig`: a script's planned loops as native
-  code, compiled once and loaded by every later run** (#279, #256).
-  The command keeps the script's module in the tin as a second run
-  would, hands it to the compiler (`cig-cherry`, an executable of
-  cig-compile: `cig` links no code generator), checks the section that
-  comes back, signs it into the tin's native cache, and loads the entry
-  once as a run would before it says `warmed <script>: <n> functions,
-  <bytes> bytes of native code`. Every later `cig run` of the script
-  finds the entry and runs those loops as native code on the VM's own
-  frame: the code a stage `c` program runs
-  ([decision 0007](docs/decisions/0007-the-native-cache-in-the-tin.md)).
-  - **Nothing a script can observe changes.** A warmed run and the same
-    run with no entry are held equal in what they print, write, burn
-    and record, and in where a step budget stops them. An entry that is
-    missing, damaged, another cig's or another machine's is a miss with
-    nothing said, and the run is the VM's as before.
-  - **What is kept is signed.** One file a module in `tin/native/`,
-    with a MAC for each function's code and one for everything else,
-    keyed BLAKE3 under `native.key` in the keys directory (never the
-    tin's master key, never the module cache's). The compiler holds no
-    key and writes nothing in the tin.
-  - **What is run cannot change.** A run checks every byte it uses,
-    copies the code into a memory file, seals that file against
-    writing, growing, shrinking and unsealing, and maps the sealed copy
-    read and execute. The tin's own file is never mapped. The new
-    `unsafe` (the memory file and its seals) is in `cig-native`'s
-    loader.
-  - **A script that was never warmed pays one `stat`** and makes
-    nothing. `CIG_NATIVE=0` runs a warmed script on its bytecode.
-  - **With raised rights** (setuid, setgid, file capabilities) a run
-    looks for no entry at all, and `warm` starts no compiler and keeps
-    no native code.
-  - **`warm` runs no line of the script** and burns nothing. Where the
-    plan gives no loop native code it says `nothing to warm in
-    <script>: <why>`, installs nothing and removes an earlier entry.
-    `--verbose` adds the compiler's report.
-  - **The compiler is asked what it was built for first**
-    (`cig-cherry --versions`), and one built for another cig is refused
-    before anything is compiled. It is started with an empty
-    environment, given the module on standard input and nothing else,
-    10 seconds to answer and 60 to compile, and is killed past either.
-  - **Three codes, in a new range `E2380` to `E2399`** (`cherry`,
-    rendered `runtime`), raised by this command and never by a run:
-    `E2381` the system does not let cig run generated code, `E2382` the
-    compiler failed on this script (the message names the executable
-    that was started), `E2384` the compiler was built for another cig.
-    With no compiler installed the command says where it looked and
-    exits 127. Nothing the compiler prints reaches the terminal with a
-    control character in it.
-  - **`cig tin`** counts the native cache's entries and their bytes
-    (`native`, `native_bytes` with `--json`), and `cig tin gc` removes
-    an entry whose module is no longer kept, that another cig made, or
-    that no run has loaded for about 30 days.
-  - **A script pinned to another cig is left alone:** that cig runs it,
-    so `warm` says `nothing to warm` with the pinned version.
-  - **This first version** compiles what stage `c`'s plan picks, with
-    no profile and no guesses. Linux on
-    x86-64 and aarch64; elsewhere the command says cherry is not on
-    this system and exits 0.
 
 - **cig's Linux binaries ask their allocator the ordinary way for
   ordinary alignments** (#302). The musl builds use mimalloc, and reached
@@ -858,50 +789,6 @@ the release does not publish without one (`tests/release_corpus.rs`,
   million, `callbacks` and `lists` 0.2 million, and nothing executes
   more. The fast loops are the instructions they were.
 
-- **cig-cherry's feedback, the first code: the VM can record what a
-  function's sites saw** (#279, decision 0003). `src/vm/feedback.rs`
-  holds a function's record, one entry for each instruction: the kinds
-  of value an arithmetic or a comparison met, the shapes a field read
-  found, a call's callee, a method's receiver. While a recording is
-  open the machine runs its frames on the general path with an
-  observer in front of every instruction, for 1,024 steps; a run makes
-  at most eight. Nothing opens a recording in an ordinary run yet (that
-  is decision 0004's warm test, still to come); an internal variable
-  opens one from a run's first instruction, for the tests.
-  - **A run that records nothing executes what it did before.** The
-    drivers and fast loops of both of the VM's machines are the same
-    instructions in a build with this change and a build without. Counted
-    on 27 programs, with and without a step budget, the 21 compute
-    programs come to 1.0000 of their instructions, and a traced run
-    shows every function of the VM executing the same count. A run pays
-    once, about 1,100 instructions, for looking the variable up.
-  - **A recording changes nothing a script can see.** The VM's own
-    tests run under all four body styles with recordings open, and
-    4,697 recorded runs of 61 scripts gave the output, error, position
-    and step count of the same runs unrecorded.
-  - **What one recording costs:** 0.3 to 2.8 million instructions on the
-    compute programs, 0.6 million on `closures`.
-  - **An internal command prints what a run recorded** (decision 0003's
-    fourth box). `cig __feedback <script>` runs the script on the VM
-    with a recording open from its first instruction and prints, after
-    the script's own output, each function's record: one line a site,
-    with the kinds of value, the keys of the shapes, the callee or the
-    receiver it saw. `--steps N` records for N steps and `--function I`
-    prints one function. The command is hidden, never trials or falls
-    back to another cig, and refuses an engine other than the VM. What
-    it prints is not a public format: cig's own tests read it. A run
-    that does not use it pays nothing for it: a command's arguments are
-    built only when it is the command being run (#297, above).
-  - **The differential suites run with a recording open** (decision
-    0003's fifth box). Every script of `tests/engines.rs` (89) and of the
-    suite against 1.20.0 (24) also runs through `cig __feedback`, once
-    recorded for the whole run and once for three steps, and must leave
-    what the same run leaves unrecorded and what the tree-walker leaves:
-    output, exit status, files, the tin, the run's record. A recording
-    that never opened would pass that, so the tests read the record too:
-    a function started in every script the VM runs, and floors on the
-    scripts with a site and on the sites in all.
-
 - **Compacting the runs index looks at no run folder** (#299, its first
   step). When the index of runs has doubled, a `cig run` rewrites it.
   The rewrite made three lookups for every run kept and two writes for
@@ -932,12 +819,6 @@ the release does not publish without one (`tests/release_corpus.rs`,
   their native code than as bytecode, where in the run before they were
   level; timed alone, two are 5% behind and `strings` is at the 3% line
   (otmof-ops/cig-compile#117).
-
-- **`bench/compare` makes the "within 10%" keys only for the two pairs
-  they are about** (a script's first and second run on the default
-  against the tree-walker's). They were made for every pair, so the
-  stored numbers of every earlier run no longer matched what
-  `check.py` computes; they match again, for every results folder.
 
 - **The engines measured again on the new default, and `cig run` set
   against other languages.** Two documents, every figure in them made
@@ -977,46 +858,6 @@ the release does not publish without one (`tests/release_corpus.rs`,
   `--engine vm`, `--engine tree`, `--no-check` and a compiled program
   are as they were. `docs/decisions/0002-cig-run-on-the-vm.md` has the
   figures and what else was weighed. (#259)
-
-- **Six bulk built-ins: the loops scripts still write, done once in
-  Rust.** The paper of 2026-11-15 showed where cig gets its speed:
-  the built-ins written in Rust (`join`, `split`, `replace`, `find`,
-  `sort`), not the loops around them. These add the few that common
-  scripts and cigo's `orchestrate.cig` still write as loops, each a
-  whole loop done once:
-  - `xs.repeat(n)` on a list: a new list of `n` copies of `xs` end
-    to end (`[true].repeat(n + 1)`), one allocation of the right
-    size; a negative `n` is the message a string's `repeat` gives,
-    the value ceiling (E514) stops a request too big to build, and
-    the copies share what the elements share (a nested list is one
-    list in every copy, as it is after `xs + xs`);
-  - `xs.counts()` on a list: a map from each value to how many
-    times it appears, in first-seen order; an element is a key as
-    it would be for any map (a string, or an int as its digits, so
-    `"1"` and `1` are one key), and one that cannot be a key is the
-    existing type error for a map key;
-  - `m.inc(key)` and `m.inc(key, by)`: add 1 (or `by`) to an
-    entry, creating it at 0 first, in one lookup; the new value is
-    returned; the key is a string, as it is for `get` and `set`; an
-    entry that is not a number is a type error and stays as it was,
-    and an int that would overflow is the error `+` gives (E503);
-    `by` may be an int or a float;
-  - `xs.count(x)` on a list: how many elements equal `x`, by cig's
-    own equality;
-  - `s.count(sub)` on a string: how many times `sub` occurs
-    without overlap; an empty `sub` is 0;
-  - `xs.extend(ys)`: append every element of `ys` in place, sized
-    once; `xs.extend(xs)` works (the elements to append are
-    snapshotted first); the receiver is returned, as `push` does.
-
-  All six are pure, so they may be called anywhere a burn is not
-  needed, and they behave identically on both engines (the same Rust
-  code serves the tree-walker and the VM). The benchmark programs
-  are not rewritten to use them; instead `bench/micro/` has a pair
-  of programs (loop and built-in) for each, `bench/ref/idiom/` has
-  cig versions of `sieve` and `words` using them beside Python's and
-  JavaScript's idiomatic ones, and `bench/micro-builtins.sh` runs
-  the pairs. (#255)
 
 - **A loop's two step counts are one instruction in the VM's fast
   loop.** Every turn of a loop starts with two `steps` in a row, the
@@ -1077,48 +918,6 @@ the release does not publish without one (`tests/release_corpus.rs`,
   its own loop, nested, `break`, a closure's loop variable, a map, a
   string) to the tree-walker.
 
-- **cig-cherry's types, the first code: every value tag has one name,
-  and a set of tags is one type** (#279, decision 0005). `cig-native`
-  names all eleven tags of a value (`STR`, `LIST`, `MAP`, `FUNC`,
-  `BUILTIN`, `MODULE` and `CHAIN` beside the four native code writes,
-  and `TAG_COUNT`), and cig's `Value` takes each of its discriminants
-  from them, so the runtime and the code generator have one list of
-  numbers. `cig_native::tagset::TagSet` is a set of tags in sixteen
-  bits, eleven used and five reserved: what a compiler proved of a
-  register and what a run saw in it are both one of these, joined by
-  OR and stored as two little-endian bytes. `Value::tag()` gives a
-  value's tag and the CIR's `Ty::tags()` the set a proven type is.
-  Nothing reads them yet, and no number and no behavior changes.
-
-- **Three decision records for cig-cherry** (#279, decisions (b), (c)
-  and (i)). `docs/decisions/0003`: what the VM is to record about a
-  site, and how: outside both fast loops, by an observer on the general
-  path for a short stretch of a run once a function is found warm.
-  `docs/decisions/0004`: how a function is found warm (a sample taken
-  where the countdown above already ends, so the path that takes none
-  costs nothing more) and the profile a run keeps beside its module.
-  `docs/decisions/0005`: one lattice for proven and observed types, a
-  set over a value's run-time tags, to live in `cig-native`. Nothing of
-  them is built yet but the countdown.
-
-- **Nothing compressed is read into memory without a ceiling.** Two
-  readers had none. A run's compressed journal (`journal.jsonl.zst`)
-  was decompressed whole, however large it came out, and a run can
-  arrive from another machine in a parcel: a few kilobytes of zstd can
-  stand for gigabytes. It is now never decompressed past one gibibyte,
-  the ceiling the tin already gave an object that does not say how
-  large it is; one that would come to more is refused, a journal
-  larger than that is left plain when its run ends, and making a
-  compressed journal plain again streams it to the file where it held
-  it whole. A parcel's `manifest.json` was read whole from the gzip
-  stream by `cig unparcel --show`, by the check of a parcel's pass and
-  by the import; it is now read under a ceiling of 64 MiB (a parcel of
-  some 400,000 files), one that says it is larger is refused before a
-  byte of it is read, and `cig parcel` refuses to write one, so cig
-  makes no parcel or journal that it would refuse to read back.
-  Unpacking a parcel's files to disk is bounded by the disk, as it
-  was: a refused or failed import removes what it unpacked.
-
 - **A call between two bytecode functions asks nothing of the native
   code.** Each call the VM makes beside its fast loop asked the
   program's native code whether the callee had an entry, and in a
@@ -1151,14 +950,6 @@ the release does not publish without one (`tests/release_corpus.rs`,
   stage `b` program (4.1), and a run no longer slows as its
   history grows: the second pass took 0.98 of the first, where it
   took 1.20. The README's stage `c` section is this run's.
-
-- **The paper tools quote another run exactly.** `report.py` and
-  `check.py` take `--earlier NAME numbers.json`: a template reads that
-  run's numbers with `{{earlier:NAME:KEY}}` and sets this run beside it
-  with `{{table:since:NAME}}`, each side's median time here over its
-  median there. `check.py`'s part was written from
-  `bench/compare/SPEC.md` alone, as the rest of it was, and the two
-  agree byte for byte.
 
 - **Maps carry a shape, and a field is read with one compare.** A map
   a script writes as a record (`{x: 1, y: 2}`, or fields assigned by
@@ -1279,18 +1070,21 @@ the release does not publish without one (`tests/release_corpus.rs`,
   stack has no room to carry a call, `run` stops at it as before.
   Nothing of the interface changes: a program built before this runs as
   it did.
+
 - **The VM's calls are cheaper at every stage.** A new frame's
   registers are set to null without a call a register, and the fast
   loop no longer asks its second tier about a `call`, a `ret` or a
   `tailcall`. Counted in instructions on stage `b` programs: `fib`
   12.7% fewer, `spectral` and `trees` 9.7%, `closures` 6.7%, `dispatch`
   4.7%; a program made of builtin calls runs up to 1.6% more (`csv`).
+
 - **A function with a body runs the rest of its bytecode at the speed
   of one without.** Between two resume points the VM's fast loop tested
   every instruction it went on to against the body's resume points; it
   now reads a table of the function's instructions that has none where
   a resume point is, and stops there by itself. A resume point the VM
   gives up has its instruction back.
+
 - **Each of the VM's two machines is a function of its own**
   (`run_frame_on`), so a change to the machine with bodies moves no
   line of the code a program without them runs.
@@ -1304,13 +1098,6 @@ the release does not publish without one (`tests/release_corpus.rs`,
   all 21 compute programs: faster on 7, level on 14, slower on none. A
   stage `c` program takes 0.66 of CPython 3.12's time over those
   programs and 1.37 times Lua 5.4's. The README has the table.
-- **`bench/compare` takes stage `c` as a side** (`stage-c`,
-  `stage-c-dry`, and `stage-c-off` for the same program with
-  `CIG_NATIVE=0`), records what of each program got native code
-  (`native.tsv`), renders "stage c against stage b", and pins every
-  measured process to the CPUs `--cpus` names. `check.py` was written
-  again from `SPEC.md` alone; the two scripts agree on every number of
-  the 2026-11-15 run, which renders unchanged, and of the new one.
 
 - **Stage `c` programs: a function's body, run on the VM's frame**
   (cig-compile's decision 0008). A program's `native` section may now
@@ -1383,6 +1170,398 @@ the release does not publish without one (`tests/release_corpus.rs`,
     give the hash that names a module.
   - No compiler writes the section yet: cigcompile's `--stage c` is the
     next step. Stage `a` and `b` programs and `cig run` are unchanged.
+
+- **The engines measured on cig 1.25.0 as released**
+  (`docs/ENGINES-1.25.0.md`, `docs/ENGINES-FIRST-RUNS-1.25.0.md`,
+  `bench/results/1.25.0-engines/`). The 1.25.0 notes carry figures from a
+  development build of the change. On the release's own Linux binary, on
+  the same development machine, the compute programs come out as they
+  did: with its module in the tin `cig run --engine vm` takes 0.57 of the
+  tree-walker's time on the 21 (faster on 19, level on 2, slower on none).
+  cigo's script does not: the released tree-walker starts it in 36.2 ms
+  where the development build took 53.4, the VM in 10.6, and a first run
+  on the VM takes 305.9 ms, 8.45 times the tree-walker's. The README's
+  "How fast it is" quotes the release's figures now.
+
+### Fixed
+
+- **`cig pin` and `cig check` know the release every builtin, function,
+  method and hop option arrived in** (#352). The table both read
+  (`src/since.rs`) held no method, three of a hop's options and nothing
+  after 1.22.0: `cig pin` gave a script that calls `list.repeat` the pin
+  `# cig >=1.0.0`, and `cig check` had nothing to say about
+  `exhale [1].repeat(2)` under `# cig 1.25`, which 1.25.0 stops on
+  (`E404`). Now the table has a row for each of the library's 177 names
+  and each of the 28 options a hop accepts, and tests hold it: every
+  name of the library has a row and every row a name, the same for every
+  option key `src/stdlib/proc.rs` matches (read from its source, so a
+  new arm is a failure that says where its row goes), and no row is
+  newer than the release being made. **What arrived when was asked, not
+  remembered.** Each released binary, 1.20.0 to 1.25.0, was asked for
+  what it has (`cig --json language`, and one-line scripts): the six are
+  the same, and `list.count`, `list.counts`, `list.extend`,
+  `list.repeat`, `map.inc` and `string.count` are in none of them, so
+  they say 1.26.0; 1.20.0 refuses the box's `watch`, `decoys` and
+  `pass_reads` and 1.21.0 takes them. Before 1.20.0 there is no binary;
+  the tree each release was cut from says `cig.version`, `cig.os`,
+  `cig.arch` and `cig.run_id` arrived in 1.2.0, `proc.apply_layer` and
+  `proc.discard_layer` in 1.12.0 and `apply_layer`'s `{home}` in 1.14.0,
+  all of which the table took for 1.0.0, and that a burn's state map is
+  1.1.0's with no `unburn` as with one. **A hop's options** count where
+  they are written out in the call, the box's own under `box` among
+  them: `proc.run(..., {box: {contain: true}})` needs 1.12.0,
+  `{stream: true}` 1.13.0, `{reads: [paths]}` 1.20.0. A cig refuses an
+  option it does not know, so a pin below one is an `E309`; options
+  handed over in a variable say nothing. **A method is known by its name
+  alone,** since a check does not know what a receiver is:
+  `xs.repeat(2)` is `list.repeat` on a list, `string.repeat` (1.0.0) on
+  a string, and the script's own function on a map that holds one called
+  `repeat`. A literal receiver says which. For any other, `cig check`
+  holds the pin to the oldest method of that name, and its `E309` names
+  both readings (`.inc()` is `map.inc`, which arrived in cig 1.26.0, or
+  a function called `inc` that a map of the script's holds). It is a
+  warning, as every `E309` is, and it is not said at all where the
+  script's own text gives a map a key or a field of that name
+  (`{inc: f}`, `m.inc = f`, `m["inc"] = f`), so `--deny-warnings` does
+  not refuse a script for its own function; `cig explain E309` has the
+  second cause. `cig pin` counts the newest method either way, because a
+  pin that is too high is safe and one that is too low is not, and says
+  which name decided (`list.repeat decides the pin`; `decided_by` with
+  `--json`). `cig check --json` keeps `needs` as what the script uses
+  for certain, which is what the release corpus reads, and adds
+  `needs_at_most`, what `cig pin` writes, and the `readings` of a call
+  that has more than one. **`cig language` lists `pass`.** The module's
+  eight functions were in the prelude and not in the catalogue, from
+  1.20.0 on; the catalogue is read from the prelude's own list of
+  modules now, and `docs/STDLIB.md` has the section. It also names where
+  the promise for scripts is written ([docs/COMPATIBILITY.md](docs/COMPATIBILITY.md),
+  #348; `compatibility` with `--json`).
+  Tests: three that hold the tables and one the catalogue, nine of the
+  walk and four of the commands, each seen failing against a planted
+  fault, 38 faults in all.
+
+- **A value nested millions of levels deep no longer aborts cig when it
+  is dropped** (#351). `xs = [xs]` in a loop ended the process (exit
+  134, a stack overflow) past 4,200,000 levels, `m = {a: m}` and a
+  closure that holds a closure before 3,000,000, a chain of chains at
+  5,000,000, on both engines: nothing a value points at had a drop of
+  its own, so the compiler's glue called itself once a level. A list's
+  items, a map's entries, a scope, a closure's cell and a chain's steps
+  now count the drops running inside one another (`src/drops.rs`); past
+  64 a container hands its storage over whole, and the outermost drop
+  frees what was handed over in a loop. No script can see a drop, so
+  none sees the change. A container freed costs four instructions more
+  (an add to the count and a branch on its sign, twice), and a list a
+  call more, its glue no longer inlined where it is freed: over the 25
+  compute programs on the VM, instructions are 1.0009 of what they were
+  (the most, `trees`, 1.0060); 1.0063 on a program that makes and frees
+  a million small lists and maps, and 1.028 on a loop that makes
+  nothing but one-item lists. Tests: each kind built past the stack and
+  dropped on both engines; at the call depth's limit; on a 256 KiB
+  stack; by a helper native code calls; at a thread's end; after a drop
+  that unwinds. Each was seen failing with its guard taken out.
+
+- **The FreeBSD asset is built on FreeBSD 14.4** (it was 14.3), and CI tests
+  on the same. FreeBSD's packages for 14 are now built on 14.4, and `pkg` on 14.3
+  refuses their catalogue, so neither job could install its toolchain. The asset
+  runs on FreeBSD 14.4 and later.
+
+- **The release's armv7 asset compiles again** (#319). It did not on main:
+  cig holds the layout native code is compiled against with
+  compile-time assertions (the context is 80 bytes, the helper table
+  72, a register 24), and they failed wherever a pointer is four bytes,
+  which is every 32-bit target. The next release would have come out
+  without `cig-*-linux-arm`. No release has.
+  - The assertions are now made on every target with 64-bit pointers,
+    and are the same there. Native code is made for no other, and none
+    is mapped on a 32-bit one (the loader is for Linux on x86-64 and
+    aarch64, with 64-bit pointers: the variants of those two with
+    32-bit pointers are refused where the loader is built), so a 32-bit
+    cig has no use for the layout. The tag's release run is the full
+    build of the asset.
+  - **Pull requests now check the release targets that no CI job
+    builds:** `cargo check` of the whole binary for
+    `armv7-unknown-linux-musleabihf` and `aarch64-unknown-linux-musl`,
+    a step of one Ubuntu job. The break went unseen from 2026-11-24
+    until a dry run of the release on 2026-12-19, because only the
+    release built a 32-bit target.
+
+- **A long chain of copies lowers, and the same way in every process**
+  (#312). `copy-prop` turns a use of a `stick` that is a plain copy into
+  a use of what it was copied from, and resolves chains of copies to
+  their first value. It walked the keys of a hash map to do it and gave
+  a walk up after 1,024 links. In a function with a longer chain a walk
+  stopped in the middle, or did not, by the order the keys came in,
+  which is new for every process. Where it stopped, the IR no longer
+  verified, the lowering failed, the script ran on the tree-walker, and
+  the module cache kept that verdict for every later run.
+  - **The answer was never wrong;** the script lost the VM. Of six
+    processes given one function of 3,000 chained copies, one lowered
+    it and five did not.
+  - Every chain is now walked to its end, each link once, with the
+    keys taken in order. A chain of 1,024 links or fewer lowers to the
+    bytes it lowered to before.
+
+- **Nothing compressed is read into memory without a ceiling.** Two
+  readers had none. A run's compressed journal (`journal.jsonl.zst`)
+  was decompressed whole, however large it came out, and a run can
+  arrive from another machine in a parcel: a few kilobytes of zstd can
+  stand for gigabytes. It is now never decompressed past one gibibyte,
+  the ceiling the tin already gave an object that does not say how
+  large it is; one that would come to more is refused, a journal
+  larger than that is left plain when its run ends, and making a
+  compressed journal plain again streams it to the file where it held
+  it whole. A parcel's `manifest.json` was read whole from the gzip
+  stream by `cig unparcel --show`, by the check of a parcel's pass and
+  by the import; it is now read under a ceiling of 64 MiB (a parcel of
+  some 400,000 files), one that says it is larger is refused before a
+  byte of it is read, and `cig parcel` refuses to write one, so cig
+  makes no parcel or journal that it would refuse to read back.
+  Unpacking a parcel's files to disk is bounded by the disk, as it
+  was: a refused or failed import removes what it unpacked.
+
+### Internal
+
+- **A run says how many resume points its bodies gave up** (#279, slice
+  3; internal, for tests). The line a warmed run appends to the file
+  `CIG_INTERNAL_NATIVE_STATS` names now ends with `closed=<n>`: the
+  resume points of its held bodies that the give-up rule closed, where a
+  body's failed guesses and leaves outran its own work and the bytecode
+  took the point back. A compiled program writes the same line when it
+  loaded native code, with `attached` the bodies in its section's tables,
+  `loaded=yes` and `unit=no`; until now it wrote none, and cig-compile's
+  differential suite, whose builds from a lying profile are compiled
+  programs, could not hold them to a floor of closed points (its decision
+  0010, sixth box). The count is read from the driver's own table when
+  the run has ended, where a closed point is marked, so nothing is
+  counted where a point closes: no machine runs an instruction more, and
+  a body's cell keeps its 144 bytes. A compiled program that loaded no
+  native code looks at one cell at its end and writes nothing; one that
+  loaded some reads the variable once. Tests: a body whose guard fails
+  at every entry closes its point, and a point closed twice counts once;
+  the VM's always-failing landing says it closed one point, and the
+  landing that is kept says none; a compiled program whose body leaves on
+  a guess at every call (hand-assembled, x86-64) says `closed=1`, while
+  one entered whatever its guesses do, and one that stops without the
+  mark, say `closed=0`, and nothing is written without the variable or
+  with native code off. Each was seen failing with the count held at
+  zero, or with the line written where no native code loaded.
+
+- **`again` reports its miss to the observer, and a guess's leave is
+  counted** (#279, slice 3; decision 0008's fifth box). Two things the VM
+  needs before native code can hold a value on a guess. A body that
+  leaves on a guess sets one bit of the native context's flags before it
+  returns (`cig_native::Context::LEFT_ON_A_GUESS`, bit 1; bit 0 stays
+  an entry's), and the VM counts that leave as a failed guess of the
+  body, under the give-up rule it had and in the same pair of counts: a
+  landing whose guard always fails, in a body that counts nothing else,
+  is closed after 64 leaves, or after 128 where the body had counted
+  1,024 steps of its own or more before the first look, and is not
+  entered again in that run. Until now nothing counted a stop that did
+  not come through `again`, and such a landing would have been entered
+  at every turn. And where a run has a recording open, a miss that
+  `again` is asked about widens its site's record by the operands it
+  met, as the recording's own loop does; a compiled program records
+  nothing. No run reaches either today: no compiler makes held guesses
+  yet, so no body sets the bit, and a recorded run attaches no native
+  code, so it has no body to miss in. What a run pays is the two tests
+  counted below. The
+  rule keeps one pair of counts a body, not one a resume point, so a
+  healthy loop's steps can keep a failing landing, and a failing
+  landing's leaves can close a healthy loop's point: the decision says
+  so, and a test pins both ways. Counted a turn at a time on three
+  compiled programs and three warmed scripts: an entry into a body is 2
+  instructions more (the read of the bit), a miss is 3 more (the test
+  for a recording), and every other function executes what it did.
+  Measured on cigo's thirteen commands, warmed with the 23 bodies
+  `cig cherry warm` makes of it today: 28 misses in 302,872 steps of
+  the bodies' own, never 64 of one body in a run, so no resume point is
+  looked at and none is closed.
+
+- **Two tests say what they mean on any runner** (#339, #329; internal,
+  tests only: nothing a user sees changes).
+  - **The doctor's golden text no longer depends on the runner's
+    speed.** A diagnosis has a budget of 80 ms, and once it is spent the
+    later causes are not probed. On a loaded runner the first probe of
+    `e508-missing-parent.cig` took all of it, the third cause was never
+    probed, and `corpus_diagnoses_match_golden_output` got "no known
+    cause matched" where the golden file holds the verdict. The tests
+    now set the budget themselves, through
+    `CIG_INTERNAL_DOCTOR_BUDGET_MS`: a whole number of milliseconds that
+    stands in for the 80, read once. A value that is no whole number
+    changes nothing, and 0 is a budget the first probe spends whatever
+    the clock says. The corpus's environment gives a diagnosis ten
+    minutes, so a golden file holds what every probe finds; without the
+    setting the budget is the 80 ms it was. Two new tests run that
+    script with a budget of nothing (the first cause's evidence, the
+    others "not run", no verdict) and with one no runner spends (the
+    golden text). With a probe slowed by 100 ms the corpus test fails
+    with that runner's text where the setting is not read, and passes
+    where it is. The doctor's unit tests get a budget of their own too.
+  - **`a_hop_cannot_use_io_uring` no longer fails as root.** Both of
+    its scripts ask for `contain`, which is refused as root (`E777`)
+    even where a box can be made. After that refusal the test asserted
+    that no box can be made here, where it meant that `contain` cannot
+    be had here. It asserts that now, as the other `contain` tests do.
+
+- **`cig-native` gains the bytes of a profile** (#279, slice 3; decision
+  0005's last box): `cig_native::profile`, what earlier runs of a module
+  found warm and what their sites saw, in one canonical form. The reader
+  refuses every other form at the byte it stops (out of order, repeated,
+  reserved bits, a site that saw nothing, a count past the end), never
+  allocates past what the input can hold, and is fuzzed beside the
+  section's reader; the writer refuses what the format cannot hold; a
+  merge of two profiles is the same in either order. The run's export
+  writes one (`cig __feedback --profile`, below); the compiler's reader
+  comes next.
+
+- **Decision 0008: exits for guesses** (#279, decision (d);
+  [the record](docs/decisions/0008-exits-for-guesses.md)), the runtime's
+  half of how native code made from what a script was seen to do gives
+  a wrong guess back to the VM. An operand guess never leaves its native
+  code: its miss is counted and reported, so the next build drops it. A
+  guess that keeps a value in a machine register leaves only at a
+  landing or just after the instruction that failed its guard, with the
+  frame whole, marked in the native context so the VM counts it into the
+  give-up rule; nothing is compiled in a run, and what a run learned of
+  its guesses is kept for the next build. The generator's half is
+  otmof-ops/cig-compile's decision 0010.
+
+- **`cig-native` states the layout native code is compiled against as
+  constants** (otmof-ops/cig-compile#132). Internal: nothing a script
+  or a tin sees changes. `cig_native::layout` gives where each field of
+  the context and of the helper table lies, and the two sizes (80 and
+  72 bytes), as plain numbers: the layout of the 64-bit targets, the
+  same in every build of the crate. A code generator writes those
+  offsets into x86-64 and aarch64 code from whatever host it runs on;
+  cig-compile's takes them today with `offset_of!` from its own build,
+  which on a 32-bit host is another layout, and moves to these under
+  that issue. The assertions that hold the layout where pointers are 64
+  bits now hold each constant to its field and name every field, so a
+  field that moves or is added does not compile until its constant
+  moves with it; and every build, whatever its pointer width, checks
+  the constants against the 64-bit layout written out field by field.
+
+- **The internal command can write what a run recorded as a profile**
+  (#279). `cig __feedback --profile FILE <script>` prints the record as
+  before and writes the same records to FILE in the profile's bytes
+  (`cig_native::profile`), which is what cig-cherry reads: the module's
+  hash, every function a recording reached, and for each site the sets
+  of its operands, the keys of a field's shapes, a call's callee or a
+  method call's receiver. `--function` chooses what is printed; the file
+  holds every function.
+  - **The profile says no more than the run saw.** A shape with a key
+    the format has no bytes for (an empty key, one over 4,096 bytes) is
+    left out and its site marked as having seen more, and a site that
+    saw nothing is not written. The header says that the run took no
+    samples and how many steps its recording lasted, 0 for a whole run.
+  - **A script's first run writes the profile its later runs write.**
+    The run that lowers a script holds its module without the hash a
+    profile names it by, and takes the hash from the bytes it lowered.
+    Its profile is, byte for byte, the one a later run writes from the
+    module the tin kept: held on five scripts, and on the two loaders
+    directly.
+  - **A profile that is not written is said, and the command does not
+    end with 0.** A run that ends with a status of its own keeps it; a
+    `--profile` that names no file is refused before anything runs
+    (`E800`).
+  - **The file is written whole, and never through a link.** It is
+    written to a new file beside it, under a short name of its own,
+    and renamed into place, after a run that fails too: a killed run
+    leaves the file that was there or none (and can leave the temporary
+    file). A symlink at FILE is replaced by the file, and the mode of a
+    file that was there is not kept.
+
+- **cig-cherry's feedback, the first code: the VM can record what a
+  function's sites saw** (#279, decision 0003). `src/vm/feedback.rs`
+  holds a function's record, one entry for each instruction: the kinds
+  of value an arithmetic or a comparison met, the shapes a field read
+  found, a call's callee, a method's receiver. While a recording is
+  open the machine runs its frames on the general path with an
+  observer in front of every instruction, for 1,024 steps; a run makes
+  at most eight. Nothing opens a recording in an ordinary run yet (that
+  is decision 0004's warm test, still to come); an internal variable
+  opens one from a run's first instruction, for the tests.
+  - **A run that records nothing executes what it did before.** The
+    drivers and fast loops of both of the VM's machines are the same
+    instructions in a build with this change and a build without. Counted
+    on 27 programs, with and without a step budget, the 21 compute
+    programs come to 1.0000 of their instructions, and a traced run
+    shows every function of the VM executing the same count. A run pays
+    once, about 1,100 instructions, for looking the variable up.
+  - **A recording changes nothing a script can see.** The VM's own
+    tests run under all four body styles with recordings open, and
+    4,697 recorded runs of 61 scripts gave the output, error, position
+    and step count of the same runs unrecorded.
+  - **What one recording costs:** 0.3 to 2.8 million instructions on the
+    compute programs, 0.6 million on `closures`.
+  - **An internal command prints what a run recorded** (decision 0003's
+    fourth box). `cig __feedback <script>` runs the script on the VM
+    with a recording open from its first instruction and prints, after
+    the script's own output, each function's record: one line a site,
+    with the kinds of value, the keys of the shapes, the callee or the
+    receiver it saw. `--steps N` records for N steps and `--function I`
+    prints one function. The command is hidden, never trials or falls
+    back to another cig, and refuses an engine other than the VM. What
+    it prints is not a public format: cig's own tests read it. A run
+    that does not use it pays nothing for it: a command's arguments are
+    built only when it is the command being run (#297, above).
+  - **The differential suites run with a recording open** (decision
+    0003's fifth box). Every script of `tests/engines.rs` (89) and of the
+    suite against 1.20.0 (24) also runs through `cig __feedback`, once
+    recorded for the whole run and once for three steps, and must leave
+    what the same run leaves unrecorded and what the tree-walker leaves:
+    output, exit status, files, the tin, the run's record. A recording
+    that never opened would pass that, so the tests read the record too:
+    a function started in every script the VM runs, and floors on the
+    scripts with a site and on the sites in all.
+
+- **`bench/compare` makes the "within 10%" keys only for the two pairs
+  they are about** (a script's first and second run on the default
+  against the tree-walker's). They were made for every pair, so the
+  stored numbers of every earlier run no longer matched what
+  `check.py` computes; they match again, for every results folder.
+
+- **cig-cherry's types, the first code: every value tag has one name,
+  and a set of tags is one type** (#279, decision 0005). `cig-native`
+  names all eleven tags of a value (`STR`, `LIST`, `MAP`, `FUNC`,
+  `BUILTIN`, `MODULE` and `CHAIN` beside the four native code writes,
+  and `TAG_COUNT`), and cig's `Value` takes each of its discriminants
+  from them, so the runtime and the code generator have one list of
+  numbers. `cig_native::tagset::TagSet` is a set of tags in sixteen
+  bits, eleven used and five reserved: what a compiler proved of a
+  register and what a run saw in it are both one of these, joined by
+  OR and stored as two little-endian bytes. `Value::tag()` gives a
+  value's tag and the CIR's `Ty::tags()` the set a proven type is.
+  Nothing reads them yet, and no number and no behavior changes.
+
+- **Three decision records for cig-cherry** (#279, decisions (b), (c)
+  and (i)). `docs/decisions/0003`: what the VM is to record about a
+  site, and how: outside both fast loops, by an observer on the general
+  path for a short stretch of a run once a function is found warm.
+  `docs/decisions/0004`: how a function is found warm (a sample taken
+  where the countdown above already ends, so the path that takes none
+  costs nothing more) and the profile a run keeps beside its module.
+  `docs/decisions/0005`: one lattice for proven and observed types, a
+  set over a value's run-time tags, to live in `cig-native`. Nothing of
+  them is built yet but the countdown.
+
+- **The paper tools quote another run exactly.** `report.py` and
+  `check.py` take `--earlier NAME numbers.json`: a template reads that
+  run's numbers with `{{earlier:NAME:KEY}}` and sets this run beside it
+  with `{{table:since:NAME}}`, each side's median time here over its
+  median there. `check.py`'s part was written from
+  `bench/compare/SPEC.md` alone, as the rest of it was, and the two
+  agree byte for byte.
+
+- **`bench/compare` takes stage `c` as a side** (`stage-c`,
+  `stage-c-dry`, and `stage-c-off` for the same program with
+  `CIG_NATIVE=0`), records what of each program got native code
+  (`native.tsv`), renders "stage c against stage b", and pins every
+  measured process to the CPUs `--cpus` names. `check.py` was written
+  again from `SPEC.md` alone; the two scripts agree on every number of
+  the 2026-11-15 run, which renders unchanged, and of the new one.
+
 - **`cig-native`: what a program and its compiler agree on about native
   code.** A new crate in the workspace, for programs built at stage `c`
   (cig-compile's decisions 0005 to 0007): the layout of a program's
@@ -1396,6 +1575,7 @@ the release does not publish without one (`tests/release_corpus.rs`,
   a call is checked against its entry. The loader is built for Linux on
   x86-64 and aarch64, and every `unsafe` block of the crate is in it.
   Nothing in `cig` uses the crate yet.
+
 - **Types across calls** (`cigscript::lower::cir::infer`,
   `docs/LOWERING.md`): an analysis of the IR that gives every value and
   variable of every function a type, for each row of argument types the
@@ -1408,47 +1588,6 @@ the release does not publish without one (`tests/release_corpus.rs`,
   when it divides, a `float` when it does not). It is what a stage `c`
   program's native code is compiled from (cig-compile's decision 0005).
   Nothing in `cig` runs it: no behavior changes.
-- **The engines measured on cig 1.25.0 as released**
-  (`docs/ENGINES-1.25.0.md`, `docs/ENGINES-FIRST-RUNS-1.25.0.md`,
-  `bench/results/1.25.0-engines/`). The 1.25.0 notes carry figures from a
-  development build of the change. On the release's own Linux binary, on
-  the same development machine, the compute programs come out as they
-  did: with its module in the tin `cig run --engine vm` takes 0.57 of the
-  tree-walker's time on the 21 (faster on 19, level on 2, slower on none).
-  cigo's script does not: the released tree-walker starts it in 36.2 ms
-  where the development build took 53.4, the VM in 10.6, and a first run
-  on the VM takes 305.9 ms, 8.45 times the tree-walker's. The README's
-  "How fast it is" quotes the release's figures now.
-
-- **`cig run --engine auto`, the new default: the VM when a module is
-  kept, the tree-walker otherwise, and the lowering for the next run
-  left to a child process.** `cig run` picks `auto` when no `--engine`,
-  no `CIG_ENGINE` and no `cig config engine` names another. On a first
-  run of a script the tree-walker runs it now, paying nothing for the
-  lowering, and a hidden `cig __lower <script>` child is left behind to
-  lower the script and keep the module under the same `modcache` key
-  `--engine vm` would have used. The next `cig run` finds the module
-  and starts on the VM. One lowering at a time per script: a marker
-  beside the modules, taken with `create_new` and stale after ten
-  minutes, keeps twenty first runs that start together from starting
-  twenty lowerings; `cig tin gc` removes stale markers and old
-  leftovers. A script the lowering refuses is remembered: the reason
-  is kept under the same key, so a later run on `auto` picks the
-  tree-walker without starting another lowering (the record's
-  `engine.why` carries the reason). A new `auto_lower` config key (and
-  `CIG_AUTO_LOWER`) turns the child off (`off`: nothing is spawned, no
-  module appears) or asks the run to wait for the lowering (`wait`:
-  run `cig __lower` as a child and wait for its status, so no test
-  sleeps on a background process). `cig run --timings` now splits
-  `compile` into each stage of the lowering: `compile-cir`,
-  `compile-passes`, `compile-bytecode`, `compile-verify`,
-  `compile-load`, `compile-keep`; a run from a kept module prints
-  `module`, then `compile-load`. `--engine vm` and `--engine tree`
-  mean what they meant; `--no-check` still runs the tree-walker,
-  before the cache is read at all; a compiled program is untouched.
-  The engine the run picked is recorded as before. The decision and
-  what was weighed are in `docs/decisions/0002-cig-run-on-the-vm.md`.
-  (#259, #254)
 
 ## 1.25.0 — 2026-11-23
 

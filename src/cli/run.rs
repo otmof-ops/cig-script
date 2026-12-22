@@ -187,6 +187,12 @@ pub fn check(ctx: &Ctx, file: &Path, deny_warnings: bool) -> i32 {
         .extend(pin_warnings(&program, pin.as_ref(), &name));
     let denied = deny_warnings && !rep.warnings.is_empty();
     if ctx.json {
+        // `needs` is what the script uses for certain, and a pin below it
+        // is what warns. `needs_at_most` is what `cig pin` writes: the two
+        // differ where a method is called on a receiver the text does not
+        // give the kind of, and such a use lists its `readings`, with
+        // `own_field` where the script gives a map a field of that name.
+        let uses = crate::since::uses(&program);
         let obj = serde_json::json!({
             "file": name,
             "ok": rep.ok(),
@@ -194,8 +200,9 @@ pub fn check(ctx: &Ctx, file: &Path, deny_warnings: bool) -> i32 {
             "warnings": rep.warnings,
             "warnings_denied": denied,
             "pin": pin.as_ref().map(|p| p.constraint.to_string()),
-            "needs": crate::since::minimum(&program).to_string(),
-            "uses": crate::since::uses(&program).iter().map(|u| serde_json::json!({"what": u.what, "since": u.since.to_string()})).collect::<Vec<_>>(),
+            "needs": uses.iter().map(|u| u.since.clone()).max().unwrap_or(crate::since::FIRST).to_string(),
+            "needs_at_most": crate::since::decided(&uses).0.to_string(),
+            "uses": uses.iter().map(use_json).collect::<Vec<_>>(),
             "last_good": crate::burn::runs::last_good(&sha256(&source)).map(|(v, _)| v.to_string()),
         });
         outln!("{}", serde_json::to_string(&obj).unwrap_or_default());
@@ -2410,7 +2417,30 @@ fn truncate_message(m: &str) -> String {
     crate::crash::truncate(m, 120)
 }
 
+/// One use, as `cig check --json` lists it.
+fn use_json(u: &crate::since::Use) -> serde_json::Value {
+    let mut v = serde_json::json!({"what": u.what, "since": u.since.to_string()});
+    if !u.readings.is_empty() {
+        v["at_most"] = u.at_most.to_string().into();
+        v["readings"] = u
+            .readings
+            .iter()
+            .map(|(row, since)| serde_json::json!({"what": row, "since": since.to_string()}))
+            .collect();
+        v["own_field"] = u.own_field.into();
+    }
+    v
+}
+
 /// E309: the script uses something newer than its pin allows.
+///
+/// A method is known by its name alone: on a receiver the text does not
+/// give the kind of, `xs.inc("a")` is `map.inc` or the function a map of
+/// the script's holds under `inc`, and only the first needs a release. So
+/// such a call is held to the oldest method of its name, and what is said
+/// names both readings. Where the script's own text gives a map a key or
+/// a field called `inc`, it has answered that itself and nothing is said
+/// (`since::Use::own_field`); `cig pin` counts the method all the same.
 fn pin_warnings(program: &Program, pin: Option<&Pin>, name: &str) -> Vec<Diagnostic> {
     let Some(pin) = pin else {
         return Vec::new();
@@ -2420,19 +2450,44 @@ fn pin_warnings(program: &Program, pin: Option<&Pin>, name: &str) -> Vec<Diagnos
         .into_iter()
         .filter(|u| u.since > floor)
         .map(|u| {
-            Diagnostic::new(
-                Kind::Check,
-                format!(
-                    "`{}` arrived in cig {}, and the script is pinned to {} (which allows {})",
-                    u.what, u.since, pin.constraint, floor
-                ),
-            )
-            .code("E309")
-            .at(u.span)
-            .with_hint(format!(
-                "cig pin {name} --to >={} raises the pin; the pinned version would refuse this",
-                u.since
-            ))
+            let (message, hint) = if u.readings.is_empty() {
+                (
+                    format!(
+                        "`{}` arrived in cig {}, and the script is pinned to {} (which allows {})",
+                        u.what, u.since, pin.constraint, floor
+                    ),
+                    format!(
+                        "cig pin {name} --to >={} raises the pin; the pinned version would refuse this",
+                        u.since
+                    ),
+                )
+            } else {
+                let called = u.what.trim_start_matches('.').trim_end_matches("()");
+                let oldest: Vec<&str> = u
+                    .readings
+                    .iter()
+                    .filter(|(_, since)| *since == u.since)
+                    .map(|(row, _)| *row)
+                    .collect();
+                (
+                    format!(
+                        "`{}` is `{}`, which arrived in cig {}, or a function called `{called}` that a map of the script's holds, and the script is pinned to {} (which allows {})",
+                        u.what,
+                        oldest.join("` or `"),
+                        u.since,
+                        pin.constraint,
+                        floor
+                    ),
+                    format!(
+                        "cig pin {name} --to >={} raises the pin, which the method needs; a map's own function runs on the pinned version as it is",
+                        u.at_most
+                    ),
+                )
+            };
+            Diagnostic::new(Kind::Check, message)
+                .code("E309")
+                .at(u.span)
+                .with_hint(hint)
         })
         .collect()
 }

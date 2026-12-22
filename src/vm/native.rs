@@ -23,7 +23,7 @@
 //! given the calls left before the depth limit, and is entered only
 //! where the stack has room for that many ([`has_room`]).
 
-use super::Word;
+use super::{Lines, Word};
 use crate::diagnostics::{internal, Diagnostic};
 use crate::interp::ops::{binary, negate, range_fits};
 use crate::interp::{depth_exceeded, Interp};
@@ -81,8 +81,9 @@ pub(crate) struct BodyEntry {
     /// with a body runs the rest of its bytecode at the speed of one
     /// without. A resume point the VM gave up has its instruction back.
     between: RefCell<Between>,
-    /// For each resume index, the instruction `between` has none for.
-    taken: Vec<Option<DecodedInstr>>,
+    /// For each resume index, the instruction `between` has none for, and
+    /// its word.
+    taken: Vec<Option<(DecodedInstr, Word)>>,
     /// The guesses of this body that failed since `misses` was last
     /// zero.
     misses: Cell<u32>,
@@ -99,35 +100,51 @@ pub(crate) struct BodyEntry {
 
 impl BodyEntry {
     /// The body with index `code_index` in the mapped code and resume
-    /// points `pcs`, held against its function's instructions: `code`
-    /// is the function's decoded code, one place a word, with an
-    /// instruction where one starts. `None` when a resume point starts
+    /// points `pcs`, held against its function's instructions, `lines`:
+    /// one place a word, with an instruction where one starts, and the
+    /// words the fast loop reads. `None` when a resume point starts
     /// none: such a body is never entered.
-    fn resolve(code_index: usize, pcs: &[u32], code: &[Option<DecodedInstr>]) -> Option<BodyEntry> {
-        let code_len = code.len();
+    fn resolve(code_index: usize, pcs: &[u32], lines: Lines<'_>) -> Option<BodyEntry> {
+        let code_len = lines.code.len();
         let resume_at: Box<[Cell<u32>]> = (0..code_len).map(|_| Cell::new(NO_RESUME)).collect();
-        let mut between = code.to_vec();
+        let mut code = lines.code.to_vec();
+        let mut words = lines.words.to_vec();
         let mut taken = Vec::with_capacity(pcs.len());
         for (at, pc) in pcs.iter().enumerate() {
             let p = *pc as usize;
-            let here = (*code.get(p)?)?;
+            let here = (*lines.code.get(p)?)?;
+            let word = *lines.words.get(p)?;
             resume_at.get(p)?.set(u32::try_from(at).ok()?);
-            *between.get_mut(p)? = None;
-            taken.push(Some(here));
+            *code.get_mut(p)? = None;
+            *words.get_mut(p)? = Word::NONE;
+            taken.push(Some((here, word)));
         }
         Some(BodyEntry {
             code_index,
             pcs: pcs.to_vec(),
             resume_at,
-            between: RefCell::new(Between {
-                words: Word::table(&between),
-                code: between,
-            }),
+            between: RefCell::new(Between { code, words }),
             taken,
             misses: Cell::new(0),
             own: Cell::new(0),
             code_len: u32::try_from(code_len).ok()?,
         })
+    }
+
+    /// The pc of the instruction after the one at `pc`: one word on, or two
+    /// where the word there starts none.
+    #[cfg(test)]
+    fn next_after(&self, pc: u32) -> u32 {
+        let next = pc.saturating_add(1);
+        let between = self.between().expect("no loop runs in a body's turn");
+        let starts = |pc: u32| {
+            self.at(pc as usize).is_some()
+                || between.code.get(pc as usize).is_some_and(Option::is_some)
+        };
+        match starts(next) {
+            true => next,
+            false => next.saturating_add(1),
+        }
     }
 
     /// The function's instructions with none at a resume point, for the
@@ -192,7 +209,7 @@ impl BodyEntry {
         // While that loop holds the table (it runs no body, so it never
         // does here) the instruction stays out, and the loop stops at a
         // pc that is no resume point: the VM runs it and goes on.
-        if let (Some(pc), Some(instr), Ok(mut between)) = (
+        if let (Some(pc), Some((instr, own)), Ok(mut between)) = (
             pc,
             self.taken.get(at as usize).copied().flatten(),
             self.between.try_borrow_mut(),
@@ -202,7 +219,7 @@ impl BodyEntry {
                 (code.get_mut(pc as usize), words.get_mut(pc as usize))
             {
                 *slot = Some(instr);
-                *word = Word::of(&instr);
+                *word = own;
             }
         }
         true
@@ -668,7 +685,7 @@ impl Native {
     }
 
     /// The body of function `func`, when it has one that can be
-    /// entered: `code` is the function's decoded code, one place a
+    /// entered: `lines` is the function's instructions, one place a
     /// word, with an instruction where one starts. The body is held
     /// against it the first time, and found by one load after that.
     ///
@@ -680,20 +697,20 @@ impl Native {
     /// the function with no body for the rest of the run, and touches
     /// no other function. A compiled program's code is mapped already.
     #[inline]
-    pub(crate) fn body_of(&self, func: usize, code: &[Option<DecodedInstr>]) -> Option<&BodyEntry> {
+    pub(super) fn body_of(&self, func: usize, lines: Lines<'_>) -> Option<&BodyEntry> {
         self.bodies
             .get(func)?
             .get_or_init(|| {
                 let (index, pcs) = self.raw.get(func)?.as_ref()?;
                 #[cfg(test)]
                 if self.every_pc {
-                    let all: Vec<u32> = (0..code.len())
-                        .filter(|pc| code.get(*pc).is_some_and(Option::is_some))
+                    let all: Vec<u32> = (0..lines.code.len())
+                        .filter(|pc| lines.code.get(*pc).is_some_and(Option::is_some))
                         .filter_map(|pc| u32::try_from(pc).ok())
                         .collect();
-                    return BodyEntry::resolve(*index, &all, code);
+                    return BodyEntry::resolve(*index, &all, lines);
                 }
-                let body = BodyEntry::resolve(*index, pcs, code)?;
+                let body = BodyEntry::resolve(*index, pcs, lines)?;
                 // A compiled program's bodies are in its one mapping,
                 // each at its index in the tables: there is nothing to
                 // load. A body of an entry is read, checked, sealed and
@@ -888,6 +905,19 @@ impl Native {
                     if THROUGH_AGAIN.with(Cell::get) {
                         // One instruction, as a guess that failed.
                         return host.again(ctx, pc);
+                    }
+                    if THROUGH_QUICK.with(Cell::get) {
+                        // One instruction, by the host's `quick` where it
+                        // runs it: what machine code asks for, and goes on
+                        // after, at the next instruction.
+                        return match host.quick(ctx, pc) {
+                            1 => {
+                                QUICK_RAN.with(|n| n.set(n.get() + 1));
+                                Stop::At(body.next_after(pc))
+                            }
+                            2 => Stop::Raised(pc),
+                            _ => host.run(ctx, pc, pc.saturating_add(1)),
+                        };
                     }
                     let to = match ONE_AT_A_TIME.with(Cell::get) {
                         true => pc.saturating_add(1),
@@ -1214,6 +1244,12 @@ thread_local! {
     /// The tests' bodies run the instruction they are entered at
     /// through `Host::again`, as a guess that failed, and come back.
     pub(crate) static THROUGH_AGAIN: Cell<bool> = const { Cell::new(false) };
+    /// The tests' bodies run the instruction they are entered at through
+    /// `Host::quick`, and where it runs it come back at the next.
+    pub(crate) static THROUGH_QUICK: Cell<bool> = const { Cell::new(false) };
+    /// How many instructions `Host::quick` ran for this thread's bodies
+    /// so.
+    pub(crate) static QUICK_RAN: Cell<u64> = const { Cell::new(0) };
     /// The tests' bodies are given up when their guesses keep failing,
     /// as a program's are.
     pub(crate) static IMPATIENT: Cell<bool> = const { Cell::new(false) };
@@ -1328,11 +1364,42 @@ pub(super) fn has_body_room() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cig_bytecode::{Instr, Op};
 
     /// A body of a ten-word function with resume points at pcs 0, 4
     /// and 7.
     fn entry() -> BodyEntry {
-        BodyEntry::resolve(0, &[0, 4, 7], &ten_nops()).expect("a body")
+        resolved(&[0, 4, 7], &ten_nops()).expect("a body")
+    }
+
+    /// A body with resume points at `pcs` of the function `code`, whose
+    /// registers carry no cell.
+    fn resolved(pcs: &[u32], code: &[Option<DecodedInstr>]) -> Option<BodyEntry> {
+        let words = Word::table(code, &[]);
+        BodyEntry::resolve(
+            0,
+            pcs,
+            Lines {
+                words: &words,
+                code,
+            },
+        )
+    }
+
+    /// [`Native::body_of`] for a function of `code`.
+    fn asked<'n>(
+        native: &'n Native,
+        func: usize,
+        code: &[Option<DecodedInstr>],
+    ) -> Option<&'n BodyEntry> {
+        let words = Word::table(code, &[]);
+        native.body_of(
+            func,
+            Lines {
+                words: &words,
+                code,
+            },
+        )
     }
 
     /// A function of ten `nop`s.
@@ -1408,17 +1475,17 @@ mod tests {
         assert_eq!(native.worked(), tables);
         // A function with no body in the tables is asked too, and is
         // not one whose body was refused.
-        assert!(native.body_of(0, &code).is_none());
+        assert!(asked(&native, 0, &code).is_none());
         assert_eq!(native.worked(), tables);
         // One held, with the steps its machine code counted.
-        let held = native.body_of(1, &code).expect("a body");
+        let held = asked(&native, 1, &code).expect("a body");
         held.counted(7);
         assert!(native.own.is_empty(), "the tests' bodies hold no code");
         // One asked for and not used. Its load was never tried: there
         // is no reason of the loader's to give.
-        assert!(native.body_of(2, &code).is_none());
+        assert!(asked(&native, 2, &code).is_none());
         assert!(
-            native.body_of(2, &code).is_none(),
+            asked(&native, 2, &code).is_none(),
             "asked again, as each frame asks"
         );
         assert_eq!(native.unloaded(2), None);
@@ -1522,14 +1589,53 @@ mod tests {
     }
 
     #[test]
+    fn a_body_of_a_function_with_cells_stops_the_fast_loop_where_the_function_does() {
+        // `R1` carries a cell: the loop runs none of the instructions that
+        // name it, between a body's resume points as without a body, and
+        // still none when a resume point at one of them is given up.
+        let instrs = [
+            Instr::abc(Op::CELLNEW, 1, 0, 0),
+            Instr::abc(Op::MOV, 0, 2, 0),
+            Instr::abc(Op::MOV, 0, 1, 0),
+            Instr::abc(Op::NOP, 0, 0, 0),
+        ];
+        let (_, code) = cig_bytecode::decode_table(&instrs).expect("decodes");
+        let words = Word::table(&code, &[1]);
+        let lines = Lines {
+            words: &words,
+            code: &code,
+        };
+        let stops = |lines: Lines<'_>| -> Vec<bool> { (0..4).map(|pc| lines.stop(pc)).collect() };
+        assert_eq!(stops(lines), [true, false, true, false]);
+        let b = BodyEntry::resolve(0, &[2, 3], lines).expect("a body");
+        let between = |b: &BodyEntry| {
+            let t = b.between().expect("nothing holds it");
+            stops(Lines {
+                words: &t.words,
+                code: &t.code,
+            })
+        };
+        // No instruction at a resume point: the loop stops there too, and
+        // the body is entered.
+        assert_eq!(between(&b), [true, false, false, false]);
+        for at in 0..2 {
+            for _ in 0..MISS_WINDOW - 1 {
+                assert!(!b.missed(at));
+            }
+            assert!(b.missed(at));
+        }
+        assert_eq!(between(&b), [true, false, true, false]);
+    }
+
+    #[test]
     fn a_body_whose_resume_point_starts_no_instruction_is_not_one() {
         // The second word of a two-word instruction, and a pc past the
         // function.
         let mut code = ten_nops();
         code[3] = None;
-        assert!(BodyEntry::resolve(0, &[0, 3], &code).is_none());
-        assert!(BodyEntry::resolve(0, &[10], &code).is_none());
-        assert!(BodyEntry::resolve(0, &[0, 4], &code).is_some());
+        assert!(resolved(&[0, 3], &code).is_none());
+        assert!(resolved(&[10], &code).is_none());
+        assert!(resolved(&[0, 4], &code).is_some());
     }
 
     #[test]
@@ -1690,7 +1796,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("the body loads: {e}"));
         assert!(native.own[1].set(early).is_ok(), "the cell was empty");
 
-        assert!(native.body_of(2, &code).is_none(), "a body was held");
+        assert!(asked(&native, 2, &code).is_none(), "a body was held");
         assert_eq!(
             native.unloaded(2),
             Some(Unused::Damaged(
@@ -1698,10 +1804,10 @@ mod tests {
             ))
         );
         // Asked again, it is not loaded again.
-        assert!(native.body_of(2, &code).is_none());
+        assert!(asked(&native, 2, &code).is_none());
         // Its neighbors are held, each in a cell of its own.
-        assert!(native.body_of(1, &code).is_some());
-        assert!(native.body_of(3, &code).is_some());
+        assert!(asked(&native, 1, &code).is_some());
+        assert!(asked(&native, 3, &code).is_some());
         assert!(native.unloaded(1).is_none() && native.unloaded(3).is_none());
         let worked = native.worked();
         assert_eq!((worked.entered, worked.refused), (2, 1));

@@ -36,15 +36,30 @@ one, which reads every older journal. A journal of a newer format than it
 reads goes to the cig that wrote it, handed over the same way (`E808` when
 that cig is not on the shelf).
 
-A table says which release the parts of the language and library arrived in.
-`cig check` reads a pinned script against it and warns (`E309`) when the
-script uses something newer than its pin allows, before anything runs;
-`cig pin <file>` with no `--to` writes `# cig >=X.Y.Z`, the lowest version
-that has everything the script uses. The table holds no method and nothing
-that arrived after 1.22.0 yet
-([#352](https://github.com/otmof-ops/cig-script/issues/352)): give a script
-that calls something newer its pin by hand. What a script with no pin can
-count on is in [COMPATIBILITY.md](COMPATIBILITY.md).
+Every builtin, function and method of the library knows the release it
+arrived in, and so does each statement and clause added since 1.0.0 and each
+option of a hop, the box's own among them (`{box: {contain: true}}` needs
+1.12.0). Tests hold that table to the library and to the options a hop
+accepts, so nothing joins one without the other. An option counts where the
+options are written out in the call; a map handed over in a variable says
+nothing. `cig check` reads a
+pinned script against it and warns (`E309`) when the script uses something
+newer than its pin allows, before anything runs; `cig pin <file>` with no
+`--to` writes `# cig >=X.Y.Z`, the lowest version that has everything the
+script uses, and says which name decided it.
+
+A method is known by its name alone, because a check does not know what a
+receiver is: `xs.repeat(2)` is `list.repeat` (1.26.0) where `xs` is a list,
+`string.repeat` (1.0.0) where it is a string, and the script's own function
+where it is a map that holds one called `repeat`. A literal receiver says
+which (`[1].repeat(2)`). For any other, `cig check` holds the pin to the
+oldest method of that name, and its warning names both readings, the method
+and a map's own function. It says nothing where the script's own text gives
+a map a key or a field of that name (`{inc: f}`, `m.inc = f`,
+`m["inc"] = f`): the script has answered it. `cig pin` counts the newest
+method either way, because a pin that is too high is safe and one that is
+too low is not. What a script with no pin can count on is in
+[COMPATIBILITY.md](COMPATIBILITY.md).
 
 **The trial.** A script's *last good* version is the cig that lit the newest
 run of that exact source which went through. Before a run on a newer cig,

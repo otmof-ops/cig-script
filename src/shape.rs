@@ -346,6 +346,8 @@ pub fn keys(shape: u32) -> Vec<Rc<str>> {
 pub struct Entries {
     map: IndexMap<String, Value>,
     shape: u32,
+    /// The end of this map's drop ([`crate::drops`]): the last field.
+    _leave: crate::drops::Leave,
 }
 
 impl Entries {
@@ -354,6 +356,7 @@ impl Entries {
         Entries {
             map: IndexMap::new(),
             shape: EMPTY,
+            _leave: crate::drops::Leave::new(),
         }
     }
 
@@ -362,6 +365,7 @@ impl Entries {
         Entries {
             map: IndexMap::with_capacity(n),
             shape: EMPTY,
+            _leave: crate::drops::Leave::new(),
         }
     }
 
@@ -471,8 +475,19 @@ impl Entries {
     }
 
     /// The entries, the map given up.
-    pub fn into_inner(self) -> IndexMap<String, Value> {
-        self.map
+    pub fn into_inner(mut self) -> IndexMap<String, Value> {
+        std::mem::take(&mut self.map)
+    }
+}
+
+impl Drop for Entries {
+    /// A value can be a map, so the entries are dropped no deeper on
+    /// the stack however deep the map is nested ([`crate::drops`]).
+    #[inline(always)]
+    fn drop(&mut self) {
+        if !crate::drops::enter() {
+            crate::drops::later_all(&mut self.map);
+        }
     }
 }
 
@@ -490,7 +505,11 @@ impl From<IndexMap<String, Value>> for Entries {
     /// other none (its keys did not come through the tree).
     fn from(map: IndexMap<String, Value>) -> Entries {
         let shape = if map.is_empty() { EMPTY } else { NONE };
-        Entries { map, shape }
+        Entries {
+            map,
+            shape,
+            _leave: crate::drops::Leave::new(),
+        }
     }
 }
 
@@ -500,6 +519,7 @@ impl Clone for Entries {
         Entries {
             map: self.map.clone(),
             shape: self.shape,
+            _leave: crate::drops::Leave::new(),
         }
     }
 }

@@ -3711,6 +3711,429 @@ fn a_script_pinned_below_a_builtin_it_calls_is_caught_before_it_runs() {
     assert_eq!(sb.read("plain.cig"), "# cig >=1.0.0\nexhale 1\n");
 }
 
+/// cig-script#352. A method is known by its name alone: a literal receiver
+/// says which method it is, and on any other the call may be the method or
+/// the script's own function on a map. `list.repeat`, `list.count`,
+/// `string.count` and `map.inc` arrived in 1.26.0; `string.repeat` is as
+/// old as cig.
+#[test]
+fn a_method_newer_than_the_pin_is_a_warning_that_names_both_readings() {
+    let sb = Sandbox::new();
+    // A cig that was handed a script runs it whatever the pin says, so
+    // these pins are read by this build whichever release it is.
+    let here = [("CIG_DISPATCHED", "1")];
+    let check = |file: &str, more: &[&str]| -> (Option<i32>, String) {
+        let mut args = vec!["check"];
+        args.extend_from_slice(more);
+        args.push(file);
+        let out = sb.cig_env(&args, &here);
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    };
+
+    // The issue's script: 1.25.0 stops on it with E404 at 2:8.
+    sb.write("issue.cig", "# cig 1.25\nexhale [1].repeat(2)\n");
+    let (code, err) = check("issue.cig", &[]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(
+        err.contains(
+            "warning[E309 check]: `list.repeat` arrived in cig 1.26.0, and the script is pinned to 1.25 (which allows 1.25.0)"
+        ) && err.contains("issue.cig:2:8")
+            && err.contains("1 warning"),
+        "{err}"
+    );
+    // The receiver is a list: there is one reading, and it is said as one.
+    assert!(!err.contains("a function called"), "{err}");
+    let (code, err) = check("issue.cig", &["--deny-warnings"]);
+    assert_eq!(code, Some(2), "{err}");
+
+    // A literal string: `count` is new on it and `repeat` is not.
+    sb.write(
+        "literal.cig",
+        "# cig >=1.25.0\nexhale \"ab\".repeat(2)\nexhale \"abab\".count(\"ab\")\n",
+    );
+    let (code, err) = check("literal.cig", &[]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(
+        err.contains("`string.count` arrived in cig 1.26.0")
+            && err.contains("literal.cig:3:8")
+            && err.contains("1 warning")
+            && !err.contains("repeat"),
+        "{err}"
+    );
+
+    // `inc` on a receiver the text does not give the kind of, in a script
+    // whose text gives no map a field of that name: it may be `map.inc`,
+    // and it may be a function of a map made elsewhere. It is a warning
+    // that names both readings, never an error.
+    sb.write(
+        "elsewhere.cig",
+        "# cig >=1.25.0\npull bump(m) { snuff m.inc(\"a\") }\nexhale bump({a: 1})\n",
+    );
+    let (code, err) = check("elsewhere.cig", &[]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(
+        err.contains(
+            "warning[E309 check]: `.inc()` is `map.inc`, which arrived in cig 1.26.0, or a function called `inc` that a map of the script's holds, and the script is pinned to >=1.25.0 (which allows 1.25.0)"
+        ) && err.contains("elsewhere.cig:2:22"),
+        "{err}"
+    );
+    assert!(!err.contains("error["), "{err}");
+    let (code, _) = check("elsewhere.cig", &["--deny-warnings"]);
+    assert_eq!(code, Some(2));
+
+    // A script that gives a map of its own a function called `inc` has
+    // answered that itself: the call is legal on every cig, nothing is
+    // said, CI's `--deny-warnings` takes it, and it runs. The same for a
+    // field assigned by name and by a string.
+    for (file, gives) in [
+        ("own.cig", "stick m = {inc: pack(n) => n + 1}\n"),
+        ("own-field.cig", "roll m = {}\nm.inc = pack(n) => n + 1\n"),
+        (
+            "own-key.cig",
+            "roll m = {}\nm[\"inc\"] = pack(n) => n + 1\n",
+        ),
+    ] {
+        sb.write(file, &format!("# cig >=1.25.0\n{gives}exhale m.inc(1)\n"));
+        let (code, err) = check(file, &["--deny-warnings"]);
+        assert_eq!(code, Some(0), "{file}: {err}");
+        assert!(
+            err.contains("0 warnings") && !err.contains("E309"),
+            "{file}: {err}"
+        );
+        let out = sb.cig_env(&["run", file], &here);
+        assert_eq!(out.status.code(), Some(0), "{file}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "2\n", "{file}");
+        assert!(
+            !String::from_utf8_lossy(&out.stderr).contains("E309"),
+            "{file}"
+        );
+    }
+    // `cig check --json` says why: the use is listed with its readings,
+    // and the script needs nothing for certain.
+    let out = sb.cig_env(&["--json", "check", "own.cig"], &here);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["needs"], "1.0.0", "{v}");
+    assert_eq!(v["needs_at_most"], "1.26.0", "{v}");
+    assert_eq!(v["uses"][0]["what"], ".inc()", "{v}");
+    assert_eq!(v["uses"][0]["own_field"], true, "{v}");
+    assert_eq!(v["warnings"], serde_json::json!([]), "{v}");
+
+    // `repeat` on a receiver the text does not give the kind of: a string
+    // has had it since 1.0.0 and a list since 1.26.0. The oldest decides,
+    // since that one may be what is called: nothing is said.
+    sb.write(
+        "either.cig",
+        "# cig >=1.25.0\npull twice(xs) { snuff xs.repeat(2) }\nexhale twice(\"ab\")\n",
+    );
+    let (code, err) = check("either.cig", &["--deny-warnings"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(err.contains("0 warnings"), "{err}");
+    // `count` is new on both receivers that have it, and both are named.
+    sb.write(
+        "both.cig",
+        "# cig >=1.25.0\npull n(xs) { snuff xs.count(1) }\nexhale n([1])\n",
+    );
+    let (code, err) = check("both.cig", &[]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(
+        err.contains("`.count()` is `string.count` or `list.count`, which arrived in cig 1.26.0, or a function called `count`"),
+        "{err}"
+    );
+
+    // A pin at the method's release has nothing to say about any of them.
+    for file in ["issue.cig", "literal.cig", "elsewhere.cig", "both.cig"] {
+        let raised =
+            sb.read(file)
+                .replacen(sb.read(file).lines().next().unwrap(), "# cig >=1.26.0", 1);
+        sb.write(file, &raised);
+        let (code, err) = check(file, &["--deny-warnings"]);
+        assert_eq!(code, Some(0), "{file}: {err}");
+        assert!(err.contains("0 warnings"), "{file}: {err}");
+    }
+
+    // `--json`: what the script needs for certain, what a pin written by
+    // cig would say, and the readings of a call that has more than one.
+    let out = sb.cig_env(&["--json", "check", "either.cig"], &here);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["needs"], "1.0.0", "{v}");
+    assert_eq!(v["needs_at_most"], "1.26.0", "{v}");
+    assert_eq!(
+        v["uses"],
+        serde_json::json!([{
+            "what": ".repeat()", "since": "1.0.0", "at_most": "1.26.0",
+            "readings": [
+                {"what": "string.repeat", "since": "1.0.0"},
+                {"what": "list.repeat", "since": "1.26.0"}
+            ],
+            "own_field": false
+        }]),
+        "{v}"
+    );
+    assert_eq!(v["warnings"], serde_json::json!([]), "{v}");
+    let out = sb.cig_env(&["--json", "check", "issue.cig"], &here);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["needs"], "1.26.0", "{v}");
+    assert_eq!(v["needs_at_most"], "1.26.0", "{v}");
+    assert_eq!(
+        v["uses"],
+        serde_json::json!([{"what": "list.repeat", "since": "1.26.0"}]),
+        "{v}"
+    );
+}
+
+/// cig-script#352. A hop's option needs the release that reads it, and a
+/// pin below that is said like any other use.
+#[test]
+fn a_hop_option_newer_than_the_pin_is_caught_by_check() {
+    let sb = Sandbox::new();
+    fs::create_dir_all(sb.path().join("p")).unwrap();
+    sb.write(
+        "c.cig",
+        "# cig >=1.11.0\npack { \"./p\" }\nburn { proc.run(\"true\", [], {box: {contain: true, network: \"off\", pidns: true}}) }\n",
+    );
+    let err = sb.run_err(&["check", "--deny-warnings", "c.cig"], 2);
+    assert!(
+        err.contains(
+            "warning[E309 check]: `box: {contain}` arrived in cig 1.12.0, and the script is pinned to >=1.11.0 (which allows 1.11.0)"
+        ) && err.contains("1 warning"),
+        "{err}"
+    );
+    sb.write(
+        "s.cig",
+        "# cig >=1.12.0\nburn { proc.text(\"true\", [], {stream: true}) }\n",
+    );
+    let err = sb.run_err(&["check", "--deny-warnings", "s.cig"], 2);
+    assert!(
+        err.contains("`stream` arrived in cig 1.13.0") && err.contains("1 warning"),
+        "{err}"
+    );
+    let v: serde_json::Value =
+        serde_json::from_str(&sb.run_ok(&["--json", "check", "s.cig"])).unwrap();
+    assert_eq!(v["needs"], "1.13.0", "{v}");
+    assert_eq!(v["needs_at_most"], "1.13.0", "{v}");
+    // A pin at the option's release has nothing to say.
+    for (file, pin) in [("c.cig", ">=1.12.0"), ("s.cig", ">=1.13.0")] {
+        let raised = sb.read(file).replacen(
+            sb.read(file).lines().next().unwrap(),
+            &format!("# cig {pin}"),
+            1,
+        );
+        sb.write(file, &raised);
+        sb.run_ok(&["check", "--deny-warnings", file]);
+    }
+}
+
+/// `cig language` lists what a script can call, the `pass` module with
+/// the rest (it was left out from 1.20.0 to 1.25.0).
+#[test]
+fn cig_language_lists_the_pass_module() {
+    let sb = Sandbox::new();
+    let v: serde_json::Value = serde_json::from_str(&sb.run_ok(&["--json", "language"])).unwrap();
+    let groups: Vec<&str> = v["library"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["group"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        groups,
+        [
+            "globals",
+            "fs",
+            "path",
+            "json",
+            "text",
+            "proc",
+            "time",
+            "hash",
+            "cig",
+            "pass",
+            "math",
+            "env",
+            "csv",
+            "log",
+            "string methods",
+            "list methods",
+            "map methods"
+        ]
+    );
+    let pass: Vec<&str> = v["library"][9]["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        pass,
+        [
+            "pass.issue",
+            "pass.find",
+            "pass.memo",
+            "pass.check",
+            "pass.narrow",
+            "pass.spend",
+            "pass.show",
+            "pass.recording"
+        ]
+    );
+    assert_eq!(v["library"][9]["functions"][0]["effect"], "read", "{v}");
+    assert_eq!(v["library"][9]["functions"][0]["needs_burn"], false, "{v}");
+    let text = sb.run_ok(&["language"]);
+    assert!(
+        text.contains("\n  pass\n") && text.contains("pass.recording"),
+        "{text}"
+    );
+    // The reference is generated from this list.
+    let doc =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/STDLIB.md")).unwrap();
+    for name in &pass {
+        assert!(
+            doc.contains(&format!("| `{name}` |")),
+            "docs/STDLIB.md has no `{name}`: python3 scripts/gen-stdlib-doc.py target/debug/cig"
+        );
+    }
+}
+
+/// cig-script#352. A pin that is too high is safe and one that is too low
+/// is not: `cig pin` takes the newest method of a name, unless the
+/// receiver is a literal, and says which name decided.
+#[test]
+fn cig_pin_counts_methods_and_says_which_name_decided_the_pin() {
+    let sb = Sandbox::new();
+    let pin = |file: &str| -> String {
+        let out = sb.cig(&["pin", file]);
+        assert_eq!(out.status.code(), Some(0), "{file}");
+        String::from_utf8_lossy(&out.stderr).to_string()
+    };
+    let first_line = |file: &str| sb.read(file).lines().next().unwrap().to_string();
+
+    // The issue's script calls `list.repeat`, `list.count` and
+    // `string.count`: 1.25.0 stops on it with E404 at line 21.
+    let methods = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts/04-methods.cig");
+    sb.write("04-methods.cig", &fs::read_to_string(methods).unwrap());
+    let said = pin("04-methods.cig");
+    assert_eq!(first_line("04-methods.cig"), "# cig >=1.26.0");
+    assert!(
+        said.contains("list.repeat (from 1.26.0)")
+            && said.contains("string.count (from 1.26.0)")
+            && said.contains("; list.repeat decides the pin")
+            && said.contains("now pins cig >=1.26.0"),
+        "{said}"
+    );
+
+    // A receiver the text does not give the kind of: `repeat` may be the
+    // list's, so the pin is the list's release, and the output says so.
+    sb.write(
+        "either.cig",
+        "pull twice(xs) { snuff xs.repeat(2) }\nexhale twice(\"ab\")\n",
+    );
+    let said = pin("either.cig");
+    assert_eq!(first_line("either.cig"), "# cig >=1.26.0");
+    assert!(
+        said.contains(
+            "the script uses .repeat() (from 1.26.0 if it is list.repeat); list.repeat decides the pin"
+        ),
+        "{said}"
+    );
+    let v: serde_json::Value =
+        serde_json::from_str(&sb.run_ok(&["--json", "pin", "either.cig"])).unwrap();
+    assert_eq!(v["pin"], ">=1.26.0", "{v}");
+    assert_eq!(v["decided_by"], "list.repeat", "{v}");
+    assert_eq!(v["was"], ">=1.26.0", "{v}");
+
+    // A literal receiver says the kind: a string's `repeat` is 1.0.0's, a
+    // list's is not, and a map literal's own function is no method.
+    for (file, source, wants, decides) in [
+        ("string.cig", "exhale \"ab\".repeat(2)\n", ">=1.0.0", None),
+        (
+            "list.cig",
+            "exhale [1].repeat(2)\n",
+            ">=1.26.0",
+            Some("list.repeat"),
+        ),
+        (
+            "map.cig",
+            "exhale {a: 1}.inc(\"a\")\n",
+            ">=1.26.0",
+            Some("map.inc"),
+        ),
+        (
+            "field.cig",
+            "exhale {inc: pack(n) => n + 1}.inc(1)\n",
+            ">=1.0.0",
+            None,
+        ),
+        // A map in a variable may be any map: the newest reading counts,
+        // though `cig check` says nothing about a script that gives a map
+        // a function of that name. Too high is safe.
+        (
+            "own.cig",
+            "stick m = {inc: pack(n) => n + 1}\nexhale m.inc(1)\n",
+            ">=1.26.0",
+            Some("map.inc"),
+        ),
+        // A hop's options count: a contained hop needs 1.12.0 whatever
+        // else the script does, and options in a variable say nothing.
+        (
+            "contain.cig",
+            "pack { \".\" }\nburn { proc.run(\"make\", [], {box: {contain: true, network: \"off\", pidns: true}}) }\n",
+            ">=1.12.0",
+            Some("box: {contain}"),
+        ),
+        (
+            "stream.cig",
+            "burn { proc.text(\"make\", [], {stream: true, ok: [0, 2]}) }\n",
+            ">=1.13.0",
+            Some("stream"),
+        ),
+        (
+            "watch.cig",
+            "pack { \".\" }\nburn { proc.run(\"make\", [], {box: {watch: true}}) }\n",
+            ">=1.21.0",
+            Some("box: {watch}"),
+        ),
+        (
+            "handed.cig",
+            "stick o = {stream: true}\nburn { proc.run(\"make\", [], o) }\n",
+            ">=1.0.0",
+            None,
+        ),
+        // Something older still decides when it is the newest there is.
+        (
+            "older.cig",
+            "exhale cig.version(), \"ab\".repeat(2)\n",
+            ">=1.2.0",
+            Some("cig.version"),
+        ),
+    ] {
+        sb.write(file, source);
+        let said = pin(file);
+        assert_eq!(first_line(file), format!("# cig {wants}"), "{file}: {said}");
+        match decides {
+            Some(row) => assert!(
+                said.contains(&format!("; {row} decides the pin")),
+                "{file}: {said}"
+            ),
+            None => assert!(!said.contains("decides the pin"), "{file}: {said}"),
+        }
+        let v: serde_json::Value =
+            serde_json::from_str(&sb.run_ok(&["--json", "pin", file])).unwrap();
+        assert_eq!(v["pin"], wants, "{file}: {v}");
+        match decides {
+            Some(row) => assert_eq!(v["decided_by"], row, "{file}: {v}"),
+            None => assert!(v["decided_by"].is_null(), "{file}: {v}"),
+        }
+    }
+    // `--to` is the caller's own pin: nothing decided it.
+    let v: serde_json::Value =
+        serde_json::from_str(&sb.run_ok(&["--json", "pin", "list.cig", "--to", "1.26"])).unwrap();
+    assert_eq!(v["pin"], "1.26", "{v}");
+    assert!(v["decided_by"].is_null(), "{v}");
+}
+
 #[test]
 fn the_newest_ok_run_names_the_last_good_version() {
     let sb = Sandbox::new();

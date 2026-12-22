@@ -307,7 +307,7 @@ struct Proto {
     /// registers are read and written without looking at `cells`. In a
     /// function that has one, the registers that can carry a cell are
     /// the `cellnew`s' own, and every instruction that names none of them
-    /// may still be run so ([`Word::paired`]).
+    /// may still be run so ([`Word::table`]).
     plain: bool,
     /// What the program's native code has for this function: an entry,
     /// a body, both or neither, and both while the program has native
@@ -462,7 +462,37 @@ enum Label {
 type Fault = Box<Diagnostic>;
 
 /// A variable a closure shares with the function that made it.
-type Cell = Rc<RefCell<Value>>;
+type Cell = Rc<Shared>;
+
+/// The inside of a [`Cell`]. It is borrowed as the `RefCell` it holds
+/// (it derefs to it); what it adds is its drop: the value can be a
+/// closure that holds a cell, and a chain of those is dropped no deeper
+/// on the stack however long it is ([`crate::drops`]).
+struct Shared(RefCell<Value>, crate::drops::Leave);
+
+/// A new cell that holds `v`.
+#[inline]
+fn cell(v: Value) -> Cell {
+    Rc::new(Shared(RefCell::new(v), crate::drops::Leave::new()))
+}
+
+impl std::ops::Deref for Shared {
+    type Target = RefCell<Value>;
+
+    #[inline(always)]
+    fn deref(&self) -> &RefCell<Value> {
+        &self.0
+    }
+}
+
+impl Drop for Shared {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if !crate::drops::enter() {
+            crate::drops::later(Box::new(self.0.replace(Value::Null)));
+        }
+    }
+}
 
 /// A function value of a loaded module: what `closure` makes and `call`
 /// calls. It lives in a [`Value::Func`] as [`FnBody::Compiled`].
@@ -746,7 +776,7 @@ impl Program {
             let entered = self
                 .funcs
                 .get(func)
-                .and_then(|proto| native.body_of(func, &proto.code));
+                .and_then(|proto| native.body_of(func, proto.lines()));
             if entered.is_none() {
                 // The loader's own reason, of its own kind: a refusal by
                 // the system stays one.
@@ -1343,11 +1373,17 @@ impl Host for $Host<'_, '_, '_> {
             // The VM's fast loop first, as in a function without a body:
             // it comes back at the first instruction it does not run, or
             // where the pc leaves the range.
-            if self.proto.plain {
+            #[cfg(test)]
+            let fast = self.proto.plain || !CELLS_GENERAL.with(std::cell::Cell::get);
+            #[cfg(not(test))]
+            let fast = true;
+            if fast && !self.proto.lines().stop(pc) {
                 match self.m.run_fast_inside(self.proto, pc, self.base, from, to) {
                     // It went on: the range and the instruction it
                     // stands at are looked at again.
                     Ok(next) if next != pc => {
+                        #[cfg(test)]
+                        beside(self.proto, 1);
                         pc = next;
                         continue;
                     }
@@ -1562,8 +1598,9 @@ impl Host for $Host<'_, '_, '_> {
 
     fn quick(&mut self, _ctx: &mut NativeCtx, pc: u32) -> u32 {
         let at = pc as usize;
-        // The fast path's own code, on registers that carry no cell.
-        if !self.proto.plain {
+        // The fast path's own code, on registers that carry no cell: an
+        // instruction that names one that does is not run here.
+        if self.proto.lines().stop(at) {
             return 0;
         }
         let Some(w) = self.proto.words.get(at).copied() else {
@@ -1836,7 +1873,7 @@ fn build(
         reg_count: f.reg_count as usize,
         arity: f.arity as usize,
         spans: Spans::new(&f.span_base, &f.lines, f.instrs.len()),
-        words: Word::table(&code),
+        words: Word::table(&code, &celled),
         paired: Word::paired(&code, &celled),
         code,
         consts: f.constants.iter().map(constant).collect(),
@@ -2410,7 +2447,7 @@ fn body_of_top<'p>(
     if !program.has_bodies.get() {
         return None;
     }
-    program.native()?.body_of(frame?.func, &proto.code)
+    program.native()?.body_of(frame?.func, proto.lines())
 }
 
 /// The address of `R(0)` in a frame at `base`: the first register of
@@ -3021,15 +3058,13 @@ impl<T: Tier> Machine<'_, T> {
                 if let Some(Some(cell)) = self.cells.get(i) {
                     return Rc::clone(cell);
                 }
-                Rc::new(RefCell::new(
-                    self.stack.get(i).cloned().unwrap_or(Value::Null),
-                ))
+                cell(self.stack.get(i).cloned().unwrap_or(Value::Null))
             }
             UpvalKind::ParentUpvalue => self
                 .frame_upvals()
                 .get(usize::from(d.index))
                 .cloned()
-                .unwrap_or_else(|| Rc::new(RefCell::new(Value::Null))),
+                .unwrap_or_else(|| cell(Value::Null)),
         }
     }
 
@@ -3216,64 +3251,60 @@ impl<T: Tier> Machine<'_, T> {
                 }
                 just_at = None;
             }
-            if proto.plain {
-                match body {
-                    None => {
-                        let (at, switched) =
-                            self.run_fast_frames(program, proto, pc, base, floor)?;
-                        pc = at;
-                        if switched {
-                            // The callee a body's `run` was carrying
-                            // has returned: the frame on top is that
-                            // body's.
-                            if T::BODIED && self.frames.len() <= floor {
-                                return Ok(None);
-                            }
-                            // Calls and returns went by in the loop: the
-                            // frame on top is another, and carries the pc.
-                            (pc, base, proto) = self.top(program)?;
-                            if T::BODIED {
-                                body = body_of_top(program, self.frames.last(), proto);
-                                if body.is_some() {
-                                    continue;
-                                }
-                            }
+            // A function whose registers carry cells runs on the loop as
+            // any does: it stops at each instruction that names such a
+            // register ([`Word::LEFT`]), and the general path, below,
+            // reads and writes the cell.
+            #[cfg(test)]
+            let fast = proto.plain || !CELLS_GENERAL.with(std::cell::Cell::get);
+            #[cfg(not(test))]
+            let fast = true;
+            match body {
+                None if proto.plain => {
+                    let (at, switched) = self.run_fast_frames(program, proto, pc, base, floor)?;
+                    pc = at;
+                    if switched {
+                        // The callee a body's `run` was carrying has
+                        // returned: the frame on top is that body's.
+                        if T::BODIED && self.frames.len() <= floor {
+                            return Ok(None);
                         }
-                    }
-                    // A function with a body: the same loop, which stops
-                    // before the next resume point as well. The
-                    // instruction at `pc` runs first, whatever `pc` is:
-                    // the body was not entered here (it has just come
-                    // back to this pc, or the stack has no room).
-                    Some(b) => {
-                        // A body most often comes back at a call or a
-                        // return, which the fast loop never runs: it is
-                        // not started for one.
-                        let switches = matches!(
-                            proto.code.get(pc),
-                            Some(Some(d)) if matches!(d.op, Op::CALL | Op::RET | Op::TAILCALL)
-                        );
-                        if !switches {
-                            let from = pc;
-                            pc = T::fast_to_resume(self, proto, pc, base, b)?;
-                            if pc != from && b.at(pc).is_some() {
+                        // Calls and returns went by in the loop: the frame
+                        // on top is another, and carries the pc.
+                        (pc, base, proto) = self.top(program)?;
+                        if T::BODIED {
+                            body = body_of_top(program, self.frames.last(), proto);
+                            if body.is_some() {
                                 continue;
                             }
                         }
                     }
                 }
-            } else if body.is_none() && !proto.paired_lines().stop(pc) {
-                // Some register of the frame carries a cell. The loop runs
-                // here too, and stops at each instruction that names such
-                // a register ([`Word::LEFT`]): the general path, below,
-                // reads and writes the cell. Its calls and returns are the
-                // general path's as well.
-                #[cfg(test)]
-                let fast = !CELLS_GENERAL.with(std::cell::Cell::get);
-                #[cfg(not(test))]
-                let fast = true;
-                if fast {
-                    pc = self.run_fast(proto, pc, base)?;
+                // With cells, its calls and returns are the general
+                // path's as well.
+                None => {
+                    if fast && !proto.lines().stop(pc) {
+                        pc = self.run_fast(proto, pc, base)?;
+                    }
+                }
+                // A function with a body: the same loop, which stops
+                // before the next resume point as well. The instruction at
+                // `pc` runs first, whatever `pc` is: the body was not
+                // entered here (it has just come back to this pc, or the
+                // stack has no room). It most often comes back at one the
+                // loop never runs, and then the loop is not started.
+                Some(b) => {
+                    if fast && !proto.lines().stop(pc) {
+                        let from = pc;
+                        pc = T::fast_to_resume(self, proto, pc, base, b)?;
+                        #[cfg(test)]
+                        if pc != from {
+                            beside(proto, 0);
+                        }
+                        if pc != from && b.at(pc).is_some() {
+                            continue;
+                        }
+                    }
                 }
             }
             #[cfg(test)]
@@ -3911,7 +3942,7 @@ impl<T: Tier> Machine<'_, T> {
                     .cells
                     .get_mut(i)
                     .ok_or_else(|| broken("a register past its frame", span))?;
-                *slot = Some(Rc::new(RefCell::new(v)));
+                *slot = Some(cell(v));
             }
 
             _ => return Err(broken("an instruction sent to the wrong group", span).into()),
@@ -5414,6 +5445,24 @@ thread_local! {
     /// whole, as every one was before the fast loop stopped at the
     /// instructions that name them ([`Word::LEFT`]).
     pub(crate) static CELLS_GENERAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How often the fast path ran something of a function whose registers
+    /// carry cells and that has a body: between two of its resume points,
+    /// and in the body's `run`. A test that compares such runs with the
+    /// general path's reads it to know that the two were two.
+    pub(crate) static CELLS_BESIDE: std::cell::Cell<[u64; 2]> =
+        const { std::cell::Cell::new([0; 2]) };
+}
+
+/// Count one more in [`CELLS_BESIDE`], when `proto`'s registers carry cells.
+#[cfg(test)]
+fn beside(proto: &Proto, way: usize) {
+    if !proto.plain {
+        CELLS_BESIDE.with(|c| {
+            let mut n = c.get();
+            n[way] += 1;
+            c.set(n);
+        });
+    }
 }
 
 /// The callee as a compiled function of this program, when it is one.
@@ -5522,13 +5571,17 @@ impl Word {
         c: 0,
     };
 
-    /// The word of a decoded instruction; none for a two-word one. A
+    /// The word of a decoded instruction; none for a two-word one, but
+    /// for what switches frames, where the loop stops either way. A
     /// `nop` has no operand here whatever its word holds: in these
     /// words a `nop` with a count is the loop's own ([`Word::paired`]),
     /// and never one a module wrote.
     fn of(d: &DecodedInstr) -> Word {
         if d.wide {
-            return Word::NONE;
+            return match d.op {
+                Op::CALL | Op::RET | Op::TAILCALL => Word::LEFT,
+                _ => Word::NONE,
+            };
         }
         if d.op == Op::NOP {
             return Word {
@@ -5552,9 +5605,23 @@ impl Word {
     }
 
     /// The words of a decoded function, one a pc.
-    fn table(code: &[Option<DecodedInstr>]) -> Vec<Word> {
+    ///
+    /// `celled` is the registers the function gives a cell. The loop
+    /// reads and writes the stack alone, so an instruction that names
+    /// one of them is none of the loop's: its word is [`Word::LEFT`],
+    /// where the loop stops, and the general path runs it from its
+    /// decoded form. Every other instruction of the function never meets
+    /// a cell, and its word is the one it would have in any function.
+    fn table(code: &[Option<DecodedInstr>], celled: &[u32]) -> Vec<Word> {
+        let word = |d: &DecodedInstr| {
+            let named = |r| celled.contains(&r);
+            match !celled.is_empty() && cig_bytecode::names_register(d, named) {
+                true => Word::LEFT,
+                false => Word::of(d),
+            }
+        };
         code.iter()
-            .map(|d| d.as_ref().map_or(Word::NONE, Word::of))
+            .map(|d| d.as_ref().map_or(Word::NONE, word))
             .collect()
     }
 
@@ -5571,15 +5638,8 @@ impl Word {
     /// the general path runs the first from its decoded form, alone,
     /// and stops where the tree-walker does. Two `steps` that count
     /// nothing between them stay two (a count of none is a `nop`).
-    ///
-    /// `celled` is the registers the function gives a cell. The loop
-    /// reads and writes the stack alone, so an instruction that names
-    /// one of them is none of the loop's: its word is [`Word::LEFT`],
-    /// where the loop stops, and the general path runs it from its
-    /// decoded form. Every other instruction of the function never meets
-    /// a cell, and its word is the one it would have in any function.
     fn paired(code: &[Option<DecodedInstr>], celled: &[u32]) -> Vec<Word> {
-        let plain = Word::table(code);
+        let plain = Word::table(code, celled);
         let mut words = plain.clone();
         for (pc, pair) in plain.windows(2).enumerate() {
             let [first, second] = pair else { continue };
@@ -5598,16 +5658,6 @@ impl Word {
                     b,
                     c,
                 };
-            }
-        }
-        if !celled.is_empty() {
-            for (word, d) in words.iter_mut().zip(code) {
-                let named = d
-                    .as_ref()
-                    .is_some_and(|d| cig_bytecode::names_register(d, |r| celled.contains(&r)));
-                if named {
-                    *word = Word::LEFT;
-                }
             }
         }
         words

@@ -619,6 +619,95 @@ fn a_body_that_cannot_be_entered_is_not_used_and_is_damage_when_checked() {
 
 // ----- which code runs -------------------------------------------------
 
+/// A body that runs its function's bytecode up to the return, has the
+/// runtime clear the frame's first 32 registers (its own and those of
+/// the frames that ran above it), and stops at the return:
+/// `run(ctx, 0, 0x7fffffff)`, then `clear(ctx, r)` for `r` in `0..32`.
+/// x86-64, System V: `ctx` in rdi, the stop in rax; three pushes leave
+/// the stack 16-aligned at each call.
+#[rustfmt::skip]
+const RUNS_THEN_CLEARS: &[u8] = &[
+    0x53,                         //  0: push rbx
+    0x41, 0x54,                   //  1: push r12
+    0x41, 0x55,                   //  3: push r13
+    0x48, 0x89, 0xFB,             //  5: mov rbx, rdi
+    0x31, 0xF6,                   //  8: xor esi, esi
+    0xBA, 0xFF, 0xFF, 0xFF, 0x7F, // 10: mov edx, 0x7fffffff
+    0x48, 0x8B, 0x43, 0x30,       // 15: mov rax, [rbx + 48] (the helpers)
+    0xFF, 0x10,                   // 19: call [rax] (run)
+    0x49, 0x89, 0xC5,             // 21: mov r13, rax
+    0x45, 0x31, 0xE4,             // 24: xor r12d, r12d
+    0x48, 0x89, 0xDF,             // 27: mov rdi, rbx
+    0x44, 0x89, 0xE6,             // 30: mov esi, r12d
+    0x48, 0x8B, 0x43, 0x30,       // 33: mov rax, [rbx + 48]
+    0xFF, 0x50, 0x28,             // 37: call [rax + 40] (clear)
+    0x41, 0xFF, 0xC4,             // 40: inc r12d
+    0x41, 0x83, 0xFC, 0x20,       // 43: cmp r12d, 32
+    0x72, 0xEA,                   // 47: jb 27
+    0x4C, 0x89, 0xE8,             // 49: mov rax, r13
+    0x41, 0x5D,                   // 52: pop r13
+    0x41, 0x5C,                   // 54: pop r12
+    0x5B,                         // 56: pop rbx
+    0xC3,                         // 57: ret
+];
+
+/// cig-script#351: a value nested deeper than the stack holds frames
+/// for, freed by a helper that native code calls. `work` builds it and
+/// returns it; its body runs that far and clears every register that
+/// can hold it (`work`'s own, `x` among them, and those of `build`'s
+/// old frame above, where the last literal's register still does), so
+/// the last `clear` frees it, on the stack native code runs on, and
+/// `work` returns null. With native code off the same program returns
+/// the list, and drops it when the run ends.
+#[test]
+fn a_helper_native_code_calls_frees_a_deep_value() {
+    if !NATIVE {
+        return;
+    }
+    assert_eq!(native::layout::CONTEXT_HELPERS, 48, "where the body reads");
+    assert_eq!(native::layout::HELPERS_RUN, 0, "the first it calls");
+    assert_eq!(native::layout::HELPERS_CLEAR, 40, "the second it calls");
+    // An unguarded drop aborts at 700,000 levels in a build that
+    // optimizes nothing and at 4,300,000 in a release build.
+    let levels = if cfg!(debug_assertions) {
+        1_000_000
+    } else {
+        6_000_000
+    };
+    let rest = format!(
+        "\
+pull build(n) {{
+  roll xs = []
+  for i in 0..n {{
+    xs = [xs]
+  }}
+  snuff xs
+}}
+pull work(n) {{
+  roll x = build(n)
+  exhale \"made\"
+  snuff x
+}}
+exhale work({levels}) == null
+"
+    );
+    let s = Sandbox::new();
+    let work = lower(&format!("{SCRIPT}{rest}")).index["work"];
+    let exe = program_with_body(&s, &rest, work, RUNS_THEN_CLEARS, &[0]);
+    let run = |native_on: bool| {
+        let mut c = s.command(&exe);
+        c.args(["--max-steps", "0"]);
+        if !native_on {
+            c.env(program::NATIVE_ENV, "0");
+        }
+        let out = output(&mut c).unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        text(&out.stdout)
+    };
+    assert_eq!(run(true), "made\ntrue\n", "the body cleared it");
+    assert_eq!(run(false), "made\nfalse\n", "the bytecode returns it");
+}
+
 #[test]
 fn native_code_runs_where_the_arguments_are_of_a_row_and_the_bytecode_elsewhere() {
     let said = prints(
