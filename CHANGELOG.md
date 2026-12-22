@@ -107,6 +107,22 @@ project follows semantic versioning.
   instructions), `closures` 0.10% heavier (298,363) and `strbuild` 0.15%
   heavier (17,845), and neither of those two writes a two-word key.
 
+- **Why the released runtime was slower than `main`, and what fixes it**
+  (#339, its first phase). The issue found the cig that `cigcompile`
+  fetches to be the slowest way to run a script, and asked why musl runs
+  the VM slower than glibc. It does not: on one commit the musl build
+  takes 0.887 of the glibc build's time over the 25 compute programs. The
+  release is old. 1.25.0 takes 1.256 times the time of a musl build of
+  `main`, and was cut before the VM ran native code, which is also why a
+  compiled program got none by default. A release from `main` fixes both.
+  The study, its rows and the script that makes its ratios are in
+  `docs/research/released-runtimes.md`.
+- **`E1011`: native code this target or this runtime does not run**
+  (#339). The registry has cigcompile's new refusal: `cigcompile build
+  --stage c` is to be a program with native code or an error, and no
+  longer a stage `b` program with a note. `cig explain E1011` says which
+  targets and which cigs run it and what to type instead.
+
 - **Two tests say what they mean on any runner** (#339, #329; internal,
   tests only: nothing a user sees changes).
   - **The doctor's golden text no longer depends on the runner's

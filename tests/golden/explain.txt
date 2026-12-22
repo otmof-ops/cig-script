@@ -230,6 +230,7 @@ E1000-E1099  building and running compiled programs: the path, the runtime, the 
   E1008  the runtime would tie programs to this machine's libc usage
   E1009  a script whose name is not printable usage
   E1010  a script that cannot be a stage b program usage
+  E1011  native code this target or this runtime does not run usage
   E1050  a damaged program                  usage
   E1051  a program for another cig          usage
   E1054  a program with raised rights       usage
@@ -3652,6 +3653,25 @@ E1010 a script that cannot be a stage b program  (usage, build family, since 1.2
      remedy: build with the cigcompile and the cig that were released together, or without --stage b
 
   arises in: compile  ·  tags: compiler
+
+======== E1011 ========
+E1011 native code this target or this runtime does not run  (usage, build family, since 1.26.0)
+
+  kind of no: not one of the four  (a mistake in the text, in the arithmetic, or in CigScript; syntax, type or logic error; an internal error)
+
+  `cigcompile build --stage c` asks for a program with native code. Such a program needs a target cig loads native code on (Linux, on x86-64 or aarch64) and a runtime that runs it: a cig says in its own bytes which stages of program it runs, and this one does not say `c`. Nothing was written. Without `--stage`, cigcompile makes the fastest program this target and this runtime can run, and says which stage that is.
+
+  what to type next: leave out --stage for the fastest program that can be had here, or pass a cig that runs stage c with --runtime
+
+  known causes, ranked; doctor checks them in this order
+  1. the runtime is a cig from before native code in programs: 1.25.0 and earlier run stages a and b
+     probe: none; a suggestion, not a finding
+     remedy: use the cigcompile released with a later cig, or pass such a cig with --runtime
+  2. the target is macOS, Windows, FreeBSD or 32-bit Arm, where cig loads no native code
+     probe: none; a suggestion, not a finding
+     remedy: leave out --stage: the program runs its bytecode there
+
+  arises in: compile  ·  related: E1010  ·  tags: compiler
 
 ======== E1050 ========
 E1050 a damaged program  (usage, build family, since 1.15.0)
