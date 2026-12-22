@@ -1155,7 +1155,16 @@ fn a_run_with_an_entry_asks_once_about_the_trusted_compiler() {
     let about = |lines: &[String], what: &str| -> Vec<String> {
         lines.iter().filter(|l| l.contains(what)).cloned().collect()
     };
-    let asks = |line: &str| matches!(call(line).as_str(), "stat" | "statx" | "newfstatat");
+    // A question about a file, and whether it is about the link itself or
+    // what it leads to: glibc asks both ways by one call with a flag, musl
+    // by two calls.
+    let asks = |line: &str| {
+        matches!(
+            call(line).as_str(),
+            "stat" | "lstat" | "statx" | "newfstatat"
+        )
+    };
+    let of_the_link = |line: &str| call(line) == "lstat" || line.contains("AT_SYMLINK_NOFOLLOW");
 
     let warm = Sandbox::warmed(LOOP, &[0]);
     let lines = traced(&warm);
@@ -1167,7 +1176,7 @@ fn a_run_with_an_entry_asks_once_about_the_trusted_compiler() {
         compiler[0]
     );
     assert!(
-        !compiler[0].contains("AT_SYMLINK_NOFOLLOW"),
+        !of_the_link(&compiler[0]),
         "through a link, as starting it would: {}",
         compiler[0]
     );
@@ -1180,11 +1189,7 @@ fn a_run_with_an_entry_asks_once_about_the_trusted_compiler() {
     // names it. The record is what that one open read.
     let key = about(&lines, nativecache::KEY_FILE);
     assert_eq!(key.len(), 2, "one question and one open: {key:#?}");
-    assert!(
-        asks(&key[0]) && key[0].contains("AT_SYMLINK_NOFOLLOW"),
-        "{}",
-        key[0]
-    );
+    assert!(asks(&key[0]) && of_the_link(&key[0]), "{}", key[0]);
     assert!(call(&key[1]).starts_with("open"), "{}", key[1]);
     let at = |line: &String| lines.iter().position(|l| l == line).expect("in the trace");
     assert!(
