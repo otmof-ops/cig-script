@@ -436,19 +436,37 @@ fn machine(arch: Arch) -> &'static str {
     }
 }
 
-/// Where the compiler is: `cig-cherry` where `ciginstaller` is looked
-/// for, on `PATH`, then in `$CIGSCRIPT_HOME/bin`, then in
-/// `~/.cigscript/bin`. No variable names it.
+/// The folders a compiler is looked for in when a person asks for one:
+/// `PATH`'s, and after them cig's own places, the folder of the running
+/// `cig` (where a run finds one by itself: [`own_places`]),
+/// `$CIGSCRIPT_HOME/bin` and `~/.cigscript/bin`.
 ///
 /// An empty entry of `PATH` (one that starts or ends with its separator,
 /// or holds two in a row) names no folder: it is skipped, and never read
 /// as the folder `cig` is run in, as a shell would read it.
+fn asked_places() -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let on_path = std::env::var_os("PATH").map_or(0, |p| std::env::split_paths(&p).count());
+    let mut path = crate::installer::search_dirs();
+    let mut own = path.split_off(on_path);
+    own.splice(0..0, beside_cig());
+    path.retain(|d| !d.as_os_str().is_empty());
+    (path, own)
+}
+
+/// Where the compiler is: `cig-cherry` in the first of [`asked_places`]
+/// that has one. No variable names it.
 pub(crate) fn compiler() -> Option<PathBuf> {
-    crate::installer::search_dirs()
-        .into_iter()
-        .filter(|d| !d.as_os_str().is_empty())
+    let (path, own) = asked_places();
+    path.into_iter()
+        .chain(own)
         .map(|d| d.join(EXE))
         .find(|c| crate::installer::is_program(c))
+}
+
+/// The folder of the running `cig` executable.
+fn beside_cig() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    exe.parent().map(Path::to_path_buf)
 }
 
 /// A compiler that may be started with nobody asking for it
@@ -554,10 +572,6 @@ pub(crate) fn passed_over() -> Option<(String, String)> {
 /// executable the environment is not asked. (A look at the environment
 /// was counted at 1,500 to 2,000 instructions in a run that asks.)
 fn own_places() -> impl Iterator<Item = PathBuf> {
-    fn beside() -> Option<PathBuf> {
-        let exe = std::env::current_exe().ok()?;
-        exe.parent().map(Path::to_path_buf)
-    }
     fn home() -> Option<PathBuf> {
         std::env::var_os("CIGSCRIPT_HOME").map(|home| PathBuf::from(home).join("bin"))
     }
@@ -566,7 +580,7 @@ fn own_places() -> impl Iterator<Item = PathBuf> {
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(|home| PathBuf::from(home).join(".cigscript").join("bin"))
     }
-    let places: [fn() -> Option<PathBuf>; 3] = [beside, home, user];
+    let places: [fn() -> Option<PathBuf>; 3] = [beside_cig, home, user];
     places
         .into_iter()
         .filter_map(|place| place())
@@ -625,14 +639,8 @@ fn missing(found: Option<(&Path, &std::io::Error)>) -> String {
             exe.display()
         ),
     };
-    // `search_dirs` gives the folders of `PATH` first: what follows them
-    // is the two folders of cig's own.
-    let on_path = std::env::var_os("PATH").map_or(0, |p| std::env::split_paths(&p).count());
-    let own: Vec<String> = crate::installer::search_dirs()
-        .iter()
-        .skip(on_path)
-        .map(|d| d.display().to_string())
-        .collect();
+    let (_, own) = asked_places();
+    let own: Vec<String> = own.iter().map(|d| d.display().to_string()).collect();
     let second = match own.is_empty() {
         true => "looked for it on PATH".to_string(),
         false => format!("looked for it on PATH, then in {}", own.join(", then in ")),

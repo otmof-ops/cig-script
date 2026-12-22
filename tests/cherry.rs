@@ -788,10 +788,14 @@ mod with_a_stand_in {
             lines[0],
             "cig cherry warm needs cig-cherry, which is not installed"
         );
+        // `PATH`, then cig's own places: the folder of the `cig` that
+        // runs, and the two homes' `bin`.
+        let cig = Path::new(env!("CARGO_BIN_EXE_cig"));
         assert_eq!(
             lines[1],
             format!(
-                "looked for it on PATH, then in {}, then in {}",
+                "looked for it on PATH, then in {}, then in {}, then in {}",
+                cig.parent().expect("cig's folder").display(),
                 sb.home().join("bin").display(),
                 sb.path().join(".cigscript").join("bin").display()
             )

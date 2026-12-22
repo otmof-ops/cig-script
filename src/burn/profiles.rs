@@ -476,18 +476,20 @@ pub(crate) fn outcome(kept: Option<&Profile>, found: &Profile, ask: u8) -> Outco
 }
 
 /// What a question costs, in machine instructions, however short the
-/// script is: the process, the compiler's start, a small script read,
-/// checked and lowered, and what `cig` pays to look at both (counted;
-/// `docs/research/cost-model.md`, "What a question costs").
-const QUESTION: u64 = 12_000_000;
+/// script is: the process, the compiler started twice, a small script
+/// read, checked, lowered and compiled, and what cig pays to keep the
+/// answer. Counted with its kernel's part, and for a compiler this home
+/// has asked before (docs/research/cost-model.md, "What a question
+/// costs").
+const QUESTION: u64 = 13_000_000;
 
 /// The same, for each byte of the script.
-const QUESTION_A_BYTE: u64 = 3_300;
+const QUESTION_A_BYTE: u64 = 3_600;
 
-/// The most machine code saves of one step, in machine instructions: the
-/// greatest of the 25 benchmark programs, whose statements are long sums
-/// (the same page).
-const SAVED_A_STEP: u64 = 200;
+/// The most machine code saves of one step, in machine instructions: what
+/// it saves of a step of `fib`, whose steps are calls, the greatest of the
+/// 25 benchmark programs (the same page).
+const SAVED_A_STEP: u64 = 300;
 
 /// The runs to come a compile is weighed against, as the compiler weighs
 /// it (cig-compile's decision 0010).
@@ -501,7 +503,7 @@ const RUNS: u64 = 16;
 /// save more than [`SAVED_A_STEP`] of each. The floor is where [`RUNS`]
 /// runs of that pay for the question: below it the answer is no whatever
 /// the compiler finds, and the question alone would cost more than the
-/// script can win. For a script of up to 60 kB that is any function warm
+/// script can win. For a script of up to 80 kB that is any function warm
 /// enough to be in the profile; a script of a megabyte needs 64 samples.
 pub(crate) fn ask_bucket(bytes: usize) -> u8 {
     let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
@@ -1806,11 +1808,13 @@ pub(crate) mod tests {
     /// they do not.
     #[test]
     fn a_longer_script_asks_only_about_a_hotter_function() {
-        assert_eq!(ask_bucket(0), 2, "as warm as a kept function is");
+        assert_eq!(1 << ask_bucket(0), feedback::WARM, "as warm as a kept one");
         assert_eq!(ask_bucket(4 << 10), 2);
-        assert_eq!(ask_bucket(50_000), 2);
-        assert_eq!(ask_bucket(900_000), 6);
-        assert_eq!(ask_bucket(usize::MAX), 63);
+        assert_eq!(ask_bucket(80_000), 2);
+        assert_eq!(ask_bucket(90_000), 3);
+        assert_eq!(ask_bucket(1_000_000), 6);
+        // Past any script: no overflow, and no function so hot.
+        assert!(ask_bucket(usize::MAX) > 30);
         let mut last = 0;
         for bytes in (0..2_000_000).step_by(997) {
             let ask = ask_bucket(bytes);

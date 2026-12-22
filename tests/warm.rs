@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 mod corpus_run;
 use corpus_run::{sandboxed, Tin};
 
-/// `sum` turns its loop 250,000 times: 16 samples or more in one run.
+/// `sum` turns its loop 250,000 times: 30 samples in one run.
 const HOT: &str =
     "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(250000)\n";
 
@@ -47,12 +47,21 @@ const HOT: &str =
 const HOT_TOO: &str =
     "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(250001)\n";
 
-/// `sum` turns warm (seven samples) and is never sampled 16 times.
+/// `sum` takes seven samples in one run: enough for a script this short.
 const MILD: &str =
     "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(60000)\n";
 
 /// No function of it takes a sample.
 const COLD: &str = "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(10)\n";
+
+/// [`MILD`] after 100 kB of comments: a script that long is asked about
+/// where a function took eight samples in one run, and `sum` takes seven.
+fn mild_and_long() -> String {
+    let comment = "# a line that says nothing and makes the script a line longer\n";
+    let mut script = comment.repeat(100_000 / comment.len() + 1);
+    script.push_str(MILD);
+    script
+}
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).to_string()
@@ -217,6 +226,25 @@ impl Place {
         fs::write(&tmp, script).expect("writes");
         fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).expect("chmod");
         fs::rename(&tmp, &exe).expect("renames");
+    }
+
+    /// A `cig` in a folder of its own, with a compiler next to it that
+    /// logs its starts to `started-beside`.
+    fn a_cig_with_a_compiler_beside_it(&self, section: &[u8]) -> (tempfile::TempDir, PathBuf) {
+        let folder = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a folder for a cig");
+        let cig = folder.path().join("cig");
+        let built = Path::new(env!("CARGO_BIN_EXE_cig"));
+        if fs::hard_link(built, &cig).is_err() {
+            fs::copy(built, &cig).expect("a copy of cig");
+        }
+        self.stand_in_in(
+            folder.path(),
+            "started-beside",
+            &print(&versions(true)),
+            "exit 2",
+            &self.answer(section),
+        );
+        (folder, cig)
     }
 
     /// A stand-in in cig's own folder, from before `entries`, with what
@@ -508,17 +536,26 @@ impl Place {
 
 #[test]
 fn a_run_that_gains_nothing_starts_nothing_and_writes_nothing() {
-    // A script with no warm function, and one whose warm function was
-    // never sampled 16 times in a run: run again and again, with a
-    // compiler in cig's own folder and every setting on.
-    for (script, says) in [(COLD, "45\n"), (MILD, "1799970000\n")] {
+    // A script with no warm function, and one whose warm function is
+    // never sampled as often in a run as a script of its length asks
+    // for: run again and again, with a compiler in cig's own folder and
+    // every setting on.
+    let long = mild_and_long();
+    for (script, says) in [(COLD, "45\n"), (long.as_str(), "1799970000\n")] {
         let place = Place::new(script);
         place.good_stand_in(&stopping(script));
-        for _ in 0..4 {
+        for _ in 0..5 {
             place.run_of("s.cig", says, &[("CIG_WARM", "wait")]);
         }
         place.untouched(says);
     }
+    // The same function in a script of its own length is asked about.
+    let place = Place::new(MILD);
+    place.good_stand_in(&stopping(MILD));
+    for _ in 0..5 {
+        place.run_of("s.cig", "1799970000\n", &[("CIG_WARM", "wait")]);
+    }
+    assert_eq!(place.ended(), ["Kept"]);
     // The hot script, with each thing that keeps a run from asking. The
     // control at the end shows the same place asks without them.
     let place = Place::new(HOT);
@@ -738,6 +775,36 @@ fn a_compiler_that_only_path_names_is_never_started_unasked() {
     );
 }
 
+/// Where a run finds a compiler by itself, a person who types `cig cherry
+/// warm` finds it too: beside the running `cig`, before the two homes. One
+/// on `PATH` comes first for them, since they chose what is on it.
+#[test]
+fn a_person_finds_the_compiler_where_a_run_does() {
+    let section = stopping(HOT);
+    let place = Place::new(HOT);
+    place.good_stand_in(&section);
+    let (beside, cig) = place.a_cig_with_a_compiler_beside_it(&section);
+    let warm = |place: &Place| {
+        let out = place
+            .command_on(&cig, &["cherry", "warm", "s.cig"], &[])
+            .output()
+            .expect("cig runs");
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        place.trusted().map(|(_, path)| path)
+    };
+    assert_eq!(warm(&place), Some(beside.path().join("cig-cherry")));
+    assert_eq!(place.started(), Vec::<String>::new(), "the home's is not");
+    let on_path = place.at("path");
+    place.stand_in_in(
+        &on_path,
+        "started-path",
+        &print(&versions(true)),
+        "exit 2",
+        &place.answer(&section),
+    );
+    assert_eq!(warm(&place), Some(on_path.join("cig-cherry")));
+}
+
 #[test]
 fn cigs_own_places_are_the_executables_folder_then_the_two_homes() {
     let section = stopping(HOT);
@@ -762,19 +829,7 @@ fn cigs_own_places_are_the_executables_folder_then_the_two_homes() {
     // own folder, with a compiler next to it.
     let place = Place::new(HOT);
     place.good_stand_in(&section);
-    let beside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a folder for a cig");
-    let cig = beside.path().join("cig");
-    let built = Path::new(env!("CARGO_BIN_EXE_cig"));
-    if fs::hard_link(built, &cig).is_err() {
-        fs::copy(built, &cig).expect("a copy of cig");
-    }
-    place.stand_in_in(
-        beside.path(),
-        "started-beside",
-        &print(&versions(true)),
-        "exit 2",
-        &place.answer(&section),
-    );
+    let (beside, cig) = place.a_cig_with_a_compiler_beside_it(&section);
     for _ in 0..2 {
         let out = place
             .command_on(
