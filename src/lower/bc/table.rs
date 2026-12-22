@@ -5,9 +5,12 @@
 //!
 //! An instruction belongs to one function and its id to one instruction, so
 //! the table is never cleared between functions, and a function lowered a
-//! second time (with wide jumps) reads the same places. Each place names
-//! its function: an id is answered only for the function that asks about
-//! its own instruction, as a table made for that function alone would.
+//! second time (with wide jumps) reads the same places. A module that gives
+//! one id to two instructions is refused here: the intermediate code's
+//! verifier refuses it too, and this holds a caller that did not ask it.
+//! Each place names its function: an id is answered only for the function
+//! that asks about its own instruction, as a table made for that function
+//! alone would.
 //!
 //! The same walk meets every read of a value and every `for`, so it also
 //! leaves, for each function, who reads each of its values
@@ -15,6 +18,7 @@
 //! function before it applies a rule.
 
 use super::values::Readers;
+use super::Error;
 use crate::lower::cir::ir::{self, Block, Instr, InstrId, Kind, ValueId, VarId};
 use crate::lower::ids::Table;
 
@@ -109,7 +113,7 @@ struct Gathered {
 
 impl<'m> Places<'m> {
     /// Walk every function of `m` once.
-    pub(super) fn of(m: &'m ir::Module) -> Places<'m> {
+    pub(super) fn of(m: &'m ir::Module) -> Result<Places<'m>, Error> {
         let mut places = Places {
             by_id: Table::with_room(m.next_instr as usize + 1),
             blocks: Vec::new(),
@@ -125,7 +129,7 @@ impl<'m> Places<'m> {
             got.reads.clear();
             got.fors.clear();
             let first = places.blocks.len() as u32;
-            places.fill(func as u32, &f.body, false, None, Around::Open, &mut got);
+            places.fill(func as u32, &f.body, false, None, Around::Open, &mut got)?;
             places.funcs.push(FuncAt {
                 first,
                 end: places.blocks.len() as u32,
@@ -135,7 +139,7 @@ impl<'m> Places<'m> {
                 fors: got.fors.clone(),
             });
         }
-        places
+        Ok(places)
     }
 
     /// A block and every block nested in it, the block before the ones its
@@ -149,7 +153,7 @@ impl<'m> Places<'m> {
         parent: Option<InstrId>,
         around: Around,
         got: &mut Gathered,
-    ) {
+    ) -> Result<(), Error> {
         let block = self.blocks.len() as u32;
         self.blocks.push(BlockAt { block: b, is_cond });
         for (index, i) in b.instrs.iter().enumerate() {
@@ -181,12 +185,18 @@ impl<'m> Places<'m> {
                         Some(c) if std::ptr::eq(c, nested) => Around::Unlowered,
                         _ => inner,
                     };
-                    self.fill(func, nested, is_cond, Some(i.id), inner, got);
+                    self.fill(func, nested, is_cond, Some(i.id), inner, got)?;
                 }
             } else if matches!((&i.kind, around), (Kind::Const(_), Around::Loop(_))) {
                 got.loop_consts.push(i.id);
             }
             got.position += 1;
+            if self.by_id.get(i.id.0).is_some() {
+                return Err(Error::Internal(format!(
+                    "instruction {} stands in two places",
+                    i.id.0
+                )));
+            }
             self.by_id.put(
                 i.id.0,
                 Place {
@@ -202,6 +212,7 @@ impl<'m> Places<'m> {
                 },
             );
         }
+        Ok(())
     }
 
     /// The place of an instruction of function `func`: `None` for an id

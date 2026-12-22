@@ -3848,6 +3848,24 @@ fn a_function_is_answered_only_about_its_own_instructions() {
     );
 }
 
+/// An id is one instruction's. A module that gives one to two, in two
+/// functions or in one, is refused by the writer itself, whoever hands it
+/// over: written, it would have one of the two answered for the other.
+#[test]
+fn a_module_that_gives_one_id_to_two_instructions_is_refused() {
+    let src = "pull f(a, b) {\n  snuff a + b\n}\nexhale f(1, 2)\nexhale 3\n";
+    for (func, at) in [(1, 0), (0, 1)] {
+        let mut m = cigscript::lower::cir::lower_source(src, "t.cig").expect("lowers");
+        bc::lower(&m).expect("as it was lowered");
+        m.funcs[func].body.instrs[at].id = m.funcs[0].body.instrs[0].id;
+        let refused = match bc::lower(&m) {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("function {func} was written with an id of the top level's"),
+        };
+        assert!(refused.contains("stands in two places"), "{refused}");
+    }
+}
+
 /// A comparison is its branch's jump only when the branch is its one
 /// reader. One that something reads again after the branch is made in a
 /// register, and both read it there.

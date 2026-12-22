@@ -256,7 +256,7 @@ pub(super) fn lower_unverified(m: &ir::Module) -> Result<(bc::Module, Vec<FuncId
     }
     let cx = Cx {
         m,
-        places: Places::of(m),
+        places: Places::of(m)?,
         pull_slot,
         shared,
         celled,
@@ -2292,6 +2292,9 @@ impl<'c, 'm> FnLower<'c, 'm> {
             _ => Vec::new(),
         };
         if !lits.is_empty() {
+            // Only a loop with none around it has constants to hoist, so
+            // no two loops' registers are ever in the list at once.
+            debug_assert!(self.hoisted.iter().all(Option::is_none));
             self.hoisted.clear();
             self.hoisted.resize(lits.len(), None);
         }
@@ -2309,7 +2312,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
         }
         self.instr_inner(i)?;
         for nth in 0..lits.len() {
-            if let Some(r) = self.hoisted[nth].take() {
+            if let Some(r) = self.hoisted.get_mut(nth).and_then(Option::take) {
                 self.free(r);
             }
         }
