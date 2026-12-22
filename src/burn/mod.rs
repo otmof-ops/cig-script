@@ -23,6 +23,7 @@ pub mod overlay;
 pub mod pack;
 pub mod parcel;
 pub mod passkeep;
+pub mod profiles;
 pub mod protocol;
 pub mod proxy;
 pub mod rekey;

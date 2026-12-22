@@ -455,10 +455,13 @@ pub fn tin_cmd(ctx: &Ctx, cmd: Option<TinCommand>) -> i32 {
             let modules = crate::burn::modcache::stats();
             // The native code `cig cherry warm` keeps beside them (#279).
             let native = crate::burn::nativecache::stats();
+            // What ordinary runs found of each module, kept for the
+            // compiler to read (#339).
+            let profiles = crate::burn::profiles::stats();
             if ctx.json {
                 outln!(
                     "{}",
-                    serde_json::json!({"objects": u.objects, "bytes": u.stored, "stored": u.stored, "recipes": u.recipes, "logical": u.logical, "sealed": u.sealed, "sealed_bytes": u.sealed_bytes, "packs": u.packs, "packed": u.packed, "referenced": referenced, "dir": tin::dir(), "modules": modules.modules, "modules_bytes": modules.bytes, "refusals": modules.refusals, "entries": modules.entries, "native": native.entries, "native_bytes": native.bytes})
+                    serde_json::json!({"objects": u.objects, "bytes": u.stored, "stored": u.stored, "recipes": u.recipes, "logical": u.logical, "sealed": u.sealed, "sealed_bytes": u.sealed_bytes, "packs": u.packs, "packed": u.packed, "referenced": referenced, "dir": tin::dir(), "modules": modules.modules, "modules_bytes": modules.bytes, "refusals": modules.refusals, "entries": modules.entries, "native": native.entries, "native_bytes": native.bytes, "profiles": profiles.entries, "profiles_bytes": profiles.bytes})
                 );
             } else {
                 outln!(
@@ -513,6 +516,14 @@ pub fn tin_cmd(ctx: &Ctx, cmd: Option<TinCommand>) -> i32 {
                         native.entries,
                         if native.entries == 1 { "y" } else { "ies" },
                         native.bytes
+                    );
+                }
+                if profiles.entries > 0 {
+                    outln!(
+                        "{} kept profile{} ({} bytes), what runs found of a script, kept so cig cherry warm compiles from it; each is safe to remove (cig tin gc drops one whose module is gone)",
+                        profiles.entries,
+                        if profiles.entries == 1 { "" } else { "s" },
+                        profiles.bytes
                     );
                 }
             }
@@ -745,10 +756,14 @@ pub fn tin_cmd(ctx: &Ctx, cmd: Option<TinCommand>) -> i32 {
             // modules' own sweep, so it sees which modules are left. `cig
             // cherry warm` makes an entry again.
             let native = crate::burn::nativecache::sweep();
+            // The kept profile of a module that is no longer kept: after
+            // the modules' own sweep too. The runs of its script find it
+            // again.
+            let profiles = crate::burn::profiles::sweep();
             if ctx.json {
                 outln!(
                     "{}",
-                    serde_json::json!({"removed": removed, "bytes": bytes, "kept": kept, "modules_removed": modules.entries, "modules_bytes": modules.bytes, "native_removed": native.removed, "native_bytes": native.removed_bytes})
+                    serde_json::json!({"removed": removed, "bytes": bytes, "kept": kept, "modules_removed": modules.entries, "modules_bytes": modules.bytes, "native_removed": native.removed, "native_bytes": native.removed_bytes, "profiles_removed": profiles.removed, "profiles_bytes": profiles.removed_bytes})
                 );
             } else {
                 eprintln!(
@@ -769,6 +784,14 @@ pub fn tin_cmd(ctx: &Ctx, cmd: Option<TinCommand>) -> i32 {
                         native.removed,
                         if native.removed == 1 { "y" } else { "ies" },
                         native.removed_bytes
+                    );
+                }
+                if profiles.removed > 0 {
+                    eprintln!(
+                        "removed {} kept profile{} ({} bytes): its module is gone, or it is no profile this cig reads",
+                        profiles.removed,
+                        if profiles.removed == 1 { "" } else { "s" },
+                        profiles.removed_bytes
                     );
                 }
             }

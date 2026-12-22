@@ -12,7 +12,8 @@
 //! typed entries, their sites and its bodies (`entries`); and, where
 //! that question gives nothing to keep, the script's bytecode module
 //! going in and a section of bodies coming back (`bodies`). Where the
-//! user names a profile, its bytes go in after the text or the module,
+//! compiler is handed a profile (the one kept for the script's module, or
+//! a file the user names), its bytes go in after the text or the module,
 //! with their count on the command line. `cig` keeps the tin to itself:
 //! it finds the module, checks what comes back, has the cache sign and
 //! install it, and loads the entry once, as a run would, before it says
@@ -29,7 +30,11 @@
 //!    read whole and has to read as a profile ([`named`]); once the
 //!    module is kept, the profile has to be of that module
 //!    ([`Named::held_to`]). One that is not stops `warm` there, before
-//!    any compiler is looked for.
+//!    any compiler is looked for. Where the user names none, the profile
+//!    kept for that module is read (`burn::profiles::read`), unless the
+//!    user said `--no-profile` or the `profile` setting is off: what
+//!    ordinary runs of the script found. Where none is kept, `warm` is
+//!    what it was before there was one.
 //! 2. The compiler is found where `ciginstaller` is looked for.
 //! 3. It is asked what it was built for, first. One built for another
 //!    cig is refused before anything is compiled. One that is this cig's
@@ -62,6 +67,15 @@
 //!    is installed, and proved ([`prove`]). The entry's header records
 //!    the hash of the profile's bytes the compiler was handed, and zeros
 //!    where it was handed none.
+//!
+//! **What the compiler is handed of a profile** is the profile with no
+//! judging and no maker's name (`Profile::for_compiler`), so the hash
+//! an entry records is of what a compiler reads and of nothing else. Of
+//! a profile, the kept one or a file the user names, it is handed the
+//! marks its own code left and no other compiler's
+//! (`burn::profiles::handed`): which compiler this is, is known once it
+//! has answered for its versions, so a profile is read before the
+//! compiler is looked for and cut to it after.
 //!
 //! **A profile goes with both questions,** framed the same way: the
 //! command line gains `--profile <N>`, and the last N bytes of standard
@@ -181,6 +195,71 @@ const MAX_SCRIPT_BYTES: u64 = 64 * 1024 * 1024;
 /// saw something.
 const MAX_PROFILE_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Which profile `cig cherry warm` is asked to compile from.
+#[derive(Clone, Copy, Debug)]
+pub enum Asked<'a> {
+    /// The one kept for the script's module, where the `profile` setting
+    /// is on and one is kept, and none otherwise: what `warm` does when
+    /// nothing is said.
+    Kept,
+    /// The file `--profile` names.
+    File(&'a Path),
+    /// None, whatever is kept: `--no-profile`.
+    None,
+}
+
+/// Which profile the compiler was handed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BuiltFrom {
+    /// The profile kept for the script's module.
+    Kept {
+        /// How many bytes of it the compiler was handed.
+        bytes: usize,
+    },
+    /// The file the user named.
+    File(PathBuf),
+    /// None, and why.
+    None(NoProfile),
+}
+
+/// Why the compiler was handed no profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoProfile {
+    /// None is kept for the script's module, and none was named.
+    NotKept,
+    /// The `profile` setting is off, so none was looked for.
+    Off,
+    /// The user said `--no-profile`.
+    Refused,
+    /// `warm` came to its end before it looked for one.
+    NotReached,
+}
+
+impl BuiltFrom {
+    /// The one line `cig cherry warm --verbose` says of the profile for
+    /// `script`; `None` where no profile is kept and none was asked for
+    /// or refused, which is said as it always was: with nothing.
+    pub fn line(&self, script: &str) -> Option<String> {
+        match self {
+            BuiltFrom::Kept { bytes } => Some(format!(
+                "the compiler was handed the kept profile of {script} ({bytes} bytes)"
+            )),
+            BuiltFrom::File(file) => Some(format!(
+                "the compiler was handed the profile {}",
+                file.display()
+            )),
+            BuiltFrom::None(NoProfile::Refused) => {
+                Some("the compiler was handed no profile: --no-profile".to_string())
+            }
+            BuiltFrom::None(NoProfile::Off) => Some(
+                "the compiler was handed no profile: profile is off (cig config profile on reads the kept one)"
+                    .to_string(),
+            ),
+            BuiltFrom::None(NoProfile::NotKept | NoProfile::NotReached) => None,
+        }
+    }
+}
+
 /// What `cig cherry warm` came to when it did not fail.
 #[derive(Debug)]
 pub enum Warmed {
@@ -214,6 +293,8 @@ pub enum Warmed {
         /// that made them ([`unused_by`]). 0 where the trust did not
         /// move.
         others: u64,
+        /// Which profile the compiler was handed.
+        from: BuiltFrom,
     },
     /// Nothing was installed, and any earlier entry is gone: why.
     Nothing {
@@ -229,6 +310,8 @@ pub enum Warmed {
         /// to compile, so the trust moves here too. 0 where `warm`
         /// stopped before it reached a compiler.
         others: u64,
+        /// Which profile the compiler was handed, where it was asked.
+        from: BuiltFrom,
     },
 }
 
@@ -1538,14 +1621,13 @@ fn takes_no_profile(compiler: &Path, said: String, script: &Path) -> Stopped {
 struct Named<'a> {
     /// The file it was read from, as the user named it.
     file: &'a Path,
-    /// The file's bytes. They read as a profile, and a profile has one
-    /// encoding, so they are its canonical bytes: what the compiler is
-    /// handed, as they are.
+    /// The profile the file's bytes read as. What a compiler is handed
+    /// of it is known once the compiler is ([`Named::handed`]).
+    profile: cig_native::profile::Profile,
+    /// The file's own bytes: what is handed over where nothing of the
+    /// profile is cut, which is so for every file `cig __feedback
+    /// --profile` wrote.
     bytes: Vec<u8>,
-    /// The module the profile says it is of.
-    module: [u8; 32],
-    /// The BLAKE3 of `bytes`: what the entry's header records.
-    hash: [u8; cache::PROFILE_LEN],
 }
 
 /// A refusal of the profile the user named: a usage error (`E800`),
@@ -1628,19 +1710,35 @@ fn named<'a>(file: &'a Path, script: &Path) -> Result<Named<'a>, Stopped> {
     })?;
     Ok(Named {
         file,
-        hash: *blake3::hash(&bytes).as_bytes(),
-        module: profile.module,
+        profile,
         bytes,
     })
 }
 
 impl Named<'_> {
+    /// What the compiler whose maker is `maker` is handed of the named
+    /// profile, as it is handed a kept one (`burn::profiles::handed`):
+    /// with no judging and no maker's name, and with no mark but its
+    /// own. A file `cig __feedback --profile` wrote holds none of the
+    /// three, and is handed over byte for byte, with the hash of the
+    /// file's bytes.
+    fn handed(&self, maker: &[u8; cache::MAKER_LEN]) -> crate::burn::profiles::Handed {
+        crate::burn::profiles::handed(&self.profile, maker).unwrap_or_else(|| {
+            // Not reached: bytes that read as a profile are written
+            // back, so the file's own are what it is.
+            crate::burn::profiles::Handed {
+                hash: *blake3::hash(&self.bytes).as_bytes(),
+                bytes: self.bytes.clone(),
+            }
+        })
+    }
+
     /// Hold the profile to the module `warm` compiles for `script`, the
     /// one whose hash is `module` and that the entry is keyed by: a
     /// function's index and a site's pc mean nothing for any other. A
     /// profile of another module stops `warm`, with both hashes.
     fn held_to(&self, module: &[u8; 32], script: &Path) -> Result<(), Stopped> {
-        if self.module == *module {
+        if self.profile.module == *module {
             return Ok(());
         }
         let name = script.display();
@@ -1649,7 +1747,7 @@ impl Named<'_> {
             format!(
                 "{} is a profile of another module: it names {}, and the module of {name} is {}",
                 self.file.display(),
-                hex::encode(self.module),
+                hex::encode(self.profile.module),
                 hex::encode(module)
             ),
             format!(
@@ -1743,13 +1841,14 @@ fn keep(script: &Path, source: &str) -> Result<Kept, Stopped> {
     }))
 }
 
-/// `cig cherry warm`: all of it, with nothing printed. `profile` is the
-/// file `--profile` names, when the user named one: a profile of the
-/// script's module, which the compiler is handed after the text or the
-/// module, and whose hash the entry records. With `None` everything is
-/// as it was before there was such an option, and the entry says it was
-/// built from no profile.
-pub fn warm(script: &Path, profile: Option<&Path>) -> Result<Warmed, Stopped> {
+/// `cig cherry warm`: all of it, with nothing printed. `profile` says
+/// which profile of the script's module the compiler is handed after the
+/// text or the module, and whose hash the entry records: the one kept
+/// for the module ([`Asked::Kept`]), a file the user named
+/// ([`Asked::File`]), or none ([`Asked::None`]). Where none is handed,
+/// for whichever reason, everything is as it was before there was a
+/// profile, and the entry says it was built from none.
+pub fn warm(script: &Path, profile: Asked<'_>) -> Result<Warmed, Stopped> {
     warm_as(script, profile, crate::program::privileged())
 }
 
@@ -1757,17 +1856,14 @@ pub fn warm(script: &Path, profile: Option<&Path>) -> Result<Warmed, Stopped> {
 /// more rights than its caller. With raised rights nothing is done at
 /// all: the script is not read, nor the profile, no module is kept, no
 /// compiler is looked for or started, and no key is made.
-pub(crate) fn warm_as(
-    script: &Path,
-    profile: Option<&Path>,
-    raised: bool,
-) -> Result<Warmed, Stopped> {
+pub(crate) fn warm_as(script: &Path, asked: Asked<'_>, raised: bool) -> Result<Warmed, Stopped> {
     let nothing = |why: String| {
         Ok(Warmed::Nothing {
             why,
             report: String::new(),
             loops_alone: None,
             others: 0,
+            from: BuiltFrom::None(NoProfile::NotReached),
         })
     };
     // Before anything is read: a compiler found on the caller's `PATH`
@@ -1841,7 +1937,10 @@ pub(crate) fn warm_as(
     // The profile the user named, read before anything is kept: a file
     // that is missing or is no profile stops here, with the tin as it
     // was.
-    let profile = profile.map(|file| named(file, script)).transpose()?;
+    let profile = match asked {
+        Asked::File(file) => Some(named(file, script)?),
+        Asked::Kept | Asked::None => None,
+    };
     let module = match keep(script, &source)? {
         Kept::Module(module) => module,
         Kept::Declined(reason) => return nothing(reason),
@@ -1862,7 +1961,15 @@ pub(crate) fn warm_as(
     if let Some(profile) = &profile {
         profile.held_to(&hash, script)?;
     }
-    let handed = profile.as_ref().map(|profile| profile.bytes.as_slice());
+    // The profile kept for this module, where nothing else was said and
+    // the setting is on: read as a run reads it, so a file that is no
+    // profile, or of another module, is none. With the setting off no
+    // file is looked for.
+    let off = matches!(asked, Asked::Kept) && !crate::config::profile_on();
+    let kept = match asked {
+        Asked::Kept if !off => crate::burn::profiles::read(&hash),
+        _ => None,
+    };
     let Some(compiler) = compiler() else {
         return Err(Stopped::Missing(missing(None)));
     };
@@ -1924,6 +2031,36 @@ pub(crate) fn warm_as(
         ))
     })?;
     let others = unused_by(before, &hash);
+    // What this compiler is handed of the profile, named or kept: its
+    // own marks and no other compiler's, with no judging and no maker's
+    // name.
+    let named = profile.as_ref().map(|named| named.handed(&maker));
+    let kept = kept.and_then(|kept| crate::burn::profiles::handed(&kept, &maker));
+    // The bytes that go to the compiler, their hash for the entry, and
+    // which profile they are.
+    let (handed, built_from, from) = match (&profile, &named, &kept) {
+        (Some(file), Some(named), _) => (
+            Some(named.bytes.as_slice()),
+            named.hash,
+            BuiltFrom::File(file.file.to_path_buf()),
+        ),
+        (_, _, Some(handed)) => (
+            Some(handed.bytes.as_slice()),
+            handed.hash,
+            BuiltFrom::Kept {
+                bytes: handed.bytes.len(),
+            },
+        ),
+        _ => (
+            None,
+            cache::NO_PROFILE,
+            BuiltFrom::None(match asked {
+                Asked::None => NoProfile::Refused,
+                _ if off => NoProfile::Off,
+                _ => NoProfile::NotKept,
+            }),
+        ),
+    };
     // From here on the compiler is trusted, so whatever stops this `warm`
     // is told as a stop after that ([`after_the_move`]).
     let rest = || -> Result<Warmed, Stopped> {
@@ -1972,6 +2109,7 @@ pub(crate) fn warm_as(
                             report,
                             loops_alone: why,
                             others,
+                            from: from.clone(),
                         });
                     };
                     (section, tables, report, why)
@@ -1979,9 +2117,6 @@ pub(crate) fn warm_as(
             };
         // The entry says which profile the compiler was handed: the hash of
         // those bytes, and zeros for none.
-        let built_from = profile
-            .as_ref()
-            .map_or(cache::NO_PROFILE, |profile| profile.hash);
         nativecache::install_from(&hash, &section, &tables, &theirs, &built_from, &maker).map_err(
             |e| {
                 Stopped::Tin(format!(
@@ -2008,9 +2143,38 @@ pub(crate) fn warm_as(
             report,
             loops_alone,
             others,
+            from: from.clone(),
         })
     };
-    rest().map_err(|stopped| after_the_move(stopped, before, others))
+    rest()
+        .map_err(|stopped| match &from {
+            // The user named no profile: a failure says which one the
+            // compiler had, and how to warm without it.
+            BuiltFrom::Kept { .. } => with_the_kept_profile(stopped, script),
+            _ => stopped,
+        })
+        .map_err(|stopped| after_the_move(stopped, before, others))
+}
+
+/// A failure of the compiler, for a `warm` that handed it the kept
+/// profile: the hint says first that it had one, which the user did not
+/// name, and how to warm the script without it. Where the hint speaks of
+/// warming "without `--profile`" (a compiler that takes none), it is
+/// `--no-profile` that does that here. Anything that is no failure of
+/// the compiler is left as it is.
+fn with_the_kept_profile(stopped: Stopped, script: &Path) -> Stopped {
+    let Stopped::Failed(mut diagnostic, said) = stopped else {
+        return stopped;
+    };
+    let name = script.display();
+    let rest = diagnostic.hint.take().unwrap_or_default().replace(
+        &format!("warm {name} without `--profile`"),
+        &format!("warm {name} with `--no-profile`"),
+    );
+    diagnostic.hint = Some(format!(
+        "the compiler was handed the profile kept for {name}, which its runs left in the tin: cig cherry warm --no-profile {name} compiles it from none; {rest}"
+    ));
+    Stopped::Failed(diagnostic, said)
 }
 
 /// A start of the compiler that stopped `warm`: one that could not be
@@ -2072,7 +2236,7 @@ enum Typed {
 
 /// Ask `compiler` for the typed entries of `script`, whose text is
 /// `source` and whose kept module is `module`, with `profile` after the
-/// text where the user named one, and weigh the answer:
+/// text where one is handed over, and weigh the answer:
 ///
 /// | the answer | what it comes to |
 /// |---|---|
@@ -3595,12 +3759,17 @@ mod tests {
         // Neither is a profile: one that is not there says the same too.
         let no_profile = dir.path().join("not-there.cigprof");
         for (script, profile) in [
-            (script.clone(), None),
-            (dir.path().join("not-there.cig"), None),
-            (script.clone(), Some(no_profile.as_path())),
+            (script.clone(), Asked::Kept),
+            (dir.path().join("not-there.cig"), Asked::Kept),
+            (script.clone(), Asked::File(no_profile.as_path())),
+            (script.clone(), Asked::None),
         ] {
             match warm_as(&script, profile, true) {
-                Ok(Warmed::Nothing { why, report, .. }) => {
+                Ok(Warmed::Nothing {
+                    why, report, from, ..
+                }) => {
+                    assert_eq!(from, BuiltFrom::None(NoProfile::NotReached));
+                    assert_eq!(from.line("s.cig"), None);
                     assert_eq!(
                         why,
                         "cig is running with more rights than its caller, and with those it starts no compiler and keeps no native code"
@@ -3621,7 +3790,7 @@ mod tests {
         // The same call without them goes on to the compiler, where this
         // is the compiler `cig` finds: so it was the rights that stopped it.
         if compiler().as_deref() == Some(exe.as_path()) {
-            match warm_as(&script, None, false) {
+            match warm_as(&script, Asked::Kept, false) {
                 Err(Stopped::Failed(d, _)) => assert_eq!(d.code, "E2384"),
                 other => panic!("the stand-in is built for another cig: {other:?}"),
             }
@@ -3649,7 +3818,7 @@ mod tests {
         let reason = "the lowering does not take it yet: a construct";
         modcache::store_refusal(&key, reason).expect("keeps the refusal");
         // Said as it was kept, before any compiler is looked for.
-        match warm(&script, None) {
+        match warm(&script, Asked::Kept) {
             Ok(Warmed::Nothing { why, report, .. }) => {
                 assert_eq!(why, reason);
                 assert_eq!(report, "");

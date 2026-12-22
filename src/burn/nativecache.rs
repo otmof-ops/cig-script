@@ -1319,8 +1319,9 @@ pub fn stats() -> Stats {
 
 /// The hash of every module the module cache keeps, read from the
 /// module's own header in each of its files, with no MAC checked: a wrong
-/// answer here keeps or drops an entry and never runs one.
-fn kept_modules() -> HashSet<[u8; 32]> {
+/// answer here keeps or drops an entry and never runs one. The kept
+/// profiles' sweep asks the same ([`super::profiles::sweep`]).
+pub(super) fn kept_modules() -> HashSet<[u8; 32]> {
     let mut kept = HashSet::new();
     for (path, _) in modcache::files() {
         if !modcache::is_entry(&path) {

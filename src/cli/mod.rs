@@ -21,6 +21,7 @@ mod crash;
 mod doctor;
 mod explain;
 mod forward;
+mod kept;
 mod language;
 mod parcel;
 mod pass;
@@ -255,6 +256,9 @@ pub enum Command {
         /// Write the run's records to FILE as well, as a profile (`cig_native::profile`'s bytes: what cig-cherry reads): every function's, whatever `--function` prints.
         #[arg(long, value_name = "FILE")]
         profile: Option<PathBuf>,
+        /// Run nothing: print the profile kept in the tin for the script's module, which ordinary runs of it left there, in the form a record is printed in. `--function` prints one function of it.
+        #[arg(long, conflicts_with_all = ["steps", "profile"])]
+        kept: bool,
         #[command(flatten)]
         run: RunArgs,
     },
@@ -577,6 +581,7 @@ pub(crate) const WORDS: &str = "\
 --help
 --json
 --keep
+--kept
 --kind
 --kinds
 --label
@@ -591,6 +596,7 @@ pub(crate) const WORDS: &str = "\
 --no-check
 --no-color
 --no-doctor
+--no-profile
 --no-rollback
 --no-trial
 --now
@@ -1020,9 +1026,16 @@ fn dispatch(ctx: Ctx, command: Command) -> i32 {
         }
         Command::InternalLower { file } => run::internal_lower(&file),
         Command::InternalFeedback {
+            function,
+            kept: true,
+            run: args,
+            ..
+        } => kept::kept(&ctx, &args.file, function),
+        Command::InternalFeedback {
             steps,
             function,
             profile,
+            kept: false,
             run: args,
         } => run::internal_feedback(&ctx, args, steps, function, profile),
         Command::Report { id, out, send } => report::report(&ctx, id.as_deref(), out, send),
@@ -1219,10 +1232,12 @@ mod tests {
             "--steps",
             "--function",
             "--profile",
+            "--kept",
             "--seal-key-fd",
             "cherry",
             "warm",
             "--verbose",
+            "--no-profile",
         ] {
             assert!(listed.contains(&word), "{word} is not found");
         }
@@ -1297,17 +1312,20 @@ mod tests {
         assert_eq!(own("check"), ["file", "deny_warnings"]);
         assert_eq!(own("__lower"), ["file"]);
         let feedback = own("__feedback");
-        assert_eq!(feedback.len(), 3 + own("run").len(), "{feedback:?}");
+        assert_eq!(feedback.len(), 4 + own("run").len(), "{feedback:?}");
         assert_eq!(
-            feedback[..4],
-            ["steps", "function", "profile", "file"],
+            feedback[..5],
+            ["steps", "function", "profile", "kept", "file"],
             "{feedback:?}"
         );
         assert_eq!(own("crash delete"), ["id", "all"]);
         assert_eq!(own("tin key export"), ["out"]);
         assert_eq!(own("tin vault uninstall"), ["purge", "yes", "dry_run"]);
         assert_eq!(own("box apply"), ["run", "seq"]);
-        assert_eq!(own("cherry warm"), ["file", "verbose", "profile"]);
+        assert_eq!(
+            own("cherry warm"),
+            ["file", "verbose", "profile", "no_profile"]
+        );
         // Every name a start has is a built command, and the built tree
         // has the commands under them besides.
         for name in &names {

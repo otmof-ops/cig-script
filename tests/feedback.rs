@@ -634,18 +634,13 @@ fn shape_text(keys: &[String]) -> String {
 }
 
 /// A profile as `cig __feedback` prints a record, without what a profile
-/// does not keep: `fn<index> <started|reached>` for a function, and under
-/// it `  <pc> <what the site holds>` for a site, a method call without its
-/// slot. A field's shapes come in the profile's order.
+/// does not keep: `fn<index>` for a function, and under it `  <pc> <what
+/// the site holds>` for a site, a method call without its slot. A
+/// field's shapes come in the profile's order.
 fn printed(profile: &Profile) -> Vec<String> {
     let mut lines = Vec::new();
     for function in &profile.functions {
-        let state = if function.started {
-            "started"
-        } else {
-            "reached"
-        };
-        lines.push(format!("fn{} {state}", function.index));
+        lines.push(format!("fn{}", function.index));
         for site in &function.sites {
             let holds = match &site.seen {
                 profile::Seen::Operands { left, right } => format!("operands {left} {right}"),
@@ -693,19 +688,15 @@ fn shapes_of(mut holds: &str) -> (Vec<Vec<String>>, bool) {
 
 /// A printed record's lines after its first, with what a profile does not
 /// keep taken out, as [`printed`] writes a profile: a function without its
-/// label, a site without its mnemonic, a method call without its slot, and
-/// a field's shapes in ascending order, which is the profile's.
+/// label and without where the run's recording began, a site without its
+/// mnemonic, a method call without its slot, and a field's shapes in
+/// ascending order, which is the profile's.
 fn kept_of(record: &[String]) -> Vec<String> {
     let mut lines = Vec::new();
     for line in record {
         let Some(site) = line.strip_prefix("  ") else {
-            let mut words = line.split(' ');
-            let (index, state) = (words.next(), words.next_back());
-            lines.push(format!(
-                "{} {}",
-                index.expect("fn<i>"),
-                state.expect("state")
-            ));
+            let index = line.split(' ').next().expect("fn<i>");
+            lines.push(index.to_string());
             continue;
         };
         let mut words = site.splitn(3, ' ');
@@ -752,10 +743,19 @@ fn the_feedback_command_writes_the_record_it_prints_as_a_profile() {
     };
     assert_eq!(Some(made.module), cig_bytecode::module_hash(&module));
     assert_eq!((made.quantum, made.window, made.warm), (0, 0, 0));
+    // It is of this run and of no kept file: it was never judged, and
+    // it names no maker. So it is already what a compiler is handed.
+    assert_eq!(made.judged, profile::NOT_JUDGED);
+    assert_eq!(made.maker, profile::NO_MAKER);
+    assert_eq!(made.for_compiler(), made);
     // Every function and every site the record prints, and no other.
     assert_eq!(printed(&made), kept_of(&record[1..]), "{record:#?}");
+    // No sample, and no native code under a recorded run: each function
+    // is reached, with no state, no loop and no mark.
     for function in &made.functions {
         assert_eq!(function.bucket, profile::Bucket::Reached, "{function:?}");
+        assert!(!function.settled && !function.marked(), "{function:?}");
+        assert!(function.loops.is_empty(), "{function:?}");
     }
     // And what was printed held a site of each kind.
     let heads: Vec<&String> = record[1..].iter().filter(|l| !l.starts_with(' ')).collect();
@@ -765,8 +765,6 @@ fn the_feedback_command_writes_the_record_it_prints_as_a_profile() {
         .collect();
     assert_eq!(labels, ["-", "get", "wide", "add", "apply"], "{heads:?}");
     assert_eq!(made.functions.len(), 5);
-    assert!(made.functions[0].started);
-    assert!(made.functions[1..].iter().all(|f| !f.started));
     let index = |n: usize| made.functions[n].index;
     let seen = |n: usize| -> Vec<&profile::Seen> {
         made.functions[n].sites.iter().map(|s| &s.seen).collect()
@@ -1139,4 +1137,272 @@ fn the_feedback_command_refuses_a_profile_that_names_no_file() {
         assert!(ran.tin.engines().is_empty(), "{path}");
         assert_eq!(files_of(&ran), ["hello.cig"], "{path}");
     }
+}
+
+// ----- `cig __feedback --kept`: the kept profile, printed ------------------
+
+/// The file the helper below reads an exported profile from.
+const KEPT_VAR: &str = "CIG_TEST_FEEDBACK_KEPT";
+
+/// The maker the helper's marks are of.
+const KEPT_MAKER: [u8; 32] = [0x4D; 32];
+
+/// Not a test of its own: the test below runs it as a child, in a tin.
+/// It reads the profile a `cig __feedback --profile` wrote, gives it what
+/// an ordinary run and a warmed one add (a bucket, a settling, a loop, and
+/// under a trusted compiler a lost build, a left and a closed point), and
+/// keeps it.
+#[test]
+#[ignore = "a helper the test beside it runs as a child, in its tin"]
+fn helper_keep() {
+    use cigscript::burn::{nativecache, profiles};
+    let Some(file) = std::env::var_os(KEPT_VAR) else {
+        return;
+    };
+    let bytes = fs::read(file).expect("the exported profile");
+    let mut found = Profile::from_bytes(&bytes).expect("a profile");
+    let compiler = std::env::current_exe().expect("this test binary");
+    let mark = nativecache::Mark::of(&compiler).expect("its mark");
+    nativecache::trust(&KEPT_MAKER, mark, &compiler).expect("trusts");
+    found.maker = KEPT_MAKER;
+    let (first_pc, last_pc) = {
+        let sites = &found.functions[0].sites;
+        (sites[0].pc, sites[sites.len() - 1].pc)
+    };
+    found.functions[0].loops = vec![profile::Loop {
+        pc: first_pc,
+        bucket: 3,
+    }];
+    let get = &mut found.functions[1];
+    get.bucket = profile::Bucket::Samples(5);
+    get.settled = true;
+    get.lost = 2;
+    let pc = get.sites[0].pc;
+    get.left = vec![profile::Left { pc, count: 7 }];
+    get.closed = vec![pc, pc + 1000];
+    found.functions[0].closed = vec![last_pc];
+    assert_eq!(
+        profiles::keep(&found).expect("kept"),
+        profiles::Kept::Written
+    );
+    // A function is written settled by the keep that adds no site to
+    // the file: the second of the same.
+    let settled = |module: &[u8; 32]| profiles::read(module).expect("kept").functions[1].settled;
+    assert!(!settled(&found.module));
+    assert_eq!(
+        profiles::keep(&found).expect("kept"),
+        profiles::Kept::Written
+    );
+    assert!(settled(&found.module));
+}
+
+#[test]
+fn the_feedback_command_prints_the_kept_profile_of_a_scripts_module() {
+    let run = kept("kinds.cig", KINDS);
+    assert_eq!(run.stdout(), "16\n", "{:?}", run.out);
+    let runs_before = run.tin.engines().len();
+    // Nothing is kept yet: one line, and no failure.
+    let (code, stdout, stderr) = then(&run, &["__feedback", "--kept", "kinds.cig"]);
+    assert_eq!(
+        (code, stdout.as_str(), stderr.as_str()),
+        (Some(0), "kept: none\n", "")
+    );
+
+    // A profile of the module, from a recorded run, kept by the helper
+    // with what ordinary runs add to one.
+    let args = ["__feedback", "--profile", "kinds.prof", "kinds.cig"];
+    let (code, stdout, _) = then(&run, &args);
+    assert_eq!(code, Some(0));
+    let record = record_in(&stdout, &run.stdout());
+    let export = profile_in(&run, "kinds.prof");
+    let helper = Command::new(std::env::current_exe().expect("this test binary"))
+        .args(["--ignored", "--exact", "helper_keep"])
+        .env("CIGSCRIPT_HOME", run.tin.home())
+        .env("CIG_KEYS_DIR", run.tin.dir.path().join("keys"))
+        .env("CIG_SEAL_KEY", "file")
+        .env(KEPT_VAR, run.cwd.path().join("kinds.prof"))
+        .output()
+        .expect("run the helper");
+    let said = String::from_utf8_lossy(&helper.stdout);
+    assert!(
+        helper.status.success() && said.contains("1 passed"),
+        "the helper did not keep:\n{said}\n{}",
+        String::from_utf8_lossy(&helper.stderr)
+    );
+    let runs_kept = run.tin.engines().len();
+    assert_eq!(runs_kept, runs_before + 1, "the recorded run, and no other");
+
+    let (code, stdout, stderr) = then(&run, &["__feedback", "--kept", "kinds.cig"]);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""), "{stdout}");
+    // It ran nothing: no line of the script's output, and no run's record.
+    assert!(!stdout.contains("16\n"), "{stdout}");
+    assert_eq!(run.tin.engines().len(), runs_kept);
+    let lines: Vec<&str> = stdout.lines().collect();
+    // The first line: the module, never judged, the maker, what the
+    // buckets were measured with, and the profile's length.
+    let kept_len = {
+        let files: Vec<PathBuf> = fs::read_dir(run.tin.home().join("tin/profiles"))
+            .expect("the profiles' folder")
+            .flatten()
+            .flat_map(|shard| fs::read_dir(shard.path()).expect("a shard").flatten())
+            .map(|file| file.path())
+            .collect();
+        assert_eq!(files.len(), 1, "{files:?}");
+        fs::metadata(&files[0]).expect("the file").len() - 32
+    };
+    assert_eq!(
+        lines[0],
+        format!(
+            "kept: module={} judged=- maker={} quantum=0 window=0 warm=0 bytes={kept_len}",
+            hex(&export.module),
+            hex(&KEPT_MAKER)
+        )
+    );
+    // Each function's line: its index and its label as the record has
+    // them, then its bucket and its state.
+    let heads: Vec<&str> = lines[1..]
+        .iter()
+        .copied()
+        .filter(|l| !l.starts_with(' '))
+        .collect();
+    assert_eq!(
+        heads,
+        [
+            "fn0 - reached",
+            "fn1 get samples=2^5 settled lost=2",
+            "fn2 wide reached",
+            "fn3 add reached",
+            "fn4 apply reached"
+        ]
+    );
+    let record_heads: Vec<String> = record[1..]
+        .iter()
+        .filter(|l| !l.starts_with(' '))
+        .map(|l| l.rsplit_once(' ').expect("a state").0.to_string())
+        .collect();
+    let kept_heads: Vec<String> = heads
+        .iter()
+        .map(|l| l.splitn(3, ' ').take(2).collect::<Vec<&str>>().join(" "))
+        .collect();
+    assert_eq!(kept_heads, record_heads, "index and label, as the record's");
+    // Each site's line is the record's own, pc and mnemonic and what it
+    // holds, but for what a profile does not keep (a method's slot) and
+    // the order of a field's shapes. The lines of the three other kinds
+    // lie where their pc and kind put them.
+    let sites_of = |all: &[&str]| -> Vec<String> {
+        all.iter()
+            .filter(|l| l.starts_with(' '))
+            .filter(|l| {
+                let holds = l.trim_start().splitn(3, ' ').nth(2).unwrap_or("");
+                !(holds.starts_with("loop ") || holds.starts_with("left ") || holds == "closed")
+            })
+            .map(|l| l.to_string())
+            .collect()
+    };
+    // A line as its mnemonic and what `kept_of` leaves of the rest: of
+    // the record's, which takes the slot and sorts the shapes; the kept
+    // profile's has neither to lose.
+    let normal = |line: &str, of_the_record: bool| -> String {
+        let mut words = line.trim_start().splitn(3, ' ');
+        let (pc, mnemonic) = (words.next().expect("pc"), words.next().expect("mnemonic"));
+        let holds = words.next().expect("holds");
+        match of_the_record {
+            true => {
+                let kept = kept_of(&[format!("  {pc} {mnemonic} {holds}")]);
+                format!("{mnemonic} {}", kept[0])
+            }
+            false => format!("{mnemonic}   {pc} {holds}"),
+        }
+    };
+    let record_lines: Vec<&str> = record[1..].iter().map(String::as_str).collect();
+    let want: Vec<String> = sites_of(&record_lines)
+        .iter()
+        .map(|l| normal(l, true))
+        .collect();
+    let got: Vec<String> = sites_of(&lines[1..])
+        .iter()
+        .map(|l| normal(l, false))
+        .collect();
+    assert_eq!(got, want);
+    assert!(
+        got.iter().all(|l| !l.starts_with("- ")),
+        "a pc with no mnemonic: {got:?}"
+    );
+    // The other three kinds, in the top level and in `get`.
+    let top = &export.functions[0].sites;
+    let (first, last) = (top[0].pc, top[top.len() - 1].pc);
+    let get_pc = export.functions[1].sites[0].pc;
+    let under = |head: &str| -> Vec<&str> {
+        let at = lines.iter().position(|l| *l == head).expect("its line");
+        lines[at + 1..]
+            .iter()
+            .copied()
+            .take_while(|l| l.starts_with(' '))
+            .collect()
+    };
+    let top_lines = under("fn0 - reached");
+    assert!(
+        top_lines[0].starts_with(&format!("  {first} ")),
+        "{top_lines:?}"
+    );
+    assert!(
+        top_lines[1].starts_with(&format!("  {first} ")) && top_lines[1].ends_with(" loop 2^3"),
+        "the loop follows the site of its pc: {top_lines:?}"
+    );
+    let closed = top_lines.last().expect("a line");
+    assert!(
+        closed.starts_with(&format!("  {last} ")) && closed.ends_with(" closed"),
+        "{top_lines:?}"
+    );
+    let get_lines = under("fn1 get samples=2^5 settled lost=2");
+    assert_eq!(get_lines.len(), 4, "{get_lines:?}");
+    assert!(get_lines[0].starts_with(&format!("  {get_pc} ")) && get_lines[0].contains(" field "));
+    let mnemonic = get_lines[0].split(' ').nth(3).expect("a mnemonic");
+    assert_eq!(get_lines[1], format!("  {get_pc} {mnemonic} left 7"));
+    assert_eq!(get_lines[2], format!("  {get_pc} {mnemonic} closed"));
+    // A pc the function does not have has no mnemonic.
+    assert_eq!(get_lines[3], format!("  {} - closed", get_pc + 1000));
+
+    // One function of it; one with no record; one the module has not.
+    let (code, one, _) = then(
+        &run,
+        &["__feedback", "--kept", "--function", "1", "kinds.cig"],
+    );
+    assert_eq!(code, Some(0));
+    let mut want = vec![lines[0], "fn1 get samples=2^5 settled lost=2"];
+    want.extend(&get_lines);
+    assert_eq!(one.lines().collect::<Vec<&str>>(), want);
+    let (_, none, _) = then(
+        &run,
+        &["__feedback", "--kept", "--function", "5", "kinds.cig"],
+    );
+    assert_eq!(none.lines().nth(1), Some("fn5 never no record"));
+    let (_, past, _) = then(
+        &run,
+        &["__feedback", "--kept", "--function", "99", "kinds.cig"],
+    );
+    assert_eq!(past.lines().nth(1), Some("fn99 no such function"));
+
+    // Another text is another module, with no profile; and a script that
+    // is not there ends as `cig run` ends on it.
+    fs::write(run.cwd.path().join("other.cig"), "exhale 1\n").expect("write");
+    let (code, stdout, _) = then(&run, &["__feedback", "--kept", "other.cig"]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "kept: none\n"));
+    let (code, stdout, stderr) = then(&run, &["__feedback", "--kept", "not-there.cig"]);
+    assert_eq!((code, stdout.as_str()), (Some(3), ""), "{stderr}");
+    assert!(stderr.contains("E801"), "{stderr}");
+    // It is a command of its own: it takes neither of the two options
+    // that are about a run.
+    for with in [["--steps", "5"], ["--profile", "x.prof"]] {
+        let args = ["__feedback", "--kept", with[0], with[1], "kinds.cig"];
+        let (code, stdout, stderr) = then(&run, &args);
+        assert_eq!((code, stdout.as_str()), (Some(3), ""), "{stderr}");
+        assert!(stderr.contains("--kept"), "{stderr}");
+    }
+    assert_eq!(run.tin.engines().len(), runs_kept, "none of these ran");
+}
+
+/// Bytes as hexadecimal digits.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

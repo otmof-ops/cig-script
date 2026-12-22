@@ -5,6 +5,7 @@
 
 - Status: accepted
 - Date: 2026-11-25
+- Amended: 2026-12-22 (sections 4, 5, 6, 7, 10 and 11: where the kept profile lies, when it is read and written, when a function is settled, what was last judged, its bound and its sweep, from what sampling an ordinary run was counted to cost and to find, and from a review of the first build of it, otmof-ops/cig-script#339)
 - Issue: otmof-ops/cig-script#279, decision (c)
 
 ## Context
@@ -49,26 +50,48 @@ A program `cigcompile build` made (stage `b` or stage `c`) takes no sample, make
 
 Slice 1 of #279 builds sampling and the table behind a setting. With it off, the countdown runs to the budget's end and nothing else happens. The setting is turned on when the next slice gives the profile a reader; its name is decided where it is built.
 
-### 5. The profile is one file beside the kept module
+**Amended 2026-12-22.** The reader is `cig cherry warm`, which compiles from the kept profile where there is one, so the setting is on by default. Its name is `profile`: `cig config profile on|off`, and `CIG_PROFILE` where the file does not set it. Off, no sample point is set and no profile is read or written, by a run or by `warm`.
 
-The profile of a script is kept where its module is kept (decision 0002) and found the same way: by the module cache's key, which `cig` computes. It is a file of its own, not a second entry of the module cache.
+### 5. The profile is one file a module, in a folder of its own under the tin
+
+**Amended 2026-12-22.** As first written, the profile was kept where its module is kept and found by the module cache's key. That key takes in the size and the time of `cig`'s own executable (see "What cig has today"), and decision 0007 (point 1) names a native entry by the module's hash for that reason. Under the first naming a cig built again at the same version finds the entry and not the profile the entry was compiled from: it records again, writes again, and asks for a build that replaces a good entry.
+
+The profile of a script is kept in a folder of its own under the tin (`tin/profiles/`), one file a module. Its name is made as a native entry's is (decision 0007, point 1), under a tag of its own, from the module's own hash and nothing else: whoever holds the module can compute it, and nothing of the running executable is in it. It is a file of its own, not a second entry of the module cache.
 
 - **Its header carries the module's own hash,** so whoever holds a module can tell a profile is for it: function indices and pcs mean nothing for any other module. The module cache's key cannot serve for that, because it holds a digest of `cig`'s own build that no other executable can compute.
 - **Another executable is handed the file by `cig`,** never asked to find it. `cigcompile build` with a profile takes it as a file among its inputs, in a canonical form `cig` exports, so a build's bytes depend on its inputs and not on a machine's run history. How it is exported is `otmof-ops/cig-compile`#33's to build.
-- **A MAC over the whole file** (keyed BLAKE3: header and every record), under a key file of its own in the keys directory, made the first time a profile is written, as `module.key` is for the module cache. Not derived from the tin's master key: a run that burns nothing never loads that key (decision 0002, section 4), and asking the OS keyring for it would cost a run more than the profile is worth. A profile whose MAC does not hold is no profile.
+- **A MAC over the whole file** (keyed BLAKE3: header and every record), under a key file of its own in the keys directory (`profile.key`), made the first time a profile is written, as `module.key` is for the module cache. Not derived from the tin's master key: a run that burns nothing never loads that key (decision 0002, section 4), and asking the OS keyring for it would cost a run more than the profile is worth. A profile whose MAC does not hold is no profile.
+- **A file that cannot be read is no profile:** one that is cut short, longer than the bound of section 10, of another format, of another module, or under a MAC that does not hold. The run says nothing, and the next writer writes over it. With raised rights no profile is looked for and none is written, as no native entry is (decision 0007, point 8).
 
-### 6. The profile is read at the first sample of a run
+### 6. The profile is read when a function first turns warm
 
-Not at start. A run that takes no sample never opens the profile and pays nothing for its existence. At the first sample the file is opened and checked, and what it holds joins the run's own table. A function the kept profile already has a record for is not recorded again (record 0003, section 3), so a script that is run again and again stops recording.
+**Amended 2026-12-22.** As first written, the profile was read at the first sample of a run. A function that is sampled and never turns warm changes nothing (section 7), so a run with one to three samples in every function would open a file, read a key and compute a MAC to learn nothing it uses. Counted on 2026-12-22, at a quantum of 2^14: one or more samples in some function in 3 of M1's 79 everyday scripts, 20 of the 25 compute programs and 3 of cigo's 14 cases; four or more, which is a warm function, in 3, 17 and 2. So for 4 of those 118 scripts the read at the first sample would have found no warm function to ask about.
+
+Not at start, and not at the first sample: once a run, when a function first turns warm. A run in which no function turns warm never opens the profile and pays nothing for its existence: 76 of those 79 everyday scripts take no sample at all. In cigo's thirteen commands run in rotation 200 times the read fell on 27 runs, every run of the two commands with a warm function after their first.
+
+The one question the kept profile answers a run is whether a warm function is to be recorded. A function the profile says is **settled** is not: a recording of it added nothing to what the profile held. So a script that is run again and again stops recording. (As first written, a function with any record in the profile was not recorded again; a first recording of 256 steps does not see all a function does, and the state that says so is the profile's, in its format 2.)
+
+**Settled is a claim about one record, and the writer checks it.** A run says a function is settled when a second recording added nothing to what the run had read. By the time it writes, the file may hold another record: a second run wrote over it, the file was replaced, or the bound of section 10 took the function. So a function is written settled only where its record, merged and bounded, has exactly the sites the file held when it was read again just before the write. Where the write adds a site to the file, the function is written unsettled, whoever said otherwise, and the next run records it once more. That costs one more recording a function, and it is what makes a lost write harmless: what one of two writers alone had found is found again, because nothing is settled over the narrower record the other left.
 
 ### 7. The profile is written at the end of a run only when the run changed it
 
-Changed means one of:
+**Amended 2026-12-22.** Changed means one of:
 
-- a site was recorded in this run that the kept profile lacks; or
-- a function that is in the profile, or that turned warm in this run, was sampled in this run to a higher power-of-two bucket than in any run before it.
+- a site was recorded in this run that the kept profile lacks, or saw a tag, a shape or a callee the kept site lacks;
+- a function that turned warm in this run or an earlier one was sampled in this run to a higher power-of-two bucket than in any run before it;
+- a `steps` instruction of such a function took samples in this run to a higher bucket than in any run before it;
+- a recording of a warm function added nothing, which settles it; or
+- native code left a mark the profile lacks (decision 0008, section 7): a resume point the runtime closed, a pc that took a window of leaves on a guess, a build of a function that lost.
 
 A function that was sampled but never turned warm is not in the profile and changes nothing. So a script that is run again and again settles: the writes stop when the profile has what its runs find. A run that is killed loses what it learned and nothing else.
+
+The writer reads the kept profile again just before it writes, merges what the run found into it, and writes nothing where that is what the file already holds. The merge is the same either way round (section 8), so this is safe; it shortens the time in which another run's write can be lost from the length of the run to the moment between the read and the rename. A write that is lost all the same is found again by a later run (section 6: nothing is settled over a record a write was lost from).
+
+**What was last judged is in the header, as a hash.** Whoever decides what to compile records what it looked at: the hash of the bytes a compiler was handed of the profile. "Changed since it was judged" is then one comparison, of that hash with the hash of what the profile hands over now. The first form of this was a count of changes, and the count at which the profile was last judged; two writers that read one file both wrote the count plus one, so two contents could carry one number, and a judging of the first stood over the second. A run's write never sets the hash and never clears it. The judging is written by its own call, and only where the file, read again, still hands over those bytes.
+
+A kept profile that was measured with another quantum, recording length or warm count does not merge with what a run found. The run's profile takes its place where it holds a function; a run that found none leaves the file as it is.
+
+Counted on 2026-12-22: in 200 runs of cigo's thirteen commands in rotation, 2 wrote (the first run of each of the two commands with a warm function) and none of the 189 after the eleventh; of 250 runs of the 25 compute programs, ten each, 17 wrote, each the first run of a program with a warm function, and none of runs 2 to 10. Deciding by "the merged bytes are not the kept bytes" and deciding by the list above parted in no run.
 
 ### 8. What is kept for a function
 
@@ -82,11 +105,21 @@ As the module cache writes its entries (`src/burn/modcache.rs` 417 to 446). Two 
 
 ### 10. Bounded
 
-The profile holds the functions that turned warm in some run, with their records, and the functions a recording passed through (record 0003, section 4). A limit on the file's size is kept by the writer: past it, the least sampled functions are dropped. The limit is set by measurement when the file is built.
+**Amended 2026-12-22.** The profile holds the functions that turned warm in some run, with their records, and the functions a recording passed through (record 0003, section 4). The file is at most 32,768 bytes, its MAC with it, and the writer holds that by keeping what fits, hottest first: the functions by their buckets from the highest, the lowest index first among equals, each one that still fits beside those already kept. So the functions that were only reached go before any that was sampled, and a small function stays where a large one before it did not fit. A longer file is never read. The bound is in bytes and not in functions, because one shape of one site may hold keys of 4,096 bytes each.
+
+**A function whose own record is longer than half the bound loses its longest sites** until it is not, the highest pc first among sites of one length. A field site repeats the keys of each shape it saw, so the top level of a script that reads wide records at many places can come to more than a file holds by itself: 34 sites over two shapes of 40 keys are about 38,000 bytes with keys of 12 bytes. Dropped whole, it would leave the profile without its hottest function, on every run, and nothing would ever settle. Cut, it is kept with the sites that fit, the same ones each time, and settles by the rule of section 6. As first amended, the writer dropped the coldest functions until the rest fit: one function longer than the bound then emptied the whole profile, and a function that did not fit took the colder ones behind it along.
+
+32,768 is a choice, made against what was counted on 2026-12-22. The profiles that ten runs of each compute program left were 81 to 1,516 bytes (`nbody`: 2 functions, 71 sites), 130 at the median of the 17 that have one. The 200 runs of cigo's thirteen commands left 180 bytes: 1 function, 12 sites. At a quarter of the quantum, which was run as the harder case, cigo's came to 2,813 bytes: 39 functions and 211 sites, most of them reached by one recording that passed through them.
 
 ### 11. Removed with its module by the tin's sweep
 
-A profile is for one module and goes when that module goes. **The sweep has to be taught this:** today it lists only entries and its own leftovers, so a profile would never be removed. It will list profiles too, and remove one whose module is gone, one of another build, and a leftover of a write that did not finish. A profile holds nothing a hop's compensation needs and no secret.
+**Amended 2026-12-22.** A profile is for one module. `cig tin gc` lists the profiles' folder after the module cache's own sweep and removes a profile when both hold: its module is no longer kept, and its own file has not been read or written for as long as a module is kept unloaded (30 days). A read moves the file's time forward as a module's load does: through the handle it was read by, once the file is a day old, so at most one call a day. While its module is kept a profile is not aged at all. `gc` also removes a file there that is no profile this cig reads, and a leftover of a write that did not finish once it is an hour old. `cig tin du` counts the profiles. A profile holds nothing a hop's compensation needs and no secret.
+
+The module alone is not enough to go by. A module is kept under a key that takes in cig's own build, so the modules' sweep removes every module an earlier build kept, the moment cig is built or installed again and `gc` is run. A profile is named by the module's hash so that the new build finds it (section 5); a sweep that removed it with its module would take it away at exactly that moment, from every script not yet run again. With the file's own age beside the module, the profiles of a cig built again are there for the script's next run.
+
+As first written the sweep also removed a profile "of another build". A profile is no build's. What a build can make stale in it is its marks, which are one compiler's (decision 0008, section 7), and the writer drops those of any compiler but the trusted one.
+
+**A profile that cannot be kept is said by `cig doctor`,** as a module that cannot be kept is: a file in the profile key's place that is no key of the user's own, or a folder in the profiles' place that is not. Nothing else says it, because a profile that cannot be kept fails no run.
 
 ## What stays exact
 
@@ -138,7 +171,9 @@ A profile is for one module and goes when that module goes. **The sweep has to b
 - [ ] The fast arms count down, and are at or under what they cost before, with a budget and without (counted).
 - [ ] With the setting on, the countdown runs to the lesser of the budget's end and the next sample point; the general `Op::STEPS` arm takes a sample after the budget's logic and sets the next point from the count; the samples table is made at the first sample.
 - [ ] Counted: with sampling on, a program's fast arms execute what they do with it off.
-- [ ] A profile is read at the first sample, joined with the run's table, and written at the end only when the run changed it: whole, to a private temporary file, renamed, under a MAC over the whole file keyed by its own key file.
+- [ ] A profile is read once a run, when a function first turns warm, and a function it says is settled is not recorded again. It is written at the end only when the run changed it: read again and merged just before, whole, to a private temporary file, renamed, at most 32,768 bytes, under a MAC over the whole file keyed by its own key file. A function is written settled only by a write that adds no site to the file.
+- [ ] The hottest function of a script over wide records is kept, with the sites that fit, and settles.
+- [ ] The profile is found by its module's hash: a cig built again at the same version reads the profile its runs kept before.
 - [ ] An internal command prints a kept profile.
-- [ ] The sweep removes a profile with its module.
+- [ ] The sweep removes a profile whose module is gone and that no run has read or written for 30 days, and leaves one whose module is kept, whatever its age, and one of a cig built again; `cig tin du` counts them.
 - [ ] The budget tests pass unchanged; the differential suites pass with sampling on and off.

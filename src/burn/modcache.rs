@@ -240,8 +240,9 @@ pub(super) fn nonce() -> Option<u64> {
 }
 
 /// Why the file in the module key's place is not used, if one is there
-/// and it is not.
-fn key_refusal(path: &Path) -> Option<&'static str> {
+/// and it is not. The same of any cache's key that is made as this one
+/// is.
+pub(super) fn key_refusal(path: &Path) -> Option<&'static str> {
     let meta = fs::symlink_metadata(path).ok()?;
     if !meta.file_type().is_file() {
         return Some("it is not a plain file");
@@ -367,7 +368,7 @@ pub(super) fn private_dirs() -> fs::DirBuilder {
 }
 
 /// Is `path` a real folder (not a link to one) that is this user's?
-fn is_own_dir(path: &Path) -> bool {
+pub(super) fn is_own_dir(path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };

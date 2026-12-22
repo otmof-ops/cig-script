@@ -2,14 +2,18 @@
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
 //! The profile's reader never panics on any bytes the fuzzer makes up,
-//! and bytes it takes are the one encoding of their profile: written
-//! back, they are the same bytes. Merged with itself, or with a profile
-//! that holds nothing, a profile is still those bytes.
+//! and bytes it takes are the one encoding of their profile (format 2:
+//! `src/profile.rs`): written back, they are the same bytes, as long as
+//! the profile says it is. Merged with itself, or with a profile that
+//! holds nothing, a profile is still those bytes. What a compiler is
+//! handed of it is a profile too, the same for a profile handed twice,
+//! and with its marks dropped it names no maker and is still one.
 //!
 //! Bytes that hold two profiles end to end are split where the second
 //! starts, and the two are merged: the same bytes either way round, the
 //! same again when one is merged in a second time, and a mismatch
-//! refused both ways with nothing changed.
+//! (marks of two makers among them) refused both ways with nothing
+//! changed.
 
 #![no_main]
 
@@ -26,14 +30,39 @@ fn merged(a: &Profile, b: &Profile) -> Option<Profile> {
 fn one(profile: &Profile, data: &[u8]) {
     assert_eq!(profile.check(), Ok(()));
     assert_eq!(profile.to_bytes().as_deref(), Ok(data));
+    assert_eq!(profile.encoded_len(), data.len());
     let twice = merged(profile, profile);
     assert_eq!(twice.as_ref(), Some(profile));
+    // A profile of the same module, measured alike, that holds nothing
+    // and so names no maker; judged as this one was, since two profiles
+    // judged otherwise are, as one, not judged.
     let nothing = Profile {
-        functions: Vec::new(),
-        ..profile.clone()
+        judged: profile.judged,
+        ..Profile::new(
+            profile.module,
+            profile.quantum,
+            profile.window,
+            profile.warm,
+        )
     };
     assert_eq!(merged(profile, &nothing).as_ref(), Some(profile));
     assert_eq!(merged(&nothing, profile).as_ref(), Some(profile));
+    // What a compiler is handed is a profile, and the same when it is
+    // handed on again.
+    let handed = profile.for_compiler();
+    assert_eq!(handed.judged, cig_native::profile::NOT_JUDGED);
+    assert_eq!(handed.maker, cig_native::profile::NO_MAKER);
+    assert_eq!(handed.check(), Ok(()));
+    assert_eq!(handed.for_compiler(), handed);
+    assert_eq!(handed.marked(), profile.marked());
+    // Without its marks it names no maker, is still a profile, and
+    // merges with any profile of the module, this one among them.
+    let mut dropped = profile.clone();
+    assert_eq!(dropped.drop_marks(), profile.marked());
+    assert!(!dropped.marked());
+    assert_eq!(dropped.check(), Ok(()));
+    assert!(!dropped.drop_marks());
+    assert_eq!(merged(&dropped, profile).as_ref(), Some(profile));
 }
 
 /// What holds of every two profiles the reader takes.

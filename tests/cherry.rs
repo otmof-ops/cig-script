@@ -134,9 +134,17 @@ fn the_command_tree_holds_cherry() {
     assert!(
         help.lines().any(|l| {
             l.trim_start().starts_with("--profile <PROFILE> ")
-                && l.contains("Hand the compiler a profile of the script")
+                && l.contains("Hand the compiler this profile of the script")
         }),
         "`cig cherry warm --help` lists --profile:\n{help}"
+    );
+    // And the one that hands it none, whatever is kept.
+    assert!(
+        help.lines().any(|l| {
+            l.trim_start().starts_with("--no-profile ")
+                && l.contains("Hand the compiler no profile")
+        }),
+        "`cig cherry warm --help` lists --no-profile:\n{help}"
     );
     // With no command, and with no script: a usage error, as everywhere.
     for args in [&["cherry"][..], &["cherry", "warm"][..]] {
@@ -1855,7 +1863,7 @@ mod with_a_stand_in {
         assert_eq!(text(&again.stdout), text(&out.stdout));
         assert_eq!(
             text(&again.stderr),
-            "this cig-cherry has no typed entries: kept its loops alone\nbodies report\n"
+            "the compiler was handed the profile s.cigprof\nthis cig-cherry has no typed entries: kept its loops alone\nbodies report\n"
         );
         assert_eq!(kept_bytes(&sb), first, "one profile, one entry");
     }
@@ -1919,7 +1927,7 @@ mod with_a_stand_in {
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
         assert_eq!(
             text(&out.stderr),
-            "the profile is of another module: it names aa, and the module the script lowers to is bb\nbodies report\n"
+            "the compiler was handed the profile s.cigprof\nthe profile is of another module: it names aa, and the module the script lowers to is bb\nbodies report\n"
         );
         assert_eq!(
             started(&sb),
@@ -2992,5 +3000,488 @@ mod with_a_stand_in {
         );
         assert_eq!(run_of(&sb, "a.cig").1.as_deref(), Some(NOT_USED));
         assert!(loaded(&run_of(&sb, "b.cig").1));
+    }
+
+    // ----- the kept profile: what ordinary runs left in the tin -----------
+
+    /// What the helper below reads and writes: the exported profile it
+    /// keeps, the maker its marks are of (hexadecimal, or empty for no
+    /// mark), and the three files it leaves for the test.
+    const KEEP_VAR: &str = "CIG_TEST_CHERRY_KEEP";
+    const KEEP_MAKER_VAR: &str = "CIG_TEST_CHERRY_KEEP_MAKER";
+    const KEEP_OUT_VAR: &str = "CIG_TEST_CHERRY_KEEP_OUT";
+
+    /// Not a test of its own: [`keep_profile`] runs it as a child, in a
+    /// sandbox's tin. It keeps the exported profile as a run that found a
+    /// warm function keeps one (a bucket, a settling) and, under a maker,
+    /// as a warmed run does (a lost build and a closed point). Then it
+    /// reads the kept profile back and writes, with no line of `warm` in
+    /// between, what a compiler is to be handed of it: with its marks,
+    /// and without them, each with no judging and no maker's name.
+    #[test]
+    #[ignore = "a helper the tests beside it run as a child, in a sandbox's tin"]
+    fn helper_keep_profile() {
+        use cig_native::profile::{Bucket, Profile};
+        use cigscript::burn::profiles;
+        let (Some(file), Some(out)) = (std::env::var_os(KEEP_VAR), std::env::var_os(KEEP_OUT_VAR))
+        else {
+            return;
+        };
+        let out = PathBuf::from(out);
+        let mut found = Profile::from_bytes(&fs::read(file).expect("reads")).expect("a profile");
+        found.functions[0].bucket = Bucket::Samples(4);
+        found.functions[0].settled = true;
+        let maker = std::env::var(KEEP_MAKER_VAR).unwrap_or_default();
+        if !maker.is_empty() {
+            let bytes: Vec<u8> = (0..maker.len() / 2)
+                .map(|i| u8::from_str_radix(&maker[2 * i..2 * i + 2], 16).expect("hex"))
+                .collect();
+            found.maker = bytes.try_into().expect("32 bytes");
+            found.functions[0].lost = 1;
+            found.functions[0].closed = vec![7];
+        }
+        profiles::keep(&found).expect("kept");
+        // A function is settled by the keep that adds no site to the
+        // file: the second of the same.
+        profiles::keep(&found).expect("kept");
+        let kept = profiles::read(&found.module).expect("the kept profile");
+        assert!(kept.functions[0].settled);
+        assert_eq!(
+            kept.marked(),
+            !maker.is_empty(),
+            "the marks, as they were kept"
+        );
+        fs::write(
+            out.join("kept.own"),
+            kept.for_compiler().to_bytes().expect("bytes"),
+        )
+        .expect("writes");
+        let mut dropped = kept.clone();
+        dropped.drop_marks();
+        fs::write(
+            out.join("kept.dropped"),
+            dropped.for_compiler().to_bytes().expect("bytes"),
+        )
+        .expect("writes");
+    }
+
+    /// What is to be handed of a kept profile.
+    struct KeptProfile {
+        /// To the compiler its marks are of: the marks with it.
+        own: Vec<u8>,
+        /// To any other compiler: without them.
+        dropped: Vec<u8>,
+    }
+
+    /// Keep `export` in the sandbox's tin as the profile of its module,
+    /// with marks of `maker` where one is given.
+    fn keep_profile(sb: &Sandbox, export: &[u8], maker: Option<&[u8]>) -> KeptProfile {
+        let file = sb.path().join("export.cigprof");
+        fs::write(&file, export).expect("writes");
+        let helper = Command::new(std::env::current_exe().expect("this test binary"))
+            .args([
+                "--ignored",
+                "--exact",
+                "with_a_stand_in::helper_keep_profile",
+            ])
+            .env("CIGSCRIPT_HOME", sb.home())
+            .env("CIG_SEAL_KEY", "file")
+            .env_remove("CIG_KEYS_DIR")
+            .env(KEEP_VAR, &file)
+            .env(KEEP_MAKER_VAR, maker.map(hex).unwrap_or_default())
+            .env(KEEP_OUT_VAR, sb.path())
+            .output()
+            .expect("run the helper");
+        let said = text(&helper.stdout);
+        assert!(
+            helper.status.success() && said.contains("1 passed"),
+            "the helper did not keep a profile:\n{said}\n{}",
+            text(&helper.stderr)
+        );
+        let read = |name: &str| fs::read(sb.path().join(name)).expect("the helper wrote it");
+        KeptProfile {
+            own: read("kept.own"),
+            dropped: read("kept.dropped"),
+        }
+    }
+
+    /// The profiles kept in the sandbox's tin.
+    fn kept_profiles(sb: &Sandbox) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let root = sb.home().join("tin").join("profiles");
+        for shard in fs::read_dir(root).into_iter().flatten().flatten() {
+            for file in fs::read_dir(shard.path()).into_iter().flatten().flatten() {
+                out.push(file.path());
+            }
+        }
+        out
+    }
+
+    /// What `--verbose` says after the line about the profile, for the
+    /// stand-in these tests use: no typed entries, and its one report.
+    const LOOPS_REPORT: &str =
+        "this cig-cherry has no typed entries: kept its loops alone\nbodies report\n";
+
+    /// `cig cherry warm` with no `--profile`: from the kept profile where
+    /// there is one, from none where there is none, where `--no-profile`
+    /// says so and where the setting is off, and from the file where one
+    /// is named. Which it was is held three ways each time: the command
+    /// lines the compiler was started with, the bytes it took, and the
+    /// hash in the entry's header.
+    #[test]
+    fn warm_compiles_from_the_kept_profile_where_there_is_one() {
+        let sb = Sandbox::new();
+        sb.write("s.cig", SCRIPT);
+        let (module, _) = module_of(SCRIPT);
+        let section = stopping(SCRIPT);
+        stand_in(&sb, &print(&ours()), &framed(&sb, "bodies", &section));
+        let none_asked = ["--versions".to_string(), asked("entries"), asked("bodies")];
+        // How one `warm` went: its standard error, the command lines the
+        // compiler saw, the profile it took, and the entry's hash.
+        let warm = |args: &[&str], env: &[(&str, &str)]| {
+            let _ = fs::remove_file(sb.path().join("started"));
+            let out = sb.cig_with(&[&["cherry", "warm"], args, &["s.cig"]].concat(), env);
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "{args:?}: {}",
+                text(&out.stderr)
+            );
+            let (before, profile) = taken(&sb, "bodies");
+            assert_eq!(
+                before, module,
+                "{args:?}: the module, and nothing else before"
+            );
+            (
+                text(&out.stderr),
+                started(&sb),
+                profile,
+                kept(&sb).0.header.profile,
+            )
+        };
+        let with = |len: usize| {
+            [
+                "--versions".to_string(),
+                asked_with("entries", len),
+                asked_with("bodies", len),
+            ]
+        };
+
+        // None is kept: what `warm` did before there was a kept profile,
+        // to the byte of what it says and of what it keeps.
+        let (said, lines, profile, hash) = warm(&["--verbose"], &[]);
+        assert_eq!(said, LOOPS_REPORT);
+        assert_eq!(lines, none_asked);
+        assert_eq!(profile, None);
+        assert_eq!(hash, cig_native::cache::NO_PROFILE);
+        let from_none = kept_bytes(&sb);
+        assert_eq!(kept_profiles(&sb), Vec::<PathBuf>::new());
+
+        // A profile is kept for the module, with marks of the compiler
+        // this tin trusts.
+        let maker = trusted_maker(&sb).expect("warm trusted the stand-in");
+        let kept_profile = keep_profile(&sb, &recorded(SCRIPT), Some(&maker));
+        let KeptProfile { own, dropped } = &kept_profile;
+        assert_eq!(kept_profiles(&sb).len(), 1);
+        assert_ne!(own, dropped, "the marks are part of what is handed");
+        let handed = cig_native::profile::Profile::from_bytes(own).expect("a profile");
+        assert!(handed.marked() && handed.functions[0].settled);
+        assert_eq!(
+            (handed.judged, handed.maker),
+            (
+                cig_native::profile::NOT_JUDGED,
+                cig_native::profile::NO_MAKER
+            )
+        );
+        let own_hash = *blake3::hash(own).as_bytes();
+        fs::write(sb.path().join("expected.cigprof"), own).expect("writes");
+
+        // Nothing said: the kept profile goes over, after the module, as
+        // a named one does, and the entry names the hash of those bytes.
+        let (said, lines, profile, hash) = warm(&[], &[]);
+        assert_eq!(said, "", "which profile is for --verbose");
+        assert_eq!(lines, with(own.len()));
+        assert_eq!(profile.as_deref(), Some(&own[..]));
+        assert_eq!(hash, own_hash);
+        assert_ne!(hash, cig_native::cache::NO_PROFILE);
+        let from_kept = kept_bytes(&sb);
+        assert_ne!(from_kept, from_none);
+        // With --verbose, one line says which it was, before the rest.
+        let (said, _, _, hash) = warm(&["--verbose"], &[]);
+        assert_eq!(
+            said,
+            format!(
+                "the compiler was handed the kept profile of s.cig ({} bytes)\n{LOOPS_REPORT}",
+                own.len()
+            )
+        );
+        assert_eq!(hash, own_hash);
+        assert_eq!(kept_bytes(&sb), from_kept, "one profile, one entry");
+        // `warm` reads the kept profile and writes nothing to it.
+        assert_eq!(kept_profiles(&sb).len(), 1);
+
+        // --no-profile: none, whatever is kept. The entry is the one a
+        // tin with no kept profile gets.
+        let (said, lines, profile, hash) = warm(&["--verbose", "--no-profile"], &[]);
+        assert_eq!(
+            said,
+            format!("the compiler was handed no profile: --no-profile\n{LOOPS_REPORT}")
+        );
+        assert_eq!(lines, none_asked);
+        assert_eq!(profile, None);
+        assert_eq!(hash, cig_native::cache::NO_PROFILE);
+        assert_eq!(kept_bytes(&sb), from_none);
+
+        // --profile: the file that is named, and not the kept one.
+        let named = recorded(SCRIPT);
+        assert_ne!(&named, own);
+        fs::write(sb.path().join("s.cigprof"), &named).expect("writes");
+        fs::write(sb.path().join("expected.cigprof"), &named).expect("writes");
+        let (said, lines, profile, hash) = warm(&["--verbose", "--profile", "s.cigprof"], &[]);
+        assert_eq!(
+            said,
+            format!("the compiler was handed the profile s.cigprof\n{LOOPS_REPORT}")
+        );
+        assert_eq!(lines, with(named.len()));
+        assert_eq!(profile.as_deref(), Some(&named[..]));
+        assert_eq!(hash, *blake3::hash(&named).as_bytes());
+        assert_ne!(hash, own_hash);
+        // A named file that names a judging, as no file `cig __feedback
+        // --profile` writes does: the compiler is handed the profile
+        // without it, and the entry names that.
+        let export = cig_native::profile::Profile::from_bytes(&named).expect("a profile");
+        let judged = cig_native::profile::Profile {
+            judged: [5; 32],
+            ..export.clone()
+        };
+        let judged = judged.to_bytes().expect("bytes");
+        assert_ne!(judged, named);
+        fs::write(sb.path().join("judged.cigprof"), &judged).expect("writes");
+        let (_, lines, profile, hash) = warm(&["--profile", "judged.cigprof"], &[]);
+        assert_eq!(lines, with(named.len()));
+        assert_eq!(profile.as_deref(), Some(&named[..]));
+        assert_eq!(hash, *blake3::hash(&named).as_bytes());
+        // A named file with marks, as a copy of a kept file's profile
+        // has: of the compiler that is asked, they are handed over
+        // (under no name); of any other, or of none that is named, the
+        // profile goes over without them, as a kept one does.
+        let marked = |maker: [u8; 32]| {
+            let mut marked = cig_native::profile::Profile {
+                maker,
+                ..export.clone()
+            };
+            marked.functions[0].closed = vec![3];
+            marked.functions[0].lost = 1;
+            marked
+        };
+        let trusted: [u8; 32] = maker.clone().try_into().expect("32 bytes");
+        let with_marks = marked(trusted).for_compiler().to_bytes().expect("bytes");
+        assert_ne!(with_marks, named);
+        for (what, file, handed_over) in [
+            ("its own", marked(trusted), &with_marks),
+            ("another's", marked([0x77; 32]), &named),
+            ("nobody's", marked(cig_native::profile::NO_MAKER), &named),
+        ] {
+            fs::write(
+                sb.path().join("marked.cigprof"),
+                file.to_bytes().expect("bytes"),
+            )
+            .expect("writes");
+            fs::write(sb.path().join("expected.cigprof"), handed_over).expect("writes");
+            let (_, _, profile, hash) = warm(&["--profile", "marked.cigprof"], &[]);
+            assert_eq!(profile.as_deref(), Some(&handed_over[..]), "{what}");
+            assert_eq!(hash, *blake3::hash(handed_over).as_bytes(), "{what}");
+        }
+        fs::write(sb.path().join("expected.cigprof"), &named).expect("writes");
+
+        // Both options together are a usage error: nothing is started.
+        let _ = fs::remove_file(sb.path().join("started"));
+        let both = sb.cig(&[
+            "cherry",
+            "warm",
+            "--profile",
+            "s.cigprof",
+            "--no-profile",
+            "s.cig",
+        ]);
+        assert_eq!(both.status.code(), Some(3), "{}", text(&both.stderr));
+        assert_eq!(text(&both.stdout), "");
+        assert!(text(&both.stderr).contains("--no-profile"));
+        assert_eq!(started(&sb), Vec::<String>::new());
+
+        // The setting. Off by the variable: no profile is read, and
+        // --verbose says why. The entry is again the one from none.
+        fs::write(sb.path().join("expected.cigprof"), own).expect("writes");
+        let off = "the compiler was handed no profile: profile is off (cig config profile on reads the kept one)\n";
+        let (said, lines, profile, hash) = warm(&["--verbose"], &[("CIG_PROFILE", "off")]);
+        assert_eq!(said, format!("{off}{LOOPS_REPORT}"));
+        assert_eq!(lines, none_asked);
+        assert_eq!(profile, None);
+        assert_eq!(hash, cig_native::cache::NO_PROFILE);
+        assert_eq!(kept_bytes(&sb), from_none);
+        // Each word the environment's other switches take for off is
+        // off here, in either case.
+        for word in ["0", "false", "OFF", "False"] {
+            let (said, lines, _, hash) = warm(&["--verbose"], &[("CIG_PROFILE", word)]);
+            assert_eq!(said, format!("{off}{LOOPS_REPORT}"), "{word}");
+            assert_eq!(lines, none_asked, "{word}");
+            assert_eq!(hash, cig_native::cache::NO_PROFILE, "{word}");
+        }
+        // On by the variable, and by any word that is none of those, is
+        // what it is with nothing set.
+        for word in ["on", "1", "true"] {
+            let (_, lines, _, hash) = warm(&[], &[("CIG_PROFILE", word)]);
+            assert_eq!(
+                (lines, hash),
+                (with(own.len()).to_vec(), own_hash),
+                "{word}"
+            );
+        }
+        // Off by `cig config`, which says what it is set to.
+        let set = sb.cig(&["config", "profile", "off"]);
+        assert_eq!(set.status.code(), Some(0), "{}", text(&set.stderr));
+        assert_eq!(text(&sb.cig(&["config", "profile"]).stdout), "off\n");
+        let (said, lines, _, hash) = warm(&["--verbose"], &[]);
+        assert_eq!(said, format!("{off}{LOOPS_REPORT}"));
+        assert_eq!(
+            (lines, hash),
+            (none_asked.to_vec(), cig_native::cache::NO_PROFILE)
+        );
+        // Off, a profile that is named is still taken: the setting is
+        // about what is kept.
+        fs::write(sb.path().join("expected.cigprof"), &named).expect("writes");
+        let (_, _, _, hash) = warm(&["--profile", "s.cigprof"], &[]);
+        assert_eq!(hash, *blake3::hash(&named).as_bytes());
+        fs::write(sb.path().join("expected.cigprof"), own).expect("writes");
+        // A word that is neither is refused, and changes nothing.
+        let bad = sb.cig(&["config", "profile", "sometimes"]);
+        assert_eq!(bad.status.code(), Some(3));
+        assert!(text(&bad.stderr).contains("profile must be on or off, not `sometimes`"));
+        assert_eq!(text(&sb.cig(&["config", "profile"]).stdout), "off\n");
+        // On again by `cig config`: the kept profile is read again, and
+        // what the file says stands over the variable, as for every key.
+        let set = sb.cig(&["config", "profile", "on"]);
+        assert_eq!(set.status.code(), Some(0), "{}", text(&set.stderr));
+        let (_, lines, profile, hash) = warm(&[], &[("CIG_PROFILE", "off")]);
+        assert_eq!(lines, with(own.len()));
+        assert_eq!(profile.as_deref(), Some(&own[..]));
+        assert_eq!(hash, own_hash);
+        // Cleared, the default is on.
+        let unset = sb.cig(&["config", "profile", "--unset"]);
+        assert_eq!(unset.status.code(), Some(0));
+        assert_eq!(text(&sb.cig(&["config", "profile"]).stdout), "on\n");
+        let (_, _, _, hash) = warm(&[], &[]);
+        assert_eq!(hash, own_hash);
+        // None of it ran a line of the script.
+        assert_eq!(runs(&sb), Vec::<PathBuf>::new());
+    }
+
+    /// The marks in a kept profile are one compiler's. The compiler that
+    /// made them is handed them; another, which `warm` trusts in its
+    /// place, is handed the profile without them.
+    #[test]
+    fn a_compiler_is_handed_its_own_marks_of_the_kept_profile_and_no_others() {
+        let sb = Sandbox::new();
+        sb.write("s.cig", SCRIPT);
+        let section = stopping(SCRIPT);
+        let bodies = framed(&sb, "bodies", &section);
+        stand_in(&sb, &print(&ours()), &bodies);
+        let first = sb.cig(&["cherry", "warm", "s.cig"]);
+        assert_eq!(first.status.code(), Some(0), "{}", text(&first.stderr));
+        let maker = trusted_maker(&sb).expect("warm trusted the stand-in");
+        let KeptProfile { own, dropped, .. } = keep_profile(&sb, &recorded(SCRIPT), Some(&maker));
+        assert_ne!(own, dropped);
+        // The control: the compiler the marks are of takes them. (The
+        // stand-in refuses, with status 3, bytes that are not the file
+        // the test expects it to be handed.)
+        fs::write(sb.path().join("expected.cigprof"), &own).expect("writes");
+        let same = sb.cig(&["cherry", "warm", "s.cig"]);
+        assert_eq!(same.status.code(), Some(0), "{}", text(&same.stderr));
+        assert_eq!(taken(&sb, "bodies").1.as_deref(), Some(&own[..]));
+        assert_eq!(kept(&sb).0.header.profile, *blake3::hash(&own).as_bytes());
+        // Another compiler: other bytes, so another maker.
+        stand_in(&sb, &print(&ours()), &format!("{bodies}\n# built again"));
+        fs::write(sb.path().join("expected.cigprof"), &dropped).expect("writes");
+        let other = sb.cig(&["cherry", "warm", "s.cig"]);
+        assert_eq!(other.status.code(), Some(0), "{}", text(&other.stderr));
+        assert_ne!(trusted_maker(&sb), Some(maker), "the trust moved");
+        assert_eq!(taken(&sb, "bodies").1.as_deref(), Some(&dropped[..]));
+        assert_eq!(
+            kept(&sb).0.header.profile,
+            *blake3::hash(&dropped).as_bytes()
+        );
+        // The kept file is as it was: `warm` is a reader, and the marks
+        // go from the file when the next run writes it.
+        assert_eq!(kept_profiles(&sb).len(), 1);
+    }
+
+    /// A compiler that does not read the kept profile fails `warm`, and
+    /// the hint says which profile it was handed, since the user named
+    /// none, and how to warm without it: one built for the profile's
+    /// format before this one (it refuses the bytes, status 3), and one
+    /// from before `--profile` (it refuses its command line, status 2).
+    #[test]
+    fn warm_says_when_the_compiler_does_not_read_the_kept_profile() {
+        let refusing = |status: u32, says: &str, then: &str| {
+            format!(
+                "for a in \"$@\"; do\n  if [ \"$a\" = --profile ]; then\n    cat > /dev/null\n    echo '{says}' >&2\n    exit {status}\n  fi\ndone\n{then}"
+            )
+        };
+        let format_1 = "the last 215 bytes of standard input do not read as a profile: its format is not the one this reads, at byte 8";
+        let no_option = "cig-cherry: `bodies` takes no `--profile`";
+        for (what, status, says) in [("format 1", 3, format_1), ("no --profile", 2, no_option)] {
+            let sb = Sandbox::new();
+            sb.write("s.cig", SCRIPT);
+            let section = stopping(SCRIPT);
+            stand_in(
+                &sb,
+                &print(&ours()),
+                &refusing(status, says, &answer(&sb, &section)),
+            );
+            keep_profile(&sb, &recorded(SCRIPT), None);
+            let out = sb.cig(&["cherry", "warm", "s.cig"]);
+            let phrase = match status {
+                3 => format!(
+                    "{} failed on s.cig: it did not accept the module with the profile (exit status 3): {format_1}",
+                    exe(&sb)
+                ),
+                _ => format!(
+                    "{} takes no profile: asked for the bodies of s.cig with `--profile`, it did not take its command line (exit status 2): {no_option}",
+                    exe(&sb)
+                ),
+            };
+            assert_failed(&sb, &out, "E2382", &phrase, what);
+            let err = text(&out.stderr);
+            assert!(
+                err.contains("  = hint: the compiler was handed the profile kept for s.cig, which its runs left in the tin: cig cherry warm --no-profile s.cig compiles it from none; "),
+                "{what}: {err}"
+            );
+            assert!(!err.contains("without `--profile`"), "{what}: {err}");
+            if status == 2 {
+                assert!(
+                    err.contains("or warm s.cig with `--no-profile`; "),
+                    "{what}: {err}"
+                );
+            }
+            // And so it does: the same compiler, handed no profile.
+            let out = sb.cig(&["cherry", "warm", "--no-profile", "s.cig"]);
+            assert_eq!(out.status.code(), Some(0), "{what}: {}", text(&out.stderr));
+            assert!(text(&out.stdout).starts_with("warmed s.cig: "), "{what}");
+            assert_eq!(
+                kept(&sb).0.header.profile,
+                cig_native::cache::NO_PROFILE,
+                "{what}"
+            );
+            // A profile the user names is said as it was before: the
+            // hint speaks of no kept one.
+            fs::write(sb.path().join("s.cigprof"), recorded(SCRIPT)).expect("writes");
+            let named = sb.cig(&["cherry", "warm", "--profile", "s.cigprof", "s.cig"]);
+            assert_eq!(named.status.code(), Some(1), "{what}");
+            assert!(
+                !text(&named.stderr).contains("kept for s.cig"),
+                "{what}: {}",
+                text(&named.stderr)
+            );
+        }
     }
 }

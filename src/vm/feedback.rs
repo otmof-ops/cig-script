@@ -862,9 +862,15 @@ pub(crate) fn window(steps: u64) -> u64 {
 /// - **`quantum` and `warm` are 0:** the run took no samples.
 /// - **`window`** is the steps one recording of the run lasted, and 0 for
 ///   the whole run ([`window`]).
+/// - **It was never judged and no maker is named:** the profile is of
+///   this run and of no kept file, and holds no mark. It is in the
+///   form a compiler is handed (`Profile::for_compiler` changes nothing
+///   in it).
 /// - **Every function that has a record is written,** one with no site
 ///   too: its bucket [`profile::Bucket::Reached`], as no sample was taken
-///   in it, and `started` as [`Record::started`] says.
+///   in it, not settled, with no lost build, no loop and no mark. The
+///   format has no place for [`Record::started`], which says where this
+///   run's recording began and nothing a later run or a compiler reads.
 /// - **Every pc that saw something is a site,** and a pc that saw nothing
 ///   is none ([`site`]).
 ///
@@ -893,18 +899,13 @@ pub(crate) fn profile(
             }
         }
         functions.push(profile::Function {
-            index,
-            bucket: profile::Bucket::Reached,
-            started: record.started(),
             sites,
+            ..profile::Function::new(index, profile::Bucket::Reached)
         });
     }
     Ok(Profile {
-        module,
-        quantum: 0,
-        window,
-        warm: 0,
         functions,
+        ..Profile::new(module, 0, window, 0)
     })
 }
 
@@ -1625,19 +1626,14 @@ mod tests {
             Seen::Nothing.field(unknown),
         ] {
             let whole = Profile {
-                module: [7; 32],
-                quantum: 0,
-                window: 0,
-                warm: 0,
                 functions: vec![profile::Function {
-                    index: 0,
-                    bucket: profile::Bucket::Reached,
-                    started: true,
                     sites: vec![profile::Site {
                         pc: 1,
                         seen: site(seen).expect("the site saw something"),
                     }],
+                    ..profile::Function::new(0, profile::Bucket::Reached)
                 }],
+                ..Profile::new([7; 32], 0, 0, 0)
             };
             let bytes = whole.to_bytes().expect("the writer takes it");
             assert_eq!(Profile::from_bytes(&bytes), Ok(whole));
@@ -1742,36 +1738,44 @@ mod tests {
                     seen: site(seen).expect("each site of this script saw something"),
                 })
                 .collect();
-            recorded.push((i as u32, record.started(), sites));
+            recorded.push((i as u32, sites));
         }
-        let held: Vec<(u32, bool, Vec<profile::Site>)> = made
+        let held: Vec<(u32, Vec<profile::Site>)> = made
             .functions
             .iter()
-            .map(|f| (f.index, f.started, f.sites.clone()))
+            .map(|f| (f.index, f.sites.clone()))
             .collect();
         assert_eq!(held, recorded);
+        // No sample was taken, the profile is of no kept file, and a
+        // recorded run enters no native code: every function is reached,
+        // with no state, no loop and no mark, under a header that names
+        // no judging and no maker.
         for function in &made.functions {
             assert_eq!(function.bucket, profile::Bucket::Reached, "{function:?}");
+            assert!(!function.settled && !function.marked(), "{function:?}");
+            assert!(function.loops.is_empty(), "{function:?}");
         }
-        // The top level was started on, the three it calls were reached,
-        // and the one nothing calls has no record.
+        assert_eq!(made.judged, profile::NOT_JUDGED);
+        assert_eq!(made.maker, profile::NO_MAKER);
+        assert_eq!(made.for_compiler(), made);
+        // The top level and the three it calls have a record, and the one
+        // nothing calls has none.
         let label = |f: &profile::Function| {
             let head = program.heads.get(f.index as usize);
             let label = head.and_then(|h| h.label.as_deref()).unwrap_or("-");
-            (label.to_string(), f.started, f.sites.len())
+            (label.to_string(), f.sites.len())
         };
-        let functions: Vec<(String, bool, usize)> = made.functions.iter().map(label).collect();
+        let functions: Vec<(String, usize)> = made.functions.iter().map(label).collect();
         assert_eq!(functions.len(), 4, "{functions:?}");
         assert_eq!(functions[0].0, "-");
-        assert!(functions[0].1);
         let of = |name: &str| {
             let found = functions.iter().find(|f| f.0.contains(name));
             found.unwrap_or_else(|| panic!("no {name} in {functions:?}"))
         };
-        assert_eq!((of("get").1, of("get").2), (false, 1));
-        assert_eq!((of("add").1, of("add").2), (false, 1));
+        assert_eq!(of("get").1, 1);
+        assert_eq!(of("add").1, 1);
         // A function with a record and no site is written, with none.
-        assert_eq!((of("one").1, of("one").2), (false, 0));
+        assert_eq!(of("one").1, 0);
         assert!(!functions.iter().any(|f| f.0.contains("never")));
         // A site of each kind.
         let kinds = |want: fn(&profile::Seen) -> bool| {

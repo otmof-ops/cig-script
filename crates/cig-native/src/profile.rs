@@ -5,13 +5,16 @@
 //!
 //! A run samples a script's functions and records what the sites of
 //! the warm ones saw (`docs/decisions/0003-feedback-in-the-vm.md` and
-//! `docs/decisions/0004-warm-functions-and-the-kept-profile.md`). A
+//! `docs/decisions/0004-warm-functions-and-the-kept-profile.md`), and a
+//! run on native code learns which of the compiler's guesses did not
+//! hold (`docs/decisions/0008-exits-for-guesses.md`, section 7). A
 //! **profile** is what is kept of that for one module: for each
-//! function it keeps, the most samples a run took in it, and what its
-//! recorded sites saw. `cig` writes a profile and exports one, and
-//! `cig-cherry` reads one. Both depend on this crate, so the bytes are
-//! stated once, here, beside the sets they carry ([`TagSet`]: decision
-//! 0005, section 7).
+//! function it keeps, the most samples a run took in it, what its
+//! recorded sites saw, where its samples fell, and the marks its native
+//! code left. `cig` writes a profile and exports one, and `cig-cherry`
+//! reads one. Both depend on this crate, so the bytes are stated once,
+//! here, beside the sets they carry ([`TagSet`]: decision 0005,
+//! section 7).
 //!
 //! This module is the bytes and nothing else: the types, a writer
 //! ([`Profile::to_bytes`]), a reader ([`Profile::from_bytes`]) and the
@@ -20,31 +23,38 @@
 //! over it, are `cig`'s (decision 0004, sections 5 to 11).
 //!
 //! ```text
-//! the header: 64 bytes
+//! the header: 128 bytes
 //! offset  length  field
 //!      0       8  MAGIC      "cigprof\0"
-//!      8       2  FORMAT     1
+//!      8       2  FORMAT     2
 //!     10       2  flags      0: every bit is reserved
 //!     12      32  module     the module's own hash
 //!     44       4  quantum    the steps between two samples
 //!     48       8  window     the steps a recording lasts; 0: the whole run
 //!     56       4  warm       the samples that make a function warm
 //!     60       4  functions  how many function records follow
+//!     64      32  judged     the hash of what was handed over when it was
+//!                            last judged; zeros: never
+//!     96      32  maker      the compiler its marks are of; zeros: none
 //!
-//! a function record: 10 bytes, then its sites
+//! a function record: 10 bytes, then its records
 //!      0       4  index      the function's index in the module
 //!      4       1  bucket     0 to 31, or 0xFF
-//!      5       1  state      0 reached, 1 started
-//!      6       4  sites      how many site records follow
+//!      5       1  state      bit 0 settled, bits 1 and 2 lost (0 to 3)
+//!      6       4  records    how many records follow
 //!
-//! a site record: 5 bytes, then what its kind holds
+//! a record: 5 bytes, then what its kind holds
 //!      0       4  pc
-//!      4       1  kind       1 operands, 2 field, 3 call, 4 method
+//!      4       1  kind       a site: 1 operands, 2 field, 3 call, 4 method
+//!                            beside one, or alone: 5 loop, 6 left, 7 closed
 //!
 //! operands   left u16, right u16    a set's bits each
 //! field      count u8 (0, 1 or 2), more u8 (0 or 1), then `count` shapes
 //! call       callee u32 (u32::MAX: none), more u8 (0 or 1)
 //! method     receiver u16           a set's bits
+//! loop       bucket u8 (0 to 31)
+//! left       count u8 (1 to 255)
+//! closed     nothing
 //!
 //! a shape    keys u16, then each key: len u16 (1 to 4,096), UTF-8 bytes
 //! ```
@@ -54,13 +64,23 @@
 //! ([`TagSet::to_le_bytes`]).
 //!
 //! **The header says which module, and what the numbers were measured
-//! with.** A function's index and a site's pc mean nothing for any
+//! with.** A function's index and a record's pc mean nothing for any
 //! other module, so the module's hash is always there: a module with
 //! no hash has no profile. A bucket counts samples, and a count of
 //! samples means something only beside the steps between two samples,
 //! the steps a recording lasts and the count that makes a function
 //! warm: a reader with other values reads the sites and not the
 //! buckets ([`Profile::measured_with`]).
+//!
+//! **The header says what was last judged.** `judged` is the hash of
+//! the bytes a compiler was handed of the profile
+//! ([`Profile::for_compiler`]) when whoever decides what to compile last
+//! looked at it, and zeros before any look. So "changed since it was
+//! judged" is a comparison of two hashes, and cannot be true of one
+//! content and false of another that two writers made at once: a count
+//! of changes, which this field was first, could not say which content
+//! it counted. It says nothing of the module, so it is not among what a
+//! compiler is handed.
 //!
 //! **A shape is its keys, in order.** A shape's number is one run's
 //! own, so the profile keeps what the number stands for: the keys the
@@ -73,16 +93,52 @@
 //! build numbers otherwise, and the method's name is the site's own
 //! constant in the module.
 //!
+//! **A function's state is two things.** Bit 0, *settled*: a recording
+//! of the function added nothing to what the profile held, so a later
+//! run records it no more. Bits 1 and 2, *lost*: how many builds of
+//! the function lost, 0 to 3, each a build that was made from the
+//! profile as it stood and still had a resume point closed under it
+//! (decision 0008, section 7). Either goes with either bucket. The
+//! other five bits are reserved.
+//!
+//! **A pc holds one site at the most, and one of each other kind.** A
+//! pc is one instruction, so it has one of the four kinds of site or
+//! none. Three more kinds of record can stand at a pc, beside its site
+//! or with none:
+//!
+//! - a **loop** ([`Loop`]): the samples that fell at this `steps`
+//!   instruction, as a bucket, which says where in a function its
+//!   samples were taken;
+//! - a **left** ([`Left`]): how often native code left on a guess at
+//!   this pc in one run, counted in windows of [`LEFT_WINDOW`] leaves.
+//!   Fewer than one window is no record;
+//! - a **closed**: the runtime closed the resume point at this pc in a
+//!   run. It holds nothing but its pc.
+//!
+//! **The marks are a compiler's.** `lost`, a left and a closed say
+//! what the native code of one compiler did, and another compiler may
+//! compile what that one could not. So the header names the compiler
+//! they are of (`maker`, as decision 0007's point 12 names a
+//! compiler), and whoever trusts another drops them
+//! ([`Profile::drop_marks`]). Sets, shapes, callees, both kinds of
+//! bucket and `settled` are of the bytecode, and stay. A profile with
+//! no mark names no maker: its `maker` is zeros, and a maker over no
+//! mark is refused, as a second way to say that. Marks under zeros are
+//! taken: they are marks handed on without their compiler's name,
+//! which is what a compiler is handed ([`Profile::for_compiler`]).
+//!
 //! **A pc that saw nothing has no record,** and neither has a function
-//! no recording reached and no run found warm. So a site record that
-//! holds nothing is refused, whatever its kind: operands with both
-//! sets empty, a field with no shape and no mark, a call with no
-//! callee and no mark, a method call with an empty receiver. Each
-//! would be a second way to write what no record already says.
+//! no recording reached and no run found warm. So a record that holds
+//! nothing is refused, whatever its kind: operands with both sets
+//! empty, a field with no shape and no mark, a call with no callee and
+//! no mark, a method call with an empty receiver, a count of leaves of
+//! zero. Each would be a second way to write what no record already
+//! says.
 //!
 //! **A profile has exactly one encoding.** The records lie in
-//! ascending order (functions by index, a function's sites by pc, a
-//! site's shapes key by key), no two of one index, pc or shape; every
+//! ascending order (functions by index, a function's records by pc and
+//! then by kind, a site's shapes key by key), no two of one index, of
+//! one pc and kind, or of one shape, and no two sites of one pc; every
 //! byte that says one of two things is 0 or 1; every reserved bit is
 //! zero; and nothing follows the last record. The writer sorts, and
 //! the reader refuses whatever is not exactly so. So `from_bytes` of
@@ -97,31 +153,42 @@
 //! which byte ([`Refused`]).
 //!
 //! **The writer refuses what the reader would.** These types can hold
-//! what format 1 has no bytes for (a third shape, an empty key, two
-//! sites of one pc), so [`Profile::to_bytes`] gives back a `Result`,
-//! and says of a profile it does not write what the reader would say
-//! of its bytes. No profile is written as something else, or as
-//! nothing.
+//! what format 2 has no bytes for (a third shape, an empty key, two
+//! sites of one pc, a fourth lost build, a maker over no mark), so
+//! [`Profile::to_bytes`] gives back a `Result`, and says of a profile
+//! it does not write what the reader would say of its bytes. No
+//! profile is written as something else, or as nothing.
 //!
 //! **A merge is the same either way round.** Two runs that each merge
 //! what they found into the kept profile have to agree whichever
 //! merges first (decision 0004, section 8), so [`Profile::merge`] is
-//! commutative, associative and idempotent on the bytes. A run's own
-//! record keeps the first callee it saw and the first two shapes; a
-//! merge has no "first" that both orders agree on, so where two
-//! profiles differ it chooses by order and not by side:
+//! commutative, associative and idempotent on the bytes. Every count
+//! joins by its maximum (a bucket, a loop's bucket, a count of leaves,
+//! `lost`), every set by union (the closed points among them),
+//! `settled` stays set, and `judged` stays where both say the same and
+//! is zeros where they differ: two profiles judged otherwise are, as
+//! one, a profile nobody has judged. (`settled` is a claim about the
+//! record it was made of. A merge carries the claim; whoever keeps the
+//! merged record decides whether it still holds, as `cig`'s kept file
+//! does.) A run's own record keeps the
+//! first callee it saw and the first two shapes; a merge has no
+//! "first" that both orders agree on, so where two profiles differ it
+//! chooses by order and not by side:
 //!
 //! - of two callees, the lower index stays;
 //! - of the shapes the two hold between them, when those are more than
 //!   [`MAX_SHAPES`], the two smallest in ascending order stay;
-//! - of two kinds at one pc (which no two profiles of one module
-//!   hold), the lower kind number stays.
+//! - of two kinds of site at one pc (which no two profiles of one
+//!   module hold), the lower kind number stays.
 //!
 //! The first two set the mark, where a run would have set it.
 //!
-//! **Format 1 grows by its number.** A guess, when a profile keeps
-//! one, is new fields under a new [`FORMAT`]; the flags are not a way
-//! around that, and a reader refuses a profile with any set.
+//! **Format 1 is refused by its number.** It had a header of 64 bytes,
+//! a state that was 0 or 1 and the four kinds of site. Its bytes are
+//! not read as format 2's with the new fields left empty: a reader
+//! refuses them at the format's two bytes, as it refuses any number
+//! but its own, and the flags are not a way around that. What the
+//! format gains next, it gains under a new [`FORMAT`].
 
 #![forbid(unsafe_code)]
 
@@ -134,10 +201,10 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAGIC: [u8; 8] = *b"cigprof\0";
 
 /// The format of the profile this module writes and reads.
-pub const FORMAT: u16 = 1;
+pub const FORMAT: u16 = 2;
 
 /// The header's length.
-pub const HEADER_LEN: usize = 64;
+pub const HEADER_LEN: usize = 128;
 
 /// The longest key a shape holds, in bytes.
 pub const MAX_KEY: usize = 4096;
@@ -146,17 +213,33 @@ pub const MAX_KEY: usize = 4096;
 /// it is in a run's own record (decision 0003, section 5).
 pub const MAX_SHAPES: usize = 2;
 
+/// The `maker` of a profile that names no compiler: one with no mark,
+/// and one handed to a compiler ([`Profile::for_compiler`]).
+pub const NO_MAKER: [u8; 32] = [0; 32];
+
+/// The `judged` of a profile nobody has judged, and of one handed to a
+/// compiler.
+pub const NOT_JUDGED: [u8; 32] = [0; 32];
+
+/// The most builds of one function a profile counts as lost.
+pub const LOST_MOST: u8 = 3;
+
+/// The leaves one count of a [`Left`] stands for: fewer at a pc in a
+/// run are no record.
+pub const LEFT_WINDOW: u64 = 64;
+
 /// The most records a reader makes room for before it has read them.
 /// A count is held to the bytes left, and past this the room grows
 /// with the records read, so bytes that claim many records and hold
 /// few are given room for few.
 const ROOM: usize = 1024;
 
-/// The least bytes a function record takes: one with no site.
+/// The least bytes a function record takes: one with no record of its
+/// own.
 const FUNCTION_LEAST: usize = 10;
-/// The least bytes a site record takes: a field site with a mark and no
-/// shape, or a method call.
-const SITE_LEAST: usize = 7;
+/// The least bytes a record takes: a closed point, which is its pc and
+/// its kind.
+const RECORD_LEAST: usize = 5;
 /// The least bytes a key takes before it is refused for what it is:
 /// its length. (A key the reader takes is one byte more at the least.)
 const KEY_LEAST: usize = 2;
@@ -166,10 +249,22 @@ const REACHED: u8 = 0xFF;
 /// The `callee` of a call site that saw no function of the program.
 const NO_CALLEE: u32 = u32::MAX;
 
+/// The bit of a function's state that says it is settled.
+const STATE_SETTLED: u8 = 1;
+/// Where `lost` lies in a function's state: bits 1 and 2.
+const STATE_LOST_SHIFT: u8 = 1;
+/// Every bit of a function's state that says something.
+const STATE_KNOWN: u8 = STATE_SETTLED | (LOST_MOST << STATE_LOST_SHIFT);
+
 const KIND_OPERANDS: u8 = 1;
 const KIND_FIELD: u8 = 2;
 const KIND_CALL: u8 = 3;
 const KIND_METHOD: u8 = 4;
+const KIND_LOOP: u8 = 5;
+const KIND_LEFT: u8 = 6;
+const KIND_CLOSED: u8 = 7;
+/// The highest kind that is a site's: at most one of them a pc.
+const KIND_LAST_SITE: u8 = KIND_METHOD;
 
 // What a refusal says ([`Refused::why`]).
 const NOT_A_PROFILE: &str = "it does not start as a profile does";
@@ -177,16 +272,17 @@ const OTHER_FORMAT: &str = "its format is not the one this reads";
 const FLAG_SET: &str = "a reserved flag is set";
 const ENDS_IN_HEADER: &str = "it ends inside its header";
 const ENDS_IN_FUNCTION: &str = "it ends inside a function record";
-const ENDS_IN_SITE: &str = "it ends inside a site record";
+const ENDS_IN_RECORD: &str = "it ends inside a record";
 const ENDS_IN_KEY: &str = "it ends inside a key";
 const TOO_MANY_FUNCTIONS: &str = "its count of functions runs past its end";
-const TOO_MANY_SITES: &str = "a function's count of sites runs past the end";
+const TOO_MANY_RECORDS: &str = "a function's count of records runs past the end";
 const TOO_MANY_KEYS: &str = "a shape's count of keys runs past the end";
 const FUNCTION_ORDER: &str = "a function's index is not above the one before it";
-const SITE_ORDER: &str = "a site's pc is not above the one before it";
+const RECORD_ORDER: &str = "a record is not above the one before it, by pc and then by kind";
+const TWO_SITES: &str = "a pc holds two sites";
 const BAD_BUCKET: &str = "a bucket is neither 0 to 31 nor 0xFF";
-const BAD_STATE: &str = "a state is neither 0 nor 1";
-const BAD_KIND: &str = "a site's kind is none of 1 to 4";
+const BAD_STATE: &str = "a reserved bit of a state is on";
+const BAD_KIND: &str = "a record's kind is none of 1 to 7";
 const RESERVED_BIT: &str = "a reserved bit of a set is on";
 const BAD_MARK: &str = "a mark is neither 0 nor 1";
 const THIRD_SHAPE: &str = "a field site holds more than two shapes";
@@ -197,7 +293,10 @@ const KEY_EMPTY: &str = "a key is empty";
 const KEY_LONG: &str = "a key is longer than 4,096 bytes";
 const KEY_NOT_UTF8: &str = "a key is not UTF-8";
 const KEY_TWICE: &str = "a shape holds a key twice";
+const BAD_LOOP: &str = "a loop's bucket is not 0 to 31";
+const LEFT_NOTHING: &str = "a count of leaves is zero";
 const TRAILING: &str = "bytes follow its last record";
+const MAKER_OF_NOTHING: &str = "it names a maker and holds no mark";
 // The two only a writer meets: a reader's bytes cannot say them.
 const CALLEE_IS_NONE: &str = "a callee is the number that says there is none";
 const COUNT_TOO_LARGE: &str = "more records than a count holds";
@@ -218,6 +317,20 @@ pub struct Profile {
     pub window: u64,
     /// The samples that made a function warm in those runs.
     pub warm: u32,
+    /// The hash of what a compiler was handed of the profile when
+    /// whoever decides what to compile last looked at it: the BLAKE3 of
+    /// [`Profile::for_compiler`]'s bytes, as an entry of the native
+    /// cache records it. [`NOT_JUDGED`] before any look, and in a
+    /// profile no kept file gave (a run's own, an export, what a
+    /// compiler is handed). This module computes no hash and holds the
+    /// field to nothing.
+    pub judged: [u8; 32],
+    /// The compiler the marks are of (`lost`, [`Function::left`],
+    /// [`Function::closed`]): its maker, as an entry of the native
+    /// cache names it (decision 0007, point 12). [`NO_MAKER`] where no
+    /// function holds a mark, and where the marks are handed on
+    /// without a name ([`Profile::for_compiler`]).
+    pub maker: [u8; 32],
     /// The functions the profile keeps. [`Profile::to_bytes`] writes
     /// them by ascending index, whatever their order here; no two may
     /// have one index.
@@ -231,17 +344,28 @@ pub struct Function {
     pub index: u32,
     /// The most samples one run took in it.
     pub bucket: Bucket,
-    /// A recording was started on this function (decision 0003,
-    /// section 3), so a later run starts no other on it. `false` for a
-    /// function a recording only passed through. It goes with either
-    /// bucket: a run that records from its first instruction starts
-    /// its recording on the top level and takes no sample, so that
-    /// function is `started` and [`Bucket::Reached`].
-    pub started: bool,
+    /// A recording of this function added nothing to what the profile
+    /// held of it, so a later run records it no more. It goes with
+    /// either bucket.
+    pub settled: bool,
+    /// How many builds of this function lost: each was made from the
+    /// profile as it stood, and a resume point of the function was
+    /// still closed under it. At most [`LOST_MOST`]. A mark.
+    pub lost: u8,
     /// What its recorded sites saw. [`Profile::to_bytes`] writes them
     /// by ascending pc, whatever their order here; no two may have one
     /// pc.
     pub sites: Vec<Site>,
+    /// Where its samples fell: a record for each `steps` instruction
+    /// one fell at. Written by ascending pc; no two may have one pc.
+    pub loops: Vec<Loop>,
+    /// The pcs at which its native code left on a guess, a window of
+    /// leaves or more in one run. Written by ascending pc; no two may
+    /// have one pc. Marks.
+    pub left: Vec<Left>,
+    /// The pcs of the resume points the runtime closed in a run.
+    /// Written ascending; none may be there twice. Marks.
+    pub closed: Vec<u32>,
 }
 
 /// The most samples one run took in a function, to a power of two.
@@ -292,6 +416,45 @@ pub struct Site {
     pub pc: u32,
     /// What it saw.
     pub seen: Seen,
+}
+
+/// The samples that fell at one `steps` instruction of a function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Loop {
+    /// The `steps` instruction's pc in the function.
+    pub pc: u32,
+    /// The most samples one run took there, as the exponent a
+    /// [`Bucket::Samples`] holds: at least `2^bucket` and fewer than
+    /// twice that. At most [`Bucket::MOST`]. A pc no sample fell at has
+    /// no record.
+    pub bucket: u8,
+}
+
+/// How often native code left on a guess at one pc of a function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Left {
+    /// The pc the leave carried: a landing's pc, or the pc after a
+    /// guarded instruction (decision 0008, section 7).
+    pub pc: u32,
+    /// The most leaves one run took there, in windows of
+    /// [`LEFT_WINDOW`]: 1 is 64 to 127 leaves, and 255 is 16,320 or
+    /// more. Never 0, which is no record ([`Left::count_of`]).
+    pub count: u8,
+}
+
+impl Left {
+    /// The count a number of leaves at one pc in one run is kept as;
+    /// `None` for fewer than [`LEFT_WINDOW`], which is no record.
+    pub const fn count_of(leaves: u64) -> Option<u8> {
+        let windows = leaves / LEFT_WINDOW;
+        if windows == 0 {
+            None
+        } else if windows > u8::MAX as u64 {
+            Some(u8::MAX)
+        } else {
+            Some(windows as u8)
+        }
+    }
 }
 
 /// What one pc saw, by the kind of instruction there. It is a run's own
@@ -350,8 +513,8 @@ pub struct Refused {
     /// that end too soon, where the field that is cut short starts;
     /// for bytes that go on too long, the first byte past the last
     /// record; for a key that is not UTF-8, its first byte that is
-    /// not. From the writer, the same offset in the bytes it was
-    /// writing: how many it had written when it stopped.
+    /// not; for a maker over no mark, where the maker starts. From the
+    /// writer, the same offset in the bytes it was writing.
     pub at: usize,
     /// What was refused.
     pub why: &'static str,
@@ -377,6 +540,8 @@ pub enum Mismatch {
     Window,
     /// Another count of samples made its functions warm.
     Warm,
+    /// Both hold marks, and its marks are another compiler's.
+    Maker,
 }
 
 impl fmt::Display for Mismatch {
@@ -390,6 +555,7 @@ impl fmt::Display for Mismatch {
             Mismatch::Warm => {
                 "the other profile's functions turned warm at another count of samples"
             }
+            Mismatch::Maker => "the other profile's marks are another compiler's",
         })
     }
 }
@@ -400,6 +566,15 @@ impl std::error::Error for Mismatch {}
 struct Reader<'a> {
     rest: &'a [u8],
     at: usize,
+}
+
+/// One record of a function, as the reader takes it and the writer
+/// lays it down.
+enum Record {
+    Site(Seen),
+    Loop(u8),
+    Left(u8),
+    Closed,
 }
 
 impl<'a> Reader<'a> {
@@ -463,17 +638,17 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// A 32-bit count of records that take `least` bytes each at the
-    /// least: refused when the bytes left could not hold that many, so
-    /// nothing is allocated that the input's own length does not bound.
-    fn count(
-        &mut self,
+    /// A 32-bit count, read at `at`, of records that take `least` bytes
+    /// each at the least: refused when the bytes left could not hold
+    /// that many, so nothing is allocated that the input's own length
+    /// does not bound.
+    fn held(
+        &self,
+        count: u32,
         least: usize,
-        ends: &'static str,
+        at: usize,
         too_many: &'static str,
     ) -> Result<usize, Refused> {
-        let at = self.at;
-        let count = self.u32(ends)?;
         // In 64 bits the product cannot overflow.
         if u64::from(count) * least as u64 > self.rest.len() as u64 {
             return Err(Refused { at, why: too_many });
@@ -484,7 +659,7 @@ impl<'a> Reader<'a> {
     /// One key of a shape.
     fn key(&mut self) -> Result<&'a str, Refused> {
         let at = self.at;
-        let len = usize::from(self.u16(ENDS_IN_SITE)?);
+        let len = usize::from(self.u16(ENDS_IN_RECORD)?);
         if len == 0 {
             return Err(Refused { at, why: KEY_EMPTY });
         }
@@ -502,7 +677,7 @@ impl<'a> Reader<'a> {
     /// One shape: its keys, first to last.
     fn shape(&mut self) -> Result<Vec<String>, Refused> {
         let at = self.at;
-        let count = usize::from(self.u16(ENDS_IN_SITE)?);
+        let count = usize::from(self.u16(ENDS_IN_RECORD)?);
         if count * KEY_LEAST > self.rest.len() {
             return Err(Refused {
                 at,
@@ -522,23 +697,23 @@ impl<'a> Reader<'a> {
         Ok(keys)
     }
 
-    /// What a site of `kind` saw.
-    fn seen(&mut self, kind: u8, at_kind: usize) -> Result<Seen, Refused> {
+    /// What a site of `kind` saw: `kind` is one of the four.
+    fn seen(&mut self, kind: u8) -> Result<Seen, Refused> {
         match kind {
             KIND_OPERANDS => Ok(Seen::Operands {
-                left: self.set(ENDS_IN_SITE)?,
-                right: self.set(ENDS_IN_SITE)?,
+                left: self.set(ENDS_IN_RECORD)?,
+                right: self.set(ENDS_IN_RECORD)?,
             }),
             KIND_FIELD => {
                 let at = self.at;
-                let count = usize::from(self.u8(ENDS_IN_SITE)?);
+                let count = usize::from(self.u8(ENDS_IN_RECORD)?);
                 if count > MAX_SHAPES {
                     return Err(Refused {
                         at,
                         why: THIRD_SHAPE,
                     });
                 }
-                let more = self.mark(ENDS_IN_SITE)?;
+                let more = self.mark(ENDS_IN_RECORD)?;
                 let mut shapes: Vec<Vec<String>> = Vec::with_capacity(count);
                 for _ in 0..count {
                     let at = self.at;
@@ -563,49 +738,88 @@ impl<'a> Reader<'a> {
                 Ok(Seen::Field { shapes, more })
             }
             KIND_CALL => {
-                let callee = self.u32(ENDS_IN_SITE)?;
+                let callee = self.u32(ENDS_IN_RECORD)?;
                 Ok(Seen::Call {
                     callee: (callee != NO_CALLEE).then_some(callee),
-                    more: self.mark(ENDS_IN_SITE)?,
+                    more: self.mark(ENDS_IN_RECORD)?,
                 })
             }
-            KIND_METHOD => Ok(Seen::Method {
-                receiver: self.set(ENDS_IN_SITE)?,
-            }),
-            _ => Err(Refused {
-                at: at_kind,
-                why: BAD_KIND,
+            _ => Ok(Seen::Method {
+                receiver: self.set(ENDS_IN_RECORD)?,
             }),
         }
     }
 
-    /// One site record; `after` is the pc of the one before it.
-    fn site(&mut self, after: Option<u32>) -> Result<Site, Refused> {
+    /// One record of a function, with its pc; `after` is the pc and
+    /// the kind of the one before it.
+    fn record(&mut self, after: Option<(u32, u8)>) -> Result<(u32, u8, Record), Refused> {
         let at = self.at;
-        let pc = self.u32(ENDS_IN_SITE)?;
-        if after.is_some_and(|before| pc <= before) {
+        let pc = self.u32(ENDS_IN_RECORD)?;
+        if after.is_some_and(|(before, _)| pc < before) {
             return Err(Refused {
                 at,
-                why: SITE_ORDER,
+                why: RECORD_ORDER,
             });
         }
         let at_kind = self.at;
-        let kind = self.u8(ENDS_IN_SITE)?;
-        let at = self.at;
-        let seen = self.seen(kind, at_kind)?;
-        if seen.nothing() {
-            // A pc that saw nothing has no record: this would be one
-            // more way to write that.
+        let kind = self.u8(ENDS_IN_RECORD)?;
+        if !(KIND_OPERANDS..=KIND_CLOSED).contains(&kind) {
             return Err(Refused {
-                at,
-                why: SAW_NOTHING,
+                at: at_kind,
+                why: BAD_KIND,
             });
         }
-        Ok(Site { pc, seen })
+        if let Some((_, before)) = after.filter(|(before, _)| *before == pc) {
+            if kind <= before {
+                return Err(Refused {
+                    at,
+                    why: RECORD_ORDER,
+                });
+            }
+            if kind <= KIND_LAST_SITE {
+                // The one before it is of a lower kind, so a site too.
+                return Err(Refused {
+                    at: at_kind,
+                    why: TWO_SITES,
+                });
+            }
+        }
+        let at = self.at;
+        let record = match kind {
+            KIND_LOOP => match self.u8(ENDS_IN_RECORD)? {
+                bucket if bucket <= Bucket::MOST => Record::Loop(bucket),
+                _ => return Err(Refused { at, why: BAD_LOOP }),
+            },
+            KIND_LEFT => match self.u8(ENDS_IN_RECORD)? {
+                // A pc that left less than a window has no record:
+                // this would be one more way to write that.
+                0 => {
+                    return Err(Refused {
+                        at,
+                        why: LEFT_NOTHING,
+                    })
+                }
+                count => Record::Left(count),
+            },
+            KIND_CLOSED => Record::Closed,
+            _ => {
+                let seen = self.seen(kind)?;
+                if seen.nothing() {
+                    // A pc that saw nothing has no record: this would
+                    // be one more way to write that.
+                    return Err(Refused {
+                        at,
+                        why: SAW_NOTHING,
+                    });
+                }
+                Record::Site(seen)
+            }
+        };
+        Ok((pc, kind, record))
     }
 
-    /// One function record and its sites; `after` is the index of the
-    /// one before it.
+    /// One function record and its records; `after` is the index of
+    /// the one before it.
     fn function(&mut self, after: Option<u32>) -> Result<Function, Refused> {
         let at = self.at;
         let index = self.u32(ENDS_IN_FUNCTION)?;
@@ -627,23 +841,30 @@ impl<'a> Reader<'a> {
             }
         };
         let at = self.at;
-        let started = match self.u8(ENDS_IN_FUNCTION)? {
-            0 => false,
-            1 => true,
-            _ => return Err(Refused { at, why: BAD_STATE }),
-        };
-        let count = self.count(SITE_LEAST, ENDS_IN_FUNCTION, TOO_MANY_SITES)?;
-        let mut sites: Vec<Site> = Vec::with_capacity(count.min(ROOM));
-        for _ in 0..count {
-            let site = self.site(sites.last().map(|before| before.pc))?;
-            sites.push(site);
+        let state = self.u8(ENDS_IN_FUNCTION)?;
+        if state & !STATE_KNOWN != 0 {
+            return Err(Refused { at, why: BAD_STATE });
         }
-        Ok(Function {
-            index,
-            bucket,
-            started,
-            sites,
-        })
+        let at = self.at;
+        let count = self.u32(ENDS_IN_FUNCTION)?;
+        let count = self.held(count, RECORD_LEAST, at, TOO_MANY_RECORDS)?;
+        let mut function = Function {
+            settled: state & STATE_SETTLED != 0,
+            lost: (state >> STATE_LOST_SHIFT) & LOST_MOST,
+            ..Function::new(index, bucket)
+        };
+        let mut after = None;
+        for _ in 0..count {
+            let (pc, kind, record) = self.record(after)?;
+            after = Some((pc, kind));
+            match record {
+                Record::Site(seen) => function.sites.push(Site { pc, seen }),
+                Record::Loop(bucket) => function.loops.push(Loop { pc, bucket }),
+                Record::Left(count) => function.left.push(Left { pc, count }),
+                Record::Closed => function.closed.push(pc),
+            }
+        }
+        Ok(function)
     }
 }
 
@@ -667,6 +888,21 @@ impl Seen {
             Seen::Field { shapes, more } => shapes.is_empty() && !*more,
             Seen::Call { callee, more } => callee.is_none() && !*more,
             Seen::Method { receiver } => receiver.is_empty(),
+        }
+    }
+
+    /// The bytes the site's record takes after its pc and its kind.
+    fn encoded_len(&self) -> usize {
+        match self {
+            Seen::Operands { .. } => 4,
+            Seen::Field { shapes, .. } => {
+                let keys = |shape: &Vec<String>| -> usize {
+                    shape.iter().map(|key| KEY_LEAST + key.len()).sum()
+                };
+                2 + shapes.iter().map(|shape| 2 + keys(shape)).sum::<usize>()
+            }
+            Seen::Call { .. } => 5,
+            Seen::Method { .. } => 2,
         }
     }
 
@@ -758,18 +994,78 @@ fn joined<T: Clone>(
     by_key.into_values().collect()
 }
 
+impl Site {
+    /// The bytes the site's record takes, where the writer takes it:
+    /// its pc, its kind and what it holds. What dropping the site takes
+    /// off its function's length ([`Function::encoded_len`]).
+    pub fn encoded_len(&self) -> usize {
+        RECORD_LEAST + self.seen.encoded_len()
+    }
+}
+
 impl Function {
+    /// A function's record with nothing in it but its bucket: not
+    /// settled, no lost build, no site, no loop and no mark.
+    pub const fn new(index: u32, bucket: Bucket) -> Function {
+        Function {
+            index,
+            bucket,
+            settled: false,
+            lost: 0,
+            sites: Vec::new(),
+            loops: Vec::new(),
+            left: Vec::new(),
+            closed: Vec::new(),
+        }
+    }
+
+    /// Whether the function holds a mark: a lost build, a pc that
+    /// left, or a closed point. Marks are one compiler's
+    /// ([`Profile::maker`]).
+    pub fn marked(&self) -> bool {
+        self.lost != 0 || !self.left.is_empty() || !self.closed.is_empty()
+    }
+
+    /// The bytes the function's record takes with every record of its
+    /// own, where the writer takes it: what it adds to a profile's
+    /// length.
+    pub fn encoded_len(&self) -> usize {
+        let sites: usize = self.sites.iter().map(Site::encoded_len).sum();
+        FUNCTION_LEAST
+            + sites
+            + (self.loops.len() + self.left.len()) * (RECORD_LEAST + 1)
+            + self.closed.len() * RECORD_LEAST
+    }
+
     /// This function's record and `other`'s, of the same function, as
     /// one. See [`Profile::merge`].
     fn join(&mut self, other: &Function) {
         self.bucket = self.bucket.max(other.bucket);
-        self.started |= other.started;
-        let mine = core::mem::take(&mut self.sites);
+        self.settled |= other.settled;
+        self.lost = self.lost.max(other.lost);
         self.sites = joined(
-            mine,
+            core::mem::take(&mut self.sites),
             &other.sites,
             |site| site.pc,
             |site, with| site.seen.join(&with.seen),
+        );
+        self.loops = joined(
+            core::mem::take(&mut self.loops),
+            &other.loops,
+            |at| at.pc,
+            |at, with| at.bucket = at.bucket.max(with.bucket),
+        );
+        self.left = joined(
+            core::mem::take(&mut self.left),
+            &other.left,
+            |at| at.pc,
+            |at, with| at.count = at.count.max(with.count),
+        );
+        self.closed = joined(
+            core::mem::take(&mut self.closed),
+            &other.closed,
+            |pc| *pc,
+            |_, _| {},
         );
     }
 }
@@ -810,8 +1106,8 @@ fn put_shape(out: &mut Vec<u8>, shape: &[String]) -> Result<(), Refused> {
     Ok(())
 }
 
+/// What a site holds, after its pc and its kind.
 fn put_seen(out: &mut Vec<u8>, seen: &Seen) -> Result<(), Refused> {
-    out.push(seen.kind());
     let at = out.len();
     if seen.nothing() {
         return Err(Refused {
@@ -865,17 +1161,122 @@ fn put_seen(out: &mut Vec<u8>, seen: &Seen) -> Result<(), Refused> {
     Ok(())
 }
 
+/// One record of a function for the writer: its pc, its kind and what
+/// it holds, borrowed from the function.
+struct Laid<'a> {
+    pc: u32,
+    kind: u8,
+    holds: Holds<'a>,
+}
+
+enum Holds<'a> {
+    Site(&'a Seen),
+    Byte(u8),
+    Nothing,
+}
+
+/// A function's records, in the order they are written: by pc, and a
+/// pc's by kind.
+fn laid(function: &Function) -> Vec<Laid<'_>> {
+    let sites = function.sites.iter().map(|site| Laid {
+        pc: site.pc,
+        kind: site.seen.kind(),
+        holds: Holds::Site(&site.seen),
+    });
+    let loops = function.loops.iter().map(|at| Laid {
+        pc: at.pc,
+        kind: KIND_LOOP,
+        holds: Holds::Byte(at.bucket),
+    });
+    let left = function.left.iter().map(|at| Laid {
+        pc: at.pc,
+        kind: KIND_LEFT,
+        holds: Holds::Byte(at.count),
+    });
+    let closed = function.closed.iter().map(|pc| Laid {
+        pc: *pc,
+        kind: KIND_CLOSED,
+        holds: Holds::Nothing,
+    });
+    let mut records: Vec<Laid<'_>> = sites.chain(loops).chain(left).chain(closed).collect();
+    records.sort_by_key(|record| (record.pc, record.kind));
+    records
+}
+
+/// A function's records, after its own ten bytes.
+fn put_records(out: &mut Vec<u8>, function: &Function) -> Result<(), Refused> {
+    let records = laid(function);
+    put_count(out, records.len())?;
+    let mut before: Option<(u32, u8)> = None;
+    for record in records {
+        let at = out.len();
+        let beside = before.filter(|(pc, _)| *pc == record.pc);
+        if beside.is_some_and(|(_, kind)| record.kind <= kind) {
+            return Err(Refused {
+                at,
+                why: RECORD_ORDER,
+            });
+        }
+        out.extend_from_slice(&record.pc.to_le_bytes());
+        if beside.is_some() && record.kind <= KIND_LAST_SITE {
+            // The one before it is of a lower kind, so a site too.
+            return Err(Refused {
+                at: out.len(),
+                why: TWO_SITES,
+            });
+        }
+        before = Some((record.pc, record.kind));
+        out.push(record.kind);
+        let at = out.len();
+        match record.holds {
+            Holds::Site(seen) => put_seen(out, seen)?,
+            Holds::Byte(bucket) if record.kind == KIND_LOOP => {
+                if bucket > Bucket::MOST {
+                    return Err(Refused { at, why: BAD_LOOP });
+                }
+                out.push(bucket);
+            }
+            Holds::Byte(count) => {
+                if count == 0 {
+                    return Err(Refused {
+                        at,
+                        why: LEFT_NOTHING,
+                    });
+                }
+                out.push(count);
+            }
+            Holds::Nothing => {}
+        }
+    }
+    Ok(())
+}
+
 impl Profile {
+    /// A profile of `module` that holds nothing yet, measured with
+    /// these values: no function, never judged, no maker.
+    pub const fn new(module: [u8; 32], quantum: u32, window: u64, warm: u32) -> Profile {
+        Profile {
+            module,
+            quantum,
+            window,
+            warm,
+            judged: NOT_JUDGED,
+            maker: NO_MAKER,
+            functions: Vec::new(),
+        }
+    }
+
     /// The profile's one encoding: its functions by ascending index,
-    /// each one's sites by ascending pc, each field site's shapes in
-    /// ascending order, whatever order they have here. Nothing in
-    /// `self` is changed, and what is written
+    /// each one's records by ascending pc and a pc's by kind, each
+    /// field site's shapes in ascending order, whatever order they
+    /// have here. Nothing in `self` is changed, and what is written
     /// [`Profile::from_bytes`] reads back.
     ///
-    /// Refused, with nothing written, is a profile format 1 has no
+    /// Refused, with nothing written, is a profile format 2 has no
     /// bytes for. These types can hold what the format cannot:
     ///
-    /// - two functions of one index, two sites of one pc, a shape
+    /// - two functions of one index, two sites of one pc, two loops,
+    ///   two counts of leaves or two closed points of one pc, a shape
     ///   twice in a site;
     /// - more than [`MAX_SHAPES`] shapes in a field site;
     /// - a site that holds nothing it saw: operands with both sets
@@ -883,11 +1284,14 @@ impl Profile {
     ///   callee and no mark, a method call with an empty receiver;
     /// - a key that is empty or longer than [`MAX_KEY`], and a key
     ///   twice in a shape;
-    /// - a bucket above [`Bucket::MOST`];
+    /// - a bucket above [`Bucket::MOST`], a function's or a loop's;
+    /// - more lost builds than [`LOST_MOST`], and a count of leaves of
+    ///   zero;
     /// - a callee of `Some(u32::MAX)`, the number the bytes say
     ///   `None` with;
-    /// - more functions or sites than a 32-bit count holds, and more
-    ///   keys in a shape than a 16-bit one.
+    /// - more functions or records than a 32-bit count holds, and more
+    ///   keys in a shape than a 16-bit one;
+    /// - a maker and no mark of its.
     ///
     /// The refusal is the reader's own ([`Refused`]): `why` is what
     /// the reader would say of such bytes, and `at` is a byte offset
@@ -895,13 +1299,15 @@ impl Profile {
     /// been written when the writer stopped, which is where the
     /// refused field would have started. The records are written in
     /// their sorted order, so that is the offset a reader would name.
+    /// A maker over no mark is known when the last record is written,
+    /// to the reader too, and is refused where the maker lies.
     ///
     /// A script can write an empty key, and one longer than
     /// [`MAX_KEY`], so those two are not a caller's mistake: whoever
     /// makes a profile from a run's records decides what such a site
     /// keeps (its mark, and no such shape).
     pub fn to_bytes(&self) -> Result<Vec<u8>, Refused> {
-        let mut out = Vec::with_capacity(HEADER_LEN + self.functions.len() * FUNCTION_LEAST);
+        let mut out = Vec::with_capacity(self.encoded_len());
         out.extend_from_slice(&MAGIC);
         out.extend_from_slice(&FORMAT.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
@@ -910,6 +1316,9 @@ impl Profile {
         out.extend_from_slice(&self.window.to_le_bytes());
         out.extend_from_slice(&self.warm.to_le_bytes());
         put_count(&mut out, self.functions.len())?;
+        out.extend_from_slice(&self.judged);
+        let at_maker = out.len();
+        out.extend_from_slice(&self.maker);
         let mut functions: Vec<&Function> = self.functions.iter().collect();
         functions.sort_by_key(|function| function.index);
         let mut before: Option<u32> = None;
@@ -933,61 +1342,80 @@ impl Profile {
                     })
                 }
             });
-            out.push(u8::from(function.started));
-            put_count(&mut out, function.sites.len())?;
-            let mut sites: Vec<&Site> = function.sites.iter().collect();
-            sites.sort_by_key(|site| site.pc);
-            let mut before: Option<u32> = None;
-            for site in sites {
-                if before.is_some_and(|before| site.pc <= before) {
-                    return Err(Refused {
-                        at: out.len(),
-                        why: SITE_ORDER,
-                    });
-                }
-                before = Some(site.pc);
-                out.extend_from_slice(&site.pc.to_le_bytes());
-                put_seen(&mut out, &site.seen)?;
+            if function.lost > LOST_MOST {
+                // The bits a fourth lost build would take are the
+                // state's reserved ones.
+                return Err(Refused {
+                    at: out.len(),
+                    why: BAD_STATE,
+                });
             }
+            out.push(u8::from(function.settled) | (function.lost << STATE_LOST_SHIFT));
+            put_records(&mut out, function)?;
+        }
+        if self.maker != NO_MAKER && !self.marked() {
+            return Err(Refused {
+                at: at_maker,
+                why: MAKER_OF_NOTHING,
+            });
         }
         Ok(out)
     }
 
-    /// Whether format 1 has bytes for this profile:
+    /// Whether format 2 has bytes for this profile:
     /// [`Profile::to_bytes`]'s answer without its bytes, for a caller
     /// that wants to know before it has anywhere to put them.
     pub fn check(&self) -> Result<(), Refused> {
         self.to_bytes().map(|_| ())
     }
 
+    /// How long the profile's bytes are, where the writer takes it:
+    /// the header and every function's record
+    /// ([`Function::encoded_len`]). For a writer that holds a profile
+    /// to a length before it writes it.
+    pub fn encoded_len(&self) -> usize {
+        HEADER_LEN
+            + self
+                .functions
+                .iter()
+                .map(Function::encoded_len)
+                .sum::<usize>()
+    }
+
     /// A profile, from its bytes, all of them. Refuses bytes that are
     /// not exactly what [`Profile::to_bytes`] writes for some profile:
     ///
-    /// - another start, another format, a flag set: nothing after them
-    ///   means what this reader would take it to mean;
+    /// - another start, another format (format 1 among them), a flag
+    ///   set: nothing after them means what this reader would take it
+    ///   to mean;
     /// - a count that the bytes left could not hold, and bytes that
     ///   end inside a record: nothing is allocated, and nothing read,
     ///   past the input;
-    /// - functions, sites or shapes that are out of order or listed
-    ///   twice: one profile would have several encodings, and a merge
-    ///   would have two records to choose between;
-    /// - a bucket, state, kind or mark that is no value of its field,
-    ///   and a set with a reserved bit on: a later format may give
-    ///   them a meaning, and this reader has none for them;
+    /// - functions, records or shapes that are out of order or listed
+    ///   twice, and two sites at one pc: one profile would have
+    ///   several encodings, and a merge would have two records to
+    ///   choose between;
+    /// - a bucket, kind or mark that is no value of its field, a
+    ///   state or a set with a reserved bit on: a later format may
+    ///   give them a meaning, and this reader has none for them;
     /// - a field site with more than [`MAX_SHAPES`] shapes;
-    /// - a site that holds nothing it saw (operands with both sets
-    ///   empty, a field with no shape and no mark, a call with no
-    ///   callee and no mark, a method call with an empty receiver): a
-    ///   pc that saw nothing has no record, and one meaning has one
-    ///   encoding;
+    /// - a record that holds nothing (operands with both sets empty,
+    ///   a field with no shape and no mark, a call with no callee and
+    ///   no mark, a method call with an empty receiver, a count of
+    ///   leaves of zero): a pc that saw nothing has no record, and one
+    ///   meaning has one encoding;
     /// - a key that is empty, longer than [`MAX_KEY`], not UTF-8, or
     ///   twice in its shape: no map has such keys, so no run's shape
     ///   could match;
-    /// - bytes after the last record.
+    /// - bytes after the last record;
+    /// - a maker over no mark: zeros say that, and nothing else does.
     ///
     /// What it cannot check is what only the module knows: that a
     /// function of that index exists, that a pc is an instruction of
-    /// it, and that the instruction there is of the site's kind.
+    /// it, that the instruction there is of the site's kind, a
+    /// `steps` under a loop's record, or a resume point under a closed
+    /// one. Nor can it check the maker: that is whatever compiler
+    /// `cig` trusted when the marks were made.
     pub fn from_bytes(bytes: &[u8]) -> Result<Profile, Refused> {
         let mut reader = Reader { rest: bytes, at: 0 };
         if reader.array(ENDS_IN_HEADER)? != MAGIC {
@@ -1011,7 +1439,14 @@ impl Profile {
         let quantum = reader.u32(ENDS_IN_HEADER)?;
         let window = u64::from_le_bytes(reader.array(ENDS_IN_HEADER)?);
         let warm = reader.u32(ENDS_IN_HEADER)?;
-        let count = reader.count(FUNCTION_LEAST, ENDS_IN_HEADER, TOO_MANY_FUNCTIONS)?;
+        let at_count = reader.at;
+        let count = reader.u32(ENDS_IN_HEADER)?;
+        let judged = reader.array(ENDS_IN_HEADER)?;
+        let at_maker = reader.at;
+        let maker = reader.array(ENDS_IN_HEADER)?;
+        // The count is held to the bytes after the header: the
+        // records' own.
+        let count = reader.held(count, FUNCTION_LEAST, at_count, TOO_MANY_FUNCTIONS)?;
         let mut functions: Vec<Function> = Vec::with_capacity(count.min(ROOM));
         for _ in 0..count {
             let function = reader.function(functions.last().map(|before| before.index))?;
@@ -1023,13 +1458,22 @@ impl Profile {
                 why: TRAILING,
             });
         }
-        Ok(Profile {
+        let profile = Profile {
             module,
             quantum,
             window,
             warm,
+            judged,
+            maker,
             functions,
-        })
+        };
+        if profile.maker != NO_MAKER && !profile.marked() {
+            return Err(Refused {
+                at: at_maker,
+                why: MAKER_OF_NOTHING,
+            });
+        }
+        Ok(profile)
     }
 
     /// Whether the profile's buckets were counted with these values:
@@ -1041,11 +1485,57 @@ impl Profile {
         (self.quantum, self.window, self.warm) == (quantum, window, warm)
     }
 
+    /// Whether any function holds a mark ([`Function::marked`]): a
+    /// lost build, a pc that left, a closed point.
+    pub fn marked(&self) -> bool {
+        self.functions.iter().any(Function::marked)
+    }
+
+    /// Drop every mark, and the maker with them: each function's
+    /// `lost` is 0 and it holds no left and no closed. What is of the
+    /// bytecode stays: the sites, both kinds of bucket, `settled`.
+    /// Returns whether anything went.
+    ///
+    /// For whoever trusts another compiler than the one the marks are
+    /// of: a compiler's marks say what its code did, and another's
+    /// code has yet to do anything.
+    pub fn drop_marks(&mut self) -> bool {
+        let mut dropped = self.maker != NO_MAKER;
+        self.maker = NO_MAKER;
+        for function in &mut self.functions {
+            dropped |= function.marked();
+            function.lost = 0;
+            function.left.clear();
+            function.closed.clear();
+        }
+        dropped
+    }
+
+    /// The profile as a compiler is handed it: the same, never judged
+    /// and with no maker named. Those two say what was last looked at
+    /// and by whose code the marks were made, and nothing of the
+    /// module; without them the bytes are what a compiler reads and
+    /// nothing else, so a hash over them is the same for two profiles
+    /// a compiler could not tell apart (decision 0008, section 8).
+    /// That hash is what `judged` holds, so it cannot be of bytes that
+    /// hold it.
+    ///
+    /// The marks stay, under no name. What [`Profile::to_bytes`]
+    /// takes of a profile it takes of this one.
+    pub fn for_compiler(&self) -> Profile {
+        Profile {
+            judged: NOT_JUDGED,
+            maker: NO_MAKER,
+            ..self.clone()
+        }
+    }
+
     /// Take in what `other` holds, so that this profile holds what
     /// both held.
     ///
-    /// Refused, with nothing changed: a profile of another module, and
-    /// one whose buckets were counted with other values
+    /// Refused, with nothing changed: a profile of another module, one
+    /// whose buckets were counted with other values, and one whose
+    /// marks are another compiler's where both hold marks
     /// ([`Mismatch`]).
     ///
     /// Both profiles are to pass [`Profile::check`] first. A merge
@@ -1056,11 +1546,19 @@ impl Profile {
     /// is then refused too. Two functions of one index in this
     /// profile are joined as two profiles' would be.
     ///
+    /// `judged` stays where the two say the same, and is
+    /// [`NOT_JUDGED`] where they differ. The maker is the one both
+    /// name; where they name two, the side with no
+    /// mark takes the other's, since a maker is of marks and of
+    /// nothing else. Marks under two makers are not joined: whoever
+    /// merges drops the ones it does not trust first
+    /// ([`Profile::drop_marks`]).
+    ///
     /// A function only one of the two holds is kept as it is. For a
     /// function both hold, the bucket is the higher of the two
-    /// ([`Bucket::Reached`] below every count), `started` is set when
-    /// either's is, and a site only one holds is kept. For a site both
-    /// hold:
+    /// ([`Bucket::Reached`] below every count), `settled` is set when
+    /// either's is, `lost` is the higher of the two, and a record only
+    /// one holds is kept. For a record both hold:
     ///
     /// - **operands** and a **method**'s receiver join by set;
     /// - a **field** keeps the shapes of both, at most
@@ -1072,18 +1570,23 @@ impl Profile {
     ///   callee sets it in a run; a side that saw no function of the
     ///   program takes the other's;
     /// - a mark that either has set stays set;
-    /// - **two kinds at one pc** cannot come from one module, where a
-    ///   pc is one instruction. The site of the lower kind number
-    ///   stays, so the result is still the same either way round.
+    /// - **two kinds of site at one pc** cannot come from one module,
+    ///   where a pc is one instruction. The site of the lower kind
+    ///   number stays, so the result is still the same either way
+    ///   round;
+    /// - a **loop** keeps the higher bucket, and a **left** the higher
+    ///   count;
+    /// - a **closed** point is closed.
     ///
     /// Which shapes and which callee stay is decided by their order
-    /// and not by which profile was merged into which, so merging is
-    /// commutative, associative and idempotent on the bytes
-    /// [`Profile::to_bytes`] writes: two runs that merge in either
-    /// order agree (decision 0004, section 8), and merging a profile a
-    /// second time changes nothing.
+    /// and not by which profile was merged into which, and every other
+    /// join is a maximum or a union, so merging is commutative,
+    /// associative and idempotent on the bytes [`Profile::to_bytes`]
+    /// writes: two runs that merge in either order agree (decision
+    /// 0004, section 8), and merging a profile a second time changes
+    /// nothing.
     ///
-    /// The functions are left by ascending index, and the sites of a
+    /// The functions are left by ascending index, and the records of a
     /// function both hold by ascending pc.
     pub fn merge(&mut self, other: &Profile) -> Result<(), Mismatch> {
         if self.module != other.module {
@@ -1097,6 +1600,19 @@ impl Profile {
         }
         if self.warm != other.warm {
             return Err(Mismatch::Warm);
+        }
+        if self.maker != other.maker {
+            self.maker = match (self.marked(), other.marked()) {
+                (true, true) => return Err(Mismatch::Maker),
+                (true, false) => self.maker,
+                (false, true) => other.maker,
+                // Neither holds a mark, so neither's maker is of
+                // anything.
+                (false, false) => NO_MAKER,
+            };
+        }
+        if self.judged != other.judged {
+            self.judged = NOT_JUDGED;
         }
         let mine = core::mem::take(&mut self.functions);
         self.functions = joined(

@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
 //! `cig tin` and the native cache, against the built `cig`: `du` counts the
-//! entries and `gc` sweeps them after the modules.
+//! entries and `gc` sweeps them after the modules. The same of the kept
+//! profiles, which lie beside them.
 //!
 //! The entry is installed by this test binary run again as a child
 //! (`helper_install`), with the scratch home in the child's environment, so
-//! no test changes its own.
+//! no test changes its own. A profile is kept the same way
+//! (`helper_keep_profile`).
 
 use cigscript::burn::nativecache;
 use cigscript::cig_native::{Arch, Body, Rule, Section, Tables};
@@ -206,4 +208,210 @@ fn cig_tin_gc_and_du_count_the_native_cache() {
         Some(0),
         "nothing left to take"
     );
+}
+
+/// Not a test of its own: `cig_tin_gc_and_du_count_the_kept_profiles` runs
+/// it as a child. It lowers the script as `cig run` does and keeps a
+/// profile for that module, as a run that found a warm function keeps one.
+#[test]
+#[ignore = "a helper the test beside it runs as a child, in its scratch home"]
+fn helper_keep_profile() {
+    use cigscript::burn::profiles::{self, Kept};
+    use cigscript::cig_native::profile::{Bucket, Function, Loop, Profile};
+    let Some(script) = std::env::var_os(SCRIPT_VAR) else {
+        return;
+    };
+    let source = fs::read_to_string(script).expect("the script");
+    let program = cigscript::syntax::parse(&source).expect("it parses");
+    let module = cigscript::lower::module_bytes(&program, "").expect("it lowers");
+    let hash = cigscript::cig_bytecode::module_hash(&module).expect("a module's header");
+    let mut found = Profile::new(hash, 16_381, 256, 4);
+    found.functions = vec![Function {
+        loops: vec![Loop { pc: 3, bucket: 2 }],
+        ..Function::new(0, Bucket::Samples(2))
+    }];
+    assert_eq!(profiles::keep(&found).expect("kept"), Kept::Written);
+    // It reads back as a run reads it, and a second keep writes nothing.
+    let kept = profiles::read(&hash).expect("the kept profile");
+    assert_eq!(kept.functions, found.functions);
+    assert_eq!(profiles::keep(&found).expect("kept"), Kept::Same);
+}
+
+/// Keep the script's module (a run on the VM lowers it and keeps it), then
+/// keep a profile for it.
+fn keep_and_profile(sandbox: &Path, script: &Path) {
+    cig(sandbox, &["run", "--engine", "vm", "s.cig"]);
+    let helper = in_sandbox(
+        Command::new(std::env::current_exe().expect("this test binary")),
+        sandbox,
+    )
+    .args(["--ignored", "--exact", "helper_keep_profile"])
+    .env(SCRIPT_VAR, script)
+    .output()
+    .expect("run the helper");
+    let said = String::from_utf8_lossy(&helper.stdout);
+    assert!(
+        helper.status.success() && said.contains("1 passed"),
+        "the helper did not keep a profile:\n{said}\n{}",
+        String::from_utf8_lossy(&helper.stderr)
+    );
+}
+
+#[test]
+fn cig_tin_gc_and_du_count_the_kept_profiles() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sandbox = dir.path();
+    let script = sandbox.join("s.cig");
+    fs::write(&script, SCRIPT).expect("write the script");
+    let tin = sandbox.join("home").join("tin");
+
+    // With none kept, `du` says nothing of profiles and counts none.
+    cig(sandbox, &["run", "--engine", "vm", "s.cig"]);
+    let said = String::from_utf8_lossy(&cig(sandbox, &["tin", "du"]).stdout).to_string();
+    assert!(!said.contains("kept profile"), "{said}");
+    let du = json(sandbox, &["--json", "tin", "du"]);
+    assert_eq!(
+        (du["profiles"].as_u64(), du["profiles_bytes"].as_u64()),
+        (Some(0), Some(0))
+    );
+
+    keep_and_profile(sandbox, &script);
+    let profiles = entries(tin.join("profiles"));
+    assert_eq!(profiles.len(), 1, "one profile in the tin: {profiles:?}");
+    let len = fs::metadata(&profiles[0]).expect("the profile").len();
+    // A header, one function, one loop and the MAC.
+    assert_eq!(len, 128 + 10 + 6 + 32);
+
+    // `du` counts it, in words and in JSON, beside the module.
+    let said = String::from_utf8_lossy(&cig(sandbox, &["tin", "du"]).stdout).to_string();
+    assert!(
+        said.contains(&format!("1 kept profile ({len} bytes)")),
+        "{said}"
+    );
+    let du = json(sandbox, &["--json", "tin", "du"]);
+    assert_eq!(
+        (du["profiles"].as_u64(), du["profiles_bytes"].as_u64()),
+        (Some(1), Some(len))
+    );
+    assert_eq!(du["modules"].as_u64(), Some(1));
+
+    // While its module is kept, `gc` leaves it and says nothing of it.
+    let out = cig(sandbox, &["tin", "gc"]);
+    let said = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(!said.contains("kept profile"), "{said}");
+    assert!(
+        profiles[0].exists(),
+        "the profile of a kept module was swept"
+    );
+    let gc = json(sandbox, &["--json", "tin", "gc"]);
+    assert_eq!(
+        (
+            gc["profiles_removed"].as_u64(),
+            gc["profiles_bytes"].as_u64()
+        ),
+        (Some(0), Some(0)),
+        "{gc}"
+    );
+    assert!(profiles[0].exists());
+
+    // The module goes. The profile stays: it was written a moment ago,
+    // and a script's next run under a cig built again finds it.
+    fs::remove_dir_all(tin.join("modules")).expect("remove the kept module");
+    let gc = json(sandbox, &["--json", "tin", "gc"]);
+    assert_eq!(gc["profiles_removed"].as_u64(), Some(0), "{gc}");
+    assert!(profiles[0].exists(), "it went with its module");
+    // Not read or written for longer than a module is kept unloaded,
+    // with its module gone: `gc` reports it removed.
+    age(&profiles[0], 31);
+    let gc = json(sandbox, &["--json", "tin", "gc"]);
+    assert_eq!(
+        (
+            gc["profiles_removed"].as_u64(),
+            gc["profiles_bytes"].as_u64()
+        ),
+        (Some(1), Some(len)),
+        "{gc}"
+    );
+    assert!(!profiles[0].exists());
+    let du = json(sandbox, &["--json", "tin", "du"]);
+    assert_eq!(
+        (du["profiles"].as_u64(), du["profiles_bytes"].as_u64()),
+        (Some(0), Some(0))
+    );
+
+    // And the same in words.
+    keep_and_profile(sandbox, &script);
+    fs::remove_dir_all(tin.join("modules")).expect("remove the kept module");
+    age(&entries(tin.join("profiles"))[0], 31);
+    let out = cig(sandbox, &["tin", "gc"]);
+    let said = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        said.contains(&format!("removed 1 kept profile ({len} bytes)")),
+        "{said}"
+    );
+    let gc = json(sandbox, &["--json", "tin", "gc"]);
+    assert_eq!(
+        gc["profiles_removed"].as_u64(),
+        Some(0),
+        "nothing left to take"
+    );
+}
+
+/// Make `file` look last written `days` ago.
+fn age(file: &Path, days: u64) {
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 24 * 3600);
+    let handle = fs::OpenOptions::new()
+        .write(true)
+        .open(file)
+        .expect("opens");
+    handle.set_modified(then).expect("sets its time");
+}
+
+/// The module cache's entries are keyed by cig's own build: its version,
+/// and its executable's size and time. So the first `cig tin gc` after
+/// cig is built or installed again removes every kept module. A profile
+/// is named by the module's own hash so that the new build finds it,
+/// and it has to be there to be found: that `gc` leaves it.
+#[test]
+fn cig_tin_gc_after_cig_is_built_again_leaves_the_kept_profiles() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sandbox = dir.path();
+    let script = sandbox.join("s.cig");
+    fs::write(&script, SCRIPT).expect("write the script");
+    let tin = sandbox.join("home").join("tin");
+    keep_and_profile(sandbox, &script);
+    let profiles = entries(tin.join("profiles"));
+    assert_eq!(profiles.len(), 1, "{profiles:?}");
+    let before = fs::read(&profiles[0]).expect("the profile");
+    // The module's entry as another build of cig would have kept it:
+    // the 16 bytes of its header that say which build, changed.
+    let modules = entries(tin.join("modules"));
+    let entry: Vec<&PathBuf> = modules
+        .iter()
+        .filter(|path| path.extension().is_none())
+        .collect();
+    assert_eq!(entry.len(), 1, "one kept module: {modules:?}");
+    let mut bytes = fs::read(entry[0]).expect("the module's entry");
+    for byte in &mut bytes[16..32] {
+        *byte ^= 0x5A;
+    }
+    fs::write(entry[0], &bytes).expect("writes");
+    // `gc` takes the module, which this build will never load, and
+    // leaves the profile.
+    let gc = json(sandbox, &["--json", "tin", "gc"]);
+    assert_eq!(gc["modules_removed"].as_u64(), Some(1), "{gc}");
+    assert_eq!(gc["profiles_removed"].as_u64(), Some(0), "{gc}");
+    assert!(!entry[0].exists(), "the control: the module went");
+    assert_eq!(fs::read(&profiles[0]).expect("the profile"), before);
+    // It reads: the command that prints a script's kept profile lowers
+    // the script, as the next run does, and finds it.
+    let out = cig(sandbox, &["__feedback", "--kept", "s.cig"]);
+    let said = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(said.starts_with("kept: module="), "{said}");
+    assert!(said.contains("\nfn0 - samples=2^2\n"), "{said}");
+    // A month on with no run of the script, it goes.
+    age(&profiles[0], 31);
+    let gc = json(sandbox, &["--json", "tin", "gc"]);
+    assert_eq!(gc["profiles_removed"].as_u64(), Some(1), "{gc}");
+    assert!(!profiles[0].exists());
 }

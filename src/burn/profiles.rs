@@ -1,0 +1,2386 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! The kept profile: what ordinary runs of a script found, kept under the
+//! tin, one file for each bytecode module, so that `cig cherry warm`
+//! compiles from what the script does and not only from what it says
+//! (`docs/decisions/0004-warm-functions-and-the-kept-profile.md`).
+//!
+//! It sits beside the module cache ([`super::modcache`]) and the native
+//! cache ([`super::nativecache`]) and works in their manner, with their
+//! helpers. The profile's bytes are [`cig_native::profile`]'s; what is
+//! here is everything that needs the tin or a key: where a profile lies,
+//! its name, its MAC, its bound, and how it is read, kept and swept.
+//!
+//! **The name.** A profile is found by the BLAKE3 over a fixed prefix and
+//! the module's own hash. Anything that holds a module can compute it,
+//! and nothing of the running executable is in it: a cig built again at
+//! the same version finds the profile its runs kept before, as it finds
+//! the native entry that was compiled from it (decision 0007, point 1).
+//!
+//! **The file** is a profile's bytes and, after them, 32 bytes of MAC: a
+//! keyed BLAKE3 over every byte before it, under this machine's profile
+//! key, a file of its own in the keys directory, made the first time a
+//! profile is kept as the module key is made. Never the tin's master key,
+//! which a run that burns nothing never loads, and never another cache's
+//! key: one key does one job. A profile whose MAC does not hold is no
+//! profile.
+//!
+//! **The bound.** A file is at most [`MAX_FILE`] bytes, MAC and all. The
+//! writer holds it by keeping what fits, hottest first: the functions in
+//! the order of their buckets from the highest, the lowest index first
+//! among equals, each one that still fits beside those already kept. So
+//! the functions that were only reached go before any that was sampled,
+//! and a small cold function stays where a large one before it did not
+//! fit. A function whose own record is longer than half of what a file
+//! holds first loses its longest sites, the highest pc first among
+//! equals, until it is not: the hottest function of a script over wide
+//! records is kept with the sites that fit, and not dropped whole. A
+//! longer file in a profile's place is never read.
+//!
+//! **The order of checks.** Plain values first, hashes last. [`read`]
+//! asks for the file's name once; where one is there it opens it once,
+//! holds its length to the bound, and reads it once, whole. Then the
+//! start, the format's number and the module, each compared as it lies;
+//! then the profile key is read and the MAC checked; and only bytes that
+//! passed are handed to the profile's reader, which takes nothing in them
+//! on trust either.
+//!
+//! **A refusal is no profile, and says nothing.** A file that is missing,
+//! not a plain file, shorter than a header and a MAC, longer than the
+//! bound, of another format (format 1 among them) or another module,
+//! under a MAC that does not hold or under another machine's key, or one
+//! the profile's reader refuses, gives `None`. With raised rights nothing
+//! is looked for, as no native entry is. The next [`keep`] writes over a
+//! file that cannot be read: what it held is found again by the runs
+//! that found it. A file in use is known by its time: a read that
+//! verified moves it forward, through the handle it was read by, once
+//! it is a day old, as a module's load does.
+//!
+//! **Keeping.** [`keep`] reads the kept profile again just before it
+//! writes, merges what the run found into it, holds the bound, and writes
+//! nothing where that is what the file already holds. A merge is the
+//! same either way round ([`Profile::merge`]), so two runs that keep at
+//! once agree on everything both wrote; the later rename wins. The file
+//! is written under a private temporary name beside its place and
+//! renamed over it, so it is whole or the one before it, to a reader and
+//! after a kill. It is not flushed to the disk: a profile lost to a
+//! power cut is found again. Nothing here fails a run: a profile that
+//! cannot be kept is an error the caller drops.
+//!
+//! **Settled is checked.** A run says a function is settled when a
+//! recording of it added nothing to what the run had read. That is a
+//! claim about one record, and the file may hold another by the time the
+//! run keeps: another run wrote over it, it was replaced, or the bound
+//! took the function. So [`keep`] writes a function settled only where
+//! its record, merged and bounded, has exactly the sites the file held
+//! when it was read again; where the keep added a site to the file, or
+//! the bound took one, the function is written unsettled, whoever said
+//! otherwise, and the next run records it once more and settles it. That
+//! is what makes a lost write harmless: what the earlier of two writers
+//! alone had found is not in the file, the function is not settled over
+//! the file's narrower record, and a later run finds it again.
+//!
+//! **The judging.** A profile's header names what a compiler was last
+//! shown of it, as the hash of those bytes (`Profile::judged`). A
+//! [`keep`] never sets it and never clears it: what a run found changes
+//! what would be handed over, and the hash in the header then no longer
+//! is that one's, which is how a change since the judging is known.
+//! [`judge`] sets it, and only where the file, read again, still hands
+//! over that hash: a judging of bytes another writer has since replaced
+//! is not written over what replaced them.
+//!
+//! **Marks are one compiler's.** A profile's marks say what the native
+//! code of one compiler did (`Profile::maker`). Before it merges, the
+//! writer drops the marks, in the kept profile and in what the run
+//! found, of any maker but the one this cig trusts
+//! ([`nativecache::trusted`]); with no trusted compiler every mark goes.
+//! [`handed`] does the same for what a compiler is given, so a compiler
+//! never reads another's marks.
+
+use super::{modcache, nativecache};
+use cig_native::profile::{self, Bucket, Function, Mismatch, Profile, Site};
+use std::collections::HashSet;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// The folder under the tin that holds the profiles.
+pub const DIR: &str = "profiles";
+/// The profile key's file name, in the keys directory.
+pub const KEY_FILE: &str = "profile.key";
+/// The longest file a profile is kept in, its MAC with it: the writer
+/// drops functions to hold it, and a longer file is never read. A choice,
+/// made against two counts: the longest profile ten runs of a benchmark
+/// program left was 1,516 bytes, and the 200 runs of cigo's thirteen
+/// commands left 180.
+pub const MAX_FILE: u64 = 32_768;
+
+/// The MAC's length, which a file ends with.
+const MAC_LEN: usize = 32;
+/// The longest profile a file holds: the bound, less the MAC.
+const MOST_PROFILE: usize = MAX_FILE as usize - MAC_LEN;
+/// The longest record of one function the bound leaves whole: half of
+/// what a file holds. A longer one loses sites first, so that no single
+/// function can take the file from every other, or be dropped whole for
+/// its length.
+const MOST_RECORD: usize = MOST_PROFILE / 2;
+/// What a profile's name is hashed under, before the module's hash.
+const NAME_PREFIX: &[u8] = b"cig kept profile 1\0";
+/// A temporary file older than this is what a write that never finished
+/// left behind: a live one is seconds old.
+const LEFTOVER_AFTER: Duration = Duration::from_secs(3600);
+/// Where a profile's bytes say which module they are of.
+const MODULE_AT: usize = 12;
+
+/// Where the profiles live: `<state>/tin/profiles`.
+fn root() -> PathBuf {
+    super::tin::dir().join(DIR)
+}
+
+/// The name of the kept profile of `module` (the BLAKE3 in the bytecode
+/// module's header): `blake3("cig kept profile 1\0" ‖ module)`.
+pub fn name_of(module: &[u8; 32]) -> [u8; 32] {
+    let mut said = [0u8; NAME_PREFIX.len() + 32];
+    let (prefix, hash) = said.split_at_mut(NAME_PREFIX.len());
+    prefix.copy_from_slice(NAME_PREFIX);
+    hash.copy_from_slice(module);
+    *blake3::hash(&said).as_bytes()
+}
+
+/// Where the profile named `name` lies: `<state>/tin/profiles/<first two
+/// hex>/<64 hex>`, as the two caches lay their own out.
+pub fn path_of(name: &[u8; 32]) -> PathBuf {
+    let digits = hex::encode(name);
+    root().join(&digits[..2]).join(digits)
+}
+
+/// The MAC of a profile's bytes under the profile key.
+fn mac(key: &[u8; 32], said: &[u8]) -> blake3::Hash {
+    blake3::keyed_hash(key, said)
+}
+
+/// The kept profile of `module`, when there is one this machine kept and
+/// this cig reads: one `stat` of its name, and `None` when no file lies
+/// there. Where one does it is opened once and read once, at most
+/// [`MAX_FILE`] bytes of it, and is `None` unless every check holds: its
+/// length, its start, its format, its module, its MAC under the profile
+/// key, and the profile's own reader. With raised rights nothing is
+/// looked for at all. A read makes nothing: no key, no folder. A file
+/// that passed every check and was last written or marked a day ago or
+/// more has its time moved to now, through the handle it was read by:
+/// one call at the most, and none for a file read within the day
+/// (`modcache::touch_if_old`, the rule a module's load has). That time
+/// is what [`sweep`] reads to tell a profile in use from one left
+/// behind.
+pub fn read(module: &[u8; 32]) -> Option<Profile> {
+    read_as(module, crate::program::privileged())
+}
+
+/// [`read`], told whether the process runs with more than its caller's
+/// rights. Private: only [`read`] says what the process's rights are,
+/// and only this module's tests say otherwise.
+fn read_as(module: &[u8; 32], raised: bool) -> Option<Profile> {
+    if raised {
+        return None;
+    }
+    let path = path_of(&name_of(module));
+    // The one question a module with no kept profile costs.
+    if !fs::symlink_metadata(&path).ok()?.file_type().is_file() {
+        return None;
+    }
+    let key = || modcache::mac_key(KEY_FILE, false);
+    let read = read_at(&path, module, key)?;
+    // Only a file that verified is touched, and never by its name.
+    modcache::touch_if_old(&read.file, &read.meta);
+    Some(read.kept)
+}
+
+/// A kept profile's file, read and checked.
+struct KeptFile {
+    /// The profile.
+    kept: Profile,
+    /// Its bytes as they lie in the file, before the MAC.
+    said: Vec<u8>,
+    /// The handle it was read by, and what the system said of the file
+    /// through it.
+    file: fs::File,
+    meta: fs::Metadata,
+}
+
+/// The profile in the file at `path`, held to `module`. `key` is asked
+/// for the profile key only once the plain values have passed.
+fn read_at(
+    path: &Path,
+    module: &[u8; 32],
+    key: impl FnOnce() -> Option<[u8; 32]>,
+) -> Option<KeptFile> {
+    let mut file = modcache::open_plain(path).ok()?;
+    let meta = file.metadata().ok()?;
+    let len = meta.len();
+    // A header and a MAC at the least, and the bound at the most: no
+    // memory is asked for on a longer file's word.
+    if len < (profile::HEADER_LEN + MAC_LEN) as u64 || len > MAX_FILE {
+        return None;
+    }
+    let mut bytes = vec![0u8; usize::try_from(len).ok()?];
+    // One read, of the length the file had when it was asked: a file
+    // that grew since is cut there, and its MAC then does not hold.
+    file.read_exact(&mut bytes).ok()?;
+    let (said, tag) = bytes.split_at_checked(bytes.len() - MAC_LEN)?;
+    // Plain values first: the start, the format, the module.
+    let format = profile::FORMAT.to_le_bytes();
+    if !said.starts_with(&profile::MAGIC)
+        || said.get(profile::MAGIC.len()..profile::MAGIC.len() + format.len())? != format
+        || said.get(MODULE_AT..MODULE_AT + module.len())? != module
+    {
+        return None;
+    }
+    // Then the MAC, under the key. `blake3::Hash` compares in constant
+    // time.
+    let key = key()?;
+    if mac(&key, said) != blake3::Hash::from_bytes(tag.try_into().ok()?) {
+        return None;
+    }
+    // Only bytes that passed are read as a profile.
+    let kept = Profile::from_bytes(said).ok()?;
+    bytes.truncate(bytes.len() - MAC_LEN);
+    Some(KeptFile {
+        kept,
+        said: bytes,
+        file,
+        meta,
+    })
+}
+
+/// What [`keep`] came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// The file was written: the kept profile now holds what it held
+    /// and what was found, within the bound.
+    Written,
+    /// Nothing was written: the file already holds that, or there is no
+    /// file and nothing to keep in one.
+    Same,
+}
+
+fn invalid(what: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, what)
+}
+
+/// Keep what a run found of a module: `found` is merged into the kept
+/// profile of `found.module`, read again here, and the file is written
+/// only where that changes it.
+///
+/// - **The marks** of any maker but the one this cig trusts are dropped
+///   first, the kept profile's and `found`'s alike.
+/// - **A kept profile measured with other values** (another quantum,
+///   window or warm count) does not merge with `found`: `found` takes
+///   its place where it holds a function, and nothing is written where
+///   it holds none. A file that cannot be read is written over the same
+///   way.
+/// - **The bound** is held before anything is compared or written
+///   ([`MAX_FILE`]): what fits is kept, hottest first, and a record
+///   longer than half the bound loses its longest sites.
+/// - **A function is written settled** only where its record, merged
+///   and bounded, has the sites the file held when it was read again:
+///   `found`'s word for it, and the file's own, are held to that. A
+///   function the file did not hold is written unsettled.
+/// - **`judged` is the file's own:** `found.judged` is not read, and what
+///   the file names stays, whatever is merged in ([`judge`] sets it).
+///   Where `found` takes the file's place, nothing was judged.
+/// - **Nothing is written** where the result is what the file holds
+///   byte for byte, and where there is no file and the result holds no
+///   function.
+///
+/// The file is written to a private temporary file in its own folder
+/// and renamed over its place, not flushed to the disk. The profile key
+/// is made here where there is none, and only where something is
+/// written.
+///
+/// Refused, with nothing made or written: a process with raised rights,
+/// and a `found` the profile's writer refuses ([`Profile::check`]). An
+/// error says the profile was not kept and nothing else: the caller
+/// drops it, and no run fails on it.
+pub fn keep(found: &Profile) -> io::Result<Kept> {
+    keep_as(found, crate::program::privileged())
+}
+
+fn raised_rights(what: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, what)
+}
+
+/// [`keep`], told whether the process runs with more than its caller's
+/// rights.
+fn keep_as(found: &Profile, raised: bool) -> io::Result<Kept> {
+    if raised {
+        return Err(raised_rights(
+            "cig is running with more rights than its caller, and with those it keeps no profile",
+        ));
+    }
+    found.check().map_err(invalid)?;
+    let trusted = nativecache::trusted().map(|trusted| trusted.maker);
+    keep_under(found, trusted.as_ref())
+}
+
+/// The kept file of `module` as it lies now, read and checked; `None`
+/// where there is none that reads.
+fn read_again(module: &[u8; 32]) -> Option<KeptFile> {
+    let path = path_of(&name_of(module));
+    let there = fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_file());
+    match there {
+        true => read_at(&path, module, || modcache::mac_key(KEY_FILE, false)),
+        false => None,
+    }
+}
+
+/// [`keep`] for a `found` that passed [`Profile::check`], under the maker
+/// this cig trusts, when it trusts one.
+fn keep_under(found: &Profile, trusted: Option<&[u8; 32]>) -> io::Result<Kept> {
+    // The kept profile, read again now: what another run kept since this
+    // one last looked is merged in, not written over.
+    let was = read_again(&found.module);
+    let held = |mut one: Profile| {
+        if Some(&one.maker) != trusted {
+            one.drop_marks();
+        }
+        one
+    };
+    // A run judges nothing: what the file names is the file's.
+    let mine = Profile {
+        judged: was
+            .as_ref()
+            .map_or(profile::NOT_JUDGED, |read| read.kept.judged),
+        ..held(found.clone())
+    };
+    // The record the file holds, for the functions it still answers for:
+    // none where `found` takes the file's place.
+    let mut base = was.as_ref().map(|read| &read.kept);
+    let mut merged = match &was {
+        None => mine,
+        Some(read) => {
+            let mut both = held(read.kept.clone());
+            match both.merge(&mine) {
+                Ok(()) => both,
+                // Measured with other values. A run that found a
+                // function takes the file's place, and one that found
+                // none (it had only a word to add) leaves the file.
+                Err(Mismatch::Quantum | Mismatch::Window | Mismatch::Warm) => {
+                    if mine.functions.is_empty() {
+                        return Ok(Kept::Same);
+                    }
+                    base = None;
+                    Profile {
+                        judged: profile::NOT_JUDGED,
+                        ..mine
+                    }
+                }
+                // The file was read for this module and both were held
+                // to one maker, so neither is the file's doing.
+                Err(caller @ (Mismatch::Module | Mismatch::Maker)) => return Err(invalid(caller)),
+            }
+        }
+    };
+    bound(&mut merged);
+    settle(&mut merged, base);
+    let mut bytes = merged.to_bytes().map_err(invalid)?;
+    match &was {
+        None if merged.functions.is_empty() => return Ok(Kept::Same),
+        Some(read) if read.said == bytes => return Ok(Kept::Same),
+        _ => {}
+    }
+    let key = modcache::mac_key(KEY_FILE, true)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no profile key"))?;
+    let tag = mac(&key, &bytes);
+    bytes.extend_from_slice(tag.as_bytes());
+    place(&name_of(&found.module), &bytes)?;
+    Ok(Kept::Written)
+}
+
+/// Hold every function of `merged` that is said to be settled to the
+/// record the file held (`base`, the profile as it was read again; none
+/// where there was no file or `merged` takes its place): it stays
+/// settled where its sites are exactly the file's, and is unsettled
+/// where the file held other sites, fewer or more, or no record of it.
+///
+/// `merged` is what a merge and the bound left: a function both sides
+/// held has its sites in the one order a profile's bytes have, which is
+/// the order the file's were read in, so the two lists are compared as
+/// they are.
+fn settle(merged: &mut Profile, base: Option<&Profile>) {
+    for function in merged.functions.iter_mut().filter(|f| f.settled) {
+        let had: &[Site] = base
+            .and_then(|base| base.functions.iter().find(|f| f.index == function.index))
+            .map_or(&[], |kept| &kept.sites);
+        function.settled = function.sites == had;
+    }
+}
+
+/// Hold `kept` to the bound, where it is past it. First a function whose
+/// own record is longer than [`MOST_RECORD`] loses sites ([`trim`]).
+/// Then what fits is kept, hottest first: by bucket from the highest
+/// (one that was only reached is below every count), the lowest index
+/// first among equals, each function that still fits beside those
+/// already kept. Where the last mark goes with a function, the maker
+/// goes too.
+fn bound(kept: &mut Profile) {
+    if kept.encoded_len() <= MOST_PROFILE {
+        return;
+    }
+    kept.functions.iter_mut().for_each(trim);
+    let mut order: Vec<(std::cmp::Reverse<Bucket>, u32, usize)> = kept
+        .functions
+        .iter()
+        .map(|function| {
+            (
+                std::cmp::Reverse(function.bucket),
+                function.index,
+                function.encoded_len(),
+            )
+        })
+        .collect();
+    order.sort_unstable();
+    let mut len = profile::HEADER_LEN;
+    let mut stays = HashSet::new();
+    for (_, index, takes) in order {
+        if len + takes <= MOST_PROFILE {
+            stays.insert(index);
+            len += takes;
+        }
+    }
+    kept.functions
+        .retain(|function| stays.contains(&function.index));
+    if !kept.marked() {
+        kept.maker = profile::NO_MAKER;
+    }
+}
+
+/// Cut a function's record to [`MOST_RECORD`] bytes, where it is longer:
+/// its longest sites go, whole, the highest pc first among sites of one
+/// length, until the record fits or no site is left. A site that goes is
+/// a pc with no record, which a compiler reads as a pc nothing is known
+/// of. Its loops and its marks are a few bytes each and stay.
+fn trim(function: &mut Function) {
+    let mut len = function.encoded_len();
+    if len <= MOST_RECORD {
+        return;
+    }
+    let mut order: Vec<(usize, u32)> = function
+        .sites
+        .iter()
+        .map(|site| (site.encoded_len(), site.pc))
+        .collect();
+    // The longest first, and of one length the highest pc first.
+    order.sort_unstable_by_key(|&site| std::cmp::Reverse(site));
+    let mut gone = HashSet::new();
+    for (takes, pc) in order {
+        if len <= MOST_RECORD {
+            break;
+        }
+        gone.insert(pc);
+        len -= takes;
+    }
+    function.sites.retain(|site| !gone.contains(&site.pc));
+}
+
+/// What [`judge`] came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Judged {
+    /// The file now names the hash as what was last judged.
+    Written,
+    /// It named it already: nothing was written.
+    Same,
+    /// Nothing was written: the kept profile no longer hands over the
+    /// bytes of that hash, or there is none. What was judged is not what
+    /// is kept, and the next look judges that.
+    Changed,
+}
+
+/// Record that the kept profile of `module` was judged as it is: `hash`
+/// is the hash of what a compiler was handed of it ([`handed`], for the
+/// compiler this cig trusts), which whoever decided what to compile
+/// looked at. The file is read again, and `judged` is written into its
+/// header only where what it hands over now still has that hash. Where
+/// another writer changed the profile since the look, nothing is
+/// written and the answer is [`Judged::Changed`]: the hash in the header
+/// stays whatever it was, and is not the hash of what is kept, so the
+/// profile reads as not judged.
+///
+/// "Changed since it was judged" is, for a reader:
+/// `handed(&kept, &maker).hash != kept.judged`.
+///
+/// Refused with raised rights, as [`keep`] is.
+pub fn judge(module: &[u8; 32], hash: &[u8; 32]) -> io::Result<Judged> {
+    judge_as(module, hash, crate::program::privileged())
+}
+
+/// [`judge`], told whether the process runs with more than its caller's
+/// rights.
+fn judge_as(module: &[u8; 32], hash: &[u8; 32], raised: bool) -> io::Result<Judged> {
+    if raised {
+        return Err(raised_rights(
+            "cig is running with more rights than its caller, and with those it judges no profile",
+        ));
+    }
+    let trusted = nativecache::trusted().map(|trusted| trusted.maker);
+    let Some(read) = read_again(module) else {
+        return Ok(Judged::Changed);
+    };
+    let now = handed_to(&read.kept, trusted.as_ref()).map(|handed| handed.hash);
+    if now != Some(*hash) {
+        return Ok(Judged::Changed);
+    }
+    if read.kept.judged == *hash {
+        return Ok(Judged::Same);
+    }
+    let judged = Profile {
+        judged: *hash,
+        ..read.kept
+    };
+    let mut bytes = judged.to_bytes().map_err(invalid)?;
+    let key = modcache::mac_key(KEY_FILE, false)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no profile key"))?;
+    let tag = mac(&key, &bytes);
+    bytes.extend_from_slice(tag.as_bytes());
+    place(&name_of(module), &bytes)?;
+    Ok(Judged::Written)
+}
+
+/// Put a profile's file in its place: written under a private temporary
+/// name in its folder and renamed over the file, so the profile appears
+/// whole or not at all and a reader holding the old file keeps it.
+fn place(name: &[u8; 32], bytes: &[u8]) -> io::Result<()> {
+    match place_once(name, bytes) {
+        // A sweep takes a folder it finds empty, and can find this one
+        // empty between its making and the file's: once more.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => place_once(name, bytes),
+        placed => placed,
+    }
+}
+
+fn place_once(name: &[u8; 32], bytes: &[u8]) -> io::Result<()> {
+    let path = path_of(name);
+    let shard = path.parent().unwrap_or(Path::new("."));
+    modcache::private_dirs()
+        .recursive(true)
+        .create(super::tin::dir())?;
+    modcache::own_dir(&root())?;
+    modcache::own_dir(shard)?;
+    let unique = modcache::nonce().ok_or_else(|| io::Error::other("no random number"))?;
+    let tmp = shard.join(format!(".{}.{unique}.tmp", hex::encode(name)));
+    let written = modcache::private_file(&tmp).and_then(|mut f| f.write_all(bytes));
+    let placed = written.and_then(|()| fs::rename(&tmp, &path));
+    if placed.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    placed
+}
+
+/// What a compiler is handed of a kept profile, and what an entry built
+/// from it records.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Handed {
+    /// The profile's bytes as the compiler is handed them.
+    pub bytes: Vec<u8>,
+    /// Their BLAKE3: the hash the entry's header records (decision
+    /// 0008, section 8).
+    pub hash: [u8; 32],
+}
+
+/// What a compiler whose maker is `maker` is handed of `kept`: the
+/// profile without the marks of any other maker, and without its judging
+/// and its maker's name ([`Profile::for_compiler`]), in its bytes, with
+/// their hash.
+///
+/// `cig cherry warm` hands over the bytes and records the hash, for a
+/// kept profile and for a file the user names alike. A run that holds an
+/// entry and the kept profile asks the same question to learn whether
+/// the entry was built from the profile as it stands: it was where this
+/// hash is the one in the entry's header. And the hash is what
+/// [`judge`] is told. `None` for a profile the writer refuses.
+pub fn handed(kept: &Profile, maker: &[u8; 32]) -> Option<Handed> {
+    handed_to(kept, Some(maker))
+}
+
+/// [`handed`], for the compiler this cig trusts or for none: with no
+/// compiler trusted every mark is another's.
+fn handed_to(kept: &Profile, maker: Option<&[u8; 32]>) -> Option<Handed> {
+    let mut theirs = kept.for_compiler();
+    if Some(&kept.maker) != maker {
+        theirs.drop_marks();
+    }
+    let bytes = theirs.to_bytes().ok()?;
+    Some(Handed {
+        hash: *blake3::hash(&bytes).as_bytes(),
+        bytes,
+    })
+}
+
+/// What the folder holds, and what a sweep took: `entries` and `bytes`
+/// are what is there, `removed` and `removed_bytes` what [`sweep`]
+/// removed (both 0 from [`stats`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub entries: u64,
+    pub bytes: u64,
+    pub removed: u64,
+    pub removed_bytes: u64,
+}
+
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir())
+}
+
+/// The folder's own files under `tin/profiles/`: a profile, or what a
+/// write that never finished left beside one. Only real folders are
+/// entered and only plain files are listed, never through a link, and a
+/// file with any other name is never counted or removed.
+fn files() -> Vec<(PathBuf, fs::Metadata)> {
+    let mut out = Vec::new();
+    let root = root();
+    if !is_real_dir(&root) {
+        return out;
+    }
+    let Ok(shards) = fs::read_dir(&root) else {
+        return out;
+    };
+    for shard in shards.flatten() {
+        if !is_real_dir(&shard.path()) {
+            continue;
+        }
+        let Ok(inner) = fs::read_dir(shard.path()) else {
+            continue;
+        };
+        for f in inner.flatten() {
+            let path = f.path();
+            if !(modcache::is_entry(&path) || modcache::is_leftover(&path)) {
+                continue;
+            }
+            if let Ok(meta) = fs::symlink_metadata(&path) {
+                if meta.file_type().is_file() {
+                    out.push((path, meta));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The kept profiles and their size, for `cig tin`.
+pub fn stats() -> Stats {
+    let mut s = Stats::default();
+    for (path, meta) in files() {
+        if modcache::is_entry(&path) {
+            s.entries += 1;
+            s.bytes += meta.len();
+        }
+    }
+    s
+}
+
+/// The module the file at `path` says it is a profile of, when it starts
+/// as a profile of this format does, is no longer than a profile is
+/// kept, and lies under the name that module gives it. Read from its
+/// first bytes alone, with no MAC checked: a wrong answer here keeps or
+/// drops a profile and never hands one to anything.
+fn module_of(path: &Path, meta: &fs::Metadata) -> Option<[u8; 32]> {
+    if meta.len() > MAX_FILE {
+        return None;
+    }
+    let mut head = [0u8; MODULE_AT + 32];
+    modcache::open_plain(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .ok()?;
+    let (start, module) = head.split_at(MODULE_AT);
+    let format = profile::FORMAT.to_le_bytes();
+    if !start.starts_with(&profile::MAGIC)
+        || start.get(profile::MAGIC.len()..profile::MAGIC.len() + format.len())? != format
+    {
+        return None;
+    }
+    let module: [u8; 32] = module.try_into().ok()?;
+    let named = path.file_name().and_then(|n| n.to_str());
+    (named == Some(hex::encode(name_of(&module)).as_str())).then_some(module)
+}
+
+/// Why no profile is kept on this machine, when none can be: something
+/// stands in the place of the profile key, of the profiles' folder or of
+/// one of the folders in it that cig will not use. `None` when nothing is
+/// wrong, which includes a machine that never kept a profile. For `cig
+/// doctor`: nothing else says so, because a profile that cannot be kept
+/// fails no run, and one that cannot be read is no profile.
+pub fn problem() -> Option<String> {
+    let key = super::seal::keys_dir().join(KEY_FILE);
+    if let Some(why) = modcache::key_refusal(&key) {
+        return Some(format!(
+            "the profile key {} is not used ({why}); remove it and the next run that keeps a profile makes a new one",
+            crate::crash::tilde(&key)
+        ));
+    }
+    let root = root();
+    if fs::symlink_metadata(&root).is_err() {
+        return None;
+    }
+    if !modcache::is_own_dir(&root) {
+        return Some(format!(
+            "{} is not a folder of your own, so no profile is kept there; remove it and the next run that keeps a profile makes it",
+            crate::crash::tilde(&root)
+        ));
+    }
+    // One of the 256 folders a name's first two digits choose: the
+    // profiles that belong in it are not kept while it is another's.
+    let is_shard = |path: &Path| {
+        let name = path.file_name().and_then(|name| name.to_str());
+        name.is_some_and(|name| name.len() == 2 && name.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    let shard = fs::read_dir(&root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| is_shard(path) && !modcache::is_own_dir(path))?;
+    Some(format!(
+        "{} is not a folder of your own, so the profiles that belong in it are not kept; remove it and the next run that keeps one of them makes it",
+        crate::crash::tilde(&shard)
+    ))
+}
+
+/// What `cig tin gc` removes, run after the module cache's own sweep: a
+/// profile whose module no kept module has any more and whose own file
+/// was not read or written for as long as a module is kept unloaded
+/// ([`modcache::KEEP`]), both; a file that is no profile this cig reads
+/// (another start or format, longer than the bound) or lies under
+/// another name than its own; and a temporary file older than an hour.
+/// Folders left empty go too. Returns what was removed and what is left.
+///
+/// A module is kept under a key that takes in cig's own build, so the
+/// sweep before this one removes every module an earlier build kept, the
+/// moment cig is built or installed again. A profile is named by the
+/// module's own hash so that the new build finds it: it stays through
+/// that sweep, and goes only when no run has read it or kept into it
+/// for those thirty days too. While its module is kept, it is not aged
+/// at all. Every profile is safe to remove: the runs of its script find
+/// it again.
+pub fn sweep() -> Stats {
+    let kept = nativecache::kept_modules();
+    let mut s = Stats::default();
+    for (path, meta) in files() {
+        let old = |limit: Duration| modcache::age(&meta).is_some_and(|age| age > limit);
+        if !modcache::is_entry(&path) {
+            if old(LEFTOVER_AFTER) {
+                let _ = fs::remove_file(&path);
+            }
+            continue;
+        }
+        let stays = module_of(&path, &meta)
+            .is_some_and(|module| kept.contains(&module) || !old(modcache::KEEP));
+        if !stays && fs::remove_file(&path).is_ok() {
+            s.removed += 1;
+            s.removed_bytes += meta.len();
+        } else {
+            s.entries += 1;
+            s.bytes += meta.len();
+        }
+    }
+    // Shards left empty go too; one that still holds something stays, and
+    // so does anything that is not a real folder of the cache's.
+    let root = root();
+    if is_real_dir(&root) {
+        if let Ok(shards) = fs::read_dir(&root) {
+            for shard in shards.flatten() {
+                if is_real_dir(&shard.path()) {
+                    let _ = fs::remove_dir(shard.path());
+                }
+            }
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cig_native::profile::{Left, Loop, Seen};
+    use cig_native::tagset::TagSet;
+    use std::cell::Cell;
+    use std::time::SystemTime;
+
+    /// A scratch state directory and keys directory for one test.
+    struct Home {
+        tmp: tempfile::TempDir,
+        _lock: std::sync::MutexGuard<'static, ()>,
+        old: [Option<std::ffi::OsString>; 2],
+    }
+
+    const VARS: [&str; 2] = ["CIGSCRIPT_HOME", "CIG_KEYS_DIR"];
+
+    impl Home {
+        fn new() -> Home {
+            let lock = crate::burn::test_env_lock();
+            let tmp = tempfile::tempdir().unwrap();
+            let old = VARS.map(std::env::var_os);
+            std::env::set_var("CIGSCRIPT_HOME", tmp.path().join("home"));
+            std::env::set_var("CIG_KEYS_DIR", tmp.path().join("keys"));
+            Home {
+                tmp,
+                _lock: lock,
+                old,
+            }
+        }
+
+        fn made(&self, name: &str) -> bool {
+            fs::symlink_metadata(self.tmp.path().join(name)).is_ok()
+        }
+    }
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            for (name, old) in VARS.iter().zip(&self.old) {
+                match old {
+                    Some(v) => std::env::set_var(name, v),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+    }
+
+    // The values a run's samples are taken with: any three, the same in
+    // every profile here but where a test says otherwise.
+    const QUANTUM: u32 = 16_381;
+    const WINDOW: u64 = 256;
+    const WARM: u32 = 4;
+
+    const MODULE: [u8; 32] = [7; 32];
+    const MAKER: [u8; 32] = [0xC1; 32];
+    const OTHER_MAKER: [u8; 32] = [0xC2; 32];
+
+    fn found_of(module: [u8; 32], functions: Vec<Function>) -> Profile {
+        Profile {
+            functions,
+            ..Profile::new(module, QUANTUM, WINDOW, WARM)
+        }
+    }
+
+    fn found(functions: Vec<Function>) -> Profile {
+        found_of(MODULE, functions)
+    }
+
+    fn int_site(pc: u32) -> Site {
+        Site {
+            pc,
+            seen: Seen::Operands {
+                left: TagSet::INT,
+                right: TagSet::INT,
+            },
+        }
+    }
+
+    /// A function sampled to bucket `k`, with an operand site at each of
+    /// `pcs`.
+    fn warm(index: u32, k: u8, pcs: &[u32]) -> Function {
+        Function {
+            sites: pcs.iter().copied().map(int_site).collect(),
+            ..Function::new(index, Bucket::Samples(k))
+        }
+    }
+
+    fn file_of(module: &[u8; 32]) -> PathBuf {
+        path_of(&name_of(module))
+    }
+
+    fn profile_key() -> [u8; 32] {
+        modcache::mac_key(KEY_FILE, false).expect("the profile key")
+    }
+
+    /// Put `said` in the place of `module`'s profile, under a MAC made
+    /// with `key`: a file no `keep` wrote.
+    fn put(module: &[u8; 32], said: &[u8], key: &[u8; 32]) {
+        let mut bytes = said.to_vec();
+        bytes.extend_from_slice(mac(key, said).as_bytes());
+        put_raw(module, &bytes);
+    }
+
+    fn put_raw(module: &[u8; 32], bytes: &[u8]) {
+        let path = file_of(module);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let _ = fs::remove_file(&path);
+        fs::write(&path, bytes).unwrap();
+    }
+
+    /// Record `maker` as the compiler this cig trusts, as a `warm` does.
+    fn trust(home: &Home, maker: &[u8; 32]) {
+        let compiler = home.tmp.path().join("cig-cherry");
+        if fs::symlink_metadata(&compiler).is_err() {
+            fs::write(&compiler, b"a compiler").unwrap();
+        }
+        let mark = nativecache::Mark::of(&compiler).unwrap();
+        nativecache::trust(maker, mark, &compiler).unwrap();
+    }
+
+    fn set_age(path: &Path, age: Duration) {
+        let f = fs::OpenOptions::new().write(true).open(path).unwrap();
+        f.set_modified(SystemTime::now() - age).unwrap();
+    }
+
+    /// A function whose record is exactly `len` bytes: one field site
+    /// with one shape of one key, as long as it takes. 22 bytes at the
+    /// least and 4,117 at the most.
+    fn long(index: u32, bucket: Bucket, len: usize) -> Function {
+        // The function's 10 bytes, the site's 5, the counts of shapes,
+        // of keys and of the key's bytes, 2 each, and the mark.
+        let key = "k".repeat(len - 22 + 1);
+        let function = Function {
+            sites: vec![Site {
+                pc: 1,
+                seen: Seen::Field {
+                    shapes: vec![vec![key]],
+                    more: false,
+                },
+            }],
+            ..Function::new(index, bucket)
+        };
+        assert_eq!(function.encoded_len(), len);
+        function
+    }
+
+    /// A profile of `MODULE` whose bytes are exactly `len` long, every
+    /// function sampled warm.
+    fn sized(len: usize) -> Profile {
+        let mut rest = len - profile::HEADER_LEN;
+        let mut functions = Vec::new();
+        while rest > 4117 {
+            functions.push(long(functions.len() as u32, Bucket::Samples(3), 4000));
+            rest -= 4000;
+        }
+        functions.push(long(functions.len() as u32, Bucket::Samples(3), rest));
+        let whole = found(functions);
+        assert_eq!(whole.encoded_len(), len);
+        whole
+    }
+
+    /// The indexes of the functions the kept profile of `MODULE` holds.
+    fn kept_indexes() -> Vec<u32> {
+        let kept = read(&MODULE).expect("a kept profile");
+        kept.functions.iter().map(|f| f.index).collect()
+    }
+
+    #[test]
+    fn the_name_is_a_hash_of_the_module_and_the_file_lies_in_a_folder_of_its_own() {
+        let _home = Home::new();
+        let said = [b"cig kept profile 1\0".as_slice(), &MODULE].concat();
+        let name = name_of(&MODULE);
+        assert_eq!(name, *blake3::hash(&said).as_bytes());
+        assert_ne!(name, name_of(&[8; 32]));
+        // Not the native entry's name for the module, nor the module's
+        // own hash: a tag of its own.
+        if let Some(arch) = cig_native::Arch::host() {
+            assert_ne!(name, nativecache::name_of(&MODULE, arch));
+        }
+        assert_ne!(name, MODULE);
+        let digits = hex::encode(name);
+        assert_eq!(
+            path_of(&name),
+            crate::burn::tin::dir()
+                .join("profiles")
+                .join(&digits[..2])
+                .join(&digits)
+        );
+        assert_eq!(
+            (DIR, KEY_FILE, MAX_FILE),
+            ("profiles", "profile.key", 32_768)
+        );
+    }
+
+    #[test]
+    fn a_kept_profile_reads_back_and_keeping_it_again_writes_nothing() {
+        let home = Home::new();
+        assert_eq!(read(&MODULE), None);
+        let ran = found(vec![warm(3, 2, &[9, 4]), warm(1, 5, &[2])]);
+        assert_eq!(keep(&ran).unwrap(), Kept::Written);
+        // What was found, as its bytes read back.
+        let want = Profile::from_bytes(&ran.to_bytes().unwrap()).unwrap();
+        assert_eq!(read(&MODULE), Some(want.clone()));
+        // The file is the profile's bytes and then their MAC under the
+        // profile key, which is a file of its own.
+        let path = file_of(&MODULE);
+        let file = fs::read(&path).unwrap();
+        let said = want.to_bytes().unwrap();
+        assert_eq!(file.len(), said.len() + 32);
+        assert_eq!(file[..said.len()], said);
+        assert_eq!(file[said.len()..], *mac(&profile_key(), &said).as_bytes());
+        assert!(home.made("keys/profile.key"));
+        assert!(!home.made("keys/module.key") && !home.made("keys/native.key"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let mode = |path: &Path| fs::symlink_metadata(path).unwrap().mode() & 0o777;
+            assert_eq!(mode(&path), 0o600);
+            assert_eq!(mode(path.parent().unwrap()), 0o700);
+            assert_eq!(mode(&home.tmp.path().join("keys/profile.key")), 0o600);
+        }
+        // The same again: nothing is written. The file is the one that
+        // was there, not one put in its place with the same bytes.
+        #[cfg(unix)]
+        let inode = std::os::unix::fs::MetadataExt::ino(&fs::symlink_metadata(&path).unwrap());
+        set_age(&path, Duration::from_secs(600));
+        let aged = fs::symlink_metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(keep(&ran).unwrap(), Kept::Same);
+        let after = fs::symlink_metadata(&path).unwrap();
+        assert_eq!(after.modified().unwrap(), aged, "it was written again");
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::ino(&after),
+            inode,
+            "another file is in its place"
+        );
+        assert_eq!(fs::read(&path).unwrap(), file);
+        // Nor where the run found less than is kept.
+        assert_eq!(keep(&found(vec![warm(3, 1, &[9])])).unwrap(), Kept::Same);
+        assert_eq!(fs::read(&path).unwrap(), file);
+        // No temporary file is left beside it.
+        let beside: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|f| f.file_name())
+            .collect();
+        assert_eq!(beside.len(), 1, "{beside:?}");
+    }
+
+    #[test]
+    fn a_read_makes_nothing_and_so_does_a_keep_of_nothing() {
+        let home = Home::new();
+        assert_eq!(read(&MODULE), None);
+        assert!(!home.made("home") && !home.made("keys"));
+        // A profile with no function, where no file is: nothing to keep.
+        assert_eq!(keep(&found(Vec::new())).unwrap(), Kept::Same);
+        assert!(!home.made("home/tin/profiles") && !home.made("keys/profile.key"));
+        assert_eq!(read(&MODULE), None);
+        assert_eq!(stats(), Stats::default());
+    }
+
+    #[test]
+    fn a_keep_merges_into_what_is_kept_and_writes_only_what_changes_it() {
+        let _home = Home::new();
+        assert_eq!(keep(&found(vec![warm(1, 2, &[5])])).unwrap(), Kept::Written);
+        // Another function, another site of the first, and a wider set at
+        // the site both saw: each is in the file afterwards.
+        let mut wider = warm(1, 1, &[5, 8]);
+        wider.sites[0].seen = Seen::Operands {
+            left: TagSet::FLOAT,
+            right: TagSet::INT,
+        };
+        assert_eq!(
+            keep(&found(vec![wider, warm(4, 0, &[1])])).unwrap(),
+            Kept::Written
+        );
+        let kept = read(&MODULE).unwrap();
+        assert_eq!(kept_indexes(), [1, 4]);
+        assert_eq!(kept.functions[0].bucket, Bucket::Samples(2));
+        assert_eq!(
+            kept.functions[0].sites,
+            [
+                Site {
+                    pc: 5,
+                    seen: Seen::Operands {
+                        left: TagSet::INT.join(TagSet::FLOAT),
+                        right: TagSet::INT,
+                    },
+                },
+                int_site(8)
+            ]
+        );
+        // What it holds already changes nothing.
+        assert_eq!(keep(&found(vec![warm(1, 2, &[5])])).unwrap(), Kept::Same);
+        // A higher bucket and a loop's bucket are changes, each written
+        // once.
+        let mut hotter = warm(1, 6, &[]);
+        hotter.loops = vec![Loop { pc: 3, bucket: 4 }];
+        assert_eq!(keep(&found(vec![hotter.clone()])).unwrap(), Kept::Written);
+        assert_eq!(keep(&found(vec![hotter])).unwrap(), Kept::Same);
+        let kept = read(&MODULE).unwrap();
+        assert_eq!(kept.functions[0].bucket, Bucket::Samples(6));
+        assert_eq!(kept.functions[0].loops, [Loop { pc: 3, bucket: 4 }]);
+        assert_eq!(kept_indexes(), [1, 4]);
+        // Nothing here was judged, and a run's word for it is not read.
+        assert_eq!(kept.judged, profile::NOT_JUDGED);
+        let said = Profile {
+            judged: [9; 32],
+            ..found(vec![warm(1, 2, &[5])])
+        };
+        assert_eq!(keep(&said).unwrap(), Kept::Same);
+        let said = Profile {
+            judged: [9; 32],
+            ..found(vec![warm(7, 2, &[5])])
+        };
+        assert_eq!(keep(&said).unwrap(), Kept::Written);
+        assert_eq!(read(&MODULE).unwrap().judged, profile::NOT_JUDGED);
+    }
+
+    /// A function with a site at each of `pcs`, said to be settled.
+    fn settled(index: u32, pcs: &[u32]) -> Function {
+        Function {
+            settled: true,
+            ..warm(index, 2, pcs)
+        }
+    }
+
+    /// What the kept profile of `MODULE` holds of function 1: whether it
+    /// is settled, and the pcs of its sites.
+    fn kept_of_1() -> (bool, Vec<u32>) {
+        let kept = read(&MODULE).expect("a kept profile");
+        let f = kept.functions.iter().find(|f| f.index == 1).expect("fn1");
+        (f.settled, f.sites.iter().map(|site| site.pc).collect())
+    }
+
+    #[test]
+    fn a_function_is_written_settled_only_over_the_sites_the_file_held() {
+        let _home = Home::new();
+        let path = file_of(&MODULE);
+        // The file holds site 5 of the function, not settled. Two runs
+        // read that. Each records the function, finds a site of its own,
+        // records it again to nothing new, and says it is settled.
+        assert_eq!(keep(&found(vec![warm(1, 2, &[5])])).unwrap(), Kept::Written);
+        let both_read = fs::read(&path).unwrap();
+        let (run_a, run_b) = (
+            found(vec![settled(1, &[5, 8])]),
+            found(vec![settled(1, &[5, 9])]),
+        );
+        // The first keeps: it added a site to the file, so the file's
+        // record is not one a recording added nothing to.
+        assert_eq!(keep(&run_a).unwrap(), Kept::Written);
+        assert_eq!(kept_of_1(), (false, vec![5, 8]));
+        // The second had read the file before that rename and renames
+        // over it: the file as both read it, and then its keep.
+        fs::write(&path, &both_read).unwrap();
+        assert_eq!(keep(&run_b).unwrap(), Kept::Written);
+        // Site 8 is lost with the first one's write, and the function is
+        // not settled without it: the next run records it again.
+        assert_eq!(kept_of_1(), (false, vec![5, 9]));
+        // That run finds site 8 again, and its keep adds it: not settled
+        // yet.
+        assert_eq!(
+            keep(&found(vec![settled(1, &[5, 8, 9])])).unwrap(),
+            Kept::Written
+        );
+        assert_eq!(kept_of_1(), (false, vec![5, 8, 9]));
+        // The run after it adds nothing to the file: settled, written
+        // once.
+        assert_eq!(
+            keep(&found(vec![settled(1, &[5, 8, 9])])).unwrap(),
+            Kept::Written
+        );
+        assert_eq!(kept_of_1(), (true, vec![5, 8, 9]));
+        assert_eq!(
+            keep(&found(vec![settled(1, &[5, 8, 9])])).unwrap(),
+            Kept::Same
+        );
+        // A run that says it of fewer sites than the file holds added
+        // nothing either, and changes nothing.
+        assert_eq!(keep(&found(vec![settled(1, &[5])])).unwrap(), Kept::Same);
+        // A settled function that a later keep adds a site to is not
+        // settled over the wider record, whoever says so.
+        assert_eq!(
+            keep(&found(vec![settled(1, &[5, 12])])).unwrap(),
+            Kept::Written
+        );
+        assert_eq!(kept_of_1(), (false, vec![5, 8, 9, 12]));
+
+        // The file vanished between a run's read and its keep, or held
+        // no record of the function: written as the run found it, and
+        // not settled.
+        fs::remove_file(&path).unwrap();
+        assert_eq!(keep(&run_a).unwrap(), Kept::Written);
+        assert_eq!(kept_of_1(), (false, vec![5, 8]));
+        assert_eq!(
+            keep(&found(vec![settled(1, &[5, 8]), settled(2, &[3])])).unwrap(),
+            Kept::Written
+        );
+        let kept = read(&MODULE).unwrap();
+        assert_eq!(
+            kept.functions.iter().map(|f| f.settled).collect::<Vec<_>>(),
+            [true, false]
+        );
+        // A function with no site at all, that the file has no site of,
+        // is settled as it is said: there is nothing to have lost.
+        assert_eq!(keep(&found(vec![settled(6, &[])])).unwrap(), Kept::Written);
+        assert!(read(&MODULE).unwrap().functions[2].settled);
+    }
+
+    #[test]
+    fn a_judging_is_written_only_over_what_was_judged() {
+        let home = Home::new();
+        // Nothing kept: nothing to judge.
+        assert_eq!(judge(&MODULE, &[7; 32]).unwrap(), Judged::Changed);
+        assert!(!home.made("home/tin"));
+        // Two runs read one file and each keeps: the first's file is
+        // looked at, and then the second's lies in its place.
+        assert_eq!(keep(&found(vec![warm(1, 2, &[5])])).unwrap(), Kept::Written);
+        let base = fs::read(file_of(&MODULE)).unwrap();
+        let hash_of = || {
+            let kept = read(&MODULE).expect("kept");
+            handed_to(&kept, None).expect("handed").hash
+        };
+        assert_eq!(keep(&found(vec![warm(2, 2, &[5])])).unwrap(), Kept::Written);
+        let looked_at = hash_of();
+        fs::write(file_of(&MODULE), &base).unwrap();
+        assert_eq!(keep(&found(vec![warm(3, 2, &[5])])).unwrap(), Kept::Written);
+        let lies_now = hash_of();
+        assert_ne!(looked_at, lies_now);
+        // The judging of the first is not written over the second: the
+        // file is as it was, and reads as not judged.
+        let before = fs::read(file_of(&MODULE)).unwrap();
+        assert_eq!(judge(&MODULE, &looked_at).unwrap(), Judged::Changed);
+        assert_eq!(fs::read(file_of(&MODULE)).unwrap(), before);
+        assert_eq!(read(&MODULE).unwrap().judged, profile::NOT_JUDGED);
+        // A judging of what lies there is written, once.
+        assert_eq!(judge(&MODULE, &lies_now).unwrap(), Judged::Written);
+        let kept = read(&MODULE).unwrap();
+        assert_eq!(kept.judged, lies_now);
+        assert_eq!(kept_indexes(), [1, 3]);
+        assert_eq!(judge(&MODULE, &lies_now).unwrap(), Judged::Same);
+        // It is no part of what is handed over: the hash is the same
+        // judged as not.
+        assert_eq!(hash_of(), lies_now);
+        // A keep that changes nothing leaves the file, judged as it was.
+        assert_eq!(keep(&found(vec![warm(3, 2, &[5])])).unwrap(), Kept::Same);
+        assert_eq!(read(&MODULE).unwrap().judged, lies_now);
+        // A keep that changes it leaves the judging: it now names bytes
+        // the file no longer hands over, which is how the change shows.
+        assert_eq!(keep(&found(vec![warm(4, 2, &[5])])).unwrap(), Kept::Written);
+        assert_eq!(read(&MODULE).unwrap().judged, lies_now);
+        assert_ne!(hash_of(), lies_now);
+        assert_eq!(judge(&MODULE, &lies_now).unwrap(), Judged::Changed);
+        // With raised rights nothing is judged, and nothing read.
+        let error = judge_as(&MODULE, &hash_of(), true).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(read(&MODULE).unwrap().judged, lies_now);
+    }
+
+    #[test]
+    fn a_judging_is_of_what_the_trusted_compiler_is_handed() {
+        let home = Home::new();
+        trust(&home, &MAKER);
+        let ran = Profile {
+            maker: MAKER,
+            ..found(vec![marks(1)])
+        };
+        assert_eq!(keep(&ran).unwrap(), Kept::Written);
+        let kept = read(&MODULE).unwrap();
+        assert!(kept.marked());
+        let (own, other) = (
+            handed(&kept, &MAKER).unwrap().hash,
+            handed(&kept, &OTHER_MAKER).unwrap().hash,
+        );
+        assert_ne!(own, other);
+        // What another compiler would be handed is not what was judged.
+        assert_eq!(judge(&MODULE, &other).unwrap(), Judged::Changed);
+        assert_eq!(judge(&MODULE, &own).unwrap(), Judged::Written);
+        assert_eq!(read(&MODULE).unwrap().judged, own);
+        // The trust moves: the judging stands in the file, and is no
+        // longer of what is handed over.
+        trust(&home, &OTHER_MAKER);
+        assert_eq!(judge(&MODULE, &own).unwrap(), Judged::Changed);
+        assert_eq!(judge(&MODULE, &other).unwrap(), Judged::Written);
+    }
+
+    #[test]
+    fn a_profile_the_writer_refuses_is_not_kept() {
+        let home = Home::new();
+        // A maker over no mark, and a site that saw nothing.
+        let named = Profile {
+            maker: MAKER,
+            ..found(vec![warm(1, 2, &[5])])
+        };
+        let mut nothing = found(vec![warm(1, 2, &[5])]);
+        nothing.functions[0].sites[0].seen = Seen::Operands {
+            left: TagSet::NONE,
+            right: TagSet::NONE,
+        };
+        for refused in [named, nothing] {
+            let error = keep(&refused).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
+        }
+        assert!(!home.made("home/tin/profiles") && !home.made("keys/profile.key"));
+        // Nor is it merged into a profile that is kept.
+        assert_eq!(keep(&found(vec![warm(2, 2, &[5])])).unwrap(), Kept::Written);
+        let file = fs::read(file_of(&MODULE)).unwrap();
+        let named = Profile {
+            maker: MAKER,
+            ..found(vec![warm(1, 2, &[5])])
+        };
+        assert!(keep(&named).is_err());
+        assert_eq!(fs::read(file_of(&MODULE)).unwrap(), file);
+    }
+
+    /// A profile of `MODULE` as format 1 wrote one, by hand from that
+    /// format's layout: a header of 64 bytes, one function and five
+    /// operand sites. Long enough that its length refuses nothing.
+    fn format_1() -> Vec<u8> {
+        let mut said = b"cigprof\0".to_vec();
+        said.extend([1, 0, 0, 0]);
+        said.extend(MODULE);
+        said.extend(QUANTUM.to_le_bytes());
+        said.extend(WINDOW.to_le_bytes());
+        said.extend(WARM.to_le_bytes());
+        said.extend(1u32.to_le_bytes());
+        said.extend(1u32.to_le_bytes());
+        said.extend([2, 1]);
+        said.extend(5u32.to_le_bytes());
+        for pc in 0..5u32 {
+            said.extend(pc.to_le_bytes());
+            said.extend([1, 4, 0, 4, 0]);
+        }
+        assert_eq!(said.len(), 64 + 10 + 5 * 9);
+        said
+    }
+
+    #[test]
+    fn a_file_that_is_no_profile_is_none_and_the_next_keep_replaces_it() {
+        let _home = Home::new();
+        let ran = found(vec![warm(3, 2, &[9, 4]), warm(1, 5, &[2])]);
+        assert_eq!(keep(&ran).unwrap(), Kept::Written);
+        let key = profile_key();
+        let good = fs::read(file_of(&MODULE)).unwrap();
+        let said = &good[..good.len() - 32];
+        let kept = read(&MODULE).expect("the control: the file as it was kept reads");
+
+        let mut cases: Vec<(String, Vec<u8>)> = Vec::new();
+        let signed = |said: &[u8], key: &[u8; 32]| -> Vec<u8> {
+            [said, mac(key, said).as_bytes().as_slice()].concat()
+        };
+        // Damaged: every byte of it, the MAC's among them, changed alone.
+        for at in 0..good.len() {
+            let mut damaged = good.clone();
+            damaged[at] ^= 0x40;
+            cases.push((format!("byte {at} changed"), damaged));
+        }
+        // Cut short, at its end and inside its header, and empty.
+        for len in [good.len() - 1, profile::HEADER_LEN + 31, 64, 1, 0] {
+            cases.push((format!("cut to {len} bytes"), good[..len].to_vec()));
+        }
+        // Longer than it was signed.
+        cases.push((
+            "a byte after its MAC".to_string(),
+            [good.as_slice(), &[0]].concat(),
+        ));
+        // Whole and rightly laid out, under another key.
+        cases.push(("another key".to_string(), signed(said, &[0x5A; 32])));
+        // Format 1, under this machine's key.
+        cases.push(("format 1".to_string(), signed(&format_1(), &key)));
+        // Another module's profile, under this machine's key, in this
+        // module's place.
+        let other = found_of([8; 32], vec![warm(3, 2, &[9, 4])]);
+        cases.push((
+            "another module's".to_string(),
+            signed(&other.to_bytes().unwrap(), &key),
+        ));
+        // Rightly signed bytes the profile's reader refuses: a reserved
+        // bit of the first function's state.
+        let mut reserved = said.to_vec();
+        reserved[profile::HEADER_LEN + 5] |= 0x80;
+        cases.push(("a reserved state bit".to_string(), signed(&reserved, &key)));
+        // One byte longer than a file is kept, whole and rightly signed.
+        let over = sized(MOST_PROFILE + 1).to_bytes().unwrap();
+        assert_eq!(over.len() as u64 + 32, MAX_FILE + 1);
+        cases.push(("one byte too long".to_string(), signed(&over, &key)));
+
+        assert!(cases.len() > good.len() + 10);
+        for (what, bytes) in cases {
+            put_raw(&MODULE, &bytes);
+            assert_eq!(read(&MODULE), None, "{what}");
+            // The next writer puts a profile in its place: what it found,
+            // written once.
+            assert_eq!(keep(&ran).unwrap(), Kept::Written, "{what}");
+            assert_eq!(read(&MODULE), Some(kept.clone()), "{what}");
+            assert_eq!(fs::read(file_of(&MODULE)).unwrap(), good, "{what}");
+        }
+        // The control for the last case: a profile of exactly the bound
+        // is read. It was no other fault that refused the longer one.
+        let most = sized(MOST_PROFILE);
+        put(&MODULE, &most.to_bytes().unwrap(), &key);
+        assert_eq!(
+            fs::symlink_metadata(file_of(&MODULE)).unwrap().len(),
+            MAX_FILE
+        );
+        assert_eq!(read(&MODULE), Some(most));
+    }
+
+    #[test]
+    fn the_plain_values_are_held_before_the_key_is_asked_for() {
+        let _home = Home::new();
+        let ran = found(vec![warm(3, 2, &[9, 4])]);
+        assert_eq!(keep(&ran).unwrap(), Kept::Written);
+        let key = profile_key();
+        let good = fs::read(file_of(&MODULE)).unwrap();
+        let path = file_of(&MODULE);
+        // Whether the key was asked for, reading the file as it lies.
+        let asked = |module: &[u8; 32]| -> (bool, bool) {
+            let asked = Cell::new(false);
+            let read = read_at(&path, module, || {
+                asked.set(true);
+                Some(key)
+            });
+            (asked.get(), read.is_some())
+        };
+        // The control: a good file is read, and its key was asked for.
+        assert_eq!(asked(&MODULE), (true, true));
+        // A failed MAC is found with the key: asked, and not read.
+        let mut damaged = good.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        put_raw(&MODULE, &damaged);
+        assert_eq!(asked(&MODULE), (true, false));
+        // Each plain value is held first: no key is asked for.
+        let signed = |said: &[u8]| [said, mac(&key, said).as_bytes().as_slice()].concat();
+        let said = &good[..good.len() - 32];
+        let mut other_start = said.to_vec();
+        other_start[0] = b'C';
+        let mut other_format = said.to_vec();
+        other_format[8] = 3;
+        let over = sized(MOST_PROFILE + 1).to_bytes().unwrap();
+        let plain: [(&str, Vec<u8>, [u8; 32]); 6] = [
+            ("another start", signed(&other_start), MODULE),
+            ("another format", signed(&other_format), MODULE),
+            ("format 1", signed(&format_1()), MODULE),
+            ("another module", good.clone(), [8; 32]),
+            ("too long", signed(&over), MODULE),
+            (
+                "too short",
+                good[..profile::HEADER_LEN + 31].to_vec(),
+                MODULE,
+            ),
+        ];
+        for (what, bytes, module) in plain {
+            put_raw(&MODULE, &bytes);
+            assert_eq!(asked(&module), (false, false), "{what}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_is_not_a_plain_file_is_never_read() {
+        let home = Home::new();
+        let ran = found(vec![warm(3, 2, &[9, 4])]);
+        assert_eq!(keep(&ran).unwrap(), Kept::Written);
+        let path = file_of(&MODULE);
+        assert!(read(&MODULE).is_some());
+        // The good file moved aside, and a link to it in its place.
+        let aside = home.tmp.path().join("aside");
+        fs::rename(&path, &aside).unwrap();
+        std::os::unix::fs::symlink(&aside, &path).unwrap();
+        assert_eq!(read(&MODULE), None, "a link was followed");
+        fs::remove_file(&path).unwrap();
+        // A folder, and a pipe nobody writes to: neither is waited on.
+        fs::create_dir(&path).unwrap();
+        assert_eq!(read(&MODULE), None);
+        fs::remove_dir(&path).unwrap();
+        let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: a NUL-terminated path that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert_eq!(read(&MODULE), None);
+        fs::remove_file(&path).unwrap();
+        // Put back, it reads.
+        fs::rename(&aside, &path).unwrap();
+        assert!(read(&MODULE).is_some());
+    }
+
+    #[test]
+    fn nothing_is_read_or_kept_with_raised_rights() {
+        let home = Home::new();
+        let ran = found(vec![warm(3, 2, &[9, 4])]);
+        // With no profile kept: nothing is made, not the key either.
+        let error = keep_as(&ran, true).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!home.made("home/tin") && !home.made("keys"));
+        assert_eq!(read_as(&MODULE, true), None);
+        // With one kept: it is not read, and not written over.
+        assert_eq!(keep_as(&ran, false).unwrap(), Kept::Written);
+        let file = fs::read(file_of(&MODULE)).unwrap();
+        assert_eq!(read_as(&MODULE, true), None);
+        let more = found(vec![warm(5, 2, &[1])]);
+        assert!(keep_as(&more, true).is_err());
+        assert_eq!(fs::read(file_of(&MODULE)).unwrap(), file);
+        // The same two, without them: read, and merged in.
+        assert!(read_as(&MODULE, false).is_some());
+        assert_eq!(keep_as(&more, false).unwrap(), Kept::Written);
+        assert_eq!(kept_indexes(), [3, 5]);
+    }
+
+    #[test]
+    fn a_read_moves_an_old_files_time_and_leaves_a_young_ones() {
+        let _home = Home::new();
+        assert_eq!(keep(&found(vec![warm(3, 2, &[9])])).unwrap(), Kept::Written);
+        let path = file_of(&MODULE);
+        let time = || fs::symlink_metadata(&path).unwrap().modified().unwrap();
+        // Read within the day it was written: nothing is written to it.
+        set_age(&path, Duration::from_secs(3600));
+        let young = time();
+        assert!(read(&MODULE).is_some());
+        assert_eq!(time(), young, "a young file was touched");
+        // Three days old: the read says it is in use.
+        set_age(&path, Duration::from_secs(3 * 24 * 3600));
+        let old = time();
+        assert!(read(&MODULE).is_some());
+        assert!(time() > old, "its time did not move");
+        assert!(modcache::age(&fs::symlink_metadata(&path).unwrap())
+            .is_some_and(|age| age < Duration::from_secs(60)));
+        // A file that does not verify is not touched, nor is one that
+        // is asked for with raised rights.
+        set_age(&path, Duration::from_secs(3 * 24 * 3600));
+        let old = time();
+        assert_eq!(read_as(&MODULE, true), None);
+        assert_eq!(read(&[8; 32]), None);
+        assert_eq!(time(), old, "a file that was not read was touched");
+        let good = fs::read(&path).unwrap();
+        let mut damaged = good.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        fs::write(&path, &damaged).unwrap();
+        set_age(&path, Duration::from_secs(3 * 24 * 3600));
+        let old_damaged = time();
+        assert_eq!(read(&MODULE), None);
+        assert_eq!(
+            time(),
+            old_damaged,
+            "a file that did not verify was touched"
+        );
+    }
+
+    #[test]
+    fn the_bound_keeps_what_fits_hottest_first() {
+        let _home = Home::new();
+        // Twelve functions of 4,000 bytes each: 48,128 bytes, where a
+        // file holds a profile of 32,736. Eight fit.
+        let buckets = [
+            Bucket::Samples(9),
+            Bucket::Reached,
+            Bucket::Samples(0),
+            Bucket::Reached,
+            Bucket::Samples(5),
+            Bucket::Samples(0),
+            Bucket::Samples(31),
+            Bucket::Reached,
+            Bucket::Samples(2),
+            Bucket::Samples(1),
+            Bucket::Samples(7),
+            Bucket::Samples(3),
+        ];
+        let functions: Vec<Function> = buckets
+            .iter()
+            .enumerate()
+            .map(|(index, bucket)| long(index as u32, *bucket, 4000))
+            .collect();
+        let ran = found(functions);
+        assert_eq!(ran.encoded_len(), 128 + 12 * 4000);
+        assert_eq!((MOST_PROFILE, MOST_RECORD), (32_736, 16_368));
+        assert_eq!(keep(&ran).unwrap(), Kept::Written);
+        // From the highest bucket down, the eighth is the first of the
+        // two in the lowest, by its index: function 2 and not 5. None
+        // that was only reached is kept.
+        assert_eq!(kept_indexes(), [0, 2, 4, 6, 8, 9, 10, 11]);
+        let len = fs::symlink_metadata(file_of(&MODULE)).unwrap().len();
+        assert_eq!(len, 128 + 8 * 4000 + 32);
+        // No more went than had to: one function more is past the bound.
+        assert!(len <= MAX_FILE && len + 4000 > MAX_FILE);
+        // The same run again finds the same and writes nothing: the
+        // bound keeps the same of the same.
+        assert_eq!(keep(&ran).unwrap(), Kept::Same);
+        // A function of a higher bucket takes the place of the lowest
+        // kept: function 2 goes, bucket 0.
+        let hot = found(vec![long(20, Bucket::Samples(4), 4000)]);
+        assert_eq!(keep(&hot).unwrap(), Kept::Written);
+        assert_eq!(kept_indexes(), [0, 4, 6, 8, 9, 10, 11, 20]);
+        // One that was only reached does not get in.
+        let cold = found(vec![long(21, Bucket::Reached, 4000)]);
+        assert_eq!(keep(&cold).unwrap(), Kept::Same);
+        assert_eq!(kept_indexes(), [0, 4, 6, 8, 9, 10, 11, 20]);
+        // A small one does, where what is left of the file holds it:
+        // each that still fits is kept, whatever did not fit before it.
+        let small = found(vec![long(22, Bucket::Reached, 600)]);
+        assert_eq!(keep(&small).unwrap(), Kept::Written);
+        assert_eq!(kept_indexes(), [0, 4, 6, 8, 9, 10, 11, 20, 22]);
+    }
+
+    /// A function whose record is exactly `len` bytes, in sites of at
+    /// most 4,000 bytes each: longer than one site can be.
+    fn of_sites(index: u32, k: u8, len: usize) -> Function {
+        let mut function = Function::new(index, Bucket::Samples(k));
+        let mut rest = len - function.encoded_len();
+        while rest > 0 {
+            let takes = if rest > 4100 { 4000 } else { rest };
+            let site = long(0, Bucket::Reached, takes + 10).sites.remove(0);
+            function.sites.push(Site {
+                pc: function.sites.len() as u32,
+                ..site
+            });
+            rest -= takes;
+        }
+        assert_eq!(function.encoded_len(), len);
+        function
+    }
+
+    #[test]
+    fn a_function_that_does_not_fit_takes_no_other_with_it() {
+        let _home = Home::new();
+        // Of what a file holds beside its header: two functions at
+        // bucket 1 take 40 parts in 100 each, and one at bucket 0 takes
+        // 15. A run finds a fourth, 40 parts, at bucket 2.
+        let part = (MOST_PROFILE - profile::HEADER_LEN) / 100;
+        let kept = found(vec![
+            of_sites(1, 1, 40 * part),
+            of_sites(2, 1, 40 * part),
+            of_sites(4, 0, 15 * part),
+        ]);
+        let hot = found(vec![of_sites(3, 2, 40 * part)]);
+        assert!(40 * part <= MOST_RECORD, "no record here is cut");
+        assert_eq!(keep(&kept).unwrap(), Kept::Written);
+        assert_eq!(kept_indexes(), [1, 2, 4]);
+        assert_eq!(keep(&hot).unwrap(), Kept::Written);
+        // The hottest is kept, and the first of the two at bucket 1
+        // beside it. The second does not fit. The coldest does, and
+        // stays: it is not dropped for lying behind one that did not.
+        assert_eq!(kept_indexes(), [1, 3, 4]);
+        // And it is the same whichever of the two was kept first.
+        fs::remove_file(file_of(&MODULE)).unwrap();
+        assert_eq!(keep(&hot).unwrap(), Kept::Written);
+        assert_eq!(keep(&kept).unwrap(), Kept::Written);
+        assert_eq!(kept_indexes(), [1, 3, 4]);
+        assert_eq!(keep(&hot).unwrap(), Kept::Same);
+        assert_eq!(keep(&kept).unwrap(), Kept::Same);
+    }
+
+    /// A field site at `pc` that saw two shapes of `keys` keys each: the
+    /// keys of a wide record, and the same with one more.
+    fn wide_site(pc: u32, keys: usize) -> Site {
+        let names = |last: &str| -> Vec<String> {
+            let mut names: Vec<String> =
+                (0..keys - 1).map(|k| format!("attribute_{k:02}")).collect();
+            names.push(last.to_string());
+            names
+        };
+        Site {
+            pc,
+            seen: Seen::Field {
+                shapes: vec![names("last_of_first"), names("last_of_other")],
+                more: false,
+            },
+        }
+    }
+
+    #[test]
+    fn one_function_longer_than_the_bound_keeps_its_place_and_the_others_theirs() {
+        let _home = Home::new();
+        // Two small warm functions are kept. Then a run finds a third,
+        // hotter than both, whose record alone is longer than a file.
+        assert_eq!(
+            keep(&found(vec![warm(1, 2, &[5]), warm(2, 3, &[5, 6])])).unwrap(),
+            Kept::Written
+        );
+        let mut hot = Function::new(3, Bucket::Samples(9));
+        hot.sites = (0..40).map(|pc| wide_site(pc, 40)).collect();
+        hot.loops = vec![Loop { pc: 2, bucket: 8 }];
+        assert!(hot.encoded_len() > 36_000, "{}", hot.encoded_len());
+        assert_eq!(keep(&found(vec![hot.clone()])).unwrap(), Kept::Written);
+        // All three are kept: the long one lost sites, and nothing else.
+        assert_eq!(kept_indexes(), [1, 2, 3]);
+        let kept = read(&MODULE).unwrap();
+        assert_eq!(kept.functions[0], warm(1, 2, &[5]));
+        assert_eq!(kept.functions[1], warm(2, 3, &[5, 6]));
+        let cut = &kept.functions[2];
+        assert_eq!((cut.bucket, &cut.loops), (hot.bucket, &hot.loops));
+        assert!(cut.encoded_len() <= MOST_RECORD);
+        // As many sites as fit in half the bound, and no fewer: one more
+        // would not. They are of one length, so the highest pcs went.
+        let one = wide_site(0, 40).encoded_len();
+        assert!(cut.encoded_len() + one > MOST_RECORD);
+        let pcs: Vec<u32> = cut.sites.iter().map(|site| site.pc).collect();
+        assert_eq!(pcs, (0..pcs.len() as u32).collect::<Vec<u32>>());
+        assert!(!pcs.is_empty() && pcs.len() < 40);
+        assert_eq!(cut.sites[0], wide_site(0, 40));
+        // The same run again writes nothing.
+        assert_eq!(keep(&found(vec![hot])).unwrap(), Kept::Same);
+    }
+
+    #[test]
+    fn the_longest_sites_of_a_long_record_go_first() {
+        let _home = Home::new();
+        // Sites of three lengths in one record: two of 60 keys at pcs 0
+        // and 1, two of 40 keys at pcs 2 and 3, and ten between the two
+        // in length at pcs 4 to 13.
+        let mut hot = Function::new(3, Bucket::Samples(9));
+        hot.sites = vec![
+            wide_site(0, 60),
+            wide_site(1, 60),
+            wide_site(2, 40),
+            wide_site(3, 40),
+        ];
+        let middle = long(0, Bucket::Reached, 1500).sites.remove(0);
+        hot.sites.extend((4..14).map(|pc| Site {
+            pc,
+            ..middle.clone()
+        }));
+        let (longest, shortest) = (hot.sites[0].encoded_len(), hot.sites[2].encoded_len());
+        assert!(longest > middle.encoded_len() && middle.encoded_len() > shortest);
+        // Past half the bound by more than the two longest, and by less
+        // than those two and one of the middle length.
+        let before = hot.encoded_len();
+        assert!(before < MOST_PROFILE);
+        assert!(before - 2 * longest > MOST_RECORD);
+        assert!(before - 2 * longest - middle.encoded_len() <= MOST_RECORD);
+        // With others beside it, so that the profile is past the bound.
+        let others: Vec<Function> = (10..15)
+            .map(|index| long(index, Bucket::Samples(1), 4000))
+            .collect();
+        let ran = found([vec![hot.clone()], others].concat());
+        assert!(ran.encoded_len() > MOST_PROFILE);
+        assert_eq!(keep(&ran).unwrap(), Kept::Written);
+        let kept = read(&MODULE).unwrap();
+        let cut = kept.functions.iter().find(|f| f.index == 3).expect("fn3");
+        // The two longest went, and then, of the ten of one length, the
+        // one at the highest pc. The two shortest stayed, and no more
+        // went than had to.
+        let pcs: Vec<u32> = cut.sites.iter().map(|site| site.pc).collect();
+        let gone: Vec<u32> = (0..14).filter(|pc| !pcs.contains(pc)).collect();
+        assert_eq!(gone, [0, 1, 13]);
+        assert!(cut.encoded_len() <= MOST_RECORD);
+        // A record of half the bound or less is not cut, in the same
+        // profile: every other function's is as it was found.
+        assert!(kept
+            .functions
+            .iter()
+            .filter(|f| f.index != 3)
+            .all(|f| f.sites.len() == 1));
+    }
+
+    #[test]
+    fn the_hottest_function_of_a_script_over_wide_records_is_kept_and_settles() {
+        let _home = Home::new();
+        // The top level of a script that reads fields of wide records at
+        // 34 places: each site saw two shapes of 40 keys. Its record
+        // alone is longer than a file holds.
+        let top = |is_settled: bool| {
+            let mut top = Function::new(0, Bucket::Samples(7));
+            top.sites = (0..34).map(|n| wide_site(10 + 3 * n, 40)).collect();
+            top.settled = is_settled;
+            found(vec![top, warm(1, 2, &[4])])
+        };
+        assert!(top(false).functions[0].encoded_len() > MOST_PROFILE);
+        // The first run records it. It is kept, with the sites that fit.
+        assert_eq!(keep(&top(false)).unwrap(), Kept::Written);
+        assert_eq!(kept_indexes(), [0, 1]);
+        let first = read(&MODULE).unwrap();
+        let sites = first.functions[0].sites.len();
+        assert!(sites > 0 && sites < 34, "{sites}");
+        assert!(first.functions[0].encoded_len() <= MOST_RECORD);
+        assert!(!first.functions[0].settled);
+        // Two keeps of one `found` write once: the bound cuts the same
+        // record the same way.
+        assert_eq!(keep(&top(false)).unwrap(), Kept::Same);
+        // The next run records it again, finds every site again, adds
+        // nothing a second time and says so. What is kept of it is what
+        // the file held, so it settles, and the run after records it no
+        // more.
+        assert_eq!(keep(&top(true)).unwrap(), Kept::Written);
+        let second = read(&MODULE).unwrap();
+        assert!(second.functions[0].settled);
+        assert_eq!(second.functions[0].sites, first.functions[0].sites);
+        assert_eq!(second.functions[1], first.functions[1]);
+        assert_eq!(keep(&top(true)).unwrap(), Kept::Same);
+        // A run that said it was settled at its first keep, with no
+        // file there, is held to the same: not settled until a keep adds
+        // nothing to the file.
+        fs::remove_file(file_of(&MODULE)).unwrap();
+        assert_eq!(keep(&top(true)).unwrap(), Kept::Written);
+        assert!(!read(&MODULE).unwrap().functions[0].settled);
+        assert_eq!(keep(&top(true)).unwrap(), Kept::Written);
+        assert!(read(&MODULE).unwrap().functions[0].settled);
+        assert_eq!(keep(&top(true)).unwrap(), Kept::Same);
+    }
+
+    #[test]
+    fn a_profile_of_exactly_the_bound_is_kept_whole_and_one_byte_more_is_not() {
+        let _home = Home::new();
+        let most = sized(MOST_PROFILE);
+        let count = most.functions.len();
+        assert_eq!(keep(&most).unwrap(), Kept::Written);
+        assert_eq!(
+            fs::symlink_metadata(file_of(&MODULE)).unwrap().len(),
+            MAX_FILE
+        );
+        assert_eq!(kept_indexes().len(), count);
+        fs::remove_file(file_of(&MODULE)).unwrap();
+        // One byte more: a function goes, and the file is under the bound.
+        let over = sized(MOST_PROFILE + 1);
+        assert_eq!(over.functions.len(), count);
+        assert_eq!(keep(&over).unwrap(), Kept::Written);
+        assert_eq!(kept_indexes().len(), count - 1);
+        assert!(fs::symlink_metadata(file_of(&MODULE)).unwrap().len() < MAX_FILE);
+        // The highest index went: all are of one bucket.
+        assert_eq!(kept_indexes(), (0..count as u32 - 1).collect::<Vec<u32>>());
+        fs::remove_file(file_of(&MODULE)).unwrap();
+        // A profile that comes to exactly the bound once one function is
+        // gone loses that one and no other.
+        let mut with_one = sized(MOST_PROFILE);
+        with_one.functions.push(long(900, Bucket::Reached, 100));
+        assert_eq!(keep(&with_one).unwrap(), Kept::Written);
+        assert_eq!(kept_indexes(), (0..count as u32).collect::<Vec<u32>>());
+        assert_eq!(
+            fs::symlink_metadata(file_of(&MODULE)).unwrap().len(),
+            MAX_FILE
+        );
+    }
+
+    #[test]
+    fn the_maker_goes_with_the_last_mark_the_bound_drops() {
+        let home = Home::new();
+        trust(&home, &MAKER);
+        // The one function with a mark is one that was only reached.
+        let mut functions: Vec<Function> = (0..9)
+            .map(|index| long(index, Bucket::Samples(3), 4000))
+            .collect();
+        functions[4].bucket = Bucket::Reached;
+        functions[4].closed = vec![2];
+        let ran = Profile {
+            maker: MAKER,
+            ..found(functions)
+        };
+        assert_eq!(ran.check(), Ok(()));
+        assert_eq!(keep(&ran).unwrap(), Kept::Written);
+        let kept = read(&MODULE).unwrap();
+        assert_eq!(kept_indexes(), [0, 1, 2, 3, 5, 6, 7, 8]);
+        assert!(!kept.marked());
+        assert_eq!(kept.maker, profile::NO_MAKER);
+    }
+
+    /// A function with a mark of every kind, a loop and a site.
+    fn marks(index: u32) -> Function {
+        Function {
+            lost: 2,
+            loops: vec![Loop { pc: 3, bucket: 4 }],
+            left: vec![Left { pc: 5, count: 9 }],
+            closed: vec![6],
+            ..warm(index, 3, &[5])
+        }
+    }
+
+    #[test]
+    fn marks_of_another_maker_than_the_trusted_one_are_dropped_by_the_next_writer() {
+        let home = Home::new();
+        let marked = |maker: [u8; 32], functions: Vec<Function>| Profile {
+            maker,
+            ..found(functions)
+        };
+        // With no compiler trusted, a run's marks are no compiler's this
+        // cig knows: they are not kept. What is of the bytecode is.
+        assert_eq!(keep(&marked(MAKER, vec![marks(1)])).unwrap(), Kept::Written);
+        let kept = read(&MODULE).unwrap();
+        assert!(!kept.marked());
+        assert_eq!(kept.maker, profile::NO_MAKER);
+        let mut unmarked = marks(1);
+        (unmarked.lost, unmarked.left, unmarked.closed) = (0, Vec::new(), Vec::new());
+        assert_eq!(kept.functions, [unmarked.clone()]);
+
+        // Under the trusted maker the marks are kept, and join by
+        // maximum and union with what a later run finds.
+        trust(&home, &MAKER);
+        assert_eq!(keep(&marked(MAKER, vec![marks(1)])).unwrap(), Kept::Written);
+        let mut more = marks(1);
+        (more.lost, more.left, more.closed) = (1, vec![Left { pc: 5, count: 200 }], vec![8]);
+        assert_eq!(keep(&marked(MAKER, vec![more])).unwrap(), Kept::Written);
+        let kept = read(&MODULE).unwrap();
+        assert_eq!(kept.maker, MAKER);
+        let mut both = marks(1);
+        (both.left, both.closed) = (vec![Left { pc: 5, count: 200 }], vec![6, 8]);
+        assert_eq!(kept.functions, [both.clone()]);
+        // A run that found no mark leaves them as they are.
+        assert_eq!(keep(&found(vec![warm(1, 3, &[5])])).unwrap(), Kept::Same);
+
+        // A run whose marks are another maker's: its marks are dropped,
+        // the kept ones stay, and what it saw of the bytecode is merged.
+        let mut theirs = marks(1);
+        theirs.closed = vec![99];
+        theirs.sites.push(int_site(7));
+        assert_eq!(
+            keep(&marked(OTHER_MAKER, vec![theirs])).unwrap(),
+            Kept::Written
+        );
+        let kept = read(&MODULE).unwrap();
+        assert_eq!(kept.maker, MAKER);
+        assert_eq!(kept.functions[0].closed, [6, 8]);
+        assert_eq!(kept.functions[0].sites, [int_site(5), int_site(7)]);
+
+        // The trust moves. A reader still reads the file as it lies.
+        trust(&home, &OTHER_MAKER);
+        assert_eq!(read(&MODULE).unwrap().maker, MAKER);
+        // The next writer drops the marks of the maker trusted before,
+        // even where the run itself found nothing new: that is a change.
+        assert_eq!(keep(&found(vec![warm(1, 3, &[5])])).unwrap(), Kept::Written);
+        let kept = read(&MODULE).unwrap();
+        assert!(!kept.marked());
+        assert_eq!(kept.maker, profile::NO_MAKER);
+        let mut left = unmarked;
+        left.sites.push(int_site(7));
+        assert_eq!(kept.functions, [left]);
+        // And the newly trusted maker's marks are kept from then on.
+        assert_eq!(
+            keep(&marked(OTHER_MAKER, vec![marks(1)])).unwrap(),
+            Kept::Written
+        );
+        assert_eq!(read(&MODULE).unwrap().maker, OTHER_MAKER);
+        assert_eq!(read(&MODULE).unwrap().functions[0].closed, [6]);
+    }
+
+    #[test]
+    fn what_a_compiler_is_handed_holds_its_own_marks_and_no_others() {
+        let kept = Profile {
+            judged: [3; 32],
+            maker: MAKER,
+            ..found(vec![marks(1), warm(2, 1, &[4])])
+        };
+        // Its own maker: the marks, with no judging and no name.
+        let own = handed(&kept, &MAKER).expect("handed");
+        assert_eq!(own.bytes, kept.for_compiler().to_bytes().unwrap());
+        assert_eq!(own.hash, *blake3::hash(&own.bytes).as_bytes());
+        let read = Profile::from_bytes(&own.bytes).unwrap();
+        assert!(read.marked());
+        assert_eq!(
+            (read.judged, read.maker),
+            (profile::NOT_JUDGED, profile::NO_MAKER)
+        );
+        // Another maker: the same without the marks.
+        let other = handed(&kept, &OTHER_MAKER).expect("handed");
+        let mut dropped = kept.clone();
+        dropped.drop_marks();
+        assert_eq!(other.bytes, dropped.for_compiler().to_bytes().unwrap());
+        assert_ne!(other.hash, own.hash);
+        assert!(!Profile::from_bytes(&other.bytes).unwrap().marked());
+        // A profile with no mark is the same to every compiler, and the
+        // same whatever was judged of it.
+        let plain = found(vec![warm(2, 1, &[4])]);
+        let later = Profile {
+            judged: [9; 32],
+            ..plain.clone()
+        };
+        assert_eq!(handed(&plain, &MAKER), handed(&plain, &OTHER_MAKER));
+        assert_eq!(handed(&plain, &MAKER), handed(&later, &MAKER));
+        assert_eq!(
+            handed(&plain, &MAKER).unwrap().bytes,
+            plain.to_bytes().unwrap()
+        );
+        // One the writer refuses is handed to no one.
+        let mut refused = found(vec![warm(2, 1, &[4])]);
+        refused.functions[0].sites.push(int_site(4));
+        assert!(refused.check().is_err());
+        assert_eq!(handed(&refused, &MAKER), None);
+    }
+
+    #[test]
+    fn a_kept_profile_measured_with_other_values_is_replaced_by_a_run_that_found_a_function() {
+        let _home = Home::new();
+        assert_eq!(keep(&found(vec![warm(1, 2, &[5])])).unwrap(), Kept::Written);
+        assert_eq!(
+            keep(&found(vec![settled(1, &[5]), warm(2, 2, &[5])])).unwrap(),
+            Kept::Written
+        );
+        let hash = handed_to(&read(&MODULE).unwrap(), None).unwrap().hash;
+        assert_eq!(judge(&MODULE, &hash).unwrap(), Judged::Written);
+        let full = fs::read(file_of(&MODULE)).unwrap();
+        // The same module, sampled another count of steps apart: its
+        // buckets do not join with the kept ones. A run that found no
+        // function has nothing to put in the file's place, and the file
+        // stays as it is, to the byte: each of the three values alone.
+        let others: [fn(&mut Profile); 3] =
+            [|p| p.quantum = 4096, |p| p.window = 1024, |p| p.warm = 8];
+        for other in others {
+            let mut nothing = found(Vec::new());
+            other(&mut nothing);
+            assert_eq!(keep(&nothing).unwrap(), Kept::Same);
+            assert_eq!(fs::read(file_of(&MODULE)).unwrap(), full);
+        }
+        // One that found a function takes its place: its own values, its
+        // own functions, nothing judged, and nothing settled, since the
+        // record it is held to is not this file's.
+        let other = Profile {
+            quantum: 4096,
+            ..found(vec![settled(1, &[5]), settled(3, &[6])])
+        };
+        assert_eq!(keep(&other).unwrap(), Kept::Written);
+        let kept = read(&MODULE).unwrap();
+        assert_eq!(kept.quantum, 4096);
+        assert_eq!(kept_indexes(), [1, 3]);
+        assert_eq!(kept.judged, profile::NOT_JUDGED);
+        // Function 1 too, whose sites are the ones the file it replaced
+        // held: that file's record was counted otherwise.
+        assert!(kept.functions.iter().all(|f| !f.settled));
+        // Again, it adds nothing to the file: settled, and then the same.
+        assert_eq!(keep(&other).unwrap(), Kept::Written);
+        assert!(read(&MODULE).unwrap().functions.iter().all(|f| f.settled));
+        assert_eq!(keep(&other).unwrap(), Kept::Same);
+    }
+
+    #[test]
+    fn doctor_is_told_when_no_profile_can_be_kept() {
+        let home = Home::new();
+        // Nothing was ever kept, and then something was: no problem.
+        assert_eq!(problem(), None);
+        assert_eq!(keep(&found(vec![warm(1, 2, &[5])])).unwrap(), Kept::Written);
+        assert_eq!(problem(), None);
+        let key = home.tmp.path().join("keys").join(KEY_FILE);
+        let good_key = fs::read(&key).unwrap();
+        // A key that is not one: every read is none and every keep
+        // fails, and nothing else says so.
+        fs::write(&key, b"too short to be a key").unwrap();
+        assert_eq!(read(&MODULE), None);
+        assert!(keep(&found(vec![warm(2, 2, &[5])])).is_err());
+        let said = problem().expect("a problem");
+        assert!(
+            said.contains("profile.key is not used (it is not 32 bytes long); remove it and the next run that keeps a profile makes a new one"),
+            "{said}"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::write(&key, &good_key).unwrap();
+            fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).unwrap();
+            let said = problem().expect("a problem");
+            assert!(said.contains("(others can read it)"), "{said}");
+            fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        fs::write(&key, &good_key).unwrap();
+        assert_eq!(problem(), None);
+        assert!(read(&MODULE).is_some());
+        // One of the folders a name's first digits choose is not a
+        // folder of the user's own: here, a link to one.
+        let shard = file_of(&MODULE).parent().unwrap().to_path_buf();
+        #[cfg(unix)]
+        {
+            let aside = home.tmp.path().join("aside");
+            fs::rename(&shard, &aside).unwrap();
+            std::os::unix::fs::symlink(&aside, &shard).unwrap();
+            let said = problem().expect("a problem");
+            assert!(
+                said.contains(
+                    "is not a folder of your own, so the profiles that belong in it are not kept"
+                ),
+                "{said}"
+            );
+            assert!(keep(&found(vec![warm(2, 2, &[5])])).is_err());
+            fs::remove_file(&shard).unwrap();
+            fs::rename(&aside, &shard).unwrap();
+            assert_eq!(problem(), None);
+        }
+        // A file of another name beside the folders is nobody's problem.
+        fs::write(shard.parent().unwrap().join("notes.txt"), b"x").unwrap();
+        assert_eq!(problem(), None);
+        // The profiles' folder itself is something else.
+        let root = shard.parent().unwrap().to_path_buf();
+        let aside = home.tmp.path().join("profiles-aside");
+        fs::rename(&root, &aside).unwrap();
+        fs::write(&root, b"a file where the folder goes").unwrap();
+        let said = problem().expect("a problem");
+        assert!(
+            said.contains("profiles is not a folder of your own, so no profile is kept there"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_leftover_disturbs_nothing_and_the_sweep_takes_an_old_one() {
+        let _home = Home::new();
+        let source = "roll total = 0\nfor n in [1, 2, 3] { total = total + n }\nexhale total\n";
+        let module = keep_module("aa", source);
+        let ran = found_of(module, vec![warm(1, 2, &[5])]);
+        assert_eq!(keep(&ran).unwrap(), Kept::Written);
+        let path = file_of(&module);
+        let name = hex::encode(name_of(&module));
+        // What a write that was killed leaves: one from a moment ago,
+        // one from two hours ago.
+        let shard = path.parent().unwrap();
+        let young = shard.join(format!(".{name}.11.tmp"));
+        let old = shard.join(format!(".{name}.22.tmp"));
+        for leftover in [&young, &old] {
+            fs::write(leftover, b"half a profile").unwrap();
+            assert!(modcache::is_leftover(leftover));
+        }
+        set_age(&old, Duration::from_secs(2 * 3600));
+        // The profile reads, is kept into, and is the one file counted.
+        assert!(read(&module).is_some());
+        let more = found_of(module, vec![warm(2, 2, &[5])]);
+        assert_eq!(keep(&more).unwrap(), Kept::Written);
+        let len = fs::symlink_metadata(&path).unwrap().len();
+        let there = Stats {
+            entries: 1,
+            bytes: len,
+            ..Stats::default()
+        };
+        assert_eq!(stats(), there);
+        // The sweep takes the old leftover and leaves the young one and
+        // the profile, whose module is kept.
+        assert_eq!(sweep(), there);
+        assert!(fs::symlink_metadata(&old).is_err(), "the old one stayed");
+        assert!(fs::symlink_metadata(&young).is_ok(), "the young one went");
+        assert!(read(&module).is_some());
+    }
+
+    /// A real module: a script lowered as `cig run` lowers it.
+    fn lowered(source: &str) -> Vec<u8> {
+        let passes = crate::lower::cir::pass::level(crate::lower::DEFAULT_LEVEL);
+        let m = crate::lower::bc::compile(source, "", &passes).expect("lowers");
+        cig_bytecode::serialize_module(&m)
+    }
+
+    /// Keep a real module in the module cache under the key for `script`;
+    /// the module's own hash.
+    fn keep_module(script: &str, source: &str) -> [u8; 32] {
+        let bytes = lowered(source);
+        modcache::store(&modcache::key_for(script), &bytes, false).unwrap();
+        cig_bytecode::module_hash(&bytes).unwrap()
+    }
+
+    const LOOP_A: &str = "roll total = 0\nfor n in [1, 2, 3] { total = total + n }\nexhale total\n";
+    const LOOP_B: &str = "roll total = 1\nfor n in [4, 5] { total = total * n }\nexhale total\n";
+
+    #[test]
+    fn the_sweep_removes_a_profile_whose_module_is_gone_and_that_no_run_has_used_since() {
+        let home = Home::new();
+        let stays = keep_module("aa", LOOP_A);
+        let goes = keep_module("ab", LOOP_B);
+        let orphan = [9u8; 32];
+        assert_ne!(stays, goes);
+        for module in [stays, goes, orphan] {
+            let ran = found_of(module, vec![warm(1, 2, &[5])]);
+            assert_eq!(keep(&ran).unwrap(), Kept::Written);
+        }
+        let len = fs::symlink_metadata(file_of(&stays)).unwrap().len();
+        let all = Stats {
+            entries: 3,
+            bytes: 3 * len,
+            ..Stats::default()
+        };
+        assert_eq!(stats(), all);
+        let month = Duration::from_secs(31 * 24 * 3600);
+        // A profile with no module, written a moment ago: it stays. That
+        // is every profile of a script not yet run since cig was built
+        // again, whose modules the sweep before this one has taken.
+        assert_eq!(sweep(), all);
+        assert!(read(&orphan).is_some());
+        // Not read or written for longer than a module is kept
+        // unloaded: it goes, and its folder with it where that held
+        // nothing else.
+        set_age(&file_of(&orphan), month);
+        let first = sweep();
+        assert_eq!((first.removed, first.removed_bytes), (1, len));
+        assert_eq!((first.entries, first.bytes), (2, 2 * len));
+        assert!(read(&stays).is_some() && read(&goes).is_some());
+        assert_eq!(read(&orphan), None);
+        let orphans = file_of(&orphan);
+        let shared = [file_of(&stays), file_of(&goes)]
+            .iter()
+            .any(|kept| kept.parent() == orphans.parent());
+        assert_eq!(
+            fs::symlink_metadata(orphans.parent().unwrap()).is_ok(),
+            shared
+        );
+
+        // While its module is kept a profile is not aged at all.
+        set_age(&file_of(&stays), Duration::from_secs(365 * 24 * 3600));
+        // The module of the second goes. Its profile stays through the
+        // sweep that follows, and through any within the month.
+        fs::remove_file(modcache::path_of(&modcache::key_for("ab"))).unwrap();
+        let second = sweep();
+        assert_eq!((second.removed, second.entries), (0, 2));
+        assert!(read(&goes).is_some(), "it went with its module's entry");
+        // An old one that a run reads is in use: the read moves its
+        // time, and the sweep after it leaves it.
+        set_age(&file_of(&goes), month);
+        assert!(read(&goes).is_some());
+        assert_eq!(sweep().removed, 0);
+        // Old, and read by nothing since: it goes. The first's stays,
+        // older still, with its module.
+        set_age(&file_of(&goes), month);
+        let third = sweep();
+        assert_eq!(
+            third,
+            Stats {
+                entries: 1,
+                bytes: len,
+                removed: 1,
+                removed_bytes: len,
+            }
+        );
+        assert_eq!(read(&goes), None, "old, with no module, and it stayed");
+        assert!(read(&stays).is_some(), "its module is kept and it went");
+
+        // A file that is no profile this cig reads, and a profile under
+        // another name than its own, go, whatever their age; a file of
+        // any other name is not the folder's own, and is not touched or
+        // counted.
+        let shard = file_of(&stays).parent().unwrap().to_path_buf();
+        let junk = shard.join("ab".repeat(32));
+        fs::write(&junk, b"not a profile, under a name a profile could have").unwrap();
+        let misnamed = shard.join("cd".repeat(32));
+        fs::copy(file_of(&stays), &misnamed).unwrap();
+        let format_1 = shard.join("ef".repeat(32));
+        fs::write(&format_1, format_1_of(&stays)).unwrap();
+        let notes = shard.join("notes.txt");
+        fs::write(&notes, b"someone's own").unwrap();
+        assert_eq!(stats().entries, 4);
+        let fourth = sweep();
+        assert_eq!((fourth.removed, fourth.entries), (3, 1));
+        for gone in [&junk, &misnamed, &format_1] {
+            assert!(fs::symlink_metadata(gone).is_err(), "{gone:?} stayed");
+        }
+        assert!(fs::symlink_metadata(&notes).is_ok());
+        assert!(read(&stays).is_some());
+        // Under the name of a module that is kept, too: a file of format
+        // 1 and one longer than a profile is kept are no profile, and
+        // go. The control is the sweep above, which left the profile
+        // that lay under this name.
+        for (what, bytes) in [
+            ("format 1", format_1_of(&stays)),
+            (
+                "too long",
+                [
+                    fs::read(file_of(&stays)).unwrap(),
+                    vec![0; MAX_FILE as usize],
+                ]
+                .concat(),
+            ),
+        ] {
+            put_raw(&stays, &bytes);
+            let swept = sweep();
+            assert_eq!((swept.removed, swept.entries), (1, 0), "{what}");
+            assert!(fs::symlink_metadata(file_of(&stays)).is_err(), "{what}");
+        }
+        // Nothing outside the folder was touched: the modules, the key.
+        assert!(modcache::lookup(&modcache::key_for("aa")).is_some());
+        assert!(home.made("keys/profile.key"));
+    }
+
+    /// [`format_1`]'s bytes for another module.
+    fn format_1_of(module: &[u8; 32]) -> Vec<u8> {
+        let mut said = format_1();
+        said[MODULE_AT..MODULE_AT + 32].copy_from_slice(module);
+        said
+    }
+
+    /// What the helper below keeps: which of the two it is, and how many
+    /// rounds.
+    const KEEPS_VAR: &str = "CIG_TEST_PROFILE_KEEPS";
+
+    /// What child `which` keeps in round `round`: a function of its own
+    /// for the round, and one both children raise the bucket of.
+    fn kept_in_round(which: u32, round: u32) -> Profile {
+        found(vec![
+            warm(0, (round % 32) as u8, &[round]),
+            warm(1000 * (which + 1) + round, 1, &[2]),
+        ])
+    }
+
+    /// Not a test of its own: the test below runs two of it at once, as
+    /// children, in one scratch home.
+    #[test]
+    #[ignore = "a helper the test beside it runs as two children at once"]
+    fn helper_keeps() {
+        let Some(asked) = std::env::var_os(KEEPS_VAR) else {
+            return;
+        };
+        let asked = asked.into_string().expect("text");
+        let (which, rounds) = asked.split_once(':').expect("which:rounds");
+        let (which, rounds): (u32, u32) = (which.parse().unwrap(), rounds.parse().unwrap());
+        let mut written = 0;
+        for round in 0..rounds {
+            match keep(&kept_in_round(which, round)).expect("kept") {
+                Kept::Written => written += 1,
+                Kept::Same => {}
+            }
+        }
+        // Each round brings a function no other does: each is a change.
+        assert_eq!(written, rounds);
+    }
+
+    #[test]
+    fn two_processes_keeping_at_once_leave_a_whole_profile() {
+        use std::process::{Command, Stdio};
+        use wait_timeout::ChildExt;
+        const ROUNDS: u32 = 150;
+        let home = Home::new();
+        let start = |which: u32| {
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "--test-threads=1"])
+                .arg("burn::profiles::tests::helper_keeps")
+                .env("CIGSCRIPT_HOME", home.tmp.path().join("home"))
+                .env("CIG_KEYS_DIR", home.tmp.path().join("keys"))
+                .env(KEEPS_VAR, format!("{which}:{ROUNDS}"))
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("start a child")
+        };
+        let mut children = [start(0), start(1)];
+        // While they write, every read is a whole profile or none yet:
+        // once there is one, there is always one.
+        let (mut reads, mut seen) = (0u32, 0u32);
+        let mut running = true;
+        while running {
+            running = children
+                .iter_mut()
+                .any(|child| child.try_wait().expect("wait").is_none());
+            match read(&MODULE) {
+                Some(_) => seen += 1,
+                None => assert_eq!(seen, 0, "a profile that was there read as none"),
+            }
+            reads += 1;
+            assert!(reads < 50_000_000, "the children did not finish");
+        }
+        for mut child in children {
+            let status = child
+                .wait_timeout(Duration::from_secs(120))
+                .expect("wait")
+                .expect("it had finished");
+            let out = child.wait_with_output().expect("its output");
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                status.success() && said.contains("1 passed"),
+                "a child failed:\n{said}\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        assert!(seen > 0, "no read saw the profile while it was written");
+        // What is left is a whole profile, of functions the two kept and
+        // no other, with no temporary file beside it and one key.
+        let kept = read(&MODULE).expect("a whole profile");
+        let theirs = |index: u32| index == 0 || (1000..1000 + ROUNDS).contains(&index);
+        let both = |index: u32| theirs(index) || (2000..2000 + ROUNDS).contains(&index);
+        assert!(kept.functions.iter().all(|f| both(f.index)), "{kept:?}");
+        // The last writer merged what it read: each child's last round
+        // is there or was written over by the other's last, never both
+        // missing.
+        let last = |which: u32| 1000 * (which + 1) + ROUNDS - 1;
+        assert!(kept
+            .functions
+            .iter()
+            .any(|f| f.index == last(0) || f.index == last(1)));
+        let beside: Vec<_> = fs::read_dir(file_of(&MODULE).parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|f| f.file_name())
+            .collect();
+        assert_eq!(beside.len(), 1, "{beside:?}");
+        assert_eq!(profile_key().len(), 32);
+        // What a round's write lost to the other comes back when that
+        // round is kept again, and then nothing is left to write.
+        for which in 0..2 {
+            for round in 0..ROUNDS {
+                keep(&kept_in_round(which, round)).expect("kept");
+            }
+        }
+        let kept = read(&MODULE).expect("a whole profile");
+        assert_eq!(kept.functions.len() as u32, 1 + 2 * ROUNDS);
+        assert_eq!(kept.functions[0].bucket, Bucket::Samples(31));
+        for which in 0..2 {
+            for round in 0..ROUNDS {
+                assert_eq!(keep(&kept_in_round(which, round)).unwrap(), Kept::Same);
+            }
+        }
+    }
+}

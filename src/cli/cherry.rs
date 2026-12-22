@@ -20,15 +20,26 @@
 //! `--profile <PROFILE>` names a profile of the script's module, in the
 //! bytes `cig __feedback --profile` writes. `warm` reads it, holds it to
 //! the module, and hands it to the compiler after the script's text or
-//! its module; the entry records its hash. Without the option nothing is
-//! read and nothing more is handed over, and the entry says it was built
-//! from no profile.
+//! its module; the entry records its hash.
+//!
+//! Without the option `warm` compiles from the profile kept for the
+//! script's module, where ordinary runs of the script left one in the tin
+//! and the `profile` setting is on: it is handed over the same way, and
+//! the entry records the hash of what was handed. Where none is kept,
+//! nothing is read and nothing more is handed over, and the entry says it
+//! was built from no profile, as before there was a kept one.
+//! `--no-profile` compiles from none whatever is kept. The two options
+//! together are a usage error.
 //!
 //! With `--verbose`, standard error also has what the compiler reported
 //! and, where `warm` asked for the script's typed entries and kept its
-//! loops alone, one line that says why, before the report. Without it
-//! that says nothing: it is not a failure, and the `warmed` line counts
-//! what was kept.
+//! loops alone, one line that says why, before the report. Before both
+//! comes one line that says which profile the compiler was handed: the
+//! kept one, with its length as handed; the file that was named; or
+//! none, because `--no-profile` said so or the setting is off. Where
+//! none is kept and nothing was said, there is no such line. Without
+//! `--verbose` none of this is said: it is not a failure, and the
+//! `warmed` line counts what was kept.
 //!
 //! Where `warm` accepted another compiler than the one this cig trusted
 //! before, the entries that one made are no longer used. Standard error
@@ -37,7 +48,7 @@
 //! with `--verbose` and without it; with none there is no line.
 
 use super::{exit, run, Ctx};
-use crate::cherry::{Stopped, Warmed};
+use crate::cherry::{Asked, Stopped, Warmed};
 use std::path::{Path, PathBuf};
 
 #[derive(clap::Subcommand)]
@@ -50,9 +61,12 @@ pub enum CherryCommand {
         /// Also print, on standard error, what the compiler reported (a line a function, then a total) and, where the script's typed entries were not kept, why.
         #[arg(long)]
         verbose: bool,
-        /// Hand the compiler a profile of the script: what a run of it saw at its instructions, as `cig __feedback --profile <PROFILE> <FILE>` writes it. The compiler guesses types from it, each guess under a test. The profile has to be of the script as it is now (any change to its text makes another module), and the kept code records which profile it was built from.
+        /// Hand the compiler this profile of the script, and not the one kept from its runs: what a run of it saw at its instructions, as `cig __feedback --profile <PROFILE> <FILE>` writes it. The compiler guesses types from it, each guess under a test. The profile has to be of the script as it is now (any change to its text makes another module), and the kept code records which profile it was built from.
         #[arg(long, value_name = "PROFILE")]
         profile: Option<PathBuf>,
+        /// Hand the compiler no profile, whatever the script's runs left in the tin. Without this and without `--profile`, the profile kept for the script is handed over where there is one.
+        #[arg(long, conflicts_with = "profile")]
+        no_profile: bool,
     },
 }
 
@@ -62,7 +76,15 @@ pub fn cherry_cmd(ctx: &Ctx, command: CherryCommand) -> i32 {
             file,
             verbose,
             profile,
-        } => warm(ctx, &file, verbose, profile.as_deref()),
+            no_profile,
+        } => {
+            let asked = match (&profile, no_profile) {
+                (Some(file), _) => Asked::File(file),
+                (None, true) => Asked::None,
+                (None, false) => Asked::Kept,
+            };
+            warm(ctx, &file, verbose, asked)
+        }
     }
 }
 
@@ -113,7 +135,7 @@ fn say_report(report: &str) {
     }
 }
 
-fn warm(ctx: &Ctx, file: &Path, verbose: bool, profile: Option<&Path>) -> i32 {
+fn warm(ctx: &Ctx, file: &Path, verbose: bool, profile: Asked<'_>) -> i32 {
     let name = file.to_string_lossy().to_string();
     match crate::cherry::warm(file, profile) {
         Ok(Warmed::Installed {
@@ -122,10 +144,15 @@ fn warm(ctx: &Ctx, file: &Path, verbose: bool, profile: Option<&Path>) -> i32 {
             report,
             loops_alone,
             others,
+            from,
             ..
         }) => {
             say_moved(others);
             if verbose {
+                // Which profile the compiler had, before what it said.
+                if let Some(line) = from.line(&name) {
+                    eprintln!("{line}");
+                }
                 // Why the typed entries were not kept, before the report
                 // of what was.
                 if let Some(why) = loops_alone {
@@ -141,9 +168,13 @@ fn warm(ctx: &Ctx, file: &Path, verbose: bool, profile: Option<&Path>) -> i32 {
             report,
             loops_alone,
             others,
+            from,
         }) => {
             say_moved(others);
             if verbose {
+                if let Some(line) = from.line(&name) {
+                    eprintln!("{line}");
+                }
                 // Why the typed entries were not kept, before the report,
                 // as for an install: a fallback that ended with nothing is
                 // still a fallback.
@@ -223,6 +254,34 @@ mod tests {
             warmed_line("dir/one.cig", 1, 96),
             "warmed dir/one.cig: 1 function, 96 bytes of native code"
         );
+    }
+
+    #[test]
+    fn the_line_says_which_profile_the_compiler_was_handed() {
+        use crate::cherry::{BuiltFrom, NoProfile};
+        let kept = BuiltFrom::Kept { bytes: 180 };
+        assert_eq!(
+            kept.line("s.cig").as_deref(),
+            Some("the compiler was handed the kept profile of s.cig (180 bytes)")
+        );
+        assert_eq!(
+            BuiltFrom::File(PathBuf::from("runs/s.cigprof"))
+                .line("s.cig")
+                .as_deref(),
+            Some("the compiler was handed the profile runs/s.cigprof")
+        );
+        assert_eq!(
+            BuiltFrom::None(NoProfile::Refused).line("s.cig").as_deref(),
+            Some("the compiler was handed no profile: --no-profile")
+        );
+        assert_eq!(
+            BuiltFrom::None(NoProfile::Off).line("s.cig").as_deref(),
+            Some("the compiler was handed no profile: profile is off (cig config profile on reads the kept one)")
+        );
+        // Where none is kept and nothing was said, `warm` says what it
+        // said before there was a kept profile: nothing.
+        assert_eq!(BuiltFrom::None(NoProfile::NotKept).line("s.cig"), None);
+        assert_eq!(BuiltFrom::None(NoProfile::NotReached).line("s.cig"), None);
     }
 
     #[test]

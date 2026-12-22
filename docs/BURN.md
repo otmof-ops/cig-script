@@ -628,9 +628,19 @@ counts the entries and their bytes (`native` and `native_bytes` with
 module is no longer kept, one made for another version of cig, one made by
 another compiler than the one `cig cherry warm` last ran, one no run has
 loaded for about 30 days, and a file there that is no entry
-(`native_removed` and `native_bytes` with `--json`). Each is safe to
-remove: a module is lowered again on its script's next run, and a script
-with no native entry runs on the bytecode until it is warmed again.
+(`native_removed` and `native_bytes` with `--json`). What ordinary runs
+found of a module, which `cig cherry warm` compiles from, is under
+`tin/profiles/`, one profile a module, at most 32,768 bytes each. `cig tin`
+counts them (`profiles` and `profiles_bytes` with `--json`). `gc`, after
+the modules, removes a profile whose module is no longer kept once no
+run has read or written it for about 30 days, and a file there that is no
+profile this cig reads (`profiles_removed` and `profiles_bytes` with
+`--json`). So the profiles of a cig that was built or installed again,
+whose modules `gc` removes at once, are there for each script's next run;
+a profile whose module is kept is not aged. Each is safe to
+remove: a module is lowered again on its script's next run, a script
+with no native entry runs on the bytecode until it is warmed again, and a
+profile is found again by the runs of its script.
 
 A `.cigignore` at a pack root (one glob per line, `#` comments) lists what
 hop watching and the tin never look into; `.git`, `node_modules`, `target`,

@@ -4,7 +4,8 @@
 //! The profile's tests: the layout held byte for byte to a table
 //! written by hand, the one encoding, each thing the reader refuses
 //! and each thing the writer refuses, with its offset, the merge and
-//! its three properties, and bytes that are not a profile (every prefix, every other
+//! its three properties, the marks and what a compiler is handed, and
+//! bytes that are not a profile (format 1, every prefix, every other
 //! value of every byte, counts past the end, bytes made and changed at
 //! random).
 
@@ -23,28 +24,48 @@ fn module() -> [u8; 32] {
     core::array::from_fn(|i| 0x80 + i as u8)
 }
 
-/// A header, 64 bytes, that says `functions` records follow.
-fn header(functions: u32) -> Vec<u8> {
+/// A hash of what a compiler was handed: when the profiles here were
+/// last judged.
+fn judged() -> [u8; 32] {
+    core::array::from_fn(|i| 0x40 + i as u8)
+}
+
+/// A compiler's maker: what a profile with a mark names.
+fn maker() -> [u8; 32] {
+    core::array::from_fn(|i| 0xC0 + i as u8)
+}
+
+/// A header, 128 bytes, that says `functions` records follow and names
+/// `maker`.
+fn header_by(functions: u32, maker: [u8; 32]) -> Vec<u8> {
     let mut b = b"cigprof\0".to_vec();
-    b.extend([1, 0]);
+    b.extend([2, 0]);
     b.extend([0, 0]);
     b.extend(module());
     b.extend(QUANTUM.to_le_bytes());
     b.extend(WINDOW.to_le_bytes());
     b.extend(WARM.to_le_bytes());
     b.extend(functions.to_le_bytes());
+    b.extend(judged());
+    b.extend(maker);
     b
+}
+
+/// A header, 128 bytes, that says `functions` records follow and names
+/// no maker.
+fn header(functions: u32) -> Vec<u8> {
+    header_by(functions, [0; 32])
 }
 
 /// A function record's own 10 bytes.
-fn function(index: u32, bucket: u8, state: u8, sites: u32) -> Vec<u8> {
+fn function(index: u32, bucket: u8, state: u8, records: u32) -> Vec<u8> {
     let mut b = index.to_le_bytes().to_vec();
     b.extend([bucket, state]);
-    b.extend(sites.to_le_bytes());
+    b.extend(records.to_le_bytes());
     b
 }
 
-/// A site's first 5 bytes.
+/// A record's first 5 bytes.
 fn site(pc: u32, kind: u8) -> Vec<u8> {
     let mut b = pc.to_le_bytes().to_vec();
     b.push(kind);
@@ -89,30 +110,71 @@ fn method(pc: u32, receiver: u16) -> Vec<u8> {
     b
 }
 
-/// A header and one function, index 7, reached, with `sites` sites:
-/// 74 bytes, so the first site starts at byte 74.
-fn one_function(sites: u32) -> Vec<u8> {
-    [header(1), function(7, 0xFF, 0, sites)].concat()
+/// A loop's record: kind 5, and its bucket.
+fn loop_at(pc: u32, bucket: u8) -> Vec<u8> {
+    let mut b = site(pc, 5);
+    b.push(bucket);
+    b
+}
+
+/// A left's record: kind 6, and its count.
+fn left_at(pc: u32, count: u8) -> Vec<u8> {
+    let mut b = site(pc, 6);
+    b.push(count);
+    b
+}
+
+/// A closed point's record: kind 7, and nothing more.
+fn closed_at(pc: u32) -> Vec<u8> {
+    site(pc, 7)
+}
+
+/// A header and one function, index 7, reached, with `records`
+/// records: 138 bytes, so the first record starts at byte 138.
+fn one_function(records: u32) -> Vec<u8> {
+    [header(1), function(7, 0xFF, 0, records)].concat()
+}
+
+/// [`one_function`] under a maker, for records that are marks.
+fn one_marked_function(records: u32) -> Vec<u8> {
+    [header_by(1, maker()), function(7, 0xFF, 0, records)].concat()
 }
 
 // ----- profiles -------------------------------------------------------------
 
+/// A profile of the module that names no maker: its functions are to
+/// hold no mark.
 fn profile(functions: Vec<Function>) -> Profile {
     Profile {
         module: module(),
         quantum: QUANTUM,
         window: WINDOW,
         warm: WARM,
+        judged: judged(),
+        maker: NO_MAKER,
         functions,
     }
+}
+
+/// [`profile`], under [`maker`]: one of its functions is to hold a
+/// mark.
+fn marked(functions: Vec<Function>) -> Profile {
+    Profile {
+        maker: maker(),
+        ..profile(functions)
+    }
+}
+
+/// What a literal below does not name: no state, no record.
+fn blank() -> Function {
+    Function::new(0, Bucket::Reached)
 }
 
 fn reached(index: u32, sites: Vec<Site>) -> Function {
     Function {
         index,
-        bucket: Bucket::Reached,
-        started: false,
         sites,
+        ..blank()
     }
 }
 
@@ -137,16 +199,19 @@ fn call_site(pc: u32, callee: Option<u32>, more: bool) -> Site {
     }
 }
 
-/// A profile with a site of every kind, two functions, both buckets and
-/// both states, every field its own value and every byte of an integer
-/// its own, so that a field at another's place, or in another byte
-/// order, shows.
+/// A profile with a record of every kind, two functions, both buckets,
+/// a state with every bit that means something and one with none, a
+/// loop, a left and a closed point each beside a site and a loop and a
+/// closed point alone, every field its own value and every byte of an
+/// integer its own, so that a field at another's place, or in another
+/// byte order, shows.
 fn small() -> Profile {
-    profile(vec![
+    marked(vec![
         Function {
             index: 0x0A0B_0C0D,
             bucket: Bucket::Samples(5),
-            started: true,
+            settled: true,
+            lost: 3,
             sites: vec![
                 Site {
                     pc: 0x0102_0304,
@@ -164,6 +229,21 @@ fn small() -> Profile {
                     },
                 },
             ],
+            loops: vec![
+                Loop {
+                    pc: 0x0102_0304,
+                    bucket: 9,
+                },
+                Loop {
+                    pc: 0x0102_0308,
+                    bucket: 31,
+                },
+            ],
+            left: vec![Left {
+                pc: 0x0102_0306,
+                count: 0xFE,
+            }],
+            closed: vec![0x0102_0307, 0x0102_0309],
         },
         reached(0x0A0B_0C0E, vec![call_site(0, None, true)]),
     ])
@@ -172,59 +252,80 @@ fn small() -> Profile {
 /// [`small`]'s bytes, a line a field: its offset, its length, and the
 /// bytes that lie there. Written by hand from the module's comment.
 fn small_table() -> Vec<(usize, usize, Vec<u8>)> {
-    let table: [(usize, usize, &[u8]); 43] = [
+    let table: [(usize, usize, &[u8]); 58] = [
         // The header.
         (0, 8, b"cigprof\0"),
-        (8, 2, &[1, 0]),
+        (8, 2, &[2, 0]),
         (10, 2, &[0, 0]),
         (12, 32, &module()),
         (44, 4, &[0x14, 0x13, 0x12, 0x11]),
         (48, 8, &[0x28, 0x27, 0x26, 0x25, 0x24, 0x23, 0x22, 0x21]),
         (56, 4, &[0x34, 0x33, 0x32, 0x31]),
         (60, 4, &[2, 0, 0, 0]),
-        // The first function: 32 samples or more, started, four sites.
-        (64, 4, &[0x0D, 0x0C, 0x0B, 0x0A]),
-        (68, 1, &[5]),
-        (69, 1, &[1]),
-        (70, 4, &[4, 0, 0, 0]),
+        (64, 32, &judged()),
+        (96, 32, &maker()),
+        // The first function: 32 samples or more; settled, and three
+        // builds lost (bit 0, and 3 in bits 1 and 2); nine records.
+        (128, 4, &[0x0D, 0x0C, 0x0B, 0x0A]),
+        (132, 1, &[5]),
+        (133, 1, &[7]),
+        (134, 4, &[9, 0, 0, 0]),
         // Operands: {int} is bit 2, {float, string} bits 3 and 4.
-        (74, 4, &[0x04, 0x03, 0x02, 0x01]),
-        (78, 1, &[1]),
-        (79, 2, &[0x04, 0x00]),
-        (81, 2, &[0x18, 0x00]),
+        (138, 4, &[0x04, 0x03, 0x02, 0x01]),
+        (142, 1, &[1]),
+        (143, 2, &[0x04, 0x00]),
+        (145, 2, &[0x18, 0x00]),
+        // A loop at the same pc, after its site: 512 samples or more.
+        (147, 4, &[0x04, 0x03, 0x02, 0x01]),
+        (151, 1, &[5]),
+        (152, 1, &[9]),
         // A field: two shapes and the mark. The shape that is the start
         // of the other comes first; "é" is two bytes.
-        (83, 4, &[0x05, 0x03, 0x02, 0x01]),
-        (87, 1, &[2]),
-        (88, 1, &[2]),
-        (89, 1, &[1]),
-        (90, 2, &[1, 0]),
-        (92, 2, &[1, 0]),
-        (94, 1, b"x"),
-        (95, 2, &[2, 0]),
-        (97, 2, &[1, 0]),
-        (99, 1, b"x"),
-        (100, 2, &[2, 0]),
-        (102, 2, &[0xC3, 0xA9]),
+        (153, 4, &[0x05, 0x03, 0x02, 0x01]),
+        (157, 1, &[2]),
+        (158, 1, &[2]),
+        (159, 1, &[1]),
+        (160, 2, &[1, 0]),
+        (162, 2, &[1, 0]),
+        (164, 1, b"x"),
+        (165, 2, &[2, 0]),
+        (167, 2, &[1, 0]),
+        (169, 1, b"x"),
+        (170, 2, &[2, 0]),
+        (172, 2, &[0xC3, 0xA9]),
         // A call: its callee, no mark.
-        (104, 4, &[0x06, 0x03, 0x02, 0x01]),
-        (108, 1, &[3]),
-        (109, 4, &[0x44, 0x43, 0x42, 0x41]),
-        (113, 1, &[0]),
+        (174, 4, &[0x06, 0x03, 0x02, 0x01]),
+        (178, 1, &[3]),
+        (179, 4, &[0x44, 0x43, 0x42, 0x41]),
+        (183, 1, &[0]),
+        // The leaves at the same pc: 254 windows of them.
+        (184, 4, &[0x06, 0x03, 0x02, 0x01]),
+        (188, 1, &[6]),
+        (189, 1, &[0xFE]),
         // A method call: {list, chain} is bits 5 and 10.
-        (114, 4, &[0x07, 0x03, 0x02, 0x01]),
-        (118, 1, &[4]),
-        (119, 2, &[0x20, 0x04]),
-        // The second function: reached, one site.
-        (121, 4, &[0x0E, 0x0C, 0x0B, 0x0A]),
-        (125, 1, &[0xFF]),
-        (126, 1, &[0]),
-        (127, 4, &[1, 0, 0, 0]),
+        (190, 4, &[0x07, 0x03, 0x02, 0x01]),
+        (194, 1, &[4]),
+        (195, 2, &[0x20, 0x04]),
+        // A closed point at the same pc: its pc and its kind.
+        (197, 4, &[0x07, 0x03, 0x02, 0x01]),
+        (201, 1, &[7]),
+        // A loop at a pc with no site: the highest bucket.
+        (202, 4, &[0x08, 0x03, 0x02, 0x01]),
+        (206, 1, &[5]),
+        (207, 1, &[31]),
+        // A closed point at a pc with no site.
+        (208, 4, &[0x09, 0x03, 0x02, 0x01]),
+        (212, 1, &[7]),
+        // The second function: reached, no state, one record.
+        (213, 4, &[0x0E, 0x0C, 0x0B, 0x0A]),
+        (217, 1, &[0xFF]),
+        (218, 1, &[0]),
+        (219, 4, &[1, 0, 0, 0]),
         // A call that saw no function of the program, and the mark.
-        (131, 4, &[0, 0, 0, 0]),
-        (135, 1, &[3]),
-        (136, 4, &[0xFF, 0xFF, 0xFF, 0xFF]),
-        (140, 1, &[1]),
+        (223, 4, &[0, 0, 0, 0]),
+        (227, 1, &[3]),
+        (228, 4, &[0xFF, 0xFF, 0xFF, 0xFF]),
+        (232, 1, &[1]),
     ];
     table
         .into_iter()
@@ -232,7 +333,7 @@ fn small_table() -> Vec<(usize, usize, Vec<u8>)> {
         .collect()
 }
 
-/// [`small`]'s 141 bytes, from the table.
+/// [`small`]'s 233 bytes, from the table.
 fn small_bytes() -> Vec<u8> {
     small_table()
         .into_iter()
@@ -258,83 +359,125 @@ fn refused(bytes: &[u8]) -> Refused {
 }
 
 /// A profile at the format's edges that is still short enough to seed
-/// a fuzzer with: a site of every kind, both buckets and both states,
-/// two shapes, a key of 4,096 bytes, a key in three-byte characters,
-/// the shape of no key, and the largest index, pc and callee.
+/// a fuzzer with: a record of every kind, both buckets, the highest
+/// state and the lowest, two shapes, a key of 4,096 bytes, a key in
+/// three-byte characters, the shape of no key, the largest index, pc
+/// and callee, the lowest and the highest bucket of a loop and count of
+/// leaves, and a judging of every bit.
 fn edge() -> Profile {
     let long = "k".repeat(MAX_KEY);
     let wide = "\u{20AC}".repeat(100);
-    profile(vec![
-        Function {
-            index: 0,
-            bucket: Bucket::Reached,
-            started: true,
-            sites: vec![
-                Site {
-                    pc: 0,
-                    seen: Seen::Operands {
-                        left: TagSet::ALL,
-                        right: TagSet::NONE,
+    Profile {
+        judged: [0xFF; 32],
+        ..marked(vec![
+            Function {
+                index: 0,
+                bucket: Bucket::Reached,
+                settled: true,
+                lost: LOST_MOST,
+                sites: vec![
+                    Site {
+                        pc: 0,
+                        seen: Seen::Operands {
+                            left: TagSet::ALL,
+                            right: TagSet::NONE,
+                        },
                     },
-                },
-                field_site(1, &[&[&long, "x"], &[&wide]], true),
-                call_site(2, None, true),
-                Site {
-                    pc: u32::MAX,
-                    seen: Seen::Method {
-                        receiver: TagSet::ALL,
+                    field_site(1, &[&[&long, "x"], &[&wide]], true),
+                    call_site(2, None, true),
+                    Site {
+                        pc: u32::MAX,
+                        seen: Seen::Method {
+                            receiver: TagSet::ALL,
+                        },
                     },
-                },
-            ],
-        },
-        Function {
-            index: u32::MAX,
-            bucket: Bucket::Samples(Bucket::MOST),
-            started: false,
-            sites: vec![
-                field_site(0, &[&[], &["a", "b", "c"]], false),
-                call_site(1, Some(u32::MAX - 1), false),
-            ],
-        },
-    ])
+                ],
+                loops: vec![
+                    Loop { pc: 0, bucket: 0 },
+                    Loop {
+                        pc: u32::MAX,
+                        bucket: Bucket::MOST,
+                    },
+                ],
+                left: vec![
+                    Left { pc: 0, count: 1 },
+                    Left {
+                        pc: u32::MAX,
+                        count: u8::MAX,
+                    },
+                ],
+                closed: vec![0, u32::MAX],
+            },
+            Function {
+                index: u32::MAX,
+                bucket: Bucket::Samples(Bucket::MOST),
+                sites: vec![
+                    field_site(0, &[&[], &["a", "b", "c"]], false),
+                    call_site(1, Some(u32::MAX - 1), false),
+                ],
+                ..blank()
+            },
+        ])
+    }
 }
 
-/// A second profile of [`small`]'s module, measured alike: at the pcs
-/// they share it saw other tags, a third shape and another callee.
+/// A second profile of [`small`]'s module, measured alike, of the same
+/// maker and never judged: at the pcs they share it saw other tags, a
+/// third shape and another callee, more samples at one loop and fewer
+/// at the other, fewer leaves, and another closed point.
 fn small_again() -> Profile {
-    profile(vec![
-        reached(
-            1,
-            vec![Site {
-                pc: 0,
-                seen: Seen::Method {
-                    receiver: TagSet::STR,
-                },
-            }],
-        ),
-        Function {
-            index: 0x0A0B_0C0D,
-            bucket: Bucket::Samples(7),
-            started: false,
-            sites: vec![
-                Site {
-                    pc: 0x0102_0304,
-                    seen: Seen::Operands {
-                        left: TagSet::FLOAT,
-                        right: TagSet::INT,
-                    },
-                },
-                field_site(0x0102_0305, &[&["y"]], false),
-                call_site(0x0102_0306, Some(1), false),
-                Site {
-                    pc: 0x0102_0307,
+    Profile {
+        judged: NOT_JUDGED,
+        ..marked(vec![
+            reached(
+                1,
+                vec![Site {
+                    pc: 0,
                     seen: Seen::Method {
-                        receiver: TagSet::MAP,
+                        receiver: TagSet::STR,
                     },
-                },
-            ],
-        },
-    ])
+                }],
+            ),
+            Function {
+                index: 0x0A0B_0C0D,
+                bucket: Bucket::Samples(7),
+                lost: 1,
+                sites: vec![
+                    Site {
+                        pc: 0x0102_0304,
+                        seen: Seen::Operands {
+                            left: TagSet::FLOAT,
+                            right: TagSet::INT,
+                        },
+                    },
+                    field_site(0x0102_0305, &[&["y"]], false),
+                    call_site(0x0102_0306, Some(1), false),
+                    Site {
+                        pc: 0x0102_0307,
+                        seen: Seen::Method {
+                            receiver: TagSet::MAP,
+                        },
+                    },
+                ],
+                loops: vec![
+                    Loop {
+                        pc: 0x0102_0304,
+                        bucket: 12,
+                    },
+                    Loop {
+                        pc: 0x0102_0308,
+                        bucket: 2,
+                    },
+                ],
+                left: vec![Left {
+                    pc: 0x0102_0306,
+                    count: 2,
+                }],
+                closed: vec![0x0102_0306],
+                ..blank()
+            },
+        ])
+    }
 }
 
 /// The seeds of the fuzz target, `fuzz/corpus/profile/`: each file's
@@ -353,13 +496,14 @@ fn seeds() -> [(&'static str, Vec<u8>); 3] {
 
 /// What the reader refuses `bytes` for, or `None` when it takes them.
 /// What it takes is one profile's one encoding: written back, it is
-/// the same bytes. What it refuses, it refuses inside the bytes or at
-/// their end.
+/// the same bytes, as long as the profile says it is. What it refuses,
+/// it refuses inside the bytes or at their end.
 fn read(bytes: &[u8]) -> Option<&'static str> {
     match Profile::from_bytes(bytes) {
         Ok(profile) => {
             assert_eq!(profile.check(), Ok(()));
             assert_eq!(profile.to_bytes().unwrap(), bytes, "read, then written");
+            assert_eq!(profile.encoded_len(), bytes.len());
             None
         }
         Err(refusal) => {
@@ -375,19 +519,20 @@ fn taken(bytes: &[u8]) -> bool {
 }
 
 /// Everything a reader can refuse bytes for.
-const READER_REFUSES: [&str; 26] = [
+const READER_REFUSES: [&str; 30] = [
     NOT_A_PROFILE,
     OTHER_FORMAT,
     FLAG_SET,
     ENDS_IN_HEADER,
     ENDS_IN_FUNCTION,
-    ENDS_IN_SITE,
+    ENDS_IN_RECORD,
     ENDS_IN_KEY,
     TOO_MANY_FUNCTIONS,
-    TOO_MANY_SITES,
+    TOO_MANY_RECORDS,
     TOO_MANY_KEYS,
     FUNCTION_ORDER,
-    SITE_ORDER,
+    RECORD_ORDER,
+    TWO_SITES,
     BAD_BUCKET,
     BAD_STATE,
     BAD_KIND,
@@ -401,7 +546,10 @@ const READER_REFUSES: [&str; 26] = [
     KEY_LONG,
     KEY_NOT_UTF8,
     KEY_TWICE,
+    BAD_LOOP,
+    LEFT_NOTHING,
     TRAILING,
+    MAKER_OF_NOTHING,
 ];
 
 /// A profile and its bytes, there and back.
@@ -409,6 +557,7 @@ fn round_trip(profile: &Profile) -> Vec<u8> {
     let bytes = profile.to_bytes().unwrap();
     let read = Profile::from_bytes(&bytes).unwrap();
     assert_eq!(read.to_bytes().unwrap(), bytes, "read, then written");
+    assert_eq!(profile.encoded_len(), bytes.len());
     bytes
 }
 
@@ -494,44 +643,82 @@ impl Rng {
         }
     }
 
-    /// A profile of up to six functions of up to eight sites, in no
+    /// A profile of up to six functions of up to eight pcs, in no
     /// order, over few enough indexes, pcs, shapes and callees that two
-    /// of them share many. With `one_module` a pc of a function has the
-    /// same kind in every profile made, as it has in a module.
+    /// of them share many. A pc has a site or none, and beside it or
+    /// alone, now and then, a loop, a left and a closed point; one
+    /// function in three holds no mark at all, so that some profiles
+    /// hold none and some one. With `one_module` a pc of a function
+    /// has the same kind of site in every profile made, as it has in a
+    /// module. A profile that holds a mark names [`maker`], and one
+    /// that holds none names none.
     fn profile(&mut self, one_module: bool) -> Profile {
         let mut functions = Vec::new();
         for index in 0..6u32 {
             if self.below(3) == 0 {
                 continue;
             }
-            let mut sites = Vec::new();
-            for pc in 0..8u32 {
-                if self.flip() {
-                    continue;
-                }
-                let kind = if one_module {
-                    1 + ((index * 3 + pc) % 4) as u8
-                } else {
-                    1 + self.below(4) as u8
-                };
-                sites.push(Site {
-                    pc,
-                    seen: self.seen(kind),
-                });
-            }
-            self.shuffle(&mut sites);
-            functions.push(Function {
+            let marks = self.below(3) != 0;
+            let mut function = Function {
                 index,
                 bucket: match self.below(5) {
                     0 => Bucket::Reached,
                     _ => Bucket::Samples(self.below(32) as u8),
                 },
-                started: self.flip(),
-                sites,
-            });
+                settled: self.flip(),
+                lost: match marks {
+                    true => self.below(4) as u8,
+                    false => 0,
+                },
+                ..blank()
+            };
+            for pc in 0..8u32 {
+                if self.flip() {
+                    let kind = if one_module {
+                        1 + ((index * 3 + pc) % 4) as u8
+                    } else {
+                        1 + self.below(4) as u8
+                    };
+                    function.sites.push(Site {
+                        pc,
+                        seen: self.seen(kind),
+                    });
+                }
+                if self.below(4) == 0 {
+                    function.loops.push(Loop {
+                        pc,
+                        bucket: self.below(32) as u8,
+                    });
+                }
+                if marks && self.below(6) == 0 {
+                    function.left.push(Left {
+                        pc,
+                        count: 1 + self.below(255) as u8,
+                    });
+                }
+                if marks && self.below(6) == 0 {
+                    function.closed.push(pc);
+                }
+            }
+            self.shuffle(&mut function.sites);
+            self.shuffle(&mut function.loops);
+            self.shuffle(&mut function.left);
+            self.shuffle(&mut function.closed);
+            functions.push(function);
         }
         self.shuffle(&mut functions);
-        profile(functions)
+        // Never judged, judged as most here are, or judged otherwise.
+        let judged = match self.below(4) {
+            0 => NOT_JUDGED,
+            1 => [0x11; 32],
+            _ => judged(),
+        };
+        let named = functions.iter().any(Function::marked);
+        Profile {
+            judged,
+            maker: if named { maker() } else { NO_MAKER },
+            ..profile(functions)
+        }
     }
 }
 
@@ -540,15 +727,26 @@ impl Rng {
 #[test]
 fn the_constants_are_the_layout() {
     assert_eq!(&MAGIC, b"cigprof\0");
-    assert_eq!(FORMAT, 1);
-    assert_eq!((HEADER_LEN, MAX_KEY, MAX_SHAPES), (64, 4096, 2));
-    assert_eq!(Bucket::MOST, 31);
+    assert_eq!(FORMAT, 2);
+    assert_eq!((HEADER_LEN, MAX_KEY, MAX_SHAPES), (128, 4096, 2));
+    assert_eq!((Bucket::MOST, LOST_MOST, LEFT_WINDOW), (31, 3, 64));
+    assert_eq!((NO_MAKER, NOT_JUDGED), ([0; 32], [0; 32]));
     assert_eq!(header(0).len(), HEADER_LEN);
+    // A state's three bits: settled, and a count of up to three.
+    assert_eq!((STATE_SETTLED, STATE_LOST_SHIFT, STATE_KNOWN), (1, 1, 7));
     // The least a record takes: what a count is held to.
     assert_eq!(function(0, 0, 0, 0).len(), FUNCTION_LEAST);
-    assert_eq!(method(0, 0).len(), SITE_LEAST);
-    assert_eq!(field(0, 1, &[]).len(), SITE_LEAST);
-    assert!(operands(0, 0, 0).len() >= SITE_LEAST && call(0, 0, 0).len() >= SITE_LEAST);
+    assert_eq!(closed_at(0).len(), RECORD_LEAST);
+    for longer in [
+        method(0, 0),
+        field(0, 1, &[]),
+        operands(0, 0, 0),
+        call(0, 0, 0),
+        loop_at(0, 0),
+        left_at(0, 1),
+    ] {
+        assert!(longer.len() > RECORD_LEAST);
+    }
     assert_eq!(shape(&[""]).len() - shape(&[]).len(), KEY_LEAST);
 }
 
@@ -562,8 +760,9 @@ fn a_small_profile_is_the_bytes_of_the_table() {
         assert_eq!(&bytes[at..at + len], want, "the field at {at}");
         next = at + len;
     }
-    assert_eq!(next, 141);
-    assert_eq!(bytes.len(), 141);
+    assert_eq!(next, 233);
+    assert_eq!(bytes.len(), 233);
+    assert_eq!(small().encoded_len(), 233);
     assert_eq!(Profile::from_bytes(&bytes), Ok(small()));
     assert_eq!(Profile::from_bytes(&small_bytes()), Ok(small()));
 }
@@ -573,12 +772,17 @@ fn the_parts_written_by_hand_are_the_writers() {
     // The helpers the refusals below are built with say what the writer
     // says, for a profile both can make.
     let by_hand = [
-        header(2),
-        function(0x0A0B_0C0D, 5, 1, 4),
+        header_by(2, maker()),
+        function(0x0A0B_0C0D, 5, 7, 9),
         operands(0x0102_0304, 0x0004, 0x0018),
+        loop_at(0x0102_0304, 9),
         field(0x0102_0305, 1, &[&["x"], &["x", "é"]]),
         call(0x0102_0306, 0x4142_4344, 0),
+        left_at(0x0102_0306, 0xFE),
         method(0x0102_0307, 0x0420),
+        closed_at(0x0102_0307),
+        loop_at(0x0102_0308, 31),
+        closed_at(0x0102_0309),
         function(0x0A0B_0C0E, 0xFF, 0, 1),
         call(0, u32::MAX, 1),
     ]
@@ -595,7 +799,7 @@ fn the_window_is_eight_bytes_and_zero_is_the_whole_run() {
         let mut one = profile(Vec::new());
         one.window = window;
         let bytes = one.to_bytes().unwrap();
-        assert_eq!(bytes.len(), 64);
+        assert_eq!(bytes.len(), 128);
         assert_eq!(bytes[48..56], window.to_le_bytes());
         assert_eq!(bytes[44..48], QUANTUM.to_le_bytes());
         assert_eq!(bytes[56..60], WARM.to_le_bytes());
@@ -610,18 +814,14 @@ fn the_window_is_eight_bytes_and_zero_is_the_whole_run() {
     let mut steps = profile(Vec::new());
     steps.window = 1024;
     assert_eq!(whole_run.merge(&steps), Err(Mismatch::Window));
-    // A run that records from its first instruction to its last starts
-    // its recording on the top level and takes no sample: started, and
-    // reached.
-    let mut export = profile(vec![Function {
-        index: 0,
-        bucket: Bucket::Reached,
-        started: true,
-        sites: vec![call_site(3, Some(1), false)],
-    }]);
-    export.window = 0;
+    // A run that records from its first instruction to its last takes
+    // no sample and is no kept file's: its functions are reached, with
+    // no state, and its header names no judging and no maker.
+    let mut export = Profile::new(module(), 0, 0, 0);
+    export.functions = vec![reached(0, vec![call_site(3, Some(1), false)])];
     let bytes = round_trip(&export);
-    assert_eq!((bytes[68], bytes[69]), (0xFF, 1));
+    assert_eq!((bytes[132], bytes[133]), (0xFF, 0));
+    assert_eq!(bytes[64..128], [0; 64]);
     assert_eq!(Profile::from_bytes(&bytes), Ok(export));
 }
 
@@ -637,8 +837,9 @@ fn a_function_with_no_site_is_ten_bytes() {
     let one = profile(vec![Function {
         index: 3,
         bucket: Bucket::Samples(0),
-        started: true,
+        settled: true,
         sites: Vec::new(),
+        ..blank()
     }]);
     let bytes = [header(1), function(3, 0, 1, 0)].concat();
     assert_eq!(one.to_bytes().unwrap(), bytes);
@@ -646,19 +847,23 @@ fn a_function_with_no_site_is_ten_bytes() {
 }
 
 #[test]
-fn every_kind_every_bucket_and_both_states_read_back() {
-    // Reached and each of the 32 counts, each with both states, and a
-    // site of every kind in each.
+fn every_kind_every_bucket_and_every_state_read_back() {
+    // Reached and each of the 32 counts, each with each of the eight
+    // states (settled or not, and 0 to 3 builds lost), and a record of
+    // every kind in each: the seven sites a kind can be, and a loop, a
+    // left and a closed point beside a site and alone.
     let mut buckets = vec![Bucket::Reached];
     buckets.extend((0..=Bucket::MOST).map(Bucket::Samples));
     let mut functions = Vec::new();
     for (i, bucket) in buckets.iter().enumerate() {
-        for started in [false, true] {
-            let index = i as u32 * 2 + u32::from(started);
+        for state in 0..8u8 {
+            let settled = state & 1 == 1;
+            let index = i as u32 * 8 + u32::from(state);
             functions.push(Function {
                 index,
                 bucket: *bucket,
-                started,
+                settled,
+                lost: state >> 1,
                 sites: vec![
                     Site {
                         pc: 0,
@@ -669,8 +874,8 @@ fn every_kind_every_bucket_and_both_states_read_back() {
                     },
                     field_site(1, &[&[]], false),
                     field_site(2, &[], true),
-                    field_site(3, &[&["a", "b"], &["b", "a"]], started),
-                    call_site(4, Some(index), started),
+                    field_site(3, &[&["a", "b"], &["b", "a"]], settled),
+                    call_site(4, Some(index), settled),
                     call_site(5, None, true),
                     Site {
                         pc: 6,
@@ -679,25 +884,227 @@ fn every_kind_every_bucket_and_both_states_read_back() {
                         },
                     },
                 ],
+                loops: vec![
+                    Loop {
+                        pc: 0,
+                        bucket: (index % 32) as u8,
+                    },
+                    Loop { pc: 7, bucket: 0 },
+                ],
+                left: vec![
+                    Left {
+                        pc: 4,
+                        count: 1 + (index % 255) as u8,
+                    },
+                    Left { pc: 8, count: 255 },
+                ],
+                closed: vec![6, 9],
             });
         }
     }
-    let whole = profile(functions);
-    assert_eq!(whole.functions.len(), 66);
+    let whole = marked(functions);
+    assert_eq!(whole.functions.len(), 264);
     let bytes = round_trip(&whole);
     assert_eq!(Profile::from_bytes(&bytes), Ok(whole));
-    // The bucket's byte is its exponent, and 0xFF for reached.
-    assert_eq!(bytes[68], 0xFF);
+    // The bucket's byte is its exponent, and 0xFF for reached; the
+    // state's is settled in bit 0 and the lost builds above it.
+    assert_eq!((bytes[132], bytes[133]), (0xFF, 0));
     let ends: Vec<u8> = (0..=31).collect();
     for k in ends {
         let one = profile(vec![Function {
             index: 0,
             bucket: Bucket::Samples(k),
-            started: false,
-            sites: Vec::new(),
+            ..blank()
         }]);
-        assert_eq!(one.to_bytes().unwrap()[68], k);
+        assert_eq!(one.to_bytes().unwrap()[132], k);
     }
+    for (settled, lost, state) in [
+        (false, 0, 0),
+        (true, 0, 1),
+        (false, 1, 2),
+        (true, 1, 3),
+        (false, 2, 4),
+        (true, 2, 5),
+        (false, 3, 6),
+        (true, 3, 7),
+    ] {
+        let one = Function {
+            settled,
+            lost,
+            ..blank()
+        };
+        // A lost build is a mark, and a mark has a maker.
+        let one = match lost {
+            0 => profile(vec![one]),
+            _ => marked(vec![one]),
+        };
+        let bytes = one.to_bytes().unwrap();
+        assert_eq!(bytes[133], state);
+        assert_eq!(Profile::from_bytes(&bytes), Ok(one));
+    }
+}
+
+#[test]
+fn a_loop_a_left_and_a_closed_point_are_six_six_and_five_bytes() {
+    // Each alone in a function, at pc 9: the record starts at byte 138.
+    let a_loop = profile(vec![Function {
+        index: 7,
+        loops: vec![Loop { pc: 9, bucket: 17 }],
+        ..blank()
+    }]);
+    let by_hand = [one_function(1), loop_at(9, 17)].concat();
+    assert_eq!(by_hand.len(), 144);
+    assert_eq!(a_loop.to_bytes().unwrap(), by_hand);
+    assert_eq!(Profile::from_bytes(&by_hand), Ok(a_loop));
+
+    let a_left = marked(vec![Function {
+        index: 7,
+        left: vec![Left { pc: 9, count: 200 }],
+        ..blank()
+    }]);
+    let by_hand = [one_marked_function(1), left_at(9, 200)].concat();
+    assert_eq!(by_hand.len(), 144);
+    assert_eq!(a_left.to_bytes().unwrap(), by_hand);
+    assert_eq!(Profile::from_bytes(&by_hand), Ok(a_left));
+
+    let a_closed = marked(vec![Function {
+        index: 7,
+        closed: vec![9],
+        ..blank()
+    }]);
+    let by_hand = [one_marked_function(1), closed_at(9)].concat();
+    assert_eq!(by_hand.len(), 143);
+    assert_eq!(a_closed.to_bytes().unwrap(), by_hand);
+    assert_eq!(Profile::from_bytes(&by_hand), Ok(a_closed));
+
+    // Every bucket a loop holds and every count of leaves, there and
+    // back as the byte it is.
+    for bucket in 0..=Bucket::MOST {
+        let bytes = [one_function(1), loop_at(9, bucket)].concat();
+        let read = Profile::from_bytes(&bytes).unwrap();
+        assert_eq!(read.functions[0].loops, [Loop { pc: 9, bucket }]);
+        assert_eq!(read.to_bytes().unwrap(), bytes);
+    }
+    for count in 1..=u8::MAX {
+        let bytes = [one_marked_function(1), left_at(9, count)].concat();
+        let read = Profile::from_bytes(&bytes).unwrap();
+        assert_eq!(read.functions[0].left, [Left { pc: 9, count }]);
+        assert_eq!(read.to_bytes().unwrap(), bytes);
+    }
+}
+
+#[test]
+fn a_pcs_records_lie_by_kind_and_stand_beside_its_site_or_alone() {
+    // All four at one pc, for each kind of site: the site, then the
+    // loop, the left and the closed point.
+    let sites: [(Vec<u8>, Seen); 4] = [
+        (
+            operands(9, 4, 4),
+            Seen::Operands {
+                left: TagSet::INT,
+                right: TagSet::INT,
+            },
+        ),
+        (field(9, 1, &[]), field_seen(&[], true)),
+        (
+            call(9, 3, 0),
+            Seen::Call {
+                callee: Some(3),
+                more: false,
+            },
+        ),
+        (
+            method(9, 4),
+            Seen::Method {
+                receiver: TagSet::INT,
+            },
+        ),
+    ];
+    for (bytes, seen) in sites {
+        let by_hand = [
+            one_marked_function(4),
+            bytes,
+            loop_at(9, 3),
+            left_at(9, 2),
+            closed_at(9),
+        ]
+        .concat();
+        let want = marked(vec![Function {
+            index: 7,
+            sites: vec![Site { pc: 9, seen }],
+            loops: vec![Loop { pc: 9, bucket: 3 }],
+            left: vec![Left { pc: 9, count: 2 }],
+            closed: vec![9],
+            ..blank()
+        }]);
+        assert_eq!(Profile::from_bytes(&by_hand).as_ref(), Ok(&want));
+        assert_eq!(want.to_bytes().unwrap(), by_hand);
+    }
+    // And the three with no site there, at pc 0 and at the largest.
+    for pc in [0, u32::MAX] {
+        let by_hand = [
+            one_marked_function(3),
+            loop_at(pc, 3),
+            left_at(pc, 2),
+            closed_at(pc),
+        ]
+        .concat();
+        let want = marked(vec![Function {
+            index: 7,
+            loops: vec![Loop { pc, bucket: 3 }],
+            left: vec![Left { pc, count: 2 }],
+            closed: vec![pc],
+            ..blank()
+        }]);
+        assert_eq!(Profile::from_bytes(&by_hand).as_ref(), Ok(&want));
+        assert_eq!(want.to_bytes().unwrap(), by_hand);
+    }
+}
+
+#[test]
+fn the_judging_and_the_maker_read_back() {
+    // Bytes 64 to 95 and 96 to 127. A judging is a hash: any 32 bytes
+    // are one, and zeros say there was none.
+    let mut one_bit = NOT_JUDGED;
+    one_bit[31] = 0x80;
+    for judged in [NOT_JUDGED, judged(), [0xFF; 32], one_bit, maker()] {
+        let one = Profile { judged, ..small() };
+        let bytes = round_trip(&one);
+        assert_eq!(bytes[64..96], judged);
+        assert_eq!(bytes[96..128], maker());
+        assert_eq!(Profile::from_bytes(&bytes), Ok(one));
+    }
+    // A profile with no function may have been judged: it was handed
+    // over as it is.
+    let empty = profile(Vec::new());
+    assert_eq!(round_trip(&empty)[64..96], judged());
+    // Any maker, over a mark; and zeros, over a mark or over none.
+    for byte in 0..32 {
+        let mut named = small();
+        named.maker = [0; 32];
+        named.maker[byte] = 1;
+        let bytes = round_trip(&named);
+        assert_eq!(Profile::from_bytes(&bytes), Ok(named));
+    }
+    let mut unnamed = small();
+    unnamed.maker = NO_MAKER;
+    assert!(unnamed.marked());
+    let bytes = round_trip(&unnamed);
+    assert_eq!(bytes[96..128], [0; 32]);
+    assert_eq!(Profile::from_bytes(&bytes), Ok(unnamed));
+}
+
+#[test]
+fn a_count_of_leaves_is_kept_in_windows_of_64() {
+    assert_eq!(Left::count_of(0), None);
+    assert_eq!(Left::count_of(63), None);
+    assert_eq!(Left::count_of(64), Some(1));
+    assert_eq!(Left::count_of(127), Some(1));
+    assert_eq!(Left::count_of(128), Some(2));
+    assert_eq!(Left::count_of(255 * 64 - 1), Some(254));
+    assert_eq!(Left::count_of(255 * 64), Some(255));
+    assert_eq!(Left::count_of(256 * 64), Some(255));
+    assert_eq!(Left::count_of(u64::MAX), Some(255));
 }
 
 #[test]
@@ -765,8 +1172,9 @@ fn the_counts_at_their_edges_read_back() {
         Function {
             index: u32::MAX,
             bucket: Bucket::Samples(Bucket::MOST),
-            started: true,
+            settled: true,
             sites: Vec::new(),
+            ..blank()
         },
     ]);
     let mut measured = edges.clone();
@@ -807,17 +1215,17 @@ fn more_records_than_the_reader_makes_room_for_at_first_read_back() {
     // A count the bytes left could hold, of records that are not
     // there, is refused at the first byte that is no record's: 4,000
     // bytes could be 400 functions, and these are none (a state of
-    // 0xFF, at byte 69).
+    // 0xFF, at byte 133).
     let mut claims = header(400);
     claims.extend(vec![0xFF; 4000]);
-    assert_eq!(refused(&claims), refusal(69, BAD_STATE));
+    assert_eq!(refused(&claims), refusal(133, BAD_STATE));
 }
 
 #[test]
 fn a_key_is_one_to_4096_bytes() {
     // 4,096 bytes are taken, and one more is refused, where the key's
-    // length lies: byte 79 is the count of shapes, 81 the count of
-    // keys, 83 the key's length.
+    // length lies: byte 143 is the count of shapes, 145 the count of
+    // keys, 147 the key's length.
     for (len, why) in [
         (1, None),
         (4096, None),
@@ -828,7 +1236,7 @@ fn a_key_is_one_to_4096_bytes() {
         let bytes = [one_function(1), field(9, 0, &[&[&key]])].concat();
         match why {
             None => assert!(taken(&bytes), "{len}"),
-            Some(why) => assert_eq!(refused(&bytes), refusal(83, why), "{len}"),
+            Some(why) => assert_eq!(refused(&bytes), refusal(147, why), "{len}"),
         }
     }
 }
@@ -846,21 +1254,54 @@ fn the_fuzz_seeds_are_what_the_writer_writes() {
         assert_eq!(file, bytes, "{name}");
     }
     let [small_seed, edge_seed, two] = seeds().map(|(_, bytes)| bytes);
-    assert_eq!(small_seed.len(), 141);
+    assert_eq!(small_seed.len(), 233);
     assert!(taken(&small_seed) && taken(&edge_seed));
     assert_eq!(Profile::from_bytes(&edge_seed), Ok(edge()));
     // Two end to end are refused where the second starts, which is
     // how the target finds it; each half is a profile, and they merge.
-    assert_eq!(refused(&two), refusal(141, TRAILING));
-    let (first, second) = two.split_at(141);
+    assert_eq!(refused(&two), refusal(233, TRAILING));
+    let (first, second) = two.split_at(233);
     let first = Profile::from_bytes(first).unwrap();
     let second = Profile::from_bytes(second).unwrap();
     assert_eq!(second, small_again());
     let both = merged(&first, &second);
     assert_eq!(both.to_bytes(), merged(&second, &first).to_bytes());
-    // The merge of the two meets the three rules that choose by order.
+    // The merge of the two meets the three rules that choose by order,
+    // and every join that is a maximum or a union.
     let sites = &both.functions[1].sites;
     assert_eq!(both.functions[1].index, 0x0A0B_0C0D);
+    // One was judged and the other was not: as one, they are not.
+    assert_eq!(both.judged, NOT_JUDGED);
+    assert_eq!(both.maker, maker());
+    assert_eq!(
+        (both.functions[1].bucket, both.functions[1].settled),
+        (Bucket::Samples(7), true)
+    );
+    assert_eq!(both.functions[1].lost, 3);
+    assert_eq!(
+        both.functions[1].loops,
+        [
+            Loop {
+                pc: 0x0102_0304,
+                bucket: 12
+            },
+            Loop {
+                pc: 0x0102_0308,
+                bucket: 31
+            }
+        ]
+    );
+    assert_eq!(
+        both.functions[1].left,
+        [Left {
+            pc: 0x0102_0306,
+            count: 0xFE
+        }]
+    );
+    assert_eq!(
+        both.functions[1].closed,
+        [0x0102_0306, 0x0102_0307, 0x0102_0309]
+    );
     assert_eq!(sites[1].seen, field_seen(&[&["x"], &["x", "é"]], true));
     assert_eq!(
         sites[2].seen,
@@ -877,12 +1318,15 @@ fn the_fuzz_seeds_are_what_the_writer_writes() {
 fn a_profile_built_in_any_order_writes_the_same_bytes() {
     let sorted = small();
     let bytes = sorted.to_bytes().unwrap();
-    // Everything backwards: the functions, each one's sites, each
-    // field's shapes.
+    // Everything backwards: the functions, each one's records of each
+    // kind, each field's shapes.
     let mut backwards = sorted.clone();
     backwards.functions.reverse();
     for function in &mut backwards.functions {
         function.sites.reverse();
+        function.loops.reverse();
+        function.left.reverse();
+        function.closed.reverse();
         for site in &mut function.sites {
             if let Seen::Field { shapes, .. } = &mut site.seen {
                 shapes.reverse();
@@ -907,6 +1351,9 @@ fn a_profile_built_in_any_order_writes_the_same_bytes() {
         rng.shuffle(&mut again.functions);
         for function in &mut again.functions {
             rng.shuffle(&mut function.sites);
+            rng.shuffle(&mut function.loops);
+            rng.shuffle(&mut function.left);
+            rng.shuffle(&mut function.closed);
             for site in &mut function.sites {
                 if let Seen::Field { shapes, .. } = &mut site.seen {
                     shapes.reverse();
@@ -918,6 +1365,9 @@ fn a_profile_built_in_any_order_writes_the_same_bytes() {
         assert!(read.functions.windows(2).all(|w| w[0].index < w[1].index));
         for function in &read.functions {
             assert!(function.sites.windows(2).all(|w| w[0].pc < w[1].pc));
+            assert!(function.loops.windows(2).all(|w| w[0].pc < w[1].pc));
+            assert!(function.left.windows(2).all(|w| w[0].pc < w[1].pc));
+            assert!(function.closed.windows(2).all(|w| w[0] < w[1]));
         }
     }
 }
@@ -997,11 +1447,79 @@ fn another_start_is_refused() {
 
 #[test]
 fn another_format_is_refused() {
-    for format in [0u16, 2, 0x0100, 0x0101, u16::MAX] {
+    for format in [0u16, 1, 3, 0x0200, 0x0202, u16::MAX] {
         let mut bytes = small_bytes();
         bytes[8..10].copy_from_slice(&format.to_le_bytes());
         assert_eq!(refused(&bytes), refusal(8, OTHER_FORMAT));
     }
+}
+
+#[test]
+fn format_1_is_refused_by_its_number() {
+    // A profile as format 1 wrote it, by hand from that format's
+    // layout: a header of 64 bytes, a function that was started (state
+    // 1) and one operand site. Nothing of it is read past the number.
+    let mut one = b"cigprof\0".to_vec();
+    one.extend([1, 0]);
+    one.extend([0, 0]);
+    one.extend(module());
+    one.extend(QUANTUM.to_le_bytes());
+    one.extend(WINDOW.to_le_bytes());
+    one.extend(WARM.to_le_bytes());
+    one.extend(1u32.to_le_bytes());
+    assert_eq!(one.len(), 64);
+    one.extend(function(7, 0xFF, 1, 1));
+    one.extend(operands(9, 4, 4));
+    assert_eq!(refused(&one), refusal(8, OTHER_FORMAT));
+    // An empty one, which is format 1's whole header, and one cut
+    // inside it.
+    assert_eq!(refused(&one[..64]), refusal(8, OTHER_FORMAT));
+    assert_eq!(refused(&one[..10]), refusal(8, OTHER_FORMAT));
+    // Under this format's number the same bytes are no profile either:
+    // what follows byte 63 is then the header's, not a function's.
+    one[8] = 2;
+    assert!(!taken(&one));
+    assert!(!taken(&one[..64]));
+}
+
+#[test]
+fn a_maker_over_no_mark_is_refused() {
+    // The small profile's maker, over a profile with no mark: refused
+    // where the maker lies, whatever byte of it is not zero.
+    let unmarked = [one_function(2), operands(9, 4, 4), loop_at(9, 3)].concat();
+    assert!(taken(&unmarked));
+    for at in 96..128 {
+        let mut bytes = unmarked.clone();
+        bytes[at] = 1;
+        assert_eq!(refused(&bytes), refusal(96, MAKER_OF_NOTHING), "{at}");
+    }
+    // A profile with no function at all.
+    assert_eq!(
+        refused(&header_by(0, maker())),
+        refusal(96, MAKER_OF_NOTHING)
+    );
+    // Each kind of mark is one: a lost build, a left, a closed point.
+    for marked in [
+        [header_by(1, maker()), function(7, 0xFF, 2, 0)].concat(),
+        [one_marked_function(1), left_at(9, 1)].concat(),
+        [one_marked_function(1), closed_at(9)].concat(),
+    ] {
+        assert!(taken(&marked));
+    }
+    // What is of the bytecode is none: settled, a bucket, a site, a loop.
+    let settled = [
+        header_by(1, maker()),
+        function(7, 5, 1, 2),
+        operands(9, 4, 4),
+        loop_at(9, 3),
+    ]
+    .concat();
+    assert_eq!(refused(&settled), refusal(96, MAKER_OF_NOTHING));
+    // And it is the last thing looked at: bytes that are wrong
+    // otherwise are refused for that.
+    let mut both = settled.clone();
+    both.push(0);
+    assert_eq!(refused(&both).why, TRAILING);
 }
 
 #[test]
@@ -1033,7 +1551,7 @@ fn a_count_of_functions_past_the_end_is_refused() {
 #[test]
 fn functions_out_of_order_are_refused() {
     let bytes = [header(2), function(8, 0xFF, 0, 0), function(7, 0xFF, 0, 0)].concat();
-    assert_eq!(refused(&bytes), refusal(74, FUNCTION_ORDER));
+    assert_eq!(refused(&bytes), refusal(138, FUNCTION_ORDER));
     // In order, they are taken.
     let bytes = [header(2), function(7, 0xFF, 0, 0), function(8, 0xFF, 0, 0)].concat();
     assert!(taken(&bytes));
@@ -1042,20 +1560,20 @@ fn functions_out_of_order_are_refused() {
 #[test]
 fn a_function_listed_twice_is_refused() {
     let bytes = [header(2), function(7, 0xFF, 0, 0), function(7, 3, 1, 0)].concat();
-    assert_eq!(refused(&bytes), refusal(74, FUNCTION_ORDER));
+    assert_eq!(refused(&bytes), refusal(138, FUNCTION_ORDER));
     // Function 0 twice: the first record is held to none before it.
     let bytes = [header(2), function(0, 0xFF, 0, 0), function(0, 0xFF, 0, 0)].concat();
-    assert_eq!(refused(&bytes), refusal(74, FUNCTION_ORDER));
+    assert_eq!(refused(&bytes), refusal(138, FUNCTION_ORDER));
 }
 
 #[test]
 fn a_bucket_that_is_no_bucket_is_refused() {
     for bucket in 0..=u8::MAX {
-        let bytes = changed(68, bucket);
+        let bytes = changed(132, bucket);
         if bucket <= 31 || bucket == 0xFF {
             assert!(taken(&bytes), "{bucket}");
         } else {
-            assert_eq!(refused(&bytes), refusal(68, BAD_BUCKET), "{bucket}");
+            assert_eq!(refused(&bytes), refusal(132, BAD_BUCKET), "{bucket}");
         }
     }
 }
@@ -1063,24 +1581,29 @@ fn a_bucket_that_is_no_bucket_is_refused() {
 #[test]
 fn a_state_that_is_no_state_is_refused() {
     for state in 0..=u8::MAX {
-        let bytes = changed(69, state);
-        if state <= 1 {
+        let bytes = changed(133, state);
+        // Bit 0 and the two bits of the lost builds: any of the eight.
+        if state <= 7 {
             assert!(taken(&bytes), "{state}");
         } else {
-            assert_eq!(refused(&bytes), refusal(69, BAD_STATE), "{state}");
+            assert_eq!(refused(&bytes), refusal(133, BAD_STATE), "{state}");
         }
     }
 }
 
 #[test]
 fn a_count_of_sites_past_the_end_is_refused() {
-    // One site is seven bytes at the least: six are not one.
-    let mut bytes = [one_function(1), method(0, 1)].concat();
+    // One record is five bytes at the least: four are not one.
+    let mut bytes = [one_marked_function(1), closed_at(0)].concat();
     assert!(taken(&bytes));
     bytes.pop();
-    let at_count = refusal(70, TOO_MANY_SITES);
+    let at_count = refusal(134, TOO_MANY_RECORDS);
     assert_eq!(refused(&bytes), at_count);
     // Two where there is one, one where there is none.
+    assert_eq!(
+        refused(&[one_marked_function(2), closed_at(0)].concat()),
+        at_count
+    );
     assert_eq!(refused(&[one_function(2), method(0, 1)].concat()), at_count);
     assert_eq!(refused(&one_function(1)), at_count);
     assert_eq!(refused(&one_function(u32::MAX)), at_count);
@@ -1089,19 +1612,28 @@ fn a_count_of_sites_past_the_end_is_refused() {
 #[test]
 fn sites_out_of_order_are_refused() {
     let bytes = [one_function(2), method(5, 1), method(4, 1)].concat();
-    assert_eq!(refused(&bytes), refusal(81, SITE_ORDER));
+    assert_eq!(refused(&bytes), refusal(145, RECORD_ORDER));
     assert!(taken(
         &[one_function(2), method(4, 1), method(5, 1)].concat()
     ));
 }
 
 #[test]
-fn a_site_listed_twice_is_refused() {
-    let bytes = [one_function(2), method(5, 1), call(5, 2, 0)].concat();
-    assert_eq!(refused(&bytes), refusal(81, SITE_ORDER));
-    // Pc 0 twice: the first site is held to none before it.
+fn a_record_listed_twice_is_refused() {
+    // A site of one kind twice at a pc, and pc 0 twice: the first
+    // record is held to none before it.
+    let bytes = [one_function(2), method(5, 1), method(5, 2)].concat();
+    assert_eq!(refused(&bytes), refusal(145, RECORD_ORDER));
     let bytes = [one_function(2), method(0, 1), method(0, 1)].concat();
-    assert_eq!(refused(&bytes), refusal(81, SITE_ORDER));
+    assert_eq!(refused(&bytes), refusal(145, RECORD_ORDER));
+    // A loop, a left and a closed point twice at a pc: each is refused
+    // where the second starts.
+    let bytes = [one_function(2), loop_at(5, 1), loop_at(5, 2)].concat();
+    assert_eq!(refused(&bytes), refusal(144, RECORD_ORDER));
+    let bytes = [one_marked_function(2), left_at(5, 1), left_at(5, 2)].concat();
+    assert_eq!(refused(&bytes), refusal(144, RECORD_ORDER));
+    let bytes = [one_marked_function(2), closed_at(5), closed_at(5)].concat();
+    assert_eq!(refused(&bytes), refusal(143, RECORD_ORDER));
     // The next function's sites start again from any pc.
     let bytes = [
         header(2),
@@ -1115,13 +1647,110 @@ fn a_site_listed_twice_is_refused() {
 }
 
 #[test]
+fn a_pcs_records_out_of_their_kinds_order_are_refused() {
+    // A pc's records lie by kind: one of a lower kind after one of a
+    // higher is refused where it starts, whichever two they are.
+    let records: [Vec<u8>; 7] = [
+        operands(5, 4, 4),
+        field(5, 1, &[]),
+        call(5, 3, 0),
+        method(5, 4),
+        loop_at(5, 3),
+        left_at(5, 2),
+        closed_at(5),
+    ];
+    for (low, first) in records.iter().enumerate() {
+        for second in &records[low + 1..] {
+            let at = 138 + second.len();
+            let bytes = [one_marked_function(2), second.clone(), first.clone()].concat();
+            assert_eq!(refused(&bytes), refusal(at, RECORD_ORDER), "{first:?}");
+        }
+    }
+    // In order, a site and then any of the other three are taken, and
+    // so are the three with no site.
+    for site in &records[..4] {
+        let all = [site.as_slice(), &records[4], &records[5], &records[6]].concat();
+        assert!(taken(&[one_marked_function(4), all].concat()));
+    }
+    assert!(taken(
+        &[
+            one_marked_function(3),
+            records[4].clone(),
+            records[5].clone(),
+            records[6].clone()
+        ]
+        .concat()
+    ));
+    // A record of a lower pc after one of a higher, of whatever kinds.
+    let bytes = [one_marked_function(2), closed_at(6), operands(5, 4, 4)].concat();
+    assert_eq!(refused(&bytes), refusal(143, RECORD_ORDER));
+}
+
+#[test]
+fn two_sites_at_one_pc_are_refused() {
+    // A pc is one instruction, so it has one site: a second, of a
+    // higher kind, is refused at its kind (the pc is another record's
+    // too, and is no fault). The first is 9, 7, 10 bytes long.
+    let sites: [Vec<u8>; 4] = [
+        operands(5, 4, 4),
+        field(5, 1, &[]),
+        call(5, 3, 0),
+        method(5, 4),
+    ];
+    for (low, first) in sites.iter().enumerate() {
+        for second in &sites[low + 1..] {
+            let at = 138 + first.len() + 4;
+            let bytes = [one_function(2), first.clone(), second.clone()].concat();
+            assert_eq!(refused(&bytes), refusal(at, TWO_SITES), "{first:?}");
+        }
+    }
+    // With a loop between them it is the loop's order that is wrong:
+    // a site never follows another kind at its pc.
+    let bytes = [
+        one_function(3),
+        operands(5, 4, 4),
+        loop_at(5, 1),
+        method(5, 4),
+    ]
+    .concat();
+    assert_eq!(refused(&bytes), refusal(153, RECORD_ORDER));
+    // At two pcs they are two sites.
+    assert!(taken(
+        &[one_function(2), operands(5, 4, 4), method(6, 4)].concat()
+    ));
+}
+
+#[test]
+fn a_loops_bucket_that_is_no_bucket_is_refused() {
+    // Byte 143 is the bucket: 0 to 31, and no 0xFF, which is a
+    // function's way to say that no sample was taken.
+    for bucket in 0..=u8::MAX {
+        let bytes = [one_function(1), loop_at(9, bucket)].concat();
+        if bucket <= 31 {
+            assert!(taken(&bytes), "{bucket}");
+        } else {
+            assert_eq!(refused(&bytes), refusal(143, BAD_LOOP), "{bucket}");
+        }
+    }
+}
+
+#[test]
+fn a_count_of_leaves_of_zero_is_refused() {
+    // Fewer leaves than a window are no record, so a count of 0 is a
+    // second way to say that.
+    let bytes = [one_marked_function(1), left_at(9, 0)].concat();
+    assert_eq!(refused(&bytes), refusal(143, LEFT_NOTHING));
+    assert!(taken(&[one_marked_function(1), left_at(9, 1)].concat()));
+}
+
+#[test]
 fn a_kind_that_is_no_kind_is_refused() {
-    // Kind 0 and every kind above 4, with enough bytes after it for
+    // Kind 0 and every kind above 7, with enough bytes after it for
     // any payload.
-    for kind in (0..=u8::MAX).filter(|kind| !(1..=4).contains(kind)) {
+    for kind in (0..=u8::MAX).filter(|kind| !(1..=7).contains(kind)) {
         let mut bytes = [one_function(1), site(9, kind)].concat();
         bytes.extend([0; 16]);
-        assert_eq!(refused(&bytes), refusal(78, BAD_KIND), "{kind}");
+        assert_eq!(refused(&bytes), refusal(142, BAD_KIND), "{kind}");
     }
 }
 
@@ -1130,9 +1759,9 @@ fn a_reserved_bit_of_an_operand_is_refused() {
     for bit in 11..16 {
         let bad = 1u16 << bit;
         let left = [one_function(1), operands(9, bad | 0x0004, 0x0004)].concat();
-        assert_eq!(refused(&left), refusal(79, RESERVED_BIT), "bit {bit}");
+        assert_eq!(refused(&left), refusal(143, RESERVED_BIT), "bit {bit}");
         let right = [one_function(1), operands(9, 0x0004, bad)].concat();
-        assert_eq!(refused(&right), refusal(81, RESERVED_BIT), "bit {bit}");
+        assert_eq!(refused(&right), refusal(145, RESERVED_BIT), "bit {bit}");
     }
     // The reserved bits are the lattice's own.
     assert_eq!(TagSet::RESERVED, 0xF800);
@@ -1142,20 +1771,20 @@ fn a_reserved_bit_of_an_operand_is_refused() {
 fn a_reserved_bit_of_a_receiver_is_refused() {
     for bit in 11..16 {
         let bytes = [one_function(1), method(9, 1u16 << bit)].concat();
-        assert_eq!(refused(&bytes), refusal(79, RESERVED_BIT), "bit {bit}");
+        assert_eq!(refused(&bytes), refusal(143, RESERVED_BIT), "bit {bit}");
     }
 }
 
 #[test]
 fn a_field_site_of_more_than_two_shapes_is_refused() {
     let bytes = [one_function(1), field(9, 0, &[&["a"], &["b"], &["c"]])].concat();
-    assert_eq!(refused(&bytes), refusal(79, THIRD_SHAPE));
+    assert_eq!(refused(&bytes), refusal(143, THIRD_SHAPE));
     // Any count above two, whatever follows.
     for count in 3..=u8::MAX {
         let mut bytes = [one_function(1), field(9, 1, &[])].concat();
-        bytes[79] = count;
+        bytes[143] = count;
         bytes.extend([0; 16]);
-        assert_eq!(refused(&bytes), refusal(79, THIRD_SHAPE), "{count}");
+        assert_eq!(refused(&bytes), refusal(143, THIRD_SHAPE), "{count}");
     }
 }
 
@@ -1163,15 +1792,15 @@ fn a_field_site_of_more_than_two_shapes_is_refused() {
 fn a_field_mark_that_is_neither_is_refused() {
     for more in 2..=u8::MAX {
         let bytes = [one_function(1), field(9, more, &[&["a"]])].concat();
-        assert_eq!(refused(&bytes), refusal(80, BAD_MARK), "{more}");
+        assert_eq!(refused(&bytes), refusal(144, BAD_MARK), "{more}");
     }
 }
 
 #[test]
 fn an_operands_site_that_saw_nothing_is_refused() {
-    // Byte 79 is where what the site holds starts: both sets empty.
+    // Byte 143 is where what the site holds starts: both sets empty.
     let bytes = [one_function(1), operands(9, 0, 0)].concat();
-    assert_eq!(refused(&bytes), refusal(79, SAW_NOTHING));
+    assert_eq!(refused(&bytes), refusal(143, SAW_NOTHING));
     // One set empty is a site that saw the other: a negation has no
     // right operand.
     assert!(taken(&[one_function(1), operands(9, 4, 0)].concat()));
@@ -1182,7 +1811,7 @@ fn an_operands_site_that_saw_nothing_is_refused() {
 fn a_call_site_that_saw_nothing_is_refused() {
     // No callee and no mark.
     let bytes = [one_function(1), call(9, u32::MAX, 0)].concat();
-    assert_eq!(refused(&bytes), refusal(79, SAW_NOTHING));
+    assert_eq!(refused(&bytes), refusal(143, SAW_NOTHING));
     // No callee and the mark: it saw callees it does not keep. And
     // function 0 is a callee.
     assert!(taken(&[one_function(1), call(9, u32::MAX, 1)].concat()));
@@ -1192,14 +1821,14 @@ fn a_call_site_that_saw_nothing_is_refused() {
 #[test]
 fn a_method_site_that_saw_nothing_is_refused() {
     let bytes = [one_function(1), method(9, 0)].concat();
-    assert_eq!(refused(&bytes), refusal(79, SAW_NOTHING));
+    assert_eq!(refused(&bytes), refusal(143, SAW_NOTHING));
     assert!(taken(&[one_function(1), method(9, 1)].concat()));
 }
 
 #[test]
 fn a_field_site_that_saw_nothing_is_refused() {
     let bytes = [one_function(1), field(9, 0, &[])].concat();
-    assert_eq!(refused(&bytes), refusal(79, SAW_NOTHING));
+    assert_eq!(refused(&bytes), refusal(143, SAW_NOTHING));
     // With the mark it saw something it does not keep, and with a
     // shape, even the shape of no key, it saw that.
     assert!(taken(&[one_function(1), field(9, 1, &[])].concat()));
@@ -1213,12 +1842,12 @@ fn a_count_of_keys_past_the_end_is_refused() {
     let mut bytes = [one_function(1), field(9, 1, &[&["k"]])].concat();
     assert!(taken(&bytes));
     bytes.truncate(bytes.len() - 2);
-    let at_count = refusal(81, TOO_MANY_KEYS);
+    let at_count = refusal(145, TOO_MANY_KEYS);
     assert_eq!(refused(&bytes), at_count);
     // Two where there is one, and 65,535.
     for count in [2u16, u16::MAX] {
         let mut bytes = [one_function(1), field(9, 1, &[&["k"]])].concat();
-        bytes[81..83].copy_from_slice(&count.to_le_bytes());
+        bytes[145..147].copy_from_slice(&count.to_le_bytes());
         assert_eq!(refused(&bytes), at_count, "{count}");
     }
 }
@@ -1226,29 +1855,29 @@ fn a_count_of_keys_past_the_end_is_refused() {
 #[test]
 fn an_empty_key_is_refused() {
     let bytes = [one_function(1), field(9, 0, &[&["a", "", "b"]])].concat();
-    // 79 the count of shapes, 81 the count of keys, 83 "a", 86 the
+    // 143 the count of shapes, 145 the count of keys, 147 "a", 150 the
     // empty key's length.
-    assert_eq!(refused(&bytes), refusal(86, KEY_EMPTY));
+    assert_eq!(refused(&bytes), refusal(150, KEY_EMPTY));
 }
 
 #[test]
 fn a_key_longer_than_4096_bytes_is_refused() {
     let long = "k".repeat(MAX_KEY + 1);
     let bytes = [one_function(1), field(9, 0, &[&["a", &long]])].concat();
-    assert_eq!(refused(&bytes), refusal(86, KEY_LONG));
+    assert_eq!(refused(&bytes), refusal(150, KEY_LONG));
     // It is refused for its length, with or without its bytes.
     let mut cut = bytes.clone();
-    cut.truncate(88);
-    assert_eq!(refused(&cut), refusal(86, KEY_LONG));
+    cut.truncate(152);
+    assert_eq!(refused(&cut), refusal(150, KEY_LONG));
 }
 
 #[test]
 fn a_key_that_is_not_utf8_is_refused() {
-    // 83 the key's length, 85 its first byte: the refusal names the
+    // 147 the key's length, 149 its first byte: the refusal names the
     // first byte that is not UTF-8.
     let good = [one_function(1), field(9, 0, &[&["abcd"]])].concat();
     assert!(taken(&good));
-    for (at, byte) in [(85, 0xFF), (87, 0x80), (88, 0xC3)] {
+    for (at, byte) in [(149, 0xFF), (151, 0x80), (152, 0xC3)] {
         let mut bytes = good.clone();
         bytes[at] = byte;
         assert_eq!(refused(&bytes), refusal(at, KEY_NOT_UTF8));
@@ -1256,8 +1885,8 @@ fn a_key_that_is_not_utf8_is_refused() {
     // A surrogate and an overlong form are not UTF-8 either.
     for bad in [[0xED, 0xA0, 0x80, b'k'], [0xC0, 0x80, b'k', b'k']] {
         let mut bytes = good.clone();
-        bytes[85..89].copy_from_slice(&bad);
-        assert_eq!(refused(&bytes), refusal(85, KEY_NOT_UTF8));
+        bytes[149..153].copy_from_slice(&bad);
+        assert_eq!(refused(&bytes), refusal(149, KEY_NOT_UTF8));
     }
 }
 
@@ -1265,14 +1894,14 @@ fn a_key_that_is_not_utf8_is_refused() {
 fn a_key_that_runs_past_the_end_is_refused() {
     let mut bytes = [one_function(1), field(9, 0, &[&["abcd"]])].concat();
     bytes.pop();
-    assert_eq!(refused(&bytes), refusal(85, ENDS_IN_KEY));
+    assert_eq!(refused(&bytes), refusal(149, ENDS_IN_KEY));
 }
 
 #[test]
 fn a_key_twice_in_a_shape_is_refused() {
     let bytes = [one_function(1), field(9, 0, &[&["a", "b", "a"]])].concat();
-    // 83 "a", 86 "b", 89 the second "a".
-    assert_eq!(refused(&bytes), refusal(89, KEY_TWICE));
+    // 147 "a", 150 "b", 153 the second "a".
+    assert_eq!(refused(&bytes), refusal(153, KEY_TWICE));
     // The same key in two shapes is two shapes.
     assert!(taken(
         &[one_function(1), field(9, 0, &[&["a"], &["a", "b"]])].concat()
@@ -1282,17 +1911,17 @@ fn a_key_twice_in_a_shape_is_refused() {
 #[test]
 fn a_shape_listed_twice_is_refused() {
     let bytes = [one_function(1), field(9, 0, &[&["a", "b"], &["a", "b"]])].concat();
-    // 81 the first shape, eight bytes; 89 the second.
-    assert_eq!(refused(&bytes), refusal(89, SHAPE_TWICE));
+    // 145 the first shape, eight bytes; 153 the second.
+    assert_eq!(refused(&bytes), refusal(153, SHAPE_TWICE));
     // The shape of no key, twice.
     let bytes = [one_function(1), field(9, 0, &[&[], &[]])].concat();
-    assert_eq!(refused(&bytes), refusal(83, SHAPE_TWICE));
+    assert_eq!(refused(&bytes), refusal(147, SHAPE_TWICE));
 }
 
 #[test]
 fn shapes_out_of_order_are_refused() {
     let bytes = [one_function(1), field(9, 0, &[&["b", "a"], &["a", "b"]])].concat();
-    assert_eq!(refused(&bytes), refusal(89, SHAPE_ORDER));
+    assert_eq!(refused(&bytes), refusal(153, SHAPE_ORDER));
     // The same keys in another order are another shape, and in order
     // both are taken.
     assert!(taken(
@@ -1304,7 +1933,7 @@ fn shapes_out_of_order_are_refused() {
 fn a_call_mark_that_is_neither_is_refused() {
     for more in 2..=u8::MAX {
         let bytes = [one_function(1), call(9, 3, more)].concat();
-        assert_eq!(refused(&bytes), refusal(83, BAD_MARK), "{more}");
+        assert_eq!(refused(&bytes), refusal(147, BAD_MARK), "{more}");
     }
 }
 
@@ -1346,56 +1975,72 @@ fn a_profile_cut_short_says_which_record_it_ends_in() {
         (55, 48),
         (59, 56),
         (63, 60),
+        (64, 64),
+        (95, 64),
+        (96, 96),
+        (127, 96),
     ] {
         assert_eq!(refused(&whole[..len]), refusal(at, ENDS_IN_HEADER), "{len}");
     }
     // In a function record and in a site record, with a count of one
     // and bytes enough for the least record.
     let lone = [one_function(1), operands(9, 4, 4)].concat();
-    assert_eq!(refused(&lone[..lone.len() - 1]), refusal(81, ENDS_IN_SITE));
+    assert_eq!(
+        refused(&lone[..lone.len() - 1]),
+        refusal(145, ENDS_IN_RECORD)
+    );
     // A site cut at each of its fields, behind a first site long enough
-    // to carry the count of two: the field that is cut starts at 105
-    // (the pc), 109 (the kind), 110 (what the site holds) or past it.
+    // to carry the count of two: the field that is cut starts at 169
+    // (the pc), 173 (the kind), 174 (what the site holds) or past it.
     let first = [one_function(2), field(9, 0, &[&["a-key-of-some-length"]])].concat();
-    assert_eq!(first.len(), 105);
-    let cuts: [(Vec<u8>, usize, usize); 13] = [
+    assert_eq!(first.len(), 169);
+    let cuts: [(Vec<u8>, usize, usize); 15] = [
         // The pc, and the kind.
-        (method(10, 1), 0, 105),
-        (method(10, 1), 3, 105),
-        (method(10, 1), 4, 109),
+        (method(10, 1), 0, 169),
+        (method(10, 1), 3, 169),
+        (method(10, 1), 4, 173),
         // Operands: the left set, the right.
-        (operands(10, 4, 4), 6, 110),
-        (operands(10, 4, 4), 8, 112),
+        (operands(10, 4, 4), 6, 174),
+        (operands(10, 4, 4), 8, 176),
         // A field: its count of shapes, its mark, a shape's count of
-        // keys, and the length of a key behind another (114 the first
-        // key, 117 the second).
-        (field(10, 0, &[&["k"]]), 5, 110),
-        (field(10, 0, &[&["k"]]), 6, 111),
-        (field(10, 0, &[&["k"]]), 8, 112),
-        (field(10, 0, &[&["k", "m"]]), 13, 117),
+        // keys, and the length of a key behind another (178 the first
+        // key, 181 the second).
+        (field(10, 0, &[&["k"]]), 5, 174),
+        (field(10, 0, &[&["k"]]), 6, 175),
+        (field(10, 0, &[&["k"]]), 8, 176),
+        (field(10, 0, &[&["k", "m"]]), 13, 181),
         // A call: its callee, its mark.
-        (call(10, 3, 1), 5, 110),
-        (call(10, 3, 1), 8, 110),
-        (call(10, 3, 1), 9, 114),
+        (call(10, 3, 1), 5, 174),
+        (call(10, 3, 1), 8, 174),
+        (call(10, 3, 1), 9, 178),
         // A method call: its receiver.
-        (method(10, 1), 6, 110),
+        (method(10, 1), 6, 174),
+        // A loop: its bucket. A left: its count.
+        (loop_at(10, 3), 5, 174),
+        (left_at(10, 3), 5, 174),
     ];
     for (second, keep, at) in cuts {
+        // A left is a mark, and stands under a maker.
+        let mut first = first.clone();
+        if second[4] == 6 {
+            first[96..128].copy_from_slice(&maker());
+        }
         assert!(taken(&[first.clone(), second.clone()].concat()));
         let cut = [first.clone(), second[..keep].to_vec()].concat();
         assert_eq!(
             refused(&cut),
-            refusal(at, ENDS_IN_SITE),
+            refusal(at, ENDS_IN_RECORD),
             "{keep} of {second:?}"
         );
     }
     // The length of a shape's last key, cut, is the count of keys
     // running past the end: a key is its length at the least.
+    // (A closed point has nothing after its kind to be cut in.)
     let cut = [first.clone(), field(10, 0, &[&["k"]])[..10].to_vec()].concat();
-    assert_eq!(refused(&cut), refusal(112, TOO_MANY_KEYS));
+    assert_eq!(refused(&cut), refusal(176, TOO_MANY_KEYS));
     // A key cut inside its own bytes says so, where they start.
     let cut = [first.clone(), field(10, 0, &[&["key"]])].concat();
-    assert_eq!(refused(&cut[..cut.len() - 1]), refusal(116, ENDS_IN_KEY));
+    assert_eq!(refused(&cut[..cut.len() - 1]), refusal(180, ENDS_IN_KEY));
     // A function record whose own ten bytes are cut, behind sites
     // long enough to carry the count of functions.
     let behind = [
@@ -1525,7 +2170,7 @@ fn numbers_at_their_edges_never_panic_the_reader() {
     // product or a sum would overflow at: nothing is allocated for a
     // count the bytes left cannot hold.
     let edges32 = [0u32, 1, 0x7FFF_FFFF, 0x8000_0000, u32::MAX - 1, u32::MAX];
-    for at in [60, 70, 127] {
+    for at in [60, 134, 219] {
         for value in edges32 {
             let mut bytes = small_bytes();
             bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
@@ -1533,7 +2178,7 @@ fn numbers_at_their_edges_never_panic_the_reader() {
         }
     }
     let edges16 = [0u16, 1, 0x7FFF, 0x8000, u16::MAX - 1, u16::MAX];
-    for at in [90, 92, 95, 97, 100] {
+    for at in [160, 162, 165, 167, 170] {
         for value in edges16 {
             let mut bytes = small_bytes();
             bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
@@ -1547,12 +2192,12 @@ fn numbers_at_their_edges_never_panic_the_reader() {
     assert_eq!(refused(&bytes).why, TOO_MANY_FUNCTIONS);
     let mut bytes = one_function(u32::MAX);
     bytes.extend(vec![0xFF; 1 << 16]);
-    assert_eq!(refused(&bytes).why, TOO_MANY_SITES);
+    assert_eq!(refused(&bytes).why, TOO_MANY_RECORDS);
 }
 
 // ----- what the writer has no bytes for -------------------------------------
 
-/// Profiles these types hold and format 1 does not, each with what
+/// Profiles these types hold and format 2 does not, each with what
 /// [`Profile::check`] says of it.
 fn unwritable() -> Vec<(Profile, Refused)> {
     let one = |site: Site| profile(vec![reached(7, vec![site])]);
@@ -1560,28 +2205,107 @@ fn unwritable() -> Vec<(Profile, Refused)> {
     let bucket = |k: u8| Function {
         index: 7,
         bucket: Bucket::Samples(k),
-        started: false,
-        sites: Vec::new(),
+        ..blank()
+    };
+    let seven = |function: Function| Function {
+        index: 7,
+        ..function
+    };
+    let int = Site {
+        pc: 9,
+        seen: Seen::Method {
+            receiver: TagSet::INT,
+        },
     };
     vec![
+        // The header: a maker over no mark (over none at all, and over
+        // what is of the bytecode).
+        (marked(Vec::new()), refusal(96, MAKER_OF_NOTHING)),
+        (
+            marked(vec![seven(Function {
+                settled: true,
+                sites: vec![int.clone()],
+                loops: vec![Loop { pc: 9, bucket: 3 }],
+                ..blank()
+            })]),
+            refusal(96, MAKER_OF_NOTHING),
+        ),
+        // A fourth lost build.
+        (
+            marked(vec![seven(Function { lost: 4, ..blank() })]),
+            refusal(133, BAD_STATE),
+        ),
+        (
+            marked(vec![seven(Function {
+                lost: u8::MAX,
+                ..blank()
+            })]),
+            refusal(133, BAD_STATE),
+        ),
+        // Two sites of one pc, of two kinds: the second's kind.
+        (
+            profile(vec![reached(
+                7,
+                vec![call_site(9, Some(1), false), int.clone()],
+            )]),
+            refusal(152, TWO_SITES),
+        ),
+        // Two loops, two lefts and two closed points of one pc.
+        (
+            profile(vec![seven(Function {
+                loops: vec![Loop { pc: 9, bucket: 3 }, Loop { pc: 9, bucket: 4 }],
+                ..blank()
+            })]),
+            refusal(144, RECORD_ORDER),
+        ),
+        (
+            marked(vec![seven(Function {
+                left: vec![Left { pc: 9, count: 3 }, Left { pc: 9, count: 3 }],
+                ..blank()
+            })]),
+            refusal(144, RECORD_ORDER),
+        ),
+        (
+            marked(vec![seven(Function {
+                closed: vec![9, 9],
+                ..blank()
+            })]),
+            refusal(143, RECORD_ORDER),
+        ),
+        // A loop's bucket past the last, and leaves that are none.
+        (
+            profile(vec![seven(Function {
+                loops: vec![Loop { pc: 9, bucket: 32 }],
+                ..blank()
+            })]),
+            refusal(143, BAD_LOOP),
+        ),
+        (
+            marked(vec![seven(Function {
+                left: vec![Left { pc: 9, count: 0 }],
+                closed: vec![9],
+                ..blank()
+            })]),
+            refusal(143, LEFT_NOTHING),
+        ),
         (
             profile(vec![reached(7, Vec::new()), reached(7, Vec::new())]),
-            refusal(74, FUNCTION_ORDER),
+            refusal(138, FUNCTION_ORDER),
         ),
         (
             profile(vec![reached(
                 7,
                 vec![call_site(5, Some(1), false), call_site(5, Some(1), false)],
             )]),
-            refusal(84, SITE_ORDER),
+            refusal(148, RECORD_ORDER),
         ),
-        (profile(vec![bucket(32)]), refusal(68, BAD_BUCKET)),
-        (profile(vec![bucket(0xFF)]), refusal(68, BAD_BUCKET)),
+        (profile(vec![bucket(32)]), refusal(132, BAD_BUCKET)),
+        (profile(vec![bucket(0xFF)]), refusal(132, BAD_BUCKET)),
         (
             one(field_site(9, &[&["a"], &["b"], &["c"]], true)),
-            refusal(79, THIRD_SHAPE),
+            refusal(143, THIRD_SHAPE),
         ),
-        (one(field_site(9, &[], false)), refusal(79, SAW_NOTHING)),
+        (one(field_site(9, &[], false)), refusal(143, SAW_NOTHING)),
         (
             one(Site {
                 pc: 9,
@@ -1590,9 +2314,9 @@ fn unwritable() -> Vec<(Profile, Refused)> {
                     right: TagSet::NONE,
                 },
             }),
-            refusal(79, SAW_NOTHING),
+            refusal(143, SAW_NOTHING),
         ),
-        (one(call_site(9, None, false)), refusal(79, SAW_NOTHING)),
+        (one(call_site(9, None, false)), refusal(143, SAW_NOTHING)),
         (
             one(Site {
                 pc: 9,
@@ -1600,27 +2324,27 @@ fn unwritable() -> Vec<(Profile, Refused)> {
                     receiver: TagSet::NONE,
                 },
             }),
-            refusal(79, SAW_NOTHING),
+            refusal(143, SAW_NOTHING),
         ),
         (
             one(field_site(9, &[&["a", "b"], &["a", "b"]], false)),
-            refusal(89, SHAPE_TWICE),
+            refusal(153, SHAPE_TWICE),
         ),
         (
             one(field_site(9, &[&["a", ""]], false)),
-            refusal(86, KEY_EMPTY),
+            refusal(150, KEY_EMPTY),
         ),
         (
             one(field_site(9, &[&["a", &long]], false)),
-            refusal(86, KEY_LONG),
+            refusal(150, KEY_LONG),
         ),
         (
             one(field_site(9, &[&["a", "b", "a"]], false)),
-            refusal(89, KEY_TWICE),
+            refusal(153, KEY_TWICE),
         ),
         (
             one(call_site(9, Some(u32::MAX), false)),
-            refusal(79, CALLEE_IS_NONE),
+            refusal(143, CALLEE_IS_NONE),
         ),
     ]
 }
@@ -1631,11 +2355,12 @@ fn each_thing_the_format_has_no_bytes_for_is_refused_by_the_writer() {
     for (profile, why) in &cases {
         assert_eq!(profile.to_bytes(), Err(*why), "{profile:?}");
     }
-    // Fourteen cases and ten reasons: a bucket of 32 and one of 0xFF
-    // are both no bucket, and a site of each of the four kinds that
-    // saw nothing is refused for that.
+    // Twenty-four cases and fifteen reasons: a bucket of 32 and one of
+    // 0xFF are both no bucket, a site of each of the four kinds that
+    // saw nothing is refused for that, a record of any kind twice at a
+    // pc is out of order, and so on.
     let reasons: BTreeSet<&str> = cases.iter().map(|(_, why)| why.why).collect();
-    assert_eq!((cases.len(), reasons.len()), (14, 10));
+    assert_eq!((cases.len(), reasons.len()), (24, 15));
     // A shape of more keys than its count holds.
     let many: Vec<String> = (0..=u16::MAX as u32).map(|i| format!("k{i}")).collect();
     let over = profile(vec![reached(
@@ -1648,7 +2373,7 @@ fn each_thing_the_format_has_no_bytes_for_is_refused_by_the_writer() {
             },
         }],
     )]);
-    assert_eq!(over.to_bytes(), Err(refusal(81, COUNT_TOO_LARGE)));
+    assert_eq!(over.to_bytes(), Err(refusal(145, COUNT_TOO_LARGE)));
     // What can be written passes, and is what the reader takes.
     assert_eq!(small().check(), Ok(()));
     assert_eq!(profile(Vec::new()).check(), Ok(()));
@@ -1659,14 +2384,40 @@ fn the_writer_and_the_reader_refuse_the_same_things_at_the_same_bytes() {
     // Where the reader can meet what the writer refuses, its bytes
     // written by hand are refused for the same thing at the same byte.
     let long = "k".repeat(MAX_KEY + 1);
-    let by_hand: [(Vec<u8>, &str); 12] = [
+    let by_hand: [(Vec<u8>, &str); 20] = [
+        (header_by(0, maker()), MAKER_OF_NOTHING),
+        (
+            [header_by(1, maker()), function(7, 0xFF, 4 << 1, 0)].concat(),
+            BAD_STATE,
+        ),
+        (
+            [one_function(2), call(9, 1, 0), method(9, 4)].concat(),
+            TWO_SITES,
+        ),
+        (
+            [one_function(2), loop_at(9, 3), loop_at(9, 4)].concat(),
+            RECORD_ORDER,
+        ),
+        (
+            [one_marked_function(2), left_at(9, 3), left_at(9, 3)].concat(),
+            RECORD_ORDER,
+        ),
+        (
+            [one_marked_function(2), closed_at(9), closed_at(9)].concat(),
+            RECORD_ORDER,
+        ),
+        ([one_function(1), loop_at(9, 32)].concat(), BAD_LOOP),
+        (
+            [one_marked_function(2), left_at(9, 0), closed_at(9)].concat(),
+            LEFT_NOTHING,
+        ),
         (
             [header(2), function(7, 0xFF, 0, 0), function(7, 0xFF, 0, 0)].concat(),
             FUNCTION_ORDER,
         ),
         (
             [one_function(2), call(5, 1, 0), call(5, 1, 0)].concat(),
-            SITE_ORDER,
+            RECORD_ORDER,
         ),
         ([header(1), function(7, 32, 0, 0)].concat(), BAD_BUCKET),
         (
@@ -1724,8 +2475,8 @@ fn the_writer_refuses_what_it_has_no_bytes_for_and_writes_nothing() {
         .push(call_site(0x0102_0306, None, true));
     assert_eq!(
         whole.to_bytes(),
-        Err(refusal(114, SITE_ORDER)),
-        "the second site of that pc would start at byte 114"
+        Err(refusal(184, RECORD_ORDER)),
+        "the second site of that pc would start at byte 184"
     );
     whole.functions[0].sites.pop();
     assert_eq!(whole.to_bytes().as_deref(), Ok(small_bytes().as_slice()));
@@ -1790,13 +2541,13 @@ fn field_seen(shapes: &[&[&str]], more: bool) -> Seen {
 }
 
 #[test]
-fn a_merge_takes_the_higher_bucket_and_either_start() {
-    let function = |bucket: Bucket, started: bool| {
+fn a_merge_takes_the_higher_bucket_and_either_settling() {
+    let function = |bucket: Bucket, settled: bool| {
         profile(vec![Function {
             index: 7,
             bucket,
-            started,
-            sites: Vec::new(),
+            settled,
+            ..blank()
         }])
     };
     let buckets = [
@@ -1817,6 +2568,255 @@ fn a_merge_takes_the_higher_bucket_and_either_start() {
 }
 
 #[test]
+fn a_merge_takes_the_most_builds_lost() {
+    let function = |lost: u8| {
+        marked(vec![Function {
+            index: 7,
+            lost,
+            // A closed point, so that a function with no lost build
+            // holds a mark too and may name the maker.
+            closed: vec![1],
+            ..blank()
+        }])
+    };
+    for low in 0..=LOST_MOST {
+        for high in low..=LOST_MOST {
+            assert_eq!(merged(&function(low), &function(high)), function(high));
+            assert_eq!(merged(&function(high), &function(low)), function(high));
+        }
+    }
+}
+
+#[test]
+fn a_merge_takes_the_higher_bucket_of_a_loop_and_count_of_leaves_and_every_closed_point() {
+    let of = |loops: &[(u32, u8)], left: &[(u32, u8)], closed: &[u32]| {
+        marked(vec![Function {
+            index: 7,
+            loops: loops
+                .iter()
+                .map(|(pc, bucket)| Loop {
+                    pc: *pc,
+                    bucket: *bucket,
+                })
+                .collect(),
+            left: left
+                .iter()
+                .map(|(pc, count)| Left {
+                    pc: *pc,
+                    count: *count,
+                })
+                .collect(),
+            // Pc 99 is closed in every one, so each holds a mark.
+            closed: closed.iter().copied().chain([99]).collect(),
+            ..blank()
+        }])
+    };
+    let a = of(&[(1, 4), (2, 9), (5, 0)], &[(1, 200), (3, 1)], &[4, 8]);
+    let b = of(&[(1, 6), (2, 3), (7, 31)], &[(1, 100), (4, 255)], &[8, 2]);
+    let want = of(
+        &[(1, 6), (2, 9), (5, 0), (7, 31)],
+        &[(1, 200), (3, 1), (4, 255)],
+        &[2, 4, 8],
+    );
+    assert_eq!(merged(&a, &b), want);
+    assert_eq!(merged(&b, &a), want);
+    // Merged in again, either changes nothing.
+    assert_eq!(merged(&want, &a), want);
+    assert_eq!(merged(&want, &b), want);
+    // Each joins alone: a loop's bucket and a count of leaves at one pc
+    // do not meet, whatever their bytes.
+    let loops = of(&[(1, 31)], &[(1, 1)], &[]);
+    let leaves = of(&[(1, 0)], &[(1, 255)], &[]);
+    assert_eq!(merged(&loops, &leaves), of(&[(1, 31)], &[(1, 255)], &[]));
+}
+
+#[test]
+fn a_merge_keeps_the_judging_both_name_and_no_other() {
+    let at = |judged: [u8; 32]| Profile { judged, ..small() };
+    let (a, b) = (judged(), [0x11; 32]);
+    for (one, other, want) in [
+        (NOT_JUDGED, NOT_JUDGED, NOT_JUDGED),
+        (a, a, a),
+        // Judged otherwise, and judged on one side alone: as one, a
+        // profile nobody has judged.
+        (a, b, NOT_JUDGED),
+        (a, NOT_JUDGED, NOT_JUDGED),
+    ] {
+        assert_eq!(merged(&at(one), &at(other)), at(want));
+        assert_eq!(merged(&at(other), &at(one)), at(want));
+    }
+    // Whichever way three are merged: two that agree and one that does
+    // not are not judged.
+    for [x, y, z] in [[a, a, b], [a, b, a], [b, a, a], [a, a, NOT_JUDGED]] {
+        let left = merged(&merged(&at(x), &at(y)), &at(z));
+        let right = merged(&at(x), &merged(&at(y), &at(z)));
+        assert_eq!(left, right);
+        assert_eq!(left.judged, NOT_JUDGED);
+    }
+    assert_eq!(merged(&merged(&at(a), &at(a)), &at(a)).judged, a);
+}
+
+#[test]
+fn a_merge_keeps_one_maker_and_refuses_marks_of_two() {
+    let other_maker: [u8; 32] = [0x11; 32];
+    let closed = |maker: [u8; 32]| Profile {
+        maker,
+        ..profile(vec![Function {
+            index: 7,
+            closed: vec![4],
+            ..blank()
+        }])
+    };
+    let no_mark = profile(vec![reached(3, vec![call_site(1, Some(1), false)])]);
+    assert!(!no_mark.marked() && closed(maker()).marked());
+    // A side with no mark names no maker and takes the other's.
+    for named in [maker(), other_maker, NO_MAKER] {
+        let both = merged(&closed(named), &no_mark);
+        assert_eq!(both.maker, named);
+        assert_eq!(merged(&no_mark, &closed(named)), both);
+        assert_eq!(both.check(), Ok(()));
+    }
+    // The same maker on both sides.
+    assert_eq!(merged(&closed(maker()), &closed(maker())).maker, maker());
+    // Marks of two makers are not joined, either way round, and
+    // nothing is changed; a maker and no name are two makers.
+    for (a, b) in [(maker(), other_maker), (maker(), NO_MAKER)] {
+        for (mine, theirs) in [(closed(a), closed(b)), (closed(b), closed(a))] {
+            let mut into = mine.clone();
+            assert_eq!(into.merge(&theirs), Err(Mismatch::Maker));
+            assert_eq!(into, mine);
+        }
+    }
+    // Once the marks of one are dropped, the two merge under the other.
+    let mut dropped = closed(other_maker);
+    assert!(dropped.drop_marks());
+    assert_eq!(merged(&dropped, &closed(maker())), closed(maker()));
+    assert_eq!(merged(&closed(maker()), &dropped), closed(maker()));
+    // Two profiles the writer refuses, each a maker over no mark:
+    // neither's maker is of anything, and none is left.
+    let unmarked = |maker: [u8; 32]| Profile {
+        maker,
+        ..no_mark.clone()
+    };
+    assert_eq!(
+        merged(&unmarked(maker()), &unmarked(other_maker)).maker,
+        NO_MAKER
+    );
+}
+
+#[test]
+fn dropping_the_marks_leaves_what_is_of_the_bytecode() {
+    let mut dropped = small();
+    assert!(dropped.marked());
+    assert!(dropped.drop_marks());
+    assert!(!dropped.marked());
+    assert_eq!(dropped.maker, NO_MAKER);
+    assert_eq!(dropped.check(), Ok(()));
+    // The first function is what it was but for its marks.
+    let was = small();
+    let (now, before) = (&dropped.functions[0], &was.functions[0]);
+    assert_eq!((now.lost, &now.left, &now.closed), (0, &vec![], &vec![]));
+    assert_eq!(
+        (now.index, now.bucket, now.settled, &now.sites, &now.loops),
+        (
+            before.index,
+            before.bucket,
+            before.settled,
+            &before.sites,
+            &before.loops
+        )
+    );
+    assert_eq!(dropped.functions[1], was.functions[1]);
+    assert_eq!((dropped.judged, dropped.module), (was.judged, was.module));
+    // A second time there is nothing to drop.
+    let once = dropped.clone();
+    assert!(!dropped.drop_marks());
+    assert_eq!(dropped, once);
+    // Each kind of mark alone is one, and goes; a maker over none goes
+    // too, which is how a profile the writer refuses is mended.
+    for mark in [
+        Function { lost: 1, ..blank() },
+        Function {
+            left: vec![Left { pc: 1, count: 1 }],
+            ..blank()
+        },
+        Function {
+            closed: vec![1],
+            ..blank()
+        },
+    ] {
+        assert!(mark.marked());
+        let mut one = marked(vec![mark]);
+        assert!(one.drop_marks());
+        assert_eq!(one, profile(vec![blank()]));
+    }
+    assert!(!blank().marked());
+    let mut named = marked(Vec::new());
+    assert_eq!(named.check().unwrap_err().why, MAKER_OF_NOTHING);
+    assert!(named.drop_marks());
+    assert_eq!(named.check(), Ok(()));
+}
+
+#[test]
+fn what_a_compiler_is_handed_has_no_judging_and_no_maker() {
+    let kept = small();
+    let handed = kept.for_compiler();
+    assert_eq!((handed.judged, handed.maker), (NOT_JUDGED, NO_MAKER));
+    // Everything else is as it was, the marks among it, and it is
+    // written: marks under no name are taken.
+    assert_eq!(
+        Profile {
+            judged: kept.judged,
+            maker: kept.maker,
+            ..handed.clone()
+        },
+        kept
+    );
+    assert!(handed.marked());
+    let bytes = round_trip(&handed);
+    assert_eq!(bytes[64..128], [0; 64]);
+    assert_eq!(bytes[..64], small_bytes()[..64]);
+    assert_eq!(bytes[128..], small_bytes()[128..]);
+    // It is the same for two profiles that differ in those two alone,
+    // and another for one that differs in anything else.
+    let later = Profile {
+        judged: [0x22; 32],
+        maker: [0x11; 32],
+        ..kept.clone()
+    };
+    assert_eq!(later.for_compiler().to_bytes().unwrap(), bytes);
+    let mut closed = kept.clone();
+    closed.functions[0].closed.push(1);
+    assert_ne!(closed.for_compiler().to_bytes().unwrap(), bytes);
+    let mut settled = kept.clone();
+    settled.functions[1].settled = true;
+    assert_ne!(settled.for_compiler().to_bytes().unwrap(), bytes);
+    // Handed twice, it is the same; and a profile with nothing of the
+    // two is itself.
+    assert_eq!(handed.for_compiler(), handed);
+    let export = Profile::new(module(), 0, 0, 0);
+    assert_eq!(export.for_compiler(), export);
+}
+
+#[test]
+fn a_profile_and_a_function_say_how_long_their_bytes_are() {
+    assert_eq!(Profile::new(module(), 1, 2, 3).encoded_len(), HEADER_LEN);
+    assert_eq!(blank().encoded_len(), FUNCTION_LEAST);
+    let whole = small();
+    assert_eq!(whole.functions[0].encoded_len(), 213 - 128);
+    assert_eq!(whole.functions[1].encoded_len(), 233 - 213);
+    let mut rng = Rng(0x5DEE_CE66_D1CE_4E5B);
+    for _ in 0..300 {
+        let made = rng.profile(false);
+        let bytes = made.to_bytes().unwrap();
+        assert_eq!(made.encoded_len(), bytes.len());
+        let functions: usize = made.functions.iter().map(Function::encoded_len).sum();
+        assert_eq!(HEADER_LEN + functions, bytes.len());
+    }
+    assert_eq!(edge().encoded_len(), edge().to_bytes().unwrap().len());
+}
+
+#[test]
 fn a_merge_joins_two_functions_of_one_index_in_this_profile() {
     // The writer refuses such a profile. A merge joins the two as it
     // joins two profiles' records, and their sites with them.
@@ -1825,19 +2825,24 @@ fn a_merge_joins_two_functions_of_one_index_in_this_profile() {
         Function {
             index: 7,
             bucket: Bucket::Samples(3),
-            started: true,
+            settled: true,
             sites: vec![call_site(5, Some(1), false), call_site(6, None, true)],
+            loops: vec![Loop { pc: 5, bucket: 2 }, Loop { pc: 5, bucket: 6 }],
+            ..blank()
         },
         reached(3, Vec::new()),
     ]);
-    assert_eq!(twice.check(), Err(refusal(94, FUNCTION_ORDER)));
+    assert_eq!(twice.check(), Err(refusal(158, FUNCTION_ORDER)));
     let want = profile(vec![
         reached(3, Vec::new()),
         Function {
             index: 7,
             bucket: Bucket::Samples(3),
-            started: true,
+            settled: true,
             sites: vec![call_site(5, Some(1), true), call_site(6, None, true)],
+            // Two loops of one pc in one record are joined as well.
+            loops: vec![Loop { pc: 5, bucket: 6 }],
+            ..blank()
         },
     ]);
     let empty = profile(Vec::new());
@@ -1868,7 +2873,7 @@ fn a_merge_does_not_make_writable_what_the_writer_refuses() {
     )]);
     let both = merged(&good, &two_sites);
     assert_eq!(both.functions[0], two_sites.functions[0]);
-    assert_eq!(both.check().unwrap_err().why, SITE_ORDER);
+    assert_eq!(both.check().unwrap_err().why, RECORD_ORDER);
 }
 
 #[test]
@@ -2055,14 +3060,21 @@ fn two_kinds_at_one_pc_are_not_one_modules_and_the_lower_kind_stays() {
 fn a_mismatch_is_refused_and_changes_nothing() {
     let mine = small();
     type Change = fn(&mut Profile);
-    let others: [(Mismatch, Change); 4] = [
+    let others: [(Mismatch, Change); 5] = [
         (Mismatch::Module, |p| p.module[31] ^= 1),
         (Mismatch::Quantum, |p| p.quantum += 1),
         (Mismatch::Window, |p| p.window += 1),
         (Mismatch::Warm, |p| p.warm += 1),
+        (Mismatch::Maker, |p| p.maker[0] ^= 1),
     ];
     for (why, change) in others {
-        let mut other = profile(vec![reached(0, vec![call_site(0, Some(9), true)])]);
+        // The other holds a mark too, under the same maker until it is
+        // changed.
+        let mut other = marked(vec![Function {
+            closed: vec![3],
+            sites: vec![call_site(0, Some(9), true)],
+            ..blank()
+        }]);
         change(&mut other);
         let mut into = mine.clone();
         assert_eq!(into.merge(&other), Err(why));
@@ -2075,6 +3087,7 @@ fn a_mismatch_is_refused_and_changes_nothing() {
     other.quantum += 1;
     other.window += 1;
     other.warm += 1;
+    other.maker[0] ^= 1;
     assert_eq!(mine.clone().merge(&other), Err(Mismatch::Module));
     other.module = mine.module;
     assert_eq!(mine.clone().merge(&other), Err(Mismatch::Quantum));
@@ -2083,6 +3096,8 @@ fn a_mismatch_is_refused_and_changes_nothing() {
     other.window = mine.window;
     assert_eq!(mine.clone().merge(&other), Err(Mismatch::Warm));
     other.warm = mine.warm;
+    assert_eq!(mine.clone().merge(&other), Err(Mismatch::Maker));
+    other.maker = mine.maker;
     assert_eq!(mine.clone().merge(&other), Ok(()));
 }
 
@@ -2186,25 +3201,29 @@ fn every_refusal_says_what_and_where() {
         (FLAG_SET, "a reserved flag is set"),
         (ENDS_IN_HEADER, "it ends inside its header"),
         (ENDS_IN_FUNCTION, "it ends inside a function record"),
-        (ENDS_IN_SITE, "it ends inside a site record"),
+        (ENDS_IN_RECORD, "it ends inside a record"),
         (ENDS_IN_KEY, "it ends inside a key"),
         (
             TOO_MANY_FUNCTIONS,
             "its count of functions runs past its end",
         ),
         (
-            TOO_MANY_SITES,
-            "a function's count of sites runs past the end",
+            TOO_MANY_RECORDS,
+            "a function's count of records runs past the end",
         ),
         (TOO_MANY_KEYS, "a shape's count of keys runs past the end"),
         (
             FUNCTION_ORDER,
             "a function's index is not above the one before it",
         ),
-        (SITE_ORDER, "a site's pc is not above the one before it"),
+        (
+            RECORD_ORDER,
+            "a record is not above the one before it, by pc and then by kind",
+        ),
+        (TWO_SITES, "a pc holds two sites"),
         (BAD_BUCKET, "a bucket is neither 0 to 31 nor 0xFF"),
-        (BAD_STATE, "a state is neither 0 nor 1"),
-        (BAD_KIND, "a site's kind is none of 1 to 4"),
+        (BAD_STATE, "a reserved bit of a state is on"),
+        (BAD_KIND, "a record's kind is none of 1 to 7"),
         (RESERVED_BIT, "a reserved bit of a set is on"),
         (BAD_MARK, "a mark is neither 0 nor 1"),
         (THIRD_SHAPE, "a field site holds more than two shapes"),
@@ -2215,26 +3234,34 @@ fn every_refusal_says_what_and_where() {
         (KEY_LONG, "a key is longer than 4,096 bytes"),
         (KEY_NOT_UTF8, "a key is not UTF-8"),
         (KEY_TWICE, "a shape holds a key twice"),
+        (BAD_LOOP, "a loop's bucket is not 0 to 31"),
+        (LEFT_NOTHING, "a count of leaves is zero"),
         (TRAILING, "bytes follow its last record"),
+        (MAKER_OF_NOTHING, "it names a maker and holds no mark"),
         (
             CALLEE_IS_NONE,
             "a callee is the number that says there is none",
         ),
         (COUNT_TOO_LARGE, "more records than a count holds"),
     ];
+    // Every refusal a reader has, and the two only a writer meets.
+    assert_eq!(said.len(), READER_REFUSES.len() + 2);
+    for why in READER_REFUSES {
+        assert!(said.iter().any(|(said, _)| *said == why), "{why}");
+    }
     for (i, (why, text)) in said.iter().enumerate() {
         assert_eq!(why, text);
         // No two refusals say the same thing.
         assert!(said[..i].iter().all(|(other, _)| other != why), "{why}");
     }
     let one = Refused {
-        at: 68,
+        at: 132,
         why: BAD_BUCKET,
     };
-    assert_eq!((one.at, one.why), (68, BAD_BUCKET));
+    assert_eq!((one.at, one.why), (132, BAD_BUCKET));
     assert_eq!(
         one.to_string(),
-        "a bucket is neither 0 to 31 nor 0xFF, at byte 68"
+        "a bucket is neither 0 to 31 nor 0xFF, at byte 132"
     );
     let _: &dyn std::error::Error = &one;
 
@@ -2251,6 +3278,10 @@ fn every_refusal_says_what_and_where() {
         (
             Mismatch::Warm,
             "the other profile's functions turned warm at another count of samples",
+        ),
+        (
+            Mismatch::Maker,
+            "the other profile's marks are another compiler's",
         ),
     ];
     for (mismatch, text) in mismatches {

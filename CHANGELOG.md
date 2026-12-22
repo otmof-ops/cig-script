@@ -56,6 +56,94 @@ the release does not publish without one (`tests/release_corpus.rs`,
   the release, every build waits for it, and a build only adds its files,
   trying again where GitHub refuses.
 
+- **A profile has a second format, a file it is kept in, and a first
+  reader** (#339, phase 2, the half with no VM in it). Ordinary runs of a
+  script are to leave behind what they saw of it, so that `cig cherry
+  warm` compiles from that without anyone recording a run by hand. This
+  is where it is kept and who reads it; the runs that write it come with
+  the VM's half.
+  - **Format 2 of the profile** (`cig_native::profile`). The header is
+    128 bytes: format 1's 64, then the hash of what a compiler was handed
+    when the profile was last judged, and the compiler its marks are of.
+    A function's state is two things: settled (a recording of it added
+    nothing) and how many builds of it lost, 0 to 3. A pc holds its site
+    as before and, beside it or alone, three new kinds of record: the
+    samples that fell at a `steps` instruction, as a bucket; the leaves
+    native code took on a guess there, in windows of 64; and a resume
+    point the runtime closed. The reader still takes nothing on trust
+    and the writer still refuses what the reader would; a profile still
+    has one encoding; a merge is still the same either way round, by
+    maximum and by union for the new fields. Format 1 is refused by its
+    number.
+  - **What a compiler is handed** is the profile without its judging and
+    its maker's name, so the hash an entry records is of what the
+    generator read and of nothing else. The lost builds, the leaves and
+    the closed points are one compiler's: a writer drops those of any
+    compiler but the one this cig trusts, and a compiler is handed none
+    but its own, from a kept profile and from a file `--profile` names
+    alike.
+  - **The kept profile** is one file a module under `tin/profiles/`,
+    named by a hash of the module's own hash, so a cig built again at the
+    same version finds it. It ends in a MAC over every byte before it,
+    under a key file of its own (`profile.key`). A file that is cut
+    short, too long, of another format or module, or under a MAC that
+    does not hold is no profile, and the next writer replaces it. With
+    raised rights no profile is read or written.
+  - **Keeping reads the file again, merges, and writes nothing where the
+    result is what the file holds.** A function is written settled only
+    by a write that adds no site to the file, so what one of two runs
+    writing at once alone had found is found again, and not settled
+    without. What was last judged is written by a call of its own, and
+    only over the bytes that were judged. A kept profile measured with
+    other values is replaced only by a run that found a function.
+  - **It is at most 32,768 bytes,** and the writer keeps what fits,
+    hottest first: by bucket from the highest, each function that still
+    fits. A function whose record alone is longer than half of that
+    loses its longest sites first, so the hottest function of a script
+    over wide records is kept and settles.
+  - **`cig cherry warm` compiles from the kept profile** where there is
+    one, and the entry records the hash of what the compiler was handed.
+    `--no-profile` compiles from none, `--profile` still names a file,
+    and the two together are a usage error. With `--verbose` one line
+    says which profile the compiler had. Where none is kept, `warm` does
+    and says what it did before.
+  - **`cig config profile on|off`**, on by default, and `CIG_PROFILE`,
+    which `0`, `false` and `off` turn off. Off, `warm` reads no kept
+    profile.
+  - **`cig tin` counts the kept profiles, and `cig tin gc` removes one
+    whose module is gone once no run has read or written it for 30
+    days** (`profiles`, `profiles_bytes`, `profiles_removed` with
+    `--json`). So the `gc` that follows a new build of cig, which
+    removes every module the build before it kept, leaves the profiles
+    for each script's next run. `cig doctor` says when no profile can
+    be kept: a profile key or a folder that is not the user's own.
+  - `cig __feedback --kept <script>` prints the kept profile of a
+    script's module, and runs nothing.
+  - Every script warmed from a format 1 profile is warmed again from a
+    format 2 one: `cig __feedback --profile` writes format 2, and a
+    `cig-cherry` built for format 1 does not read it (`E2382`, which now
+    says so). Decisions
+    [0004](docs/decisions/0004-warm-functions-and-the-kept-profile.md)
+    (sections 4 to 7, 10 and 11) and
+    [0008](docs/decisions/0008-exits-for-guesses.md) (section 7) are
+    amended with the counts behind each change.
+
+  Tests, each seen failing against a planted fault: every new field and
+  kind read back, and refused in each broken form by name and byte; the
+  merge over random profiles, in every order, to the same bytes; two
+  processes keeping at once, with every read between them a whole
+  profile; a leftover of a killed write; a damaged file, another key,
+  format 1 and a file one byte too long, each none and each replaced;
+  a function settled only over the sites the file held, with two runs
+  writing at once; a judging written only over what was judged; the
+  bound, what is kept first, a record longer than the bound, and the top
+  level of a script over wide records kept and settled; the sweep with a
+  profile's module, without it, old and young, and after cig is built
+  again; raised rights; and `warm` from a kept profile, from a named
+  one, from none by `--no-profile` and by the setting, and with none
+  kept, told apart by the compiler's command line, the bytes it took and
+  the hash in the entry.
+
 - **A `cig run` costs the same however much its home has run** (#299).
   A start paid for the home's history in four ways: every run since the
   index's marks were written added 22,000 instructions to the next start;

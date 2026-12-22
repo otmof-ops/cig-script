@@ -37,6 +37,11 @@ pub const KEYS: &[(&str, &str, &str)] = &[
         "which engine `cig run` uses: auto (the tree-walker when nothing is kept for the script, with a `__lower` subprocess left behind to lower it for the next run; the VM from then on), vm (lowered now and kept, then on the VM; a script the lowering does not take runs on the tree-walker and its record says so), or tree (the tree-walker, always); `--engine` and CIG_ENGINE choose for one run",
     ),
     (
+        "profile",
+        "on",
+        "what ordinary runs find of a script, kept in the tin for the compiler: on (a `cig run` on the VM samples its functions and keeps what the warm ones saw, and `cig cherry warm` compiles from the kept profile where there is one), off (no run samples, and no profile is read or written; `cig cherry warm --profile` still takes a file you name); CIG_PROFILE chooses where this is not set, and 0, false and off turn it off there",
+    ),
+    (
         "auto_lower",
         "on",
         "under `--engine auto`, how the module is made for the next run: on (a `cig __lower` child after the run, never waited for), wait (run `cig __lower` as a child, waited for and reaped, so a test is deterministic), off (no child is started; auto stays the tree-walker until something else keeps a module)",
@@ -219,6 +224,19 @@ impl Config {
         self.values.contains_key(key)
     }
 
+    /// Whether the kept profile is on (`profile`): a run samples and
+    /// keeps what it finds, and `cig cherry warm` reads what is kept. On
+    /// unless the setting says `off`, or, where the file does not set
+    /// it, `CIG_PROFILE` is one of the words the environment's other
+    /// switches take for off: `0`, `false` or `off`, in either case.
+    /// Any other word leaves it on.
+    pub fn profile_on(&self) -> bool {
+        !matches!(
+            self.get("profile").to_ascii_lowercase().as_str(),
+            "off" | "0" | "false"
+        )
+    }
+
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
         let Some((_, _, _)) = KEYS.iter().find(|(k, _, _)| *k == key) else {
             let known: Vec<&str> = KEYS.iter().map(|(k, _, _)| *k).collect();
@@ -252,6 +270,8 @@ impl Config {
                     "engine must be auto, tree or vm, not `{other}`"
                 ))
             }
+            ("profile", "on" | "off") => {}
+            ("profile", other) => return Err(format!("profile must be on or off, not `{other}`")),
             ("auto_lower", "on" | "off" | "wait") => {}
             ("auto_lower", other) => {
                 return Err(format!(
@@ -384,6 +404,12 @@ impl Config {
     }
 }
 
+/// [`Config::profile_on`] of the config as it lies on the disk: for a
+/// caller that has not loaded it.
+pub fn profile_on() -> bool {
+    Config::load().profile_on()
+}
+
 /// Parse a byte size for `history_budget`: `off` and `0` are off (None);
 /// otherwise a whole number with an optional unit suffix K, M, G or T (a
 /// trailing `B` is accepted and ignored), base 1024. Case-insensitive.
@@ -462,6 +488,61 @@ mod tests {
         assert!(c.set("crash_reports", "always").is_ok());
         assert!(c.unset("crash_reports"));
         assert!(!c.unset("crash_reports"));
+    }
+
+    #[test]
+    fn the_kept_profile_is_on_unless_the_setting_says_off() {
+        // The default, and each of the two words; nothing else is set.
+        let key = KEYS.iter().find(|(k, _, _)| *k == "profile");
+        assert_eq!(key.map(|(_, default, _)| *default), Some("on"));
+        assert!(Config::parse("profile = on\n").profile_on());
+        assert!(!Config::parse("profile = off\n").profile_on());
+        let mut c = Config::default();
+        assert!(c.set("profile", "off").is_ok());
+        assert!(!c.profile_on());
+        assert!(c.set("profile", "on").is_ok());
+        assert!(c.profile_on());
+        for word in ["", "0", "no", "false", "OFF", "never"] {
+            assert_eq!(
+                c.set("profile", word),
+                Err(format!("profile must be on or off, not `{word}`"))
+            );
+        }
+        assert!(c.profile_on(), "a refused word changed it");
+        // What the environment's other switches take for off is off
+        // here, in either case; any other word leaves it on.
+        for off in ["off", "OFF", "Off", "0", "false", "FALSE"] {
+            assert!(
+                !Config::parse(&format!("profile = {off}\n")).profile_on(),
+                "{off}"
+            );
+        }
+        for on in ["on", "1", "true", "yes", "offf", "no"] {
+            assert!(
+                Config::parse(&format!("profile = {on}\n")).profile_on(),
+                "{on}"
+            );
+        }
+        // And so from `CIG_PROFILE`, where the file does not set it.
+        let _lock = crate::burn::test_env_lock();
+        let old = std::env::var_os("CIG_PROFILE");
+        for (word, on) in [
+            ("0", false),
+            ("false", false),
+            ("OFF", false),
+            ("1", true),
+            ("", true),
+        ] {
+            std::env::set_var("CIG_PROFILE", word);
+            assert_eq!(Config::default().profile_on(), on, "{word:?}");
+            // The file stands over the variable, as for every key.
+            assert!(Config::parse("profile = on\n").profile_on());
+            assert!(!Config::parse("profile = off\n").profile_on());
+        }
+        match old {
+            Some(old) => std::env::set_var("CIG_PROFILE", old),
+            None => std::env::remove_var("CIG_PROFILE"),
+        }
     }
 
     #[test]

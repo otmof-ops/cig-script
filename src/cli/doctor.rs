@@ -371,6 +371,14 @@ pub fn product_doctor(ctx: &Ctx, fix: bool) -> i32 {
             ctx.yellow(&format!("not kept: {why}"))
         );
     }
+    // The same of the profiles runs keep: one that cannot be kept or read
+    // fails no run either.
+    if let Some(why) = crate::burn::profiles::problem() {
+        outln!(
+            "  profiles      {}",
+            ctx.yellow(&format!("not kept: {why}"))
+        );
+    }
     // The ledger and the run index (#177, #178): one line each, named
     // so the operator sees them without `--json`.
     let ledger_label = match ledger_presence {
@@ -1380,6 +1388,16 @@ fn json_findings(
                 "warn",
                 why,
                 "a run on the vm lowers its script every time while no module can be kept; nothing else changes",
+                None,
+            ));
+        }
+        // The profiles beside them: said only when none can be kept.
+        if let Some(why) = crate::burn::profiles::problem() {
+            out.push(finding(
+                "profiles-kept",
+                "warn",
+                why,
+                "a run keeps nothing of what it found while no profile can be kept, and cig cherry warm compiles from none; nothing else changes",
                 None,
             ));
         }

@@ -5,6 +5,7 @@
 
 - Status: accepted
 - Date: 2026-12-20
+- Amended: 2026-12-22 (section 7: where the profile's format 2 holds what a run keeps of a failed guess, otmof-ops/cig-script#339)
 - Issues: otmof-ops/cig-script#279 (decision (d)), otmof-ops/cig-script#256
 
 ## Context
@@ -93,6 +94,17 @@ A function's body arrives once in a run, and `cig run` never starts the compiler
 - **The next build reads them** (`otmof-ops/cig-compile`'s decision 0010, section 5): no register is held on a guess across a pc whose count reached a threshold, set by measurement when held guesses are built, and no guess is compiled in the code the body runs from a closed point to the next resume point, which is the region whose misses closed it.
 
 What is kept is still tags, shapes, function indices and counts, and nothing a script computed (decision 0004, section 8). No helper is added to `cig-native` for any of it (decision 0003, section 7).
+
+**Amended 2026-12-22: where format 2 of the profile holds these** (`crates/cig-native/src/profile.rs`, whose own comment is the layout). The kept file that carries them from one run to the next is decision 0004's (sections 5 to 11).
+
+- **A site's wider set** is the site's record, as in format 1: the sets join by union.
+- **The count of leaves at a pc** is a record of kind 6 at that pc, beside the pc's site or alone: one byte, 1 to 255, the leaves one run took there in windows of 64. Fewer than 64 in a run is no record, so the third bullet above is narrowed: a count that has not reached a window is no change and causes no write. Across runs the count joins by maximum, and 255 changes no more.
+- **A closed resume point** is a record of kind 7 at the point's pc in the bytecode, which holds nothing more. Across runs the closed points join by union.
+- **How often a function's build lost** is two bits of the function's state, 0 to 3, joined by maximum. It rises by one when a point of the function closed in a run whose entry was built from the profile as it then stood: the entry's header names the hash of what the compiler was handed (section 8), and the run compares that with the hash of the kept profile handed the same way.
+- **Whose marks they are** is in the header: `maker`, the compiler as an entry of the native cache names it (decision 0007, point 12), and zeros where the profile holds no mark. The three kinds of mark say what one compiler's code did. A writer drops those of any compiler but the one this cig trusts, and a compiler is handed none but its own. Sets, shapes and buckets are of the bytecode and stay.
+- **What the compiler is handed** is the profile without its maker's name and without the header's word for what was last judged. So the hash an entry records is of what the generator read, and two profiles a generator could not tell apart give the same hash. That same hash is what the header names as last judged (decision 0004, section 7): the profile has changed since a build was decided on where what it hands over now hashes otherwise.
+
+Format 1 held none of this and is refused by its number.
 
 ### 8. An entry says which profile it was built from
 
