@@ -27,18 +27,81 @@
 //! sites among them) are under the header's. All are keyed BLAKE3. `cig`
 //! computes them at [`install`]; the compiler holds no key.
 //!
-//! **The profile.** The header says which profile the code was compiled
-//! from: the BLAKE3 of the profile's bytes as `cig cherry warm` handed
-//! them to the compiler, and zeros for none ([`install_from`],
-//! [`install`]). It is under the header's MAC with every other field,
-//! and no read here compares it with anything: a run holds no profile.
+//! **The compiler this cig trusts.** An entry is used only where the
+//! compiler that made it is the one `cig cherry warm` last accepted on
+//! this machine. The header names its maker: a BLAKE3 over the compiler's
+//! executable and its answer for its versions, which `warm` computes. The
+//! machine's record of the compiler it trusts lies in the native key's own
+//! file, after the key ([`trust`] writes it): the maker, the mark of the
+//! compiler's file as `warm` saw it, and the file's path. A run reads the
+//! key's file to check an entry's MAC and has the record from the same
+//! read. An entry of another maker is a miss: what its compiler got wrong
+//! and the trusted one does not is not known, so its code is not run.
 //!
-//! **The order of checks.** [`find`] compares plain values and computes no
-//! hash but the name: the magic and the format, the versions against this
-//! cig's, the machine, the name and the module, then the file's length.
-//! [`Found::head`] reads the rows and the part of the section that is not
-//! code, holds the file to that header and the rows to their extents, and
-//! then checks the header's MAC. Only tables that passed are parsed and
+//! **The mark** is the file's length, its modified time and its changed
+//! time, each time to the nanosecond ([`Mark`]). The changed time is in
+//! it because a copy can be given any modified time and the length is
+//! often the same from one build to the next; the changed time is the
+//! system's own, and writing a file or putting one in its place moves it.
+//! While a file lies at the record's path whose mark is not the record's,
+//! every entry is a miss: that is a compiler put there since and not yet
+//! accepted by a `warm`, and the next `warm` either trusts the same maker
+//! again (the same bytes under another time) or moves the trust. A file
+//! that cannot be asked about (a folder that cannot be searched, a loop of
+//! links, an error of the disk) is a miss too: nothing is known of it.
+//!
+//! **A compiler that is gone.** Only "nothing lies there" says so: the
+//! path, or a folder on it, is not found. The run then looks once where
+//! `warm` looks for its compiler (`cherry::compiler`: `PATH`, then the two
+//! folders of cig's own). Where a compiler is found, it is one no `warm`
+//! has accepted, put in another place than the last, and every entry is
+//! a miss until a `warm` accepts it. Where none is found, the entries of
+//! the trusted maker are used: a machine that was warmed and then had
+//! its compiler taken away keeps its native code, since a compiler that
+//! is gone has fixed nothing. While the trusted compiler's file lies
+//! where it was, as it was, no other place is looked at: a second
+//! compiler put before it on `PATH` changes nothing until a `warm` runs
+//! it, because the trusted one is still the one `warm` last ran.
+//!
+//! **The native key's file,** every integer little-endian:
+//!
+//! ```text
+//! offset  length  field
+//!      0      32  the key
+//!     32      32  maker          the compiler this cig trusts
+//!     64       8  len            its file's length
+//!     72       8  secs           its file's modified time, seconds
+//!     80       4  nanos          and nanoseconds
+//!     84       8  changed_secs   its file's changed time, seconds
+//!     92       4  changed_nanos  and nanoseconds
+//!     96       4  path_len       1 to 4096
+//!    100  path_len  path         where its file lies
+//! ```
+//!
+//! **The key is the file's first 32 bytes, whatever follows them.** What
+//! follows is the compiler, when it is exactly the table above. Anything
+//! else there (nothing, a record cut short, bytes past its path, a shape
+//! this cig does not know, more than a record holds) is a key that
+//! trusts no compiler: no entry loads under it, and the next `warm`
+//! writes the compiler after the same key. So a record this cig cannot
+//! read never costs the key, and with it every entry: it costs one
+//! `warm`. Only a file shorter than 32 bytes, or one that is not a plain
+//! file of this user's alone, is no key, and that is said with the
+//! file's name and what to do. The key's bytes are made once and never
+//! replaced: [`trust`] writes a new file that starts with the same 32
+//! bytes, flushes it, and renames it over the old.
+//!
+//! **The order of checks.** Plain values first, hashes last. [`find`]
+//! compares plain values and computes no hash but the name: the magic and
+//! the format, the versions against this cig's, the machine, the name and
+//! the module, then the file's length. [`Found::head`] reads the native
+//! key's file before anything more of the entry: it holds the header's
+//! maker to the record's, and then the mark of the file at the record's
+//! path, where one is there, to the record's (one `stat`, which follows
+//! links as starting the compiler would). Then it reads the rows and the
+//! part of the section that is not code, holds the file to that header
+//! and the rows to their extents, and then checks the header's MAC, under
+//! the key that same read gave. Only tables that passed are parsed and
 //! held to what this cig runs from the tin. It reads no byte of code.
 //! [`Head::body`] reads one body's code and checks it against the MAC in
 //! its row, as the head holds it in memory: a body is read, and passes or
@@ -66,7 +129,9 @@
 //!
 //! **A module with no entry costs one `stat`.** [`find`] asks for the
 //! entry's name once and, where there is none, opens nothing, reads no key
-//! and makes nothing.
+//! and makes nothing. A module with an entry costs, for the compiler, the
+//! one `stat` of its path: the record comes with the key. Only where
+//! nothing lies at that path are the folders `warm` searches asked too.
 
 use super::modcache;
 use cig_bytecode::serialize::HEADER_LEN as MODULE_HEADER_LEN;
@@ -91,6 +156,16 @@ const NAME_PREFIX: &[u8] = b"cig native cache 1\0";
 /// A temporary file older than this is what a write that never finished
 /// left behind: a live one is seconds old.
 const LEFTOVER_AFTER: Duration = Duration::from_secs(3600);
+/// The key's length, which the native key's file starts with.
+const KEY_LEN: usize = 32;
+/// What follows the key before the path, in a file that names a compiler:
+/// the maker, the mark's length, its two times (seconds and nanoseconds
+/// each), and the path's length.
+const TRUST_LEN: usize = cache::MAKER_LEN + 8 + (8 + 4) + (8 + 4) + 4;
+/// The longest path of a compiler the native key's file holds.
+const MAX_COMPILER_PATH: usize = 4096;
+/// The longest native key's file: no more is read of one.
+const MAX_RECORD: usize = KEY_LEN + TRUST_LEN + MAX_COMPILER_PATH;
 
 /// Where the entries live: `<state>/tin/native`.
 fn root() -> PathBuf {
@@ -184,6 +259,323 @@ fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }
 
+/// A file's mark: its length, its modified time and its changed time,
+/// each time to the nanosecond. Two marks of one path that differ say the
+/// file there was written, replaced or put there anew between them; two
+/// that agree say nothing changed that a `stat` shows.
+///
+/// The modified time is what a copy can be given; the changed time is
+/// the system's own record of when the file's bytes or its place last
+/// changed, and no copy keeps it. Each part is compared whole: a file
+/// system that keeps whole seconds only leaves the nanoseconds at zero
+/// on both sides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark {
+    /// The file's length in bytes.
+    pub len: u64,
+    /// Its modified time: whole seconds since 1970, as the system keeps
+    /// them (a time before 1970 is the same bits, read as unsigned).
+    pub secs: u64,
+    /// And the nanoseconds past that second.
+    pub nanos: u32,
+    /// Its changed time (`ctime`), in seconds the same way; 0 where the
+    /// system keeps none.
+    pub changed_secs: u64,
+    /// And the nanoseconds past that second; 0 where the system keeps
+    /// none.
+    pub changed_nanos: u32,
+}
+
+impl Mark {
+    /// The mark of the file `path` leads to, through any link, as
+    /// starting a program there would follow it: one `stat`.
+    pub fn of(path: &Path) -> io::Result<Mark> {
+        let meta = fs::metadata(path)?;
+        #[cfg(unix)]
+        let mark = {
+            use std::os::unix::fs::MetadataExt;
+            let seconds = |t: i64| u64::from_le_bytes(t.to_le_bytes());
+            let part = |n: i64| u32::try_from(n).unwrap_or(0);
+            Mark {
+                len: meta.len(),
+                secs: seconds(meta.mtime()),
+                nanos: part(meta.mtime_nsec()),
+                changed_secs: seconds(meta.ctime()),
+                changed_nanos: part(meta.ctime_nsec()),
+            }
+        };
+        #[cfg(not(unix))]
+        let mark = {
+            let since = meta
+                .modified()?
+                .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                .map_err(io::Error::other)?;
+            Mark {
+                len: meta.len(),
+                secs: since.as_secs(),
+                nanos: since.subsec_nanos(),
+                changed_secs: 0,
+                changed_nanos: 0,
+            }
+        };
+        Ok(mark)
+    }
+}
+
+/// The compiler this cig trusts, as the native key's file records it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Trusted {
+    /// Its maker: what an entry's header has to name to be used.
+    pub maker: [u8; cache::MAKER_LEN],
+    /// The mark of its file when `cig cherry warm` accepted it.
+    pub mark: Mark,
+    /// Where its file lies.
+    pub path: PathBuf,
+}
+
+/// The native key's file, read: the key, and the compiler this cig
+/// trusts, when it trusts one. It has no `Debug`: it holds the key.
+struct Record {
+    key: [u8; KEY_LEN],
+    trusted: Option<Trusted>,
+}
+
+#[cfg(unix)]
+fn compiler_path_bytes(path: &Path) -> Option<&[u8]> {
+    use std::os::unix::ffi::OsStrExt;
+    Some(path.as_os_str().as_bytes())
+}
+
+#[cfg(not(unix))]
+fn compiler_path_bytes(path: &Path) -> Option<&[u8]> {
+    path.to_str().map(str::as_bytes)
+}
+
+#[cfg(unix)]
+fn compiler_path_of(bytes: &[u8]) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
+}
+
+#[cfg(not(unix))]
+fn compiler_path_of(bytes: &[u8]) -> Option<PathBuf> {
+    std::str::from_utf8(bytes).ok().map(PathBuf::from)
+}
+
+/// The native key's file for `key` and the compiler `trusted`: the key,
+/// and then, for a compiler, its maker, its mark and its path. `None` for
+/// a path the file does not hold: an empty one, or one longer than
+/// [`MAX_COMPILER_PATH`].
+fn record_bytes(key: &[u8; KEY_LEN], trusted: Option<&Trusted>) -> Option<Vec<u8>> {
+    let mut out = key.to_vec();
+    let Some(trusted) = trusted else {
+        return Some(out);
+    };
+    let path = compiler_path_bytes(&trusted.path)?;
+    if path.is_empty() || path.len() > MAX_COMPILER_PATH {
+        return None;
+    }
+    out.reserve(TRUST_LEN + path.len());
+    out.extend_from_slice(&trusted.maker);
+    out.extend_from_slice(&trusted.mark.len.to_le_bytes());
+    out.extend_from_slice(&trusted.mark.secs.to_le_bytes());
+    out.extend_from_slice(&trusted.mark.nanos.to_le_bytes());
+    out.extend_from_slice(&trusted.mark.changed_secs.to_le_bytes());
+    out.extend_from_slice(&trusted.mark.changed_nanos.to_le_bytes());
+    out.extend_from_slice(&u32::try_from(path.len()).ok()?.to_le_bytes());
+    out.extend_from_slice(path);
+    Some(out)
+}
+
+/// The compiler in what follows the key, when those bytes are exactly
+/// what [`record_bytes`] writes for one: as long as their path's length
+/// says, with a path of 1 to [`MAX_COMPILER_PATH`] bytes. `None` for
+/// anything else: no byte, bytes cut short, bytes past the path, or a
+/// shape this cig does not write.
+fn trusted_from(tail: &[u8]) -> Option<Trusted> {
+    let (maker, rest) = tail.split_first_chunk::<{ cache::MAKER_LEN }>()?;
+    let (len, rest) = rest.split_first_chunk::<8>()?;
+    let (secs, rest) = rest.split_first_chunk::<8>()?;
+    let (nanos, rest) = rest.split_first_chunk::<4>()?;
+    let (changed_secs, rest) = rest.split_first_chunk::<8>()?;
+    let (changed_nanos, rest) = rest.split_first_chunk::<4>()?;
+    let (path_len, path) = rest.split_first_chunk::<4>()?;
+    let path_len = usize::try_from(u32::from_le_bytes(*path_len)).ok()?;
+    if path_len == 0 || path_len > MAX_COMPILER_PATH || path.len() != path_len {
+        return None;
+    }
+    Some(Trusted {
+        maker: *maker,
+        mark: Mark {
+            len: u64::from_le_bytes(*len),
+            secs: u64::from_le_bytes(*secs),
+            nanos: u32::from_le_bytes(*nanos),
+            changed_secs: u64::from_le_bytes(*changed_secs),
+            changed_nanos: u32::from_le_bytes(*changed_nanos),
+        },
+        path: compiler_path_of(path)?,
+    })
+}
+
+/// A native key's file, from its bytes: the key is the first 32, and what
+/// follows them is the compiler or is not ([`trusted_from`]). `None` only
+/// for fewer than 32 bytes: whatever follows a key, the key is kept.
+fn record_from(bytes: &[u8]) -> Option<Record> {
+    let (key, rest) = bytes.split_first_chunk::<KEY_LEN>()?;
+    Some(Record {
+        key: *key,
+        trusted: trusted_from(rest),
+    })
+}
+
+/// What is short of a key, as an error says it.
+const TOO_SHORT: &str = "it is shorter than the 32 bytes of a key";
+
+/// The native key's file: `Ok(None)` where there is none, and `Err` with
+/// the reason where something is there that is no key cig uses: not a
+/// plain file, not this user's alone (as the module key's is held,
+/// `modcache`'s `key_refusal`), shorter than a key, or not to be read.
+/// Its place is asked about once, and then it is opened once and read
+/// once: for as many bytes as it was said to hold, or, where that is more
+/// than a record holds, for the key alone. Where no file is there nothing
+/// is made, not the keys directory either.
+fn record_at() -> Result<Option<Record>, String> {
+    let path = super::seal::keys_dir().join(KEY_FILE);
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("it cannot be asked about: {e}")),
+    };
+    if !meta.file_type().is_file() {
+        return Err("it is not a plain file".to_string());
+    }
+    if let Some(why) = modcache::not_owners_alone(&meta) {
+        return Err(why.to_string());
+    }
+    if meta.len() < KEY_LEN as u64 {
+        return Err(TOO_SHORT.to_string());
+    }
+    let len = usize::try_from(meta.len())
+        .ok()
+        .filter(|len| *len <= MAX_RECORD)
+        .unwrap_or(KEY_LEN);
+    // The keys directory is held to what every reader of a key holds it.
+    let dir = super::seal::ensure_keys_dir()
+        .map_err(|e| format!("its folder is not one cig keeps keys in: {e}"))?;
+    let mut bytes = vec![0u8; len];
+    modcache::open_plain(&dir.join(KEY_FILE))
+        .and_then(|mut file| file.read_exact(&mut bytes))
+        .map_err(|e| format!("it cannot be read: {e}"))?;
+    record_from(&bytes)
+        .map(Some)
+        .ok_or_else(|| TOO_SHORT.to_string())
+}
+
+/// [`record_at`], for a reader: the record, or `None` where there is no
+/// key cig uses, whatever the reason.
+fn read_record() -> Option<Record> {
+    record_at().ok().flatten()
+}
+
+/// [`record_at`], with a key made where there is none: 32 random bytes,
+/// written under another name and linked into place as the module cache
+/// makes its own (`modcache`'s `mac_key`), so two cigs starting together
+/// agree on the one that got there first. A key that is there is never
+/// made anew, and a file in its place that is no key is left as it is:
+/// the error names the file, says why it is no key, and says what to do.
+fn record_or_new() -> io::Result<Record> {
+    let file = super::seal::keys_dir().join(KEY_FILE);
+    let unusable = |why: String| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{} is not a native key cig uses ({why}); remove it and warm again: the native code kept under it is made again",
+                crate::crash::tilde(&file)
+            ),
+        )
+    };
+    match record_at() {
+        Ok(Some(record)) => return Ok(record),
+        Ok(None) => {}
+        Err(why) => return Err(unusable(why)),
+    }
+    // What it returns is not used: another cig may have linked its key in
+    // and added its compiler since, and that file is read below as any is.
+    let _ = modcache::mac_key(KEY_FILE, true);
+    match record_at() {
+        Ok(Some(record)) => Ok(record),
+        Ok(None) => Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "no native key could be made at {}: check that its folder can be written",
+                crate::crash::tilde(&file)
+            ),
+        )),
+        Err(why) => Err(unusable(why)),
+    }
+}
+
+/// The compiler this cig trusts, when it trusts one: what the native
+/// key's file records, read as a run reads it.
+pub fn trusted() -> Option<Trusted> {
+    read_record()?.trusted
+}
+
+/// Record that the compiler whose maker is `maker`, whose file at `path`
+/// has the mark `mark`, is the one this cig trusts: from then on an entry
+/// loads only where its header names `maker`, and only while the file at
+/// `path`, where there is one, has that mark. `path` is absolute: a run
+/// asks about it from whatever folder it is started in.
+///
+/// Where the record already says exactly this, nothing is written.
+/// Otherwise a private temporary file in the keys directory, holding the
+/// same 32 bytes of key and then the compiler, is flushed to the disk and
+/// renamed over the native key's file: a reader has the old record or the
+/// new one, whole, and so does the disk after a crash. What followed the
+/// key before, a compiler or bytes this cig does not read, is replaced.
+/// Where there is no key yet one is made first ([`record_or_new`]).
+///
+/// Returns the maker trusted before, where there was one and it was
+/// another: the trust moved, and the entries that one made are no longer
+/// used ([`entries_of`] counts them).
+pub fn trust(
+    maker: &[u8; cache::MAKER_LEN],
+    mark: Mark,
+    path: &Path,
+) -> io::Result<Option<[u8; cache::MAKER_LEN]>> {
+    let refused = |what: &'static str| io::Error::new(io::ErrorKind::InvalidInput, what);
+    if !path.is_absolute() {
+        return Err(refused("the compiler's path is not absolute"));
+    }
+    let said = Trusted {
+        maker: *maker,
+        mark,
+        path: path.to_path_buf(),
+    };
+    let record = record_or_new()?;
+    if record.trusted.as_ref() == Some(&said) {
+        return Ok(None);
+    }
+    let bytes = record_bytes(&record.key, Some(&said))
+        .ok_or_else(|| refused("the compiler's path is longer than 4096 bytes"))?;
+    let dir = super::seal::ensure_keys_dir().map_err(io::Error::other)?;
+    let unique = modcache::nonce().ok_or_else(|| io::Error::other("no random number"))?;
+    let tmp = dir.join(format!(".{KEY_FILE}.{unique}"));
+    let written = modcache::private_file(&tmp).and_then(|mut file| {
+        file.write_all(&bytes)?;
+        file.sync_all()
+    });
+    let placed = written.and_then(|()| fs::rename(&tmp, dir.join(KEY_FILE)));
+    if placed.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    placed?;
+    Ok(record
+        .trusted
+        .map(|before| before.maker)
+        .filter(|before| before != maker))
+}
+
 /// An entry that is there: its file, open, the path it was opened by, and
 /// its header as read (not yet trusted).
 pub struct Found {
@@ -197,7 +589,7 @@ pub struct Found {
 }
 
 /// The entry for `module`, when one is there: one `stat` of its path, and
-/// `None` when there is none. On a hit the file is opened and its first 272
+/// `None` when there is none. On a hit the file is opened and its first 304
 /// bytes read; a head that does not parse, whose versions are not this
 /// cig's ([`this_cig`]), that names another machine, another name or
 /// another module, or whose lengths are not the file's, is `None`. With
@@ -314,7 +706,15 @@ impl Found {
         self.header.rows as usize
     }
 
-    /// The head, checked, through the handle [`find`] opened: that the
+    /// The head, checked, through the handle [`find`] opened. First the
+    /// compiler: the native key's file is read, and the entry is refused
+    /// where that file trusts no compiler, where the header's maker is
+    /// not the trusted one, where a file lies at the trusted compiler's
+    /// path whose mark is not the recorded one ([`Mark::of`]) or that
+    /// cannot be asked about, and where nothing lies there and a
+    /// compiler is found where `cig cherry warm` looks for one. Where
+    /// nothing lies there and none is found, the entry goes on.
+    /// Then the entry, under the key that read gave: that the
     /// file is still exactly as long as its header says and still starts
     /// with the header `find` compared; that the rows lie end to end from
     /// the code's first byte, none empty; the header's MAC, over the
@@ -360,6 +760,36 @@ impl Found {
             header,
             head,
         } = self;
+        // The compiler first, before anything more of the entry is read:
+        // plain values, and one `stat`. The key comes with the record,
+        // and is used last.
+        let Record { key, trusted } = read_record()?;
+        let trusted = trusted?;
+        if header.maker != trusted.maker {
+            return None;
+        }
+        match Mark::of(&trusted.path) {
+            // The trusted compiler, where it was and as it was.
+            Ok(now) if now == trusted.mark => {}
+            // Nothing lies there. A compiler found where `warm` looks is
+            // one no `warm` has accepted, in another place than the
+            // last; with none found, a compiler that is gone has fixed
+            // nothing.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                if crate::cherry::compiler().is_some() {
+                    return None;
+                }
+            }
+            // A file with another mark is a compiler put there since,
+            // which no `warm` has accepted; one that cannot be asked
+            // about is not known to be anything.
+            _ => return None,
+        }
         // The file is as long as its header says, now as when it was
         // found: one that has grown since is not this entry.
         let meta = file.metadata().ok()?;
@@ -407,7 +837,6 @@ impl Found {
 
         // The MAC, last of what is compared. `blake3::Hash` compares in
         // constant time.
-        let key = modcache::mac_key(KEY_FILE, false)?;
         let (said, mac) = head.split_at(HEAD_LEN);
         if header_mac(&key, said, row_bytes, tables_part)
             != blake3::Hash::from_bytes(mac.try_into().ok()?)
@@ -662,23 +1091,24 @@ fn refused(e: cache::CacheError) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, e)
 }
 
-/// An entry's file for `section` under `name`, with every MAC computed: a
+/// An entry's file for `section`, under the name `module` and the
+/// section's machine give it ([`name_of`]), with every MAC computed: a
 /// row for each extent [`cache::extents`] gives, the entries' unit first
 /// when the section has an entry. Refuses what the entry's format refuses:
 /// a section whose code is not the entries' unit and then the bodies in
 /// order, end to end, or with an entry outside the unit; more rows than an
 /// entry holds; tables that are not the section's; a header that names
 /// another module or machine than the section; and a version or generator
-/// that is not text of the field's length. `profile` is the header's own
-/// field, written as it is given.
+/// that is not text of the field's length. `profile` and `maker` are the
+/// header's own fields, written as they are given.
 fn entry_bytes(
     key: &[u8; 32],
-    name: &[u8; 32],
     module: &[u8; 32],
     section: &[u8],
     tables: &Tables,
     made_by: &Versions,
     profile: &[u8; cache::PROFILE_LEN],
+    maker: &[u8; cache::MAKER_LEN],
 ) -> io::Result<Vec<u8>> {
     let short = || {
         io::Error::new(
@@ -686,6 +1116,7 @@ fn entry_bytes(
             "the tables are not the section's",
         )
     };
+    let name = &name_of(module, tables.arch);
     let places = cache::extents(tables).map_err(refused)?;
     let header = Header {
         versions: made_by.clone(),
@@ -696,6 +1127,7 @@ fn entry_bytes(
         name: *name,
         section_len: section.len() as u64,
         profile: *profile,
+        maker: *maker,
     };
     let head = header.to_bytes().map_err(refused)?;
     let (code, tables_part) = section
@@ -759,8 +1191,9 @@ fn place_once(name: &[u8; 32], bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Install the entry for `module` from a section already accepted, with
-/// `tables` the section's own and `made_by` what the compiler said of
-/// itself: makes the native key if there is none, computes the MACs,
+/// `tables` the section's own, `made_by` what the compiler said of
+/// itself and `maker` which compiler it is: makes the native key if there
+/// is none, computes the MACs,
 /// writes a private temporary file in the entry's folder and renames it
 /// over the entry. The entry's rows are the section's extents
 /// ([`cache::extents`]): one for the typed entries' unit when the section
@@ -770,6 +1203,12 @@ fn place_once(name: &[u8; 32], bytes: &[u8]) -> io::Result<()> {
 /// `made_by.generator` has to say something: the entry's format holds no
 /// empty text, so [`this_cig`]'s own answer is refused as it stands.
 ///
+/// `maker` is the caller's word for the compiler, written into the header
+/// as it is given. Installing trusts nothing: a run uses the entry only
+/// where `maker` is the compiler [`trust`] recorded, so an entry
+/// installed under a maker this cig does not trust is there and is a
+/// miss.
+///
 /// The entry says its code was compiled from no profile
 /// ([`cache::NO_PROFILE`]); [`install_from`] is for code that was.
 pub fn install(
@@ -777,8 +1216,9 @@ pub fn install(
     section: &[u8],
     tables: &Tables,
     made_by: &Versions,
+    maker: &[u8; cache::MAKER_LEN],
 ) -> io::Result<u64> {
-    install_from(module, section, tables, made_by, &cache::NO_PROFILE)
+    install_from(module, section, tables, made_by, &cache::NO_PROFILE, maker)
 }
 
 /// [`install`], for a section compiled from a profile: `profile` is the
@@ -794,11 +1234,11 @@ pub fn install_from(
     tables: &Tables,
     made_by: &Versions,
     profile: &[u8; cache::PROFILE_LEN],
+    maker: &[u8; cache::MAKER_LEN],
 ) -> io::Result<u64> {
     let name = name_of(module, tables.arch);
-    let key = modcache::mac_key(KEY_FILE, true)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no native key"))?;
-    let bytes = entry_bytes(&key, &name, module, section, tables, made_by, profile)?;
+    let key = record_or_new()?.key;
+    let bytes = entry_bytes(&key, module, section, tables, made_by, profile, maker)?;
     place(&name, &bytes)?;
     Ok(bytes.len() as u64)
 }
@@ -906,10 +1346,44 @@ fn kept_modules() -> HashSet<[u8; 32]> {
     kept
 }
 
+/// The header of the entry in the file at `path`, when its first bytes
+/// are one's: read alone, with nothing checked that needs a key.
+fn header_of(path: &Path) -> Option<Header> {
+    let mut head = [0u8; HEADER_LEN];
+    modcache::open_plain(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .ok()?;
+    Header::parse(&head).ok().map(|(header, _)| header)
+}
+
+/// How many entries in the tin name `maker` as their compiler, the entry
+/// for `but` (a module's hash) left out: counted from their headers
+/// alone, with no MAC checked. It is what `cig cherry warm` says when the
+/// trust moves away from `maker`: so many other scripts' native code is
+/// not used until each is warmed again.
+pub fn entries_of(maker: &[u8; cache::MAKER_LEN], but: &[u8; 32]) -> u64 {
+    files()
+        .iter()
+        .filter(|(path, _)| modcache::is_entry(path))
+        .filter_map(|(path, _)| header_of(path))
+        .filter(|header| header.maker == *maker && header.module != *but)
+        .count() as u64
+}
+
 /// Is the file at `path` an entry a run of this cig could still load: its
 /// head is an entry's, under the name its module and machine give it, made
-/// for this cig, for a module that is kept? Read from its header alone.
-fn still_loads(path: &Path, kept: &HashSet<[u8; 32]>, mine: &Versions) -> bool {
+/// for this cig, for a module that is kept, by the compiler this cig
+/// trusts (`trusted`) where it trusts one? Read from its header alone.
+///
+/// The trusted compiler's own file is not asked about: one that changed
+/// may be the same bytes put back, and the next `cig cherry warm` then
+/// trusts the same maker again, with every entry it made still there.
+fn still_loads(
+    path: &Path,
+    kept: &HashSet<[u8; 32]>,
+    mine: &Versions,
+    trusted: Option<&[u8; cache::MAKER_LEN]>,
+) -> bool {
     let mut head = [0u8; HEADER_LEN];
     if modcache::open_plain(path)
         .and_then(|mut f| f.read_exact(&mut head))
@@ -925,13 +1399,16 @@ fn still_loads(path: &Path, kept: &HashSet<[u8; 32]>, mine: &Versions) -> bool {
         && header.name == name_of(&header.module, header.arch)
         && mine.differs(&header.versions).is_none()
         && kept.contains(&header.module)
+        && trusted.is_none_or(|maker| header.maker == *maker)
 }
 
 /// What `cig tin gc` removes, run after the module cache's own sweep: an
 /// entry whose module no kept module has any more; one not read for the
 /// module cache's 30 days ([`modcache::KEEP`]); one whose header is not
-/// this cig's; a file that is no entry's head, or lies under another name
-/// than its own; and a temporary file older than an hour. Folders left
+/// this cig's; one made by another compiler than the one this cig trusts,
+/// where it trusts one; a file that is no entry's head (an entry of an
+/// earlier format is none), or lies under another name than its own; and
+/// a temporary file older than an hour. Folders left
 /// empty go too. Returns what was removed and what is left. Every entry is
 /// safe to remove: `cig cherry warm` makes it again, and until then its
 /// script runs on the bytecode. A run that has taken an entry keeps what
@@ -941,6 +1418,7 @@ fn still_loads(path: &Path, kept: &HashSet<[u8; 32]>, mine: &Versions) -> bool {
 pub fn sweep() -> Stats {
     let kept = kept_modules();
     let mine = this_cig();
+    let trusted = trusted().map(|trusted| trusted.maker);
     let mut s = Stats::default();
     for (path, meta) in files() {
         let old = |limit: Duration| modcache::age(&meta).is_some_and(|age| age > limit);
@@ -950,7 +1428,7 @@ pub fn sweep() -> Stats {
             }
             continue;
         }
-        let gone = old(modcache::KEEP) || !still_loads(&path, &kept, &mine);
+        let gone = old(modcache::KEEP) || !still_loads(&path, &kept, &mine, trusted.as_ref());
         if gone && fs::remove_file(&path).is_ok() {
             s.removed += 1;
             s.removed_bytes += meta.len();
@@ -1068,6 +1546,53 @@ mod tests {
         }
     }
 
+    /// The maker the tests' entries name: no compiler's.
+    const MAKER: [u8; cache::MAKER_LEN] = [0x4D; cache::MAKER_LEN];
+
+    /// The file the tests' record names as the trusted compiler: this
+    /// test binary, which lies there as long as a test runs. A load asks
+    /// about it once, finds it as it was trusted, and looks nowhere else.
+    fn a_compiler() -> PathBuf {
+        std::env::current_exe().expect("this test binary")
+    }
+
+    /// Trust that file under `maker`, as `cig cherry warm` trusts the
+    /// compiler it accepted: the maker trusted before, where it moved.
+    fn trust_as(maker: &[u8; cache::MAKER_LEN]) -> Option<[u8; cache::MAKER_LEN]> {
+        let compiler = a_compiler();
+        let mark = Mark::of(&compiler).expect("its mark");
+        trust(maker, mark, &compiler).expect("trusted")
+    }
+
+    /// Trust the compiler the tests' entries name, as `cig cherry warm`
+    /// does before it installs.
+    fn trusting() {
+        trust_as(&MAKER);
+    }
+
+    /// [`super::install`], as `cig cherry warm` gets there: the compiler
+    /// is trusted, and then the entry is installed under its maker.
+    fn install(
+        module: &[u8; 32],
+        section: &[u8],
+        tables: &Tables,
+        made_by: &Versions,
+    ) -> io::Result<u64> {
+        install_from(module, section, tables, made_by, &cache::NO_PROFILE)
+    }
+
+    /// [`super::install_from`], the same way.
+    fn install_from(
+        module: &[u8; 32],
+        section: &[u8],
+        tables: &Tables,
+        made_by: &Versions,
+        profile: &[u8; cache::PROFILE_LEN],
+    ) -> io::Result<u64> {
+        trusting();
+        super::install_from(module, section, tables, made_by, profile, &MAKER)
+    }
+
     /// Install a section of three bodies for `module`; its bytes and
     /// tables.
     fn installed(module: [u8; 32], fill: u8) -> (Vec<u8>, Tables) {
@@ -1162,7 +1687,7 @@ mod tests {
     }
 
     fn native_key() -> [u8; 32] {
-        modcache::mac_key(KEY_FILE, false).expect("the native key")
+        read_record().expect("the native key").key
     }
 
     /// An installed entry's file with its header changed by `change` and
@@ -1498,8 +2023,16 @@ mod tests {
         installed(module, 1);
         let native = fs::read(keys.join(KEY_FILE)).unwrap();
         let modules = fs::read(keys.join(modcache::KEY_FILE)).unwrap();
-        assert_eq!(native.len(), 32);
-        assert_ne!(native, modules, "the module key is not the native key");
+        // The key, and then the compiler the install's `warm` trusted.
+        assert_eq!(
+            native.len(),
+            KEY_LEN + TRUST_LEN + a_compiler().as_os_str().len()
+        );
+        assert_ne!(
+            native[..KEY_LEN],
+            modules,
+            "the module key is not the native key"
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -2461,26 +2994,28 @@ mod tests {
         section: &[u8],
         code_len: usize,
     ) -> Vec<u8> {
-        by_hand_in(Some(&[0; 32]), module, made_by, places, section, code_len)
+        by_hand_in(Some(&MAKER), module, made_by, places, section, code_len)
     }
 
-    /// [`by_hand`], in either format: with `profile`, this one, whose
+    /// [`by_hand`], in either format: with `maker`, this one, whose
     /// header ends with those 32 bytes before its MAC; with `None`,
-    /// format 1 as it was, its number 1 and its header's MAC at byte 208.
-    /// Both are signed the same way, each over its own header.
+    /// format 2, its number 2 and its header's MAC at byte 240. Both
+    /// say they were built from no profile, and both are signed the same
+    /// way, each over its own header. The tests' compiler is trusted.
     fn by_hand_in(
-        profile: Option<&[u8; 32]>,
+        maker: Option<&[u8; 32]>,
         module: &[u8; 32],
         made_by: &Versions,
         places: &[(u32, u32, u32)],
         section: &[u8],
         code_len: usize,
     ) -> Vec<u8> {
-        let key = modcache::mac_key(KEY_FILE, true).expect("the native key");
+        trusting();
+        let key = native_key();
         let name = name_of(module, host());
         let mut file = b"CIGNCAC1".to_vec();
         for word in [
-            if profile.is_some() { 2 } else { 1 },
+            if maker.is_some() { 3 } else { 2 },
             made_by.interface,
             host().as_u32(),
             places.len() as u32,
@@ -2500,9 +3035,11 @@ mod tests {
             file.extend_from_slice(&field);
         }
         assert_eq!(file.len(), 208, "the header to its last text");
-        if let Some(profile) = profile {
-            file.extend_from_slice(profile);
-            assert_eq!(file.len(), 240, "the header without its MAC");
+        file.extend_from_slice(&cache::NO_PROFILE);
+        assert_eq!(file.len(), 240, "the header to its profile");
+        if let Some(maker) = maker {
+            file.extend_from_slice(maker);
+            assert_eq!(file.len(), 272, "the header without its MAC");
         }
         let mut rows = Vec::new();
         for (func, offset, len) in places {
@@ -2723,7 +3260,7 @@ mod tests {
                 by_hand(&module, &made_by(), &places, &bytes, 48),
                 "the file is not the one the format's table gives"
             );
-            assert_eq!(&file[8..12], &[2, 0, 0, 0], "format 2");
+            assert_eq!(&file[8..12], &[3, 0, 0, 0], "format 3");
             assert_eq!(&file[20..24], &[3, 0, 0, 0], "a row a body");
         }
         // One body is one row, all of the code.
@@ -2779,7 +3316,7 @@ mod tests {
         let (bytes, tables) = written(&section_of(module, &[0, 2, 5], 1));
         let profile = *blake3::hash(b"a profile's bytes").as_bytes();
         let path = entry_path(&module);
-        let field = HEAD_LEN - cache::PROFILE_LEN..HEAD_LEN;
+        let field = HEAD_LEN - cache::MAKER_LEN - cache::PROFILE_LEN..HEAD_LEN - cache::MAKER_LEN;
         assert_eq!(field, 208..240);
 
         // From no profile: zeros, by `install` and by `install_from`
@@ -2835,8 +3372,8 @@ mod tests {
         assert_eq!(read_back(&module), Some((bytes, tables)));
     }
 
-    /// An entry of the format before (format 1: no `profile`, the
-    /// header's MAC at byte 208), whole and signed under this machine's
+    /// An entry of the format before (format 2: no `maker`, the
+    /// header's MAC at byte 240), whole and signed under this machine's
     /// key as that format was signed, is not used: it is not found, a
     /// lookup leaves it as it is, `install` replaces it, and the sweep
     /// removes it though its module is kept. It is what an entry of
@@ -2851,19 +3388,19 @@ mod tests {
 
         // The same parts in this format are an entry, so nothing below
         // is refused for anything but the format.
-        let new = by_hand_in(Some(&[0; 32]), &module, &made_by(), &places, &bytes, 16);
+        let new = by_hand_in(Some(&MAKER), &module, &made_by(), &places, &bytes, 16);
         put(&module, &new);
         assert_eq!(read_back(&module), Some((bytes.clone(), tables.clone())));
 
         let old = by_hand_in(None, &module, &made_by(), &places, &bytes, 16);
-        assert_eq!(old.len() + 32, new.len(), "format 1 has no such field");
-        assert_eq!(old[8..12], [1, 0, 0, 0]);
+        assert_eq!(old.len() + 32, new.len(), "format 2 has no such field");
+        assert_eq!(old[8..12], [2, 0, 0, 0]);
         assert_eq!(
             Header::parse(&old).map(|_| ()),
-            Err(cache::CacheError::BadFormat(1))
+            Err(cache::CacheError::BadFormat(2))
         );
         put(&module, &old);
-        assert!(find(&module).is_none(), "an entry of format 1 was found");
+        assert!(find(&module).is_none(), "an entry of format 2 was found");
         assert!(read_back(&module).is_none());
         assert_eq!(fs::read(&path).unwrap(), old, "a lookup changed the entry");
 
@@ -2880,6 +3417,387 @@ mod tests {
         assert_eq!((swept.removed, swept.entries), (1, 0));
         assert_eq!(swept.removed_bytes, old.len() as u64);
         assert!(fs::symlink_metadata(&path).is_err(), "the entry is gone");
+    }
+
+    // ----- the compiler this cig trusts --------------------------------------
+
+    /// Another maker than the tests' own: another compiler's.
+    const OTHER: [u8; cache::MAKER_LEN] = [0x4E; cache::MAKER_LEN];
+
+    fn key_file() -> PathBuf {
+        crate::burn::seal::keys_dir().join(KEY_FILE)
+    }
+
+    /// Write `bytes` over the native key's file, in place: its owner and
+    /// its mode stay what they were.
+    fn rewrite_key(bytes: &[u8]) {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(key_file())
+            .unwrap();
+        file.write_all(bytes).unwrap();
+    }
+
+    /// An entry is used only while the record trusts the maker its header
+    /// names. Trusting another compiler leaves the entry where it is,
+    /// found and not loaded, and says which maker was trusted before;
+    /// trusting the first again loads it again, with nothing installed
+    /// in between.
+    #[test]
+    fn an_entry_loads_only_under_the_maker_the_record_trusts() {
+        let _home = Home::new();
+        let (mine, theirs) = ([3u8; 32], [4u8; 32]);
+        let (bytes, tables) = installed(mine, 1);
+        assert_eq!(trusted().map(|t| t.maker), Some(MAKER));
+        assert_eq!(read_back(&mine), Some((bytes.clone(), tables.clone())));
+        // The maker is the header's field, under the header's MAC.
+        let file = fs::read(entry_path(&mine)).unwrap();
+        assert_eq!(file[240..272], MAKER);
+        assert_eq!(Header::parse(&file).unwrap().0.maker, MAKER);
+
+        // What the first compiler made, by its headers: this entry, and
+        // none when this module's own is left out.
+        assert_eq!(entries_of(&MAKER, &theirs), 1);
+        assert_eq!(entries_of(&MAKER, &mine), 0);
+        assert_eq!(entries_of(&OTHER, &theirs), 0);
+
+        // Another compiler is trusted: the trust moved, and from whom.
+        let moved = trust_as(&OTHER);
+        assert_eq!(moved, Some(MAKER));
+        assert!(find(&mine).is_some(), "the entry is still found");
+        assert!(head_of(&mine).is_none(), "another maker's entry loaded");
+        assert!(read_back(&mine).is_none());
+        assert_eq!(fs::read(entry_path(&mine)).unwrap(), file, "a miss wrote");
+        // An entry that compiler made loads beside it.
+        let (other_bytes, other_tables) = written(&section_of(theirs, &[0, 2, 5], 2));
+        super::install(&theirs, &other_bytes, &other_tables, &made_by(), &OTHER).unwrap();
+        assert_eq!(read_back(&theirs), Some((other_bytes, other_tables)));
+        assert!(read_back(&mine).is_none());
+
+        // The same compiler again moves nothing and says so.
+        assert_eq!(trust_as(&OTHER), None);
+        // Back to the first: its entry loads as it lies, and the other's
+        // does not.
+        assert_eq!(trust_as(&MAKER), Some(OTHER));
+        assert_eq!(read_back(&mine), Some((bytes, tables)));
+        assert!(read_back(&theirs).is_none());
+    }
+
+    /// While a file lies at the trusted compiler's path, its mark is held
+    /// to the record's: a file of another length or another time is a
+    /// compiler no `warm` has accepted, and no entry loads. The same maker
+    /// trusted again under the file's new mark loads every entry it made,
+    /// as they lie. The path is asked through a link, as starting the
+    /// compiler would follow it.
+    #[test]
+    fn a_file_at_the_trusted_compilers_path_is_held_to_its_mark() {
+        let home = Home::new();
+        let module = [3u8; 32];
+        let (bytes, tables) = written(&section_of(module, &[0, 2, 5], 1));
+        let bin = home.tmp.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let real = bin.join("the-compiler");
+        fs::write(&real, "one build").unwrap();
+        #[cfg(unix)]
+        let compiler = {
+            let link = bin.join("cig-cherry");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            link
+        };
+        #[cfg(not(unix))]
+        let compiler = real.clone();
+        let loads = || read_back(&module).is_some();
+
+        let seen = Mark::of(&compiler).unwrap();
+        assert_eq!(seen.len, 9, "the mark is of the file the link leads to");
+        assert_eq!(trust(&MAKER, seen, &compiler).unwrap(), None);
+        super::install(&module, &bytes, &tables, &made_by(), &MAKER).unwrap();
+        assert!(loads(), "the compiler is as it was trusted");
+        assert_eq!(
+            trusted(),
+            Some(Trusted {
+                maker: MAKER,
+                mark: seen,
+                path: compiler.clone()
+            })
+        );
+
+        // Replaced in place by another build: another length.
+        fs::write(&real, "another build").unwrap();
+        assert!(find(&module).is_some());
+        assert!(!loads(), "a compiler put there since was not asked about");
+        // The same bytes put back, under another time.
+        fs::write(&real, "one build").unwrap();
+        set_age(&real, Duration::from_secs(90));
+        let now = Mark::of(&compiler).unwrap();
+        assert_eq!(now.len, seen.len);
+        assert_ne!(now, seen, "the time is part of the mark");
+        assert!(!loads(), "the same length under another time");
+        // The same maker trusted again, as the next `warm` of any script
+        // does: nothing moved, and the entry loads as it lies.
+        let file = fs::read(entry_path(&module)).unwrap();
+        assert_eq!(trust(&MAKER, now, &compiler).unwrap(), None);
+        assert!(loads(), "one `warm` trusts the same compiler again");
+        assert_eq!(fs::read(entry_path(&module)).unwrap(), file);
+        // A relative path is no place a run can ask about.
+        assert!(trust(&MAKER, now, Path::new("bin/cig-cherry")).is_err());
+    }
+
+    /// Each part of the mark is held alone: the length, the seconds and
+    /// the nanoseconds of the modified time, and the seconds and the
+    /// nanoseconds of the changed time. A record that differs from the
+    /// file in one of them, and in nothing else, loads no entry, and the
+    /// record gives each part back as it was written.
+    #[test]
+    fn every_part_of_the_mark_is_held_alone() {
+        let home = Home::new();
+        let module = [3u8; 32];
+        let (bytes, tables) = written(&section_of(module, &[0, 2, 5], 1));
+        let compiler = home.tmp.path().join("cig-cherry");
+        fs::write(&compiler, "one build").unwrap();
+        let mark = Mark::of(&compiler).unwrap();
+        trust(&MAKER, mark, &compiler).unwrap();
+        super::install(&module, &bytes, &tables, &made_by(), &MAKER).unwrap();
+        assert!(read_back(&module).is_some(), "the file's own mark");
+        // Another value of a part that counts below a second.
+        let beside = |part: u32| if part == 0 { 1 } else { part - 1 };
+        let others = [
+            (
+                "the length",
+                Mark {
+                    len: mark.len + 1,
+                    ..mark
+                },
+            ),
+            (
+                "the modified time's seconds",
+                Mark {
+                    secs: mark.secs + 1,
+                    ..mark
+                },
+            ),
+            (
+                "the modified time's nanoseconds",
+                Mark {
+                    nanos: beside(mark.nanos),
+                    ..mark
+                },
+            ),
+            (
+                "the changed time's seconds",
+                Mark {
+                    changed_secs: mark.changed_secs + 1,
+                    ..mark
+                },
+            ),
+            (
+                "the changed time's nanoseconds",
+                Mark {
+                    changed_nanos: beside(mark.changed_nanos),
+                    ..mark
+                },
+            ),
+        ];
+        for (what, other) in others {
+            assert_eq!(trust(&MAKER, other, &compiler).unwrap(), None);
+            assert_eq!(trusted().map(|t| t.mark), Some(other), "{what}");
+            assert!(find(&module).is_some());
+            assert!(
+                read_back(&module).is_none(),
+                "{what} alone is another's, and the entry loaded"
+            );
+            trust(&MAKER, mark, &compiler).unwrap();
+            assert!(read_back(&module).is_some(), "{what}: the file's own");
+        }
+        // The changed time is the system's own, where it keeps one.
+        #[cfg(unix)]
+        assert_ne!((mark.changed_secs, mark.changed_nanos), (0, 0));
+    }
+
+    /// `cig tin gc` removes the entries of a compiler this cig no longer
+    /// trusts and keeps the trusted one's. A key that names no compiler
+    /// holds no entry to one, and a trusted compiler whose file changed
+    /// removes nothing: the same bytes may be put back.
+    #[test]
+    fn the_sweep_removes_an_entry_of_a_maker_no_longer_trusted_and_keeps_the_trusted_ones() {
+        let home = Home::new();
+        let stays = keep_module("aa", LOOP_A);
+        let goes = keep_module("ab", LOOP_B);
+        let compiler = home.tmp.path().join("cig-cherry");
+        fs::write(&compiler, "one build").unwrap();
+        let place = |module: &[u8; 32], fill: u8, maker: &[u8; 32]| {
+            let (bytes, tables) = written(&section_of(*module, &[0], fill));
+            super::install(module, &bytes, &tables, &made_by(), maker).unwrap()
+        };
+        // No compiler is trusted yet: nothing is held to one.
+        let kept_len = place(&stays, 1, &MAKER);
+        place(&goes, 2, &OTHER);
+        assert_eq!(fs::read(key_file()).unwrap().len(), KEY_LEN);
+        let swept = sweep();
+        assert_eq!((swept.removed, swept.entries), (0, 2));
+
+        trust(&MAKER, Mark::of(&compiler).unwrap(), &compiler).unwrap();
+        assert!(read_back(&stays).is_some() && read_back(&goes).is_none());
+        let swept = sweep();
+        assert_eq!(
+            swept,
+            Stats {
+                entries: 1,
+                bytes: kept_len,
+                removed: 1,
+                removed_bytes: kept_len,
+            }
+        );
+        assert!(find(&goes).is_none(), "another maker's entry stayed");
+        assert!(read_back(&stays).is_some(), "the trusted maker's went");
+
+        // The trusted compiler's file changes: its entry is not used, and
+        // the sweep leaves it for the `warm` that trusts the maker again.
+        fs::write(&compiler, "another build").unwrap();
+        assert!(read_back(&stays).is_none());
+        let swept = sweep();
+        assert_eq!((swept.removed, swept.entries), (0, 1));
+        assert!(find(&stays).is_some());
+    }
+
+    /// The key is the file's first 32 bytes, whatever follows them. A
+    /// file of 32 bytes trusts no compiler, and `trust` adds one after
+    /// the same key. So does every tail this cig does not read: cut
+    /// short, past its path, of another shape, longer than a record. No
+    /// entry loads under one, and the next `trust` writes the compiler
+    /// after the same key. Only a file shorter than a key, or one that
+    /// others can read, is no key: the error names the file and says
+    /// what to do, and the file is left as it is.
+    #[test]
+    fn the_key_is_the_first_32_bytes_and_a_tail_cig_does_not_read_trusts_no_compiler() {
+        let _home = Home::new();
+        let module = [3u8; 32];
+        let (bytes, tables) = written(&section_of(module, &[0, 2, 5], 1));
+        super::install(&module, &bytes, &tables, &made_by(), &MAKER).unwrap();
+        let key = fs::read(key_file()).unwrap();
+        assert_eq!(key.len(), KEY_LEN, "an install makes the key alone");
+        assert_eq!(trusted(), None);
+        assert!(find(&module).is_some());
+        assert!(head_of(&module).is_none(), "no compiler is trusted yet");
+
+        // The compiler is added to the same key, laid out as the module's
+        // comment has it, and the entry signed under the key loads.
+        trusting();
+        let compiler = a_compiler();
+        let mark = Mark::of(&compiler).unwrap();
+        let path = compiler.as_os_str().as_encoded_bytes();
+        let record = fs::read(key_file()).unwrap();
+        assert_eq!((TRUST_LEN, KEY_LEN + TRUST_LEN), (68, 100));
+        assert_eq!(record.len(), 100 + path.len());
+        assert_eq!(record[..32], key[..], "the key's bytes were replaced");
+        assert_eq!(record[32..64], MAKER);
+        assert_eq!(record[64..72], mark.len.to_le_bytes());
+        assert_eq!(record[72..80], mark.secs.to_le_bytes());
+        assert_eq!(record[80..84], mark.nanos.to_le_bytes());
+        assert_eq!(record[84..92], mark.changed_secs.to_le_bytes());
+        assert_eq!(record[92..96], mark.changed_nanos.to_le_bytes());
+        assert_eq!(record[96..100], (path.len() as u32).to_le_bytes());
+        assert_eq!(&record[100..], path);
+        assert_eq!(read_back(&module), Some((bytes.clone(), tables.clone())));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(fs::metadata(key_file()).unwrap().mode() & 0o7777, 0o600);
+        }
+        let dir = key_file().parent().unwrap().to_path_buf();
+        let left: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|f| f.file_name())
+            .collect();
+        assert_eq!(left, [std::ffi::OsString::from(KEY_FILE)], "{left:?}");
+
+        // Every tail this cig does not read: the key is kept, no compiler
+        // is trusted, and the next `trust` writes the record anew.
+        let mut no_path = record[..100].to_vec();
+        no_path[96..100].copy_from_slice(&0u32.to_le_bytes());
+        let mut past_a_record = record[..100].to_vec();
+        past_a_record[96..100].copy_from_slice(&4097u32.to_le_bytes());
+        past_a_record.resize(100 + 4097, b'a');
+        assert!(past_a_record.len() > MAX_RECORD);
+        // A record without the changed time: another shape of the tail.
+        let another_shape = [&record[..84], &record[96..]].concat();
+        let shapes: [(&str, Vec<u8>); 9] = [
+            ("the key alone", key.clone()),
+            ("cut short by a byte", record[..record.len() - 1].to_vec()),
+            ("cut inside its numbers", record[..40].to_vec()),
+            ("a byte past its path", [&record[..], b"x"].concat()),
+            ("a byte past the key", [&key[..], b"x"].concat()),
+            ("a path of no byte", no_path),
+            ("more than a record holds", past_a_record),
+            ("another shape", another_shape),
+            (
+                "bytes that are no record",
+                [&key[..], &[0xA5u8; 200][..]].concat(),
+            ),
+        ];
+        for (what, shape) in &shapes {
+            rewrite_key(shape);
+            let read = read_record().unwrap_or_else(|| panic!("{what} is no key"));
+            assert_eq!(read.key[..], key[..], "{what}: the key");
+            assert!(read.trusted.is_none(), "{what} trusted a compiler");
+            assert!(head_of(&module).is_none(), "{what}: an entry loaded");
+            trusting();
+            assert_eq!(
+                fs::read(key_file()).unwrap(),
+                record,
+                "{what}: the next trust wrote the record after the same key"
+            );
+            assert_eq!(read_back(&module), Some((bytes.clone(), tables.clone())));
+        }
+        // The longest path a record holds is one.
+        let mut longest = record[..100].to_vec();
+        longest[96..100].copy_from_slice(&4096u32.to_le_bytes());
+        longest.resize(100 + 4096, b'a');
+        longest[100] = b'/';
+        assert_eq!(longest.len(), MAX_RECORD);
+        rewrite_key(&longest);
+        assert!(read_record().is_some_and(|r| r.trusted.is_some()));
+
+        // No key: shorter than one. Nothing is trusted or signed under
+        // it, the error says which file, why, and what to do, and the
+        // file is left as it is.
+        let short = key[..31].to_vec();
+        rewrite_key(&short);
+        assert!(read_record().is_none());
+        assert!(head_of(&module).is_none());
+        let trusted_under = trust(&MAKER, mark, &compiler).map(|_| ());
+        let signed_under = super::install(&module, &bytes, &tables, &made_by(), &MAKER).map(|_| ());
+        for said in [trusted_under, signed_under] {
+            let said = said.expect_err("a file shorter than a key").to_string();
+            assert!(
+                said.contains(KEY_FILE)
+                    && said.contains(
+                        "is not a native key cig uses (it is shorter than the 32 bytes of a key)"
+                    )
+                    && said.contains("remove it and warm again"),
+                "{said}"
+            );
+        }
+        assert_eq!(fs::read(key_file()).unwrap(), short, "it was replaced");
+        // No key: one that others can read.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            rewrite_key(&record);
+            fs::set_permissions(key_file(), fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(head_of(&module).is_none(), "a key others can read");
+            let said = trust(&OTHER, mark, &compiler).unwrap_err().to_string();
+            assert!(
+                said.contains("(others can read it)") && said.contains("remove it and warm again"),
+                "{said}"
+            );
+            assert_eq!(fs::read(key_file()).unwrap(), record);
+            fs::set_permissions(key_file(), fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        rewrite_key(&record);
+        assert_eq!(read_back(&module), Some((bytes, tables)));
     }
 
     // ----- an entry with the typed entries' unit ----------------------------
@@ -2984,10 +3902,10 @@ mod tests {
             HEADER_LEN + 3 * ROW_LEN + bytes.len(),
             "a header, the unit's row, a row a body, and the section"
         );
-        // Format 2, and the file the format's table gives: the unit's row
+        // Format 3, and the file the format's table gives: the unit's row
         // is a row as a body's is, with its MAC over the entry's name,
         // its place and its bytes.
-        assert_eq!(&file[8..12], &[2, 0, 0, 0]);
+        assert_eq!(&file[8..12], &[3, 0, 0, 0]);
         assert_eq!(
             &file[HEADER_LEN..HEADER_LEN + 16],
             &[0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 24, 0, 0, 0, 0, 0, 0, 0],

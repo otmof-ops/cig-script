@@ -249,6 +249,13 @@ fn key_refusal(path: &Path) -> Option<&'static str> {
     if meta.len() != 32 {
         return Some("it is not 32 bytes long");
     }
+    not_owners_alone(&meta)
+}
+
+/// Why a file with this metadata is not this user's alone, where it is
+/// not: another user's, or one that others can read. What a key's file is
+/// held to, whichever cache's key it is.
+pub(super) fn not_owners_alone(meta: &fs::Metadata) -> Option<&'static str> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -258,6 +265,10 @@ fn key_refusal(path: &Path) -> Option<&'static str> {
         if meta.mode() & 0o077 != 0 {
             return Some("others can read it");
         }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
     }
     None
 }

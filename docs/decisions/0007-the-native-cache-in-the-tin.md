@@ -5,6 +5,7 @@
 
 - Status: accepted
 - Date: 2026-12-04
+- Amended: 2026-12-22 (point 12: an entry names its compiler, otmof-ops/cig-script#338)
 - Issues: otmof-ops/cig-script#279 (decision (f)), otmof-ops/cig-script#256
 
 ## Context
@@ -92,10 +93,13 @@ What the code holds, checked against it:
    own:** cig's, the lowering's version and level, the bytecode format's,
    the section's, the interface's. They are compared as plain values
    before any hash is computed, and the MACs last. The module cache's
-   build key is not among them.
+   build key is not among them. What the generator says of itself is in
+   the header for people to read, and is compared with nothing: which
+   compiler made an entry is point 12's.
 4. **`cig` signs.** The MACs are keyed BLAKE3 under `native.key`, 32
    random bytes in the keys directory, made and guarded as `module.key`
-   is. One key never does two jobs. The compiler is handed no key and
+   is. (The file holds one thing more after them, which is no secret:
+   the compiler this cig trusts, point 12.) One key never does two jobs. The compiler is handed no key and
    writes nothing in the tin. The profile's hash is `cig`'s own too: it
    is computed from the bytes `cig` read and handed over, and nothing
    the compiler answers reaches it. A row's MAC and the header's are under
@@ -103,7 +107,8 @@ What the code holds, checked against it:
    a hash, and the header's with the format's own first 32 bytes, so
    one cannot be passed as the other without a hash's preimage.
 5. **A run that has opened its kept module makes one `stat`.** Where
-   there is an entry it reads it through one handle and checks every
+   there is an entry it makes one more, of the trusted compiler's file
+   (point 12), and then it reads the entry through one handle and checks every
    MAC that covers what it reads, before it uses it. A body's code, once
    checked, is copied into a memory file, that file is sealed against writing,
    growing, shrinking and unsealing, and the sealed copy is mapped read
@@ -201,12 +206,71 @@ What the code holds, checked against it:
    is entered out of line, which costs a warmed script a call and a
    lookup at each entry into a body and a compiled program nothing.
 10. **`cig tin gc` removes** an entry whose module is no longer kept (it
-    reads each kept module's hash once), one unread for 30 days, and one
-    whose header is not this cig's. An entry a run is using is safe from
-    it, because the run maps its own copy.
+    reads each kept module's hash once), one unread for 30 days, one
+    whose header is not this cig's, and one made by another compiler than
+    the one this cig trusts, where it trusts one. An entry a run is using
+    is safe from it, because the run maps its own copy.
 11. **An entry is stored** by a private temporary file and a rename. Two
     `cig cherry warm` of one module from the same profile, or both from
     none, write the same bytes; of any two, the later rename wins.
+12. **An entry names the compiler that made it, and a run uses it only
+    where that is the compiler this machine trusts** (2026-12-22,
+    otmof-ops/cig-script#338). A compiler's text for itself cannot say
+    which compiler it is. The change that mended a wrong body in the code
+    generator (otmof-ops/cig-compile#141) changed no version, and every
+    entry made before it would have loaded as before. So the header has a
+    field more, `maker`: 32 bytes at byte 240, after the profile's hash
+    and under the header's MAC. It is the BLAKE3 of a prefix of its own,
+    the BLAKE3 of the compiler's executable, and the bytes of its answer
+    to `--versions`. The executable's bytes are what a compiler is. The
+    answer is there for a launcher that never changes while what it
+    starts does.
+
+    **`cig cherry warm` moves the trust, and nothing else does.** It takes
+    the file's mark (its length, its modified time and its changed time),
+    hashes the file, asks it for its versions, and records it: the maker,
+    the mark and the file's absolute path, after the key's 32 bytes in
+    `native.key`'s own file, by a private temporary file, flushed and
+    renamed. When the compiler's last answer is in, the mark is taken
+    again: a file that was replaced while it ran is `E2382`, and nothing
+    of its answer is kept. One compiler is trusted at a time. The key is
+    the file's first 32 bytes whatever follows them, so a record that
+    cannot be read costs one `warm`, and never the key.
+
+    The changed time is there because the other two can stay as they
+    were: a build that sets its files' times gives two versions of a
+    compiler one modified time, and a small change often leaves an
+    executable's length alone. The changed time is the system's own, and
+    no copy keeps it.
+
+    **What it asks of a run is one `stat`.** A run reads `native.key` to
+    check the header's MAC, and has the record from the same read. It
+    uses an entry where the maker is the trusted one and where the file
+    at the recorded path, if a file is there, has the recorded mark. A
+    file with another mark is a compiler put there since, and no entry is
+    used until a `warm` accepts it; a file that cannot be asked about is
+    held to be one too. The next `warm`, of any script,
+    either finds the same bytes under another time, and every entry they
+    made is used again; or it moves the trust, and says on standard error
+    how many other scripts' native code is no longer used.
+
+    **Where no file is at the path,** the run looks once where `warm`
+    looks for a compiler: `PATH`, then cig's own two folders. One found
+    there was put in another place than the last and accepted by no
+    `warm`, and no entry is used. With none found the entries stay in
+    use: a machine that was warmed and then lost its compiler keeps the
+    code it had, and a compiler that is gone has mended nothing.
+
+    **What a run does not see.** A second compiler put earlier on `PATH`
+    changes nothing while the trusted one lies where it was: that one is
+    still the last `warm` ran. And a launcher whose own file never
+    changes is met by its `--versions` answer, which `warm` asks for and
+    a run does not, so what changed behind it is seen at the next `warm`.
+
+    With the field the entry's format number went from 2 to 3. The header
+    is 304 bytes and its MAC is at 272; a row, a row's MAC and the section
+    are unchanged. An entry of format 2 names no maker, so there is
+    nothing to hold it to: it is met as one of format 1 is (point 2).
 
 ## What stays exact
 
@@ -272,6 +336,16 @@ What the code holds, checked against it:
   was not counted when it was built (a byte of rows and tables was
   counted at about 17 instructions, above). A run that finds no entry
   does what it did: the one `stat`.
+- A compiler replaced by another sets every other script's native code
+  aside until the script is warmed again. That is what point 12 is for.
+  For a run with an entry it is one `stat` more and, since the key and
+  the record are one read, two `lstat` fewer: 2,889,358 instructions
+  where the build before it took 2,888,521, on a run that enters no
+  body, inside the spread of about 3,000. A run with no entry does what
+  it did. An entry is 32 bytes longer.
+- A home or an image copied together with its compiler runs on the VM
+  where it lands until one `warm` there, because the copy's changed time
+  is new. One copied without a compiler keeps its native code.
 - A new version of cig discards every entry. A cig rebuilt at the same
   version keeps them, and finds one again once it has kept the script's
   module itself: the module cache's name takes in the executable, so a
@@ -317,6 +391,21 @@ builds made by the pinned compiler, 15 runs a side beside a control:
   from no profile, and a reader of both could have kept it. It would
   be a second layout to read from hostile bytes, for entries one
   `cig cherry warm` makes again.
+- **Comparing the generator's version text at load** (what
+  otmof-ops/cig-script#338 first proposed). That text did not change when
+  the generator did, so it would have let through the very entry the
+  issue is about. A number raised by hand with each change of the
+  generator is the same defect again at the first change that forgets it.
+- **Hashing the compiler in a run.** It is megabytes read at every start,
+  to learn what a `stat` says.
+- **The record in a file of its own.** A second open at every warmed
+  run, for what fits behind the key it reads anyway.
+- **Refusing every entry where the compiler is gone.** It would take the
+  native code from a machine warmed while it was built and shipped
+  without a compiler, and protect it from nothing.
+- **More than one trusted compiler.** Two on one machine take turns, and
+  each `warm` says what it set aside. A list would need a rule for when a
+  compiler leaves it, and that rule is this point again.
 - **The test for the unit inside the function that runs an entry,** or
   a cell in front of the typed rows. Either is an instruction or two on
   a compiled program's call. Counted on the change before this one: new
