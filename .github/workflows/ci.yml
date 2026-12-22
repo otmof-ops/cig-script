@@ -488,6 +488,9 @@ jobs:
             *" $want "*) ;;
             *) echo "::warning title=FreeBSD toolchain::rustc is not the $want that rust-toolchain.toml pins: $(rustc -V)" ;;
           esac
+          # FreeBSD names a descriptor past the first three only through fdescfs, which its
+          # shells need for `<(...)`. tests/stream.rs gives a script by such a name.
+          mount -t fdescfs fdescfs /dev/fd
           cargo test --workspace < /dev/null
       - name: cargo build --release, the portability probe
         id: release

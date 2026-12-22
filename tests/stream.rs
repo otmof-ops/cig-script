@@ -20,12 +20,19 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::OnceLock;
 use std::time::Duration;
 use wait_timeout::ChildExt;
 
 /// How long a command may take before it is taken to be waiting for a
 /// second read of its script.
 const LIMIT: Duration = Duration::from_secs(90);
+
+/// Does this cig load native code, so that `cig cherry warm` has work to do?
+const LOADS_NATIVE_CODE: bool = cfg!(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+));
 
 /// A run that prints, burns and ends with a status of its own.
 const SCRIPT: &str =
@@ -44,7 +51,32 @@ enum By {
     NamedPipe,
 }
 
-const STREAMS: [By; 3] = [By::Stdin, By::Descriptor, By::NamedPipe];
+/// The streams a script can come by on this system. A descriptor past the
+/// three standard ones has a name wherever a shell would hand one out: on
+/// Linux, on macOS, and on FreeBSD once `fdescfs` is mounted on `/dev/fd`.
+/// A FreeBSD without it says so here and is held to the other two.
+fn streams() -> impl Iterator<Item = By> {
+    static SERVED: OnceLock<bool> = OnceLock::new();
+    let served = *SERVED.get_or_init(|| {
+        let served = Command::new("sh")
+            .args(["-c", "exec 3</dev/null && : </dev/fd/3"])
+            .stderr(Stdio::null())
+            .status()
+            .expect("start sh")
+            .success();
+        assert!(
+            served || cfg!(target_os = "freebsd"),
+            "descriptor 3 has no name here, and only a FreeBSD without fdescfs is known for that"
+        );
+        if !served {
+            eprintln!("no fdescfs on /dev/fd: a script by a descriptor's name is not held here");
+        }
+        served
+    });
+    [By::Stdin, By::Descriptor, By::NamedPipe]
+        .into_iter()
+        .filter(move |by| served || *by != By::Descriptor)
+}
 
 impl By {
     /// The name `cig` is given, for a script whose file is `file`.
@@ -385,7 +417,7 @@ fn a_script_from_a_stream_runs_as_its_file_does() {
             file.3 .0
         );
         assert!(file.4 .1.contains("dry-run plan: 1 op"), "{}", file.4 .1);
-        for by in STREAMS {
+        for by in streams() {
             assert_eq!(ran(by), file, "{by:?} on {engine}");
         }
     }
@@ -397,7 +429,7 @@ fn a_script_from_a_stream_runs_as_its_file_does() {
 fn a_stream_takes_arguments_and_its_record_says_what_was_given() {
     let sb = Sandbox::new();
     sb.write("args.cig", "exhale args.join(\",\")\n");
-    for by in STREAMS {
+    for by in streams() {
         let out = sb.cig_by(by, &["run"], "args.cig", &["--", "one", "two"]);
         assert_eq!(out.status.code(), Some(0), "{by:?}: {}", text(&out.stderr));
         assert_eq!(text(&out.stdout), "one,two\n", "{by:?}");
@@ -428,7 +460,7 @@ fn check_by_a_stream_checks_the_script() {
     sb.write("good.cig", "stick a = 1\nexhale a\n");
     let file = sb.cig_by(By::File, &["check"], "bad.cig", &[]);
     assert_eq!(file.status.code(), Some(2), "{}", text(&file.stderr));
-    for by in STREAMS {
+    for by in streams() {
         let bad = sb.cig_by(by, &["check"], "bad.cig", &[]);
         let said = text(&bad.stderr);
         assert_eq!(bad.status.code(), Some(2), "{by:?}: {said}");
@@ -473,7 +505,7 @@ fn chains_and_light_by_a_stream_work_on_the_script() {
     );
     let lit = sb.cig_by(By::File, &["light"], "tasks.cig", &["build"]);
     assert_eq!(text(&lit.stdout), "step a\n", "{}", text(&lit.stderr));
-    for by in STREAMS {
+    for by in streams() {
         let name = by.name("tasks.cig");
         let chains = sb.cig_by(by, &["chains"], "tasks.cig", &[]);
         assert_eq!(chains.status.code(), Some(0), "{by:?}");
@@ -589,7 +621,7 @@ fn a_pinned_stream_is_refused_and_nothing_runs() {
         (&["chains"], &[]),
         (&["light"], &["build"]),
     ];
-    for by in STREAMS {
+    for by in streams() {
         let name = by.name("pinned.cig");
         let base = Path::new(&name)
             .file_name()
@@ -620,7 +652,7 @@ fn a_pinned_stream_is_refused_and_nothing_runs() {
         "here.cig",
         &format!("# cig {}\nexhale \"ran here\"\n", env!("CARGO_PKG_VERSION")),
     );
-    for by in STREAMS {
+    for by in streams() {
         let out = sb.cig_by(by, &["run"], "here.cig", &[]);
         assert_eq!(out.status.code(), Some(0), "{by:?}: {}", text(&out.stderr));
         assert_eq!(text(&out.stdout), "ran here\n", "{by:?}");
@@ -656,7 +688,7 @@ fn a_stream_is_not_trialed_against_its_last_good_version() {
     }
     sb.shelve("1.0.0");
     let ran_before = sb.runs().len();
-    for by in STREAMS {
+    for by in streams() {
         let name = by.name("t.cig");
         for flags in [&["run"][..], &["run", "--trial"]] {
             let out = sb.cig_by(by, flags, "t.cig", &[]);
@@ -675,7 +707,7 @@ fn a_stream_is_not_trialed_against_its_last_good_version() {
     assert_eq!(sb.handed(), Vec::<String>::new(), "another cig was started");
     assert!(!sb.path().join("out.txt").exists(), "something ran");
     assert_eq!(sb.runs().len(), ran_before, "a run was recorded");
-    for by in STREAMS {
+    for by in streams() {
         let out = sb.cig_by(by, &["run", "--no-trial"], "t.cig", &[]);
         assert_eq!(out.status.code(), Some(0), "{by:?}: {}", text(&out.stderr));
         assert_eq!(text(&out.stdout), "done here\n", "{by:?}");
@@ -695,7 +727,7 @@ fn a_stream_is_not_trialed_against_its_last_good_version() {
 fn pin_and_cherry_warm_refuse_a_stream() {
     let sb = Sandbox::new();
     sb.write("s.cig", "exhale 1\n");
-    for by in STREAMS {
+    for by in streams() {
         let name = by.name("s.cig");
         let pin = sb.cig_by(by, &["pin"], "s.cig", &[]);
         assert_eq!(pin.status.code(), Some(3), "{by:?}: {}", text(&pin.stderr));
@@ -707,6 +739,18 @@ fn pin_and_cherry_warm_refuse_a_stream() {
             "{by:?}"
         );
         let warm = sb.cig_by(by, &["cherry", "warm"], "s.cig", &[]);
+        if !LOADS_NATIVE_CODE {
+            // Said first, before the script is looked at.
+            assert_eq!(warm.status.code(), Some(0), "{by:?}");
+            let said = text(&warm.stdout);
+            assert!(
+                said.starts_with(&format!(
+                    "nothing to warm in {name}: cherry is not on this system"
+                )),
+                "{by:?}: {said}"
+            );
+            continue;
+        }
         assert_eq!(
             warm.status.code(),
             Some(3),
@@ -739,7 +783,7 @@ fn pin_and_cherry_warm_refuse_a_stream() {
 #[test]
 fn a_stream_leaves_no_mark_and_starts_no_lowering() {
     let script = "exhale \"again\"\n";
-    for by in STREAMS {
+    for by in streams() {
         let sb = Sandbox::new();
         sb.write("s.cig", script);
         for run in 1..=3 {
@@ -775,7 +819,7 @@ fn a_stream_leaves_no_mark_and_starts_no_lowering() {
     assert!(!kept[0].ends_with(".seen"), "{kept:?}");
     // The module is found by the script's text: the same text by a stream
     // runs on it.
-    for by in STREAMS {
+    for by in streams() {
         let out = sb.cig_env(by, &["run"], "s.cig", &[], &wait);
         assert_eq!(text(&out.stdout), "again\n", "{by:?}");
         let record = sb.runs().remove(0);
@@ -797,7 +841,7 @@ fn feedback_takes_a_stream() {
         "{}",
         text(&file.stdout)
     );
-    for by in STREAMS {
+    for by in streams() {
         let out = sb.cig_by(by, &["__feedback"], "s.cig", &[]);
         assert_eq!(out.status.code(), Some(0), "{by:?}: {}", text(&out.stderr));
         assert_eq!(text(&out.stdout), text(&file.stdout), "{by:?}");
@@ -836,7 +880,7 @@ fn a_pass_in_a_stream_has_no_script_file_to_record() {
         "{}",
         text(&again.stderr)
     );
-    for by in STREAMS {
+    for by in streams() {
         for _ in 0..2 {
             let out = sb.cig_by(by, &["run"], "memo.cig", &[]);
             assert_eq!(out.status.code(), Some(0), "{by:?}: {}", text(&out.stderr));
@@ -913,7 +957,7 @@ fn stdin_in_a_script_that_came_from_standard_input_is_an_error() {
     );
     // By another stream than standard input: standard input is still its
     // own (the null device here), and reads as empty.
-    for by in [By::Descriptor, By::NamedPipe] {
+    for by in streams().filter(|by| *by != By::Stdin) {
         let out = sb.cig_by(by, &["run"], "in.cig", &[]);
         assert_eq!(out.status.code(), Some(0), "{by:?}: {}", text(&out.stderr));
         assert_eq!(text(&out.stdout), "read 0\n", "{by:?}");
