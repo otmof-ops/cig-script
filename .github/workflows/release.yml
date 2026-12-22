@@ -10,6 +10,10 @@ name: release
 # rebuilding and retesting. The first job (`ci-green`) reads the commit's own ci.yml run through
 # the Actions API; nothing publishes if CI did not pass on this exact commit. On a
 # workflow_dispatch the check is skipped so the dry run still runs.
+#
+# The promise for scripts (#348, docs/COMPATIBILITY.md): the job `corpus` runs every script of the
+# corpus on the release before this one and on this commit, and nothing publishes unless each ran
+# the same on both or its difference is written down as meant (tests/release_corpus.toml).
 on:
   push:
     tags: ["v*"]
@@ -58,10 +62,85 @@ jobs:
             sleep 60
           done
 
+  # A script that ran on the release before runs the same on this one: its output, its exit status,
+  # its burns in their order, its plan, its journal and its error codes (docs/COMPATIBILITY.md).
+  # tests/release_corpus.rs runs the corpus on both and fails on a difference that has no row in
+  # tests/release_corpus.toml. The release before is the newest published release below this tag
+  # that YANKED does not name; on a dry run (workflow_dispatch) it is the newest of all. Its Linux
+  # asset is held to the sha256 published beside it before it runs anything.
+  #
+  # It needs no other job, so it runs while `ci-green` waits. The test binary is built as the
+  # assets are (`--release`): what is compared is what a user gets. An empty CIG_CORPUS_AGAINST is
+  # a failure of the test, so a step below that lost the path cannot pass by comparing nothing.
+  corpus:
+    name: the corpus runs as on the release before
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (pinned by rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: fetch the release before this one, and check its sha256
+        id: before
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          yanked="$(awk '!/^#/ && NF { print "v" $1 }' YANKED)"
+          tags="$(gh api --paginate "repos/$REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+            | grep -vxF -e "${yanked:-none-yanked}" || true)"
+          if [ "$REF_TYPE" = tag ] && printf '%s\n' "$REF_NAME" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            # The release this tag makes may be there already (a rerun): it is not its own "before".
+            before="$(printf '%s\n%s\n' "$tags" "$REF_NAME" | grep . | sort -uV \
+              | awk -v tag="$REF_NAME" '$0 == tag { before = prev } { prev = $0 } END { print before }')"
+          else
+            before="$(printf '%s\n' "$tags" | grep . | sort -V | tail -n 1 || true)"
+          fi
+          if [ -z "$before" ]; then
+            echo "::error::no published release before $REF_NAME to hold this one to"
+            exit 1
+          fi
+          asset="cig-$before-linux-x86_64"
+          mkdir -p "$RUNNER_TEMP/before"
+          gh release download "$before" -R "$REPO" -D "$RUNNER_TEMP/before" -p "$asset" -p "$asset.sha256"
+          # The sidecar is `sha256sum`'s own line for the asset's name (the release job writes it).
+          (cd "$RUNNER_TEMP/before" && sha256sum -c "$asset.sha256")
+          chmod +x "$RUNNER_TEMP/before/$asset"
+          echo "tag=$before" >> "$GITHUB_OUTPUT"
+          echo "cig=$RUNNER_TEMP/before/$asset" >> "$GITHUB_OUTPUT"
+          echo "the release before $REF_NAME is $before"
+      - name: run the corpus on that release and on this commit
+        env:
+          CIG_CORPUS_AGAINST: ${{ steps.before.outputs.cig }}
+          CIG_CORPUS_JOBS: "4"
+          BEFORE: ${{ steps.before.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # The summary is written whether the test passed or not; the step ends with the test's status.
+          status=0
+          cargo test --release --locked --test release_corpus -- --nocapture 2>&1 | tee corpus.txt || status=$?
+          {
+            echo "### The corpus, held to $BEFORE"
+            echo
+            echo '```text'
+            grep -E 'runs compared with cig|it needs a newer cig|differences|a row that matched nothing|matched nothing, and their release|^test result' corpus.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
   release:
     name: release (${{ matrix.target }})
-    needs: ci-green
-    if: always() && (needs.ci-green.result == 'success' || needs.ci-green.result == 'skipped')
+    needs: [ci-green, corpus]
+    # A dry run publishes nothing, so it builds whatever the corpus said: its job says it itself.
+    if: >-
+      always()
+      && (needs.ci-green.result == 'success' || needs.ci-green.result == 'skipped')
+      && (needs.corpus.result == 'success' || !startsWith(github.ref, 'refs/tags/v'))
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
@@ -158,8 +237,8 @@ jobs:
   # the release (v1.12.1: armv7 and aarch64-apple-darwin).
   release-notices:
     name: release (licence files)
-    needs: ci-green
-    if: startsWith(github.ref, 'refs/tags/v') && (needs.ci-green.result == 'success')
+    needs: [ci-green, corpus]
+    if: startsWith(github.ref, 'refs/tags/v') && (needs.ci-green.result == 'success') && (needs.corpus.result == 'success')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -189,8 +268,11 @@ jobs:
   # hold the other assets back, so a failure here is reported, not fatal.
   release-freebsd:
     name: release (x86_64-unknown-freebsd)
-    needs: ci-green
-    if: always() && (needs.ci-green.result == 'success' || needs.ci-green.result == 'skipped')
+    needs: [ci-green, corpus]
+    if: >-
+      always()
+      && (needs.ci-green.result == 'success' || needs.ci-green.result == 'skipped')
+      && (needs.corpus.result == 'success' || !startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     continue-on-error: true
     permissions:

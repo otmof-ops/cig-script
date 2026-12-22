@@ -3,6 +3,34 @@
 All notable changes to CigScript. The format follows Keep a Changelog; the
 project follows semantic versioning.
 
+What a 1.x release may change about a script that ran on the release before
+is written down in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). From
+1.26.0 on, a released section sorts every entry under one of the headings
+below and uses no other. A reader with scripts finds what can reach them
+under the first four, and can skip the rest:
+
+- `### Fixes that change what a script did`: a fix where cig did something
+  else than its documents said. The entry says what cig did before.
+- `### Now refused`: an error for a script that ran before, because that run
+  was unsafe (a burn outside its pack, a journal that could not be undone).
+  It is a security fix, and the entry says so.
+- `### Deprecated`: something a later major version takes away. It warns
+  from this release on, and keeps working in every 1.x.
+- `### Messages`: other words for something cig says. Codes, kinds and
+  positions stay.
+- `### Added`: a function, a method, a statement, an option, a command.
+- `### Performance`: time, memory and start-up, and their measurements.
+- `### Fixed`: a fix that changes no script that ran without error: a
+  crash, a command of cig's own, a build, a release asset.
+- `### Internal`: tests, CI, tools, and what the family's other products
+  build against. Nothing a user of `cig` sees.
+
+"Unreleased" is sorted when its release is cut. A script of the corpus that
+runs differently on a release than on the one before has a row in
+`tests/release_corpus.toml` that names its entry here and its heading, and
+the release does not publish without one (`tests/release_corpus.rs`,
+`tests/docs.rs`).
+
 ## Unreleased
 
 - **A run says how many resume points its bodies gave up** (#279, slice
@@ -61,6 +89,56 @@ project follows semantic versioning.
   the bodies' own, never 64 of one body in a run, so no resume point is
   looked at and none is closed.
 
+- **What 1.x may change about a script that ran yesterday is written
+  down, and a release is held to it** (#348). `docs/COMPATIBILITY.md` is
+  the promise for a script that is not pinned: within 1.x it runs on
+  every later release with the same output and exit status, the same
+  burns in the same order with the same plan, a journal that means the
+  same (a run made by 1.25.0 was put back by this build, and the other
+  way round), and the same error codes at the same place. It says what
+  that does not cover (time, memory, the wording of a message, a run's
+  id, the engine, `cig __` commands, `CIG_INTERNAL_*` variables, the
+  tin's own files), what a release may change and under which heading of
+  its notes, the ways out (the pin, the humidor, the trial), and, as a
+  proposal, what would justify a 2.0. Three things are written as they
+  are and not as they were assumed: a caught error gives a script its
+  `message`, `kind` and `line` and no code, so a script that prints
+  `err.message` follows the wording; a run journaled by an older cig is
+  put back by the installed one, and only a journal of a newer format
+  goes to the cig that wrote it; and `cig pin` knows no method and
+  nothing newer than 1.22.0, so the pin it writes can be too low. **The
+  test:** `tests/release_corpus.rs` runs 159 scripts (every `.cig` of
+  the repository and the 47 burn programs) on another cig, named by
+  `CIG_CORPUS_AGAINST`, and on this build: as a dry run, as a real run,
+  and three times in one tin, where the default engine reaches the VM.
+  The runs are compared by what `tests/engines.rs` compares its engines
+  with, now a module both use (`tests/corpus_run`): exit status,
+  standard output, standard error, the files left, the record and the
+  journal line for line. A diagnostic is held by its code, its kind and
+  its position, and its wording is left out; a script that calls
+  something the other cig's library does not have is named, and compared
+  only up to where the other cig stopped. Any other difference fails
+  unless `tests/release_corpus.toml` has a row that names the change and
+  the heading of the release notes it is under, and a row that matches
+  nothing fails once its release is the one compared with.
+  `CIG_CORPUS_EXTRA` adds a folder of scripts, yours for one. **Against
+  1.25.0:** 795 runs, no difference, no row; ten scripts need the six
+  methods of this release. **The release:** `release.yml` has a job
+  `corpus` that fetches the release before the tag, checks its Linux
+  asset against its sha256, and runs the test on a release build; no job
+  publishes unless it passes, and a dry run runs it against the newest
+  release. The CHANGELOG's introduction lists the headings a released
+  section sorts its entries under from 1.26.0 on, and `CONTRIBUTING.md`
+  has the release checklist. Tests: a changed code, line, output, file,
+  order of burns and journal line are each seen in the part they belong
+  to, and a reworded message is not; a difference needs its row and a
+  row its difference; the allow list reads, and says what is wrong with
+  one that does not; a script that needs a newer cig is known by the
+  code and the name, and by nothing a message says; every script of the
+  repository is in the corpus; a released section uses the listed
+  headings and no other. Each was seen failing against a fault of its
+  own, 31 in all, and the comparison of the whole corpus against a
+  stand-in release that prints one line more.
 - **A map literal keeps its shape in a long script** (#336). Two things
   took a literal's shape away once a script grew, and cigo met both. A
   shape took at most 64 children, and the shape of the empty map gets a
