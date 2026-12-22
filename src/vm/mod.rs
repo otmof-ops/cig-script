@@ -1268,14 +1268,30 @@ impl $Host<'_, '_, '_> {
     /// tier alone (a builtin or a method called, a string built, a list
     /// or a map made or added to): that tier's function, without the
     /// first tier's in front of it.
+    ///
+    /// On the registers the fast loop itself takes: its [`Window`] where
+    /// the stack holds one and the instruction is of one word, so machine
+    /// code and the loop run one instance of the tier, the one with no
+    /// check at a register and its small parts made part of it. A list
+    /// form reads its list's registers with a check there too.
     fn quick_second(&mut self, at: usize) -> u32 {
         let Some(Some(d)) = self.proto.code.get(at) else {
             return 0;
         };
-        let Some(regs) = self.m.stack.get_mut(self.base..) else {
-            return 0;
+        let (interp, proto) = (&mut *self.m.interp, self.proto);
+        let end = self.base.saturating_add(REG_WINDOW);
+        let window = match d.wide {
+            true => None,
+            false => self.m.stack.get_mut(self.base..end),
         };
-        match fast_call(regs, self.m.interp, self.proto, d) {
+        let done = match window.and_then(|s| <&mut Window>::try_from(s).ok()) {
+            Some(regs) => fast_call(regs, interp, proto, d),
+            None => match self.m.stack.get_mut(self.base..) {
+                Some(regs) => fast_call(regs, interp, proto, d),
+                None => return 0,
+            },
+        };
+        match done {
             Some(Ok(_)) => 1,
             Some(Err(e)) => {
                 if let Some(frame) = self.m.frames.last_mut() {
