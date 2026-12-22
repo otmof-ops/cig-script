@@ -549,7 +549,12 @@ fn helper_install() {
         generator: "a-test".to_string(),
         ..nativecache::this_cig()
     };
-    nativecache::install(&hash, &section, &tables, &made_by).expect("installs");
+    // The compiler the entry names is the one this tin trusts: this
+    // test binary, which lies where the record says, as it was.
+    let compiler = std::env::current_exe().expect("this test binary");
+    let mark = nativecache::Mark::of(&compiler).expect("its mark");
+    nativecache::trust(&[0x4D; 32], mark, &compiler).expect("trusts");
+    nativecache::install(&hash, &section, &tables, &made_by, &[0x4D; 32]).expect("installs");
     // The entry reads back as a run reads it: its head, then every body.
     let head = nativecache::find(&hash)
         .and_then(|found| found.head())
@@ -1123,6 +1128,88 @@ fn the_first_stat_is_the_only_cost_of_no_entry() {
     let lines = warm.take_lines();
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(fields(&lines[0]).1, "{}", lines[0]);
+}
+
+/// What the compiler costs a run. A tin's record of the compiler it
+/// trusts lies in the native key's file, which a run with an entry reads
+/// for the key: so the record costs no call of its own. What it does
+/// cost is one question about the file at the compiler's path, asked
+/// through any link, after the key's file was opened. A run with no
+/// entry asks about neither.
+///
+/// `CIG_REQUIRE_NATIVE_TRACE=1` turns a skipped trace (no `strace`) into
+/// a failure.
+#[test]
+fn a_run_with_an_entry_asks_once_about_the_trusted_compiler() {
+    if skipped() || !can_trace() {
+        return;
+    }
+    // Where the helper's record says the trusted compiler lies: this
+    // test binary, which the helper is too.
+    let compiler_path = std::env::current_exe().expect("this test binary");
+    let compiler_path = compiler_path.to_str().expect("utf-8");
+    let call = |line: &str| {
+        let rest = line.split_once(' ').map_or(line, |(_, rest)| rest);
+        rest.split('(').next().unwrap_or("").trim().to_string()
+    };
+    let about = |lines: &[String], what: &str| -> Vec<String> {
+        lines.iter().filter(|l| l.contains(what)).cloned().collect()
+    };
+    let asks = |line: &str| matches!(call(line).as_str(), "stat" | "statx" | "newfstatat");
+
+    let warm = Sandbox::warmed(LOOP, &[0]);
+    let lines = traced(&warm);
+    let compiler = about(&lines, compiler_path);
+    assert_eq!(compiler.len(), 1, "one call, and no more: {compiler:#?}");
+    assert!(
+        asks(&compiler[0]),
+        "it asks about the file: {}",
+        compiler[0]
+    );
+    assert!(
+        !compiler[0].contains("AT_SYMLINK_NOFOLLOW"),
+        "through a link, as starting it would: {}",
+        compiler[0]
+    );
+    assert!(
+        compiler[0].trim_end().ends_with("= 0"),
+        "and it is there: {}",
+        compiler[0]
+    );
+    // The key's file: asked about once, opened once, and nothing else
+    // names it. The record is what that one open read.
+    let key = about(&lines, nativecache::KEY_FILE);
+    assert_eq!(key.len(), 2, "one question and one open: {key:#?}");
+    assert!(
+        asks(&key[0]) && key[0].contains("AT_SYMLINK_NOFOLLOW"),
+        "{}",
+        key[0]
+    );
+    assert!(call(&key[1]).starts_with("open"), "{}", key[1]);
+    let at = |line: &String| lines.iter().position(|l| l == line).expect("in the trace");
+    assert!(
+        at(&key[1]) < at(&compiler[0]),
+        "the compiler is asked about once the record is read"
+    );
+    let said = warm.take_lines();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        fields(&said[0]).1,
+        "the traced run loaded its entry: {}",
+        said[0]
+    );
+
+    // With the record there and no entry: neither is asked about.
+    for entry in warm.entries() {
+        fs::remove_file(entry).expect("removes the entry");
+    }
+    let lines = traced(&warm);
+    assert!(
+        lines.iter().any(|l| l.contains("/tin/modules/")),
+        "the trace shows the run's files"
+    );
+    assert_eq!(about(&lines, compiler_path), Vec::<String>::new());
+    assert_eq!(about(&lines, nativecache::KEY_FILE), Vec::<String>::new());
 }
 
 // ----- when a body's code is loaded, and what the line says of it --------
@@ -2635,7 +2722,13 @@ fn helper_install_from() {
         generator: "a-test".to_string(),
         ..nativecache::this_cig()
     };
-    nativecache::install_from(&hash, &section, &tables, &made_by, &profile).expect("installs");
+    // The compiler the entry names is the one this tin trusts: this
+    // test binary, which lies where the record says, as it was.
+    let compiler = std::env::current_exe().expect("this test binary");
+    let mark = nativecache::Mark::of(&compiler).expect("its mark");
+    nativecache::trust(&[0x4D; 32], mark, &compiler).expect("trusts");
+    nativecache::install_from(&hash, &section, &tables, &made_by, &profile, &[0x4D; 32])
+        .expect("installs");
 }
 
 impl Sandbox {
@@ -2662,12 +2755,14 @@ impl Sandbox {
         assert_eq!(self.entries().len(), 1, "one entry in the native cache");
     }
 
-    /// The native key of this sandbox: 32 bytes in a file of the keys
-    /// directory, made by the first install.
+    /// The native key of this sandbox: the first 32 bytes of a file of
+    /// the keys directory, made by the first install. What follows them
+    /// there is the compiler the sandbox trusts.
     fn native_key(&self) -> [u8; 32] {
         fs::read(self.path().join("keys").join(nativecache::KEY_FILE))
             .expect("the native key")
-            .try_into()
+            .first_chunk::<32>()
+            .copied()
             .expect("32 bytes")
     }
 }
@@ -2698,10 +2793,13 @@ fn an_entry_built_from_a_profile_says_which_and_a_run_loads_it() {
     let file = fs::read(&entry).expect("read the entry");
 
     // The header round-trips, alone and in its entry, and the field is
-    // the 32 bytes before the header's MAC.
+    // the 32 bytes before the maker's, which end the header before its
+    // MAC.
     let (header, mac) = Header::parse(&file).expect("a header");
     assert_eq!(header.profile, profile);
-    assert_eq!(file[HEAD_LEN - PROFILE_LEN..HEAD_LEN], profile);
+    let field =
+        HEAD_LEN - native::cache::MAKER_LEN - PROFILE_LEN..HEAD_LEN - native::cache::MAKER_LEN;
+    assert_eq!(file[field.clone()], profile);
     assert_eq!(header.to_bytes().expect("writes")[..], file[..HEAD_LEN]);
     assert_eq!(mac[..], file[HEAD_LEN..HEADER_LEN]);
     let (whole, _) = Entry::parse(&file).expect("an entry");
@@ -2742,9 +2840,9 @@ fn an_entry_built_from_a_profile_says_which_and_a_run_loads_it() {
     // The field is under the header's MAC: one bit of it changed, or all
     // of it cleared, and the entry is a miss.
     let mut flipped = file.clone();
-    flipped[HEAD_LEN - 1] ^= 0x01;
+    flipped[field.end - 1] ^= 0x01;
     let mut cleared = file.clone();
-    cleared[HEAD_LEN - PROFILE_LEN..HEAD_LEN].copy_from_slice(&NO_PROFILE);
+    cleared[field].copy_from_slice(&NO_PROFILE);
     for (what, bytes) in [
         ("a bit of the field", flipped),
         ("the field cleared", cleared),
@@ -2756,23 +2854,23 @@ fn an_entry_built_from_a_profile_says_which_and_a_run_loads_it() {
     }
 }
 
-/// An entry as format 1 laid it out, made of the entry in `file` (this
-/// format's) and signed under `key` as format 1 was signed: the same
-/// fields to byte 208, the number 1, no `profile`, the header's MAC at
-/// byte 208 over those 208 bytes, the rows and the tables part, and the
+/// An entry as format 2 laid it out, made of the entry in `file` (this
+/// format's) and signed under `key` as format 2 was signed: the same
+/// fields to byte 240, the number 2, no `maker`, the header's MAC at
+/// byte 240 over those 240 bytes, the rows and the tables part, and the
 /// rows and the section as they are.
-fn in_format_one(file: &[u8], key: &[u8; 32]) -> Vec<u8> {
+fn in_format_two(file: &[u8], key: &[u8; 32]) -> Vec<u8> {
     use native::cache::{Entry, HEADER_LEN, ROW_LEN};
     let (entry, tables) = Entry::parse(file).expect("an entry");
     let rows_end = HEADER_LEN + entry.rows.len() * ROW_LEN;
-    let mut old = file[..208].to_vec();
-    old[8..12].copy_from_slice(&1u32.to_le_bytes());
+    let mut old = file[..240].to_vec();
+    old[8..12].copy_from_slice(&2u32.to_le_bytes());
     let mut mac = blake3::Hasher::new_keyed(key);
     mac.update(&old);
     mac.update(&file[HEADER_LEN..rows_end]);
     mac.update(native::cache::tables_part(&entry.section, &tables));
     old.extend_from_slice(mac.finalize().as_bytes());
-    assert_eq!(old.len(), 240, "format 1's header");
+    assert_eq!(old.len(), 272, "format 2's header");
     old.extend_from_slice(&file[HEADER_LEN..]);
     old
 }
@@ -2801,7 +2899,7 @@ fn an_entry_of_the_format_before_is_not_used_and_is_replaced() {
     assert_eq!(new[8..12], FORMAT.to_le_bytes());
     // This format's entry, signed the same way over its own header, is
     // what the cache wrote: so the old one below is signed as the cache
-    // signed format 1, and is refused for its format alone.
+    // signed format 2, and is refused for its format alone.
     let key = s.native_key();
     let (parsed, tables) = Entry::parse(&new).expect("an entry");
     let rows_end = native::cache::HEADER_LEN + parsed.rows.len() * native::cache::ROW_LEN;
@@ -2811,16 +2909,16 @@ fn an_entry_of_the_format_before_is_not_used_and_is_replaced() {
     mac.update(native::cache::tables_part(&parsed.section, &tables));
     assert_eq!(mac.finalize().as_bytes(), &parsed.mac, "the header's MAC");
 
-    let old = in_format_one(&new, &key);
+    let old = in_format_two(&new, &key);
     assert_eq!(old.len() + 32, new.len());
     assert_eq!(
         Header::parse(&old).map(|_| ()),
-        Err(CacheError::BadFormat(1)),
+        Err(CacheError::BadFormat(2)),
         "what a reader says of it"
     );
     assert_eq!(
         Entry::parse(&old).map(|_| ()),
-        Err(CacheError::BadFormat(1))
+        Err(CacheError::BadFormat(2))
     );
     fs::write(&entry, &old).expect("write the entry");
     let _ = s.take_lines();
@@ -2828,7 +2926,7 @@ fn an_entry_of_the_format_before_is_not_used_and_is_replaced() {
     // The run goes on cold, and says nothing of an entry.
     let got = s.seen(&["run", "s.cig"], &[]);
     assert_eq!(got, want, "the run");
-    assert_eq!(s.lines(), NO_LINE, "an entry of format 1 was found");
+    assert_eq!(s.lines(), NO_LINE, "an entry of format 2 was found");
     assert_eq!(
         fs::read(&entry).expect("read the entry"),
         old,

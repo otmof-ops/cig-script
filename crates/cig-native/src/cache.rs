@@ -27,8 +27,9 @@
 //!    112      32  built_for      the version of cig the code was made for
 //!    144      64  generator      what made the code
 //!    208      32  profile        the BLAKE3 of the profile the code was compiled from
-//!    240      32  mac            the header's MAC
-//!    272  48 x rows              a row: func, offset, len, zero, then its MAC
+//!    240      32  maker          which compiler made the code
+//!    272      32  mac            the header's MAC
+//!    304  48 x rows              a row: func, offset, len, zero, then its MAC
 //!      .     section_len         the section
 //! ```
 //!
@@ -42,8 +43,18 @@
 //! that hold the same things have one hash), and 32 zeros
 //! ([`NO_PROFILE`]) for code compiled from none. It is recorded and
 //! not compared: a reader has no profile to hold it to, and takes any
-//! 32 bytes there. It lies before the MAC, so the header's MAC covers
-//! it as it covers every field.
+//! 32 bytes there. The header's MAC covers it as it covers every field.
+//!
+//! **`maker` says which compiler made the code.** `generator` is the
+//! compiler's own text for itself, kept for people; two builds of a
+//! compiler can give the same text, so it identifies neither. `maker`
+//! is a BLAKE3 that `cig` computes over the compiler's executable and
+//! what it answered when asked for its versions: another executable is
+//! another maker, whatever it says of itself. This module records it
+//! and compares it with nothing, and takes any 32 bytes there: the
+//! cache in `cig` holds it to the compiler this machine trusts. It lies
+//! last before the MAC, so the header's MAC covers it as it covers
+//! every field.
 //!
 //! **A row gives one extent of the code and its own MAC.** A section
 //! records where a body starts and not where it ends, so the rows say
@@ -64,20 +75,22 @@
 //! row and the first body starts the code. Either way the rows cover
 //! the code in order, with no gap and no overlap, and none is empty.
 //!
-//! **Format 2 is format 1 with `profile` in the header.** Format 1's
-//! header had no such field and no free byte: its fields ran to its
-//! MAC at byte 208, and its rows began at 240. The field takes the 32
-//! bytes after `generator`, so the MAC and everything after it lie 32
-//! bytes later, and every field before it is where it was. A row, a
-//! row's MAC, the rows' order and the section are what they were in
-//! format 1, for an entry with a unit and for one without. A format 1
-//! entry is refused by its format number ([`CacheError::BadFormat`]),
-//! before anything else of it is read, as a format 2 entry is by a
-//! reader of format 1: neither reads the other's bytes as its own.
+//! **Format 3 is format 2 with `maker` in the header.** Format 2's
+//! header has no such field and no free byte: its fields run to its
+//! MAC at byte 240, and its rows begin at 272. The field takes the 32
+//! bytes after `profile`, so the MAC and everything after it lie 32
+//! bytes later, and every field before it is where it is in format 2.
+//! A row, a row's MAC, the rows' order and the section are the same in
+//! both, for an entry with a unit and for one without. Format 1 is
+//! format 2 without `profile`. An entry of format 2 or of format 1 is
+//! refused by its format number ([`CacheError::BadFormat`]), before
+//! anything else of it is read, as a format 3 entry is by a reader of
+//! either: none reads another's bytes as its own. An entry of an
+//! earlier format names no maker, so there is nothing to hold it to.
 //!
 //! **What the MACs cover is stated here; the key is not here.** A row's
 //! MAC covers the entry's name, [`row_cover`] and that extent's code.
-//! The header's MAC covers the header's first 240 bytes, every row, and
+//! The header's MAC covers the header's first 272 bytes, every row, and
 //! the part of the section that is not code ([`tables_part`]), which
 //! holds the entry table and the sites. So every byte of the file is
 //! under a MAC, and a body's bytes, and the unit's, are under their
@@ -105,13 +118,13 @@ use core::fmt;
 /// An entry's first eight bytes.
 pub const MAGIC: [u8; 8] = *b"CIGNCAC1";
 
-/// The format of the entry this module writes and reads. 2 since the
-/// header says which profile the code was compiled from; an entry of
+/// The format of the entry this module writes and reads. 3 since the
+/// header says which compiler made the code; an entry of format 2 or of
 /// format 1 is refused.
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 
 /// The header's length, its MAC included.
-pub const HEADER_LEN: usize = 272;
+pub const HEADER_LEN: usize = 304;
 
 /// A row's length.
 pub const ROW_LEN: usize = 48;
@@ -142,17 +155,22 @@ pub const PROFILE_LEN: usize = 32;
 /// The header's `profile` for code compiled from no profile.
 pub const NO_PROFILE: [u8; PROFILE_LEN] = [0; PROFILE_LEN];
 
+/// The length of the header's `maker` field: a BLAKE3 hash.
+pub const MAKER_LEN: usize = 32;
+
 /// The header without its MAC: what [`Header::to_bytes`] writes.
 pub const HEAD_LEN: usize = HEADER_LEN - MAC_LEN;
 
 const AT_BUILT_FOR: usize = 112;
 const AT_GENERATOR: usize = AT_BUILT_FOR + BUILT_FOR_LEN;
 const AT_PROFILE: usize = AT_GENERATOR + GENERATOR_LEN;
-const _: () = assert!(AT_PROFILE + PROFILE_LEN == HEAD_LEN);
+const AT_MAKER: usize = AT_PROFILE + PROFILE_LEN;
+const _: () = assert!(AT_MAKER + MAKER_LEN == HEAD_LEN);
 
 /// What an entry, a compiler and a cig each say of themselves. An
 /// entry is used only where every field but `generator` is the
-/// reader's own.
+/// reader's own. Which compiler made an entry is not here: that is the
+/// header's `maker`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Versions {
     /// [`INTERFACE`]: the context's layout and the body's signature.
@@ -221,6 +239,11 @@ pub struct Header {
     /// compiled from none. Any 32 bytes are a header's: it is recorded,
     /// and nothing is held to it.
     pub profile: [u8; PROFILE_LEN],
+    /// Which compiler made the code: the BLAKE3 `cig` computed over the
+    /// compiler's executable and its answer for its versions. Any 32
+    /// bytes are a header's: it is recorded here, and the cache in `cig`
+    /// holds it to the compiler its machine trusts.
+    pub maker: [u8; MAKER_LEN],
 }
 
 /// One row: a body's, or the entries' unit's. Which function the body
@@ -424,10 +447,14 @@ impl Header {
         }
         let (_, texts) = out.split_at_mut(AT_BUILT_FOR);
         let (built_for, rest) = texts.split_at_mut(BUILT_FOR_LEN);
-        let (generator, profile) = rest.split_at_mut(GENERATOR_LEN);
+        let (generator, hashes) = rest.split_at_mut(GENERATOR_LEN);
+        let (profile, maker) = hashes.split_at_mut(PROFILE_LEN);
         put_text(built_for, &v.built_for, "built_for")?;
         put_text(generator, &v.generator, "generator")?;
         for (d, s) in profile.iter_mut().zip(self.profile) {
+            *d = s;
+        }
+        for (d, s) in maker.iter_mut().zip(self.maker) {
             *d = s;
         }
         Ok(out)
@@ -469,6 +496,7 @@ impl Header {
             name: bytes32_at(head, 72),
             section_len: u64_at(head, 104),
             profile: bytes32_at(head, AT_PROFILE),
+            maker: bytes32_at(head, AT_MAKER),
         };
         header.check()?;
         Ok((header, bytes32_at(head, HEAD_LEN)))

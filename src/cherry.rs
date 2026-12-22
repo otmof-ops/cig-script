@@ -32,7 +32,11 @@
 //!    any compiler is looked for.
 //! 2. The compiler is found where `ciginstaller` is looked for.
 //! 3. It is asked what it was built for, first. One built for another
-//!    cig is refused before anything is compiled.
+//!    cig is refused before anything is compiled. One that is this cig's
+//!    becomes the compiler this cig trusts ([`maker_of`],
+//!    `nativecache::trust`), before anything is compiled: from then on a
+//!    run uses only the entries that compiler made, also where this
+//!    `warm` goes on to find nothing to compile.
 //! 4. It is handed the script's text and asked for the typed entries
 //!    ([`Ask::Entries`]): the section a compiled program of the script
 //!    would carry. That section is taken only whole, and only when its
@@ -71,6 +75,17 @@
 //! as old as the compiler, so exit status 2 from `bodies --profile` says
 //! one thing, and that is where `warm` says the compiler takes no
 //! profile ([`Unanswered::NoProfile`]).
+//!
+//! **Which compiler made an entry** is in the entry's header: its
+//! maker, a BLAKE3 over the bytes of the compiler's executable and the
+//! bytes of its answer to `--versions` ([`maker_of`]). The text a
+//! compiler gives for itself does not identify it: a compiler built
+//! again from changed sources under the same version says the same. Its
+//! bytes do. What was hashed has to be what ran, so the file's mark (its
+//! length, its modified time and its changed time) is taken before the file is read and
+//! again when the compiler's last answer is in; where the two differ the
+//! compiler was replaced while it ran, and `warm` stops with nothing
+//! installed ([`replaced`]).
 //!
 //! `warm` never runs the script, and `cig run` never starts the compiler.
 //!
@@ -135,6 +150,18 @@ const STREAMS_END: Duration = Duration::from_secs(2);
 /// process has claimed.
 const CLAIM_WAIT: Duration = Duration::from_secs(3);
 
+/// How a hint ends for a `warm` that kept nothing and changed nothing a
+/// run sees.
+const AS_BEFORE: &str = "runs as it did before";
+
+/// What stands in its place where that `warm` had moved the trust to
+/// another compiler before it stopped: the entry the script had, if it
+/// had one, was made by the compiler trusted before, and is not used.
+const UNTIL_WARMED: &str = "runs on the VM until it is warmed";
+
+/// What a maker is hashed under, before the executable's hash.
+const MAKER_PREFIX: &[u8] = b"cig native maker 1\0";
+
 /// A test's way to shorten the two time limits, in milliseconds. It can
 /// only shorten them.
 const LIMIT_HOOK: &str = "CIG_INTERNAL_CHERRY_LIMIT_MS";
@@ -182,6 +209,11 @@ pub enum Warmed {
         /// for `--verbose`. `None` when the typed entries were kept, and
         /// when the compiler had none to give.
         loops_alone: Option<String>,
+        /// How many other scripts' entries are no longer used, because
+        /// this `warm` moved the trust to another compiler than the one
+        /// that made them ([`unused_by`]). 0 where the trust did not
+        /// move.
+        others: u64,
     },
     /// Nothing was installed, and any earlier entry is gone: why.
     Nothing {
@@ -193,6 +225,10 @@ pub enum Warmed {
         /// asked for them, gave none to keep, and then had no loop to
         /// give either: one line, for `--verbose`, as for an install.
         loops_alone: Option<String>,
+        /// As for an install: the compiler is trusted before it is asked
+        /// to compile, so the trust moves here too. 0 where `warm`
+        /// stopped before it reached a compiler.
+        others: u64,
     },
 }
 
@@ -223,6 +259,17 @@ pub enum Stopped {
     Failed(Diagnostic, String),
     /// The tin or the disk: one plain line, and no code of this family.
     Tin(String),
+    /// Any of the above, from a `warm` that had moved the trust to
+    /// another compiler before it stopped: how many other scripts'
+    /// entries the compiler trusted before made, which are no longer
+    /// used, and what stopped it. The trust stays moved: the compiler
+    /// was accepted before it was asked to compile.
+    Moved {
+        /// As [`Warmed`]'s `others`.
+        others: u64,
+        /// What stopped it.
+        stopped: Box<Stopped>,
+    },
 }
 
 /// An installed entry's proof that did not hold.
@@ -677,8 +724,36 @@ pub(crate) fn versions_from(text: &str) -> Result<(Versions, Vec<String>), Strin
     Ok((versions, machines))
 }
 
-/// `cig-cherry --versions`, at most 10 seconds.
-pub(crate) fn versions(compiler: &Path) -> Result<(Versions, Vec<String>), Unanswered> {
+/// The BLAKE3 of the bytes of the file `compiler` leads to, read through
+/// any link as starting it follows one.
+fn hashed(compiler: &Path) -> std::io::Result<blake3::Hash> {
+    let mut file = std::fs::File::open(compiler)?;
+    let mut hasher = blake3::Hasher::new();
+    std::io::copy(&mut file, &mut hasher)?;
+    Ok(hasher.finalize())
+}
+
+/// A compiler's maker: `blake3("cig native maker 1\0" ‖ executable ‖
+/// said)`, with `executable` the BLAKE3 of its executable's bytes and
+/// `said` the bytes of its answer to `--versions`, as it wrote them.
+///
+/// The executable's bytes are what a compiler is: a defect fixed in one
+/// is fixed by other bytes, whatever version it then gives. Its answer is
+/// in the hash because the file `cig` starts may be a launcher that never
+/// changes while what it starts does: such a compiler is told apart only
+/// by what it says.
+pub(crate) fn maker_of(executable: &blake3::Hash, said: &[u8]) -> [u8; cache::MAKER_LEN] {
+    let mut h = blake3::Hasher::new();
+    h.update(MAKER_PREFIX);
+    h.update(executable.as_bytes());
+    h.update(said);
+    *h.finalize().as_bytes()
+}
+
+/// `cig-cherry --versions`, at most 10 seconds: what it says, the
+/// machines it compiles for, and the bytes of its answer as it wrote
+/// them, which are part of what identifies it ([`maker_of`]).
+pub(crate) fn versions(compiler: &Path) -> Result<(Versions, Vec<String>, Vec<u8>), Unanswered> {
     let limit = limit(VERSIONS_LIMIT);
     let answer = talk(compiler, &["--versions"], &[], limit, MOST_VERSIONS)
         .map_err(Unanswered::NotStarted)?;
@@ -691,7 +766,8 @@ pub(crate) fn versions(compiler: &Path) -> Result<(Versions, Vec<String>), Unans
     }
     let text = std::str::from_utf8(&answer.out)
         .map_err(|_| failed("its answer to `--versions` is not text".to_string()))?;
-    versions_from(text).map_err(failed)
+    let (versions, machines) = versions_from(text).map_err(failed)?;
+    Ok((versions, machines, answer.out))
 }
 
 /// One of `versions`' fields by the name the compiler's answer gives it.
@@ -1313,13 +1389,91 @@ fn failed_with(compiler: &Path, what: &str, kept: String, said: String, script: 
         coded(
             "E2382",
             format!("{} failed on {name}: {what}", compiler.display()),
-            format!(
-                "{kept}, and {name} runs as it did before; cig explain E2382 says how to report it"
-            ),
+            format!("{kept}, and {name} {AS_BEFORE}; cig explain E2382 says how to report it"),
             script,
         ),
         said,
     )
+}
+
+/// `E2382`, for a compiler whose file was not, when its last answer was
+/// in, the file `cig` read before it started it: its length or its
+/// modified time changed, or it is gone. What answered may not be what
+/// was hashed, so the answer is no known compiler's and nothing of it is
+/// kept. The compiler `cig` read stays the one this cig trusts, and
+/// where a file lies at its path now it has another mark, so no entry
+/// is used until a `warm` accepts the compiler that is there.
+fn replaced(compiler: &Path, script: &Path) -> Stopped {
+    let name = script.display();
+    Stopped::Failed(
+        coded(
+            "E2382",
+            format!(
+                "{} was replaced while it ran on {name}: its file is not the one cig read before it started it",
+                compiler.display()
+            ),
+            format!(
+                "cig cherry warm {name} again, once the compiler is in place; nothing of its answer is kept, and no native code is used while the file there is one no warm has accepted"
+            ),
+            compiler,
+        ),
+        String::new(),
+    )
+}
+
+/// What a `warm` stopped with, told as it is for one that had already
+/// accepted its compiler. Where that moved the trust away from another
+/// compiler (`before`), the stop is a [`Stopped::Moved`]: it carries the
+/// count of other scripts whose entries are no longer used, and a hint
+/// that said the script [`AS_BEFORE`] says [`UNTIL_WARMED`], since an
+/// entry the script had is one of those. Where the trust did not move,
+/// the stop is as it came: nothing a run sees has changed.
+fn after_the_move(
+    stopped: Stopped,
+    before: Option<[u8; cache::MAKER_LEN]>,
+    others: u64,
+) -> Stopped {
+    if before.is_none() {
+        return stopped;
+    }
+    let stopped = match stopped {
+        Stopped::Failed(mut diagnostic, said) => {
+            diagnostic.hint = diagnostic
+                .hint
+                .map(|hint| hint.replace(AS_BEFORE, UNTIL_WARMED));
+            Stopped::Failed(diagnostic, said)
+        }
+        other => other,
+    };
+    Stopped::Moved {
+        others,
+        stopped: Box::new(stopped),
+    }
+}
+
+/// The plain line for an entry that was installed and did not read back
+/// because another `cig cherry warm` trusted another compiler while this
+/// one ran: the record names that one now, so the entry this one made is
+/// another maker's from its first moment. Its MACs are right; it is the
+/// trust that moved under it.
+fn overtaken(why: &Unproved, script: &Path) -> Stopped {
+    let name = script.display();
+    let gone = match &why.left {
+        None => "it was removed".to_string(),
+        Some(e) => format!("its entry could not be removed ({e}), and no run uses it"),
+    };
+    Stopped::Tin(format!(
+        "another cig cherry warm trusted another compiler while this one ran, so the native code this one kept for {name} is not used, and {gone}; cig cherry warm {name} again"
+    ))
+}
+
+/// How many other scripts' entries a `warm` of the module `hash` left
+/// unused by moving the trust: those the compiler trusted before
+/// (`before`) made, the entry of this module left out, which this `warm`
+/// replaces or removes. 0 where the trust did not move (`None`): from no
+/// compiler to one, or to the same maker again.
+fn unused_by(before: Option<[u8; cache::MAKER_LEN]>, hash: &[u8; 32]) -> u64 {
+    before.map_or(0, |before| nativecache::entries_of(&before, hash))
 }
 
 /// `E2384`: the compiler was built for another cig (`says` is true: its
@@ -1371,7 +1525,7 @@ fn takes_no_profile(compiler: &Path, said: String, script: &Path) -> Stopped {
                 compiler.display()
             ),
             format!(
-                "put the cig-cherry that takes `--profile` in its place, or warm {name} without `--profile`; nothing was compiled, and {name} runs as it did before"
+                "put the cig-cherry that takes `--profile` in its place, or warm {name} without `--profile`; nothing was compiled, and {name} {AS_BEFORE}"
             ),
             compiler,
         ),
@@ -1613,6 +1767,7 @@ pub(crate) fn warm_as(
             why,
             report: String::new(),
             loops_alone: None,
+            others: 0,
         })
     };
     // Before anything is read: a compiler found on the caller's `PATH`
@@ -1712,8 +1867,24 @@ pub(crate) fn warm_as(
         return Err(Stopped::Missing(missing(None)));
     };
     let not_started = |e: std::io::Error| Stopped::Missing(missing(Some((&compiler, &e))));
+    // Which compiler it is: its file's mark first, then its bytes. The
+    // mark is taken again when its last answer is in, and what was hashed
+    // is what ran only where the two agree.
+    let unread = |e: std::io::Error| {
+        Stopped::Tin(format!(
+            "cannot read {} to tell which compiler it is: {e}; nothing was compiled, and {} runs as it did before",
+            compiler.display(),
+            script.display()
+        ))
+    };
+    let seen = nativecache::Mark::of(&compiler).map_err(unread)?;
+    let executable = hashed(&compiler).map_err(unread)?;
+    let still_it = || match nativecache::Mark::of(&compiler) {
+        Ok(now) if now == seen => Ok(()),
+        _ => Err(replaced(&compiler, script)),
+    };
     // What it was built for, before anything is compiled.
-    let (theirs, machines) = versions(&compiler).map_err(|e| match e {
+    let (theirs, machines, said) = versions(&compiler).map_err(|e| match e {
         Unanswered::NotStarted(e) => not_started(e),
         Unanswered::Failed { what, said } => {
             built_for_another(&compiler, false, &what, said, script)
@@ -1739,68 +1910,107 @@ pub(crate) fn warm_as(
             script,
         ));
     }
-    // The typed entries first, from the script's text as it was read
-    // and checked. The profile goes with each question that is asked.
-    let (section, tables, report, loops_alone) =
-        match typed(&compiler, script, &source, &module, handed)
-            .map_err(|e| e.stopped(&not_started))?
-        {
-            Typed::Taken {
-                section,
-                tables,
-                report,
-            } => (section, tables, report, None),
-            // Nothing to keep from that question, and no failure: the
-            // bodies of the kept module, as before there were typed
-            // entries.
-            Typed::LoopsAlone(why) => {
-                let bodies = Ask::Bodies(&module);
-                let (section, report) = ask(&compiler, bodies, handed).map_err(|e| {
-                    Unstarted::of(e, &compiler, script, "it gave no answer to use")
-                        .stopped(&not_started)
-                })?;
-                let accepted = accept(&section, &module, bodies)
-                    .map_err(|what| compiler_failed(&compiler, &what, report.clone(), script))?;
-                let Some(tables) = accepted else {
-                    // The plan compiles none of it: an entry from an
-                    // earlier `warm` of the same module goes, so the
-                    // script stays on the plain machine.
-                    nativecache::remove(&hash).map_err(|e| {
-                        Stopped::Tin(format!(
-                            "cannot remove the earlier native code of {} from the tin: {e}",
-                            script.display()
-                        ))
-                    })?;
-                    return Ok(Warmed::Nothing {
-                        why: "the plan gives none of its loops native code".to_string(),
-                        report,
-                        loops_alone: why,
-                    });
-                };
-                (section, tables, report, why)
-            }
-        };
-    // The entry says which profile the compiler was handed: the hash of
-    // those bytes, and zeros for none.
-    let built_from = profile
-        .as_ref()
-        .map_or(cache::NO_PROFILE, |profile| profile.hash);
-    nativecache::install_from(&hash, &section, &tables, &theirs, &built_from).map_err(|e| {
+    // It is this cig's, so it is the compiler this cig trusts from here
+    // on, whatever it then has to give for this script. The record names
+    // its file by an absolute path: a run asks about it from the folder
+    // it is started in.
+    let maker = maker_of(&executable, &said);
+    let lies_at = std::path::absolute(&compiler).unwrap_or_else(|_| compiler.clone());
+    let before = nativecache::trust(&maker, seen, &lies_at).map_err(|e| {
         Stopped::Tin(format!(
-            "cannot keep the native code of {} in the tin: {e}",
+            "cannot record {} as the compiler this cig trusts: {e}; nothing was compiled, and {} runs as it did before",
+            compiler.display(),
             script.display()
         ))
     })?;
-    // An entry that could never load is never reported as warmed.
-    let bodies = prove(&module).map_err(|why| unproved(&why, &compiler, script))?;
-    Ok(Warmed::Installed {
-        bodies,
-        entries: tables.entries.len(),
-        functions: functions_of(&tables),
-        bytes: u64::from(tables.code_len),
-        report,
-        loops_alone,
-    })
+    let others = unused_by(before, &hash);
+    // From here on the compiler is trusted, so whatever stops this `warm`
+    // is told as a stop after that ([`after_the_move`]).
+    let rest = || -> Result<Warmed, Stopped> {
+        // The typed entries first, from the script's text as it was read
+        // and checked. The profile goes with each question that is asked.
+        let (section, tables, report, loops_alone) =
+            match typed(&compiler, script, &source, &module, handed)
+                .map_err(|e| e.stopped(&not_started))?
+            {
+                Typed::Taken {
+                    section,
+                    tables,
+                    report,
+                } => {
+                    // Its last answer is in.
+                    still_it()?;
+                    (section, tables, report, None)
+                }
+                // Nothing to keep from that question, and no failure: the
+                // bodies of the kept module, as before there were typed
+                // entries.
+                Typed::LoopsAlone(why) => {
+                    let bodies = Ask::Bodies(&module);
+                    let (section, report) = ask(&compiler, bodies, handed).map_err(|e| {
+                        Unstarted::of(e, &compiler, script, "it gave no answer to use")
+                            .stopped(&not_started)
+                    })?;
+                    // Its last answer is in: before anything is made of it,
+                    // or removed for it.
+                    still_it()?;
+                    let accepted = accept(&section, &module, bodies).map_err(|what| {
+                        compiler_failed(&compiler, &what, report.clone(), script)
+                    })?;
+                    let Some(tables) = accepted else {
+                        // The plan compiles none of it: an entry from an
+                        // earlier `warm` of the same module goes, so the
+                        // script stays on the plain machine.
+                        nativecache::remove(&hash).map_err(|e| {
+                            Stopped::Tin(format!(
+                                "cannot remove the earlier native code of {} from the tin: {e}",
+                                script.display()
+                            ))
+                        })?;
+                        return Ok(Warmed::Nothing {
+                            why: "the plan gives none of its loops native code".to_string(),
+                            report,
+                            loops_alone: why,
+                            others,
+                        });
+                    };
+                    (section, tables, report, why)
+                }
+            };
+        // The entry says which profile the compiler was handed: the hash of
+        // those bytes, and zeros for none.
+        let built_from = profile
+            .as_ref()
+            .map_or(cache::NO_PROFILE, |profile| profile.hash);
+        nativecache::install_from(&hash, &section, &tables, &theirs, &built_from, &maker).map_err(
+            |e| {
+                Stopped::Tin(format!(
+                    "cannot keep the native code of {} in the tin: {e}",
+                    script.display()
+                ))
+            },
+        )?;
+        // An entry that could never load is never reported as warmed.
+        let bodies = prove(&module).map_err(|why| {
+            // An entry that does not read back under a record that names
+            // another compiler than this one was not damaged: another `warm`
+            // moved the trust while this one compiled.
+            match (&why.why, nativecache::trusted()) {
+                (Why::Gone(_), Some(now)) if now.maker != maker => overtaken(&why, script),
+                _ => unproved(&why, &compiler, script),
+            }
+        })?;
+        Ok(Warmed::Installed {
+            bodies,
+            entries: tables.entries.len(),
+            functions: functions_of(&tables),
+            bytes: u64::from(tables.code_len),
+            report,
+            loops_alone,
+            others,
+        })
+    };
+    rest().map_err(|stopped| after_the_move(stopped, before, others))
 }
 
 /// A start of the compiler that stopped `warm`: one that could not be
@@ -2929,7 +3139,12 @@ mod tests {
         };
         let path = nativecache::path_of(&nativecache::name_of(&hash, host));
         // Whole, the entry proves, and stays.
-        nativecache::install(&hash, &section, &tables, &made_by).expect("installs");
+        // The compiler the entry names is the one this tin trusts: this
+        // test binary, which lies where the record says, as it was.
+        let compiler = std::env::current_exe().expect("this test binary");
+        let mark = nativecache::Mark::of(&compiler).expect("its mark");
+        nativecache::trust(&[0x4D; 32], mark, &compiler).expect("trusts");
+        nativecache::install(&hash, &section, &tables, &made_by, &[0x4D; 32]).expect("installs");
         assert!(
             matches!(prove(&module), Ok(2)),
             "the entry as installed loads"
@@ -2996,7 +3211,12 @@ mod tests {
             ..nativecache::this_cig()
         };
         let path = nativecache::path_of(&nativecache::name_of(&hash, host));
-        nativecache::install(&hash, &section, &tables, &made_by).expect("installs");
+        // The compiler the entry names is the one this tin trusts: this
+        // test binary, which lies where the record says, as it was.
+        let compiler = std::env::current_exe().expect("this test binary");
+        let mark = nativecache::Mark::of(&compiler).expect("its mark");
+        nativecache::trust(&[0x4D; 32], mark, &compiler).expect("trusts");
+        nativecache::install(&hash, &section, &tables, &made_by, &[0x4D; 32]).expect("installs");
         let head = || {
             nativecache::find(&hash)
                 .expect("found")
@@ -3059,7 +3279,12 @@ mod tests {
             generator: "fixture".to_string(),
             ..nativecache::this_cig()
         };
-        nativecache::install(&hash, &section, &tables, &made_by).expect("installs");
+        // The compiler the entry names is the one this tin trusts: this
+        // test binary, which lies where the record says, as it was.
+        let compiler = std::env::current_exe().expect("this test binary");
+        let mark = nativecache::Mark::of(&compiler).expect("its mark");
+        nativecache::trust(&[0x4D; 32], mark, &compiler).expect("trusts");
+        nativecache::install(&hash, &section, &tables, &made_by, &[0x4D; 32]).expect("installs");
         let path = nativecache::path_of(&nativecache::name_of(&hash, host));
         assert!(path.is_file());
         (module, hash, path)
@@ -3088,7 +3313,12 @@ mod tests {
             generator: "fixture".to_string(),
             ..nativecache::this_cig()
         };
-        nativecache::install(&hash, &section, &tables, &made_by).expect("installs");
+        // The compiler the entry names is the one this tin trusts: this
+        // test binary, which lies where the record says, as it was.
+        let compiler = std::env::current_exe().expect("this test binary");
+        let mark = nativecache::Mark::of(&compiler).expect("its mark");
+        nativecache::trust(&[0x4D; 32], mark, &compiler).expect("trusts");
+        nativecache::install(&hash, &section, &tables, &made_by, &[0x4D; 32]).expect("installs");
         let path = nativecache::path_of(&nativecache::name_of(&hash, host));
         assert!(path.is_file());
         // The unit starts the code, which follows the header and the

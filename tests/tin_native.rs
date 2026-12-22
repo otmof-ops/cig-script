@@ -96,7 +96,12 @@ fn helper_install() {
         generator: "a-test".to_string(),
         ..nativecache::this_cig()
     };
-    nativecache::install(&hash, &section, &tables, &made_by).expect("installs");
+    // The compiler the entry names is the one this tin trusts: this
+    // test binary, which lies where the record says, as it was.
+    let compiler = std::env::current_exe().expect("this test binary");
+    let mark = nativecache::Mark::of(&compiler).expect("its mark");
+    nativecache::trust(&[0x4D; 32], mark, &compiler).expect("trusts");
+    nativecache::install(&hash, &section, &tables, &made_by, &[0x4D; 32]).expect("installs");
     // The entry reads back as a run reads it: its head, then every body.
     let head = nativecache::find(&hash)
         .and_then(|found| found.head())

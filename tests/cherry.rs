@@ -322,8 +322,14 @@ mod with_a_stand_in {
     /// [`stand_in`], for a compiler that has `entries`: it runs `entries`
     /// (shell) for that command.
     fn stand_in_with(sb: &Sandbox, versions: &str, entries: &str, bodies: &str) {
-        let bin = sb.home().join("bin");
-        fs::create_dir_all(&bin).expect("the home's bin folder");
+        stand_in_in(sb, &sb.home().join("bin"), versions, entries, bodies);
+    }
+
+    /// [`stand_in_with`], in the folder `bin`: the home's own is where
+    /// `cig` looks second, and the sandbox's `path` folder where it looks
+    /// first.
+    fn stand_in_in(sb: &Sandbox, bin: &Path, versions: &str, entries: &str, bodies: &str) {
+        fs::create_dir_all(bin).expect("the compiler's folder");
         let exe = bin.join("cig-cherry");
         let script = format!(
             "#!/bin/sh\necho \"$*\" >> '{log}'\ncase \"$1\" in\n--versions)\n{versions}\n;;\nentries)\n{entries}\n;;\nbodies)\n{bodies}\n;;\n*) exit 2 ;;\nesac\n",
@@ -351,6 +357,41 @@ mod with_a_stand_in {
             "cat > /dev/null\ncat '{}'\necho 'fn1 sum: 1 loop' >&2\necho 'total: 1 function' >&2",
             file.display()
         )
+    }
+
+    /// The maker of the compiler the sandbox trusts, when it trusts
+    /// one: the 32 bytes after the key in the native key's file.
+    fn trusted_maker(sb: &Sandbox) -> Option<Vec<u8>> {
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() && !path.is_symlink() {
+                    walk(&path, out);
+                } else if path.file_name().is_some_and(|n| n == "native.key") {
+                    out.push(path);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(sb.path(), &mut found);
+        let record = fs::read(found.first()?).ok()?;
+        record.get(32..64).map(<[u8]>::to_vec)
+    }
+
+    /// How the hint of a `warm` that failed says the script runs from
+    /// there, given the maker the sandbox trusted before it (`before`):
+    /// as it did before, where that `warm` trusted the compiler the
+    /// sandbox trusted already, or the first it ever trusted; on the VM
+    /// until it is warmed, where it moved the trust from another
+    /// compiler, as each case of a loop that puts another stand-in in
+    /// place does after the first.
+    fn runs_after(before: &Option<Vec<u8>>, sb: &Sandbox) -> &'static str {
+        match before {
+            Some(before) if Some(before) != trusted_maker(sb).as_ref() => {
+                "runs on the VM until it is warmed"
+            }
+            _ => "runs as it did before",
+        }
     }
 
     /// The entries in the tin's native cache.
@@ -682,6 +723,7 @@ mod with_a_stand_in {
             let _ = fs::remove_file(sb.path().join("started"));
             stand_in(&sb, &print(&ours()), bodies);
             let started_at = std::time::Instant::now();
+            let trusted = trusted_maker(&sb);
             let out = sb.cig_with(
                 &["cherry", "warm", "s.cig"],
                 &[("CIG_INTERNAL_CHERRY_LIMIT_MS", "400")],
@@ -692,8 +734,10 @@ mod with_a_stand_in {
                 "{what}: what the compiler wrote reached the message raw"
             );
             assert!(
-                text(&out.stderr)
-                    .contains("nothing of its answer is kept, and s.cig runs as it did before"),
+                text(&out.stderr).contains(&format!(
+                    "nothing of its answer is kept, and s.cig {}",
+                    runs_after(&trusted, &sb)
+                )),
                 "{what}: {}",
                 text(&out.stderr)
             );
@@ -1333,14 +1377,17 @@ mod with_a_stand_in {
             let _ = fs::remove_file(sb.path().join("started"));
             stand_in_with(&sb, &print(&ours()), entries, &bodies);
             let started_at = std::time::Instant::now();
+            let trusted = trusted_maker(&sb);
             let out = sb.cig_with(
                 &["cherry", "warm", "s.cig"],
                 &[("CIG_INTERNAL_CHERRY_LIMIT_MS", "400")],
             );
             assert_failed(&sb, &out, "E2382", phrase, what);
             assert!(
-                text(&out.stderr)
-                    .contains("nothing of its answer is kept, and s.cig runs as it did before"),
+                text(&out.stderr).contains(&format!(
+                    "nothing of its answer is kept, and s.cig {}",
+                    runs_after(&trusted, &sb)
+                )),
                 "{what}: {}",
                 text(&out.stderr)
             );
@@ -1498,12 +1545,15 @@ mod with_a_stand_in {
                     entries,
                     &answer_keeping(&sb, "bodies", section),
                 );
+                let trusted = trusted_maker(&sb);
                 let out = sb.cig(&["cherry", "warm", "--verbose", "s.cig"]);
                 let phrase = &format!("{} failed on s.cig: {rest}", exe(&sb));
                 assert_failed(&sb, &out, "E2382", phrase, what);
                 assert!(
-                    text(&out.stderr)
-                        .contains("nothing of its answer is kept, and s.cig runs as it did before"),
+                    text(&out.stderr).contains(&format!(
+                        "nothing of its answer is kept, and s.cig {}",
+                        runs_after(&trusted, &sb)
+                    )),
                     "{what}: {}",
                     text(&out.stderr)
                 );
@@ -1942,17 +1992,19 @@ mod with_a_stand_in {
         let with = kept_bytes(&sb);
         assert_eq!(with.len(), none.len());
         let head = cig_native::cache::HEAD_LEN;
-        let field = head - cig_native::cache::PROFILE_LEN;
+        // The profile's field, before the maker's, which is the same in
+        // both: one compiler made them.
+        let field = head - cig_native::cache::MAKER_LEN - cig_native::cache::PROFILE_LEN;
+        let maker = head - cig_native::cache::MAKER_LEN;
         let differ: Vec<usize> = (0..with.len())
             .filter(|at| with[*at] != none[*at])
             .collect();
         assert!(
-            differ
-                .iter()
-                .all(|at| (field..cig_native::cache::HEADER_LEN).contains(at)),
+            differ.iter().all(|at| (field..maker).contains(at)
+                || (head..cig_native::cache::HEADER_LEN).contains(at)),
             "{differ:?}"
         );
-        assert!(differ.iter().any(|at| *at < head), "the field");
+        assert!(differ.iter().any(|at| *at < maker), "the field");
         assert!(differ.iter().any(|at| *at >= head), "the header's MAC");
         // And warmed again with none, it is the first entry again, byte
         // for byte: an entry holds nothing of the profile it replaced.
@@ -2175,6 +2227,7 @@ mod with_a_stand_in {
         ] {
             let _ = fs::remove_file(sb.path().join("started"));
             stand_in_with(&sb, &print(&ours()), &entries, &old(&answer(&sb, &section)));
+            let trusted = trusted_maker(&sb);
             let out = sb.cig(&["cherry", "warm", "--profile", "s.cigprof", "s.cig"]);
             assert_failed(&sb, &out, "E2382", &phrase, what);
             let err = text(&out.stderr);
@@ -2183,7 +2236,10 @@ mod with_a_stand_in {
                 "{what}: said as a failure on the script:\n{err}"
             );
             assert!(
-                err.contains("or warm s.cig without `--profile`; nothing was compiled, and s.cig runs as it did before"),
+                err.contains(&format!(
+                    "or warm s.cig without `--profile`; nothing was compiled, and s.cig {}",
+                    runs_after(&trusted, &sb)
+                )),
                 "{what}: {err}"
             );
             // Both questions were put with the profile; the answer to the
@@ -2247,5 +2303,694 @@ mod with_a_stand_in {
         );
         assert!(!err.contains("takes no profile"), "{err}");
         assert_eq!(kept_bytes(&sb), earlier);
+    }
+
+    // ----- which compiler made an entry, and the one this cig trusts --------
+
+    /// [`SCRIPT`] with another start: another module, and what it prints.
+    const SECOND: &str =
+        "pull sum(n) {\n  roll t = 1\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(10)\n";
+
+    /// And a third.
+    const THIRD: &str =
+        "pull sum(n) {\n  roll t = 2\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(10)\n";
+
+    /// What a run writes of an entry it found and did not use.
+    const NOT_USED: &str =
+        "attached=0 loaded=no entered=0 steps=0 refused=0 entries=0 unit=no closed=0\n";
+
+    /// `cig run <script>` on the default engine: what it printed, and
+    /// the line it wrote of the entry it found (`None` where it found
+    /// none).
+    fn run_of(sb: &Sandbox, script: &str) -> (String, Option<String>) {
+        let stats = sb.path().join("native-stats");
+        let _ = fs::remove_file(&stats);
+        let run = sb.cig_with(
+            &["run", script],
+            &[("CIG_INTERNAL_NATIVE_STATS", stats.to_str().expect("utf-8"))],
+        );
+        assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
+        assert_eq!(text(&run.stderr), "");
+        (text(&run.stdout), fs::read_to_string(&stats).ok())
+    }
+
+    /// Whether a run's line says it loaded its entry: a body for each of
+    /// the two functions these scripts have.
+    fn loaded(line: &Option<String>) -> bool {
+        line.as_deref()
+            .is_some_and(|line| line.starts_with("attached=2 loaded=yes "))
+    }
+
+    /// `cig cherry warm <script>`, which has to install: what it wrote on
+    /// standard error.
+    fn warm(sb: &Sandbox, script: &str) -> String {
+        let out = sb.cig(&["cherry", "warm", script]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert!(
+            text(&out.stdout).starts_with(&format!("warmed {script}: 2 functions, ")),
+            "{}",
+            text(&out.stdout)
+        );
+        text(&out.stderr)
+    }
+
+    /// The shell of [`answer`], for a compiler built again: the same
+    /// answer to every question, and other bytes in its file.
+    fn built_again(sb: &Sandbox, section: &[u8], build: &str) -> String {
+        format!("{}\n# {build}", answer(sb, section))
+    }
+
+    /// The native key's file in the sandbox's keys directory.
+    fn native_key_file(sb: &Sandbox) -> PathBuf {
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() && !path.is_symlink() {
+                    walk(&path, out);
+                } else if path.file_name().is_some_and(|n| n == "native.key") {
+                    out.push(path);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(sb.path(), &mut found);
+        assert_eq!(found.len(), 1, "one native key: {found:?}");
+        found.remove(0)
+    }
+
+    /// Two compilers that give the same text for themselves, byte for
+    /// byte, and are not the same file: what the first made is not run
+    /// once the second has warmed another script. The script then prints
+    /// what it prints with no native code, its entry still in the tin,
+    /// and `warm` said so when the trust moved.
+    #[test]
+    fn an_entry_of_another_compiler_that_says_the_same_of_itself_is_not_run() {
+        let sb = Sandbox::new();
+        sb.write("a.cig", SCRIPT);
+        sb.write("b.cig", SECOND);
+        stand_in(&sb, &print(&ours()), &answer(&sb, &stopping(SCRIPT)));
+        assert_eq!(warm(&sb, "a.cig"), "", "from no compiler to one");
+        let (said, line) = run_of(&sb, "a.cig");
+        assert_eq!(said, "45\n");
+        assert!(loaded(&line), "the first compiler's entry: {line:?}");
+
+        stand_in(
+            &sb,
+            &print(&ours()),
+            &built_again(&sb, &stopping(SECOND), "from changed sources"),
+        );
+        assert_eq!(
+            warm(&sb, "b.cig"),
+            "note: cig-cherry has changed, so the native code of 1 other script is not used until each is warmed again\n"
+        );
+        assert_eq!(entries(&sb).len(), 2, "both entries are in the tin");
+        let (said, line) = run_of(&sb, "a.cig");
+        assert_eq!(
+            line.as_deref(),
+            Some(NOT_USED),
+            "the first compiler's entry ran"
+        );
+        let cold = sb.cig(&["run", "--engine", "tree", "a.cig"]);
+        assert_eq!(said, text(&cold.stdout));
+        assert_eq!(said, "45\n");
+        let (said, line) = run_of(&sb, "b.cig");
+        assert_eq!(said, "46\n");
+        assert!(loaded(&line), "the second compiler's entry: {line:?}");
+        // Both said the same of themselves.
+        assert_eq!(
+            started(&sb).iter().filter(|l| *l == "--versions").count(),
+            2
+        );
+    }
+
+    /// A compiler replaced in place and not yet used: the entries the one
+    /// before it made are not run, and a `warm` with the new one makes
+    /// the script run warmed again.
+    #[test]
+    fn a_compiler_replaced_and_not_yet_used_holds_its_entries_back_until_a_warm() {
+        let sb = Sandbox::new();
+        sb.write("a.cig", SCRIPT);
+        stand_in(&sb, &print(&ours()), &answer(&sb, &stopping(SCRIPT)));
+        assert_eq!(warm(&sb, "a.cig"), "");
+        assert!(loaded(&run_of(&sb, "a.cig").1));
+
+        stand_in(
+            &sb,
+            &print(&ours()),
+            &built_again(&sb, &stopping(SCRIPT), "with a defect fixed"),
+        );
+        let (said, line) = run_of(&sb, "a.cig");
+        assert_eq!(said, "45\n");
+        assert_eq!(line.as_deref(), Some(NOT_USED), "before any warm with it");
+        // The one entry the compiler before made is this script's own:
+        // no other script is left without its native code.
+        assert_eq!(warm(&sb, "a.cig"), "");
+        let (said, line) = run_of(&sb, "a.cig");
+        assert_eq!(said, "45\n");
+        assert!(loaded(&line), "after a warm with it: {line:?}");
+    }
+
+    /// A compiler taken away after it warmed a script: the entry still
+    /// loads.
+    #[test]
+    fn a_compiler_that_is_gone_leaves_its_entries_in_use() {
+        let sb = Sandbox::new();
+        sb.write("a.cig", SCRIPT);
+        stand_in(&sb, &print(&ours()), &answer(&sb, &stopping(SCRIPT)));
+        assert_eq!(warm(&sb, "a.cig"), "");
+        fs::remove_file(exe(&sb)).expect("removes the compiler");
+        let (said, line) = run_of(&sb, "a.cig");
+        assert_eq!(said, "45\n");
+        assert!(loaded(&line), "the entry went with its compiler: {line:?}");
+        // So does its whole folder, and a file put in the folder's place:
+        // nothing lies where the compiler was, and none is found where
+        // `warm` looks.
+        fs::remove_dir_all(sb.home().join("bin")).expect("removes its folder");
+        assert!(loaded(&run_of(&sb, "a.cig").1));
+        fs::write(sb.home().join("bin"), "no folder").expect("writes");
+        assert!(loaded(&run_of(&sb, "a.cig").1), "a path through a file");
+    }
+
+    /// The same compiler put back under another time: its entries are
+    /// not run until one `warm`, of any script, has trusted it again;
+    /// then they run as they lie, with no `warm` of their own.
+    #[test]
+    fn the_same_compiler_under_another_time_is_trusted_again_by_one_warm_of_any_script() {
+        let sb = Sandbox::new();
+        sb.write("a.cig", SCRIPT);
+        sb.write("b.cig", SECOND);
+        stand_in(&sb, &print(&ours()), &answer(&sb, &stopping(SCRIPT)));
+        assert_eq!(warm(&sb, "a.cig"), "");
+        assert!(loaded(&run_of(&sb, "a.cig").1));
+        let entry = fs::read(&entries(&sb)[0]).expect("the entry");
+
+        // The same bytes, written anew, an hour on.
+        let exe = PathBuf::from(exe(&sb));
+        let bytes = fs::read(&exe).expect("the compiler");
+        let next = exe.with_extension("next");
+        fs::write(&next, &bytes).expect("writes");
+        fs::set_permissions(&next, fs::Permissions::from_mode(0o755)).expect("chmod");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&next)
+            .and_then(|f| {
+                f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3600))
+            })
+            .expect("another time");
+        fs::rename(&next, &exe).expect("renames");
+        assert_eq!(fs::read(&exe).expect("the compiler"), bytes);
+        let (said, line) = run_of(&sb, "a.cig");
+        assert_eq!(said, "45\n");
+        assert_eq!(
+            line.as_deref(),
+            Some(NOT_USED),
+            "another time, not yet trusted"
+        );
+
+        // A warm of another script, by the compiler as it lies: only
+        // what it answers with changes, which is not in its file.
+        answer(&sb, &stopping(SECOND));
+        assert_eq!(fs::read(&exe).expect("the compiler"), bytes);
+        assert_eq!(
+            warm(&sb, "b.cig"),
+            "",
+            "the same compiler: the trust did not move"
+        );
+        let (said, line) = run_of(&sb, "a.cig");
+        assert_eq!(said, "45\n");
+        assert!(loaded(&line), "with no warm of its own: {line:?}");
+        let mut kept = entries(&sb);
+        kept.retain(|path| fs::read(path).is_ok_and(|bytes| bytes == entry));
+        assert_eq!(kept.len(), 1, "the first script's entry is the file it was");
+        assert!(loaded(&run_of(&sb, "b.cig").1));
+    }
+
+    /// A native key's file cut back to its 32 bytes trusts no compiler:
+    /// the entry signed under it is not run. `warm` keeps those 32 bytes
+    /// and adds the compiler after them. So it does for a record cut
+    /// short: the key is still its first 32 bytes. A file shorter than
+    /// a key is none: `warm` stops, names the file and says what to do,
+    /// and leaves it as it is.
+    #[test]
+    fn a_native_key_that_names_no_compiler_loads_nothing_until_warm_adds_one() {
+        let sb = Sandbox::new();
+        sb.write("a.cig", SCRIPT);
+        stand_in(&sb, &print(&ours()), &answer(&sb, &stopping(SCRIPT)));
+        assert_eq!(warm(&sb, "a.cig"), "");
+        let key_file = native_key_file(&sb);
+        let record = fs::read(&key_file).expect("the native key");
+        let compiler = exe(&sb);
+        assert_eq!(
+            record.len(),
+            32 + 68 + compiler.len(),
+            "the key, then the compiler"
+        );
+        assert!(record.ends_with(compiler.as_bytes()));
+        let put = |bytes: &[u8]| {
+            use std::io::Write;
+            fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&key_file)
+                .and_then(|mut f| f.write_all(bytes))
+                .expect("rewrites the key's file");
+        };
+
+        put(&record[..32]);
+        let (said, line) = run_of(&sb, "a.cig");
+        assert_eq!(said, "45\n");
+        assert_eq!(
+            line.as_deref(),
+            Some(NOT_USED),
+            "a key alone trusted a compiler"
+        );
+        assert_eq!(warm(&sb, "a.cig"), "", "from no compiler to one");
+        assert_eq!(
+            fs::read(&key_file).expect("the native key"),
+            record,
+            "the same key, and the same compiler after it"
+        );
+        assert!(loaded(&run_of(&sb, "a.cig").1));
+
+        // Another key that names no compiler, one no `warm` has written
+        // after: it is kept byte for byte, the compiler is added after
+        // it, and the entry is signed again under it.
+        let other: Vec<u8> = record[..32].iter().rev().copied().collect();
+        assert_ne!(other[..], record[..32]);
+        put(&other);
+        assert_eq!(run_of(&sb, "a.cig").1.as_deref(), Some(NOT_USED));
+        assert_eq!(warm(&sb, "a.cig"), "");
+        let record = fs::read(&key_file).expect("the native key");
+        assert_eq!(record[..32], other[..], "the key's bytes were replaced");
+        assert!(record.ends_with(compiler.as_bytes()));
+        assert_eq!(record.len(), 32 + 68 + compiler.len());
+        assert!(loaded(&run_of(&sb, "a.cig").1));
+
+        // A record cut short, as a write that never finished leaves one:
+        // a key that trusts no compiler, which the next `warm` writes
+        // anew after the same key.
+        for cut in [&record[..record.len() - 1], &record[..40]] {
+            put(cut);
+            assert_eq!(run_of(&sb, "a.cig").1.as_deref(), Some(NOT_USED));
+            assert_eq!(warm(&sb, "a.cig"), "");
+            assert_eq!(
+                fs::read(&key_file).expect("the file"),
+                record,
+                "written anew"
+            );
+            assert!(loaded(&run_of(&sb, "a.cig").1));
+        }
+        // Shorter than a key: no key, and nothing `warm` replaces.
+        put(&record[..31]);
+        assert_eq!(run_of(&sb, "a.cig").1.as_deref(), Some(NOT_USED));
+        let out = sb.cig(&["cherry", "warm", "a.cig"]);
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
+        let err = text(&out.stderr);
+        assert!(
+            err.contains("native.key is not a native key cig uses (it is shorter than the 32 bytes of a key)")
+                && err.contains("remove it and warm again"),
+            "{err}"
+        );
+        assert_eq!(text(&out.stdout), "");
+        assert_eq!(
+            fs::read(&key_file).expect("the file"),
+            record[..31],
+            "it was replaced"
+        );
+        // Removed, as the message says: a new key, and the entry made
+        // again under it.
+        fs::remove_file(&key_file).expect("removes the key");
+        assert_eq!(warm(&sb, "a.cig"), "");
+        assert_ne!(fs::read(&key_file).expect("a new key")[..32], record[..32]);
+        assert!(loaded(&run_of(&sb, "a.cig").1));
+    }
+
+    /// A compiler whose file is replaced while it runs: what answered is
+    /// not known to be what `cig` read, so `warm` stops and installs
+    /// nothing.
+    #[test]
+    fn a_compiler_replaced_while_it_ran_stops_warm_and_installs_nothing() {
+        let sb = Sandbox::new();
+        sb.write("a.cig", SCRIPT);
+        // It answers as a compiler does, and writes another file over
+        // its own before it ends.
+        let rewrites = format!(
+            "{}\ncp \"$0\" \"$0.next\"\necho '# another build' >> \"$0.next\"\nmv \"$0.next\" \"$0\"",
+            answer(&sb, &stopping(SCRIPT))
+        );
+        stand_in(&sb, &print(&ours()), &rewrites);
+        let before = fs::read(exe(&sb)).expect("the compiler");
+        let out = sb.cig(&["cherry", "warm", "a.cig"]);
+        assert_ne!(
+            fs::read(exe(&sb)).expect("the compiler"),
+            before,
+            "it rewrote itself"
+        );
+        assert_failed(
+            &sb,
+            &out,
+            "E2382",
+            &format!("{} was replaced while it ran on a.cig", exe(&sb)),
+            "replaced while it ran",
+        );
+        assert!(text(&out.stderr).contains("cig cherry warm a.cig again"));
+        assert_eq!(
+            started(&sb),
+            ["--versions".to_string(), asked("entries"), asked("bodies")]
+        );
+        // The run after it finds no entry, and says what it says cold.
+        let (said, line) = run_of(&sb, "a.cig");
+        assert_eq!((said.as_str(), line), ("45\n", None));
+    }
+
+    /// Where `warm` moves the trust to another compiler it says, once, on
+    /// standard error, how many other scripts' entries the compiler
+    /// before made: whether this script was warmed or had nothing to
+    /// warm. The script's own entry is not counted, and a `warm` that
+    /// moves nothing says nothing.
+    #[test]
+    fn warm_says_how_many_other_scripts_a_changed_compiler_left_unused() {
+        let sb = Sandbox::new();
+        for (name, source) in [("a.cig", SCRIPT), ("b.cig", SECOND), ("c.cig", THIRD)] {
+            sb.write(name, source);
+        }
+        let note = |n: &str| {
+            format!("note: cig-cherry has changed, so the native code of {n} is not used until each is warmed again\n")
+        };
+        // One compiler warms two scripts.
+        stand_in(&sb, &print(&ours()), &answer(&sb, &stopping(SCRIPT)));
+        assert_eq!(warm(&sb, "a.cig"), "");
+        answer(&sb, &stopping(SECOND));
+        assert_eq!(warm(&sb, "b.cig"), "");
+        // Another warms a third: the two are counted.
+        stand_in(
+            &sb,
+            &print(&ours()),
+            &built_again(&sb, &stopping(THIRD), "a second build"),
+        );
+        assert_eq!(warm(&sb, "c.cig"), note("2 other scripts"));
+        // The same compiler again moves nothing.
+        answer(&sb, &stopping(SCRIPT));
+        assert_eq!(warm(&sb, "a.cig"), "");
+        assert!(loaded(&run_of(&sb, "a.cig").1) && loaded(&run_of(&sb, "c.cig").1));
+        assert_eq!(run_of(&sb, "b.cig").1.as_deref(), Some(NOT_USED));
+        // A third compiler, with nothing to give for the script it is
+        // asked about: the trust moves all the same, and the two entries
+        // the second made are counted; the script's own entry, which the
+        // first made, is removed and is not.
+        stand_in(&sb, &print(&ours()), "cat > /dev/null\n# a third build");
+        let out = sb.cig(&["cherry", "warm", "b.cig", "--verbose"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(
+            text(&out.stdout),
+            "nothing to warm in b.cig: the plan gives none of its loops native code\n"
+        );
+        assert_eq!(
+            text(&out.stderr),
+            format!(
+                "{}this cig-cherry has no typed entries: kept its loops alone\n",
+                note("2 other scripts")
+            )
+        );
+        assert_eq!(entries(&sb).len(), 2);
+        assert_eq!(run_of(&sb, "a.cig").1.as_deref(), Some(NOT_USED));
+        // Warming one of the two with it leaves one other.
+        stand_in(
+            &sb,
+            &print(&ours()),
+            &built_again(&sb, &stopping(SCRIPT), "a fourth build"),
+        );
+        assert_eq!(warm(&sb, "a.cig"), "", "the third compiler made no entry");
+    }
+
+    // ----- after the review: the mark, gone and found, what is said ----------
+
+    /// A compiler put in the trusted one's place with the same length
+    /// and the same modified time, as a copy that keeps times makes it:
+    /// its changed time is another, and the entries the one before made
+    /// are not run.
+    #[test]
+    fn a_compiler_of_the_same_length_under_the_same_modified_time_is_another_file() {
+        let sb = Sandbox::new();
+        sb.write("a.cig", SCRIPT);
+        let section = stopping(SCRIPT);
+        stand_in(
+            &sb,
+            &print(&ours()),
+            &built_again(&sb, &section, "build one"),
+        );
+        assert_eq!(warm(&sb, "a.cig"), "");
+        assert!(loaded(&run_of(&sb, "a.cig").1));
+        let exe = PathBuf::from(exe(&sb));
+        let before = fs::metadata(&exe).expect("the compiler");
+        let bytes = fs::read(&exe).expect("the compiler");
+
+        stand_in(
+            &sb,
+            &print(&ours()),
+            &built_again(&sb, &section, "build two"),
+        );
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&exe)
+            .and_then(|f| f.set_modified(before.modified().expect("a time")))
+            .expect("the old time");
+        let after = fs::metadata(&exe).expect("the compiler");
+        assert_ne!(fs::read(&exe).expect("the compiler"), bytes, "other bytes");
+        assert_eq!(after.len(), before.len(), "of the same length");
+        assert_eq!(
+            after.modified().expect("a time"),
+            before.modified().expect("a time"),
+            "under the same modified time"
+        );
+        let (said, line) = run_of(&sb, "a.cig");
+        assert_eq!(said, "45\n");
+        assert_eq!(line.as_deref(), Some(NOT_USED), "the old entry ran");
+    }
+
+    /// A compiler that cannot be asked about is not a compiler that is
+    /// gone: with its folder closed to this user, nothing says what lies
+    /// there, and the entry is not run. With the folder open again it is.
+    #[test]
+    fn a_compiler_that_cannot_be_asked_about_is_a_miss() {
+        let sb = Sandbox::new();
+        sb.write("a.cig", SCRIPT);
+        stand_in(&sb, &print(&ours()), &answer(&sb, &stopping(SCRIPT)));
+        assert_eq!(warm(&sb, "a.cig"), "");
+        assert!(loaded(&run_of(&sb, "a.cig").1));
+        let bin = sb.home().join("bin");
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o000)).expect("closes the folder");
+        // A user who searches every folder (root) is refused nothing.
+        let closed = fs::metadata(exe(&sb)).is_err();
+        let line = run_of(&sb, "a.cig").1;
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).expect("opens the folder");
+        match closed {
+            true => assert_eq!(
+                line.as_deref(),
+                Some(NOT_USED),
+                "it could not be asked about"
+            ),
+            false => eprintln!("skipped: this user searches every folder"),
+        }
+        assert!(loaded(&run_of(&sb, "a.cig").1), "the folder open again");
+    }
+
+    /// A compiler gone from its place and found where `warm` looks first:
+    /// it is one no `warm` has accepted, and the entries the one before
+    /// made are not run. A file there that is no program is no compiler,
+    /// and with none to find the entries are in use.
+    #[test]
+    fn a_compiler_gone_from_its_place_and_found_where_warm_looks_is_a_miss() {
+        let sb = Sandbox::new();
+        sb.write("a.cig", SCRIPT);
+        let section = stopping(SCRIPT);
+        stand_in(&sb, &print(&ours()), &answer(&sb, &section));
+        assert_eq!(warm(&sb, "a.cig"), "");
+        assert!(loaded(&run_of(&sb, "a.cig").1));
+
+        // Taken from the home's folder, and another put on `PATH`.
+        fs::remove_file(exe(&sb)).expect("removes the compiler");
+        let first = sb.path().join("path");
+        stand_in_in(
+            &sb,
+            &first,
+            &print(&ours()),
+            "exit 2",
+            &built_again(&sb, &section, "installed in another place"),
+        );
+        let (said, line) = run_of(&sb, "a.cig");
+        assert_eq!(said, "45\n");
+        assert_eq!(
+            line.as_deref(),
+            Some(NOT_USED),
+            "a compiler no warm has seen"
+        );
+        // What `warm` would not start is no compiler.
+        let moved = first.join("cig-cherry");
+        fs::set_permissions(&moved, fs::Permissions::from_mode(0o644)).expect("chmod");
+        assert!(loaded(&run_of(&sb, "a.cig").1), "a file that is no program");
+        fs::set_permissions(&moved, fs::Permissions::from_mode(0o755)).expect("chmod");
+        assert_eq!(run_of(&sb, "a.cig").1.as_deref(), Some(NOT_USED));
+        // A `warm` accepts it, and the script runs warmed again.
+        assert_eq!(warm(&sb, "a.cig"), "");
+        assert!(loaded(&run_of(&sb, "a.cig").1));
+    }
+
+    /// A `warm` that accepted another compiler and then failed: the trust
+    /// has moved, so it says the note about the other scripts as a `warm`
+    /// that succeeded does, and its hint says the script runs on the VM
+    /// until it is warmed, which is so. The same failure again moves
+    /// nothing, and says the script runs as it did before, which is so
+    /// then.
+    #[test]
+    fn a_warm_that_moved_the_trust_and_then_failed_says_what_it_left() {
+        let sb = Sandbox::new();
+        sb.write("a.cig", SCRIPT);
+        sb.write("b.cig", SECOND);
+        stand_in(&sb, &print(&ours()), &answer(&sb, &stopping(SCRIPT)));
+        assert_eq!(warm(&sb, "a.cig"), "");
+        answer(&sb, &stopping(SECOND));
+        assert_eq!(warm(&sb, "b.cig"), "");
+        assert!(loaded(&run_of(&sb, "a.cig").1) && loaded(&run_of(&sb, "b.cig").1));
+
+        // Another compiler, found first, whose generator fails.
+        stand_in_in(
+            &sb,
+            &sb.path().join("path"),
+            &print(&ours()),
+            "exit 2",
+            "cat > /dev/null\necho 'the generator fell over' >&2\nexit 4",
+        );
+        let out = sb.cig(&["cherry", "warm", "a.cig"]);
+        let err = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{err}");
+        assert_eq!(text(&out.stdout), "");
+        assert!(
+            err.starts_with("note: cig-cherry has changed, so the native code of 1 other script is not used until each is warmed again\n"),
+            "{err}"
+        );
+        assert_eq!(
+            err.matches("note: cig-cherry has changed").count(),
+            1,
+            "{err}"
+        );
+        assert!(err.contains("error[E2382 runtime]: "), "{err}");
+        assert!(
+            err.contains("a.cig runs on the VM until it is warmed"),
+            "{err}"
+        );
+        assert!(!err.contains("runs as it did before"), "{err}");
+        assert_eq!(run_of(&sb, "a.cig").1.as_deref(), Some(NOT_USED));
+        assert_eq!(run_of(&sb, "b.cig").1.as_deref(), Some(NOT_USED));
+
+        // Again: the same compiler is trusted already, nothing moves.
+        let out = sb.cig(&["cherry", "warm", "a.cig"]);
+        let err = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{err}");
+        assert!(!err.contains("note: "), "{err}");
+        assert!(err.contains("error[E2382 runtime]: "), "{err}");
+        assert!(err.contains("a.cig runs as it did before"), "{err}");
+    }
+
+    /// Two `warm`s at once, each with another compiler: the one that
+    /// ends last finds the trust moved under the entry it installed. It
+    /// says that, and not that the entry's MACs do not hold.
+    #[test]
+    fn a_warm_overtaken_by_another_with_another_compiler_says_the_trust_moved() {
+        let sb = Sandbox::new();
+        sb.write("a.cig", SCRIPT);
+        sb.write("b.cig", SECOND);
+        let root = sb.path().display().to_string();
+        let (a_bin, b_bin) = (sb.path().join("a.bin"), sb.path().join("b.bin"));
+        fs::write(&a_bin, stopping(SCRIPT)).expect("writes");
+        fs::write(&b_bin, stopping(SECOND)).expect("writes");
+        // The second compiler, where the second `warm` looks first.
+        let second = sb.path().join("second");
+        stand_in_in(
+            &sb,
+            &second,
+            &print(&ours()),
+            "exit 2",
+            &format!("cat > /dev/null\ncat '{}'", b_bin.display()),
+        );
+        // The first compiler starts that second `warm` while it is asked
+        // for the first script's bodies, and answers when it has ended.
+        let meanwhile = format!(
+            "cd '{root}' && env -i HOME='{root}' CIGSCRIPT_HOME='{home}' XDG_CONFIG_HOME='{root}/xdg/config' XDG_DATA_HOME='{root}/xdg/data' XDG_CACHE_HOME='{root}/xdg/cache' XDG_STATE_HOME='{root}/xdg/state' PATH='{path}' NO_COLOR=1 CIG_SEAL_KEY=file CIG_AUTO_LOWER=off CIG_INTERNAL_NO_NS_PROBE=1 CIG_INTERNAL_TRACKER_DIR='{root}/tracker' CIG_UPDATE_MANIFEST='{root}/no-releases.json' '{cig}' cherry warm b.cig > '{root}/second.out' 2>&1",
+            home = sb.home().display(),
+            path = second.display(),
+            cig = env!("CARGO_BIN_EXE_cig"),
+        );
+        stand_in(
+            &sb,
+            &print(&ours()),
+            &format!("cat > /dev/null\n{meanwhile}\ncat '{}'", a_bin.display()),
+        );
+        let out = sb.cig(&["cherry", "warm", "a.cig"]);
+        let err = text(&out.stderr);
+        let second_said = fs::read_to_string(sb.path().join("second.out")).unwrap_or_default();
+        assert!(
+            second_said.starts_with("warmed b.cig: 2 functions, "),
+            "the second warm: {second_said}\nthe first: {err}"
+        );
+        assert_eq!(out.status.code(), Some(1), "{err}");
+        assert_eq!(text(&out.stdout), "");
+        assert!(
+            err.contains("another cig cherry warm trusted another compiler while this one ran")
+                && err.contains("cig cherry warm a.cig again"),
+            "{err}"
+        );
+        assert!(!err.contains("MAC"), "{err}");
+        // The second's entry is the one in the tin, and it runs.
+        assert_eq!(entries(&sb).len(), 1);
+        assert!(loaded(&run_of(&sb, "b.cig").1));
+        assert_eq!(run_of(&sb, "a.cig"), ("45\n".to_string(), None));
+    }
+
+    /// One compiler file that answers `--versions` two ways is two
+    /// makers: what it says is part of which compiler it is, so a
+    /// launcher whose own bytes never change is told apart by a line of
+    /// its answer that changes with what it starts. A line `cig` does not
+    /// know by name is let through, and is in the maker as it was
+    /// written.
+    #[test]
+    fn one_compiler_file_that_answers_two_ways_is_two_makers() {
+        let sb = Sandbox::new();
+        sb.write("a.cig", SCRIPT);
+        sb.write("b.cig", SECOND);
+        let image = sb.write("image", "image 1f0e\n");
+        let versions = format!("{}\ncat '{}'", print(&ours()), image.display());
+        stand_in(&sb, &versions, &answer(&sb, &stopping(SCRIPT)));
+        let exe = PathBuf::from(exe(&sb));
+        let file = fs::read(&exe).expect("the compiler");
+        let modified = fs::metadata(&exe)
+            .expect("the compiler")
+            .modified()
+            .expect("a time");
+        assert_eq!(
+            warm(&sb, "a.cig"),
+            "",
+            "a line cig does not know is let through"
+        );
+        assert!(loaded(&run_of(&sb, "a.cig").1));
+
+        // What it starts was built again: its file is the same in every
+        // byte and in its time, and it says another thing of itself.
+        fs::write(&image, "image 77aa\n").expect("writes");
+        answer(&sb, &stopping(SECOND));
+        assert_eq!(fs::read(&exe).expect("the compiler"), file);
+        assert_eq!(
+            fs::metadata(&exe)
+                .expect("the compiler")
+                .modified()
+                .expect("a time"),
+            modified
+        );
+        assert_eq!(
+            warm(&sb, "b.cig"),
+            "note: cig-cherry has changed, so the native code of 1 other script is not used until each is warmed again\n"
+        );
+        assert_eq!(run_of(&sb, "a.cig").1.as_deref(), Some(NOT_USED));
+        assert!(loaded(&run_of(&sb, "b.cig").1));
     }
 }

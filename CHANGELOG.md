@@ -30,6 +30,55 @@ project follows semantic versioning.
   with native code off. Each was seen failing with the count held at
   zero, or with the line written where no native code loaded.
 
+- **Native code is used only where the compiler that made it is the one
+  this machine trusts** (#338). `cig cherry warm` keeps a script's native
+  code, signed, and a later run loads it. What an entry said of the
+  compiler that made it was that compiler's version text, which the run
+  did not look at, and which would not have helped: the fix of a wrong
+  body in the code generator (otmof-ops/cig-compile#141) changed no
+  version, so code the faulty compiler had made would have gone on
+  running after the compiler was replaced. Now:
+  - **An entry names its compiler by a hash of the compiler's own bytes**
+    and of its answer to `--versions`, under the entry's signature.
+    `warm` hashes the `cig-cherry` it starts, and records it as the one
+    this cig trusts.
+  - **A run uses no entry another compiler made,** and none while a file
+    lies where the trusted compiler was that `warm` has not seen: one of
+    another length, modified time or changed time. So replacing
+    `cig-cherry` is enough: nothing the old one made is run again. It
+    costs a warmed run one `stat`, with no difference in the instructions
+    counted, and a script that was never warmed nothing.
+  - **The next `warm`, of any script, settles it.** The same bytes under
+    another time are trusted again, with every entry they made. Another
+    compiler is trusted instead, and one line on standard error says how
+    many other scripts are to be warmed again; until then they run on the
+    VM.
+  - **Where the compiler was taken away, what it made stays in use,**
+    unless a `cig-cherry` is found where `warm` looks for one: that one
+    was put in another place, and no `warm` has accepted it. A home
+    copied together with its compiler is warmed once where it lands,
+    since a copy has a changed time of its own.
+  - A compiler that is replaced while `warm` runs it is `E2382`, and
+    nothing is kept. A `warm` that fails after it accepted another
+    compiler says so, and that the script runs on the VM until it is
+    warmed. `cig tin gc` removes the entries of a compiler that is not
+    trusted.
+  - The entry's format goes from 2 to 3, so every script warmed before
+    this is warmed again. Decision
+    [0007](docs/decisions/0007-the-native-cache-in-the-tin.md) has it as
+    its point 12.
+
+  Tests, each seen failing against a planted fault: an entry of another
+  compiler that says the same of itself is not run; a compiler of the
+  same length under the same modified time is another; each part of the
+  mark is held alone; a compiler replaced and not yet used holds its
+  entries back until a `warm`, one that cannot be asked about does too,
+  one that is gone leaves them in use unless another is found, and the
+  same bytes under another time are trusted again by one `warm` of any
+  script; a run asks once about the compiler; an entry of format 2 is
+  refused by its number; the key is read whatever follows it in its
+  file; a `warm` overtaken by another says so.
+
 - **`again` reports its miss to the observer, and a guess's leave is
   counted** (#279, slice 3; decision 0008's fifth box). Two things the VM
   needs before native code can hold a value on a guess. A body that

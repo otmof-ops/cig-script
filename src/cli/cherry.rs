@@ -29,6 +29,12 @@
 //! loops alone, one line that says why, before the report. Without it
 //! that says nothing: it is not a failure, and the `warmed` line counts
 //! what was kept.
+//!
+//! Where `warm` accepted another compiler than the one this cig trusted
+//! before, the entries that one made are no longer used. Standard error
+//! then has one line that counts the other scripts it left so, whether
+//! this script was warmed, had nothing to warm, or `warm` then failed,
+//! with `--verbose` and without it; with none there is no line.
 
 use super::{exit, run, Ctx};
 use crate::cherry::{Stopped, Warmed};
@@ -78,6 +84,27 @@ fn warmed_line(script: &str, functions: usize, bytes: u64) -> String {
     )
 }
 
+/// The line for a `warm` that moved the trust to another compiler and
+/// left `others` other scripts' entries unused; `None` where it left
+/// none.
+fn moved_note(others: u64) -> Option<String> {
+    let of = match others {
+        0 => return None,
+        1 => "1 other script is".to_string(),
+        n => format!("{n} other scripts is"),
+    };
+    Some(format!(
+        "note: cig-cherry has changed, so the native code of {of} not used until each is warmed again"
+    ))
+}
+
+/// Say [`moved_note`]'s line on standard error, where there is one.
+fn say_moved(others: u64) {
+    if let Some(note) = moved_note(others) {
+        eprintln!("{note}");
+    }
+}
+
 /// What the compiler wrote on standard error, as it wrote it.
 fn say_report(report: &str) {
     let report = report.trim_end();
@@ -94,8 +121,10 @@ fn warm(ctx: &Ctx, file: &Path, verbose: bool, profile: Option<&Path>) -> i32 {
             bytes,
             report,
             loops_alone,
+            others,
             ..
         }) => {
+            say_moved(others);
             if verbose {
                 // Why the typed entries were not kept, before the report
                 // of what was.
@@ -111,7 +140,9 @@ fn warm(ctx: &Ctx, file: &Path, verbose: bool, profile: Option<&Path>) -> i32 {
             why,
             report,
             loops_alone,
+            others,
         }) => {
+            say_moved(others);
             if verbose {
                 // Why the typed entries were not kept, before the report,
                 // as for an install: a fallback that ended with nothing is
@@ -124,41 +155,54 @@ fn warm(ctx: &Ctx, file: &Path, verbose: bool, profile: Option<&Path>) -> i32 {
             outln!("nothing to warm in {name}: {why}");
             exit::OK
         }
-        Err(Stopped::Usage(diagnostic)) => {
+        Err(stopped) => stopped_exit(ctx, &name, verbose, stopped),
+    }
+}
+
+/// What a `warm` that stopped prints, and its exit status. One that had
+/// moved the trust first says the note about the other scripts before
+/// what stopped it, as a `warm` that did not fail says it.
+fn stopped_exit(ctx: &Ctx, name: &str, verbose: bool, stopped: Stopped) -> i32 {
+    match stopped {
+        Stopped::Moved { others, stopped } => {
+            say_moved(others);
+            stopped_exit(ctx, name, verbose, *stopped)
+        }
+        Stopped::Usage(diagnostic) => {
             run::report(ctx, &diagnostic, None, None);
             exit::USAGE
         }
         // As `cig run` says it: a script that does not parse, by its one
         // error with the line it quotes; one that does not check, by the
         // check's errors together.
-        Err(Stopped::Unchecked {
+        Stopped::Unchecked {
             source,
             errors,
             parsed,
-        }) => {
+        } => {
             match (parsed, ctx.json) {
-                (true, false) => run::report_all(ctx, &errors, &name, &source),
+                (true, false) => run::report_all(ctx, &errors, name, &source),
                 (true, true) => errors
                     .iter()
-                    .for_each(|e| run::report(ctx, e, Some(&name), None)),
+                    .for_each(|e| run::report(ctx, e, Some(name), None)),
                 (false, _) => errors
                     .iter()
-                    .for_each(|e| run::report(ctx, e, Some(&name), Some(&source))),
+                    .for_each(|e| run::report(ctx, e, Some(name), Some(&source))),
             }
             exit::SYNTAX_ERROR
         }
-        Err(Stopped::Missing(lines)) => {
+        Stopped::Missing(lines) => {
             eprintln!("{lines}");
             crate::installer::MISSING
         }
-        Err(Stopped::Failed(diagnostic, said)) => {
+        Stopped::Failed(diagnostic, said) => {
             if verbose {
                 say_report(&said);
             }
             run::report(ctx, &diagnostic, None, None);
             exit::SCRIPT_ERROR
         }
-        Err(Stopped::Tin(line)) => {
+        Stopped::Tin(line) => {
             eprintln!("{line}");
             exit::SCRIPT_ERROR
         }
@@ -178,6 +222,19 @@ mod tests {
         assert_eq!(
             warmed_line("dir/one.cig", 1, 96),
             "warmed dir/one.cig: 1 function, 96 bytes of native code"
+        );
+    }
+
+    #[test]
+    fn the_note_counts_the_other_scripts_and_says_nothing_of_none() {
+        assert_eq!(moved_note(0), None);
+        assert_eq!(
+            moved_note(1).as_deref(),
+            Some("note: cig-cherry has changed, so the native code of 1 other script is not used until each is warmed again")
+        );
+        assert_eq!(
+            moved_note(3).as_deref(),
+            Some("note: cig-cherry has changed, so the native code of 3 other scripts is not used until each is warmed again")
         );
     }
 }

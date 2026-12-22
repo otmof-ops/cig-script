@@ -61,6 +61,9 @@ fn versions() -> Versions {
     }
 }
 
+/// The `maker` of [`entry`]'s header: no compiler's.
+const MAKER: [u8; MAKER_LEN] = [0x4D; MAKER_LEN];
+
 /// The `profile` of [`entry`]'s header: no profile's hash, each byte its
 /// own.
 const PROFILE: [u8; PROFILE_LEN] = {
@@ -99,6 +102,7 @@ fn entry() -> Entry {
             name: [9; 32],
             section_len: section.len() as u64,
             profile: PROFILE,
+            maker: MAKER,
         },
         mac: [0xAB; MAC_LEN],
         rows,
@@ -129,15 +133,16 @@ fn read_head(bytes: &[u8]) -> Result<(), CacheError> {
 #[test]
 fn the_constants_are_the_layouts() {
     assert_eq!(&MAGIC, b"CIGNCAC1");
-    assert_eq!(FORMAT, 2);
-    assert_eq!((HEADER_LEN, HEAD_LEN, MAC_LEN, ROW_LEN), (272, 240, 32, 48));
+    assert_eq!(FORMAT, 3);
+    assert_eq!((HEADER_LEN, HEAD_LEN, MAC_LEN, ROW_LEN), (304, 272, 32, 48));
     assert_eq!((BUILT_FOR_LEN, GENERATOR_LEN, PROFILE_LEN), (32, 64, 32));
+    assert_eq!(MAKER_LEN, 32);
     assert_eq!(NO_PROFILE, [0u8; 32]);
     assert_eq!((MAX_ROWS, MAX_SECTION), (16_384, 64 * 1024 * 1024));
 }
 
 #[test]
-fn the_header_is_two_hundred_and_seventy_two_bytes_laid_out_as_written() {
+fn the_header_is_three_hundred_and_four_bytes_laid_out_as_written() {
     // Every field its own value, and every byte of an integer its own,
     // so that a field at another's place, or in another byte order,
     // shows.
@@ -157,9 +162,10 @@ fn the_header_is_two_hundred_and_seventy_two_bytes_laid_out_as_written() {
         name: core::array::from_fn(|i| 0xC0 + i as u8),
         section_len: 0x0371_7273,
         profile: core::array::from_fn(|i| 0x60 + i as u8),
+        maker: core::array::from_fn(|i| 0x20 + i as u8),
     };
     let head = header.to_bytes().unwrap();
-    assert_eq!(head.len(), 240);
+    assert_eq!(head.len(), 272);
 
     // The table of the module's comment, a line a field: its offset, its
     // length, and the bytes that lie there.
@@ -176,7 +182,7 @@ fn the_header_is_two_hundred_and_seventy_two_bytes_laid_out_as_written() {
     generator[..17].copy_from_slice(b"cig-codegen-0.5.1");
     let table: [(usize, usize, &[u8]); 13] = [
         (0, 8, b"CIGNCAC1"),
-        (8, 4, &[2, 0, 0, 0]),
+        (8, 4, &[3, 0, 0, 0]),
         (12, 4, &[0x14, 0x13, 0x12, 0x11]),
         (16, 4, &[2, 0, 0, 0]),
         (20, 4, &[0x3E, 0x3D, 0, 0]),
@@ -199,12 +205,14 @@ fn the_header_is_two_hundred_and_seventy_two_bytes_laid_out_as_written() {
     assert_eq!(next, 144);
     assert_eq!(&head[144..208], &generator, "the field at 144");
     assert_eq!(&head[208..240], &profile, "the field at 208");
+    let maker: [u8; 32] = core::array::from_fn(|i| 0x20 + i as u8);
+    assert_eq!(&head[240..272], &maker, "the field at 240");
 
-    // The MAC is the header's last 32 bytes, and the header is 272.
+    // The MAC is the header's last 32 bytes, and the header is 304.
     let mac: [u8; 32] = core::array::from_fn(|i| 0xE0 + i as u8);
     let mut whole = head.to_vec();
     whole.extend_from_slice(&mac);
-    assert_eq!(whole.len(), 272);
+    assert_eq!(whole.len(), 304);
     assert_eq!(Header::parse(&whole), Ok((header, mac)));
 
     // x86-64 is 1 where aarch64 is 2.
@@ -218,7 +226,8 @@ fn a_row_is_forty_eight_bytes_and_the_section_follows_the_last() {
     let entry = entry();
     let bytes = entry.to_bytes().unwrap();
     assert_eq!(&bytes[208..240], &PROFILE, "the header's profile");
-    assert_eq!(&bytes[240..272], &[0xAB; 32], "the header's MAC");
+    assert_eq!(&bytes[240..272], &MAKER, "the header's maker");
+    assert_eq!(&bytes[272..304], &[0xAB; 32], "the header's MAC");
     #[rustfmt::skip]
     let rows: [[u8; 16]; 3] = [
         // func        offset         len            zero
@@ -227,17 +236,17 @@ fn a_row_is_forty_eight_bytes_and_the_section_follows_the_last() {
         [4, 0, 0, 0,   24, 0, 0, 0,   24, 0, 0, 0,   0, 0, 0, 0],
     ];
     for (i, (want, mac)) in rows.iter().zip(0xA0u8..).enumerate() {
-        let at = 272 + 48 * i;
+        let at = 304 + 48 * i;
         assert_eq!(&bytes[at..at + 16], want, "row {i}");
         assert_eq!(&bytes[at + 16..at + 48], &[mac; 32], "row {i}'s MAC");
         assert_eq!(entry.rows[i].to_bytes()[..], bytes[at..at + 48]);
     }
     let section = section();
-    assert_eq!(&bytes[272 + 48 * 3..], &section[..]);
-    assert_eq!(bytes.len(), 272 + 48 * 3 + section.len());
+    assert_eq!(&bytes[304 + 48 * 3..], &section[..]);
+    assert_eq!(bytes.len(), 304 + 48 * 3 + section.len());
     // What a row's MAC covers before its code is the row's first twelve
     // bytes.
-    assert_eq!(row_cover(4, 24, 24), bytes[272 + 96..272 + 96 + 12]);
+    assert_eq!(row_cover(4, 24, 24), bytes[304 + 96..304 + 96 + 12]);
     assert_eq!(
         row_cover(0x0102_0304, 0x0506_0708, 0x090A_0B0C),
         [4, 3, 2, 1, 8, 7, 6, 5, 0x0C, 0x0B, 0x0A, 9]
@@ -330,9 +339,9 @@ fn the_header_says_which_profile_and_reads_it_back() {
     assert_ne!(none, entry, "an entry from a profile is another entry");
 }
 
-/// An entry as format 1 laid it out, from the parts of a format 2
-/// entry: the same fields to byte 208, no `profile`, the MAC at 208,
-/// and the rows from 240.
+/// An entry as format 1 laid it out, from the parts of an entry of
+/// this format: the same fields to byte 208, no `profile` and no
+/// `maker`, the MAC at 208, and the rows from 240.
 fn of_format_one(entry: &Entry) -> Vec<u8> {
     let head = entry.header.to_bytes().unwrap();
     let mut bytes = head[..208].to_vec();
@@ -357,10 +366,93 @@ fn an_entry_of_format_one_is_refused_by_its_format() {
         assert_eq!(read(&old), Err(CacheError::BadFormat(1)));
         assert_eq!(
             CacheError::BadFormat(1).to_string(),
-            "its format is 1, and this reads 2"
+            "its format is 1, and this reads 3"
         );
         // The same bytes with this format's number are no entry either:
-        // nothing of format 1's layout reads as format 2's.
+        // nothing of format 1's layout reads as this format's.
+        let mut renumbered = old.clone();
+        put_u32(&mut renumbered, 8, FORMAT);
+        assert!(matches!(read(&renumbered), Err(CacheError::BadLength)));
+    }
+}
+
+// ----- which compiler made the code, and the format before ------------------
+
+#[test]
+fn the_header_says_which_compiler_and_reads_it_back() {
+    let entry = entry();
+    let with = entry.to_bytes().unwrap();
+    // Any 32 bytes are a header's: zeros, a hash, and every bit set.
+    for maker in [[0u8; MAKER_LEN], MAKER, [0xFF; MAKER_LEN]] {
+        let mut other = entry.clone();
+        other.header.maker = maker;
+        let head = other.header.to_bytes().unwrap();
+        assert_eq!(&head[240..272], &maker, "the field's bytes");
+        let bytes = other.to_bytes().unwrap();
+        // It reads back, from the header alone and from the entry whole,
+        // and what is read writes the same bytes.
+        let (header, mac) = Header::parse(&bytes).unwrap();
+        assert_eq!(header.maker, maker);
+        assert_eq!((&header, mac), (&other.header, other.mac));
+        let (read, _) = Entry::parse(&bytes).unwrap();
+        assert_eq!(read, other);
+        assert_eq!(read.to_bytes().unwrap(), bytes);
+        // The field is those 32 bytes and no other byte of the file:
+        // the profile before it and the MAC after it are where they were.
+        let differ: Vec<usize> = (0..bytes.len())
+            .filter(|at| bytes[*at] != with[*at])
+            .collect();
+        assert!(
+            differ.iter().all(|at| (240..272).contains(at)),
+            "{differ:?}"
+        );
+        assert_eq!(differ.is_empty(), maker == MAKER);
+        assert_eq!(&bytes[208..240], &PROFILE);
+        assert_eq!(&bytes[272..304], &[0xAB; 32]);
+    }
+    // The compiler's own text for itself is another field, and the
+    // maker does not follow it.
+    let mut renamed = entry.clone();
+    renamed.header.versions.generator = "another-generator".to_string();
+    assert_eq!(
+        renamed.header.to_bytes().unwrap()[240..272],
+        entry.header.to_bytes().unwrap()[240..272]
+    );
+}
+
+/// An entry as format 2 laid it out, from the parts of an entry of this
+/// format: the same fields to byte 240, no `maker`, the MAC at 240, and
+/// the rows from 272.
+fn of_format_two(entry: &Entry) -> Vec<u8> {
+    let head = entry.header.to_bytes().unwrap();
+    let mut bytes = head[..240].to_vec();
+    put_u32(&mut bytes, 8, 2);
+    bytes.extend_from_slice(&entry.mac);
+    assert_eq!(bytes.len(), 272, "format 2's header");
+    for row in &entry.rows {
+        bytes.extend_from_slice(&row.to_bytes());
+    }
+    bytes.extend_from_slice(&entry.section);
+    bytes
+}
+
+#[test]
+fn an_entry_of_format_two_is_refused_by_its_format() {
+    for entry in [entry(), entry_of(&with_entries())] {
+        let old = of_format_two(&entry);
+        // The shortest entry is longer than this format's header, so
+        // the header is read, and the format is what is said of it.
+        assert!(old.len() >= HEADER_LEN);
+        assert_eq!(old.len() + MAKER_LEN, entry.to_bytes().unwrap().len());
+        assert_eq!(read_head(&old), Err(CacheError::BadFormat(2)));
+        assert_eq!(read(&old), Err(CacheError::BadFormat(2)));
+        assert_eq!(
+            CacheError::BadFormat(2).to_string(),
+            "its format is 2, and this reads 3"
+        );
+        // The same bytes with this format's number are no entry either:
+        // the reader takes a row's first bytes for the maker and the
+        // lengths no longer add up.
         let mut renumbered = old.clone();
         put_u32(&mut renumbered, 8, FORMAT);
         assert!(matches!(read(&renumbered), Err(CacheError::BadLength)));
@@ -576,7 +668,7 @@ fn a_wrong_start_is_refused() {
     let mut bytes = good.clone();
     bytes[..8].copy_from_slice(&crate::format::MAGIC);
     assert_eq!(read(&bytes), Err(CacheError::BadMagic));
-    for format in [0, 1, 3, u32::MAX] {
+    for format in [0, 1, 2, 4, u32::MAX] {
         let mut bytes = good.clone();
         put_u32(&mut bytes, 8, format);
         assert_eq!(read(&bytes), Err(CacheError::BadFormat(format)));
@@ -772,15 +864,15 @@ fn a_changed_byte_of_the_head_is_refused_or_changes_what_is_read() {
         Fixed,
         // Any other value is another entry: what only a key or a reader
         // can check (three versions, the name, the MACs), and the
-        // profile's hash, which nothing is held to.
+        // profile's hash and the maker, which nothing is held to here.
         Free,
         // A text: some values are refused and some are another text.
         Text,
     }
     let held = |at: usize| match at {
-        24..36 | 72..104 | 208..272 => Held::Free,
+        24..36 | 72..104 | 208..304 => Held::Free,
         112..208 => Held::Text,
-        0..272 => Held::Fixed,
+        0..304 => Held::Fixed,
         _ if (at - HEADER_LEN) % ROW_LEN >= 16 => Held::Free,
         _ => Held::Fixed,
     };
@@ -1024,7 +1116,7 @@ fn every_error_says_what_is_wrong() {
         (CacheError::BadMagic, "it does not start as an entry does"),
         (
             CacheError::BadFormat(9),
-            "its format is 9, and this reads 2",
+            "its format is 9, and this reads 3",
         ),
         (CacheError::BadArch(7), "its architecture code 7 names none"),
         (
@@ -1144,6 +1236,7 @@ fn entry_of(section: &Section) -> Entry {
             name: [9; 32],
             section_len: section.len() as u64,
             profile: NO_PROFILE,
+            maker: MAKER,
         },
         mac: [0xAB; MAC_LEN],
         rows,
@@ -1312,7 +1405,7 @@ fn an_entry_with_a_unit_has_one_encoding_and_its_first_row_is_the_units() {
     assert_eq!(entry.header.rows, 3, "the unit's row and two bodies'");
     let bytes = entry.to_bytes().unwrap();
     assert_eq!(bytes.len(), HEADER_LEN + 3 * ROW_LEN + entry.section.len());
-    assert_eq!(&bytes[8..12], &[2, 0, 0, 0], "format 2");
+    assert_eq!(&bytes[8..12], &[3, 0, 0, 0], "format 3");
     assert_eq!(&bytes[20..24], &[3, 0, 0, 0]);
     #[rustfmt::skip]
     let rows: [[u8; 16]; 3] = [
