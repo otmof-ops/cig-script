@@ -2612,6 +2612,95 @@ pub(crate) mod tests {
         });
     }
 
+    /// A typed entry cannot stop in the middle (decision 0004, section 2):
+    /// it is handed the budget's true end and never a sample point, so it
+    /// runs through one, and the sample it ran past falls at the next
+    /// `steps` of its caller. `same` counts one step a call in machine
+    /// code, between two steps of the top level: at every quantum tried a
+    /// sample point lies on one of the entry's steps, and the run prints,
+    /// counts and ends as the run that takes no sample does, under every
+    /// budget.
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn a_typed_entry_runs_through_a_sample_point_and_its_caller_takes_the_sample() {
+        use crate::vm::feedback::{TestSampling, SAMPLING, WARM};
+        use cached::*;
+        use cig_native::profile::{Bucket, Function, Profile};
+        use cig_native::{Exit, Site, Ty};
+        use warmed::*;
+        on_a_deep_stack(|| {
+            let _home = Home::new();
+            let calls = "exhale same(1)\n".repeat(30);
+            let (module, hash) = typed_module(&calls);
+            let site = Site {
+                start: 17,
+                end: 24,
+                line: 2,
+                col: 3,
+                kind: Exit::Budget,
+                op: 0,
+                left: Ty::Null,
+                right: Ty::Null,
+                in_loop: false,
+            };
+            install_counting(hash, &[1], site);
+            let run = |budget: u64, quantum: Option<u32>| {
+                let program = crate::vm::open(module.clone()).expect("opens");
+                program.offer_native(Source::cached(head(&hash)));
+                // The top level is settled by runs longer than these, so no
+                // sample asks for a recording, under which the entry's
+                // function would run its bytecode.
+                let plan = quantum.map(|q| {
+                    let mut kept = Profile::new(hash, q, 2, WARM);
+                    let mut top = Function::new(0, Bucket::Samples(20));
+                    top.settled = true;
+                    kept.functions.push(top);
+                    let mut plan = TestSampling::every(u64::from(q), 2);
+                    plan.kept = Some(kept);
+                    plan
+                });
+                SAMPLING.with(|s| *s.borrow_mut() = plan);
+                let (said, ended, counted) = ran(&program, budget);
+                let plan = SAMPLING.with(|s| s.borrow_mut().take());
+                let unit = program.native_worked().map(|worked| worked.unit);
+                let ended = ended.map_err(|d| (d.code, d.message, d.line, d.col));
+                ((said, ended, counted, unit), plan.map(|p| p.at))
+            };
+            let (bare, _) = run(0, None);
+            let total = bare.2;
+            assert!(bare.1.is_ok() && bare.3 == Some(Unit::Loaded), "{bare:?}");
+            assert_eq!(bare.0, "1\n".repeat(30));
+            for quantum in [2, 3, 5, 7] {
+                let (got, at) = run(0, Some(quantum));
+                assert_eq!(got, bare, "quantum {quantum}");
+                let at = at.expect("the plan");
+                assert!(at.len() >= 4, "quantum {quantum}: {at:?}");
+                // Every sample is the caller's: the entry takes none.
+                assert!(
+                    at.iter().all(|s| s.1 == Some(0)),
+                    "quantum {quantum}: {at:?}"
+                );
+                // One at least was due on a step of the entry's, and fell
+                // at the caller's next `steps`, one step on.
+                let (mut due, mut past) = (u64::from(quantum), 0);
+                for (count, _, _) in &at {
+                    assert!((due..=due + 1).contains(count), "quantum {quantum}: {at:?}");
+                    past += usize::from(*count > due);
+                    due = count + u64::from(quantum);
+                }
+                assert!(past >= 1, "quantum {quantum}: {at:?}");
+                for budget in 1..=total {
+                    let (want, _) = run(budget, None);
+                    let (got, _) = run(budget, Some(quantum));
+                    assert_eq!(got, want, "quantum {quantum}, budget {budget}");
+                }
+            }
+        });
+    }
+
     /// A unit that does not load is not seen by the script, in what it
     /// prints, in the steps the run counts, or in how it ends. `same`
     /// has a typed entry whose unit is damaged after the offer. It is

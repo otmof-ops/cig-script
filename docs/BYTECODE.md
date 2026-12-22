@@ -750,6 +750,18 @@ open. A lowering writes to them.
   position per row, not one per instruction. A lowering gives a row
   to every pc whose error the interpreter positions differently from
   the instruction before it.
+- **What a run records of itself.** A `steps` is also where a `cig run`
+  samples itself (decision 0004): the countdown the fast loop keeps for
+  the budget stops one step short of the next sample point as well, each
+  16,381 steps, and the `steps` that reaches it credits one sample to the
+  function on top and to its own pc. A function with four samples in a
+  run is recorded for 256 steps on the general path, and again at each
+  doubling of its samples (decision 0003). What the run found (a bucket
+  of samples a warm function and a `steps` instruction in one, what its
+  sites saw, and what native code left) is kept in the tin for `cig
+  cherry warm`. A sample counts no step, and nothing of it is written
+  into the bytecode: the budget, `E515` and its position are what they
+  are without it. A compiled program takes none.
 - **The step budget.** `steps A, Bx` sets the frame's loop nesting to
   `A`, then counts `Bx` steps one at a time on the interpreter's
   counter, each checked against the budget with the pc's position.

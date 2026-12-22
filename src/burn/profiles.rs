@@ -68,18 +68,19 @@
 //! power cut is found again. Nothing here fails a run: a profile that
 //! cannot be kept is an error the caller drops.
 //!
-//! **Settled is checked.** A run says a function is settled when a
-//! recording of it added nothing to what the run had read. That is a
-//! claim about one record, and the file may hold another by the time the
-//! run keeps: another run wrote over it, it was replaced, or the bound
-//! took the function. So [`keep`] writes a function settled only where
-//! its record, merged and bounded, has exactly the sites the file held
-//! when it was read again; where the keep added a site to the file, or
-//! the bound took one, the function is written unsettled, whoever said
-//! otherwise, and the next run records it once more and settles it. That
-//! is what makes a lost write harmless: what the earlier of two writers
-//! alone had found is not in the file, the function is not settled over
-//! the file's narrower record, and a later run finds it again.
+//! **Settled is checked.** A run says a function is settled when it made
+//! every recording the function was due. [`keep`] takes that only where
+//! the function's record, merged and bounded, has exactly the sites and
+//! the marks the file held when it was read again: then all the run saw
+//! of it was there already. Where the keep added a site or a mark, or
+//! the bound took a site, the function is written unsettled, whoever
+//! said otherwise, and the next run records it once more. The file may
+//! hold another record than the one the run read: another run wrote over
+//! it, it was replaced, or the bound took the function. The same
+//! comparison holds then, and it is what makes a lost write harmless:
+//! what the earlier of two writers alone had found is not in the file,
+//! the function is not settled over the file's narrower record, and a
+//! later run finds it again.
 //!
 //! **The judging.** A profile's header names what a compiler was last
 //! shown of it, as the hash of those bytes (`Profile::judged`). A
@@ -99,7 +100,7 @@
 //! never reads another's marks.
 
 use super::{modcache, nativecache};
-use cig_native::profile::{self, Bucket, Function, Mismatch, Profile, Site};
+use cig_native::profile::{self, Bucket, Function, Mismatch, Profile};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -286,7 +287,9 @@ fn invalid(what: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Err
 /// - **A function is written settled** only where its record, merged
 ///   and bounded, has the sites the file held when it was read again:
 ///   `found`'s word for it, and the file's own, are held to that. A
-///   function the file did not hold is written unsettled.
+///   function the file did not hold is written unsettled, and so is one
+///   that gained a mark: a guess that failed says the record it was made
+///   from is not whole.
 /// - **`judged` is the file's own:** `found.judged` is not read, and what
 ///   the file names stays, whatever is merged in ([`judge`] sets it).
 ///   Where `found` takes the file's place, nothing was judged.
@@ -410,10 +413,84 @@ fn keep_under(found: &Profile, trusted: Option<&[u8; 32]>) -> io::Result<Kept> {
 /// they are.
 fn settle(merged: &mut Profile, base: Option<&Profile>) {
     for function in merged.functions.iter_mut().filter(|f| f.settled) {
-        let had: &[Site] = base
-            .and_then(|base| base.functions.iter().find(|f| f.index == function.index))
-            .map_or(&[], |kept| &kept.sites);
-        function.settled = function.sites == had;
+        let had = base.and_then(|base| base.functions.iter().find(|f| f.index == function.index));
+        function.settled =
+            had.is_some_and(|had| had.sites == function.sites && same_marks(had, function));
+    }
+}
+
+/// The marks of two records of one function are at the same places, and it
+/// lost as many builds. How often a place was left is not compared: more
+/// of the same says nothing new of the function.
+fn same_marks(had: &Function, has: &Function) -> bool {
+    let left = |f: &Function| f.left.iter().map(|l| l.pc).collect::<Vec<_>>();
+    had.closed == has.closed && had.lost == has.lost && left(had) == left(has)
+}
+
+/// Keeping `found` would change the file of a module that a run read as
+/// `kept` (`None` where there was none): what [`keep`] would make of the
+/// two, the bound and the settling included, is not what `kept` is. What a
+/// run asks before it writes.
+pub(crate) fn would_change(kept: Option<&Profile>, found: &Profile) -> bool {
+    let after = after(kept, found);
+    match (kept, after) {
+        (Some(kept), Some(after)) => after != *kept,
+        // Nothing was kept, or what was is of another measure and gives
+        // its place to a run that found a function.
+        _ => !found.functions.is_empty(),
+    }
+}
+
+/// What the kept profile is with `found` merged into it, held to the
+/// bound and settled, as [`keep`] makes it. `None` where the two do not
+/// merge.
+pub(crate) fn after(kept: Option<&Profile>, found: &Profile) -> Option<Profile> {
+    let mut after = found.clone();
+    after.judged = profile::NOT_JUDGED;
+    if let Some(kept) = kept {
+        after = kept.clone();
+        after.merge(found).ok()?;
+        // A merge with a profile nobody judged clears the judging, and a
+        // run's write never touches it.
+        after.judged = kept.judged;
+    }
+    bound(&mut after);
+    settle(&mut after, kept);
+    Some(after)
+}
+
+/// The kept profile is so near its bound that a function it holds no
+/// record of would find no room, or put another one out.
+pub(crate) fn full(kept: &Profile) -> bool {
+    kept.encoded_len() > MOST_PROFILE / 4 * 3
+}
+
+/// This process may write where the profiles are kept: `false` on a file
+/// system that is read-only, and where the folder is a link or is not this
+/// user's own, which no profile is written through ([`modcache::own_dir`]).
+/// A run asks once, before it records anything for a file it could not
+/// write. What only the write itself finds out (a full disk, a file that is
+/// no key in the profile key's place) it does not say.
+pub(crate) fn writable() -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let own = root();
+        let at = match fs::symlink_metadata(&own) {
+            Ok(_) if !modcache::is_own_dir(&own) => return false,
+            Ok(_) => own,
+            Err(_) => super::tin::dir(),
+        };
+        let Ok(at) = std::ffi::CString::new(at.as_os_str().as_bytes()) else {
+            return false;
+        };
+        // SAFETY: `access` reads the path it is handed, which ends in a
+        // zero byte and lives until the call is over.
+        unsafe { libc::access(at.as_ptr(), libc::W_OK) == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        true
     }
 }
 
@@ -799,15 +876,15 @@ pub fn sweep() -> Stats {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use cig_native::profile::{Left, Loop, Seen};
+    use cig_native::profile::{Left, Loop, Seen, Site};
     use cig_native::tagset::TagSet;
     use std::cell::Cell;
     use std::time::SystemTime;
 
     /// A scratch state directory and keys directory for one test.
-    struct Home {
+    pub(crate) struct Home {
         tmp: tempfile::TempDir,
         _lock: std::sync::MutexGuard<'static, ()>,
         old: [Option<std::ffi::OsString>; 2],
@@ -816,7 +893,7 @@ mod tests {
     const VARS: [&str; 2] = ["CIGSCRIPT_HOME", "CIG_KEYS_DIR"];
 
     impl Home {
-        fn new() -> Home {
+        pub(crate) fn new() -> Home {
             let lock = crate::burn::test_env_lock();
             let tmp = tempfile::tempdir().unwrap();
             let old = VARS.map(std::env::var_os);
@@ -1147,7 +1224,7 @@ mod tests {
             found(vec![settled(1, &[5, 9])]),
         );
         // The first keeps: it added a site to the file, so the file's
-        // record is not one a recording added nothing to.
+        // record is not one its run added nothing to.
         assert_eq!(keep(&run_a).unwrap(), Kept::Written);
         assert_eq!(kept_of_1(), (false, vec![5, 8]));
         // The second had read the file before that rename and renames
@@ -1201,10 +1278,125 @@ mod tests {
             kept.functions.iter().map(|f| f.settled).collect::<Vec<_>>(),
             [true, false]
         );
-        // A function with no site at all, that the file has no site of,
-        // is settled as it is said: there is nothing to have lost.
+        // A function with no site at all is no other: the file has to have
+        // held it before a run that agrees settles it.
+        let of_6 = || read(&MODULE).unwrap().functions[2].settled;
         assert_eq!(keep(&found(vec![settled(6, &[])])).unwrap(), Kept::Written);
-        assert!(read(&MODULE).unwrap().functions[2].settled);
+        assert!(!of_6());
+        assert_eq!(keep(&found(vec![settled(6, &[])])).unwrap(), Kept::Written);
+        assert!(of_6());
+    }
+
+    #[test]
+    fn a_function_that_gains_a_mark_is_not_settled_until_a_run_agrees_with_it() {
+        // A guess that failed says the record it was made from is not
+        // whole: the next run records the function again.
+        let marked = |closed: &[u32], left: &[(u32, u8)], lost: u8| {
+            let mut f = settled(1, &[5]);
+            f.closed = closed.to_vec();
+            f.left = left.iter().map(|&(pc, count)| Left { pc, count }).collect();
+            f.lost = lost;
+            f
+        };
+        let was = Profile {
+            maker: [7; 32],
+            ..found(vec![marked(&[], &[(9, 1)], 0)])
+        };
+        for (what, gains) in [
+            ("a closed point", marked(&[4], &[], 1)),
+            ("a place left on a guess", marked(&[], &[(12, 1)], 0)),
+        ] {
+            let run = Profile {
+                maker: [7; 32],
+                ..found(vec![gains])
+            };
+            let once = after(Some(&was), &run).unwrap();
+            assert!(!once.functions[0].settled, "{what}");
+            assert!(would_change(Some(&was), &run), "{what}");
+            // A run that says the same of the file as it is now settles
+            // it, and the one after that has nothing to say.
+            let twice = after(Some(&once), &run).unwrap();
+            assert!(twice.functions[0].settled, "{what}");
+            assert!(!would_change(Some(&twice), &run), "{what}");
+        }
+        // More of what is there already is no news of the function.
+        let run = Profile {
+            maker: [7; 32],
+            ..found(vec![marked(&[], &[(9, 3)], 0)])
+        };
+        assert!(after(Some(&was), &run).unwrap().functions[0].settled);
+    }
+
+    #[test]
+    fn a_judging_is_no_news_to_a_run_that_agrees() {
+        // What was last judged is the file's, and a run that found what is
+        // there writes nothing for it: not once, and not at every run.
+        let run = found(vec![settled(1, &[5])]);
+        let once = after(None, &run).unwrap();
+        let mut kept = after(Some(&once), &run).unwrap();
+        assert!(kept.functions[0].settled && !would_change(Some(&kept), &run));
+        kept.judged = [3; 32];
+        assert!(!would_change(Some(&kept), &run));
+        // A run with news leaves the word on what was judged as it is.
+        let more = found(vec![settled(1, &[5, 6])]);
+        assert!(would_change(Some(&kept), &more));
+        assert_eq!(after(Some(&kept), &more).unwrap().judged, [3; 32]);
+    }
+
+    #[test]
+    fn what_the_bound_drops_again_is_no_news() {
+        // Functions that fill the file, hotter than the one the run found:
+        // its record does not fit, and a run that finds it again and again
+        // has nothing to keep.
+        let mut full = found(Vec::new());
+        for index in 0..200 {
+            let next = Function {
+                bucket: Bucket::Samples(9),
+                sites: (0..60).map(int_site).collect(),
+                ..Function::new(index, Bucket::Samples(9))
+            };
+            full.functions.push(next);
+        }
+        let kept = after(None, &full).unwrap();
+        assert!(kept.functions.len() < 200 && self::full(&kept));
+        let cold = found(vec![Function {
+            sites: (0..60).map(int_site).collect(),
+            ..Function::new(900, Bucket::Samples(2))
+        }]);
+        assert!(!would_change(Some(&kept), &cold));
+        // One that is hotter than some of them takes a place.
+        let hot = found(vec![Function {
+            sites: (0..60).map(int_site).collect(),
+            ..Function::new(900, Bucket::Samples(12))
+        }]);
+        assert!(would_change(Some(&kept), &hot));
+        assert!(!self::full(&found(vec![settled(1, &[5])])));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tin_that_cannot_be_written_is_known_before_anything_is_recorded() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = Home::new();
+        assert_eq!(keep(&found(vec![warm(1, 2, &[5])])).unwrap(), Kept::Written);
+        assert!(writable());
+        let to = |mode: u32| fs::set_permissions(root(), fs::Permissions::from_mode(mode)).unwrap();
+        to(0o500);
+        // Root writes where it likes.
+        // SAFETY: `geteuid` only returns the caller's user id.
+        let root_user = unsafe { libc::geteuid() } == 0;
+        assert_eq!(writable(), root_user);
+        to(0o700);
+        assert!(writable());
+        // A link in the folder's place leads to one that can be written,
+        // and nothing is written through it.
+        let elsewhere = root().with_file_name("elsewhere");
+        fs::rename(root(), &elsewhere).unwrap();
+        // Gone, it would be made in the tin.
+        assert!(writable());
+        std::os::unix::fs::symlink(&elsewhere, root()).unwrap();
+        assert!(!writable());
+        assert!(keep(&found(vec![warm(1, 2, &[7])])).is_err());
     }
 
     #[test]

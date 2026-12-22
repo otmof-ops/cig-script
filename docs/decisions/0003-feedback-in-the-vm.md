@@ -5,7 +5,7 @@
 
 - Status: accepted
 - Date: 2026-11-25
-- Amended: 2026-12-22, sections 2, 3, 4 and 7: W is 256 steps; how a recording is found in the middle of a run; a function is recorded again while a recording adds something; a callback's machine joins a recording; a recording in a run that holds native code is of the bytecode
+- Amended: 2026-12-22 and 2026-12-23, sections 1, 2, 3, 4 and 7: W is 256 steps; how a recording is found in the middle of a run; when a function is recorded again, and what settles it; a callback's machine joins a recording; a recording in a run that holds native code is of the bytecode
 - Issue: otmof-ops/cig-script#279, decision (b)
 
 ## Context
@@ -31,6 +31,14 @@ Recording is done outside both fast loops, on the general path, for a short stre
 
 A function is found warm when it has been sampled a few times in a run and nothing is recorded for it yet. How it is sampled, and how many samples make it warm (about four), are record 0004's. What this record settles is what happens next: the run starts a recording on that function.
 
+**When a recording starts, as built (amended 2026-12-23).** A function's fourth sample in a run makes it warm. The first time any function of a run turns warm, the run reads the script's kept profile, once (record 0004, section 6). A warm function the kept profile says is settled is not recorded. Any other is recorded at its fourth sample and once more at each doubling after it, its eighth, its sixteenth, its thirty-second. So the windows lie over the whole of a run by its length. And it is recorded where one `steps` instruction of it takes its own fourth sample and no recording of the run has been at that statement, so that no place turns warm unseen between two doublings. A function that parses, then sorts, then prints is seen doing each.
+
+The sample is taken by the cold function of the `steps` that reached the sample point, and the recording it asks for is found by that same `steps` (section 2), so on a machine without bodies it starts on the function that was sampled; under a body it waits for the driver, as any recording asked for there does. A recording that is due while another is asked for is asked for at a later sample of the function.
+
+**What settles a function is a whole run of it.** At its end a run that made every recording the function was due says it is settled (one that native code kept from it was not made), and the writer of the profile takes that only where the run added nothing to the function's record in the file, no site and no mark (record 0004, section 6). A run takes its samples at the same counts every time, so the second run of a script sees what the first one saw, adds nothing, and settles its functions; the third records nothing.
+
+As first built, a function was asked for again at its next sample while its last recording had added something, four times a run, and one recording that added nothing settled it. The second run then settled a function by the first of its windows, a replay of one the first run had recorded, and nothing after that window was ever seen again: a script that loops over integers and later over strings kept the integers for good. A review of that build found it, with a script of three loops. The doubling costs less where a recording costs most: a run with seven samples in a function made up to four recordings of it and makes one.
+
 ### 2. A recording is W steps on the general path
 
 The driver (which is where a fast loop returns to between its runs) starts the recording on whatever is on top of the frame stack and runs it on the general path. In front of each instruction the general path runs, the observer writes what the frame holds at the operands the instruction reads. When W steps of the run have passed, the recording ends and the fast loop runs the frame again. The driver carries the recording, so no fast loop ever tests a flag.
@@ -40,7 +48,7 @@ The driver (which is where a fast loop returns to between its runs) starts the r
 **How a recording is found** (amended 2026-12-22). The step countdown the fast arms keep runs to the lesser of the budget's end and a point of the interpreter's. While a recording is open or asked for the point is held at the count, so nothing is left and the next `steps` of any machine leaves its fast arm for the general arm's cold function, which is the one place a machine learns of a recording. A run that records nothing never comes there but at its budget's end, and executes what it executed before: counted, function by function.
 
 - **A machine without bodies** carries the recording there and then: it lends its frames to the one recording loop, which is the machine with bodies', and has them back when the recording ends, when the machine's entry frame is about to return, or when an error is raised. The error is offered to the tries once, by the code that offers the driver's own.
-- **A machine with bodies** may have native code on the stack under the `steps` (a body's own `run`, or a call a body carries). Its driver carries the recording, and only where nothing is under it. A recording asked for under a body waits for that driver; one that no driver takes within W steps is spent, and counts against the run's bound.
+- **A machine with bodies** may have native code on the stack under the `steps` (a body's own `run`, or a call a body carries). Its driver carries the recording, and only where nothing is under it. A recording asked for under a body waits for that driver; one that no driver takes within W steps is spent, and counts as made.
 - **The recording loop counts its own steps** by the budget's logic, so a recorded step costs what it did before the point was held, and `E515` is raised at the step it was.
 - **No run starts on another machine for a recording's sake.** A run recorded from its first instruction (`cig __feedback`, `CIG_INTERNAL_FEEDBACK`) starts on its program's own machine and finds the recording at its first `steps`.
 
@@ -48,9 +56,9 @@ W is 256 steps (amended 2026-12-22; it was 1,024). Counted on 2026-12-22: a reco
 
 ### 3. A run makes a bounded number of recordings
 
-Eight recordings a run, each W steps, and the driver keeps to it. A recording that is asked for and that no driver takes within its steps counts as one.
+**One for four samples at the most** (amended 2026-12-23). Section 1's doubling is the bound: a function of `n` samples is due as many recordings as `n / 4` has binary digits, which is never more than `n / 4`. So over all functions of a run these come to one for four samples at the most, and the recorded steps to under 256 in 65,524, or 0.4% of the run's, however many functions turn warm at once. The windows of places that no recording had been at have the same bound again, and seldom add any: one window covers every statement of a loop. A run whose time is in one or two functions makes far fewer. The kept profile (record 0004) says which functions earlier runs settled, so a script that is run again and again stops recording.
 
-**A function is recorded again while a recording adds something** (amended 2026-12-22; a function a recording was started on got no second one). W is short, so one recording may not cover every site of a function. The run knows of the last recording it started on a function whether it added anything to a record, the function's or a callee's: a site that had none, a wider set, a shape, a callee. While it did, the function may be started again when it is asked for again, four recordings of one function a run at most. A recording that added nothing is the function's last in that run. The kept profile (record 0004) says which functions that already happened to in earlier runs, so a script that is run again and again stops recording.
+As first written this was eight recordings a run and one a function, and as amended on 2026-12-22 four a function while each added something. A fixed number does harm once a function has more than one due: `trees` has two hot functions, each due five windows by its samples; with eight to give, neither got all of its own, no run settled either, and every run recorded eight again. A recording that is asked for and that no driver takes within its steps (section 2) counts as made.
 
 ### 4. Everything that runs in a recording is recorded, callees included
 
@@ -90,7 +98,7 @@ Only a compiled program has native bodies today, and a compiled program records 
 
 - **Nothing on the fast loops.** Not a flag, not a counter, not a load (M3's 2.4% is the figure this avoids).
 - **Nothing a count can show on the general path while no recording is open** (section 2): to be shown by counting, not assumed.
-- **W steps on the general path in place of the fast loop, for each recording,** at most eight times in a run. The general path with the observer is 2.4 to 5.9 times the fast loop over those steps (section 2), and W is set from it. A short script pays it never: it is not sampled often enough to start a recording (record 0004).
+- **W steps on the general path in place of the fast loop, for each recording** (section 3 has how many). The general path with the observer is 2.4 to 5.9 times the fast loop over those steps (section 2), and W is set from it. A short script pays it never: it is not sampled often enough to start a recording (record 0004).
 - **A small allocation when a recording first reaches a function:** the function's record, a few bytes a site.
 - **The observer itself,** in front of the general path's instructions while a recording is open.
 
@@ -106,8 +114,8 @@ Only a compiled program has native bodies today, and a compiled program records 
 
 ## What would change it
 
-- **A workload whose sites keep changing after W steps.** M2 found none on the largest real script. If one exists, W rises, or a function gets more than one recording.
-- **A measurement that eight recordings cost a run something that matters.** Then W or the number falls; the fast loops are still not the place.
+- **A workload whose sites keep changing after W steps.** M2 found none on the largest real script. If one exists, W rises.
+- **A measurement that a run's recordings cost it something that matters.** Then W falls, or the windows come at each quadrupling; the fast loops are still not the place.
 - **A new instruction kind** (today's list is in section 5) that cherry will guess on and whose operands do not fit the shapes above. Decision (i) extends first, then this record's section 5.
 
 ## What is not decided here
@@ -119,7 +127,7 @@ Only a compiled program has native bodies today, and a compiled program records 
 
 ## Done when
 
-- [ ] With record 0004's setting on and a function warm, a recording runs W steps on the general path and ends; a run makes no more than its bound of them.
+- [x] With record 0004's setting on and a function warm, a recording runs W steps on the general path and ends; a run makes no more than one for four samples. (`feedback::warm` in `src/vm/feedback.rs`; held by `a_functions_fourth_sample_asks_for_a_recording_of_it_and_the_profile_is_read_once`, `every_phase_of_a_long_function_is_recorded`, `every_warm_function_of_a_run_gets_every_window_it_is_due` and `functions_that_share_a_long_run_all_settle_in_its_second` in `src/vm/tests.rs`.)
 - [x] Counted on `closures` and the other compute programs: with no recording open, the general path executes what it did before. (The drivers and fast loops of both machines are the same instructions in the two builds, and a traced run shows every function of the VM executing the same count. A run pays once, about 1,100 instructions, for looking one variable up. Since the general `steps` arm took the fast arms' form, the general path executes less than it did: `closures` 42 instructions a turn fewer, nothing more.)
 - [x] The observer writes one per-pc record a function, of the shape section 5 names, on the runtime's side. (`src/vm/feedback.rs`: `Record`, `observe`.)
 - [x] An internal command prints a function's record (what cherry would read). (`cig __feedback <script>`, hidden; `tests/feedback.rs`.)

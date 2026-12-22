@@ -559,6 +559,10 @@ struct Attached {
     bodies: usize,
     /// The typed entries' rows in those tables: 0 likewise.
     entries: usize,
+    /// What the entry's header says it was built from and by, for an
+    /// entry whose head passed: the marks its bodies leave are kept only
+    /// where that is the kept profile as it stands.
+    built: Option<crate::vm::feedback::Built>,
 }
 
 impl Drop for Attached {
@@ -765,22 +769,43 @@ fn attach_native(
     if !attaches_by_env(crate::program::native_by_env(), recorded) {
         return None;
     }
-    let (bodies, entries) = match found.head() {
+    let (profile, maker) = found.built();
+    let (bodies, entries, built) = match found.head() {
         Some(head) => {
             let held = (head.bodies(), head.entries());
             module.offer_native(crate::native::Source::cached(head));
             if crate::program::validate_by_env() {
                 let _ = module.load_native();
             }
-            held
+            let built = crate::vm::feedback::Built { profile, maker };
+            (held.0, held.1, Some(built))
         }
-        None => (0, 0),
+        None => (0, 0, None),
     };
     Some(Attached {
         module: std::rc::Rc::clone(module),
         bodies,
         entries,
+        built,
     })
+}
+
+/// A run takes samples (decision 0004, sections 3 and 4): a `cig run` on
+/// the VM of a script whose module is kept in the tin (the caller's part),
+/// and never a compiled program's (`compiled`), one `cig __feedback`
+/// records (`command`), one `CIG_INTERNAL_FEEDBACK` records from its first
+/// instruction (`recorded`), a dry run (`dry`), whose burns return what
+/// stands in for an answer, one with the setting off (`setting`), or one
+/// with raised rights (`raised`), which reads and keeps no profile.
+fn may_sample(
+    compiled: bool,
+    command: bool,
+    recorded: bool,
+    dry: bool,
+    setting: bool,
+    raised: bool,
+) -> bool {
+    !compiled && !command && !recorded && !dry && setting && !raised
 }
 
 fn run_script(
@@ -1440,6 +1465,10 @@ fn run_source_inner(
     // itself: the module it then runs was loaded without it, and `cig
     // __feedback --profile` names the module by it.
     let mut lowered_hash: Option<[u8; 32]> = None;
+    // The hash of the module the run is on, when the tin keeps that
+    // module: one it was opened from, or one this run lowered and stored.
+    // Only such a run takes samples, since only its profile is kept.
+    let mut kept_module: Option<[u8; 32]> = None;
     if matches!(initial_plan, ChoiceOutcome::VmCached) {
         if let Some(bytes) = safe_to_use_cached.take() {
             let load_t = t.start();
@@ -1453,6 +1482,7 @@ fn run_source_inner(
                 Ok(opened) => {
                     module = Some(opened);
                     chosen.module = Some("cached");
+                    kept_module = hash;
                 }
                 Err(_) => open_failed_on_cached = true,
             }
@@ -1558,6 +1588,7 @@ fn run_source_inner(
             if let Ok(m) = opened {
                 module = Some(m);
                 chosen.module = Some("cached");
+                kept_module = hash;
             }
             // If the open failed (a damaged body): fall through to
             // lower fresh, as a missing module would. The healing path
@@ -1584,6 +1615,7 @@ fn run_source_inner(
                         let keep_t = t.start();
                         if modcache::store(key, &bytes, warned).is_ok() {
                             modcache::clear_seen(key);
+                            kept_module = lowered_hash;
                         }
                         t.end("compile-keep", keep_t);
                     }
@@ -1785,10 +1817,31 @@ fn run_source_inner(
         (Some(module), _) => {
             let flag = args.feedback.as_ref().map(|f| f.steps);
             let var = crate::vm::feedback::steps_from_env();
-            if let Some(steps) = feedback_steps(compiled.is_some(), flag, var) {
+            let recorded = feedback_steps(compiled.is_some(), flag, var);
+            if let Some(steps) = recorded {
                 crate::vm::feedback::record_from_start(&mut interp, steps);
             }
-            crate::vm::run_script(&mut interp, module)
+            // The run's samples (decision 0004): armed here, where a `cig
+            // run` starts on the VM, and nowhere else. A run that takes no
+            // sample pays this and nothing more.
+            if let Some(hash) = kept_module {
+                if may_sample(
+                    compiled.is_some(),
+                    args.feedback.is_some(),
+                    recorded.is_some(),
+                    args.dry_run,
+                    config.profile_on(),
+                    crate::program::privileged(),
+                ) {
+                    crate::vm::feedback::sample_run(&mut interp, module, hash);
+                }
+            }
+            let result = crate::vm::run_script(&mut interp, module);
+            // What follows the script's own work in this interpreter (a
+            // chain lit by name, a rollback's compensations) is not sampled,
+            // and no recording goes on in it.
+            crate::vm::feedback::end(&mut interp);
+            result
         }
         (None, Some(program)) => interp.run_program(program),
         (None, None) => Err(Diagnostic::new(
@@ -2166,6 +2219,18 @@ fn run_source_inner(
             }
             AfterWork::Spawn => spawn_background_lower(&args.file),
             AfterWork::SpawnWait => lower_in_foreground(&args.file),
+        }
+    }
+    // What the run's samples and recordings found goes to the kept profile
+    // here, after the script's own work and whatever the run leaves
+    // behind, and only where it is more than the profile the run read
+    // (decision 0004, section 7). A run that took no sample finds nothing
+    // and reads nothing. A profile that cannot be kept fails no run and is
+    // not said (`cig doctor` says a profile key or folder it cannot use).
+    if let Some(module) = &module {
+        let built = attached.as_ref().and_then(|a| a.built);
+        if let Some(found) = crate::vm::feedback::found(&mut interp, module, built.as_ref()) {
+            let _ = crate::burn::profiles::keep(&found);
         }
     }
     // The run is over: what came of an entry in the native cache is said
@@ -2746,6 +2811,45 @@ fn trial_before_run(
 #[cfg(test)]
 mod engine_tests {
     use super::*;
+
+    /// A run takes samples only where it is a `cig run` of a script: not a
+    /// compiled program's, not one `cig __feedback` or the variable
+    /// records, not with the setting off, and not with raised rights.
+    #[test]
+    fn only_an_ordinary_run_with_the_setting_on_and_no_raised_rights_takes_samples() {
+        assert!(
+            may_sample(false, false, false, false, true, false),
+            "an ordinary run"
+        );
+        for (off, what) in [
+            (
+                may_sample(true, false, false, false, true, false),
+                "a compiled program",
+            ),
+            (
+                may_sample(false, true, false, false, true, false),
+                "`cig __feedback`",
+            ),
+            (
+                may_sample(false, false, true, false, true, false),
+                "`CIG_INTERNAL_FEEDBACK`",
+            ),
+            (
+                may_sample(false, false, false, true, true, false),
+                "a dry run",
+            ),
+            (
+                may_sample(false, false, false, false, false, false),
+                "the setting off",
+            ),
+            (
+                may_sample(false, false, false, false, true, true),
+                "raised rights",
+            ),
+        ] {
+            assert!(!off, "{what}");
+        }
+    }
 
     /// A recording asked for before the run is of the bytecode from the
     /// first instruction: such a run attaches no entry of the native

@@ -268,6 +268,17 @@ impl BodyEntry {
         !patient && self.missed(at)
     }
 
+    /// The pcs of the resume points the give-up rule closed, ascending
+    /// ([`Self::closed`] counts them).
+    fn closed_pcs(&self) -> Vec<u32> {
+        let closed = |pc: &&u32| {
+            self.resume_at
+                .get(**pc as usize)
+                .is_some_and(|cell| cell.get() == NO_RESUME)
+        };
+        self.pcs.iter().filter(closed).copied().collect()
+    }
+
     /// How many of the body's resume points the give-up rule closed
     /// ([`Self::missed`]), read when a run has ended from the table the
     /// driver reads, where a closed point is [`NO_RESUME`] and an open
@@ -342,6 +353,18 @@ impl Has {
     pub(super) fn body(self) -> bool {
         self.0 & Has::BODY != 0
     }
+}
+
+/// What one held body leaves for the kept profile when a run has ended
+/// ([`Native::marks`]; decision 0008, section 7).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Marks {
+    /// The body's function, by its index in the program.
+    pub(crate) func: usize,
+    /// The pcs of its resume points the give-up rule closed, ascending.
+    pub(crate) closed: Vec<u32>,
+    /// The leaves on a guess, a pc the body stopped at, ascending by pc.
+    pub(crate) left: Vec<(u32, u64)>,
 }
 
 /// What the bodies did, read when a run has ended ([`Native::worked`]).
@@ -444,6 +467,11 @@ pub struct Native {
     /// ([`Rule::Every`], a build for tests): its bodies are entered
     /// whatever their guesses do, so that every one of them runs.
     patient: bool,
+    /// The leaves on a guess this run, a (function, pc its body stopped
+    /// at), ascending: what the kept profile's `left` records are made
+    /// of (decision 0008, section 7). Written where a leave is counted
+    /// ([`Native::left`]) and read when the run has ended.
+    leaves: RefCell<Vec<((usize, u32), u64)>>,
     /// For an entry of the native cache that holds typed entries: their
     /// rows (`rows`, `of`), in a `Native` of their own that has no code,
     /// no site and no body. They are kept out of this one so that none
@@ -567,6 +595,7 @@ impl Native {
             raw,
             bodies,
             patient: false,
+            leaves: RefCell::new(Vec::new()),
             typed: None,
             unit: OnceCell::new(),
             #[cfg(test)]
@@ -700,6 +729,69 @@ impl Native {
             }
         }
         worked
+    }
+
+    /// What each held body leaves for the kept profile, read when a run
+    /// has ended: the resume points the give-up rule closed and the
+    /// leaves on a guess a pc. Nothing is counted for it on any path but
+    /// the one a leave already takes out of line ([`BodyEntry::left`]).
+    pub(crate) fn marks(&self) -> Vec<Marks> {
+        let held = self.bodies.iter().enumerate();
+        held.filter_map(|(func, cell)| match cell.get() {
+            Some(Some(body)) => Some(Marks {
+                func,
+                closed: body.closed_pcs(),
+                left: self.leaves_of(func),
+            }),
+            _ => None,
+        })
+        .collect()
+    }
+
+    /// A body of function `func` left on a guess and stopped at `pc`
+    /// (decision 0008, sections 4 and 5): the leave is counted against
+    /// the body, at the resume point `at` it was entered at
+    /// ([`BodyEntry::left`]), and counted here at `pc`, whether or not
+    /// the bodies are patient: a pc that takes a window of leaves in one
+    /// run is a mark of the kept profile ([`Native::marks`]). `true`
+    /// when the first closed the resume point.
+    ///
+    /// The counts lie here, beside the bodies' cells and not in them: a
+    /// field more in [`BodyEntry`] moves the size the driver indexes the
+    /// cells by. Out of line and cold, as the count it wraps: a stop
+    /// with no mark pays the read of the bit and nothing of this.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn left(
+        &self,
+        body: &BodyEntry,
+        at: u32,
+        func: usize,
+        pc: u32,
+        ctx: &mut Context,
+    ) -> bool {
+        if let Ok(mut leaves) = self.leaves.try_borrow_mut() {
+            let key = (func, pc);
+            match leaves.binary_search_by_key(&key, |e| e.0) {
+                Ok(i) => {
+                    if let Some(e) = leaves.get_mut(i) {
+                        e.1 = e.1.saturating_add(1);
+                    }
+                }
+                Err(i) => leaves.insert(i, (key, 1)),
+            }
+        }
+        body.left(at, ctx, self.patient())
+    }
+
+    /// The leaves on a guess this run in function `func`, a pc its body
+    /// stopped at, ascending by pc.
+    fn leaves_of(&self, func: usize) -> Vec<(u32, u64)> {
+        let Ok(leaves) = self.leaves.try_borrow() else {
+            return Vec::new();
+        };
+        let of = leaves.iter().filter(|((f, _), _)| *f == func);
+        of.map(|((_, pc), n)| (*pc, *n)).collect()
     }
 
     /// Why the body of function `func` did not load, when the function

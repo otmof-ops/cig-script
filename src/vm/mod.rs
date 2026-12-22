@@ -396,7 +396,6 @@ impl Proto {
     }
 
     /// The function's record, when a recording reached it.
-    #[cfg(test)]
     fn recorded(&self) -> Option<&feedback::Record> {
         self.record.get()
     }
@@ -675,6 +674,16 @@ impl Program {
     /// the entry's tables, not that any code was mapped.
     pub fn native_worked(&self) -> Option<Worked> {
         self.native.get()?.as_ref().map(Native::worked)
+    }
+
+    /// What the held bodies leave for the kept profile, read when a run
+    /// has ended ([`Native::marks`]). Nothing with no native code loaded,
+    /// and nothing is loaded to answer.
+    pub(crate) fn native_marks(&self) -> Vec<native::Marks> {
+        match self.native.get() {
+            Some(Some(native)) => native.marks(),
+            _ => Vec::new(),
+        }
     }
 
     /// Whether the program holds native code: offered, asked for and
@@ -2007,6 +2016,8 @@ pub(crate) fn run_function(
     #[cfg(test)]
     feedback::arm_for_tests(interp);
     #[cfg(test)]
+    feedback::sample_in_tests(interp, program);
+    #[cfg(test)]
     OWN_MACHINE.with(|m| m.set(None));
     // A recording asked for from the first instruction is found by the
     // run's own machine at the first `steps` it counts, as one asked for
@@ -2603,9 +2614,7 @@ impl Machine<'_, Bodied> {
                 let span = proto.spans.get(pc).copied().unwrap_or_default();
                 return Err(broken("a pc that starts no instruction", span).into());
             };
-            if feedback::observe(program, proto, d, &self.stack, &self.cells, base) {
-                feedback::adds(self.interp);
-            }
+            feedback::observe(program, proto, d, &self.stack, &self.cells, base);
             // The entry frame's return is the driver's: it ends the machine.
             if self.frames.len() == 1 && matches!(d.op, Op::RET | Op::TAILCALL) {
                 if let Some(f) = self.frames.last_mut() {
@@ -3032,7 +3041,8 @@ impl Machine<'_, $Tier> {
                 // entered whatever its guesses do is not counted
                 // against.
                 if ctx.flags & NativeCtx::LEFT_ON_A_GUESS != 0 {
-                    body.left(at, &mut ctx, native.patient());
+                    let func = self.frames.last().map_or(0, |f| f.func);
+                    native.left(body, at, func, new_pc, &mut ctx);
                 }
                 if let Some(f) = self.frames.last_mut() {
                     f.pc = new_pc as usize;
@@ -4484,6 +4494,13 @@ impl<T: Tier> Machine<'_, T> {
         #[cfg(test)]
         AT_THE_STOP.with(|n| n.set(n.get() + 1));
         self.charge(d, span)?;
+        // The run's sample (decision 0004, section 1), after the budget's
+        // own logic: the function on top, at this `steps`. A function it
+        // makes warm may be asked for here, and is then found below.
+        if self.interp.sample_due() {
+            let func = self.frames.last().map(|f| f.func);
+            feedback::sample(self.interp, program, func, d.pc);
+        }
         let next = d.pc as usize + d.width as usize;
         if !feedback::at_the_stop(self.interp) {
             return Ok(Flow::Next(next));

@@ -22,6 +22,14 @@
 //! [`print`] writes the records out for `cig __feedback`: what cig-cherry
 //! would read of them. [`profile`] makes of them what cig-cherry does read:
 //! a profile, whose bytes are `cig_native::profile`'s.
+//!
+//! An ordinary `cig run` on the VM finds its warm functions by itself
+//! (`docs/decisions/0004-warm-functions-and-the-kept-profile.md`): a
+//! **sample** is taken each [`QUANTUM`] steps, where the countdown the fast
+//! loops keep ends anyway ([`sample`]); a function's [`WARM`]th sample asks
+//! for a recording of it ([`warm`]); and when the run has ended, what it
+//! found and the kept profile lacks is one profile ([`found`]) for
+//! `crate::burn::profiles::keep`.
 
 use super::{compiled, Cell, Program, Proto};
 use crate::interp::Interp;
@@ -175,7 +183,8 @@ impl std::fmt::Display for Seen {
 
 /// One function's record: per pc, what a recording saw there.
 pub(crate) struct Record {
-    /// A recording was started on this function: it gets no second one (0003 section 3).
+    /// A recording was started on this function, and did not only pass
+    /// through it.
     started: std::cell::Cell<bool>,
     /// One entry a pc, as `Proto::hints` and `Proto::sites` have one.
     seen: Box<[std::cell::Cell<Seen>]>,
@@ -199,16 +208,12 @@ impl Record {
         self.started.set(true);
     }
 
-    /// The entry at `pc` with one more observation: `true` when that
-    /// changed what the entry holds. Nothing for a pc past the function.
-    fn merge(&self, pc: usize, with: impl FnOnce(Seen) -> Seen) -> bool {
-        let Some(entry) = self.seen.get(pc) else {
-            return false;
-        };
-        let was = entry.get();
-        let now = with(was);
-        entry.set(now);
-        now != was
+    /// The entry at `pc` with one more observation. Nothing for a pc past
+    /// the function.
+    fn merge(&self, pc: usize, with: impl FnOnce(Seen) -> Seen) {
+        if let Some(entry) = self.seen.get(pc) {
+            entry.set(with(entry.get()));
+        }
     }
 
     /// What `pc` saw: [`Seen::Nothing`] past the function.
@@ -232,31 +237,15 @@ impl Record {
 
 /// The steps a recording lasts (0003 section 2).
 pub(crate) const W: u64 = 256;
-/// The recordings a run may make (0003 section 3).
-pub(crate) const MOST: u32 = 8;
-/// The recordings a run may start on one function (0003 section 3): the
-/// first, and one more after each that added something.
-pub(crate) const MOST_OF_ONE: u32 = 4;
 /// A recording that lasts the whole run.
 pub(crate) const WHOLE: u64 = u64::MAX;
 
-/// What a run keeps of the recordings it started on one function.
-struct Started {
-    /// The function's index in its program.
-    func: usize,
-    /// How many recordings the run started on it.
-    times: u32,
-    /// The last of them added something to a record: a site that had
-    /// none, a wider set, a shape, a callee. A cell, since the observer
-    /// that reports a miss holds the interpreter shared ([`missed`]).
-    added: std::cell::Cell<bool>,
-}
-
-/// A run's recordings: how long one lasts, how many the run may still make, and
-/// the one that is open.
+/// A run's recordings: how long one lasts, how many it made, and the one
+/// that is open. When one is made, and of what, is for whoever asks: the
+/// samples of a `cig run` ([`windows`]), or a run recorded from its first
+/// instruction, which asks once ([`record_from_start`]).
 pub(crate) struct Recordings {
     w: u64,
-    most: u32,
     made: u32,
     /// A recording is to start on whatever is on top when a driver next
     /// looks: the run's count when it was asked for, which is where its
@@ -264,21 +253,18 @@ pub(crate) struct Recordings {
     asked: Option<u64>,
     /// The open recording ends when the run's count of steps reaches this.
     until: Option<u64>,
-    /// The functions recordings were started on, in the order of their
-    /// first: as many as the run's bound at most.
-    started: Vec<Started>,
-    /// Which of `started` the last recording was started on.
-    last: Option<usize>,
-    /// The tests' plan asks again wherever a driver can start a recording.
+    /// The function whose sample asked for the recording that is asked for.
+    wanted: Option<usize>,
+    /// The functions whose sample asked for one they did not get: no driver
+    /// took it within its steps, or it started on another function. Native
+    /// code under the machine does that, and nothing else.
+    missed: Vec<usize>,
+    /// The tests' plan, for a run that has one.
     #[cfg(test)]
-    every: bool,
-    /// The tests' plan lets a function a recording was started on get another.
+    plan: Option<TestPlan>,
+    /// How many recordings were started on each function.
     #[cfg(test)]
-    again: bool,
-    /// The tests' plan asked at once: the recording starts at the first
-    /// instruction of the run's own machine.
-    #[cfg(test)]
-    at_once: bool,
+    times: std::collections::BTreeMap<usize, u32>,
 }
 
 impl Recordings {
@@ -287,26 +273,23 @@ impl Recordings {
     pub(crate) fn lasting(steps: u64) -> Recordings {
         Recordings {
             w: steps.max(1),
-            most: MOST,
             made: 0,
             asked: None,
             until: None,
-            started: Vec::new(),
-            last: None,
+            wanted: None,
+            missed: Vec::new(),
             #[cfg(test)]
-            every: false,
+            plan: None,
             #[cfg(test)]
-            again: false,
-            #[cfg(test)]
-            at_once: false,
+            times: std::collections::BTreeMap::new(),
         }
     }
 
     /// Ask, with the run's count at `steps`, for a recording on whatever is
     /// on top when a driver next looks. `false`, with nothing changed, when
-    /// one is open or asked for already, or the run has made its bound.
+    /// one is open or asked for already.
     fn ask(&mut self, steps: u64) -> bool {
-        if self.live() || self.made >= self.most {
+        if self.live() {
             return false;
         }
         self.asked = Some(steps);
@@ -329,76 +312,36 @@ impl Recordings {
         self.w
     }
 
-    /// The last recording this run started on function `func` added
-    /// something to a record, the function's own or a callee's: a site
-    /// that had none, a wider set, a shape, a callee. `false` for a
-    /// function no recording was started on. While it says yes, another
-    /// recording of the function may see more.
-    pub(crate) fn added(&self, func: usize) -> bool {
-        self.of(func).is_some_and(|s| s.added.get())
+    /// How many recordings the run has started on `func`.
+    #[cfg(test)]
+    pub(crate) fn times(&self, func: usize) -> u32 {
+        self.times.get(&func).copied().unwrap_or(0)
     }
 
-    /// What the run keeps of `func`, when a recording was started on it.
-    fn of(&self, func: usize) -> Option<&Started> {
-        self.started.iter().find(|s| s.func == func)
+    /// A window that function `func` asked for was not made of it.
+    fn missed(&self, func: usize) -> bool {
+        self.missed.contains(&func)
     }
 
-    /// The recording that is open has added something to a record.
-    fn adds(&self) {
-        if let Some(s) = self.last.and_then(|i| self.started.get(i)) {
-            s.added.set(true);
+    /// The recording that was asked for is not to be one of whoever asked,
+    /// unless it is of `got`.
+    fn answered(&mut self, got: Option<usize>) {
+        if let Some(wanted) = self.wanted.take().filter(|func| Some(*func) != got) {
+            self.missed.push(wanted);
         }
-    }
-
-    /// A function a recording was started on may get another whatever the
-    /// last one added: never, outside the tests' plan.
-    fn again(&self) -> bool {
-        #[cfg(test)]
-        return self.again;
-        #[cfg(not(test))]
-        false
-    }
-
-    /// Function `func`, whose record is `record`, may be started: no
-    /// recording was started on it, or the last one this run started on
-    /// it added something and the run has started fewer than
-    /// [`MOST_OF_ONE`] on it.
-    fn may_start(&self, record: &Record, func: usize) -> bool {
-        if !record.started() || self.again() {
-            return true;
-        }
-        self.added(func) && self.of(func).is_some_and(|s| s.times < MOST_OF_ONE)
     }
 
     /// Start the recording that was asked for, on function `func`, whose
     /// record is `record`: where it ends, which is its steps on from the
-    /// count it was asked for at. `None`, with no recording started and
-    /// none asked for any more, when none was asked for, the run has made
-    /// its bound, or the function may not be started
-    /// ([`Self::may_start`]).
+    /// count it was asked for at. `None`, with nothing started, when none
+    /// was asked for.
     fn start(&mut self, record: &Record, func: usize) -> Option<u64> {
         let asked = self.asked.take()?;
-        if self.made >= self.most || !self.may_start(record, func) {
-            return None;
-        }
         record.start();
         self.made = self.made.saturating_add(1);
-        let at = match self.started.iter().position(|s| s.func == func) {
-            Some(at) => at,
-            None => {
-                self.started.push(Started {
-                    func,
-                    times: 0,
-                    added: std::cell::Cell::new(false),
-                });
-                self.started.len() - 1
-            }
-        };
-        if let Some(s) = self.started.get_mut(at) {
-            s.times = s.times.saturating_add(1);
-            s.added.set(false);
-        }
-        self.last = Some(at);
+        self.answered(Some(func));
+        #[cfg(test)]
+        self.times.entry(func).and_modify(|n| *n += 1).or_insert(1);
         let until = asked.saturating_add(self.w);
         self.until = Some(until);
         Some(until)
@@ -431,6 +374,7 @@ impl Recordings {
             Some(asked) if steps > asked.saturating_add(self.w) => {
                 self.asked = None;
                 self.made = self.made.saturating_add(1);
+                self.answered(None);
                 false
             }
             Some(_) => true,
@@ -474,8 +418,8 @@ fn settle(interp: &mut Interp) {
 
 /// Ask for a recording on whatever is on top when a driver next looks, and hold
 /// the point so that the next `steps` of any machine brings its driver here.
-/// `false`, with nothing changed, when the run has no recordings, one is open
-/// or asked for already, or the run has made its bound.
+/// `false`, with nothing changed, when the run has no recordings, or one is
+/// open or asked for already.
 pub(crate) fn ask(interp: &mut Interp) -> bool {
     let steps = interp.steps();
     let Some(recordings) = interp.recordings.as_deref_mut() else {
@@ -527,12 +471,28 @@ pub(super) fn open(interp: &mut Interp, top: &Proto, func: usize) -> Option<u64>
     let steps = interp.steps();
     let recordings = interp.recordings.as_deref_mut()?;
     let until = match recordings.until(steps) {
-        // The record is made only for a function a recording is asked for on.
+        // The record is made only for a function a recording starts on.
         None if recordings.asked.is_some() => recordings.start(top.record(), func),
         until => until,
     };
     settle(interp);
     until
+}
+
+/// The script's own work has ended. No sample is taken from here on, and a
+/// recording one of them asked for is over: what follows in this
+/// interpreter (a chain lit by name, a rollback's compensations) is not
+/// recorded. What the run found stays to be read ([`found`]).
+pub(crate) fn end(interp: &mut Interp) {
+    interp.stop_sampling();
+    if interp.sampling().is_none() {
+        return;
+    }
+    if let Some(recordings) = interp.recordings.as_deref_mut() {
+        recordings.asked = None;
+        recordings.until = None;
+    }
+    settle(interp);
 }
 
 /// The open recording has ended, and the point is let go.
@@ -541,13 +501,6 @@ pub(super) fn close(interp: &mut Interp) {
         recordings.close();
     }
     settle(interp);
-}
-
-/// The open recording has added something to a record ([`observe`] said so).
-pub(super) fn adds(interp: &Interp) {
-    if let Some(recordings) = interp.recordings.as_deref() {
-        recordings.adds();
-    }
 }
 
 /// What `R(r)` of the frame at `base` holds, read where it lies: the
@@ -585,8 +538,7 @@ fn shape_of(v: &Value) -> u32 {
 
 /// What the frame at `base` holds at the operands `d` reads, written to `proto`'s record.
 /// It reads registers and writes the record, and does nothing else: it raises nothing,
-/// counts no step, and changes no register, cell, hint or site. `true` when the record
-/// holds more than it did: a site that had none, a wider set, a shape, a callee.
+/// counts no step, and changes no register, cell, hint or site.
 pub(super) fn observe(
     program: &Rc<Program>,
     proto: &Proto,
@@ -594,8 +546,7 @@ pub(super) fn observe(
     stack: &[Value],
     cells: &[Option<Cell>],
     base: usize,
-) -> bool {
-    let mut added = false;
+) {
     // The record is made when a recording first reaches the function.
     let record = proto.record();
     let pc = d.pc as usize;
@@ -613,7 +564,7 @@ pub(super) fn observe(
         | Op::LE
         | Op::GETINDEX => {
             if let (Some(l), Some(r)) = (set(d.b_u), set(d.c)) {
-                added = record.merge(pc, |seen| seen.operands(l, r));
+                record.merge(pc, |seen| seen.operands(l, r));
             }
         }
         Op::ADDK
@@ -627,17 +578,17 @@ pub(super) fn observe(
         | Op::LEK => {
             let k = proto.consts.get(d.c as usize).map(set_of);
             if let (Some(l), Some(r)) = (set(d.b_u), k) {
-                added = record.merge(pc, |seen| seen.operands(l, r));
+                record.merge(pc, |seen| seen.operands(l, r));
             }
         }
         Op::NEG => {
             if let Some(l) = set(d.b_u) {
-                added = record.merge(pc, |seen| seen.operands(l, TagSet::NONE));
+                record.merge(pc, |seen| seen.operands(l, TagSet::NONE));
             }
         }
         Op::EQJ | Op::NEJ | Op::LTJ | Op::LEJ | Op::SETINDEX => {
             if let (Some(l), Some(r)) = (set(d.a), set(d.b_u)) {
-                added = record.merge(pc, |seen| seen.operands(l, r));
+                record.merge(pc, |seen| seen.operands(l, r));
             }
         }
         Op::GETFIELD | Op::SETFIELD => {
@@ -646,7 +597,7 @@ pub(super) fn observe(
                 _ => d.a,
             };
             if let Some(shape) = reg(proto, stack, cells, at(receiver), shape_of) {
-                added = record.merge(pc, |seen| seen.field(shape));
+                record.merge(pc, |seen| seen.field(shape));
             }
         }
         Op::CALL | Op::TAILCALL => {
@@ -654,13 +605,13 @@ pub(super) fn observe(
                 compiled(v, program).and_then(|(_, cf)| u32::try_from(cf.index).ok())
             });
             if let Some(callee) = callee {
-                added = record.merge(pc, |seen| seen.call(callee));
+                record.merge(pc, |seen| seen.call(callee));
             }
         }
         // The callee is in the instruction: its index in the program,
         // which is what a `call`'s site holds of the function it found in
         // `R(A)`. A profile names the callee the same way for both.
-        Op::CALLF => added = record.merge(pc, |seen| seen.call(Some(d.c))),
+        Op::CALLF => record.merge(pc, |seen| seen.call(Some(d.c))),
         Op::CALLM => {
             let name = match proto.consts.get(d.b_u as usize) {
                 Some(Value::Str(name)) => Some(&**name),
@@ -671,12 +622,76 @@ pub(super) fn observe(
                 (set_of(v), slot)
             });
             if let Some((receiver, slot)) = seen {
-                added = record.merge(pc, |seen| seen.method(receiver, slot));
+                record.merge(pc, |seen| seen.method(receiver, slot));
             }
         }
-        _ => {}
+        _ => debug_assert!(!observes(d.op), "{:?}", d.op),
     }
-    added
+}
+
+/// [`observe`] writes something of an instruction of this kind.
+fn observes(op: Op) -> bool {
+    matches!(
+        op,
+        Op::ADD
+            | Op::SUB
+            | Op::MUL
+            | Op::DIV
+            | Op::MOD
+            | Op::POW
+            | Op::EQ
+            | Op::LT
+            | Op::LE
+            | Op::GETINDEX
+            | Op::ADDK
+            | Op::SUBK
+            | Op::MULK
+            | Op::DIVK
+            | Op::MODK
+            | Op::POWK
+            | Op::EQK
+            | Op::LTK
+            | Op::LEK
+            | Op::NEG
+            | Op::EQJ
+            | Op::NEJ
+            | Op::LTJ
+            | Op::LEJ
+            | Op::SETINDEX
+            | Op::GETFIELD
+            | Op::SETFIELD
+            | Op::CALL
+            | Op::TAILCALL
+            | Op::CALLF
+            | Op::CALLM
+    )
+}
+
+/// A recording of this run has been at the statement whose `steps` is at
+/// `pc` of function `func`, or has nothing to write there: it saw something
+/// at an instruction between that `steps` and the next, or none of them is
+/// one it writes of.
+fn been_at(program: &Program, func: usize, pc: u32) -> bool {
+    let Some(proto) = program.funcs.get(func) else {
+        return true;
+    };
+    let after = proto.code.iter().skip(pc as usize + 1).flatten();
+    let mut sites = after
+        .take_while(|d| d.op != Op::STEPS)
+        .filter(|d| observes(d.op))
+        .peekable();
+    if sites.peek().is_none() {
+        return true;
+    }
+    let seen = |d: &DecodedInstr| {
+        let record = proto.recorded();
+        record.is_some_and(|r| {
+            r.seen
+                .get(d.pc as usize)
+                .is_some_and(|s| s.get() != Seen::Nothing)
+        })
+    };
+    sites.any(seen)
 }
 
 /// A guess of a body missed at `d`, and the runtime runs the instruction
@@ -708,8 +723,8 @@ pub(super) fn missed(
         .recordings
         .as_deref()
         .is_some_and(|recordings| recordings.open_at(steps));
-    if open && observe(program, proto, d, stack, cells, base) {
-        adds(interp);
+    if open {
+        observe(program, proto, d, stack, cells, base);
     }
 }
 
@@ -885,6 +900,16 @@ pub(crate) fn profile(
 ) -> Result<Profile, NoProfile> {
     let module = program.hash.or(lowered).ok_or(NoProfile::NoHash)?;
     let window = window(recordings.w());
+    Ok(Profile {
+        functions: recorded(program)?,
+        ..Profile::new(module, 0, window, 0)
+    })
+}
+
+/// Every function of `program` that has a record, ascending by index, as a
+/// profile holds one a recording reached: its sites ([`site`]), the bucket
+/// [`profile::Bucket::Reached`], not settled, no loop and no mark.
+fn recorded(program: &Program) -> Result<Vec<profile::Function>, NoProfile> {
     let mut functions = Vec::new();
     for i in 0..program.heads.len() {
         let Some(record) = program.funcs.get(i).and_then(|proto| proto.record.get()) else {
@@ -903,10 +928,7 @@ pub(crate) fn profile(
             ..profile::Function::new(index, profile::Bucket::Reached)
         });
     }
-    Ok(Profile {
-        functions,
-        ..Profile::new(module, 0, window, 0)
-    })
+    Ok(functions)
 }
 
 /// What a profile keeps of what one pc saw. `None` for a pc that saw
@@ -987,11 +1009,562 @@ fn keys_of(shape: u32) -> Option<Vec<String>> {
     Some(keys.iter().map(|key| key.to_string()).collect())
 }
 
+// ----- samples: which functions a run is in, and what it keeps (decision 0004) -----
+
+/// The steps between two samples of a `cig run` (decision 0004, section 1):
+/// a prime just under 2^14. A loop whose period divides the quantum is
+/// sampled at the same statement every time; a prime has no such loop
+/// shorter than itself, and the same run still takes the same samples.
+pub(crate) const QUANTUM: u64 = 16_381;
+/// The samples of one run that make a function warm.
+pub(crate) const WARM: u32 = 4;
+
+/// What a run has asked the tin about its kept profile.
+#[derive(Default)]
+enum Kept {
+    /// Nothing yet: no function has turned warm.
+    #[default]
+    NotAsked,
+    /// No profile is kept for this run: its script is no plain file.
+    Never,
+    /// What the tin held when the run asked, which it does once.
+    Read(Option<Profile>),
+}
+
+/// A run's samples: the one table a run makes, at its first sample.
+#[derive(Default)]
+pub(crate) struct Samples {
+    /// One count a function of the run's program.
+    by_function: Vec<u32>,
+    /// Beside it: how many recordings the run has asked for at a sample
+    /// of this function, where it asks at all ([`Asks`]).
+    asks: Vec<Asks>,
+    /// One count a `steps` instruction a sample fell at, ascending by
+    /// its key: the function's index in the high half, the pc in the low.
+    by_pc: Vec<(u64, u32)>,
+    /// Where in `by_pc` the last sample was counted.
+    last: usize,
+    /// The samples credited to no function: one of another program's
+    /// function, and one taken with no frame.
+    none: u32,
+    /// The kept profile, once the run has asked for it.
+    kept: Kept,
+}
+
+/// What a run asks of one of its functions.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+enum Asks {
+    /// Nothing decided: the function is not warm yet.
+    #[default]
+    Open,
+    /// Nothing more: the kept profile calls it settled, or has no room
+    /// for it. Where the run goes further than the runs before it did, in
+    /// the function or at a place of it, it is opened again ([`warm`]).
+    Nothing,
+    /// To be recorded at its fourth sample and at each doubling after it,
+    /// so many of which have been asked for ([`windows`]), and at a place
+    /// that turns warm with no recording there yet ([`been_at`]).
+    Recordings(u32),
+}
+
+/// How many recordings a function is due after `n` samples: one at
+/// [`WARM`] of them, and one more at each doubling. The windows lie over
+/// the whole of a run by its length: a function that parses, then sorts,
+/// then prints is seen doing each.
+///
+/// `n` samples are never due more than `n / WARM` windows, so however many
+/// functions are warm, these come to under [`W`] recorded steps in each
+/// `WARM * QUANTUM`, 0.4% of the run's; the windows of places that no
+/// recording has been at ([`been_at`]) have the same bound, and one window
+/// covers the places of a loop. A fixed number a run would do harm: with
+/// two functions due five each and eight to give, neither would ever have
+/// all of its own, and no run of the script would settle either.
+fn windows(n: u32) -> u32 {
+    (n / WARM).checked_ilog2().map_or(0, |k| k + 1)
+}
+
+impl Samples {
+    /// The samples function `func` took.
+    #[cfg(test)]
+    pub(crate) fn of(&self, func: usize) -> u32 {
+        self.by_function.get(func).copied().unwrap_or(0)
+    }
+
+    /// The samples that fell at the `steps` instruction at `pc` of `func`.
+    pub(crate) fn at(&self, func: usize, pc: u32) -> u32 {
+        let key = pc_key(func, pc);
+        let at = self.by_pc.binary_search_by_key(&key, |e| e.0);
+        at.ok().and_then(|i| self.by_pc.get(i)).map_or(0, |e| e.1)
+    }
+
+    /// The samples credited to no function.
+    #[cfg(test)]
+    pub(crate) fn none(&self) -> u32 {
+        self.none
+    }
+
+    /// Every sample the run took.
+    #[cfg(test)]
+    pub(crate) fn all(&self) -> u64 {
+        let credited: u64 = self.by_function.iter().map(|n| u64::from(*n)).sum();
+        credited + u64::from(self.none)
+    }
+
+    /// A function of the run turned warm.
+    fn any_warm(&self) -> bool {
+        self.by_function.iter().any(|n| *n >= WARM)
+    }
+
+    /// The `steps` instructions of `func` that took a sample, each with
+    /// the power-of-two bucket of its samples, ascending by pc.
+    fn loops_of(&self, func: usize) -> Vec<profile::Loop> {
+        let (from, to) = (pc_key(func, 0), pc_key(func, u32::MAX));
+        self.by_pc
+            .iter()
+            .filter(|(key, _)| (from..=to).contains(key))
+            .map(|(key, n)| profile::Loop {
+                pc: (*key & u64::from(u32::MAX)) as u32,
+                bucket: bucket_of(*n),
+            })
+            .collect()
+    }
+
+    fn set(&mut self, func: usize, asks: Asks) {
+        if let Some(slot) = self.asks.get_mut(func) {
+            *slot = asks;
+        }
+    }
+
+    /// The run asked for every recording `func` was due by its samples,
+    /// and it was due one: what it holds of the function is all a run of
+    /// this length sees of it.
+    fn seen_whole(&self, func: usize) -> bool {
+        let n = self.by_function.get(func).copied().unwrap_or(0);
+        matches!(self.asks.get(func), Some(Asks::Recordings(asked)) if *asked >= windows(n))
+    }
+}
+
+/// The key of a (function, pc) in [`Samples::by_pc`].
+fn pc_key(func: usize, pc: u32) -> u64 {
+    ((func as u64) << 32) | u64::from(pc)
+}
+
+/// The power-of-two bucket of `n` samples, one at least: the `k` with
+/// `2^k <= n < 2^(k+1)` (`profile::Bucket::Samples`).
+fn bucket_of(n: u32) -> u8 {
+    (31 - n.max(1).leading_zeros()) as u8
+}
+
+/// Arm a `cig run`'s samples (decision 0004): `program` is the module the
+/// run starts on the VM, and `module` its hash, which its kept profile is
+/// found by. The caller has asked the setting, the rights, and whether the
+/// module is kept in the tin; nothing is allocated, read or opened here.
+pub(crate) fn sample_run(interp: &mut Interp, program: &Rc<Program>, module: [u8; 32]) {
+    interp.arm_samples(QUANTUM, Rc::as_ptr(program) as usize, module);
+}
+
+/// One sample (decision 0004, section 1), taken by the cold function of a
+/// machine after the budget's own logic ([`super::Machine`]'s
+/// `steps_at_the_stop`): `func` is the function on top of that machine's
+/// frames, `program` the program it runs, and `pc` the pc of the `steps`
+/// instruction the sample fell at. The next sample point is set from the
+/// count. A sample of another program's function, or with no frame, is
+/// credited to none and counted.
+///
+/// From a function's [`WARM`]th sample on the run looks whether to record
+/// it ([`warm`]): at each doubling of its samples, and at those of a place
+/// of it, where one `steps` instruction takes its [`WARM`]th.
+pub(super) fn sample(interp: &mut Interp, program: &Rc<Program>, func: Option<usize>, pc: u32) {
+    #[cfg(test)]
+    SAMPLING.with(|s| {
+        if let Some(plan) = s.borrow_mut().as_mut() {
+            plan.at.push((interp.steps(), func, pc));
+        }
+    });
+    interp.sample_from_here();
+    let own = Rc::as_ptr(program) as usize == interp.sampled_program();
+    let table = interp.samples.get_or_insert_with(Default::default);
+    let Some(func) = func.filter(|_| own) else {
+        table.none = table.none.saturating_add(1);
+        return;
+    };
+    if table.by_function.len() <= func {
+        // The table is made at the run's first sample in its program.
+        let functions = program.heads.len().max(func.saturating_add(1));
+        table.by_function.resize(functions, 0);
+        table.asks.resize(functions, Asks::Open);
+    }
+    let mut count = 0;
+    if let Some(n) = table.by_function.get_mut(func) {
+        *n = n.saturating_add(1);
+        count = *n;
+    }
+    // A loop is sampled at few of its `steps`, and often at the one the
+    // sample before it fell at: that one is looked at first.
+    let key = pc_key(func, pc);
+    if !matches!(table.by_pc.get(table.last), Some(e) if e.0 == key) {
+        table.last = match table.by_pc.binary_search_by_key(&key, |e| e.0) {
+            Ok(at) => at,
+            Err(at) => {
+                table.by_pc.insert(at, (key, 0));
+                at
+            }
+        };
+    }
+    let mut here = 0;
+    if let Some(e) = table.by_pc.get_mut(table.last) {
+        e.1 = e.1.saturating_add(1);
+        here = e.1;
+    }
+    let doubled = |n: u32| n >= WARM && n.is_power_of_two();
+    let look = match table.asks.get(func) {
+        Some(Asks::Nothing) => doubled(count) || here == WARM,
+        Some(Asks::Recordings(asked)) => *asked < windows(count) || doubled(here),
+        _ => count >= WARM,
+    };
+    if look {
+        warm(interp, program, func, pc);
+    }
+}
+
+/// A sample fell in `func`, which is warm, at the `steps` at `pc`: is it to
+/// be recorded now?
+///
+/// The first time any function of the run turns warm the kept profile is
+/// read, once ([`read_once`]). What it says of the function decides:
+///
+/// - **settled,** and the run is where the runs before it were, at a place
+///   the profile saw warm and after no more samples of the function than
+///   its bucket holds: nothing is asked of it;
+/// - **settled, and the run goes further:** four samples at a `steps` that
+///   no run before it spent as many at, or more samples of the function
+///   than any run took. What it does there no run has recorded. The
+///   function is recorded as if it were not settled;
+/// - **no room for it** ([`crate::burn::profiles::full`]): nothing is asked;
+///   what was found would be dropped again;
+/// - otherwise it is recorded at its fourth sample, and once more at each
+///   doubling of them ([`windows`]); and at a place that turns warm where
+///   no recording of this run has been ([`been_at`]). One that is due
+///   while another is asked for is asked for at a later sample.
+#[cold]
+#[inline(never)]
+fn warm(interp: &mut Interp, program: &Program, func: usize, pc: u32) {
+    if !read_once(interp) {
+        return;
+    }
+    let armed = interp.sampling();
+    let window = recording_steps();
+    let Some(table) = interp.samples.as_deref_mut() else {
+        return;
+    };
+    let kept = kept_for(&table.kept, armed, window);
+    let index = u32::try_from(func).ok();
+    let record = kept.and_then(|k| k.functions.iter().find(|f| Some(f.index) == index));
+    let count = table.by_function.get(func).copied().unwrap_or(0);
+    let here = table.at(func, pc);
+    let asked = match table.asks.get(func) {
+        Some(Asks::Recordings(asked)) => *asked,
+        _ => {
+            let further = |r: &profile::Function| {
+                let known = |l: &profile::Loop| l.pc == pc && l.bucket >= bucket_of(WARM);
+                profile::Bucket::Samples(bucket_of(count)) > r.bucket
+                    || (here >= WARM && !r.loops.iter().any(known))
+            };
+            let nothing = match record {
+                Some(r) => r.settled && !further(r),
+                None => kept.is_some_and(crate::burn::profiles::full),
+            };
+            if nothing {
+                table.set(func, Asks::Nothing);
+                return;
+            }
+            table.set(func, Asks::Recordings(0));
+            0
+        }
+    };
+    let due = windows(count);
+    let recordings = interp
+        .recordings
+        .get_or_insert_with(|| Box::new(Recordings::lasting(window)));
+    let new_place = here >= WARM && !been_at(program, func, pc);
+    if recordings.live() || (asked >= due && !new_place) {
+        return;
+    }
+    // The window it is in now stands for any it was due before this one.
+    recordings.wanted = Some(func);
+    if let Some(table) = interp.samples.as_deref_mut() {
+        table.set(func, Asks::Recordings(due));
+    }
+    ask(interp);
+}
+
+/// The kept profile of a run, where it was measured as this run measures.
+/// One measured with other values says nothing of this run's functions:
+/// `profiles::keep` puts this run's in its place.
+fn kept_for(kept: &Kept, armed: Option<(u64, usize, [u8; 32])>, window: u64) -> Option<&Profile> {
+    let Kept::Read(Some(kept)) = kept else {
+        return None;
+    };
+    let (quantum, _, _) = armed?;
+    let quantum = u32::try_from(quantum).ok()?;
+    kept.measured_with(quantum, self::window(window), WARM)
+        .then_some(kept)
+}
+
+/// The steps one recording a sample asks for lasts: [`W`].
+fn recording_steps() -> u64 {
+    #[cfg(test)]
+    if let Some(w) = SAMPLING.with(|s| s.borrow().as_ref().map(|plan| plan.w)) {
+        return w;
+    }
+    W
+}
+
+/// The run's records as a profile measured as a sampled run measures:
+/// every function a recording reached, with its sites.
+fn run_sites(program: &Program, module: [u8; 32], quantum: u64, window: u64) -> Option<Profile> {
+    Some(Profile {
+        functions: recorded(program).ok()?,
+        ..Profile::new(
+            module,
+            u32::try_from(quantum).ok()?,
+            self::window(window),
+            WARM,
+        )
+    })
+}
+
+/// The run asks for its kept profile, once: at the first function that
+/// turns warm, or at its end where native code left a mark and no function
+/// did. `false` where no profile is kept for this run: its script is no
+/// plain file, or is named through a descriptor ([`plain_script`]: a
+/// pipe, a process substitution, standard input), so it is a text for one
+/// run; or the tin cannot be written, so every run would be a first run.
+/// Such a run takes no further sample.
+fn read_once(interp: &mut Interp) -> bool {
+    let Some((_, _, module)) = interp.sampling() else {
+        return false;
+    };
+    let table = interp.samples.get_or_insert_with(Default::default);
+    match table.kept {
+        Kept::Read(_) => return true,
+        Kept::Never => return false,
+        Kept::NotAsked => {}
+    }
+    table.kept = read_kept(interp.script_path.as_deref(), &module);
+    if matches!(table.kept, Kept::Never) {
+        interp.stop_sampling();
+        return false;
+    }
+    true
+}
+
+/// What the tin keeps for `module`, the module of the script at `script`.
+/// A test's plan gives its own and reads no tin.
+fn read_kept(script: Option<&std::path::Path>, module: &[u8; 32]) -> Kept {
+    #[cfg(test)]
+    {
+        let planned = SAMPLING.with(|s| {
+            s.borrow_mut().as_mut().map(|plan| {
+                plan.reads += 1;
+                plan.kept.clone()
+            })
+        });
+        if let Some(kept) = planned {
+            return Kept::Read(kept);
+        }
+    }
+    if !script.is_some_and(plain_script) || !crate::burn::profiles::writable() {
+        return Kept::Never;
+    }
+    Kept::Read(crate::burn::profiles::read(module))
+}
+
+/// The script at `path` is one a later run can be given again: a plain
+/// file (links followed), and not one named through a descriptor
+/// ([`crate::script::names_a_descriptor`]), which is standard input or a
+/// substitution whatever lies behind it: a pipe, or a file the shell made
+/// for one command's text.
+fn plain_script(path: &std::path::Path) -> bool {
+    !crate::script::names_a_descriptor(path)
+        && std::fs::metadata(path).is_ok_and(|m| m.file_type().is_file())
+}
+
+/// What the native entry a run attached says it was built from and by: the
+/// hash of the profile bytes its compiler was handed, and that compiler
+/// (the entry's header, decision 0007, points 2 and 12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Built {
+    pub(crate) profile: [u8; 32],
+    pub(crate) maker: [u8; 32],
+}
+
+/// What a sampled run found, when that is more than the kept profile it
+/// read holds: the profile to hand to `profiles::keep`. `None` for a run
+/// with nothing new, which is every run that took no sample and whose
+/// native code left no mark; such a run reads nothing here.
+///
+/// - **A warm function** ([`WARM`] samples or more): the power-of-two
+///   bucket of its samples, the bucket of each of its `steps`
+///   instructions a sample fell at, its sites, and `settled` where the
+///   run asked for every recording the function was due
+///   ([`Samples::seen_whole`]). That is a claim: `profiles::keep` writes
+///   it only where the function's record in the file has the sites and
+///   the marks it had, so a run settles a function when all it saw of it,
+///   first window to last, was there already.
+/// - **A function a recording reached:** its sites, as `cig __feedback`
+///   writes them ([`recorded`]).
+/// - **The marks of the bodies that ran** (`built` is the entry they are
+///   of), only where that entry was built from the kept profile as the
+///   run read it (`profiles::handed` of it has the hash in the entry's
+///   header): a resume point the give-up rule closed, a pc that took a
+///   window of leaves on a guess or more, and `lost` one above the kept
+///   count for a function a point of which closed. An entry built from
+///   another profile, or from none, says nothing of a build from this
+///   one. `maker` is named only where there is a mark.
+/// - **`judged` is not set:** it is the chooser's.
+///
+/// New is: a site or a wider set, a higher bucket of a warm function or
+/// of a loop in one, a newly settled function, a mark. That is every way
+/// what was read can differ once this is kept, the bound included
+/// ([`crate::burn::profiles::would_change`]): a function the profile has
+/// no room for is no news.
+pub(crate) fn found(
+    interp: &mut Interp,
+    program: &Rc<Program>,
+    built: Option<&Built>,
+) -> Option<Profile> {
+    let marks = match built {
+        Some(_) => program.native_marks(),
+        None => Vec::new(),
+    };
+    let leaves = |m: &super::native::Marks| m.left.iter().any(|(_, n)| *n >= profile::LEFT_WINDOW);
+    let marked = marks.iter().any(|m| !m.closed.is_empty() || leaves(m));
+    let warm = interp.samples.as_deref().is_some_and(Samples::any_warm);
+    if !(warm || marked) || !read_once(interp) {
+        return None;
+    }
+    let window = recording_steps();
+    let (quantum, _, module) = interp.sampling()?;
+    let table = interp.samples.as_deref()?;
+    let Kept::Read(kept) = &table.kept else {
+        return None;
+    };
+    let kept = kept.as_ref();
+    let mut found = run_sites(program, module, quantum, window)?;
+    let place = |functions: &mut Vec<profile::Function>, index: u32| {
+        let at = functions.binary_search_by_key(&index, |f| f.index);
+        at.unwrap_or_else(|at| {
+            let new = profile::Function::new(index, profile::Bucket::Reached);
+            functions.insert(at, new);
+            at
+        })
+    };
+    for (func, n) in table.by_function.iter().enumerate() {
+        if *n < WARM {
+            continue;
+        }
+        let index = u32::try_from(func).ok()?;
+        let at = place(&mut found.functions, index);
+        let Some(f) = found.functions.get_mut(at) else {
+            continue;
+        };
+        f.bucket = profile::Bucket::Samples(bucket_of(*n));
+        f.loops = table.loops_of(func);
+        let recordings = interp.recordings.as_deref();
+        f.settled = table.seen_whole(func) && !recordings.is_some_and(|r| r.missed(func));
+    }
+    let stands = match (built, kept) {
+        (Some(built), Some(kept)) => crate::burn::profiles::handed(kept, &built.maker)
+            .is_some_and(|handed| handed.hash == built.profile),
+        _ => false,
+    };
+    if let (true, Some(built), Some(kept)) = (stands, built, kept) {
+        for mark in &marks {
+            let left: Vec<profile::Left> = mark
+                .left
+                .iter()
+                .filter_map(|(pc, n)| {
+                    profile::Left::count_of(*n).map(|count| profile::Left { pc: *pc, count })
+                })
+                .collect();
+            if mark.closed.is_empty() && left.is_empty() {
+                continue;
+            }
+            let index = u32::try_from(mark.func).ok()?;
+            let at = place(&mut found.functions, index);
+            let Some(f) = found.functions.get_mut(at) else {
+                continue;
+            };
+            f.left = left;
+            f.closed.clone_from(&mark.closed);
+            if !mark.closed.is_empty() {
+                let lost = kept.functions.iter().find(|k| k.index == index);
+                let lost = lost.map_or(0, |k| k.lost);
+                f.lost = lost.saturating_add(1).min(profile::LOST_MOST);
+            }
+        }
+        if found.marked() {
+            found.maker = built.maker;
+        }
+    }
+    // A function a recording passed and saw nothing in is no news.
+    found
+        .functions
+        .retain(|f| f.bucket != profile::Bucket::Reached || !f.sites.is_empty() || f.marked());
+    crate::burn::profiles::would_change(kept, &found).then_some(found)
+}
+
+/// A test's sampling: every run this thread starts takes a sample each
+/// `quantum` steps, its recordings last `w` steps, and `kept` is what it
+/// reads for its kept profile, from no tin.
+#[cfg(test)]
+pub(crate) struct TestSampling {
+    pub(crate) quantum: u64,
+    pub(crate) w: u64,
+    pub(crate) kept: Option<Profile>,
+    /// How many times a run asked for its kept profile.
+    pub(crate) reads: u32,
+    /// Every sample taken: the run's count, the function on top, the pc.
+    pub(crate) at: Vec<(u64, Option<usize>, u32)>,
+}
+
+#[cfg(test)]
+impl TestSampling {
+    pub(crate) fn every(quantum: u64, w: u64) -> TestSampling {
+        TestSampling {
+            quantum,
+            w,
+            kept: None,
+            reads: 0,
+            at: Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SAMPLING: std::cell::RefCell<Option<TestSampling>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A run this thread starts while a test's sampling is set is armed with
+/// its quantum, as `cig run` arms one with [`QUANTUM`].
+#[cfg(test)]
+pub(super) fn sample_in_tests(interp: &mut Interp, program: &Rc<Program>) {
+    let quantum = SAMPLING.with(|s| s.borrow().as_ref().map(|plan| plan.quantum));
+    if let Some(quantum) = quantum {
+        let module = program.hash.unwrap_or([0; 32]);
+        interp.arm_samples(quantum, Rc::as_ptr(program) as usize, module);
+    }
+}
+
 /// How this thread's test runs record.
 #[cfg(test)]
 #[derive(Clone, Copy)]
 pub(crate) struct TestPlan {
     pub(crate) w: u64,
+    /// The recordings a plan with `every` asks for in a run.
     pub(crate) most: u32,
     /// Ask again wherever the driver reaches its general path with none open.
     pub(crate) every: bool,
@@ -1036,10 +1609,7 @@ pub(super) fn arm_for_tests(interp: &mut Interp) {
         return;
     };
     let mut recordings = Recordings::lasting(plan.w);
-    recordings.most = plan.most;
-    recordings.every = plan.every;
-    recordings.again = plan.again;
-    recordings.at_once = !plan.every;
+    recordings.plan = Some(plan);
     interp.recordings = Some(Box::new(recordings));
     if !plan.every {
         ask(interp);
@@ -1052,7 +1622,7 @@ pub(super) fn arm_for_tests(interp: &mut Interp) {
 #[cfg(test)]
 pub(super) fn starts_in_tests(interp: &Interp) -> bool {
     let recordings = interp.recordings.as_deref();
-    recordings.is_some_and(|r| r.at_once && r.made == 0 && r.asked.is_some())
+    recordings.is_some_and(|r| r.plan.is_some_and(|p| !p.every) && r.made == 0 && r.asked.is_some())
 }
 
 /// The plan asks at every chance and `top` may be started: asks, after
@@ -1066,14 +1636,15 @@ pub(super) fn asks_in_tests(interp: &mut Interp, top: &Proto) -> bool {
     let Some(recordings) = interp.recordings.as_deref_mut() else {
         return false;
     };
-    if !recordings.every {
+    let Some(plan) = recordings.plan.filter(|plan| plan.every) else {
         return false;
-    }
+    };
     // A recording whose machine ended before its steps did is closed here,
     // by whoever looks next; one still open is not this machine's to start.
     let open = recordings.until(steps).is_some();
-    let may_start = recordings.again || !top.recorded().is_some_and(Record::started);
-    let asked = !open && may_start && recordings.ask(steps);
+    let may_start = plan.again || !top.recorded().is_some_and(Record::started);
+    let left = recordings.made < plan.most;
+    let asked = !open && left && may_start && recordings.ask(steps);
     settle(interp);
     asked
 }
@@ -1351,96 +1922,114 @@ mod tests {
     }
 
     #[test]
-    fn a_run_starts_no_more_recordings_than_its_bound() {
-        let mut recordings = asked_at(4, 0);
-        recordings.most = 2;
-        let (first, second, third) = (Record::new(1), Record::new(1), Record::new(1));
-        assert_eq!(recordings.start(&first, 0), Some(4));
-        recordings.close();
-        assert!(recordings.ask(10));
-        assert_eq!(recordings.start(&second, 1), Some(14));
-        recordings.close();
-        assert!(!recordings.ask(20));
-        assert!(!recordings.live());
-        assert_eq!(recordings.made(), 2);
-        // A start nothing asked for starts nothing, and one that was asked
-        // for is refused by the bound itself.
-        assert_eq!(recordings.start(&third, 2), None);
-        recordings.asked = Some(20);
-        assert_eq!(recordings.start(&third, 2), None);
-        assert!(!third.started());
-        assert!(!recordings.live());
-        assert_eq!(recordings.made(), 2);
-    }
-
-    #[test]
-    fn a_function_whose_recording_added_nothing_is_not_started_again() {
-        let record = Record::new(1);
-        let mut recordings = asked_at(4, 0);
-        assert_eq!(recordings.start(&record, 7), Some(4));
-        recordings.close();
-        assert!(!recordings.added(7));
-        assert!(recordings.ask(10));
-        assert!(recordings.live());
-        assert_eq!(recordings.start(&record, 7), None);
-        assert_eq!(recordings.made(), 1);
-        assert!(!recordings.live());
-    }
-
-    #[test]
-    fn a_function_is_started_again_while_its_last_recording_added_four_times_at_most() {
+    fn a_start_nothing_asked_for_starts_nothing_and_each_function_has_its_own_count() {
         let (record, other) = (Record::new(1), Record::new(1));
         let mut recordings = Recordings::lasting(4);
-        recordings.most = u32::MAX;
-        assert!(!recordings.added(7), "no recording was started on it");
-        for turn in 0..u64::from(MOST_OF_ONE) {
+        assert_eq!(recordings.start(&record, 7), None);
+        assert!(!record.started());
+        for turn in 0..20 {
             assert!(recordings.ask(turn * 10));
+            assert!(!recordings.ask(turn * 10), "one is asked for already");
             assert_eq!(recordings.start(&record, 7), Some(turn * 10 + 4), "{turn}");
-            assert!(
-                !recordings.added(7),
-                "a new recording has added nothing yet"
-            );
-            recordings.adds();
-            assert!(recordings.added(7));
+            assert!(!recordings.ask(turn * 10 + 1), "one is open");
             recordings.close();
         }
-        // The fifth is refused though the fourth added.
-        assert!(recordings.ask(100));
-        assert_eq!(recordings.start(&record, 7), None);
-        assert_eq!(recordings.made(), MOST_OF_ONE);
-        // What another function's recording adds is its own.
         assert!(recordings.ask(200));
         assert_eq!(recordings.start(&other, 9), Some(204));
-        assert!(!recordings.added(9));
-        assert!(recordings.added(7));
-        recordings.adds();
-        assert!(recordings.added(9));
-        recordings.close();
-        // And the one that follows a recording that added nothing is refused.
-        assert!(recordings.ask(300));
-        assert_eq!(recordings.start(&other, 9), Some(304));
-        recordings.close();
-        assert!(!recordings.added(9));
-        assert!(recordings.ask(400));
-        assert_eq!(recordings.start(&other, 9), None);
+        assert_eq!((recordings.times(7), recordings.times(9)), (20, 1));
+        assert_eq!(recordings.made(), 21);
     }
 
     #[test]
-    fn a_merge_says_whether_the_entry_holds_more_than_it_did() {
+    fn a_window_that_was_not_of_whoever_asked_is_missed() {
         let record = Record::new(1);
-        assert!(record.merge(0, |seen| seen.operands(INT, INT)), "a first");
-        assert!(!record.merge(0, |seen| seen.operands(INT, INT)), "the same");
-        assert!(record.merge(0, |seen| seen.operands(FLOAT, INT)), "wider");
-        assert!(!record.merge(0, |seen| seen.operands(FLOAT, INT)));
-        assert!(!record.merge(1, |seen| seen.operands(INT, INT)), "past it");
-        let calls = Record::new(1);
-        assert!(calls.merge(0, |seen| seen.call(Some(3))), "a callee");
-        assert!(!calls.merge(0, |seen| seen.call(Some(3))));
-        assert!(calls.merge(0, |seen| seen.call(Some(4))), "another");
-        let fields = Record::new(1);
-        assert!(fields.merge(0, |seen| seen.field(7)), "a shape");
-        assert!(!fields.merge(0, |seen| seen.field(7)));
-        assert!(fields.merge(0, |seen| seen.field(9)), "a second shape");
+        let mut recordings = Recordings::lasting(4);
+        let ask = |recordings: &mut Recordings, at: u64, func: usize| {
+            assert!(recordings.ask(at));
+            recordings.wanted = Some(func);
+        };
+        // Made of the function that asked: nothing is missed.
+        ask(&mut recordings, 0, 7);
+        assert_eq!(recordings.start(&record, 7), Some(4));
+        recordings.close();
+        assert!(!recordings.missed(7));
+        // No driver took it within its steps.
+        ask(&mut recordings, 10, 7);
+        assert!(!recordings.due(15));
+        assert!(recordings.missed(7) && !recordings.missed(9));
+        // It started on another function.
+        ask(&mut recordings, 20, 9);
+        assert_eq!(recordings.start(&record, 7), Some(24));
+        recordings.close();
+        assert!(recordings.missed(9));
+        // One nobody's sample asked for is missed by nobody.
+        assert!(recordings.ask(30));
+        assert!(!recordings.due(35));
+        assert_eq!(recordings.missed, [7, 9]);
+    }
+
+    #[test]
+    fn a_function_is_due_a_recording_at_its_fourth_sample_and_at_each_doubling() {
+        let due: Vec<u32> = (0..=17).map(windows).collect();
+        assert_eq!(due, [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3]);
+        for k in 2..32 {
+            assert_eq!(windows((1 << k) - 1), k - 2, "a sample short of 2^{k}");
+            assert_eq!(windows(1 << k), k - 1, "2^{k} samples");
+        }
+        assert_eq!(windows(u32::MAX), 30);
+    }
+
+    #[test]
+    fn a_function_is_never_due_more_than_a_window_for_four_samples() {
+        for n in (0..100_000).chain((2..32).flat_map(|k| [(1 << k) - 1, 1 << k])) {
+            assert!(windows(n) <= n / WARM, "{n}");
+        }
+    }
+
+    #[test]
+    fn a_function_is_seen_whole_when_every_window_it_was_due_was_asked_for() {
+        let of = |samples: u32, asks: Asks| {
+            let table = Samples {
+                by_function: vec![samples],
+                asks: vec![asks],
+                ..Samples::default()
+            };
+            table.seen_whole(0)
+        };
+        // Eight samples are due two windows, and seven one.
+        assert!(!of(8, Asks::Recordings(1)), "one of its two");
+        assert!(of(8, Asks::Recordings(2)));
+        assert!(of(7, Asks::Recordings(1)));
+        assert!(!of(4, Asks::Recordings(0)), "due one, and none was made");
+        // Nothing is claimed of one the run asked nothing of.
+        assert!(!of(8, Asks::Nothing) && !of(3, Asks::Open));
+        assert!(!Samples::default().seen_whole(0), "no such function");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_asks_for_no_profile_where_none_could_be_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = crate::burn::profiles::tests::Home::new();
+        let tin = crate::burn::tin::dir();
+        std::fs::create_dir_all(&tin).expect("a tin");
+        let script = tin.join("s.cig");
+        std::fs::write(&script, "exhale 1\n").expect("a script");
+        let asked = |path: Option<&std::path::Path>| read_kept(path, &[7; 32]);
+        assert!(matches!(asked(Some(&script)), Kept::Read(None)));
+        // No path, a folder, and what a descriptor names.
+        for path in [None, Some(tin.as_path()), Some("/dev/stdin".as_ref())] {
+            assert!(matches!(asked(path), Kept::Never), "{path:?}");
+        }
+        // A tin that can only be read. (Root writes where it likes.)
+        let to = |mode: u32| {
+            std::fs::set_permissions(&tin, std::fs::Permissions::from_mode(mode)).expect("mode");
+        };
+        to(0o500);
+        let probe = std::fs::write(tin.join("probe"), "").is_ok();
+        assert_eq!(matches!(asked(Some(&script)), Kept::Never), !probe);
+        to(0o700);
+        assert!(matches!(asked(Some(&script)), Kept::Read(None)));
     }
 
     #[test]

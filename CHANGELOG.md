@@ -70,6 +70,59 @@ the release does not publish without one (`tests/release_corpus.rs`,
   `tests/stream.rs`, each with a pipe on `/dev/stdin`, a pipe on another
   descriptor and a named pipe whose one writer writes once.
 
+- **An ordinary run finds its warm functions and keeps what it saw** (#339,
+  phase 2, the VM's half; decisions 0003 and 0004). A profile came from
+  `cig __feedback`, a command nobody runs. Now every `cig run` of a script
+  on the VM samples itself, records what is warm, and keeps the result in
+  the tin, where `cig cherry warm` already looks.
+  - **A sample each 16,381 steps,** taken where the step countdown ends
+    anyway: the function on top, and the `steps` instruction it fell at.
+    The countdown stops one step short of the sample point, so the
+    samples lie a quantum apart and not a quantum and a step. Four
+    samples in a run make a function warm.
+  - **A warm function is recorded** for 256 steps at its fourth sample
+    and at each doubling after it, and at each place that turns warm with
+    no recording there yet, so a function that works in phases is seen in
+    each. A few steps in a thousand are recorded ones, at the most.
+    The first warm function of a run reads the kept profile, once, and a
+    function it says is settled is not recorded.
+  - **A function is settled when a whole run of it adds nothing** to what
+    the file holds: no site and no mark. It is recorded again when a run
+    spends its time where no run before it did, when a run goes further
+    than any before it, and when a guess made from its record fails.
+  - **When the run has ended** it keeps what it found, only where that is
+    more than the kept profile held: a site or a wider set, a higher
+    bucket of a warm function or of a loop in one, a newly settled
+    function, a mark of native code (a closed resume point, a window of
+    leaves on a guess, a lost build), and marks only from an entry that
+    was built from the kept profile as it stands. A run that ends in an
+    error, in `exit` or at its step budget keeps what it found too.
+  - **What takes no sample:** the tree-walker, a compiled program, a
+    REPL, `cig __feedback`, a dry run, a run with raised rights, a script
+    whose module the tin does not keep, and every run with `cig config
+    profile off` (or `CIG_PROFILE=off`). A script read from standard
+    input keeps no profile, and neither does a run whose tin cannot be
+    written.
+  - **What it costs,** counted: a run that takes no sample executes 33
+    instructions more (the median of 30 paired counts); the fast loops
+    are the same machine code but for displacements; one sample costs a
+    run 633 to 662 instructions, one in 16,381 steps. In 200 runs of
+    cigo's thirteen commands in rotation two wrote, the tenth and the
+    eleventh; each compute program with a warm function wrote at its
+    first two runs and at none of the eight after. Against the setting
+    off, a compute program's second run executed at most 1.0097 times
+    the instructions, but for two of the shortest, `loop` at 1.0132 and
+    `richards` at 1.0178, which is what their recordings cost, and its
+    tenth run at most 1.0018.
+  - Tests: a sample every 7 and every 61 steps under every program of
+    the VM's differential tests, at every step budget, bare and through
+    the driver in every style; a typed entry that runs through a sample
+    point; a callback's machine; a function in three phases, a branch
+    only some runs take, a guess that failed; step budgets at a sample
+    point, a step to each side of it and inside a recording; the kept
+    file through five runs of one script, two tins, six runs at once, a
+    tin that can only be read, and the runs that leave none.
+
 - **Bytecode in a function with machine code runs as fast as anywhere
   else** (#339, otmof-ops/cig-compile#139). The VM's fast loop counts two
   `steps` in a row as one. A function that has machine code has a table of
@@ -87,6 +140,15 @@ the release does not publish without one (`tests/release_corpus.rs`,
   first of a pair, at the second, at both and at neither, and after one is
   given up.
 
+- **Three studies behind the choosing of paths** (#339), in
+  `docs/research/`. `cost-model.md` (R9): one cost model for the engine,
+  the plan and warming, with its error counted over 43 programs and
+  commands. `exits-and-demotion.md` (R10): what a failed guess costs and
+  when to give one up, from four rules built and counted.
+  `learning.md` (R11): what a chooser that learns from its own runs could
+  gain over that model (0.33% to 0.34% in the mean over the same 43), and
+  how many runs a verdict takes.
+
 - **A release's jobs no longer write to the release at once.** Each build
   rewrote the release's text as it added its asset, and one of eight
   failed on it (v1.12.1, v1.26.0: the job was run again). One job makes
@@ -97,8 +159,8 @@ the release does not publish without one (`tests/release_corpus.rs`,
   reader** (#339, phase 2, the half with no VM in it). Ordinary runs of a
   script are to leave behind what they saw of it, so that `cig cherry
   warm` compiles from that without anyone recording a run by hand. This
-  is where it is kept and who reads it; the runs that write it come with
-  the VM's half.
+  is where it is kept and who reads it; the runs that write it are the
+  VM's half.
   - **Format 2 of the profile** (`cig_native::profile`). The header is
     128 bytes: format 1's 64, then the hash of what a compiler was handed
     when the profile was last judged, and the compiler its marks are of.
@@ -349,10 +411,8 @@ the release does not publish without one (`tests/release_corpus.rs`,
   - **A recording in a script with native code is of its bytecode** for
     its steps: the loop enters no body and calls no typed entry.
   - **A recording lasts 256 steps** (it was 1,024; `cig __feedback` with
-    no number still records the whole run), and the run knows whether a
-    recording added anything to a record. A function may be recorded
-    again while its last recording did, four times a run at most, within
-    the eight recordings a run may make.
+    no number still records the whole run), and a function may be
+    recorded more than once in a run.
 
   `cig __feedback` prints one more thing than it did: the record of a
   named function handed to `map`, `filter` or a sort.

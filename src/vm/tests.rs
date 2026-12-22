@@ -3600,6 +3600,22 @@ fn vm_stop(m: &Module, budget: u64) -> (Option<Diagnostic>, u64) {
         assert_results_agree(&bare, &r);
         assert_eq!(steps, r_steps, "the recorded run counted other steps");
     }
+    // And sampled (decision 0004), at two small quanta so that a sample
+    // falls at every kind of statement, with recordings asked for by the
+    // samples: bare, and through the driver in every style.
+    for (quantum, w) in [(7, 3), (61, 16)] {
+        let plan = || TestSampling::every(quantum, w);
+        let ((r, r_steps), _) = sampled(plan(), || stop(&program(m)));
+        assert_results_agree(&bare, &r);
+        assert_eq!(steps, r_steps, "the sampled run counted other steps");
+        for (d, d_steps) in sampled(plan(), || driven(m, stop)).0 {
+            assert_results_agree(&bare, &d);
+            assert_eq!(
+                steps, d_steps,
+                "the sampled, driven run counted other steps"
+            );
+        }
+    }
     (bare.err(), steps)
 }
 
@@ -6427,11 +6443,33 @@ fn agree(src: &str, m: &Module) -> String {
         "{src}: the depth is given back"
     );
     assert_eq!(vbuf.text(), wbuf.text(), "{src}: printed");
-    assert_eq!(
-        ending(vr, v.exit_requested),
-        ending(wr, w.exit_requested),
-        "{src}: ending"
-    );
+    let walked = ending(wr, w.exit_requested);
+    assert_eq!(ending(vr, v.exit_requested), walked, "{src}: ending");
+    // And sampled (decision 0004): the same bytes, the same end, the same
+    // count of steps, with recordings asked for by the samples.
+    for (quantum, steps) in [(7, 3), (61, 16)] {
+        let sbuf = Buf::default();
+        let mut s = interp();
+        s.out = Box::new(sbuf.clone());
+        let plan = TestSampling::every(quantum, steps);
+        let (sr, _) = sampled(plan, || run(&mut s, &program(m)).err());
+        assert_eq!(
+            sbuf.text(),
+            vbuf.text(),
+            "{src}: printed, sampled every {quantum}"
+        );
+        assert_eq!(
+            ending(sr, s.exit_requested),
+            walked,
+            "{src}: ending, sampled every {quantum}"
+        );
+        assert_eq!(
+            s.steps(),
+            v.steps(),
+            "{src}: steps, sampled every {quantum}"
+        );
+        assert_eq!((s.loop_depth, s.call_depth_for_tests()), (0, 0), "{src}");
+    }
     wbuf.text()
 }
 
@@ -8216,6 +8254,16 @@ fn the_step_budget_stops_on_the_same_line_across_a_burn() {
     assert_eq!(total, 13);
     for budget in 1..=total + 1 {
         assert_eq!(stop(budget, true), stop(budget, false), "budget {budget}");
+        // Sampled, the run plans the same ops and stops at the same step.
+        for (quantum, w) in [(7, 3), (61, 16)] {
+            let plan = TestSampling::every(quantum, w);
+            let (got, _) = sampled(plan, || stop(budget, true));
+            assert_eq!(
+                got,
+                stop(budget, false),
+                "budget {budget}, sampled every {quantum}"
+            );
+        }
     }
 }
 
@@ -10228,33 +10276,12 @@ fn made(i: &Interp) -> u32 {
     i.recordings.as_deref().map_or(0, Recordings::made)
 }
 
-/// What a script prints on the VM under `plan`, the recordings its run
-/// started, and whether function 0's record is started.
-fn printed_under(src: &str, plan: Option<TestPlan>) -> (String, u32, bool) {
-    let p = script_program(src);
-    let buf = Buf::default();
-    let mut i = interp();
-    i.out = Box::new(buf.clone());
-    let run_it = |i: &mut Interp| run_script(i, &p).err();
-    let e = match plan {
-        Some(plan) => recorded(plan, || run_it(&mut i)),
-        None => run_it(&mut i),
-    };
-    assert!(e.is_none(), "{src}: {:?}", e.map(|d| d.message));
-    let started = p
-        .funcs
-        .get(0)
-        .and_then(Proto::recorded)
-        .is_some_and(feedback::Record::started);
-    (buf.text(), made(&i), started)
-}
-
 const S1: &str = "pull get(m) {\n  snuff m.y\n}\npull add(a, b) {\n  snuff a + b\n}\nroll a = {x: 0, y: 0}\nroll xs = [1, 2, 3]\nroll t = 0\nfor i in 0..4 {\n  t += get({x: i, y: i * 2})\n}\nroll u = add(1, 2)\nroll v = add(1.5, 2.5)\nroll w = xs[1]\nxs.push(4)\n";
 const S2: &str = "pull mixed(a, b) {\n  snuff a + b\n}\npull alike(a, b) {\n  snuff a + b\n}\nroll p = mixed(1, 2.5)\nroll q = alike(1, 2)\nroll r = alike(1.5, 2.5)\n";
 const S3: &str = "pull get(m) {\n  snuff m.x\n}\nroll a = {x: 1, y: 2}\nroll b = {y: 3, x: 4}\nroll c = {z: 0, x: 5, y: 6}\nroll d = json.parse(\"{\\\"q\\\": 0, \\\"x\\\": 7}\")\nroll t = ";
 const S4: &str = "pull never(a) {\n  snuff a + 1\n}\npull once(a) {\n  if a > 100 {\n    snuff a * 2\n  }\n  snuff a + 1\n}\nroll r = once(1)\n";
 const S5: &str = "pull inc(n) {\n  snuff n + 1\n}\nroll t = 0\nfor i in 0..200 {\n  t = inc(t)\n}\nroll z = t + 0.5\n";
-const S6: &str = "roll t = 0\nfor i in 0..50 {\n  t = t + i\n  exhale t\n}\n";
+
 const S7: &str = "roll xs = [1, 2, 3]\nstick ys = xs.map(pack(x) => x + 1)\n";
 const S8: &str = "roll n = 0\nfor i in 0..5 {\n  try {\n    cough \"x\"\n  } ashtray {\n    n += 1\n  }\n}\nroll z = n + 0.5\n";
 /// `n` is written after the closure has it: it lies in a cell, and `n + 1`
@@ -10594,36 +10621,6 @@ fn a_recording_ends_after_its_steps_and_the_fast_loop_has_the_frame_again() {
     assert_results_agree(&bare, &whole);
     assert_eq!(ended_steps, i.steps());
     assert_eq!(whole_steps, i.steps());
-}
-
-#[test]
-fn a_run_makes_no_more_recordings_than_its_bound() {
-    let plan = TestPlan {
-        w: 2,
-        most: 3,
-        every: true,
-        again: true,
-    };
-    let (bare, none, _) = printed_under(S6, None);
-    assert_eq!(none, 0);
-    let (out, made, _) = printed_under(S6, Some(plan));
-    assert_eq!(made, 3);
-    assert_eq!(out, bare);
-}
-
-#[test]
-fn a_function_gets_one_recording_however_often_it_is_asked_for() {
-    let plan = TestPlan {
-        w: 2,
-        most: u32::MAX,
-        every: true,
-        again: false,
-    };
-    let (bare, _, _) = printed_under(S6, None);
-    let (out, made, started) = printed_under(S6, Some(plan));
-    assert_eq!(made, 1);
-    assert!(started);
-    assert_eq!(out, bare);
 }
 
 #[test]
@@ -12160,32 +12157,22 @@ fn a_recording_through_nested_callbacks_ends_in_e506() {
 }
 
 #[test]
-fn a_recording_says_whether_it_added_anything() {
-    // A first recording of a function adds what its sites saw. A second
-    // over the same steps of the same code adds nothing, and the function
-    // is then not started again.
+fn a_function_asked_for_again_is_recorded_again() {
     let p = script_program(S5);
     let mut i = interp();
     feedback::record_from_start(&mut i, 300);
     assert!(run(&mut i, &p).is_ok());
-    let added = |i: &Interp| i.recordings.as_deref().is_some_and(|r| r.added(0));
     assert_eq!(made(&i), 1);
-    assert!(added(&i), "the first recording");
-    assert!(!i.recordings.as_deref().is_some_and(|r| r.added(1)));
     assert!(!i.point_held());
-    // Asked for again: the function is started again, since the last one
-    // added something.
-    assert!(feedback::ask(&mut i));
-    assert!(i.point_held());
-    assert!(run(&mut i, &p).is_ok());
-    assert_eq!(made(&i), 2);
-    assert!(!added(&i), "the second saw what the first saw");
-    assert!(!i.point_held());
-    // And a third time: refused, and the point is let go.
-    assert!(feedback::ask(&mut i));
-    assert!(run(&mut i, &p).is_ok());
-    assert_eq!(made(&i), 2);
-    assert!(!i.point_held());
+    // Whether it is asked for again is the samples' to say: what the last
+    // recording saw refuses nothing.
+    for times in 2..=3 {
+        assert!(feedback::ask(&mut i));
+        assert!(i.point_held());
+        assert!(run(&mut i, &p).is_ok());
+        assert_eq!(made(&i), times);
+        assert!(!i.point_held());
+    }
 }
 
 fn ask(i: &mut Interp, _: &[Value], _: Span) -> Result<Value, Diagnostic> {
@@ -12318,4 +12305,809 @@ fn an_ask_no_driver_takes_is_spent_after_its_steps() {
     // Asked for at a count of 1: the `steps` that make the count 2 to 10
     // ask, and no later one.
     assert_eq!(at_the_stop() - cold, 9);
+}
+
+// ----- samples: an ordinary run finds its warm functions (decision 0004) -----
+
+use super::feedback::{TestSampling, SAMPLING};
+use cig_native::profile::{self, Profile};
+
+/// `f` with every run this thread starts sampled as `plan` says: what `f`
+/// gives, and the plan as the runs left it (the samples taken, the reads
+/// of the kept profile).
+fn sampled<T>(plan: TestSampling, f: impl FnOnce() -> T) -> (T, TestSampling) {
+    SAMPLING.with(|s| *s.borrow_mut() = Some(plan));
+    let out = f();
+    let plan = SAMPLING.with(|s| s.borrow_mut().take());
+    (out, plan.expect("the plan"))
+}
+
+/// A loop that calls a function: three steps a turn, two of the top level
+/// and one of `inc`.
+const SAMPLED: &str =
+    "pull inc(n) {\n  snuff n + 1\n}\nroll t = 0\nfor i in 0..400 {\n  t = inc(t)\n}\n";
+
+/// The pcs of the `steps` instructions of function `func`, ascending.
+fn steps_of(p: &Program, func: usize) -> Vec<u32> {
+    p.ready(func, Span::default()).expect("the function loads");
+    let code = &p.funcs.get(func).expect("a function").code;
+    code.iter()
+        .flatten()
+        .filter(|d| d.op == Op::STEPS)
+        .map(|d| d.pc)
+        .collect()
+}
+
+/// A kept profile of `p` as a run sampled every `quantum` steps with
+/// recordings of `w` steps reads it, with each of `settled` settled by runs
+/// longer than any here, which had samples at every `steps` of it.
+fn kept_of(p: &Program, quantum: u32, w: u64, settled: &[usize]) -> Profile {
+    let module = p.hash.expect("opened from its bytes");
+    let mut kept = Profile::new(module, quantum, w, feedback::WARM);
+    for func in settled {
+        let index = u32::try_from(*func).expect("an index");
+        let mut f = profile::Function::new(index, profile::Bucket::Samples(20));
+        f.settled = true;
+        let at = |pc: u32| profile::Loop { pc, bucket: 20 };
+        f.loops = steps_of(p, *func).into_iter().map(at).collect();
+        kept.functions.push(f);
+    }
+    kept.functions.sort_by_key(|f| f.index);
+    kept
+}
+
+#[test]
+fn a_sample_falls_each_quantum_of_steps_in_the_function_on_top_at_its_steps() {
+    let bare = {
+        let mut i = interp();
+        run(&mut i, &script_program(SAMPLED)).expect("ran");
+        i.steps()
+    };
+    let p = script_program(SAMPLED);
+    let inc = func_named(&p, "inc");
+    let mut i = interp();
+    // Everything settled: no recording is asked for, and every sample is
+    // the cold function's own.
+    let mut plan = TestSampling::every(7, 3);
+    plan.kept = Some(kept_of(&p, 7, 3, &[0, inc]));
+    let (r, plan) = sampled(plan, || run(&mut i, &p));
+    r.expect("ran");
+    assert_eq!(i.steps(), bare, "a sample counts no step");
+    assert_eq!(made(&i), 0);
+    // Each a quantum on from the one before, at the first `steps` there.
+    let mut due = 7;
+    for (count, func, pc) in &plan.at {
+        // A `steps` of this script counts one step or two.
+        assert!(
+            (due..=due + 1).contains(count),
+            "a sample at {count}, due at {due}"
+        );
+        due = count + 7;
+        let func = func.expect("a frame is on top");
+        let d = p.funcs.get(func).and_then(|f| f.code.get(*pc as usize));
+        let op = d.and_then(Option::as_ref).map(|d| d.op);
+        assert_eq!(op, Some(Op::STEPS), "fn{func} at {pc}");
+    }
+    assert!(bare < due, "no sample point was passed: {bare} steps");
+    assert!((bare / 8..=bare / 7).contains(&(plan.at.len() as u64)));
+    let table = i.samples.as_deref().expect("the table");
+    assert_eq!(table.all(), plan.at.len() as u64);
+    assert_eq!(table.none(), 0);
+    // The function on top is credited: a third of the steps are `inc`'s.
+    let of = |func: usize| plan.at.iter().filter(|s| s.1 == Some(func)).count() as u32;
+    assert_eq!((table.of(inc), table.of(0)), (of(inc), of(0)));
+    let third = plan.at.len() as u32 / 3;
+    assert!(
+        of(inc).abs_diff(third) <= 2,
+        "{} of {}",
+        of(inc),
+        plan.at.len()
+    );
+    // The quantum is the samples' distance: a sample due at a `steps`
+    // that counts one falls at that count, not a step after it.
+    let exact = plan.at.windows(2).filter(|w| w[1].0 - w[0].0 == 7).count();
+    assert!(exact * 2 > plan.at.len(), "{exact} of {}", plan.at.len());
+    // And each `steps` instruction a sample fell at has its count.
+    for (_, func, pc) in &plan.at {
+        let same = |s: &&(u64, Option<usize>, u32)| (s.1, s.2) == (*func, *pc);
+        let n = plan.at.iter().filter(same).count() as u32;
+        assert_eq!(table.at(func.unwrap_or(0), *pc), n);
+    }
+}
+
+#[test]
+fn a_run_that_was_not_armed_takes_no_sample() {
+    // `Interp::new` arms nothing: a run on the VM that nothing armed, and
+    // one on the tree-walker, make no table.
+    let p = script_program(SAMPLED);
+    let mut i = interp();
+    run(&mut i, &p).expect("ran");
+    assert!(i.samples.is_none() && i.sampling().is_none());
+    assert_eq!(i.sample_at_for_tests(), u64::MAX);
+    assert!(feedback::found(&mut i, &p, None).is_none());
+    let ast = crate::syntax::parse(SAMPLED).expect("parses");
+    let mut w = interp();
+    w.run_program(&ast).expect("ran");
+    assert!(w.samples.is_none() && w.sampling().is_none());
+}
+
+#[test]
+fn the_sample_point_is_armed_once_and_a_recording_neither_loses_nor_moves_it() {
+    let mut i = interp();
+    i.arm_samples(61, 1, [0; 32]);
+    // The countdown stops a step short of the point: the `steps` that
+    // brings the count to it is the one that reaches the cold function.
+    assert_eq!((i.sample_at_for_tests(), i.left), (61, 60));
+    i.add_steps(5);
+    // Armed again: the point stays where it was.
+    i.arm_samples(7, 2, [1; 32]);
+    assert_eq!((i.sample_at_for_tests(), i.left), (61, 55));
+    assert_eq!(i.sampling(), Some((61, 1, [0; 32])));
+    i.debug_check_left();
+    // A recording holds the point, and lets it go to the sample point.
+    i.hold_point();
+    assert!(i.point_held() && i.left == 0);
+    i.release_point();
+    assert!(!i.point_held());
+    assert_eq!((i.sample_at_for_tests(), i.left), (61, 55));
+    // A sample taken while the point is held leaves it held.
+    i.hold_point();
+    i.sample_from_here();
+    assert!(i.point_held() && i.left == 0);
+    i.release_point();
+    assert_eq!((i.sample_at_for_tests(), i.left), (66, 60));
+    i.debug_check_left();
+    // A budget that ends first is the stop, and the sample point comes back.
+    i.set_max_steps(20);
+    assert_eq!(i.left, 15);
+    i.set_max_steps(0);
+    assert_eq!(i.left, 60);
+    i.stop_sampling();
+    assert_eq!((i.sample_at_for_tests(), i.left), (u64::MAX, u64::MAX - 5));
+    assert_eq!(
+        i.sampling(),
+        Some((61, 1, [0; 32])),
+        "what it was armed with stays"
+    );
+
+    // In a run: the samples fall where they fall with nothing recorded.
+    let taken = |settled: bool| {
+        let p = script_program(SAMPLED);
+        let inc = func_named(&p, "inc");
+        let mut i = interp();
+        let mut plan = TestSampling::every(61, 16);
+        if settled {
+            plan.kept = Some(kept_of(&p, 61, 16, &[0, inc]));
+        }
+        let (r, plan) = sampled(plan, || run(&mut i, &p));
+        r.expect("ran");
+        let live = i.recordings.as_deref().is_some_and(Recordings::live);
+        assert_eq!(i.point_held(), live);
+        (plan.at, made(&i))
+    };
+    let (quiet, none) = taken(true);
+    let (recorded, some) = taken(false);
+    assert_eq!(none, 0);
+    assert!(some >= 2, "{some} recordings");
+    assert!(quiet.len() >= 15, "{} samples", quiet.len());
+    assert_eq!(recorded, quiet);
+}
+
+#[test]
+fn a_functions_fourth_sample_asks_for_a_recording_of_it_and_the_profile_is_read_once() {
+    let looped = |turns: u32| format!("roll t = 0\nfor i in 0..{turns} {{\n  t = t + 1\n}}\n");
+    let ran = |src: &str| {
+        let p = script_program(src);
+        let mut i = interp();
+        let ((r, found), plan) = sampled(TestSampling::every(61, 16), || {
+            let r = run(&mut i, &p);
+            (r, feedback::found(&mut i, &p, None))
+        });
+        r.expect("ran");
+        (p, i, found, plan)
+    };
+    // Three samples: nothing is read, nothing recorded, nothing found.
+    let (_, i, found, plan) = ran(&looped(110));
+    assert_eq!(plan.at.len(), 3, "{} steps", i.steps());
+    assert_eq!(plan.reads, 0);
+    assert!(i.recordings.is_none() && found.is_none());
+    // Four and more: read once, and recorded from the fourth.
+    let (p, i, found, plan) = ran(&looped(400));
+    assert!(plan.at.len() >= 12, "{} samples", plan.at.len());
+    assert_eq!(
+        plan.reads, 1,
+        "at the first warm function, and not again at the end"
+    );
+    let recordings = i.recordings.as_deref().expect("asked for");
+    assert_eq!(recordings.w(), 16);
+    let due = 1 + (plan.at.len() / 4).ilog2();
+    assert_eq!(recordings.times(0), due, "at the fourth, the eighth, …");
+    let top = p.funcs.get(0).and_then(Proto::recorded).expect("a record");
+    assert!(top.started());
+    // What the run found: the function, its bucket, its loop, its sites.
+    let found = found.expect("a warm function is new");
+    let n = i.samples.as_deref().map_or(0, |t| t.of(0));
+    assert_eq!(n as usize, plan.at.len());
+    assert_eq!(
+        (found.module, found.quantum, found.window, found.warm),
+        (p.hash.expect("its hash"), 61, 16, feedback::WARM)
+    );
+    assert_eq!(found.judged, profile::NOT_JUDGED);
+    assert_eq!(found.maker, profile::NO_MAKER, "no mark, so no maker");
+    assert_eq!(found.functions.len(), 1);
+    let f = &found.functions[0];
+    assert_eq!(f.index, 0);
+    assert_eq!(
+        f.bucket,
+        profile::Bucket::Samples(31 - n.leading_zeros() as u8)
+    );
+    assert!(f.settled, "every recording it was due was asked for");
+    assert!(!f.sites.is_empty());
+    assert!(!f.loops.is_empty());
+    let table = i.samples.as_deref().expect("the table");
+    for l in &f.loops {
+        let at = table.at(0, l.pc);
+        assert!(
+            at >= 1 && l.bucket == 31 - at.leading_zeros() as u8,
+            "{l:?}"
+        );
+    }
+    assert!(f.left.is_empty() && f.closed.is_empty() && f.lost == 0);
+    found.check().expect("a profile the writer takes");
+}
+
+/// One run of `p`, sampled every 61 steps with recordings of 16, that
+/// reads `kept` as its kept profile: what it found, how many recordings it
+/// made, and where its samples fell.
+fn one_run(p: &Rc<Program>, kept: Option<Profile>) -> (Option<Profile>, u32, Vec<u64>) {
+    let mut i = interp();
+    let mut plan = TestSampling::every(61, 16);
+    plan.kept = kept;
+    let ((r, found), plan) = sampled(plan, || {
+        let r = run(&mut i, p);
+        (r, feedback::found(&mut i, p, None))
+    });
+    r.expect("ran");
+    assert!(plan.reads <= 1, "the kept profile is read once a run");
+    (found, made(&i), plan.at.iter().map(|s| s.0).collect())
+}
+
+/// What `profiles::keep` makes of `kept` and `found`, with no tin.
+fn kept_after(kept: Option<&Profile>, found: &Profile) -> Profile {
+    crate::burn::profiles::after(kept, found).expect("of one module and one measure")
+}
+
+#[test]
+fn a_script_run_again_settles_and_then_finds_nothing_new() {
+    let p = || script_program(SAMPLED);
+    let (found, first_made, at) = one_run(&p(), None);
+    let found = found.expect("warm functions are new");
+    assert!(first_made >= 2, "{first_made}");
+    // Two runs of one script take the same samples and find the same.
+    let (again, again_made, again_at) = one_run(&p(), None);
+    assert_eq!(
+        (again.as_ref(), again_made, &again_at),
+        (Some(&found), first_made, &at)
+    );
+    // What the first write keeps: the records, none of them settled.
+    let kept = kept_after(None, &found);
+    assert!(!kept.functions.is_empty() && kept.functions.iter().all(|f| !f.settled));
+    // The second run records what the first one did, sees nothing the
+    // profile has not, and settles every warm function.
+    let (found, second_made, second_at) = one_run(&p(), Some(kept.clone()));
+    let found = found.expect("newly settled functions");
+    assert_eq!((second_made, &second_at), (first_made, &at));
+    let settled = kept_after(Some(&kept), &found);
+    let sites = |p: &Profile| -> Vec<_> { p.functions.iter().map(|f| f.sites.clone()).collect() };
+    assert_eq!(sites(&settled), sites(&kept));
+    let warm = |f: &&profile::Function| f.bucket != profile::Bucket::Reached;
+    assert!(settled.functions.iter().filter(warm).count() >= 2);
+    assert!(settled.functions.iter().filter(warm).all(|f| f.settled));
+    // The third: nothing is recorded, and nothing is new.
+    assert_eq!(one_run(&p(), Some(settled)), (None, 0, at));
+}
+
+/// A top level in three phases, each a loop of its own over values of its
+/// own kind.
+const PHASES: &str = "roll a = 0
+roll b = 0.5
+roll c = \"\"\nfor i in 0..700 {\n  a = a + i\n}\nfor i in 0..700 {\n  b = b * 1.5\n}\nfor i in 0..700 {\n  c = c + \"x\"\n}\n";
+
+#[test]
+fn every_phase_of_a_long_function_is_recorded() {
+    // Settled by the first of its windows again, as it was, the function
+    // kept what its first loop saw and nothing of the others, for good.
+    let p = script_program(PHASES);
+    let (found, _, _) = one_run(&p, None);
+    let found = found.expect("a warm function is new");
+    let seen_at = |ops: &[Op]| -> Vec<profile::Seen> {
+        let code = &p.funcs.get(0).expect("the top level").code;
+        let f = found.functions.first().expect("the top level's record");
+        let pcs = code.iter().flatten().filter(|d| ops.contains(&d.op));
+        pcs.filter_map(|d| f.sites.iter().find(|s| s.pc == d.pc))
+            .map(|s| s.seen.clone())
+            .collect()
+    };
+    assert!(!seen_at(&[Op::ADD]).is_empty(), "the ints");
+    assert!(!seen_at(&[Op::MULK]).is_empty(), "the floats");
+    assert!(!seen_at(&[Op::ADDK]).is_empty(), "the strings");
+}
+
+#[test]
+fn a_path_no_run_took_before_opens_a_settled_function_again() {
+    // `work` takes the branch its argument says. Two runs of the first
+    // settle it; a run that spends its time in the second is recorded.
+    let script = |arg: u32| {
+        format!(
+            "pull work(k) {{
+  roll t = 0
+  if k == 0 {{
+    for i in 0..900 {{
+      t = t + 1
+    }}
+  }} else {{
+    for i in 0..900 {{
+      t = t * 1
+    }}
+  }}
+  snuff t
+}}
+roll r = work({arg})
+"
+        )
+    };
+    let (first, second) = (script_program(&script(0)), script_program(&script(1)));
+    let work = func_named(&first, "work") as u32;
+    assert_eq!(
+        steps_of(&first, work as usize),
+        steps_of(&second, work as usize)
+    );
+    let (found, _, _) = one_run(&first, None);
+    let kept = kept_after(None, &found.expect("new"));
+    let (found, _, _) = one_run(&first, Some(kept.clone()));
+    let kept = kept_after(Some(&kept), &found.expect("settled"));
+    let of = |p: &Profile| p.functions.iter().find(|f| f.index == work).cloned();
+    assert!(of(&kept).is_some_and(|f| f.settled));
+    assert_eq!(one_run(&first, Some(kept.clone())).1, 0, "nothing is asked");
+    // The other branch: recorded, its site is new, and not settled by it.
+    let kept = under_the_name_of(&second, &kept);
+    let (found, recorded, _) = one_run(&second, Some(kept.clone()));
+    assert!(recorded >= 1, "a place that is new turned warm");
+    let opened = kept_after(Some(&kept), &found.expect("a site that is new"));
+    let (was, now) = (of(&kept).expect("kept"), of(&opened).expect("kept"));
+    assert!(now.sites.len() > was.sites.len() && !now.settled);
+    // A run of it after that agrees, and it is settled for both.
+    let (found, _, _) = one_run(&second, Some(opened.clone()));
+    let settled = kept_after(Some(&opened), &found.expect("settled again"));
+    assert!(of(&settled).is_some_and(|f| f.settled));
+    assert_eq!(one_run(&second, Some(settled.clone())).1, 0);
+    let given = under_the_name_of(&first, &settled);
+    assert_eq!(one_run(&first, Some(given)).1, 0);
+}
+
+#[test]
+fn a_profile_with_no_room_is_asked_for_nothing_it_would_drop() {
+    // A kept profile past three quarters of its bound, with no record of
+    // this script's functions: they are not recorded, and nothing is new.
+    let p = script_program(SAMPLED);
+    let mut full = kept_of(&p, 61, 16, &[]);
+    let mut index = 1_000;
+    while !crate::burn::profiles::full(&full) {
+        let mut f = profile::Function::new(index, profile::Bucket::Samples(9));
+        let at = |pc: u32| profile::Loop { pc, bucket: 9 };
+        f.loops = (0..200).map(at).collect();
+        full.functions.push(f);
+        index += 1;
+    }
+    let (_, recorded, _) = one_run(&p, Some(full));
+    assert_eq!(recorded, 0);
+}
+
+#[test]
+fn a_function_the_kept_profile_says_is_settled_is_not_recorded() {
+    let p = script_program(SAMPLED);
+    let inc = func_named(&p, "inc");
+    let recorded_with = |settled: &[usize]| {
+        let p = script_program(SAMPLED);
+        let mut i = interp();
+        let mut plan = TestSampling::every(61, 16);
+        plan.kept = Some(kept_of(&p, 61, 16, settled));
+        let (r, _) = sampled(plan, || run(&mut i, &p));
+        r.expect("ran");
+        let started = |f: usize| i.recordings.as_deref().map_or(0, |r| r.times(f));
+        (started(0), started(inc))
+    };
+    assert_eq!(recorded_with(&[0, inc]), (0, 0));
+    let (top, callee) = recorded_with(&[inc]);
+    assert!(top >= 1 && callee == 0, "{top} {callee}");
+    let (top, callee) = recorded_with(&[0]);
+    assert!(top == 0 && callee >= 1, "{top} {callee}");
+    // One measured with other values says nothing of this run's functions.
+    let mut i = interp();
+    let mut plan = TestSampling::every(61, 16);
+    plan.kept = Some(kept_of(&p, 4096, 16, &[0, inc]));
+    let (r, _) = sampled(plan, || run(&mut i, &p));
+    r.expect("ran");
+    assert!(made(&i) >= 1);
+}
+
+/// `functions` pulls with a loop each, called one after the other with
+/// `turns` turns.
+fn loops_in_turn(functions: usize, turns: usize) -> Rc<Program> {
+    let pulls = (1..=functions).map(|k| {
+        format!(
+            "pull w{k}(n) {{\n  roll t = 0\n  for i in 0..n {{\n    t = t + {k}\n  }}\n  snuff t\n}}\n"
+        )
+    });
+    let calls = (1..=functions).map(|k| format!("roll r{k} = w{k}({turns})\n"));
+    script_program(&pulls.chain(calls).collect::<String>())
+}
+
+#[test]
+fn every_warm_function_of_a_run_gets_every_window_it_is_due() {
+    // Five functions, each of more samples than the one before could leave
+    // room for under a fixed number of recordings a run.
+    let p = loops_in_turn(5, 2400);
+    let mut i = interp();
+    let (r, plan) = sampled(TestSampling::every(61, 16), || run(&mut i, &p));
+    r.expect("ran");
+    let (table, recordings) = (i.samples.as_deref(), i.recordings.as_deref());
+    let (table, recordings) = (table.expect("sampled"), recordings.expect("asked for"));
+    for k in 1..=5 {
+        let f = func_named(&p, &format!("w{k}"));
+        assert!(table.of(f) >= 64, "{} samples", table.of(f));
+        let due = 1 + (table.of(f) / feedback::WARM).ilog2();
+        assert_eq!(recordings.times(f), due, "w{k}");
+    }
+    assert!(made(&i) >= 25, "{} recordings", made(&i));
+    assert!(made(&i) <= plan.at.len() as u32 / feedback::WARM);
+}
+
+#[test]
+fn a_window_due_while_another_is_asked_for_is_asked_for_at_a_later_sample() {
+    // No driver takes the recording the fourth sample asks for, as when
+    // native code lies under the machine: the eighth finds it asked for
+    // still. Once its steps have passed it is spent, and the ninth asks for
+    // the window the eighth was due.
+    let p = loops_in_turn(1, 1);
+    let w1 = func_named(&p, "w1");
+    let mut i = interp();
+    let asked = |i: &Interp| i.recordings.as_deref().is_some_and(Recordings::live);
+    sampled(TestSampling::every(61, 16), || {
+        feedback::sample_in_tests(&mut i, &p);
+        for n in 1..=8 {
+            feedback::sample(&mut i, &p, Some(w1), 0);
+            assert_eq!(asked(&i), n >= 4, "after {n}");
+        }
+        let now = i.steps();
+        i.set_steps(now + 17);
+        assert!(!feedback::at_the_stop(&mut i));
+        assert!(!asked(&i));
+        assert_eq!(made(&i), 1, "spent, and counted");
+        feedback::sample(&mut i, &p, Some(w1), 0);
+        assert!(asked(&i));
+        // Two windows it was due and did not get: the run saw nothing of
+        // it, and does not say that there is nothing.
+        let found = feedback::found(&mut i, &p, None).expect("a warm function");
+        let f = found.functions.iter().find(|f| f.index as usize == w1);
+        assert!(f.is_some_and(|f| !f.settled && f.sites.is_empty()));
+    });
+}
+
+#[test]
+fn functions_that_share_a_long_run_all_settle_in_its_second() {
+    // Two hot functions that would each be due more than half of a fixed
+    // number of recordings never got all of theirs: no run settled either,
+    // and every run recorded again.
+    let p = loops_in_turn(2, 6000);
+    let (found, first, _) = one_run(&p, None);
+    let kept = kept_after(None, &found.expect("new"));
+    let (found, second, _) = one_run(&p, Some(kept.clone()));
+    assert_eq!(first, second);
+    let settled = kept_after(Some(&kept), &found.expect("settled"));
+    let warm = |f: &&profile::Function| f.bucket != profile::Bucket::Reached;
+    assert!(settled.functions.iter().filter(warm).count() >= 2);
+    assert!(settled.functions.iter().filter(warm).all(|f| f.settled));
+    let (found, third, _) = one_run(&p, Some(settled));
+    assert_eq!((found, third), (None, 0));
+}
+
+#[test]
+fn a_run_that_ends_in_a_recording_saw_all_it_did_and_nothing_goes_on_in_it() {
+    // The window that opens at the fourth sample is longer than the run.
+    // What it saw is all there was to see, and the script's next run ends
+    // in the same place: waiting for a run that does not would wait for
+    // good.
+    let p = loops_in_turn(1, 300);
+    let settled = |w: u64| {
+        let mut i = interp();
+        let ((r, found), _) = sampled(TestSampling::every(61, w), || {
+            let r = run(&mut i, &p);
+            let open = i.point_held();
+            assert_eq!(open, w > 1_000, "the run ended in it");
+            // The script has ended: what follows is not recorded.
+            feedback::end(&mut i);
+            assert!(!i.point_held());
+            assert!(!i.recordings.as_deref().is_some_and(Recordings::live));
+            (r, feedback::found(&mut i, &p, None))
+        });
+        r.expect("ran");
+        let index = func_named(&p, "w1") as u32;
+        let found = found.expect("new");
+        let f = found.functions.iter().find(|f| f.index == index);
+        f.expect("w1 is warm").settled
+    };
+    assert!(settled(16));
+    assert!(settled(1 << 20));
+}
+
+/// `work` with its argument set to `arg`, called once at the top: a run of
+/// one script on an input of its own. Every such program has the same
+/// `work`, so a profile of one stands for all under its own module's name.
+fn working_on(work: &str, arg: u32) -> Rc<Program> {
+    script_program(&format!("{work}roll r = work({arg})\n"))
+}
+
+/// `kept`, as if `p` were the module it was kept for.
+fn under_the_name_of(p: &Program, kept: &Profile) -> Profile {
+    Profile {
+        module: p.hash.expect("its hash"),
+        ..kept.clone()
+    }
+}
+
+/// What two runs of `p` alike leave behind, given `kept`: the second finds
+/// nothing the first did not, and settles.
+fn settled_by_two(p: &Rc<Program>, kept: Option<Profile>) -> Profile {
+    let (found, _, _) = one_run(p, kept.clone());
+    let once = match found {
+        Some(found) => kept_after(kept.as_ref(), &found),
+        None => return kept.expect("nothing new, so something was kept"),
+    };
+    let (found, _, _) = one_run(p, Some(once.clone()));
+    let twice = found.map_or(once.clone(), |found| kept_after(Some(&once), &found));
+    assert_eq!(one_run(p, Some(twice.clone())).0, None, "a third is quiet");
+    twice
+}
+
+/// What `kept` says of what `work` of `p` adds: the left operand's set at
+/// its one `addk` of `k`.
+fn adds_to(p: &Program, kept: &Profile, k: i64) -> Option<TagSet> {
+    let work = func_named(p, "work");
+    p.ready(work, Span::default()).expect("loads");
+    let proto = p.funcs.get(work).expect("work");
+    let is = |d: &&DecodedInstr| {
+        d.op == Op::ADDK && matches!(proto.consts.get(d.c as usize), Some(Value::Int(n)) if *n == k)
+    };
+    let pc = proto.code.iter().flatten().find(is).expect("adds it").pc;
+    let f = kept.functions.iter().find(|f| f.index as usize == work)?;
+    match f.sites.iter().find(|s| s.pc == pc)?.seen {
+        profile::Seen::Operands { left, .. } => Some(left),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_run_longer_than_any_before_it_is_recorded_where_it_goes_further() {
+    // One loop, one place. It adds to an integer for 1,500 turns, and to a
+    // float after them. Short runs settle the integer.
+    let work = "pull work(n) {\n  roll t = 0\n  for i in 0..n {\n    if i == 1500 {\n      t = 0.5\n    }\n    t = t + 7\n  }\n  snuff t\n}\n";
+    let (short, long) = (working_on(work, 1_000), working_on(work, 12_000));
+    let kept = settled_by_two(&short, None);
+    assert_eq!(adds_to(&short, &kept, 7), Some(TagSet::INT));
+    assert_eq!(one_run(&short, Some(kept.clone())).1, 0, "nothing is asked");
+    let given = under_the_name_of(&long, &kept);
+    let (found, recorded, _) = one_run(&long, Some(given.clone()));
+    assert!(
+        (1..=4).contains(&recorded),
+        "{recorded}: only past the kept bucket"
+    );
+    let more = kept_after(Some(&given), &found.expect("a float is new"));
+    let both = TagSet::INT.join(TagSet::FLOAT);
+    assert_eq!(adds_to(&long, &more, 7), Some(both));
+    // And it settles again, for runs of either length.
+    let kept = settled_by_two(&long, Some(more));
+    assert_eq!(one_run(&long, Some(kept.clone())).1, 0);
+    let given = under_the_name_of(&short, &kept);
+    assert_eq!(one_run(&short, Some(given)).1, 0);
+}
+
+#[test]
+fn a_place_with_a_few_samples_is_not_one_the_profile_saw_warm() {
+    // The second loop of a short run takes a sample or two, after the last
+    // window the function was due: its place is in the file and nothing it
+    // does is. A run that spends its time there is recorded there.
+    let work = "pull work(n) {\n  roll t = 0\n  for i in 0..2000 {\n    t = t + 1\n  }\n  roll u = 0.5\n  for i in 0..n {\n    u = u + 7\n  }\n  snuff u\n}\n";
+    let (short, long) = (working_on(work, 60), working_on(work, 1_500));
+    let kept = settled_by_two(&short, None);
+    assert_eq!(adds_to(&short, &kept, 7), None, "no window fell there");
+    let given = under_the_name_of(&long, &kept);
+    let (found, recorded, _) = one_run(&long, Some(given.clone()));
+    assert!(recorded >= 1);
+    let more = kept_after(Some(&given), &found.expect("sites that are new"));
+    assert_eq!(adds_to(&long, &more, 7), Some(TagSet::FLOAT));
+}
+
+#[test]
+fn every_place_that_turns_warm_is_recorded_wherever_the_windows_fall() {
+    // The windows of a function lie at its doublings, and the second loop
+    // is over long before the next: it is recorded at its own fourth
+    // sample. The places of one loop share a window.
+    let work = "pull work(n) {\n  roll t = 0\n  for i in 0..n {\n    t = t + 1\n    t = t + 2\n    t = t + 3\n  }\n  roll u = 0.5\n  for i in 0..300 {\n    u = u + 7\n  }\n  snuff u\n}\n";
+    let p = working_on(work, 4_000);
+    let (found, recorded, at) = one_run(&p, None);
+    let kept = kept_after(None, &found.expect("new"));
+    assert_eq!(adds_to(&p, &kept, 7), Some(TagSet::FLOAT));
+    assert_eq!(adds_to(&p, &kept, 3), Some(TagSet::INT));
+    let due = 1 + (at.len() as u32 / feedback::WARM).ilog2();
+    assert!(
+        (due + 1..=due + 2).contains(&recorded),
+        "{recorded} for {due}"
+    );
+}
+
+#[test]
+fn a_builtins_callback_is_sampled_and_recorded_on_the_machine_that_calls_it() {
+    // `map` calls `bump` for every element on one machine of its own: the
+    // samples, the ask and the recording are that machine's.
+    let src = "pull bump(x) {\n  snuff x + 1\n}\nroll xs = []\nfor i in 0..300 {\n  xs.push(i)\n}\nstick ys = xs.map(bump)\nroll n = ys.len()\n";
+    let ran = |quantum: Option<u64>| {
+        let p = script_program(src);
+        let mut i = interp();
+        let r = match quantum {
+            Some(q) => sampled(TestSampling::every(q, 5), || run(&mut i, &p)).0,
+            None => run(&mut i, &p),
+        };
+        (p, r.expect("ran"), i)
+    };
+    let (_, want, bare) = ran(None);
+    for quantum in [7, 61] {
+        let (p, got, i) = ran(Some(quantum));
+        assert!(same(&got, &want, &mut Vec::new()), "quantum {quantum}");
+        assert_eq!(i.steps(), bare.steps(), "quantum {quantum}");
+        let bump = func_named(&p, "bump");
+        let table = i.samples.as_deref().expect("the table");
+        assert!(
+            table.of(bump) >= feedback::WARM,
+            "quantum {quantum}: {}",
+            table.of(bump)
+        );
+        assert_eq!(table.none(), 0);
+        let recordings = i.recordings.as_deref().expect("asked for");
+        assert!(recordings.times(bump) >= 1, "quantum {quantum}");
+        let record = p
+            .funcs
+            .get(bump)
+            .and_then(Proto::recorded)
+            .expect("a record");
+        assert!(
+            record.started(),
+            "quantum {quantum}: started on the callback"
+        );
+        let proto = p.funcs.get(bump).expect("bump");
+        assert!(
+            !seen_at(proto, &[Op::ADD, Op::ADDK]).is_empty(),
+            "quantum {quantum}"
+        );
+        assert_eq!(i.point_held(), recordings.live());
+    }
+}
+
+#[test]
+fn the_marks_of_a_body_are_kept_only_of_an_entry_built_from_the_kept_profile_as_it_stands() {
+    use cig_native::Context;
+    let p = script_program(SAMPLED);
+    let inc = func_named(&p, "inc");
+    let index = u32::try_from(inc).expect("an index");
+    let native = super::native::Native::for_tests_resuming_at(p.heads.len(), inc, &[0]);
+    assert!(p.native.set(Some(native)).is_ok());
+    p.ready(inc, Span::default()).expect("loads");
+    let proto = p.funcs.get(inc).expect("inc");
+    let native = p.native().expect("native code");
+    let body = native
+        .body_of(inc, proto.lines())
+        .expect("a body that is held");
+    // 64 leaves on a guess at pc 2, and one fewer at pc 1.
+    let mut ctx = Context::new(0, 0);
+    for n in 0..126 {
+        native.left(body, 0, inc, 1 + n % 2, &mut ctx);
+    }
+    native.left(body, 0, inc, 2, &mut ctx);
+    // The give-up rule closes the body's one resume point.
+    let closed = || p.native_marks().iter().any(|m| !m.closed.is_empty());
+    for _ in 0..1000 {
+        if closed() {
+            break;
+        }
+        body.missed(0);
+    }
+    assert_eq!(
+        p.native_marks(),
+        [super::native::Marks {
+            func: inc,
+            closed: vec![0],
+            left: vec![(1, 63), (2, 64)]
+        }]
+    );
+    // The kept profile the entry was built from holds one lost build.
+    let maker = [7; 32];
+    let mut kept = kept_of(&p, 61, 16, &[inc]);
+    kept.functions[0].lost = 1;
+    kept.maker = maker;
+    let handed = crate::burn::profiles::handed(&kept, &maker).expect("handed");
+    let found_for = |built: Option<feedback::Built>, kept: Option<Profile>| {
+        let mut i = interp();
+        let mut plan = TestSampling::every(61, 16);
+        plan.kept = kept;
+        let (found, plan) = sampled(plan, || {
+            feedback::sample_in_tests(&mut i, &p);
+            feedback::found(&mut i, &p, built.as_ref())
+        });
+        (found, plan.reads)
+    };
+    let built = |profile: [u8; 32]| Some(feedback::Built { profile, maker });
+    // Built from the kept profile as it stands: its marks, under its maker.
+    let (found, reads) = found_for(built(handed.hash), Some(kept.clone()));
+    let found = found.expect("the marks are new");
+    assert_eq!(reads, 1, "read at the end, where no function turned warm");
+    assert_eq!(found.maker, maker);
+    assert_eq!(found.functions.len(), 1);
+    let f = &found.functions[0];
+    assert_eq!((f.index, f.lost, &f.closed), (index, 2, &vec![0]));
+    assert_eq!(
+        f.left,
+        [profile::Left { pc: 2, count: 1 }],
+        "63 leaves are no window"
+    );
+    assert_eq!(f.bucket, profile::Bucket::Reached);
+    found.check().expect("a profile the writer takes");
+    let mut merged = kept.clone();
+    merged.merge(&found).expect("merges");
+    // Kept, the profile no longer hands over what the entry was built from.
+    let after = crate::burn::profiles::handed(&merged, &maker).expect("handed");
+    assert_ne!(after.hash, handed.hash);
+    assert_eq!(
+        found_for(built(handed.hash), Some(merged)).0,
+        None,
+        "so no mark twice"
+    );
+    // Built from another profile, from none, with no kept profile, and a
+    // run with no entry: no mark, no lost build, no maker, nothing new.
+    assert_eq!(found_for(built([9; 32]), Some(kept.clone())).0, None);
+    let none = cig_native::cache::NO_PROFILE;
+    assert_eq!(found_for(built(none), Some(kept.clone())).0, None);
+    assert_eq!(found_for(built(handed.hash), None).0, None);
+    assert_eq!(
+        found_for(None, Some(kept)),
+        (None, 0),
+        "and nothing is read"
+    );
+}
+
+#[test]
+fn a_sample_of_another_programs_function_or_with_no_frame_is_credited_to_none() {
+    let p = script_program(SAMPLED);
+    let other = script_program(SAMPLED);
+    let mut i = interp();
+    let (table, _) = sampled(TestSampling::every(61, 16), || {
+        feedback::sample_in_tests(&mut i, &p);
+        feedback::sample(&mut i, &other, Some(0), 3);
+        feedback::sample(&mut i, &p, None, 3);
+        feedback::sample(&mut i, &p, Some(1), 3);
+        let table = i.samples.as_deref().expect("the table");
+        (
+            table.none(),
+            table.of(0),
+            table.of(1),
+            table.at(1, 3),
+            table.all(),
+        )
+    });
+    assert_eq!(
+        table,
+        (2, 0, 1, 1, 3),
+        "counted, and credited to no function"
+    );
+    // Each moved the sample point a quantum on from the count.
+    assert_eq!(i.sample_at_for_tests(), 61);
 }

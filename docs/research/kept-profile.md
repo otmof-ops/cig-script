@@ -20,6 +20,18 @@ the end says where.
   prototype's two patches and the profiles it kept are in
   [data/kept-profile/](data/kept-profile/). Milliseconds are from a machine
   with other work on it and are rough.
+- **Built since** (cig 1.27.0): the sampling, the recordings and the kept file,
+  in decisions
+  [0003](../decisions/0003-feedback-in-the-vm.md) and
+  [0004](../decisions/0004-warm-functions-and-the-kept-profile.md). One thing is
+  not as this page has it. Answer 4 repeats a recording until one adds nothing,
+  and calls the function settled then. A review of the first build showed what
+  that does over several runs: the second run replays the first one's windows,
+  its first window adds nothing, and whatever the script does after that window
+  is never recorded. A script that loops over integers and later over strings
+  kept the integers. As built, a function is recorded at its fourth sample and
+  at each doubling, and it is settled by a whole run that added nothing. The
+  text below is the study as it was made.
 - **Not built.** The rule that says "warm this now" is #339's third phase, and
   three of its costs are not counted yet (the last section).
 

@@ -71,13 +71,27 @@ pub struct Interp {
     /// boundary ([`stop`](Self::stop): the budget's end or the point,
     /// whichever comes first).
     base: u64,
-    /// The count the countdown stops at beside the budget's end.
-    /// `u64::MAX` when there is none; 0 while a recording is open or
-    /// asked for, so that every `steps` of every machine reaches the
-    /// general arm (a held point). Private:
-    /// [`hold_point`](Self::hold_point) and
-    /// [`release_point`](Self::release_point) are its writers.
+    /// The count the countdown stops at beside the budget's end: 0 while
+    /// a recording is open or asked for, so that every `steps` of every
+    /// machine reaches the general arm (a held point); otherwise one
+    /// step short of the count at which the run's next sample is due
+    /// ([`sample_stop`](Self::sample_stop)), which is `u64::MAX` in a
+    /// run that takes none. Private: [`hold_point`](Self::hold_point),
+    /// [`release_point`](Self::release_point) and the three functions
+    /// that move the sample point are its writers.
     point: u64,
+    /// The count at which the run's next sample is due (decision 0004,
+    /// section 1): `u64::MAX` in a run that takes none. The point is
+    /// made from this whenever it is not held, so a recording neither
+    /// loses the sample point nor moves it.
+    sample_at: u64,
+    /// The steps between two samples: 0 in a run that was never armed.
+    quantum: u64,
+    /// The program the run samples, by the address its `Rc` points to:
+    /// a sample that falls in another program is credited to no function.
+    sampled: usize,
+    /// That program's module, by its hash: what its kept profile is found by.
+    sampled_module: [u8; 32],
     pub(crate) loop_depth: u32,
     /// Chains being lit right now, outermost first, to catch a chain that
     /// lights itself (E604) and to tag ops with their owner.
@@ -91,6 +105,8 @@ pub struct Interp {
     pub(crate) vm_regs: Option<crate::vm::Regs>,
     /// The run's recordings (decision 0003): `None` in a run that records nothing.
     pub(crate) recordings: Option<Box<crate::vm::feedback::Recordings>>,
+    /// The run's samples (decision 0004): `None` until the first is taken.
+    pub(crate) samples: Option<Box<crate::vm::feedback::Samples>>,
 }
 
 /// E701: `name` changes the world outside every burn block. The
@@ -148,12 +164,17 @@ impl Interp {
             left: stop_from_max(default_max_steps()),
             base: stop_from_max(default_max_steps()),
             point: u64::MAX,
+            sample_at: u64::MAX,
+            quantum: 0,
+            sampled: 0,
+            sampled_module: [0; 32],
             loop_depth: 0,
             chain_stack: Vec::new(),
             recs: Vec::new(),
             script_path: None,
             vm_regs: None,
             recordings: None,
+            samples: None,
         }
     }
 
@@ -221,11 +242,96 @@ impl Interp {
         self.set_steps(s);
     }
 
-    /// Let the point go: the countdown runs to the budget's end again.
+    /// Let the point go: the countdown runs to the next sample point
+    /// again, where the run has one, and to the budget's end where it has
+    /// none. The sample point is where it was: a recording does not move it.
     pub(crate) fn release_point(&mut self) {
         let s = self.steps();
-        self.point = u64::MAX;
+        self.point = self.sample_stop();
         self.set_steps(s);
+    }
+
+    /// Where the countdown stops for the next sample: one step short of
+    /// the count it is due at, so that the `steps` that brings the count
+    /// to the sample point, or past it, is the one that finds nothing
+    /// left and reaches the cold function. Stopping at the point itself
+    /// would send the `steps` after that one there, and the samples would
+    /// lie a quantum and a step apart. Never 0, which is a held point,
+    /// and `u64::MAX` in a run that takes none.
+    #[inline(always)]
+    fn sample_stop(&self) -> u64 {
+        match self.sample_at {
+            u64::MAX => u64::MAX,
+            at => at.saturating_sub(1).max(1),
+        }
+    }
+
+    /// Arm the run's sample point `quantum` steps from the count (decision
+    /// 0004, section 1), for `program` (the address its `Rc` points to),
+    /// whose module's hash is `module`. Once a run: a run that is armed
+    /// keeps the point it has, and a quantum of 0 arms nothing. Where a
+    /// `cig run` starts on the VM is the one caller outside tests;
+    /// [`Interp::new`] arms nothing.
+    pub(crate) fn arm_samples(&mut self, quantum: u64, program: usize, module: [u8; 32]) {
+        if quantum == 0 || self.quantum != 0 {
+            return;
+        }
+        self.quantum = quantum;
+        self.sampled = program;
+        self.sampled_module = module;
+        self.sample_from_here();
+    }
+
+    /// The next sample is due a quantum of steps on from the count. A
+    /// held point stays held: the recording's point comes first, and
+    /// [`release_point`](Self::release_point) finds the sample point.
+    pub(crate) fn sample_from_here(&mut self) {
+        let s = self.steps();
+        self.sample_at = s.saturating_add(self.quantum);
+        if self.point != 0 {
+            self.point = self.sample_stop();
+            self.set_steps(s);
+        }
+    }
+
+    /// The run takes no sample from here on: the countdown runs to the
+    /// budget's end, or stays held for a recording that is open. What the
+    /// run was armed with, and its samples, stay to be read.
+    pub(crate) fn stop_sampling(&mut self) {
+        if self.sample_at == u64::MAX {
+            return;
+        }
+        let s = self.steps();
+        self.sample_at = u64::MAX;
+        if self.point != 0 {
+            self.point = u64::MAX;
+            self.set_steps(s);
+        }
+    }
+
+    /// The count has reached the sample point.
+    #[inline(always)]
+    pub(crate) fn sample_due(&self) -> bool {
+        self.steps() >= self.sample_at
+    }
+
+    /// The program the run samples, by its address: 0 for a run that was
+    /// never armed, which is no program's.
+    #[inline(always)]
+    pub(crate) fn sampled_program(&self) -> usize {
+        self.sampled
+    }
+
+    /// What the run was armed with: the quantum, the program's address
+    /// and its module's hash. `None` for a run that was never armed.
+    pub(crate) fn sampling(&self) -> Option<(u64, usize, [u8; 32])> {
+        (self.quantum != 0).then_some((self.quantum, self.sampled, self.sampled_module))
+    }
+
+    /// The count at which the next sample is due: `u64::MAX` for none.
+    #[cfg(test)]
+    pub(crate) fn sample_at_for_tests(&self) -> u64 {
+        self.sample_at
     }
 
     /// The point is held: a recording is open or asked for.

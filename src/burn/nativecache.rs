@@ -698,6 +698,14 @@ pub struct Head {
 }
 
 impl Found {
+    /// What the header says the entry was built from and by: the hash of
+    /// the profile bytes its compiler was handed, and that compiler. As
+    /// read: it is to be believed only of an entry whose head passed
+    /// ([`Found::head`], whose MAC covers the header).
+    pub fn built(&self) -> ([u8; cache::PROFILE_LEN], [u8; cache::MAKER_LEN]) {
+        (self.header.profile, self.header.maker)
+    }
+
     /// How many rows the header says: a row a body, and one more when
     /// the entry holds the entries' unit. Trusted for nothing, and not
     /// the count of bodies where there is a unit: that is
