@@ -17,6 +17,9 @@ pub struct Scope {
     /// When the scope was made, in order: a pass's recording refuses a read
     /// of any scope made before its work began (cig-script#186).
     serial: u64,
+    /// The end of this scope's drop (`crate::drops`): the last field, so
+    /// the names and the parent are dropped before it.
+    _leave: crate::drops::Leave,
 }
 
 #[cfg(debug_assertions)]
@@ -120,6 +123,16 @@ const POOL_SLOTS: usize = 16;
 impl Drop for Scope {
     fn drop(&mut self) {
         let vars = self.vars.get_mut();
+        // A name's value can be a function that holds a scope, and the
+        // scope this one is inside is a scope too: both are dropped no
+        // deeper on the stack however long the chain of them is
+        // (`crate::drops`). That comes before anything else here, so a
+        // scope too large for the pool is covered too: what this leaves
+        // is dropped after it and before the last field.
+        if !crate::drops::enter() {
+            let vars = std::mem::replace(vars, Vars::new());
+            return crate::drops::later(Box::new((vars, self.parent.take())));
+        }
         if vars.index.is_some() || vars.slots.len() > POOL_SLOTS {
             return;
         }
@@ -278,6 +291,7 @@ impl Scope {
             vars: RefCell::new(Vars::new()),
             parent: None,
             serial: take_serial(),
+            _leave: crate::drops::Leave::new(),
         })
     }
 
@@ -297,6 +311,7 @@ impl Scope {
             vars: RefCell::new(Vars::pooled()),
             parent: Some(parent.clone()),
             serial: take_serial(),
+            _leave: crate::drops::Leave::new(),
         })
     }
 

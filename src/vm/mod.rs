@@ -462,7 +462,37 @@ enum Label {
 type Fault = Box<Diagnostic>;
 
 /// A variable a closure shares with the function that made it.
-type Cell = Rc<RefCell<Value>>;
+type Cell = Rc<Shared>;
+
+/// The inside of a [`Cell`]. It is borrowed as the `RefCell` it holds
+/// (it derefs to it); what it adds is its drop: the value can be a
+/// closure that holds a cell, and a chain of those is dropped no deeper
+/// on the stack however long it is ([`crate::drops`]).
+struct Shared(RefCell<Value>, crate::drops::Leave);
+
+/// A new cell that holds `v`.
+#[inline]
+fn cell(v: Value) -> Cell {
+    Rc::new(Shared(RefCell::new(v), crate::drops::Leave::new()))
+}
+
+impl std::ops::Deref for Shared {
+    type Target = RefCell<Value>;
+
+    #[inline(always)]
+    fn deref(&self) -> &RefCell<Value> {
+        &self.0
+    }
+}
+
+impl Drop for Shared {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if !crate::drops::enter() {
+            crate::drops::later(Box::new(self.0.replace(Value::Null)));
+        }
+    }
+}
 
 /// A function value of a loaded module: what `closure` makes and `call`
 /// calls. It lives in a [`Value::Func`] as [`FnBody::Compiled`].
@@ -3028,15 +3058,13 @@ impl<T: Tier> Machine<'_, T> {
                 if let Some(Some(cell)) = self.cells.get(i) {
                     return Rc::clone(cell);
                 }
-                Rc::new(RefCell::new(
-                    self.stack.get(i).cloned().unwrap_or(Value::Null),
-                ))
+                cell(self.stack.get(i).cloned().unwrap_or(Value::Null))
             }
             UpvalKind::ParentUpvalue => self
                 .frame_upvals()
                 .get(usize::from(d.index))
                 .cloned()
-                .unwrap_or_else(|| Rc::new(RefCell::new(Value::Null))),
+                .unwrap_or_else(|| cell(Value::Null)),
         }
     }
 
@@ -3914,7 +3942,7 @@ impl<T: Tier> Machine<'_, T> {
                     .cells
                     .get_mut(i)
                     .ok_or_else(|| broken("a register past its frame", span))?;
-                *slot = Some(Rc::new(RefCell::new(v)));
+                *slot = Some(cell(v));
             }
 
             _ => return Err(broken("an instruction sent to the wrong group", span).into()),

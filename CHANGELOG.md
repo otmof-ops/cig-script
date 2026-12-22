@@ -198,6 +198,27 @@ project follows semantic versioning.
     that no box can be made here, where it meant that `contain` cannot
     be had here. It asserts that now, as the other `contain` tests do.
 
+- **A value nested millions of levels deep no longer aborts cig when it
+  is dropped** (#351). `xs = [xs]` in a loop ended the process (exit
+  134, a stack overflow) past 4,200,000 levels, `m = {a: m}` and a
+  closure that holds a closure before 3,000,000, a chain of chains at
+  5,000,000, on both engines: nothing a value points at had a drop of
+  its own, so the compiler's glue called itself once a level. A list's
+  items, a map's entries, a scope, a closure's cell and a chain's steps
+  now count the drops running inside one another (`src/drops.rs`); past
+  64 a container hands its storage over whole, and the outermost drop
+  frees what was handed over in a loop. No script can see a drop, so
+  none sees the change. A container freed costs four instructions more
+  (an add to the count and a branch on its sign, twice), and a list a
+  call more, its glue no longer inlined where it is freed: over the 25
+  compute programs on the VM, instructions are 1.0009 of what they were
+  (the most, `trees`, 1.0060); 1.0063 on a program that makes and frees
+  a million small lists and maps, and 1.028 on a loop that makes
+  nothing but one-item lists. Tests: each kind built past the stack and
+  dropped on both engines; at the call depth's limit; on a 256 KiB
+  stack; by a helper native code calls; at a thread's end; after a drop
+  that unwinds. Each was seen failing with its guard taken out.
+
 - **Warmed from a profile, measured** (#279, slice 3). Decision 0008's
   third and fourth boxes are ticked. Over the 25 compute programs
   (instructions, the least of 33 runs a case), a warmed run executes

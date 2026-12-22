@@ -2101,7 +2101,7 @@ fn fresh(v: &Value) -> Value {
                 made.push((at, out.clone()));
                 let parts: Vec<Value> = l.borrow().iter().map(|x| copy(x, made)).collect();
                 if let Value::List(o) = &out {
-                    *o.borrow_mut() = parts;
+                    *o.borrow_mut() = parts.into();
                 }
                 out
             }
@@ -9298,7 +9298,7 @@ fn int_division_and_mixed_numbers_run_on_the_fast_path_with_binarys_values() {
 
 #[test]
 fn a_register_write_drops_the_old_value_only_when_it_owns_something() {
-    let list = Rc::new(RefCell::new(vec![Value::Int(1)]));
+    let list = Rc::new(RefCell::new(vec![Value::Int(1)].into()));
     let mut slot = Value::List(Rc::clone(&list));
     assert_eq!(Rc::strong_count(&list), 2);
     overwrite(&mut slot, Value::Int(5));
@@ -10675,4 +10675,41 @@ fn one_functions_record_prints_alone_and_a_function_without_one_says_so() {
         printed_record(&i, &p, Some(0)),
         ["feedback: recordings=0 steps=-", "fn0 - no record"]
     );
+}
+
+/// cig-script#351. What `pull wrap(f) { snuff pack() => f }` makes on
+/// the VM, called on its own result: a closure whose one cell holds the
+/// closure made before it. 200,000 of them are dropped on a stack that
+/// holds a frame of glue each for a few thousand.
+#[test]
+fn closures_that_hold_one_another_through_their_cells_are_dropped_on_a_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            let p = program(&module(main_fn(
+                1,
+                vec![Instr::asbx(Op::LOADINT, 0, 1), ret(0)],
+            )));
+            let globals = crate::interp::env::Scope::root();
+            let kept = Value::str("the innermost");
+            let outermost = (0..200_000).fold(kept.clone(), |inside, _| {
+                Value::Func(Rc::new(Function {
+                    name: None,
+                    params: Vec::new(),
+                    body: FnBody::Compiled(CompiledFn {
+                        program: Rc::clone(&p),
+                        index: 0,
+                        arity: 0,
+                        upvals: Rc::from(vec![cell(inside)]),
+                    }),
+                    closure: Rc::clone(&globals),
+                }))
+            });
+            drop(outermost);
+            let Value::Str(s) = &kept else { unreachable!() };
+            assert_eq!(Rc::strong_count(s), 1, "every cell was dropped");
+        })
+        .expect("a thread")
+        .join()
+        .expect("the thread ends well");
 }

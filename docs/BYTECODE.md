@@ -746,7 +746,12 @@ open. A lowering writes to them.
   functions, builtins, modules and chains; a closure's cell is kept by
   the closures that share it), and no register left that way is read
   again before it is written. It is memory held a little longer, bounded
-  by the deepest the stack has been. `tailcall` moves its arguments down
+  by the deepest the stack has been. Nor does a value's depth show where
+  it is dropped: one nested millions of levels deep (a list in a list, a
+  map in a map, a closure that holds a closure, a chain of chains) is
+  dropped in a loop past 64 levels, where a frame of the stack for every
+  level once ended the process (`src/drops.rs`, cig-script#351).
+  `tailcall` moves its arguments down
   to the frame's `R(0)` and sets the rest of the new function's registers
   null. `tailcall` reuses the frame, and still counts one call of
   depth and keeps the replaced frame's loop nesting until the chain
@@ -864,10 +869,10 @@ open. A lowering writes to them.
   and the general path runs it through the cell. So a function with a
   cell pays for it where the cell is used, and its other instructions
   are the ones of any function, beside native code as without it. The
-  loop runs the moves, constants,
-  arithmetic and compares on numbers, jumps, `steps`, `forloop`,
-  `getup`/`cellget`, reads of a list item, a map key or a field, stores
-  into a list item or a field, and, in a second tier, `iternext`
+  loop runs the moves, constants, arithmetic and compares on numbers,
+  jumps, `steps`, `forloop`, `getup`/`cellget`, reads of a list item, a
+  map key or a field, stores into a list item or a field, and, in a
+  second tier, `iternext`
   (whatever the loop walks: `iterprep` leaves a list of what there is to
   visit), `iterprep` where the source is a list, `newlist`,
   `appendlist`, `newmap`, `insertmap` with a string key, `setindex` on a
