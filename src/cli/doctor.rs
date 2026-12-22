@@ -385,10 +385,10 @@ pub fn product_doctor(ctx: &Ctx, fix: bool) -> i32 {
     if let Some(failed) = warm_failure() {
         outln!("  warming       {}", ctx.yellow(&failed));
     }
-    if let Some(passed) = crate::cherry::passed_over() {
+    if let Some((passed, fix)) = crate::cherry::passed_over() {
         outln!(
             "  warming       {}",
-            ctx.yellow(&format!("not started: {passed}"))
+            ctx.yellow(&format!("not started: {passed}; {fix}"))
         );
     }
     // The ledger and the run index (#177, #178): one line each, named
@@ -557,10 +557,19 @@ fn warm_failure_line(failure: &crate::burn::nativecache::Failure) -> String {
             || "at a time that does not read".to_string(),
             |at| at.format("%Y-%m-%d %H:%M UTC").to_string(),
         );
+    let script = crate::crash::tilde(Path::new(&failure.script));
+    let compiler = crate::crash::tilde(Path::new(&failure.compiler));
+    // A process that was stopped each time it set out has no failure of
+    // its own to tell: what is said is that, and what does the work
+    // where nothing stops it.
+    if failure.what == crate::burn::nativecache::STOPPED_THRICE {
+        return format!(
+            "{} (on {script} with {compiler}, last {when}): cig cherry warm {script} does it while you wait",
+            failure.what
+        );
+    }
     format!(
-        "last failed {when}, on {} with {}: {}",
-        crate::crash::tilde(Path::new(&failure.script)),
-        crate::crash::tilde(Path::new(&failure.compiler)),
+        "last failed {when}, on {script} with {compiler}: {}",
         failure.what
     )
 }
@@ -1450,13 +1459,13 @@ fn json_findings(
                 Some("cig cherry warm --verbose <script> says what the compiler says".to_string()),
             ));
         }
-        if let Some(passed) = crate::cherry::passed_over() {
+        if let Some((passed, fix)) = crate::cherry::passed_over() {
             out.push(finding(
                 "warm-compiler",
                 "warn",
                 passed,
                 "a compiler a run starts by itself runs as you with nobody typing anything, so it is one only you or root can replace; scripts are warmed only when you type cig cherry warm",
-                Some("make the file and the folder it lies in yours, with no write bit for others: chmod go-w".to_string()),
+                Some(fix),
             ));
         }
     }

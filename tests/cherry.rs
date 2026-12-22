@@ -2557,12 +2557,14 @@ mod with_a_stand_in {
         let key_file = native_key_file(&sb);
         let record = fs::read(&key_file).expect("the native key");
         let compiler = exe(&sb);
-        assert_eq!(
-            record.len(),
-            32 + 68 + compiler.len(),
-            "the key, then the compiler"
-        );
-        assert!(record.ends_with(compiler.as_bytes()));
+        // The key; the compiler's maker, mark and path; and then what
+        // `warm` keeps of it beside those: no older mark, the hash of
+        // its file, and its answer to `--versions` (the stand-in's text
+        // and the line's end the shell adds).
+        let whole = 32 + 68 + compiler.len() + (4 + 4 + 32 + 4) + ours().len() + 1;
+        assert_eq!(record.len(), whole, "the key, then the compiler");
+        assert_eq!(&record[100..100 + compiler.len()], compiler.as_bytes());
+        assert!(record.ends_with(format!("{}\n", ours()).as_bytes()));
         let put = |bytes: &[u8]| {
             use std::io::Write;
             fs::OpenOptions::new()
@@ -2599,8 +2601,8 @@ mod with_a_stand_in {
         assert_eq!(warm(&sb, "a.cig"), "");
         let record = fs::read(&key_file).expect("the native key");
         assert_eq!(record[..32], other[..], "the key's bytes were replaced");
-        assert!(record.ends_with(compiler.as_bytes()));
-        assert_eq!(record.len(), 32 + 68 + compiler.len());
+        assert_eq!(&record[100..100 + compiler.len()], compiler.as_bytes());
+        assert_eq!(record.len(), whole);
         assert!(loaded(&run_of(&sb, "a.cig").1));
 
         // A record cut short, as a write that never finished leaves one:

@@ -732,6 +732,13 @@ pub(crate) fn keep_module(script: &crate::script::ScriptText) {
     let _ = run::lower_read(script);
 }
 
+/// Hold the process `child` to `seconds` of its own CPU time
+/// ([`run::limit_cpu`]): for the compiler a process starts with nobody
+/// waiting.
+pub(crate) fn limit_cpu(child: u32, seconds: u64) {
+    run::limit_cpu(child, seconds);
+}
+
 /// What `cig` does when it starts: the program appended to this binary
 /// runs, when one is there (see [`crate::program`]); anything else is a
 /// command. `src/main.rs` is only this.

@@ -919,7 +919,9 @@ pub fn internal_lower(file: &std::path::Path, background: bool) -> i32 {
     // said so), it steps out of every other's way first, before it reads
     // anything (#290).
     if background {
+        let_go();
         give_way();
+        name_self();
     }
     // A path that is not a regular file (a device, a pipe, a process
     // substitution): keeping a module for its one-time read would give a
@@ -1056,6 +1058,64 @@ fn lowered_warned(
     pin_in_script && !pinned.is_empty()
 }
 
+/// Close every descriptor above the three standard streams: the first
+/// thing a process does that a run left behind and nobody waits for.
+/// Whatever the run's caller had open (a lock held by `flock -n 9 cig
+/// run job.cig` from a job scheduler, a test harness's pipe on
+/// descriptor 3), the run inherited, and so did its child; the caller's
+/// lock stayed held, and its pipe open, for as long as the child worked.
+/// The child uses none of them: it was started with its standard streams
+/// on the null device and nothing else of its own.
+///
+/// In the child, and not between `fork` and `exec` in the run: the run
+/// starts it by `posix_spawn`, which a closure there would turn into a
+/// `fork` of a process as large as the run has become.
+///
+/// One call where the kernel has it (`close_range`, Linux 5.9); where it
+/// has not, the open descriptors are read from the system's list of them
+/// and closed one by one.
+fn let_go() {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `close_range` takes three integers and closes
+        // descriptors this process inherited and has no handle for; it
+        // touches no memory.
+        let closed = unsafe {
+            libc::syscall(
+                libc::SYS_close_range,
+                3 as libc::c_long,
+                libc::c_uint::MAX as libc::c_long,
+                0 as libc::c_long,
+            )
+        };
+        if closed == 0 {
+            return;
+        }
+    }
+    #[cfg(unix)]
+    {
+        let list = match cfg!(target_os = "linux") {
+            true => "/proc/self/fd",
+            false => "/dev/fd",
+        };
+        // Listed whole first: the list is read through a descriptor of
+        // its own, which is closed again before any other is.
+        let open: Vec<libc::c_int> = std::fs::read_dir(list)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+            .filter(|fd| *fd > 2)
+            .collect();
+        for fd in open {
+            // SAFETY: a descriptor above the standard three that this
+            // process was handed and holds no handle for; one that is
+            // closed already (the list's own) says so and nothing else.
+            let _ = unsafe { libc::close(fd) };
+        }
+    }
+}
+
 /// Take the lowest priority the system has for a user's process: what a
 /// process nobody waits for does first, before it reads anything, so
 /// that the next run of anything does not wait behind it (#290: on one
@@ -1108,6 +1168,54 @@ fn give_way() {
     }
 }
 
+/// Hold the process `child`, just started, to `seconds` of its own CPU
+/// time: the kernel's limit (`RLIMIT_CPU`), set on it from here by its
+/// process id. At the limit the kernel sends it `SIGXCPU`, which ends a
+/// program that does not catch it, and two seconds later ends it
+/// whatever it does.
+///
+/// A limit of the kernel's and not a clock of the starter's: it holds
+/// when the starter is gone, and a child that is given no CPU (the idle
+/// class on a busy machine) does not run out of it. It counts the CPU
+/// time the child has used since it began, so setting it a moment after
+/// the start bounds the same total. Where the child already has a lower
+/// limit, that one stays. On a system with no such call the child runs
+/// with no limit of this kind.
+///
+/// **Not between `fork` and `exec`,** where decision 0009 first put it:
+/// that needs a closure handed to the starter, and a closure's table of
+/// two addresses is settled at every start of every `cig` (counted: 28
+/// instructions more for `hello`, which has nothing to do with any of
+/// this). What is given up is the moment between the start and this
+/// call: a starter that is killed inside it leaves a child with no
+/// limit.
+///
+/// The call is made by its number, as [`give_way`]'s are: a C library
+/// function this binary did not call is one more address settled at
+/// every start.
+pub(crate) fn limit_cpu(child: u32, seconds: u64) {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `prlimit64` reads and writes the two words of each
+        // structure it is handed, which live on this stack through the
+        // call, for a process this one started and has not reaped.
+        unsafe {
+            let who = libc::c_long::from(child);
+            let which = libc::c_long::from(libc::RLIMIT_CPU);
+            let mut has = [u64::MAX; 2];
+            let none = std::ptr::null::<[u64; 2]>();
+            let _ = libc::syscall(libc::SYS_prlimit64, who, which, none, has.as_mut_ptr());
+            let wants = [seconds.min(has[1]), seconds.saturating_add(2).min(has[1])];
+            let nowhere = std::ptr::null_mut::<[u64; 2]>();
+            let _ = libc::syscall(libc::SYS_prlimit64, who, which, wants.as_ptr(), nowhere);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (child, seconds);
+    }
+}
+
 /// `cig cherry __warm <script>`: the process a run starts once its kept profile
 /// has settled ([`warm_after`]). All of it is [`crate::cherry::warm_unasked`];
 /// here it takes its priority first, where nobody waits for it. It prints
@@ -1116,7 +1224,9 @@ fn give_way() {
 /// `cig doctor`).
 pub fn internal_warm(file: &std::path::Path, background: bool) -> i32 {
     if background {
+        let_go();
         give_way();
+        name_self();
     }
     // For a test process to read: a line when the process starts and one
     // when it ends, with what it came to. Unset outside tests.
@@ -1152,6 +1262,7 @@ pub(crate) fn warm_command(
     }
     cmd.arg("--").arg(script);
     prepare_detached(&mut cmd);
+    named_cig(&mut cmd);
     Some(cmd)
 }
 
@@ -1202,13 +1313,15 @@ fn warm_after(script: &std::path::Path, stands: &cig_native::profile::Profile, c
     let Some(compiler) = crate::cherry::unasked() else {
         return;
     };
-    if profiles::judged_by(
-        stands,
-        compiler.maker.as_ref(),
-        &compiler.path,
-        &compiler.mark,
-    ) {
-        return;
+    // A verdict of that compiler, or three tries with none, and nothing
+    // is started: two ends of one hash. A profile nobody ever judged
+    // (the first time a script settles) is told by its empty word, and
+    // nothing of it is hashed.
+    if stands.judged != cig_native::profile::NOT_JUDGED {
+        let judging = profiles::Judging::of(stands, &compiler.path, compiler.by());
+        if judging.is_none_or(|judging| judging.stands(&stands.judged)) {
+            return;
+        }
     }
     let waited = setting == crate::config::Warm::Wait;
     let Some(mut cmd) = warm_command(script, waited) else {
@@ -1258,7 +1371,37 @@ pub(crate) fn lower_command(script: &std::path::Path) -> Option<std::process::Co
     let mut cmd = crate::program::self_command().ok()?;
     cmd.arg("__lower").arg(script);
     prepare_detached(&mut cmd);
+    named_cig(&mut cmd);
     Some(cmd)
+}
+
+/// Have what `cmd` starts show as `cig` where processes are listed: its
+/// own first argument is `cig`, and not the path cig starts itself by
+/// (`/proc/self/exe`, which a listing would show as `exe`). So `ps`
+/// shows `cig cherry __warm --background -- s.cig`, and a person who
+/// finds a compiler at work sees what started it.
+fn named_cig(cmd: &mut std::process::Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.arg0("cig");
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = cmd;
+    }
+}
+
+/// The other half of [`named_cig`], which only the process itself can
+/// do: its name as the kernel keeps it (what `ps -o comm`, `top` and
+/// `pgrep` show) is the name of the file it was started from, `exe`.
+/// A process a run left behind makes it `cig`. Where that cannot be
+/// written, the name stays.
+fn name_self() {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::fs::write("/proc/self/comm", "cig");
+    }
 }
 
 /// Is `file` a regular file (links followed)? A device, a pipe, a

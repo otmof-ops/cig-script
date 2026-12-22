@@ -455,8 +455,14 @@ pub(crate) fn compiler() -> Option<PathBuf> {
 /// ([`unasked`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Unasked {
-    /// Where its file lies: an absolute path.
+    /// Where its file lies, by the name it is known under (the trust
+    /// record's path, or the place it was found in): an absolute path.
+    /// The record, a judging's word and the doctor's lines name it so.
     pub(crate) path: PathBuf,
+    /// The path it is started by, and read by: `path`, or, where that
+    /// names a link, the file the link ended at when it was checked
+    /// ([`nativecache::unasked_mark`]).
+    pub(crate) start: PathBuf,
     /// The file's mark as it lies there now.
     pub(crate) mark: nativecache::Mark,
     /// Its maker, where it is the compiler this cig trusts as it was
@@ -465,15 +471,31 @@ pub(crate) struct Unasked {
     pub(crate) maker: Option<[u8; cache::MAKER_LEN]>,
 }
 
+impl Unasked {
+    /// Whose judging a word about this compiler is: its maker's where it
+    /// is known, and otherwise this file's, by its mark.
+    pub(crate) fn by(&self) -> crate::burn::profiles::By<'_> {
+        match &self.maker {
+            Some(maker) => crate::burn::profiles::By::Maker(maker),
+            None => crate::burn::profiles::By::Mark(&self.mark),
+        }
+    }
+}
+
 /// The compiler a process nobody asked for may start, and the one a run
 /// looks at to learn whether there is one (decision 0009). One function
 /// answers both, so the run and the process it starts cannot disagree.
 ///
 /// 1. **The compiler this cig trusts,** where a program lies at its
-///    path: a person warmed with it, or this rule found it before. A
-///    newer file at that path is that compiler updated, and is taken
-///    too. Where nothing lies there, there is none: the trust is never
-///    moved from one path to another without a person.
+///    path: a person warmed with it, or this rule found it before. Its
+///    maker is known where the file has a mark the trust record has
+///    seen of it. A file there with another mark is the one to ask
+///    about all the same, by its mark: a run cannot hash it, and the
+///    process tells the same bytes under another mark (the same
+///    compiler), a compiler updated in one of cig's own places (taken),
+///    and a changed file anywhere else (not started) apart
+///    ([`known_unasked`]). Where nothing lies there, there is none: the
+///    trust is never moved from one path to another without a person.
 /// 2. **Where none is trusted,** `cig-cherry` in the folder of the
 ///    running `cig` executable, then in `$CIGSCRIPT_HOME/bin`, then in
 ///    `~/.cigscript/bin`: cig's own places, where the installer puts it.
@@ -484,24 +506,40 @@ pub(crate) struct Unasked {
 /// In every case the file and the folder it lies in are this user's or
 /// root's, and nobody else can write either
 /// ([`nativecache::unasked_mark`]): a compiler another user could
-/// replace is left to `cig cherry warm`.
+/// replace is left to `cig cherry warm`. A link is followed first: what
+/// is checked, and started, is the file it ends at.
 ///
 /// No process is started to learn any of this. The cost is one read of
-/// the native key's file and at most four `stat`s.
+/// the native key's file and at most four `stat`s where no name is a
+/// link.
 pub(crate) fn unasked() -> Option<Unasked> {
     unasked_from(nativecache::trusted(), own_places()).ok()
 }
 
 /// What `cig doctor` says where a compiler is there and no process
 /// nobody asked for starts it, because another user could put another in
-/// its place: the path and what says so. `None` where a compiler is
-/// taken, and where none is there at all.
-pub(crate) fn passed_over() -> Option<String> {
+/// its place: the path and what says so, and then what to do about it.
+/// `None` where a compiler is taken, and where none is there at all.
+///
+/// What to do is not to open or close a folder that is not the
+/// person's: where the folder is what says so (a system's shared `bin`
+/// that a group may write, say), the compiler is installed where cig
+/// looks first and the folder is the person's own. Only where the file
+/// itself is the person's and open to others is the answer to close it.
+pub(crate) fn passed_over() -> Option<(String, String)> {
     let (path, why) = unasked_from(nativecache::trusted(), own_places()).err()??;
-    Some(format!(
+    let found = format!(
         "{} {why}, so no run starts it: cig cherry warm <script> still does, since a person types that",
         crate::crash::tilde(&path)
-    ))
+    );
+    let install = "install cig-cherry with ciginstaller (ciginstaller install carton), which puts it in a folder of your own where cig looks for it";
+    let fix = match why {
+        "can be written by anyone" | "can be written by a group that is not yours" => {
+            format!("chmod go-w {}, or {install}", crate::crash::tilde(&path))
+        }
+        _ => format!("{install}; a folder that is not yours is left as it is"),
+    };
+    Some((found, fix))
 }
 
 /// cig's own places for a compiler, in the order they are looked in: the
@@ -548,9 +586,10 @@ fn unasked_from(
         // The trusted compiler's own path and no other, whatever cig's
         // own places hold.
         return match nativecache::unasked_mark(&trusted.path) {
-            Ok(mark) => Ok(Unasked {
-                maker: (mark == trusted.mark).then_some(trusted.maker),
+            Ok((mark, start)) => Ok(Unasked {
+                maker: trusted.knows(&mark).then_some(trusted.maker),
                 path: trusted.path,
+                start,
                 mark,
             }),
             Err(Unstarted::Others(why)) => Err(Some((trusted.path, why))),
@@ -561,9 +600,10 @@ fn unasked_from(
     for place in places {
         let path = place.join(EXE);
         match nativecache::unasked_mark(&path) {
-            Ok(mark) => {
+            Ok((mark, start)) => {
                 return Ok(Unasked {
                     path,
+                    start,
                     mark,
                     maker: None,
                 })
@@ -730,6 +770,7 @@ fn spawn_retry(cmd: &mut Command) -> std::io::Result<Child> {
 ///
 /// The compiler gets an empty environment: it reads none, and the one
 /// `cig` runs under names the tin and where its keys are.
+#[cfg(all(test, unix))]
 fn talk(
     compiler: &Path,
     args: &[&str],
@@ -737,14 +778,79 @@ fn talk(
     limit: Duration,
     most: u64,
 ) -> std::io::Result<Answer> {
+    let within = Within {
+        wall: limit,
+        cpu: None,
+    };
+    talk_within(compiler, args, input, within, most)
+}
+
+/// How long a compiler is given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Within {
+    /// By the clock: past it `cig` stops the compiler itself.
+    wall: Duration,
+    /// By the kernel's count of the compiler's own CPU time, in seconds,
+    /// where it is held to one: the limit is set on the child as soon as
+    /// it is started (`RLIMIT_CPU`), so it holds whoever is still there
+    /// to wait, and a compiler that is given no CPU does not run out of
+    /// it.
+    cpu: Option<u64>,
+}
+
+/// How long a compiler started with nobody waiting may take by the
+/// clock. It runs in the idle class: on a machine that gives an idle
+/// process nothing, a minute of its own work can take far longer than a
+/// minute, and that is no failure of the compiler. What bounds it is its
+/// CPU time ([`Within::cpu`]); the clock only ends a compiler that does
+/// nothing at all.
+const UNASKED_WALL: Duration = Duration::from_secs(60 * 60);
+
+/// The limits for one start of the compiler that `most` bounds today:
+/// for `cig cherry warm`, which a person waits for, `most` by the clock
+/// and no other. For a process nobody waits for (`unasked`), `most`
+/// seconds of the compiler's own CPU time, and [`UNASKED_WALL`] by the
+/// clock. A test's hook shortens each ([`limit`]).
+fn within(most: Duration, unasked: bool) -> Within {
+    match unasked {
+        false => Within {
+            wall: limit(most),
+            cpu: None,
+        },
+        true => Within {
+            wall: limit(UNASKED_WALL),
+            cpu: Some(limit(most).as_millis().div_ceil(1000).max(1) as u64),
+        },
+    }
+}
+
+/// [`talk`]'s work, within both limits.
+fn talk_within(
+    compiler: &Path,
+    args: &[&str],
+    input: &[u8],
+    within: Within,
+    most: u64,
+) -> std::io::Result<Answer> {
     use wait_timeout::ChildExt;
+    let limit = within.wall;
     let mut cmd = Command::new(compiler);
     cmd.args(args)
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = Started(spawn_retry(&mut cmd)?);
+    let passes = |e: std::io::Error| {
+        if may_pass(&e) {
+            PASSES.with(|passes| passes.set(true));
+        }
+        e
+    };
+    let mut child = Started(spawn_retry(&mut cmd).map_err(passes)?);
+    // The kernel's limit on its CPU time, as soon as it is there.
+    if let Some(seconds) = within.cpu {
+        crate::cli::limit_cpu(child.0.id(), seconds);
+    }
     let (stdin, stdout, stderr) = (
         child.0.stdin.take(),
         child.0.stdout.take(),
@@ -757,24 +863,35 @@ fn talk(
     // input. A compiler that ends early breaks the pipe, and that is its
     // own exit status's to say.
     let input = input.to_vec();
-    thread("cherry-in").spawn(move || {
-        if let Some(mut pipe) = stdin {
-            let _ = pipe.write_all(&input);
-        }
-    })?;
+    thread("cherry-in")
+        .spawn(move || {
+            if let Some(mut pipe) = stdin {
+                let _ = pipe.write_all(&input);
+            }
+        })
+        .map_err(passes)?;
     let (out_to, out_from) = mpsc::channel();
-    thread("cherry-out").spawn(move || {
-        let _ = out_to.send(read_most(stdout, most, false));
-    })?;
+    thread("cherry-out")
+        .spawn(move || {
+            let _ = out_to.send(read_most(stdout, most, false));
+        })
+        .map_err(passes)?;
     let (err_to, err_from) = mpsc::channel();
-    thread("cherry-err").spawn(move || {
-        let _ = err_to.send(read_most(stderr, MOST_REPORT, true));
-    })?;
+    thread("cherry-err")
+        .spawn(move || {
+            let _ = err_to.send(read_most(stderr, MOST_REPORT, true));
+        })
+        .map_err(passes)?;
     // Dropping `child` on any way out of here kills and reaps it.
     let status = child.0.wait_timeout(limit)?;
     if status.is_none() {
         let _ = child.0.kill();
         let _ = child.0.wait();
+    }
+    // Out of time, by this clock or by the kernel's count of its CPU
+    // time: that may pass, where a wrong answer does not.
+    if status.is_none_or(out_of_time) {
+        PASSES.with(|passes| passes.set(true));
     }
     // The compiler is gone, so its pipes have ended, unless something it
     // started holds one: the readers are waited for only so long.
@@ -961,9 +1078,16 @@ pub(crate) fn maker_of(executable: &blake3::Hash, said: &[u8]) -> [u8; cache::MA
 /// `cig-cherry --versions`, at most 10 seconds: what it says, the
 /// machines it compiles for, and the bytes of its answer as it wrote
 /// them, which are part of what identifies it ([`maker_of`]).
-pub(crate) fn versions(compiler: &Path) -> Result<(Versions, Vec<String>, Vec<u8>), Unanswered> {
-    let limit = limit(VERSIONS_LIMIT);
-    let answer = talk(compiler, &["--versions"], &[], limit, MOST_VERSIONS)
+///
+/// For a process nobody waits for (`unasked`) the ten seconds are the
+/// compiler's own CPU time ([`within`]).
+pub(crate) fn versions(
+    compiler: &Path,
+    unasked: bool,
+) -> Result<(Versions, Vec<String>, Vec<u8>), Unanswered> {
+    let within = within(VERSIONS_LIMIT, unasked);
+    let limit = within.wall;
+    let answer = talk_within(compiler, &["--versions"], &[], within, MOST_VERSIONS)
         .map_err(Unanswered::NotStarted)?;
     let failed = |what: String| Unanswered::Failed {
         what,
@@ -1069,7 +1193,9 @@ fn ask_with(
             said: String::new(),
         });
     };
-    let limit = limit(BODIES_LIMIT);
+    // Only a process nobody waits for asks with `--auto`.
+    let within = within(BODIES_LIMIT, auto);
+    let limit = within.wall;
     let (command, input, handed, lead) = match what {
         Ask::Entries(text) => ("entries", text.as_bytes(), "the script", ENTRIES_ASKED),
         Ask::Bodies(module) => ("bodies", module, "the module", ""),
@@ -1094,8 +1220,8 @@ fn ask_with(
     if auto {
         args.push("--auto");
     }
-    let answer =
-        talk(compiler, &args, input, limit, cache::MAX_SECTION).map_err(Unanswered::NotStarted)?;
+    let answer = talk_within(compiler, &args, input, within, cache::MAX_SECTION)
+        .map_err(Unanswered::NotStarted)?;
     if let (false, Some(status)) = (answer.over, answer.status) {
         match (what, status.code()) {
             (Ask::Entries(_), Some(2)) => return Err(Unanswered::Unknown),
@@ -2082,6 +2208,9 @@ struct Known {
     /// Its answer to `--versions` has the line `auto 1`: it takes
     /// `--auto`, and answers with what pays by the profile's volumes.
     auto: bool,
+    /// What its file hashed to and what it answered, for the trust
+    /// record to keep beside the maker.
+    stored: nativecache::Stored,
 }
 
 /// The answer to `--versions` has the line `auto 1`, whatever else it
@@ -2095,14 +2224,28 @@ fn says_auto(said: &[u8]) -> bool {
     })
 }
 
-/// Which compiler the file at `compiler` is, for a warming of `script`:
-/// its file's mark first, then its bytes, then what it was built for,
-/// before anything is compiled. One built for another cig, or one that
-/// does not say, stops here (`E2384`). The mark is taken again when the
-/// compiler's last answer is in ([`answered`]), and what was hashed is
-/// what ran only where the two agree.
+/// Which compiler the file at `compiler` is, for a warming of `script`
+/// that a person typed: its file's mark first, then its bytes, then what
+/// it was built for, before anything is compiled. One built for another
+/// cig, or one that does not say, stops here (`E2384`). The mark is
+/// taken again when the compiler's last answer is in ([`answered`]), and
+/// what was hashed is what ran only where the two agree.
 fn known(compiler: &Path, script: &Path) -> Result<Known, Stopped> {
-    let not_started = |e: std::io::Error| Stopped::Missing(missing(Some((compiler, &e))));
+    let (seen, executable) = hashed_at(compiler, script)?;
+    let (theirs, machines, said) = asked_what_it_is(compiler, script, false)?;
+    known_as(
+        compiler,
+        script,
+        seen,
+        *executable.as_bytes(),
+        said,
+        theirs,
+        &machines,
+    )
+}
+
+/// The mark of the file at `compiler`, and then the hash of its bytes.
+fn hashed_at(compiler: &Path, script: &Path) -> Result<(nativecache::Mark, blake3::Hash), Stopped> {
     let unread = |e: std::io::Error| {
         Stopped::Tin(format!(
             "cannot read {} to tell which compiler it is: {e}; nothing was compiled, and {} runs as it did before",
@@ -2112,8 +2255,18 @@ fn known(compiler: &Path, script: &Path) -> Result<Known, Stopped> {
     };
     let seen = nativecache::Mark::of(compiler).map_err(unread)?;
     let executable = hashed(compiler).map_err(unread)?;
-    // What it was built for, before anything is compiled.
-    let (theirs, machines, said) = versions(compiler).map_err(|e| match e {
+    Ok((seen, executable))
+}
+
+/// The compiler's answer to `--versions`, as [`versions`] reads it, with
+/// what it comes to for a warming where there is none to use.
+fn asked_what_it_is(
+    compiler: &Path,
+    script: &Path,
+    unasked: bool,
+) -> Result<(Versions, Vec<String>, Vec<u8>), Stopped> {
+    let not_started = |e: std::io::Error| Stopped::Missing(missing(Some((compiler, &e))));
+    versions(compiler, unasked).map_err(|e| match e {
         Unanswered::NotStarted(e) => not_started(e),
         Unanswered::Failed { what, said } => {
             built_for_another(compiler, false, &what, said, script)
@@ -2129,8 +2282,22 @@ fn known(compiler: &Path, script: &Path) -> Result<Known, Stopped> {
                 script,
             )
         }
-    })?;
-    if let Some(what) = another_cigs(&theirs, &machines) {
+    })
+}
+
+/// A compiler whose file has the mark `seen`, hashed to `exe` and
+/// answered `said` (read as `theirs`, for `machines`): which it is,
+/// where it is this cig's.
+fn known_as(
+    compiler: &Path,
+    script: &Path,
+    seen: nativecache::Mark,
+    exe: [u8; 32],
+    said: Vec<u8>,
+    theirs: Versions,
+    machines: &[String],
+) -> Result<Known, Stopped> {
+    if let Some(what) = another_cigs(&theirs, machines) {
         return Err(built_for_another(
             compiler,
             true,
@@ -2141,10 +2308,107 @@ fn known(compiler: &Path, script: &Path) -> Result<Known, Stopped> {
     }
     Ok(Known {
         seen,
-        maker: maker_of(&executable, &said),
+        maker: maker_of(&blake3::Hash::from_bytes(exe), &said),
         auto: says_auto(&said),
         theirs,
+        stored: nativecache::Stored { exe, said },
     })
+}
+
+/// [`known_as`], from what the trust record keeps of the compiler it
+/// trusts: no byte of the file is read and nothing is started. `None`
+/// where what is kept does not read as an answer.
+fn known_from(
+    compiler: &Path,
+    script: &Path,
+    seen: nativecache::Mark,
+    stored: &nativecache::Stored,
+) -> Option<Result<Known, Stopped>> {
+    let text = std::str::from_utf8(&stored.said).ok()?;
+    let (theirs, machines) = versions_from(text).ok()?;
+    let (exe, said) = (stored.exe, stored.said.clone());
+    Some(known_as(
+        compiler, script, seen, exe, said, theirs, &machines,
+    ))
+}
+
+/// `path` lies in one of cig's own places for a compiler
+/// ([`own_places`]): the folder it is named in is one of them.
+fn own_place(path: &Path) -> bool {
+    path.parent()
+        .is_some_and(|folder| own_places().any(|place| place == folder))
+}
+
+/// Which compiler the file is that a process nobody asked for may start
+/// ([`unasked`]), with as little read and started as tells it:
+///
+/// - **The trusted compiler under a mark the record knows,** with what
+///   it hashed to and answered kept beside the maker and hashing to it:
+///   that is what it is. The file is not hashed and `--versions` is not
+///   asked (a compiler of 19 MB was counted at 116 million instructions
+///   for the two).
+/// - **A mark the record does not know at the trusted path:** the file
+///   is hashed, once. The same bytes are the same compiler under another
+///   mark (a home two machines share, a backup that links the file), and
+///   nothing is started to learn more. Other bytes are another compiler:
+///   in one of cig's own places that is the compiler updated, and it is
+///   asked what it is; anywhere else it is a file a person has not
+///   warmed with, and it is not started at all.
+/// - **No compiler trusted,** or nothing kept to tell by: hashed and
+///   asked, as `cig cherry warm` does.
+///
+/// The mark is the one the run saw ([`Unasked::mark`]): a file put there
+/// between the look and the hash is one nobody looked at, and stops the
+/// look as a compiler replaced while it ran does.
+fn known_unasked(compiler: &Unasked, script: &Path) -> Result<Known, Stopped> {
+    // `at` is the compiler's name, which the record and every message
+    // use; `start` is the file that name led to when it was checked,
+    // which is what is read and started.
+    let (at, start) = (compiler.path.as_path(), compiler.start.as_path());
+    let trusted = nativecache::trusted().filter(|trusted| trusted.path == at);
+    // What the record keeps, where it hashes to the maker beside it.
+    let kept = |trusted: &nativecache::Trusted| {
+        trusted.stored.clone().filter(|stored| {
+            maker_of(&blake3::Hash::from_bytes(stored.exe), &stored.said) == trusted.maker
+        })
+    };
+    if let Some(trusted) = trusted.as_ref().filter(|t| t.knows(&compiler.mark)) {
+        let stored = kept(trusted);
+        if let Some(known) = stored.and_then(|s| known_from(at, script, compiler.mark, &s)) {
+            return known;
+        }
+    }
+    let (seen, executable) = hashed_at(start, script)?;
+    if seen != compiler.mark {
+        return Err(replaced(at, script));
+    }
+    if let Some(trusted) = trusted.as_ref().filter(|t| !t.knows(&seen)) {
+        match kept(trusted) {
+            Some(stored) if stored.exe == *executable.as_bytes() => {
+                if let Some(known) = known_from(at, script, seen, &stored) {
+                    return known;
+                }
+            }
+            _ if !own_place(at) => {
+                return Err(Stopped::Tin(format!(
+                    "{} changed since you warmed with it, and it lies in none of cig's own folders, so no run starts it: cig cherry warm {} takes it as it is now",
+                    at.display(),
+                    script.display()
+                )))
+            }
+            _ => {}
+        }
+    }
+    let (theirs, machines, said) = asked_what_it_is(start, script, true)?;
+    known_as(
+        at,
+        script,
+        seen,
+        *executable.as_bytes(),
+        said,
+        theirs,
+        &machines,
+    )
 }
 
 /// What an empty answer does to an entry that is there for the module.
@@ -2405,7 +2669,9 @@ pub(crate) fn warm_as(script: &Path, asked: Asked<'_>, raised: bool) -> Result<W
     // its file by an absolute path: a run asks about it from the folder
     // it is started in.
     let lies_at = std::path::absolute(&compiler).unwrap_or_else(|_| compiler.clone());
-    let before = nativecache::trust(&known.maker, known.seen, &lies_at).map_err(|e| {
+    let stored = Some(&known.stored);
+    let trusted = nativecache::trust_as(&known.maker, known.seen, &lies_at, stored, false);
+    let before = trusted.map_err(|e| {
         Stopped::Tin(format!(
             "cannot record {} as the compiler this cig trusts: {e}; nothing was compiled, and {} runs as it did before",
             compiler.display(),
@@ -2417,6 +2683,18 @@ pub(crate) fn warm_as(script: &Path, asked: Asked<'_>, raised: bool) -> Result<W
     // own marks and no other compiler's, with no judging and no maker's
     // name.
     let named = profile.as_ref().map(|named| named.handed(&known.maker));
+    // The profile kept for the module is judged by this `warm`, whatever
+    // the compiler is handed: a person's word about the script stands
+    // until what its runs find changes. Where the person named another
+    // profile, or none, the kept one is read for that alone. With the
+    // `profile` setting off none is looked for, and no run asks either.
+    let judged = match asked {
+        Asked::Kept => kept.clone(),
+        Asked::File(_) | Asked::None if crate::config::profile_on() => {
+            crate::burn::profiles::read(&hash)
+        }
+        Asked::File(_) | Asked::None => None,
+    };
     let kept = kept.and_then(|kept| crate::burn::profiles::handed(&kept, &known.maker));
     // The bytes that go to the compiler, their hash for the entry, and
     // which profile they are.
@@ -2457,11 +2735,21 @@ pub(crate) fn warm_as(script: &Path, asked: Asked<'_>, raised: bool) -> Result<W
         auto: false,
         earlier: Earlier::Goes,
     });
-    // The kept profile was looked at by a compiler, whatever came of it:
-    // it is judged as it stands, so no run starts this compiler on it
-    // again until the profile or the compiler's file changes.
-    if let BuiltFrom::Kept { .. } = from {
-        let _ = crate::burn::profiles::judge(&hash, &built_from, &lies_at, &known.seen);
+    // A person had this compiler look at the script, whatever came of
+    // it and whichever profile it was handed: the kept profile is judged
+    // as it stands, so no run starts this compiler on it behind that
+    // until the profile or the compiler changes.
+    if let Some(kept) = &judged {
+        use crate::burn::profiles::{self, By, Judging, Verdict};
+        let by = By::Maker(&known.maker);
+        if let Some(judging) = Judging::of(kept, &lies_at, by) {
+            let _ = profiles::judge(&hash, &judging, &lies_at, by, Verdict::Final);
+        }
+    }
+    // A person has warmed the script with this compiler: what a process
+    // nobody asked for last failed on with it is no news any more.
+    if came.is_ok() {
+        nativecache::forget_failure(&lies_at);
     }
     came.map(|answered| match answered {
         Answered::Installed {
@@ -2504,15 +2792,21 @@ pub(crate) fn warm_as(script: &Path, asked: Asked<'_>, raised: bool) -> Result<W
 /// What one start of `cig cherry __warm` came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Looked {
-    /// Nothing was asked of any compiler, and nothing was written: why,
+    /// Nothing was asked of any compiler, and no try was counted: why,
     /// for a test to read.
     NotAsked(&'static str),
     /// A compiler was asked and an entry is kept for the script.
     Kept,
     /// A compiler was asked and nothing pays: no entry was made.
     Nothing,
-    /// The look failed: the line kept for `cig doctor`.
+    /// The look failed for good, and that is the verdict: the line kept
+    /// for `cig doctor`.
     Failed(String),
+    /// The look stopped on something that may pass (no answer in time,
+    /// no room to start a process, a lock that cannot be taken): the try
+    /// it was, 1 to 3, which stays in the profile's header with no
+    /// verdict over it, and the line kept for `cig doctor`.
+    Passed(u8, String),
 }
 
 /// `cig cherry __warm <script>`: what a run starts when the profile it keeps has
@@ -2530,25 +2824,34 @@ pub(crate) fn warm_unasked(script: &Path) -> Looked {
 ///    with the `warm` or the `profile` setting off, or with native code
 ///    turned off (`CIG_NATIVE=0`): nothing.
 /// 2. **One at a time in a home** ([`nativecache::warming`]): the lock is
-///    tried and not waited for. Held, this ends at once, and a later run
-///    asks again.
+///    tried and not waited for. Held, this ends at once with no try
+///    counted, and a later run asks again. A lock that cannot be taken
+///    is another matter: see 6.
 /// 3. The script is read and checked as `cig cherry warm` reads it
 ///    ([`checked`]). The module kept for that text is looked up and never
 ///    made here: none kept, nothing to do. The profile kept for that
 ///    module is read again: none, nothing to do.
 /// 4. **Which compiler:** [`unasked`], the one function the run asked
-///    too. Where the profile is judged by that compiler as it stands,
-///    another process got here first: nothing to do.
-/// 5. The look ([`look`]). Whatever comes of it, the profile is judged
-///    by this compiler's path and its file's mark as the run saw them
-///    (`profiles::judge`), also where the compiler failed or was refused:
-///    it is started on this profile again when one of the two changes,
-///    and at no run before.
-/// 6. A failure is kept as one line for `cig doctor`
+///    too. Where the profile's header holds a verdict of that compiler,
+///    or says a process set out three times, there is nothing to do.
+/// 5. **The try, before anything is started:** the header's word is
+///    made to say "tried k+1" (`profiles::judge`). Where that cannot be
+///    written, this goes no further: a process whose end would leave no
+///    trace is not one a run may start again and again. With the third
+///    try the note for `cig doctor` is left in advance: it stands if
+///    this process is stopped like the two before it.
+/// 6. A lock that could not be taken is a failure with the try counted,
+///    and a line for `cig doctor`.
+/// 7. The look ([`look`]). A verdict, good or bad, is written over the
+///    try. Where the look stopped on something that may pass (the
+///    compiler ran out of time, or there was no room to start it:
+///    [`may_pass`]), the try stays and no verdict is written: a later
+///    run starts the process again, three times at the most.
+/// 8. A failure is kept as one line for `cig doctor`
 ///    ([`nativecache::note_failure`]); a look that did not fail removes
 ///    an earlier failure of the same compiler.
 pub(crate) fn warm_unasked_as(script: &Path, raised: bool) -> Looked {
-    use crate::burn::profiles;
+    use crate::burn::profiles::{self, Judging, Verdict, MOST_TRIES};
     if raised {
         return Looked::NotAsked("raised rights");
     }
@@ -2562,9 +2865,10 @@ pub(crate) fn warm_unasked_as(script: &Path, raised: bool) -> Looked {
     if !crate::program::native_by_env() {
         return Looked::NotAsked("native code is turned off");
     }
-    let Some(_one_at_a_time) = nativecache::warming() else {
+    let lock = nativecache::warming();
+    if let Ok(None) = lock {
         return Looked::NotAsked("another is at work");
-    };
+    }
     let Ok(Checked::Script { held, source }) = checked(script) else {
         return Looked::NotAsked("the script is not one to warm");
     };
@@ -2583,62 +2887,213 @@ pub(crate) fn warm_unasked_as(script: &Path, raised: bool) -> Looked {
     let Some(kept) = profiles::read(&hash) else {
         return Looked::NotAsked("no profile is kept");
     };
-    // A judging that could not be written would be asked for again at
-    // every run: where the profiles cannot be written, nothing is asked.
-    if !profiles::writable() {
-        return Looked::NotAsked("the profiles cannot be written");
-    }
     let Some(compiler) = unasked() else {
         return Looked::NotAsked("no compiler");
     };
-    if profiles::judged_by(
-        &kept,
-        compiler.maker.as_ref(),
+    let Some(judging) = Judging::of(&kept, &compiler.path, compiler.by()) else {
+        return Looked::NotAsked("the profile cannot be judged");
+    };
+    let tried = match judging.read(&kept.judged) {
+        Some(Verdict::Final) => return Looked::NotAsked("the profile is judged"),
+        Some(Verdict::Tried(k)) if k >= MOST_TRIES => {
+            return Looked::NotAsked("it was tried three times")
+        }
+        Some(Verdict::Tried(k)) => k + 1,
+        None => 1,
+    };
+    let lies_at = std::path::absolute(script).unwrap_or_else(|_| script.to_path_buf());
+    let note = |what: &str| {
+        let _ = nativecache::note_failure(&compiler.path, &lies_at, what);
+    };
+    // The try, before anything is started.
+    let try_written = profiles::judge(
+        &hash,
+        &judging,
         &compiler.path,
-        &compiler.mark,
-    ) {
-        return Looked::NotAsked("the profile is judged");
+        compiler.by(),
+        Verdict::Tried(tried),
+    );
+    match try_written {
+        Ok(profiles::Judged::Written) => {}
+        // Another writer changed the profile since it was read: what it
+        // holds now is for the run that finds it settled to ask about.
+        Ok(_) => return Looked::NotAsked("the profile changed"),
+        Err(e) => {
+            note(&format!(
+                "cannot write into the profile of {} that a compiler is about to be asked ({e}), so none was: a run would start one again at every run",
+                script.display()
+            ));
+            return Looked::NotAsked("the try cannot be written");
+        }
     }
-    let came = look(script, &source, &module, &hash, &kept, &compiler);
-    // Judged, whatever came of it: by the compiler's path and the mark
-    // its file had when this process looked, and of what the kept
-    // profile hands that compiler as the trust stands now.
-    if let Some(handed) = profiles::handed_at(&kept, &compiler.path, &compiler.mark) {
-        let _ = profiles::judge(&hash, &handed.hash, &compiler.path, &compiler.mark);
+    let noted_in_advance = tried == MOST_TRIES;
+    if noted_in_advance {
+        note(nativecache::STOPPED_THRICE);
     }
+    if let Err(e) = lock {
+        let what = format!(
+            "cannot take the lock that lets one process warm at a time ({}): {e}",
+            crate::crash::tilde(
+                &crate::burn::tin::dir()
+                    .join(nativecache::DIR)
+                    .join(nativecache::WARMING_LOCK)
+            )
+        );
+        note(&what);
+        return Looked::Passed(tried, what);
+    }
+    PASSES.with(|passes| passes.set(false));
+    let Looking { tried, came } = look(script, &source, &module, &hash, &kept, &compiler, tried);
+    let passed = PASSES.with(std::cell::Cell::get);
+    // The word over the try: a verdict, whatever came of the look, by
+    // the compiler as the trust knows it now; or, where the look only
+    // stopped on something that may pass, the same try again under that
+    // name, and no verdict.
+    let known = nativecache::maker_at(&compiler.path, &compiler.mark);
+    let by = match &known {
+        Some(maker) => profiles::By::Maker(maker),
+        None => profiles::By::Mark(&compiler.mark),
+    };
+    let judge = |verdict: Verdict| {
+        if let Some(judging) = Judging::of(&kept, &compiler.path, by) {
+            let _ = profiles::judge(&hash, &judging, &compiler.path, by, verdict);
+        }
+    };
     match came {
-        Ok(answered) => {
+        Ok(Look::Answered(answered)) => {
+            judge(Verdict::Final);
             nativecache::forget_failure(&compiler.path);
             match answered {
                 Answered::Installed { .. } => Looked::Kept,
                 Answered::Empty { .. } => Looked::Nothing,
             }
         }
-        Err(stopped) => match failure_of(&stopped) {
-            Some(what) => {
-                let lies_at = std::path::absolute(script).unwrap_or_else(|_| script.to_path_buf());
-                let _ = nativecache::note_failure(&compiler.path, &lies_at, &what);
+        // The look put the header's own word back.
+        Ok(Look::Judged) => {
+            // The note this process left in advance, where it did, is of
+            // no stop: the compiler's verdict stood all along.
+            if noted_in_advance {
+                nativecache::forget_failure(&compiler.path);
+            }
+            Looked::NotAsked("the profile is judged")
+        }
+        Ok(Look::TriedOut) => Looked::NotAsked("it was tried three times"),
+        Err(stopped) => match (failure_of(&stopped), passed) {
+            (Some(what), true) => {
+                judge(Verdict::Tried(tried));
+                note(&what);
+                Looked::Passed(tried, what)
+            }
+            (Some(what), false) => {
+                judge(Verdict::Final);
+                note(&what);
                 Looked::Failed(what)
             }
-            None => Looked::NotAsked("the script is not one to warm"),
+            (None, _) => Looked::NotAsked("the script is not one to warm"),
         },
     }
+}
+
+thread_local! {
+    /// The last start of a compiler on this thread stopped on something
+    /// that may pass ([`may_pass`], and a compiler that ran out of
+    /// time). [`talk`] sets it; the process nobody asked for clears it
+    /// before a look and reads it after: such a stop leaves a try and no
+    /// verdict. `cig cherry warm` does not read it: a person sees what
+    /// stopped it, and types the command again.
+    static PASSES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A start that failed for want of something the system may have again:
+/// no room for another process or thread (`EAGAIN`), no memory
+/// (`ENOMEM`), no descriptor left for this process or for the system
+/// (`EMFILE`, `ENFILE`), no room on the disk or in the quota (`ENOSPC`,
+/// `EDQUOT`).
+fn may_pass(e: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        matches!(
+            e.raw_os_error(),
+            Some(
+                libc::EAGAIN
+                    | libc::ENOMEM
+                    | libc::EMFILE
+                    | libc::ENFILE
+                    | libc::ENOSPC
+                    | libc::EDQUOT
+            )
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = e;
+        false
+    }
+}
+
+/// A compiler that ended this way ran out of the time it was given: the
+/// kernel stopped it at its CPU limit (`SIGXCPU`, and `SIGKILL` where it
+/// went on past that).
+fn out_of_time(status: ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        matches!(status.signal(), Some(libc::SIGXCPU | libc::SIGKILL))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        false
+    }
+}
+
+/// What a look came to where it did not stop.
+enum Look {
+    /// The compiler was asked, and this became of its answer.
+    Answered(Answered),
+    /// Nothing was asked: once the compiler had a name, the profile's
+    /// header held that compiler's verdict already (the same bytes under
+    /// a mark the record did not know). The verdict is back in the
+    /// header.
+    Judged,
+    /// Nothing was asked: the header said a process had set out for that
+    /// compiler three times.
+    TriedOut,
+}
+
+/// A look, and the try it was.
+struct Looking {
+    /// The try that stands in the header for this look: the one the
+    /// process wrote before it, or, where the compiler turned out to be
+    /// one the header had counted tries of, the next of those.
+    tried: u8,
+    /// What it came to.
+    came: Result<Look, Stopped>,
 }
 
 /// One look of the process nobody asked for: the compiler is held to
 /// what `cig cherry warm` holds one to, asked with `--auto` and the kept
 /// profile, and its answer kept by the same code ([`answered`]).
 ///
-/// - **The compiler** is hashed after its mark is taken, and the mark is
-///   the one the run saw ([`Unasked::mark`]): a file put there between
-///   the two is one nobody looked at, and stops the look as a compiler
-///   replaced while it ran does.
+/// - **Which compiler it is** ([`known_unasked`]): from what the trust
+///   record keeps where the file's mark is one it knows; by one hash
+///   where it is not; by asking the compiler only where that does not
+///   tell. A compiler that changed outside cig's own places is not
+///   started.
 /// - **`auto 1`:** a compiler whose answer to `--versions` has no such
 ///   line is not asked and not trusted. It is from before `--auto`, and
 ///   would compile whatever its plan names.
 /// - **The trust** is recorded where none is, and where the trusted
-///   compiler lies at this path ([`nativecache::trust_unasked`]): never
-///   moved from one path to another.
+///   compiler lies at this path ([`nativecache::trust_as`]): never
+///   moved from one path to another. For the same maker this adds the
+///   file's mark to the ones the record knows.
+/// - **The word, once the compiler has a name.** A word about a known
+///   compiler is by its maker. What the header said of that maker
+///   before this process wrote its try decides: a verdict is put back
+///   and nothing is asked (a new mark of the same bytes costs this one
+///   hash and no compile); three tries are put back and nothing is
+///   asked; fewer are counted on; and with none, the try this process
+///   wrote by the file's mark is written again by the maker.
 /// - **An empty answer keeps nothing.** An entry that is there stays,
 ///   whoever made it: a person may have warmed the script by hand, and
 ///   `--auto` asks a rule of volume that a person did not ask. But for
@@ -2654,40 +3109,85 @@ fn look(
     hash: &[u8; 32],
     kept: &cig_native::profile::Profile,
     compiler: &Unasked,
-) -> Result<Answered, Stopped> {
-    let known = known(&compiler.path, script)?;
-    if known.seen != compiler.mark {
-        return Err(replaced(&compiler.path, script));
-    }
+    tried: u8,
+) -> Looking {
+    use crate::burn::profiles::{self, By, Judging, Verdict, MOST_TRIES};
+    let stop = |tried: u8, stopped: Stopped| Looking {
+        tried,
+        came: Err(stopped),
+    };
+    let known = match known_unasked(compiler, script) {
+        Ok(known) => known,
+        Err(stopped) => return stop(tried, stopped),
+    };
     if !known.auto {
-        return Err(Stopped::Tin(format!(
+        return stop(tried, Stopped::Tin(format!(
             "{} does not say `auto 1` in its answer to `--versions`, so no run starts it to warm {}: it is from before cig warms a script by itself, and cig cherry warm {} still uses it",
             compiler.path.display(),
             script.display(),
             script.display()
         )));
     }
-    nativecache::trust_unasked(&known.maker, known.seen, &compiler.path).map_err(|e| {
-        Stopped::Tin(format!(
+    let trusted = nativecache::trust_as(
+        &known.maker,
+        known.seen,
+        &compiler.path,
+        Some(&known.stored),
+        true,
+    );
+    if let Err(e) = trusted {
+        return stop(tried, Stopped::Tin(format!(
             "cannot record {} as the compiler this cig trusts: {e}; nothing was compiled, and {} runs as it did before",
             compiler.path.display(),
             script.display()
-        ))
-    })?;
-    let handed = crate::burn::profiles::handed(kept, &known.maker).ok_or_else(|| {
-        Stopped::Tin(format!(
-            "the profile kept for {} cannot be handed to a compiler; nothing was compiled",
-            script.display()
-        ))
-    })?;
+        )));
+    }
+    // The compiler has a name now, and a word about it is by that name.
+    let by = By::Maker(&known.maker);
+    let judging = Judging::of(kept, &compiler.path, by);
+    let write = |verdict: Verdict| {
+        if let Some(judging) = &judging {
+            let _ = profiles::judge(hash, judging, &compiler.path, by, verdict);
+        }
+    };
+    let said = judging.as_ref().and_then(|j| j.read(&kept.judged));
+    let tried = match said {
+        Some(Verdict::Final) => {
+            write(Verdict::Final);
+            return Looking {
+                tried,
+                came: Ok(Look::Judged),
+            };
+        }
+        Some(Verdict::Tried(k)) if k >= MOST_TRIES => {
+            write(Verdict::Tried(MOST_TRIES));
+            return Looking {
+                tried: MOST_TRIES,
+                came: Ok(Look::TriedOut),
+            };
+        }
+        Some(Verdict::Tried(k)) => k + 1,
+        None => tried,
+    };
+    write(Verdict::Tried(tried));
+    let Some(handed) = profiles::handed(kept, &known.maker) else {
+        return stop(
+            tried,
+            Stopped::Tin(format!(
+                "the profile kept for {} cannot be handed to a compiler; nothing was compiled",
+                script.display()
+            )),
+        );
+    };
     // The marks a compiler is handed are its own code's. Where the
     // profile holds some and the entry that is there is this compiler's,
     // they are of what that entry lost.
     let lost = kept.maker == known.maker
         && kept.marked()
         && nativecache::find(hash).is_some_and(|found| found.built().1 == known.maker);
-    answered(&Question {
-        compiler: &compiler.path,
+    let came = answered(&Question {
+        // Started, and held to its mark, by the path that was checked.
+        compiler: &compiler.start,
         script,
         source,
         module,
@@ -2700,7 +3200,11 @@ fn look(
             true => Earlier::Goes,
             false => Earlier::Stays,
         },
-    })
+    });
+    Looking {
+        tried,
+        came: came.map(Look::Answered),
+    }
 }
 
 /// The one line a look that stopped leaves for `cig doctor`: what the
@@ -5000,15 +5504,12 @@ mod tests {
         // places hold, with its maker while its file is as it was.
         let trusted_exe = stand_in(&elsewhere, "exit 0");
         let mark = Mark::of(&trusted_exe).expect("its mark");
-        let trusted = Trusted {
-            maker: [7; 32],
-            mark,
-            path: trusted_exe.clone(),
-        };
+        let trusted = Trusted::new([7; 32], mark, trusted_exe.clone());
         assert_eq!(
             unasked_from(Some(trusted.clone()), places.clone()),
             Ok(Unasked {
                 path: trusted_exe.clone(),
+                start: trusted_exe.clone(),
                 mark,
                 maker: Some([7; 32]),
             })
@@ -5022,10 +5523,19 @@ mod tests {
             unasked_from(Some(trusted.clone()), places.clone()),
             Ok(Unasked {
                 path: trusted_exe.clone(),
+                start: trusted_exe.clone(),
                 mark: newer,
                 maker: None,
             })
         );
+        // A mark the record has seen of that compiler before is that
+        // compiler too: its maker is known, whichever of the four it is.
+        let both = Trusted {
+            older: vec![newer],
+            ..trusted.clone()
+        };
+        let known = unasked_from(Some(both), places.clone()).expect("taken");
+        assert_eq!((known.mark, known.maker), (newer, Some([7; 32])));
         // The trusted compiler is gone: there is none, though each of
         // cig's own places holds one. The trust is never moved from one
         // path to another without a person.
@@ -5069,11 +5579,7 @@ mod tests {
             Err(Some((exe.clone(), anyone)))
         );
         // And a trusted compiler is held to the same.
-        let trusted = Trusted {
-            maker: [7; 32],
-            mark: Mark::of(&exe).expect("its mark"),
-            path: exe.clone(),
-        };
+        let trusted = Trusted::new([7; 32], Mark::of(&exe).expect("its mark"), exe.clone());
         assert_eq!(
             unasked_from(Some(trusted), places.clone()),
             Err(Some((exe.clone(), anyone)))
@@ -5212,7 +5718,10 @@ mod tests {
             warm_unasked_as(&script, false),
             Looked::NotAsked("no module is kept")
         );
-        assert!(nativecache::warming().is_some(), "the lock was let go");
+        assert!(
+            matches!(nativecache::warming(), Ok(Some(_))),
+            "the lock was let go"
+        );
         assert!(nativecache::last_failure().is_none());
     }
 
@@ -5261,5 +5770,213 @@ mod tests {
                     .to_string()
             )
         );
+    }
+
+    /// What may pass leaves a try; everything else is a verdict.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_that_failed_for_want_of_room_may_pass_and_no_other_does() {
+        use std::os::unix::process::ExitStatusExt;
+        for errno in [
+            libc::EAGAIN,
+            libc::ENOMEM,
+            libc::EMFILE,
+            libc::ENFILE,
+            libc::ENOSPC,
+            libc::EDQUOT,
+        ] {
+            assert!(
+                may_pass(&std::io::Error::from_raw_os_error(errno)),
+                "{errno}"
+            );
+        }
+        for errno in [
+            libc::ENOENT,
+            libc::EACCES,
+            libc::ENOEXEC,
+            libc::ELOOP,
+            libc::EPERM,
+        ] {
+            assert!(
+                !may_pass(&std::io::Error::from_raw_os_error(errno)),
+                "{errno}"
+            );
+        }
+        assert!(!may_pass(&std::io::Error::other("no such loader")));
+        // Out of time is the kernel's stop at the CPU limit, and nothing
+        // else a compiler can end by.
+        assert!(out_of_time(ExitStatus::from_raw(libc::SIGXCPU)));
+        assert!(out_of_time(ExitStatus::from_raw(libc::SIGKILL)));
+        assert!(!out_of_time(ExitStatus::from_raw(libc::SIGSEGV)));
+        assert!(!out_of_time(ExitStatus::from_raw(4 << 8)));
+        assert!(!out_of_time(ExitStatus::from_raw(0)));
+        // `talk` says which it was: a file that is no program is no want
+        // of room, and a compiler that does not answer in time may pass.
+        let dir = tempfile::tempdir().expect("tempdir");
+        PASSES.with(|passes| passes.set(false));
+        let none = talk(
+            &dir.path().join("none"),
+            &["--versions"],
+            &[],
+            Duration::from_secs(5),
+            64,
+        );
+        assert!(none.is_err());
+        assert!(!PASSES.with(std::cell::Cell::get));
+        let slow = stand_in(dir.path(), "exec sleep 20");
+        let answer = talk(&slow, &["--versions"], &[], Duration::from_millis(300), 64);
+        assert!(answer.is_ok_and(|answer| answer.status.is_none()));
+        assert!(PASSES.with(std::cell::Cell::get));
+        PASSES.with(|passes| passes.set(false));
+        let quick = stand_in(dir.path(), "exit 4");
+        let answer = talk(&quick, &["--versions"], &[], Duration::from_secs(20), 64);
+        assert!(answer.is_ok_and(|answer| answer.status.is_some()));
+        assert!(!PASSES.with(std::cell::Cell::get));
+    }
+
+    /// The two limits, for a compiler a person waits for and for one
+    /// nobody waits for.
+    #[test]
+    fn a_person_waits_by_the_clock_and_nobody_by_the_compilers_own_time() {
+        let _lock = crate::burn::test_env_lock();
+        let old = std::env::var_os(LIMIT_HOOK);
+        std::env::remove_var(LIMIT_HOOK);
+        let by_hand = |most| within(most, false);
+        let unasked = |most| within(most, true);
+        assert_eq!(
+            by_hand(VERSIONS_LIMIT),
+            Within {
+                wall: Duration::from_secs(10),
+                cpu: None
+            }
+        );
+        assert_eq!(
+            by_hand(BODIES_LIMIT),
+            Within {
+                wall: Duration::from_secs(60),
+                cpu: None
+            }
+        );
+        assert_eq!(
+            unasked(VERSIONS_LIMIT),
+            Within {
+                wall: Duration::from_secs(3600),
+                cpu: Some(10)
+            }
+        );
+        assert_eq!(
+            unasked(BODIES_LIMIT),
+            Within {
+                wall: Duration::from_secs(3600),
+                cpu: Some(60)
+            }
+        );
+        // A test's hook shortens both, and a CPU limit is a whole second
+        // at the least.
+        std::env::set_var(LIMIT_HOOK, "400");
+        assert_eq!(
+            unasked(BODIES_LIMIT),
+            Within {
+                wall: Duration::from_millis(400),
+                cpu: Some(1)
+            }
+        );
+        std::env::set_var(LIMIT_HOOK, "2500");
+        assert_eq!(unasked(BODIES_LIMIT).cpu, Some(3));
+        match old {
+            Some(old) => std::env::set_var(LIMIT_HOOK, old),
+            None => std::env::remove_var(LIMIT_HOOK),
+        }
+    }
+
+    /// A link is followed before it is judged: the file and the folder
+    /// that are checked are the ones the link ends at, the link's own
+    /// folder is checked too, and what is started is the path the checks
+    /// were made on.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_followed_before_it_is_judged() {
+        use nativecache::Mark;
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let mode = |path: &Path, mode: u32| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod");
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let folder = |name: &str| {
+            let folder = dir.path().join(name);
+            fs::create_dir_all(&folder).expect("a folder");
+            mode(&folder, 0o755);
+            folder
+        };
+        let (own, real_at, loose) = (folder("own"), folder("real"), folder("loose"));
+        let real = stand_in(&real_at, "exit 0");
+        let named = own.join(EXE);
+        let places = [own.clone()];
+        let relink = |to: &Path| {
+            let _ = fs::remove_file(&named);
+            symlink(to, &named).expect("links");
+        };
+        // A link to a compiler of the user's own, in a folder of the
+        // user's own: taken under its name, started by where it ends.
+        relink(&real);
+        let taken = unasked_from(None, places.clone()).expect("taken");
+        assert_eq!(taken.path, named);
+        assert_eq!(taken.start, fs::canonicalize(&real).expect("resolves"));
+        assert_ne!(taken.start, taken.path);
+        assert_eq!(taken.mark, Mark::of(&real).expect("its mark"));
+        // Through a second link, the same.
+        let hop = dir.path().join("hop");
+        symlink(&real, &hop).expect("links");
+        relink(&hop);
+        let taken = unasked_from(None, places.clone()).expect("taken");
+        assert_eq!(taken.start, fs::canonicalize(&real).expect("resolves"));
+        // The link ends in a folder anyone can write: the folder that is
+        // checked is that one, and not the link's.
+        let other = stand_in(&loose, "exit 0");
+        mode(&loose, 0o777);
+        relink(&other);
+        assert_eq!(
+            unasked_from(None, places.clone()),
+            Err(Some((named.clone(), "lies in a folder anyone can write")))
+        );
+        // It ends at a file anyone can write.
+        mode(&loose, 0o755);
+        mode(&other, 0o757);
+        assert_eq!(
+            unasked_from(None, places.clone()),
+            Err(Some((named.clone(), "can be written by anyone")))
+        );
+        // The link's own folder is one anyone can write: another link
+        // can be put in its place.
+        mode(&other, 0o755);
+        assert!(unasked_from(None, places.clone()).is_ok());
+        mode(&own, 0o777);
+        assert_eq!(
+            unasked_from(None, places.clone()),
+            Err(Some((named.clone(), "lies in a folder anyone can write")))
+        );
+        mode(&own, 0o755);
+        // A link that leads nowhere, or to a folder, is no compiler.
+        relink(&dir.path().join("nothing"));
+        assert_eq!(unasked_from(None, places.clone()), Err(None));
+        relink(&real_at);
+        assert_eq!(unasked_from(None, places.clone()), Err(None));
+        // A plain file is started by its own name.
+        let _ = fs::remove_file(&named);
+        let plain = stand_in(&own, "exit 0");
+        let taken = unasked_from(None, places).expect("taken");
+        assert_eq!((taken.path, taken.start), (plain.clone(), plain));
+    }
+
+    #[test]
+    fn a_path_is_in_one_of_cigs_own_places_by_the_folder_it_names() {
+        let beside = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf))
+            .expect("this test's own folder");
+        assert!(own_place(&beside.join(EXE)));
+        assert!(!own_place(&beside.join("deeper").join(EXE)));
+        assert!(!own_place(Path::new("/opt/checkout/bin/cig-cherry")));
+        assert!(!own_place(Path::new("cig-cherry")));
     }
 }

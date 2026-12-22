@@ -633,10 +633,18 @@ loaded for about 30 days, and a file there that is no entry
 script whose profile has settled (`cig cherry __warm`, see the README's
 cig-cherry section): `warming.lock`, which that process holds locked
 while it works, so that one works at a time, and which holds nothing;
-and `last-failure`, what the last such process failed on (when, on which
-script, with which compiler, and what), which `cig doctor` says in one
-line, the next failure replaces and a success with the same compiler
-removes. `gc` leaves both, and nothing counts them. What ordinary runs
+and `last-failure`, what the last such process failed on, or that it was
+stopped three times before it was done (when, on which script, with
+which compiler, and what), which `cig doctor` says in one line, the next
+failure replaces and a success with the same compiler removes, the
+process's or a `cig cherry warm` you type. `gc` leaves both, and nothing
+counts them. The compiler this machine trusts is named in the native
+key's own file in the keys directory, after the key: its maker, where it
+lies, the last four marks (length and times) its file was seen with, so
+that a home two machines share and a backup that links the file do not
+make it a stranger, and the hash of its file with its answer to
+`--versions`, so that a process nobody waits for neither hashes it nor
+asks it again. What ordinary runs
 found of a module, which `cig cherry warm` compiles from, is under
 `tin/profiles/`, one profile a module, at most 32,768 bytes each. `cig tin`
 counts them (`profiles` and `profiles_bytes` with `--json`). `gc`, after
