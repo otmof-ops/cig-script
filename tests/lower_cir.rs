@@ -211,6 +211,11 @@ fn a_captured_slot_is_shared_where_a_write_can_follow_the_capture() {
             "a loop inside the slot's turn holds both",
         ),
         (
+            "roll x = 0\nroll fs = []\nfor i in 0..3 {\n  x = i\n  fs.push(pack() => x)\n  for k in 0..2 {\n    fs.push(pack() => x + k)\n  }\n}\n",
+            &["x"],
+            "the write shares a loop with the first capture and with a later one",
+        ),
+        (
             "pull adder(n) {\n  snuff pack(x) => x + n\n}\nexhale adder(1)(2)\n",
             &[],
             "a parameter",
@@ -247,6 +252,36 @@ fn a_captured_slot_is_shared_where_a_write_can_follow_the_capture() {
         ),
     ] {
         assert_eq!(cells_of(src), want, "{why}: {src}");
+    }
+}
+
+#[test]
+fn a_pull_that_waits_for_what_never_runs_is_made_all_the_same() {
+    // Nothing after a `snuff` is lowered, the declaration a pull reads
+    // among it; the pull's body is, and a body that calls it (its own
+    // here). It is made at the head, before what does run.
+    for src in [
+        "pull f() {\n  snuff 0\n  stick k = 1\n  pull g(n) {\n    if n > k {\n      snuff n\n    }\n    snuff g(n + 1)\n  }\n}\nexhale f()\n",
+        "pull f(c) {\n  roll x = 1\n  pull live() {\n    snuff x\n  }\n  exhale live()\n  cough \"out\"\n  stick k = 1\n  pull a(n) {\n    snuff b(n) + k\n  }\n  pull b(n) {\n    snuff a(n) + x\n  }\n}\n",
+        "for i in 0..3 {\n  if i == 1 {\n    break\n    stick k = i\n    pull late() {\n      snuff k\n    }\n    exhale late()\n  }\n}\n",
+    ] {
+        let mut m = lower_source(src, "d.cig").unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        let found = run_passes(&mut m, &pass::default_passes())
+            .unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        assert!(errors(&found).is_empty(), "{src}: {found:#?}");
+        let mut makes = vec![0; m.funcs.len()];
+        for f in &m.funcs {
+            let mut blocks = vec![&f.body];
+            while let Some(b) = blocks.pop() {
+                for i in &b.instrs {
+                    if let Kind::Closure(g) = i.kind {
+                        makes[g.0 as usize] += 1;
+                    }
+                    blocks.extend(i.kind.blocks());
+                }
+            }
+        }
+        assert!(makes[1..].iter().all(|n| *n == 1), "{src}: {makes:?}");
     }
 }
 

@@ -4342,6 +4342,30 @@ fn a_verified_module_never_panics() {
     assert!(jumps > 0, "no verified module left a burn by a jump");
 }
 
+#[test]
+fn the_top_levels_names_come_in_the_order_the_tree_walker_declares_them() {
+    // The tree-walker declares a block's pulls first, as they are written,
+    // and every other name where its statement stands. The VM's closures
+    // are made elsewhere (`late` after `k`, `b` before the `a` that names
+    // it), and its names come in the tree-walker's order all the same: a
+    // run declares them for `--light`. A function literal is no pull.
+    let src = "stick k = 1\npull late() {\n  snuff k\n}\npull a() {\n  snuff b()\n}\npull b() {\n  snuff 2\n}\nstick z = late() + a()\nstick lit = pack() => z\nchain c { a }\n";
+    let names = names_of(run(&mut interp(), &script_program(src)));
+    let order: Vec<&str> = names.keys().map(String::as_str).collect();
+    assert_eq!(order, ["late", "a", "b", "k", "z", "lit", "c"]);
+
+    let ast = crate::syntax::parse(src).expect("parses");
+    let mut walked = interp();
+    walked.run_program(&ast).expect("runs");
+    let theirs = walked.globals.visible_names();
+    let theirs: Vec<&str> = theirs
+        .iter()
+        .map(String::as_str)
+        .filter(|n| order.contains(n))
+        .collect();
+    assert_eq!(theirs, order, "the tree-walker's own");
+}
+
 /// `f` with every function whose registers carry cells run on the general
 /// path whole.
 fn cells_general<T>(f: impl FnOnce() -> T) -> T {
@@ -4370,8 +4394,9 @@ fn left_by(i: &mut Interp, p: &Rc<Program>, budget: u64) -> (String, u64, String
 
 /// Random code over eight registers that hold a value of each kind, of
 /// which the ones `celled` has a bit for carry a cell. Under each cell the
-/// stack keeps another value than the register has, so an instruction that
-/// read or wrote the stack there would show. Ends with a list of what the
+/// stack keeps another value than the register has, of the same kind, so
+/// an instruction that read or wrote the stack there would do its work on
+/// the wrong value and show. Ends with a list of what the
 /// eight hold. With `cells` false the same code with a `nop` for every
 /// `cellnew`: no closure holds a cell here, so it is the same program.
 /// `named` is told each instruction that certainly runs when the run ends
@@ -4381,7 +4406,22 @@ fn over_cells(rng: &mut Rng, celled: u8, cells: bool, mut named: impl FnMut(&Ins
     const KEYS: [&str; 5] = ["a", "b", "len", "push", "upper"];
     let mut code = Vec::new();
     for r in (0..8).filter(|r| celled >> r & 1 == 1) {
-        code.push(Instr::asbx(Op::LOADINT, r, 99));
+        match r {
+            3 => code.push(Instr::abx(Op::LOADK, r, 2)),
+            4 => {
+                code.push(abc(Op::NEWLIST, r, 4, 0));
+                code.push(Instr::asbx(Op::LOADINT, 8, 70));
+                code.extend([abc(Op::APPENDLIST, r, 8, 0); 4]);
+            }
+            5 => {
+                code.push(abc(Op::NEWMAP, r, 2, 0));
+                code.push(Instr::asbx(Op::LOADINT, 8, 71));
+                code.push(abc(Op::SETFIELD, r, 1, 8));
+                code.push(abc(Op::SETFIELD, r, 2, 8));
+            }
+            6 => code.push(abc(Op::LOADBOOL, r, 0, 0)),
+            _ => code.push(Instr::asbx(Op::LOADINT, r, 99)),
+        }
         code.push(match cells {
             true => abc(Op::CELLNEW, r, 0, 0),
             false => abc(Op::NOP, 0, 0, 0),
@@ -4416,7 +4456,7 @@ fn over_cells(rng: &mut Rng, celled: u8, cells: bool, mut named: impl FnMut(&Ins
         let (a, b, c, o) = (any(rng), any(rng), any(rng), other(rng));
         let (x, y) = (number(rng), number(rng));
         let key = 1 + rng.below(2) as u8;
-        vec![match rng.below(35) {
+        vec![match rng.below(36) {
             0 if a < 3 => abc(MOV, a, x, 0),
             0 => abc(MOV, a, b, 0),
             1 => abc(LOADNULL, o, 0, 0),
@@ -4452,6 +4492,8 @@ fn over_cells(rng: &mut Rng, celled: u8, cells: bool, mut named: impl FnMut(&Ins
             31 => abc(APPENDLIST, 4, x, 0),
             32 => abc(INSERTMAP, 5, 3, x),
             33 => abc(INTERP, o, b.min(5), rng.below(3) as u8),
+            // Two strings.
+            34 => abc(ADD, o, 3, 3),
             // A call in a window of its own: what it takes is put there.
             _ => {
                 return match rng.below(3) {
@@ -10427,6 +10469,40 @@ fn the_observer_leaves_hints_and_sites_as_the_run_left_them() {
     let push = crate::stdlib::method_slot(&Value::List(Default::default()), "push")
         .expect("a list has push");
     assert_eq!(top.hints[at(top, Op::CALLM)].get(), push);
+}
+
+#[test]
+fn a_field_met_on_the_general_path_leaves_its_shape_at_the_site() {
+    // `p` is written by a closure, so it lies in a cell and its fields are
+    // read on the general path; a run that records takes that path
+    // throughout, stores included. Both keep where a field was found, as
+    // the fast path does.
+    let src = "pull f(p) {\n  stick drop = pack() {\n    p = null\n  }\n  p.x = p.x + 1\n  p.y = p.x\n  snuff p.y\n}\nroll r = f({x: 1, y: 2})\n";
+    for recording in [false, true] {
+        let p = script_program(src);
+        let ran = match recording {
+            true => recorded(TestPlan::WHOLE, || run(&mut interp(), &p)),
+            false => run(&mut interp(), &p),
+        };
+        let r = names_of(ran).get("r").map(Value::repr);
+        assert_eq!(r, Some("2".to_string()));
+        let f = p.funcs.get(func_named(&p, "f")).expect("f ran");
+        assert!(!f.plain);
+        for op in [Op::GETFIELD, Op::SETFIELD] {
+            let sites: Vec<u64> = f
+                .code
+                .iter()
+                .flatten()
+                .filter(|d| d.op == op)
+                .map(|d| f.sites[d.pc as usize].get())
+                .collect();
+            assert!(sites.len() >= 2, "{op}: {sites:?}");
+            for site in sites {
+                let shape = (site >> 32) as u32;
+                assert_ne!(shape, crate::shape::NONE, "{op}, recording {recording}");
+            }
+        }
+    }
 }
 
 #[test]

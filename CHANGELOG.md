@@ -6,11 +6,10 @@ project follows semantic versioning.
 ## Unreleased
 
 - **A closure copies what nobody writes after it, and a function with a
-  cell runs in the fast loop** (#335; #302, the first of its three
-  blocks). A captured variable lived in a cell, a block of its own, and
-  one cell anywhere in a function sent every instruction of the function
-  down the VM's general path, at about four to ten times the fast loop's
-  price. Now:
+  cell runs in the fast loop** (#335, its first part). The register of a
+  captured variable carried a cell, and one such register sent every
+  instruction of its function down the VM's general path, at about four
+  to ten times the fast loop's price. Now:
   - **A captured variable has a cell only when something can write it
     after a closure took it**: a statement after the closure in its
     block or its loop, the closure itself, another function. Any other
@@ -38,16 +37,17 @@ project follows semantic versioning.
   fields there 1,999 to 357; a turn of a top-level loop that calls a
   `pull` which reads a top-level name 2,382 to 976. Over the compute set
   `closures` runs 0.841 of what it ran, the other 24 programs 0.981 to
-  1.000, and the geometric mean is 0.992. The
-  lowering's version goes to 2, so what an earlier cig kept of a script
-  is lowered again. Tests: random code over registers of which any may
-  carry a cell runs the same four ways (the fast loop with its stops,
-  the general path alone, the same code with no cell, a native body),
-  every operand and every window of every instruction the loop runs
-  having named a cell; random modules with cells run the same with the
-  loop and without it; the register list against the verifier's rules on
-  reads; which slots are shared, script by script; the order pulls are
-  made in; and a script of every kind of capture on both engines.
+  1.000, and the geometric mean is 0.992. The lowering's version goes to
+  2, so what an earlier cig kept of a script is lowered again. A closure
+  is made of the blocks it was (#302): the copy it takes lies in a cell
+  of its own. Tests: random code over registers of which any may carry a
+  cell runs the same four ways (the fast loop with its stops, the
+  general path alone, the same code with no cell, a native body), every
+  operand and every window of every instruction the loop runs having
+  named a cell; random modules with cells run the same with the loop and
+  without it; the register list against the verifier's rules on reads;
+  which slots are shared, script by script; the order pulls are made in;
+  and a script of every kind of capture on both engines.
 - **A run says how many resume points its bodies gave up** (#279, slice
   3; internal, for tests). The line a warmed run appends to the file
   `CIG_INTERNAL_NATIVE_STATS` names now ends with `closed=<n>`: the

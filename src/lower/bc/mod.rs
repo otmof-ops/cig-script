@@ -773,8 +773,20 @@ impl<'c, 'm> FnLower<'c, 'm> {
             // The pulls first, as the script writes them, wherever among
             // the statements each is made: the tree-walker declares them
             // at the top level's start. A slot is numbered where its name
-            // is met, so among the pulls the numbers are that order.
-            let pulls: HashSet<VarId> = self.cx.pull_slot.values().copied().collect();
+            // is met, so among the pulls the numbers are that order. (A
+            // function literal bound to a name has a slot in the same map,
+            // and is declared where its statement stands.)
+            let pull = |f: &FuncId| {
+                let f = self.cx.m.funcs.get(f.0 as usize);
+                f.is_some_and(|f| f.kind == ir::FuncKind::Pull)
+            };
+            let pulls: HashSet<VarId> = self
+                .cx
+                .pull_slot
+                .iter()
+                .filter(|(f, _)| pull(f))
+                .map(|(_, v)| *v)
+                .collect();
             slots.sort_by_key(|v| match pulls.contains(v) {
                 true => (0, v.0),
                 false => (1, 0),

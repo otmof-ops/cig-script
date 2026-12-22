@@ -205,3 +205,13 @@ for i in 1..4 {
 }
 stick total = pack() => sum
 exhale total()
+# Code that never runs: a pull there waits for a name nothing declares.
+pull early() {
+  snuff "out"
+  stick k = 1
+  pull g(n) {
+    if n > k { snuff n }
+    snuff g(n + 1)
+  }
+}
+exhale early()

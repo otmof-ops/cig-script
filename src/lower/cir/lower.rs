@@ -400,13 +400,22 @@ impl Lowerer<'_> {
                 e.wait = Wait::Later;
             }
         }
-        self.make_pulls(&hoisted, &made, None, out);
+        self.make_pulls(&hoisted, &made, |after| after.is_none(), out);
+        let head = out.instrs.len();
         for (at, s) in stmts.iter().enumerate() {
             self.stmt(s, out)?;
             if out.instrs.last().is_some_and(|i| i.kind.is_terminator()) {
+                // What stands after this never runs and is not lowered,
+                // the declarations some pulls wait for among it. Nothing
+                // that runs names such a pull, but its body and the
+                // bodies that name it are lowered, and a function has to
+                // be made somewhere: at the head.
+                let rest = out.instrs.split_off(head);
+                self.make_pulls(&hoisted, &made, |after| after >= Some(at), out);
+                out.instrs.extend(rest);
                 break;
             }
-            self.make_pulls(&hoisted, &made, Some(at), out);
+            self.make_pulls(&hoisted, &made, |after| after == Some(at), out);
         }
         self.cur().scopes.pop();
         Ok(())
@@ -587,16 +596,16 @@ impl Lowerer<'_> {
         Ok(made)
     }
 
-    /// Make the pulls whose closures go after statement `at` (`None`: at
-    /// the block's head), in the order [`Lowerer::early_use`] gave.
+    /// Make the pulls whose place ([`Made::after`]) is one `here` takes,
+    /// in the order [`Lowerer::early_use`] gave.
     fn make_pulls(
         &mut self,
         pulls: &[(&ast::FnDecl, FuncId, VarId)],
         made: &[Made],
-        at: Option<usize>,
+        here: impl Fn(Option<usize>) -> bool,
         out: &mut Block,
     ) {
-        for m in made.iter().filter(|m| m.after == at) {
+        for m in made.iter().filter(|m| here(m.after)) {
             if let Some((f, fid, var)) = pulls.get(m.pull) {
                 let c = self.value(out, f.span, Kind::Closure(*fid), Ty::Func);
                 self.emit(out, f.span, Kind::Decl(*var, c), None);

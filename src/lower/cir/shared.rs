@@ -29,22 +29,13 @@
 //! rule may say shared where no run would show it, and never the reverse.
 
 use super::ir::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::hash_map::{Entry, HashMap};
 
-/// A write to a slot: where it stands in the walk, and the loops around it,
+/// Where a write or a capture stands in the walk, and the loops around it,
 /// outermost first.
-struct Write {
-    var: VarId,
+struct At {
     pos: usize,
     loops: Vec<usize>,
-}
-
-/// The closures that capture one slot.
-struct Taken {
-    /// Where the first of them stands in the walk.
-    first: usize,
-    /// Every loop around one of them.
-    loops: HashSet<usize>,
 }
 
 /// One function's writes to its own slots and captures of them.
@@ -54,8 +45,12 @@ struct Walk<'m> {
     pos: usize,
     next_loop: usize,
     loops: Vec<usize>,
-    writes: Vec<Write>,
-    taken: HashMap<VarId, Taken>,
+    writes: Vec<(VarId, At)>,
+    /// By slot: where the first closure that captures it is made. The
+    /// first says it all: a write before it that shares a loop with a
+    /// later one shares that loop with the first, which stands between
+    /// them.
+    taken: HashMap<VarId, At>,
     /// By slot: how many loops are around its declaration. The loops
     /// around anything in its scope begin with those.
     around: HashMap<VarId, usize>,
@@ -84,20 +79,20 @@ impl<'m> Walk<'m> {
     }
 
     fn write(&mut self, var: VarId) {
-        self.writes.push(Write {
-            var,
+        let at = At {
             pos: self.pos,
             loops: self.loops.clone(),
-        });
+        };
+        self.writes.push((var, at));
     }
 
     fn capture(&mut self, var: VarId) {
-        let first = self.pos;
-        let taken = self.taken.entry(var).or_insert_with(|| Taken {
-            first,
-            loops: HashSet::new(),
-        });
-        taken.loops.extend(&self.loops);
+        if let Entry::Vacant(first) = self.taken.entry(var) {
+            first.insert(At {
+                pos: self.pos,
+                loops: self.loops.clone(),
+            });
+        }
     }
 
     /// `var` is declared here: the loops around it now give each of their
@@ -155,16 +150,16 @@ impl<'m> Walk<'m> {
         }
     }
 
-    /// Whether `write` can run after one of the closures that captured its
-    /// slot: it stands after the first of them, or a loop inside the slot's
-    /// scope holds it and one of them.
-    fn follows(&self, write: &Write) -> bool {
-        let Some(taken) = self.taken.get(&write.var) else {
+    /// Whether a write of `var` that stands `at` can run after a closure
+    /// captured it: it stands after the first that does, or a loop inside
+    /// the slot's scope holds both.
+    fn follows(&self, var: VarId, at: &At) -> bool {
+        let Some(taken) = self.taken.get(&var) else {
             return false;
         };
-        let around = self.around.get(&write.var).copied().unwrap_or(0);
-        write.pos > taken.first
-            || write
+        let around = self.around.get(&var).copied().unwrap_or(0);
+        at.pos > taken.pos
+            || at
                 .loops
                 .iter()
                 .skip(around)
@@ -188,8 +183,8 @@ pub fn shared(m: &Module) -> Vec<bool> {
         w.block(&f.body);
         w.writes
             .iter()
-            .filter(|write| w.follows(write))
-            .for_each(|write| mark(write.var));
+            .filter(|(var, at)| w.follows(*var, at))
+            .for_each(|(var, _)| mark(*var));
         others(m, f.id, &f.body, &mut mark);
     }
     out

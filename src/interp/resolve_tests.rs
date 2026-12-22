@@ -56,14 +56,14 @@ const SCRIPTS: [(&str, &str, &str); 4] = [
         include_str!("../../tests/walker/resolve-cells.out"),
     ),
     (
-        "resolve-captures",
-        include_str!("../../tests/walker/resolve-captures.cig"),
-        include_str!("../../tests/walker/resolve-captures.out"),
-    ),
-    (
         "resolve-shadow",
         include_str!("../../tests/walker/resolve-shadow.cig"),
         include_str!("../../tests/walker/resolve-shadow.out"),
+    ),
+    (
+        "resolve-captures",
+        include_str!("../../tests/walker/resolve-captures.cig"),
+        include_str!("../../tests/walker/resolve-captures.out"),
     ),
 ];
 
