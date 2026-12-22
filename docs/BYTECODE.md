@@ -863,7 +863,8 @@ open. A lowering writes to them.
   instruction that names one of them, as an operand or in its window,
   and the general path runs it through the cell. So a function with a
   cell pays for it where the cell is used, and its other instructions
-  are the ones of any function. The loop runs the moves, constants,
+  are the ones of any function, beside native code as without it. The
+  loop runs the moves, constants,
   arithmetic and compares on numbers, jumps, `steps`, `forloop`,
   `getup`/`cellget`, reads of a list item, a map key or a field, stores
   into a list item or a field, and, in a second tier, `iternext`

@@ -6,7 +6,7 @@ project follows semantic versioning.
 ## Unreleased
 
 - **A closure copies what nobody writes after it, and a function with a
-  cell runs in the fast loop** (#335, its first part). The register of a
+  cell runs in the fast loop** (#335). The register of a
   captured variable carried a cell, and one such register sent every
   instruction of its function down the VM's general path, at about four
   to ten times the fast loop's price. Now:
@@ -26,6 +26,11 @@ project follows semantic versioning.
     the instructions that name a register with one, and the general path
     runs those. Which ones is read once, at load, from the verifier's
     own list of the registers an instruction may touch.
+  - **So does a function that has native code besides.** Between two
+    resume points of its body, in the body's `run`, and for the one
+    instruction it asks `quick` for, the loop and the fast path run
+    whatever names no register with a cell, where all of it went down
+    the general path.
   - **A field read or written on the general path keeps the map's shape
     at its site**, as the fast loop does, so native code in such a
     function finds it there at the next turn instead of asking the
@@ -42,7 +47,8 @@ project follows semantic versioning.
   is made of the blocks it was (#302): the copy it takes lies in a cell
   of its own. Tests: random code over registers of which any may carry a
   cell runs the same four ways (the fast loop with its stops, the
-  general path alone, the same code with no cell, a native body), every
+  general path alone, the same code with no cell, a native body that
+  takes turns with the loop at a few points and one at every point), every
   operand and every window of every instruction the loop runs having
   named a cell; random modules with cells run the same with the loop and
   without it; the register list against the verifier's rules on reads;
