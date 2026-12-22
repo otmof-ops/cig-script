@@ -258,6 +258,71 @@ than 3% of their run.
   -0.85 M counted. cigo's 200-command hook: +16.6 M predicted, -18.8 M
   counted. Neither saves 3%, so a check over measured savings misses both.
 
+### What a question costs
+
+Added on 2026-12-23, when a run came to ask the compiler by itself
+([decision 0009](../decisions/0009-a-script-is-warmed-by-its-own-runs.md)). A question is `cig cherry
+__warm`, started by a run whose profile has settled, and everything it
+starts: the script read, checked and lowered, its kept module and profile
+read, `cig-cherry` asked for entries and for bodies, and the answer checked,
+signed and kept. Counted on cig and `cig-cherry` built as released, user and
+kernel instructions in millions, on a home that has asked this compiler
+before ([the rows and the kit](data/question/)). Each script has the same hot
+loop, and after it functions of nine lines or comments.
+
+| the script | bytes | a question | of it, by the two constants | came to |
+|---|---:|---:|---:|---|
+| functions | 91 | 12.2 | 15.4 | an entry |
+| functions | 2,133 | 23.6 | 23.3 | an entry |
+| functions | 4,057 | 33.4 | 30.8 | an entry |
+| functions | 8,053 | 50.4 | 46.4 | an entry |
+| functions | 16,069 | 85.7 | 77.7 | an entry |
+| functions | 32,075 | 150.6 | 140.1 | an entry |
+| functions | 64,087 | 265.7 | 264.9 | nothing pays |
+| functions | 128,111 | 514.9 | 514.6 | nothing pays |
+| functions | 256,097 | 999.0 | 1013.8 | nothing pays |
+| comments | 64,011 | 15.7 |  | an entry |
+| comments | 256,043 | 24.2 |  | an entry |
+
+- **15 million, and 3,900 for each byte of code.** The line is within a
+  tenth of every row but the smallest, where it is 3 million over. A byte of
+  comment costs about 50: it is read and hashed and never lowered.
+- **The first question on a machine costs 115 million more:** the compiler's
+  19 MB are hashed. So does the first after each update of it.
+- **The run that asks** executes 0.1 to 0.2 million instructions more than
+  the same run with `warm` off, most of them the kernel's, for the process.
+  A later run of a script that is judged executes 0.04 to 0.07 million more.
+
+What a question can win is bounded by what machine code saves of a step. Over
+the programs of `bench/compute` where it saves more than 1% (each warmed from
+the profile of its own runs, against its bytecode on the same cig):
+
+| program | samples a run | saved of a step | saved of a run, millions |
+|---|---:|---:|---:|
+| `fib` | 29.6 | 297 | 144.4 |
+| `nbody` | 206.3 | 214 | 723.4 |
+| `mandel` | 244.9 | 132 | 530.2 |
+| `lists` | 7.3 | 109 | 13.1 |
+| `deltablue` | 3.6 | 101 | 5.9 |
+| `loop` | 48.8 | 87 | 69.5 |
+| `sieve` | 186.3 | 82 | 249.5 |
+| `fannkuch` | 302.4 | 80 | 396.8 |
+| `regex-ish` | 9.8 | 66 | 10.6 |
+| `strings` | 7.3 | 66 | 8.0 |
+| `csv` | 4.9 | 34 | 2.7 |
+| `words` | 12.3 | 34 | 6.8 |
+| `richards` | 11.0 | 20 | 3.5 |
+
+- **300 instructions a step is the most** (`fib`, whose steps are calls). So
+  sixteen runs of one sample, 16,381 steps, save 79 million at the most, and
+  a question about a script of `b` bytes can pay only where a function takes
+  `(15,000,000 + 3,900 b) / 79,000,000` samples a run. `cig` asks where the
+  power of two at or above that is reached (`ask_bucket` in
+  `src/burn/profiles.rs`): the four samples that make a function warm for any
+  script of up to 75 kB, 64 for one of a megabyte.
+- **The floor only spares questions that cannot pay.** Whether one does is
+  the compiler's answer, from the profile's own volumes.
+
 ## Where the study and the counts differ (the count stands)
 
 | the study expects | counted |

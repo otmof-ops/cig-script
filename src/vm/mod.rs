@@ -1644,26 +1644,13 @@ impl Host for $Host<'_, '_, '_> {
         let Ok(mut entries) = map.try_borrow_mut() else {
             return false;
         };
-        let shape = entries.shape();
-        if shape == shape::NONE {
-            return false;
-        }
-        // The values lie in one block, each entry after the last: the
-        // first one's address and the distance to the second place
-        // every one of them.
-        let mut values = entries.values_mut();
-        let Some(first) = values.next() else {
+        // The values lie in one block, each an entry after the last: the
+        // first one's address and an entry's size place every one of them.
+        let Some((shape, first)) = entries.record_mut() else {
             return false;
         };
-        let first = first as *mut Value as u64;
-        let step = values.next().map_or(0, |second| {
-            (second as *mut Value as u64).wrapping_sub(first)
-        });
-        let Ok(step) = u32::try_from(step) else {
-            return false;
-        };
-        ctx.left = first;
-        ctx.right = u64::from(shape) | u64::from(step) << 32;
+        ctx.left = first as *mut Value as u64;
+        ctx.right = u64::from(shape) | (shape::STEP as u64) << 32;
         true
     }
 

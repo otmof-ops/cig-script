@@ -37,7 +37,7 @@ the release does not publish without one (`tests/release_corpus.rs`,
   script ran as native code only after somebody typed `cig cherry warm`.
   Now the run that finds the profile it keeps settled, with a function
   hot enough in one run to pay for the question (four samples in a script
-  of up to 80 kB, more in a longer one), starts a process as its last act
+  of up to 75 kB, more in a longer one), starts a process as its last act
   and does not wait (`ps` shows `cig cherry __warm --background --
   <script>`): a hidden command that takes the lowest priority there is,
   asks `cig-cherry` what pays by what the runs measured (`--auto`, with
@@ -111,8 +111,6 @@ the release does not publish without one (`tests/release_corpus.rs`,
   first (`close_range`, or the system's list of open ones where the
   kernel has none). A `cig __lower` that somebody types, or that a run
   waits for, keeps what it is handed.
-
-@@FIRST@@
 
 - **A script of up to 4 KiB runs on the VM from its first run** (#339).
   Under `auto`, the default, it took three: the tree-walker twice, with a

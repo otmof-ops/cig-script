@@ -44,7 +44,7 @@ Then `cig cherry __warm <script>` is started as `cig __lower` is: detached, with
 
 A count of runs is not among them, because it would need a write at every run. That a second sampled run agreed is the evidence that more runs come and that they look alike.
 
-**How hot is hot enough goes by the script's length.** A question costs 13 million instructions and 3,600 more for each byte of the script, whatever comes of it, and of one step machine code saves 300 at the most ([research/cost-model.md](../research/cost-model.md), "What a question costs"). So where sixteen runs of all that a function's samples could save do not reach what the question costs, the answer is no whatever the compiler finds, and nobody asks. For a script of up to 80 kB that floor is the four samples that make a function warm; for one of a megabyte it is 64. As first built the floor was 16 samples for every script, set when each question hashed the compiler anew and cost 118 million before it compiled anything. @@LEFTOUT@@
+**How hot is hot enough goes by the script's length.** A question costs 15 million instructions and 3,900 more for each byte of the script, whatever comes of it, and of one step machine code saves 300 at the most ([research/cost-model.md](../research/cost-model.md), "What a question costs"). So where sixteen runs of all that a function's samples could save do not reach what the question costs, the answer is no whatever the compiler finds, and nobody asks. For a script of up to 75 kB that floor is the four samples that make a function warm; for one of a megabyte it is 64. As first built the floor was 16 samples for every script, set when each question hashed the compiler anew and cost 118 million before it compiled anything. @@LEFTOUT@@
 
 ### 3. A profile is judged once for a compiler, and tried three times at most
 
@@ -109,8 +109,8 @@ Then an answer that has code takes the place of the entry that is there, whoever
 ## What it costs
 
 - **A run that does not ask:** nothing.
-- **The run that asks:** one comparison of two profiles it holds, at most four `stat`s, a few hashes and one process: under 60,000 instructions of its own and @@ASKING@@ with the kernel's for starting a process, once for a profile and a compiler.
-- **A later run of a script that is judged:** about 13,000 instructions, to see that it is.
+- **The run that asks:** one comparison of two profiles it holds, at most four `stat`s, a few hashes and one process: under 60,000 instructions of its own, and 0.1 to 0.2 million with the kernel's for starting a process, once for a profile and a compiler.
+- **A later run of a script that is judged:** about 13,000 instructions of its own, and 0.04 to 0.07 million with the kernel's, to see that it is.
 - **The process:** the question's cost above, at the lowest priority, and what the compiler takes for the code it keeps. The first question on a machine also hashes the compiler, 115 million instructions for its 19 MB, and once more after each update of it.
 
 ## Weighed and not taken

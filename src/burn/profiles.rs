@@ -481,10 +481,10 @@ pub(crate) fn outcome(kept: Option<&Profile>, found: &Profile, ask: u8) -> Outco
 /// answer. Counted with its kernel's part, and for a compiler this home
 /// has asked before (docs/research/cost-model.md, "What a question
 /// costs").
-const QUESTION: u64 = 13_000_000;
+const QUESTION: u64 = 15_000_000;
 
 /// The same, for each byte of the script.
-const QUESTION_A_BYTE: u64 = 3_600;
+const QUESTION_A_BYTE: u64 = 3_900;
 
 /// The most machine code saves of one step, in machine instructions: what
 /// it saves of a step of `fib`, whose steps are calls, the greatest of the
@@ -503,7 +503,7 @@ const RUNS: u64 = 16;
 /// save more than [`SAVED_A_STEP`] of each. The floor is where [`RUNS`]
 /// runs of that pay for the question: below it the answer is no whatever
 /// the compiler finds, and the question alone would cost more than the
-/// script can win. For a script of up to 80 kB that is any function warm
+/// script can win. For a script of up to 75 kB that is any function warm
 /// enough to be in the profile; a script of a megabyte needs 64 samples.
 pub(crate) fn ask_bucket(bytes: usize) -> u8 {
     let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
@@ -1810,8 +1810,8 @@ pub(crate) mod tests {
     fn a_longer_script_asks_only_about_a_hotter_function() {
         assert_eq!(1 << ask_bucket(0), feedback::WARM, "as warm as a kept one");
         assert_eq!(ask_bucket(4 << 10), 2);
-        assert_eq!(ask_bucket(80_000), 2);
-        assert_eq!(ask_bucket(90_000), 3);
+        assert_eq!(ask_bucket(75_000), 2);
+        assert_eq!(ask_bucket(80_000), 3);
         assert_eq!(ask_bucket(1_000_000), 6);
         // Past any script: no overflow, and no function so hot.
         assert!(ask_bucket(usize::MAX) > 30);

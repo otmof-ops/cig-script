@@ -1268,10 +1268,10 @@ fn the_hosts_fields_gives_a_view_of_a_map_that_has_a_shape() {
     assert_eq!(again.expect("a view").1 as u32, shape);
     let (_, other) = view_at(&record(&["y", "x"]), 7, 0);
     assert_ne!(other.expect("a view").1 as u32, shape);
-    // One value: nothing lies after it.
+    // One value: nothing lies after it, and the step is a row's as ever.
     let (out, one) = view_at(&record(&["x"]), 4, 0);
     assert_eq!(out, "1");
-    assert_eq!(one.expect("a view").1 >> 32, 0);
+    assert_eq!((one.expect("a view").1 >> 32) as usize, step);
     // No view of what is no map, of a map with no value yet, and of a
     // map that has no shape (its key was not one the script wrote).
     assert_eq!(view_at(&m, 7, 2).1, None, "an int");
@@ -1346,7 +1346,7 @@ fn the_hosts_view_places_every_value_of_a_record() {
         (made, view)
     };
     use crate::shape::{MAX_KEYS, NONE};
-    for n in [2, 3, 8, 9, 16, 17, 24, 25, MAX_KEYS] {
+    for n in [1, 2, 3, 8, 9, 16, 17, 24, 25, MAX_KEYS] {
         let (made, view) = view_of(n);
         let (first, right, _) = view.unwrap_or_else(|| panic!("no view of {n} fields"));
         let step = right >> 32;
