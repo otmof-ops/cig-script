@@ -1436,7 +1436,7 @@ exhale twice(4), -k, 1 + 2 == 3
             return;
         }
         let at = r(len);
-        match r(5) {
+        match r(6) {
             0 => {
                 b.instrs.remove(at);
             }
@@ -1449,6 +1449,20 @@ exhale twice(4), -k, 1 + 2 == 3
                 nth(body, &mut to).expect("a block").instrs.push(moved);
             }
             4 => b.instrs.clear(),
+            // An `if` that is a `try` now: its blocks hold what they held,
+            // and run for another reason.
+            5 => {
+                if let Kind::If {
+                    then, otherwise, ..
+                } = &mut b.instrs[at].kind
+                {
+                    b.instrs[at].kind = Kind::Try {
+                        body: std::mem::take(then),
+                        catch: otherwise.take().map(|block| (None, block)),
+                        finally: None,
+                    };
+                }
+            }
             _ => {}
         }
     }
@@ -1484,6 +1498,35 @@ exhale twice(4), -k, 1 + 2 == 3
         assert!(same > 1_500 && reported > 300, "{same} {reported}");
     }
 
+    /// Whoever calls a function that effects, outside its own burns, requires
+    /// a burn too: whichever of the two the script declares first, down a
+    /// chain and round a ring. The lowering takes its flags from here, so no
+    /// rule compares them with another answer.
+    #[test]
+    fn who_requires_a_burn_does_not_turn_on_the_order_of_the_script() {
+        let source = "\
+pull first() { second() }
+pull second() { third() }
+pull third() { fs.rm(\"x\") }
+pull after() { first() }
+pull ring(n) { if n > 0 { gnir(n - 1) } else { third() } }
+pull gnir(n) { ring(n) }
+pull inside() { burn { third() } }
+pull makes() { stick f = pack() => third(); snuff 1 }
+pull plain() { snuff 1 }
+burn { first(); second(); after(); ring(2); inside(); makes(); plain() }
+";
+        let m = lower_source(source, "t.cig").expect("it lowers");
+        let flags = requires_burn(&m);
+        let named = |f: &Func| f.kind == FuncKind::Pull && flags[f.id.0 as usize];
+        let require: Vec<String> = m.funcs.iter().filter(|f| named(f)).map(fname).collect();
+        assert_eq!(
+            require,
+            ["first", "second", "third", "after", "ring", "gnir"]
+        );
+        assert!(!flags[0], "the top level calls them inside its burn");
+    }
+
     /// A plain instruction is one no rule but V1 and V2 speaks of: the rest
     /// of the walk has nothing to say of any, at the worst place for it.
     #[test]
@@ -1497,6 +1540,11 @@ exhale twice(4), -k, 1 + 2 == 3
                     return;
                 }
                 plain += 1;
+                assert!(i.kind.is_flat() && !i.kind.is_terminator());
+                named(&i.kind, &mut |v| {
+                    panic!("${} is named by {:?}", v.0, tag(&i.kind))
+                });
+                operand_spans(&i.kind, &mut |of, _| panic!("{of} of {:?}", tag(&i.kind)));
                 for (last, yields) in [(false, false), (false, true), (true, true)] {
                     let mut w = Walk {
                         m: &m,

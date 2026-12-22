@@ -1556,7 +1556,7 @@ fn a_pure_read_moved_out_of_its_declarations_block_is_caught_v1() {
             let mut arms = body.instrs[at].kind.blocks_mut();
             let is_read = |i: &ir::Instr| matches!(i.kind, Kind::Load(_));
             let place = |b: &&mut ir::Block| b.instrs.iter().position(is_read);
-            let from = arms.iter().position(|b| place(&b).is_some());
+            let from = arms.iter().position(|b| place(b).is_some());
             let from = &mut arms[from.expect("a block with a read")].instrs;
             let read = from.iter().position(is_read).expect("the read");
             let read = from.remove(read);
