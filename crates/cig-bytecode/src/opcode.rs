@@ -99,6 +99,9 @@ pub enum Op {
     APPENDLIST = 0x46,
     INSERTMAP = 0x47,
     INTERP = 0x48,
+    INTERP_L = 0x49,
+    LISTOF = 0x4A,
+    MAPOF = 0x4B,
 
     // --- calls (0x50-0x5F) ---
     CALL = 0x50,
@@ -107,6 +110,8 @@ pub enum Op {
     RET = 0x53,
     TAILCALL = 0x54,
     CALLF = 0x55,
+    CALLB_L = 0x56,
+    CALLM_L = 0x57,
 
     // --- closures (0x60-0x6F) ---
     CLOSURE = 0x60,
@@ -195,12 +200,17 @@ impl Op {
             0x46 => APPENDLIST,
             0x47 => INSERTMAP,
             0x48 => INTERP,
+            0x49 => INTERP_L,
+            0x4A => LISTOF,
+            0x4B => MAPOF,
             0x50 => CALL,
             0x51 => CALLB,
             0x52 => CALLM,
             0x53 => RET,
             0x54 => TAILCALL,
             0x55 => CALLF,
+            0x56 => CALLB_L,
+            0x57 => CALLM_L,
             0x60 => CLOSURE,
             0x61 => GETUP,
             0x62 => SETUP,
@@ -282,12 +292,17 @@ impl Op {
             APPENDLIST => "appendlist",
             INSERTMAP => "insertmap",
             INTERP => "interp",
+            INTERP_L => "interp.l",
+            LISTOF => "listof",
+            MAPOF => "mapof",
             CALL => "call",
             CALLB => "callb",
             CALLM => "callm",
             RET => "ret",
             TAILCALL => "tailcall",
             CALLF => "callf",
+            CALLB_L => "callb.l",
+            CALLM_L => "callm.l",
             CLOSURE => "closure",
             GETUP => "getup",
             SETUP => "setup",
@@ -313,6 +328,16 @@ impl Op {
     /// The opcode's operand metadata.
     pub fn info(self) -> OpInfo {
         info_for(self)
+    }
+
+    /// True for the five list forms (`callm.l`, `callb.l`, `interp.l`,
+    /// `listof`, `mapof`): an instruction that reads its operands from
+    /// an entry of its function's `lists` and writes `R(A)` alone.
+    pub fn is_list_form(self) -> bool {
+        matches!(
+            self,
+            Op::CALLB_L | Op::CALLM_L | Op::INTERP_L | Op::LISTOF | Op::MAPOF
+        )
     }
 
     /// True for instructions that end a function on their fall-through
@@ -365,6 +390,10 @@ pub enum OperandKind {
     /// module-wide index of the function a `CALLF` calls. The verifier
     /// checks the index, and the function behind it against the call.
     Callee,
+    /// An index into this function's own `lists`: the operands a list
+    /// form reads, each a register or a constant. The verifier checks
+    /// the index, and every operand of every list.
+    List,
     /// An upvalue index (into this function's descriptor list).
     Upvalue,
     /// A handler-table index (into this function's handler slice).
@@ -467,6 +496,7 @@ fn info_for(op: Op) -> OpInfo {
         APPENDLIST => abc(Reg, Reg, None),
         INSERTMAP => abc(Reg, Reg, Reg),
         INTERP => abc(Reg, RegRange, RegRangeCount),
+        INTERP_L | LISTOF | MAPOF => abc(Reg, List, None),
 
         CALL => abc(RegRange, Arity, Arity),
         CALLB => abc(RegRange, Builtin, Arity),
@@ -474,6 +504,8 @@ fn info_for(op: Op) -> OpInfo {
         RET => abc(Reg, None, None),
         TAILCALL => abc(RegRange, Arity, None),
         CALLF => abc(RegRange, Arity, Callee),
+        CALLB_L => abc(Reg, Builtin, List),
+        CALLM_L => abc(Reg, StrConst, List),
 
         CLOSURE => abx(Reg, Func),
         GETUP => abc(Reg, Upvalue, None),

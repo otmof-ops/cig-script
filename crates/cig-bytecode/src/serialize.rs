@@ -20,10 +20,10 @@ pub const HEAD_LEN: usize = 32;
 /// Where the directory starts: after the header and the head.
 pub const DIRECTORY_AT: usize = HEADER_LEN + HEAD_LEN;
 /// The length of one directory entry.
-pub const ENTRY_LEN: usize = 84;
+pub const ENTRY_LEN: usize = 92;
 /// The width of each per-function table's entry, in body order:
 /// instructions, constant values, handlers, region rows, children,
-/// callees, regions, upvalues, constant tags.
+/// callees, list ends, list operands, regions, upvalues, constant tags.
 pub const INSTR_LEN: usize = 4;
 /// A constant's value slot (its tag is in the tag table).
 pub const CONST_LEN: usize = 8;
@@ -35,6 +35,11 @@ pub const REGION_ROW_LEN: usize = 12;
 pub const CHILD_LEN: usize = 4;
 /// A callee: its directory index.
 pub const CALLEE_LEN: usize = 4;
+/// A list's end: how many entries of the list operands lie before the
+/// end of this list. A list starts where the one before it ends.
+pub const LIST_END_LEN: usize = 4;
+/// One operand of a list: its index, and the top bit for a constant.
+pub const LIST_OPERAND_LEN: usize = 4;
 /// A burn region: class, label kind, two zero bytes, label.
 pub const REGION_LEN: usize = 8;
 /// An upvalue: kind, a zero byte, index.
@@ -129,6 +134,8 @@ pub(crate) fn body_len(
     upvalues: u64,
     children: u64,
     callees: u64,
+    lists: u64,
+    list_operands: u64,
 ) -> u64 {
     let n = instrs * INSTR_LEN as u64
         + constants * (CONST_LEN as u64 + 1)
@@ -136,9 +143,16 @@ pub(crate) fn body_len(
         + region_rows * REGION_ROW_LEN as u64
         + children * CHILD_LEN as u64
         + callees * CALLEE_LEN as u64
+        + lists * LIST_END_LEN as u64
+        + list_operands * LIST_OPERAND_LEN as u64
         + regions * REGION_LEN as u64
         + upvalues * UPVALUE_LEN as u64;
     n.div_ceil(4) * 4
+}
+
+/// How many operands a function's lists hold together.
+fn list_operands(f: &Function) -> usize {
+    f.lists.iter().map(Vec::len).sum()
 }
 
 fn put_u32(p: &mut Vec<u8>, v: u32) {
@@ -225,6 +239,14 @@ fn write_body<'a>(p: &mut Vec<u8>, f: &'a Function, children: &[u32], pool: &mut
     for c in &f.callees {
         put_u32(p, *c);
     }
+    let mut end = 0usize;
+    for l in &f.lists {
+        end += l.len();
+        put_u32(p, u32_of(end));
+    }
+    for o in f.lists.iter().flatten() {
+        put_u32(p, o.to_wire());
+    }
     for r in &f.regions {
         p.extend_from_slice(&[r.class, r.label.tag(), 0, 0]);
         put_u32(p, r.label.index());
@@ -289,6 +311,8 @@ fn write_payload(out: &mut Vec<u8>, m: &Module) {
             f.span_base.line,
             f.span_base.col,
             u32_of(f.callees.len()),
+            u32_of(f.lists.len()),
+            u32_of(list_operands(f)),
         ];
         for (k, v) in fields.iter().enumerate() {
             set_u32(d, k * 4, *v);
@@ -305,6 +329,8 @@ fn write_payload(out: &mut Vec<u8>, m: &Module) {
                 f.upvalues.len() as u64,
                 fl.children.len() as u64,
                 f.callees.len() as u64,
+                f.lists.len() as u64,
+                list_operands(f) as u64,
             )
         );
         set_u32(&mut out[e..], 24, u32_of(body_len));

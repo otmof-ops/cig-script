@@ -177,7 +177,23 @@ the loop cannot tell. A call's callee and arguments sit in consecutive
 registers, its window; a callee, a receiver or an argument only the
 call reads, made in the call's block, is made in its place there, the
 window taken before it is evaluated and kept until the call, so
-nothing else writes it in between; the rest are moved in. A value
+nothing else writes it in between; the rest are moved in. A builtin
+called with one argument, a method called with none, an interpolation,
+a list literal and a map literal of keys the script wrote take no
+window: each is one instruction (`callb.l`, `callm.l`, `interp.l`,
+`listof`, `mapof`) that names an entry of its function's table of
+operand lists, every operand where it lies: the register its value has,
+or its constant of the pool, which is then never loaded. Its answer is
+made in the register of the slot it is stored into, by the rule above
+for a value made in its slot: the instruction reads every operand
+before it writes, so `s = s.trim()` reads `s` and then writes it, and
+one that fails leaves the slot as it was. An operand that has to be
+read before a later one runs (a slot a later argument's call may write)
+is a slot with a cell, whose read is a `mov` where the read stands: the
+list names that copy. A call of two or more operands keeps its window
+(a builtin takes its arguments side by side, and a window has them so),
+and so does what a list does not hold: more than 64 operands, a map
+with a computed key or one key twice. A value
 block (`and`, `or`, `??`, `?.`) makes its subject and the value its
 right side yields in its own result register when nothing else reads
 them.

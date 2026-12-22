@@ -41,14 +41,14 @@ pub use instr::{
     Instr,
 };
 pub use module::{
-    BurnRegion, Constant, FuncKind, Function, HandlerEntry, LineEntry, Module, RegionLabel,
-    RegionRow, SpanBase, UpvalDesc, UpvalKind, FORMAT_VERSION, MAGIC, MAX_FUNCTION_DEPTH,
-    MAX_REG_COUNT, RESERVED_U32,
+    BurnRegion, Constant, FuncKind, Function, HandlerEntry, LineEntry, Module, Operand,
+    RegionLabel, RegionRow, SpanBase, UpvalDesc, UpvalKind, FORMAT_VERSION, LIST_MOST, MAGIC,
+    MAX_FUNCTION_DEPTH, MAX_REG_COUNT, RESERVED_U32,
 };
 pub use opcode::{Op, OpInfo, OperandKind};
 pub use parse::{module_hash, parse_module, FunctionHead, Reader};
 pub use serialize::serialize_module;
 pub use verify::{
-    names_register, verify_function, verify_module, verify_upvalues, CalleeHead, ParentCounts,
-    Place, Verified, VerifiedFunction,
+    names_register, registers_read, registers_written, verify_function, verify_module,
+    verify_upvalues, CalleeHead, ParentCounts, Place, Verified, VerifiedFunction,
 };

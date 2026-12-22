@@ -12,9 +12,10 @@
 //! Each function is **self-contained**: its own constant pool, its own
 //! list of child functions (a `CLOSURE A, Bx` names a child by its
 //! index in the parent), its own table of the functions it calls by
-//! index (a `CALLF A, B, K` names `callees[K]`), its own burn-region
-//! table, its own line table relative to its [`SpanBase`]. No operand
-//! index crosses a function. A function's code does not change when a
+//! index (a `CALLF A, B, K` names `callees[K]`), its own table of
+//! operand lists (a `CALLM.L A, K, L` names `lists[L]`), its own
+//! burn-region table, its own line table relative to its [`SpanBase`]. No
+//! operand index crosses a function. A function's code does not change when a
 //! sibling is edited; an entry of its `callees` does when the function
 //! it names moves in the module's pre-order, since that entry is the
 //! one place a function holds another's module-wide index.
@@ -66,6 +67,53 @@ impl Constant {
         matches!(self, Constant::Str(_))
     }
 }
+
+/// One operand of a list ([`Function::lists`]): where a value already
+/// lies when the instruction that names the list runs. A register of the
+/// frame, or a constant of the function's own pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Operand {
+    /// The value of this register of the frame.
+    Reg(u16),
+    /// The constant at this index of the function's pool.
+    Const(u16),
+}
+
+impl Operand {
+    /// The bit a constant's word has set on the wire.
+    const CONST: u32 = 1 << 31;
+
+    /// The operand's word on the wire: its index, and the top bit for a
+    /// constant.
+    pub fn to_wire(self) -> u32 {
+        match self {
+            Operand::Reg(r) => u32::from(r),
+            Operand::Const(k) => u32::from(k) | Operand::CONST,
+        }
+    }
+
+    /// The reverse of [`Operand::to_wire`]. `None` for a word with any
+    /// of bits 16 to 30 set: each operand has one encoding.
+    pub fn from_wire(word: u32) -> Option<Operand> {
+        let index = u16::try_from(word & !Operand::CONST).ok()?;
+        Some(match word & Operand::CONST {
+            0 => Operand::Reg(index),
+            _ => Operand::Const(index),
+        })
+    }
+
+    /// The register the operand names, if it names one.
+    pub fn reg(self) -> Option<u32> {
+        match self {
+            Operand::Reg(r) => Some(u32::from(r)),
+            Operand::Const(_) => None,
+        }
+    }
+}
+
+/// The most operands a list holds. A call, an interpolation or a literal
+/// of more is written with a window of registers.
+pub const LIST_MOST: usize = 64;
 
 /// A function's source-position anchor. Line rows store deltas from
 /// this point, so the function's bytes do not change when its source
@@ -294,6 +342,13 @@ pub struct Function {
     /// module that takes the call's `B` arguments and has no upvalues,
     /// so the call needs no function value.
     pub callees: Vec<u32>,
+    /// The function's operand lists, beside its constants and callees.
+    /// A list is a row of operands, each a register of the frame or a
+    /// constant of the pool: what a `CALLM.L`, `CALLB.L`, `INTERP.L`,
+    /// `LISTOF` or `MAPOF` reads, where each value already lies. The
+    /// instruction names a list by its index here. A list holds one to
+    /// [`LIST_MOST`] operands (verified).
+    pub lists: Vec<Vec<Operand>>,
     /// The function's own child functions. `CLOSURE A, Bx` names
     /// `children[Bx]`.
     pub children: Vec<Function>,
@@ -346,6 +401,7 @@ impl Function {
             upvalues: Vec::new(),
             constants: Vec::new(),
             callees: Vec::new(),
+            lists: Vec::new(),
             children: Vec::new(),
             regions: Vec::new(),
             handlers: Vec::new(),

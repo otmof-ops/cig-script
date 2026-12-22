@@ -183,6 +183,23 @@ loop is inside a function, and its turn is 208.
 | `fib`, a call with its body | 774.5 | from `fib(25)` to `fib(26)` and to `fib(27)` |
 | `fib` as a typed entry, body included | 49.0 | |
 
+A method called on its receiver alone and a builtin called with one
+argument no longer take a window (cig-script#243): `callm.l` and
+`callb.l` name a list of operands in the function's table, read the one
+operand where it lies and write the answer to the slot it is stored
+into. Counted against the build before them, in instructions a turn of a
+top-level loop over the empty one: `xs.len()` 316.8 to 254.8 (the two
+moves are gone from the fast loop, 137 to 33; the second tier is 181 for
+128, a function of the form's own behind `fast_call`), `len(xs)` 344.8
+to 228.7 (`call_builtin` and `check_arity`, 70 in the row above, are not
+called: the tier checks the count and calls the builtin itself), `str(n)`
+672.8 to 554.7, `int(a)` 430.8 to 311.8. A call of two or more operands
+keeps its window (`xs.get(1, 0)` above, `a.starts_with("a")` 417.9): a
+builtin takes its arguments side by side, a window has them so for one
+first-tier move each, about 40 instructions, and standing two operands
+side by side for a list form came to more (`xs.contains(3)`: 286 of the
+VM's own as a window, 318 as a list form).
+
 The two rows with a cell are `97ad202`'s. The fast loop has since been given
 the functions that have one ([closures.md](closures.md), step C). The row of
 the callback is of the same day: a built-in now makes all its calls on one

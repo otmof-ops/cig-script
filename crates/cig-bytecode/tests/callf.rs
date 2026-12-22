@@ -333,7 +333,7 @@ fn the_registers_it_names_are_its_result_and_its_arguments() {
         let d = table[0].expect("an instruction");
         for r in 0..16 {
             assert_eq!(
-                names_register(&d, |x| x == r),
+                names_register(&d, &[], |x| x == r),
                 (3..=5).contains(&r),
                 "R{r}, wide {wide}"
             );
@@ -375,7 +375,7 @@ fn the_disassembly_names_the_callee_and_its_index() {
     ];
     let text = disassemble_module(&m);
     assert!(
-        text.contains("main, 0 consts, 2 callees, 2 children"),
+        text.contains("main, 0 consts, 2 callees, 0 lists, 2 children"),
         "{text}"
     );
     assert!(

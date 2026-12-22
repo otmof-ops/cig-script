@@ -1573,7 +1573,7 @@ mod tests {
     /// A body with resume points at `pcs` of the function `code`, whose
     /// registers carry no cell.
     fn resolved(pcs: &[u32], code: &[Option<DecodedInstr>]) -> Option<BodyEntry> {
-        let words = Word::table(code, &[]);
+        let words = Word::table(code, &[], &[]);
         BodyEntry::resolve(
             0,
             pcs,
@@ -1590,7 +1590,7 @@ mod tests {
         func: usize,
         code: &[Option<DecodedInstr>],
     ) -> Option<&'n BodyEntry> {
-        let words = Word::table(code, &[]);
+        let words = Word::table(code, &[], &[]);
         native.body_of(
             func,
             Lines {
@@ -1808,7 +1808,7 @@ mod tests {
             Instr::abc(Op::NOP, 0, 0, 0),
         ];
         let (_, code) = cig_bytecode::decode_table(&instrs).expect("decodes");
-        let words = Word::table(&code, &[1]);
+        let words = Word::table(&code, &[1], &[]);
         let lines = Lines {
             words: &words,
             code: &code,
@@ -1848,7 +1848,7 @@ mod tests {
             Instr::abc(Op::RET, 0, 0, 0),
         ];
         let (_, code) = cig_bytecode::decode_table(&instrs).expect("decodes");
-        let words = Word::paired(&code, &[]);
+        let words = Word::paired(&code, &[], &[]);
         let lines = Lines {
             words: &words,
             code: &code,

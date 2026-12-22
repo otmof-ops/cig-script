@@ -7,10 +7,12 @@
 //! uses the shared decoder, so a `WIDE` prefix prints as one line with
 //! the full operands and the prefix pc hidden behind the `w` marker in
 //! the width column. A `callf` prints its entry of the function's
-//! `callees` with the function the entry names: `C0 (fn 2 fib)`.
+//! `callees` with the function the entry names: `C0 (fn 2 fib)`. A list
+//! form prints its entry of the function's `lists` with the operands the
+//! entry holds, each where it lies: `L0 [R3, K1 ("a")]`.
 
 use crate::instr::{walk, DecodedInstr};
-use crate::module::{Constant, Function, Module, RegionLabel};
+use crate::module::{Constant, Function, Module, Operand, RegionLabel};
 use crate::opcode::{Fmt, OperandKind};
 use core::fmt::Write as _;
 
@@ -107,12 +109,13 @@ fn disasm_function(
     };
     let _ = writeln!(
         out,
-        "{indent}fn {idx} {name} ({} args, {} regs, {}, {} consts, {} callees, {} children, {} upvals, {} handlers, {} lines, {} regions, {} region rows):",
+        "{indent}fn {idx} {name} ({} args, {} regs, {}, {} consts, {} callees, {} lists, {} children, {} upvals, {} handlers, {} lines, {} regions, {} region rows):",
         f.arity,
         f.reg_count,
         kind,
         f.constants.len(),
         f.callees.len(),
+        f.lists.len(),
         f.children.len(),
         f.upvalues.len(),
         f.handlers.len(),
@@ -238,6 +241,22 @@ fn format_operand(
                     Some(g) if g.name.is_empty() => format!("C{v} (fn {i} <anonymous>)"),
                     Some(g) => format!("C{v} (fn {i} {})", g.name),
                 },
+            }
+        }
+        OperandKind::List => {
+            let entry = usize::try_from(v).ok().and_then(|l| f.lists.get(l));
+            match entry {
+                None => format!("L{v} <out of range>"),
+                Some(operands) => {
+                    let shown: Vec<String> = operands
+                        .iter()
+                        .map(|o| match o {
+                            Operand::Reg(r) => format!("R{r}"),
+                            Operand::Const(k) => pretty_const(f, i64::from(*k)),
+                        })
+                        .collect();
+                    format!("L{v} [{}]", shown.join(", "))
+                }
             }
         }
         OperandKind::Upvalue => format!("U{v}"),

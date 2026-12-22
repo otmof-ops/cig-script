@@ -26,8 +26,22 @@
 //!   stored into such a slot right after it is made is made in the
 //!   slot's register, also when it has other readers that read the slot
 //!   as stored, where that is exact (`plan`);
-//! - a call's callee and arguments sit in a window of consecutive
-//!   registers (`call A, B, 0`, `callb A, idx, n`): a callee, receiver or
+//! - a builtin called with one argument, a method called with none, an
+//!   interpolation, a list literal and a map literal of keys the script
+//!   wrote read their operands where they lie (`callb.l`, `callm.l`,
+//!   `interp.l`, `listof`, `mapof`): each
+//!   operand is the register its value is in already, or its constant of
+//!   the pool, named by an entry of the function's table of operand
+//!   lists (equal lists are one entry), and the answer is made in the
+//!   register of the slot it is stored into when there is one (`plan`).
+//!   No window and no move. What a list cannot hold stays a window form:
+//!   a builtin called with no argument, more than 64 operands, a map
+//!   with a computed key or one key twice. So does a call of two or more
+//!   operands (a method with arguments, a builtin of two), where a window
+//!   costs the VM less ([`listed`] has the count);
+//! - a call that makes a frame has its callee and arguments in a window
+//!   of consecutive registers (`call A, B, 0`, `callf A, n, K`; `burn.op`
+//!   and the window forms above likewise): a callee or
 //!   argument only the call reads, made in its block, is made in its
 //!   place there (the window taken before it is made), the rest are
 //!   moved in; a pull called by name has its closure read straight into
@@ -102,8 +116,8 @@ use crate::syntax::ast::{AssignOp, BinOp, BurnClass, UnOp};
 use crate::syntax::span::Span;
 use cig_bytecode::{
     self as bc, verify_module, wide_prefix, BurnRegion, Constant, HandlerEntry, Instr as Word,
-    LineEntry, Op, RegionLabel, RegionRow, SpanBase, UpvalDesc, UpvalKind, MAX_FUNCTION_DEPTH,
-    MAX_REG_COUNT, RESERVED_U32,
+    LineEntry, Op, Operand, RegionLabel, RegionRow, SpanBase, UpvalDesc, UpvalKind, LIST_MOST,
+    MAX_FUNCTION_DEPTH, MAX_REG_COUNT, RESERVED_U32,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -445,6 +459,97 @@ impl<'a> Lit<'a> {
     }
 }
 
+/// One operand of a list form, before it has a place in the function's
+/// table: the register its value is in, or a literal.
+#[derive(Clone, Copy)]
+enum Src<'a> {
+    Reg(u32),
+    Lit(Lit<'a>),
+}
+
+/// Which list form: what stands beside `A` and the list.
+#[derive(Clone, Copy)]
+enum Form {
+    /// `callb.l A, B, L`: the builtin's index in the catalogue.
+    Builtin(u32),
+    /// `callm.l A, K, L`: the constant that holds the method's name.
+    Method(u32),
+    /// `interp.l A, L`.
+    Interp,
+    /// `listof A, L`.
+    List,
+    /// `mapof A, L`.
+    Map,
+}
+
+/// The most lists a function's table holds: what a list form's widened
+/// operand can name. A list past it is not made, and its instruction is
+/// written as a window form.
+const LISTS_MOST: usize = 1 << 16;
+
+/// Whether `kind` is lowered as a list form: one instruction that reads
+/// every operand where it lies, a register or a constant, and then writes
+/// its result register and no other. Decided from the instruction alone,
+/// before anything is lowered, since `plan` places values by it.
+///
+/// A call is one only with a single operand: a method on its receiver
+/// alone, a builtin of one argument. Counted on the VM, a builtin takes
+/// its arguments side by side, and a window has them so already: two
+/// moves in the fast loop's first tier, about 40 instructions each. A
+/// list form of two operands has to stand them side by side itself, at
+/// no less, and pays the second tier a frame of its own on top
+/// (`xs.contains(3)`: 286 instructions of the VM's own as a window, 318
+/// as a list). One operand is handed over where it lies, with nothing
+/// copied, and there the list form is the cheaper by 35 to 110.
+fn listed(kind: &Kind) -> bool {
+    fits_a_list(kind)
+        && match kind {
+            Kind::CallBuiltin { args, .. } => args.len() == 1,
+            Kind::CallMethod { args, .. } => args.is_empty(),
+            _ => true,
+        }
+}
+
+/// Whether a list can hold the operands of `kind`.
+fn fits_a_list(kind: &Kind) -> bool {
+    match kind {
+        Kind::CallBuiltin { args, .. } => (1..=LIST_MOST).contains(&args.len()),
+        // The receiver is the list's first operand.
+        Kind::CallMethod { args, .. } => args.len() < LIST_MOST,
+        // No piece at all is the empty string, a list of one constant.
+        Kind::Interp(pieces) => pieces.len() <= LIST_MOST,
+        Kind::MakeList(vs) => (1..=LIST_MOST).contains(&vs.len()),
+        // A key and a value in turn, every key one the script wrote, and
+        // no key twice: a later one would take the earlier one's place.
+        Kind::MakeMap(kv) => {
+            !kv.is_empty()
+                && kv.len() * 2 <= LIST_MOST
+                && kv.iter().enumerate().all(|(n, (k, _))| match k {
+                    ir::MapKey::Static(name) => !kv[..n]
+                        .iter()
+                        .any(|(other, _)| matches!(other, ir::MapKey::Static(o) if o == name)),
+                    ir::MapKey::Dyn(..) => false,
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Whether `kind` is lowered to one instruction that writes its result
+/// register alone, once it has the result: a list form, or the window
+/// form of a call or a literal with nothing in its window (a builtin
+/// called with no argument, `[]`, `{}`). Such a value can be made in a
+/// register held for another: a slot, a window, a value block's.
+fn writes_only_its_result(kind: &Kind, listed: bool) -> bool {
+    listed
+        || match kind {
+            Kind::CallBuiltin { args, .. } => args.is_empty(),
+            Kind::MakeList(vs) => vs.is_empty(),
+            Kind::MakeMap(kv) => kv.is_empty(),
+            _ => false,
+        }
+}
+
 #[derive(Clone, Copy)]
 struct Label(usize);
 
@@ -548,6 +653,13 @@ struct FnLower<'c, 'm> {
     /// is its place here. The function's table of callees is made from
     /// it when the module's numbering exists.
     callees: Vec<FuncId>,
+    /// The instructions lowered as list forms ([`listed`]): `plan` says
+    /// which, before anything is lowered.
+    listed: HashSet<ir::InstrId>,
+    /// The function's table of operand lists, each list once, and where
+    /// each is.
+    lists: Vec<Vec<Operand>>,
+    list_index: HashMap<Vec<Operand>, u32>,
     labels: Vec<Option<usize>>,
     patches: Vec<Patch>,
     /// The frame's length so far, and the registers below it that are
@@ -665,6 +777,9 @@ impl<'c, 'm> FnLower<'c, 'm> {
             children: Vec::new(),
             child_ids: Vec::new(),
             callees: Vec::new(),
+            listed: HashSet::new(),
+            lists: Vec::new(),
+            list_index: HashMap::new(),
             labels: Vec::new(),
             patches: Vec::new(),
             frame: 0,
@@ -796,6 +911,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
             constants: self.consts,
             // Filled in when every function has its index (`fill_callees`).
             callees: Vec::new(),
+            lists: self.lists,
             children: self.children,
             regions: self.regions,
             handlers: self.handlers,
@@ -1142,6 +1258,19 @@ impl<'c, 'm> FnLower<'c, 'm> {
     ///   round (`==` and `!=`, which never fail; `+` and `*` of two
     ///   numbers, whose only error, `E503`, names the operator alone). A
     ///   constant every reader takes as `K` is never loaded (`unloaded`);
+    /// - a list form takes each operand where it lies, and a constant of
+    ///   the pool (a bool, an int, a float, a string) lies in the pool: the
+    ///   list names it there, with no register, and such a read counts
+    ///   among those that keep a constant `unloaded`. Any other operand is
+    ///   the register its value has, by the rules below: a slot read with
+    ///   no copy is the slot's own register where that is exact (`alias`),
+    ///   and where it is not (something between the read and the form
+    ///   writes the slot, or the slot has a cell) the read is the `mov` it
+    ///   always was, into a register of its own, at the place of the read:
+    ///   an operand that has to be read before a later one runs is copied
+    ///   there, and the list names the copy. The form reads its list in
+    ///   order when it runs, after every operand was evaluated, exactly
+    ///   where the window form read its window;
     /// - a read of a slot this function owns and no function captures is
     ///   the slot's register itself (`alias`) when every reader is in the
     ///   same block, after it, and nothing from the read to the last
@@ -1160,10 +1289,17 @@ impl<'c, 'm> FnLower<'c, 'm> {
     ///   a later instruction of it that writes the slot nowhere, and
     ///   nothing from the store to the last of them writes the slot (the
     ///   last may write it after reading it, as for a read with no copy).
-    ///   They read the slot's register;
+    ///   They read the slot's register. A list form's answer is such a
+    ///   value (`writes_only_its_result`): the form reads every operand
+    ///   and writes `R(A)` last, so the slot may be one of its operands
+    ///   (`s = s.trim()`), and a form that raises leaves the slot as it
+    ///   was. A builtin's callback cannot write the slot either: a slot
+    ///   with a `dest` is one no function captures;
     /// - a value whose one reader is a call it is an argument of, made in
     ///   the call's block, is made in its place in the call's window
-    ///   (`direct`): the window is taken when the first such argument is
+    ///   (`direct`), where the call has a window: a list form has none,
+    ///   and its operands stay where they are made. The window is taken
+    ///   when the first such argument is
     ///   made, so it exists before the argument is evaluated, and none of
     ///   its registers is free until the call, so nothing between the
     ///   argument's making and the call writes them (no other value, no
@@ -1286,6 +1422,24 @@ impl<'c, 'm> FnLower<'c, 'm> {
             {
                 kform.insert(i.id, true);
                 *kreads.entry(*a).or_default() += 1;
+            }
+        });
+        // The instructions lowered as list forms.
+        let mut listed_at: HashSet<ir::InstrId> = HashSet::new();
+        walk(&f.body, &mut |i| {
+            if listed(&i.kind) {
+                listed_at.insert(i.id);
+            }
+        });
+        // A list form reads a constant of the pool from the pool.
+        walk(&f.body, &mut |i| {
+            if !listed_at.contains(&i.id) {
+                return;
+            }
+            for v in i.kind.uses() {
+                if konst(v) {
+                    *kreads.entry(v).or_default() += 1;
+                }
             }
         });
         let unloaded: HashSet<ValueId> = kreads
@@ -1438,7 +1592,9 @@ impl<'c, 'm> FnLower<'c, 'm> {
                     // `getindex` and `getfield` read their operands, then
                     // write their result only once they have it.
                     Kind::Index { .. } | Kind::Member { safe: false, .. } => true,
-                    _ => false,
+                    // So does a list form, and a call or a literal with
+                    // nothing to read.
+                    k => writes_only_its_result(k, listed_at.contains(&i.id)),
                 };
                 if !makes {
                     continue;
@@ -1476,7 +1632,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
             | Kind::MakeMap(_)
             | Kind::Interp(_)
             | Kind::Short { .. } => true,
-            _ => false,
+            k => writes_only_its_result(k, listed_at.contains(&def.id)),
         };
         // A value's one reader is in block `b` at `j`, and the value is
         // made earlier in that block, by an instruction that can make it
@@ -1493,6 +1649,11 @@ impl<'c, 'm> FnLower<'c, 'm> {
         let mut direct = HashMap::new();
         for (b, _) in &blocks {
             for (j, call) in b.instrs.iter().enumerate() {
+                // A list form has no window: its operands stay where
+                // they lie.
+                if listed_at.contains(&call.id) {
+                    continue;
+                }
                 let (callee, args) = match &call.kind {
                     Kind::CallBuiltin { args, .. }
                     | Kind::CallUser { args, .. }
@@ -1567,6 +1728,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 lits.push(lit);
             }
         });
+        self.listed = listed_at;
         self.fused = fused;
         self.kform = kform;
         self.unloaded = unloaded;
@@ -2174,9 +2336,8 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 Part::Root => {
                     self.jump_if_is(t, "string", c.to, false)?;
                     let w = self.alloc();
-                    self.abc(Op::MOV, w, x, 0)?;
                     let trim = self.konst(ConstKey::Str("trim"));
-                    self.abc(Op::CALLM, w, trim, 0)?;
+                    self.list_form(w, Form::Method(trim), &[Src::Reg(x)])?;
                     self.jump_if_is(w, "", c.to, true)?;
                     self.free(w);
                 }
@@ -2458,9 +2619,22 @@ impl<'c, 'm> FnLower<'c, 'm> {
                         i.span,
                     )
                 })?;
-                let w = self.window(i.id, None, args)?;
-                self.abc(Op::CALLB, w, index, args.len() as u32)?;
-                self.call_result(i, w, args.len());
+                if self.listed.contains(&i.id) {
+                    let srcs = self.srcs(args)?;
+                    self.list_form_of(i, Form::Builtin(index), &srcs)?;
+                } else if args.is_empty() {
+                    // Nothing to read: the result is made where it is
+                    // wanted.
+                    let (r, scratch) = self.result_reg(i)?;
+                    self.abc(Op::CALLB, r, index, 0)?;
+                    if scratch {
+                        self.free(r);
+                    }
+                } else {
+                    let w = self.window(i.id, None, args)?;
+                    self.abc(Op::CALLB, w, index, args.len() as u32)?;
+                    self.call_result(i, w, args.len());
+                }
             }
             // A pull that needs no closure, given its own number of
             // arguments: the call names it in the table of callees, and
@@ -2613,6 +2787,10 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 finally,
             } => self.try_stmt(i, body, catch.as_ref(), finally.as_ref())?,
             Kind::ForEach { iter, var, body } => self.for_each(i, *iter, *var, body)?,
+            Kind::MakeList(vs) if self.listed.contains(&i.id) => {
+                let srcs = self.srcs(vs)?;
+                self.list_form_of(i, Form::List, &srcs)?;
+            }
             Kind::MakeList(vs) => {
                 let regs = self.vals(vs)?;
                 let r = self.define(i)?;
@@ -2620,6 +2798,17 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 for x in regs {
                     self.abc(Op::APPENDLIST, r, x, 0)?;
                 }
+            }
+            Kind::MakeMap(kv) if self.listed.contains(&i.id) => {
+                // A key and a value in turn; every key is a constant.
+                let mut srcs = Vec::with_capacity(kv.len() * 2);
+                for (k, x) in kv {
+                    if let ir::MapKey::Static(name) = k {
+                        srcs.push(Src::Lit(Lit::Str(name)));
+                    }
+                    srcs.push(self.src(*x)?);
+                }
+                self.list_form_of(i, Form::Map, &srcs)?;
             }
             Kind::MakeMap(kv) => {
                 let r = self.define(i)?;
@@ -2640,6 +2829,32 @@ impl<'c, 'm> FnLower<'c, 'm> {
                             self.abc(Op::INSERTMAP, r, key, x)?;
                         }
                     }
+                }
+            }
+            Kind::Interp(pieces) if self.listed.contains(&i.id) => {
+                // Each piece where it lies: a literal in the pool, a
+                // value in its register, or the text it was turned to
+                // where it was made (`schedule_shows`).
+                let mut srcs = Vec::with_capacity(pieces.len().max(1));
+                let mut texts = Vec::new();
+                for p in pieces {
+                    srcs.push(match p {
+                        Piece::Lit(l) => Src::Lit(Lit::Str(l)),
+                        Piece::Val(v) => match self.text_of.remove(&(i.id, *v)) {
+                            Some(t) => {
+                                texts.push(t);
+                                Src::Reg(t)
+                            }
+                            None => self.src(*v)?,
+                        },
+                    });
+                }
+                if srcs.is_empty() {
+                    srcs.push(Src::Lit(Lit::Str("")));
+                }
+                self.list_form_of(i, Form::Interp, &srcs)?;
+                for t in texts {
+                    self.free(t);
                 }
             }
             Kind::Interp(pieces) => {
@@ -2735,6 +2950,14 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 let (o, v) = (self.val(*obj)?, self.val(*val)?);
                 let k = self.konst(ConstKey::Str(name));
                 self.member_store(o, name, k, v, *op, *obj_at)?;
+            }
+            Kind::CallMethod { recv, name, args } if self.listed.contains(&i.id) => {
+                // The receiver, then the arguments.
+                let mut srcs = Vec::with_capacity(args.len() + 1);
+                srcs.push(self.src(*recv)?);
+                srcs.extend(self.srcs(args)?);
+                let k = self.konst(ConstKey::Str(name));
+                self.list_form_of(i, Form::Method(k), &srcs)?;
             }
             Kind::CallMethod { recv, name, args } => {
                 let recv = self.val(*recv)?;
@@ -2982,6 +3205,238 @@ impl<'c, 'm> FnLower<'c, 'm> {
         vs.iter().map(|v| self.val(*v)).collect()
     }
 
+    /// Where a list form finds `v`: in the pool when it is a constant the
+    /// pool holds (whether or not it is also loaded for another reader),
+    /// else in the register the value has.
+    fn src(&self, v: ValueId) -> Result<Src<'m>, Error> {
+        let def = self
+            .f
+            .vals
+            .get(v.0 as usize)
+            .and_then(|x| self.instr_of.get(&x.def).copied());
+        match def.map(|d| &d.kind) {
+            Some(Kind::Const(c)) if !matches!(c, Const::Null) => Ok(Src::Lit(Lit::of(c))),
+            _ => self.val(v).map(Src::Reg),
+        }
+    }
+
+    fn srcs(&self, vs: &[ValueId]) -> Result<Vec<Src<'m>>, Error> {
+        vs.iter().map(|v| self.src(*v)).collect()
+    }
+
+    /// The pool's index of a literal: `None` for null, which the pool
+    /// does not hold.
+    fn pooled(&mut self, lit: Lit<'m>) -> Option<u32> {
+        let key = match lit {
+            Lit::Null => return None,
+            Lit::Bool(b) => ConstKey::Bool(b),
+            Lit::Int(x) => ConstKey::Int(x),
+            Lit::Float(x) => ConstKey::Float(x),
+            Lit::Str(s) => ConstKey::Str(s),
+        };
+        Some(self.konst(key))
+    }
+
+    /// The register an instruction that writes its result alone writes:
+    /// the value's place (a slot, a window, a value block's register, or
+    /// a register of its own), or, for a result nothing names, a register
+    /// to give back once the instruction is written (`true`).
+    fn result_reg(&mut self, i: &Instr) -> Result<(u32, bool), Error> {
+        match i.result {
+            Some(_) => Ok((self.define(i)?, false)),
+            None => Ok((self.alloc(), true)),
+        }
+    }
+
+    /// The list form `form` of instruction `i` on `srcs`, its answer in
+    /// the instruction's result register.
+    fn list_form_of(&mut self, i: &Instr, form: Form, srcs: &[Src<'m>]) -> Result<(), Error> {
+        let (r, scratch) = self.result_reg(i)?;
+        self.list_form(r, form, srcs)?;
+        if scratch {
+            self.free(r);
+        }
+        Ok(())
+    }
+
+    /// `R(r) = form(srcs)`: one list form, each operand named where it
+    /// lies. `r` may be one of the operands' registers.
+    ///
+    /// A literal whose pool index does not fit a list's sixteen bits (or
+    /// null, which the pool does not hold) is loaded into a register the
+    /// list names. Where the list cannot be made at all (the function's
+    /// table is full, or a map's key is such a literal: a `mapof` key is
+    /// the constant itself), the window form is written instead, which
+    /// reads the same operands.
+    fn list_form(&mut self, r: u32, form: Form, srcs: &[Src<'m>]) -> Result<(), Error> {
+        let op = match form {
+            Form::Builtin(_) => Op::CALLB_L,
+            Form::Method(_) => Op::CALLM_L,
+            Form::Interp => Op::INTERP_L,
+            Form::List => Op::LISTOF,
+            Form::Map => Op::MAPOF,
+        };
+        // A call of two or more operands is the window form's
+        // ([`listed`]); the lowering's own sequences come through here
+        // too.
+        if matches!(form, Form::Builtin(_) | Form::Method(_)) && srcs.len() != 1 {
+            return self.windowed(r, form, srcs);
+        }
+        // Each operand's place, before anything is written: `Err` is a
+        // literal to load.
+        let mut places: Vec<Result<Operand, Lit<'m>>> = Vec::with_capacity(srcs.len());
+        for s in srcs {
+            places.push(match *s {
+                Src::Reg(x) => Ok(Operand::Reg(
+                    u16::try_from(x).map_err(|_| self.too_wide(op))?,
+                )),
+                Src::Lit(lit) => match self.pooled(lit).map(u16::try_from) {
+                    Some(Ok(k)) => Ok(Operand::Const(k)),
+                    _ => Err(lit),
+                },
+            });
+        }
+        let loads = places.iter().any(Result::is_err);
+        let key_loaded = matches!(form, Form::Map) && places.iter().step_by(2).any(Result::is_err);
+        if key_loaded || (loads && self.lists.len() >= LISTS_MOST) {
+            return self.windowed(r, form, srcs);
+        }
+        if !loads {
+            let ops: Vec<Operand> = places
+                .iter()
+                .filter_map(|p| p.as_ref().ok().copied())
+                .collect();
+            if self.lists.len() >= LISTS_MOST && !self.list_index.contains_key(&ops) {
+                return self.windowed(r, form, srcs);
+            }
+        }
+        let mut temps = Vec::new();
+        let mut ops = Vec::with_capacity(places.len());
+        for p in places {
+            ops.push(match p {
+                Ok(o) => o,
+                Err(lit) => {
+                    let t = self.alloc();
+                    self.load_lit(t, lit)?;
+                    temps.push(t);
+                    Operand::Reg(u16::try_from(t).map_err(|_| self.too_wide(op))?)
+                }
+            });
+        }
+        let l = match self.list_index.get(&ops) {
+            Some(l) => *l,
+            None => {
+                let l = self.lists.len() as u32;
+                self.lists.push(ops.clone());
+                self.list_index.insert(ops, l);
+                l
+            }
+        };
+        match form {
+            Form::Builtin(b) => self.abc(op, r, b, l)?,
+            Form::Method(k) => self.abc(op, r, k, l)?,
+            Form::Interp | Form::List | Form::Map => self.abc(op, r, l, 0)?,
+        }
+        for t in temps {
+            self.free(t);
+        }
+        Ok(())
+    }
+
+    /// `R(at) = s`.
+    fn put(&mut self, at: u32, s: Src<'m>) -> Result<(), Error> {
+        match s {
+            Src::Reg(x) if x == at => Ok(()),
+            Src::Reg(x) => self.abc(Op::MOV, at, x, 0),
+            Src::Lit(lit) => self.load_lit(at, lit),
+        }
+    }
+
+    /// A register that holds `s`: its own, or one loaded for it, to give
+    /// back (`true`).
+    fn held(&mut self, s: Src<'m>) -> Result<(u32, bool), Error> {
+        match s {
+            Src::Reg(x) => Ok((x, false)),
+            Src::Lit(lit) => {
+                let t = self.alloc();
+                self.load_lit(t, lit)?;
+                Ok((t, true))
+            }
+        }
+    }
+
+    /// `R(r) = form(srcs)` by the window form, for a list form whose list
+    /// cannot be made ([`FnLower::list_form`]): the operands moved or
+    /// loaded into a window, in their order, the instruction on the
+    /// window, and its answer moved to `r` last. A list and a map are
+    /// built in a register of their own first, since `r` may be one of
+    /// the operands.
+    fn windowed(&mut self, r: u32, form: Form, srcs: &[Src<'m>]) -> Result<(), Error> {
+        let n = srcs.len() as u32;
+        match form {
+            Form::Builtin(_) | Form::Method(_) | Form::Interp => {
+                // `callb` leaves the window's first register for its
+                // result; a method's receiver and an interpolation's
+                // first part are the window's first.
+                let lead = u32::from(matches!(form, Form::Builtin(_)));
+                let w = self.alloc_window(n + lead);
+                for (k, s) in srcs.iter().enumerate() {
+                    self.put(w + lead + k as u32, *s)?;
+                }
+                match form {
+                    Form::Builtin(b) => {
+                        self.abc(Op::CALLB, w, b, n)?;
+                        self.abc(Op::MOV, r, w, 0)?;
+                    }
+                    Form::Method(k) => {
+                        self.abc(Op::CALLM, w, k, n.saturating_sub(1))?;
+                        self.abc(Op::MOV, r, w, 0)?;
+                    }
+                    _ => self.abc(Op::INTERP, r, w, n.saturating_sub(1))?,
+                }
+                for k in 0..n + lead {
+                    self.free(w + k);
+                }
+            }
+            Form::List => {
+                let t = self.alloc();
+                self.abc(Op::NEWLIST, t, n.min(0xFFFF), 0)?;
+                for s in srcs {
+                    let (x, loaded) = self.held(*s)?;
+                    self.abc(Op::APPENDLIST, t, x, 0)?;
+                    if loaded {
+                        self.free(x);
+                    }
+                }
+                self.abc(Op::MOV, r, t, 0)?;
+                self.free(t);
+            }
+            Form::Map => {
+                let t = self.alloc();
+                self.abc(Op::NEWMAP, t, (n / 2).min(0xFFFF), 0)?;
+                for pair in srcs.chunks(2) {
+                    let [key, value] = pair else {
+                        return Err(Error::Internal("a map literal's key with no value".into()));
+                    };
+                    // The value first: the key's `loadk` stands right
+                    // before its `insertmap`, where the VM knows it for a
+                    // key the script wrote.
+                    let (x, loaded) = self.held(*value)?;
+                    let k = self.alloc();
+                    self.put(k, *key)?;
+                    self.abc(Op::INSERTMAP, t, k, x)?;
+                    self.free(k);
+                    if loaded {
+                        self.free(x);
+                    }
+                }
+                self.abc(Op::MOV, r, t, 0)?;
+                self.free(t);
+            }
+        }
+        Ok(())
+    }
+
     /// The register an `exhale` part or interpolation piece shows: its
     /// text, when it was turned to text where it was made.
     fn shown(&mut self, owner: ir::InstrId, v: ValueId) -> Result<(u32, bool), Error> {
@@ -2998,10 +3453,8 @@ impl<'c, 'm> FnLower<'c, 'm> {
             .catalogue
             .get("type_of")
             .ok_or_else(|| Error::Internal("no `type_of` in the catalogue".into()))?;
-        let w = self.alloc_window(2);
-        self.abc(Op::MOV, w + 1, x, 0)?;
-        self.abc(Op::CALLB, w, f, 1)?;
-        self.free(w + 1);
+        let w = self.alloc();
+        self.list_form(w, Form::Builtin(f), &[Src::Reg(x)])?;
         Ok(w)
     }
 
@@ -3152,16 +3605,16 @@ impl<'c, 'm> FnLower<'c, 'm> {
         self.place(map);
         // `keys(o).contains(name)`: a list's method, which a map's own
         // entries cannot stand in for.
-        let w = self.alloc_window(2);
-        self.abc(Op::MOV, w + 1, o, 0)?;
-        self.abc(Op::CALLB, w, keys, 1)?;
-        let c = self.konst(ConstKey::Str(name));
-        self.abx(Op::LOADK, w + 1, c)?;
+        let w = self.alloc();
+        self.list_form(w, Form::Builtin(keys), &[Src::Reg(o)])?;
         let contains = self.konst(ConstKey::Str("contains"));
-        self.abc(Op::CALLM, w, contains, 1)?;
+        self.list_form(
+            w,
+            Form::Method(contains),
+            &[Src::Reg(w), Src::Lit(Lit::Str(name))],
+        )?;
         self.jump(Op::TESTN, w, null)?;
         self.free(w);
-        self.free(w + 1);
         self.abc(Op::GETFIELD, r, o, k)?;
         self.jump(Op::JMP, 0, end)?;
         self.place(null);
@@ -3194,20 +3647,13 @@ impl<'c, 'm> FnLower<'c, 'm> {
         self.abc(Op::LE, c, b, a)?;
         self.jump(Op::TEST, c, empty)?;
         self.free(c);
-        let args = self.alloc_window(3);
-        self.abc(Op::MOV, args + 1, a, 0)?;
-        self.abc(Op::MOV, args + 2, b, 0)?;
-        self.abc(Op::CALLB, args, range, 2)?;
-        self.abc(Op::MOV, r, args, 0)?;
+        self.list_form(r, Form::Builtin(range), &[Src::Reg(a), Src::Reg(b)])?;
         self.jump(Op::JMP, 0, end)?;
         self.place(empty);
         self.abc(Op::NEWLIST, r, 0, 0)?;
         self.place(end);
         for k in 0..4 {
             self.free(w + k);
-        }
-        for k in 0..3 {
-            self.free(args + k);
         }
         Ok(())
     }

@@ -11,13 +11,13 @@
 use crate::error::ParseError;
 use crate::instr::Instr;
 use crate::module::{
-    BurnRegion, Constant, FuncKind, Function, HandlerEntry, LineEntry, Module, RegionLabel,
-    RegionRow, SpanBase, UpvalDesc, UpvalKind, FORMAT_VERSION, MAGIC, MAX_FUNCTION_DEPTH,
-    RESERVED_U32,
+    BurnRegion, Constant, FuncKind, Function, HandlerEntry, LineEntry, Module, Operand,
+    RegionLabel, RegionRow, SpanBase, UpvalDesc, UpvalKind, FORMAT_VERSION, MAGIC,
+    MAX_FUNCTION_DEPTH, RESERVED_U32,
 };
 use crate::serialize::{
     body_len, CALLEE_LEN, CHILD_LEN, CONST_LEN, DIRECTORY_AT, ENTRY_LEN, HANDLER_LEN, HEADER_LEN,
-    INSTR_LEN, REGION_LEN, REGION_ROW_LEN, UPVALUE_LEN,
+    INSTR_LEN, LIST_END_LEN, LIST_OPERAND_LEN, REGION_LEN, REGION_ROW_LEN, UPVALUE_LEN,
 };
 use crate::verify::{CalleeHead, ParentCounts, Place};
 
@@ -284,6 +284,8 @@ impl Index {
                 u64::from(e.upvalues),
                 u64::from(e.children),
                 u64::from(e.callees),
+                u64::from(e.lists),
+                u64::from(e.list_operands),
             );
             e.expect("body length", u64::from(e.body_len), want)?;
             body_at += want;
@@ -506,6 +508,8 @@ struct Entry {
     lines: u32,
     span_base: SpanBase,
     callees: u32,
+    lists: u32,
+    list_operands: u32,
 }
 
 impl Entry {
@@ -540,6 +544,8 @@ impl Entry {
                 col: w(76),
             },
             callees: w(80),
+            lists: w(84),
+            list_operands: w(88),
         })
     }
 
@@ -573,8 +579,14 @@ impl Entry {
     fn callees_at(&self) -> usize {
         self.child_table_at() + self.children as usize * CHILD_LEN
     }
-    fn regions_at(&self) -> usize {
+    fn list_ends_at(&self) -> usize {
         self.callees_at() + self.callees as usize * CALLEE_LEN
+    }
+    fn list_operands_at(&self) -> usize {
+        self.list_ends_at() + self.lists as usize * LIST_END_LEN
+    }
+    fn regions_at(&self) -> usize {
+        self.list_operands_at() + self.list_operands as usize * LIST_OPERAND_LEN
     }
     fn upvalues_at(&self) -> usize {
         self.regions_at() + self.regions as usize * REGION_LEN
@@ -790,6 +802,8 @@ fn read_function(bytes: &[u8], head: &Head, e: &Entry) -> Result<Function, Parse
         )?);
     }
 
+    let lists = read_lists(bytes, e)?;
+
     let mut regions = Vec::with_capacity(e.regions as usize);
     for k in 0..e.regions as usize {
         let at = body + e.regions_at() + k * REGION_LEN;
@@ -842,6 +856,7 @@ fn read_function(bytes: &[u8], head: &Head, e: &Entry) -> Result<Function, Parse
         upvalues,
         constants,
         callees,
+        lists,
         children: Vec::new(),
         regions,
         handlers,
@@ -850,6 +865,57 @@ fn read_function(bytes: &[u8], head: &Head, e: &Entry) -> Result<Function, Parse
         lines,
         region_rows,
     })
+}
+
+/// A function's operand lists, from its two tables: list `k` is the
+/// operands from the end of list `k - 1` (0 for the first) to its own
+/// end. An end before the one before it or past the operands is
+/// `BadIndex`, `list end`; an operand count the last list does not end
+/// at is `BadOffset`, `list operand count`; an operand's word with a bit
+/// of 16 to 30 set is `BadTag`, `list operand`.
+fn read_lists(bytes: &[u8], e: &Entry) -> Result<Vec<Vec<Operand>>, ParseError> {
+    let body = e.body_at as usize;
+    let total = e.list_operands as usize;
+    let mut lists = Vec::with_capacity(e.lists as usize);
+    let mut start = 0usize;
+    for k in 0..e.lists as usize {
+        let end = u32_at(
+            bytes,
+            body + e.list_ends_at() + k * LIST_END_LEN,
+            "list end",
+        )?;
+        let stop = end as usize;
+        if stop < start || stop > total {
+            return Err(ParseError::BadIndex {
+                at: "list end",
+                index: end,
+                len: total,
+            });
+        }
+        let mut list = Vec::with_capacity(stop - start);
+        for j in start..stop {
+            let word = u32_at(
+                bytes,
+                body + e.list_operands_at() + j * LIST_OPERAND_LEN,
+                "list operand",
+            )?;
+            list.push(Operand::from_wire(word).ok_or(ParseError::BadTag {
+                at: "list operand",
+                value: word,
+            })?);
+        }
+        lists.push(list);
+        start = stop;
+    }
+    if start != total {
+        return Err(ParseError::BadOffset {
+            at: "list operand count",
+            function: e.index,
+            found: u64::from(e.list_operands),
+            expected: start as u64,
+        });
+    }
+    Ok(lists)
 }
 
 /// One function's line rows from the line region: exactly `e.lines` rows
