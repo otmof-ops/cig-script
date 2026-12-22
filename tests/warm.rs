@@ -1163,21 +1163,31 @@ fn wait_for(file: &Path, what: &str) {
     }
 }
 
+/// The compiler is one file throughout: it stops at one of its three
+/// answers until it is let go, and gives them all after that. So the later
+/// run asks the compiler that was being asked when the process was killed,
+/// and does it because no verdict stands, not because another compiler is
+/// there.
 #[test]
 fn a_process_killed_at_any_point_leaves_a_whole_entry_or_none_and_a_later_run_asks_again() {
-    let reached =
-        |place: &Place| format!("touch '{}'\nexec sleep 8", place.at("reached").display());
     for at in ["--versions", "entries", "bodies"] {
         let place = Place::new(HOT);
         place.settle();
-        let auto = print(&versions(true));
-        let section = place.answer(&stopping(HOT));
-        let (versions, entries, bodies) = match at {
-            "--versions" => (reached(&place), "exit 2".to_string(), section),
-            "entries" => (auto, reached(&place), section),
-            _ => (auto, "exit 2".to_string(), reached(&place)),
+        let answer = |of: &str, given: &str| match of == at {
+            true => format!(
+                "[ -e '{}' ] || {{ touch '{}'; exec sleep 8; }}\n{given}",
+                place.at("let-go").display(),
+                place.at("reached").display()
+            ),
+            false => given.to_string(),
         };
-        place.stand_in_in(&place.own_bin(), "started", &versions, &entries, &bodies);
+        place.stand_in_in(
+            &place.own_bin(),
+            "started",
+            &answer("--versions", &print(&versions(true))),
+            &answer("entries", "exit 2"),
+            &answer("bodies", &place.answer(&stopping(HOT))),
+        );
         let mut process = place
             .command(&["cherry", "__warm", "s.cig"], &[])
             .stdout(Stdio::piped())
@@ -1199,7 +1209,7 @@ fn a_process_killed_at_any_point_leaves_a_whole_entry_or_none_and_a_later_run_as
         assert_eq!((place.processes(), place.ended().len()), (1, 0), "{at}");
         // A later run asks again, holds the lock the killed one let go,
         // and keeps a whole entry that the run after it loads.
-        place.good_stand_in(&stopping(HOT));
+        fs::write(place.at("let-go"), "").expect("lets the compiler go");
         place.run();
         assert_eq!(place.processes(), 2, "{at}");
         assert_eq!(place.ended(), ["Kept"], "{at}");
