@@ -143,15 +143,23 @@ a defect, the script does not have to change that day.
   from the humidor, or refused with the command that fetches that cig
   (`E808`).
 
-**What the pin does not know yet.** `cig pin <file>` without `--to` writes
-the lowest version that has everything the script uses, and `cig check`
-warns (`E309`) when a pinned script uses something newer than its pin. Both
-read a table of what arrived when, which holds statements, options and the
-functions of `proc` and `pass`. It holds no method, and nothing newer than
-1.22.0: a script that calls `list.repeat`, which arrived after 1.25.0, is
-given `# cig >=1.0.0`. Until the table has them
-([#352](https://github.com/otmof-ops/cig-script/issues/352)), give such a
-script its pin by hand: `cig pin <file> --to '>=1.26.0'`.
+**What the pin knows, and where it is careful.** `cig pin <file>` without
+`--to` writes the lowest version that has everything the script uses, and
+`cig check` warns (`E309`) when a pinned script uses something newer than its
+pin. Both read a table of what arrived when: every builtin, function and
+method of the library, every statement and clause added since 1.0.0, and every
+option of a hop, the box's own among them. Tests hold the table to the library
+and to the options a hop accepts.
+
+Two things it cannot read from the text. An option counts where the options
+are written out in the call; a map of options handed over in a variable says
+nothing. And a method is known by its name alone: `xs.repeat(2)` is
+`list.repeat` (1.26.0) on a list, `string.repeat` (1.0.0) on a string, and the
+script's own function on a map that holds one called `repeat`. Where the
+receiver is not a literal, `cig pin` counts the newest method of that name,
+because a pin that is too high is safe and one that is too low is not.
+`cig check` holds the pin to the oldest and says both readings, or nothing
+where the script's own text gives a map a key or a field of that name.
 
 ## The test that holds the promise
 

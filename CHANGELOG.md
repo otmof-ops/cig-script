@@ -282,6 +282,60 @@ the release does not publish without one (`tests/release_corpus.rs`,
   sum; of those that move, `json` is 0.16% lighter (561,253
   instructions), `closures` 0.10% heavier (298,363) and `strbuild` 0.15%
   heavier (17,845), and neither of those two writes a two-word key.
+- **`cig pin` and `cig check` know the release every builtin, function,
+  method and hop option arrived in** (#352). The table both read
+  (`src/since.rs`) held no method, three of a hop's options and nothing
+  after 1.22.0: `cig pin` gave a script that calls `list.repeat` the pin
+  `# cig >=1.0.0`, and `cig check` had nothing to say about
+  `exhale [1].repeat(2)` under `# cig 1.25`, which 1.25.0 stops on
+  (`E404`). Now the table has a row for each of the library's 177 names
+  and each of the 28 options a hop accepts, and tests hold it: every
+  name of the library has a row and every row a name, the same for every
+  option key `src/stdlib/proc.rs` matches (read from its source, so a
+  new arm is a failure that says where its row goes), and no row is
+  newer than the release being made. **What arrived when was asked, not
+  remembered.** Each released binary, 1.20.0 to 1.25.0, was asked for
+  what it has (`cig --json language`, and one-line scripts): the six are
+  the same, and `list.count`, `list.counts`, `list.extend`,
+  `list.repeat`, `map.inc` and `string.count` are in none of them, so
+  they say 1.26.0; 1.20.0 refuses the box's `watch`, `decoys` and
+  `pass_reads` and 1.21.0 takes them. Before 1.20.0 there is no binary;
+  the tree each release was cut from says `cig.version`, `cig.os`,
+  `cig.arch` and `cig.run_id` arrived in 1.2.0, `proc.apply_layer` and
+  `proc.discard_layer` in 1.12.0 and `apply_layer`'s `{home}` in 1.14.0,
+  all of which the table took for 1.0.0, and that a burn's state map is
+  1.1.0's with no `unburn` as with one. **A hop's options** count where
+  they are written out in the call, the box's own under `box` among
+  them: `proc.run(..., {box: {contain: true}})` needs 1.12.0,
+  `{stream: true}` 1.13.0, `{reads: [paths]}` 1.20.0. A cig refuses an
+  option it does not know, so a pin below one is an `E309`; options
+  handed over in a variable say nothing. **A method is known by its name
+  alone,** since a check does not know what a receiver is:
+  `xs.repeat(2)` is `list.repeat` on a list, `string.repeat` (1.0.0) on
+  a string, and the script's own function on a map that holds one called
+  `repeat`. A literal receiver says which. For any other, `cig check`
+  holds the pin to the oldest method of that name, and its `E309` names
+  both readings (`.inc()` is `map.inc`, which arrived in cig 1.26.0, or
+  a function called `inc` that a map of the script's holds). It is a
+  warning, as every `E309` is, and it is not said at all where the
+  script's own text gives a map a key or a field of that name
+  (`{inc: f}`, `m.inc = f`, `m["inc"] = f`), so `--deny-warnings` does
+  not refuse a script for its own function; `cig explain E309` has the
+  second cause. `cig pin` counts the newest method either way, because a
+  pin that is too high is safe and one that is too low is not, and says
+  which name decided (`list.repeat decides the pin`; `decided_by` with
+  `--json`). `cig check --json` keeps `needs` as what the script uses
+  for certain, which is what the release corpus reads, and adds
+  `needs_at_most`, what `cig pin` writes, and the `readings` of a call
+  that has more than one. **`cig language` lists `pass`.** The module's
+  eight functions were in the prelude and not in the catalogue, from
+  1.20.0 on; the catalogue is read from the prelude's own list of
+  modules now, and `docs/STDLIB.md` has the section. It also names where
+  the promise for scripts is written ([docs/COMPATIBILITY.md](docs/COMPATIBILITY.md),
+  #348; `compatibility` with `--json`).
+  Tests: three that hold the tables and one the catalogue, nine of the
+  walk and four of the commands, each seen failing against a planted
+  fault, 38 faults in all.
 
 - **Four studies of the losses every path shares: the call, the closure,
   the value and allocation** (#339, research R1, R2, R5 and R6). Each

@@ -471,13 +471,14 @@ proc.run is handed a shell (`sh -c`, `bash -c`, `cmd /C`) with a command string 
 
 **Kind of no:** not one of the four (a mistake in the text, in the arithmetic, or in CigScript; syntax, type or logic error; an internal error).
 
-The script is pinned to a cig older than something it uses: the pinned version would refuse the script, or run it wrong.
+The script is pinned to a cig older than something it uses: the pinned version would refuse the script, or run it wrong. A method is known by its name alone, so a call that may be a method newer than the pin is said too, with both things it can be: the method, or a function that a map holds under that name. Nothing is said where the script's own text gives a map a key or a field of that name.
 
 **What to type next:** raise the pin to the version the feature arrived in (cig pin <file> infers it), or drop the feature
 
 **Known causes**, ranked; doctor checks them in this order:
 
 1. the pin was written before the script started using the feature (probe `source-line`). **Remedy:** cig pin <file> rewrites the pin from what the script uses
+2. the call is a function that a map holds under the name of a method newer than the pin, and the map was made where this script's text does not show it (probe `source-line`). **Remedy:** nothing is wrong with the script: the pinned version calls the map's function as this one does. A pin at the method's release ends the warning; so does the field written in this script (m.name = ..., or a key of a map literal)
 
 Related: `E807`.
 

@@ -214,31 +214,24 @@ pub fn method_names(recv: &Value) -> impl Iterator<Item = &'static str> {
 /// One line of the library catalogue: name, effect, min and max arity.
 pub type CatalogueRow = (&'static str, Effect, usize, Option<usize>);
 
-/// The complete surface, for `cig language` and the docs.
+/// The complete surface, for `cig language` and the docs: the global
+/// functions, each module of the prelude in the order it declares them,
+/// then the methods. The modules are read from [`each_module`], the list
+/// the prelude is built from, so a module cannot be in one and not the
+/// other (`pass` was, from 1.20.0 to 1.25.0).
 pub fn catalogue() -> Vec<(&'static str, Vec<CatalogueRow>)> {
     fn rows(t: &'static [Builtin]) -> Vec<CatalogueRow> {
         t.iter()
             .map(|b| (b.name, b.effect, b.min_args, b.max_args))
             .collect()
     }
-    vec![
-        ("globals", rows(core::GLOBALS)),
-        ("fs", rows(fs::TABLE)),
-        ("path", rows(path::TABLE)),
-        ("json", rows(json::TABLE)),
-        ("text", rows(text::TABLE)),
-        ("proc", rows(proc::TABLE)),
-        ("time", rows(time::TABLE)),
-        ("hash", rows(hash::TABLE)),
-        ("cig", rows(cig::TABLE)),
-        ("math", rows(math::TABLE)),
-        ("env", rows(env::TABLE)),
-        ("csv", rows(csv::TABLE)),
-        ("log", rows(log::TABLE)),
-        ("string methods", rows(methods::STR)),
-        ("list methods", rows(methods::LIST)),
-        ("map methods", rows(methods::MAP)),
-    ]
+    let mut all = Vec::with_capacity(1 + MODULES + 3);
+    all.push(("globals", rows(core::GLOBALS)));
+    each_module(|name, table, _| all.push((name, rows(table))));
+    all.push(("string methods", rows(methods::STR)));
+    all.push(("list methods", rows(methods::LIST)));
+    all.push(("map methods", rows(methods::MAP)));
+    all
 }
 
 #[cfg(test)]
@@ -284,6 +277,73 @@ mod tests {
         assert!(method(&Value::Int(1), "len").is_none());
         assert!(method_slot(&Value::Null, "len").is_none());
         assert!(method_at(&Value::str(""), 0).is_none());
+    }
+
+    /// `cig language` and the docs list what a script can call: every
+    /// function the prelude declares, in its order, under its module, and
+    /// after them the methods of the three kinds of value that have any.
+    #[test]
+    fn the_catalogue_lists_every_function_of_the_prelude_and_every_method() {
+        let listed = catalogue();
+        let groups: Vec<&str> = listed.iter().map(|(group, _)| *group).collect();
+        assert_eq!(
+            groups,
+            [
+                "globals",
+                "fs",
+                "path",
+                "json",
+                "text",
+                "proc",
+                "time",
+                "hash",
+                "cig",
+                "pass",
+                "math",
+                "env",
+                "csv",
+                "log",
+                "string methods",
+                "list methods",
+                "map methods",
+            ]
+        );
+        // The functions are the ones a bytecode `callb` indexes, in order.
+        let functions: Vec<&str> = listed
+            .iter()
+            .filter(|(group, _)| !group.ends_with(" methods"))
+            .flat_map(|(_, rows)| rows.iter().map(|(name, ..)| *name))
+            .collect();
+        let callable: Vec<&str> = builtin_catalogue().iter().map(|b| b.name).collect();
+        assert_eq!(functions, callable);
+        // A module's functions are under its name, and it has some.
+        let mut modules = 0;
+        each_module(|module, table, _| {
+            modules += 1;
+            let (_, rows) = listed
+                .iter()
+                .find(|(group, _)| *group == module)
+                .unwrap_or_else(|| panic!("the catalogue has no group for the module `{module}`"));
+            assert_eq!(rows.len(), table.len(), "{module}");
+            assert!(!rows.is_empty(), "{module}");
+            for (name, ..) in rows {
+                assert!(
+                    name.strip_prefix(module)
+                        .is_some_and(|rest| rest.starts_with('.')),
+                    "`{name}` is listed under `{module}`"
+                );
+            }
+        });
+        assert_eq!(modules, MODULES);
+        for ((_, rows), table) in
+            listed[1 + MODULES..]
+                .iter()
+                .zip([methods::STR, methods::LIST, methods::MAP])
+        {
+            let names: Vec<&str> = rows.iter().map(|(name, ..)| *name).collect();
+            let want: Vec<&str> = table.iter().map(|b| b.name).collect();
+            assert_eq!(names, want);
+        }
     }
 
     /// What every script sees in its outermost scope: these names, in this

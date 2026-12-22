@@ -133,6 +133,21 @@ The cig a script runs under: its version as `cig --version` prints it, the platf
 | `cig.arch` | 0 | pure |
 | `cig.run_id` | 0 | read |
 
+## pass
+
+**Passes.** `pass.issue(kind, subject, pack(s) { ... })` runs its work with a recorder: every file, folder, variable and program it reads is noted, and the pass it returns holds while all of them stay as they were. `pass.memo` finds a pass that still holds, else does the work. A hop inside the work needs `reads: [paths]`; anything a recording cannot see makes the work open-world (E731). See docs/PASS.md.
+
+| function | args | effect |
+|---|---|---|
+| `pass.issue` | 3-4 | read |
+| `pass.find` | 2-3 | read |
+| `pass.memo` | 3-4 | read |
+| `pass.check` | 1-2 | read |
+| `pass.narrow` | 2 | pure |
+| `pass.spend` | 1-2 | read |
+| `pass.show` | 1 | pure |
+| `pass.recording` | 0 | pure |
+
 ## math
 
 | function | args | effect |
