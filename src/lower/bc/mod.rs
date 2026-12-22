@@ -31,7 +31,13 @@
 //!   argument only the call reads, made in its block, is made in its
 //!   place there (the window taken before it is made), the rest are
 //!   moved in; a pull called by name has its closure read straight into
-//!   the window;
+//!   the window, unless it needs no closure
+//!   ([`crate::lower::cir::free`]) and is given its own number of
+//!   arguments: then the call is `callf A, n, K`, which names the pull in
+//!   the function's table of callees and reads no register for it. The
+//!   table holds each callee's index in the module, which is known only
+//!   when every function is lowered, so it is filled in then
+//!   (`fill_callees`), with no instruction changed;
 //! - a constant operand is the instruction's `K` (`addk` ... `lek`); a
 //!   constant inside a loop that is read from a register is loaded once,
 //!   before the outermost loop around it, into a register held until the
@@ -191,11 +197,9 @@ pub fn lower_indexed(m: &ir::Module) -> Result<(bc::Module, Vec<FuncId>), Error>
         .map(|(i, b)| (b.name, i as u32))
         .collect();
     // The slot each pull's closure is declared into, module-wide: a
-    // function calls a pull of an enclosing one through that slot's cell.
-    let mut pull_slot = HashMap::new();
-    for f in &m.funcs {
-        pulls(&f.body, &mut HashMap::new(), &mut pull_slot);
-    }
+    // function calls a pull of an enclosing one through that slot's cell,
+    // unless the pull needs no closure and is called by its index.
+    let pull_slot = crate::lower::cir::free::pull_slots(m);
     let cx = Cx {
         m,
         catalogue: &catalogue,
@@ -206,7 +210,18 @@ pub fn lower_indexed(m: &ir::Module) -> Result<(bc::Module, Vec<FuncId>), Error>
         .funcs
         .first()
         .ok_or_else(|| Error::Internal("the module has no top level".into()))?;
-    let (main, ids) = cx.function(main, 1)?;
+    let (mut main, ids) = cx.function(main, 1)?;
+    let mut order = Vec::new();
+    ids.preorder(&mut order);
+    // The module's numbering exists now: each table of callees takes the
+    // index of the function it names. A function made by two `closure`s
+    // is in the module twice, and its first index serves: a function
+    // called by index has no upvalues, so its copies are the same.
+    let mut index_of: HashMap<FuncId, u32> = HashMap::new();
+    for (i, id) in order.iter().enumerate() {
+        index_of.entry(*id).or_insert(i as u32);
+    }
+    fill_callees(&mut main, &ids, &index_of)?;
     let module = bc::Module {
         source_name: m.file.clone(),
         main,
@@ -217,17 +232,44 @@ pub fn lower_indexed(m: &ir::Module) -> Result<(bc::Module, Vec<FuncId>), Error>
             e.rule()
         )));
     }
-    let mut order = Vec::new();
-    ids.preorder(&mut order);
     Ok((module, order))
 }
 
 /// The CIR function a lowered function came from, and its children's, in
 /// the order the function's `children` holds them: a tree shaped as the
-/// module is.
+/// module is. Beside each, the functions it calls by index, in the order
+/// of its table of callees.
 struct Ids {
     id: FuncId,
     children: Vec<Ids>,
+    callees: Vec<FuncId>,
+}
+
+/// Write each function's table of callees: the module's index of each
+/// function `ids` lists for it. A function called by index that no
+/// `closure` makes is in no module: a bug of the lowering, which makes a
+/// closure of every pull.
+fn fill_callees(
+    f: &mut bc::Function,
+    ids: &Ids,
+    index_of: &HashMap<FuncId, u32>,
+) -> Result<(), Error> {
+    f.callees = ids
+        .callees
+        .iter()
+        .map(|id| {
+            index_of.get(id).copied().ok_or_else(|| {
+                Error::Internal(format!(
+                    "function {} is called by index and is not in the module",
+                    id.0
+                ))
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    for (child, ids) in f.children.iter_mut().zip(&ids.children) {
+        fill_callees(child, ids, index_of)?;
+    }
+    Ok(())
 }
 
 impl Ids {
@@ -332,7 +374,14 @@ impl<'m> Cx<'m> {
         let (mut wide, mut far) = (false, HashSet::new());
         loop {
             match FnLower::new(self, f, depth, wide, far.clone()).run() {
-                Ok((x, children)) => return Ok((x, Ids { id: f.id, children })),
+                Ok((x, children, callees)) => {
+                    let ids = Ids {
+                        id: f.id,
+                        children,
+                        callees,
+                    };
+                    return Ok((x, ids));
+                }
                 Err(Retry::Error(e)) => return Err(e),
                 Err(Retry::Wide) if !wide => wide = true,
                 Err(Retry::Wide) => {
@@ -495,6 +544,10 @@ struct FnLower<'c, 'm> {
     children: Vec<bc::Function>,
     /// Beside `children`: the CIR function each one came from.
     child_ids: Vec<Ids>,
+    /// The functions this one calls by index, each once: a `callf`'s `K`
+    /// is its place here. The function's table of callees is made from
+    /// it when the module's numbering exists.
+    callees: Vec<FuncId>,
     labels: Vec<Option<usize>>,
     patches: Vec<Patch>,
     /// The frame's length so far, and the registers below it that are
@@ -611,6 +664,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
             const_index: HashMap::new(),
             children: Vec::new(),
             child_ids: Vec::new(),
+            callees: Vec::new(),
             labels: Vec::new(),
             patches: Vec::new(),
             frame: 0,
@@ -661,7 +715,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
         }
     }
 
-    fn run(mut self) -> Result<(bc::Function, Vec<Ids>), Retry> {
+    fn run(mut self) -> Result<(bc::Function, Vec<Ids>, Vec<FuncId>), Retry> {
         let f = self.f;
         // Parameters are the frame's first registers.
         for p in &f.params {
@@ -730,7 +784,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
             what: "a function with more than 65,535 parameters".into(),
             span: f.span,
         })?;
-        let child_ids = self.child_ids;
+        let (child_ids, callees) = (self.child_ids, self.callees);
         let function = bc::Function {
             name: f.name.clone().unwrap_or_default(),
             kind,
@@ -740,6 +794,8 @@ impl<'c, 'm> FnLower<'c, 'm> {
             // The parent fills these in at its `closure`.
             upvalues: Vec::new(),
             constants: self.consts,
+            // Filled in when every function has its index (`fill_callees`).
+            callees: Vec::new(),
             children: self.children,
             regions: self.regions,
             handlers: self.handlers,
@@ -753,7 +809,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 rows
             },
         };
-        Ok((function, child_ids))
+        Ok((function, child_ids, callees))
     }
 
     /// The top level's only normal end (it has no `snuff`): a map of every
@@ -2406,6 +2462,26 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 self.abc(Op::CALLB, w, index, args.len() as u32)?;
                 self.call_result(i, w, args.len());
             }
+            // A pull that needs no closure, given its own number of
+            // arguments: the call names it in the table of callees, and
+            // the window's first register is only where the result goes.
+            Kind::CallUser { func, args }
+                if crate::lower::cir::free::calls_free(self.cx.m, *func, args.len()) =>
+            {
+                let k = match self.callees.iter().position(|c| c == func) {
+                    Some(k) => k,
+                    None => {
+                        self.callees.push(*func);
+                        self.callees.len() - 1
+                    }
+                };
+                let w = self.window(i.id, None, args)?;
+                self.abc(Op::CALLF, w, args.len() as u32, k as u32)?;
+                self.call_result(i, w, args.len());
+            }
+            // Any other call of a pull by name: one that captures, and a
+            // call with the wrong count, which raises `E401` from the
+            // function value when it is reached.
             Kind::CallUser { func, args } => {
                 let slot = *self.cx.pull_slot.get(func).ok_or_else(|| {
                     Error::Internal(format!("no slot holds the closure of function {}", func.0))
@@ -3584,33 +3660,5 @@ fn walk_one<'a>(i: &'a Instr, f: &mut dyn FnMut(&'a Instr)) {
     f(i);
     for nested in i.kind.blocks() {
         walk(nested, f);
-    }
-}
-
-/// The slot each hoisted pull's closure is declared into: the first
-/// declaration of the closure's value, which the lowering emits right
-/// after the closure, at the top of the pull's block.
-///
-/// Only the first. A pass may give the same value to a later declaration
-/// (`roll g = f`, once the read of `f` is propagated away), and that
-/// variable is not the pull's: it is declared after calls that are already
-/// lowered, and it may be assigned again. A direct call that read its
-/// function from there read an empty slot.
-fn pulls(b: &Block, closures: &mut HashMap<ValueId, FuncId>, out: &mut HashMap<FuncId, VarId>) {
-    for i in &b.instrs {
-        match (&i.kind, i.result) {
-            (Kind::Closure(f), Some(v)) => {
-                closures.insert(v, *f);
-            }
-            (Kind::Decl(var, v), _) => {
-                if let Some(f) = closures.get(v) {
-                    out.entry(*f).or_insert(*var);
-                }
-            }
-            _ => {}
-        }
-        for nested in i.kind.blocks() {
-            pulls(nested, closures, out);
-        }
     }
 }

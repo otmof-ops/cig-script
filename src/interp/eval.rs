@@ -31,6 +31,64 @@ impl From<Diagnostic> for Signal {
 type Exec = Result<(), Signal>;
 type Eval = Result<Value, Diagnostic>;
 
+/// One function called again and again by a builtin (`xs.map(f)`, a sort
+/// key). Each call is [`Interp::call`]'s, with its checks and its errors,
+/// made at the first element and not before: a list with no element calls
+/// nothing and raises nothing. A compiled function is looked at once and
+/// runs on one machine of the VM for all its calls ([`crate::vm::Again`]).
+pub(crate) struct Calls<'i> {
+    on: On<'i>,
+    f: Value,
+    many: usize,
+    span: Span,
+}
+
+/// Who makes the calls of [`Calls`].
+enum On<'i> {
+    /// The interpreter, a call at a time.
+    Interp(&'i mut Interp),
+    /// The VM's one machine, once a compiled function has been called.
+    Vm(crate::vm::Again<'i>),
+    /// Neither, for the length of the change from one to the other.
+    Moved,
+}
+
+impl Calls<'_> {
+    /// Call it with `args`.
+    #[inline]
+    pub(crate) fn call<const N: usize>(&mut self, args: [Value; N]) -> Eval {
+        if let On::Vm(again) = &mut self.on {
+            return again.call(args, self.span);
+        }
+        self.interpreted(args)
+    }
+
+    /// A call the interpreter makes; for a compiled function the first
+    /// one, which hands this and the rest to the VM.
+    fn interpreted<const N: usize>(&mut self, args: [Value; N]) -> Eval {
+        if let Value::Func(func) = &self.f {
+            if let FnBody::Compiled(cf) = &func.body {
+                if N != func.arity() {
+                    return Err(arity_mismatch(func, N, self.span));
+                }
+                crate::vm::Again::load(cf, self.span)?;
+                self.on = match std::mem::replace(&mut self.on, On::Moved) {
+                    On::Interp(interp) => On::Vm(crate::vm::Again::new(interp, cf, self.many)),
+                    on => on,
+                };
+                if let On::Vm(again) = &mut self.on {
+                    return again.call(args, self.span);
+                }
+            }
+        }
+        match (&mut self.on, &self.f) {
+            (On::Interp(interp), Value::Builtin(b)) => interp.call_builtin(b, &args, self.span),
+            (On::Interp(interp), f) => interp.call(f, Vec::from(args), self.span),
+            _ => Err(crate::vm::misrouted(self.span)),
+        }
+    }
+}
+
 impl Interp {
     // ----- blocks and statements ---------------------------------------------
 
@@ -824,26 +882,19 @@ impl Interp {
                         .at(span)
                     })
             }
-            (Value::Str(s), Value::Int(i)) => {
+            (Value::Str(s), Value::Int(i)) => char_at(s, *i).ok_or_else(|| {
                 let count = s.chars().count();
-                normalize_index(*i, count)
-                    .and_then(|p| s.chars().nth(p))
-                    .map(|c| Value::str(c.to_string()))
-                    .ok_or_else(|| {
-                        runtime(format!(
-                            "index {i} is out of range for a string of {count} characters"
-                        ))
-                        .code("E504")
-                        .at(span)
-                    })
-            }
-            (Value::Map(map), Value::Str(key)) => {
-                map.borrow().get(&**key).cloned().ok_or_else(|| {
-                    runtime(format!("map has no key `{key}`"))
-                        .code("E505")
-                        .at(span)
-                })
-            }
+                runtime(format!(
+                    "index {i} is out of range for a string of {count} characters"
+                ))
+                .code("E504")
+                .at(span)
+            }),
+            (Value::Map(map), Value::Str(key)) => map.borrow().get(key).cloned().ok_or_else(|| {
+                runtime(format!("map has no key `{key}`"))
+                    .code("E505")
+                    .at(span)
+            }),
             (Value::List(_), other) | (Value::Str(_), other) => Err(type_error(format!(
                 "index must be an int, got {}",
                 other.type_name()
@@ -914,6 +965,17 @@ impl Interp {
             self.recording_admits(b, span)?;
         }
         (b.func)(self, args, span).map_err(|e| e.or_at(span))
+    }
+
+    /// `f` ready to be called for one element after another, `many` times
+    /// as far as the caller can say, each call from `span`.
+    pub(crate) fn calls(&mut self, f: &Value, many: usize, span: Span) -> Calls<'_> {
+        Calls {
+            on: On::Interp(self),
+            f: f.clone(),
+            many,
+            span,
+        }
     }
 
     #[inline(never)]
@@ -1232,7 +1294,7 @@ fn stored_at(
             let pos = list_slot(*i, list.len(), span)?;
             Ok(list[pos].clone())
         }
-        (Value::Map(map), Value::Str(key)) => map.borrow().get(&**key).cloned().ok_or_else(|| {
+        (Value::Map(map), Value::Str(key)) => map.borrow().get(key).cloned().ok_or_else(|| {
             runtime(format!("map has no key `{key}`"))
                 .code("E505")
                 .at(span)
@@ -1321,6 +1383,16 @@ fn compound_op(op: AssignOp) -> BinOp {
         AssignOp::Div => BinOp::Div,
         AssignOp::Set => unreachable!(),
     }
+}
+
+/// `s[i]`: the character at `i`, from the end where `i` is negative, as a
+/// string; none past either end. The string is walked only as far as it.
+pub(crate) fn char_at(s: &str, i: i64) -> Option<Value> {
+    let c = match usize::try_from(i) {
+        Ok(at) => s.chars().nth(at),
+        Err(_) => s.chars().nth_back(usize::try_from(-(i + 1)).ok()?),
+    }?;
+    Some(Value::str(&*c.encode_utf8(&mut [0; 4])))
 }
 
 pub fn normalize_index(i: i64, len: usize) -> Option<usize> {

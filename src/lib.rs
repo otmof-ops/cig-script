@@ -37,6 +37,7 @@ pub mod pass;
 pub mod pin;
 pub mod program;
 pub mod repro;
+pub mod script;
 pub mod shape;
 pub mod since;
 pub mod stdlib;

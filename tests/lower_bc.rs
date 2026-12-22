@@ -2489,10 +2489,15 @@ fn an_argument_is_made_in_its_window() {
             "pull fib(n) {\n  if n < 2 {\n    snuff n\n  }\n  snuff fib(n - 1) + fib(n - 2)\n}\nexhale fib(5)\n",
             level,
         ));
-        let pull = t.split("fn 1 fib").nth(1).expect("the pull");
+        let pull = t.split("fn 1 fib (").nth(1).expect("the pull");
         let pull = pull.split("\n\n").next().unwrap_or(pull);
         assert!(!pull.contains("mov "), "-O{level}:\n{t}");
-        assert_eq!(pull.matches("call ").count(), 2, "-O{level}:\n{t}");
+        // By index: `fib` needs no closure, so no `getup` reads one.
+        assert_eq!(pull.matches("callf ").count(), 2, "-O{level}:\n{t}");
+        assert!(
+            !pull.contains("call ") && !pull.contains("getup"),
+            "-O{level}:\n{t}"
+        );
         let t = bc::disassemble(&compile("roll a = 1\nexhale str(a)\n", level));
         assert!(
             t.contains("mov "),
@@ -2914,5 +2919,413 @@ fn a_value_made_above_a_taken_window_moves_the_call_to_the_top() {
             })
             .unwrap_or_else(|| panic!("no {op}: {dis}"))
     };
-    assert!(reg("call") > reg("mulk"), "{dis}");
+    assert!(reg("callf") > reg("mulk"), "{dis}");
+}
+
+// ----- calls by index: the free set ---------------------------------------------
+
+/// A module's functions in its own numbering (pre-order).
+fn functions(m: &Module) -> Vec<&cigscript::cig_bytecode::Function> {
+    let mut out = Vec::new();
+    let mut stack = vec![&m.main];
+    while let Some(f) = stack.pop() {
+        out.push(f);
+        stack.extend(f.children.iter().rev());
+    }
+    out
+}
+
+/// What each function of a module calls, as the lowering wrote it: by
+/// function (`main`, a pull's name, `lambda`), its upvalue count and its
+/// `call`s and `callf`s in order, a `callf` with the name of the function
+/// its table of callees gives. A function that calls nothing is left out.
+fn calls_of(m: &Module) -> Vec<(String, usize, Vec<String>)> {
+    use cigscript::cig_bytecode::{decode_table, FuncKind, Op};
+    let fns = functions(m);
+    let name = |f: &cigscript::cig_bytecode::Function| match f.kind {
+        FuncKind::Main => "main".to_string(),
+        FuncKind::Lambda => "lambda".to_string(),
+        FuncKind::Pull => f.name.clone(),
+    };
+    let mut out = Vec::new();
+    for f in &fns {
+        let (_, code) = decode_table(&f.instrs).expect("decodes");
+        let mut calls = Vec::new();
+        for d in code.iter().flatten() {
+            match d.op {
+                Op::CALL => calls.push("call".to_string()),
+                Op::TAILCALL => calls.push("tailcall".to_string()),
+                Op::CALLF => {
+                    let callee = fns[f.callees[d.c as usize] as usize];
+                    assert_eq!(callee.kind, FuncKind::Pull);
+                    assert!(callee.upvalues.is_empty(), "{}", callee.name);
+                    assert_eq!(u32::from(callee.arity), d.b_u, "{}", callee.name);
+                    calls.push(format!("callf {}", callee.name));
+                }
+                _ => {}
+            }
+        }
+        if !calls.is_empty() {
+            out.push((name(f), f.upvalues.len(), calls));
+        }
+    }
+    out
+}
+
+/// The scripts the free set is read off, each with what every function
+/// that calls is to hold: its upvalue count, and its calls in order.
+#[allow(clippy::type_complexity)]
+fn free_set_corpus() -> Vec<(
+    &'static str,
+    &'static str,
+    Vec<(&'static str, usize, Vec<&'static str>)>,
+)> {
+    vec![
+        (
+            "a pull that names itself has no upvalue for it",
+            "pull fib(n) {\n  if n < 2 {\n    snuff n\n  }\n  snuff fib(n - 1) + fib(n - 2)\n}\nexhale fib(12)\n",
+            vec![
+                ("main", 0, vec!["callf fib"]),
+                ("fib", 0, vec!["callf fib", "callf fib"]),
+            ],
+        ),
+        (
+            "two pulls that name each other are both in",
+            "pull even(n) {\n  if n == 0 {\n    snuff true\n  }\n  snuff odd(n - 1)\n}\npull odd(n) {\n  if n == 0 {\n    snuff false\n  }\n  snuff even(n - 1)\n}\nexhale even(10), odd(7)\n",
+            // `odd` is made first: `even`, met first, names it.
+            vec![
+                ("main", 0, vec!["callf even", "callf odd"]),
+                ("odd", 0, vec!["callf even"]),
+                ("even", 0, vec!["callf odd"]),
+            ],
+        ),
+        (
+            "a pull that captures data is out, and so is the pull that calls it",
+            "stick k = 3\npull data(a) {\n  snuff a + k\n}\npull via(a) {\n  snuff data(a) * 2\n}\npull far(a) {\n  snuff via(a) + 1\n}\npull plain(a) {\n  snuff a - 1\n}\nexhale via(1), data(2), far(3), plain(3)\n",
+            vec![
+                ("main", 0, vec!["call", "call", "call", "callf plain"]),
+                ("via", 1, vec!["call"]),
+                ("far", 1, vec!["call"]),
+            ],
+        ),
+        (
+            "a pull read as a value where it is declared is still called by index",
+            "pull f(a) {\n  snuff a + 1\n}\nstick g = f\nexhale f(1), g(2), [f][0](3)\n",
+            vec![("main", 0, vec!["callf f", "call", "call"])],
+        ),
+        (
+            "a pull that reads itself as a value captures its slot: every call of it reads the closure",
+            "pull f(n) {\n  if n == 0 {\n    snuff f\n  }\n  snuff f(n - 1)\n}\npull g(n) {\n  snuff f(n)\n}\nexhale type_of(f(2)), type_of(g(1))\n",
+            vec![
+                ("main", 0, vec!["call", "call"]),
+                ("f", 1, vec!["call"]),
+                ("g", 1, vec!["call"]),
+            ],
+        ),
+        (
+            "a wrong count stays a call and raises when it is reached; the right count beside it is by index",
+            "pull f(a) {\n  snuff a * 3\n}\npull wrong() {\n  snuff f(1, 2)\n}\nexhale f(1)\ntry {\n  exhale f(1, 2)\n} ashtray e {\n  exhale e.message, e.line\n}\ntry {\n  exhale wrong()\n} ashtray e {\n  exhale e.message, e.line\n}\nexhale f()\n",
+            vec![
+                ("main", 0, vec!["callf f", "call", "call", "call"]),
+                ("wrong", 1, vec!["call"]),
+            ],
+        ),
+        (
+            "a pull called from inside a lambda: the lambda captures nothing for it",
+            "pull f(a) {\n  snuff a * 2\n}\nstick l = pack(x) => f(x) + 1\nexhale l(3), [1, 2].map(pack(x) => f(x))\n",
+            vec![
+                ("main", 0, vec!["call"]),
+                ("lambda", 0, vec!["callf f"]),
+                ("lambda", 0, vec!["callf f"]),
+            ],
+        ),
+        (
+            "a loop's closure keeps its item and nothing for the pull",
+            "pull f(a) {\n  snuff a * 2\n}\nroll fs = []\nfor i in 0..3 {\n  fs.push(pack() => f(i) + i)\n}\nroll out = []\nfor g in fs {\n  out.push(g())\n}\nexhale out\n",
+            vec![("main", 0, vec!["call"]), ("lambda", 1, vec!["callf f"])],
+        ),
+        (
+            "a pull called from another three levels down: nothing between hands its slot on",
+            "pull f(n) {\n  snuff n * 2\n}\npull a(x) {\n  pull b(y) {\n    pull c(z) {\n      snuff f(z) + 1\n    }\n    snuff c(y) + 10\n  }\n  snuff b(x) + 100\n}\nexhale a(1)\n",
+            vec![
+                ("main", 0, vec!["callf a"]),
+                ("a", 0, vec!["callf b"]),
+                ("b", 0, vec!["callf c"]),
+                ("c", 0, vec!["callf f"]),
+            ],
+        ),
+        (
+            "a pull under a lambda that captures data: the pull is in, the lambda keeps its data",
+            "roll total = 0\npull f(n) {\n  snuff n + 1\n}\nstick add = pack(x) {\n  pull twice(y) {\n    snuff f(f(y))\n  }\n  total += twice(x)\n  snuff total\n}\nexhale add(1), add(2)\n",
+            vec![
+                ("main", 0, vec!["call", "call"]),
+                ("lambda", 1, vec!["callf twice"]),
+                ("twice", 0, vec!["callf f", "callf f"]),
+            ],
+        ),
+        (
+            "what stands between a pull and the data it reads hands the data down, and nothing for the pull it calls",
+            "pull f(n) {\n  snuff n * 2\n}\npull a(x) {\n  stick l = pack(y) {\n    pull c(z) {\n      snuff f(z) + x\n    }\n    snuff c(y)\n  }\n  snuff l(x)\n}\nexhale a(1), a(5)\n",
+            vec![
+                ("main", 0, vec!["callf a", "callf a"]),
+                ("a", 0, vec!["call"]),
+                ("lambda", 1, vec!["call"]),
+                ("c", 1, vec!["callf f"]),
+            ],
+        ),
+        (
+            "a pull that makes its own cell is in: only what it reads of others counts",
+            "pull counter(n) {\n  roll c = n\n  stick inc = pack() {\n    c += 1\n    snuff c\n  }\n  snuff inc() + inc()\n}\nroll held = 5\nstick bump = pack() {\n  held += 1\n  snuff held\n}\nexhale counter(held), bump(), counter(bump())\n",
+            vec![
+                ("main", 0, vec!["callf counter", "call", "call", "callf counter"]),
+                ("counter", 0, vec!["call", "call"]),
+            ],
+        ),
+    ]
+}
+
+/// The free set, script by script: which calls name their callee, which
+/// read a closure, and what each function still captures.
+#[test]
+fn a_pull_that_needs_no_closure_is_called_by_its_index() {
+    for (why, src, want) in free_set_corpus() {
+        for level in [0, 1] {
+            let m = compile(src, level);
+            let got = calls_of(&m);
+            let want: Vec<(String, usize, Vec<String>)> = want
+                .iter()
+                .map(|(f, ups, calls)| {
+                    let calls = calls.iter().map(|c| c.to_string()).collect();
+                    (f.to_string(), *ups, calls)
+                })
+                .collect();
+            assert_eq!(
+                got,
+                want,
+                "{why}, -O{level}:\n{src}\n{}",
+                bc::disassemble(&m)
+            );
+        }
+    }
+}
+
+/// Every one of those scripts runs as the tree-walker runs it, at -O0 and
+/// -O1, with no budget and with every step budget from 1 to one past its
+/// total: so out of steps inside a callee (`E515`) too, at its line.
+#[test]
+fn calls_by_index_run_like_the_interpreter_at_every_step_budget() {
+    big_stack(|| {
+        let mut runs = 0;
+        for (why, src, _) in free_set_corpus() {
+            let (_, total) = tree_walker(src, 0);
+            for level in [0, 1] {
+                let m = compile(src, level);
+                for max in std::iter::once(0).chain(1..=total + 1) {
+                    let (want, want_steps) = tree_walker(src, max);
+                    let (got, got_steps) = vm(&m, max);
+                    assert_eq!(got, want, "{why} -O{level} --max-steps {max}:\n{src}");
+                    assert_eq!(got_steps, want_steps, "{why} -O{level} --max-steps {max}");
+                    runs += 1;
+                }
+            }
+        }
+        println!("{runs} runs agree");
+    });
+}
+
+/// Errors across a call by index are the tree-walker's, with their code,
+/// message, hint, line and column: one raised in the callee, one caught
+/// by a `try` in the caller (with a `finally`, and a value that lived
+/// across the call), the depth's limit (`E506`) in a pull that calls
+/// itself and in two that call each other, and a `cough` through three
+/// frames.
+#[test]
+fn errors_across_a_call_by_index_are_the_interpreters() {
+    let cases = [
+        (
+            "raised in the callee",
+            "pull half(a, b) {\n  snuff a / b\n}\nexhale half(4, 2)\nexhale half(1, 0)\n",
+            "E502",
+        ),
+        (
+            "caught in the caller",
+            "pull half(a, b) {\n  snuff a / b\n}\nroll kept = 7\ntry {\n  exhale half(kept, 0)\n} ashtray e {\n  exhale e.message, e.line, kept\n} finally {\n  exhale \"after\", kept\n}\nexhale half(kept, 7)\n",
+            "",
+        ),
+        (
+            "caught two frames up, a finally between",
+            "pull bad(n) {\n  cough {message: \"no ${n}\", n: n}\n}\npull mid(n) {\n  try {\n    snuff bad(n)\n  } finally {\n    exhale \"mid\", n\n  }\n}\npull top(n) {\n  try {\n    snuff mid(n) + 1\n  } ashtray e {\n    snuff [e.message, e.n, e.line]\n  }\n}\nexhale top(3)\n",
+            "",
+        ),
+        (
+            "the depth's limit, a pull that calls itself",
+            "pull down(n) {\n  snuff down(n + 1)\n}\nexhale down(0)\n",
+            "E506",
+        ),
+        (
+            "the depth's limit, caught and gone on from",
+            "pull ping(n) {\n  snuff pong(n + 1)\n}\npull pong(n) {\n  snuff ping(n + 1)\n}\ntry {\n  exhale ping(0)\n} ashtray e {\n  exhale e.message, e.line\n}\nexhale \"on\"\n",
+            "",
+        ),
+        (
+            "the depth's limit reached exactly",
+            "pull down(n) {\n  if n == 0 {\n    snuff 0\n  }\n  snuff down(n - 1) + 1\n}\nexhale down(3999)\nexhale down(4000)\n",
+            "E506",
+        ),
+    ];
+    big_stack(move || {
+        for (why, src, code) in cases {
+            let (want, want_steps) = tree_walker(src, 0);
+            let ended = want.end.as_ref().map_or("", |e| e.0.as_str());
+            assert_eq!(ended, code, "{why}: the tree-walker's end: {want:?}");
+            for level in [0, 1] {
+                let m = compile(src, level);
+                let calls = calls_of(&m);
+                assert!(
+                    calls
+                        .iter()
+                        .flat_map(|c| &c.2)
+                        .all(|c| c.starts_with("callf ")),
+                    "{why}: every call is by index: {calls:?}"
+                );
+                let (got, got_steps) = vm(&m, 0);
+                assert_eq!(got, want, "{why} -O{level}:\n{src}");
+                assert_eq!(got_steps, want_steps, "{why} -O{level}");
+            }
+        }
+    });
+}
+
+/// Scripts whose builtins call back for one element after another, which
+/// the VM does on one machine for them all: what the one call leaves behind
+/// must not be there for the next.
+fn callback_corpus() -> Vec<(&'static str, String)> {
+    let long = |n: usize| {
+        let items: Vec<String> = (0..n).map(|i| (i * 7 % 11).to_string()).collect();
+        format!("[{}]", items.join(", "))
+    };
+    let mut c: Vec<(&'static str, String)> = Vec::new();
+    for n in [0, 1, 3, 20] {
+        let xs = long(n);
+        c.push((
+            "every builtin that calls back",
+            format!(
+                "pull odd(x) {{\n  snuff x % 2 == 1\n}}\npull say(x) {{\n  exhale x\n}}\nroll xs = {xs}\nexhale xs.map(pack(x) => x + 1), xs.filter(odd)\nexhale xs.reduce(pack(a, x) => a + x, 100), xs.any(odd), xs.all(odd), xs.find(odd)\nexhale xs.sort_by(pack(x) => 0 - x)\nxs.each(say)\n"
+            ),
+        ));
+        c.push((
+            "a builtin called back",
+            format!("roll xs = {xs}\nexhale xs.map(str), xs.map(float)\n"),
+        ));
+        c.push((
+            "a wrong count is an error at the first element and none of an empty list",
+            format!("pull two(a, b) {{\n  snuff a\n}}\nroll xs = {xs}\nexhale xs.map(two)\n"),
+        ));
+    }
+    let mut add = |why: &'static str, src: &str| c.push((why, src.to_string()));
+    add(
+        "a register the last call wrote is null in the next",
+        "pull f(x) {\n  if x > 1 {\n    roll seen = x\n    exhale seen\n  }\n  roll fresh = null\n  if fresh == null {\n    fresh = x\n  }\n  snuff fresh\n}\nexhale [2, 1, 3].map(f)\n",
+    );
+    add(
+        "a variable each call's closure keeps is that call's own",
+        "pull keep(x) {\n  roll y = x * 10\n  roll f = pack() => y\n  y = y + 1\n  snuff f\n}\nroll fs = [1, 2, 3].map(keep)\nfor f in fs {\n  exhale f()\n}\n",
+    );
+    add(
+        "a callback that writes what it captured",
+        "roll n = 0\nroll seen = []\npull take(x) {\n  n = n + x\n  seen.push(n)\n}\n[1, 2, 3].each(take)\nexhale n, seen\n",
+    );
+    add(
+        "a callback that calls back, and one that calls a pull that does",
+        "pull inner(xs) {\n  snuff xs.map(pack(x) => x * 2)\n}\nroll xs = [[1, 2], [], [3]]\nexhale xs.map(pack(ys) => ys.map(pack(y) => y + 1))\nexhale xs.map(inner).map(inner)\n",
+    );
+    add(
+        "a callback whose last call is of a function with a cell, and an error out of one",
+        "pull g(x) {\n  roll n = 6 / x\n  roll h = pack() => n\n  n = n + 1\n  snuff h()\n}\npull f(x) {\n  snuff g(x)\n}\npull plain(x) {\n  roll a = x + 1\n  snuff a\n}\nexhale [1, 2, 3].map(f)\ntry {\n  exhale [1, 0, 3].map(f)\n} ashtray e {\n  exhale e.message\n}\nexhale [1, 2].map(plain), [2, 1].map(f)\n",
+    );
+    add(
+        "what a deep callback made, and shallow ones after it",
+        "pull deep(n) {\n  roll xs = [n, n]\n  if n == 0 {\n    snuff xs\n  }\n  snuff deep(n - 1)\n}\nexhale [3, 0, 2].map(deep)\n",
+    );
+    add(
+        "the list changes while it is walked",
+        "roll xs = [1, 2, 3]\npull grow(x) {\n  xs.push(x + 10)\n  snuff x\n}\nexhale xs.map(grow), xs\n",
+    );
+    add(
+        "an error at the second element, caught, and the same calls again",
+        "pull ten(x) {\n  snuff 10 / x\n}\nfor k in 0..2 {\n  try {\n    exhale [1, 0, 2].map(ten)\n  } ashtray e {\n    exhale e.message, e.line, k\n  }\n}\nexhale [1, 2].map(ten)\n",
+    );
+    add(
+        "an error out of a loop in a callback, and a loop after it",
+        "pull deep(x) {\n  for i in 0..3 {\n    while true {\n      if i == x {\n        cough \"at ${i}\"\n      }\n      break\n    }\n  }\n  snuff x\n}\ntry {\n  exhale [5, 1].map(deep)\n} ashtray e {\n  exhale e.message\n}\nroll t = 0\nfor i in 0..3 {\n  t = t + i\n}\nexhale t\n",
+    );
+    add(
+        "a try in the callback that catches in one element and not in the next",
+        "pull safe(x) {\n  try {\n    snuff 10 / x\n  } ashtray e {\n    snuff e.message\n  } finally {\n    exhale \"done\", x\n  }\n}\nexhale [0, 5, 0].map(safe)\n",
+    );
+    add(
+        "the depth's limit from inside a callback, caught, and calls after it",
+        "pull down(n) {\n  snuff down(n + 1)\n}\ntry {\n  exhale [1].map(down)\n} ashtray e {\n  exhale e.message, e.line\n}\nexhale [1, 2].map(pack(x) => x)\n",
+    );
+    c
+}
+
+/// Each of them is the tree-walker's at -O0 and -O1: with no budget, and,
+/// where the script takes few steps, with every budget from 1 to one past
+/// its total.
+#[test]
+fn a_builtins_callbacks_run_like_the_interpreter_at_every_step_budget() {
+    big_stack(|| {
+        let mut runs = 0;
+        for (why, src) in callback_corpus() {
+            let (_, total) = tree_walker(&src, 0);
+            let budgets = if total <= 400 { total + 1 } else { 0 };
+            for level in [0, 1] {
+                let m = compile(&src, level);
+                for max in std::iter::once(0).chain(1..=budgets) {
+                    let (want, want_steps) = tree_walker(&src, max);
+                    let (got, got_steps) = vm(&m, max);
+                    assert_eq!(got, want, "{why} -O{level} --max-steps {max}:\n{src}");
+                    assert_eq!(got_steps, want_steps, "{why} -O{level} --max-steps {max}");
+                    runs += 1;
+                }
+            }
+        }
+        assert!(runs > 500, "only {runs} runs");
+    });
+}
+
+/// The forms the fast path's second tier runs and the literals the
+/// lowering folds, as scripts write them: each is the tree-walker's, its
+/// errors' messages and columns too, at -O0 and -O1 and at every budget.
+#[test]
+fn everyday_forms_run_like_the_interpreter_at_every_step_budget() {
+    let cases = [
+        "exhale -0.0, 1.0 / -0.0, -2.5, - -3, -(-4), 7 % -1, 3 - -4\n",
+        "roll xs = [1, 2, 3]\nxs[-1] = 9\nexhale xs[-1], xs[-3], xs\n",
+        "roll xs = [1, 2, 3]\nexhale xs[-4]\n",
+        "roll xs = []\nxs[-1] = 1\n",
+        "roll s = \"h\u{e9}llo\"\nfor i in -5..5 {\n  exhale s[i]\n}\nexhale s[5]\n",
+        "roll s = \"\"\nexhale s[-1]\n",
+        "roll s = \"\"\nfor i in 0..3 {\n  s = s + \"ab\"\n  s += \"\u{e9}\"\n}\nexhale s, s.len()\nexhale s + 1\n",
+        "roll n = 9223372036854775807\nn = -n - 1\nexhale n\nexhale -n\n",
+        "roll t = \"a\"\nexhale -t\n",
+        "roll m = {a: 1, b: null}\nexhale m[\"a\"], m[\"b\"], m.has(\"b\"), m.has(\"c\"), m.get(\"c\", -1)\nm[\"c\"] = -1\nexhale m, m.len()\nexhale m[\"zz\"]\n",
+        "roll m = {a: 1}\nexhale m[-1]\n",
+        "roll m = {}\nfor i in 0..12 {\n  m[\"k${i}\"] = i\n  exhale m.has(\"k${i}\"), m.has(\"k${i + 1}\"), m[\"k0\"]\n}\nm.remove(\"k3\")\nexhale m.get(\"k3\", \"gone\"), m[\"k11\"], m.len()\n",
+        "roll m = {get: pack(k) => \"mine ${k}\", len: 3}\nexhale m.get(\"x\"), m.len\n",
+        "try {\n  exhale [1][-2]\n} ashtray e {\n  exhale e.message, e.line\n}\nfor i in -2..-1 {\n  exhale i\n}\n",
+    ];
+    for src in cases {
+        let (_, total) = tree_walker(src, 0);
+        for level in [0, 1] {
+            let m = compile(src, level);
+            for max in 0..=total + 1 {
+                let (want, want_steps) = tree_walker(src, max);
+                let (got, got_steps) = vm(&m, max);
+                assert_eq!(got, want, "-O{level} --max-steps {max}:\n{src}");
+                assert_eq!(got_steps, want_steps, "-O{level} --max-steps {max}:\n{src}");
+            }
+        }
+    }
 }

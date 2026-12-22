@@ -270,6 +270,17 @@ pub fn product_doctor(ctx: &Ctx, fix: bool) -> i32 {
         ));
     }
 
+    // The files that name each script's last good run (#299), when they
+    // could not be written.
+    if let Some((said, fix)) = crate::burn::runs_index::store_trouble() {
+        problems.push(problem(
+            "run-history",
+            said,
+            "a file there is another user's, or is no file",
+            Some(&fix),
+        ));
+    }
+
     if ctx.json {
         let findings = json_findings(
             &home,
@@ -357,6 +368,14 @@ pub fn product_doctor(ctx: &Ctx, fix: bool) -> i32 {
     if let Some(why) = crate::burn::modcache::problem() {
         outln!(
             "  modules       {}",
+            ctx.yellow(&format!("not kept: {why}"))
+        );
+    }
+    // The same of the profiles runs keep: one that cannot be kept or read
+    // fails no run either.
+    if let Some(why) = crate::burn::profiles::problem() {
+        outln!(
+            "  profiles      {}",
             ctx.yellow(&format!("not kept: {why}"))
         );
     }
@@ -1369,6 +1388,16 @@ fn json_findings(
                 "warn",
                 why,
                 "a run on the vm lowers its script every time while no module can be kept; nothing else changes",
+                None,
+            ));
+        }
+        // The profiles beside them: said only when none can be kept.
+        if let Some(why) = crate::burn::profiles::problem() {
+            out.push(finding(
+                "profiles-kept",
+                "warn",
+                why,
+                "a run keeps nothing of what it found while no profile can be kept, and cig cherry warm compiles from none; nothing else changes",
                 None,
             ));
         }

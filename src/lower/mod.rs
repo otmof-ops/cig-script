@@ -19,7 +19,7 @@ use crate::syntax::span::Span;
 /// The lowering's version: bump it whenever the bytes it makes for a given
 /// script can change; it is part of the key lowered modules are cached
 /// under.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 4;
 
 /// The optimization level [`module_bytes`] lowers at: what `cigcompile
 /// build --stage b` uses without `-O`. Level 0 is lowering only; every

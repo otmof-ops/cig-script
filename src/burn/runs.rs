@@ -294,22 +294,49 @@ impl RunRecord {
     pub fn save(&self) -> io::Result<()> {
         // A record is never written ahead of the snapshots it stands for.
         super::tin::sync_deferred()?;
+        self.save_as(true)
+    }
+
+    /// Write the record and its line in the run index. `durable` flushes
+    /// both (`save`); without it neither is flushed (`save_unsynced`).
+    fn save_as(&self, durable: bool) -> io::Result<()> {
         let dir = self.dir();
-        fs::create_dir_all(&dir)?;
-        let json = serde_json::to_string_pretty(self)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        // Write, sync, then rename, and sync the directory, so a crash never
-        // leaves a torn record and a power cut never loses a finished one.
-        let tmp = dir.join("run.json.tmp");
-        fs::write(&tmp, json)?;
-        super::journal::sync_file(&tmp)?;
-        fs::rename(tmp, dir.join("run.json"))?;
-        super::journal::sync_dir_pub(&dir)?;
-        // Keep the run index in step (#149). A failure here is noted but
-        // does not fail the save: the folder is the source of truth, and
-        // the index is rebuilt from it when it is missing or torn.
-        super::runs_index::upsert(self);
-        Ok(())
+        let write = || -> io::Result<()> {
+            fs::create_dir_all(&dir)?;
+            let json = serde_json::to_string_pretty(self)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            // Written whole and renamed into place, so a process that dies
+            // never leaves a torn record. A durable save syncs the file
+            // before the rename and the directory after it, so a power cut
+            // never loses a finished one.
+            let tmp = dir.join("run.json.tmp");
+            fs::write(&tmp, json)?;
+            if durable {
+                super::journal::sync_file(&tmp)?;
+            }
+            fs::rename(tmp, dir.join("run.json"))?;
+            if durable {
+                super::journal::sync_dir_pub(&dir)?;
+            }
+            Ok(())
+        };
+        if dir.is_dir() {
+            write()?;
+            // Keep the run index in step (#149). A failure here is noted but
+            // does not fail the save: the folder is the source of truth, and
+            // the index is rebuilt from it when it is missing or damaged.
+            if durable {
+                super::runs_index::upsert(self);
+            } else {
+                super::runs_index::upsert_unsynced(self);
+            }
+            Ok(())
+        } else {
+            // The run's first save makes its folder, and makes it under
+            // the index lock with the run's line: a start never finds a
+            // run folder the index is about to name (#299).
+            super::runs_index::upsert_new(self, durable, write)
+        }
     }
 
     /// `save` without a flush: for the record of a run that has burned
@@ -322,15 +349,7 @@ impl RunRecord {
     /// run then reads as `interrupted`), or leave it empty or torn: the run
     /// burned nothing, and `cig runs` says so (`RunRecord::unreadable`).
     pub fn save_unsynced(&self) -> io::Result<()> {
-        let dir = self.dir();
-        fs::create_dir_all(&dir)?;
-        let json = serde_json::to_string_pretty(self)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        let tmp = dir.join("run.json.tmp");
-        fs::write(&tmp, json)?;
-        fs::rename(tmp, dir.join("run.json"))?;
-        super::runs_index::upsert_unsynced(self);
-        Ok(())
+        self.save_as(false)
     }
 
     /// The record for a run folder whose `run.json` is there but cannot be
@@ -656,12 +675,41 @@ pub fn pid_alive(pid: u32, started: Option<&str>) -> bool {
 /// backup). They were never the pack's. Swept when a run starts, for every
 /// run that is not alive; a live run's layers are its own.
 pub fn sweep_dead_layers() {
+    history().sweep_dead_layers();
+}
+
+/// One look at the run history for the two things a start asks of it: a
+/// script's last good run and the runs that may hold box layers. Taken
+/// once at a start and asked twice, it is one read of the mark beside the
+/// run index (#299).
+pub struct History(super::runs_index::Start);
+
+/// Look at the run history now. Where the index is not level with the
+/// run folders it is brought level first, under its lock.
+pub fn history() -> History {
+    History(super::runs_index::start())
+}
+
+impl History {
+    /// [`sweep_dead_layers`], from this look.
+    pub fn sweep_dead_layers(&self) {
+        sweep_from(&self.0);
+    }
+
+    /// [`last_good`], from this look.
+    pub fn last_good(&self, script_sha256: &str) -> Option<(crate::update::Version, String)> {
+        last_good_from(&self.0, script_sha256)
+    }
+}
+
+fn sweep_from(start: &super::runs_index::Start) {
     // Only the runs the index flags (written before a run's layers are
     // made), so a start costs the same at ten runs as at ten thousand. An
-    // index that cannot be trusted (missing, cut short, or a record added
-    // to the folder behind its back) sends the sweep through every folder,
-    // as it always did.
-    let dirs: Vec<std::path::PathBuf> = match super::runs_index::boxed_runs() {
+    // index that cannot stand in for the folders sends the sweep through
+    // every folder, as it always did.
+    let flagged = start.boxed();
+    let from_the_index = flagged.is_some();
+    let dirs: Vec<std::path::PathBuf> = match flagged {
         Some(ids) => ids.into_iter().map(|id| runs_dir().join(id)).collect(),
         None => match fs::read_dir(runs_dir()) {
             Ok(entries) => entries.flatten().map(|e| e.path()).collect(),
@@ -671,7 +719,13 @@ pub fn sweep_dead_layers() {
     for dir in dirs {
         let layers = dir.join("box");
         if !layers.is_dir() {
-            // Flagged, and nothing is left: the flag comes off.
+            // Flagged, and nothing is left: the flag comes off. Only a
+            // flag the index gave has a line to take back: a folder met
+            // on the walk was never flagged, and a line for each of them
+            // at every start would be the walk's cost over again.
+            if !from_the_index {
+                continue;
+            }
             if let Some(id) = dir.file_name().and_then(|n| n.to_str()) {
                 if dir.is_dir() {
                     super::runs_index::mark_boxed(id, false);
@@ -711,13 +765,20 @@ pub fn list() -> io::Result<Vec<RunRecord>> {
 /// the version) is in the record, and a history of a thousand runs must not
 /// make every start slower.
 pub fn last_good(script_sha256: &str) -> Option<(crate::update::Version, String)> {
-    // From the run index (#184): the hash, status and mode of every run
-    // are on its lines, so the candidates come off a text scan and only
-    // the one that wins has its own `run.json` read, to confirm it. No
-    // other run's record or journal is opened. When the index cannot
-    // stand in for the folder (see `runs_index::trusted_text`), the
-    // folder scan below answers, one parse per record, and the index is
-    // brought up to date from what it read.
+    history().last_good(script_sha256)
+}
+
+fn last_good_from(
+    start: &super::runs_index::Start,
+    script_sha256: &str,
+) -> Option<(crate::update::Version, String)> {
+    // From the script's own file beside the run index (#299): it names
+    // the candidate, and only that run's `run.json` is read, to confirm
+    // it. No other run's record or journal is opened, and nothing of the
+    // index is read but its length. When the index cannot stand in for
+    // the folders and cannot be brought level with them (a home that
+    // cannot be written), the folder scan below answers, one parse per
+    // record. It writes nothing: a start never rewrites the index.
     let confirm = |id: &str| -> Option<(crate::update::Version, String)> {
         let rec = RunRecord::load(&runs_dir().join(id)).ok()?;
         if rec.script_sha256 != script_sha256 || rec.status != "ok" || rec.mode != "run" {
@@ -725,7 +786,7 @@ pub fn last_good(script_sha256: &str) -> Option<(crate::update::Version, String)
         }
         rec.written_by().map(|v| (v, rec.id.clone()))
     };
-    if let Some(answer) = super::runs_index::last_good_candidates(script_sha256, confirm) {
+    if let Some(answer) = start.last_good(script_sha256, confirm) {
         return answer;
     }
     let all: Vec<RunRecord> = fs::read_dir(runs_dir())
@@ -738,13 +799,9 @@ pub fn last_good(script_sha256: &str) -> Option<(crate::update::Version, String)
         .filter(|r| r.script_sha256 == script_sha256 && r.status == "ok" && r.mode == "run")
         .collect();
     records.sort_by(|a, b| b.started.cmp(&a.started).then_with(|| b.id.cmp(&a.id)));
-    let hit = records
+    records
         .into_iter()
-        .find_map(|r| r.written_by().map(|v| (v, r.id.clone())));
-    // Bring the index level with the folder, so the next start takes the
-    // short way. Best effort.
-    let _ = super::runs_index::write_fresh(&all);
-    hit
+        .find_map(|r| r.written_by().map(|v| (v, r.id.clone())))
 }
 
 /// Resolve a full id or a unique prefix to a run directory.
@@ -769,6 +826,9 @@ pub fn find(id_or_prefix: &str) -> io::Result<Option<RunRecord>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A script, by the hash its records carry.
+    const ABC: &str = "abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca";
     use std::sync::atomic::Ordering;
 
     #[test]
@@ -886,32 +946,120 @@ mod tests {
             while next < size {
                 // Every record is one of this script's good runs: the worst
                 // case for a scan that parses what it matches.
-                rec(next, "abc", "ok").save().unwrap();
+                rec(next, ABC, "ok").save().unwrap();
                 next += 1;
             }
             let before = LOADS.load(Ordering::Relaxed);
-            let (_, id) = last_good("abc").expect("a good run");
+            let (_, id) = last_good(ABC).expect("a good run");
             reads.push(LOADS.load(Ordering::Relaxed) - before);
             assert_eq!(id, format!("20260101T{:06}-{:06x}", size - 1, size - 1));
         }
         assert_eq!(reads, vec![1, 1, 1], "run.json reads by history size");
         // A record an older cig wrote into the folder, never told to the
-        // index, still wins: the folder's stamp no longer fits, so the
-        // folder is scanned.
-        let mut later = rec(999, "abc", "ok");
+        // index, still wins: the folder's stamp no longer fits, so its
+        // names are listed and the one the index does not name is read.
+        let mut later = rec(999, ABC, "ok");
         later.version = "1.19.0".to_string();
         let dir = runs_dir().join(&later.id);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("run.json"), serde_json::to_string(&later).unwrap()).unwrap();
-        let (v, id) = last_good("abc").unwrap();
+        let (v, id) = last_good(ABC).unwrap();
         assert_eq!(
             (v.to_string(), id),
             ("1.19.0".to_string(), later.id.clone())
         );
-        // That scan brought the index level: the next start takes the short way.
+        // That brought the index level: the next start takes the short way.
         let before = LOADS.load(Ordering::Relaxed);
-        assert_eq!(last_good("abc").unwrap().1, later.id);
+        assert_eq!(last_good(ABC).unwrap().1, later.id);
         assert_eq!(LOADS.load(Ordering::Relaxed) - before, 1);
+        match old {
+            Some(v) => std::env::set_var("CIGSCRIPT_HOME", v),
+            None => std::env::remove_var("CIGSCRIPT_HOME"),
+        }
+    }
+
+    /// A home whose index lock cannot be had is a home that cannot be
+    /// written. Where everything is level a start needs no lock; lines
+    /// past the mark are folded in without one; and where the mark does
+    /// not fit the index, the folders are read, as before, and nothing
+    /// is written.
+    #[test]
+    fn a_home_that_cannot_be_written_is_still_answered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _g = crate::burn::test_env_lock();
+        let old = std::env::var_os("CIGSCRIPT_HOME");
+        std::env::set_var("CIGSCRIPT_HOME", tmp.path().join("home"));
+        for n in 0..6 {
+            rec(n, ABC, "ok").save().unwrap();
+        }
+        let lock = home_dir().join("runs-index.lock");
+        fs::remove_file(&lock).unwrap();
+        fs::create_dir(&lock).unwrap();
+        let newest = |n: usize| format!("20260101T{:06}-{:06x}", n, n);
+        let before = LOADS.load(Ordering::Relaxed);
+        assert_eq!(last_good(ABC).unwrap().1, newest(5));
+        assert_eq!(LOADS.load(Ordering::Relaxed) - before, 1);
+        // A line past the mark, as an older cig appends one.
+        let mut later = rec(7, ABC, "ok");
+        later.started = "2026-01-01T00:59:59.000Z".to_string();
+        let dir = runs_dir().join(&later.id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("run.json"), serde_json::to_string(&later).unwrap()).unwrap();
+        let meta = fs::metadata(runs_dir()).unwrap();
+        let stamp = meta
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        #[cfg(unix)]
+        let count = {
+            use std::os::unix::fs::MetadataExt;
+            meta.nlink()
+        };
+        #[cfg(not(unix))]
+        let count = fs::read_dir(runs_dir()).unwrap().count() as u64;
+        let line = format!(
+            "{{\"op\":\"set\",\"mtime_ns\":1,\"size\":1,\"dir_mtime_ns\":{stamp},\"dir_nlink\":{count},{}\n",
+            &serde_json::to_string(&later).unwrap()[1..]
+        );
+        let index = home_dir().join("runs-index.jsonl");
+        let mark = fs::read(home_dir().join("runs-good").join("mark")).unwrap();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&index)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()))
+            .unwrap();
+        let before = LOADS.load(Ordering::Relaxed);
+        assert_eq!(last_good(ABC).unwrap().1, later.id);
+        assert_eq!(LOADS.load(Ordering::Relaxed) - before, 1);
+        assert_eq!(
+            fs::read(home_dir().join("runs-good").join("mark")).unwrap(),
+            mark
+        );
+        // The mark gone: it cannot be made again here, so the index's
+        // text answers, and one record is read to confirm it.
+        fs::remove_file(home_dir().join("runs-good").join("mark")).unwrap();
+        let before = LOADS.load(Ordering::Relaxed);
+        assert_eq!(last_good(ABC).unwrap().1, later.id);
+        assert_eq!(LOADS.load(Ordering::Relaxed) - before, 1);
+        assert!(!home_dir().join("runs-good").join("mark").exists());
+        assert_eq!(fs::read_to_string(&index).unwrap().lines().count(), 7);
+        // And a run folder the index does not name: the index cannot
+        // stand in for the folders, so every record is read, as before.
+        let mut behind = rec(8, ABC, "ok");
+        behind.started = "2026-01-01T01:00:00.000Z".to_string();
+        let dir = runs_dir().join(&behind.id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("run.json"),
+            serde_json::to_string(&behind).unwrap(),
+        )
+        .unwrap();
+        let before = LOADS.load(Ordering::Relaxed);
+        assert_eq!(last_good(ABC).unwrap().1, behind.id);
+        assert_eq!(LOADS.load(Ordering::Relaxed) - before, 8);
+        assert_eq!(fs::read_to_string(&index).unwrap().lines().count(), 7);
         match old {
             Some(v) => std::env::set_var("CIGSCRIPT_HOME", v),
             None => std::env::remove_var("CIGSCRIPT_HOME"),
@@ -929,10 +1077,10 @@ mod tests {
         let old = std::env::var_os("CIGSCRIPT_HOME");
         std::env::set_var("CIGSCRIPT_HOME", tmp.path().join("home"));
         for n in 0..4 {
-            rec(n, "abc", "ok").save().unwrap();
+            rec(n, ABC, "ok").save().unwrap();
         }
         assert_eq!(super::super::runs_index::boxed_runs(), Some(vec![]));
-        let flagged = rec(2, "abc", "ok");
+        let flagged = rec(2, ABC, "ok");
         let dir = flagged.dir();
         fs::write(dir.join("box"), "not a folder").unwrap();
         let made = super::super::overlay::prepare(&dir, 1, &[tmp.path().to_path_buf()]);

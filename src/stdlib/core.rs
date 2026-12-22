@@ -195,6 +195,18 @@ fn exit(interp: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagno
 }
 
 fn stdin(_: &mut Interp, _: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    // A script that was itself standard input has read all of it as its
+    // own text: there is no input, and an empty answer would say there
+    // was none to give.
+    if crate::script::standard_input_is_spent() {
+        return Err(runtime(
+            "stdin: the script itself came from standard input, so there is no input left to read",
+        )
+        .with_hint(
+            "save the script to a file and run that; standard input is then the script's to read",
+        )
+        .at(span));
+    }
     let mut buf = String::new();
     std::io::stdin()
         .read_to_string(&mut buf)

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
 //! The module serializer. Writes a [`Module`] as a versioned, integrity-
-//! hashed byte sequence in layout 2: a head, a directory of fixed-width
+//! hashed byte sequence in layout 3: a head, a directory of fixed-width
 //! function entries, the bodies, one string pool and the line region.
 //! Pairs with [`crate::parse::parse_module`].
 //!
@@ -20,10 +20,10 @@ pub const HEAD_LEN: usize = 32;
 /// Where the directory starts: after the header and the head.
 pub const DIRECTORY_AT: usize = HEADER_LEN + HEAD_LEN;
 /// The length of one directory entry.
-pub const ENTRY_LEN: usize = 80;
+pub const ENTRY_LEN: usize = 84;
 /// The width of each per-function table's entry, in body order:
 /// instructions, constant values, handlers, region rows, children,
-/// regions, upvalues, constant tags.
+/// callees, regions, upvalues, constant tags.
 pub const INSTR_LEN: usize = 4;
 /// A constant's value slot (its tag is in the tag table).
 pub const CONST_LEN: usize = 8;
@@ -33,6 +33,8 @@ pub const HANDLER_LEN: usize = 20;
 pub const REGION_ROW_LEN: usize = 12;
 /// A child: its directory index.
 pub const CHILD_LEN: usize = 4;
+/// A callee: its directory index.
+pub const CALLEE_LEN: usize = 4;
 /// A burn region: class, label kind, two zero bytes, label.
 pub const REGION_LEN: usize = 8;
 /// An upvalue: kind, a zero byte, index.
@@ -117,6 +119,7 @@ impl<'a> Pool<'a> {
 
 /// A function body's length: every table at its width, then the tags,
 /// padded to a multiple of 4.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn body_len(
     instrs: u64,
     constants: u64,
@@ -125,12 +128,14 @@ pub(crate) fn body_len(
     regions: u64,
     upvalues: u64,
     children: u64,
+    callees: u64,
 ) -> u64 {
     let n = instrs * INSTR_LEN as u64
         + constants * (CONST_LEN as u64 + 1)
         + handlers * HANDLER_LEN as u64
         + region_rows * REGION_ROW_LEN as u64
         + children * CHILD_LEN as u64
+        + callees * CALLEE_LEN as u64
         + regions * REGION_LEN as u64
         + upvalues * UPVALUE_LEN as u64;
     n.div_ceil(4) * 4
@@ -217,6 +222,9 @@ fn write_body<'a>(p: &mut Vec<u8>, f: &'a Function, children: &[u32], pool: &mut
     for c in children {
         put_u32(p, *c);
     }
+    for c in &f.callees {
+        put_u32(p, *c);
+    }
     for r in &f.regions {
         p.extend_from_slice(&[r.class, r.label.tag(), 0, 0]);
         put_u32(p, r.label.index());
@@ -280,6 +288,7 @@ fn write_payload(out: &mut Vec<u8>, m: &Module) {
             f.span_base.byte_offset,
             f.span_base.line,
             f.span_base.col,
+            u32_of(f.callees.len()),
         ];
         for (k, v) in fields.iter().enumerate() {
             set_u32(d, k * 4, *v);
@@ -295,6 +304,7 @@ fn write_payload(out: &mut Vec<u8>, m: &Module) {
                 f.regions.len() as u64,
                 f.upvalues.len() as u64,
                 fl.children.len() as u64,
+                f.callees.len() as u64,
             )
         );
         set_u32(&mut out[e..], 24, u32_of(body_len));

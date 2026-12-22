@@ -8,6 +8,7 @@ use super::{exit, Ctx};
 use crate::config::Config;
 use crate::humidor;
 use crate::pin::{self, Constraint, Pin};
+use crate::script::ScriptText;
 use crate::update::Version;
 use std::path::Path;
 
@@ -18,11 +19,26 @@ use std::path::Path;
 /// a pin that is too high is safe and one that is too low is not
 /// (`src/since.rs`). A script that does not parse gets the installed
 /// version's major.minor.
+///
+/// The pin is written into the file the script was read from. A script
+/// that came from a stream has none: it is refused (E810) and nothing is
+/// written anywhere.
 pub fn pin_cmd(ctx: &Ctx, file: &Path, to: Option<String>) -> i32 {
-    let source = match super::run::read_source(ctx, file) {
+    let script = match super::run::read_script(ctx, file) {
         Ok(s) => s,
         Err(code) => return code,
     };
+    if script.once() {
+        let d = crate::script::stream_refusal(
+            file,
+            "cig pin writes the pin into the script's file",
+            "has no file to write it into",
+            "save the script to a file and pin that",
+        );
+        super::run::report(ctx, &d, None, None);
+        return exit::USAGE;
+    }
+    let source = script.text();
     let mut decided_by: Option<String> = None;
     let constraint = match &to {
         Some(t) => match Constraint::parse(t) {
@@ -33,7 +49,7 @@ pub fn pin_cmd(ctx: &Ctx, file: &Path, to: Option<String>) -> i32 {
                 return exit::USAGE;
             }
         },
-        None => match crate::syntax::parse(&source) {
+        None => match crate::syntax::parse(source) {
             Ok(program) => {
                 let uses = crate::since::uses(&program);
                 let (min, by) = crate::since::decided(&uses);
@@ -62,11 +78,11 @@ pub fn pin_cmd(ctx: &Ctx, file: &Path, to: Option<String>) -> i32 {
             }
         },
     };
-    let had = pin::header(&source)
+    let had = pin::header(source)
         .ok()
         .flatten()
         .map(|(c, _)| c.to_string());
-    let out = pin::write(&source, &constraint);
+    let out = pin::write(source, &constraint);
     if let Err(e) = std::fs::write(file, out) {
         eprintln!(
             "{} cannot write {}: {e}",
@@ -97,11 +113,12 @@ pub fn pin_cmd(ctx: &Ctx, file: &Path, to: Option<String>) -> i32 {
     exit::OK
 }
 
-/// The pin that governs a script, read before anything is parsed; `Err`
-/// is the exit status after the diagnostic was printed.
-pub fn pin_of(ctx: &Ctx, file: &Path) -> Result<Option<Pin>, i32> {
-    let source = super::run::read_source(ctx, file)?;
-    match pin::pin_for(file, &source) {
+/// The pin that governs a script, from the text that was read of it,
+/// before anything is parsed; `Err` is the exit status after the
+/// diagnostic was printed.
+pub fn pin_of(ctx: &Ctx, script: &ScriptText) -> Result<Option<Pin>, i32> {
+    let file = script.path();
+    match pin::pin_for(file, script.text()) {
         Ok(p) => Ok(p),
         Err(e) => {
             let d = crate::diagnostics::usage(format!(
@@ -119,8 +136,19 @@ pub fn pin_of(ctx: &Ctx, file: &Path) -> Result<Option<Pin>, i32> {
 /// When a script is pinned to a version this cig is not, hand the whole
 /// invocation to that version from the humidor, fetching it first when it
 /// is not there. `None` means: run here.
-pub fn dispatch_if_pinned(ctx: &Ctx, file: &Path, verb: &str, engine: Option<&str>) -> Option<i32> {
-    let pin = match pin_of(ctx, file) {
+///
+/// That version reads the script itself, by its path. A script that came
+/// from a stream cannot be read again, so it is not handed over: the
+/// invocation is refused (E810) before a version is looked for, and
+/// nothing runs.
+pub fn dispatch_if_pinned(
+    ctx: &Ctx,
+    script: &ScriptText,
+    verb: &str,
+    engine: Option<&str>,
+) -> Option<i32> {
+    let file = script.path();
+    let pin = match pin_of(ctx, script) {
         Ok(Some(p)) => p,
         Ok(None) => return None,
         Err(code) => return Some(code),
@@ -139,6 +167,20 @@ pub fn dispatch_if_pinned(ctx: &Ctx, file: &Path, verb: &str, engine: Option<&st
             );
         }
         return None;
+    }
+    if script.once() {
+        let d = crate::script::stream_refusal(
+            file,
+            &format!(
+                "{} asks for cig {} and this is {current}",
+                pin.describe(file),
+                pin.constraint
+            ),
+            "the cig it asks for could not read it again",
+            "save the script to a file and give cig that file",
+        );
+        super::run::report(ctx, &d, None, None);
+        return Some(exit::USAGE);
     }
     let cfg = Config::load();
     let repo = cfg.get("issues_repo");

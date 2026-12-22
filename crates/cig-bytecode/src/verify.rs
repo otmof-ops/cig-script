@@ -15,8 +15,8 @@
 use crate::error::VerifyError;
 use crate::instr::{decode_table, DecodeError, DecodedInstr, FirstWordPcs};
 use crate::module::{
-    Constant, Function, Module, RegionLabel, RegionRow, UpvalDesc, UpvalKind, MAX_FUNCTION_DEPTH,
-    MAX_REG_COUNT, RESERVED_U32,
+    Constant, FuncKind, Function, Module, RegionLabel, RegionRow, UpvalDesc, UpvalKind,
+    MAX_FUNCTION_DEPTH, MAX_REG_COUNT, RESERVED_U32,
 };
 use crate::opcode::{Fmt, Op, OperandKind};
 
@@ -49,9 +49,27 @@ pub fn verify_module(m: &Module) -> Result<Verified<'_>, VerifyError> {
     // Depth-first walk, assigning a running id for the error's `func`
     // field. The id is a pre-order index: 0 is main, each child
     // continues the sequence.
+    let heads = callee_heads(&m.main);
+    let head = |i: u32| heads.get(i as usize).copied();
     let mut counter = 0u32;
-    verify_tree(&m.main, None, &mut counter, 0)?;
+    verify_tree(&m.main, None, &mut counter, 0, &head)?;
     Ok(Verified { module: m })
+}
+
+/// What a `callf` is checked against, for every function of a module in
+/// its pre-order. Without recursion: the nesting is not checked yet.
+fn callee_heads(main: &Function) -> Vec<CalleeHead> {
+    let mut heads = Vec::new();
+    let mut stack = vec![main];
+    while let Some(f) = stack.pop() {
+        heads.push(CalleeHead {
+            kind: f.kind,
+            arity: f.arity,
+            upvalues: f.upvalues.len() as u32,
+        });
+        stack.extend(f.children.iter().rev());
+    }
+    heads
 }
 
 /// What a function's rules need from outside the function: its pre-order
@@ -73,6 +91,21 @@ pub struct Place {
     pub children: u32,
     /// Its parent's counts; `None` for the top level.
     pub parent: Option<ParentCounts>,
+}
+
+/// What a `callf` is checked against in the function it names: the
+/// function's kind, its parameter count and how many upvalues it has. A
+/// module's reader gives them from the directory
+/// ([`crate::Reader::callee_head`]), so a function is verified without
+/// the bodies of the functions it calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CalleeHead {
+    /// The function's kind.
+    pub kind: FuncKind,
+    /// Its parameter count.
+    pub arity: u16,
+    /// How many upvalues it has.
+    pub upvalues: u32,
 }
 
 /// The two counts of a function's parent that its upvalue descriptors are
@@ -126,14 +159,22 @@ impl<'f> VerifiedFunction<'f> {
 /// from `place`. The function's children are not verified here: each is
 /// verified at its own place (`f.children` is not read; a function a lazy
 /// reader gives has none).
-pub fn verify_function(f: &Function, place: Place) -> Result<VerifiedFunction<'_>, VerifyError> {
+///
+/// `head` gives what a `callf` is checked against for the module's
+/// function of an index (its pre-order index), and `None` past the
+/// module's last function.
+pub fn verify_function<'f>(
+    f: &'f Function,
+    place: Place,
+    head: &dyn Fn(u32) -> Option<CalleeHead>,
+) -> Result<VerifiedFunction<'f>, VerifyError> {
     if place.depth > MAX_FUNCTION_DEPTH {
         return Err(VerifyError::NestedTooDeep {
             depth: place.depth,
             max: MAX_FUNCTION_DEPTH,
         });
     }
-    let code = check_function(f, place)?;
+    let code = check_function(f, place, head)?;
     Ok(VerifiedFunction {
         function: f,
         index: place.index,
@@ -146,6 +187,7 @@ fn verify_tree(
     parent: Option<ParentCounts>,
     counter: &mut u32,
     depth: u32,
+    head: &dyn Fn(u32) -> Option<CalleeHead>,
 ) -> Result<(), VerifyError> {
     if depth > MAX_FUNCTION_DEPTH {
         return Err(VerifyError::NestedTooDeep {
@@ -164,6 +206,7 @@ fn verify_tree(
             children: f.children.len() as u32,
             parent,
         },
+        head,
     )?;
 
     let counts = ParentCounts {
@@ -171,14 +214,18 @@ fn verify_tree(
         upvalues: f.upvalues.len() as u32,
     };
     for c in &f.children {
-        verify_tree(c, Some(counts), counter, depth + 1)?;
+        verify_tree(c, Some(counts), counter, depth + 1, head)?;
     }
 
     Ok(())
 }
 
 /// Every rule of one function; the decoded table they read.
-fn check_function(f: &Function, place: Place) -> Result<Vec<Option<DecodedInstr>>, VerifyError> {
+fn check_function(
+    f: &Function,
+    place: Place,
+    head: &dyn Fn(u32) -> Option<CalleeHead>,
+) -> Result<Vec<Option<DecodedInstr>>, VerifyError> {
     let func = place.index;
     if f.instrs.is_empty() {
         return Err(VerifyError::EmptyFunction { func });
@@ -195,6 +242,7 @@ fn check_function(f: &Function, place: Place) -> Result<Vec<Option<DecodedInstr>
     }
 
     verify_upvalues(func, &f.upvalues, place.parent)?;
+    verify_callees(func, &f.callees, head)?;
 
     // One pass over the instruction stream, so that WIDE pairs and
     // unknown opcodes are caught first and the boundary set and the
@@ -221,7 +269,7 @@ fn check_function(f: &Function, place: Place) -> Result<Vec<Option<DecodedInstr>
     verify_handlers(func, f, &pcs)?;
     verify_regions(func, f, &pcs)?;
     verify_line_table(func, f, &pcs)?;
-    verify_instructions(func, f, place.children, &pcs, &code)?;
+    verify_instructions(func, f, place.children, &pcs, &code, head)?;
     verify_burn_rows(func, f, &pcs, &code)?;
     verify_termination(func, &pcs, &code)?;
     verify_charged_cycles(func, f, &code)?;
@@ -402,6 +450,7 @@ fn verify_instructions(
     n_func: u32,
     pcs: &FirstWordPcs,
     code: &[Option<DecodedInstr>],
+    head: &dyn Fn(u32) -> Option<CalleeHead>,
 ) -> Result<(), VerifyError> {
     let n_const = f.constants.len() as u32;
     let n_regions = f.regions.len() as u32;
@@ -412,6 +461,10 @@ fn verify_instructions(
         verify_operand_a(func, d, info.a, f, n_const, n_func, n_regions)?;
         verify_operand_b(func, d, info, f, n_const, n_func, n_regions, pcs)?;
         verify_operand_c(func, d, info, f, n_const, pcs)?;
+
+        if d.op == Op::CALLF {
+            verify_callee(func, d, f, head)?;
+        }
 
         verify_reg_ranges(func, d, f)?;
 
@@ -435,6 +488,87 @@ fn verify_instructions(
         }
     }
 
+    Ok(())
+}
+
+/// Every entry of a function's table of callees is a function of the
+/// module: the table is read by more than the `callf`s that name it.
+fn verify_callees(
+    func: u32,
+    callees: &[u32],
+    head: &dyn Fn(u32) -> Option<CalleeHead>,
+) -> Result<(), VerifyError> {
+    for (entry, &callee) in callees.iter().enumerate() {
+        if head(callee).is_none() {
+            return Err(not_in_module(func, entry as u32, callee, head));
+        }
+    }
+    Ok(())
+}
+
+/// The refusal of an entry that names no function. The module's count is
+/// the first index that names none.
+fn not_in_module(
+    func: u32,
+    entry: u32,
+    callee: u32,
+    head: &dyn Fn(u32) -> Option<CalleeHead>,
+) -> VerifyError {
+    let mut max = 0u32;
+    while head(max).is_some() {
+        max += 1;
+    }
+    VerifyError::CalleeNotInModule {
+        func,
+        entry,
+        callee,
+        max,
+    }
+}
+
+/// `callf A, B, K`: `K` is in the function's `callees`, and the function
+/// the entry names ([`verify_callees`]) is a pull, with no upvalues, that
+/// takes `B` arguments. The call is then made with no function value and
+/// no test: the frame it makes has no upvalues, and its first `B`
+/// registers are the callee's parameters.
+fn verify_callee(
+    func: u32,
+    d: &DecodedInstr,
+    f: &Function,
+    head: &dyn Fn(u32) -> Option<CalleeHead>,
+) -> Result<(), VerifyError> {
+    let pc = d.pc;
+    let Some(&callee) = f.callees.get(d.c as usize) else {
+        return Err(VerifyError::CalleeOutOfRange {
+            func,
+            pc,
+            index: d.c,
+            max: f.callees.len() as u32,
+        });
+    };
+    let Some(h) = head(callee) else {
+        return Err(not_in_module(func, d.c, callee, head));
+    };
+    if h.kind != FuncKind::Pull {
+        return Err(VerifyError::CalleeNotAPull { func, pc, callee });
+    }
+    if h.upvalues != 0 {
+        return Err(VerifyError::CalleeHasUpvalues {
+            func,
+            pc,
+            callee,
+            upvalues: h.upvalues,
+        });
+    }
+    if d.b_u != u32::from(h.arity) {
+        return Err(VerifyError::CalleeArityMismatch {
+            func,
+            pc,
+            callee,
+            given: d.b_u,
+            arity: u32::from(h.arity),
+        });
+    }
     Ok(())
 }
 
@@ -510,6 +644,9 @@ fn check_scalar(
         | OperandKind::RegRange
         | OperandKind::RegRangeCount
         | OperandKind::BurnOpPacked
+        // `callf`'s callee is checked with the function it names
+        // (`verify_callee`).
+        | OperandKind::Callee
         // `burn.enter`'s class is checked against its region's class.
         | OperandKind::BurnClass => Ok(()),
         OperandKind::Reg => {
@@ -699,6 +836,9 @@ fn roles(d: &DecodedInstr) -> Vec<Role> {
         // `tailcall A, B`: callee R(A), args R(A+1..A+1+B); no result
         // written here (it leaves the frame).
         Op::TAILCALL => vec![Role::call(d.a, d.b_u + 1)],
+        // `callf A, B, K`: result R(A), args R(A+1..A+1+B). R(A) is
+        // written and never read; the callee is `callees[K]`.
+        Op::CALLF => vec![Role::call(d.a, d.b_u.saturating_add(1))],
         // `pack A, B`: packs R(A..A+B).
         Op::PACK => vec![Role::new(d.a, d.b_u)],
         // `exhale A, B`: exhales R(A..A+B).
@@ -1157,6 +1297,8 @@ fn reads(d: &DecodedInstr, f: &Function, out: &mut Vec<u32>) {
         Op::INTERP => range(out, b, c.saturating_add(1)),
         Op::CALL | Op::TAILCALL => range(out, a, b.saturating_add(1)),
         Op::CALLB => range(out, a.saturating_add(1), c),
+        // The arguments alone: `callf` never reads `R(A)`.
+        Op::CALLF => range(out, a.saturating_add(1), b),
         Op::CALLM => range(out, a, c.saturating_add(1)),
         Op::SETUP | Op::CELLSET => out.push(b),
         Op::CLOSURE => {
@@ -1232,6 +1374,19 @@ fn writes_a(op: Op) -> bool {
             | Op::BURN_OP
             | Op::CHAIN_MAKE
     )
+}
+
+/// How many registers after `R(A)` the result row of an instruction that
+/// makes a frame covers: `C` for `call A, B, C`, none for `callf A, B, K`
+/// (its `C` names the callee). `None` for an instruction that makes no
+/// frame. The callee's frame starts at `R(A+1)`, so every register past
+/// the row is undefined after it.
+fn frame_row(d: &DecodedInstr) -> Option<u32> {
+    match d.op {
+        Op::CALL => Some(d.c),
+        Op::CALLF => Some(0),
+        _ => None,
+    }
 }
 
 /// A try the run has open at a pc, as the VM keeps it: the handler, the
@@ -1401,11 +1556,12 @@ impl Reads<'_> {
     }
 }
 
-/// `read-before-write`: no instruction reads a register a `call` left
-/// undefined. After `call A, B, C` the callee's frame started at
-/// `R(A+1)`, so every register from `R(A+C+1)` up holds nothing the run
-/// may read until an instruction writes it (the result row
-/// `R(A..A+C+1)` is written by the call). The rule follows every way a
+/// `read-before-write`: no instruction reads a register a `call` or a
+/// `callf` left undefined. After `call A, B, C` the callee's frame
+/// started at `R(A+1)`, so every register from `R(A+C+1)` up holds
+/// nothing the run may read until an instruction writes it (the result
+/// row `R(A..A+C+1)` is written by the call). `callf A, B, K` is the
+/// same with a row of `R(A)` alone ([`frame_row`]). The rule follows every way a
 /// run can go, the VM's tries included: an error offered to a catch or
 /// a finally (from a call, with the callee's frame having run), a
 /// `try.leave` into its finally, and a finally's end back to the pc its
@@ -1419,8 +1575,8 @@ fn verify_reads_after_calls(
     let n = f.instrs.len();
     let mut lo = u32::MAX;
     for d in code.iter().flatten() {
-        if d.op == Op::CALL {
-            lo = lo.min(d.a.saturating_add(d.c).saturating_add(1));
+        if let Some(row) = frame_row(d) {
+            lo = lo.min(d.a.saturating_add(row).saturating_add(1));
         }
     }
     // No call, or none that leaves a register of the frame undefined.
@@ -1512,15 +1668,15 @@ fn verify_reads_after_calls(
             if !straight(d.op) {
                 break Some(d);
             }
-            if d.op == Op::CALL {
-                let first = d.a.saturating_add(d.c).saturating_add(1).max(lo);
+            if let Some(row) = frame_row(&d) {
+                let first = d.a.saturating_add(row).saturating_add(1).max(lo);
                 for x in first..f.reg_count {
                     r.set(&mut u, x);
                 }
                 if tried {
                     r.raise(pc, stack, &u);
                 }
-                for x in d.a..=d.a.saturating_add(d.c) {
+                for x in d.a..=d.a.saturating_add(row) {
                     r.clear(&mut u, x);
                 }
             } else {
@@ -1659,7 +1815,7 @@ fn read_after_call(func: u32, code: &[Option<DecodedInstr>], pc: u32, reg: u32) 
     let calls = || {
         code.iter()
             .flatten()
-            .filter(move |c| c.op == Op::CALL && c.a.saturating_add(c.c) < reg)
+            .filter(move |c| frame_row(c).is_some_and(|row| c.a.saturating_add(row) < reg))
             .map(|c| c.pc)
     };
     let at = calls()
@@ -1759,9 +1915,12 @@ mod tests {
                             held.extend(d.a..d.a + 4)
                         }
                         Op::CALL => held.extend(d.a..=d.a + d.c),
-                        Op::CALLB | Op::CALLM | Op::INTERP | Op::BURN_OP | Op::CHAIN_MAKE => {
-                            held.push(d.a)
-                        }
+                        Op::CALLB
+                        | Op::CALLM
+                        | Op::CALLF
+                        | Op::INTERP
+                        | Op::BURN_OP
+                        | Op::CHAIN_MAKE => held.push(d.a),
                         _ => {}
                     }
                     for r in &held {

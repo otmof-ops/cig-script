@@ -135,12 +135,13 @@ jobs:
 
   release:
     name: release (${{ matrix.target }})
-    needs: [ci-green, corpus]
+    needs: [ci-green, corpus, release-notices]
     # A dry run publishes nothing, so it builds whatever the corpus said: its job says it itself.
     if: >-
       always()
       && (needs.ci-green.result == 'success' || needs.ci-green.result == 'skipped')
-      && (needs.corpus.result == 'success' || !startsWith(github.ref, 'refs/tags/v'))
+      && ((needs.corpus.result == 'success' && needs.release-notices.result == 'success')
+          || !startsWith(github.ref, 'refs/tags/v'))
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
@@ -225,16 +226,27 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: cig-${{ github.ref_name }}-${{ matrix.asset }}${{ matrix.ext }}
-      - uses: softprops/action-gh-release@v2
+      # One job makes the release and writes its text. A build only adds its files to it: when every
+      # build also wrote the release itself, two at once failed one of them (v1.12.1, v1.26.0).
+      - name: put the asset on the release
         if: startsWith(github.ref, 'refs/tags/v')
-        with:
-          files: |
-            cig-*-${{ matrix.asset }}${{ matrix.ext }}
-            cig-*-${{ matrix.asset }}${{ matrix.ext }}.sha256
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in 1 2 3 4 5; do
+            if gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber \
+                cig-*-${{ matrix.asset }}${{ matrix.ext }} \
+                cig-*-${{ matrix.asset }}${{ matrix.ext }}.sha256; then
+              exit 0
+            fi
+            sleep $((i * 15))
+          done
+          exit 1
 
-  # The licence files go beside the assets once, from one job. When every
-  # build uploaded them, two builds replacing the same asset at once failed
-  # the release (v1.12.1: armv7 and aarch64-apple-darwin).
+  # The one job that makes the release: its text, and the licence files,
+  # which go beside the assets once. Every build waits for it and then only
+  # adds its own files.
   release-notices:
     name: release (licence files)
     needs: [ci-green, corpus]
@@ -268,11 +280,12 @@ jobs:
   # hold the other assets back, so a failure here is reported, not fatal.
   release-freebsd:
     name: release (x86_64-unknown-freebsd)
-    needs: [ci-green, corpus]
+    needs: [ci-green, corpus, release-notices]
     if: >-
       always()
       && (needs.ci-green.result == 'success' || needs.ci-green.result == 'skipped')
-      && (needs.corpus.result == 'success' || !startsWith(github.ref, 'refs/tags/v'))
+      && ((needs.corpus.result == 'success' && needs.release-notices.result == 'success')
+          || !startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     continue-on-error: true
     permissions:
@@ -307,9 +320,18 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: cig-${{ github.ref_name }}-freebsd-x86_64
-      - uses: softprops/action-gh-release@v2
+      - name: put the asset on the release
         if: startsWith(github.ref, 'refs/tags/v')
-        with:
-          files: |
-            cig-*-freebsd-x86_64
-            cig-*-freebsd-x86_64.sha256
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in 1 2 3 4 5; do
+            if gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber \
+                cig-*-freebsd-x86_64 \
+                cig-*-freebsd-x86_64.sha256; then
+              exit 0
+            fi
+            sleep $((i * 15))
+          done
+          exit 1

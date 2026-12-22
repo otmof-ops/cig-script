@@ -12,8 +12,8 @@ pub mod ops;
 pub(crate) mod record;
 
 pub(crate) use eval::{
-    arity_mismatch, burn_label, chain_step, depth_exceeded, exhale_part, make_chain, map_key,
-    pack_root, set_field, set_index,
+    arity_mismatch, burn_label, chain_step, char_at, depth_exceeded, exhale_part, make_chain,
+    map_key, pack_root, set_field, set_index,
 };
 pub use eval::{closest, error_value, normalize_index};
 
@@ -67,9 +67,31 @@ pub struct Interp {
     /// does not hold the charge, native code, tests) go through
     /// [`tick`], [`add_steps`], [`set_steps`] or [`set_max_steps`]. The
     /// invariant
-    /// `left == stop_from_max(max_steps).saturating_sub(steps())` holds
-    /// at every writer boundary.
+    /// `left == stop().saturating_sub(steps())` holds at every writer
+    /// boundary ([`stop`](Self::stop): the budget's end or the point,
+    /// whichever comes first).
     base: u64,
+    /// The count the countdown stops at beside the budget's end: 0 while
+    /// a recording is open or asked for, so that every `steps` of every
+    /// machine reaches the general arm (a held point); otherwise one
+    /// step short of the count at which the run's next sample is due
+    /// ([`sample_stop`](Self::sample_stop)), which is `u64::MAX` in a
+    /// run that takes none. Private: [`hold_point`](Self::hold_point),
+    /// [`release_point`](Self::release_point) and the three functions
+    /// that move the sample point are its writers.
+    point: u64,
+    /// The count at which the run's next sample is due (decision 0004,
+    /// section 1): `u64::MAX` in a run that takes none. The point is
+    /// made from this whenever it is not held, so a recording neither
+    /// loses the sample point nor moves it.
+    sample_at: u64,
+    /// The steps between two samples: 0 in a run that was never armed.
+    quantum: u64,
+    /// The program the run samples, by the address its `Rc` points to:
+    /// a sample that falls in another program is credited to no function.
+    sampled: usize,
+    /// That program's module, by its hash: what its kept profile is found by.
+    sampled_module: [u8; 32],
     pub(crate) loop_depth: u32,
     /// Chains being lit right now, outermost first, to catch a chain that
     /// lights itself (E604) and to tag ops with their owner.
@@ -83,6 +105,8 @@ pub struct Interp {
     pub(crate) vm_regs: Option<crate::vm::Regs>,
     /// The run's recordings (decision 0003): `None` in a run that records nothing.
     pub(crate) recordings: Option<Box<crate::vm::feedback::Recordings>>,
+    /// The run's samples (decision 0004): `None` until the first is taken.
+    pub(crate) samples: Option<Box<crate::vm::feedback::Samples>>,
 }
 
 /// E701: `name` changes the world outside every burn block. The
@@ -139,12 +163,18 @@ impl Interp {
             max_steps: default_max_steps(),
             left: stop_from_max(default_max_steps()),
             base: stop_from_max(default_max_steps()),
+            point: u64::MAX,
+            sample_at: u64::MAX,
+            quantum: 0,
+            sampled: 0,
+            sampled_module: [0; 32],
             loop_depth: 0,
             chain_stack: Vec::new(),
             recs: Vec::new(),
             script_path: None,
             vm_regs: None,
             recordings: None,
+            samples: None,
         }
     }
 
@@ -193,8 +223,120 @@ impl Interp {
     pub fn set_max_steps(&mut self, n: u64) {
         let s = self.steps();
         self.max_steps = n;
-        self.left = stop_from_max(n).saturating_sub(s);
+        self.left = self.stop().saturating_sub(s);
         self.base = s.wrapping_add(self.left);
+    }
+
+    /// Where the countdown stops: the budget's end or the point, whichever
+    /// comes first. The invariant is `left == stop().saturating_sub(steps())`.
+    #[inline(always)]
+    fn stop(&self) -> u64 {
+        stop_from_max(self.max_steps).min(self.point)
+    }
+
+    /// Hold the point at the count: nothing is left, so every `steps` of
+    /// every machine reaches the general arm and asks from now on.
+    pub(crate) fn hold_point(&mut self) {
+        let s = self.steps();
+        self.point = 0;
+        self.set_steps(s);
+    }
+
+    /// Let the point go: the countdown runs to the next sample point
+    /// again, where the run has one, and to the budget's end where it has
+    /// none. The sample point is where it was: a recording does not move it.
+    pub(crate) fn release_point(&mut self) {
+        let s = self.steps();
+        self.point = self.sample_stop();
+        self.set_steps(s);
+    }
+
+    /// Where the countdown stops for the next sample: one step short of
+    /// the count it is due at, so that the `steps` that brings the count
+    /// to the sample point, or past it, is the one that finds nothing
+    /// left and reaches the cold function. Stopping at the point itself
+    /// would send the `steps` after that one there, and the samples would
+    /// lie a quantum and a step apart. Never 0, which is a held point,
+    /// and `u64::MAX` in a run that takes none.
+    #[inline(always)]
+    fn sample_stop(&self) -> u64 {
+        match self.sample_at {
+            u64::MAX => u64::MAX,
+            at => at.saturating_sub(1).max(1),
+        }
+    }
+
+    /// Arm the run's sample point `quantum` steps from the count (decision
+    /// 0004, section 1), for `program` (the address its `Rc` points to),
+    /// whose module's hash is `module`. Once a run: a run that is armed
+    /// keeps the point it has, and a quantum of 0 arms nothing. Where a
+    /// `cig run` starts on the VM is the one caller outside tests;
+    /// [`Interp::new`] arms nothing.
+    pub(crate) fn arm_samples(&mut self, quantum: u64, program: usize, module: [u8; 32]) {
+        if quantum == 0 || self.quantum != 0 {
+            return;
+        }
+        self.quantum = quantum;
+        self.sampled = program;
+        self.sampled_module = module;
+        self.sample_from_here();
+    }
+
+    /// The next sample is due a quantum of steps on from the count. A
+    /// held point stays held: the recording's point comes first, and
+    /// [`release_point`](Self::release_point) finds the sample point.
+    pub(crate) fn sample_from_here(&mut self) {
+        let s = self.steps();
+        self.sample_at = s.saturating_add(self.quantum);
+        if self.point != 0 {
+            self.point = self.sample_stop();
+            self.set_steps(s);
+        }
+    }
+
+    /// The run takes no sample from here on: the countdown runs to the
+    /// budget's end, or stays held for a recording that is open. What the
+    /// run was armed with, and its samples, stay to be read.
+    pub(crate) fn stop_sampling(&mut self) {
+        if self.sample_at == u64::MAX {
+            return;
+        }
+        let s = self.steps();
+        self.sample_at = u64::MAX;
+        if self.point != 0 {
+            self.point = u64::MAX;
+            self.set_steps(s);
+        }
+    }
+
+    /// The count has reached the sample point.
+    #[inline(always)]
+    pub(crate) fn sample_due(&self) -> bool {
+        self.steps() >= self.sample_at
+    }
+
+    /// The program the run samples, by its address: 0 for a run that was
+    /// never armed, which is no program's.
+    #[inline(always)]
+    pub(crate) fn sampled_program(&self) -> usize {
+        self.sampled
+    }
+
+    /// What the run was armed with: the quantum, the program's address
+    /// and its module's hash. `None` for a run that was never armed.
+    pub(crate) fn sampling(&self) -> Option<(u64, usize, [u8; 32])> {
+        (self.quantum != 0).then_some((self.quantum, self.sampled, self.sampled_module))
+    }
+
+    /// The count at which the next sample is due: `u64::MAX` for none.
+    #[cfg(test)]
+    pub(crate) fn sample_at_for_tests(&self) -> u64 {
+        self.sample_at
+    }
+
+    /// The point is held: a recording is open or asked for.
+    pub(crate) fn point_held(&self) -> bool {
+        self.point == 0
     }
 
     /// The current step budget (0 means none).
@@ -217,8 +359,8 @@ impl Interp {
     /// Where the countdown holds the charge (`left >= n`) it is taken
     /// from `left` alone, as the VM's `steps` arms take theirs. `left`
     /// holds the distance from the count to the stop (the budget's end,
-    /// or `u64::MAX` with no budget), and zero once the count is at the
-    /// stop or past it. So `left >= n` says the count can rise by `n`
+    /// or `u64::MAX` with no budget; nothing while the point is held),
+    /// and zero once the count is at the stop or past it. So `left >= n` says the count can rise by `n`
     /// without passing the stop: `base` stands, `steps() == base - left`
     /// rises by exactly `n`, and the new `left` is the stop less the new
     /// count. That is the state [`set_steps`] writes for `steps() + n`,
@@ -247,7 +389,7 @@ impl Interp {
     /// invariant holds.
     #[inline(always)]
     pub(crate) fn set_steps(&mut self, s: u64) {
-        self.left = stop_from_max(self.max_steps).saturating_sub(s);
+        self.left = self.stop().saturating_sub(s);
         self.base = s.wrapping_add(self.left);
     }
 
@@ -258,7 +400,7 @@ impl Interp {
         let s = self.steps();
         debug_assert_eq!(
             self.left,
-            stop_from_max(self.max_steps).saturating_sub(s),
+            self.stop().saturating_sub(s),
             "left out of step: steps {}, max_steps {}, left {}",
             s,
             self.max_steps,
@@ -269,9 +411,11 @@ impl Interp {
     /// Count one step; over the budget, the loop (or the script) is stopped
     /// with E515 at `span`.
     ///
-    /// The countdown is the test: `left` is the distance to the budget's
-    /// end, so the step that finds it at zero is the one that overspends.
-    /// `left -= 1` advances the count because `steps() == base - left`.
+    /// The countdown is the test: `left` is the distance to the stop, so
+    /// the step that finds it at zero is the one that asks
+    /// ([`at_the_stop`](Self::at_the_stop)): past the budget's end it
+    /// overspends. `left -= 1` advances the count because
+    /// `steps() == base - left`.
     #[inline(always)]
     pub(crate) fn tick(&mut self, span: Span) -> Result<(), Diagnostic> {
         if self.left == 0 {
@@ -282,19 +426,22 @@ impl Interp {
     }
 
     /// A step counted with nothing left: past the budget it is `E515`.
-    /// With no budget the countdown has come round (2^64 steps), and it
-    /// is set again from the count. The step is counted either way: with
+    /// The budget's end is told by the count, since nothing is left
+    /// while the point is held as well: there the step is counted and
+    /// the countdown stays at nothing left. With no budget and no point
+    /// held the countdown has come round (2^64 steps), and it is set
+    /// again from the count. The step is counted in every case: with
     /// `left == 0`, `base += 1` is what the fast arm's `left -= 1` would
     /// have done.
     #[cold]
     #[inline(never)]
     fn at_the_stop(&mut self, span: Span) -> Result<(), Diagnostic> {
         self.base = self.base.wrapping_add(1);
-        if self.max_steps != 0 {
+        let s = self.steps();
+        if self.max_steps != 0 && s > self.max_steps {
             return Err(self.over_budget(span));
         }
-        let s = self.steps();
-        self.left = stop_from_max(self.max_steps).saturating_sub(s);
+        self.left = self.stop().saturating_sub(s);
         self.base = s.wrapping_add(self.left);
         Ok(())
     }

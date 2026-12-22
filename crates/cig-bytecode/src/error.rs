@@ -300,6 +300,69 @@ pub enum VerifyError {
         /// The module's function count.
         max: u32,
     },
+    /// A `CALLF`'s `K` points past the function's `callees`.
+    CalleeOutOfRange {
+        /// The function this instruction lives in.
+        func: u32,
+        /// The pc.
+        pc: u32,
+        /// The index.
+        index: u32,
+        /// The table's length.
+        max: u32,
+    },
+    /// An entry of a function's `callees` names a function the module does
+    /// not have. Every entry is held to it, whether a `CALLF` names it or
+    /// not, so a reader of the table needs no check of its own.
+    CalleeNotInModule {
+        /// The function whose table it is.
+        func: u32,
+        /// The entry.
+        entry: u32,
+        /// The module-wide index the entry holds.
+        callee: u32,
+        /// The module's function count.
+        max: u32,
+    },
+    /// A `CALLF`'s argument count `B` is not the arity of the function it
+    /// names. A call by index is made with no check at run time, so the
+    /// count is held here; a call that may have the wrong count is a
+    /// `CALL`, which raises `E401` when it is reached.
+    CalleeArityMismatch {
+        /// The function this instruction lives in.
+        func: u32,
+        /// The pc.
+        pc: u32,
+        /// The function called.
+        callee: u32,
+        /// The count the call gives.
+        given: u32,
+        /// The count the function takes.
+        arity: u32,
+    },
+    /// A `CALLF` names a function that has upvalues. A call by index
+    /// makes a frame with none: only a function that reads no variable
+    /// of another can be called without its closure.
+    CalleeHasUpvalues {
+        /// The function this instruction lives in.
+        func: u32,
+        /// The pc.
+        pc: u32,
+        /// The function called.
+        callee: u32,
+        /// How many upvalues it has.
+        upvalues: u32,
+    },
+    /// A `CALLF` names a function that is not a pull: the top level is
+    /// entered once, by the run, and a lambda is a value.
+    CalleeNotAPull {
+        /// The function this instruction lives in.
+        func: u32,
+        /// The pc.
+        pc: u32,
+        /// The function called.
+        callee: u32,
+    },
     /// An upvalue index used by `GETUP`, `SETUP`, `CELLGET` or `CELLSET`
     /// points past the function's upvalue descriptor list.
     UpvalueOutOfRange {
@@ -508,9 +571,10 @@ pub enum VerifyError {
     },
     /// An instruction reads a register no run may read there: on some
     /// way to it, the register's value is undefined and nothing writes it
-    /// first. The one case is a `CALL`'s: after `call A, B, C` every
+    /// first. The one case is a call's: after `call A, B, C` every
     /// register past its result row (`R(A+C+1)` and up) is undefined,
-    /// because the callee's frame starts at `R(A+1)`.
+    /// because the callee's frame starts at `R(A+1)`; after `callf A, B,
+    /// K`, whose row is `R(A)` alone, `R(A+1)` and up.
     ReadBeforeWrite {
         /// The function.
         func: u32,
@@ -544,6 +608,11 @@ impl VerifyError {
             VerifyError::ConstNotString { .. } => "const-not-string",
             VerifyError::JumpOutOfRange { .. } => "jump-out-of-range",
             VerifyError::FuncOutOfRange { .. } => "func-out-of-range",
+            VerifyError::CalleeOutOfRange { .. } => "callee-out-of-range",
+            VerifyError::CalleeNotInModule { .. } => "callee-not-in-module",
+            VerifyError::CalleeArityMismatch { .. } => "callee-arity-mismatch",
+            VerifyError::CalleeHasUpvalues { .. } => "callee-has-upvalues",
+            VerifyError::CalleeNotAPull { .. } => "callee-not-a-pull",
             VerifyError::UpvalueOutOfRange { .. } => "upvalue-out-of-range",
             VerifyError::HandlerOutOfRange { .. } => "handler-out-of-range",
             VerifyError::HandlerBadRange { .. } => "handler-bad-range",
@@ -578,6 +647,11 @@ impl VerifyError {
             | VerifyError::ConstNotString { func, .. }
             | VerifyError::JumpOutOfRange { func, .. }
             | VerifyError::FuncOutOfRange { func, .. }
+            | VerifyError::CalleeOutOfRange { func, .. }
+            | VerifyError::CalleeNotInModule { func, .. }
+            | VerifyError::CalleeArityMismatch { func, .. }
+            | VerifyError::CalleeHasUpvalues { func, .. }
+            | VerifyError::CalleeNotAPull { func, .. }
             | VerifyError::UpvalueOutOfRange { func, .. }
             | VerifyError::HandlerOutOfRange { func, .. }
             | VerifyError::HandlerBadRange { func, .. }
@@ -612,6 +686,10 @@ impl VerifyError {
             | VerifyError::ConstNotString { pc, .. }
             | VerifyError::JumpOutOfRange { pc, .. }
             | VerifyError::FuncOutOfRange { pc, .. }
+            | VerifyError::CalleeOutOfRange { pc, .. }
+            | VerifyError::CalleeArityMismatch { pc, .. }
+            | VerifyError::CalleeHasUpvalues { pc, .. }
+            | VerifyError::CalleeNotAPull { pc, .. }
             | VerifyError::UpvalueOutOfRange { pc, .. }
             | VerifyError::HandlerOutOfRange { pc, .. }
             | VerifyError::BurnUnbalanced { pc, .. }

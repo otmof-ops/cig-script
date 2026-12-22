@@ -63,3 +63,6 @@ to the source and the comparator it was measured against.
 | [values.md](values.md) | the value's size and the string in it: cig against QuickJS-ng, Wren, Lua 5.4, CPython 3.15, Lean 4 and Roc | #339, R5 |
 | [allocation.md](allocation.md) | a list made, read and freed, and the drop of a deep value: cig against CPython 3.15, QuickJS-ng, Lean 4 and Koka | #339, R6 |
 | [kept-profile.md](kept-profile.md) | what an ordinary run may be asked to pay, what it leaves behind, and when compiling pays: cig against ART, .NET, V8, CPython and HotSpot's ideas | #339, R7 |
+| [cost-model.md](cost-model.md) | one cost model for the engine, the plan and warming: cig against Jalapeño, JavaScriptCore, V8, LuaJIT and the ideas of HotSpot and Graal | #339, R9 |
+| [exits-and-demotion.md](exits-and-demotion.md) | when a guess fails: what a miss costs, when a point or a body is given up, and what the next build hears of it | #339, R10 |
+| [learning.md](learning.md) | whether a chooser that learns from its own timed runs is worth building: what it could gain on the counted cases, how many runs a verdict takes, and what bandits and auditing compilers did | #339, R11 |

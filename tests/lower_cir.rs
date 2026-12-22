@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: FSL-1.1-ALv2
 //! CIR (cig-compile#3): lowering, the verifier, the passes, the text form.
 
-use cigscript::lower::cir::ir::{Class, Const, Kind, VarId};
+use cigscript::lower::cir::free::{calls_free, drop_known, is_free, pull_slots};
+use cigscript::lower::cir::ir::{Class, Const, FuncKind, Kind, VarId};
+use cigscript::lower::cir::lower::Fail;
 use cigscript::lower::cir::pass::{self, broken, run_passes, Pass};
 use cigscript::lower::cir::shared::shared;
 use cigscript::lower::cir::verify::{errors, verify, Severity};
@@ -242,13 +244,23 @@ fn a_captured_slot_is_shared_where_a_write_can_follow_the_capture() {
         ),
         (
             "pull f(n) {\n  if n == 0 {\n    snuff 0\n  }\n  snuff f(n - 1)\n}\nexhale f(3)\n",
-            &["f"],
-            "a pull that names itself is captured before it is made",
+            &[],
+            "a pull that names itself is called by its index: nothing captures its slot",
         ),
         (
             "pull a(n) {\n  if n == 0 {\n    snuff 0\n  }\n  snuff b(n - 1)\n}\npull b(n) {\n  snuff a(n)\n}\npull c() {\n  snuff a(3)\n}\nexhale c()\n",
+            &[],
+            "nor the slots of a ring of pulls that only call each other",
+        ),
+        (
+            "pull f(n) {\n  if n == 0 {\n    snuff f\n  }\n  snuff f(n - 1)\n}\nexhale type_of(f(3))\n",
+            &["f"],
+            "a pull that reads itself as a value is captured before it is made",
+        ),
+        (
+            "pull a(n) {\n  if n == 0 {\n    snuff 0\n  }\n  snuff b(n - 1)\n}\npull b(n) {\n  snuff [a][0](n)\n}\nexhale a(3)\n",
             &["a"],
-            "of a ring one is captured before it is made: `b` is made first",
+            "of a ring that reads one as a value, that one is captured before it is made: `b` is made first",
         ),
     ] {
         assert_eq!(cells_of(src), want, "{why}: {src}");
@@ -1639,4 +1651,190 @@ fn copy_prop_keeps_index_operand_spans_golden() {
         "index-operands",
         &[&pass::CopyProp as &dyn Pass],
     );
+}
+
+// ----- the free set: pulls called without their closure ---------------------------
+
+/// The pulls of `src` by name, each with whether it is in the free set,
+/// the names it captures, and whether a function still captures its own
+/// slot.
+fn pulls_of(src: &str) -> Vec<(String, bool, Vec<String>, bool)> {
+    let m = lower_source(src, "f.cig").unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    let slots = pull_slots(&m);
+    m.funcs
+        .iter()
+        .filter(|f| f.kind == FuncKind::Pull)
+        .map(|f| {
+            let name = |v: &VarId| m.vars[v.0 as usize].name.clone();
+            let slot = slots.get(&f.id).expect("a pull has a slot");
+            assert_eq!(Some(name(slot)), f.name, "the slot is the pull's name");
+            // A call with the pull's own count names it outright exactly
+            // when it is free; one more argument never does.
+            assert_eq!(calls_free(&m, f.id, f.params.len()), is_free(f));
+            assert!(!calls_free(&m, f.id, f.params.len() + 1));
+            (
+                f.name.clone().unwrap_or_default(),
+                is_free(f),
+                f.captures.iter().map(name).collect(),
+                m.vars[slot.0 as usize].captured,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_free_set_is_the_pulls_that_capture_nothing_once_calls_by_name_are_taken_out() {
+    let s = |x: &[&str]| x.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let pull = |name: &str, free: bool, captures: &[&str], captured: bool| {
+        (name.to_string(), free, s(captures), captured)
+    };
+    for (why, src, want) in [
+        (
+            "a pull that names itself",
+            "pull f(n) {\n  if n == 0 {\n    snuff 0\n  }\n  snuff f(n - 1)\n}\nexhale f(3)\n",
+            vec![pull("f", true, &[], false)],
+        ),
+        (
+            "two that name each other, and one that calls into the ring",
+            "pull a(n) {\n  if n == 0 {\n    snuff 0\n  }\n  snuff b(n - 1)\n}\npull b(n) {\n  snuff a(n)\n}\npull c() {\n  snuff a(3)\n}\nexhale c()\n",
+            vec![
+                pull("a", true, &[], false),
+                pull("b", true, &[], false),
+                pull("c", true, &[], false),
+            ],
+        ),
+        (
+            "a pull that captures data takes out the pulls that call it, however far",
+            "stick k = 3\npull data(a) {\n  snuff a + k\n}\npull via(a) {\n  snuff data(a)\n}\npull far(a) {\n  snuff via(a)\n}\npull plain(a) {\n  snuff a\n}\nexhale far(1), plain(2)\n",
+            vec![
+                pull("data", false, &["k"], true),
+                pull("via", false, &["data"], true),
+                pull("far", false, &["via"], false),
+                pull("plain", true, &[], false),
+            ],
+        ),
+        (
+            "a ring one of which reads data: every pull of it is out",
+            "roll seen = 0\npull a(n) {\n  seen += 1\n  snuff b(n)\n}\npull b(n) {\n  if n == 0 {\n    snuff seen\n  }\n  snuff a(n - 1)\n}\nexhale a(2)\n",
+            vec![
+                pull("a", false, &["seen", "b"], true),
+                pull("b", false, &["seen", "a"], true),
+            ],
+        ),
+        (
+            "a wrong count is a use of the slot, in the pull that makes it",
+            "pull f(a) {\n  snuff a\n}\npull wrong() {\n  snuff f(1, 2)\n}\npull right() {\n  snuff f(1)\n}\nexhale right()\n",
+            vec![
+                pull("f", true, &[], true),
+                pull("wrong", false, &["f"], false),
+                pull("right", true, &[], false),
+            ],
+        ),
+        (
+            "a pull read as a value by another function is captured by that function only",
+            "pull f(a) {\n  snuff a\n}\npull reads() {\n  snuff f\n}\npull calls() {\n  snuff f(1)\n}\nexhale calls(), type_of(reads())\n",
+            vec![
+                pull("f", true, &[], true),
+                pull("reads", false, &["f"], false),
+                pull("calls", true, &[], false),
+            ],
+        ),
+        (
+            "what stands between a call and the pull hands nothing down",
+            "pull f(n) {\n  snuff n * 2\n}\npull a(x) {\n  stick l = pack(y) {\n    pull c(z) {\n      snuff f(z) + x\n    }\n    snuff c(y)\n  }\n  snuff l(x)\n}\nexhale a(1)\n",
+            vec![
+                pull("f", true, &[], false),
+                pull("a", true, &[], false),
+                pull("c", false, &["x"], false),
+            ],
+        ),
+    ] {
+        assert_eq!(pulls_of(src), want, "{why}:\n{src}");
+    }
+}
+
+#[test]
+fn a_lambda_between_a_call_and_its_pull_keeps_only_what_it_reads() {
+    // The lambda captured `f`'s slot to hand it to `c`; `c` calls `f` by
+    // index, so the lambda captures `x` alone, and the top level's `f`
+    // is captured by nothing.
+    let src = "pull f(n) {\n  snuff n * 2\n}\npull a(x) {\n  stick l = pack(y) {\n    pull c(z) {\n      snuff f(z) + x\n    }\n    snuff c(y)\n  }\n  snuff l(x)\n}\nexhale a(1)\n";
+    let m = lower_source(src, "f.cig").unwrap();
+    let lambda = m
+        .funcs
+        .iter()
+        .find(|f| f.kind == FuncKind::Lambda)
+        .expect("the lambda");
+    let names: Vec<&str> = lambda
+        .captures
+        .iter()
+        .map(|v| m.vars[v.0 as usize].name.as_str())
+        .collect();
+    assert_eq!(names, ["x"]);
+    assert!(!is_free(lambda), "only a pull is called by its index");
+    // Nor is a lambda that captures nothing: it is a value, and is called
+    // as one.
+    let bare = lower_source("stick l = pack(x) => x + 1\nexhale l(1)\n", "f.cig").unwrap();
+    let lambda = bare
+        .funcs
+        .iter()
+        .find(|f| f.kind == FuncKind::Lambda)
+        .expect("the lambda");
+    assert!(lambda.captures.is_empty() && !is_free(lambda));
+    assert!(!calls_free(&bare, lambda.id, 1));
+    let text = print::print(&m);
+    assert!(!text.contains("captures($0:f"), "{text}");
+    // The module still verifies, and the passes leave the set as it is.
+    let mut m = m;
+    let found = run_passes(&mut m, &pass::default_passes()).unwrap();
+    assert!(errors(&found).is_empty(), "{found:#?}");
+    assert_eq!(pulls_of(src).iter().filter(|p| p.1).count(), 2);
+}
+
+#[test]
+fn captures_that_do_not_add_up_are_a_bug_of_the_lowering_on_every_build() {
+    // Worked out again, a module's captures come out as they are; one the
+    // lowering would not make is refused, with debug assertions or without:
+    // left alone, it would keep closures its calls no longer read.
+    let src = "stick x = 1\npull f() { snuff x }\nexhale f()\n";
+    let mut m = lower_source(src, "f.cig").unwrap();
+    let text = print::print(&m);
+    drop_known(&mut m).expect("the lowering's own module");
+    assert_eq!(print::print(&m), text);
+    let f = m.funcs.iter_mut().find(|f| !f.captures.is_empty());
+    f.expect("`f` captures `x`").captures.clear();
+    match drop_known(&mut m) {
+        Err(Fail::Bug(what)) => assert!(what.contains("a capture is missing"), "{what}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_negative_literal_is_a_constant_and_the_least_integer_still_raises() {
+    use cigscript::lower::cir::ir::fold_unary;
+    use cigscript::syntax::ast::UnOp;
+    let neg = |c: Const| fold_unary(UnOp::Neg, &c);
+    assert!(matches!(neg(Const::Int(1)), Some(Const::Int(-1))));
+    assert!(matches!(
+        neg(Const::Int(i64::MAX)),
+        Some(Const::Int(n)) if n == -i64::MAX
+    ));
+    assert!(
+        neg(Const::Int(i64::MIN)).is_none(),
+        "its own E503, at run time"
+    );
+    assert!(
+        matches!(neg(Const::Float(0.0)), Some(Const::Float(x)) if x == 0.0 && x.is_sign_negative())
+    );
+    assert!(neg(Const::Str("a".into())).is_none() && neg(Const::Null).is_none());
+    // In a script: no `neg` is left of a literal, and one of a variable is.
+    let folded = |src: &str| {
+        let mut m = lower_source(src, "f.cig").unwrap();
+        run_passes(&mut m, &pass::default_passes()).unwrap();
+        print::print(&m)
+    };
+    let text = folded("roll xs = [1, 2]\nexhale xs[-1], -2.5, 3 - -4\n");
+    assert!(!text.contains("neg"), "{text}");
+    let text = folded("roll x = 1\nx = x + 1\nexhale -x\n");
+    assert!(text.contains("neg"), "{text}");
 }

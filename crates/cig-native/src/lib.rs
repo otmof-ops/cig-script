@@ -40,7 +40,8 @@
 //!   over the eleven tags, with bit-OR for the lattice's join, for the
 //!   proven, observed and guessed types that cross the boundary.
 //! - [`mod@profile`]: the bytes of a profile, which is what earlier runs
-//!   of a module found warm and what their sites saw
+//!   of a module found warm, what their sites saw, where their samples
+//!   fell and what marks their native code left
 //!   ([`profile::Profile`]), written by [`profile::Profile::to_bytes`]
 //!   and read by [`profile::Profile::from_bytes`]. A set in it is
 //!   [`mod@tagset`]'s own bits. The layout, and nothing that needs a

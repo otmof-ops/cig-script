@@ -21,6 +21,7 @@ mod crash;
 mod doctor;
 mod explain;
 mod forward;
+mod kept;
 mod language;
 mod parcel;
 mod pass;
@@ -255,6 +256,9 @@ pub enum Command {
         /// Write the run's records to FILE as well, as a profile (`cig_native::profile`'s bytes: what cig-cherry reads): every function's, whatever `--function` prints.
         #[arg(long, value_name = "FILE")]
         profile: Option<PathBuf>,
+        /// Run nothing: print the profile kept in the tin for the script's module, which ordinary runs of it left there, in the form a record is printed in. `--function` prints one function of it.
+        #[arg(long, conflicts_with_all = ["steps", "profile"])]
+        kept: bool,
         #[command(flatten)]
         run: RunArgs,
     },
@@ -577,6 +581,7 @@ pub(crate) const WORDS: &str = "\
 --help
 --json
 --keep
+--kept
 --kind
 --kinds
 --label
@@ -591,6 +596,7 @@ pub(crate) const WORDS: &str = "\
 --no-check
 --no-color
 --no-doctor
+--no-profile
 --no-rollback
 --no-trial
 --now
@@ -717,8 +723,8 @@ warm";
 /// looks it up by, with the same claim and the same clearing of the
 /// first-sighting mark. `cig cherry warm` keeps a script's module with it,
 /// so there is one way a module is kept and not two.
-pub(crate) fn keep_module(script: &std::path::Path) {
-    let _ = run::internal_lower(script);
+pub(crate) fn keep_module(script: &crate::script::ScriptText) {
+    let _ = run::lower_read(script);
 }
 
 /// What `cig` does when it starts: the program appended to this binary
@@ -796,6 +802,8 @@ pub fn main() -> i32 {
         plain: cli.plain || plain_by_env(),
     };
     // A pinned script is lit by the cig it asks for, whatever is installed.
+    // The script of a command a pin governs is read here, once: the text
+    // its pin is read from is the text the command then works on.
     let pinned_file = match &cli.command {
         Command::Run(a) => Some((
             a.file.clone(),
@@ -807,11 +815,17 @@ pub fn main() -> i32 {
         Command::Chains { file } => Some((file.clone(), "chains", None)),
         _ => None,
     };
+    let mut script = None;
     if let Some((file, verb, engine)) = pinned_file {
+        let read = match run::read_script(&ctx, &file) {
+            Ok(read) => read,
+            Err(code) => return code,
+        };
         let engine = engine.map(run::EngineArg::as_str);
-        if let Some(code) = pin::dispatch_if_pinned(&ctx, &file, verb, engine) {
+        if let Some(code) = pin::dispatch_if_pinned(&ctx, &read, verb, engine) {
             return code;
         }
+        script = Some(read);
     }
     // After a pinned script went to its own cig, which reads the
     // descriptor itself; before anything asks for the key.
@@ -830,7 +844,7 @@ pub fn main() -> i32 {
             | Command::InternalLower { .. }
             | Command::ReportBundle { queue: true, .. }
     );
-    let code = dispatch(ctx, cli.command);
+    let code = dispatch(ctx, cli.command, script);
     // What the ashtray holds goes in the background, after the work: a run
     // never waits on the network.
     if flush_after {
@@ -848,9 +862,20 @@ fn take_key_fd(ctx: &Ctx, fd: i32) -> Option<i32> {
     Some(exit::USAGE)
 }
 
-fn dispatch(ctx: Ctx, command: Command) -> i32 {
+/// Run `command`. `script` is what [`main`] read for a command a pin
+/// governs (`run`, `light`, `check`, `chains`), and `None` for any other.
+fn dispatch(ctx: Ctx, command: Command, script: Option<crate::script::ScriptText>) -> i32 {
+    // The command's script, taken from `main`: it can be asked for once,
+    // and it reads only where `main` did not.
+    let script_of = |file: &std::path::Path| match script {
+        Some(read) => Ok(read),
+        None => run::read_script(&ctx, file),
+    };
     match command {
-        Command::Run(args) => run::run(&ctx, args, None),
+        Command::Run(args) => match script_of(&args.file) {
+            Ok(script) => run::run(&ctx, args, None, script),
+            Err(code) => code,
+        },
         Command::Bench(a) if a.path.first().is_some_and(|p| p.as_os_str() == "history") => {
             if a.path.len() > 2 {
                 eprintln!(
@@ -902,30 +927,40 @@ fn dispatch(ctx: Ctx, command: Command) -> i32 {
                 products: a.products,
             },
         ),
-        Command::Light(a) => run::run(
-            &ctx,
-            RunArgs {
-                file: a.file,
-                dry_run: a.dry_run,
-                no_rollback: a.no_rollback,
-                no_check: a.no_check,
-                max_steps: a.max_steps,
-                trial: a.trial,
-                no_trial: a.no_trial,
-                pin: false,
-                engine: a.engine,
-                timings: None,
-                stats: None,
-                args: a.args,
-                feedback: None,
-            },
-            Some(a.chain),
-        ),
-        Command::Chains { file } => chains::chains(&ctx, &file),
+        Command::Light(a) => match script_of(&a.file) {
+            Ok(script) => run::run(
+                &ctx,
+                RunArgs {
+                    file: a.file,
+                    dry_run: a.dry_run,
+                    no_rollback: a.no_rollback,
+                    no_check: a.no_check,
+                    max_steps: a.max_steps,
+                    trial: a.trial,
+                    no_trial: a.no_trial,
+                    pin: false,
+                    engine: a.engine,
+                    timings: None,
+                    stats: None,
+                    args: a.args,
+                    feedback: None,
+                },
+                Some(a.chain),
+                script,
+            ),
+            Err(code) => code,
+        },
+        Command::Chains { file } => match script_of(&file) {
+            Ok(script) => chains::chains(&ctx, &script),
+            Err(code) => code,
+        },
         Command::Check {
             file,
             deny_warnings,
-        } => run::check(&ctx, &file, deny_warnings),
+        } => match script_of(&file) {
+            Ok(script) => run::check(&ctx, &script, deny_warnings),
+            Err(code) => code,
+        },
         Command::Eval { code } => run::eval(&ctx, &code),
         Command::Repl => repl::repl(&ctx),
         Command::Runs {
@@ -1020,9 +1055,16 @@ fn dispatch(ctx: Ctx, command: Command) -> i32 {
         }
         Command::InternalLower { file } => run::internal_lower(&file),
         Command::InternalFeedback {
+            function,
+            kept: true,
+            run: args,
+            ..
+        } => kept::kept(&ctx, &args.file, function),
+        Command::InternalFeedback {
             steps,
             function,
             profile,
+            kept: false,
             run: args,
         } => run::internal_feedback(&ctx, args, steps, function, profile),
         Command::Report { id, out, send } => report::report(&ctx, id.as_deref(), out, send),
@@ -1219,10 +1261,12 @@ mod tests {
             "--steps",
             "--function",
             "--profile",
+            "--kept",
             "--seal-key-fd",
             "cherry",
             "warm",
             "--verbose",
+            "--no-profile",
         ] {
             assert!(listed.contains(&word), "{word} is not found");
         }
@@ -1297,17 +1341,20 @@ mod tests {
         assert_eq!(own("check"), ["file", "deny_warnings"]);
         assert_eq!(own("__lower"), ["file"]);
         let feedback = own("__feedback");
-        assert_eq!(feedback.len(), 3 + own("run").len(), "{feedback:?}");
+        assert_eq!(feedback.len(), 4 + own("run").len(), "{feedback:?}");
         assert_eq!(
-            feedback[..4],
-            ["steps", "function", "profile", "file"],
+            feedback[..5],
+            ["steps", "function", "profile", "kept", "file"],
             "{feedback:?}"
         );
         assert_eq!(own("crash delete"), ["id", "all"]);
         assert_eq!(own("tin key export"), ["out"]);
         assert_eq!(own("tin vault uninstall"), ["purge", "yes", "dry_run"]);
         assert_eq!(own("box apply"), ["run", "seq"]);
-        assert_eq!(own("cherry warm"), ["file", "verbose", "profile"]);
+        assert_eq!(
+            own("cherry warm"),
+            ["file", "verbose", "profile", "no_profile"]
+        );
         // Every name a start has is a built command, and the built tree
         // has the commands under them besides.
         for name in &names {

@@ -87,11 +87,14 @@ distribution. Nobody has to be taught the hierarchy; the words are in
 
 ## Files and statements
 
-A script is a `.cig` file, UTF-8, one statement per line. A `#` starts a
-comment, so `#!/usr/bin/env cig` works as a shebang. A `;` separates
-statements on one line. Blocks are `{ ... }`. Newlines are ignored inside
-parentheses, brackets and map braces, and after a binary operator or a comma,
-so long expressions wrap naturally.
+A script is a `.cig` file, UTF-8, one statement per line. `cig` also takes
+one from a stream (`cat s.cig | cig run /dev/stdin`, a process substitution,
+a named pipe): it reads the stream once and runs, checks or lists that text
+as it does a file's, and a command that needs the script to be a file says
+so (`E810`). A `#` starts a comment, so `#!/usr/bin/env cig` works as a
+shebang. A `;` separates statements on one line. Blocks are `{ ... }`.
+Newlines are ignored inside parentheses, brackets and map braces, and after
+a binary operator or a comma, so long expressions wrap naturally.
 
 Statements execute top to bottom. `pull` declarations are hoisted within their
 block, so a function can be called above the line that defines it.

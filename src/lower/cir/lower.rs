@@ -188,6 +188,10 @@ pub fn lower(program: &ast::Program, file: &str, resolver: &Resolver) -> Result<
         next_instr: l.next_instr,
         next_region: l.next_region,
     };
+    // A pull that needs no closure is called by its index: the captures
+    // that only handed such a pull's slot down are gone before anything
+    // reads them ([`super::free`]).
+    super::free::drop_known(&mut m)?;
     let flags = super::verify::requires_burn(&m);
     for (f, flag) in m.funcs.iter_mut().zip(flags) {
         f.requires_burn = flag && f.kind != FuncKind::Main;

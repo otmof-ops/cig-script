@@ -1118,6 +1118,31 @@ pub(crate) mod tests {
             out
         }
 
+        /// A run of `program` with a recording of `steps` steps asked
+        /// for before it, as `cig __feedback` asks, on a thread that has
+        /// said where its stack is ([`on_a_deep_stack`]): what the run
+        /// printed, and its record as the command prints it.
+        pub fn recorded_for(program: &Rc<crate::vm::Program>, steps: u64) -> (String, String) {
+            let out = Rc::new(RefCell::new(Vec::new()));
+            let mut interp = Interp::new(Kernel::ephemeral(Mode::Run));
+            interp.out = Box::new(Out(Rc::clone(&out)));
+            interp.err = Box::new(std::io::sink());
+            interp.set_max_steps(0);
+            crate::vm::feedback::record_from_start(&mut interp, steps);
+            if let Err(d) = crate::vm::run_script(&mut interp, program) {
+                panic!("the script runs: {}", d.message);
+            }
+            let mut record = Vec::new();
+            let recordings = interp.recordings.as_deref();
+            crate::vm::feedback::print(recordings, program, None, &mut record).expect("prints");
+            drop(interp);
+            let bytes = out.borrow().clone();
+            (
+                String::from_utf8(bytes).expect("text"),
+                String::from_utf8(record).expect("text"),
+            )
+        }
+
         /// What a run of `program` prints, on a thread that has said
         /// where its stack is ([`on_a_deep_stack`]).
         pub fn says(program: &Rc<crate::vm::Program>) -> String {
@@ -1797,11 +1822,12 @@ pub(crate) mod tests {
     /// with bodies of an entry, and the body is entered. No entry: the
     /// plain machine.
     ///
-    /// A run that records from its first instruction is on neither
-    /// machine of an entry, whatever the entry holds: it is on a
-    /// compiled program's machine with bodies, which finds no typed
-    /// row, so the bytecode answers and no unit is mapped. A validating
-    /// load maps the unit before the run and changes no machine.
+    /// A run that records is on the machine its entry asks for, and
+    /// that machine lends its frames to the recording loop, which is a
+    /// compiled program's machine with bodies' and finds no typed row:
+    /// while the recording is open the bytecode answers and no unit is
+    /// mapped. A validating load maps the unit before the run and
+    /// changes no machine.
     #[cfg(all(
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64")
@@ -1836,7 +1862,7 @@ pub(crate) mod tests {
             program.offer_native(Source::cached(head(&hash)));
             let said = recording(|| says(&program));
             assert_eq!(said, "41\n45\n[41]\n", "the bytecode's answer");
-            assert_eq!(ran_on(), Some(Ran::Bodied), "a run that records");
+            assert_eq!(ran_on(), Some(Ran::LatePlain), "a run that records");
             assert_eq!(sealed_mappings(), before, "no typed row, no unit");
 
             // The same script offered no entry.
@@ -1880,7 +1906,7 @@ pub(crate) mod tests {
             program.offer_native(Source::cached(head(&hash)));
             let said = recording(|| says(&program));
             assert_eq!(said, "41\n45\n", "the bytecode's answer");
-            assert_eq!(ran_on(), Some(Ran::Bodied), "a run that records");
+            assert_eq!(ran_on(), Some(Ran::Late), "a run that records");
             let program = crate::vm::open(module).expect("opens");
             let before = sealed_mappings();
             program.offer_native(Source::cached(head(&hash)));
@@ -1904,6 +1930,119 @@ pub(crate) mod tests {
             assert_eq!(says(&program), "90\n");
             assert_eq!(ran_on(), Some(Ran::Late), "bodies and no typed entry");
             assert_eq!(program.native_worked().map(|w| w.entered), Some(1));
+        });
+    }
+
+    /// A recording in a run whose entry holds typed entries and no body
+    /// is of the bytecode: the run's machine lends its frames to the
+    /// recording loop, which finds no typed row. Calls of the typed
+    /// function inside the recording give the bytecode's answer and
+    /// leave a record of it; calls after it give the entry's.
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn a_recording_on_a_script_with_typed_entries_is_of_its_bytecode() {
+        use crate::vm::Ran;
+        use cached::*;
+        use warmed::*;
+        on_a_deep_stack(|| {
+            let _home = Home::new();
+            let calls = "exhale same(41)\n".repeat(12);
+            let (module, hash) = typed_module(&calls);
+            install_typed(hash, &[1], 1, &[]);
+            // No recording: every call is the entry's.
+            let program = crate::vm::open(module.clone()).expect("opens");
+            program.offer_native(Source::cached(head(&hash)));
+            assert_eq!(says(&program), "42\n".repeat(12));
+            assert_eq!(ran_on(), Some(Ran::LatePlain));
+
+            let program = crate::vm::open(module).expect("opens");
+            let before = sealed_mappings();
+            program.offer_native(Source::cached(head(&hash)));
+            let (said, record) = recorded_for(&program, 8);
+            assert_eq!(ran_on(), Some(Ran::LatePlain), "the entry's machine");
+            let lines: Vec<&str> = said.lines().collect();
+            assert_eq!(lines.len(), 12, "{said}");
+            let inside = lines.iter().take_while(|l| **l == "41").count();
+            assert!((1..12).contains(&inside), "{said}");
+            assert!(lines[inside..].iter().all(|l| *l == "42"), "{said}");
+            assert_eq!(
+                sealed_mappings(),
+                before + 1,
+                "the unit, after the recording"
+            );
+            // The typed function has a record: its bytecode ran.
+            assert!(record.starts_with("feedback: recordings=1 steps=8\nfn0 - started\n"));
+            assert!(record.lines().any(|l| l == "fn1 same reached"), "{record}");
+        });
+    }
+
+    /// The same where the entry holds a body: the run is on the machine
+    /// with bodies of an entry, whose driver hands the frames to the
+    /// recording loop. A function called while the recording is open
+    /// runs its bytecode and its body is not loaded; called after the
+    /// recording, its body is loaded and entered.
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn a_recording_on_a_script_with_a_body_is_of_its_bytecode() {
+        use crate::vm::Ran;
+        use cached::*;
+        use warmed::*;
+        on_a_deep_stack(|| {
+            let _home = Home::new();
+            // The bodies the program holds: one is held from its
+            // function's first frame on a machine that looks for one.
+            let held = |program: &std::rc::Rc<crate::vm::Program>| {
+                program.native_worked().map_or(0, |worked| worked.entered)
+            };
+            // `one` is called once, inside the first forty steps.
+            let inside = format!(
+                "exhale same(41)\nexhale one(10)\n{}",
+                "exhale same(41)\n".repeat(25)
+            );
+            // And once more, after them.
+            let both = format!("{inside}exhale one(10)\n");
+            for (calls, after) in [(&inside, 0), (&both, 1)] {
+                let (module, hash) = typed_module(calls);
+                install_typed(hash, &[1], 1, &[2]);
+                // No recording: the first call of `one` loads its body.
+                let program = crate::vm::open(module.clone()).expect("opens");
+                program.offer_native(Source::cached(head(&hash)));
+                let bare = says(&program);
+                let tail = "45\n".repeat(after);
+                assert_eq!(bare, format!("42\n45\n{}{tail}", "42\n".repeat(25)));
+                assert_eq!((ran_on(), held(&program)), (Some(Ran::Late), 1));
+
+                let program = crate::vm::open(module).expect("opens");
+                let before = sealed_mappings();
+                program.offer_native(Source::cached(head(&hash)));
+                let (said, record) = recorded_for(&program, 40);
+                assert_eq!(ran_on(), Some(Ran::Late), "the entry's machine");
+                let lines: Vec<&str> = said.lines().collect();
+                assert_eq!(lines.len(), 27 + after, "{said}");
+                assert_eq!((lines[0], lines[1]), ("41", "45"), "{said}");
+                let recorded = lines[2..27].iter().take_while(|l| **l == "41").count();
+                assert!((1..25).contains(&recorded), "{said}");
+                assert!(lines[2 + recorded..27].iter().all(|l| *l == "42"), "{said}");
+                assert!(lines[27..].iter().all(|l| *l == "45"), "{said}");
+                // The body: not loaded by the call inside the recording.
+                assert_eq!(held(&program), after, "{said}");
+                assert_eq!(
+                    sealed_mappings(),
+                    before + 1 + after,
+                    "the unit, and {after}"
+                );
+                assert!(record.starts_with("feedback: recordings=1 steps=40\nfn0 - started\n"));
+                let one = record.lines().position(|l| l == "fn2 one reached");
+                let one = one.unwrap_or_else(|| panic!("no record of one: {record}"));
+                let site = record.lines().nth(one + 1).unwrap_or_default();
+                assert!(site.starts_with("  "), "a site of one: {record}");
+            }
         });
     }
 
@@ -2470,6 +2609,95 @@ pub(crate) mod tests {
             // And the run fits in a budget of what it counted.
             let (said, ended, _, _) = run(counted);
             assert!(ended.is_ok() && said == "1\n2\n3\n", "{said}");
+        });
+    }
+
+    /// A typed entry cannot stop in the middle (decision 0004, section 2):
+    /// it is handed the budget's true end and never a sample point, so it
+    /// runs through one, and the sample it ran past falls at the next
+    /// `steps` of its caller. `same` counts one step a call in machine
+    /// code, between two steps of the top level: at every quantum tried a
+    /// sample point lies on one of the entry's steps, and the run prints,
+    /// counts and ends as the run that takes no sample does, under every
+    /// budget.
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn a_typed_entry_runs_through_a_sample_point_and_its_caller_takes_the_sample() {
+        use crate::vm::feedback::{TestSampling, SAMPLING, WARM};
+        use cached::*;
+        use cig_native::profile::{Bucket, Function, Profile};
+        use cig_native::{Exit, Site, Ty};
+        use warmed::*;
+        on_a_deep_stack(|| {
+            let _home = Home::new();
+            let calls = "exhale same(1)\n".repeat(30);
+            let (module, hash) = typed_module(&calls);
+            let site = Site {
+                start: 17,
+                end: 24,
+                line: 2,
+                col: 3,
+                kind: Exit::Budget,
+                op: 0,
+                left: Ty::Null,
+                right: Ty::Null,
+                in_loop: false,
+            };
+            install_counting(hash, &[1], site);
+            let run = |budget: u64, quantum: Option<u32>| {
+                let program = crate::vm::open(module.clone()).expect("opens");
+                program.offer_native(Source::cached(head(&hash)));
+                // The top level is settled by runs longer than these, so no
+                // sample asks for a recording, under which the entry's
+                // function would run its bytecode.
+                let plan = quantum.map(|q| {
+                    let mut kept = Profile::new(hash, q, 2, WARM);
+                    let mut top = Function::new(0, Bucket::Samples(20));
+                    top.settled = true;
+                    kept.functions.push(top);
+                    let mut plan = TestSampling::every(u64::from(q), 2);
+                    plan.kept = Some(kept);
+                    plan
+                });
+                SAMPLING.with(|s| *s.borrow_mut() = plan);
+                let (said, ended, counted) = ran(&program, budget);
+                let plan = SAMPLING.with(|s| s.borrow_mut().take());
+                let unit = program.native_worked().map(|worked| worked.unit);
+                let ended = ended.map_err(|d| (d.code, d.message, d.line, d.col));
+                ((said, ended, counted, unit), plan.map(|p| p.at))
+            };
+            let (bare, _) = run(0, None);
+            let total = bare.2;
+            assert!(bare.1.is_ok() && bare.3 == Some(Unit::Loaded), "{bare:?}");
+            assert_eq!(bare.0, "1\n".repeat(30));
+            for quantum in [2, 3, 5, 7] {
+                let (got, at) = run(0, Some(quantum));
+                assert_eq!(got, bare, "quantum {quantum}");
+                let at = at.expect("the plan");
+                assert!(at.len() >= 4, "quantum {quantum}: {at:?}");
+                // Every sample is the caller's: the entry takes none.
+                assert!(
+                    at.iter().all(|s| s.1 == Some(0)),
+                    "quantum {quantum}: {at:?}"
+                );
+                // One at least was due on a step of the entry's, and fell
+                // at the caller's next `steps`, one step on.
+                let (mut due, mut past) = (u64::from(quantum), 0);
+                for (count, _, _) in &at {
+                    assert!((due..=due + 1).contains(count), "quantum {quantum}: {at:?}");
+                    past += usize::from(*count > due);
+                    due = count + u64::from(quantum);
+                }
+                assert!(past >= 1, "quantum {quantum}: {at:?}");
+                for budget in 1..=total {
+                    let (want, _) = run(budget, None);
+                    let (got, _) = run(budget, Some(quantum));
+                    assert_eq!(got, want, "quantum {quantum}, budget {budget}");
+                }
+            }
         });
     }
 

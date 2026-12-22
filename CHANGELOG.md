@@ -33,6 +33,488 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A way into machine code is closed on its own failures** (#339, phase 3;
+  decision 0008, section 4). The VM stops entering a function's machine
+  code at a way in whose guesses fail too often: at each 64th failure it
+  looks whether the code counted 16 steps of its own for each one. It kept
+  one pair of counts, failures and own steps, for a whole function. So a
+  way in that failed at every call stayed open beside a loop of the same
+  function that paid, and a loop that paid could lose its way in to a
+  neighbor's failures. Each way in has a pair of its own now, and a step is
+  counted at the way the code was entered by, wherever it stops. The
+  window of 64 and the 16 steps a failure are what they were, and a
+  function with one way in is given up at the same failure as before.
+  In instructions a call, before and after: a function of two loops,
+  warmed from a profile of ints and called with a float, so that the
+  ways in ahead of its second loop fail at every call and the second
+  loop needs no guess: with a second loop of 21 steps a call 4,127.9 and
+  3,754.5 (4,075.4 with no machine code, so it was slower warmed than
+  not), and with one of 81 steps 5,458.2 and 4,702.1. A function whose
+  machine code has one way in gains nothing and pays the entry. It costs
+  7 instructions at each entry into machine code in a compiled program
+  and 10 in a warmed script, in one function of the VM, and the fast
+  loops are the same machine code but for displacements. `nbody`, which
+  enters machine code 20,003 times, runs 1.0002 of what it ran;
+  `richards`, `deltablue`, `spectral`, `fannkuch`, `mandel`, `trees`,
+  `strings` and `words` run 0.9998 to 1.0000.
+  [docs/PROGRAMS.md](docs/PROGRAMS.md) says how a way in is given up.
+  Tests: two ways in of one function, one failing and one paying, in
+  either order; steps counted at the way entered and not the one the code
+  stops at; 63, 64 and 65 failures; a function with one way in held
+  against the old rule over random histories; and the marks a run keeps
+  name the right place.
+
+- **A script that comes from a pipe runs** (#362). `cat s.cig | cig run
+  /dev/stdin`, `cig run <(cat s.cig)` and `cat s.cig | cig check
+  /dev/stdin` worked on nothing: `run` printed nothing and ended with 0,
+  `check` said `ok: /dev/stdin (0 statements, 0 warnings)`, `chains`
+  listed no chain, and `cig run` on a named pipe never returned. cig
+  opened the script twice, once to look for its pin and once to run it,
+  and a pipe gives its text once, so the second read was of an empty
+  script. Every command now opens its script once, and the text the pin
+  is read from is the text the command works on. By a pipe on
+  `/dev/stdin`, a process substitution or a named pipe a script runs on
+  both engines with the output, the exit status, the plan and the journal
+  its file has, and `--dry-run`, `check`, `chains` and `light` work on
+  that text. For a file it closes a gap: one that was replaced between
+  the two reads ran under the pin of the file before it.
+
+  Where a script would have to be read again, a stream is refused with
+  the new **`E810`** and what to do (save the script to a file), and
+  nothing runs. That is a pin that names another version of cig (before,
+  that cig was handed the path, read nothing and reported success), a
+  trial against the version the text last went through on when that
+  version is in the humidor (`--no-trial` runs it on this cig alone),
+  `cig cherry warm` (before, `nothing to warm` and 0) and `cig pin`
+  (before, it wrote the pinned text into the pipe and said `pinned:`).
+  A stream leaves no first-sighting mark and starts no lowering, as
+  before, and its run's record names what it was given by (`/dev/stdin`)
+  with the hash of the text that ran. A module kept for that text is
+  found by a later run of the same text, from a file or a stream.
+  `pass.issue` and `pass.memo` with `code: true` have no script file to
+  record in a stream, and say so.
+
+  `stdin()` in a script that was itself standard input (`cig run
+  /dev/stdin`, by a pipe or by a redirected file) is an error that says
+  why: all of standard input was read as the script. Before, by a
+  redirected file on Linux, it returned the script's own text. Tests:
+  `tests/stream.rs`, each with a pipe on `/dev/stdin`, a pipe on another
+  descriptor and a named pipe whose one writer writes once.
+
+- **An ordinary run finds its warm functions and keeps what it saw** (#339,
+  phase 2, the VM's half; decisions 0003 and 0004). A profile came from
+  `cig __feedback`, a command nobody runs. Now every `cig run` of a script
+  on the VM samples itself, records what is warm, and keeps the result in
+  the tin, where `cig cherry warm` already looks.
+  - **A sample each 16,381 steps,** taken where the step countdown ends
+    anyway: the function on top, and the `steps` instruction it fell at.
+    The countdown stops one step short of the sample point, so the
+    samples lie a quantum apart and not a quantum and a step. Four
+    samples in a run make a function warm.
+  - **A warm function is recorded** for 256 steps at its fourth sample
+    and at each doubling after it, and at each place that turns warm with
+    no recording there yet, so a function that works in phases is seen in
+    each. A few steps in a thousand are recorded ones, at the most.
+    The first warm function of a run reads the kept profile, once, and a
+    function it says is settled is not recorded.
+  - **A function is settled when a whole run of it adds nothing** to what
+    the file holds: no site and no mark. It is recorded again when a run
+    spends its time where no run before it did, when a run goes further
+    than any before it, and when a guess made from its record fails.
+  - **When the run has ended** it keeps what it found, only where that is
+    more than the kept profile held: a site or a wider set, a higher
+    bucket of a warm function or of a loop in one, a newly settled
+    function, a mark of native code (a closed resume point, a window of
+    leaves on a guess, a lost build), and marks only from an entry that
+    was built from the kept profile as it stands. A run that ends in an
+    error, in `exit` or at its step budget keeps what it found too.
+  - **What takes no sample:** the tree-walker, a compiled program, a
+    REPL, `cig __feedback`, a dry run, a run with raised rights, a script
+    whose module the tin does not keep, and every run with `cig config
+    profile off` (or `CIG_PROFILE=off`). A script read from standard
+    input keeps no profile, and neither does a run whose tin cannot be
+    written.
+  - **What it costs,** counted: a run that takes no sample executes 33
+    instructions more (the median of 30 paired counts); the fast loops
+    are the same machine code but for displacements; one sample costs a
+    run 633 to 662 instructions, one in 16,381 steps. In 200 runs of
+    cigo's thirteen commands in rotation two wrote, the tenth and the
+    eleventh; each compute program with a warm function wrote at its
+    first two runs and at none of the eight after. Against the setting
+    off, a compute program's second run executed at most 1.0097 times
+    the instructions, but for two of the shortest, `loop` at 1.0132 and
+    `richards` at 1.0178, which is what their recordings cost, and its
+    tenth run at most 1.0018.
+  - Tests: a sample every 7 and every 61 steps under every program of
+    the VM's differential tests, at every step budget, bare and through
+    the driver in every style; a typed entry that runs through a sample
+    point; a callback's machine; a function in three phases, a branch
+    only some runs take, a guess that failed; step budgets at a sample
+    point, a step to each side of it and inside a recording; the kept
+    file through five runs of one script, two tins, six runs at once, a
+    tin that can only be read, and the runs that leave none.
+
+- **Bytecode in a function with machine code runs as fast as anywhere
+  else** (#339, otmof-ops/cig-compile#139). The VM's fast loop counts two
+  `steps` in a row as one. A function that has machine code has a table of
+  its own, with no instruction where the machine code can be entered, and
+  that table still had every `steps` apart. So a loop whose guess fails
+  at every turn, once its way in is closed, cost more than the same loop
+  in a script with no machine code. The table holds the pairs now, taken
+  apart only where the second of the two is such a way in. In
+  instructions a turn, with the way in closed, before and after: a loop
+  that compares two strings 207.5 and 179.3 (169.6 with no machine code),
+  one that joins two lists 1,290.9 and 1,273.2 (1,274.8). Over the 25
+  programs compiled with machine code, `strbuild` runs 0.987 of what it
+  ran, `words` 0.992, `richards` 0.996, `nbody` 0.999, and none more than
+  7,000 instructions over. Test: what the table holds for a way in at the
+  first of a pair, at the second, at both and at neither, and after one is
+  given up.
+
+- **Three studies behind the choosing of paths** (#339), in
+  `docs/research/`. `cost-model.md` (R9): one cost model for the engine,
+  the plan and warming, with its error counted over 43 programs and
+  commands. `exits-and-demotion.md` (R10): what a failed guess costs and
+  when to give one up, from four rules built and counted.
+  `learning.md` (R11): what a chooser that learns from its own runs could
+  gain over that model (0.33% to 0.34% in the mean over the same 43), and
+  how many runs a verdict takes.
+
+- **A release's jobs no longer write to the release at once.** Each build
+  rewrote the release's text as it added its asset, and one of eight
+  failed on it (v1.12.1, v1.26.0: the job was run again). One job makes
+  the release, every build waits for it, and a build only adds its files,
+  trying again where GitHub refuses.
+
+- **A profile has a second format, a file it is kept in, and a first
+  reader** (#339, phase 2, the half with no VM in it). Ordinary runs of a
+  script are to leave behind what they saw of it, so that `cig cherry
+  warm` compiles from that without anyone recording a run by hand. This
+  is where it is kept and who reads it; the runs that write it are the
+  VM's half.
+  - **Format 2 of the profile** (`cig_native::profile`). The header is
+    128 bytes: format 1's 64, then the hash of what a compiler was handed
+    when the profile was last judged, and the compiler its marks are of.
+    A function's state is two things: settled (a recording of it added
+    nothing) and how many builds of it lost, 0 to 3. A pc holds its site
+    as before and, beside it or alone, three new kinds of record: the
+    samples that fell at a `steps` instruction, as a bucket; the leaves
+    native code took on a guess there, in windows of 64; and a resume
+    point the runtime closed. The reader still takes nothing on trust
+    and the writer still refuses what the reader would; a profile still
+    has one encoding; a merge is still the same either way round, by
+    maximum and by union for the new fields. Format 1 is refused by its
+    number.
+  - **What a compiler is handed** is the profile without its judging and
+    its maker's name, so the hash an entry records is of what the
+    generator read and of nothing else. The lost builds, the leaves and
+    the closed points are one compiler's: a writer drops those of any
+    compiler but the one this cig trusts, and a compiler is handed none
+    but its own, from a kept profile and from a file `--profile` names
+    alike.
+  - **The kept profile** is one file a module under `tin/profiles/`,
+    named by a hash of the module's own hash, so a cig built again at the
+    same version finds it. It ends in a MAC over every byte before it,
+    under a key file of its own (`profile.key`). A file that is cut
+    short, too long, of another format or module, or under a MAC that
+    does not hold is no profile, and the next writer replaces it. With
+    raised rights no profile is read or written.
+  - **Keeping reads the file again, merges, and writes nothing where the
+    result is what the file holds.** A function is written settled only
+    by a write that adds no site to the file, so what one of two runs
+    writing at once alone had found is found again, and not settled
+    without. What was last judged is written by a call of its own, and
+    only over the bytes that were judged. A kept profile measured with
+    other values is replaced only by a run that found a function.
+  - **It is at most 32,768 bytes,** and the writer keeps what fits,
+    hottest first: by bucket from the highest, each function that still
+    fits. A function whose record alone is longer than half of that
+    loses its longest sites first, so the hottest function of a script
+    over wide records is kept and settles.
+  - **`cig cherry warm` compiles from the kept profile** where there is
+    one, and the entry records the hash of what the compiler was handed.
+    `--no-profile` compiles from none, `--profile` still names a file,
+    and the two together are a usage error. With `--verbose` one line
+    says which profile the compiler had. Where none is kept, `warm` does
+    and says what it did before.
+  - **`cig config profile on|off`**, on by default, and `CIG_PROFILE`,
+    which `0`, `false` and `off` turn off. Off, `warm` reads no kept
+    profile.
+  - **`cig tin` counts the kept profiles, and `cig tin gc` removes one
+    whose module is gone once no run has read or written it for 30
+    days** (`profiles`, `profiles_bytes`, `profiles_removed` with
+    `--json`). So the `gc` that follows a new build of cig, which
+    removes every module the build before it kept, leaves the profiles
+    for each script's next run. `cig doctor` says when no profile can
+    be kept: a profile key or a folder that is not the user's own.
+  - `cig __feedback --kept <script>` prints the kept profile of a
+    script's module, and runs nothing.
+  - Every script warmed from a format 1 profile is warmed again from a
+    format 2 one: `cig __feedback --profile` writes format 2, and a
+    `cig-cherry` built for format 1 does not read it (`E2382`, which now
+    says so). Decisions
+    [0004](docs/decisions/0004-warm-functions-and-the-kept-profile.md)
+    (sections 4 to 7, 10 and 11) and
+    [0008](docs/decisions/0008-exits-for-guesses.md) (section 7) are
+    amended with the counts behind each change.
+
+  Tests, each seen failing against a planted fault: every new field and
+  kind read back, and refused in each broken form by name and byte; the
+  merge over random profiles, in every order, to the same bytes; two
+  processes keeping at once, with every read between them a whole
+  profile; a leftover of a killed write; a damaged file, another key,
+  format 1 and a file one byte too long, each none and each replaced;
+  a function settled only over the sites the file held, with two runs
+  writing at once; a judging written only over what was judged; the
+  bound, what is kept first, a record longer than the bound, and the top
+  level of a script over wide records kept and settled; the sweep with a
+  profile's module, without it, old and young, and after cig is built
+  again; raised rights; and `warm` from a kept profile, from a named
+  one, from none by `--no-profile` and by the setting, and with none
+  kept, told apart by the compiler's command line, the bytes it took and
+  the hash in the entry.
+
+- **A `cig run` costs the same however much its home has run** (#299).
+  A start paid for the home's history in four ways: every run since the
+  index's marks were written added 22,000 instructions to the next start;
+  about one run in sixty rewrote the whole index while its user waited;
+  the file that remembered each script's last good run held every script
+  and was read whole at every start; and the first start in a home that
+  was copied or restored opened every run folder. A script's last good
+  run is now one small file found by the script's hash
+  (`runs-good/<first two characters>/<script sha256>`), beside a mark
+  (`runs-good/mark`) that says how much of the run index those files
+  account for and that every append moves. A start reads the mark, holds
+  it against one `stat` of the index and one of the runs folder, reads
+  the one file, and confirms it in that run's own record, as before.
+  Nothing of the index is read. **No run rewrites the index:** the
+  rewrite that drops superseded lines happens at the end of a batch of
+  removals, in `cig tin gc`, in a full `cig runs` listing and in the
+  lowering's child, and without any of them the index holds two lines a
+  run kept. **A copied home's first start is an ordinary start:** the
+  mark knows a copy by its runs folder being another folder, and is then
+  held to what a copy keeps (the index's length and last bytes, the count
+  of run folders) and not to inodes and times. **An older cig in the same
+  home** (a pin hands a script to one) reads and writes what it did: the
+  index's lines are unchanged, and it knows nothing of `runs-good`. Its
+  lines are past the mark and are folded in by the next start; an index
+  it rewrote has the files made again from the index's text; a run folder
+  with no line (cig 1.19 and older, or a folder removed by hand) is found
+  by listing the runs folder's names once and opening only what the index
+  does not name. A last line a power cut left unfinished is cut away and
+  the runs it may have ended are read from their records. Only an index
+  that is missing or holds a line that is none of its own is still
+  written again from every run folder. A run's folder is made, and a
+  pruned run's folder removed, under the index lock with its line, and a
+  line is one write, so a start beside a run that is beginning, ending
+  or pruning (`keep_runs`) no longer finds a home it has to repair: of
+  10,000 starts, eight at a time, beside `keep_runs 5`, 0 read more
+  than its own script's file, where 1,754 did before removal went under
+  the lock. **After a power cut** the system may have kept the mark and
+  lost a script's file written just before it, so a mark is believed in
+  full only in the boot it was written in (Linux): behind an older one
+  the index's last 64 KiB are read again, by the first start for its
+  script (8,446,133 instructions, once) and by the first run for the
+  files. **A `runs-good` that cannot be written** (a file in it is
+  another user's) is moved aside whole and made again, once; where that
+  cannot be done either, starts read the index's text and try no repair,
+  and `cig doctor` has a line for it with the remedy.
+  **Counted** (user instructions of `cig run --engine vm` of
+  `bench/compute/hello.cig`, module kept, static release builds, one
+  performance core): over 200 runs one after another from an empty home
+  the least is 1,267,758 and the greatest 1,270,211 (1.002 of it), where
+  they were 1,287,668 and 10,265,276; a start at 1, 100 and 10,000
+  runs kept is 1,267,094, 1,266,968 and 1,267,555; at 1, 1,000 and
+  10,000 scripts run it is 1,268,851, 1,268,642 and 1,269,054, where
+  it was 1,287,118, 4,335,333 and 32,946,055; the first start after
+  `cp -r` of a home of 10,000 runs is 1,282,861, where it was
+  489,310,451; the start after a run killed in its script is
+  1,267,548, where it was 1,434,509. Every case is within 1.2% of a
+  start in a home of one run. **What it costs:** one file of 4 KiB a
+  script that has a good run kept; an index that runs alone no longer
+  compact (12.3 MB at 10,000 runs, 6.5 MB once rewritten); and, after
+  a power cut, the cases `docs/BURN.md` names in which a script's last
+  good run can read as the one before. Nothing under `runs-good` is
+  ever flushed: a run that burns nothing still flushes nothing, and a
+  run that burned flushes what it did. `runs-good` is a cache of the
+  index: removing the whole folder is safe. This
+  takes the place of the marks 1.26.0 keeps (#252: `runs-index.good`,
+  `runs-index.boxed`); a rewrite of the index removes them, and a 1.26.0
+  that is handed a script in the same home makes its own again. What
+  `cig runs`, `unburn`, the trial and `cig tin gc` say is unchanged. Tests: the lookup names
+  the run a read of every run folder names, over three random histories
+  of two hundred steps with older cigs' lines, pruned runs and folders
+  changed by hand, and the two are counted to be two ways; runs that end
+  at once, in one process and in eight; a line cut short, a script file,
+  a mark and an index line that do not read; a copied home; the lines
+  and the record the released 1.25.0 writes; a mark from before this
+  boot beside a script's file a power cut lost; a store that cannot be
+  written, once and then again; a start beside a removal; a pipe and a
+  link in a file's place; and, by a trace of its system calls, a run
+  late in a home's history making the calls an early one made, in the
+  order that keeps a stopped process harmless; and a home with no index
+  and runs whose records do not read, which a start leaves to the next
+  listing and opens no journal for. Each was seen failing
+  against a fault of its own.
+
+- **A builtin that calls back does it on one machine** (#339, #243).
+  `xs.map(f)`, `filter`, `reduce`, `each`, `any`, `all`, `find` and
+  `sort_by` made a machine of the VM for every element and gave it back
+  after it: about 1,000 instructions around a function that may take 100,
+  so `xs.map(f)` was no cheaper than the loop it replaces. The builtin
+  now makes one at the first element and gives it back when it is done or
+  raises. Each call is what it was: the function starts with its
+  registers past the arguments null and without a cell, the depth is
+  counted (`E506`), an error leaves the interpreter's counts as they
+  were, and an empty list still calls nothing and raises nothing. An
+  element of `xs.map(f)` with `f` adding one: 1,389 instructions to 772;
+  `lists` runs 0.744 of what it ran. Tests: every one of the eight over
+  lists of 0, 1, 3 and 20 elements, builtins called back, closures that
+  capture and write, callbacks inside callbacks, errors in the middle of
+  a list caught and the same calls made again, and the depth's limit
+  from inside a callback, each on both engines at every step budget; and
+  how many calls were made on a machine of the builtin's, counted.
+
+- **Everyday forms stay on the VM's fast path** (#243). What the fast
+  loop did not run went the general way at five to ten times the cost.
+  In instructions a turn of a loop, the loop's own taken off:
+
+  | form | before | after |
+  |---|---:|---:|
+  | `xs[-1]` | 1,055 | 168 |
+  | `m.get("k", 0)` | 973 | 574 |
+  | `m.has("k")` | 925 | 532 |
+  | `s[0]` | 841 | 273 |
+  | `s + "x"` | 830 | 349 |
+  | `m.len()` | 579 | 389 |
+  | `-n` | 435 | 100 |
+  | `m[key] = n` | 426 | 224 |
+  | `m[key]` | 358 | 142 |
+
+  - **A negative literal is a constant.** `-1` was the constant 1 and an
+    instruction that negated it at every turn. `-` of the least integer
+    is still its own `E503`.
+  - **The loop's second tier runs** `-x`, an index from the end of a list
+    (read and written), an index into a string, and string `+` with a
+    constant beside string `+` of two variables. An index into a string
+    walks it only as far as the character, and past an end raises what
+    it raised.
+  - **A map of up to eight keys is looked through,** not asked by a hash:
+    a method call on a map hashed two names, at about 230 instructions
+    each.
+
+  Over the 25 compute programs, with the entry above: 0.961 in the
+  mean; `strbuild` 0.603, `lists` 0.744, `dispatch` 0.867, `csv` 0.963;
+  `maps` and `words`, which do nothing but look up in large maps, 1.006.
+  The lowering's version goes to 4. Tests: each form against the general
+  path, with the case it leaves to it, and which of the two ran; a key in
+  a map of 0 to 17 keys against its hash.
+
+- **A program with native code pays less to switch frames.** After a call
+  or a return the loop asked whether the function on top has a body,
+  whether its registers carry cells, and whether a body waits on the
+  frame, 15 instructions a frame: `trees` and `spectral` ran 1.7% and
+  1.2% more instructions with native code than on their bytecode. The
+  function says the first two in one byte, and only a return is asked the
+  third: 1.0% and 0.6%. Over 17 compute programs with native code, with
+  the two entries above: 0.971 in the mean.
+
+- **A running script goes into a recording in the middle of its run and
+  comes out again** (#339, phase 2; decision 0003, amended). The recorder
+  could only start with the run: a recording asked for later was never
+  found outside a test build, and a run recorded from its first
+  instruction ran whole on the machine with bodies. Now:
+  - **The step countdown stops at a point as well as at the budget's
+    end.** While a recording is open or asked for the point is held, so
+    the next `steps` of any machine leaves the fast loop and finds the
+    recording. A run that records nothing executes the instructions it
+    executed before.
+  - **The machine a run is on carries its recordings.** One without
+    bodies lends its frames to the one recording loop and has them back
+    when the recording ends; the driver of one with bodies carries where
+    no native code is under it, and a recording asked for under a body
+    waits for it or is spent after its steps. No run starts on another
+    machine for a recording's sake.
+  - **A function a builtin calls back is recorded:** its machine joins
+    the open recording at its first `steps`, and the machine that called
+    the builtin goes on with it afterwards. A lambda that is one
+    expression counts no step and is still not recorded.
+  - **A recording in a script with native code is of its bytecode** for
+    its steps: the loop enters no body and calls no typed entry.
+  - **A recording lasts 256 steps** (it was 1,024; `cig __feedback` with
+    no number still records the whole run), and a function may be
+    recorded more than once in a run.
+
+  `cig __feedback` prints one more thing than it did: the record of a
+  named function handed to `map`, `filter` or a sort.
+
+- **A call of a pull that needs no closure names it in the instruction**
+  (#339, research R1 step A; #243). A `call` reads a function value from
+  `R(A)`, tests that it is a compiled function of this program, counts
+  its arguments, and pushes and pops its upvalue list; a pull that calls
+  itself captured its own slot to have that value. The lowering knew the
+  callee all along. Now:
+  - **`callf A, B, K`** calls the function its table's entry names. Each
+    function has a table of the functions it calls so (`callees`, beside
+    its constants), and `K` is an entry of it: one word serves a module
+    of any size, where an index in the instruction has 8 bits and cigo
+    has 1,038 functions. `R(A)` takes the result and is never read.
+  - **The verifier holds the call at load**: the entry is there, the
+    function it names is a pull with no upvalues, and `B` is its arity
+    (`callee-out-of-range`, `callee-not-a-pull`, `callee-has-upvalues`,
+    `callee-arity-mismatch`). Every entry of the table is a function of
+    the module, whether a `callf` names it or not (`callee-not-in-module`).
+    So the VM asks four things at the call: the callee is loaded, it has
+    no native entry, the stack holds its registers, and the depth has
+    room (`E506`, the error and the position a `call` gives).
+  - **Which calls**: those of a pull that captures nothing once such
+    calls are taken out, given its own number of arguments. That is the
+    largest set of pulls each of whose captures is a slot of a pull in
+    the set that it only calls: a pull that calls itself is in it, and
+    two that only call each other both are. A pull that reads a variable
+    of another function is not, nor is one that calls such a pull or uses
+    a pull as a value. A call with the wrong count stays a `call` and
+    raises `E401` when it is reached, as before.
+  - **Those pulls and what stands between them capture less**: a pull
+    that names itself has no upvalue and its slot no cell, and a lambda
+    between a call and the pull it calls no longer hands the slot down.
+    Every pull keeps its closure and its declaration, so a pull used as
+    a value, and `--light`, read what they read.
+  - **A recording** holds a `callf`'s callee as it holds a `call`'s, so a
+    profile names the function the same way.
+  - **What the fast loop stops at is one word** in the loop's own table:
+    `call`, `callf`, `ret`, `tailcall` and an instruction that names a
+    captured register, whose operands the loop never reads. Native code
+    asks whether the loop stops at every instruction it hands over, and
+    the answer is one compare where it was a range and a mask. Programs
+    with native code, against the runtime before this change: `nbody`
+    0.9986, `richards` 0.9969, `strings` 0.9972, `regex-ish` 0.9972, none
+    over 1.0003.
+
+  The bytecode's format goes to 3 (the table, and a directory entry of
+  84 bytes); a module of format 2 is refused as one of format 1 is. The
+  lowering's version goes to 3, so what an earlier cig kept of a script
+  is lowered again. Measured in counted instructions against a build of
+  the same main: a call and its return 568 to 490 for no argument, 584
+  to 505 for one, 635 to 556 for two and 737 to 658 for four, and 774.5
+  to 643.5 in `fib` with its body; a call through a value is what it was
+  (577, and 540 for a lambda). Over the compute set `fib` runs 0.832 of
+  what it ran, `trees` 0.883, `spectral` 0.942, `closures` 0.968 and
+  `json-deep` 0.972; the loops with no call (`loop`, `mandel`,
+  `fannkuch`, `sieve`) 1.000; no program is over 1.0004, and the
+  geometric mean of the 25 is 0.983. Tests: the verifier refuses each
+  rule by its name, for the whole module and for one function read
+  alone; the set, script by script (a pull that names itself, a ring, a
+  pull that captures data and the ones that call it, a pull used as a
+  value, a wrong count, a call from a lambda, from a loop's closure and
+  from three levels down); each of those on both engines at every step
+  budget, with errors raised in a callee, caught in a caller and at the
+  depth's limit; by hand in the VM, the call beside the fast loop and on
+  the general path (a callee not loaded, a stack to grow, a caller with
+  cells, a two-word `callf`); random modules that call by index, the
+  same on the machine with no body and in every style of body; and a
+  profile's site.
+
 ## 1.26.0 — 2026-12-23
 
 `cig run` runs on the bytecode VM by default, and a script's hot loops and

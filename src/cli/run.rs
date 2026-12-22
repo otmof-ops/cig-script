@@ -12,6 +12,7 @@ use crate::diagnostics::{Diagnostic, Kind};
 use crate::humidor;
 use crate::interp::Interp;
 use crate::pin::{self, Pin};
+use crate::script::ScriptText;
 use crate::syntax::ast::Program;
 use crate::syntax::{parse, parse_expr_src};
 use crate::trial;
@@ -19,10 +20,6 @@ use crate::update::Version;
 use crate::NO_CIGARETTES;
 use std::io::Write;
 use std::path::Path;
-
-/// Scripts larger than this are not scripts; a device like /dev/zero would
-/// otherwise be read forever.
-const MAX_SCRIPT_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Print a lock-or-strict-mode error: when the message was tagged by the
 /// strict-mode check (`E721`), emit under that code with a pointer to
@@ -40,27 +37,11 @@ pub(crate) fn emit_lock_or_strict_error(ctx: &Ctx, e: &str) {
     }
 }
 
-fn read_capped(file: &Path) -> std::io::Result<String> {
-    use std::io::Read;
-    let mut buf = Vec::new();
-    std::fs::File::open(file)?
-        .take(MAX_SCRIPT_BYTES + 1)
-        .read_to_end(&mut buf)?;
-    if buf.len() as u64 > MAX_SCRIPT_BYTES {
-        return Err(std::io::Error::other(
-            "larger than 64 MiB, which no script is",
-        ));
-    }
-    String::from_utf8(buf).map_err(|_| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "stream did not contain valid UTF-8",
-        )
-    })
-}
-
-pub fn read_source(ctx: &Ctx, file: &Path) -> Result<String, i32> {
-    read_capped(file).map_err(|e| {
+/// A command's script, read: the one open of it this process makes
+/// ([`ScriptText::read`]). What cannot be read is said (E801), and `Err` is
+/// the exit status.
+pub fn read_script(ctx: &Ctx, file: &Path) -> Result<ScriptText, i32> {
+    ScriptText::read(file).map_err(|e| {
         let hint = match e.kind() {
             std::io::ErrorKind::NotFound => {
                 "check the path; scripts resolve against the current directory"
@@ -168,21 +149,18 @@ pub fn diags_json(ctx: &Ctx, diags: &[Diagnostic], source: &str) -> Vec<serde_js
         .collect()
 }
 
-pub fn check(ctx: &Ctx, file: &Path, deny_warnings: bool) -> i32 {
-    let source = match read_source(ctx, file) {
-        Ok(s) => s,
-        Err(code) => return code,
-    };
+pub fn check(ctx: &Ctx, script: &ScriptText, deny_warnings: bool) -> i32 {
+    let (file, source) = (script.path(), script.text());
     let name = file.to_string_lossy().to_string();
-    let program = match parse(&source) {
+    let program = match parse(source) {
         Ok(p) => p,
         Err(d) => {
-            report(ctx, &d, Some(&name), Some(&source));
+            report(ctx, &d, Some(&name), Some(source));
             return exit::SYNTAX_ERROR;
         }
     };
     let mut rep = check::check(&program, &[]);
-    let pin = pin::pin_for(file, &source).ok().flatten();
+    let pin = pin::pin_for(file, source).ok().flatten();
     rep.warnings
         .extend(pin_warnings(&program, pin.as_ref(), &name));
     let denied = deny_warnings && !rep.warnings.is_empty();
@@ -196,14 +174,14 @@ pub fn check(ctx: &Ctx, file: &Path, deny_warnings: bool) -> i32 {
         let obj = serde_json::json!({
             "file": name,
             "ok": rep.ok(),
-            "errors": diags_json(ctx, &rep.errors, &source),
+            "errors": diags_json(ctx, &rep.errors, source),
             "warnings": rep.warnings,
             "warnings_denied": denied,
             "pin": pin.as_ref().map(|p| p.constraint.to_string()),
             "needs": uses.iter().map(|u| u.since.clone()).max().unwrap_or(crate::since::FIRST).to_string(),
             "needs_at_most": crate::since::decided(&uses).0.to_string(),
             "uses": uses.iter().map(use_json).collect::<Vec<_>>(),
-            "last_good": crate::burn::runs::last_good(&sha256(&source)).map(|(v, _)| v.to_string()),
+            "last_good": crate::burn::runs::last_good(&sha256(source)).map(|(v, _)| v.to_string()),
         });
         outln!("{}", serde_json::to_string(&obj).unwrap_or_default());
         return if rep.ok() && !denied {
@@ -216,7 +194,7 @@ pub fn check(ctx: &Ctx, file: &Path, deny_warnings: bool) -> i32 {
         eprint!(
             "{}",
             ctx.yellow(
-                &w.render(Some(&name), Some(&source))
+                &w.render(Some(&name), Some(source))
                     .replacen("error[", "warning[", 1)
             )
         );
@@ -241,7 +219,7 @@ pub fn check(ctx: &Ctx, file: &Path, deny_warnings: bool) -> i32 {
         );
         exit::OK
     } else {
-        report_all(ctx, &rep.errors, &name, &source);
+        report_all(ctx, &rep.errors, &name, source);
         exit::SYNTAX_ERROR
     }
 }
@@ -291,12 +269,16 @@ fn finish_eval(
     }
 }
 
-pub fn run(ctx: &Ctx, args: super::RunArgs, chain: Option<String>) -> i32 {
-    let source = match read_source(ctx, &args.file) {
-        Ok(s) => s,
-        Err(code) => return code,
-    };
-    run_source(ctx, args, chain, source, None)
+/// `cig run` and `cig light` of a script that was read: `script` is the
+/// one read of `args.file`, the text its pin was read from.
+pub fn run(ctx: &Ctx, args: super::RunArgs, chain: Option<String>, script: ScriptText) -> i32 {
+    // A script that was standard input has used it up: its `stdin()` says
+    // so in place of an answer. A terminal is not used up: what is typed
+    // after the script's end is still read.
+    if script.from_standard_input() && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        crate::script::standard_input_was_the_script();
+    }
+    run_script(ctx, args, chain, Script::Given(script), None)
 }
 
 /// Which engine a compiled program's run uses.
@@ -448,10 +430,12 @@ pub(crate) fn choose(
     }
 }
 
-/// What a run runs: a script's text, or a stage `b` program's loaded
-/// module with the program it came from, for the text a diagnostic
-/// quotes and `--light`'s list of chains.
+/// What a run runs: a script as it was given and read, a stage `a`
+/// program's own text, or a stage `b` program's loaded module with the
+/// program it came from, for the text a diagnostic quotes and `--light`'s
+/// list of chains.
 enum Script<'a> {
+    Given(ScriptText),
     Text(String),
     Module {
         module: std::rc::Rc<crate::vm::Program>,
@@ -465,6 +449,7 @@ impl Script<'_> {
     /// and its record.
     fn text(&self) -> Result<&str, String> {
         match self {
+            Script::Given(s) => Ok(s.text()),
             Script::Text(s) => Ok(s),
             Script::Module { program, .. } => program.source(),
         }
@@ -574,6 +559,10 @@ struct Attached {
     bodies: usize,
     /// The typed entries' rows in those tables: 0 likewise.
     entries: usize,
+    /// What the entry's header says it was built from and by, for an
+    /// entry whose head passed: the marks its bodies leave are kept only
+    /// where that is the kept profile as it stands.
+    built: Option<crate::vm::feedback::Built>,
 }
 
 impl Drop for Attached {
@@ -751,6 +740,21 @@ fn append_line(path: &std::ffi::OsStr, line: &str) {
 /// A run `CIG_INTERNAL_FEEDBACK` records attaches nothing, as one `cig
 /// __feedback` records looks for nothing (the caller's part): a recording
 /// is of the bytecode, and native code records nothing.
+/// What the environment says of an entry that was found: it is attached
+/// where native code is not turned off (`native`) and
+/// `CIG_INTERNAL_FEEDBACK` does not record the run from its first
+/// instruction (`recorded`).
+fn attaches_by_env(native: bool, recorded: bool) -> bool {
+    native && !recorded
+}
+
+/// A run looks for its kept module's native code: never a compiled
+/// program's run (`compiled`), and never one `cig __feedback` records
+/// (`command`).
+fn may_attach_native(compiled: bool, command: bool) -> bool {
+    !compiled && !command
+}
+
 fn attach_native(
     module: &std::rc::Rc<crate::vm::Program>,
     hash: Option<[u8; 32]>,
@@ -761,35 +765,47 @@ fn attach_native(
         return None;
     }
     let found = crate::burn::nativecache::find(&hash?)?;
-    if !crate::program::native_by_env() || crate::vm::feedback::steps_from_env().is_some() {
+    let recorded = crate::vm::feedback::steps_from_env().is_some();
+    if !attaches_by_env(crate::program::native_by_env(), recorded) {
         return None;
     }
-    let (bodies, entries) = match found.head() {
+    let (profile, maker) = found.built();
+    let (bodies, entries, built) = match found.head() {
         Some(head) => {
             let held = (head.bodies(), head.entries());
             module.offer_native(crate::native::Source::cached(head));
             if crate::program::validate_by_env() {
                 let _ = module.load_native();
             }
-            held
+            let built = crate::vm::feedback::Built { profile, maker };
+            (held.0, held.1, Some(built))
         }
-        None => (0, 0),
+        None => (0, 0, None),
     };
     Some(Attached {
         module: std::rc::Rc::clone(module),
         bodies,
         entries,
+        built,
     })
 }
 
-fn run_source(
-    ctx: &Ctx,
-    args: super::RunArgs,
-    chain: Option<String>,
-    source: String,
-    compiled: Option<&crate::program::Loaded>,
-) -> i32 {
-    run_script(ctx, args, chain, Script::Text(source), compiled)
+/// A run takes samples (decision 0004, sections 3 and 4): a `cig run` on
+/// the VM of a script whose module is kept in the tin (the caller's part),
+/// and never a compiled program's (`compiled`), one `cig __feedback`
+/// records (`command`), one `CIG_INTERNAL_FEEDBACK` records from its first
+/// instruction (`recorded`), a dry run (`dry`), whose burns return what
+/// stands in for an answer, one with the setting off (`setting`), or one
+/// with raised rights (`raised`), which reads and keeps no profile.
+fn may_sample(
+    compiled: bool,
+    command: bool,
+    recorded: bool,
+    dry: bool,
+    setting: bool,
+    raised: bool,
+) -> bool {
+    !compiled && !command && !recorded && !dry && setting && !raised
 }
 
 fn run_script(
@@ -865,9 +881,9 @@ impl Chosen {
 /// the script, parses and checks it, and keeps the module (or a refusal)
 /// in `modcache` under the same key `cig run --engine vm` keyed it
 /// under. Nothing is burned, no run record is written, no ledger line is
-/// added. The script is read with [`read_capped`], not [`read_source`],
-/// so no diagnostic is printed and no doctor is run: nothing is written
-/// to a parent's stdio.
+/// added. The script is read with [`ScriptText::read`], not
+/// [`read_script`], so no diagnostic is printed and no doctor is run:
+/// nothing is written to a parent's stdio.
 ///
 /// The marker is taken with `create_new` before anything else, so twenty
 /// first runs that spawn one of these at once keep one module and leave
@@ -886,20 +902,34 @@ pub fn internal_lower(file: &std::path::Path) -> i32 {
     // later run the wrong module. Nothing to do. `fs::metadata` (not
     // `symlink_metadata`) follows a link, so a script reached through
     // `~/bin/x.cig` as a link still has its module made.
+    // The path is asked before the open: a named pipe nobody writes to
+    // would never open.
     if !is_regular_file(file) {
         return exit::OK;
     }
-    let source = match read_capped(file) {
-        Ok(s) => s,
-        Err(_) => return exit::OK,
-    };
-    let sha = sha256(&source);
+    match ScriptText::read(file) {
+        Ok(script) => lower_read(&script),
+        Err(_) => exit::OK,
+    }
+}
+
+/// [`internal_lower`] of a script this process has read already (`cig
+/// cherry warm` keeps the module of the text it checked): the same claim,
+/// keep and clearing of the mark, with no second read. What the open file
+/// said is asked again here: a path that became a stream between the look
+/// and the open keeps nothing.
+pub(crate) fn lower_read(script: &ScriptText) -> i32 {
+    if script.once() {
+        return exit::OK;
+    }
+    let (file, source) = (script.path(), script.text());
+    let sha = sha256(source);
     let key = crate::burn::modcache::key_for(&sha);
     let Some(_lock) = crate::burn::modcache::claim_lowering(&key) else {
         // Someone else has the marker: one lowering at a time per script.
         return exit::OK;
     };
-    keep_lowered(file, &source, &key);
+    keep_lowered(file, source, &key);
     // The first-sighting mark is spent by this attempt, whatever came of
     // it. Where a module or a refusal is kept, the next run finds that
     // under the same key and reads no mark. Where nothing could be kept
@@ -909,6 +939,10 @@ pub fn internal_lower(file: &std::path::Path) -> i32 {
     // on every run. The mark goes before the marker does (`_lock` is
     // dropped after this), and after the entry is in place.
     crate::burn::modcache::clear_seen(&key);
+    // Nobody waits for this process: where the run index has grown past
+    // twice its fresh size, its superseded lines go here (#299), so that
+    // no run a user waits for rewrites it.
+    let _ = crate::burn::runs_index::compact_if_grown();
     exit::OK
 }
 
@@ -1269,7 +1303,12 @@ pub fn internal_feedback(
         only: function,
         profile,
     });
-    run(ctx, args, None)
+    // Read after the refusals above, and once: no pin sends this run
+    // elsewhere, so nothing read the script before.
+    match read_script(ctx, &args.file) {
+        Ok(script) => run(ctx, args, None, script),
+        Err(code) => code,
+    }
 }
 
 fn run_source_inner(
@@ -1286,9 +1325,14 @@ fn run_source_inner(
     // something needs it (a diagnostic's quoted line, `--light`'s list of
     // chains).
     let source: Option<&str> = match script {
+        Script::Given(given) => Some(given.text()),
         Script::Text(source) => Some(source.as_str()),
         Script::Module { .. } => None,
     };
+    // A script that came from a stream was read once and cannot be read
+    // again: no other process is handed its path, and nothing is left
+    // behind that only its path would find.
+    let once = matches!(script, Script::Given(given) if given.once());
     let script_sha = source.map(sha256);
     let config = Config::load();
     let pin = match (compiled, source) {
@@ -1329,7 +1373,7 @@ fn run_source_inner(
     }
     let mut module: Option<std::rc::Rc<crate::vm::Program>> = match script {
         Script::Module { module, .. } => Some(module.clone()),
-        Script::Text(_) => None,
+        Script::Given(_) | Script::Text(_) => None,
     };
     // The script's module or refusal, when the tin holds one this machine
     // made for this cig. With nothing to say again (no warnings when it was
@@ -1407,7 +1451,7 @@ fn run_source_inner(
     // below), and never for a compiled program, a module this run lowers
     // itself, or a run `cig __feedback` records. What is attached says
     // what came of it when this function returns, wherever it returns.
-    let may_attach = compiled.is_none() && args.feedback.is_none();
+    let may_attach = may_attach_native(compiled.is_some(), args.feedback.is_some());
     let mut attached: Option<Attached> = None;
     // A compiled program's module, which says what its native code did
     // when this function returns, wherever it returns ([`Ran`]).
@@ -1421,6 +1465,10 @@ fn run_source_inner(
     // itself: the module it then runs was loaded without it, and `cig
     // __feedback --profile` names the module by it.
     let mut lowered_hash: Option<[u8; 32]> = None;
+    // The hash of the module the run is on, when the tin keeps that
+    // module: one it was opened from, or one this run lowered and stored.
+    // Only such a run takes samples, since only its profile is kept.
+    let mut kept_module: Option<[u8; 32]> = None;
     if matches!(initial_plan, ChoiceOutcome::VmCached) {
         if let Some(bytes) = safe_to_use_cached.take() {
             let load_t = t.start();
@@ -1434,6 +1482,7 @@ fn run_source_inner(
                 Ok(opened) => {
                     module = Some(opened);
                     chosen.module = Some("cached");
+                    kept_module = hash;
                 }
                 Err(_) => open_failed_on_cached = true,
             }
@@ -1539,6 +1588,7 @@ fn run_source_inner(
             if let Ok(m) = opened {
                 module = Some(m);
                 chosen.module = Some("cached");
+                kept_module = hash;
             }
             // If the open failed (a damaged body): fall through to
             // lower fresh, as a missing module would. The healing path
@@ -1565,6 +1615,7 @@ fn run_source_inner(
                         let keep_t = t.start();
                         if modcache::store(key, &bytes, warned).is_ok() {
                             modcache::clear_seen(key);
+                            kept_module = lowered_hash;
                         }
                         t.end("compile-keep", keep_t);
                     }
@@ -1606,7 +1657,10 @@ fn run_source_inner(
     // first-sighting mark (`TreeWalkerThenMarkSeen`), spawn a `__lower`
     // child (`TreeWalkerThenLower`), or run the child and wait
     // (`TreeWalkerThenLowerWait`). Nothing else leaves anything behind.
+    // A stream leaves nothing: a later run could not be told from this
+    // one by its path, and a `__lower` child could not read it.
     let after_work = match plan {
+        _ if once => None,
         ChoiceOutcome::TreeWalkerThenMarkSeen => Some(AfterWork::MarkSeen),
         ChoiceOutcome::TreeWalkerThenLower => Some(AfterWork::Spawn),
         ChoiceOutcome::TreeWalkerThenLowerWait => Some(AfterWork::SpawnWait),
@@ -1638,15 +1692,24 @@ fn run_source_inner(
         config.get("trial")
     };
     let mut trial_note = None;
-    let last_good = match source {
-        Some(source)
+    // One look at the run history for the trial and for the sweep below.
+    let history = crate::burn::runs::history();
+    let last_good = match script {
+        Script::Given(given)
             if compiled.is_none()
                 && !args.dry_run
                 && !pin::dispatched()
                 && trial_mode != "never" =>
         {
-            let (handed, note, last) =
-                trial_before_run(ctx, &args, source, parsed.as_ref(), &name, &trial_mode);
+            let (handed, note, last) = trial_before_run(
+                ctx,
+                &args,
+                given,
+                parsed.as_ref(),
+                &name,
+                &trial_mode,
+                &history,
+            );
             if let Some(code) = handed {
                 return code;
             }
@@ -1663,7 +1726,7 @@ fn run_source_inner(
     };
     // What a run that died in a boxed hop left behind goes before this one
     // starts: its layers were never the pack's.
-    crate::burn::runs::sweep_dead_layers();
+    history.sweep_dead_layers();
     if let Err(e) = crate::burn::ensure_private() {
         eprintln!("{} {e}", ctx.red("error[E707 burn]:"));
         eprintln!("  = explain: cig explain E707");
@@ -1734,7 +1797,12 @@ fn run_source_inner(
     });
     let mut interp = Interp::new(kernel);
     interp.script_name = Some(name.clone());
-    interp.script_path = std::path::absolute(&args.file).ok();
+    // A pass that vouches for the script's code reads its file by this
+    // path: a stream has none.
+    interp.script_path = match once {
+        true => None,
+        false => std::path::absolute(&args.file).ok(),
+    };
     interp.set_args(&args.args);
     if let Some(n) = args.max_steps {
         interp.set_max_steps(n);
@@ -1749,11 +1817,31 @@ fn run_source_inner(
         (Some(module), _) => {
             let flag = args.feedback.as_ref().map(|f| f.steps);
             let var = crate::vm::feedback::steps_from_env();
-            if let Some(steps) = feedback_steps(compiled.is_some(), flag, var) {
-                interp.recordings =
-                    Some(Box::new(crate::vm::feedback::Recordings::from_start(steps)));
+            let recorded = feedback_steps(compiled.is_some(), flag, var);
+            if let Some(steps) = recorded {
+                crate::vm::feedback::record_from_start(&mut interp, steps);
             }
-            crate::vm::run_script(&mut interp, module)
+            // The run's samples (decision 0004): armed here, where a `cig
+            // run` starts on the VM, and nowhere else. A run that takes no
+            // sample pays this and nothing more.
+            if let Some(hash) = kept_module {
+                if may_sample(
+                    compiled.is_some(),
+                    args.feedback.is_some(),
+                    recorded.is_some(),
+                    args.dry_run,
+                    config.profile_on(),
+                    crate::program::privileged(),
+                ) {
+                    crate::vm::feedback::sample_run(&mut interp, module, hash);
+                }
+            }
+            let result = crate::vm::run_script(&mut interp, module);
+            // What follows the script's own work in this interpreter (a
+            // chain lit by name, a rollback's compensations) is not sampled,
+            // and no recording goes on in it.
+            crate::vm::feedback::end(&mut interp);
+            result
         }
         (None, Some(program)) => interp.run_program(program),
         (None, None) => Err(Diagnostic::new(
@@ -2133,6 +2221,18 @@ fn run_source_inner(
             AfterWork::SpawnWait => lower_in_foreground(&args.file),
         }
     }
+    // What the run's samples and recordings found goes to the kept profile
+    // here, after the script's own work and whatever the run leaves
+    // behind, and only where it is more than the profile the run read
+    // (decision 0004, section 7). A run that took no sample finds nothing
+    // and reads nothing. A profile that cannot be kept fails no run and is
+    // not said (`cig doctor` says a profile key or folder it cannot use).
+    if let Some(module) = &module {
+        let built = attached.as_ref().and_then(|a| a.built);
+        if let Some(found) = crate::vm::feedback::found(&mut interp, module, built.as_ref()) {
+            let _ = crate::burn::profiles::keep(&found);
+        }
+    }
     // The run is over: what came of an entry in the native cache is said
     // here, as it is on every earlier way out of this function.
     drop(attached);
@@ -2497,24 +2597,44 @@ fn pin_warnings(program: &Program, pin: Option<&Pin>, name: &str) -> Vec<Diagnos
 /// Returns the exit status when the run was handed to the last good
 /// version, the note for the run record, and the last good version with
 /// its binary for the fallback.
+///
+/// The last good version reads the script by its path, for the comparison
+/// and again when the run is handed to it. A script that came from a
+/// stream cannot be read again, so where that version is on the shelf (or
+/// `--trial` would fetch it) the run is refused before anything of it has
+/// run (E810), and the returned status is that refusal's.
 fn trial_before_run(
     ctx: &Ctx,
     args: &super::RunArgs,
-    source: &str,
+    script: &ScriptText,
     program: Option<&Program>,
     name: &str,
     mode: &str,
+    history: &crate::burn::runs::History,
 ) -> (
     Option<i32>,
     Option<serde_json::Value>,
     Option<(Version, std::path::PathBuf)>,
 ) {
-    let Some((last, run_id)) = crate::burn::runs::last_good(&sha256(source)) else {
+    let source = script.text();
+    let Some((last, run_id)) = history.last_good(&sha256(source)) else {
         return (None, None, None);
     };
     let current = Version::current();
     if last >= current {
         return (None, None, None);
+    }
+    if script.once() && (mode == "always" || humidor::binary(&last).is_some()) {
+        let d = crate::script::stream_refusal(
+            script.path(),
+            &format!(
+                "this script last went through on cig {last} (run {run_id}), and the trial has that cig read it for the comparison"
+            ),
+            "that cig could not read it again",
+            "save the script to a file and run that, or give --no-trial to run it on this cig alone",
+        );
+        report(ctx, &d, None, None);
+        return (Some(exit::USAGE), None, None);
     }
     let bin = match humidor::binary(&last) {
         Some(b) => b,
@@ -2691,6 +2811,62 @@ fn trial_before_run(
 #[cfg(test)]
 mod engine_tests {
     use super::*;
+
+    /// A run takes samples only where it is a `cig run` of a script: not a
+    /// compiled program's, not one `cig __feedback` or the variable
+    /// records, not with the setting off, and not with raised rights.
+    #[test]
+    fn only_an_ordinary_run_with_the_setting_on_and_no_raised_rights_takes_samples() {
+        assert!(
+            may_sample(false, false, false, false, true, false),
+            "an ordinary run"
+        );
+        for (off, what) in [
+            (
+                may_sample(true, false, false, false, true, false),
+                "a compiled program",
+            ),
+            (
+                may_sample(false, true, false, false, true, false),
+                "`cig __feedback`",
+            ),
+            (
+                may_sample(false, false, true, false, true, false),
+                "`CIG_INTERNAL_FEEDBACK`",
+            ),
+            (
+                may_sample(false, false, false, true, true, false),
+                "a dry run",
+            ),
+            (
+                may_sample(false, false, false, false, false, false),
+                "the setting off",
+            ),
+            (
+                may_sample(false, false, false, false, true, true),
+                "raised rights",
+            ),
+        ] {
+            assert!(!off, "{what}");
+        }
+    }
+
+    /// A recording asked for before the run is of the bytecode from the
+    /// first instruction: such a run attaches no entry of the native
+    /// cache, whether the command asked or the variable did.
+    #[test]
+    fn a_run_recorded_from_its_first_instruction_attaches_nothing() {
+        // The command (`args.feedback`), and a compiled program.
+        assert!(may_attach_native(false, false), "an ordinary run");
+        assert!(!may_attach_native(false, true), "`cig __feedback`");
+        assert!(!may_attach_native(true, false), "a compiled program");
+        assert!(!may_attach_native(true, true));
+        // The variable.
+        assert!(attaches_by_env(true, false), "an ordinary run");
+        assert!(!attaches_by_env(true, true), "`CIG_INTERNAL_FEEDBACK`");
+        assert!(!attaches_by_env(false, false), "native code turned off");
+        assert!(!attaches_by_env(false, true));
+    }
 
     #[test]
     fn a_compiled_program_is_never_asked_to_record() {

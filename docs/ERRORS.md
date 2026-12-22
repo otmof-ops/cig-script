@@ -2572,6 +2572,7 @@ the command line and the environment.
 | [`E807`](#e807-pinned-version-not-available) | pinned version not available | don't have any over here | cig versions add <version> when online, or change the pin |
 | [`E808`](#e808-record-from-a-newer-cig) | record from a newer cig | don't have any over here | cig versions add <the version that wrote it>; cig unburn then hands the run to that version |
 | [`E809`](#e809-cannot-read-this-caveat) | cannot read this caveat | not one of the four | write one of: within <path>, until <time>, for <span>, boxed, network none, network <host,host>, args <one pattern per argument> [...], cig >= <version>, build <id>, agent <name>, once, max <n>, needs <kind> |
+| [`E810`](#e810-a-stream-where-a-file-is-needed) | a stream where a file is needed | don't have any over here | save the script to a file and give cig that file |
 
 ### E800 usage error
 
@@ -2744,6 +2745,25 @@ A caveat given to pass.narrow, cig pass narrow or pass.check is not one of the f
 3. a caveat with spaces was split by the shell into several arguments (no probe; a suggestion, not a finding). **Remedy:** quote each caveat: cig pass narrow <id> "within ~/work/site" "for 2h"
 
 Related: `E800`, `E736`.
+
+
+### E810 a stream where a file is needed
+
+*usage · since 1.27.0 · arises in run, check, light, any*
+
+**Kind of no:** don't have any over here (nobody's: right place, right you, nothing there; 404 from the server's side; an empty result).
+
+The script came from a pipe, a named pipe, a process substitution or a device. Such a stream gives its text once, to the cig that reads it, and that cig runs, checks and lists it as it does a file. This command needs more than the one read: another cig would have to read the script again (a pin that names another version, a trial against the version it last went through on), a later run would have to find it again (cig cherry warm), or the command writes into the script (cig pin). Nothing of the script has run, and nothing was written into it.
+
+**What to type next:** save the script to a file and give cig that file
+
+**Known causes**, ranked; doctor checks them in this order:
+
+1. the script is pinned to another version of cig, in its header or by a .cig-version file, and that cig would open the path itself and find nothing (no probe; a suggestion, not a finding). **Remedy:** save the script to a file and give cig that file: the cig it asks for reads it from there
+2. the same text last went through on an older cig that is in the humidor, so the trial would have that cig read it for the comparison (no probe; a suggestion, not a finding). **Remedy:** save the script to a file and run that, or give --no-trial to run it on this cig alone
+3. cig cherry warm or cig pin was given a stream: native code is kept for later runs of a file, and a pin is written into one (no probe; a suggestion, not a finding). **Remedy:** save the script to a file and warm or pin that
+
+Related: `E801`, `E807`.
 
 
 ## update (`E850`–`E869`)
@@ -3765,14 +3785,14 @@ Related: `E2382`, `E2384`.
 
 **Kind of no:** not one of the four (a mistake in the text, in the arithmetic, or in CigScript; syntax, type or logic error; an internal error).
 
-`cig cherry warm` asked the compiler, `cig-cherry`, for the script's native code and got none it could keep. It asks for the script's typed entries first, handing over the script's text; where that gives nothing to keep it asks for the bodies of the planned loops, handing over the script's bytecode module. With `--profile`, the profile goes over after the text or the module. A compiler that does not know the first question, does not take the text, lowered it to another module than the one cig keeps, or has nothing to give for it is no failure: the script keeps its loops alone, and `--verbose` says why. This is a failure of either question: the compiler ended with a failure or by a signal; or did not answer within 60 seconds and was stopped; or wrote more than 64 MiB, or output that did not end when it did; or answered with a section `cig` does not take whole (for another machine, with a typed entry or a body for a function the script's module does not have, asked for the bodies and answering for another module, or not a section at all); or with a section that reads and does not load, because a body of it cannot be entered where it says; or, asked with a profile, did not take its command line, which a compiler from before `--profile` does not (the message says it `takes no profile`). The message names the executable that was started, and says `asked for the typed entries` when it was the first question that failed; the bodies are not asked for then. Or the compiler's file was replaced while it ran (the message says so): what answered may not be the file `cig` read to know which compiler it is. Nothing of its answer is kept, and the script runs on the VM, with the native code of an earlier `cig cherry warm` where that is still in the tin and the compiler that made it is still the one in place. A run never raises this.
+`cig cherry warm` asked the compiler, `cig-cherry`, for the script's native code and got none it could keep. It asks for the script's typed entries first, handing over the script's text; where that gives nothing to keep it asks for the bodies of the planned loops, handing over the script's bytecode module. Where the compiler is handed a profile (the one kept in the tin for the script, from its runs, or the one `--profile` names), it goes over after the text or the module. A compiler that does not know the first question, does not take the text, lowered it to another module than the one cig keeps, or has nothing to give for it is no failure: the script keeps its loops alone, and `--verbose` says why. This is a failure of either question: the compiler ended with a failure or by a signal; or did not answer within 60 seconds and was stopped; or wrote more than 64 MiB, or output that did not end when it did; or answered with a section `cig` does not take whole (for another machine, with a typed entry or a body for a function the script's module does not have, asked for the bodies and answering for another module, or not a section at all); or with a section that reads and does not load, because a body of it cannot be entered where it says; or, asked with a profile, did not take its command line, which a compiler from before `--profile` does not (the message says it `takes no profile`), or did not accept the profile's bytes, which a compiler built for another format of the profile does not (the message says it `did not accept the module with the profile`). The message names the executable that was started, and says `asked for the typed entries` when it was the first question that failed; the bodies are not asked for then. Or the compiler's file was replaced while it ran (the message says so): what answered may not be the file `cig` read to know which compiler it is. Nothing of its answer is kept, and the script runs on the VM, with the native code of an earlier `cig cherry warm` where that is still in the tin and the compiler that made it is still the one in place. A run never raises this.
 
 **What to type next:** cig cherry warm --verbose <script> shows all the compiler said: report that with the script (ciginstaller bug cig); cig run <script> runs it on the VM meanwhile
 
 **Known causes**, ranked; doctor checks them in this order:
 
 1. a defect in the compiler: its generator failed on this module (exit status 4), or it crashed (no probe; a suggestion, not a finding). **Remedy:** report it with the script and the output of cig cherry warm --verbose <script>
-2. a profile was named, and the compiler takes no profile (the message says `takes no profile`): a cig-cherry from before `--profile` (no probe; a suggestion, not a finding). **Remedy:** install the cig-cherry built for this cig over the one the message names, or cig cherry warm <script> without --profile, which compiles from no profile
+2. the compiler was handed a profile, the script's kept one or one that was named, and takes none (the message says `takes no profile`) or does not read this one (`did not accept the module with the profile`): a cig-cherry from before `--profile`, or one built for another format of the profile (no probe; a suggestion, not a finding). **Remedy:** install the cig-cherry built for this cig over the one the message names, or cig cherry warm --no-profile <script>, which compiles from no profile
 3. the compiler's file was replaced while it ran (the message says `was replaced while it ran`): an install or a build that finished during `cig cherry warm` (no probe; a suggestion, not a finding). **Remedy:** cig cherry warm <script> again, once the compiler is in place
 4. the compiler failed on this script's typed entries (the message says `asked for the typed entries`): its generator failed on the script's text (exit status 4), it crashed, or it answered with typed entries cig does not take for the script's module (no probe; a suggestion, not a finding). **Remedy:** report it with the script and the output of cig cherry warm --verbose <script>; this cig cherry warm kept nothing, the script's loops included, and cig run <script> still runs it
 5. the compiler did not accept the module (exit status 3), or answered for another, or, asked for the loops alone, answered with typed entries or sites, or with a section that does not load: the cig-cherry that was started differs from this cig in a way its versions do not show (no probe; a suggestion, not a finding). **Remedy:** the message names the one that was started: cig looks on PATH first, then in the bin folder of the cig home (CIGSCRIPT_HOME/bin, then ~/.cigscript/bin); install the cig-cherry built for this cig over it
