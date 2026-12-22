@@ -89,7 +89,7 @@ use crate::syntax::span::Span;
 use crate::value::{Builtin, FnBody, Function, Value};
 use cig_bytecode::opcode::Fmt;
 use cig_bytecode::{
-    decode_table, verify_function, verify_upvalues, Constant, DecodedInstr, FuncKind,
+    decode_table, verify_function, verify_upvalues, CalleeHead, Constant, DecodedInstr, FuncKind,
     Function as BcFunction, HandlerEntry, LineEntry, Op, ParseError, Reader, RegionLabel, SpanBase,
     UpvalDesc, UpvalKind, Verified, VerifyError, RESERVED_U32,
 };
@@ -243,7 +243,9 @@ pub struct Program {
     /// when its function has been verified and loaded.
     funcs: Funcs,
     /// Every function's name, kind, arity and upvalues: what `closure`
-    /// reads of the function it makes, which it does not enter.
+    /// reads of the function it makes, which it does not enter, and what
+    /// a `callf` is verified against in the function it names, whose body
+    /// may not be read yet.
     heads: Vec<Head>,
     /// The module a function is read from at its first entry; `None` when
     /// [`load`] filled every slot.
@@ -295,6 +297,7 @@ struct Head {
     /// lambda or a function without a name. Made once, shared by every
     /// closure.
     label: Option<Rc<str>>,
+    kind: FuncKind,
     arity: usize,
     /// What each upvalue captures from the function that makes the closure.
     upvalues: Vec<UpvalDesc>,
@@ -334,7 +337,9 @@ struct Proto {
     reg_count: usize,
     arity: usize,
     /// The decoded instruction at each first-word pc; `None` at the second
-    /// word of a `WIDE` pair, which nothing may jump to.
+    /// word of a `WIDE` pair, which nothing may jump to. A `callf`'s `c`
+    /// is the index of the function it calls in [`Program::funcs`], not
+    /// its `K` ([`build`]).
     code: Vec<Option<DecodedInstr>>,
     /// Each one-word instruction's word, by pc: what the fast loop
     /// reads ([`Word`]).
@@ -617,6 +622,7 @@ pub fn open(bytes: Vec<u8>) -> Result<Rc<Program>, Diagnostic> {
         verify_upvalues(i, &h.upvalues, place.parent).map_err(|e| refusal(&e))?;
         heads.push(Head {
             label: label(&h.name, h.kind),
+            kind: h.kind,
             arity: h.arity as usize,
             upvalues: h.upvalues,
         });
@@ -893,7 +899,17 @@ impl Program {
         let place = reader
             .place(i)
             .ok_or_else(|| broken("a function outside its directory", Span::default()))?;
-        let v = verify_function(&f, place).map_err(|e| refusal(&e))?;
+        // What a `callf` of this function names is held to here, from the
+        // heads read when the module was opened: the callee's own body is
+        // read at its own first entry.
+        let head = |k: u32| {
+            self.heads.get(k as usize).map(|h| CalleeHead {
+                kind: h.kind,
+                arity: u16::try_from(h.arity).unwrap_or(u16::MAX),
+                upvalues: u32::try_from(h.upvalues.len()).unwrap_or(u32::MAX),
+            })
+        };
+        let v = verify_function(&f, place, &head).map_err(|e| refusal(&e))?;
         let children = reader.children(i).iter().map(|&c| c as usize).collect();
         let f = v.function();
         build(f, index, v.into_code(), children, &self.known)
@@ -1052,7 +1068,8 @@ impl $Host<'_, '_, '_> {
     /// loop does at that instruction ([`Machine::call_here`]: the arity,
     /// the depth, the stack's ceiling, a typed entry or a new frame),
     /// and then that loop itself on the frames above this one until the
-    /// callee has returned. Its result is in the call's `R(A)` then, and
+    /// callee has returned. A `callf` is carried the same way, by its
+    /// own two ([`quick_callf`], [`Machine::callf_here`]). Its result is in the call's `R(A)` then, and
     /// this frame is on top again, at the instruction after the call.
     ///
     /// An error is the callee's to catch first, in any frame above this
@@ -1070,6 +1087,13 @@ impl $Host<'_, '_, '_> {
         }
         // The ordinary call is made as the fast loop makes it; any
         // other by the instruction's own code, with its errors.
+        if d.op == Op::CALLF {
+            let made = self.proto.plain
+                && quick_callf(&mut *self.m, self.program, self.base, d).is_some();
+            if !made {
+                self.m.callf_here(self.program, self.proto, d, self.base)?;
+            }
+        } else {
         let made =
             self.proto.plain && quick_call(&mut *self.m, self.program, self.base, d).is_some();
         if !made && !self.m.call_here(self.program, self.proto, d, self.base)? {
@@ -1079,6 +1103,7 @@ impl $Host<'_, '_, '_> {
                 internal("a body's `run` carried a call of what is not a function".to_string())
                     .at(span_at(self.proto, d.pc)),
             ));
+        }
         }
         // A typed entry has returned already, with no frame made.
         while self.m.frames.len() > floor {
@@ -1353,7 +1378,11 @@ impl Host for $Host<'_, '_, '_> {
                 // one. Where the stack has no room for the VM's loop
                 // once more, `run` stops At the call instead, and the
                 // VM's own loop makes it: the body is told either way.
-                Op::CALL if self.callee_is_this_program(d) => {
+                // A `callf` is always such a call: its callee is in the
+                // instruction, and `R(A)` is not looked at.
+                Op::CALL | Op::CALLF
+                    if d.op == Op::CALLF || self.callee_is_this_program(d) =>
+                {
                     if !self.may_carry() {
                         break;
                     }
@@ -1696,6 +1725,7 @@ fn quick_runs(op: Op) -> bool {
             | Op::ITERPREP
             | Op::ITERNEXT
             | Op::CALL
+            | Op::CALLF
             | Op::TAILCALL
             | Op::RET
             | Op::WIDE
@@ -1783,6 +1813,7 @@ fn flatten(
     };
     heads.push(Head {
         label: label(&f.name, f.kind),
+        kind: f.kind,
         arity: f.arity as usize,
         upvalues: f.upvalues.clone(),
     });
@@ -1803,10 +1834,15 @@ fn flatten(
 /// catalogue, every `loadg` name against the prelude, every `burn.op`
 /// kind against the burn-op catalogue, each refused with E1050) and build
 /// its constants, regions and positions.
+///
+/// A `callf`'s decoded `c` becomes the index of the function it calls,
+/// read here once from the function's table of callees: a run reads the
+/// callee from the instruction and never the table. The words the fast
+/// loop reads are made first and keep `K`; the loop runs no `callf`.
 fn build(
     f: &BcFunction,
     index: usize,
-    code: Vec<Option<DecodedInstr>>,
+    mut code: Vec<Option<DecodedInstr>>,
     children: Vec<usize>,
     known: &Known,
 ) -> Result<Proto, Diagnostic> {
@@ -1860,6 +1896,17 @@ fn build(
             _ => {}
         }
     }
+    let words = Word::table(&code, &celled);
+    let paired = Word::paired(&code, &celled);
+    for d in code.iter_mut().flatten() {
+        if d.op == Op::CALLF {
+            // The verifier put `K` inside the table.
+            match f.callees.get(d.c as usize) {
+                Some(callee) => d.c = *callee,
+                None => return Err(refused("callee-out-of-range", index, d.pc)),
+            }
+        }
+    }
     Ok(Proto {
         plain: celled.is_empty(),
         native: std::cell::Cell::new(Has::NEITHER),
@@ -1873,8 +1920,8 @@ fn build(
         reg_count: f.reg_count as usize,
         arity: f.arity as usize,
         spans: Spans::new(&f.span_base, &f.lines, f.instrs.len()),
-        words: Word::table(&code, &celled),
-        paired: Word::paired(&code, &celled),
+        words,
+        paired,
         code,
         consts: f.constants.iter().map(constant).collect(),
         children,
@@ -3115,12 +3162,15 @@ impl<T: Tier> Machine<'_, T> {
             };
             feedback::observe(program, proto, d, &self.stack, &self.cells, base);
             #[cfg(feature = "bench-stats")]
-            let timer =
-                matches!(d.op, Op::CALL | Op::RET | Op::TAILCALL).then(|| stats::start(d.op));
+            let timer = matches!(d.op, Op::CALL | Op::CALLF | Op::RET | Op::TAILCALL)
+                .then(|| stats::start(d.op));
             let switched = match d.op {
                 Op::CALL => self
                     .call_here(program, proto, d, base)
                     .map(|c| c.then_some(None)),
+                Op::CALLF => self
+                    .callf_here(program, proto, d, base)
+                    .map(|()| Some(None)),
                 Op::RET => self.ret_here::<true>(proto, d, base).map(Some),
                 Op::TAILCALL => self
                     .tail_here(program, proto, d, base)
@@ -3324,12 +3374,15 @@ impl<T: Tier> Machine<'_, T> {
             // leaves the instruction, and the position is looked up only
             // for an error.
             #[cfg(feature = "bench-stats")]
-            let timer =
-                matches!(d.op, Op::CALL | Op::RET | Op::TAILCALL).then(|| stats::start(d.op));
+            let timer = matches!(d.op, Op::CALL | Op::CALLF | Op::RET | Op::TAILCALL)
+                .then(|| stats::start(d.op));
             let switched = match d.op {
                 Op::CALL => self
                     .call_here(program, proto, d, base)
                     .map(|c| c.then_some(None)),
+                Op::CALLF => self
+                    .callf_here(program, proto, d, base)
+                    .map(|()| Some(None)),
                 Op::RET => self.ret_here::<false>(proto, d, base).map(Some),
                 Op::TAILCALL => self
                     .tail_here(program, proto, d, base)
@@ -3558,6 +3611,16 @@ impl<T: Tier> Machine<'_, T> {
                     }
                     callee
                 }
+                Some(Some(d)) if d.op == Op::CALLF => {
+                    #[cfg(feature = "bench-stats")]
+                    let timer = stats::start(d.op);
+                    let callee = quick_callf(self, program, base, d);
+                    #[cfg(feature = "bench-stats")]
+                    if callee.is_some() {
+                        stats::stop(timer);
+                    }
+                    callee
+                }
                 Some(Some(d)) if d.op == Op::RET => {
                     #[cfg(feature = "bench-stats")]
                     let timer = stats::start(d.op);
@@ -3636,7 +3699,7 @@ impl<T: Tier> Machine<'_, T> {
         span: Span,
     ) -> Result<Flow, Fault> {
         match d.op {
-            Op::CALL | Op::CALLB | Op::CALLM | Op::RET | Op::TAILCALL | Op::CLOSURE => {
+            Op::CALL | Op::CALLF | Op::CALLB | Op::CALLM | Op::RET | Op::TAILCALL | Op::CLOSURE => {
                 self.call_op(program, proto, d, base, span)
             }
             Op::GETUP | Op::CELLGET | Op::SETUP | Op::CELLSET | Op::CELLNEW => {
@@ -3820,6 +3883,12 @@ impl<T: Tier> Machine<'_, T> {
                 if !self.write_result(reg, d.c, v) {
                     return Err(broken("a result register past its frame", span).into());
                 }
+            }
+            // The driver makes a `callf` before it comes here; one that
+            // reaches this group is made the same way.
+            Op::CALLF => {
+                self.callf_here(program, proto, d, base)?;
+                return Ok(Flow::Switched);
             }
             Op::CALLB => {
                 let b = crate::stdlib::builtin_catalogue()
@@ -4425,6 +4494,58 @@ impl<T: Tier> Machine<'_, T> {
         Ok(true)
     }
 
+    /// `callf A, B, K`: the function the instruction names (`d.c`, its
+    /// index in the program, written there when the caller was loaded) is
+    /// made ready at its first entry, then called as [`Machine::call_here`]
+    /// calls: a typed entry when the program has one for these arguments,
+    /// else a new frame that starts at the caller's `R(A+1)`, with the
+    /// depth (`E506`) and the stack's growth (`E514`) checked at the call
+    /// and the caller's cells from there up gone ([`Machine::push`]).
+    ///
+    /// What a `call` finds out of `R(A)` is not looked for: `R(A)` is not
+    /// read, the callee is a function of this program by the verifier's
+    /// rule, `B` is its arity (so there is no `E401` here), and its frame
+    /// has no upvalues. The result row is `R(A)` alone.
+    #[inline]
+    fn callf_here(
+        &mut self,
+        program: &Rc<Program>,
+        proto: &Proto,
+        d: &DecodedInstr,
+        base: usize,
+    ) -> Result<(), Fault> {
+        let index = d.c as usize;
+        let n = d.b_u as usize;
+        let target = match program.funcs.get(index) {
+            Some(t) => t,
+            None => {
+                let span = span_at(proto, d.pc);
+                program.ready(index, span)?;
+                program
+                    .funcs
+                    .get(index)
+                    .ok_or_else(|| broken("no such function", span))?
+            }
+        };
+        if let Some(native) = program.native() {
+            if let Some(done) = self.call_native(native, index, n, proto, d, base) {
+                return done;
+            }
+        }
+        let caller = (!proto.plain).then(|| base.saturating_add(proto.reg_count));
+        let first = base.saturating_add(d.a as usize).saturating_add(1);
+        self.push(target, index, None, first, n, 0, caller, proto, d.pc)?;
+        // The caller goes on after the call; an error from the callee is
+        // offered to its tries at the call.
+        let k = self.frames.len().saturating_sub(2);
+        if let Some(c) = self.frames.get_mut(k) {
+            let pc = d.pc as usize;
+            c.pc = pc + d.width as usize;
+            c.site = pc;
+        }
+        Ok(())
+    }
+
     /// `call A, B, C` of function `func` as native code, when the program
     /// has an entry of it for these `n` arguments' types and the stack
     /// has room for the calls native code may nest (`native::has_room`).
@@ -4436,7 +4557,8 @@ impl<T: Tier> Machine<'_, T> {
     /// caller's registers from the first argument up are gone
     /// ([`Machine::push`]); the result goes to `R(A)` with the rest of
     /// its row null; and an error is raised at the call, where the
-    /// caller's tries are offered it.
+    /// caller's tries are offered it. `d` is the `call` or the `callf`:
+    /// a `callf`'s row is `R(A)` alone (its `c` names the callee).
     ///
     /// What a frame needs and this does not, it does not do. The callee
     /// gets no registers, so the register stack does not grow and its
@@ -4504,7 +4626,7 @@ impl<T: Tier> Machine<'_, T> {
             Ok(v) => v,
             Err(e) => return Some(Err(e.into())),
         };
-        if !self.write_result(at, d.c, v) {
+        if !self.write_result(at, extra_results(d), v) {
             let span = span_at(proto, d.pc);
             return Some(Err(broken("a result register past its frame", span).into()));
         }
@@ -4583,8 +4705,11 @@ impl<T: Tier> Machine<'_, T> {
     /// cell), as `docs/BYTECODE.md` says of what a call leaves undefined.
     /// The depth (`E506`) and the stack's growth (`E514`) are checked
     /// first, at the call's position (`pc` of `proto`).
+    ///
+    /// Part of each of its two callers: as a function of its own it made
+    /// every call on the general path 20 instructions dearer.
     #[allow(clippy::too_many_arguments)]
-    #[inline]
+    #[inline(always)]
     fn push(
         &mut self,
         target: &Proto,
@@ -5252,6 +5377,16 @@ fn name(proto: &Proto, i: u32, span: Span) -> Result<Rc<str>, Fault> {
     }
 }
 
+/// How many registers past `R(A)` a call's result row has: a `call`'s `C`.
+/// A `callf` has one result, and its `C` names the callee.
+#[inline(always)]
+fn extra_results(d: &DecodedInstr) -> u32 {
+    match d.op {
+        Op::CALLF => 0,
+        _ => d.c,
+    }
+}
+
 /// The source position of `pc` in `proto`, looked up when an error is
 /// built.
 #[cold]
@@ -5331,6 +5466,64 @@ fn quick_call<'p, T: Tier>(
         .push(Frame::new(cf.index, at + 1, d.c, up, tries, burns));
     #[cfg(test)]
     QUICK_CALLS.with(|n| n.set(n.get() + 1));
+    Some(target)
+}
+
+/// `callf A, B, K` between two runs of the fast loop, from a frame whose
+/// registers carry no cell: what [`Machine::callf_here`] does when the
+/// function the instruction names is loaded and has no native entry, the
+/// depth has room for one more call and the stack already holds the
+/// callee's registers. Those four are all it asks: the callee is in the
+/// instruction (`d.c`, its index in the program), the verifier held `B`
+/// to its arity and the function to having no upvalues, and `R(A)` is
+/// not read. The callee's frame is on top then, at its first
+/// instruction, with no upvalue list; the callee's function is returned.
+///
+/// `None`, with nothing changed, for any other: the general path loads
+/// the function, calls its typed entry, grows the stack, or raises
+/// `call`'s own error for the depth at the call.
+///
+/// A function of its own, never inlined, where [`quick_call`] and
+/// [`quick_ret`] are part of [`Machine::run_fast_frames`]. Counted, in
+/// instructions a call and its return: as part of that loop a `callf`
+/// took 476 (of `call`'s 568 for no argument) and made every `call` and
+/// `ret` of the same loop 8 dearer, 585 for 577 through a local, which
+/// put a program that calls only values past where it was; on its own a
+/// `callf` takes 490 and a `call` what it took.
+#[inline(never)]
+fn quick_callf<'p, T: Tier>(
+    m: &mut Machine<'_, T>,
+    program: &'p Rc<Program>,
+    base: usize,
+    d: &DecodedInstr,
+) -> Option<&'p Proto> {
+    let index = d.c as usize;
+    let target = program.funcs.get(index)?;
+    if target.native.get().entry() {
+        return None;
+    }
+    let first = base.checked_add(d.a as usize)?.checked_add(1)?;
+    // The callee's registers past its arguments.
+    let params = first.checked_add(d.b_u as usize)?;
+    let rest = m
+        .stack
+        .get_mut(params..first.checked_add(target.reg_count)?)?;
+    let caller = m.frames.last_mut()?;
+    if !m.interp.try_enter_call() {
+        return None;
+    }
+    // The call is made from here on: nothing below fails.
+    for slot in rest {
+        overwrite(slot, Value::Null);
+    }
+    let pc = d.pc as usize;
+    caller.pc = pc + d.width as usize;
+    caller.site = pc;
+    let (tries, burns) = (m.tries.len(), m.burns.len());
+    m.frames
+        .push(Frame::new(index, first, 0, NO_UPVALS, tries, burns));
+    #[cfg(test)]
+    QUICK_CALLFS.with(|n| n.set(n.get() + 1));
     Some(target)
 }
 
@@ -5435,6 +5628,9 @@ thread_local! {
     /// Calls this thread's machines made between two runs of the fast
     /// loop ([`quick_call`]).
     pub(crate) static QUICK_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Calls by index this thread's machines made between two runs of
+    /// the fast loop ([`quick_callf`]).
+    pub(crate) static QUICK_CALLFS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Returns this thread's machines made between two runs of the fast
     /// loop ([`quick_ret`]).
     pub(crate) static QUICK_RETURNS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -5559,10 +5755,12 @@ impl Word {
     };
 
     /// An instruction the fast loop leaves to the general path whatever
-    /// its registers hold. The loop leaves every `call`, `ret` and
-    /// `tailcall` without looking at what they name, so a word with the
-    /// op of one of them stops it, two-word instructions included, at no
-    /// test of its own. [`Word::NONE`] would not do: the loop reads the
+    /// its registers hold: every `call`, `callf`, `ret` and `tailcall`,
+    /// two-word ones included, whose operands the loop never looks at, and
+    /// one that names a register with a cell ([`Word::table`]). One word
+    /// for them all, with the op of one of them, stops the loop at no test
+    /// of its own, and a caller asks whether it would stop with one compare
+    /// ([`Lines::stop`]). [`Word::NONE`] would not do: the loop reads the
     /// decoded instruction there and runs it.
     const LEFT: Word = Word {
         op: Op::TAILCALL,
@@ -5571,17 +5769,17 @@ impl Word {
         c: 0,
     };
 
-    /// The word of a decoded instruction; none for a two-word one, but
-    /// for what switches frames, where the loop stops either way. A
-    /// `nop` has no operand here whatever its word holds: in these
-    /// words a `nop` with a count is the loop's own ([`Word::paired`]),
-    /// and never one a module wrote.
+    /// The word of a decoded instruction: [`Word::LEFT`] for what
+    /// switches frames, none for any other of two words. A `nop` has no
+    /// operand here whatever its word holds: in these words a `nop` with
+    /// a count is the loop's own ([`Word::paired`]), and never one a
+    /// module wrote.
     fn of(d: &DecodedInstr) -> Word {
+        if matches!(d.op, Op::CALL | Op::CALLF | Op::RET | Op::TAILCALL) {
+            return Word::LEFT;
+        }
         if d.wide {
-            return match d.op {
-                Op::CALL | Op::RET | Op::TAILCALL => Word::LEFT,
-                _ => Word::NONE,
-            };
+            return Word::NONE;
         }
         if d.op == Op::NOP {
             return Word {
@@ -5675,13 +5873,11 @@ struct Lines<'a> {
 
 impl Lines<'_> {
     /// Whether the loop would stop at `pc` with nothing run: what
-    /// switches frames, and [`Word::LEFT`].
+    /// switches frames and what names a register with a cell, each a
+    /// [`Word::LEFT`].
     #[inline(always)]
     fn stop(self, pc: usize) -> bool {
-        matches!(
-            self.words.get(pc),
-            Some(w) if matches!(w.op, Op::CALL | Op::RET | Op::TAILCALL)
-        )
+        self.words.get(pc).is_some_and(|w| w.op == Word::LEFT.op)
     }
 }
 
@@ -5946,7 +6142,7 @@ fn fast_one<R: FrameRegs + ?Sized>(
         Some(next) => Some(Ok(next)),
         // What switches frames is the machine's loop's: the second tier
         // has nothing for it, and is not called to say so.
-        None if matches!(d.op, Op::CALL | Op::RET | Op::TAILCALL) => None,
+        None if matches!(d.op, Op::CALL | Op::CALLF | Op::RET | Op::TAILCALL) => None,
         None => fast_call(regs, interp, proto, d),
     }
 }
@@ -6001,7 +6197,7 @@ fn fast_rest<R: FrameRegs + ?Sized>(
     upvals: &[Cell],
 ) -> Result<Option<Result<usize, Fault>>, Stop> {
     match op {
-        Op::CALL | Op::RET | Op::TAILCALL => Ok(None),
+        Op::CALL | Op::CALLF | Op::RET | Op::TAILCALL => Ok(None),
         Op::WIDE => match lines.code.get(pc) {
             Some(Some(_)) if R::BYTE_INDEXED => Err(Stop::Wide(pc)),
             Some(Some(d)) => {

@@ -33,6 +33,73 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A call of a pull that needs no closure names it in the instruction**
+  (#339, research R1 step A; #243). A `call` reads a function value from
+  `R(A)`, tests that it is a compiled function of this program, counts
+  its arguments, and pushes and pops its upvalue list; a pull that calls
+  itself captured its own slot to have that value. The lowering knew the
+  callee all along. Now:
+  - **`callf A, B, K`** calls the function its table's entry names. Each
+    function has a table of the functions it calls so (`callees`, beside
+    its constants), and `K` is an entry of it: one word serves a module
+    of any size, where an index in the instruction has 8 bits and cigo
+    has 1,038 functions. `R(A)` takes the result and is never read.
+  - **The verifier holds the call at load**: the entry is there, the
+    function it names is a pull with no upvalues, and `B` is its arity
+    (`callee-out-of-range`, `callee-not-a-pull`, `callee-has-upvalues`,
+    `callee-arity-mismatch`). Every entry of the table is a function of
+    the module, whether a `callf` names it or not (`callee-not-in-module`).
+    So the VM asks four things at the call: the callee is loaded, it has
+    no native entry, the stack holds its registers, and the depth has
+    room (`E506`, the error and the position a `call` gives).
+  - **Which calls**: those of a pull that captures nothing once such
+    calls are taken out, given its own number of arguments. That is the
+    largest set of pulls each of whose captures is a slot of a pull in
+    the set that it only calls: a pull that calls itself is in it, and
+    two that only call each other both are. A pull that reads a variable
+    of another function is not, nor is one that calls such a pull or uses
+    a pull as a value. A call with the wrong count stays a `call` and
+    raises `E401` when it is reached, as before.
+  - **Those pulls and what stands between them capture less**: a pull
+    that names itself has no upvalue and its slot no cell, and a lambda
+    between a call and the pull it calls no longer hands the slot down.
+    Every pull keeps its closure and its declaration, so a pull used as
+    a value, and `--light`, read what they read.
+  - **A recording** holds a `callf`'s callee as it holds a `call`'s, so a
+    profile names the function the same way.
+  - **What the fast loop stops at is one word** in the loop's own table:
+    `call`, `callf`, `ret`, `tailcall` and an instruction that names a
+    captured register, whose operands the loop never reads. Native code
+    asks whether the loop stops at every instruction it hands over, and
+    the answer is one compare where it was a range and a mask. Programs
+    with native code, against the runtime before this change: `nbody`
+    0.9986, `richards` 0.9969, `strings` 0.9972, `regex-ish` 0.9972, none
+    over 1.0003.
+
+  The bytecode's format goes to 3 (the table, and a directory entry of
+  84 bytes); a module of format 2 is refused as one of format 1 is. The
+  lowering's version goes to 3, so what an earlier cig kept of a script
+  is lowered again. Measured in counted instructions against a build of
+  the same main: a call and its return 568 to 490 for no argument, 584
+  to 505 for one, 635 to 556 for two and 737 to 658 for four, and 774.5
+  to 643.5 in `fib` with its body; a call through a value is what it was
+  (577, and 540 for a lambda). Over the compute set `fib` runs 0.832 of
+  what it ran, `trees` 0.883, `spectral` 0.942, `closures` 0.968 and
+  `json-deep` 0.972; the loops with no call (`loop`, `mandel`,
+  `fannkuch`, `sieve`) 1.000; no program is over 1.0004, and the
+  geometric mean of the 25 is 0.983. Tests: the verifier refuses each
+  rule by its name, for the whole module and for one function read
+  alone; the set, script by script (a pull that names itself, a ring, a
+  pull that captures data and the ones that call it, a pull used as a
+  value, a wrong count, a call from a lambda, from a loop's closure and
+  from three levels down); each of those on both engines at every step
+  budget, with errors raised in a callee, caught in a caller and at the
+  depth's limit; by hand in the VM, the call beside the fast loop and on
+  the general path (a callee not loaded, a stack to grow, a caller with
+  cells, a two-word `callf`); random modules that call by index, the
+  same on the machine with no body and in every style of body; and a
+  profile's site.
+
 ## 1.26.0 — 2026-12-23
 
 `cig run` runs on the bytecode VM by default, and a script's hot loops and

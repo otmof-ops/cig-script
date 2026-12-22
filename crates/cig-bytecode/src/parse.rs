@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
-//! The module parser (layout 2: `docs/BYTECODE.md`, "File layout").
+//! The module parser (layout 3: `docs/BYTECODE.md`, "File layout").
 //!
 //! The parser returns a [`Module`] or a [`ParseError`] for every input
 //! it is given; it **never panics**. Every offset, length and count is
@@ -16,10 +16,10 @@ use crate::module::{
     RESERVED_U32,
 };
 use crate::serialize::{
-    body_len, CHILD_LEN, CONST_LEN, DIRECTORY_AT, ENTRY_LEN, HANDLER_LEN, HEADER_LEN, INSTR_LEN,
-    REGION_LEN, REGION_ROW_LEN, UPVALUE_LEN,
+    body_len, CALLEE_LEN, CHILD_LEN, CONST_LEN, DIRECTORY_AT, ENTRY_LEN, HANDLER_LEN, HEADER_LEN,
+    INSTR_LEN, REGION_LEN, REGION_ROW_LEN, UPVALUE_LEN,
 };
-use crate::verify::{ParentCounts, Place};
+use crate::verify::{CalleeHead, ParentCounts, Place};
 
 /// Parse a module from bytes. Returns the module, or the first
 /// [`ParseError`] encountered.
@@ -62,8 +62,8 @@ pub fn parse_module(bytes: &[u8]) -> Result<Module, ParseError> {
     }
 }
 
-/// A module opened for reading one function at a time (layout 2 makes it
-/// possible: `docs/BYTECODE.md`, "How the VM reads it").
+/// A module opened for reading one function at a time (the directory
+/// makes it possible: `docs/BYTECODE.md`, "How the VM reads it").
 ///
 /// [`Reader::open`] makes every check that covers the module as a whole:
 /// the header (magic, version, flags), the BLAKE3 over every byte after
@@ -154,6 +154,20 @@ impl Reader {
             depth: self.index.depth.get(i as usize).copied()?,
             children: e.children,
             parent,
+        })
+    }
+
+    /// What a `callf` is checked against in function `i`, the function
+    /// it names ([`crate::verify_function`]): its kind, arity and upvalue
+    /// count, all from the directory. `None` past the last function, and
+    /// for a kind the format does not define ([`Reader::head`] refuses
+    /// that one by its name).
+    pub fn callee_head(&self, i: u32) -> Option<CalleeHead> {
+        let e = self.index.entries.get(i as usize)?;
+        Some(CalleeHead {
+            kind: FuncKind::from_tag(e.kind)?,
+            arity: e.arity,
+            upvalues: e.upvalues,
         })
     }
 
@@ -269,6 +283,7 @@ impl Index {
                 u64::from(e.regions),
                 u64::from(e.upvalues),
                 u64::from(e.children),
+                u64::from(e.callees),
             );
             e.expect("body length", u64::from(e.body_len), want)?;
             body_at += want;
@@ -490,6 +505,7 @@ struct Entry {
     lines_len: u32,
     lines: u32,
     span_base: SpanBase,
+    callees: u32,
 }
 
 impl Entry {
@@ -523,6 +539,7 @@ impl Entry {
                 line: w(72),
                 col: w(76),
             },
+            callees: w(80),
         })
     }
 
@@ -553,8 +570,11 @@ impl Entry {
     fn child_table_at(&self) -> usize {
         self.region_rows_at() + self.region_rows as usize * REGION_ROW_LEN
     }
-    fn regions_at(&self) -> usize {
+    fn callees_at(&self) -> usize {
         self.child_table_at() + self.children as usize * CHILD_LEN
+    }
+    fn regions_at(&self) -> usize {
+        self.callees_at() + self.callees as usize * CALLEE_LEN
     }
     fn upvalues_at(&self) -> usize {
         self.regions_at() + self.regions as usize * REGION_LEN
@@ -761,6 +781,15 @@ fn read_function(bytes: &[u8], head: &Head, e: &Entry) -> Result<Function, Parse
         });
     }
 
+    let mut callees = Vec::with_capacity(e.callees as usize);
+    for k in 0..e.callees as usize {
+        callees.push(u32_at(
+            bytes,
+            body + e.callees_at() + k * CALLEE_LEN,
+            "callee",
+        )?);
+    }
+
     let mut regions = Vec::with_capacity(e.regions as usize);
     for k in 0..e.regions as usize {
         let at = body + e.regions_at() + k * REGION_LEN;
@@ -812,6 +841,7 @@ fn read_function(bytes: &[u8], head: &Head, e: &Entry) -> Result<Function, Parse
         requires_burn: e.requires_burn == 1,
         upvalues,
         constants,
+        callees,
         children: Vec::new(),
         regions,
         handlers,

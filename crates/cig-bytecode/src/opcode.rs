@@ -106,6 +106,7 @@ pub enum Op {
     CALLM = 0x52,
     RET = 0x53,
     TAILCALL = 0x54,
+    CALLF = 0x55,
 
     // --- closures (0x60-0x6F) ---
     CLOSURE = 0x60,
@@ -199,6 +200,7 @@ impl Op {
             0x52 => CALLM,
             0x53 => RET,
             0x54 => TAILCALL,
+            0x55 => CALLF,
             0x60 => CLOSURE,
             0x61 => GETUP,
             0x62 => SETUP,
@@ -285,6 +287,7 @@ impl Op {
             CALLM => "callm",
             RET => "ret",
             TAILCALL => "tailcall",
+            CALLF => "callf",
             CLOSURE => "closure",
             GETUP => "getup",
             SETUP => "setup",
@@ -358,6 +361,10 @@ pub enum OperandKind {
     StrConst,
     /// A child-function index into this function's own `children`.
     Func,
+    /// An index into this function's own `callees`: the entry is the
+    /// module-wide index of the function a `CALLF` calls. The verifier
+    /// checks the index, and the function behind it against the call.
+    Callee,
     /// An upvalue index (into this function's descriptor list).
     Upvalue,
     /// A handler-table index (into this function's handler slice).
@@ -466,6 +473,7 @@ fn info_for(op: Op) -> OpInfo {
         CALLM => abc(RegRange, StrConst, Arity),
         RET => abc(Reg, None, None),
         TAILCALL => abc(RegRange, Arity, None),
+        CALLF => abc(RegRange, Arity, Callee),
 
         CLOSURE => abx(Reg, Func),
         GETUP => abc(Reg, Upvalue, None),
@@ -494,4 +502,4 @@ fn info_for(op: Op) -> OpInfo {
 }
 
 /// The highest value of the format version this crate reads and writes.
-pub const FORMAT_VERSION_LATEST: u16 = 2;
+pub const FORMAT_VERSION_LATEST: u16 = 3;

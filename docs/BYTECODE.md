@@ -7,9 +7,10 @@ writes it for `cig run --engine vm` and for cig-compile alike, and future
 packages can rely on the rules below without reading the crate's code.
 See otmof-ops/cig-compile#31 for the stage-B issue.
 
-The format's version is `2` (layout 2: a directory of functions read in
-place). A reader opens exactly its own version and refuses any other with
-`E1050`; see "Versioning". No release has carried the format yet.
+The format's version is `3` (layout 3: a directory of functions read in
+place, each function with a table of the functions it calls by index). A
+reader opens exactly its own version and refuses any other with `E1050`;
+see "Versioning". No release has carried the format yet.
 
 ## File layout
 
@@ -22,7 +23,7 @@ first byte, so a module that starts at an aligned address (a program's
 ```text
 0      header        40 bytes
 40     head          32 bytes
-72     directory     80 bytes per function, in pre-order
+72     directory     84 bytes per function, in pre-order
        bodies        each a multiple of 4 bytes, back to back
        string pool   UTF-8, every name and string constant once
        line region   each function's line rows, delta-coded, back to back
@@ -39,7 +40,7 @@ line region (`ParseError::TrailingBytes`). A module is at most 4 GiB.
 | offset | size | field | notes |
 |--------|------|-------|-------|
 | 0 | 4 | magic | ASCII `CIGB` |
-| 4 | 2 | format version | `2` in this revision |
+| 4 | 2 | format version | `3` in this revision |
 | 6 | 2 | flags | none defined; `0` in this revision |
 | 8 | 32 | integrity hash | BLAKE3-256 of every byte after the header |
 
@@ -62,10 +63,10 @@ The payload is everything after the header. It starts with the head:
 
 | offset | size | field | rule |
 |--------|------|-------|------|
-| 40 | 4 | function count `n` | at least 1; `72 + 80 × n` within the file (`BadCount`, `functions`) |
+| 40 | 4 | function count `n` | at least 1; `72 + 84 × n` within the file (`BadCount`, `functions`) |
 | 44 | 4 | source name: pool offset | the source file name, or empty (a string reference, below) |
 | 48 | 4 | source name: length | |
-| 52 | 4 | bodies offset | `72 + 80 × n` |
+| 52 | 4 | bodies offset | `72 + 84 × n` |
 | 56 | 4 | pool offset | the end of the last body |
 | 60 | 4 | pool length | |
 | 64 | 4 | line region offset | pool offset + pool length |
@@ -75,7 +76,7 @@ The head holds what the regions' positions already imply, so a reader
 finds each region with one read and no sum; the parser checks every one
 of them against the layout.
 
-**The directory** follows at offset 72: one 80-byte entry per function,
+**The directory** follows at offset 72: one 84-byte entry per function,
 in **pre-order** (a function, then each of its children's subtrees in
 order). A function's index in the directory is its `fn<i>`, the number
 the verifier's and the loader's errors give. Function 0 is the top level.
@@ -101,6 +102,12 @@ function boundary**:
 
 - `constants` — the function's constant pool (`LOADK`, `GETFIELD`,
   `SETFIELD`, `CALLM`, `BURN_OP` index it);
+- `callees`: the functions this one calls by index. `CALLF A, B, K`
+  calls the function `callees[K]` names, and the table holds that
+  function's directory index. An instruction has 8 bits for an operand
+  (16 with `WIDE`) and a module may have more functions than that (cigo
+  has 1,038), so the instruction names an entry of its function's table,
+  as it names a constant, and one word serves a module of any size;
 - `regions` — the function's burn-region table;
 - `handlers` — try/catch/finally regions;
 - `instrs` — the instruction stream;
@@ -116,9 +123,11 @@ Every table but the line rows is fixed-width and lies in the function's
 body, so its `k`th entry is read at `body + table offset + k × width`
 without reading the entries before it. The text of a string constant is
 in the module's pool; a function's bytes still change only when the
-function does, apart from where its strings and its body sit.
+function does, apart from where its strings and its body sit, and apart
+from its `callees` and `children`, which hold directory indices: those
+change when a function before the one they name is added or removed.
 
-### Function (the directory entry, 80 bytes)
+### Function (the directory entry, 84 bytes)
 
 | offset | size | field | rule |
 |--------|------|-------|------|
@@ -142,6 +151,7 @@ function does, apart from where its strings and its body sit.
 | 60 | 4 | line rows length | bytes |
 | 64 | 4 | line row count | at most a fifth of the length (`BadCount`, `lines`): a row is at least five bytes |
 | 68 | 12 | span_base | `(byte_offset, line, col)` of the first token, three `u32` |
+| 80 | 4 | callee count | entries of the function's `callees` |
 
 **The tree.** The parser checks, before it builds any function, that the
 directory is one tree in pre-order (`ParseError::BadTree`, naming the rule
@@ -164,6 +174,7 @@ the tables in this order, each entry at its fixed width:
 | handlers | 20 | `(u32 pc_start, u32 pc_end, u32 handler_pc, u32 catch_reg, u32 finally_pc)` |
 | region rows | 12 | `(u32 pc_start, u32 pc_end, u32 region)` |
 | children | 4 | the child's directory index |
+| callees | 4 | the directory index of a function a `callf` of this one calls |
 | regions | 8 | `(u8 class, u8 label kind, two zero bytes, u32 label)` |
 | upvalues | 4 | `(u8 kind, a zero byte, u16 index)` |
 | constant tags | 1 | `1` Bool, `2` Int, `3` Float, `4` Str |
@@ -220,16 +231,25 @@ rows`, or `BadOffset`, `line rows length`).
 ### Why these choices
 
 - **A directory of fixed-width entries.** A loader finds any function's
-  body, its counts and its parent with one read at `72 + 80 × i`, without
-  parsing the functions before it. 80 bytes keep every field a plain
+  body, its counts and its parent with one read at `72 + 84 × i`, without
+  parsing the functions before it. 84 bytes keep every field a plain
   `u32` (or smaller, at its natural alignment); on a module of a thousand
-  functions the directory is 80 KB, under 6% of the bytes.
+  functions the directory is 84 KB, about 6% of the bytes.
 - **Pre-order, with both the parent and the children table.** Pre-order
   is the numbering the verifier and the loader already use (`fn<i>`). The
   parent lets the verifier check a function's upvalues against its parent
   without the parent's body; the children table turns `CLOSURE A, Bx` into
   a directory index in one read. Both are stored and checked against each
   other, so neither can disagree with the tree.
+- **A table of callees, filled in when the module is whole.** A
+  function's directory index is its place in the pre-order, which exists
+  only when every function has been lowered, and a call may name a
+  function lowered later. So the instruction holds `K`, which the
+  lowering knows when it writes the call, and the table takes the
+  indices in one pass at the end: no instruction is written twice. The
+  head of every function is in the directory, so a `callf` is verified
+  against its callee (kind, arity, upvalue count) without the callee's
+  body.
 - **4-byte alignment, instructions first.** A body starts at a multiple of
   4 and its first table is the code words, so they are read where they lie
   (`u32::from_le_bytes`, no `unsafe`, no copy into a staging buffer). The
@@ -258,10 +278,10 @@ A fixed 32-bit word, little-endian on the wire.
 
 The opcode table is in `crates/cig-bytecode/src/opcode.rs`. Each
 opcode declares a format (ABC / ABx / AsBx) and per-slot operand
-kinds: register, constant, string constant, function (child), upvalue,
-handler, region, builtin index, burn class, packed burn op, pc-relative
-signed jump, a plain immediate, an argument count, or the wide-prefix
-extension.
+kinds: register, constant, string constant, function (child), callee
+(an entry of `callees`), upvalue, handler, region, builtin index, burn
+class, packed burn op, pc-relative signed jump, a plain immediate, an
+argument count, or the wide-prefix extension.
 
 ### The `WIDE` prefix
 
@@ -361,6 +381,7 @@ followed by `TESTN`, not a swapped operand pair.
 | op | fmt | effect |
 |----|-----|--------|
 | `call` A, B, C | ABC | `R(A..A+C+1) = call R(A)(R(A+1..A+1+B))` |
+| `callf` A, B, K | ABC | `R(A) = call callees[K](R(A+1..A+1+B))`: the callee is the function the table's entry names, and `R(A)` is written, never read |
 | `callb` A, B, C | ABC | call builtin `B[u8]` with `C` args from `R(A+1..A+1+C)`; result in `R(A)` |
 | `callm` A, K, C | ABC | call method `K[B]` on `R(A)` with `C` args |
 | `ret` A | ABC | return `R(A)` |
@@ -379,7 +400,10 @@ result and `R(A+1..A+C+1)` are null, as before. This holds on every way
 on from the call: the next pc, and a catch or a finally an error from
 the callee reaches. A lowering places a call's window above every
 register that holds a value across the call; the verifier holds a
-module to it (`read-before-write`). `tailcall` ends its frame and
+module to it (`read-before-write`). `callf A, B, K` makes the same
+frame, at `R(A+1)`, with a result row of `R(A)` alone: after it `R(A)`
+is the result and every register from `R(A+1)` up is undefined in the
+same way. `tailcall` ends its frame and
 leaves nothing behind to read. `callb`, `callm` and `burn.op` make no
 frame in this machine (a builtin, a method or a callback that runs
 compiled code runs it in a VM of its own) and leave every register but
@@ -465,7 +489,7 @@ The rules (one bullet per `VerifyError` variant, matched by its
   is a register past it. `burn.enter`'s class is not a register: a
   one-register function may hold an unlit burn.
 - **`register-range-out-of-range`** — the inclusive end of a register
-  range (`CALL`, `CALLB`, `CALLM`, `TAILCALL`, `PACK`, `EXHALE`,
+  range (`CALL`, `CALLF`, `CALLB`, `CALLM`, `TAILCALL`, `PACK`, `EXHALE`,
   `CHAIN.MAKE`, `INTERP`, `BURN.OP`) is past `reg_count`.
 - **`const-out-of-range`** — a constant index is past this function's
   constant pool.
@@ -475,6 +499,26 @@ The rules (one bullet per `VerifyError` variant, matched by its
   jump offsets are signed.
 - **`func-out-of-range`** — a `CLOSURE` indexes past this function's
   `children`.
+- **`callee-out-of-range`**: a `CALLF`'s `K` indexes past this
+  function's `callees`.
+- **`callee-not-in-module`**: an entry of the function's `callees` holds
+  an index past the module's last function. Every entry is held to this,
+  whether a `CALLF` names it or not, so whatever reads the table finds a
+  function under each entry.
+- **`callee-not-a-pull`**: the function a `CALLF` names is the top
+  level or a lambda. The top level is entered once, by the run; a lambda
+  is a value, and is called as one.
+- **`callee-has-upvalues`**: the function a `CALLF` names has an
+  upvalue. A `CALLF` makes a frame with no upvalue list: only a function
+  that reads no variable of another is called without its closure.
+- **`callee-arity-mismatch`**: a `CALLF`'s `B` is not the arity of the
+  function it names. The VM makes the call with no count checked; a call
+  that may give the wrong count is a `CALL`, which raises `E401` when it
+  is reached.
+
+  The four rules on the callee read its directory entry (its kind, its
+  arity, its upvalue count), not its body, so they hold for a function
+  verified alone at its first entry as for the whole module at once.
 - **`upvalue-out-of-range`** — a `GETUP`/`SETUP`/`CELLGET`/`CELLSET`
   indexes past the function's upvalue list.
 - **`handler-out-of-range`** — a `TRY.ENTER` indexes past the
@@ -524,8 +568,8 @@ The rules (one bullet per `VerifyError` variant, matched by its
 - **`region-out-of-range`** / **`region-bad-range`** — the region
   table references an unknown region id in this function, or has
   `pc_start >= pc_end`, or `pc_end > n_instr`.
-- **`call-arity-too-high`** — the argument count of a `CALL`/`CALLB`/
-  `CALLM`/`TAILCALL` plus the base register runs past the frame.
+- **`call-arity-too-high`**: the argument count of a `CALL`/`CALLF`/
+  `CALLB`/`CALLM`/`TAILCALL` plus the base register runs past the frame.
 - **`line-table-bad-row`** — a line table row names a pc past the end
   of the function, or two rows are not strictly ascending.
 - **`not-terminated`** — the last decoded instruction of a function
@@ -549,8 +593,9 @@ The rules (one bullet per `VerifyError` variant, matched by its
 - **`read-before-write`** — an instruction reads a register whose value
   is undefined on some way a run can reach it, and nothing writes the
   register first. The one case is a call's (`after-call`): after `call
-  A, B, C`, `R(A+C+1)` and up are undefined (see "What a call leaves
-  undefined"). The rule follows every way the VM can go: jumps and
+  A, B, C`, `R(A+C+1)` and up are undefined, and after `callf A, B, K`,
+  `R(A+1)` and up (see "What a call leaves undefined"). The rule follows
+  every way the VM can go: jumps and
   fall-throughs (a fused jump, `testset`, `forprep`, `forloop` and
   `iternext` write their registers only on the way they write them), an
   error offered to the tries open at its pc as the VM offers it (to a
@@ -559,7 +604,8 @@ The rules (one bullet per `VerifyError` variant, matched by its
   into its finally, and a finally's end back to the pc after the
   `try.leave` that entered it, or out with its error. What counts as a
   read is what the VM reads: every register operand an instruction takes
-  a value from (a call's callee and arguments, the windows of `interp`,
+  a value from (a call's callee and arguments, a `callf`'s arguments and
+  not its `R(A)`, the windows of `interp`,
   `exhale`, `pack`, `chain.make` and `burn.op`, the `for` and iterator
   windows, `cellnew`'s own register), a `closure`'s captured parent
   registers, a `burn.enter`'s register label, and `comp.enter`'s state
@@ -612,7 +658,8 @@ refuses the module (or the call) with the interpreter's own error.
   In exchange, its `burn.op` is refused at run time when no burn is open
   anywhere on the stack, with the interpreter's own `E701` at the op,
   exactly where and when the tree-walker raises it. The VM does not
-  refuse the call itself: a pull whose effect is conditional runs
+  refuse the call itself, a `call` or a `callf`: a pull whose effect is
+  conditional runs
   outside a burn in the tree-walker as long as the effect is not taken,
   and so it does on the VM. The format does not attempt to prove the
   call site through static means.
@@ -662,8 +709,9 @@ open. A lowering writes to them.
     registers and upvalues (`verify_upvalues`: the one rule that reads
     another function, checked for every function); and the top level,
     read, verified and loaded;
-  - every other function the first time a run enters it (a call, a tail
-    call, a callback from a builtin), before its first instruction: its
+  - every other function the first time a run enters it (a call, a call
+    by index, a tail call, a callback from a builtin), before its first
+    instruction: its
     body and line rows read with every check the parser makes of them,
     every verifier rule at its place, then the load-time checks below.
     A function that fails is `E1050` (`does not verify: <rule> at
@@ -671,7 +719,9 @@ open. A lowering writes to them.
     error of the run, so the run's burns roll back; it stays unloaded,
     and none of its instructions ever run. `closure` makes a closure
     without entering its function: it reads only the head checked at the
-    start;
+    start. A `callf` is verified with the function it stands in, against
+    its callee's head (read at the start for every function), and the
+    callee's body is read when a call first enters it;
   - `CIG_VALIDATE=1` parses the whole module and verifies and loads every
     function at the start, as `vm::load` does: a module any function of
     which fails is refused before anything runs.
@@ -685,7 +735,10 @@ open. A lowering writes to them.
   builtin catalogue refuses the module with `E1050` (`unknown-builtin
   at fn<i>+<pc>`), and so do a `loadg` name the prelude does not have
   (`unknown-prelude-name`), a `burn.op` whose callee is not a builtin of
-  its kind (`unknown-burn-op`), and the burn rules below.
+  its kind (`unknown-burn-op`), and the burn rules below. A `callf`'s `K`
+  is looked up in its function's `callees` here, once: the loaded
+  instruction holds the callee's directory index, and a run never reads
+  the table.
 - **The builtin catalogue** is `stdlib::builtin_catalogue()`: the
   global functions, then the functions of `fs`, `path`, `json`,
   `text`, `proc`, `time`, `hash`, `cig`, `pass`, `math`, `env`, `csv`
@@ -751,6 +804,23 @@ open. A lowering writes to them.
   map in a map, a closure that holds a closure, a chain of chains) is
   dropped in a loop past 64 levels, where a frame of the stack for every
   level once ended the process (`src/drops.rs`, cig-script#351).
+  `callf A, B, K` calls the function its table's entry names and
+  finds nothing out at the call that the verifier settled at load: it
+  reads no function value from `R(A)`, tests no tag, kind or program,
+  counts no arguments (`B` is the callee's arity, so no `E401` comes
+  from it) and pushes no upvalue list (the callee has none). What it
+  does is what is left of a `call`: the callee is read, verified and
+  loaded at its first entry (`E1050` at the call), a typed entry is
+  called when the program has one for the arguments' types, the depth is
+  counted (`E506` at 4000, the same error at the same position), the
+  stack grows when the frame needs more, a caller that makes cells gives
+  up the ones from `R(A+1)` up, and the frame starts at `R(A+1)` with
+  its registers past the arguments null. The result goes to `R(A)`,
+  whatever lay there: a value in `R(A)` before a `callf` is held until
+  the return writes over it, where a `call` drops it when the function
+  value is loaded there. No program can see that either (no value's
+  drop is observable, and the allocation ceiling counts no live value).
+  `ret` is the same instruction for both.
   `tailcall` moves its arguments down
   to the frame's `R(0)` and sets the rest of the new function's registers
   null. `tailcall` reuses the frame, and still counts one call of
@@ -919,7 +989,10 @@ open. A lowering writes to them.
   and has no native entry, the depth has room for one more call and the
   stack already holds the callee's registers. A `ret` does when its
   frame has no burn to close and returns to a frame whose function has
-  no `cellnew` either. The loop then goes on in the frame on top, when
+  no `cellnew` either. A `callf` switches frames there when the function
+  it names is loaded and has no native entry, the depth has room and the
+  stack already holds the callee's registers: it reads no register to
+  find that out. The loop then goes on in the frame on top, when
   that frame is the loop's to run. Any other call or return (a wrong
   count of arguments, the depth at its limit, a stack that has to grow,
   the run's first frame, a caller with cells, a frame native code is
@@ -1131,9 +1204,16 @@ table carries it as the `bytecode` section's version.
 - Version 1 (each function nested inside its parent, its tables
   count-prefixed, its strings inline and its line rows as five `u32` each)
   was never carried by a release; this reader refuses it.
-- **The format is not final until a release carries it.** Until then a
-  change to it does not bump the version again; after the first release
-  that carries version 2, every change does.
+- Version 2 (a directory entry of 80 bytes, no table of callees, no
+  `callf`) was never carried by a release either; this reader refuses it.
+  Nothing a cig keeps of a script outlives the change: a kept module is
+  keyed by the build that lowered it, and an entry of the native cache
+  names the bytecode's version and the lowering's (3 with this format),
+  so what an earlier build kept is made again, not read.
+- **The format is not final until a release carries it.** Version 3 may
+  still change before one does; a change that moves a byte of the layout
+  or adds an instruction takes the next number, as the table of callees
+  did.
 
 ## What is fixed, what the VM decides
 
@@ -1145,7 +1225,7 @@ table carries it as the `bytecode` section's version.
 - the opcode table, including the discriminants, in `src/opcode.rs`;
 - the module layout (header, head, directory in pre-order, bodies,
   string pool, line region), each function with its own constants,
-  children, regions, handlers, instrs, span_base, lines and
+  callees, children, regions, handlers, instrs, span_base, lines and
   region_rows, so an operand index never crosses a function;
 - every verifier rule named above;
 - one decoder (`crate::instr::decode`): no instruction is ever

@@ -481,6 +481,10 @@ pub(super) fn observe(
                 record.merge(pc, |seen| seen.call(callee));
             }
         }
+        // The callee is in the instruction: its index in the program,
+        // which is what a `call`'s site holds of the function it found in
+        // `R(A)`. A profile names the callee the same way for both.
+        Op::CALLF => record.merge(pc, |seen| seen.call(Some(d.c))),
         Op::CALLM => {
             let name = match proto.consts.get(d.b_u as usize) {
                 Some(Value::Str(name)) => Some(&**name),
@@ -1383,6 +1387,51 @@ mod tests {
     /// whose one instruction no site is kept for, one nothing calls, and a
     /// top level that calls the first three and a method.
     const RECORDED: &str = "pull get(m) {\n  snuff m.y\n}\npull add(a, b) {\n  snuff a + b\n}\npull one() {\n  snuff 1\n}\npull never(a) {\n  snuff a - 1\n}\nroll xs = [1]\nroll t = get({x: 1, y: 2}) + get({y: 3})\nroll u = add(1, 2) + add(1.5, 2.5) + one()\nxs.push(u)\n";
+
+    #[test]
+    fn a_profile_names_the_callee_of_a_call_by_index_as_it_names_a_calls() {
+        // `f` is called by index (`callf`: it needs no closure) and
+        // through a value that holds it (`call`). A profile's two sites
+        // hold the same thing: the function's index in the module.
+        let src = "pull f(a) {\n  snuff a + 1\n}\nstick g = f\nroll t = f(1)\nroll u = g(2)\n";
+        for opened in [true, false] {
+            let (program, recordings, hash) = ran(src, WHOLE, opened);
+            let top = program.funcs.get(0).expect("the top level ran");
+            let ops: Vec<Op> = top.code.iter().flatten().map(|d| d.op).collect();
+            assert!(
+                ops.contains(&Op::CALLF) && ops.contains(&Op::CALL),
+                "{ops:?}"
+            );
+            let f = program
+                .heads
+                .iter()
+                .position(|h| h.label.is_some())
+                .expect("the pull") as u32;
+            let made = profile(&recordings, &program, Some(hash)).expect("a profile");
+            let top_sites = &made.functions.first().expect("the top level").sites;
+            let mut by_op = Vec::new();
+            for site in top_sites {
+                if let profile::Seen::Call { callee, more } = site.seen {
+                    let op = top
+                        .code
+                        .get(site.pc as usize)
+                        .copied()
+                        .flatten()
+                        .map(|d| d.op);
+                    by_op.push((op, callee, more));
+                }
+            }
+            by_op.sort_by_key(|s| s.0.map(Op::as_byte));
+            assert_eq!(
+                by_op,
+                [
+                    (Some(Op::CALL), Some(f), false),
+                    (Some(Op::CALLF), Some(f), false)
+                ],
+                "opened {opened}"
+            );
+        }
+    }
 
     #[test]
     fn a_runs_records_are_a_profile_of_every_function_that_has_one() {

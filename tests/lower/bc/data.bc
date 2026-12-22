@@ -1,107 +1,105 @@
 ; module: data.cig
 
-fn 0 <anonymous> (0 args, 11 regs, main, 14 consts, 2 children, 0 upvals, 0 handlers, 45 lines, 0 regions, 0 region rows):
-  0000   cellnew   R0
-  0001   loadnull  R0
-  0002   closure   R1, Fn0
-  0003   mov       R0, R1
-  0004   steps     0, 1
-  0005   newlist   R1, 0
-  0006   mov       R2, R1
-  0007   steps     0, 1
-  0008   loadint   R1, 0
-  0009   loadint   R3, 3
-  0010   mov       R4, R1
-  0011   mov       R5, R3
-  0012   loadint   R6, 1
-  0013   steps     1, 0
-  0014   forprep   R4, -> 21
-  0015   steps     1, 1
-  0016   steps     1, 1
-  0017   closure   R9, Fn1
-  0018   mov       R8, R2
-  0019   callm     R8, K0 ("push"), n=1
-  0020   forloop   R4, -> 15
-  0021   steps     0, 1
-  0022   loadk     R1, K1 ("cig")
-  0023   loadint   R3, 0
-  0024   newmap    R4, 2
-  0025   loadk     R5, K2 ("name")
-  0026   insertmap R4, R5, R1
-  0027   loadk     R5, K3 ("n")
-  0028   insertmap R4, R5, R3
-  0029   mov       R1, R4
-  0030   steps     0, 1
-  0031   mov       R3, R2
-  0032   iterprep  R3
-  0033   steps     1, 0
-  0034   iternext  R3, -> 50
-  0035   steps     1, 1
-  0036   steps     1, 1
-  0037   mov       R7, R6
-  0038   call      R7, n=0, n=0
-  0039   mov       R9, R1
-  0040   callb     R8, B6, n=1
-  0041   eqk       R9, R8, K4 ("map")
-  0042   test      R9, -> 45
-  0043   setfield  R1, K3 ("n"), R7
-  0044   jmp       0, -> 49
-  0045   loadk     R10, K3 ("n")
-  0046   getindex  R9, R1, R10
-  0047   add       R9, R9, R7
-  0048   setfield  R1, K3 ("n"), R9
-  0049   loop      0, -> 34
-  0050   steps     0, 1
-  0051   getfield  R3, R1, K2 ("name")
-  0052   mov       R6, R1
-  0053   callb     R5, B6, n=1
-  0054   eqk       R6, R5, K6 ("null")
-  0055   test      R6, -> 67
-  0056   eqk       R6, R5, K4 ("map")
-  0057   test      R6, -> 60
-  0058   getfield  R4, R1, K5 ("missing")
-  0059   jmp       0, -> 68
-  0060   mov       R7, R1
-  0061   callb     R6, B8, n=1
-  0062   loadk     R7, K5 ("missing")
-  0063   callm     R6, K7 ("contains"), n=1
-  0064   testn     R6, -> 67
-  0065   getfield  R4, R1, K5 ("missing")
-  0066   jmp       0, -> 68
-  0067   loadnull  R4
-  0068   newlist   R5, 2
-  0069   appendlist R5, R3
-  0070   appendlist R5, R4
-  0071   mov       R3, R5
-  0072   steps     0, 1
-  0073   loadint   R4, 0
-  0074   getindex  R5, R3, R4
-  0075   nop       
-  0076   callm     R5, K8 ("upper"), n=0
-  0077   loadint   R4, 0
-  0078   setindex  R3, R4, R5
-  0079   nop       
-  0080   nop       
-  0081   steps     0, 1
-  0082   interp    R4, R3, x0
-  0083   mov       R6, R4
-  0084   loadk     R7, K9 (" ")
-  0085   mov       R8, R1
-  0086   interp    R5, R6, x2
-  0087   mov       R4, R5
-  0088   exhale    R4, x1
-  0089   newmap    R4, 4
-  0090   loadk     R5, K10 ("fib")
-  0091   insertmap R4, R5, R0
-  0092   loadk     R5, K11 ("fs")
-  0093   insertmap R4, R5, R2
-  0094   loadk     R5, K12 ("m")
-  0095   insertmap R4, R5, R1
-  0096   loadk     R5, K13 ("xs")
-  0097   insertmap R4, R5, R3
-  0098   ret       R4
+fn 0 <anonymous> (0 args, 11 regs, main, 14 consts, 0 callees, 2 children, 0 upvals, 0 handlers, 45 lines, 0 regions, 0 region rows):
+  0000   closure   R0, Fn0
+  0001   mov       R1, R0
+  0002   steps     0, 1
+  0003   newlist   R0, 0
+  0004   mov       R2, R0
+  0005   steps     0, 1
+  0006   loadint   R0, 0
+  0007   loadint   R3, 3
+  0008   mov       R4, R0
+  0009   mov       R5, R3
+  0010   loadint   R6, 1
+  0011   steps     1, 0
+  0012   forprep   R4, -> 19
+  0013   steps     1, 1
+  0014   steps     1, 1
+  0015   closure   R9, Fn1
+  0016   mov       R8, R2
+  0017   callm     R8, K0 ("push"), n=1
+  0018   forloop   R4, -> 13
+  0019   steps     0, 1
+  0020   loadk     R0, K1 ("cig")
+  0021   loadint   R3, 0
+  0022   newmap    R4, 2
+  0023   loadk     R5, K2 ("name")
+  0024   insertmap R4, R5, R0
+  0025   loadk     R5, K3 ("n")
+  0026   insertmap R4, R5, R3
+  0027   mov       R0, R4
+  0028   steps     0, 1
+  0029   mov       R3, R2
+  0030   iterprep  R3
+  0031   steps     1, 0
+  0032   iternext  R3, -> 48
+  0033   steps     1, 1
+  0034   steps     1, 1
+  0035   mov       R7, R6
+  0036   call      R7, n=0, n=0
+  0037   mov       R9, R0
+  0038   callb     R8, B6, n=1
+  0039   eqk       R9, R8, K4 ("map")
+  0040   test      R9, -> 43
+  0041   setfield  R0, K3 ("n"), R7
+  0042   jmp       0, -> 47
+  0043   loadk     R10, K3 ("n")
+  0044   getindex  R9, R0, R10
+  0045   add       R9, R9, R7
+  0046   setfield  R0, K3 ("n"), R9
+  0047   loop      0, -> 32
+  0048   steps     0, 1
+  0049   getfield  R3, R0, K2 ("name")
+  0050   mov       R6, R0
+  0051   callb     R5, B6, n=1
+  0052   eqk       R6, R5, K6 ("null")
+  0053   test      R6, -> 65
+  0054   eqk       R6, R5, K4 ("map")
+  0055   test      R6, -> 58
+  0056   getfield  R4, R0, K5 ("missing")
+  0057   jmp       0, -> 66
+  0058   mov       R7, R0
+  0059   callb     R6, B8, n=1
+  0060   loadk     R7, K5 ("missing")
+  0061   callm     R6, K7 ("contains"), n=1
+  0062   testn     R6, -> 65
+  0063   getfield  R4, R0, K5 ("missing")
+  0064   jmp       0, -> 66
+  0065   loadnull  R4
+  0066   newlist   R5, 2
+  0067   appendlist R5, R3
+  0068   appendlist R5, R4
+  0069   mov       R3, R5
+  0070   steps     0, 1
+  0071   loadint   R4, 0
+  0072   getindex  R5, R3, R4
+  0073   nop       
+  0074   callm     R5, K8 ("upper"), n=0
+  0075   loadint   R4, 0
+  0076   setindex  R3, R4, R5
+  0077   nop       
+  0078   nop       
+  0079   steps     0, 1
+  0080   interp    R4, R3, x0
+  0081   mov       R6, R4
+  0082   loadk     R7, K9 (" ")
+  0083   mov       R8, R0
+  0084   interp    R5, R6, x2
+  0085   mov       R4, R5
+  0086   exhale    R4, x1
+  0087   newmap    R4, 4
+  0088   loadk     R5, K10 ("fib")
+  0089   insertmap R4, R5, R1
+  0090   loadk     R5, K11 ("fs")
+  0091   insertmap R4, R5, R2
+  0092   loadk     R5, K12 ("m")
+  0093   insertmap R4, R5, R0
+  0094   loadk     R5, K13 ("xs")
+  0095   insertmap R4, R5, R3
+  0096   ret       R4
 
-  fn 1 fib (1 args, 4 regs, pull, 2 consts, 0 children, 1 upvals, 0 handlers, 12 lines, 0 regions, 0 region rows):
+  fn 1 fib (1 args, 4 regs, pull, 2 consts, 1 callees, 0 children, 0 upvals, 0 handlers, 12 lines, 0 regions, 0 region rows):
     0000   steps     0, 1
     0001   loadint   R1, 2
     0002   ltj       R0, R1, -> 4
@@ -110,23 +108,20 @@ fn 0 <anonymous> (0 args, 11 regs, main, 14 consts, 2 children, 0 upvals, 0 hand
     0005   ret       R0
     0006   steps     0, 1
     0007   subk      R2, R0, K0 (int 1)
-    0008   getup     R1, U0
-    0009   call      R1, n=1, n=0
-    0010   subk      R3, R0, K1 (int 2)
-    0011   getup     R2, U0
-    0012   call      R2, n=1, n=0
-    0013   add       R3, R1, R2
-    0014   ret       R3
+    0008   callf     R1, n=1, C0 (fn 1 fib)
+    0009   subk      R3, R0, K1 (int 2)
+    0010   callf     R2, n=1, C0 (fn 1 fib)
+    0011   add       R3, R1, R2
+    0012   ret       R3
 
-  fn 2 <anonymous> (0 args, 4 regs, lambda, 1 consts, 0 children, 2 upvals, 0 handlers, 5 lines, 0 regions, 0 region rows):
+  fn 2 <anonymous> (0 args, 4 regs, lambda, 1 consts, 1 callees, 0 children, 1 upvals, 0 handlers, 5 lines, 0 regions, 0 region rows):
     0000   getup     R0, U0
     0001   getup     R1, U0
     0002   addk      R3, R1, K0 (int 5)
-    0003   getup     R2, U1
-    0004   call      R2, n=1, n=0
-    0005   mul       R1, R0, R2
-    0006   ret       R1
+    0003   callf     R2, n=1, C0 (fn 1 fib)
+    0004   mul       R1, R0, R2
+    0005   ret       R1
 
-; fn 0 lines: 0@1:1 4@7:1 5@7:11 6@7:1 7@8:1 8@8:10 9@8:13 10@8:1 14@8:10 15@8:1 16@9:3 17@9:11 18@9:3 20@8:1 21@11:1 22@11:17 23@11:27 24@11:10 29@11:1 30@12:1 36@13:3 37@13:10 39@13:3 43@13:3 44@13:3 48@13:3 49@12:1 50@15:1 51@15:12 52@15:20 68@15:11 71@15:1 72@16:1 73@16:12 74@16:9 75@16:12 76@16:9 77@16:4 78@16:1 79@16:4 80@16:1 81@17:1 82@17:11 83@17:8 87@17:1
-; fn 1 lines: 0@2:3 1@2:10 2@2:6 3@2:3 4@3:5 6@5:3 7@5:13 8@5:9 10@5:26 11@5:22 13@5:9 14@5:3
-; fn 2 lines: 0@9:21 1@9:29 2@9:29 3@9:25 5@9:21
+; fn 0 lines: 0@1:1 2@7:1 3@7:11 4@7:1 5@8:1 6@8:10 7@8:13 8@8:1 12@8:10 13@8:1 14@9:3 15@9:11 16@9:3 18@8:1 19@11:1 20@11:17 21@11:27 22@11:10 27@11:1 28@12:1 34@13:3 35@13:10 37@13:3 41@13:3 42@13:3 46@13:3 47@12:1 48@15:1 49@15:12 50@15:20 66@15:11 69@15:1 70@16:1 71@16:12 72@16:9 73@16:12 74@16:9 75@16:4 76@16:1 77@16:4 78@16:1 79@17:1 80@17:11 81@17:8 85@17:1
+; fn 1 lines: 0@2:3 1@2:10 2@2:6 3@2:3 4@3:5 6@5:3 7@5:13 8@5:9 9@5:26 10@5:22 11@5:9 12@5:3
+; fn 2 lines: 0@9:21 1@9:29 2@9:29 3@9:25 4@9:21

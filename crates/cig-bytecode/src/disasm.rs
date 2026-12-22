@@ -6,7 +6,8 @@
 //! Turns a [`Module`] into a human-readable listing. The disassembler
 //! uses the shared decoder, so a `WIDE` prefix prints as one line with
 //! the full operands and the prefix pc hidden behind the `w` marker in
-//! the width column.
+//! the width column. A `callf` prints its entry of the function's
+//! `callees` with the function the entry names: `C0 (fn 2 fib)`.
 
 use crate::instr::{walk, DecodedInstr};
 use crate::module::{Constant, Function, Module, RegionLabel};
@@ -25,11 +26,18 @@ pub fn disassemble_module(m: &Module) -> String {
             &m.source_name
         }
     );
-    disasm_function(&mut out, &m.main, 0, &mut 0);
+    // Every function in the module's pre-order: what a `callf` names.
+    let mut fns = Vec::new();
+    let mut stack = vec![&m.main];
+    while let Some(f) = stack.pop() {
+        fns.push(f);
+        stack.extend(f.children.iter().rev());
+    }
+    disasm_function(&mut out, &m.main, 0, &mut 0, &fns);
     out
 }
 
-/// The layout of a module's bytes (layout 2, `docs/BYTECODE.md`): where
+/// The layout of a module's bytes (layout 3, `docs/BYTECODE.md`): where
 /// each region lies and, for each function in directory order (its
 /// `fn<i>`), its parent, its body's offset and length, and its line rows'
 /// bytes. The bytes are parsed first, so only a module that reads is
@@ -72,7 +80,13 @@ pub fn describe_layout(bytes: &[u8]) -> Result<String, crate::ParseError> {
     Ok(out)
 }
 
-fn disasm_function(out: &mut String, f: &Function, depth: usize, counter: &mut u32) {
+fn disasm_function(
+    out: &mut String,
+    f: &Function,
+    depth: usize,
+    counter: &mut u32,
+    fns: &[&Function],
+) {
     let idx = *counter;
     *counter += 1;
     let _ = writeln!(out);
@@ -93,11 +107,12 @@ fn disasm_function(out: &mut String, f: &Function, depth: usize, counter: &mut u
     };
     let _ = writeln!(
         out,
-        "{indent}fn {idx} {name} ({} args, {} regs, {}, {} consts, {} children, {} upvals, {} handlers, {} lines, {} regions, {} region rows):",
+        "{indent}fn {idx} {name} ({} args, {} regs, {}, {} consts, {} callees, {} children, {} upvals, {} handlers, {} lines, {} regions, {} region rows):",
         f.arity,
         f.reg_count,
         kind,
         f.constants.len(),
+        f.callees.len(),
         f.children.len(),
         f.upvalues.len(),
         f.handlers.len(),
@@ -107,7 +122,7 @@ fn disasm_function(out: &mut String, f: &Function, depth: usize, counter: &mut u
     );
     for d in walk(&f.instrs) {
         match d {
-            Ok(d) => disasm_instr(out, f, &d, depth),
+            Ok(d) => disasm_instr(out, f, &d, depth, fns),
             Err(e) => {
                 let _ = writeln!(out, "{indent}  <decode error: {e:?}>");
                 break;
@@ -115,11 +130,11 @@ fn disasm_function(out: &mut String, f: &Function, depth: usize, counter: &mut u
         }
     }
     for c in &f.children {
-        disasm_function(out, c, depth + 1, counter);
+        disasm_function(out, c, depth + 1, counter, fns);
     }
 }
 
-fn disasm_instr(out: &mut String, f: &Function, d: &DecodedInstr, depth: usize) {
+fn disasm_instr(out: &mut String, f: &Function, d: &DecodedInstr, depth: usize, fns: &[&Function]) {
     let indent = "  ".repeat(depth);
     let width_mark = if d.wide { "w" } else { " " };
     let info = d.op.info();
@@ -146,15 +161,31 @@ fn disasm_instr(out: &mut String, f: &Function, d: &DecodedInstr, depth: usize) 
     };
     push(
         &mut line,
-        format_operand(f, info.a, info.fmt, d.a as i64, d, OperandSlot::A),
+        format_operand(f, info.a, info.fmt, d.a as i64, d, OperandSlot::A, fns),
     );
     push(
         &mut line,
-        format_operand(f, info.b, info.fmt, b_value(d, info), d, OperandSlot::B),
+        format_operand(
+            f,
+            info.b,
+            info.fmt,
+            b_value(d, info),
+            d,
+            OperandSlot::B,
+            fns,
+        ),
     );
     push(
         &mut line,
-        format_operand(f, info.c, info.fmt, c_value(d, info), d, OperandSlot::C),
+        format_operand(
+            f,
+            info.c,
+            info.fmt,
+            c_value(d, info),
+            d,
+            OperandSlot::C,
+            fns,
+        ),
     );
     let _ = writeln!(out, "{line}");
 }
@@ -180,6 +211,7 @@ fn c_value(d: &DecodedInstr, info: crate::opcode::OpInfo) -> i64 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn format_operand(
     f: &Function,
     kind: OperandKind,
@@ -187,6 +219,7 @@ fn format_operand(
     v: i64,
     d: &DecodedInstr,
     _slot: OperandSlot,
+    fns: &[&Function],
 ) -> String {
     match kind {
         OperandKind::None => String::new(),
@@ -196,6 +229,17 @@ fn format_operand(
         OperandKind::Const => pretty_const(f, v),
         OperandKind::StrConst => pretty_const(f, v),
         OperandKind::Func => format!("Fn{v}"),
+        OperandKind::Callee => {
+            let entry = usize::try_from(v).ok().and_then(|k| f.callees.get(k));
+            match entry {
+                None => format!("C{v} <out of range>"),
+                Some(i) => match fns.get(*i as usize) {
+                    None => format!("C{v} (fn {i} <not in the module>)"),
+                    Some(g) if g.name.is_empty() => format!("C{v} (fn {i} <anonymous>)"),
+                    Some(g) => format!("C{v} (fn {i} {})", g.name),
+                },
+            }
+        }
         OperandKind::Upvalue => format!("U{v}"),
         OperandKind::Handler => format!("H{v}"),
         OperandKind::Region => {

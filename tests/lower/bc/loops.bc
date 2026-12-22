@@ -1,6 +1,6 @@
 ; module: loops.cig
 
-fn 0 <anonymous> (0 args, 6 regs, main, 3 consts, 0 children, 0 upvals, 0 handlers, 24 lines, 0 regions, 0 region rows):
+fn 0 <anonymous> (0 args, 6 regs, main, 3 consts, 0 callees, 0 children, 0 upvals, 0 handlers, 24 lines, 0 regions, 0 region rows):
   0000   steps     0, 1
   0001   loadint   R0, 0
   0002   steps     0, 1

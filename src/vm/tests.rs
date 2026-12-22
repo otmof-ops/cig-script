@@ -224,13 +224,18 @@ fn no_quick<T>(f: impl FnOnce() -> T) -> T {
     out
 }
 
-/// How many calls and returns this thread's machines made between two
-/// runs of the fast loop so far.
+/// How many calls (by `call` and by `callf`) and returns this thread's
+/// machines made between two runs of the fast loop so far.
 fn quick() -> (u64, u64) {
     (
-        super::QUICK_CALLS.with(std::cell::Cell::get),
+        super::QUICK_CALLS.with(std::cell::Cell::get) + quick_callfs(),
         super::QUICK_RETURNS.with(std::cell::Cell::get),
     )
+}
+
+/// How many of those calls were a `callf`'s ([`super::quick_callf`]).
+fn quick_callfs() -> u64 {
+    super::QUICK_CALLFS.with(std::cell::Cell::get)
 }
 
 fn exec_with(m: &Module, args: Vec<Value>) -> Result<Value, Diagnostic> {
@@ -1485,6 +1490,19 @@ fn a_word_gives_the_fast_loop_the_operands_the_decoded_instruction_has() {
             };
             let d = cig_bytecode::decode(&[word], 0).expect("decodes");
             let w = Word::of(&d);
+            // The loop would stop at what switches frames, and at nothing
+            // else of a function with no cell: it reads none of those
+            // four's operands, and one word stands for them.
+            let switches = matches!(op, Op::CALL | Op::CALLF | Op::RET | Op::TAILCALL);
+            let lines = super::Lines {
+                words: &[w],
+                code: &[Some(d)],
+            };
+            assert_eq!(lines.stop(0), switches, "{op:?}");
+            if switches {
+                assert_eq!(w.op, Word::LEFT.op, "{op:?}");
+                continue;
+            }
             assert_eq!(w.op, op);
             if op == Op::NOP {
                 // A `nop` reads nothing and its word holds nothing: a
@@ -1518,7 +1536,7 @@ fn a_word_gives_the_fast_loop_the_operands_the_decoded_instruction_has() {
     let words = Word::table(&code, &[]);
     assert_eq!(
         words.iter().map(|w| w.op).collect::<Vec<_>>(),
-        vec![Op::WIDE, Op::WIDE, Op::RET]
+        vec![Op::WIDE, Op::WIDE, Word::LEFT.op]
     );
 }
 
@@ -3887,7 +3905,7 @@ fn an_unverified_module_cannot_be_run() {
 // ----- what is left ---------------------------------------------------------------------
 
 /// The instructions the VM runs.
-const BUILT: [Op; 70] = [
+const BUILT: [Op; 71] = [
     Op::NOP,
     Op::MOV,
     Op::LOADK,
@@ -3924,6 +3942,7 @@ const BUILT: [Op; 70] = [
     Op::TESTSET,
     Op::LOOP,
     Op::CALL,
+    Op::CALLF,
     Op::CALLB,
     Op::RET,
     Op::TAILCALL,
@@ -4026,11 +4045,121 @@ fn safe_builtins() -> &'static [u8] {
     })
 }
 
+/// Give every function of a random module its table of callees, and most
+/// of its `callf`s an entry, a count and a window the verifier takes. An
+/// entry is mostly a function after this one in the module that can be
+/// called by index (a pull with no upvalues), else any function but one
+/// before it that can, and once in 64 the index past the last, which
+/// refuses its function whatever names it. A `callf` is mostly given an
+/// entry it can call where the table has one, with the callee's count and
+/// its window at the frame's top (so the call leaves no register undefined
+/// but its own arguments); the rest stay as they were made, and are
+/// refused by each rule in turn. None calls its own function or one before
+/// it: a random module has no recursion, where no `steps` need stand on
+/// the way round and a handler that caught the depth's limit could go
+/// round again. Half the modules are given a last function that can always
+/// be called so, and half the functions that can call one a `callf` that
+/// verifies.
+fn wire_callfs(rng: &mut Rng, main: &mut BcFunction) {
+    fn heads(f: &BcFunction, out: &mut Vec<(bool, u16)>) {
+        out.push((f.kind == FuncKind::Pull && f.upvalues.is_empty(), f.arity));
+        for c in &f.children {
+            heads(c, out);
+        }
+    }
+    fn wire(rng: &mut Rng, f: &mut BcFunction, at: &mut usize, heads: &[(bool, u16)]) {
+        let me = *at;
+        *at += 1;
+        let later: Vec<u32> = (me + 1..heads.len())
+            .filter(|i| heads[*i].0)
+            .map(|i| i as u32)
+            .collect();
+        // The top level is always among these: no `callf` can name it.
+        let other: Vec<u32> = (0..heads.len())
+            .filter(|i| *i > me || !heads[*i].0)
+            .map(|i| i as u32)
+            .collect();
+        for _ in 0..rng.below(4) {
+            f.callees.push(match rng.below(64) {
+                0 => heads.len() as u32,
+                n if n % 8 != 0 && !later.is_empty() => {
+                    later[rng.below(later.len() as u64) as usize]
+                }
+                _ => other[rng.below(other.len() as u64) as usize],
+            });
+        }
+        // A `wide` is followed by a `mov` here: every other word is an
+        // instruction's first.
+        let good: Vec<(u8, u16)> = f
+            .callees
+            .iter()
+            .enumerate()
+            .filter_map(|(k, c)| {
+                let (can, arity) = *heads.get(*c as usize)?;
+                can.then_some((k as u8, arity))
+            })
+            .collect();
+        for i in f.instrs.iter_mut() {
+            if i.op() != Some(Op::CALLF) || good.is_empty() || rng.below(8) == 0 {
+                continue;
+            }
+            let (k, arity) = good[rng.below(good.len() as u64) as usize];
+            let top = f.reg_count.checked_sub(1 + u32::from(arity));
+            let a = match top {
+                Some(top) if rng.below(4) != 0 => top as u8,
+                _ => i.a(),
+            };
+            *i = abc(Op::CALLF, a, arity as u8, k);
+        }
+        // A module verifies only when every instruction of every function
+        // does, which few with a `callf` made by chance do. So in half the
+        // functions that can call one by index, an instruction that only
+        // writes its register becomes such a call, its window at the
+        // frame's top.
+        if !good.is_empty() && rng.below(2) == 0 {
+            let plain: Vec<usize> = cig_bytecode::instr::walk(&f.instrs)
+                .map_while(Result::ok)
+                .filter(|d| {
+                    use Op::*;
+                    let writes = [
+                        NOP, MOV, LOADK, LOADNULL, LOADBOOL, LOADINT, NOT, NEG, EQ, LT, LE, ADD,
+                        SUB, MUL,
+                    ];
+                    !d.wide && writes.contains(&d.op)
+                })
+                .map(|d| d.pc as usize)
+                .collect();
+            let (k, arity) = good[rng.below(good.len() as u64) as usize];
+            let top = f.reg_count.checked_sub(1 + u32::from(arity));
+            if let (Some(top), false) = (top, plain.is_empty()) {
+                let pc = plain[rng.below(plain.len() as u64) as usize];
+                f.instrs[pc] = abc(Op::CALLF, top as u8, arity as u8, k);
+            }
+        }
+        for c in &mut f.children {
+            wire(rng, c, at, heads);
+        }
+    }
+    // Few random modules with a child verify, so half the modules get one
+    // that always does, last in the module: a pull of up to two arguments
+    // that returns its first, or 7.
+    if rng.below(2) == 0 {
+        let arity = rng.below(3) as u16;
+        let regs = u32::from(arity) + 1;
+        let code = vec![Instr::asbx(Op::LOADINT, arity as u8, 7), ret(0)];
+        main.children.push(child_fn("leaf", arity, regs, code));
+    }
+    let mut all = Vec::new();
+    heads(main, &mut all);
+    wire(rng, main, &mut 0, &all);
+}
+
 /// A random function: registers, constants, children (`depth` levels)
 /// that capture from it, a handler table, and code whose jumps go forward,
 /// except a `loop` back to a `steps` that charges, so every cycle spends
 /// budget. `parent` is the enclosing function's register and upvalue
-/// counts.
+/// counts. The top level's (`depth` 0) comes with every function's table
+/// of callees ([`wire_callfs`]).
 fn random_fn(rng: &mut Rng, depth: u32, arity: u16, parent: Option<(u32, usize)>) -> BcFunction {
     let ops: Vec<Op> = (0..=255u8).filter_map(Op::from_byte).collect();
     let regs = 1 + rng.below(8) as u32;
@@ -4181,6 +4310,9 @@ fn random_fn(rng: &mut Rng, depth: u32, arity: u16, parent: Option<(u32, usize)>
                 let b = safe[rng.below(safe.len() as u64) as usize];
                 code.push(abc(op, reg(rng), b, rng.below(3) as u8));
             }
+            // `K` in a table of up to three entries, filled in when the
+            // whole module is made.
+            Op::CALLF => code.push(abc(op, reg(rng), rng.below(3) as u8, rng.below(3) as u8)),
             Op::GETFIELD | Op::CALLM => {
                 let k = rng.below(2) as u8;
                 let (b, c) = if op == Op::GETFIELD {
@@ -4270,6 +4402,9 @@ fn random_fn(rng: &mut Rng, depth: u32, arity: u16, parent: Option<(u32, usize)>
         })
         .collect();
     f.instrs = code;
+    if depth == 0 {
+        wire_callfs(rng, &mut f);
+    }
     f
 }
 
@@ -10156,7 +10291,10 @@ fn a_recording_writes_what_each_kind_of_site_saw() {
         }]
     );
     let top = p.funcs.get(0).expect("the top level ran");
-    let calls = seen_at(top, &[Op::CALL]);
+    // Both pulls need no closure: the top level calls them by index, and
+    // a `callf`'s site holds its callee as a `call`'s does.
+    assert!(seen_at(top, &[Op::CALL]).is_empty());
+    let calls = seen_at(top, &[Op::CALLF]);
     let callees: Vec<u32> = calls
         .iter()
         .map(|seen| match seen {
@@ -10626,8 +10764,8 @@ fn a_run_prints_what_each_site_saw_with_shapes_by_their_keys() {
         "{sites:#?}"
     );
     assert_eq!(ending("getindex operands {list} {int}"), 1, "{sites:#?}");
-    assert_eq!(ending(&format!("call call fn{get}")), 1, "{sites:#?}");
-    assert_eq!(ending(&format!("call call fn{add}")), 2, "{sites:#?}");
+    assert_eq!(ending(&format!("callf call fn{get}")), 1, "{sites:#?}");
+    assert_eq!(ending(&format!("callf call fn{add}")), 2, "{sites:#?}");
     let push = crate::stdlib::method_slot(&Value::List(Default::default()), "push")
         .expect("a list has push");
     assert_eq!(push >> 16, 2);
@@ -10712,4 +10850,578 @@ fn closures_that_hold_one_another_through_their_cells_are_dropped_on_a_small_sta
         .expect("a thread")
         .join()
         .expect("the thread ends well");
+}
+
+// ----- calls by index: `callf` (cig-script#339, research R1 step A) ------------------
+
+/// `f` with a line row at every pc, as [`main_fn`] gives the top level:
+/// line `pc + 1`, so an error's position names its pc ([`at_pc`]).
+fn with_rows(mut f: BcFunction) -> BcFunction {
+    f.span_base = SpanBase {
+        byte_offset: 0,
+        line: 1,
+        col: 1,
+    };
+    f.lines = cig_bytecode::first_word_pcs(&f.instrs)
+        .map(|pcs| {
+            pcs.iter()
+                .map(|pc| LineEntry {
+                    pc,
+                    span_off: pc * 10,
+                    span_len: 3,
+                    line_off: pc,
+                    col: pc + 2,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    f
+}
+
+/// `down(n)`: 0 for 0, else `down(n - 1) + 1`, and it calls itself by
+/// index: `index` is its own place in the module. It has no upvalue, and
+/// no register of it ever holds a function.
+fn down_fn(index: u32) -> BcFunction {
+    let code = vec![
+        Instr::asbx(Op::TESTN, 0, 4), // pc 0: n is 0 -> pc 5
+        abc(Op::SUBK, 2, 0, 0),       // pc 1: n - 1, the argument
+        abc(Op::CALLF, 1, 1, 0),      // pc 2: R1 = down(R2)
+        abc(Op::ADDK, 1, 1, 0),       // pc 3
+        ret(1),                       // pc 4
+        ret(0),                       // pc 5
+    ];
+    let mut f = child_fn("down", 1, 3, code);
+    f.constants = vec![Constant::Int(1)];
+    f.callees = vec![index];
+    with_rows(f)
+}
+
+/// `down(n)` from a top level whose result register holds an int, not a
+/// function, when the call is made.
+fn down_module(n: i16) -> Module {
+    let mut f = main_fn(
+        3,
+        vec![
+            Instr::asbx(Op::LOADINT, 0, -1),
+            Instr::asbx(Op::LOADINT, 1, n),
+            abc(Op::CALLF, 0, 1, 0), // pc 2
+            ret(0),
+        ],
+    );
+    f.callees = vec![1];
+    f.children = vec![down_fn(1)];
+    module(f)
+}
+
+/// What [`quick`] and [`quick_callfs`] count, since `before`: calls by
+/// either instruction, calls by `callf`, returns.
+fn quick_since(before: ((u64, u64), u64)) -> (u64, u64, u64) {
+    let (now, by_index) = (quick(), quick_callfs());
+    (
+        now.0 - before.0 .0,
+        by_index - before.1,
+        now.1 - before.0 .1,
+    )
+}
+
+#[test]
+fn a_call_by_index_is_made_beside_the_fast_loop_and_reads_no_function() {
+    // Thirty levels down and back, in every style of body, on the general
+    // path and with recordings: all agree (`exec`).
+    assert_eq!(ok(&down_module(30)), "30");
+    // On the machine with no body, every call is a `callf` made between
+    // two runs of the fast loop, and every return but the top level's.
+    let before = (quick(), quick_callfs());
+    assert_eq!(
+        run(&mut interp(), &program(&down_module(30)))
+            .expect("ran")
+            .repr(),
+        "30"
+    );
+    assert_eq!(ran_on(), Some(Ran::Plain));
+    assert_eq!(quick_since(before), (31, 31, 31));
+    // Left to the general path the run is the same, and none is counted:
+    // the two paths are two.
+    let before = (quick(), quick_callfs());
+    let general = no_quick(|| run(&mut interp(), &program(&down_module(30))));
+    assert_eq!(general.expect("ran").repr(), "30");
+    assert_eq!(quick_since(before), (0, 0, 0));
+    // The loaded instruction names the callee, not its place in the table:
+    // a table whose first two entries are the top level, which no `callf`
+    // names, and whose entry 2 is `down`, function 1.
+    let mut m = down_module(7);
+    m.main.callees = vec![0, 0, 1];
+    m.main.instrs[2] = abc(Op::CALLF, 0, 1, 2);
+    let p = program(&m);
+    let d = p.funcs.get(0).and_then(|f| f.code[2]).expect("the callf");
+    assert_eq!((d.op, d.c), (Op::CALLF, 1), "the function's index");
+    assert_eq!(ok(&m), "7");
+}
+
+#[test]
+fn a_recursion_by_index_stops_at_the_depth_with_calls_own_error() {
+    let m = down_module(5000);
+    let before = (quick(), quick_callfs());
+    let mut i = interp();
+    let e = run(&mut i, &program(&m)).err().expect("E506");
+    assert_eq!(i.call_depth_for_tests(), 0, "the depth is given back");
+    let (calls, by_index, _) = quick_since(before);
+    assert!(calls >= 3999 && calls == by_index, "{calls} {by_index}");
+    // The call the limit refuses is the general path's, at the `callf`.
+    let mut i = interp();
+    let general = no_quick(|| run(&mut i, &program(&m))).err().expect("E506");
+    assert_eq!(i.call_depth_for_tests(), 0);
+    assert_eq!(
+        (e.code, &e.message, e.line, e.col),
+        (general.code, &general.message, general.line, general.col)
+    );
+    assert_eq!((e.code, at_pc(&e)), ("E506", Some(2)));
+    // And it is the error a `call` raises there.
+    let by_call = err(&recursion_module(false, 5000));
+    assert_eq!((e.code, &e.message), (by_call.code, &by_call.message));
+    // In every style of body too.
+    let styled = err(&m);
+    assert_eq!((styled.code, at_pc(&styled)), ("E506", Some(2)));
+}
+
+#[test]
+fn a_call_by_index_is_carried_under_a_body_and_made_beside_the_loop_without_one() {
+    // The twin of the same test for `call`. The top level alone has a
+    // body: its one `callf` is carried under it, and the thirty below are
+    // made beside the fast loop.
+    let m = down_module(30);
+    super::stack_starts_here(2 << 20);
+    let p = program(&m);
+    p.attach_test_bodies_to(&[0]);
+    let (q, e, c) = ((quick(), quick_callfs()), entered(), carried());
+    assert_eq!(run(&mut interp(), &p).expect("ran").repr(), "30");
+    assert_eq!((entered() - e, carried() - c), (1, 1));
+    assert_eq!(quick_since(q), (31, 31, 31));
+    // `down` alone has a body: the top level's call is made beside the
+    // loop, and each of the thirty below is carried under a body, which
+    // takes its frame to the end, `ret` included.
+    let p = program(&m);
+    p.attach_test_bodies_to(&[1]);
+    let (q, e, c) = ((quick(), quick_callfs()), entered(), carried());
+    assert_eq!(run(&mut interp(), &p).expect("ran").repr(), "30");
+    assert_eq!((entered() - e, carried() - c), (31, 30));
+    assert_eq!(quick_since(q), (31, 31, 0));
+    // With every call left to the VM's own loop (no room on the stack to
+    // carry one), none is carried and the run is the same.
+    let p = program(&m);
+    p.attach_test_bodies_for_every_pc();
+    let c = carried();
+    let style = ("", Turn::Whole, true, None);
+    let left = in_style(style, || run(&mut interp(), &p));
+    assert_eq!(left.expect("ran").repr(), "30");
+    assert_eq!(carried() - c, 0);
+}
+
+#[test]
+fn a_function_called_by_index_is_loaded_at_its_first_entry() {
+    // A lazy start loads the top level alone. The first `callf` of `down`
+    // is the general path's, which reads, verifies and loads it; the ten
+    // after it are made beside the loop.
+    let p = opened(&down_module(10));
+    assert!(p.funcs.get(1).is_none(), "loaded before it was entered");
+    let before = (quick(), quick_callfs());
+    assert_eq!(run(&mut interp(), &p).expect("ran").repr(), "10");
+    assert!(p.funcs.get(1).is_some(), "entered, and loaded");
+    assert_eq!(quick_since(before), (10, 10, 11));
+
+    // A callee that does not verify: E1050 at the `callf`, each time, and
+    // it stays unloaded.
+    let mut f = main_fn(
+        3,
+        vec![
+            Instr::asbx(Op::LOADINT, 1, 5),
+            abc(Op::CALLF, 0, 1, 0), // pc 1
+            ret(0),
+        ],
+    );
+    f.callees = vec![1];
+    f.children = vec![bad_fn()];
+    let p = opened(&module(f));
+    for _ in 0..2 {
+        let e = run(&mut interp(), &p).err().expect("refused");
+        assert_eq!((e.code, e.message.as_str()), ("E1050", BAD));
+        assert_eq!(at_pc(&e), Some(1), "at the call");
+        assert!(p.funcs.get(1).is_none());
+    }
+
+    // A function whose own `callf` breaks a rule is refused when it is
+    // first entered, with the rule's name, at the call that entered it:
+    // `two` gives `one` two arguments.
+    let mut two = child_fn(
+        "two",
+        0,
+        3,
+        vec![
+            Instr::asbx(Op::LOADINT, 1, 1),
+            Instr::asbx(Op::LOADINT, 2, 2),
+            abc(Op::CALLF, 0, 2, 0), // fn1+2
+            ret(0),
+        ],
+    );
+    two.callees = vec![2];
+    let mut f = main_fn(2, vec![abc(Op::CALLF, 0, 0, 0), ret(0)]);
+    f.callees = vec![1];
+    f.children = vec![two, child_fn("one", 1, 1, vec![ret(0)])];
+    let m = module(f);
+    let rule = "the program's bytecode does not verify: callee-arity-mismatch at fn1+2";
+    assert_eq!(
+        verify_module(&m)
+            .map(|_| ())
+            .map_err(|e| refusal(&e).message),
+        Err(rule.to_string())
+    );
+    let p = opened(&m);
+    let e = run(&mut interp(), &p).err().expect("refused");
+    assert_eq!(
+        (e.code, e.message.as_str(), at_pc(&e)),
+        ("E1050", rule, Some(0))
+    );
+    assert!(p.funcs.get(1).is_none() && p.funcs.get(2).is_none());
+}
+
+#[test]
+fn a_call_by_index_whose_callee_needs_more_stack_is_the_general_paths() {
+    // `big` has three thousand registers, more than a run's machine holds
+    // from a frame's base: the first call has to grow the stack, which
+    // the general path does; the second, a register lower, finds the
+    // registers there.
+    let mut f = main_fn(
+        4,
+        vec![
+            Instr::asbx(Op::LOADINT, 3, 20),
+            abc(Op::CALLF, 2, 1, 0),
+            abc(Op::MOV, 0, 2, 0),
+            Instr::asbx(Op::LOADINT, 2, 22),
+            abc(Op::CALLF, 1, 1, 0),
+            abc(Op::ADD, 0, 0, 1),
+            ret(0),
+        ],
+    );
+    f.callees = vec![1];
+    f.children = vec![child_fn("big", 1, 3000, vec![ret(0)])];
+    let m = module(f);
+    let before = (quick(), quick_callfs());
+    assert_eq!(run(&mut interp(), &program(&m)).expect("ran").repr(), "42");
+    assert_eq!(quick_since(before), (1, 1, 2));
+    assert_eq!(ok(&m), "42");
+}
+
+#[test]
+fn a_call_by_index_from_a_frame_with_cells_reads_its_argument_out_of_the_cell() {
+    // R2 carries a cell: the 1 it was made with lies in the stack under
+    // it, and the 41 written after is in the cell. The callee's frame
+    // starts on that register and reads 41; the caller has cells, so the
+    // call is the general path's.
+    let mut f = main_fn(
+        3,
+        vec![
+            Instr::asbx(Op::LOADINT, 2, 1),
+            abc(Op::CELLNEW, 2, 0, 0),
+            Instr::asbx(Op::LOADINT, 2, 41),
+            abc(Op::CALLF, 1, 1, 0), // pc 3
+            ret(1),
+        ],
+    );
+    f.callees = vec![1];
+    let mut inc = child_fn("inc", 1, 2, vec![abc(Op::ADDK, 0, 0, 0), ret(0)]);
+    inc.constants = vec![Constant::Int(1)];
+    f.children = vec![inc];
+    let m = module(f);
+    let p = program(&m);
+    assert_eq!(p.funcs.get(0).map(|f| f.plain), Some(false));
+    let before = (quick(), quick_callfs());
+    assert_eq!(run(&mut interp(), &p).expect("ran").repr(), "42");
+    assert_eq!(quick_since(before).1, 0, "no call beside the loop");
+    assert_eq!(ok(&m), "42");
+    // The callee has the cell instead: a function that makes one is
+    // called by index like any other, and gives it up when it returns.
+    let mut f = main_fn(
+        3,
+        vec![
+            Instr::asbx(Op::LOADINT, 1, 5),
+            abc(Op::CALLF, 0, 1, 0),
+            Instr::asbx(Op::LOADINT, 2, 6),
+            abc(Op::CALLF, 1, 1, 0),
+            abc(Op::ADD, 0, 0, 1),
+            ret(0),
+        ],
+    );
+    f.callees = vec![1];
+    let mut celled = child_fn(
+        "celled",
+        1,
+        2,
+        vec![
+            abc(Op::CELLNEW, 0, 0, 0),
+            abc(Op::ADDK, 1, 0, 0),
+            abc(Op::MOV, 0, 1, 0),
+            ret(0),
+        ],
+    );
+    celled.constants = vec![Constant::Int(10)];
+    f.children = vec![celled];
+    assert_eq!(ok(&module(f)), "31");
+}
+
+#[test]
+fn an_error_from_a_callee_called_by_index_is_offered_to_the_callers_tries_at_the_call() {
+    // `try { R1 = half(R2) } ashtray e { R0 = e.line }`: `half` divides
+    // by its argument. The error is raised in the callee and caught by
+    // the caller's try, whose range holds the `callf`.
+    let mut f = main_fn(
+        4,
+        vec![
+            Instr::abx(Op::TRY_ENTER, 0, 0), // pc 0
+            Instr::asbx(Op::LOADINT, 2, 0),  // pc 1
+            abc(Op::CALLF, 1, 1, 0),         // pc 2
+            abc(Op::TRY_LEAVE, 0, 0, 0),     // pc 3
+            ret(1),                          // pc 4
+            abc(Op::GETFIELD, 0, 3, 0),      // pc 5: the catch
+            abc(Op::TRY_LEAVE, 0, 0, 0),     // pc 6
+            ret(0),                          // pc 7
+        ],
+    );
+    f.constants = vec![Constant::Str("line".into())];
+    f.handlers = vec![HandlerEntry {
+        pc_start: 1,
+        pc_end: 4,
+        handler_pc: 5,
+        catch_reg: 3,
+        finally_pc: RESERVED_U32,
+    }];
+    f.callees = vec![1];
+    let mut half = child_fn(
+        "half",
+        1,
+        2,
+        vec![
+            Instr::asbx(Op::LOADINT, 1, 10),
+            abc(Op::DIV, 1, 1, 0), // fn1+1: 10 / n
+            ret(1),
+        ],
+    );
+    half = with_rows(half);
+    f.children = vec![half];
+    let m = module(f);
+    let caught = ok(&m);
+    // The same module with the try's range ending before the call: the
+    // error leaves the run, at the callee's instruction.
+    let mut open = m.clone();
+    open.main.handlers[0].pc_end = 2;
+    let e = err(&open);
+    assert_eq!(at_pc(&e), Some(1), "raised at the callee's `div`");
+    assert_eq!(Some(caught), e.line.map(|l| l.to_string()));
+}
+
+#[test]
+fn scripts_that_call_by_index_run_the_same_in_every_style_of_body() {
+    // As the lowering writes them: a pull that calls itself, a ring, a
+    // call from a lambda and a loop's closure, a callee that makes a cell,
+    // an error caught in the caller with a finally between, and the
+    // depth's limit. Each run bare, in every style of body, on the
+    // general path and with recordings (`exec`), which have to agree.
+    let scripts = [
+        "pull fib(n) {\n  if n < 2 {\n    snuff n\n  }\n  snuff fib(n - 1) + fib(n - 2)\n}\nstick r = fib(10)\n",
+        "pull even(n) {\n  if n == 0 {\n    snuff true\n  }\n  snuff odd(n - 1)\n}\npull odd(n) {\n  if n == 0 {\n    snuff false\n  }\n  snuff even(n - 1)\n}\nstick r = [even(10), odd(7)]\n",
+        "pull f(a) {\n  snuff a * 2\n}\nroll fs = []\nfor i in 0..3 {\n  fs.push(pack() => f(i) + i)\n}\nroll out = [1, 2].map(pack(x) => f(x))\nfor g in fs {\n  out.push(g())\n}\n",
+        "pull counter(n) {\n  roll c = n\n  stick inc = pack() {\n    c += 1\n    snuff c\n  }\n  snuff inc() + inc()\n}\nroll held = 5\nstick bump = pack() {\n  held += 1\n  snuff held\n}\nstick r = [counter(held), bump(), counter(bump())]\n",
+        "pull bad(n) {\n  cough {message: \"no ${n}\", n: n}\n}\npull mid(n) {\n  try {\n    snuff bad(n)\n  } finally {\n    n += 1\n  }\n}\npull top(n) {\n  try {\n    snuff mid(n) + 1\n  } ashtray e {\n    snuff [e.message, e.n, e.line]\n  }\n}\nstick r = top(3)\n",
+        "pull down(n) {\n  snuff down(n + 1)\n}\nstick r = down(0)\n",
+        "pull half(a, b) {\n  snuff a / b\n}\nstick r = half(1, 0)\n",
+    ];
+    for src in scripts {
+        let m = match crate::lower::bc::compile(src, "t.cig", &[]) {
+            Ok(m) => m,
+            Err(e) => panic!("{src}: {e:?}"),
+        };
+        let mut ops = std::collections::HashSet::new();
+        ops_in(&m.main, &mut ops);
+        assert!(ops.contains(&Op::CALLF), "{src}: no call by index");
+        // The top level's names, or the error with its place.
+        let _ = exec(&m);
+    }
+}
+
+#[test]
+fn a_recording_holds_the_callee_of_a_call_by_index_as_it_holds_a_calls() {
+    // `f` is called by index, and through a value that holds it: the two
+    // sites hold the same callee, the function's index in the module, so
+    // a profile names it the same way whichever instruction called it.
+    let src = "pull f(a) {\n  snuff a + 1\n}\nstick g = f\nroll t = f(1)\nroll u = g(2)\n";
+    let p = script_program(src);
+    let mut i = interp();
+    recorded(TestPlan::WHOLE, || run(&mut i, &p)).expect("ran");
+    let f = func_named(&p, "f") as u32;
+    let top = p.funcs.get(0).expect("the top level ran");
+    let want = vec![Seen::Call {
+        callee: f,
+        more: false,
+    }];
+    assert_eq!(seen_at(top, &[Op::CALLF]), want, "by index");
+    assert_eq!(seen_at(top, &[Op::CALL]), want, "through the value");
+    // A site that saw two callees is marked; a `callf`'s never is: its
+    // callee is one function.
+    let src = "pull f(a) {\n  snuff a + 1\n}\npull h(a) {\n  snuff a\n}\nroll t = 0\nfor i in 0..6 {\n  t = f(t) + h(i)\n}\n";
+    let p = script_program(src);
+    let mut i = interp();
+    recorded(TestPlan::WHOLE, || run(&mut i, &p)).expect("ran");
+    let (f, h) = (func_named(&p, "f") as u32, func_named(&p, "h") as u32);
+    let top = p.funcs.get(0).expect("the top level ran");
+    let sites = seen_at(top, &[Op::CALLF]);
+    assert_eq!(sites.len(), 2);
+    for (site, callee) in sites.into_iter().zip([f, h]) {
+        assert_eq!(
+            site,
+            Seen::Call {
+                callee,
+                more: false
+            }
+        );
+    }
+}
+
+#[test]
+fn a_callee_called_by_index_starts_with_its_registers_past_the_arguments_null() {
+    // The callee's frame starts at the caller's R1: its R1 is the caller's
+    // R2, which held 99; the callee reads it as null, beside the loop and
+    // on the general path. Its R0 is its argument, where it lay.
+    let mut f = main_fn(
+        4,
+        vec![
+            Instr::asbx(Op::LOADINT, 1, 7),
+            Instr::asbx(Op::LOADINT, 2, 99),
+            Instr::asbx(Op::LOADINT, 3, 98),
+            abc(Op::CALLF, 0, 1, 0),
+            ret(0),
+        ],
+    );
+    f.callees = vec![1];
+    let pair = child_fn(
+        "pair",
+        1,
+        4,
+        vec![
+            abc(Op::NEWLIST, 3, 3, 0),
+            abc(Op::APPENDLIST, 3, 0, 0),
+            abc(Op::APPENDLIST, 3, 1, 0),
+            abc(Op::APPENDLIST, 3, 2, 0),
+            ret(3),
+        ],
+    );
+    f.children = vec![pair];
+    let m = module(f);
+    let before = (quick(), quick_callfs());
+    let beside = run(&mut interp(), &program(&m)).expect("ran").repr();
+    assert_eq!(quick_since(before).1, 1, "made beside the loop");
+    let before = (quick(), quick_callfs());
+    let general = no_quick(|| run(&mut interp(), &program(&m)));
+    assert_eq!(quick_since(before).1, 0, "made by the general path");
+    assert_eq!(beside, "[7, null, null]");
+    assert_eq!(general.expect("ran").repr(), beside);
+    assert_eq!(ok(&m), beside);
+}
+
+#[test]
+fn a_two_word_callf_names_an_entry_past_a_byte_and_goes_on_after_both_words() {
+    // Entry 300 of the table is `inc`; every entry before it is the top
+    // level, which no `callf` names.
+    let mut f = main_fn(
+        3,
+        vec![
+            Instr::asbx(Op::LOADINT, 1, 41),
+            wide_prefix(0, 1 << 8),
+            abc(Op::CALLF, 0, 1, (300u32 & 0xFF) as u8), // pcs 1 and 2
+            ret(0),                                      // pc 3
+        ],
+    );
+    f.callees = vec![0; 300];
+    f.callees.push(1);
+    let mut inc = child_fn("inc", 1, 1, vec![abc(Op::ADDK, 0, 0, 0), ret(0)]);
+    inc.constants = vec![Constant::Int(1)];
+    f.children = vec![inc];
+    let m = module(f);
+    let p = program(&m);
+    let d = p.funcs.get(0).and_then(|f| f.code[1]).expect("the callf");
+    assert_eq!((d.op, d.c, d.width), (Op::CALLF, 1, 2));
+    let before = (quick(), quick_callfs());
+    assert_eq!(run(&mut interp(), &p).expect("ran").repr(), "42");
+    assert_eq!(quick_since(before), (1, 1, 1));
+    assert_eq!(ok(&m), "42");
+}
+
+#[test]
+fn a_calls_result_row_is_its_c_and_a_callfs_is_one_register() {
+    // The row past `R(A)` a call's result sets null. A loaded `callf`
+    // holds the callee's index where a `call` holds the row's length: read
+    // as one, a call of the module's 901st function would set 900
+    // registers, past the stack's end in a small frame.
+    let d = |op, c| DecodedInstr {
+        c,
+        ..cig_bytecode::instr::decode(&[abc(op, 0, 1, 0)], 0).expect("one word")
+    };
+    assert_eq!(super::extra_results(&d(Op::CALL, 0)), 0);
+    assert_eq!(super::extra_results(&d(Op::CALL, 3)), 3);
+    assert_eq!(super::extra_results(&d(Op::CALLF, 0)), 0);
+    assert_eq!(super::extra_results(&d(Op::CALLF, 900)), 0);
+}
+
+#[test]
+fn a_random_module_that_calls_by_index_runs_the_same_on_each_machine_and_in_every_style() {
+    // The modules of `a_verified_module_never_panics` that hold a `callf`
+    // and load: on the machine with no body, with every call and return
+    // left to the general path, and on the machine with bodies in each of
+    // the tests' styles (calls carried, calls left to the VM's loop, one
+    // instruction at a time, as a failed guess, through `quick`, and the
+    // four with recordings). What a script could see of each run is one
+    // thing: its value or its error and where, its steps, what it printed.
+    let mut rng = Rng(0xC0FF_EE00_5EED_F00D);
+    let (mut held, mut tried) = (0, 0);
+    let start = (quick_callfs(), carried());
+    let mut general_made = 0;
+    while held < 120 && tried < 1_000_000 {
+        tried += 1;
+        let m = module(random_fn(&mut rng, 0, 0, None));
+        let mut ops = std::collections::HashSet::new();
+        ops_in(&m.main, &mut ops);
+        if !ops.contains(&Op::CALLF) {
+            continue;
+        }
+        // One that names what the prelude has not does not load.
+        let open = || verify_module(&m).ok().and_then(|v| load(v).ok());
+        let (Some(p), Some(again)) = (open(), open()) else {
+            continue;
+        };
+        let budget = 1 + rng.below(60);
+        let dry = || interp_in(Mode::DryRun);
+        let got = left_by(&mut dry(), &p, budget);
+        assert_eq!(ran_on(), Some(Ran::Plain), "{m:?}");
+        let before = quick_callfs();
+        let general = no_quick(|| left_by(&mut dry(), &again, budget));
+        assert_eq!(quick_callfs(), before, "the general path made them");
+        assert_eq!(got, general, "the general path: {m:?}");
+        general_made += 1;
+        for (style, d) in STYLES
+            .iter()
+            .zip(driven(&m, |p| left_by(&mut dry(), p, budget)))
+        {
+            assert_eq!(got, d, "{}: {m:?}", style.0);
+        }
+        held += 1;
+    }
+    assert!(
+        held >= 120,
+        "only {held} of {tried} hold a `callf` and load"
+    );
+    assert_eq!(general_made, held);
+    // And the calls were made: beside the loop, and carried under a body.
+    let (beside, under) = (quick_callfs() - start.0, carried() - start.1);
+    assert!(
+        beside >= 50 && under >= 100,
+        "{beside} beside the loop, {under} carried"
+    );
 }

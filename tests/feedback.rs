@@ -257,8 +257,10 @@ fn the_feedback_command_prints_what_the_sites_of_a_script_saw() {
     );
     let top = sites_under(&record, "fn0 - started");
     let count = |want: &str| top.iter().filter(|s| **s == want).count();
-    assert_eq!(count(&format!("call call fn{get}")), 1, "{top:#?}");
-    assert_eq!(count(&format!("call call fn{add}")), 2, "{top:#?}");
+    // Both pulls need no closure: each is called by its index, and the
+    // site holds its callee as a `call`'s does.
+    assert_eq!(count(&format!("callf call fn{get}")), 1, "{top:#?}");
+    assert_eq!(count(&format!("callf call fn{add}")), 2, "{top:#?}");
     assert_eq!(count("getindex operands {list} {int}"), 1, "{top:#?}");
     let methods: Vec<&&str> = top.iter().filter(|s| s.starts_with("callm ")).collect();
     assert_eq!(methods.len(), 1, "{top:#?}");

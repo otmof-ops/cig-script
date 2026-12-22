@@ -43,9 +43,12 @@ fn sample() -> Module {
         Instr::abc(Op::BURN_LEAVE, 0, 0, 0),
         Instr::abx(Op::CLOSURE, 2, 0),
         Instr::abx(Op::CLOSURE, 3, 1),
+        // `b()` by index: fn3, through the table of callees.
+        Instr::abc(Op::CALLF, 3, 0, 0),
         Instr::abc(Op::LOADNULL, 0, 0, 0),
         Instr::abc(Op::RET, 0, 0, 0),
     ];
+    f.callees = vec![3];
     f.span_base = SpanBase {
         byte_offset: 10,
         line: 3,
@@ -133,7 +136,7 @@ fn rehash(b: &mut [u8]) {
 
 /// Where directory entry `i` starts.
 fn entry(i: usize) -> usize {
-    72 + 80 * i
+    72 + 84 * i
 }
 
 /// The head's fields: function count, bodies, pool, pool length, line
@@ -193,10 +196,18 @@ fn the_sample_round_trips_and_the_layout_is_as_documented() {
     assert_eq!(at, h.pool);
     // Code words read where they lie.
     let body = h.bodies;
-    let words: Vec<Instr> = (0..7)
+    let words: Vec<Instr> = (0..8)
         .map(|k| Instr::from_le_bytes(b[body + 4 * k..body + 4 * k + 4].try_into().unwrap()))
         .collect();
     assert_eq!(words, m.main.instrs);
+    // The table of callees: its count is the entry's last field, and it
+    // lies after the children table, one directory index an entry.
+    assert_eq!(u32_at(&b, entry(0) + 80), 1);
+    let callees = children_of_main(&b) + 4 * 2;
+    assert_eq!(u32_at(&b, callees), 3);
+    for i in 1..4 {
+        assert_eq!(u32_at(&b, entry(i) + 80), 0, "fn{i} calls none by index");
+    }
     // One string pool: "write" and "inner" are stored once each.
     let pool = std::str::from_utf8(&b[h.pool..h.pool + h.pool_len]).unwrap();
     assert_eq!(pool.matches("write").count(), 1);
@@ -205,16 +216,24 @@ fn the_sample_round_trips_and_the_layout_is_as_documented() {
 }
 
 #[test]
-fn a_version_1_module_is_refused() {
-    let mut b = serialize_module(&sample());
-    b[4..6].copy_from_slice(&1u16.to_le_bytes());
-    assert_eq!(
-        parse_module(&b).unwrap_err(),
-        ParseError::BadVersion {
-            found: 1,
-            supported: 2
-        }
-    );
+fn a_module_of_an_earlier_version_is_refused() {
+    // Version 1 nested each function in its parent; version 2 had no
+    // table of callees and a directory entry of 80 bytes.
+    for earlier in [1u16, 2] {
+        let mut b = serialize_module(&sample());
+        b[4..6].copy_from_slice(&earlier.to_le_bytes());
+        assert_eq!(
+            parse_module(&b).unwrap_err(),
+            ParseError::BadVersion {
+                found: earlier,
+                supported: 3
+            }
+        );
+        assert!(matches!(
+            Reader::open(b),
+            Err(ParseError::BadVersion { found, supported: 3 }) if found == earlier
+        ));
+    }
 }
 
 #[test]
@@ -259,6 +278,19 @@ fn a_directory_entrys_offsets_and_lengths_are_where_the_layout_puts_them() {
     );
     // A count past every byte of the module.
     let err = damaged(|b| set_u32(b, e1 + 28, u32::MAX)).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ParseError::BadOffset {
+                at: "body length",
+                function: 1,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    // The callee count is one of the counts the body's length is made of.
+    let err = damaged(|b| add_u32(b, e1 + 80, 1)).unwrap_err();
     assert!(
         matches!(
             err,
@@ -491,7 +523,7 @@ fn the_string_pool_is_checked_by_offset_and_by_its_bytes() {
         "{err:?}"
     );
     // A string constant's offset past the pool: fn0's constant 0.
-    let k0 = u32_at(&good, entry(0) + 20) as usize + 4 * 7;
+    let k0 = u32_at(&good, entry(0) + 20) as usize + 4 * 8;
     let err = damaged(|b| set_u32(b, k0, h.pool_len as u32)).unwrap_err();
     assert!(
         matches!(
@@ -584,11 +616,16 @@ fn the_line_region_is_checked_row_by_row() {
         matches!(err, ParseError::BadVarint { function: 0, .. }),
         "{err:?}"
     );
-    // A row changed to a pc that is not in order: the parser reads it, the
-    // verifier refuses it.
-    let m = damaged(|b| b[h.lines] = 0x04).unwrap();
-    assert_eq!(m.main.lines[0].pc, 2);
-    assert!(verify_module(&m).is_err());
+    // A row moved three pcs on, and with it the rows after it (each is a
+    // delta from the one before): the last is past the function's end.
+    // The parser reads it, the verifier refuses it.
+    let m = damaged(|b| b[h.lines] = 0x06).unwrap();
+    assert_eq!(m.main.lines[0].pc, 3);
+    assert_eq!(m.main.lines[2].pc as usize, m.main.instrs.len());
+    assert!(matches!(
+        verify_module(&m),
+        Err(VerifyError::LineTableBadRow { func: 0, row: 2 })
+    ));
 }
 
 #[test]
@@ -615,6 +652,7 @@ fn padding_and_reserved_bytes_are_zero() {
         + 20 * u32_at(&good, e1 + 36) as usize
         + 12 * u32_at(&good, e1 + 40) as usize
         + 4 * u32_at(&good, e1 + 52) as usize
+        + 4 * u32_at(&good, e1 + 80) as usize
         + 8 * u32_at(&good, e1 + 44) as usize
         - u32_at(&good, e1 + 32) as usize;
     let err = damaged(|b| b[up + 1] = 1).unwrap_err();
@@ -626,13 +664,13 @@ fn padding_and_reserved_bytes_are_zero() {
         }
     );
     // A Bool constant other than 0 or 1, and a tag that is not one.
-    let k3 = body + 4 * 7 + 8 * 3;
+    let k3 = body + 4 * 8 + 8 * 3;
     let err = damaged(|b| b[k3] = 2).unwrap_err();
     assert!(
         matches!(err, ParseError::BadTag { at: "bool", .. }),
         "{err:?}"
     );
-    let tags = body + 4 * 7 + 8 * 6 + 12 + 4 * 2 + 8;
+    let tags = body + 4 * 8 + 8 * 6 + 12 + 4 * 2 + 4 + 8;
     let err = damaged(|b| b[tags] = 9).unwrap_err();
     assert_eq!(
         err,
@@ -787,7 +825,7 @@ fn verified_lazily(b: &[u8]) -> Result<(), VerifyError> {
     let r = Reader::open(b.to_vec()).expect("opens");
     for i in 0..r.len() as u32 {
         let f = r.function(i).expect("reads");
-        verify_function(&f, r.place(i).expect("a place"))?;
+        verify_function(&f, r.place(i).expect("a place"), &|k| r.callee_head(k))?;
     }
     Ok(())
 }
@@ -835,7 +873,7 @@ fn a_reader_reads_each_function_as_the_parser_does() {
     // Each function verifies at its place, and hands back its decoded code.
     for i in 0..4 {
         let f = r.function(i).unwrap();
-        let v = verify_function(&f, r.place(i).unwrap()).unwrap();
+        let v = verify_function(&f, r.place(i).unwrap(), &|k| r.callee_head(k)).unwrap();
         assert_eq!(v.index(), i);
         assert_eq!(v.code().len(), f.instrs.len());
         assert!(v.code().iter().flatten().count() > 0);
@@ -862,7 +900,12 @@ fn a_function_refused_at_its_place_is_refused_as_the_module_verifier_refuses_it(
         // The other functions verify on their own.
         let r = Reader::open(b).unwrap();
         let bad = (0..4)
-            .filter(|&i| verify_function(&r.function(i).unwrap(), r.place(i).unwrap()).is_err())
+            .filter(|&i| {
+                verify_function(&r.function(i).unwrap(), r.place(i).unwrap(), &|k| {
+                    r.callee_head(k)
+                })
+                .is_err()
+            })
             .count();
         assert_eq!(bad, 1, "edit {k}: {want}");
     }
@@ -922,7 +965,7 @@ fn the_disassembler_describes_the_layout() {
     let text = cig_bytecode::disasm::describe_layout(&b).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 5, "{text}");
-    assert!(lines[0].starts_with("; layout 2: "), "{text}");
+    assert!(lines[0].starts_with("; layout 3: "), "{text}");
     assert!(lines[0].contains("(4 functions)"), "{text}");
     assert!(lines[1].starts_with("fn0: parent -, body "), "{text}");
     assert!(lines[3].starts_with("fn2: parent fn1, "), "{text}");

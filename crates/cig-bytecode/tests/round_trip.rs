@@ -71,6 +71,7 @@ fn example_main(seed: u64) -> Function {
             index: 0,
         }],
         constants: vec![Constant::Int(42)],
+        callees: Vec::new(),
         children: Vec::new(),
         regions: Vec::new(),
         handlers: Vec::new(),

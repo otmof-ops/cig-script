@@ -49,6 +49,6 @@ pub use opcode::{Op, OpInfo, OperandKind};
 pub use parse::{module_hash, parse_module, FunctionHead, Reader};
 pub use serialize::serialize_module;
 pub use verify::{
-    names_register, verify_function, verify_module, verify_upvalues, ParentCounts, Place, Verified,
-    VerifiedFunction,
+    names_register, verify_function, verify_module, verify_upvalues, CalleeHead, ParentCounts,
+    Place, Verified, VerifiedFunction,
 };
