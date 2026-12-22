@@ -1,0 +1,27 @@
+stick n = int(args.get(0, "1000"))
+pull f0() {
+  snuff 1
+}
+pull f1(a) {
+  snuff a
+}
+pull f2(a, b) {
+  snuff a
+}
+pull f4(a, b, c, d) {
+  snuff a
+}
+pull mk() {
+  roll k = 7
+  snuff pack(a) => k
+}
+pull drive(n) {
+  roll t = 0
+  stick g = mk()
+  for i in 0..n {
+    stick s = g(i)
+    t += 1
+  }
+  snuff t
+}
+exhale drive(n)

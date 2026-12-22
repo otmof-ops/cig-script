@@ -1,0 +1,326 @@
+program	counter	kind	place	count
+richards	instructions	(all)		54109711
+richards	L1-dcache-load-misses	(all)		7047
+richards	l2_rqsts.miss	(all)		45942
+richards	l1_miss samples	(all)		202
+richards	l1_miss samples	(copy places)	(every copy place, percent of the samples)	1.0
+richards	l1_miss samples	clone	(every place of this kind, percent of the samples)	1.0
+richards	l1_miss samples	store	(every place of this kind, percent of the samples)	0.0
+richards	l1_miss samples	move	(every place of this kind, percent of the samples)	0.0
+richards	l1_miss samples	drop	(every place of this kind, percent of the samples)	0.0
+richards	l2_miss samples	(all)		127
+richards	l2_miss samples	(copy places)	(every copy place, percent of the samples)	1.6
+richards	l2_miss samples	clone	(every place of this kind, percent of the samples)	0.8
+richards	l2_miss samples	store	(every place of this kind, percent of the samples)	0.0
+richards	l2_miss samples	move	(every place of this kind, percent of the samples)	0.0
+richards	l2_miss samples	drop	(every place of this kind, percent of the samples)	0.8
+richards	l1_miss samples	other	mi_page_malloc_zero @ ?	31
+richards	l1_miss samples	other	drop_glue::<clap_builder::builder::arg::Arg> @ ?	10
+richards	l1_miss samples	other	_start_c @ ?	8
+richards	l1_miss samples	other	memcmp @ ?	5
+richards	l1_miss samples	other	drop_glue::<clap_builder::builder::command::Command> @ ?	4
+richards	l1_miss samples	other	mi_bitmap_chunk_count @ ?	4
+richards	l1_miss samples	other	<std::sys::sync::once::futex::Once>::call @ ?	3
+richards	l1_miss samples	other	_mi_unchecked_ptr_page @ ?	3
+richards	l1_miss samples	other	load @ crates/cig-copy/src/lib.rs:53	2
+richards	l1_miss samples	other	__clock_gettime @ ?	2
+richards	l1_miss samples	other	mi_bbitmap_try_find_and_clear_generic @ ?	2
+richards	l1_miss samples	other	_mi_subproc @ ?	2
+richards	l1_miss samples	other	mi_rep_movsb @ ?	2
+richards	l1_miss samples	other	mi_stat_update @ ?	2
+richards	l1_miss samples	other	std::sys::path::unix::is_sep_byte @ ?	2
+richards	l1_miss samples	other	<&mut serde_json::ser::Serializer<&mut Vec<u8>> as serde_core::ser::Serializer>::serialize_str @ ?	2
+richards	l1_miss samples	other	_mi_theap_get_free_small_page @ ?	2
+richards	l1_miss samples	clone	Value::clone, out of line	2
+richards	l1_miss samples	other	drop_glue::<value::Value> @ ?	2
+richards	l1_miss samples	other	main @ ?	1
+richards	l1_miss samples	other	mi_option_init @ ?	1
+richards	l1_miss samples	other	_mi_page_map_at @ ?	1
+richards	l1_miss samples	other	std::sys::fs::unix::unlink @ ?	1
+richards	l1_miss samples	other	alloc_group @ ?	1
+richards	l1_miss samples	other	__copy_tls @ ?	1
+richards	l2_miss samples	other	mi_page_malloc_zero @ ?	11
+richards	l2_miss samples	other	memcmp @ ?	5
+richards	l2_miss samples	other	mi_block_nextx @ ?	3
+richards	l2_miss samples	other	std::sys::path::unix::is_sep_byte @ ?	2
+richards	l2_miss samples	other	_mi_subproc @ ?	2
+richards	l2_miss samples	other	<std::sys::sync::once::futex::Once>::call @ ?	2
+richards	l2_miss samples	other	mi_page_xthread_id @ ?	2
+richards	l2_miss samples	other	Machine::run_fast @ src/vm/mod.rs:5920	2
+richards	l2_miss samples	other	Machine::run_fast @ src/vm/mod.rs:6720	2
+richards	l2_miss samples	other	_start_c @ ?	1
+richards	l2_miss samples	other	__vdsosym @ ?	1
+richards	l2_miss samples	other	mi_page_map_ensure_committed @ ?	1
+richards	l2_miss samples	other	a_ctz_32 @ ?	1
+richards	l2_miss samples	other	__wrap_memcpy @ crates/cig-copy/src/lib.rs:154	1
+richards	l2_miss samples	other	mi_bfield_atomic_set_mask @ ?	1
+richards	l2_miss samples	other	<clap_builder::builder::command::Command>::_build_self @ ?	1
+richards	l2_miss samples	other	small @ crates/cig-copy/src/lib.rs:119	1
+richards	l2_miss samples	other	<core::iter::adapters::filter_map::FilterMap<core::slice::iter::Iter<cli::run::EngineArg>, <clap_builder::builder::value_parser::EnumValueParser<cli::run::EngineArg> as clap_builder::builder::value_parser::TypedValueParser>::possible_values::{closure#0}> as core::iter::traits::iterator::Iterator>::next @ ?	1
+richards	l2_miss samples	other	drop_glue::<clap_builder::parser::parser::ParseResult> @ ?	1
+richards	l2_miss samples	other	small @ crates/cig-copy/src/lib.rs:109	1
+richards	l2_miss samples	other	drop_glue::<clap_builder::builder::arg::Arg> @ ?	1
+richards	l2_miss samples	other	<core::iter::adapters::map::Map<core::str::iter::SplitInclusive<char>, core::str::LinesMap> as core::iter::traits::iterator::Iterator>::next @ ?	1
+richards	l2_miss samples	other	small @ crates/cig-copy/src/lib.rs:105	1
+richards	l2_miss samples	other	sha2::sha256::x86::digest_blocks @ ?	1
+richards	l2_miss samples	other	blake3::sse41::compress_in_place @ ?	1
+deltablue	instructions	(all)		9988749
+deltablue	L1-dcache-load-misses	(all)		6726
+deltablue	l2_rqsts.miss	(all)		43691
+deltablue	l1_miss samples	(all)		194
+deltablue	l1_miss samples	(copy places)	(every copy place, percent of the samples)	1.5
+deltablue	l1_miss samples	clone	(every place of this kind, percent of the samples)	0.5
+deltablue	l1_miss samples	store	(every place of this kind, percent of the samples)	0.0
+deltablue	l1_miss samples	move	(every place of this kind, percent of the samples)	0.0
+deltablue	l1_miss samples	drop	(every place of this kind, percent of the samples)	1.0
+deltablue	l2_miss samples	(all)		109
+deltablue	l2_miss samples	(copy places)	(every copy place, percent of the samples)	2.8
+deltablue	l2_miss samples	clone	(every place of this kind, percent of the samples)	1.8
+deltablue	l2_miss samples	store	(every place of this kind, percent of the samples)	0.0
+deltablue	l2_miss samples	move	(every place of this kind, percent of the samples)	0.0
+deltablue	l2_miss samples	drop	(every place of this kind, percent of the samples)	0.9
+deltablue	l1_miss samples	other	mi_page_malloc_zero @ ?	21
+deltablue	l1_miss samples	other	drop_glue::<clap_builder::builder::arg::Arg> @ ?	12
+deltablue	l1_miss samples	other	_start_c @ ?	9
+deltablue	l1_miss samples	other	memcmp @ ?	6
+deltablue	l1_miss samples	other	mi_arenas_page_try_find_abandoned @ ?	4
+deltablue	l1_miss samples	other	_mi_strlcpy @ ?	2
+deltablue	l1_miss samples	other	_mi_unchecked_ptr_page @ ?	2
+deltablue	l1_miss samples	other	<clap_builder::builder::arg::Arg as core::clone::Clone>::clone @ ?	2
+deltablue	l1_miss samples	other	mi_bitmap_chunk_count @ ?	2
+deltablue	l1_miss samples	other	<clap_builder::builder::command::Command>::_build_self @ ?	2
+deltablue	l1_miss samples	other	mi_option_get @ ?	2
+deltablue	l1_miss samples	other	load @ crates/cig-copy/src/lib.rs:53	2
+deltablue	l1_miss samples	other	drop_glue<Vec<(clap_builder::util::id::Id, clap_builder::builder::arg_predicate::ArgPredicate, Option<Vec<clap_builder::builder::os_str::OsStr, alloc::alloc::Global>>), alloc::alloc::Global>> @ ?	2
+deltablue	l1_miss samples	other	{closure#0} @ src/vm/mod.rs:1717	2
+deltablue	l1_miss samples	other	_mi_theap_collect_retired @ ?	2
+deltablue	l1_miss samples	other	std::sys::path::unix::is_sep_byte @ ?	2
+deltablue	l1_miss samples	other	_mi_page_retire @ ?	2
+deltablue	l1_miss samples	other	<&mut serde_json::ser::Serializer<&mut Vec<u8>> as serde_core::ser::Serializer>::serialize_str @ ?	2
+deltablue	l1_miss samples	other	Machine::run_frame_code @ src/vm/mod.rs:3591	2
+deltablue	l1_miss samples	drop	drop_glue<Value>, out of line	2
+deltablue	l1_miss samples	other	mi_block_nextx @ ?	2
+deltablue	l1_miss samples	other	static_init_tls @ ?	1
+deltablue	l1_miss samples	other	_mi_atomic_once_enter @ ?	1
+deltablue	l1_miss samples	other	?? @ ?	1
+deltablue	l1_miss samples	other	__pthread_key_create @ ?	1
+deltablue	l2_miss samples	other	mi_page_malloc_zero @ ?	7
+deltablue	l2_miss samples	other	memcmp @ ?	4
+deltablue	l2_miss samples	other	_mi_unchecked_ptr_page @ ?	3
+deltablue	l2_miss samples	other	std::sys::path::unix::is_sep_byte @ ?	3
+deltablue	l2_miss samples	other	mi_bitmap_chunk_count @ ?	3
+deltablue	l2_miss samples	other	_mi_strlcpy @ ?	2
+deltablue	l2_miss samples	other	small @ crates/cig-copy/src/lib.rs:109	2
+deltablue	l2_miss samples	other	small @ crates/cig-copy/src/lib.rs:105	2
+deltablue	l2_miss samples	other	{closure#0} @ src/vm/mod.rs:1717	2
+deltablue	l2_miss samples	other	<&mut serde_json::ser::Serializer<&mut Vec<u8>> as serde_core::ser::Serializer>::serialize_str @ ?	2
+deltablue	l2_miss samples	other	core::slice::memchr::memrchr_aligned::{closure#0} @ ?	2
+deltablue	l2_miss samples	other	_start_c @ ?	1
+deltablue	l2_miss samples	other	mi_page_map_ensure_committed @ ?	1
+deltablue	l2_miss samples	other	mi_find_free_page @ ?	1
+deltablue	l2_miss samples	other	chacha_init @ ?	1
+deltablue	l2_miss samples	other	mi_page_map_is_committed @ ?	1
+deltablue	l2_miss samples	other	<clap_builder::builder::command::Command>::_build_self @ ?	1
+deltablue	l2_miss samples	other	small @ crates/cig-copy/src/lib.rs:119	1
+deltablue	l2_miss samples	other	<core::iter::adapters::filter_map::FilterMap<core::slice::iter::Iter<cli::run::EngineArg>, <clap_builder::builder::value_parser::EnumValueParser<cli::run::EngineArg> as clap_builder::builder::value_parser::TypedValueParser>::possible_values::{closure#0}> as core::iter::traits::iterator::Iterator>::next @ ?	1
+deltablue	l2_miss samples	other	<clap_builder::parser::parser::Parser>::start_custom_arg @ ?	1
+deltablue	l2_miss samples	other	drop_glue::<clap_builder::builder::arg::Arg> @ ?	1
+deltablue	l2_miss samples	other	sha2::sha256::x86::digest_blocks @ ?	1
+deltablue	l2_miss samples	other	<std::sys::sync::once::futex::Once>::call @ ?	1
+deltablue	l2_miss samples	other	blake3::sse41::compress_in_place @ ?	1
+deltablue	l2_miss samples	other	vm::build @ src/vm/mod.rs:1849	1
+fannkuch	instructions	(all)		553277585
+fannkuch	L1-dcache-load-misses	(all)		8243
+fannkuch	l2_rqsts.miss	(all)		49101
+fannkuch	l1_miss samples	(all)		298
+fannkuch	l1_miss samples	(copy places)	(every copy place, percent of the samples)	5.0
+fannkuch	l1_miss samples	clone	(every place of this kind, percent of the samples)	4.0
+fannkuch	l1_miss samples	store	(every place of this kind, percent of the samples)	0.0
+fannkuch	l1_miss samples	move	(every place of this kind, percent of the samples)	0.0
+fannkuch	l1_miss samples	drop	(every place of this kind, percent of the samples)	1.0
+fannkuch	l2_miss samples	(all)		114
+fannkuch	l2_miss samples	(copy places)	(every copy place, percent of the samples)	5.3
+fannkuch	l2_miss samples	clone	(every place of this kind, percent of the samples)	2.6
+fannkuch	l2_miss samples	store	(every place of this kind, percent of the samples)	0.0
+fannkuch	l2_miss samples	move	(every place of this kind, percent of the samples)	0.0
+fannkuch	l2_miss samples	drop	(every place of this kind, percent of the samples)	2.6
+fannkuch	l1_miss samples	other	mi_page_malloc_zero @ ?	73
+fannkuch	l1_miss samples	other	drop_glue::<clap_builder::builder::arg::Arg> @ ?	16
+fannkuch	l1_miss samples	other	Machine::run_fast @ src/vm/mod.rs:6720	10
+fannkuch	l1_miss samples	other	_start_c @ ?	9
+fannkuch	l1_miss samples	clone	Value::clone, out of line	8
+fannkuch	l1_miss samples	other	fast @ src/vm/mod.rs:5920	6
+fannkuch	l1_miss samples	other	mi_find_page @ ?	5
+fannkuch	l1_miss samples	other	_mi_theap_get_free_small_page @ ?	4
+fannkuch	l1_miss samples	other	_mi_theap_collect_retired @ ?	4
+fannkuch	l1_miss samples	other	<Rc<RefCell<Vec<value::Value>>>>::drop_slow @ src/allocator.rs:141	4
+fannkuch	l1_miss samples	other	Machine::run_fast @ src/vm/mod.rs:5851	4
+fannkuch	l1_miss samples	other	mi_bitmap_chunk_count @ ?	3
+fannkuch	l1_miss samples	other	mi_stat_update @ ?	3
+fannkuch	l1_miss samples	other	<&mut serde_json::ser::Serializer<&mut Vec<u8>> as serde_core::ser::Serializer>::serialize_str @ ?	3
+fannkuch	l1_miss samples	other	<value::Value as <[_]>::to_vec_in::ConvertVec>::to_vec::<alloc::alloc::Global> @ src/allocator.rs:115	3
+fannkuch	l1_miss samples	other	mi_free_block_local @ ?	3
+fannkuch	l1_miss samples	drop	drop_glue<Value>, out of line	3
+fannkuch	l1_miss samples	other	load @ crates/cig-copy/src/lib.rs:53	2
+fannkuch	l1_miss samples	other	memcmp @ ?	2
+fannkuch	l1_miss samples	other	<indexmap::map::IndexMap<alloc::string::String, serde_json::value::Value> as core::clone::Clone>::clone @ ?	2
+fannkuch	l1_miss samples	other	std::sys::path::unix::is_sep_byte @ ?	2
+fannkuch	l1_miss samples	other	_mi_unchecked_ptr_page @ ?	2
+fannkuch	l1_miss samples	other	Machine::run_fast @ src/vm/mod.rs:?	2
+fannkuch	l1_miss samples	other	fast @ src/vm/mod.rs:6074	2
+fannkuch	l1_miss samples	other	vm::fast_call @ src/vm/mod.rs:6319	2
+fannkuch	l2_miss samples	other	mi_page_malloc_zero @ ?	11
+fannkuch	l2_miss samples	other	memcmp @ ?	4
+fannkuch	l2_miss samples	other	load @ crates/cig-copy/src/lib.rs:53	3
+fannkuch	l2_miss samples	drop	drop_glue<Value>, out of line	3
+fannkuch	l2_miss samples	other	mi_bfield_atomic_set_mask @ ?	2
+fannkuch	l2_miss samples	other	core::slice::memchr::memrchr_aligned::{closure#0} @ ?	2
+fannkuch	l2_miss samples	other	mi_bitmap_chunk_count @ ?	2
+fannkuch	l2_miss samples	other	_mi_theap_collect_retired @ ?	2
+fannkuch	l2_miss samples	other	get @ src/config.rs:208	2
+fannkuch	l2_miss samples	other	mi_block_nextx @ ?	2
+fannkuch	l2_miss samples	other	_start_c @ ?	1
+fannkuch	l2_miss samples	other	_mi_strlcpy @ ?	1
+fannkuch	l2_miss samples	other	mi_page_map_ensure_committed @ ?	1
+fannkuch	l2_miss samples	other	_mi_vsnprintf @ ?	1
+fannkuch	l2_miss samples	other	augment_args @ src/cli/mod.rs:52	1
+fannkuch	l2_miss samples	other	drop_glue::<clap_builder::parser::parser::ParseResult> @ ?	1
+fannkuch	l2_miss samples	other	<clap_builder::builder::value_parser::PathBufValueParser as clap_builder::builder::value_parser::AnyValueParser>::type_id @ ?	1
+fannkuch	l2_miss samples	other	_mi_theap_default @ ?	1
+fannkuch	l2_miss samples	other	small @ crates/cig-copy/src/lib.rs:104	1
+fannkuch	l2_miss samples	other	<digest::core_api::wrapper::CoreWrapper<digest::core_api::ct_variable::CtVariableCoreWrapper<sha2::core_api::Sha256VarCore, typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UTerm, typenum::bit::B1>, typenum::bit::B0>, typenum::bit::B0>, typenum::bit::B0>, typenum::bit::B0>, typenum::bit::B0>, sha2::OidSha256>> as digest::digest::Digest>::digest::<&[u8]> @ ?	1
+fannkuch	l2_miss samples	other	key_for @ src/burn/modcache.rs:143	1
+fannkuch	l2_miss samples	other	blake3::compress_subtree_wide::<blake3::join::SerialJoin> @ ?	1
+fannkuch	l2_miss samples	other	vm::build @ src/vm/mod.rs:1849	1
+fannkuch	l2_miss samples	other	deserialize<&mut serde_json::de::Deserializer<serde_json::read::StrRead>> @ src/burn/runs_index.rs:54	1
+fannkuch	l2_miss samples	other	size_to_class @ ?	1
+maps	instructions	(all)		171759112
+maps	L1-dcache-load-misses	(all)		186249
+maps	l2_rqsts.miss	(all)		267660
+maps	l1_miss samples	(all)		5247
+maps	l1_miss samples	(copy places)	(every copy place, percent of the samples)	0.5
+maps	l1_miss samples	clone	(every place of this kind, percent of the samples)	0.0
+maps	l1_miss samples	store	(every place of this kind, percent of the samples)	0.0
+maps	l1_miss samples	move	(every place of this kind, percent of the samples)	0.0
+maps	l1_miss samples	drop	(every place of this kind, percent of the samples)	0.5
+maps	l2_miss samples	(all)		1620
+maps	l2_miss samples	(copy places)	(every copy place, percent of the samples)	0.2
+maps	l2_miss samples	clone	(every place of this kind, percent of the samples)	0.1
+maps	l2_miss samples	store	(every place of this kind, percent of the samples)	0.0
+maps	l2_miss samples	move	(every place of this kind, percent of the samples)	0.0
+maps	l2_miss samples	drop	(every place of this kind, percent of the samples)	0.1
+maps	l1_miss samples	other	<indexmap::map::IndexMap<alloc::string::String, value::Value>>::get_index_of::<str> @ ?	2559
+maps	l1_miss samples	other	<hashbrown::raw::RawTable<usize>>::reserve_rehash::<indexmap::inner::get_hash<alloc::string::String, value::Value>::{closure#0}> @ ?	1715
+maps	l1_miss samples	other	memcmp @ ?	425
+maps	l1_miss samples	other	drop_glue::<indexmap::map::IndexMap<alloc::string::String, value::Value>> @ ?	155
+maps	l1_miss samples	other	eq<u8, u8> @ ?	91
+maps	l1_miss samples	other	mi_page_malloc_zero @ ?	57
+maps	l1_miss samples	drop	drop_glue<Value>, out of line	25
+maps	l1_miss samples	other	drop_glue::<clap_builder::builder::arg::Arg> @ ?	13
+maps	l1_miss samples	other	_start_c @ ?	7
+maps	l1_miss samples	other	mi_bbitmap_try_find_and_clear_generic @ ?	7
+maps	l1_miss samples	other	mi_arenas_page_try_find_abandoned @ ?	6
+maps	l1_miss samples	other	mi_option_get @ ?	6
+maps	l1_miss samples	other	_mi_theap_collect_retired @ ?	5
+maps	l1_miss samples	other	fast @ src/vm/mod.rs:5920	5
+maps	l1_miss samples	other	_mi_theap_get_free_small_page @ ?	4
+maps	l1_miss samples	other	mi_arenas_get_count @ ?	3
+maps	l1_miss samples	other	mi_block_set_nextx @ ?	3
+maps	l1_miss samples	other	mi_stat_update @ ?	3
+maps	l1_miss samples	other	_mi_unchecked_ptr_page @ ?	3
+maps	l1_miss samples	other	_mi_option_get_fast @ ?	3
+maps	l1_miss samples	other	mi_bitmap_chunk_count @ ?	3
+maps	l1_miss samples	other	mi_page_queue_remove @ ?	3
+maps	l1_miss samples	other	_mi_theap_heap @ ?	2
+maps	l1_miss samples	other	<clap_builder::builder::command::Command>::_build_self @ ?	2
+maps	l1_miss samples	other	?? @ ?	2
+maps	l2_miss samples	other	<hashbrown::raw::RawTable<usize>>::reserve_rehash::<indexmap::inner::get_hash<alloc::string::String, value::Value>::{closure#0}> @ ?	635
+maps	l2_miss samples	other	<indexmap::map::IndexMap<alloc::string::String, value::Value>>::get_index_of::<str> @ ?	506
+maps	l2_miss samples	other	memcmp @ ?	157
+maps	l2_miss samples	other	eq<u8, u8> @ ?	152
+maps	l2_miss samples	other	mi_page_malloc_zero @ ?	21
+maps	l2_miss samples	other	mi_stat_update @ ?	10
+maps	l2_miss samples	other	std::sys::path::unix::is_sep_byte @ ?	3
+maps	l2_miss samples	other	?? @ ?	3
+maps	l2_miss samples	other	_mi_theap_collect_retired @ ?	3
+maps	l2_miss samples	other	_mi_strlcpy @ ?	2
+maps	l2_miss samples	other	<std::sys::sync::once::futex::Once>::call @ ?	2
+maps	l2_miss samples	other	mi_arenas_page_try_find_abandoned @ ?	2
+maps	l2_miss samples	other	__wrap_memcpy @ crates/cig-copy/src/lib.rs:154	2
+maps	l2_miss samples	other	Machine::run_fast @ src/vm/mod.rs:5920	2
+maps	l2_miss samples	other	_mi_unchecked_ptr_page @ ?	2
+maps	l2_miss samples	drop	drop_glue<Value>, out of line	2
+maps	l2_miss samples	other	<&mut serde_json::ser::Serializer<&mut Vec<u8>> as serde_core::ser::Serializer>::serialize_str @ ?	2
+maps	l2_miss samples	other	<Rc<value::Builtin>>::drop_slow @ ?	2
+maps	l2_miss samples	other	core::sync::atomic::atomic_load::<u32> @ ?	2
+maps	l2_miss samples	other	mi_block_nextx @ ?	2
+maps	l2_miss samples	other	_start_c @ ?	1
+maps	l2_miss samples	other	mi_page_map_ensure_committed @ ?	1
+maps	l2_miss samples	other	_mi_vsnprintf @ ?	1
+maps	l2_miss samples	other	augment_args @ src/cli/mod.rs:52	1
+maps	l2_miss samples	other	__clock_gettime @ ?	1
+trees	instructions	(all)		1555180567
+trees	L1-dcache-load-misses	(all)		494745
+trees	l2_rqsts.miss	(all)		93049
+trees	l1_miss samples	(all)		22977
+trees	l1_miss samples	(copy places)	(every copy place, percent of the samples)	58.5
+trees	l1_miss samples	clone	(every place of this kind, percent of the samples)	42.1
+trees	l1_miss samples	store	(every place of this kind, percent of the samples)	0.0
+trees	l1_miss samples	move	(every place of this kind, percent of the samples)	0.0
+trees	l1_miss samples	drop	(every place of this kind, percent of the samples)	16.4
+trees	l2_miss samples	(all)		579
+trees	l2_miss samples	(copy places)	(every copy place, percent of the samples)	58.2
+trees	l2_miss samples	clone	(every place of this kind, percent of the samples)	45.9
+trees	l2_miss samples	store	(every place of this kind, percent of the samples)	0.0
+trees	l2_miss samples	move	(every place of this kind, percent of the samples)	0.0
+trees	l2_miss samples	drop	(every place of this kind, percent of the samples)	12.3
+trees	l1_miss samples	clone	Value::clone, out of line	9614
+trees	l1_miss samples	other	fast @ src/vm/mod.rs:6074	5126
+trees	l1_miss samples	drop	drop_glue<Value>, out of line	3775
+trees	l1_miss samples	other	<Rc<RefCell<Vec<value::Value>>>>::drop_slow @ ?	3192
+trees	l1_miss samples	other	mi_page_malloc_zero @ ?	453
+trees	l1_miss samples	other	fast @ src/vm/mod.rs:5920	59
+trees	l1_miss samples	other	mi_block_nextx @ ?	36
+trees	l1_miss samples	other	mi_bitmap_chunk_count @ ?	29
+trees	l1_miss samples	other	get @ src/vm/mod.rs:286	28
+trees	l1_miss samples	other	mi_option_get @ ?	23
+trees	l1_miss samples	clone	Machine::get_abs @ src/vm/mod.rs:2947	19
+trees	l1_miss samples	other	_mi_unchecked_ptr_page @ ?	18
+trees	l1_miss samples	other	mi_bbitmap_try_find_and_clear_generic @ ?	17
+trees	l1_miss samples	other	?? @ ?	16
+trees	l1_miss samples	other	mi_stat_update @ ?	16
+trees	l1_miss samples	other	Machine::run_frame_code @ src/vm/mod.rs:3332	16
+trees	l1_miss samples	clone	vm::fast_call @ src/vm/mod.rs:6245	15
+trees	l1_miss samples	other	drop_glue::<clap_builder::builder::arg::Arg> @ ?	14
+trees	l1_miss samples	other	mi_heap_arena_pages @ ?	14
+trees	l1_miss samples	other	__clock_gettime @ ?	13
+trees	l1_miss samples	other	mi_arenas_page_try_find_abandoned @ ?	13
+trees	l1_miss samples	other	Machine::run_frame_code @ src/vm/mod.rs:3270	13
+trees	l1_miss samples	other	paired_lines @ src/vm/mod.rs:378	13
+trees	l1_miss samples	other	_mi_theap_default @ ?	13
+trees	l1_miss samples	other	Machine::run_fast_frames @ src/vm/mod.rs:3503	12
+trees	l2_miss samples	clone	Value::clone, out of line	266
+trees	l2_miss samples	drop	drop_glue<Value>, out of line	71
+trees	l2_miss samples	other	<Rc<RefCell<Vec<value::Value>>>>::drop_slow @ ?	39
+trees	l2_miss samples	other	fast @ src/vm/mod.rs:6074	36
+trees	l2_miss samples	other	mi_page_malloc_zero @ ?	20
+trees	l2_miss samples	other	?? @ ?	19
+trees	l2_miss samples	other	mi_block_nextx @ ?	9
+trees	l2_miss samples	other	std::sys::path::unix::is_sep_byte @ ?	7
+trees	l2_miss samples	other	memcmp @ ?	5
+trees	l2_miss samples	other	_mi_strlcpy @ ?	2
+trees	l2_miss samples	other	small @ crates/cig-copy/src/lib.rs:104	2
+trees	l2_miss samples	other	sha2::sha256::x86::digest_blocks @ ?	2
+trees	l2_miss samples	other	<cig_bytecode::opcode::Op>::info @ crates/cig-bytecode/src/opcode.rs:427	2
+trees	l2_miss samples	other	small @ crates/cig-copy/src/lib.rs:109	2
+trees	l2_miss samples	other	Machine::run_fast @ src/vm/mod.rs:5920	2
+trees	l2_miss samples	other	mi_theap_queue_first_update @ ?	2
+trees	l2_miss samples	other	mi_page_xthread_id @ ?	2
+trees	l2_miss samples	other	get_meta @ ?	2
+trees	l2_miss samples	other	<&mut serde_json::ser::Serializer<&mut Vec<u8>> as serde_core::ser::Serializer>::serialize_str @ ?	2
+trees	l2_miss samples	other	_mi_subproc @ ?	2
+trees	l2_miss samples	other	mi_page_map_ensure_committed @ ?	1
+trees	l2_miss samples	other	_mi_vsnprintf @ ?	1
+trees	l2_miss samples	other	small @ crates/cig-copy/src/lib.rs:119	1
+trees	l2_miss samples	other	drop_glue::<clap_builder::parser::parser::ParseResult> @ ?	1
+trees	l2_miss samples	other	<clap_builder::builder::value_parser::PathBufValueParser as clap_builder::builder::value_parser::AnyValueParser>::type_id @ ?	1

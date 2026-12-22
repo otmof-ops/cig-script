@@ -1,0 +1,9 @@
+stick n = int(args.get(0, "1000"))
+pull drive(n) {
+  roll t = 0
+  stick r = {value: 1}
+  for i in 0..n {
+  }
+  snuff t
+}
+exhale drive(n)

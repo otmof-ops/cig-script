@@ -228,6 +228,18 @@ the release does not publish without one (`tests/release_corpus.rs`,
   instructions), `closures` 0.10% heavier (298,363) and `strbuild` 0.15%
   heavier (17,845), and neither of those two writes a two-word key.
 
+- **Four studies of the losses every path shares: the call, the closure,
+  the value and allocation** (#339, research R1, R2, R5 and R6). Each
+  says what cig does, with counts taken on `97ad202`; what Lua, CPython,
+  QuickJS-ng, Wren, Koka and Lean do, and whether cig takes it; and the
+  design that follows, with its order. A call and its return are 568 to
+  737 instructions, nearly half of them the fast loop left and entered
+  again, and moving the frame switch nearer the loop was counted twice
+  and rejected. `richards` and `deltablue` make no call at all, and
+  `trees` is a call benchmark: making and freeing its lists is 7% to 8%
+  of a node. The pages are `docs/research/calls.md`, `closures.md`,
+  `values.md` and `allocation.md`; their rows, the small programs and
+  the script that makes every figure are in `docs/research/data/calls/`.
 - **Why the released runtime was slower than `main`, and what fixes it**
   (#339, its first phase). The issue found the cig that `cigcompile`
   fetches to be the slowest way to run a script, and asked why musl runs

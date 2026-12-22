@@ -1,0 +1,19 @@
+stick n = int(args.get(0, "1000"))
+pull f0() {
+  snuff 1
+}
+pull f1(a) {
+  snuff a
+}
+pull f2(a, b) {
+  snuff a
+}
+pull f4(a, b, c, d) {
+  snuff a
+}
+roll t = 0
+for i in 0..n {
+  stick s = f1(i)
+  t += 1
+}
+exhale t

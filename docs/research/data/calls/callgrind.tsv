@@ -1,0 +1,1251 @@
+program	n	function	ins	calls
+base	50000	(all)	12111282	
+base	100000	(all)	22511225	
+base	50000	Machine::run_fast	10402809	12
+base	100000	Machine::run_fast	20802809	12
+base	50000	(every function within 5,000 of itself at both n)	1708473	
+base	100000	(every function within 5,000 of itself at both n)	1708416	
+c0	50000	(all)	40522702	
+c0	100000	(all)	79322818	
+c0	50000	Machine::run_fast	25150527	100002
+c0	100000	Machine::run_fast	50300527	200002
+c0	50000	Machine::run_fast_frames	13100081	3
+c0	100000	Machine::run_fast_frames	26200081	3
+c0	50000	drop_glue::<value::Value>	554693	50575
+c0	100000	drop_glue::<value::Value>	1104693	100575
+c0	50000	(every function within 5,000 of itself at both n)	1717401	
+c0	100000	(every function within 5,000 of itself at both n)	1717517	
+c1	50000	(all)	41322419	
+c1	100000	(all)	80922305	
+c1	50000	Machine::run_fast	26500527	100002
+c1	100000	Machine::run_fast	53000527	200002
+c1	50000	Machine::run_fast_frames	12550092	3
+c1	100000	Machine::run_fast_frames	25100092	3
+c1	50000	drop_glue::<value::Value>	554693	50575
+c1	100000	drop_glue::<value::Value>	1104693	100575
+c1	50000	(every function within 5,000 of itself at both n)	1717107	
+c1	100000	(every function within 5,000 of itself at both n)	1716993	
+c2	50000	(all)	43877093	
+c2	100000	(all)	86027044	
+c2	50000	Machine::run_fast	29050527	100002
+c2	100000	Machine::run_fast	58100527	200002
+c2	50000	Machine::run_fast_frames	12550092	3
+c2	100000	Machine::run_fast_frames	25100092	3
+c2	50000	drop_glue::<value::Value>	554693	50575
+c2	100000	drop_glue::<value::Value>	1104693	100575
+c2	50000	(every function within 5,000 of itself at both n)	1721781	
+c2	100000	(every function within 5,000 of itself at both n)	1721732	
+c4	50000	(all)	48980856	
+c4	100000	(all)	96230737	
+c4	50000	Machine::run_fast	34150527	100002
+c4	100000	Machine::run_fast	68300527	200002
+c4	50000	Machine::run_fast_frames	12550092	3
+c4	100000	Machine::run_fast_frames	25100092	3
+c4	50000	drop_glue::<value::Value>	554693	50575
+c4	100000	drop_glue::<value::Value>	1104693	100575
+c4	50000	(every function within 5,000 of itself at both n)	1725544	
+c4	100000	(every function within 5,000 of itself at both n)	1725425	
+callback	50000	(all)	85901424	
+callback	100000	(all)	170076178	
+callback	50000	<Vec<Option<Cell>>>::resize	1350101	50002
+callback	100000	<Vec<Option<Cell>>>::resize	2700101	100002
+callback	50000	<Vec<value::Value>>::extend_trusted::<core::iter::adapters::cloned::Cloned<core::slice::iter::Iter<value::Value>>>	2500180	50000
+callback	100000	<Vec<value::Value>>::extend_trusted::<core::iter::adapters::cloned::Cloned<core::slice::iter::Iter<value::Value>>>	5000192	100000
+callback	50000	<Vec<value::Value>>::resize	1655733	50002
+callback	100000	<Vec<value::Value>>::resize	3305733	100002
+callback	50000	Interp::call	1150000	50000
+callback	100000	Interp::call	2300000	100000
+callback	50000	Interp::call_function	3350000	50000
+callback	100000	Interp::call_function	6700000	100000
+callback	50000	<value::Value as <[_]>::to_vec_in::ConvertVec>::to_vec::<alloc::alloc::Global>	1000030	1
+callback	100000	<value::Value as <[_]>::to_vec_in::ConvertVec>::to_vec::<alloc::alloc::Global>	2000030	1
+callback	50000	Machine::grow_to	1600064	50002
+callback	100000	Machine::grow_to	3200064	100002
+callback	50000	Machine::release	1900038	50001
+callback	100000	Machine::release	3800038	100001
+callback	50000	Machine::run_fast	16903015	50012
+callback	100000	Machine::run_fast	33803015	100012
+callback	50000	Machine::run_fast_frames	2650625	50012
+callback	100000	Machine::run_fast_frames	5300625	100012
+callback	50000	Machine::run_frame_code'2	8550000	50000
+callback	100000	Machine::run_frame_code'2	17100000	100000
+callback	50000	<vm::Program>::ready	2200114	100002
+callback	100000	<vm::Program>::ready	4400114	200002
+callback	50000	__wrap_memcpy	1792037	2576
+callback	100000	__wrap_memcpy	3364920	2577
+callback	50000	_mi_malloc_generic	47606	662
+callback	100000	_mi_malloc_generic	82997	1153
+callback	50000	_mi_page_malloc_zero	8622	662
+callback	100000	_mi_page_malloc_zero	15005	1153
+callback	50000	_mi_theap_malloc_zero	1030808	51812
+callback	100000	_mi_theap_malloc_zero	2026398	101812
+callback	50000	drop_glue::<[vm::OpenBurn]>	650039	50003
+callback	100000	drop_glue::<[vm::OpenBurn]>	1300039	100003
+callback	50000	drop_glue::<[vm::Open]>	650039	50003
+callback	100000	drop_glue::<[vm::Open]>	1300039	100003
+callback	50000	drop_glue::<Option<vm::Regs>>	900100	50002
+callback	100000	drop_glue::<Option<vm::Regs>>	1800100	100002
+callback	50000	drop_glue::<value::Value>	1904475	200547
+callback	100000	drop_glue::<value::Value>	3804475	400547
+callback	50000	mi_bin	12920	1052
+callback	100000	mi_bin	18319	1543
+callback	50000	mi_free	1140845	51831
+callback	100000	mi_free	2240878	101832
+callback	50000	mi_malloc	362565	51795
+callback	100000	mi_malloc	712565	101795
+callback	50000	stdlib::methods::l_map	2350137	1
+callback	100000	stdlib::methods::l_map	4700137	1
+callback	50000	stdlib::methods::l_push	2800000	50000
+callback	100000	stdlib::methods::l_push	5600000	100000
+callback	50000	value::check_alloc	1150050	50002
+callback	100000	value::check_alloc	2300050	100002
+callback	50000	vm::fast_call::<[value::Value; 512]>	6101418	50020
+callback	100000	vm::fast_call::<[value::Value; 512]>	12201418	100020
+callback	50000	vm::run_frame	550000	50000
+callback	100000	vm::run_frame	1100000	100000
+callback	50000	vm::run_frame_on::<vm::Plain>'2	18250016	50000
+callback	100000	vm::run_frame_on::<vm::Plain>'2	36500016	100000
+callback	50000	(every function within 5,000 of itself at both n)	1389847	
+callback	100000	(every function within 5,000 of itself at both n)	1398910	
+callbackbase	50000	(all)	27699635	
+callbackbase	100000	(all)	53677451	
+callbackbase	50000	<Vec<value::Value>>::extend_trusted::<core::iter::adapters::cloned::Cloned<core::slice::iter::Iter<value::Value>>>	2500180	50000
+callbackbase	100000	<Vec<value::Value>>::extend_trusted::<core::iter::adapters::cloned::Cloned<core::slice::iter::Iter<value::Value>>>	5000192	100000
+callbackbase	50000	<value::Value as <[_]>::to_vec_in::ConvertVec>::to_vec::<alloc::alloc::Global>	1000030	1
+callbackbase	100000	<value::Value as <[_]>::to_vec_in::ConvertVec>::to_vec::<alloc::alloc::Global>	2000030	1
+callbackbase	50000	Machine::run_fast	10902980	12
+callbackbase	100000	Machine::run_fast	21802980	12
+callbackbase	50000	__wrap_memcpy	1791796	2568
+callbackbase	100000	__wrap_memcpy	3364679	2569
+callbackbase	50000	drop_glue::<value::Value>	1104445	100544
+callbackbase	100000	drop_glue::<value::Value>	2204445	200544
+callbackbase	50000	stdlib::methods::l_push	2800000	50000
+callbackbase	100000	stdlib::methods::l_push	5600000	100000
+callbackbase	50000	vm::fast_call::<[value::Value; 512]>	6101418	50020
+callbackbase	100000	vm::fast_call::<[value::Value; 512]>	12201418	100020
+callbackbase	50000	(every function within 5,000 of itself at both n)	1498786	
+callbackbase	100000	(every function within 5,000 of itself at both n)	1503707	
+cb-abs	50000	(all)	25562843	
+cb-abs	100000	(all)	49412903	
+cb-abs	50000	Interp::call_builtin	2250045	50001
+cb-abs	100000	Interp::call_builtin	4500045	100001
+cb-abs	50000	<value::Builtin>::check_arity	1250050	50002
+cb-abs	100000	<value::Builtin>::check_arity	2500050	100002
+cb-abs	50000	Machine::run_fast	14402809	12
+cb-abs	100000	Machine::run_fast	28802809	12
+cb-abs	50000	drop_glue::<value::Value>	404478	50550
+cb-abs	100000	drop_glue::<value::Value>	804478	100550
+cb-abs	50000	stdlib::math::abs	1000000	50000
+cb-abs	100000	stdlib::math::abs	2000000	100000
+cb-abs	50000	vm::fast_call::<[value::Value; 512]>	4551207	50017
+cb-abs	100000	vm::fast_call::<[value::Value; 512]>	9101207	100017
+cb-abs	50000	(every function within 5,000 of itself at both n)	1704254	
+cb-abs	100000	(every function within 5,000 of itself at both n)	1704314	
+cb-int	50000	(all)	26114102	
+cb-int	100000	(all)	50514093	
+cb-int	50000	Interp::call_builtin	2250045	50001
+cb-int	100000	Interp::call_builtin	4500045	100001
+cb-int	50000	<value::Builtin>::check_arity	1250050	50002
+cb-int	100000	<value::Builtin>::check_arity	2500050	100002
+cb-int	50000	Machine::run_fast	14402809	12
+cb-int	100000	Machine::run_fast	28802809	12
+cb-int	50000	drop_glue::<value::Value>	404478	50550
+cb-int	100000	drop_glue::<value::Value>	804478	100550
+cb-int	50000	stdlib::core::to_int	1550106	50001
+cb-int	100000	stdlib::core::to_int	3100116	100001
+cb-int	50000	vm::fast_call::<[value::Value; 512]>	4551207	50017
+cb-int	100000	vm::fast_call::<[value::Value; 512]>	9101207	100017
+cb-int	50000	(every function within 5,000 of itself at both n)	1705407	
+cb-int	100000	(every function within 5,000 of itself at both n)	1705388	
+cell-add	50000	(all)	53572409	
+cell-add	100000	(all)	105467537	
+cell-add	50000	Machine::get_abs	8000392	250012
+cell-add	100000	Machine::get_abs	16000392	500012
+cell-add	50000	Machine::int_at	5550000	150000
+cell-add	100000	Machine::int_at	11100000	300000
+cell-add	50000	Machine::put	2050000	50000
+cell-add	100000	Machine::put	4100000	100000
+cell-add	50000	Machine::set_abs	3000360	100012
+cell-add	100000	Machine::set_abs	6000360	200012
+cell-add	50000	Machine::run_frame_code	27653665	1
+cell-add	100000	Machine::run_frame_code	55303665	1
+cell-add	50000	drop_glue::<value::Value>	3204371	400541
+cell-add	100000	drop_glue::<value::Value>	6404371	800541
+cell-add	50000	vm::jump	549989	49999
+cell-add	100000	vm::jump	1099989	99999
+cell-add	50000	vm::operate	1900038	50001
+cell-add	100000	vm::operate	3800038	100001
+cell-add	50000	(every function within 5,000 of itself at both n)	1663594	
+cell-add	100000	(every function within 5,000 of itself at both n)	1658722	
+cell-empty	50000	(all)	31420078	
+cell-empty	100000	(all)	61170004	
+cell-empty	50000	Machine::get_abs	4800392	150012
+cell-empty	100000	Machine::get_abs	9600392	300012
+cell-empty	50000	Machine::int_at	5550000	150000
+cell-empty	100000	Machine::int_at	11100000	300000
+cell-empty	50000	Machine::put	2050000	50000
+cell-empty	100000	Machine::put	4100000	100000
+cell-empty	50000	Machine::set_abs	1500360	50012
+cell-empty	100000	Machine::set_abs	3000360	100012
+cell-empty	50000	Machine::run_frame_code	13303665	1
+cell-empty	100000	Machine::run_frame_code	26603665	1
+cell-empty	50000	drop_glue::<value::Value>	2004371	250541
+cell-empty	100000	drop_glue::<value::Value>	4004371	500541
+cell-empty	50000	vm::jump	549989	49999
+cell-empty	100000	vm::jump	1099989	99999
+cell-empty	50000	(every function within 5,000 of itself at both n)	1661301	
+cell-empty	100000	(every function within 5,000 of itself at both n)	1661227	
+cell-field	50000	(all)	53621802	
+cell-field	100000	(all)	105567099	
+cell-field	50000	Value::clone	500000	50000
+cell-field	100000	Value::clone	1000000	100000
+cell-field	50000	Machine::get_abs	6500392	200012
+cell-field	100000	Machine::get_abs	13000392	400012
+cell-field	50000	Machine::int_at	5550000	150000
+cell-field	100000	Machine::int_at	11100000	300000
+cell-field	50000	Machine::put	2050000	50000
+cell-field	100000	Machine::put	4100000	100000
+cell-field	50000	Machine::set_abs	3000360	100012
+cell-field	100000	Machine::set_abs	6000360	200012
+cell-field	50000	Machine::run_frame_code	28803672	1
+cell-field	100000	Machine::run_frame_code	57603672	1
+cell-field	50000	bcmp	50740	50740
+cell-field	100000	bcmp	100740	100740
+cell-field	50000	drop_glue::<value::Value>	2954371	350541
+cell-field	100000	drop_glue::<value::Value>	5904371	700541
+cell-field	50000	memcmp	2027676	50751
+cell-field	100000	memcmp	4027676	100751
+cell-field	50000	vm::jump	549989	49999
+cell-field	100000	vm::jump	1099989	99999
+cell-field	50000	(every function within 5,000 of itself at both n)	1634602	
+cell-field	100000	(every function within 5,000 of itself at both n)	1629899	
+cell-mov	50000	(all)	46221820	
+cell-mov	100000	(all)	90767228	
+cell-mov	50000	Machine::get_abs	6400392	200012
+cell-mov	100000	Machine::get_abs	12800392	400012
+cell-mov	50000	Machine::int_at	5550000	150000
+cell-mov	100000	Machine::int_at	11100000	300000
+cell-mov	50000	Machine::put	2050000	50000
+cell-mov	100000	Machine::put	4100000	100000
+cell-mov	50000	Machine::set_abs	3000360	100012
+cell-mov	100000	Machine::set_abs	6000360	200012
+cell-mov	50000	Machine::run_frame_code	24603665	1
+cell-mov	100000	Machine::run_frame_code	49203665	1
+cell-mov	50000	drop_glue::<value::Value>	2404371	300541
+cell-mov	100000	drop_glue::<value::Value>	4804371	600541
+cell-mov	50000	vm::jump	549989	49999
+cell-mov	100000	vm::jump	1099989	99999
+cell-mov	50000	(every function within 5,000 of itself at both n)	1663043	
+cell-mov	100000	(every function within 5,000 of itself at both n)	1658451	
+cellbase	50000	(all)	67960415	
+cellbase	100000	(all)	134206043	
+cellbase	50000	Machine::get_abs	8000256	250008
+cellbase	100000	Machine::get_abs	16000256	500008
+cellbase	50000	Machine::int_at	5550000	150000
+cellbase	100000	Machine::int_at	11100000	300000
+cellbase	50000	Machine::put	2050000	50000
+cellbase	100000	Machine::put	4100000	100000
+cellbase	50000	Machine::set_abs	4500360	150012
+cellbase	100000	Machine::set_abs	9000360	300012
+cellbase	50000	Machine::run_frame_code	38753655	1
+cellbase	100000	Machine::run_frame_code	77503655	1
+cellbase	50000	drop_glue::<value::Value>	3604462	450548
+cellbase	100000	drop_glue::<value::Value>	7204462	900548
+cellbase	50000	vm::jump	549989	49999
+cellbase	100000	vm::jump	1099989	99999
+cellbase	50000	vm::konst	1350000	50000
+cellbase	100000	vm::konst	2700000	100000
+cellbase	50000	vm::operate	1900038	50001
+cellbase	100000	vm::operate	3800038	100001
+cellbase	50000	(every function within 5,000 of itself at both n)	1701655	
+cellbase	100000	(every function within 5,000 of itself at both n)	1697283	
+cellcallee	50000	(all)	84139374	
+cellcallee	100000	(all)	166539243	
+cellcallee	50000	Machine::get_abs	3201256	100037
+cellcallee	100000	Machine::get_abs	6401256	200037
+cellcallee	50000	Machine::release	2100101	50002
+cellcallee	100000	Machine::release	4200101	100002
+cellcallee	50000	Machine::run_fast	20650517	50002
+cellcallee	100000	Machine::run_fast	41300517	100002
+cellcallee	50000	Machine::set_abs	1500932	50031
+cellcallee	100000	Machine::set_abs	3000932	100031
+cellcallee	50000	Machine::write_result	2750055	50001
+cellcallee	100000	Machine::write_result	5500055	100001
+cellcallee	50000	Machine::run_fast_frames	9550027	50002
+cellcallee	100000	Machine::run_fast_frames	19100027	100002
+cellcallee	50000	Machine::run_frame_code	38607031	1
+cellcallee	100000	Machine::run_frame_code	77207031	1
+cellcallee	50000	drop_glue::<value::Value>	2154692	250573
+cellcallee	100000	drop_glue::<value::Value>	4304692	500573
+cellcallee	50000	vm::operate	1900000	50000
+cellcallee	100000	vm::operate	3800000	100000
+cellcallee	50000	(every function within 5,000 of itself at both n)	1724763	
+cellcallee	100000	(every function within 5,000 of itself at both n)	1724632	
+cellcaller	50000	(all)	121126056	
+cellcaller	100000	(all)	240526213	
+cellcaller	50000	Machine::get_abs	9601246	300037
+cellcaller	100000	Machine::get_abs	19201246	600037
+cellcaller	50000	Machine::int_at	5550000	150000
+cellcaller	100000	Machine::int_at	11100000	300000
+cellcaller	50000	Machine::put	2050000	50000
+cellcaller	100000	Machine::put	4100000	100000
+cellcaller	50000	Machine::release	2100101	50002
+cellcaller	100000	Machine::release	4200101	100002
+cellcaller	50000	Machine::run_fast	5850010	50000
+cellcaller	100000	Machine::run_fast	11700010	100000
+cellcaller	50000	Machine::set_abs	7500992	250033
+cellcaller	100000	Machine::set_abs	15000992	500033
+cellcaller	50000	Machine::target	1350083	50001
+cellcaller	100000	Machine::target	2700083	100001
+cellcaller	50000	Machine::write_result	2750055	50001
+cellcaller	100000	Machine::write_result	5500055	100001
+cellcaller	50000	Machine::call_here	9500305	50001
+cellcaller	100000	Machine::call_here	19000305	100001
+cellcaller	50000	Machine::run_fast_frames	3850000	50000
+cellcaller	100000	Machine::run_fast_frames	7700000	100000
+cellcaller	50000	Machine::run_frame_code	60557856	1
+cellcaller	100000	Machine::run_frame_code	121107856	1
+cellcaller	50000	drop_glue::<value::Value>	4954773	600585
+cellcaller	100000	drop_glue::<value::Value>	9904773	1200585
+cellcaller	50000	vm::jump	549989	49999
+cellcaller	100000	vm::jump	1099989	99999
+cellcaller	50000	vm::konst	1350217	50007
+cellcaller	100000	vm::konst	2700217	100007
+cellcaller	50000	vm::operate	1900038	50001
+cellcaller	100000	vm::operate	3800038	100001
+cellcaller	50000	(every function within 5,000 of itself at both n)	1710391	
+cellcaller	100000	(every function within 5,000 of itself at both n)	1710548	
+cellonly1	50000	(all)	82759321	
+cellonly1	100000	(all)	163809301	
+cellonly1	50000	Machine::get_abs	9600256	300008
+cellonly1	100000	Machine::get_abs	19200256	600008
+cellonly1	50000	Machine::int_at	5550000	150000
+cellonly1	100000	Machine::int_at	11100000	300000
+cellonly1	50000	Machine::put	2050000	50000
+cellonly1	100000	Machine::put	4100000	100000
+cellonly1	50000	Machine::set_abs	6000360	200012
+cellonly1	100000	Machine::set_abs	12000360	400012
+cellonly1	50000	Machine::run_frame_code	50053662	1
+cellonly1	100000	Machine::run_frame_code	100103662	1
+cellonly1	50000	drop_glue::<value::Value>	4004462	500548
+cellonly1	100000	drop_glue::<value::Value>	8004462	1000548
+cellonly1	50000	vm::jump	549989	49999
+cellonly1	100000	vm::jump	1099989	99999
+cellonly1	50000	vm::konst	1350000	50000
+cellonly1	100000	vm::konst	2700000	100000
+cellonly1	50000	vm::operate	1900038	50001
+cellonly1	100000	vm::operate	3800038	100001
+cellonly1	50000	(every function within 5,000 of itself at both n)	1700554	
+cellonly1	100000	(every function within 5,000 of itself at both n)	1700534	
+cl	50000	(all)	39125559	
+cl	100000	(all)	76525335	
+cl	50000	Machine::run_fast	24303007	100013
+cl	100000	Machine::run_fast	48603007	200013
+cl	50000	Machine::run_fast_frames	12550744	13
+cl	100000	Machine::run_fast_frames	25100744	13
+cl	50000	drop_glue::<value::Value>	554573	50561
+cl	100000	drop_glue::<value::Value>	1104573	100561
+cl	50000	(every function within 5,000 of itself at both n)	1717235	
+cl	100000	(every function within 5,000 of itself at both n)	1717011	
+cm-list	50000	(all)	25124131	
+cm-list	100000	(all)	48524070	
+cm-list	50000	Machine::run_fast	14503156	13
+cm-list	100000	Machine::run_fast	29003156	13
+cm-list	50000	drop_glue::<value::Value>	954477	100549
+cm-list	100000	drop_glue::<value::Value>	1904477	200549
+cm-list	50000	stdlib::methods::l_len	1600000	50000
+cm-list	100000	stdlib::methods::l_len	3200000	100000
+cm-list	50000	vm::fast_call::<[value::Value; 512]>	6351409	50021
+cm-list	100000	vm::fast_call::<[value::Value; 512]>	12701409	100021
+cm-list	50000	(every function within 5,000 of itself at both n)	1715089	
+cm-list	100000	(every function within 5,000 of itself at both n)	1715028	
+cm-list1	50000	(all)	31127086	
+cm-list1	100000	(all)	60527347	
+cm-list1	50000	Machine::run_fast	16903156	13
+cm-list1	100000	Machine::run_fast	33803156	13
+cm-list1	50000	drop_glue::<value::Value>	954477	100549
+cm-list1	100000	drop_glue::<value::Value>	1904477	200549
+cm-list1	50000	stdlib::methods::l_get	3800079	50001
+cm-list1	100000	stdlib::methods::l_get	7600079	100001
+cm-list1	50000	value::expect_int	1400028	50001
+cm-list1	100000	value::expect_int	2800028	100001
+cm-list1	50000	vm::fast_call::<[value::Value; 512]>	6351409	50021
+cm-list1	100000	vm::fast_call::<[value::Value; 512]>	12701409	100021
+cm-list1	50000	(every function within 5,000 of itself at both n)	1717937	
+cm-list1	100000	(every function within 5,000 of itself at both n)	1718198	
+cm-str	50000	(all)	26264556	
+cm-str	100000	(all)	50811502	
+cm-str	50000	Machine::run_fast	14602974	13
+cm-str	100000	Machine::run_fast	29202974	13
+cm-str	50000	drop_glue::<value::Value>	954473	100549
+cm-str	100000	drop_glue::<value::Value>	1904473	200549
+cm-str	50000	stdlib::methods::s_len	2650000	50000
+cm-str	100000	stdlib::methods::s_len	5300000	100000
+cm-str	50000	vm::fast_call::<[value::Value; 512]>	6351135	50017
+cm-str	100000	vm::fast_call::<[value::Value; 512]>	12701135	100017
+cm-str	50000	(every function within 5,000 of itself at both n)	1705974	
+cm-str	100000	(every function within 5,000 of itself at both n)	1702920	
+cup	50000	(all)	45674282	
+cup	100000	(all)	89563656	
+cup	50000	Machine::run_fast	27950764	100003
+cup	100000	Machine::run_fast	55900764	200003
+cup	50000	Machine::run_fast_frames	15400149	4
+cup	100000	Machine::run_fast_frames	30800149	4
+cup	50000	drop_glue::<value::Value>	554822	50588
+cup	100000	drop_glue::<value::Value>	1104822	100588
+cup	50000	(every function within 5,000 of itself at both n)	1768547	
+cup	100000	(every function within 5,000 of itself at both n)	1757921	
+cv	50000	(all)	40977071	
+cv	100000	(all)	80219151	
+cv	50000	Machine::run_fast	26150617	100002
+cv	100000	Machine::run_fast	52300617	200002
+cv	50000	Machine::run_fast_frames	12550092	3
+cv	100000	Machine::run_fast_frames	25100092	3
+cv	50000	drop_glue::<value::Value>	554704	50576
+cv	100000	drop_glue::<value::Value>	1104704	100576
+cv	50000	(every function within 5,000 of itself at both n)	1721658	
+cv	100000	(every function within 5,000 of itself at both n)	1713738	
+in-base	50000	(all)	12097280	
+in-base	100000	(all)	22490305	
+in-base	50000	Machine::run_fast	10402373	11
+in-base	100000	Machine::run_fast	20802373	11
+in-base	50000	(every function within 5,000 of itself at both n)	1694907	
+in-base	100000	(every function within 5,000 of itself at both n)	1687932	
+in-read	50000	(all)	12494798	
+in-read	100000	(all)	23301070	
+in-read	50000	Machine::run_fast	10801827	8
+in-read	100000	Machine::run_fast	21601827	8
+in-read	50000	(every function within 5,000 of itself at both n)	1692971	
+in-read	100000	(every function within 5,000 of itself at both n)	1699243	
+in-write	50000	(all)	32797103	
+in-write	100000	(all)	63897234	
+in-write	50000	Machine::get_abs	1600290	50009
+in-write	100000	Machine::get_abs	3200290	100009
+in-write	50000	Machine::run_fast	17501827	50008
+in-write	100000	Machine::run_fast	35001827	100008
+in-write	50000	Machine::run_fast_frames	2600479	50008
+in-write	100000	Machine::run_fast_frames	5200479	100008
+in-write	50000	Machine::run_frame_code	7852951	1
+in-write	100000	Machine::run_frame_code	15702951	1
+in-write	50000	drop_glue::<value::Value>	404416	50547
+in-write	100000	drop_glue::<value::Value>	804416	100547
+in-write	50000	vm::fast_call::<[value::Value; 512]>	1150607	50009
+in-write	100000	vm::fast_call::<[value::Value; 512]>	2300607	100009
+in-write	50000	(every function within 5,000 of itself at both n)	1686533	
+in-write	100000	(every function within 5,000 of itself at both n)	1686664	
+mk0	50000	(all)	48664694	
+mk0	100000	(all)	95614761	
+mk0	50000	<Rc<[Cell]>>::allocate_for_slice	1100110	50005
+mk0	100000	<Rc<[Cell]>>::allocate_for_slice	2200110	100005
+mk0	50000	<Rc<[Cell]>>::drop_slow	1000020	50001
+mk0	100000	<Rc<[Cell]>>::drop_slow	2000020	100001
+mk0	50000	<Rc<value::Function>>::drop_slow	750000	50000
+mk0	100000	<Rc<value::Function>>::drop_slow	1500000	100000
+mk0	50000	Machine::run_fast	20102806	50012
+mk0	100000	Machine::run_fast	40202806	100012
+mk0	50000	Machine::set_abs	1500210	50007
+mk0	100000	Machine::set_abs	3000210	100007
+mk0	50000	Machine::run_fast_frames	2600735	50011
+mk0	100000	Machine::run_fast_frames	5200735	100011
+mk0	50000	Machine::run_frame_code	10052059	1
+mk0	100000	Machine::run_frame_code	20102059	1
+mk0	50000	_mi_bin	8006	4003
+mk0	100000	_mi_bin	15556	7778
+mk0	50000	_mi_malloc_generic	282933	3931
+mk0	100000	_mi_malloc_generic	554713	7705
+mk0	50000	_mi_page_malloc_zero	51119	3931
+mk0	100000	_mi_page_malloc_zero	100181	7705
+mk0	50000	_mi_theap_malloc_zero	2001277	101809
+mk0	100000	_mi_theap_malloc_zero	3967311	201809
+mk0	50000	drop_glue::<value::Function>	1900000	50000
+mk0	100000	drop_glue::<value::Function>	3800000	100000
+mk0	50000	drop_glue::<value::Value>	1554470	150549
+mk0	100000	drop_glue::<value::Value>	3104470	300549
+mk0	50000	mi_bin	59116	4289
+mk0	100000	mi_bin	111444	8070
+mk0	50000	mi_free	2240607	101818
+mk0	100000	mi_free	4440607	201818
+mk0	50000	mi_malloc	712523	101789
+mk0	100000	mi_malloc	1412523	201789
+mk0	50000	vm::fast_call::<[value::Value; 512]>	1151207	50017
+mk0	100000	vm::fast_call::<[value::Value; 512]>	2301207	100017
+mk0	50000	(every function within 5,000 of itself at both n)	1597496	
+mk0	100000	(every function within 5,000 of itself at both n)	1600809	
+mk1	50000	(all)	107905058	
+mk1	100000	(all)	214118767	
+mk1	50000	<Rc<[Cell]>>::allocate_for_slice	1100110	50005
+mk1	100000	<Rc<[Cell]>>::allocate_for_slice	2200110	100005
+mk1	50000	<Rc<[Cell]>>::drop_slow	1700023	50001
+mk1	100000	<Rc<[Cell]>>::drop_slow	3400023	100001
+mk1	50000	<Rc<value::Function>>::drop_slow	750000	50000
+mk1	100000	<Rc<value::Function>>::drop_slow	1500000	100000
+mk1	50000	Machine::get_abs	9700254	300008
+mk1	100000	Machine::get_abs	19400254	600008
+mk1	50000	Machine::int_at	5550000	150000
+mk1	100000	Machine::int_at	11100000	300000
+mk1	50000	Machine::put	2050000	50000
+mk1	100000	Machine::put	4100000	100000
+mk1	50000	Machine::set_abs	7500422	250014
+mk1	100000	Machine::set_abs	15000422	500014
+mk1	50000	Machine::run_frame_code	62003758	1
+mk1	100000	Machine::run_frame_code	124003758	1
+mk1	50000	_mi_bin	11416	5708
+mk1	100000	_mi_bin	22382	11191
+mk1	50000	_mi_malloc_generic	405721	5636
+mk1	100000	_mi_malloc_generic	800427	11117
+mk1	50000	_mi_page_malloc_zero	73284	5636
+mk1	100000	_mi_page_malloc_zero	144537	11117
+mk1	50000	_mi_theap_malloc_zero	1985938	101811
+mk1	100000	_mi_theap_malloc_zero	3936609	201811
+mk1	50000	drop_glue::<value::Function>	1900000	50000
+mk1	100000	drop_glue::<value::Function>	3800000	100000
+mk1	50000	drop_glue::<value::Value>	4754454	550547
+mk1	100000	drop_glue::<value::Value>	9504454	1100547
+mk1	50000	mi_bin	82104	5991
+mk1	100000	mi_bin	157605	11487
+mk1	50000	mi_free	2240609	101818
+mk1	100000	mi_free	4440609	201818
+mk1	50000	mi_malloc	712537	101791
+mk1	100000	mi_malloc	1412537	201791
+mk1	50000	vm::jump	549989	49999
+mk1	100000	vm::jump	1099989	99999
+mk1	50000	vm::konst	1350000	50000
+mk1	100000	vm::konst	2700000	100000
+mk1	50000	vm::operate	1900000	50000
+mk1	100000	vm::operate	3800000	100000
+mk1	50000	(every function within 5,000 of itself at both n)	1584439	
+mk1	100000	(every function within 5,000 of itself at both n)	1595051	
+mk3	50000	(all)	112009009	
+mk3	100000	(all)	222299158	
+mk3	50000	<Rc<[Cell]>>::allocate_for_slice	1100110	50005
+mk3	100000	<Rc<[Cell]>>::allocate_for_slice	2200110	100005
+mk3	50000	<Rc<[Cell]>>::drop_slow	2600029	50001
+mk3	100000	<Rc<[Cell]>>::drop_slow	5200029	100001
+mk3	50000	<Rc<value::Function>>::drop_slow	750000	50000
+mk3	100000	<Rc<value::Function>>::drop_slow	1500000	100000
+mk3	50000	Machine::get_abs	9700378	300012
+mk3	100000	Machine::get_abs	19400378	600012
+mk3	50000	Machine::int_at	5550000	150000
+mk3	100000	Machine::int_at	11100000	300000
+mk3	50000	Machine::put	2050000	50000
+mk3	100000	Machine::put	4100000	100000
+mk3	50000	Machine::set_abs	7500606	250020
+mk3	100000	Machine::set_abs	15000606	500020
+mk3	50000	Machine::run_frame_code	65304918	1
+mk3	100000	Machine::run_frame_code	130604918	1
+mk3	50000	_mi_bin	8910	4455
+mk3	100000	_mi_bin	17354	8677
+mk3	50000	_mi_malloc_generic	315343	4381
+mk3	100000	_mi_malloc_generic	619307	8602
+mk3	50000	_mi_page_malloc_zero	56985	4381
+mk3	100000	_mi_page_malloc_zero	111858	8602
+mk3	50000	_mi_theap_malloc_zero	1997265	101813
+mk3	100000	_mi_theap_malloc_zero	3959276	201813
+mk3	50000	drop_glue::<value::Function>	1900000	50000
+mk3	100000	drop_glue::<value::Function>	3800000	100000
+mk3	50000	drop_glue::<value::Value>	4754502	550553
+mk3	100000	drop_glue::<value::Value>	9504502	1100553
+mk3	50000	mi_bin	64100	4741
+mk3	100000	mi_bin	121345	8969
+mk3	50000	mi_free	2240583	101820
+mk3	100000	mi_free	4440583	201820
+mk3	50000	mi_malloc	712551	101793
+mk3	100000	mi_malloc	1412551	201793
+mk3	50000	vm::jump	549989	49999
+mk3	100000	vm::jump	1099989	99999
+mk3	50000	vm::konst	1350000	50000
+mk3	100000	vm::konst	2700000	100000
+mk3	50000	vm::operate	1900000	50000
+mk3	100000	vm::operate	3800000	100000
+mk3	50000	(every function within 5,000 of itself at both n)	1602740	
+mk3	100000	(every function within 5,000 of itself at both n)	1606352	
+mkbase1	50000	(all)	67942153	
+mkbase1	100000	(all)	134193339	
+mkbase1	50000	Machine::get_abs	8000288	250009
+mkbase1	100000	Machine::get_abs	16000288	500009
+mkbase1	50000	Machine::int_at	5550000	150000
+mkbase1	100000	Machine::int_at	11100000	300000
+mkbase1	50000	Machine::put	2050000	50000
+mkbase1	100000	Machine::put	4100000	100000
+mkbase1	50000	Machine::set_abs	4500482	150016
+mkbase1	100000	Machine::set_abs	9000482	300016
+mkbase1	50000	Machine::run_frame_code	38754223	1
+mkbase1	100000	Machine::run_frame_code	77504223	1
+mkbase1	50000	drop_glue::<value::Value>	3604477	450549
+mkbase1	100000	drop_glue::<value::Value>	7204477	900549
+mkbase1	50000	vm::jump	549989	49999
+mkbase1	100000	vm::jump	1099989	99999
+mkbase1	50000	vm::konst	1350000	50000
+mkbase1	100000	vm::konst	2700000	100000
+mkbase1	50000	vm::operate	1900000	50000
+mkbase1	100000	vm::operate	3800000	100000
+mkbase1	50000	(every function within 5,000 of itself at both n)	1682694	
+mkbase1	100000	(every function within 5,000 of itself at both n)	1683880	
+mkbase3	50000	(all)	67967987	
+mkbase3	100000	(all)	134217899	
+mkbase3	50000	Machine::get_abs	8000412	250013
+mkbase3	100000	Machine::get_abs	16000412	500013
+mkbase3	50000	Machine::int_at	5550000	150000
+mkbase3	100000	Machine::int_at	11100000	300000
+mkbase3	50000	Machine::put	2050000	50000
+mkbase3	100000	Machine::put	4100000	100000
+mkbase3	50000	Machine::set_abs	4500666	150022
+mkbase3	100000	Machine::set_abs	9000666	300022
+mkbase3	50000	Machine::run_frame_code	38755449	1
+mkbase3	100000	Machine::run_frame_code	77505449	1
+mkbase3	50000	drop_glue::<value::Value>	3604525	450555
+mkbase3	100000	drop_glue::<value::Value>	7204525	900555
+mkbase3	50000	vm::jump	549989	49999
+mkbase3	100000	vm::jump	1099989	99999
+mkbase3	50000	vm::konst	1350000	50000
+mkbase3	100000	vm::konst	2700000	100000
+mkbase3	50000	vm::operate	1900000	50000
+mkbase3	100000	vm::operate	3800000	100000
+mkbase3	50000	(every function within 5,000 of itself at both n)	1706946	
+mkbase3	100000	(every function within 5,000 of itself at both n)	1706858	
+mkcell1	50000	(all)	142354801	
+mkcell1	100000	(all)	283010667	
+mkcell1	50000	<Rc<[Cell]>>::allocate_for_slice	1100110	50005
+mkcell1	100000	<Rc<[Cell]>>::allocate_for_slice	2200110	100005
+mkcell1	50000	<Rc<[Cell]>>::drop_slow	1850020	50001
+mkcell1	100000	<Rc<[Cell]>>::drop_slow	3700020	100001
+mkcell1	50000	<Cell>::drop_slow	750000	50000
+mkcell1	100000	<Cell>::drop_slow	1500000	100000
+mkcell1	50000	<Rc<value::Function>>::drop_slow	750000	50000
+mkcell1	100000	<Rc<value::Function>>::drop_slow	1500000	100000
+mkcell1	50000	Machine::get_abs	13000188	400006
+mkcell1	100000	Machine::get_abs	26000188	800006
+mkcell1	50000	Machine::int_at	5550000	150000
+mkcell1	100000	Machine::int_at	11100000	300000
+mkcell1	50000	Machine::put	2050000	50000
+mkcell1	100000	Machine::put	4100000	100000
+mkcell1	50000	Machine::set_abs	10600330	350011
+mkcell1	100000	Machine::set_abs	21200330	700011
+mkcell1	50000	Machine::run_frame_code	85603185	1
+mkcell1	100000	Machine::run_frame_code	171203185	1
+mkcell1	50000	_mi_bin	9334	4667
+mkcell1	100000	_mi_bin	18212	9106
+mkcell1	50000	_mi_malloc_generic	330756	4595
+mkcell1	100000	_mi_malloc_generic	650434	9034
+mkcell1	50000	_mi_page_malloc_zero	59751	4595
+mkcell1	100000	_mi_page_malloc_zero	117458	9034
+mkcell1	50000	_mi_theap_malloc_zero	2995280	151810
+mkcell1	100000	_mi_theap_malloc_zero	5955329	301810
+mkcell1	50000	drop_glue::<value::Function>	1900000	50000
+mkcell1	100000	drop_glue::<value::Function>	3800000	100000
+mkcell1	50000	drop_glue::<value::Value>	5554430	650544
+mkcell1	100000	drop_glue::<value::Value>	11104430	1300544
+mkcell1	50000	drop_glue::<value::Value>'2	400000	50000
+mkcell1	100000	drop_glue::<value::Value>'2	800000	100000
+mkcell1	50000	mi_bin	65667	4950
+mkcell1	100000	mi_bin	124495	9389
+mkcell1	50000	mi_free	3340529	151817
+mkcell1	100000	mi_free	6640529	301817
+mkcell1	50000	mi_malloc	1062530	151790
+mkcell1	100000	mi_malloc	2112530	301790
+mkcell1	50000	vm::jump	549989	49999
+mkcell1	100000	vm::jump	1099989	99999
+mkcell1	50000	vm::konst	1350000	50000
+mkcell1	100000	vm::konst	2700000	100000
+mkcell1	50000	vm::operate	1900000	50000
+mkcell1	100000	vm::operate	3800000	100000
+mkcell1	50000	(every function within 5,000 of itself at both n)	1582702	
+mkcell1	100000	(every function within 5,000 of itself at both n)	1583428	
+mkcell3	50000	(all)	215804358	
+mkcell3	100000	(all)	429903488	
+mkcell3	50000	<Rc<[Cell]>>::allocate_for_slice	1100110	50005
+mkcell3	100000	<Rc<[Cell]>>::allocate_for_slice	2200110	100005
+mkcell3	50000	<Rc<[Cell]>>::drop_slow	3050020	50001
+mkcell3	100000	<Rc<[Cell]>>::drop_slow	6100020	100001
+mkcell3	50000	<Cell>::drop_slow	2250000	150000
+mkcell3	100000	<Cell>::drop_slow	4500000	300000
+mkcell3	50000	<Rc<value::Function>>::drop_slow	750000	50000
+mkcell3	100000	<Rc<value::Function>>::drop_slow	1500000	100000
+mkcell3	50000	Machine::get_abs	19600180	600006
+mkcell3	100000	Machine::get_abs	39200180	1200006
+mkcell3	50000	Machine::int_at	5550000	150000
+mkcell3	100000	Machine::int_at	11100000	300000
+mkcell3	50000	Machine::put	2050000	50000
+mkcell3	100000	Machine::put	4100000	100000
+mkcell3	50000	Machine::set_abs	16800330	550011
+mkcell3	100000	Machine::set_abs	33600330	1100011
+mkcell3	50000	Machine::run_frame_code	136103199	1
+mkcell3	100000	Machine::run_frame_code	272203199	1
+mkcell3	50000	_mi_bin	12392	6196
+mkcell3	100000	_mi_bin	24318	12159
+mkcell3	50000	_mi_malloc_generic	440800	6123
+mkcell3	100000	_mi_malloc_generic	870142	12085
+mkcell3	50000	_mi_page_malloc_zero	79615	6123
+mkcell3	100000	_mi_page_malloc_zero	157121	12085
+mkcell3	50000	_mi_theap_malloc_zero	4981542	251810
+mkcell3	100000	_mi_theap_malloc_zero	9927884	501810
+mkcell3	50000	drop_glue::<value::Function>	1900000	50000
+mkcell3	100000	drop_glue::<value::Function>	3800000	100000
+mkcell3	50000	drop_glue::<value::Value>	7154430	850544
+mkcell3	100000	drop_glue::<value::Value>	14304430	1700544
+mkcell3	50000	drop_glue::<value::Value>'2	1200000	150000
+mkcell3	100000	drop_glue::<value::Value>'2	2400000	300000
+mkcell3	50000	mi_bin	82433	6475
+mkcell3	100000	mi_bin	158106	12444
+mkcell3	50000	mi_free	5540529	251817
+mkcell3	100000	mi_free	11040529	501817
+mkcell3	50000	mi_malloc	1762530	251790
+mkcell3	100000	mi_malloc	3512530	501790
+mkcell3	50000	vm::jump	549989	49999
+mkcell3	100000	vm::jump	1099989	99999
+mkcell3	50000	vm::konst	1350000	50000
+mkcell3	100000	vm::konst	2700000	100000
+mkcell3	50000	vm::operate	1900000	50000
+mkcell3	100000	vm::operate	3800000	100000
+mkcell3	50000	(every function within 5,000 of itself at both n)	1596259	
+mkcell3	100000	(every function within 5,000 of itself at both n)	1604600	
+own-read	50000	(all)	68045349	
+own-read	100000	(all)	134395319	
+own-read	50000	Machine::get_abs	8100288	250009
+own-read	100000	Machine::get_abs	16200288	500009
+own-read	50000	Machine::int_at	5550000	150000
+own-read	100000	Machine::int_at	11100000	300000
+own-read	50000	Machine::put	2050000	50000
+own-read	100000	Machine::put	4100000	100000
+own-read	50000	Machine::set_abs	4500482	150016
+own-read	100000	Machine::set_abs	9000482	300016
+own-read	50000	Machine::run_frame_code	38754223	1
+own-read	100000	Machine::run_frame_code	77504223	1
+own-read	50000	drop_glue::<value::Value>	3604477	450549
+own-read	100000	drop_glue::<value::Value>	7204477	900549
+own-read	50000	vm::jump	549989	49999
+own-read	100000	vm::jump	1099989	99999
+own-read	50000	vm::konst	1350000	50000
+own-read	100000	vm::konst	2700000	100000
+own-read	50000	vm::operate	1900000	50000
+own-read	100000	vm::operate	3800000	100000
+own-read	50000	(every function within 5,000 of itself at both n)	1685890	
+own-read	100000	(every function within 5,000 of itself at both n)	1685860	
+own-write	50000	(all)	82798676	
+own-write	100000	(all)	163899922	
+own-write	50000	Machine::get_abs	9600288	300009
+own-write	100000	Machine::get_abs	19200288	600009
+own-write	50000	Machine::int_at	5550000	150000
+own-write	100000	Machine::int_at	11100000	300000
+own-write	50000	Machine::put	2050000	50000
+own-write	100000	Machine::put	4100000	100000
+own-write	50000	Machine::set_abs	6050482	200016
+own-write	100000	Machine::set_abs	12100482	400016
+own-write	50000	Machine::run_frame_code	50054223	1
+own-write	100000	Machine::run_frame_code	100104223	1
+own-write	50000	drop_glue::<value::Value>	4004477	500549
+own-write	100000	drop_glue::<value::Value>	8004477	1000549
+own-write	50000	vm::jump	549989	49999
+own-write	100000	vm::jump	1099989	99999
+own-write	50000	vm::konst	1350000	50000
+own-write	100000	vm::konst	2700000	100000
+own-write	50000	vm::operate	1900000	50000
+own-write	100000	vm::operate	3800000	100000
+own-write	50000	(every function within 5,000 of itself at both n)	1689217	
+own-write	100000	(every function within 5,000 of itself at both n)	1690463	
+plain-add	50000	(all)	7772561	
+plain-add	100000	(all)	13879076	
+plain-add	50000	Machine::run_fast	6102042	8
+plain-add	100000	Machine::run_fast	12202042	8
+plain-add	50000	(every function within 5,000 of itself at both n)	1670519	
+plain-add	100000	(every function within 5,000 of itself at both n)	1677034	
+plain-empty	50000	(all)	5576756	
+plain-empty	100000	(all)	9475333	
+plain-empty	50000	Machine::run_fast	3902042	8
+plain-empty	100000	Machine::run_fast	7802042	8
+plain-empty	50000	(every function within 5,000 of itself at both n)	1674714	
+plain-empty	100000	(every function within 5,000 of itself at both n)	1673291	
+plain-field	50000	(all)	10479543	
+plain-field	100000	(all)	19279389	
+plain-field	50000	Value::clone	500000	50000
+plain-field	100000	Value::clone	1000000	100000
+plain-field	50000	Machine::run_fast	8302089	8
+plain-field	100000	Machine::run_fast	16602089	8
+plain-field	50000	(every function within 5,000 of itself at both n)	1677454	
+plain-field	100000	(every function within 5,000 of itself at both n)	1677300	
+plain-mov	50000	(all)	8326449	
+plain-mov	100000	(all)	14976390	
+plain-mov	50000	Machine::run_fast	6652042	8
+plain-mov	100000	Machine::run_fast	13302042	8
+plain-mov	50000	(every function within 5,000 of itself at both n)	1674407	
+plain-mov	100000	(every function within 5,000 of itself at both n)	1674348	
+plaincallee	50000	(all)	47545797	
+plaincallee	100000	(all)	93344453	
+plaincallee	50000	Machine::run_fast	31850527	100002
+plaincallee	100000	Machine::run_fast	63700527	200002
+plaincallee	50000	Machine::run_fast_frames	13400075	3
+plaincallee	100000	Machine::run_fast_frames	26800075	3
+plaincallee	50000	drop_glue::<value::Value>	554756	50581
+plaincallee	100000	drop_glue::<value::Value>	1104756	100581
+plaincallee	50000	(every function within 5,000 of itself at both n)	1740439	
+plaincallee	100000	(every function within 5,000 of itself at both n)	1739095	
+tail	50000	(all)	74047774	
+tail	100000	(all)	146348889	
+tail	50000	Machine::run_fast	42950537	200002
+tail	100000	Machine::run_fast	85900537	400002
+tail	50000	Machine::run_fast_frames	28250011	4
+tail	100000	Machine::run_fast_frames	56500011	4
+tail	50000	drop_glue::<value::Value>	1104777	100584
+tail	100000	drop_glue::<value::Value>	2204777	200584
+tail	50000	(every function within 5,000 of itself at both n)	1742449	
+tail	100000	(every function within 5,000 of itself at both n)	1743564	
+top-base	50000	(all)	12070060	
+top-base	100000	(all)	22463225	
+top-base	50000	Machine::run_fast	10402331	9
+top-base	100000	Machine::run_fast	20802331	9
+top-base	50000	(every function within 5,000 of itself at both n)	1667729	
+top-base	100000	(every function within 5,000 of itself at both n)	1660894	
+top-c1	50000	(all)	40597783	
+top-c1	100000	(all)	79496718	
+top-c1	50000	Machine::run_fast	25802341	100009
+top-c1	100000	Machine::run_fast	51602341	200009
+top-c1	50000	Machine::run_fast_frames	12550432	10
+top-c1	100000	Machine::run_fast_frames	25100432	10
+top-c1	50000	drop_glue::<value::Value>	554482	50552
+top-c1	100000	drop_glue::<value::Value>	1104482	100552
+top-c1	50000	(every function within 5,000 of itself at both n)	1690528	
+top-c1	100000	(every function within 5,000 of itself at both n)	1689463	
+tr-check	14	(all)	73595261	
+tr-check	15	(all)	145444955	
+tr-check	14	Value::clone	720860	65533
+tr-check	15	Value::clone	1441756	131069
+tr-check	14	<value::Value>::equals_in	802791	32767
+tr-check	15	<value::Value>::equals_in	1605607	65535
+tr-check	14	Machine::run_fast	38099681	131066
+tr-check	15	Machine::run_fast	76200693	262138
+tr-check	14	Machine::run_fast_frames	21486446	2
+tr-check	15	Machine::run_fast_frames	42974068	2
+tr-check	14	_mi_malloc_generic	71307	981
+tr-check	15	_mi_malloc_generic	130961	1798
+tr-check	14	_mi_page_free_collect	48578	2566
+tr-check	15	_mi_page_free_collect	93506	5062
+tr-check	14	_mi_page_malloc_zero	12777	981
+tr-check	15	_mi_page_malloc_zero	23398	1798
+tr-check	14	_mi_theap_malloc_zero	1339228	67376
+tr-check	15	_mi_theap_malloc_zero	2642604	132912
+tr-check	14	drop_glue::<value::Value>	1626735	148041
+tr-check	15	drop_glue::<value::Value>	3248775	295500
+tr-check	14	mi_arenas_page_alloc_fresh	16895	96
+tr-check	15	mi_arenas_page_alloc_fresh	25341	144
+tr-check	14	mi_bbitmap_try_find_and_clear	22904	92
+tr-check	15	mi_bbitmap_try_find_and_clear	35322	140
+tr-check	14	mi_bin	18822	1596
+tr-check	15	mi_bin	30466	2654
+tr-check	14	mi_bitmap_setN	20595	246
+tr-check	15	mi_bitmap_setN	28598	343
+tr-check	14	mi_malloc	471422	67346
+tr-check	15	mi_malloc	930174	132882
+tr-check	14	mi_option_get	23598	620
+tr-check	15	mi_option_get	32130	863
+tr-check	14	mi_page_extend_free.isra.0	32844	804
+tr-check	15	mi_page_extend_free.isra.0	64332	1572
+tr-check	14	mi_page_free_list_extend	355335	900
+tr-check	15	mi_page_free_list_extend	695991	1716
+tr-check	14	mi_page_fresh_alloc	9346	96
+tr-check	15	mi_page_fresh_alloc	14578	144
+tr-check	14	mi_page_queue_find_free_ex	101200	900
+tr-check	15	mi_page_queue_find_free_ex	197440	1716
+tr-check	14	vm::fast_call::<[value::Value; 512]>	6651697	98301
+tr-check	15	vm::fast_call::<[value::Value; 512]>	13303601	196605
+tr-check	14	(every function within 5,000 of itself at both n)	1662200	
+tr-check	15	(every function within 5,000 of itself at both n)	1725614	
+tr-drop	14	(all)	43207007	
+tr-drop	15	(all)	84711613	
+tr-drop	14	<Rc<RefCell<Vec<value::Value>>>>::drop_slow'2	1505948	32738
+tr-drop	15	<Rc<RefCell<Vec<value::Value>>>>::drop_slow'2	3013184	65504
+tr-drop	14	Machine::run_fast	17243741	65533
+tr-drop	15	Machine::run_fast	34487921	131069
+tr-drop	14	Machine::run_fast_frames	10755468	1
+tr-drop	15	Machine::run_fast_frames	21511567	1
+tr-drop	14	__mi_stat_counter_increase	5535	1845
+tr-drop	15	__mi_stat_counter_increase	10575	3525
+tr-drop	14	_mi_malloc_generic	71018	977
+tr-drop	15	_mi_malloc_generic	130672	1794
+tr-drop	14	_mi_option_get_fast	5436	906
+tr-drop	15	_mi_option_get_fast	10620	1770
+tr-drop	14	_mi_page_free_collect	50834	2605
+tr-drop	15	_mi_page_free_collect	98162	5149
+tr-drop	14	_mi_page_malloc_zero	12717	977
+tr-drop	15	_mi_page_malloc_zero	23338	1794
+tr-drop	14	_mi_theap_malloc_zero	1338265	67327
+tr-drop	15	_mi_theap_malloc_zero	2641641	132863
+tr-drop	14	drop_glue::<value::Value>	725390	66090
+tr-drop	15	drop_glue::<value::Value>	1446296	131627
+tr-drop	14	drop_glue::<value::Value>'2	655308	65534
+tr-drop	15	drop_glue::<value::Value>'2	1310666	131070
+tr-drop	14	mi_arenas_page_alloc_fresh	16899	96
+tr-drop	15	mi_arenas_page_alloc_fresh	25345	144
+tr-drop	14	mi_bbitmap_try_find_and_clear	22904	92
+tr-drop	15	mi_bbitmap_try_find_and_clear	35301	140
+tr-drop	14	mi_bin	20362	1736
+tr-drop	15	mi_bin	33557	2935
+tr-drop	14	mi_bitmap_setN	28930	347
+tr-drop	15	mi_bitmap_setN	41390	498
+tr-drop	14	mi_free	1482877	67356
+tr-drop	15	mi_free	2925317	132893
+tr-drop	14	mi_malloc	471135	67305
+tr-drop	15	mi_malloc	929887	132841
+tr-drop	14	mi_option_get	33748	910
+tr-drop	15	mi_option_get	49420	1357
+tr-drop	14	mi_page_extend_free.isra.0	32803	803
+tr-drop	15	mi_page_extend_free.isra.0	64291	1571
+tr-drop	14	mi_page_free_list_extend	355304	899
+tr-drop	15	mi_page_free_list_extend	695960	1715
+tr-drop	14	mi_page_fresh_alloc	9346	96
+tr-drop	15	mi_page_fresh_alloc	14578	144
+tr-drop	14	mi_page_queue_find_free_ex	101118	899
+tr-drop	15	mi_page_queue_find_free_ex	197358	1715
+tr-drop	14	vm::fast_call::<[value::Value; 512]>	6651697	98301
+tr-drop	15	vm::fast_call::<[value::Value; 512]>	13303601	196605
+tr-drop	14	(every function within 5,000 of itself at both n)	1610224	
+tr-drop	15	(every function within 5,000 of itself at both n)	1710966	
+tr-make	14	(all)	39520542	
+tr-make	15	(all)	77357528	
+tr-make	14	Machine::run_fast	17243741	65533
+tr-make	15	Machine::run_fast	34487921	131069
+tr-make	14	Machine::run_fast_frames	10755468	1
+tr-make	15	Machine::run_fast_frames	21511567	1
+tr-make	14	_mi_malloc_generic	71018	977
+tr-make	15	_mi_malloc_generic	130672	1794
+tr-make	14	_mi_page_free_collect	48645	2564
+tr-make	15	_mi_page_free_collect	93573	5060
+tr-make	14	_mi_page_malloc_zero	12717	977
+tr-make	15	_mi_page_malloc_zero	23338	1794
+tr-make	14	_mi_theap_malloc_zero	1338265	67327
+tr-make	15	_mi_theap_malloc_zero	2641641	132863
+tr-make	14	drop_glue::<value::Value>	725356	66089
+tr-make	15	drop_glue::<value::Value>	1446260	131626
+tr-make	14	mi_arenas_page_alloc_fresh	16899	96
+tr-make	15	mi_arenas_page_alloc_fresh	25345	144
+tr-make	14	mi_bbitmap_try_find_and_clear	22911	92
+tr-make	15	mi_bbitmap_try_find_and_clear	35308	140
+tr-make	14	mi_bin	18855	1599
+tr-make	15	mi_bin	30499	2657
+tr-make	14	mi_bitmap_setN	20677	247
+tr-make	15	mi_bitmap_setN	28680	344
+tr-make	14	mi_malloc	471135	67305
+tr-make	15	mi_malloc	929887	132841
+tr-make	14	mi_option_get	23738	624
+tr-make	15	mi_option_get	32270	867
+tr-make	14	mi_page_extend_free.isra.0	32803	803
+tr-make	15	mi_page_extend_free.isra.0	64291	1571
+tr-make	14	mi_page_free_list_extend	355304	899
+tr-make	15	mi_page_free_list_extend	695960	1715
+tr-make	14	mi_page_fresh_alloc	9346	96
+tr-make	15	mi_page_fresh_alloc	14578	144
+tr-make	14	mi_page_queue_find_free_ex	101118	899
+tr-make	15	mi_page_queue_find_free_ex	197358	1715
+tr-make	14	vm::fast_call::<[value::Value; 512]>	6651697	98301
+tr-make	15	vm::fast_call::<[value::Value; 512]>	13303601	196605
+tr-make	14	(every function within 5,000 of itself at both n)	1600849	
+tr-make	15	(every function within 5,000 of itself at both n)	1664779	
+closures	whole	(all)	285730735	
+closures	whole	Machine::run_frame_code	99900904	1
+closures	whole	Machine::run_fast	74001086	300004
+closures	whole	Machine::run_fast_frames	49300044	100005
+closures	whole	Machine::set_abs	9200030	300001
+closures	whole	drop_glue::<value::Value>	6904263	700531
+closures	whole	mi_free	6639263	301763
+closures	whole	Machine::get_abs	6200128	200004
+closures	whole	_mi_theap_malloc_zero	5970170	301738
+closures	whole	Machine::write_result	5500000	100000
+closures	whole	Machine::release	4200038	100001
+closures	whole	drop_glue::<value::Function>	3800000	100000
+closures	whole	<Rc<[Cell]>>::drop_slow	3700020	100001
+closures	whole	<Rc<[Cell]>>::allocate_for_slice	2200022	100001
+closures	whole	mi_malloc	2111984	301712
+closures	whole	<Rc<value::Function>>::drop_slow	1500000	100000
+closures	whole	<Cell>::drop_slow	1500000	100000
+closures	whole	drop_glue::<value::Value>'2	800000	100000
+closures	whole	_mi_malloc_generic	520872	7235
+closures	whole	__wrap_memcpy	236985	2501
+closures	whole	_start_c	186718	1
+closures	whole	mi_bin	99861	7602
+closures	whole	_mi_page_malloc_zero	94071	7235
+closures	whole	strncmp	67798	1592
+closures	whole	(every function under 0.02% of the run)	1096478	
+deltablue	whole	(all)	10103134	
+deltablue	whole	Machine::run_fast	7685250	507
+deltablue	whole	Value::clone	290000	29000
+deltablue	whole	__wrap_memcpy	221036	2521
+deltablue	whole	_start_c	186718	1
+deltablue	whole	Machine::run_frame_code	123933	1
+deltablue	whole	drop_glue::<value::Value>	101500	12645
+deltablue	whole	sha2::sha256::compress256	91431	10
+deltablue	whole	strncmp	67798	1592
+deltablue	whole	<clap_builder::builder::arg::Arg as core::clone::Clone>::clone	51936	160
+deltablue	whole	Machine::get_abs	48260	1508
+deltablue	whole	mi_free	45049	2013
+deltablue	whole	_mi_theap_malloc_zero	33524	1728
+deltablue	whole	<&mut serde_json::ser::Serializer<&mut Vec<u8>> as serde_core::ser::Serializer>::serialize_str	33129	256
+deltablue	whole	memcmp	26735	714
+deltablue	whole	_mi_strlcpy	26630	168
+deltablue	whole	Machine::run_fast_frames	26365	507
+deltablue	whole	cig_bytecode::verify::verify_charged_cycles::{closure#5}	25160	220
+deltablue	whole	<alloc::raw_vec::RawVecInner>::finish_grow	21857	547
+deltablue	whole	vm::fast_call::<[value::Value; 512]>	20734	558
+deltablue	whole	Machine::put	20582	502
+deltablue	whole	_mi_theap_realloc_zero	19140	290
+deltablue	whole	mi_option_get	17088	434
+deltablue	whole	getenv	16329	87
+deltablue	whole	cig_bytecode::verify::verify_charged_cycles	15405	1
+deltablue	whole	mi_page_free_list_extend	14589	84
+deltablue	whole	<serde_json::read::SliceRead>::skip_to_escape	14321	181
+deltablue	whole	mi_bitmap_setN	13810	164
+deltablue	whole	<std::path::Components>::parse_next_component_back	13634	98
+deltablue	whole	<clap_builder::builder::command::Command>::_build_self	13015	2
+deltablue	whole	_mi_strnicmp	12495	357
+deltablue	whole	<<burn::runs_index::Line as serde_core::de::Deserialize>::deserialize::__Visitor as serde_core::de::Visitor>::visit_map::<&mut serde::private::de::content::MapDeserializer<serde_json::error::Error>>	12302	2
+deltablue	whole	vm::build	12204	1
+deltablue	whole	mi_malloc	12019	1717
+deltablue	whole	_mi_malloc_generic	11729	165
+deltablue	whole	_mi_strnlen	11482	86
+deltablue	whole	drop_glue::<clap_builder::builder::arg::Arg>	11351	180
+deltablue	whole	<core::str::pattern::StrSearcher as core::str::pattern::Searcher>::next_match	11286	18
+deltablue	whole	mi_bbitmap_try_find_and_clear	11088	45
+deltablue	whole	<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&alloc::string::String>	10878	111
+deltablue	whole	blake3::sse41::compress_in_place	10563	21
+deltablue	whole	_mi_theap_collect_retired	10158	50
+deltablue	whole	<indexmap::map::IndexMap<&str, value::Value>>::insert_full	9983	93
+deltablue	whole	<alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>	9604	289
+deltablue	whole	cig_bytecode::verify::verify_burn_rows	9076	1
+deltablue	whole	<serde_json::read::StrRead as serde_json::read::Read>::parse_str	8507	181
+deltablue	whole	mi_arenas_page_alloc_fresh	8404	48
+deltablue	whole	cig_bytecode::parse::read_lines	8263	1
+deltablue	whole	<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write	8167	224
+deltablue	whole	<core::str::pattern::StrSearcher>::new	8130	18
+deltablue	whole	core::slice::memchr::memrchr_aligned	7676	93
+deltablue	whole	vm::run_frame_on::<vm::Plain>	7513	1
+deltablue	whole	<std::path::Path>::_join	7448	103
+deltablue	whole	_mi_prim_getenv	7392	84
+deltablue	whole	mi_bin	7381	551
+deltablue	whole	cig_bytecode::verify::verify_instructions	6862	1
+deltablue	whole	<serde_json::de::MapAccess<_> as serde_core::de::MapAccess>::next_key_seed::has_next_key::<serde_json::read::StrRead>	6852	130
+deltablue	whole	burn::runs::last_good	6830	1
+deltablue	whole	strlen	6617	77
+deltablue	whole	std::sys::fs::metadata	6607	37
+deltablue	whole	stdlib::prelude::{closure#1}	6532	13
+deltablue	whole	strchrnul	6521	87
+deltablue	whole	<clap_builder::parser::validator::Validator>::validate	6462	2
+deltablue	whole	<core::str::iter::SplitInternal<char>>::next_back	6461	91
+deltablue	whole	<std::path::Components as core::iter::traits::iterator::Iterator>::next	6364	81
+deltablue	whole	cig_bytecode::instr::decode	6270	110
+deltablue	whole	<alloc::string::String as core::iter::traits::collect::FromIterator<char>>::from_iter::<hex::BytesToHexChars>	6204	4
+deltablue	whole	core::str::converts::from_utf8	6177	38
+deltablue	whole	<serde_json::de::Deserializer<serde_json::read::StrRead>>::parse_integer	6167	94
+deltablue	whole	mi_page_queue_find_free_ex	5894	84
+deltablue	whole	drop_glue::<Vec<clap_builder::util::any_value::AnyValue>>	5768	244
+deltablue	whole	<Vec<value::Value>>::resize	5724	2
+deltablue	whole	mi_stats_add.part.0	5684	4
+deltablue	whole	__popcountdi2	5616	208
+deltablue	whole	cig_bytecode::verify::verify_line_table	5614	1
+deltablue	whole	<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_struct::<<burn::runs::RunRecord as serde_core::de::Deserialize>::deserialize::__Visitor>	5523	3
+deltablue	whole	__udivti3	5522	502
+deltablue	whole	<std::path::Components as core::iter::traits::double_ended::DoubleEndedIterator>::next_back	5395	77
+deltablue	whole	_mi_strlcat	5376	84
+deltablue	whole	<clap_builder::parser::matches::matched_arg::MatchedArg as core::clone::Clone>::clone	5328	24
+deltablue	whole	mi_bbitmap_setN	5024	61
+deltablue	whole	mi_page_map_set_range_prim	4977	93
+deltablue	whole	<clap_builder::util::flat_map::FlatMap<clap_builder::util::any_value::AnyValueId, clap_builder::util::any_value::AnyValue> as core::clone::Clone>::clone	4960	160
+deltablue	whole	<&str as core::str::pattern::Pattern>::is_contained_in	4905	12
+deltablue	whole	mi_arena_try_alloc_at	4721	49
+deltablue	whole	_mi_page_retire	4718	107
+deltablue	whole	0x0000000000c75daf	4524	41
+deltablue	whole	mi_theap_umalloc	4401	287
+deltablue	whole	_mi_toupper	4284	714
+deltablue	whole	fstatat	4275	62
+deltablue	whole	cig_bytecode::instr::decode_table	4206	1
+deltablue	whole	_mi_page_free_collect	4085	91
+deltablue	whole	mi_page_fresh_alloc	4064	48
+deltablue	whole	burn::runs_index::text_field	4057	18
+deltablue	whole	std::sys::env::unix::getenv::{closure#0}	4029	87
+deltablue	whole	<cli::Command as clap_builder::derive::Subcommand>::augment_subcommands	4002	1
+deltablue	whole	drop_glue::<clap_builder::builder::command::Command>'2	3891	32
+deltablue	whole	std::fs::read_to_string::inner	3834	24
+deltablue	whole	mi_arenas_try_find_free	3623	49
+deltablue	whole	<cli::RunArgs as clap_builder::derive::Args>::augment_args	3528	1
+deltablue	whole	alloc::fmt::format::format_inner	3497	34
+deltablue	whole	_mi_page_free	3458	40
+deltablue	whole	mi_bitmap_clearN	3333	45
+deltablue	whole	<burn::runs_index::Line as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>	3302	2
+deltablue	whole	core::fmt::write	3296	36
+deltablue	whole	std::sys::path::unix::absolute	3267	8
+deltablue	whole	<interp::env::Vars>::push_new	3240	36
+deltablue	whole	<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_any::<serde::private::de::content::ContentVisitor>	3158	44
+deltablue	whole	program::elf_end::<std::fs::File>	3142	1
+deltablue	whole	mi_bitmap_popcountN	3132	49
+deltablue	whole	_mi_page_init	3113	48
+deltablue	whole	cig_bytecode::parse::read_function	3106	1
+deltablue	whole	<hashbrown::map::HashMap<alloc::string::String, usize, core::hash::BuildHasherDefault<interp::env::NameHasher>>>::insert	3051	29
+deltablue	whole	_mi_arenas_free	3017	45
+deltablue	whole	<std::sys::fs::unix::File>::open_c	3000	44
+deltablue	whole	<serde_json::ser::Compound<&mut Vec<u8>, serde_json::ser::CompactFormatter> as serde_core::ser::SerializeStruct>::serialize_field::<Vec<u8>>	2973	1
+deltablue	whole	burn::runs::sweep_dead_layers	2973	1
+deltablue	whole	<core::marker::PhantomData<Vec<u8>> as serde_core::de::DeserializeSeed>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>	2961	1
+deltablue	whole	<serde_json::de::Deserializer<serde_json::read::StrRead>>::parse_number	2914	94
+deltablue	whole	<alloc::string::String as core::fmt::Write>::write_str	2904	97
+deltablue	whole	burn::runs::home_dir	2880	48
+deltablue	whole	_mi_arenas_page_free	2860	45
+deltablue	whole	<burn::runs::RunRecord as core::clone::Clone>::clone	2857	7
+deltablue	whole	<clap_builder::parser::parser::Parser>::push_arg_values	2855	16
+deltablue	whole	mi_arenas_page_regular_alloc	2761	48
+deltablue	whole	drop_glue::<serde_core::private::content::Content>	2728	124
+deltablue	whole	<serde_json::de::SeqAccess<_> as serde_core::de::SeqAccess>::next_element_seed::has_next_element::<serde_json::read::StrRead>	2684	70
+deltablue	whole	<<burn::runs::RunRecord as serde_core::de::Deserialize>::deserialize::__FieldVisitor as serde_core::de::Visitor>::visit_str::<serde_json::error::Error>	2665	90
+deltablue	whole	_mi_arenas_collect	2628	50
+deltablue	whole	<std::fs::OpenOptions>::_open	2561	16
+deltablue	whole	<cig_bytecode::opcode::Op>::info	2460	492
+deltablue	whole	<interp::env::Vars>::find	2428	37
+deltablue	whole	<clap_builder::parser::parser::Parser>::start_custom_arg	2428	16
+deltablue	whole	mi_bitmap_init	2370	79
+deltablue	whole	drop_glue::<clap_builder::parser::matches::matched_arg::MatchedArg>	2360	30
+deltablue	whole	mi_arenas_try_alloc	2352	49
+deltablue	whole	<clap_builder::util::flat_map::FlatMap<clap_builder::util::id::Id, clap_builder::parser::matches::matched_arg::MatchedArg>>::insert	2304	24
+deltablue	whole	_mi_stats_merge_into	2276	4
+deltablue	whole	<indexmap::map::IndexMap<alloc::string::String, serde_json::value::Value> as core::clone::Clone>::clone	2261	7
+deltablue	whole	_mi_prim_clock_now	2254	98
+deltablue	whole	<clap_builder::parser::arg_matcher::ArgMatcher>::add_val_to	2238	18
+deltablue	whole	<std::path::Components>::as_path	2204	37
+deltablue	whole	_mi_page_malloc_zero	2177	165
+deltablue	whole	std::sys::fs::symlink_metadata	2162	12
+deltablue	whole	_mi_os_reuse	2156	49
+deltablue	whole	<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_key_seed::<serde::private::de::content::TagOrContentVisitor>	2140	48
+deltablue	whole	clock_gettime	2045	102
+deltablue	whole	mi_realloc	2030	290
+deltablue	whole	(every function under 0.02% of the run)	203638	
+fannkuch	whole	(all)	553457163	
+fannkuch	whole	Machine::run_fast	489684790	7
+fannkuch	whole	Value::clone	23812250	2381225
+fannkuch	whole	drop_glue::<value::Value>	9857508	1181750
+fannkuch	whole	<value::Value as <[_]>::to_vec_in::ConvertVec>::to_vec::<alloc::alloc::Global>	7660800	40320
+fannkuch	whole	vm::fast_call::<[value::Value; 512]>	5002821	40351
+fannkuch	whole	stdlib::methods::l_slice	3991680	40320
+fannkuch	whole	<Rc<RefCell<Vec<value::Value>>>>::drop_slow	3548366	40323
+fannkuch	whole	drop_glue::<value::Value>'2	2581625	322669
+fannkuch	whole	mi_free	1819164	82652
+fannkuch	whole	_mi_theap_malloc_zero	1617514	82366
+fannkuch	whole	value::expect_int	1128960	40320
+fannkuch	whole	mi_malloc	576485	82355
+fannkuch	whole	_mi_malloc_generic	241520	3356
+fannkuch	whole	__wrap_memcpy	221383	2522
+fannkuch	whole	_start_c	186718	1
+fannkuch	whole	sha2::sha256::compress256	154323	8
+fannkuch	whole	(every function under 0.02% of the run)	1371256	
+fib	whole	(all)	189684661	
+fib	whole	Machine::run_fast	107675182	485569
+fib	whole	Machine::run_fast_frames	77691005	1
+fib	whole	drop_glue::<value::Value>	2675239	243359
+fib	whole	__wrap_memcpy	240284	2500
+fib	whole	_start_c	186718	1
+fib	whole	strncmp	67798	1592
+fib	whole	<clap_builder::builder::arg::Arg as core::clone::Clone>::clone	51936	160
+fib	whole	sha2::sha256::compress256	42355	8
+fib	whole	mi_free	39415	1768
+fib	whole	(every function under 0.02% of the run)	1014729	
+maps	whole	(all)	175241012	
+maps	whole	Machine::run_fast	33776486	5
+maps	whole	vm::fast_call::<[value::Value; 512]>	20100428	200007
+maps	whole	value::push_int	18148645	100001
+maps	whole	<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&str>	14699804	149998
+maps	whole	<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write	13520251	400210
+maps	whole	<indexmap::map::IndexMap<alloc::string::String, value::Value>>::get_index_of::<str>	9135342	150000
+maps	whole	value::build_str::<vm::interpolate::{closure#0}>::{closure#0}	8600008	100000
+maps	whole	<std::thread::local::LocalKey<RefCell<alloc::string::String>>>::with::<value::try_build_str<core::convert::Infallible, value::build_str<vm::interpolate::{closure#0}>::{closure#0}>::{closure#0}, core::result::Result<value::Value, core::convert::Infallible>>	7800011	100000
+maps	whole	__wrap_memcpy	7225428	252493
+maps	whole	<indexmap::map::IndexMap<alloc::string::String, value::Value>>::insert_full	4961808	50001
+maps	whole	<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&alloc::string::String>	4910388	50106
+maps	whole	drop_glue::<value::Value>	3354628	300561
+maps	whole	mi_free	3344552	151990
+maps	whole	_mi_theap_malloc_zero	3024440	151701
+maps	whole	stdlib::methods::m_has	2700000	50000
+maps	whole	<hashbrown::raw::RawTable<usize>>::reserve_rehash::<indexmap::inner::get_hash<alloc::string::String, value::Value>::{closure#0}>	2266658	15
+maps	whole	<alloc::raw_vec::RawVecInner>::finish_grow	2071812	50546
+maps	whole	<indexmap::inner::Core<alloc::string::String, value::Value>>::push_entry	1950528	50002
+maps	whole	<alloc::string::String as core::fmt::Write>::write_str	1752904	50097
+maps	whole	<alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>	1609412	50283
+maps	whole	memcmp	1327745	34122
+maps	whole	<core::fmt::Formatter>::pad	1200888	50037
+maps	whole	<Rc<str> as alloc::string::SpecToString>::spec_to_string	1150000	50000
+maps	whole	mi_malloc	1061830	151690
+maps	whole	<shape::Entries>::put	1000143	50000
+maps	whole	<Rc<str>>::drop_slow	1000080	100008
+maps	whole	drop_glue::<indexmap::map::IndexMap<alloc::string::String, value::Value>>	550092	2
+maps	whole	drop_glue::<value::Value>'2	401017	50093
+maps	whole	<indexmap::map::IndexMap<alloc::string::String, value::Value>>::get_mut::<str>	400000	50000
+maps	whole	<indexmap::map::IndexMap<alloc::string::String, value::Value>>::get::<str>	399992	49999
+maps	whole	mi_page_free_list_extend	264907	197
+maps	whole	_start_c	186718	1
+maps	whole	_mi_malloc_generic	80404	1116
+maps	whole	strncmp	67798	1592
+maps	whole	<clap_builder::builder::arg::Arg as core::clone::Clone>::clone	51936	160
+maps	whole	sha2::sha256::compress256	49353	8
+maps	whole	(every function under 0.02% of the run)	1094576	
+richards	whole	(all)	54246685	
+richards	whole	Machine::run_fast	41756436	10008
+richards	whole	Value::clone	3340016	300002
+richards	whole	drop_glue::<value::Value>	2515240	250618
+richards	whole	Machine::run_frame_code	2451678	1
+richards	whole	Machine::get_abs	960356	30011
+richards	whole	Machine::run_fast_frames	520417	10008
+richards	whole	Machine::put	410123	10003
+richards	whole	vm::fast_call::<[value::Value; 512]>	323902	10040
+richards	whole	__wrap_memcpy	221098	2533
+richards	whole	_start_c	186718	1
+richards	whole	sha2::sha256::compress256	112335	8
+richards	whole	__udivti3	110033	10003
+richards	whole	strncmp	67798	1592
+richards	whole	<clap_builder::builder::arg::Arg as core::clone::Clone>::clone	51936	160
+richards	whole	mi_free	45612	2038
+richards	whole	cig_bytecode::verify::verify_charged_cycles::{closure#5}	36004	302
+richards	whole	_mi_theap_malloc_zero	34017	1755
+richards	whole	<&mut serde_json::ser::Serializer<&mut Vec<u8>> as serde_core::ser::Serializer>::serialize_str	33071	256
+richards	whole	memcmp	27285	731
+richards	whole	_mi_strlcpy	26630	168
+richards	whole	<alloc::raw_vec::RawVecInner>::finish_grow	21777	545
+richards	whole	cig_bytecode::verify::verify_charged_cycles	21248	1
+richards	whole	_mi_theap_realloc_zero	19008	288
+richards	whole	mi_option_get	17053	433
+richards	whole	vm::build	16802	1
+richards	whole	getenv	16329	87
+richards	whole	mi_page_free_list_extend	14656	86
+richards	whole	<serde_json::read::SliceRead>::skip_to_escape	14321	181
+richards	whole	mi_bitmap_setN	13605	161
+richards	whole	blake3::sse41::compress_in_place	13581	27
+richards	whole	<std::path::Components>::parse_next_component_back	13515	98
+richards	whole	cig_bytecode::parse::read_lines	13174	1
+richards	whole	<clap_builder::builder::command::Command>::_build_self	13015	2
+richards	whole	<core::str::pattern::StrSearcher as core::str::pattern::Searcher>::next_match	12927	18
+richards	whole	_mi_strnicmp	12495	357
+richards	whole	cig_bytecode::verify::verify_burn_rows	12371	1
+richards	whole	<<burn::runs_index::Line as serde_core::de::Deserialize>::deserialize::__Visitor as serde_core::de::Visitor>::visit_map::<&mut serde::private::de::content::MapDeserializer<serde_json::error::Error>>	12302	2
+richards	whole	mi_malloc	12208	1744
+richards	whole	<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&alloc::string::String>	12152	124
+richards	whole	_mi_malloc_generic	11661	164
+richards	whole	_mi_strnlen	11482	86
+richards	whole	drop_glue::<clap_builder::builder::arg::Arg>	11351	180
+richards	whole	mi_bbitmap_try_find_and_clear	11340	46
+richards	whole	(every function under 0.02% of the run)	687607	
+trees	whole	(all)	1555277042	
+trees	whole	Machine::run_fast	781639336	2686996
+trees	whole	Machine::run_fast_frames	439558558	10916
+trees	whole	vm::fast_call::<[value::Value; 512]>	136897202	2023434
+trees	whole	drop_glue::<value::Value>	33830136	3087727
+trees	whole	mi_free	29362597	1334444
+trees	whole	<Rc<RefCell<Vec<value::Value>>>>::drop_slow'2	29228814	635409
+trees	whole	_mi_theap_malloc_zero	26939292	1350797
+trees	whole	<value::Value>::equals_in	16521982	674478
+trees	whole	Value::clone	14762104	1343498
+trees	whole	drop_glue::<value::Value>'2	13278491	1332574
+trees	whole	mi_malloc	9455369	1350767
+trees	whole	Machine::run_frame_code	7712067	1
+trees	whole	Machine::call_here	2762028	10916
+trees	whole	mi_page_free_list_extend	1889143	4573
+trees	whole	Machine::get_abs	1630110	49231
+trees	whole	<Rc<RefCell<Vec<value::Value>>>>::drop_slow	1420388	30878
+trees	whole	Machine::set_abs	985084	32836
+trees	whole	Machine::release	687746	10917
+trees	whole	_mi_malloc_generic	621656	8569
+trees	whole	Machine::int_at	605616	16368
+trees	whole	Machine::write_result	600380	10916
+trees	whole	mi_page_queue_find_free_ex	578708	4828
+trees	whole	(every function under 0.02% of the run)	4310235	
