@@ -1,0 +1,9 @@
+program	side	steps	samples	recordings	warm_events	asks	asks_refused	exit
+cigo-hook-heredoc	plain	131905	8	0	0	0	0	0
+cigo-hook-heredoc	starter	131905	8	0	1	0	8	0
+cigo-hook-heredoc	natural	131905	8	1	1	1	0	0
+cigo-hook-heredoc	eight	131905	8	8	1	8	0	0
+cigo-hook-200	plain	236273	14	0	0	0	0	0
+cigo-hook-200	starter	236273	14	0	1	0	14	0
+cigo-hook-200	natural	236273	14	1	1	1	0	0
+cigo-hook-200	eight	236273	14	8	1	8	6	0

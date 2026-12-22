@@ -62,3 +62,4 @@ to the source and the comparator it was measured against.
 | [closures.md](closures.md) | captured variables and closures: cig against Lua 5.4, Wren, QuickJS-ng, CPython 3.15, Koka and Lean 4 | #339, R2 |
 | [values.md](values.md) | the value's size and the string in it: cig against QuickJS-ng, Wren, Lua 5.4, CPython 3.15, Lean 4 and Roc | #339, R5 |
 | [allocation.md](allocation.md) | a list made, read and freed, and the drop of a deep value: cig against CPython 3.15, QuickJS-ng, Lean 4 and Koka | #339, R6 |
+| [kept-profile.md](kept-profile.md) | what an ordinary run may be asked to pay, what it leaves behind, and when compiling pays: cig against ART, .NET, V8, CPython and HotSpot's ideas | #339, R7 |

@@ -1,0 +1,664 @@
+--- /tmp/claude-1000/s/073573723636/scratchpad/qa003-w47-r7/orig/interp-mod.rs	2026-12-22 21:11:09.032075112 +0800
++++ src/interp/mod.rs	2026-12-22 21:23:13.976031060 +0800
+@@ -83,6 +83,85 @@
+     pub(crate) vm_regs: Option<crate::vm::Regs>,
+     /// The run's recordings (decision 0003): `None` in a run that records nothing.
+     pub(crate) recordings: Option<Box<crate::vm::feedback::Recordings>>,
++    /// r7: the steps between two samples (0: sampling is off).
++    pub(crate) quantum: u64,
++    /// r7: the count at which the next sample is due (`u64::MAX`: none).
++    pub(crate) next_sample: u64,
++    /// r7: the samples table, made at the first sample.
++    pub(crate) samples: Option<Box<Samples>>,
++    /// r7: sample points a `tick` met (no function is known there).
++    pub(crate) sample_ticks: u32,
++    /// r7: what a sample asks of the run, in a run whose samples ask for recordings.
++    pub(crate) r7: Option<Box<R7>>,
++}
++
++/// r7: a run whose samples ask for recordings.
++#[derive(Default)]
++pub(crate) struct R7 {
++    /// The samples that make a function warm.
++    pub(crate) warm: u32,
++    /// 1: a function asks at the sample that makes it warm, unless the kept profile says a
++    /// recording was started on it. 2: every sample asks.
++    pub(crate) record: u8,
++    /// The kept profile's file.
++    pub(crate) kept_path: Option<std::path::PathBuf>,
++    /// The kept profile was looked for (once a run, at the first warm function).
++    pub(crate) kept_read: bool,
++    /// 0 not looked for, 1 no file, 2 read, 3 refused.
++    pub(crate) kept_state: u8,
++    pub(crate) kept_bytes: usize,
++    /// The functions the kept profile says a recording was started on, ascending.
++    pub(crate) kept_started: Vec<u32>,
++    /// The VM's machines that are running: 1 is the run's own alone.
++    pub(crate) machines: u32,
++    /// The cold arm left the driver for a recording that is asked for.
++    pub(crate) leave: bool,
++    pub(crate) warm_events: u32,
++    pub(crate) asks: u32,
++    pub(crate) asks_refused: u32,
++    pub(crate) kept_skips: u32,
++}
++
++impl R7 {
++    /// The kept profile, read once a run.
++    pub(crate) fn read_kept(&mut self) {
++        if self.kept_read {
++            return;
++        }
++        self.kept_read = true;
++        let Some(path) = &self.kept_path else {
++            return;
++        };
++        let Ok(bytes) = std::fs::read(path) else {
++            self.kept_state = 1;
++            return;
++        };
++        match cig_native::profile::Profile::from_bytes(&bytes) {
++            Ok(profile) => {
++                self.kept_state = 2;
++                self.kept_bytes = bytes.len();
++                self.kept_started = profile
++                    .functions
++                    .iter()
++                    .filter(|f| f.started)
++                    .map(|f| f.index)
++                    .collect();
++            }
++            Err(_) => self.kept_state = 3,
++        }
++    }
++}
++
++/// r7: a run's samples.
++pub(crate) struct Samples {
++    /// One count a function of the program.
++    pub(crate) by_function: Vec<u32>,
++    /// The program the first sample was taken in, by its address.
++    pub(crate) program: usize,
++    /// Samples taken in another program.
++    pub(crate) foreign: u32,
++    /// Samples taken with no frame, or a function past the table.
++    pub(crate) unowned: u32,
+ }
+ 
+ /// E701: `name` changes the world outside every burn block. The
+@@ -145,6 +224,67 @@
+             script_path: None,
+             vm_regs: None,
+             recordings: None,
++            quantum: 0,
++            next_sample: u64::MAX,
++            samples: None,
++            sample_ticks: 0,
++            r7: None,
++        }
++    }
++
++    /// r7: where the countdown ends: the lesser of the budget's end and the
++    /// next sample point.
++    #[inline(always)]
++    fn stop(&self) -> u64 {
++        stop_from_max(self.max_steps).min(self.next_sample)
++    }
++
++    /// r7: arm the sample point `quantum` steps from the count (0: nothing).
++    pub fn arm_sampling(&mut self, quantum: u64) {
++        if quantum == 0 {
++            return;
++        }
++        let s = self.steps();
++        self.quantum = quantum;
++        self.next_sample = s.saturating_add(quantum);
++        self.set_steps(s);
++    }
++
++    /// r7: the count has reached the sample point.
++    #[inline(always)]
++    pub(crate) fn sample_due(&self) -> bool {
++        self.steps() >= self.next_sample
++    }
++
++    /// r7: one sample, credited to `func` of the program at `program`, which
++    /// has `funcs` functions; the next point is set from the count. The
++    /// function's count after it (0 when it was credited to none).
++    #[inline(always)]
++    pub(crate) fn take_sample(&mut self, program: usize, funcs: usize, func: Option<usize>) -> u32 {
++        let s = self.steps();
++        self.next_sample = s.saturating_add(self.quantum);
++        self.set_steps(s);
++        let table = self.samples.get_or_insert_with(|| {
++            Box::new(Samples {
++                by_function: vec![0; funcs],
++                program,
++                foreign: 0,
++                unowned: 0,
++            })
++        });
++        if table.program != program {
++            table.foreign = table.foreign.saturating_add(1);
++            return 0;
++        }
++        match func.and_then(|f| table.by_function.get_mut(f)) {
++            Some(n) => {
++                *n = n.saturating_add(1);
++                *n
++            }
++            None => {
++                table.unowned = table.unowned.saturating_add(1);
++                0
++            }
+         }
+     }
+ 
+@@ -193,7 +333,7 @@
+     pub fn set_max_steps(&mut self, n: u64) {
+         let s = self.steps();
+         self.max_steps = n;
+-        self.left = stop_from_max(n).saturating_sub(s);
++        self.left = self.stop().saturating_sub(s);
+         self.base = s.wrapping_add(self.left);
+     }
+ 
+@@ -247,7 +387,7 @@
+     /// invariant holds.
+     #[inline(always)]
+     pub(crate) fn set_steps(&mut self, s: u64) {
+-        self.left = stop_from_max(self.max_steps).saturating_sub(s);
++        self.left = self.stop().saturating_sub(s);
+         self.base = s.wrapping_add(self.left);
+     }
+ 
+@@ -258,7 +398,7 @@
+         let s = self.steps();
+         debug_assert_eq!(
+             self.left,
+-            stop_from_max(self.max_steps).saturating_sub(s),
++            self.stop().saturating_sub(s),
+             "left out of step: steps {}, max_steps {}, left {}",
+             s,
+             self.max_steps,
+@@ -290,11 +430,16 @@
+     #[inline(never)]
+     fn at_the_stop(&mut self, span: Span) -> Result<(), Diagnostic> {
+         self.base = self.base.wrapping_add(1);
+-        if self.max_steps != 0 {
++        let s = self.steps();
++        // r7: with a sample point the countdown also ends below the budget.
++        if self.max_steps != 0 && s > self.max_steps {
+             return Err(self.over_budget(span));
+         }
+-        let s = self.steps();
+-        self.left = stop_from_max(self.max_steps).saturating_sub(s);
++        if s >= self.next_sample {
++            self.sample_ticks = self.sample_ticks.saturating_add(1);
++            self.next_sample = s.saturating_add(self.quantum);
++        }
++        self.left = self.stop().saturating_sub(s);
+         self.base = s.wrapping_add(self.left);
+         Ok(())
+     }
+--- /tmp/claude-1000/s/073573723636/scratchpad/qa003-w47-r7/orig/vm-mod.rs	2026-12-22 21:11:09.032682835 +0800
++++ src/vm/mod.rs	2026-12-22 21:23:13.979974093 +0800
+@@ -276,6 +276,21 @@
+     late: std::cell::Cell<bool>,
+ }
+ 
++impl Program {
++    /// r7: the name a closure of function `i` carries, or `-`.
++    pub(crate) fn r7_label(&self, i: usize) -> &str {
++        self.heads
++            .get(i)
++            .and_then(|h| h.label.as_deref())
++            .unwrap_or("-")
++    }
++
++    /// r7: how many functions the module has.
++    pub(crate) fn r7_functions(&self) -> usize {
++        self.heads.len()
++    }
++}
++
+ /// The loaded functions, by pre-order index.
+ struct Funcs(Vec<OnceCell<Proto>>);
+ 
+@@ -1954,7 +1969,7 @@
+     OWN_MACHINE.with(|m| m.set(None));
+     // Once a run: a recording asked for from the first instruction is carried by
+     // the run's own machine, on a starter of its own.
+-    if feedback::live(interp) {
++    if feedback::live(interp) || interp.r7.as_deref().is_some_and(|r| r.record != 0) {
+         return run_frame_recorded(interp, program, index, args);
+     }
+     // Once a run: a script whose native code is an entry of the native
+@@ -2076,7 +2091,13 @@
+             let mut entry = Frame::new(index, 0, 0, up, 0, 0);
+             entry.held_calls = 0;
+             m.frames.push(entry);
++            if let Some(r7) = m.interp.r7.as_deref_mut() {
++                r7.machines += 1;
++            }
+             let result = m.exec(program);
++            if let Some(r7) = m.interp.r7.as_deref_mut() {
++                r7.machines -= 1;
++            }
+             // Whatever stopped the run, the interpreter's depth and loop
+             // counters go back to what they were, as the tree-walker's do
+             // on its way out.
+@@ -2146,7 +2167,13 @@
+             let mut entry = Frame::new(index, 0, 0, NO_UPVALS, 0, 0);
+             entry.held_calls = 0;
+             m.frames.push(entry);
++            if let Some(r7) = m.interp.r7.as_deref_mut() {
++                r7.machines += 1;
++            }
+             let result = m.exec_recorded(program);
++            if let Some(r7) = m.interp.r7.as_deref_mut() {
++                r7.machines -= 1;
++            }
+             // As `run_frame_on`: whatever stopped the run, the
+             // interpreter's depth and loop counters go back to what they
+             // were.
+@@ -2480,7 +2507,18 @@
+                 Ok(Some(v)) => return Ok(v),
+                 // The driver left its loop with the run not over: a recording is due.
+                 Ok(None) => {}
+-                Err(e) => self.unwind::<true>(program, *e)?,
++                Err(e) => {
++                    // r7: the cold arm left the driver for a recording that is asked for.
++                    if self
++                        .interp
++                        .r7
++                        .as_deref_mut()
++                        .is_some_and(|r| std::mem::take(&mut r.leave))
++                    {
++                        continue;
++                    }
++                    self.unwind::<true>(program, *e)?
++                }
+             }
+         }
+     }
+@@ -3783,7 +3821,7 @@
+                 // subtraction. A `steps` it does not hold is dealt with apart.
+                 let n = u64::from(d.b_u);
+                 if self.interp.left < n {
+-                    return self.steps_at_the_stop(d, span);
++                    return self.steps_at_the_stop(d, span, program);
+                 }
+                 self.interp.left -= n;
+             }
+@@ -4201,7 +4239,12 @@
+     /// all of it; otherwise step by step, so E515 is `tick`'s own.
+     #[cold]
+     #[inline(never)]
+-    fn steps_at_the_stop(&mut self, d: &DecodedInstr, span: Span) -> Result<Flow, Fault> {
++    fn steps_at_the_stop(
++        &mut self,
++        d: &DecodedInstr,
++        span: Span,
++        program: &Rc<Program>,
++    ) -> Result<Flow, Fault> {
+         let n = u64::from(d.b_u);
+         let i = &mut *self.interp;
+         if i.max_steps() == 0 || i.steps().saturating_add(n) <= i.max_steps() {
+@@ -4211,9 +4254,75 @@
+                 self.interp.tick(span)?;
+             }
+         }
++        // r7: the sample, after the budget's own logic: the function on top.
++        if self.interp.sample_due() {
++            let func = self.frames.last().map(|f| f.func);
++            let n =
++                self.interp
++                    .take_sample(Rc::as_ptr(program) as usize, program.heads.len(), func);
++            if self.interp.r7.is_some()
++                && self.r7_after_sample(func, n, d.pc as usize + d.width as usize)
++            {
++                return Err(broken("r7: a recording is due", span).into());
++            }
++        }
+         Ok(Flow::Next(d.pc as usize + d.width as usize))
+     }
+ 
++    /// r7: what a sample asks of the run. `true` when the run's own machine is to leave its
++    /// driver for a recording that is asked for: the frame's pc is `next` then.
++    #[cold]
++    #[inline(never)]
++    fn r7_after_sample(&mut self, func: Option<usize>, n: u32, next: usize) -> bool {
++        let i = &mut *self.interp;
++        let Some(r7) = i.r7.as_deref_mut() else {
++            return false;
++        };
++        let warm_now = n != 0 && n == r7.warm;
++        if warm_now {
++            r7.warm_events += 1;
++        }
++        let wants = match r7.record {
++            1 => warm_now,
++            2 => n != 0,
++            _ => false,
++        };
++        if wants {
++            let mut ask = true;
++            if r7.record == 1 {
++                r7.read_kept();
++                if func
++                    .and_then(|f| u32::try_from(f).ok())
++                    .is_some_and(|f| r7.kept_started.binary_search(&f).is_ok())
++                {
++                    ask = false;
++                    r7.kept_skips += 1;
++                }
++            }
++            if ask {
++                if let Some(recordings) = i.recordings.as_deref_mut() {
++                    if recordings.ask() {
++                        r7.asks += 1;
++                    } else {
++                        r7.asks_refused += 1;
++                    }
++                }
++            }
++        }
++        let asked = i
++            .recordings
++            .as_deref()
++            .is_some_and(feedback::Recordings::r7_asked);
++        if asked && r7.machines == 1 {
++            r7.leave = true;
++            if let Some(f) = self.frames.last_mut() {
++                f.pc = next;
++            }
++            return true;
++        }
++        false
++    }
++
+     /// Set the current frame's loop nesting, keeping the interpreter's loop
+     /// depth (the sum over the frames) in step.
+     fn set_nest(&mut self, nest: u32) {
+--- /tmp/claude-1000/s/073573723636/scratchpad/qa003-w47-r7/orig/vm-feedback.rs	2026-12-22 21:11:09.033348462 +0800
++++ src/vm/feedback.rs	2026-12-22 21:23:13.976477213 +0800
+@@ -243,6 +243,8 @@
+     asked: bool,
+     /// The open recording ends when the run's count of steps reaches this.
+     until: Option<u64>,
++    /// r7: a function a recording was started on may get another.
++    r7_again: bool,
+     /// The tests' plan asks again wherever a driver can start a recording.
+     #[cfg(test)]
+     every: bool,
+@@ -260,6 +262,7 @@
+             made: 0,
+             asked: false,
+             until: None,
++            r7_again: false,
+             #[cfg(test)]
+             every: false,
+             #[cfg(test)]
+@@ -269,6 +272,27 @@
+         recordings
+     }
+ 
++    /// r7: a run that records when its samples ask: recordings of `w` steps, `most` a run.
++    pub(crate) fn r7_idle(w: u64, most: u32, again: bool) -> Recordings {
++        Recordings {
++            w: w.max(1),
++            most,
++            made: 0,
++            asked: false,
++            until: None,
++            r7_again: again,
++            #[cfg(test)]
++            every: false,
++            #[cfg(test)]
++            again: false,
++        }
++    }
++
++    /// r7: a recording is asked for and not started.
++    pub(crate) fn r7_asked(&self) -> bool {
++        self.asked
++    }
++
+     /// Ask for a recording on whatever is on top when a driver next looks. `false`,
+     /// with nothing changed, when one is open or asked for already, or the run has
+     /// made its bound.
+@@ -301,7 +325,7 @@
+         #[cfg(test)]
+         return self.again;
+         #[cfg(not(test))]
+-        false
++        self.r7_again
+     }
+ 
+     /// Start the recording that was asked for, on the function `record` is
+@@ -727,6 +751,41 @@
+     })
+ }
+ 
++/// r7: [`profile`] with the run's samples: the quantum and the warm count in the header, and
++/// for every function sampled `warm` times or more its bucket, with a record of its own
++/// (not started, no site) when no recording reached it.
++pub(crate) fn r7_profile(
++    recordings: &Recordings,
++    program: &Program,
++    lowered: Option<[u8; 32]>,
++    samples: &[u32],
++    quantum: u32,
++    warm: u32,
++) -> Result<Profile, NoProfile> {
++    let mut kept = profile(recordings, program, lowered)?;
++    kept.quantum = quantum;
++    kept.warm = warm;
++    for (i, n) in samples.iter().enumerate() {
++        if *n < warm.max(1) {
++            continue;
++        }
++        let Some(bucket) = profile::Bucket::of(*n) else {
++            continue;
++        };
++        let index = u32::try_from(i).map_err(|_| NoProfile::Numbering)?;
++        match kept.functions.iter_mut().find(|f| f.index == index) {
++            Some(f) => f.bucket = bucket,
++            None => kept.functions.push(profile::Function {
++                index,
++                bucket,
++                started: false,
++                sites: Vec::new(),
++            }),
++        }
++    }
++    Ok(kept)
++}
++
+ /// What a profile keeps of what one pc saw. `None` for a pc that saw
+ /// nothing, which has no site: [`Seen::Nothing`], operands whose two sets
+ /// are both empty, a call with no callee and no mark, and a method call
+@@ -858,6 +917,7 @@
+         made: 0,
+         asked: false,
+         until: None,
++        r7_again: false,
+         every: plan.every,
+         again: plan.again,
+     };
+--- /tmp/claude-1000/s/073573723636/scratchpad/qa003-w47-r7/orig/cli-run.rs	2026-12-22 21:11:09.034025424 +0800
++++ src/cli/run.rs	2026-12-22 21:23:13.980831442 +0800
+@@ -1190,6 +1190,140 @@
+     ))
+ }
+ 
++/// r7: a run whose samples ask for recordings, when `CIG_R7_RECORD` says so: `warm` (a function
++/// asks at the sample that makes it warm) or `every` (every sample asks), with `again` in it
++/// when a function may be recorded more than once. `CIG_R7_WARM` (4), `CIG_R7_W` (1,024) and
++/// `CIG_R7_MOST` (8) are the warm count, a recording's steps and the recordings a run;
++/// `CIG_R7_KEPT` names the kept profile.
++fn r7_plan(interp: &mut Interp) {
++    let Ok(mode) = std::env::var("CIG_R7_RECORD") else {
++        return;
++    };
++    let num = |name: &str, default: u64| {
++        std::env::var(name)
++            .ok()
++            .and_then(|v| v.trim().parse::<u64>().ok())
++            .unwrap_or(default)
++    };
++    let warm = u32::try_from(num("CIG_R7_WARM", 4)).unwrap_or(4);
++    let w = num("CIG_R7_W", crate::vm::feedback::W);
++    let most = u32::try_from(num("CIG_R7_MOST", u64::from(crate::vm::feedback::MOST))).unwrap_or(8);
++    interp.recordings = Some(Box::new(crate::vm::feedback::Recordings::r7_idle(
++        w,
++        most,
++        mode.contains("again"),
++    )));
++    interp.r7 = Some(Box::new(crate::interp::R7 {
++        warm,
++        record: if mode.starts_with("every") { 2 } else { 1 },
++        kept_path: std::env::var_os("CIG_R7_KEPT").map(Into::into),
++        ..Default::default()
++    }));
++}
++
++/// r7: the run's profile, written whole to the file `CIG_R7_EXPORT` names when it holds a
++/// function: its bytes, its functions and its sites. A run with no warm function and no
++/// record writes none.
++fn r7_export(
++    interp: &Interp,
++    module: &crate::vm::Program,
++    lowered: Option<[u8; 32]>,
++) -> Option<(usize, usize, usize)> {
++    let r7 = interp.r7.as_deref()?;
++    let path = std::env::var_os("CIG_R7_EXPORT")?;
++    let recordings = interp.recordings.as_deref()?;
++    let samples: &[u32] = interp.samples.as_deref().map_or(&[], |t| &t.by_function);
++    let quantum = u32::try_from(interp.quantum).ok()?;
++    let profile =
++        crate::vm::feedback::r7_profile(recordings, module, lowered, samples, quantum, r7.warm)
++            .ok()?;
++    if profile.functions.is_empty() {
++        return None;
++    }
++    let bytes = profile.to_bytes().ok()?;
++    std::fs::write(&path, &bytes).ok()?;
++    let sites = profile.functions.iter().map(|f| f.sites.len()).sum();
++    Some((bytes.len(), profile.functions.len(), sites))
++}
++
++/// r7: the rest of the report's line: the mode (0 none, 1 warm, 2 every), the warm count, the
++/// recordings made, the functions that turned warm, the asks that were taken and refused, the
++/// warm functions the kept profile had as started, the kept profile's state (0 not looked
++/// for, 1 no file, 2 read, 3 refused) and bytes, and the export's bytes, functions and sites.
++fn r7_more(interp: &Interp, exported: Option<(usize, usize, usize)>) -> String {
++    let made = interp
++        .recordings
++        .as_deref()
++        .map_or(0, crate::vm::feedback::Recordings::made);
++    let (bytes, functions, sites) = exported.unwrap_or((0, 0, 0));
++    match interp.r7.as_deref() {
++        Some(r) => format!(
++            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
++            r.record,
++            r.warm,
++            made,
++            r.warm_events,
++            r.asks,
++            r.asks_refused,
++            r.kept_skips,
++            r.kept_state,
++            r.kept_bytes,
++            bytes,
++            functions,
++            sites
++        ),
++        None => "0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0".to_string(),
++    }
++}
++
++/// r7: one line a run, appended to the file `CIG_R7_OUT` names: the script,
++/// the run's steps, the `run` phase in milliseconds, the quantum, how many
++/// functions the module has, the samples taken, those a `tick` met, those in
++/// another program, those credited to no function, and `index:count:label`
++/// for each function that was sampled.
++fn r7_report(
++    path: &std::ffi::OsStr,
++    took: std::time::Duration,
++    interp: &Interp,
++    module: &crate::vm::Program,
++    name: &str,
++    exported: Option<(usize, usize, usize)>,
++) {
++    use std::io::Write as _;
++    let mut per = String::new();
++    let (mut total, mut foreign, mut unowned) = (0u64, 0u32, 0u32);
++    if let Some(table) = interp.samples.as_deref() {
++        foreign = table.foreign;
++        unowned = table.unowned;
++        for (i, n) in table.by_function.iter().enumerate() {
++            if *n != 0 {
++                total += u64::from(*n);
++                if !per.is_empty() {
++                    per.push(',');
++                }
++                per.push_str(&format!("{i}:{n}:{}", module.r7_label(i).replace([',', ':', '\t', '\n'], "_")));
++            }
++        }
++    }
++    let line = format!(
++        "{}\t{}\t{:.4}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
++        name.replace(['\t', '\n'], "_"),
++        interp.steps(),
++        took.as_secs_f64() * 1000.0,
++        interp.quantum,
++        module.r7_functions(),
++        total,
++        interp.sample_ticks,
++        foreign,
++        unowned,
++        if per.is_empty() { "-" } else { &per },
++        r7_more(interp, exported),
++    );
++    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
++        let _ = f.write_all(line.as_bytes());
++    }
++}
++
+ /// `cig __feedback`: `cig run --engine vm --no-trial` of the same arguments,
+ /// recorded from its first instruction, with the record printed when the
+ /// script has ended (`crate::vm::feedback::print` says in what form; it is not
+@@ -1746,7 +1880,30 @@
+                 interp.recordings =
+                     Some(Box::new(crate::vm::feedback::Recordings::from_start(steps)));
+             }
+-            crate::vm::run_script(&mut interp, module)
++            // r7: the quantum is read once, here, where the VM run starts.
++            let r7_quantum = std::env::var_os("CIG_R7_QUANTUM");
++            let r7_out = match &r7_quantum {
++                Some(_) => std::env::var_os("CIG_R7_OUT"),
++                None => None,
++            };
++            if let Some(q) = r7_quantum
++                .as_ref()
++                .and_then(|v| v.to_str())
++                .and_then(|v| v.trim().parse::<u64>().ok())
++            {
++                interp.arm_sampling(q);
++                if q != 0 {
++                    r7_plan(&mut interp);
++                }
++            }
++            let r7_t = r7_out.as_ref().map(|_| std::time::Instant::now());
++            let r7_result = crate::vm::run_script(&mut interp, module);
++            let r7_took = r7_t.map(|t0| t0.elapsed());
++            let r7_exported = r7_export(&interp, module, lowered_hash);
++            if let (Some(path), Some(took)) = (&r7_out, r7_took) {
++                r7_report(path, took, &interp, module, &name, r7_exported);
++            }
++            r7_result
+         }
+         (None, Some(program)) => interp.run_program(program),
+         (None, None) => Err(Diagnostic::new(

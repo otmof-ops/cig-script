@@ -1,0 +1,285 @@
+--- /tmp/claude-1000/s/073573723636/scratchpad/qa003-w47-r7/orig/interp-mod.rs	2026-12-22 21:11:09.032075112 +0800
++++ src/interp/mod.rs	2026-12-22 21:15:13.627579517 +0800
+@@ -83,6 +83,26 @@
+     pub(crate) vm_regs: Option<crate::vm::Regs>,
+     /// The run's recordings (decision 0003): `None` in a run that records nothing.
+     pub(crate) recordings: Option<Box<crate::vm::feedback::Recordings>>,
++    /// r7: the steps between two samples (0: sampling is off).
++    pub(crate) quantum: u64,
++    /// r7: the count at which the next sample is due (`u64::MAX`: none).
++    pub(crate) next_sample: u64,
++    /// r7: the samples table, made at the first sample.
++    pub(crate) samples: Option<Box<Samples>>,
++    /// r7: sample points a `tick` met (no function is known there).
++    pub(crate) sample_ticks: u32,
++}
++
++/// r7: a run's samples.
++pub(crate) struct Samples {
++    /// One count a function of the program.
++    pub(crate) by_function: Vec<u32>,
++    /// The program the first sample was taken in, by its address.
++    pub(crate) program: usize,
++    /// Samples taken in another program.
++    pub(crate) foreign: u32,
++    /// Samples taken with no frame, or a function past the table.
++    pub(crate) unowned: u32,
+ }
+ 
+ /// E701: `name` changes the world outside every burn block. The
+@@ -145,6 +165,66 @@
+             script_path: None,
+             vm_regs: None,
+             recordings: None,
++            quantum: 0,
++            next_sample: u64::MAX,
++            samples: None,
++            sample_ticks: 0,
++        }
++    }
++
++    /// r7: where the countdown ends: the lesser of the budget's end and the
++    /// next sample point.
++    #[inline(always)]
++    fn stop(&self) -> u64 {
++        stop_from_max(self.max_steps).min(self.next_sample)
++    }
++
++    /// r7: arm the sample point `quantum` steps from the count (0: nothing).
++    pub fn arm_sampling(&mut self, quantum: u64) {
++        if quantum == 0 {
++            return;
++        }
++        let s = self.steps();
++        self.quantum = quantum;
++        self.next_sample = s.saturating_add(quantum);
++        self.set_steps(s);
++    }
++
++    /// r7: the count has reached the sample point.
++    #[inline(always)]
++    pub(crate) fn sample_due(&self) -> bool {
++        self.steps() >= self.next_sample
++    }
++
++    /// r7: one sample, credited to `func` of the program at `program`, which
++    /// has `funcs` functions; the next point is set from the count. The
++    /// function's count after it (0 when it was credited to none).
++    #[inline(always)]
++    pub(crate) fn take_sample(&mut self, program: usize, funcs: usize, func: Option<usize>) -> u32 {
++        let s = self.steps();
++        self.next_sample = s.saturating_add(self.quantum);
++        self.set_steps(s);
++        let table = self.samples.get_or_insert_with(|| {
++            Box::new(Samples {
++                by_function: vec![0; funcs],
++                program,
++                foreign: 0,
++                unowned: 0,
++            })
++        });
++        if table.program != program {
++            table.foreign = table.foreign.saturating_add(1);
++            return 0;
++        }
++        match func.and_then(|f| table.by_function.get_mut(f)) {
++            Some(n) => {
++                *n = n.saturating_add(1);
++                *n
++            }
++            None => {
++                table.unowned = table.unowned.saturating_add(1);
++                0
++            }
+         }
+     }
+ 
+@@ -193,7 +273,7 @@
+     pub fn set_max_steps(&mut self, n: u64) {
+         let s = self.steps();
+         self.max_steps = n;
+-        self.left = stop_from_max(n).saturating_sub(s);
++        self.left = self.stop().saturating_sub(s);
+         self.base = s.wrapping_add(self.left);
+     }
+ 
+@@ -247,7 +327,7 @@
+     /// invariant holds.
+     #[inline(always)]
+     pub(crate) fn set_steps(&mut self, s: u64) {
+-        self.left = stop_from_max(self.max_steps).saturating_sub(s);
++        self.left = self.stop().saturating_sub(s);
+         self.base = s.wrapping_add(self.left);
+     }
+ 
+@@ -258,7 +338,7 @@
+         let s = self.steps();
+         debug_assert_eq!(
+             self.left,
+-            stop_from_max(self.max_steps).saturating_sub(s),
++            self.stop().saturating_sub(s),
+             "left out of step: steps {}, max_steps {}, left {}",
+             s,
+             self.max_steps,
+@@ -290,11 +370,16 @@
+     #[inline(never)]
+     fn at_the_stop(&mut self, span: Span) -> Result<(), Diagnostic> {
+         self.base = self.base.wrapping_add(1);
+-        if self.max_steps != 0 {
++        let s = self.steps();
++        // r7: with a sample point the countdown also ends below the budget.
++        if self.max_steps != 0 && s > self.max_steps {
+             return Err(self.over_budget(span));
+         }
+-        let s = self.steps();
+-        self.left = stop_from_max(self.max_steps).saturating_sub(s);
++        if s >= self.next_sample {
++            self.sample_ticks = self.sample_ticks.saturating_add(1);
++            self.next_sample = s.saturating_add(self.quantum);
++        }
++        self.left = self.stop().saturating_sub(s);
+         self.base = s.wrapping_add(self.left);
+         Ok(())
+     }
+--- /tmp/claude-1000/s/073573723636/scratchpad/qa003-w47-r7/orig/vm-mod.rs	2026-12-22 21:11:09.032682835 +0800
++++ src/vm/mod.rs	2026-12-22 21:15:13.628466910 +0800
+@@ -276,6 +276,21 @@
+     late: std::cell::Cell<bool>,
+ }
+ 
++impl Program {
++    /// r7: the name a closure of function `i` carries, or `-`.
++    pub(crate) fn r7_label(&self, i: usize) -> &str {
++        self.heads
++            .get(i)
++            .and_then(|h| h.label.as_deref())
++            .unwrap_or("-")
++    }
++
++    /// r7: how many functions the module has.
++    pub(crate) fn r7_functions(&self) -> usize {
++        self.heads.len()
++    }
++}
++
+ /// The loaded functions, by pre-order index.
+ struct Funcs(Vec<OnceCell<Proto>>);
+ 
+@@ -3783,7 +3798,7 @@
+                 // subtraction. A `steps` it does not hold is dealt with apart.
+                 let n = u64::from(d.b_u);
+                 if self.interp.left < n {
+-                    return self.steps_at_the_stop(d, span);
++                    return self.steps_at_the_stop(d, span, program);
+                 }
+                 self.interp.left -= n;
+             }
+@@ -4201,7 +4216,12 @@
+     /// all of it; otherwise step by step, so E515 is `tick`'s own.
+     #[cold]
+     #[inline(never)]
+-    fn steps_at_the_stop(&mut self, d: &DecodedInstr, span: Span) -> Result<Flow, Fault> {
++    fn steps_at_the_stop(
++        &mut self,
++        d: &DecodedInstr,
++        span: Span,
++        program: &Rc<Program>,
++    ) -> Result<Flow, Fault> {
+         let n = u64::from(d.b_u);
+         let i = &mut *self.interp;
+         if i.max_steps() == 0 || i.steps().saturating_add(n) <= i.max_steps() {
+@@ -4211,6 +4231,12 @@
+                 self.interp.tick(span)?;
+             }
+         }
++        // r7: the sample, after the budget's own logic: the function on top.
++        if self.interp.sample_due() {
++            let func = self.frames.last().map(|f| f.func);
++            self.interp
++                .take_sample(Rc::as_ptr(program) as usize, program.heads.len(), func);
++        }
+         Ok(Flow::Next(d.pc as usize + d.width as usize))
+     }
+ 
+--- /tmp/claude-1000/s/073573723636/scratchpad/qa003-w47-r7/orig/cli-run.rs	2026-12-22 21:11:09.034025424 +0800
++++ src/cli/run.rs	2026-12-22 21:15:13.628823192 +0800
+@@ -1190,6 +1190,52 @@
+     ))
+ }
+ 
++/// r7: one line a run, appended to the file `CIG_R7_OUT` names: the script,
++/// the run's steps, the `run` phase in milliseconds, the quantum, how many
++/// functions the module has, the samples taken, those a `tick` met, those in
++/// another program, those credited to no function, and `index:count:label`
++/// for each function that was sampled.
++fn r7_report(
++    path: &std::ffi::OsStr,
++    took: std::time::Duration,
++    interp: &Interp,
++    module: &crate::vm::Program,
++    name: &str,
++) {
++    use std::io::Write as _;
++    let mut per = String::new();
++    let (mut total, mut foreign, mut unowned) = (0u64, 0u32, 0u32);
++    if let Some(table) = interp.samples.as_deref() {
++        foreign = table.foreign;
++        unowned = table.unowned;
++        for (i, n) in table.by_function.iter().enumerate() {
++            if *n != 0 {
++                total += u64::from(*n);
++                if !per.is_empty() {
++                    per.push(',');
++                }
++                per.push_str(&format!("{i}:{n}:{}", module.r7_label(i).replace([',', ':', '\t', '\n'], "_")));
++            }
++        }
++    }
++    let line = format!(
++        "{}\t{}\t{:.4}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
++        name.replace(['\t', '\n'], "_"),
++        interp.steps(),
++        took.as_secs_f64() * 1000.0,
++        interp.quantum,
++        module.r7_functions(),
++        total,
++        interp.sample_ticks,
++        foreign,
++        unowned,
++        if per.is_empty() { "-" } else { &per },
++    );
++    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
++        let _ = f.write_all(line.as_bytes());
++    }
++}
++
+ /// `cig __feedback`: `cig run --engine vm --no-trial` of the same arguments,
+ /// recorded from its first instruction, with the record printed when the
+ /// script has ended (`crate::vm::feedback::print` says in what form; it is not
+@@ -1746,7 +1792,25 @@
+                 interp.recordings =
+                     Some(Box::new(crate::vm::feedback::Recordings::from_start(steps)));
+             }
+-            crate::vm::run_script(&mut interp, module)
++            // r7: the quantum is read once, here, where the VM run starts.
++            let r7_quantum = std::env::var_os("CIG_R7_QUANTUM");
++            let r7_out = match &r7_quantum {
++                Some(_) => std::env::var_os("CIG_R7_OUT"),
++                None => None,
++            };
++            if let Some(q) = r7_quantum
++                .as_ref()
++                .and_then(|v| v.to_str())
++                .and_then(|v| v.trim().parse::<u64>().ok())
++            {
++                interp.arm_sampling(q);
++            }
++            let r7_t = r7_out.as_ref().map(|_| std::time::Instant::now());
++            let r7_result = crate::vm::run_script(&mut interp, module);
++            if let (Some(path), Some(t0)) = (&r7_out, r7_t) {
++                r7_report(path, t0.elapsed(), &interp, module, &name);
++            }
++            r7_result
+         }
+         (None, Some(program)) => interp.run_program(program),
+         (None, None) => Err(Diagnostic::new(

@@ -1,0 +1,401 @@
+chain	script	run	case	exit	steps	samples	top_function	top_samples	recordings	warm_events	asks	asks_refused	kept_skips	kept_state	export_bytes	export_functions	export_sites	kept_bytes	run_bytes	merged_bytes	kept_functions	merged_functions	kept_sites	merged_sites	new_functions	new_sites	wider_sites	bucket_up	started_up	study_change	bytes_change	wrote	top_bucket
+study	orchestrate.cig	1	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	2	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	3	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	4	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	5	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	6	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	7	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	8	cigo-hook-benign	0	9789	0	-	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	9	cigo-hook-curl-sh	0	10562	0	-	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	10	cigo-hook-heredoc	0	149238	9	fn236 hook_line_canonical	7	1	1	1	0	0	1	180	1	12	0	180	180	0	1	0	12	1	12	0	1	1	1	1	1	2
+study	orchestrate.cig	11	cigo-hook-200	0	264319	16	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	1	0	1	1	1	3
+study	orchestrate.cig	12	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	13	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	score-corpus.cig	14	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	15	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	16	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	17	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	18	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	19	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	20	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	21	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	22	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	23	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	24	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	25	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	26	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	27	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	score-corpus.cig	28	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	29	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	30	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	31	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	32	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	33	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	34	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	35	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	36	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	37	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	38	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	39	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	40	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	41	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	score-corpus.cig	42	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	43	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	44	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	45	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	46	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	47	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	48	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	49	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	50	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	51	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	52	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	53	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	54	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	55	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	score-corpus.cig	56	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	57	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	58	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	59	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	60	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	61	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	62	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	63	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	64	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	65	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	66	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	67	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	68	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	69	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	score-corpus.cig	70	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	71	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	72	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	73	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	74	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	75	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	76	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	77	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	78	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	79	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	80	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	81	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	82	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	83	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	score-corpus.cig	84	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	85	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	86	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	87	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	88	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	89	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	90	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	91	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	92	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	93	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	94	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	95	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	96	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	97	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	score-corpus.cig	98	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	99	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	100	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	101	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	102	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	103	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	104	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	105	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	106	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	107	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	108	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	109	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	110	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	111	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	score-corpus.cig	112	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	113	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	114	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	115	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	116	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	117	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	118	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	119	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	120	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	121	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	122	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	123	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	124	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	125	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	score-corpus.cig	126	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	127	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	128	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	129	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	130	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	131	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	132	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	133	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	134	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	135	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	136	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	137	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	138	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	139	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	score-corpus.cig	140	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	141	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	142	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	143	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	144	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	145	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	146	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	147	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	148	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	149	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	150	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	151	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	152	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	153	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	score-corpus.cig	154	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	155	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	156	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	157	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	158	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	159	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	160	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	161	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	162	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	163	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	164	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	165	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	166	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	167	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	score-corpus.cig	168	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	169	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	170	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	171	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	172	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	173	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	174	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	175	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	176	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	177	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	178	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	179	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	180	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	181	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	score-corpus.cig	182	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	183	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	184	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	185	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	186	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	187	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	188	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	189	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	190	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	191	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	192	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	193	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+study	orchestrate.cig	194	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	195	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	score-corpus.cig	196	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	197	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	198	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	199	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+study	orchestrate.cig	200	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	1	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	2	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	3	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	4	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	5	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	6	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	7	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	8	cigo-hook-benign	0	9789	0	-	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	9	cigo-hook-curl-sh	0	10562	0	-	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	10	cigo-hook-heredoc	0	149238	9	fn236 hook_line_canonical	7	1	1	1	0	0	1	180	1	12	0	180	180	0	1	0	12	1	12	0	1	1	1	1	1	2
+bytes	orchestrate.cig	11	cigo-hook-200	0	264319	16	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	1	0	1	1	1	3
+bytes	orchestrate.cig	12	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	13	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	score-corpus.cig	14	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	15	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	16	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	17	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	18	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	19	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	20	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	21	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	22	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	23	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	24	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	25	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	26	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	27	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	score-corpus.cig	28	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	29	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	30	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	31	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	32	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	33	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	34	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	35	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	36	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	37	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	38	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	39	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	40	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	41	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	score-corpus.cig	42	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	43	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	44	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	45	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	46	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	47	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	48	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	49	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	50	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	51	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	52	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	53	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	54	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	55	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	score-corpus.cig	56	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	57	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	58	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	59	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	60	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	61	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	62	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	63	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	64	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	65	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	66	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	67	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	68	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	69	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	score-corpus.cig	70	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	71	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	72	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	73	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	74	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	75	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	76	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	77	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	78	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	79	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	80	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	81	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	82	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	83	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	score-corpus.cig	84	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	85	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	86	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	87	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	88	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	89	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	90	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	91	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	92	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	93	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	94	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	95	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	96	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	97	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	score-corpus.cig	98	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	99	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	100	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	101	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	102	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	103	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	104	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	105	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	106	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	107	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	108	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	109	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	110	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	111	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	score-corpus.cig	112	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	113	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	114	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	115	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	116	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	117	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	118	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	119	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	120	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	121	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	122	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	123	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	124	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	125	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	score-corpus.cig	126	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	127	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	128	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	129	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	130	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	131	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	132	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	133	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	134	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	135	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	136	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	137	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	138	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	139	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	score-corpus.cig	140	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	141	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	142	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	143	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	144	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	145	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	146	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	147	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	148	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	149	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	150	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	151	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	152	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	153	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	score-corpus.cig	154	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	155	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	156	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	157	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	158	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	159	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	160	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	161	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	162	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	163	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	164	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	165	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	166	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	167	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	score-corpus.cig	168	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	169	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	170	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	171	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	172	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	173	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	174	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	175	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	176	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	177	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	178	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	179	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	180	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	181	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	score-corpus.cig	182	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	183	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	184	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	185	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	186	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	187	cigo-audit-one	0	5557	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	188	cigo-blacklist-why	0	574	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	189	cigo-run-task	0	6166	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	190	cigo-hook-benign	0	9638	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	191	cigo-hook-curl-sh	0	10401	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	192	cigo-hook-heredoc	0	131940	8	fn236 hook_line_canonical	7	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	193	cigo-hook-200	0	236308	14	fn236 hook_line_canonical	13	0	1	0	0	1	2	74	1	0	180	74	180	1	1	12	12	0	0	0	0	0	0	0	0	3
+bytes	orchestrate.cig	194	cigo-guard-benign	0	9572	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	195	cigo-guard-curl-sh	0	10337	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	score-corpus.cig	196	score-corpus	0	1812	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	197	cigo-version	0	425	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	198	cigo-help	0	488	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	199	cigo-list	0	7142	0	-	0	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
+bytes	orchestrate.cig	200	cigo-audit-52	0	45945	2	fn516 task_lockfiles	2	0	0	0	0	0	0	0	0	0	180	0	180	1	1	12	12	0	0	0	0	0	0	0	0	-
