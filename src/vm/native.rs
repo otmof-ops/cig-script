@@ -42,13 +42,14 @@ use std::rc::Rc;
 /// so a `.get(pc).copied().filter(...)` is a load and a compare.
 pub(crate) const NO_RESUME: u32 = u32::MAX;
 
-/// How many failed guesses of a body are counted before their rate is
-/// looked at.
+/// How many failed guesses of a body, entered at one resume point, are
+/// counted before their rate is looked at.
 const MISS_WINDOW: u32 = 64;
 
-/// A body's guesses fail too often when more than one fails in this
-/// many steps of its own: the steps its machine code counted, which is
-/// the work the body did in place of the interpreter.
+/// The guesses of a body entered at one resume point fail too often
+/// when more than one fails in this many steps of its own: the steps
+/// its machine code counted, entered there, which is the work the body
+/// did in place of the interpreter.
 const STEPS_A_MISS: u64 = 16;
 
 /// A function's instructions with none at a resume point of its body:
@@ -68,7 +69,9 @@ pub(crate) struct BodyEntry {
     /// ([`Native::own`]), where the body is alone, at index 0.
     code_index: usize,
     /// For each resume index, the first-word pc of that resume point.
-    pcs: Vec<u32>,
+    /// Boxed, with [`Self::pairs`], so that the body's cell keeps its
+    /// size (`the_cell_of_a_functions_body_keeps_its_size`).
+    pcs: Box<[u32]>,
     /// For each first-word pc of the function, the resume index at that
     /// pc, else [`NO_RESUME`]: the driver's lookup is one load and one
     /// compare per instruction. A resume point the VM gave up
@@ -84,18 +87,50 @@ pub(crate) struct BodyEntry {
     /// For each resume index, the instruction `between` has none for, and
     /// its word.
     taken: Vec<Option<(DecodedInstr, Word)>>,
-    /// The guesses of this body that failed since `misses` was last
-    /// zero.
-    misses: Cell<u32>,
-    /// The steps this body's machine code has counted since then: its
-    /// own work, which its failed guesses are set against. Not the
-    /// run's steps: what the rest of a program does says nothing about
-    /// whether this body pays for itself.
-    own: Cell<u64>,
+    /// For each resume index, the counts the give-up rule keeps of the
+    /// body entered there ([`Pair`]). One pair a resume point, never one
+    /// a body: a way in that fails at every entry is judged on what the
+    /// body did entered that way, whatever a loop of the same body
+    /// counts entered another (decision 0008, section 4).
+    pairs: Box<[Pair]>,
     /// How many words the function's code has: where the tests'
     /// plain-Rust body runs to.
     #[cfg_attr(not(test), allow(dead_code))]
     code_len: u32,
+}
+
+/// The give-up rule's counts of one resume point of a body: what the
+/// body did, entered there, since the rule last looked
+/// ([`BodyEntry::missed`]).
+///
+/// The VM finds a point's pair once, where it enters the body
+/// ([`BodyEntry::pair`]), and the host holds it for that entry: the
+/// steps the body counts are added through the reference, with no
+/// lookup of their own.
+#[derive(Default)]
+pub(crate) struct Pair {
+    /// The steps the body's machine code has counted, entered at this
+    /// point, since `misses` was last zero: its own work, which its
+    /// failed guesses are set against. Not the run's steps, and not the
+    /// steps of the body entered at another point: what the rest of a
+    /// program does, or the rest of the function, says nothing about
+    /// whether this way in pays for itself.
+    own: Cell<u64>,
+    /// The guesses that failed in the body entered at this point since
+    /// `misses` was last zero.
+    misses: Cell<u32>,
+}
+
+impl Pair {
+    /// Count `steps` the body's machine code took from the budget,
+    /// entered at this pair's resume point: the work the failed guesses
+    /// of that point are set against ([`BodyEntry::missed`]). The VM
+    /// calls it wherever it takes a body's count of steps into the
+    /// run's.
+    #[inline]
+    pub(crate) fn counted(&self, steps: u64) {
+        self.own.set(self.own.get().saturating_add(steps));
+    }
 }
 
 impl BodyEntry {
@@ -134,12 +169,11 @@ impl BodyEntry {
         }
         Some(BodyEntry {
             code_index,
-            pcs: pcs.to_vec(),
+            pcs: pcs.into(),
             resume_at,
             between: RefCell::new(Between { code, words }),
             taken,
-            misses: Cell::new(0),
-            own: Cell::new(0),
+            pairs: pcs.iter().map(|_| Pair::default()).collect(),
             code_len: u32::try_from(code_len).ok()?,
         })
     }
@@ -168,22 +202,30 @@ impl BodyEntry {
         self.between.try_borrow().ok()
     }
 
-    /// Count `steps` this body's machine code took from the budget:
-    /// the work its failed guesses are set against ([`Self::missed`]).
-    /// The VM calls it wherever it takes a body's count of steps into
-    /// the run's.
+    /// The counts of resume index `at`: where the steps the body counts,
+    /// entered there, are kept ([`Pair::counted`]). `None` for an index
+    /// the body has no resume point at. The VM asks once an entry.
     #[inline]
-    pub(crate) fn counted(&self, steps: u64) {
-        self.own.set(self.own.get().saturating_add(steps));
+    pub(crate) fn pair(&self, at: u32) -> Option<&Pair> {
+        self.pairs.get(at as usize)
+    }
+
+    /// The steps the body's machine code counted, entered at any of its
+    /// resume points, since each point's last look.
+    fn own_steps(&self) -> u64 {
+        let own = self.pairs.iter().map(|pair| pair.own.get());
+        own.fold(0, u64::saturating_add)
     }
 
     /// Count a guess that failed in native code entered at resume index
     /// `at` (an inline form met operands it does not cover, and the
-    /// interpreter ran the instruction). `true` when this body's
-    /// guesses fail too often for its machine code to be worth entering
-    /// there: more than one in [`STEPS_A_MISS`] steps of its own, over
-    /// the last [`MISS_WINDOW`] failures. The resume point is then one
-    /// no longer, and the caller gives the frame back to the bytecode.
+    /// interpreter ran the instruction). `true` when the guesses of the
+    /// body entered there fail too often for its machine code to be
+    /// worth entering there: more than one in [`STEPS_A_MISS`] steps of
+    /// its own, over the last [`MISS_WINDOW`] failures. The resume point
+    /// is then one no longer, and the caller gives the frame back to
+    /// the bytecode. The body's other resume points stand, each with
+    /// its own counts.
     ///
     /// What a failed guess costs is a call into the runtime where the
     /// interpreter would have run the instruction in a few nanoseconds;
@@ -191,11 +233,15 @@ impl BodyEntry {
     /// not. So the loss is bounded: at most [`MISS_WINDOW`] such calls
     /// at that rate, twice over, before the bytecode has the loop back.
     ///
-    /// The steps are the body's own ([`Self::counted`]), never the
-    /// run's. Set against the run's, a body that failed at every entry
-    /// kept its place in any program that did other work between two
-    /// entries: the rest of the run supplied steps faster than the body
-    /// could fail.
+    /// The steps are the point's own ([`Pair::counted`]): the ones the
+    /// body counted in the entries made there, never the run's and
+    /// never another point's. Set against the run's, a body that failed
+    /// at every entry kept its place in any program that did other work
+    /// between two entries: the rest of the run supplied steps faster
+    /// than the body could fail. Set against the whole body's, a way in
+    /// that failed at every entry kept its place beside a loop of the
+    /// same body that paid, and a loop that paid could lose its point
+    /// to the failures of a way in beside it.
     ///
     /// Always inlined. It has two callers in the source: a host's
     /// `again`, and [`Self::left`]. The host is made once for each
@@ -204,13 +250,20 @@ impl BodyEntry {
     /// program's `again` paid the call.
     #[inline(always)]
     pub(crate) fn missed(&self, at: u32) -> bool {
-        let n = self.misses.get().saturating_add(1);
+        // An index with no resume point has nothing to count at and
+        // nothing to close.
+        let Some(pair) = self.pairs.get(at as usize) else {
+            return false;
+        };
+        let n = pair.misses.get().saturating_add(1);
         if n < MISS_WINDOW {
-            self.misses.set(n);
+            pair.misses.set(n);
             return false;
         }
-        self.misses.set(0);
-        let own = self.own.replace(0);
+        // The look. The point's window starts from nothing whatever it
+        // finds: neither count is carried into the next.
+        pair.misses.set(0);
+        let own = pair.own.replace(0);
         if own >= u64::from(MISS_WINDOW).saturating_mul(STEPS_A_MISS) {
             return false;
         }
@@ -243,20 +296,21 @@ impl BodyEntry {
     /// `At` a pc with the mark set
     /// ([`cig_native::Context::LEFT_ON_A_GUESS`]; decision 0008,
     /// sections 4 and 5). It is [`Self::missed`], the count a host's
-    /// `again` makes, under the one rule and in the one pair of counts:
-    /// a body's leaves and the operand guesses it missed are judged
-    /// together, against the steps its machine code counted. `true`
-    /// when that closed the resume point. The mark is cleared in `ctx`,
-    /// the context the body returned with. A body that is entered
-    /// whatever its guesses do (`patient`) is not counted against.
+    /// `again` makes, under the one rule and in the one pair of counts
+    /// of that resume point: the leaves of the body entered there and
+    /// the operand guesses it missed are judged together, against the
+    /// steps its machine code counted entered there. `true` when that
+    /// closed the resume point. The mark is cleared in `ctx`, the
+    /// context the body returned with. A body that is entered whatever
+    /// its guesses do (`patient`) is not counted against.
     ///
     /// The VM calls it where it takes the stop, after the body's steps
-    /// are counted ([`Self::counted`]), as `again` counts its own steps
+    /// are counted ([`Pair::counted`]), as `again` counts its own steps
     /// first. A landing whose guard fails at every entry counts no
-    /// step: in a body that counts nothing else it is closed at the
-    /// first look, after [`MISS_WINDOW`] leaves, or at the second where
-    /// the body had counted [`MISS_WINDOW`] times [`STEPS_A_MISS`]
-    /// steps or more before the first.
+    /// step: it is closed at its first look, after [`MISS_WINDOW`]
+    /// leaves, whatever the body counts entered at its other points, or
+    /// at the second where the body had counted [`MISS_WINDOW`] times
+    /// [`STEPS_A_MISS`] steps or more, entered there, before the first.
     ///
     /// Out of line, and marked cold, on purpose: one function for every
     /// machine, so that what a machine pays where no guess left is the
@@ -373,9 +427,9 @@ pub struct Worked {
     /// The functions whose body is held: its code loaded, and held
     /// against the function's own instructions.
     pub entered: usize,
-    /// The steps those bodies' machine code counted. A floor: a body's
-    /// count starts again at each window of failed guesses
-    /// ([`BodyEntry::missed`]).
+    /// The steps those bodies' machine code counted. A floor: the count
+    /// of a resume point starts again at each window of the guesses
+    /// that failed in the body entered there ([`BodyEntry::missed`]).
     pub steps: u64,
     /// The functions with a body in the tables whose first frame came
     /// and whose body is not used: its code did not load, or one of its
@@ -719,7 +773,7 @@ impl Native {
             match cell.get() {
                 Some(Some(body)) => {
                     worked.entered += 1;
-                    worked.steps = worked.steps.saturating_add(body.own.get());
+                    worked.steps = worked.steps.saturating_add(body.own_steps());
                     worked.closed += body.closed();
                 }
                 // Asked, and not held. A function with no body in the
@@ -974,6 +1028,21 @@ impl Native {
                                 ctx.flags |= Context::LEFT_ON_A_GUESS;
                             }
                             return Stop::At(pc);
+                        }
+                    }
+                    // A held guess that fails after work of the body's
+                    // own: the interpreter runs up to the pc the body
+                    // leaves at, the steps are counted after that (the
+                    // host took none of them: they are in the context
+                    // when the body returns), and the mark is set.
+                    if let Some((from, to, steps)) = RUN_AND_LEAVE.with(Cell::get) {
+                        if from == pc {
+                            let stop = host.run(ctx, pc, to);
+                            if stop == Stop::At(to) {
+                                ctx.steps_left -= steps;
+                                ctx.flags |= Context::LEFT_ON_A_GUESS;
+                            }
+                            return stop;
                         }
                     }
                     // What a test has its body ask the host for.
@@ -1384,6 +1453,13 @@ thread_local! {
     /// them: at every entry there, or at the next one alone when the
     /// flag is set.
     pub(crate) static OWN_AT: Cell<Option<(u32, i64, bool)>> = const { Cell::new(None) };
+    /// The tests' body, entered at the first pc, has the interpreter
+    /// run the function up to the second, then takes this many steps
+    /// from the context, as its machine code would have counted them
+    /// since, and leaves there with the mark of a guess's leave: a held
+    /// guess that fails after the body did work of its own, at a pc
+    /// that is not the one the body was entered at.
+    pub(crate) static RUN_AND_LEAVE: Cell<Option<(u32, u32, i64)>> = const { Cell::new(None) };
     /// A body's `run` stops at a call of a compiled function instead of
     /// carrying it through, as it does where the stack has no room: the
     /// VM's own loop makes every call.
@@ -1524,6 +1600,12 @@ mod tests {
         )
     }
 
+    /// Count `steps` of `b`'s machine code, entered at resume index
+    /// `at`, as the VM does through the pair it found at the entry.
+    fn counted(b: &BodyEntry, at: u32, steps: u64) {
+        b.pair(at).expect("a resume point").counted(steps);
+    }
+
     /// A function of ten `nop`s.
     fn ten_nops() -> Vec<Option<DecodedInstr>> {
         let words = vec![cig_bytecode::Instr::abc(cig_bytecode::Op::NOP, 0, 0, 0); 10];
@@ -1599,9 +1681,11 @@ mod tests {
         // not one whose body was refused.
         assert!(asked(&native, 0, &code).is_none());
         assert_eq!(native.worked(), tables);
-        // One held, with the steps its machine code counted.
+        // One held, with the steps its machine code counted, entered
+        // at each of its two resume points.
         let held = asked(&native, 1, &code).expect("a body");
-        held.counted(7);
+        counted(held, 0, 7);
+        counted(held, 1, 5);
         assert!(native.own.is_empty(), "the tests' bodies hold no code");
         // One asked for and not used. Its load was never tried: there
         // is no reason of the loader's to give.
@@ -1615,14 +1699,15 @@ mod tests {
             native.worked(),
             Worked {
                 entered: 1,
-                steps: 7,
+                steps: 12,
                 refused: 1,
                 ..tables
             }
         );
         // The held body's guesses fail at its second resume point until
-        // the give-up rule closes it. The window's end starts the
-        // body's own count again, which is why its steps are a floor.
+        // the give-up rule closes it. The window's end starts that
+        // point's own count again, which is why the steps are a floor,
+        // and leaves the other point's as it was.
         for _ in 0..MISS_WINDOW - 1 {
             assert!(!held.missed(1));
         }
@@ -1631,6 +1716,7 @@ mod tests {
             native.worked(),
             Worked {
                 entered: 1,
+                steps: 7,
                 refused: 1,
                 closed: 1,
                 ..tables
@@ -1644,13 +1730,13 @@ mod tests {
         // One short of the window, a step of its own for each: nothing
         // is decided.
         for n in 0..MISS_WINDOW - 1 {
-            b.counted(1);
+            counted(&b, 1, 1);
             assert!(!b.missed(1), "miss {n}");
         }
         assert_eq!(b.at(4), Some(1));
         // The window's last, with a step a miss: given up.
         assert_eq!(b.closed(), 0);
-        b.counted(1);
+        counted(&b, 1, 1);
         assert!(b.missed(1));
         assert_eq!(b.at(4), None, "the resume point is one no longer");
         assert_eq!((b.at(0), b.at(7)), (Some(0), Some(2)), "the others stay");
@@ -1828,14 +1914,14 @@ mod tests {
         // A miss every STEPS_A_MISS steps of its own, for ten windows:
         // never given up, and the count starts again each time.
         for n in 0..u64::from(MISS_WINDOW) * 10 {
-            b.counted(STEPS_A_MISS);
+            counted(&b, 2, STEPS_A_MISS);
             assert!(!b.missed(2), "miss {n}");
         }
         assert_eq!(b.at(7), Some(2));
         // Then one a step: the next full window gives it up.
         let mut gave_up = false;
         for _ in 0..MISS_WINDOW * 2 {
-            b.counted(1);
+            counted(&b, 2, 1);
             if b.missed(2) {
                 gave_up = true;
                 break;
@@ -1853,16 +1939,16 @@ mod tests {
         // one failure in two steps, and the first window gives it up.
         let b = entry();
         for n in 0..MISS_WINDOW - 1 {
-            b.counted(2);
+            counted(&b, 0, 2);
             assert!(!b.missed(0), "miss {n}");
         }
-        b.counted(2);
+        counted(&b, 0, 2);
         assert!(b.missed(0), "the window's last");
         assert_eq!(b.at(0), None);
         // A window starts from nothing: the steps of the one before it
         // are not carried over to excuse the next.
         let b = entry();
-        b.counted(u64::from(MISS_WINDOW) * STEPS_A_MISS);
+        counted(&b, 1, u64::from(MISS_WINDOW) * STEPS_A_MISS);
         for _ in 0..MISS_WINDOW {
             assert!(!b.missed(1), "a window with enough work of its own");
         }
@@ -1872,6 +1958,303 @@ mod tests {
         }
         assert!(gave_up, "and the next, with none");
         assert_eq!(b.at(4), None);
+    }
+
+    /// The give-up rule as it was while a body had one pair of counts,
+    /// with its window and its weight written out: what a resume
+    /// point's own pair is held against.
+    #[derive(Default)]
+    struct OnePair {
+        misses: u32,
+        own: u64,
+    }
+
+    impl OnePair {
+        fn counted(&mut self, steps: u64) {
+            self.own = self.own.saturating_add(steps);
+        }
+
+        /// A failed guess: `true` when it is the 64th since the last
+        /// look and found fewer than 1,024 steps.
+        fn missed(&mut self) -> bool {
+            self.misses += 1;
+            if self.misses < 64 {
+                return false;
+            }
+            self.misses = 0;
+            std::mem::take(&mut self.own) < 1024
+        }
+    }
+
+    /// xorshift64*, for histories that are the same in every run.
+    struct Dice(u64);
+
+    impl Dice {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) % n.max(1)
+        }
+    }
+
+    /// A history of `events` at the resume points of `b`, each held
+    /// against a [`OnePair`] of its own: steps counted (about `mean` a
+    /// failure) or a failed guess, at a point the dice pick. Every
+    /// answer of [`BodyEntry::missed`] must be that point's old rule's.
+    /// Returns how many looks kept their point and how many closed it.
+    fn held_against_one_pair_a_point(
+        b: &BodyEntry,
+        pcs: &[u32],
+        dice: &mut Dice,
+        mean: u64,
+        events: usize,
+    ) -> (u32, u32) {
+        let mut old: Vec<OnePair> = pcs.iter().map(|_| OnePair::default()).collect();
+        let mut failures = vec![0u32; pcs.len()];
+        let (mut kept, mut closed) = (0, 0);
+        for event in 0..events {
+            let at = dice.below(pcs.len() as u64) as usize;
+            if dice.below(2) == 0 {
+                let steps = dice.below(mean * 2 + 1);
+                old[at].counted(steps);
+                counted(b, at as u32, steps);
+                continue;
+            }
+            failures[at] += 1;
+            let want = old[at].missed();
+            let got = b.missed(at as u32);
+            assert_eq!(
+                got, want,
+                "event {event}: failure {} at point {at}",
+                failures[at]
+            );
+            if failures[at] % 64 == 0 {
+                match want {
+                    true => closed += 1,
+                    false => kept += 1,
+                }
+            }
+            if want {
+                assert_eq!(b.at(pcs[at] as usize), None, "event {event}: closed");
+            }
+        }
+        (kept, closed)
+    }
+
+    #[test]
+    fn a_body_with_one_resume_point_is_given_up_as_it_was_with_one_pair_a_body() {
+        // One point, so one pair: the rule of a body with one resume
+        // point is the rule it had, at the same failure of every
+        // history. A mean of 16 steps a failure puts a look on either
+        // side of the line.
+        let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+        let (mut kept, mut closed) = (0, 0);
+        for history in 0..240u64 {
+            let mean = [0, 3, 12, 15, 16, 16, 17, 20, 40, 400][(history % 10) as usize];
+            let b = resolved(&[4], &ten_nops()).expect("a body");
+            let (k, c) = held_against_one_pair_a_point(&b, &[4], &mut dice, mean, 2_000);
+            kept += k;
+            closed += c;
+        }
+        assert!(kept > 500 && closed > 500, "{kept} kept, {closed} closed");
+    }
+
+    #[test]
+    fn each_resume_point_is_given_up_as_a_body_of_its_own_would_be() {
+        // Three points, their steps and failures mixed in one history:
+        // each is judged as the old rule would judge a body that had
+        // that point alone. Steps counted at one never reach another's
+        // look, and a look at one clears no other's counts.
+        let mut dice = Dice(0xD1B5_4A32_D192_ED03);
+        let (mut kept, mut closed) = (0, 0);
+        for history in 0..240u64 {
+            let mean = [0, 3, 12, 15, 16, 16, 17, 20, 40, 400][(history % 10) as usize];
+            let b = entry();
+            let (k, c) = held_against_one_pair_a_point(&b, &[0, 4, 7], &mut dice, mean, 6_000);
+            kept += k;
+            closed += c;
+        }
+        assert!(kept > 500 && closed > 500, "{kept} kept, {closed} closed");
+    }
+
+    #[test]
+    fn of_two_resume_points_the_one_that_fails_is_closed_and_the_one_that_pays_is_kept() {
+        // A way in that fails at every entry and counts no step, beside
+        // a loop of the same body that counts 17 steps an entry and
+        // fails one guess an entry: in either order in the body's table,
+        // and with a third point between or beside them.
+        let pcs = [0u32, 4, 7];
+        for (failing, paying) in [(0u32, 1u32), (1, 0), (0, 2), (2, 0), (1, 2), (2, 1)] {
+            let b = entry();
+            let mut closed_at = None;
+            for entry in 1..=MISS_WINDOW * 4 {
+                // The loop is entered, counts and fails a guess.
+                counted(&b, paying, 17);
+                assert!(!b.missed(paying), "{paying}: the loop, entry {entry}");
+                // The failing way in is entered until it is closed.
+                if closed_at.is_none() && b.missed(failing) {
+                    closed_at = Some(entry);
+                }
+            }
+            assert_eq!(closed_at, Some(MISS_WINDOW), "{failing} beside {paying}");
+            for (at, pc) in pcs.iter().enumerate() {
+                let open = at as u32 != failing;
+                assert_eq!(b.at(*pc as usize).is_some(), open, "point {at}");
+            }
+            assert_eq!(b.closed_pcs(), [pcs[failing as usize]]);
+            assert_eq!(b.closed(), 1);
+        }
+    }
+
+    #[test]
+    fn steps_counted_at_one_resume_point_never_pay_for_anothers_failures() {
+        let b = entry();
+        // Point 0 counts more than any window asks for, and fails
+        // nothing. Point 2 fails 63 times on 1,024 steps of its own.
+        counted(&b, 0, 1 << 40);
+        counted(&b, 2, 1024);
+        for n in 1..MISS_WINDOW {
+            assert!(!b.missed(2), "failure {n} at point 2");
+        }
+        // Point 1 counts nothing: its 64th failure closes it, whatever
+        // the others counted.
+        for n in 1..MISS_WINDOW {
+            assert!(!b.missed(1), "failure {n} at point 1");
+        }
+        assert!(b.missed(1), "the look finds no step of point 1's");
+        assert_eq!((b.at(0), b.at(4), b.at(7)), (Some(0), None, Some(2)));
+        // That look took nothing from its neighbors: point 2 is entered
+        // again, its 64th failure finds its own 1,024 steps, and it is
+        // kept. Its next window has none, and closes it.
+        assert!(!b.missed(2), "the look finds point 2's own steps");
+        assert_eq!(b.at(7), Some(2));
+        for n in 1..MISS_WINDOW {
+            assert!(!b.missed(2), "failure {n} of point 2's second window");
+        }
+        assert!(b.missed(2), "a window with no step of its own");
+        // Point 0 still has all it counted: a window of its failures is
+        // kept on them, and the one after has nothing.
+        for n in 1..=MISS_WINDOW {
+            assert!(!b.missed(0), "failure {n} at point 0");
+        }
+        assert_eq!(b.at(0), Some(0));
+        for n in 1..MISS_WINDOW {
+            assert!(!b.missed(0), "failure {n} of point 0's second window");
+        }
+        assert!(b.missed(0));
+        assert_eq!(b.closed_pcs(), [0, 4, 7]);
+    }
+
+    #[test]
+    fn an_index_with_no_resume_point_has_no_counts_and_closes_nothing() {
+        // Three points: index 3 is none of them. No driver enters a body
+        // there; asked all the same, it has no pair, a failure counted
+        // at it is no look, and every point stands.
+        let b = entry();
+        assert!(b.pair(2).is_some() && b.pair(3).is_none());
+        assert!(b.pair(u32::MAX).is_none());
+        for n in 1..=MISS_WINDOW * 3 {
+            assert!(!b.missed(3), "failure {n}");
+        }
+        assert_eq!((b.at(0), b.at(4), b.at(7)), (Some(0), Some(1), Some(2)));
+        assert_eq!(b.closed(), 0);
+        // And it took no failure from a point's own window.
+        for n in 1..MISS_WINDOW {
+            assert!(!b.missed(2), "failure {n} at point 2");
+        }
+        assert!(b.missed(2), "point 2's own 64th");
+    }
+
+    #[test]
+    fn the_look_is_at_the_64th_failure_of_a_resume_point_and_not_one_sooner_or_later() {
+        // No step: 63 failures decide nothing, and the 64th closes.
+        let b = entry();
+        for n in 1..=63 {
+            assert!(!b.missed(1), "failure {n}");
+        }
+        assert_eq!(b.at(4), Some(1), "63 failures");
+        assert!(b.missed(1), "the 64th is the look");
+        assert_eq!(b.at(4), None);
+
+        // The failures are the point's own: 63 at one point and 63 at
+        // another are no look, at either.
+        let b = entry();
+        for n in 1..=63 {
+            assert!(!b.missed(0) && !b.missed(2), "failure {n}");
+        }
+        assert_eq!((b.at(0), b.at(7)), (Some(0), Some(2)));
+        assert!(b.missed(2) && b.missed(0), "each one's 64th");
+
+        // 1,024 steps keep the point at the 64th, and 1,023 do not.
+        // Kept, the 65th failure is the first of a new window, which
+        // has neither a failure nor a step of the one before: steps that
+        // come after the look are the new window's, and the next look
+        // is at the 128th.
+        let b = entry();
+        counted(&b, 1, 1023);
+        for n in 1..=63 {
+            assert!(!b.missed(1), "failure {n}");
+        }
+        assert!(b.missed(1), "1,023 steps at the 64th");
+        let b = entry();
+        counted(&b, 1, 1024);
+        for n in 1..=64 {
+            assert!(!b.missed(1), "failure {n}");
+        }
+        counted(&b, 1, 1023);
+        for n in 65..=127 {
+            assert!(!b.missed(1), "failure {n}");
+        }
+        assert_eq!(b.at(4), Some(1), "127 failures");
+        assert!(b.missed(1), "the 128th, on the 1,023 steps since the 64th");
+    }
+
+    #[test]
+    fn the_marks_of_a_run_name_the_pc_of_each_closed_point_and_of_each_leave() {
+        // One body, for function 1, with resume points at pcs 0, 4 and
+        // 7, in a program whose bodies are given up.
+        let native = Native::for_tests_resuming_at(3, 1, &[0, 4, 7]);
+        let code = ten_nops();
+        let body = asked(&native, 1, &code).expect("a body");
+        let mut ctx = Context::new(0, 0);
+        let mut leave = |at: u32, pc: u32| {
+            ctx.flags |= Context::LEFT_ON_A_GUESS;
+            IMPATIENT.with(|c| c.set(true));
+            let closed = native.left(body, at, 1, pc, &mut ctx);
+            IMPATIENT.with(|c| c.set(false));
+            assert_eq!(
+                ctx.flags & Context::LEFT_ON_A_GUESS,
+                0,
+                "the mark is cleared"
+            );
+            closed
+        };
+        // Entered at pc 7, the body leaves at pc 9, 64 times with no
+        // step of its own; entered at pc 0 it counts 17 steps before
+        // each of 70 leaves at pc 2.
+        for n in 1..=64 {
+            assert_eq!(
+                leave(2, 9),
+                n == 64,
+                "leave {n} of the body entered at pc 7"
+            );
+        }
+        for n in 1..=70 {
+            counted(body, 0, 17);
+            assert!(!leave(0, 2), "leave {n} of the body entered at pc 0");
+        }
+        // The closed point is named by its own pc, and a leave by the pc
+        // the body stopped at.
+        assert_eq!(
+            native.marks(),
+            [Marks {
+                func: 1,
+                closed: vec![7],
+                left: vec![(2, 70), (9, 64)],
+            }]
+        );
+        assert_eq!(native.worked().closed, 1);
     }
 
     const SIZE: usize = 64 << 20;

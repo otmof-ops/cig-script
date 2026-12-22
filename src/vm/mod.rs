@@ -975,6 +975,9 @@ struct $Host<'a, 'i, 'p> {
     /// at: where its failed guesses are counted.
     body: &'p BodyEntry,
     at: u32,
+    /// The counts of that resume point, found once an entry: the steps
+    /// the body counts are that point's own ([`native::Pair`]).
+    pair: &'p native::Pair,
     /// The body is entered whatever its guesses do
     /// ([`Native::patient`]).
     patient: bool,
@@ -1000,9 +1003,9 @@ impl $Host<'_, '_, '_> {
         let took = self.last_given.saturating_sub(ctx.steps_left);
         if took > 0 {
             self.m.interp.add_steps(took.max(0) as u64);
-            // The body's own work, which its failed guesses are set
-            // against.
-            self.body.counted(took.max(0) as u64);
+            // The body's own work, entered at this resume point, which
+            // the guesses that fail there are set against.
+            self.pair.counted(took.max(0) as u64);
         }
         self.last_given = ctx.steps_left;
         self.m.set_nest(ctx.nest);
@@ -2976,6 +2979,15 @@ impl Machine<'_, $Tier> {
                 proto.spans.get(pc).copied().unwrap_or_default(),
             )
         })?;
+        // The counts of the resume point the body is entered at, found
+        // here once: every step the body counts in this entry is that
+        // point's, wherever the body stops.
+        let pair = body.pair(at).ok_or_else(|| {
+            broken(
+                "a body entered at a resume point it has no counts for",
+                proto.spans.get(pc).copied().unwrap_or_default(),
+            )
+        })?;
         // The host borrows this machine exclusively for the body's run.
         let (stop, raised, last_given, quick_raised) = {
             let mut host = $Host {
@@ -2985,6 +2997,7 @@ impl Machine<'_, $Tier> {
                 base,
                 body,
                 at,
+                pair,
                 patient: native.patient(),
                 last_given: budget,
                 raised: None,
@@ -3006,7 +3019,7 @@ impl Machine<'_, $Tier> {
             let took = last_given.saturating_sub(ctx.steps_left);
             if took > 0 {
                 self.interp.add_steps(took.max(0) as u64);
-                body.counted(took.max(0) as u64);
+                pair.counted(took.max(0) as u64);
             }
             self.set_nest(ctx.nest);
         }

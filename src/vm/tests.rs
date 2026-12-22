@@ -531,17 +531,29 @@ fn calls_module(calls: i16) -> Module {
     module(f)
 }
 
+/// What one held body leaves for the kept profile: its function, the
+/// pcs of the points the give-up rule closed, and its leaves a pc.
+type Kept = (usize, Vec<u32>, Vec<(u32, u64)>);
+
+/// What the held bodies of `p` leave for the kept profile, with the
+/// run ended.
+fn marks(p: &Rc<Program>) -> Vec<Kept> {
+    let marks = p.native_marks().into_iter();
+    marks.map(|m| (m.func, m.closed, m.left)).collect()
+}
+
 #[test]
-fn a_healthy_loop_and_a_failing_landing_of_one_body_are_judged_as_one() {
-    // Decision 0008, section 4, the weakness: the give-up rule keeps
-    // one pair of counts a body, not one a resume point. `f` is called
-    // 300 times. Its body has two resume points: pc 0, an entry landing
-    // whose guard fails at every call (a marked leave, nothing run),
-    // and pc 1, which stands for its loop: there the body counts steps
-    // of its own and hands the interpreter the rest of the call.
+fn a_healthy_loop_and_a_failing_landing_of_one_body_are_judged_each_on_its_own() {
+    // Decision 0008, section 4: the give-up rule keeps a pair of counts
+    // for each resume point. `f` is called 300 times. Its body has two
+    // resume points: pc 0, an entry landing whose guard fails at every
+    // call (a marked leave, nothing run), and pc 1, which stands for
+    // its loop: there the body counts steps of its own and hands the
+    // interpreter the rest of the call.
     const CALLS: i16 = 300;
     let m = calls_module(CALLS);
     let sum = i64::from(CALLS) * i64::from(CALLS - 1);
+    // How many times the body was entered, and what the run keeps of it.
     let entries = |pcs: &[u32], leave, own, again: bool| {
         let p = program_resuming_at(&m, 1, pcs);
         super::native::THROUGH_AGAIN.with(|c| c.set(again));
@@ -549,31 +561,108 @@ fn a_healthy_loop_and_a_failing_landing_of_one_body_are_judged_as_one() {
         let (_, r) = leaving(leave, own, true, || vm_run_bare(&p, Vec::new()));
         super::native::THROUGH_AGAIN.with(|c| c.set(false));
         assert_eq!(r.expect("ran").repr(), sum.to_string(), "the same run");
-        entered() - before
+        (entered() - before, marks(&p))
     };
     let landing = Some((0, true));
+    // The landing closed at its 64th leave, and nothing else.
+    let landing_closed = vec![(1, vec![0], vec![(0, 64)])];
 
-    // The rule keeps the failing landing. The loop counts 17 steps a
-    // call and misses nothing, and the landing's leaves are set against
-    // them: 63 calls' steps at the first look (a call's leave comes
-    // before its loop), 64 calls' at each one after, never under 1,024.
-    // The landing is entered, and left, at every call of the run.
-    assert_eq!(entries(&[0, 1], landing, Some((1, 17, false)), false), 600);
-    // At 16 steps a call the first look has 1,008 and closes the
-    // landing at the 64th call. Every later look would have had 1,024.
-    assert_eq!(entries(&[0, 1], landing, Some((1, 16, false)), false), 364);
+    // The landing is closed at its 64th leave, whatever the loop counts:
+    // the loop's steps are the loop's point's, and the landing has none
+    // to set its leaves against. The loop's point is entered at every
+    // one of the 300 calls, before the landing closes and after: 64
+    // entries and 300.
+    for steps in [1, 16, 17, 1000] {
+        let got = entries(&[0, 1], landing, Some((1, steps, false)), false);
+        assert_eq!(got, (364, landing_closed.clone()), "{steps} steps a call");
+    }
 
-    // The rule closes the healthy loop's resume point. The loop counts
+    // The loop is judged on its own steps and its own misses. It counts
     // 20 steps a call and misses one operand guess a call (`again`): one
     // miss in 20 steps, which is kept for the whole run where it is the
     // body's only resume point.
-    assert_eq!(entries(&[1], None, Some((1, 20, false)), true), 300);
-    // With the failing landing in the same body the misses come two a
-    // call. The 64th is the loop's, at the 32nd call, with 640 steps
-    // counted: the loop's point is the one entered at, and the one
-    // closed. The landing, which made half of those misses and none of
-    // the steps, stays for 64 calls more: 64 entries, then 64.
-    assert_eq!(entries(&[0, 1], landing, Some((1, 20, false)), true), 128);
+    let alone = entries(&[1], None, Some((1, 20, false)), true);
+    assert_eq!(alone, (300, vec![(1, vec![], vec![])]));
+    // And kept the same with the failing landing in the same body: the
+    // landing's 64 leaves are no miss of the loop's, so the loop's 64th
+    // miss is at the 64th call with 1,280 steps, where one pair for the
+    // body had it at the 32nd with 640 and closed the loop's point.
+    let beside = entries(&[0, 1], landing, Some((1, 20, false)), true);
+    assert_eq!(beside, (364, landing_closed.clone()));
+    // A loop that misses once in 15 steps of its own is closed by its
+    // own counts, at its 64th miss: 64 entries at each point.
+    let both = entries(&[0, 1], landing, Some((1, 15, false)), true);
+    assert_eq!(both, (128, vec![(1, vec![0, 1], vec![(0, 64)])]));
+}
+
+#[test]
+fn a_failing_point_is_closed_alone_when_it_is_the_second_of_its_bodys_table() {
+    // The other order: the point that pays is resume index 0 and the
+    // one that fails is index 1. `f` again, called 300 times, the body
+    // handing the interpreter one instruction at a time. At pc 0 the
+    // body counts 17 steps of its own and runs the instruction; pc 1 is
+    // the bytecode's; at pc 2, its return, the body leaves on a guess
+    // with nothing run, at every call.
+    const CALLS: i16 = 300;
+    let m = calls_module(CALLS);
+    let sum = i64::from(CALLS) * i64::from(CALLS - 1);
+    let p = program_resuming_at(&m, 1, &[0, 2]);
+    super::native::ONE_AT_A_TIME.with(|c| c.set(true));
+    let before = entered();
+    let (_, r) = leaving(Some((2, true)), Some((0, 17, false)), true, || {
+        vm_run_bare(&p, Vec::new())
+    });
+    super::native::ONE_AT_A_TIME.with(|c| c.set(false));
+    assert_eq!(r.expect("ran").repr(), sum.to_string(), "the same run");
+    // 300 entries at pc 0, and 64 at pc 2 before its look closes it.
+    assert_eq!(entered() - before, 364);
+    assert_eq!(marks(&p), [(1, vec![2], vec![(2, 64)])]);
+    let f = p.funcs.get(1).expect("f");
+    let body = p.native().and_then(|native| native.body_of(1, f.lines()));
+    let body = body.expect("the body of f");
+    assert_eq!((body.at(0), body.at(2)), (Some(0), None));
+    // What the point that pays counted is still its own: the steps of
+    // all 300 calls, which no look of the other point's cleared.
+    let worked = p.native_worked().expect("native code");
+    assert_eq!((worked.steps, worked.closed), (300 * 17, 1));
+}
+
+#[test]
+fn the_steps_of_an_entry_are_counted_at_the_point_entered_not_the_one_the_body_stops_at() {
+    // The loop of 500 turns in a body with two resume points: pc 5, the
+    // loop's first, and pc 6. Entered at pc 5 the body has the
+    // interpreter run that instruction, counts 16 steps of its own, and
+    // leaves on a guess at pc 6, which the bytecode then runs: the body
+    // is never entered at pc 6. One leave in 16 steps of the point
+    // entered at is kept for the whole run. Counted at the point the
+    // body stopped at, those steps would leave pc 5 with none, and its
+    // first look would close it.
+    let m = for_module(1);
+    let want: String = (0..500).map(|n| format!("{n}\n")).collect();
+    let entries = |steps: i64| {
+        let p = program_resuming_at(&m, 0, &[5, 6]);
+        super::native::RUN_AND_LEAVE.with(|c| c.set(Some((5, 6, steps))));
+        let before = entered();
+        let (out, r) = leaving(None, None, true, || {
+            vm_run_bare(&p, vec![Value::Int(0), Value::Int(500)])
+        });
+        super::native::RUN_AND_LEAVE.with(|c| c.set(None));
+        r.expect("ran");
+        assert_eq!(out, want, "the same run");
+        let steps = p.native_worked().map(|worked| worked.steps);
+        (entered() - before, marks(&p), steps)
+    };
+    // Kept: 500 entries, every one a leave at pc 6. The last look was
+    // at the 448th leave, and the 52 entries since counted 16 each.
+    let kept = vec![(0, vec![], vec![(6, 500)])];
+    assert_eq!(entries(16), (500, kept, Some(52 * 16)));
+    // At 15 steps an entry the point entered at, pc 5, is the one
+    // closed, at its 64th leave, and pc 6 stands. The bytecode then
+    // runs pc 5, and the body is entered at pc 6 in each of the 436
+    // turns left, where it hands the interpreter the rest of the turn
+    // and counts nothing.
+    let closed = vec![(0, vec![5], vec![(6, 64)])];
+    assert_eq!(entries(15), (500, closed, Some(0)));
 }
 
 #[test]

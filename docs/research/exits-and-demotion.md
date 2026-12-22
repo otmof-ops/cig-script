@@ -32,9 +32,12 @@ be amended from it, and it rests on cig-compile's decision 0010.
   with the kept profile (decisions
   [0004](../decisions/0004-warm-functions-and-the-kept-profile.md) and
   [0008](../decisions/0008-exits-for-guesses.md), section 7). And the
-  bytecode of a function with a body runs as the plain loop's does.
-  **Not built:** the pair of counts, and the build that reads a mark
-  (cig-compile's decision 0010, section 5, says what it does with each).
+  bytecode of a function with a body runs as the plain loop's does. And
+  the pair of counts for each resume point (decision 0008, section 4, as
+  amended 2026-12-23, with what it was counted to cost as built: 7
+  instructions an entry in a compiled program, 10 in a warmed script).
+  **Not built:** the build that reads a mark (cig-compile's decision 0010,
+  section 5, says what it does with each).
 
 ## The answer
 

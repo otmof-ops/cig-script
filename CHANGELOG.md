@@ -33,6 +33,37 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A way into machine code is closed on its own failures** (#339, phase 3;
+  decision 0008, section 4). The VM stops entering a function's machine
+  code at a way in whose guesses fail too often: at each 64th failure it
+  looks whether the code counted 16 steps of its own for each one. It kept
+  one pair of counts, failures and own steps, for a whole function. So a
+  way in that failed at every call stayed open beside a loop of the same
+  function that paid, and a loop that paid could lose its way in to a
+  neighbor's failures. Each way in has a pair of its own now, and a step is
+  counted at the way the code was entered by, wherever it stops. The
+  window of 64 and the 16 steps a failure are what they were, and a
+  function with one way in is given up at the same failure as before.
+  In instructions a call, before and after: a function of two loops,
+  warmed from a profile of ints and called with a float, so that the
+  ways in ahead of its second loop fail at every call and the second
+  loop needs no guess: with a second loop of 21 steps a call 4,127.9 and
+  3,754.5 (4,075.4 with no machine code, so it was slower warmed than
+  not), and with one of 81 steps 5,458.2 and 4,702.1. A function whose
+  machine code has one way in gains nothing and pays the entry. It costs
+  7 instructions at each entry into machine code in a compiled program
+  and 10 in a warmed script, in one function of the VM, and the fast
+  loops are the same machine code but for displacements. `nbody`, which
+  enters machine code 20,003 times, runs 1.0002 of what it ran;
+  `richards`, `deltablue`, `spectral`, `fannkuch`, `mandel`, `trees`,
+  `strings` and `words` run 0.9998 to 1.0000.
+  [docs/PROGRAMS.md](docs/PROGRAMS.md) says how a way in is given up.
+  Tests: two ways in of one function, one failing and one paying, in
+  either order; steps counted at the way entered and not the one the code
+  stops at; 63, 64 and 65 failures; a function with one way in held
+  against the old rule over random histories; and the marks a run keeps
+  name the right place.
+
 - **A script that comes from a pipe runs** (#362). `cat s.cig | cig run
   /dev/stdin`, `cig run <(cat s.cig)` and `cat s.cig | cig check
   /dev/stdin` worked on nothing: `run` printed nothing and ended with 0,
