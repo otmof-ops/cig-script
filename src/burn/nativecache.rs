@@ -423,6 +423,15 @@ impl Trusted {
     pub fn knows(&self, mark: &Mark) -> bool {
         self.mark == *mark || self.older.contains(mark)
     }
+
+    /// What is kept beside the maker ([`Stored`]), where it hashes to that
+    /// maker. Anything else is not believed.
+    pub(crate) fn kept(&self) -> Option<&Stored> {
+        self.stored.as_ref().filter(|stored| {
+            let exe = blake3::Hash::from_bytes(stored.exe);
+            crate::cherry::maker_of(&exe, &stored.said) == self.maker
+        })
+    }
 }
 
 /// The native key's file, read: the key, and the compiler this cig

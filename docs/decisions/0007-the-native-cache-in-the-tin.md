@@ -280,7 +280,11 @@ What the code holds, checked against it:
     trusted compiler for it: the last four marks its bytes were seen
     under, the hash of its executable and its answer to `--versions`, so
     the same bytes under another date are the same compiler, and a look
-    that finds a known mark hashes nothing.
+    that finds a known mark hashes nothing. A `warm` by hand does the
+    same since 2026-12-24, for a file that is the compiler itself: its
+    answer names the hash of the file that answered (`image`), and that
+    is the hash of the file that was started. A launcher's answer names
+    another file, and it is asked every time.
 
     With the field the entry's format number went from 2 to 3. The header
     is 304 bytes and its MAC is at 272; a row, a row's MAC and the section
