@@ -506,17 +506,129 @@ impl Drop for Shared {
     }
 }
 
+/// What a closure has of a variable it captured.
+#[derive(Clone)]
+enum Capture {
+    /// What the variable held when the closure was made. Its register had
+    /// no cell, so nobody writes the variable after that: there is nothing
+    /// to share.
+    Value(Value),
+    /// The variable itself, which the function that declares it and every
+    /// closure that took it read and write.
+    Cell(Cell),
+}
+
+impl Capture {
+    /// What the variable holds. `None` while its cell is being written.
+    #[inline(always)]
+    fn read(&self) -> Option<Value> {
+        match self {
+            Capture::Value(v) => Some(v.copy()),
+            Capture::Cell(cell) => Some(cell.try_borrow().ok()?.copy()),
+        }
+    }
+}
+
+/// What a closure captured, one for each upvalue of its function. A
+/// closure that captured one variable, or none, is one block with it.
+///
+/// A value captured can be a closure that captured another: a chain of
+/// those is dropped no deeper on the stack however long it is
+/// ([`crate::drops`]).
+struct Captures(Held, crate::drops::Leave);
+
+// A capture is as large as the value it may hold, and a function value is
+// one block of ten words with its two counts, where it was three blocks of
+// twenty-three.
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(size_of::<Capture>() == size_of::<Value>());
+    assert!(size_of::<Captures>() == 24);
+    assert!(size_of::<Function>() == 56);
+};
+
+/// The inside of [`Captures`].
+#[derive(Default)]
+enum Held {
+    #[default]
+    None,
+    One(Capture),
+    /// Two or more.
+    More(Box<[Capture]>),
+}
+
+impl Captures {
+    /// What `take` gives for each upvalue of `of`, in their order.
+    #[inline]
+    fn of(of: &[UpvalDesc], mut take: impl FnMut(&UpvalDesc) -> Capture) -> Captures {
+        let held = match of {
+            [] => Held::None,
+            [one] => Held::One(take(one)),
+            more => Held::More(more.iter().map(take).collect()),
+        };
+        Captures(held, crate::drops::Leave::new())
+    }
+
+    #[inline(always)]
+    fn all(&self) -> &[Capture] {
+        match &self.0 {
+            Held::None => &[],
+            Held::One(one) => std::slice::from_ref(one),
+            Held::More(more) => more,
+        }
+    }
+}
+
+impl Drop for Captures {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if !crate::drops::enter() {
+            crate::drops::later_all(&mut self.0);
+        }
+    }
+}
+
 /// A function value of a loaded module: what `closure` makes and `call`
 /// calls. It lives in a [`Value::Func`] as [`FnBody::Compiled`].
-#[derive(Clone)]
 pub struct CompiledFn {
     program: Rc<Program>,
-    index: usize,
-    /// The function's parameter count: its arity, which the function
-    /// value carries no parameter names for.
-    pub(crate) arity: usize,
-    /// The cells the closure captured, one per upvalue.
-    upvals: Rc<[Cell]>,
+    /// The function's place in the program.
+    index: u32,
+    /// How many arguments it takes. The value has no parameter names.
+    arity: u32,
+    captures: Captures,
+}
+
+impl CompiledFn {
+    /// How many arguments the function takes.
+    #[inline(always)]
+    pub(crate) fn arity(&self) -> usize {
+        self.arity as usize
+    }
+
+    #[inline(always)]
+    fn index(&self) -> usize {
+        self.index as usize
+    }
+}
+
+/// What the closure `f` captured.
+#[inline(always)]
+fn captures_of(f: &Function) -> &[Capture] {
+    match &f.body {
+        FnBody::Compiled(cf) => cf.captures.all(),
+        FnBody::Walked(_) => &[],
+    }
+}
+
+/// `f`, held once more for a frame that runs it, when it captured
+/// something: a frame of a function that did not has no use for it.
+#[inline(always)]
+fn held_for_a_frame(f: &Rc<Function>, cf: &CompiledFn) -> Option<Rc<Function>> {
+    match cf.captures.0 {
+        Held::None => None,
+        _ => Some(Rc::clone(f)),
+    }
 }
 
 /// E1050 for a module the verifier refused, worded as `docs/BYTECODE.md`
@@ -1185,8 +1297,8 @@ impl $Host<'_, '_, '_> {
             .m
             .stack
             .get_mut(self.base.checked_add(w.a() as usize)?)?;
-        let cell = self.m.upvals.get(up as usize)?.get(w.b() as usize)?;
-        copy_into(slot, &*cell.try_borrow().ok()?);
+        let from = captures_of(self.m.closures.get(up as usize)?);
+        overwrite(slot, from.get(w.b() as usize)?.read()?);
         Some(())
     }
 
@@ -1319,7 +1431,7 @@ impl $Host<'_, '_, '_> {
             interp,
             stack,
             frames,
-            upvals,
+            closures,
             ..
         } = &mut *self.m;
         let interp: &mut Interp = interp;
@@ -1328,7 +1440,7 @@ impl $Host<'_, '_, '_> {
         let Some(frame) = frames.last_mut() else {
             return 0;
         };
-        let ups = captured(upvals, frame);
+        let ups = captured(closures, frame);
         let Some(regs) = stack.get_mut(self.base..) else {
             return 0;
         };
@@ -2021,13 +2133,12 @@ pub(crate) fn run_function(
     // looks for no body, so its bytecode runs as a compiled program's
     // without bodies does. A call still asks for a typed entry there.
     if program.late.get() {
-        let upvals = Rc::from(Vec::new());
         return match program.has_bodies.get() {
-            true => run_frame_on::<Late>(interp, program, index, upvals, args, true),
-            false => run_frame_on::<LatePlain>(interp, program, index, upvals, args, true),
+            true => run_frame_on::<Late>(interp, program, index, None, args, true),
+            false => run_frame_on::<LatePlain>(interp, program, index, None, args, true),
         };
     }
-    run_frame(interp, program, index, Rc::from(Vec::new()), args, true)
+    run_frame(interp, program, index, None, args, true)
 }
 
 /// Call a compiled function once from outside the VM: the tree-walker, a
@@ -2037,16 +2148,16 @@ pub(crate) fn run_function(
 /// of a list does it on one machine ([`Again`]).
 pub(crate) fn call_compiled(
     interp: &mut Interp,
-    f: &Function,
+    f: &Rc<Function>,
     cf: &CompiledFn,
     args: Vec<Value>,
     span: Span,
 ) -> Result<Value, Diagnostic> {
-    cf.program.ready(cf.index, span)?;
+    cf.program.ready(cf.index(), span)?;
     let proto = cf
         .program
         .funcs
-        .get(cf.index)
+        .get(cf.index())
         .ok_or_else(|| broken("no such function", span))?;
     if args.len() != proto.arity {
         return Err(arity_mismatch(f, args.len(), span));
@@ -2055,8 +2166,8 @@ pub(crate) fn call_compiled(
     let result = run_frame(
         interp,
         &cf.program,
-        cf.index,
-        Rc::clone(&cf.upvals),
+        cf.index(),
+        held_for_a_frame(f, cf).as_ref(),
         args,
         false,
     );
@@ -2064,18 +2175,19 @@ pub(crate) fn call_compiled(
     result
 }
 
+/// `closure` is the function value called, when it captured something.
 fn run_frame(
     interp: &mut Interp,
     program: &Rc<Program>,
     index: usize,
-    upvals: Rc<[Cell]>,
+    closure: Option<&Rc<Function>>,
     args: Vec<Value>,
     window: bool,
 ) -> Result<Value, Diagnostic> {
     // The machine with bodies in it only for a program that has some.
     match program.has_bodies.get() {
-        true => run_frame_on::<Bodied>(interp, program, index, upvals, args, window),
-        false => run_frame_on::<Plain>(interp, program, index, upvals, args, window),
+        true => run_frame_on::<Bodied>(interp, program, index, closure, args, window),
+        false => run_frame_on::<Plain>(interp, program, index, closure, args, window),
     }
 }
 
@@ -2088,7 +2200,7 @@ fn run_frame_on<T: Tier>(
     interp: &mut Interp,
     program: &Rc<Program>,
     index: usize,
-    upvals: Rc<[Cell]>,
+    closure: Option<&Rc<Function>>,
     args: Vec<Value>,
     window: bool,
 ) -> Result<Value, Diagnostic> {
@@ -2109,8 +2221,14 @@ fn run_frame_on<T: Tier>(
         OWN_MACHINE.with(|m| m.set(Some(Ran::on::<T>())));
     }
     let mut m: Machine<'_, T> = Machine::start(interp, window);
-    let result = m.run_first(program, index, proto, &upvals, args);
-    m.give_back();
+    let result = m.run_first(program, index, proto, closure, args);
+    // The run's own machine, in a process that ends with the run: its
+    // registers hold what the top level held.
+    if window && m.interp.last {
+        std::mem::forget(m);
+    } else {
+        m.give_back();
+    }
     result.map_err(|e| *e)
 }
 
@@ -2126,7 +2244,8 @@ pub(crate) struct Again<'i> {
     on: Option<On<'i>>,
     program: Rc<Program>,
     index: usize,
-    upvals: Rc<[Cell]>,
+    /// The function value called, when it captured something.
+    closure: Option<Rc<Function>>,
 }
 
 /// The machine [`Again`] calls on, chosen as [`run_frame`] chooses.
@@ -2144,7 +2263,12 @@ impl<'i> Again<'i> {
     /// `cf` made ready to be called `many` times, as far as the caller can
     /// say. The function is loaded ([`Again::load`]) and takes the number
     /// of arguments the calls will give.
-    pub(crate) fn new(interp: &'i mut Interp, cf: &CompiledFn, many: usize) -> Again<'i> {
+    pub(crate) fn new(
+        interp: &'i mut Interp,
+        f: &Rc<Function>,
+        cf: &CompiledFn,
+        many: usize,
+    ) -> Again<'i> {
         let window = many >= WINDOW_CALLS;
         let on = match cf.program.has_bodies.get() {
             true => On::Bodied(Machine::start(interp, window)),
@@ -2153,14 +2277,14 @@ impl<'i> Again<'i> {
         Again {
             on: Some(on),
             program: Rc::clone(&cf.program),
-            index: cf.index,
-            upvals: Rc::clone(&cf.upvals),
+            index: cf.index(),
+            closure: held_for_a_frame(f, cf),
         }
     }
 
     /// `cf` read, verified and loaded, or `E1050` at the call.
     pub(crate) fn load(cf: &CompiledFn, span: Span) -> Result<(), Diagnostic> {
-        cf.program.ready(cf.index, span)
+        cf.program.ready(cf.index(), span)
     }
 
     /// Call it. The arguments are as many as it takes: [`Again::new`]'s
@@ -2171,10 +2295,10 @@ impl<'i> Again<'i> {
         args: [Value; N],
         span: Span,
     ) -> Result<Value, Diagnostic> {
-        let (program, index, upvals) = (&self.program, self.index, &self.upvals);
+        let (program, index, closure) = (&self.program, self.index, self.closure.as_ref());
         match &mut self.on {
-            Some(On::Plain(m)) => m.again(program, index, upvals, args, span),
-            Some(On::Bodied(m)) => m.again(program, index, upvals, args, span),
+            Some(On::Plain(m)) => m.again(program, index, closure, args, span),
+            Some(On::Bodied(m)) => m.again(program, index, closure, args, span),
             None => Err(broken("a call on a machine given back", span)),
         }
     }
@@ -2190,13 +2314,13 @@ impl Drop for Again<'_> {
     }
 }
 
-/// `Frame::up` of a frame whose closure captured nothing.
+/// `Frame::up` of a frame whose function captured nothing.
 const NO_UPVALS: u32 = u32::MAX;
 
 /// One call's record, 64 bytes, owning nothing: ending a frame drops
 /// nothing. The tries and burns a frame opens are on the machine's two
-/// stacks from `tries` and `burns` up, and its closure's upvalues, when it
-/// has any, are `Machine::upvals[up]`. Its result goes to the caller's
+/// stacks from `tries` and `burns` up, and the closure it runs, when that
+/// captured anything, is `Machine::closures[up]`. Its result goes to the caller's
 /// `R(A)`, the register just below `base` (the frame starts at the
 /// caller's `R(A+1)`); the machine's first frame returns out of the VM
 /// instead.
@@ -2219,7 +2343,7 @@ struct Frame {
     nest: u32,
     /// Loop nesting held for frames a tail call replaced.
     held_nest: u32,
-    /// Its closure's upvalues in `Machine::upvals`, or [`NO_UPVALS`].
+    /// The closure it runs in `Machine::closures`, or [`NO_UPVALS`].
     up: u32,
     /// Where its open tries begin in `Machine::tries`.
     tries: u32,
@@ -2380,7 +2504,7 @@ fn lend<T: Tier>(m: &mut Machine<'_, T>, program: &Rc<Program>) -> Result<(), Fa
         frames: std::mem::take(&mut m.frames),
         tries: std::mem::take(&mut m.tries),
         burns: std::mem::take(&mut m.burns),
-        upvals: std::mem::take(&mut m.upvals),
+        closures: std::mem::take(&mut m.closures),
         window: m.window,
     };
     let out = lent.record(program);
@@ -2390,13 +2514,13 @@ fn lend<T: Tier>(m: &mut Machine<'_, T>, program: &Rc<Program>) -> Result<(), Fa
         frames,
         tries,
         burns,
-        upvals,
+        closures,
         window,
         ..
     } = lent;
     (
-        m.stack, m.cells, m.frames, m.tries, m.burns, m.upvals, m.window,
-    ) = (stack, cells, frames, tries, burns, upvals, window);
+        m.stack, m.cells, m.frames, m.tries, m.burns, m.closures, m.window,
+    ) = (stack, cells, frames, tries, burns, closures, window);
     out
 }
 
@@ -2494,8 +2618,9 @@ struct Machine<'i, T: Tier> {
     tries: Vec<Open>,
     /// The burns open in every frame, frame after frame, innermost last.
     burns: Vec<OpenBurn>,
-    /// The upvalues of each frame whose closure captured any.
-    upvals: Vec<Rc<[Cell]>>,
+    /// The closure each frame runs whose function captured anything: what
+    /// it captured is read where it lies.
+    closures: Vec<Rc<Function>>,
     /// The fast loop keeps [`REG_WINDOW`] registers in the stack from the
     /// running frame's base, growing it once for each new depth: a run's
     /// own machine, and one a builtin makes [`WINDOW_CALLS`] calls or more
@@ -2518,7 +2643,7 @@ pub(crate) struct Regs {
     frames: Vec<Frame>,
     tries: Vec<Open>,
     burns: Vec<OpenBurn>,
-    upvals: Vec<Rc<[Cell]>>,
+    closures: Vec<Rc<Function>>,
 }
 
 /// The most registers a kept set holds room for: a run that grew its stack
@@ -2758,23 +2883,26 @@ impl Machine<'_, $Tier> {
             interp,
             stack,
             frames,
-            upvals,
+            closures,
             ..
         } = self;
         let interp: &mut Interp = interp;
         let Some(frame) = frames.last_mut() else {
+            // A frame is running, so nobody runs the fill.
+            never();
+            cig_native::place::starts_on_a_line();
             return Left::Here(pc);
         };
-        let upvals = captured(upvals, frame);
+        let captures = captured(closures, frame);
         let Some(regs) = stack.get_mut(base..) else {
             return Left::Here(pc);
         };
         match regs.first_chunk_mut() {
             Some(w) => fast_run_to::<Window, S>(
-                w, interp, frame, proto, first, later, pc, upvals, stops,
+                w, interp, frame, proto, first, later, pc, captures, stops,
             ),
             None => fast_run_to_checked(
-                regs, interp, frame, proto, first, later, pc, upvals, stops,
+                regs, interp, frame, proto, first, later, pc, captures, stops,
             ),
         }
     }
@@ -3072,7 +3200,7 @@ impl<'i, T: Tier> Machine<'i, T> {
             frames: regs.frames,
             tries: regs.tries,
             burns: regs.burns,
-            upvals: regs.upvals,
+            closures: regs.closures,
             window,
         }
     }
@@ -3089,7 +3217,7 @@ impl<T: Tier> Machine<'_, T> {
         program: &Rc<Program>,
         index: usize,
         proto: &Proto,
-        upvals: &Rc<[Cell]>,
+        closure: Option<&Rc<Function>>,
         args: impl IntoIterator<Item = Value>,
     ) -> Result<Value, Fault> {
         if self.stack.len() < proto.reg_count {
@@ -3106,11 +3234,12 @@ impl<T: Tier> Machine<'_, T> {
         if !proto.plain {
             self.forget_cells(0, proto.reg_count);
         }
-        let up = if upvals.is_empty() {
-            NO_UPVALS
-        } else {
-            self.upvals.push(Rc::clone(upvals));
-            0
+        let up = match closure {
+            None => NO_UPVALS,
+            Some(f) => {
+                self.closures.push(Rc::clone(f));
+                0
+            }
         };
         let mut entry = Frame::new(index, 0, 0, up, 0, 0);
         entry.held_calls = 0;
@@ -3122,6 +3251,10 @@ impl<T: Tier> Machine<'_, T> {
         while let Some(f) = self.frames.pop() {
             self.release(&f);
         }
+        debug_assert!(
+            self.closures.is_empty(),
+            "a frame that ended still holds the closure it ran"
+        );
         // A frame that returned took its cells with it; one an error left
         // did not, and the next call starts on the same registers.
         if result.is_err() {
@@ -3136,7 +3269,7 @@ impl<T: Tier> Machine<'_, T> {
         &mut self,
         program: &Rc<Program>,
         index: usize,
-        upvals: &Rc<[Cell]>,
+        closure: Option<&Rc<Function>>,
         args: [Value; N],
         span: Span,
     ) -> Result<Value, Diagnostic> {
@@ -3147,7 +3280,7 @@ impl<T: Tier> Machine<'_, T> {
             .get(index)
             .ok_or_else(|| broken("no such function", span))?;
         self.interp.enter_call(span)?;
-        let result = self.run_first(program, index, proto, upvals, args);
+        let result = self.run_first(program, index, proto, closure, args);
         self.interp.leave_call();
         result.map_err(|e| *e)
     }
@@ -3191,7 +3324,7 @@ impl<T: Tier> Machine<'_, T> {
             mut frames,
             mut tries,
             mut burns,
-            mut upvals,
+            mut closures,
             window: _,
             tier: _,
         } = self;
@@ -3200,7 +3333,7 @@ impl<T: Tier> Machine<'_, T> {
         frames.clear();
         tries.clear();
         burns.clear();
-        upvals.clear();
+        closures.clear();
         if stack.capacity() <= KEPT_REGISTERS {
             interp.vm_regs = Some(Regs {
                 stack,
@@ -3208,7 +3341,7 @@ impl<T: Tier> Machine<'_, T> {
                 frames,
                 tries,
                 burns,
-                upvals,
+                closures,
             });
         }
     }
@@ -3224,7 +3357,7 @@ impl<T: Tier> Machine<'_, T> {
             self.tries.truncate(f.tries as usize);
         }
         if f.up != NO_UPVALS {
-            self.upvals.truncate(f.up as usize);
+            self.closures.truncate(f.up as usize);
         }
         let held = f.nest.saturating_add(f.held_nest);
         if held != 0 {
@@ -3260,13 +3393,13 @@ impl<T: Tier> Machine<'_, T> {
         self.burns.len().saturating_sub(from)
     }
 
-    /// The current frame's closure's upvalues (none when it captured
-    /// nothing).
+    /// What the current frame's closure captured, one for each upvalue
+    /// (none when it captured nothing).
     #[inline(always)]
-    fn frame_upvals(&self) -> &[Cell] {
+    fn frame_captures(&self) -> &[Capture] {
         match self.frames.last() {
-            Some(f) if f.up != NO_UPVALS => self.upvals.get(f.up as usize).map_or(&[], |u| u),
-            _ => &[],
+            Some(f) => captured(&self.closures, f),
+            None => &[],
         }
     }
 
@@ -3328,10 +3461,9 @@ impl<T: Tier> Machine<'_, T> {
     }
 
     /// The current frame's upvalue `u`.
-    fn upval(&self, u: u32, span: Span) -> Result<Cell, Fault> {
-        self.frame_upvals()
+    fn upval(&self, u: u32, span: Span) -> Result<&Capture, Fault> {
+        self.frame_captures()
             .get(u as usize)
-            .cloned()
             .ok_or_else(|| broken("an upvalue past the closure's", span).into())
     }
 
@@ -3339,30 +3471,49 @@ impl<T: Tier> Machine<'_, T> {
     /// `base`: its register is in the stack, or its upvalue in the
     /// closure's list.
     fn can_capture(&self, base: usize, ds: &[UpvalDesc]) -> bool {
-        let ups = self.frame_upvals().len();
+        let ups = self.frame_captures().len();
         ds.iter().all(|d| match d.kind {
             UpvalKind::ParentLocal => base.saturating_add(usize::from(d.index)) < self.stack.len(),
             UpvalKind::ParentUpvalue => usize::from(d.index) < ups,
         })
     }
 
-    /// The cell a new closure's upvalue `d` captures in the frame at
-    /// `base`, which [`Machine::can_capture`] said it can.
-    fn capture(&self, base: usize, d: &UpvalDesc) -> Cell {
+    /// What a new closure has of its upvalue `d` in the frame at `base`,
+    /// which [`Machine::can_capture`] said it can capture: a register's
+    /// cell where it carries one and a copy of its value where not, and an
+    /// upvalue as the frame's own closure has it.
+    fn capture(&self, base: usize, d: &UpvalDesc) -> Capture {
+        let nothing = || Capture::Value(Value::Null);
         match d.kind {
             UpvalKind::ParentLocal => {
                 let i = base.saturating_add(usize::from(d.index));
                 if let Some(Some(cell)) = self.cells.get(i) {
-                    return Rc::clone(cell);
+                    return Capture::Cell(Rc::clone(cell));
                 }
-                cell(self.stack.get(i).cloned().unwrap_or(Value::Null))
+                (self.stack.get(i)).map_or_else(nothing, |v| Capture::Value(v.copy()))
             }
-            UpvalKind::ParentUpvalue => self
-                .frame_upvals()
-                .get(usize::from(d.index))
-                .cloned()
-                .unwrap_or_else(|| cell(Value::Null)),
+            UpvalKind::ParentUpvalue => {
+                let own = self.frame_captures().get(usize::from(d.index));
+                own.cloned().unwrap_or_else(nothing)
+            }
         }
+    }
+
+    /// The value `closure` makes of the program's function `child` in the
+    /// frame at `base`: one block, with the one variable most closures
+    /// capture in it. The name is shared with the function's head.
+    /// [`Machine::can_capture`] said it can take its upvalues there.
+    #[inline(always)]
+    fn closure(&self, program: &Rc<Program>, child: usize, of: &Head, base: usize) -> Value {
+        Value::Func(Rc::new(Function {
+            name: of.label.clone(),
+            body: FnBody::Compiled(CompiledFn {
+                program: Rc::clone(program),
+                index: child as u32,
+                arity: of.arity as u32,
+                captures: Captures::of(&of.upvalues, |u| self.capture(base, u)),
+            }),
+        }))
     }
 
     fn exec(&mut self, program: &Rc<Program>) -> Result<Value, Fault> {
@@ -3684,20 +3835,23 @@ impl<T: Tier> Machine<'_, T> {
             interp,
             stack,
             frames,
-            upvals,
+            closures,
             ..
         } = self;
         let interp: &mut Interp = interp;
         let Some(frame) = frames.last_mut() else {
+            // A frame is running, so nobody runs the fill.
+            never();
+            cig_native::place::starts_on_a_line();
             return Left::Here(pc);
         };
-        let upvals = captured(upvals, frame);
+        let captures = captured(closures, frame);
         let Some(regs) = stack.get_mut(base..) else {
             return Left::Here(pc);
         };
         match regs.first_chunk_mut() {
-            Some(w) => fast_run::<Window>(w, interp, frame, proto, pc, upvals),
-            None => fast_run_checked(regs, interp, frame, proto, pc, upvals),
+            Some(w) => fast_run::<Window>(w, interp, frame, proto, pc, captures),
+            None => fast_run_checked(regs, interp, frame, proto, pc, captures),
         }
     }
 
@@ -3726,7 +3880,7 @@ impl<T: Tier> Machine<'_, T> {
             interp,
             stack,
             frames,
-            upvals,
+            closures,
             ..
         } = self;
         let (Some(frame), Some(regs), Some(Some(d))) =
@@ -3734,10 +3888,10 @@ impl<T: Tier> Machine<'_, T> {
         else {
             return Ok(None);
         };
-        let upvals = captured(upvals, frame);
+        let captures = captured(closures, frame);
         #[cfg(feature = "bench-stats")]
         let timer = stats::start(d.op);
-        let done = fast_wide(regs, interp, frame, proto, d, upvals);
+        let done = fast_wide(regs, interp, frame, proto, d, captures);
         #[cfg(feature = "bench-stats")]
         if done.is_some() {
             stats::stop(timer);
@@ -3799,6 +3953,10 @@ impl<T: Tier> Machine<'_, T> {
     /// instruction for instruction, and this one stands around it. The
     /// second value says a frame was switched: the frame on top is not
     /// the one the loop was started on, and the pc is written in it.
+    ///
+    /// `closure` is made here too ([`quick_closure`]), and the loop goes on
+    /// behind it: a function made each turn cost each turn the way out of
+    /// the loop and in again.
     #[inline(never)]
     fn run_fast_frames<'p>(
         &mut self,
@@ -3852,6 +4010,18 @@ impl<T: Tier> Machine<'_, T> {
                         stats::stop(timer);
                     }
                     caller
+                }
+                Some(Some(d)) if d.op == Op::CLOSURE => {
+                    #[cfg(feature = "bench-stats")]
+                    let timer = stats::start(d.op);
+                    if quick_closure(self, program, proto, base, d).is_some() {
+                        #[cfg(feature = "bench-stats")]
+                        stats::stop(timer);
+                        // No frame was switched: the loop goes on after it.
+                        pc = at + d.width as usize;
+                        continue;
+                    }
+                    None
                 }
                 _ => None,
             };
@@ -4198,27 +4368,8 @@ impl<T: Tier> Machine<'_, T> {
                 if !self.can_capture(base, &target.upvalues) {
                     return Err(broken("a capture past its frame", span).into());
                 }
-                // The upvalue list in one allocation (an exact-size
-                // iterator), the name shared with the function's head, and
-                // no parameter names: a compiled function's arity is its
-                // own (`Function::arity`).
-                let upvals: Rc<[Cell]> = target
-                    .upvalues
-                    .iter()
-                    .map(|u| self.capture(base, u))
-                    .collect();
-                let f = Function {
-                    name: target.label.clone(),
-                    params: Vec::new(),
-                    body: FnBody::Compiled(CompiledFn {
-                        program: Rc::clone(program),
-                        index: child,
-                        arity: target.arity,
-                        upvals,
-                    }),
-                    closure: self.interp.globals.clone(),
-                };
-                self.set(base, d.a, Value::Func(Rc::new(f)), span)?;
+                let f = self.closure(program, child, target, base);
+                self.set(base, d.a, f, span)?;
             }
 
             _ => return Err(broken("an instruction sent to the wrong group", span).into()),
@@ -4231,12 +4382,21 @@ impl<T: Tier> Machine<'_, T> {
         let next = d.pc as usize + d.width as usize;
         match d.op {
             Op::GETUP | Op::CELLGET => {
-                let v = self.upval(d.b_u, span)?.borrow().clone();
+                let v = match self.upval(d.b_u, span)? {
+                    Capture::Value(v) => v.clone(),
+                    Capture::Cell(cell) => cell.borrow().clone(),
+                };
                 self.set(base, d.a, v, span)?;
             }
             Op::SETUP | Op::CELLSET => {
                 let v = self.get(base, d.b_u, span)?;
-                *self.upval(d.a, span)?.borrow_mut() = v;
+                match self.upval(d.a, span)? {
+                    Capture::Cell(cell) => *cell.borrow_mut() = v,
+                    Capture::Value(_) => {
+                        let what = "writes a variable its closure has a copy of";
+                        return Err(misuse(d.op, what, span).into());
+                    }
+                }
             }
             Op::CELLNEW => {
                 let v = self.get(base, d.a, span)?;
@@ -4795,7 +4955,7 @@ impl<T: Tier> Machine<'_, T> {
     /// `call A, B, C` when `R(A)` holds a compiled function of this
     /// program: arity, depth, then a new frame that starts at the caller's
     /// `R(A+1)` ([`Machine::push`]). The callee is tested where it lies;
-    /// only its upvalue list, when it has one, is counted once more.
+    /// only a closure that captured something is counted once more.
     /// `false` when `R(A)` holds anything else, with nothing changed.
     #[inline]
     fn call_here(
@@ -4806,7 +4966,7 @@ impl<T: Tier> Machine<'_, T> {
         base: usize,
     ) -> Result<bool, Fault> {
         let at = base.saturating_add(d.a as usize);
-        let Some((index, upvals)) = self.callee(program, proto, at) else {
+        let Some((index, closure)) = self.callee(program, proto, at) else {
             return Ok(false);
         };
         let n = d.b_u as usize;
@@ -4818,7 +4978,7 @@ impl<T: Tier> Machine<'_, T> {
         }
         let caller = (!proto.plain).then(|| base.saturating_add(proto.reg_count));
         let first = at.saturating_add(1);
-        self.push(target, index, upvals, first, n, d.c, caller, proto, d.pc)?;
+        self.push(target, index, closure, first, n, d.c, caller, proto, d.pc)?;
         // The caller goes on after the call; an error from the callee is
         // offered to its tries at the call.
         let k = self.frames.len().saturating_sub(2);
@@ -4974,15 +5134,15 @@ impl<T: Tier> Machine<'_, T> {
     }
 
     /// What a call needs of `R(at)` when it holds a compiled function of
-    /// this program: its index and its upvalue list (`None` when it
-    /// captured nothing). A register of a plain frame carries no cell.
+    /// this program: its index, and the value itself when it captured
+    /// something. A register of a plain frame carries no cell.
     #[inline(always)]
     fn callee(
         &self,
         program: &Rc<Program>,
         proto: &Proto,
         at: usize,
-    ) -> Option<(usize, Option<Rc<[Cell]>>)> {
+    ) -> Option<(usize, Option<Rc<Function>>)> {
         if !proto.plain {
             if let Some(Some(cell)) = self.cells.get(at) {
                 return compiled_parts(&cell.borrow(), program);
@@ -5032,8 +5192,9 @@ impl<T: Tier> Machine<'_, T> {
         }
     }
 
-    /// A new frame of `target` (function `index`, its closure's upvalues
-    /// `upvals`) that starts at `first`, the caller's `R(A+1)`: its first
+    /// A new frame of `target` (function `index`; `closure`, the value
+    /// called, when it captured something) that starts at `first`, the
+    /// caller's `R(A+1)`: its first
     /// `n` registers are the arguments where they are, nothing is copied,
     /// and the rest of its registers are set to null. `caller` is the end
     /// of the caller's registers when its function makes cells: its cells
@@ -5050,7 +5211,7 @@ impl<T: Tier> Machine<'_, T> {
         &mut self,
         target: &Proto,
         index: usize,
-        upvals: Option<Rc<[Cell]>>,
+        closure: Option<Rc<Function>>,
         first: usize,
         n: usize,
         extra: u32,
@@ -5088,10 +5249,10 @@ impl<T: Tier> Machine<'_, T> {
                 overwrite(slot, Value::Null);
             }
         }
-        let up = match upvals {
-            Some(u) => {
-                self.upvals.push(u);
-                (self.upvals.len() - 1) as u32
+        let up = match closure {
+            Some(f) => {
+                self.closures.push(f);
+                (self.closures.len() - 1) as u32
             }
             None => NO_UPVALS,
         };
@@ -5124,7 +5285,7 @@ impl<T: Tier> Machine<'_, T> {
         base: usize,
     ) -> Result<bool, Fault> {
         let at = base.saturating_add(d.a as usize);
-        let Some((index, upvals)) = self.callee(program, proto, at) else {
+        let Some((index, closure)) = self.callee(program, proto, at) else {
             return Ok(false);
         };
         let n = d.b_u as usize;
@@ -5143,22 +5304,22 @@ impl<T: Tier> Machine<'_, T> {
         frame.func = index;
         frame.pc = 0;
         let (tries, old) = (frame.tries as usize, frame.up);
-        // The replaced function's tries end with it, and its upvalues.
+        // The replaced function's tries end with it, and its closure.
         self.tries.truncate(tries);
-        let up = match (old, upvals) {
+        let up = match (old, closure) {
             (NO_UPVALS, None) => NO_UPVALS,
-            (NO_UPVALS, Some(u)) => {
-                self.upvals.push(u);
-                (self.upvals.len() - 1) as u32
+            (NO_UPVALS, Some(f)) => {
+                self.closures.push(f);
+                (self.closures.len() - 1) as u32
             }
-            (old, Some(u)) => {
-                if let Some(slot) = self.upvals.get_mut(old as usize) {
-                    *slot = u;
+            (old, Some(f)) => {
+                if let Some(slot) = self.closures.get_mut(old as usize) {
+                    *slot = f;
                 }
                 old
             }
             (old, None) => {
-                self.upvals.truncate(old as usize);
+                self.closures.truncate(old as usize);
                 NO_UPVALS
             }
         };
@@ -5731,15 +5892,12 @@ fn span_at(proto: &Proto, pc: u32) -> Span {
     proto.spans.get(pc as usize).copied().unwrap_or_default()
 }
 
-/// A compiled function of this program in `v`: its index and its upvalue
-/// list (`None` when it captured nothing).
+/// A compiled function of this program in `v`: its index, and the value
+/// itself when it captured something.
 #[inline(always)]
-fn compiled_parts(v: &Value, program: &Rc<Program>) -> Option<(usize, Option<Rc<[Cell]>>)> {
-    let (_, cf) = compiled(v, program)?;
-    Some((
-        cf.index,
-        (!cf.upvals.is_empty()).then(|| Rc::clone(&cf.upvals)),
-    ))
+fn compiled_parts(v: &Value, program: &Rc<Program>) -> Option<(usize, Option<Rc<Function>>)> {
+    let (f, cf) = compiled(v, program)?;
+    Some((cf.index(), held_for_a_frame(f, cf)))
 }
 
 /// `call A, B, C` between two runs of the fast loop, from a frame whose
@@ -5774,10 +5932,11 @@ fn quick_call<'p, T: Tier>(
         FnBody::Compiled(cf) if Rc::ptr_eq(&cf.program, program) => cf,
         _ => return None,
     };
-    let target = program.funcs.get(cf.index)?;
+    let target = program.funcs.get(cf.index())?;
     if n != target.arity || target.native.get().entry() {
         return None;
     }
+    let index = cf.index();
     // The callee's registers past its arguments.
     let rest = above.get_mut(..target.reg_count.checked_sub(n)?)?;
     let caller = m.frames.last_mut()?;
@@ -5788,18 +5947,19 @@ fn quick_call<'p, T: Tier>(
     for slot in rest {
         overwrite(slot, Value::Null);
     }
-    let up = if cf.upvals.is_empty() {
-        NO_UPVALS
-    } else {
-        m.upvals.push(Rc::clone(&cf.upvals));
-        (m.upvals.len() - 1) as u32
+    let up = match held_for_a_frame(f, cf) {
+        None => NO_UPVALS,
+        Some(f) => {
+            m.closures.push(f);
+            (m.closures.len() - 1) as u32
+        }
     };
     let pc = d.pc as usize;
     caller.pc = pc + d.width as usize;
     caller.site = pc;
     let (tries, burns) = (m.tries.len(), m.burns.len());
     m.frames
-        .push(Frame::new(cf.index, at + 1, d.c, up, tries, burns));
+        .push(Frame::new(index, at + 1, d.c, up, tries, burns));
     #[cfg(test)]
     QUICK_CALLS.with(|n| n.set(n.get() + 1));
     Some(target)
@@ -5863,6 +6023,33 @@ fn quick_callf<'p, T: Tier>(
     Some(target)
 }
 
+/// `closure A, B` between two runs of the fast loop, from a frame whose
+/// registers carry no cell: the function value made, and put in `R(A)`.
+/// `None`, with nothing changed, for a module that does not verify: the
+/// general path has its errors.
+///
+/// Out of line for [`quick_callf`]'s reason.
+#[inline(never)]
+fn quick_closure<T: Tier>(
+    m: &mut Machine<'_, T>,
+    program: &Rc<Program>,
+    proto: &Proto,
+    base: usize,
+    d: &DecodedInstr,
+) -> Option<()> {
+    let child = *proto.children.get(d.b_u as usize)?;
+    let of = program.heads.get(child)?;
+    let at = base.checked_add(d.a as usize)?;
+    if at >= m.stack.len() || !m.can_capture(base, &of.upvalues) {
+        return None;
+    }
+    let f = m.closure(program, child, of, base);
+    overwrite(m.stack.get_mut(at)?, f);
+    #[cfg(test)]
+    QUICK_CLOSURES.with(|n| n.set(n.get() + 1));
+    Some(())
+}
+
 /// `ret A` between two runs of the fast loop, from a frame whose
 /// registers carry no cell: what [`Machine::ret_here`] does when the
 /// frame has no burn to close and returns to a frame of this loop whose
@@ -5912,7 +6099,7 @@ fn quick_ret<'p, T: Tier>(
         m.tries.truncate(f.tries as usize);
     }
     if f.up != NO_UPVALS {
-        m.upvals.truncate(f.up as usize);
+        m.closures.truncate(f.up as usize);
     }
     let held = f.nest.saturating_add(f.held_nest);
     if held != 0 {
@@ -5984,8 +6171,11 @@ thread_local! {
     /// Returns this thread's machines made between two runs of the fast
     /// loop ([`quick_ret`]).
     pub(crate) static QUICK_RETURNS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    /// Every call and return is left to the general path, as all were
-    /// before the fast loop had its own.
+    /// Function values this thread's machines made between two runs of the
+    /// fast loop ([`quick_closure`]).
+    pub(crate) static QUICK_CLOSURES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Every call, return and `closure` is left to the general path, as all
+    /// were before the fast loop had its own.
     pub(crate) static QUICK_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A function whose registers carry cells is left to the general path
     /// whole, as every one was before the fast loop stopped at the
@@ -6015,7 +6205,7 @@ fn beside(proto: &Proto, way: usize) {
 fn compiled<'v>(
     callee: &'v Value,
     program: &Rc<Program>,
-) -> Option<(&'v Function, &'v CompiledFn)> {
+) -> Option<(&'v Rc<Function>, &'v CompiledFn)> {
     match callee {
         Value::Func(f) => match &f.body {
             FnBody::Compiled(cf) if Rc::ptr_eq(&cf.program, program) => Some((f, cf)),
@@ -6482,18 +6672,32 @@ enum Step {
     Raised(Fault),
 }
 
-/// The upvalues of a frame's closure (none when it captured nothing),
-/// found through the frame once for a run of the fast loop: a call, a
-/// return and a tail call all leave it, so the frame is the same one until
-/// it does.
+/// What a frame's closure captured (none when it captured nothing), found
+/// through the frame once for a run of the fast loop: a call, a return and
+/// a tail call all leave it, so the frame is the same one until it does.
 #[inline(always)]
-fn captured<'m>(upvals: &'m [Rc<[Cell]>], frame: &Frame) -> &'m [Cell] {
+fn captured<'m>(closures: &'m [Rc<Function>], frame: &Frame) -> &'m [Capture] {
     if frame.up == NO_UPVALS {
         &[]
     } else {
-        upvals.get(frame.up as usize).map_or(&[], |u| u)
+        captured_by(closures, frame.up)
     }
 }
+
+/// [`captured`] of a frame whose closure captured something. Out of line:
+/// it lay in the middle of every way into the loop, and a call of a
+/// function that captured nothing jumped over it.
+#[cold]
+#[inline(never)]
+fn captured_by(closures: &[Rc<Function>], up: u32) -> &[Capture] {
+    closures.get(up as usize).map_or(&[], |f| captures_of(f))
+}
+
+/// Called on a path that is not taken, so that the compiler lays the path
+/// out of the way of the ones that are.
+#[cold]
+#[inline(never)]
+fn never() {}
 
 /// The fast loop over `regs` from `pc`, until an instruction it does not
 /// run here.
@@ -6504,11 +6708,11 @@ fn fast_run<R: FrameRegs + ?Sized>(
     frame: &mut Frame,
     proto: &Proto,
     mut pc: usize,
-    upvals: &[Cell],
+    captures: &[Capture],
 ) -> Left {
     let lines = proto.paired_lines();
     loop {
-        match fast_at(regs, interp, frame, proto, lines, pc, upvals) {
+        match fast_at(regs, interp, frame, proto, lines, pc, captures) {
             Step::Next(next) => pc = next,
             Step::Here => return Left::Here(pc),
             Step::Wide => return Left::Wide(pc),
@@ -6536,12 +6740,12 @@ fn fast_run_to<R: FrameRegs + ?Sized, S: StopAt>(
     first: Lines<'_>,
     later: Lines<'_>,
     mut pc: usize,
-    upvals: &[Cell],
+    captures: &[Capture],
     stops: &S,
 ) -> Left {
     let mut lines = first;
     loop {
-        let step = fast_at(regs, interp, frame, proto, lines, pc, upvals);
+        let step = fast_at(regs, interp, frame, proto, lines, pc, captures);
         lines = later;
         match step {
             Step::Next(next) => {
@@ -6571,9 +6775,9 @@ fn fast_run_checked(
     frame: &mut Frame,
     proto: &Proto,
     pc: usize,
-    upvals: &[Cell],
+    captures: &[Capture],
 ) -> Left {
-    fast_run(regs, interp, frame, proto, pc, upvals)
+    fast_run(regs, interp, frame, proto, pc, captures)
 }
 
 /// [`fast_run_to`] on registers read with a check, as
@@ -6589,10 +6793,12 @@ fn fast_run_to_checked<S: StopAt>(
     first: Lines<'_>,
     later: Lines<'_>,
     pc: usize,
-    upvals: &[Cell],
+    captures: &[Capture],
     stops: &S,
 ) -> Left {
-    fast_run_to(regs, interp, frame, proto, first, later, pc, upvals, stops)
+    fast_run_to(
+        regs, interp, frame, proto, first, later, pc, captures, stops,
+    )
 }
 
 /// A two-word instruction beside the fast loop, on registers read with a
@@ -6610,9 +6816,9 @@ fn fast_wide(
     frame: &mut Frame,
     proto: &Proto,
     d: &DecodedInstr,
-    upvals: &[Cell],
+    captures: &[Capture],
 ) -> Option<Result<usize, Fault>> {
-    fast_one(regs, interp, frame, proto, d, upvals)
+    fast_one(regs, interp, frame, proto, d, captures)
 }
 
 /// One instruction on the fast path: the first tier here, the second
@@ -6625,9 +6831,9 @@ fn fast_one<R: FrameRegs + ?Sized>(
     frame: &mut Frame,
     proto: &Proto,
     d: &DecodedInstr,
-    upvals: &[Cell],
+    captures: &[Capture],
 ) -> Option<Result<usize, Fault>> {
-    match fast(regs, interp, frame, proto, d.pc as usize, d, upvals) {
+    match fast(regs, interp, frame, proto, d.pc as usize, d, captures) {
         Some(First::Next(next)) => Some(Ok(next)),
         Some(First::Leave | First::NoWord) => None,
         None => fast_call(regs, interp, proto, d),
@@ -6646,14 +6852,14 @@ fn fast_at<R: FrameRegs + ?Sized>(
     proto: &Proto,
     lines: Lines<'_>,
     pc: usize,
-    upvals: &[Cell],
+    captures: &[Capture],
 ) -> Step {
     let Some(w) = lines.words.get(pc) else {
         return Step::Here;
     };
     #[cfg(feature = "bench-stats")]
     let timer = (!w.is(Op::WIDE)).then(|| stats::start(w.opcode()));
-    let done = match fast(regs, interp, frame, proto, pc, *w, upvals) {
+    let done = match fast(regs, interp, frame, proto, pc, *w, captures) {
         Some(First::Next(next)) => {
             #[cfg(feature = "bench-stats")]
             if let Some(timer) = timer {
@@ -6668,7 +6874,7 @@ fn fast_at<R: FrameRegs + ?Sized>(
             Some(Some(d)) => {
                 #[cfg(feature = "bench-stats")]
                 let timer = stats::start(d.op);
-                let done = fast_one(regs, interp, frame, proto, d, upvals);
+                let done = fast_one(regs, interp, frame, proto, d, captures);
                 #[cfg(feature = "bench-stats")]
                 if done.is_some() {
                     stats::stop(timer);
@@ -6740,7 +6946,7 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
     proto: &Proto,
     pc: usize,
     d: I,
-    upvals: &[Cell],
+    captures: &[Capture],
 ) -> Option<First> {
     let after = pc + d.width();
     let next = || Some(First::Next(after));
@@ -6936,7 +7142,7 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
                 None => next(),
             };
         }
-        byte::GETUP | byte::CELLGET => upvals.get(d.b() as usize)?.try_borrow().ok()?.copy(),
+        byte::GETUP | byte::CELLGET => captures.get(d.b() as usize)?.read()?,
         byte::GETINDEX => {
             let obj = regs.reg(d.b())?;
             let idx = regs.reg(d.c())?;

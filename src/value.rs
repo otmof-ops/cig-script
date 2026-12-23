@@ -218,32 +218,71 @@ pub struct ChainStep {
     pub span: Span,
 }
 
-/// A script-defined function (`pull` or `pack`).
+/// A script-defined function (`pull` or `pack`). A closure is one of
+/// these, in one block: what it captured lies in it.
 pub struct Function {
     pub name: Option<Text>,
-    /// The parameters' names. A compiled function has none: its arity is
-    /// its own ([`Function::arity`]).
-    pub params: Vec<String>,
     pub body: FnBody,
-    pub closure: Env,
 }
 
 impl Function {
+    /// A function the tree-walker runs, made in the scope `closure`.
+    pub fn walked(
+        name: Option<Text>,
+        params: &Rc<[String]>,
+        code: FnCode,
+        closure: &Env,
+    ) -> Function {
+        Function {
+            name,
+            body: FnBody::Walked(Walked {
+                params: Rc::clone(params),
+                code,
+                closure: Env::clone(closure),
+            }),
+        }
+    }
+
+    /// What the tree-walker runs it from, when that is what runs it.
+    #[inline]
+    pub fn as_walked(&self) -> Option<&Walked> {
+        match &self.body {
+            FnBody::Walked(walked) => Some(walked),
+            FnBody::Compiled(_) => None,
+        }
+    }
+
     /// How many arguments the function takes.
     #[inline]
     pub fn arity(&self) -> usize {
         match &self.body {
-            FnBody::Compiled(cf) => cf.arity,
-            _ => self.params.len(),
+            FnBody::Compiled(cf) => cf.arity(),
+            FnBody::Walked(walked) => walked.params.len(),
         }
     }
 }
 
+/// What runs a function, with what that needs of it.
 pub enum FnBody {
+    /// The tree-walker.
+    Walked(Walked),
+    /// The VM: a function of a bytecode module (cig-compile#31).
+    Compiled(crate::vm::CompiledFn),
+}
+
+/// A function as the tree-walker runs it.
+pub struct Walked {
+    /// The parameters' names, which are the script's tree's own.
+    pub params: Rc<[String]>,
+    pub code: FnCode,
+    /// The scope it was made in: its calls' scopes lie inside that one.
+    pub closure: Env,
+}
+
+/// What a call of a [`Walked`] function runs.
+pub enum FnCode {
     Block(Rc<Block>),
     Expr(Rc<Expr>),
-    /// A function of a bytecode module, run by the VM (cig-compile#31).
-    Compiled(crate::vm::CompiledFn),
 }
 
 /// What a builtin does to the world. Anything except `Pure` and `Read`
@@ -1155,12 +1194,12 @@ mod tests {
             span: Span::default(),
             pending: Pending::default(),
         });
-        let func = Rc::new(Function {
-            name: None,
-            params: Vec::new(),
-            body: FnBody::Block(empty_block),
-            closure: Scope::root(),
-        });
+        let func = Rc::new(Function::walked(
+            None,
+            &Rc::from([]),
+            FnCode::Block(empty_block),
+            &Scope::root(),
+        ));
         let builtin = Rc::new(Builtin {
             name: "noop",
             effect: Effect::Pure,

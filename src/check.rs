@@ -1047,7 +1047,7 @@ impl<'a> Checker<'a> {
                 LambdaBody::Expr(e) => {
                     self.push_fn();
                     self.fn_depth += 1;
-                    for p in params {
+                    for p in params.iter() {
                         self.declare(p, Binding::Mutable, Span::default());
                     }
                     self.expr(e);

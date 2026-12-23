@@ -705,7 +705,7 @@ impl Parser {
         Ok(Stmt::Expr(expr))
     }
 
-    fn params(&mut self) -> Result<Vec<String>, Diagnostic> {
+    fn params(&mut self) -> Result<Rc<[String]>, Diagnostic> {
         self.expect(TokenKind::LParen, "`(`")?;
         let mut params = Vec::new();
         self.skip_newlines();
@@ -723,7 +723,7 @@ impl Parser {
         }
         self.skip_newlines();
         self.expect(TokenKind::RParen, "`)` to close the parameter list")?;
-        Ok(params)
+        Ok(params.into())
     }
 
     // ----- expressions -------------------------------------------------------

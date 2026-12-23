@@ -912,15 +912,16 @@ open. A lowering writes to them.
   A frame's record holds no value and owns nothing: the callee is read
   where it lies in `R(A)` (the register below the frame, where its result
   goes), the tries and burns a frame opens are kept on two lists of the
-  machine from where that frame's begin, and the upvalues of a closure
-  that captured any on a third, so a call and a return move a small
-  record and drop nothing of it. `call` of a compiled function, `ret`
+  machine from where that frame's begin, and a closure that captured
+  anything is held on a third while a frame runs it, so a call and a return
+  move a small record and drop nothing of it. `call` of a compiled function, `ret`
   and `tailcall` change frames in the frame loop itself; an instruction's
   position is looked up only when it raises an error.
 - **`closure`** makes a function value (`<pull name>`, or `<pack>` for a
-  lambda) with its upvalue list in one allocation and the name every
-  closure of that function shares (its arity is the function's; it carries
-  no parameter names), a value like any other: the tree-walker and a builtin's
+  lambda) in one allocation, with the variable it captured in it; two or
+  more lie in one allocation beside it. It has the name every closure of
+  that function shares, the function's arity and no parameter names, and is
+  a value like any other: the tree-walker and a builtin's
   callback (`xs.map(f)`, a sort key) call a compiled function, and the
   VM calls an interpreted one, each with the other's arity (`E401`) and
   depth (`E506`) rules. A builtin that calls a compiled function back for
@@ -931,7 +932,7 @@ open. A lowering writes to them.
   nothing open, and is counted and ended as a call from anywhere is. What
   calls once (a chain's step, the tree-walker) has a VM for that call.
   The interpreter keeps one set of a VM's vectors (registers, cells,
-  frames, tries, burns, upvalues) between them: a VM takes it when it is
+  frames, tries, burns, closures) between them: a VM takes it when it is
   made and gives it back emptied, and one made inside another's call finds
   the set taken and makes its own: two live machines never share one. A set
   whose registers grew past 16,384 is given back to the
@@ -943,14 +944,16 @@ open. A lowering writes to them.
 - **Cells.** A register can carry a cell. `cellnew A` gives `R(A)` a
   fresh cell holding `R(A)`'s value; from then on every read of `R(A)`
   reads the cell and every write writes it, until the frame ends.
-  `closure` gives the child one cell per upvalue: a parent register
-  that carries a cell is shared, a parent register that does not is
-  copied into a cell of the child's own, and a parent upvalue is
-  shared. `getup`/`cellget` read an upvalue's cell and `setup`/`cellset`
-  write it. A copy and a cell are the same thing to a script when
-  nothing writes the variable after the closure took it, so a lowering
-  gives `cellnew` only to the register of a captured variable that
-  something can write later (`docs/LOWERING.md` says which), before its
+  `closure` gives the child each upvalue in one of two forms: the cell of
+  a parent register that carries one, shared, or a copy of the value of a
+  parent register that does not. A parent upvalue is handed on in the form
+  the parent has it. `getup`/`cellget` read either form, and
+  `setup`/`cellset` write a cell; a copy is not a variable, and a write to
+  one is the internal error `E900`. A copy and a cell are the same thing
+  to a script when nothing writes the variable after the closure took it,
+  so a lowering gives `cellnew` only to the register of a captured variable
+  that something can write later (`docs/LOWERING.md` says which), and to
+  every variable a closure writes, before its
   first write in each instance of its scope: for a variable made fresh
   each turn of a loop, at the top of the turn, before the turn's item or
   declaration is written, so the closures of earlier turns keep theirs.

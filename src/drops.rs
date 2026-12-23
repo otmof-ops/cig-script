@@ -7,11 +7,12 @@
 //! for every level a value is nested: a list in a list in a list, a few
 //! million deep, was a few million frames of it, and the stack ended
 //! first (cig-script#351). Everything a script can nest lies behind one
-//! of five kinds of storage, and each of them has a `Drop` that asks
+//! of six kinds of storage, and each of them has a `Drop` that asks
 //! here before its children go: a list's items ([`crate::value::Items`]),
 //! a map's entries ([`crate::shape::Entries`]), a scope
-//! ([`crate::interp::env::Scope`]), the inside of a closure's cell
-//! (`crate::vm`) and a chain's steps ([`crate::value::Chain`]).
+//! ([`crate::interp::env::Scope`]), what a closure captured and the
+//! inside of a cell closures share (both `crate::vm`), and a chain's
+//! steps ([`crate::value::Chain`]).
 //!
 //! The thread counts how many of those drops lie inside one another.
 //! One that would be past the [`DEPTH`]th inside the others does not
@@ -248,7 +249,7 @@ mod tests {
     use crate::interp::env::Scope;
     use crate::syntax::ast::{Block, Pending};
     use crate::syntax::span::Span;
-    use crate::value::{Chain, ChainStep, FnBody, Function, Value};
+    use crate::value::{Chain, ChainStep, FnCode, Function, Value};
     use indexmap::IndexMap;
     use std::rc::Rc;
 
@@ -343,16 +344,17 @@ mod tests {
 
     /// A function whose scope is `closure`, as the tree-walker makes one.
     fn function(closure: crate::interp::env::Env) -> Value {
-        Value::Func(Rc::new(Function {
-            name: None,
-            params: Vec::new(),
-            body: FnBody::Block(Rc::new(Block {
-                stmts: Vec::new(),
-                span: Span::default(),
-                pending: Pending::default(),
-            })),
-            closure,
-        }))
+        let nothing = FnCode::Block(Rc::new(Block {
+            stmts: Vec::new(),
+            span: Span::default(),
+            pending: Pending::default(),
+        }));
+        Value::Func(Rc::new(Function::walked(
+            None,
+            &Rc::from([]),
+            nothing,
+            &closure,
+        )))
     }
 
     /// `levels` functions, each held by a name in the scope of the next

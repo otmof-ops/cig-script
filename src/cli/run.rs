@@ -2160,8 +2160,9 @@ fn run_source_inner(
         chosen.asked_vm = false; // The user asked for auto, not vm.
         chosen.why_tree = Some(reason.clone());
     }
-    // The script is parsed unless a module stands ready for it.
-    let parsed = match (source, &module) {
+    // The script is parsed unless a module stands ready for it. The tree
+    // is as large as the script, and goes with the process.
+    let parsed = std::mem::ManuallyDrop::new(match (source, &module) {
         (Some(source), None) => {
             let lower_t = t.start();
             let parsed = parse(source);
@@ -2175,7 +2176,7 @@ fn run_source_inner(
             }
         }
         _ => None,
-    };
+    });
     let tree = parsed.as_ref().map(|p| (p, source.unwrap_or_default()));
     // Does a later run have something to say again? The check's own
     // warnings, and a pin's when the pin is the script's own line.
@@ -2452,6 +2453,7 @@ fn run_source_inner(
         Some(record.id.clone())
     });
     let mut interp = Interp::new(kernel);
+    interp.ends_with_the_process();
     interp.script_name = Some(name.clone());
     // A pass that vouches for the script's code reads its file by this
     // path: a stream has none.
@@ -2469,8 +2471,10 @@ fn run_source_inner(
     // The module on the VM when the run has one, else the tree on the
     // tree-walker. One of the two is always there: a script without a
     // module was parsed.
-    let mut result = match (&module, &parsed) {
+    let mut result = match (&module, &*parsed) {
         (Some(module), _) => {
+            // One count more: the module goes with the process, too.
+            std::mem::forget(std::rc::Rc::clone(module));
             let flag = args.feedback.as_ref().map(|f| f.steps);
             let var = crate::vm::feedback::steps_from_env();
             let recorded = feedback_steps(compiled.is_some(), flag, var);
@@ -2561,7 +2565,7 @@ fn run_source_inner(
     }
     if result.is_ok() {
         if let Some(chain_name) = &chain {
-            result = light_named_chain(&mut interp, chain_name, || match &parsed {
+            result = light_named_chain(&mut interp, chain_name, || match &*parsed {
                 Some(program) => Ok(super::chains::declared(program)),
                 None => {
                     let text = script.text()?;
