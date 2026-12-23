@@ -95,11 +95,14 @@ fn body() -> Vec<u8> {
     sample().to_bytes().expect("the sample is a section")
 }
 
-/// The reader refuses the sample's body after `change`, with `want`.
+/// The reader refuses the sample's body after `change`, with `want`, whether or not it has the code.
 fn reader_refuses(change: impl FnOnce(&mut Vec<u8>), want: FormatError) {
     let mut b = body();
     change(&mut b);
     assert_eq!(Tables::parse(&b), Err(want.clone()));
+    // The same of what comes after the code, with the code not read.
+    let end = &b[sample().code.len()..];
+    assert_eq!(Tables::parse_end(end, b.len() as u64), Err(want.clone()));
     assert_eq!(Section::parse(&b), Err(want));
 }
 
@@ -284,6 +287,38 @@ fn what_is_written_is_read_back() {
         (t.arch, t.module, t.code_len, &t.entries, &t.sites),
         (s.arch, s.module, 17, &s.entries, &s.sites)
     );
+}
+
+/// A reader that has not read the code is told how long the section is, and
+/// reads what comes after it: the same tables, or the same refusal.
+#[test]
+fn the_tables_are_read_without_the_code() {
+    for section in [sample(), sample_with_bodies()] {
+        let b = section.to_bytes().unwrap();
+        let (len, code) = (b.len() as u64, section.code.len());
+        assert!(code > 2, "there is code to leave out");
+        let whole = Tables::parse(&b);
+        assert!(whole.is_ok());
+        for cut in 0..=code {
+            assert_eq!(Tables::parse_end(&b[cut..], len), whole, "from byte {cut}");
+        }
+        // Less than what follows the code, or more than there is.
+        let short = |len: usize| Err(FormatError::TooShort { len });
+        let end = &b[code + 1..];
+        assert_eq!(Tables::parse_end(end, len), short(end.len()));
+        let more = [&[0u8], b.as_slice()].concat();
+        assert_eq!(Tables::parse_end(&more, len), short(more.len()));
+        // A length that is not the section's.
+        for wrong in [0, len - 1, len + 1, u64::MAX] {
+            assert_eq!(
+                Tables::parse_end(&b[code..], wrong),
+                Err(FormatError::BadLength {
+                    body: wrong,
+                    declared: len
+                })
+            );
+        }
+    }
 }
 
 #[test]

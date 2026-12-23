@@ -33,6 +33,12 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **Loading native code makes no room for what it does not read** (#339,
+  otmof-ops/cig-compile#144). The tables of a script's native code are read
+  before its code and without it. cig asked for a buffer as long as both, and
+  past 64 KB the system cleared 2 MB for it at every start. A run that loads 94
+  KB of native code in 32 functions takes 0.76 million fewer cycles, 30% of what
+  loading it cost.
 - **A release is built from a profile of what cig runs** (#243, #339; decision
   0014). It is built once to count, runs the repository's scripts, and is
   built again from the counts (`scripts/build-release.py`). On 50 programs that

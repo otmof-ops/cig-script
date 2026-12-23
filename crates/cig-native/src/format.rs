@@ -1101,8 +1101,18 @@ impl Tables {
     /// What it cannot check is what only the module knows: that an
     /// entry's function exists and takes that many arguments.
     pub fn parse(body: &[u8]) -> Result<Tables, FormatError> {
-        let short = FormatError::TooShort { len: body.len() };
-        let Some(footer) = body.last_chunk::<FOOTER_LEN>() else {
+        Tables::parse_end(body, body.len() as u64)
+    }
+
+    /// [`Tables::parse`] of a body of `len` bytes of which only the last
+    /// ones are at hand: `end`, from no later than where the code ends. The
+    /// code is no part of what the tables say, and a caller that has not
+    /// read it needs no room for it. Refuses what [`Tables::parse`]
+    /// refuses, and an `end` that starts after the code or is longer than
+    /// the body.
+    pub fn parse_end(end: &[u8], len: u64) -> Result<Tables, FormatError> {
+        let short = FormatError::TooShort { len: end.len() };
+        let Some(footer) = end.last_chunk::<FOOTER_LEN>() else {
             return Err(short);
         };
         let mut magic = [0u8; 8];
@@ -1147,12 +1157,19 @@ impl Tables {
             + u64::from(resumes_n) * RESUME_LEN as u64
             + u64::from(resume_pad)
             + FOOTER_LEN as u64;
-        if declared != body.len() as u64 {
+        if declared != len {
             return Err(FormatError::BadLength {
-                body: body.len() as u64,
+                body: len,
                 declared,
             });
         }
+        // What is not at hand is code, all of it.
+        let before = len.checked_sub(end.len() as u64);
+        let Some(before) = before.filter(|before| *before <= u64::from(code_len)) else {
+            return Err(short);
+        };
+        let before = before as usize;
+        let part = |from: usize, to: usize| end.get(from - before..to - before);
         // From here every count is bounded by the body's own length.
         let entries_at = code_len as usize + code_pad as usize;
         let sites_at = entries_at + entries_n as usize * ENTRY_LEN;
@@ -1168,12 +1185,12 @@ impl Tables {
             Some(resume_bytes),
             Some(resume_pad_bytes),
         ) = (
-            body.get(code_len as usize..entries_at),
-            body.get(entries_at..sites_at),
-            body.get(sites_at..bodies_at),
-            body.get(bodies_at..resumes_at),
-            body.get(resumes_at..resume_pad_at),
-            body.get(resume_pad_at..footer_at),
+            part(code_len as usize, entries_at),
+            part(entries_at, sites_at),
+            part(sites_at, bodies_at),
+            part(bodies_at, resumes_at),
+            part(resumes_at, resume_pad_at),
+            part(resume_pad_at, footer_at),
         )
         else {
             return Err(short);
