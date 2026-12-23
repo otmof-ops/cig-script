@@ -790,6 +790,21 @@ fn leave(code: i32) -> ! {
             libc::_exit(code)
         }
     }
+    // The standard library ends a process on Windows by the system's own
+    // call, which runs nothing a C library kept for the end; the counts are
+    // written by a function that is kept there.
+    #[cfg(all(windows, cig_counts_itself))]
+    {
+        use std::io::Write as _;
+        unsafe extern "C" {
+            fn exit(code: core::ffi::c_int) -> !;
+        }
+        let _ = std::io::stdout().flush();
+        // SAFETY: the C library's `exit`, which every Windows build links,
+        // takes a number and does not come back.
+        unsafe { exit(code) }
+    }
+    #[cfg(not(all(windows, cig_counts_itself)))]
     std::process::exit(code)
 }
 
