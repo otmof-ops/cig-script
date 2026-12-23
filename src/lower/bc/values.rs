@@ -75,9 +75,14 @@ pub(super) enum Made {
     /// In a register of its own, where it is defined.
     #[default]
     Own,
-    /// A comparison or a `not` whose one reader is the branch right after
-    /// it, and that reader: lowered there, as the branch's jump.
-    Fused(InstrId),
+    /// A comparison or a `not` that only a branch right after it reads:
+    /// written there, as the branch's jump. Where that is, and whether it
+    /// jumps where the value is truthy.
+    Fused { at: InstrId, when: bool },
+    /// An `and` or an `or` that only a branch right after it reads: written
+    /// where it stands, as jumps out where it is truthy, or falsy, as `when`
+    /// says. It has no register.
+    Jumps { when: bool },
     /// A constant every reader takes as an operand: never loaded.
     Unloaded,
     /// A slot read with no copy: the value is the slot's own register.

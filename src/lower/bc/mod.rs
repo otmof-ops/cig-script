@@ -58,7 +58,8 @@
 //!   loop is done (`plan`);
 //! - a value block (`and`, `or`, `??`, `?.`) makes its subject and the
 //!   value its right side yields in its result register, where only it
-//!   reads them;
+//!   reads them; an `and` or an `or` that only a branch reads makes no
+//!   value, and its parts jump (`short_jumps`);
 //! - `a > b` is `le a, b` then `not`, `a >= b` is `lt a, b` then `not`,
 //!   `a != b` is `eq` then `not`: the operands keep their order, so the
 //!   interpreter's error wording does too. A comparison only a branch
@@ -600,6 +601,16 @@ fn writes_only_its_result(kind: &Kind, listed: bool) -> bool {
 #[derive(Clone, Copy)]
 struct Label(usize);
 
+/// Where a label is.
+#[derive(Clone, Copy)]
+enum Placed {
+    Nowhere,
+    At(usize),
+    /// Where the other one is: a condition's own way out is the way out of
+    /// the branch that reads it, which has its label later.
+    With(Label),
+}
+
 /// A jump whose offset is written once its target is placed.
 struct Patch {
     pc: usize,
@@ -620,6 +631,20 @@ struct PendingCmp {
     a: ValueId,
     b: ValueId,
     span: Span,
+}
+
+/// The comparison that holds where `op` does not. (A comparison that has no
+/// answer raises, whichever of the two asks.)
+fn opposite(op: BinOp) -> BinOp {
+    match op {
+        BinOp::Eq => BinOp::Ne,
+        BinOp::Ne => BinOp::Eq,
+        BinOp::Lt => BinOp::Ge,
+        BinOp::Le => BinOp::Gt,
+        BinOp::Gt => BinOp::Le,
+        BinOp::Ge => BinOp::Lt,
+        other => other,
+    }
 }
 
 struct LoopCx {
@@ -680,8 +705,9 @@ enum Slot {
 enum YieldTo {
     /// A short-circuit's result register.
     Reg(u32),
-    /// A loop's condition: falsy leaves the loop.
-    Exit(Label),
+    /// The branch it is a condition of: the jump leaves for `to` where the
+    /// value is truthy, or falsy, as `when` says.
+    Exit { when: bool, to: Label },
 }
 
 struct FnLower<'c, 'm> {
@@ -707,7 +733,7 @@ struct FnLower<'c, 'm> {
     /// each is.
     lists: Vec<Vec<Operand>>,
     list_index: HashMap<Vec<Operand>, u32>,
-    labels: Vec<Option<usize>>,
+    labels: Vec<Placed>,
     patches: Vec<Patch>,
     /// The frame's length so far, and the registers below it that are
     /// free.
@@ -780,6 +806,9 @@ struct FnLower<'c, 'm> {
     /// them, waiting for it.
     pending: HashMap<ValueId, PendingCmp>,
     pending_not: HashMap<ValueId, ValueId>,
+    /// The way out of each `and` and `or` written as jumps, until the branch
+    /// that reads it says where that goes.
+    exits: HashMap<ValueId, Label>,
     /// The last instruction is `steps k, 0` at this pc.
     steps0: Option<(usize, u32)>,
     /// The pc the last label was placed at.
@@ -847,6 +876,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
             hoisted: Vec::new(),
             pending: HashMap::new(),
             pending_not: HashMap::new(),
+            exits: HashMap::new(),
             steps0: None,
             last_placed: None,
         }
@@ -1196,7 +1226,13 @@ impl<'c, 'm> FnLower<'c, 'm> {
     /// Whether the value is a comparison or a `not` lowered at its branch.
     #[inline]
     fn fused(&self, v: ValueId) -> bool {
-        matches!(self.made_of(v), Made::Fused(_))
+        matches!(self.made_of(v), Made::Fused { .. })
+    }
+
+    /// Whether the value block `i` is written as jumps, with no value.
+    fn jumps(&self, i: &Instr) -> bool {
+        let made = i.result.map(|r| self.made_of(r));
+        matches!(made, Some(Made::Jumps { .. }))
     }
 
     /// Whether `i` is lowered as a list form ([`listed`]).
@@ -1293,6 +1329,11 @@ impl<'c, 'm> FnLower<'c, 'm> {
     ///   (`fused`): nothing runs between them, and the jump runs the same
     ///   operator on the same operands, in the same order, at the
     ///   comparison's position;
+    /// - an `and` or an `or` such a branch reads makes no value (`jumps`):
+    ///   it stands where it stood, its subject and its right side run when
+    ///   they ran, and each of them jumps where the branch would have gone
+    ///   for it. By the same rule a subject, what a right side yields and
+    ///   the operand of a `not` are jumps where the one that reads them is;
     /// - a binary operation with a constant right operand takes it as `K`
     ///   (`kform`); one with a constant left operand does too when the
     ///   operation gives the same value and the same error either way
@@ -1395,8 +1436,10 @@ impl<'c, 'm> FnLower<'c, 'm> {
         // do is never loaded.
         let mut k_reads: List<u32> = List::with_room(f.vals.len());
         for b in blocks {
+            // From the last back: what a value's reader is made of is decided
+            // before the value.
             let instrs = &b.block.instrs;
-            for (j, i) in instrs.iter().enumerate() {
+            for (j, i) in instrs.iter().enumerate().rev() {
                 if let Some(next) = instrs.get(j + 1) {
                     self.plan_fused(b.is_cond, i, next);
                 }
@@ -1505,27 +1548,63 @@ impl<'c, 'm> FnLower<'c, 'm> {
     }
 
     /// `plan`'s first rule for `i` and the instruction after it: `i` is a
-    /// comparison or a `not` read only by that branch.
+    /// comparison, a `not`, an `and` or an `or` read only by that branch, or
+    /// only by one of the last three that is read so itself.
     fn plan_fused(&mut self, is_cond: bool, i: &Instr, next: &Instr) {
         let Some(r) = i.result else { return };
-        let compare = matches!(
-            i.kind,
+        let short = match i.kind {
             Kind::Binary(
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge,
+                ..,
+            )
+            | Kind::Unary(UnOp::Not, _) => false,
+            Kind::Short {
+                op: ShortOp::And | ShortOp::Or,
                 ..
-            ) | Kind::Unary(UnOp::Not, _)
-        );
-        if !compare || self.walked.readers.count(r) != 1 {
+            } => true,
+            _ => return,
+        };
+        if self.walked.readers.count(r) != 1 {
             return;
         }
-        let branch = match &next.kind {
-            Kind::If { cond, .. } => *cond == r,
-            Kind::Yield(v) => is_cond && *v == r,
-            _ => false,
+        // Where it is read, and whether the branch leaves where it is truthy.
+        let read = match &next.kind {
+            Kind::If { cond, .. } if *cond == r => Some((next.id, false)),
+            Kind::Yield(v) if *v == r && is_cond => Some((next.id, false)),
+            Kind::Yield(v) if *v == r => {
+                self.value_block_of(next)
+                    .and_then(|block| match self.made_of(block.result?) {
+                        Made::Jumps { when } => Some((next.id, when)),
+                        _ => None,
+                    })
+            }
+            Kind::Short { op, subject, .. } if *subject == r => {
+                match next.result.map(|x| self.made_of(x)) {
+                    Some(Made::Jumps { .. }) => Some((next.id, *op == ShortOp::Or)),
+                    _ => None,
+                }
+            }
+            Kind::Unary(UnOp::Not, x) if *x == r => match next.result.map(|x| self.made_of(x)) {
+                Some(Made::Fused { at, when }) => Some((at, !when)),
+                _ => None,
+            },
+            _ => None,
         };
-        if branch {
-            self.made.put(r.0, Made::Fused(next.id));
+        if let Some((at, when)) = read {
+            let made = match short {
+                true => Made::Jumps { when },
+                false => Made::Fused { at, when },
+            };
+            self.made.put(r.0, made);
         }
+    }
+
+    /// The value block whose right side ends with the `yield` `i`.
+    fn value_block_of(&self, i: &Instr) -> Option<&'m Instr> {
+        self.place_of(i.id)
+            .and_then(|p| p.parent)
+            .and_then(|b| self.instr_at(b))
+            .filter(|b| matches!(b.kind, Kind::Short { .. }))
     }
 
     /// Whether the binary operation `i` is lowered with a constant
@@ -1603,7 +1682,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 return None;
             }
             let eff = match reader.result.map(|x| self.made_of(x)) {
-                Some(Made::Fused(branch)) => branch,
+                Some(Made::Fused { at, .. }) => at,
                 Some(Made::Bounds { by, .. })
                     if matches!(reader.kind, Kind::Binary(BinOp::Range, ..)) =>
                 {
@@ -1633,7 +1712,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
             }
             let made = reader.result.map(|x| self.made_of(x));
             let mut eff = match made {
-                Some(Made::Fused(branch)) => branch,
+                Some(Made::Fused { at, .. }) => at,
                 _ => reader.id,
             };
             // A `for`'s range: read at the `for`, in the range's block.
@@ -1810,19 +1889,14 @@ impl<'c, 'm> FnLower<'c, 'm> {
     fn plan_into(&mut self, i: &Instr) {
         match &i.kind {
             Kind::Short { subject, .. } => {
-                if self.made_before(i.id, *subject) {
+                if !self.jumps(i) && self.made_before(i.id, *subject) {
                     self.made.put(subject.0, Made::Into(i.id));
                 }
             }
             Kind::Yield(v) => {
                 // A value block holds one block, its right side.
-                let block = self
-                    .place_of(i.id)
-                    .and_then(|p| p.parent)
-                    .and_then(|b| self.instr_at(b))
-                    .filter(|b| matches!(b.kind, Kind::Short { .. }));
-                if let Some(block) = block {
-                    if self.made_before(i.id, *v) {
+                if let Some(block) = self.value_block_of(i) {
+                    if !self.jumps(block) && self.made_before(i.id, *v) {
                         self.made.put(v.0, Made::Into(block.id));
                     }
                 }
@@ -1871,7 +1945,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
             let own = place.map(|p| p.start);
             // A fused comparison reads its operands at its branch.
             let s = match i.result.map(|r| self.made_of(r)) {
-                Some(Made::Fused(branch)) => self.place_of(branch).map(|p| p.start).or(own),
+                Some(Made::Fused { at, .. }) => self.place_of(at).map(|p| p.start).or(own),
                 _ => own,
             }
             .unwrap_or(0);
@@ -1977,13 +2051,24 @@ impl<'c, 'm> FnLower<'c, 'm> {
     }
 
     fn label(&mut self) -> Label {
-        self.labels.push(None);
+        self.labels.push(Placed::Nowhere);
         Label(self.labels.len() - 1)
     }
 
     fn place(&mut self, l: Label) {
-        self.labels[l.0] = Some(self.code.len());
+        self.labels[l.0] = Placed::At(self.code.len());
         self.last_placed = Some(self.code.len());
+    }
+
+    /// The pc of a label, or of the one it goes with.
+    fn placed_at(&self, mut l: Label) -> Option<usize> {
+        loop {
+            match self.labels[l.0] {
+                Placed::Nowhere => return None,
+                Placed::At(pc) => return Some(pc),
+                Placed::With(other) => l = other,
+            }
+        }
     }
 
     /// `steps k, n`. A `steps k, 1` right after a `steps k, 0` (a loop's
@@ -2052,19 +2137,52 @@ impl<'c, 'm> FnLower<'c, 'm> {
         });
     }
 
-    /// Go to `to` unless the value `v` is truthy: a comparison read only
-    /// here is a fused compare-and-jump, a `not` read only here tests its
-    /// operand, anything else is `testn`.
-    fn leave_unless(&mut self, v: ValueId, to: Label) -> Result<(), Error> {
-        if let Some(c) = self.pending.remove(&v) {
+    /// Go to `to` where the value `v` is truthy, or falsy, as `when` says. A
+    /// comparison read only here is a fused compare-and-jump, a `not` read
+    /// only here leaves on its operand's other side, an `and` or an `or` read
+    /// only here has jumped already, and anything else is `test` or `testn`.
+    fn leave(&mut self, v: ValueId, when: bool, to: Label) -> Result<(), Error> {
+        if let Some(exit) = self.exits.remove(&v) {
+            self.labels[exit.0] = Placed::With(to);
+            return Ok(());
+        }
+        if let Some(mut c) = self.pending.remove(&v) {
+            if when {
+                c.op = opposite(c.op);
+            }
             return self.compare_jump(c, to);
         }
         if let Some(x) = self.pending_not.remove(&v) {
-            let x = self.val(x)?;
-            return self.jump(Op::TEST, x, to);
+            return self.leave(x, !when, to);
         }
         let c = self.val(v)?;
-        self.jump(Op::TESTN, c, to)
+        self.jump(if when { Op::TEST } else { Op::TESTN }, c, to)
+    }
+
+    /// An `and` or an `or` only a branch reads ([`Made::Jumps`]): no value,
+    /// and jumps out where it is what `when` says. Its subject settles it
+    /// where an `and` finds it falsy and an `or` truthy; else its right side
+    /// does, whose `yield` is a jump as well.
+    fn short_jumps(
+        &mut self,
+        i: &'m Instr,
+        when: bool,
+        settles: bool,
+        subject: ValueId,
+        rhs: &'m Block,
+    ) -> Result<(), Error> {
+        let (exit, on) = (self.label(), self.label());
+        self.leave(subject, settles, if settles == when { exit } else { on })?;
+        self.yields.push(YieldTo::Exit { when, to: exit });
+        self.block(rhs)?;
+        self.yields.pop();
+        if settles != when {
+            self.place(on);
+        }
+        if let Some(r) = i.result {
+            self.exits.insert(r, exit);
+        }
+        Ok(())
     }
 
     /// Go to `to` unless the comparison holds. The operator runs on the
@@ -2188,7 +2306,8 @@ impl<'c, 'm> FnLower<'c, 'm> {
     fn patch(&mut self) -> Result<(), Retry> {
         let mut far = Vec::new();
         for p in &self.patches {
-            let target = self.labels[p.target.0]
+            let target = self
+                .placed_at(p.target)
                 .ok_or_else(|| Error::Internal("a jump to a label never placed".into()))?;
             let off = target as i64 - p.pc as i64 - 1;
             if let Some((b, site)) = p.fused {
@@ -2652,6 +2771,10 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 }
             }
             Kind::Short { op, subject, rhs } => {
+                if let Some(Made::Jumps { when }) = i.result.map(|r| self.made_of(r)) {
+                    let settles = *op == ShortOp::Or;
+                    return self.short_jumps(i, when, settles, *subject, rhs);
+                }
                 let s = self.val(*subject)?;
                 let r = self.define(i)?;
                 let end = self.label();
@@ -2780,7 +2903,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 otherwise,
             } => {
                 let other = self.label();
-                self.leave_unless(*cond, other)?;
+                self.leave(*cond, false, other)?;
                 self.block(then)?;
                 match otherwise {
                     Some(o) => {
@@ -2807,7 +2930,11 @@ impl<'c, 'm> FnLower<'c, 'm> {
                     open: self.open.len(),
                 });
                 self.place(head);
-                self.yields.push(YieldTo::Exit(exit));
+                // Falsy leaves the loop.
+                self.yields.push(YieldTo::Exit {
+                    when: false,
+                    to: exit,
+                });
                 self.block(cond)?;
                 self.yields.pop();
                 self.block(body)?;
@@ -2829,9 +2956,9 @@ impl<'c, 'm> FnLower<'c, 'm> {
                         self.abc(Op::MOV, r, x, 0)?;
                     }
                 }
-                Some(YieldTo::Exit(l)) => {
-                    let l = *l;
-                    self.leave_unless(*v, l)?;
+                Some(YieldTo::Exit { when, to }) => {
+                    let (when, to) = (*when, *to);
+                    self.leave(*v, when, to)?;
                 }
                 None => return Err(Error::Internal("a `yield` outside a value block".into())),
             },

@@ -33,6 +33,16 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A condition's `and`, `or` and `not` are jumps** (#339,
+  otmof-ops/cig-compile#152). `if a > 0 and c >= a` made a value of each
+  comparison, tested it, made another of the `and` and tested that: six
+  instructions, now three. What is evaluated, in what order, and where an
+  error is raised is as it was. On the VM, in machine instructions a turn:
+  `if i > 5 and i < 9` 198 → 104, `if f or i > 5` 236 → 132, `if s == "x" or
+  s == "y" or s == "b"` 392 → 294, `while j < 3 and not f` 885 → 649, and
+  `mandel` executes 7.5% fewer as a whole. As native code `mandel` executes
+  15% fewer. The lowering's version is 7: what a cig kept of a script is made
+  again.
 - **A function writes a variable it captured without leaving the VM's fast
   loop.** `total += x` in a function, where `total` is declared outside it,
   took 500 machine instructions and takes 174; a plain `k = i` took 405 and
@@ -46,8 +56,7 @@ the release does not publish without one (`tests/release_corpus.rs`,
   225, a map's key 1,339 → 381, an element of a list in a list 1,240 → 388;
   `o?.k` 1,649 → 147, and 212 on null (521) and 406 for a key that is not
   there (1,680). Native code reads and writes them where they lie, as it does
-  the long forms. What each raises, and where, is as it was. The lowering's
-  version is 6: what a cig kept of a script is made again.
+  the long forms. What each raises, and where, is as it was.
 - **Native code looks at what lies inside a list or a record where it lies**
   (otmof-ops/cig-compile#150, #339; decision 0013). `cig-native` has two
   helpers that take an address in place of the one that took registers:
