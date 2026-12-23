@@ -159,6 +159,74 @@ fn the_heaps_head_is_in_small_pages() {
     );
 }
 
+/// The pages of a program's file that a start writes to: its writable
+/// segment's, from the ELF headers of a 64-bit little-endian file.
+fn written_pages(cig: &Path) -> u64 {
+    let bytes = std::fs::read(cig).expect("read cig");
+    let number = |at: usize, len: usize| {
+        let field = bytes.get(at..at + len).expect("inside the file");
+        field
+            .iter()
+            .rev()
+            .fold(0u64, |n, b| (n << 8) | u64::from(*b))
+    };
+    let (table, size, count) = (number(32, 8), number(54, 2), number(56, 2));
+    let writable = (0..count)
+        .map(|i| (table + i * size) as usize)
+        .find(|h| number(*h, 4) == 1 && number(h + 4, 4) & 2 != 0)
+        .expect("a writable segment");
+    let (start, len) = (number(writable + 16, 8), number(writable + 32, 8));
+    (start + len).div_ceil(4096) - start / 4096
+}
+
+/// What a start is about to write to it asks for beforehand, with one call
+/// for the program's own data, before anything else runs, and one for what
+/// mimalloc keeps of the arena: a page fault for each page otherwise, 113 of
+/// a hello's 301. A kernel before 5.14 does not know the request, and cig
+/// starts as it did.
+#[test]
+fn a_start_asks_for_its_pages_at_once() {
+    let required = std::env::var_os("CIG_REQUIRE_MMAP_GATE").is_some();
+    let Some(cig) = binary() else {
+        assert!(!required, "no musl binary to check (set CIG_MMAP_BIN)");
+        eprintln!("start pages check skipped: not a musl build and CIG_MMAP_BIN is not set");
+        return;
+    };
+    if !have_strace() {
+        assert!(!required, "strace is not installed");
+        eprintln!("start pages check skipped: strace is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let trace = dir.path().join("strace.txt");
+    let args = ["-o".as_ref(), trace.as_os_str(), cig.as_os_str()];
+    let mut child = dry_run(dir.path(), Path::new("strace"), &args, HELLO)
+        .spawn()
+        .expect("start strace");
+    finish(&mut child);
+    let text = std::fs::read_to_string(&trace).expect("strace output");
+    // `madvise(0x7f..., 284320, MADV_POPULATE_WRITE) = 0`
+    let asked = |line: &str| {
+        let (_, rest) = line.split_once("madvise(")?;
+        let (range, _) = rest.split_once(", MADV_POPULATE_WRITE)")?;
+        range.split_once(", ")?.1.parse::<u64>().ok()
+    };
+    let mut calls = text.lines().filter(|l| !l.contains("execve("));
+    // The other machines' static programs are linked for one address, and
+    // their start writes to no page it does not use.
+    if cfg!(target_arch = "x86_64") {
+        let first = calls.next().and_then(asked);
+        let data = first.unwrap_or_else(|| panic!("a start does something else first:\n{text}"));
+        let pages = written_pages(&cig);
+        assert!(
+            (pages - 1..=pages).contains(&data.div_ceil(4096)),
+            "{data} bytes asked for of a segment of {pages} pages"
+        );
+    }
+    let books = calls.find_map(asked);
+    assert_eq!(books, Some(45 << 12), "the arena's books:\n{text}");
+}
+
 /// The switch that keeps mimalloc's page map out of huge pages is put back
 /// before `main`: a hop's process has transparent huge pages as it would
 /// under any other parent.

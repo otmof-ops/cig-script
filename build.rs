@@ -17,5 +17,8 @@ fn main() {
         for name in ["memcpy", "memmove"] {
             println!("cargo:rustc-link-arg-bins=-Wl,--wrap={name}");
         }
+        // It starts at `cig_entry` (`src/main.rs`), which goes on in the C
+        // library's start.
+        println!("cargo:rustc-link-arg-bins=-Wl,--entry=cig_entry");
     }
 }
