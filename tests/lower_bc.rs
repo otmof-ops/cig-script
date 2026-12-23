@@ -3028,6 +3028,201 @@ fn a_value_block_makes_its_sides_in_its_register() {
     }
 }
 
+// ----- a condition's `and`, `or` and `not` are jumps --------------------------------
+
+/// A condition over values of either truth and of several kinds,
+/// comparisons, one of which raises for a text, and calls that say they
+/// were made; `depth` operators deep at the most.
+fn condition(rng: &mut u64, depth: u32) -> String {
+    let mut below = |n: u64| {
+        *rng ^= *rng << 13;
+        *rng ^= *rng >> 7;
+        *rng ^= *rng << 17;
+        *rng % n
+    };
+    let (what, atom) = (below(9), below(14) as usize);
+    if depth == 0 || what == 0 {
+        let atoms = [
+            "p",
+            "q",
+            "z",
+            "n",
+            "n < 2",
+            "n > 1",
+            "n >= 2",
+            "n <= 1",
+            "n != 1",
+            "s == \"b\"",
+            "say(p)",
+            "say(n > 1)",
+            "say(q)",
+            "n < q",
+        ];
+        return atoms[atom].to_string();
+    }
+    let left = condition(rng, depth - 1);
+    match what {
+        1 => format!("not {left}"),
+        2 => format!("not ({left})"),
+        3..=5 => format!("({left} and {})", condition(rng, depth - 1)),
+        6 | 7 => format!("({left} or {})", condition(rng, depth - 1)),
+        _ => format!("(({left}) ?? ({}))", condition(rng, depth - 1)),
+    }
+}
+
+/// Conditions of every form, in an `if`, in a loop and as values, run as the
+/// tree-walker runs them: which side is evaluated, in what order, what each
+/// call prints, and where a comparison raises. Every fifth is the condition of
+/// a body too long for a short jump, and every fifth reads registers past 255.
+#[test]
+fn a_condition_runs_like_the_interpreter() {
+    big_stack(|| {
+        let mut rng = 0x9E37_79B9_7F4A_7C15;
+        for n in 0..300 {
+            let depth = 1 + n % 4;
+            let [a, b, c] = [(); 3].map(|()| condition(&mut rng, depth));
+            let long = if n % 5 == 1 {
+                "k += 0\n".repeat(140)
+            } else {
+                String::new()
+            };
+            let first = match n % 5 {
+                2 => (0..270).map(|i| format!("roll r{i} = {i}\n")).collect(),
+                _ => String::new(),
+            };
+            let src = format!(
+                "roll said = 0\npull say(v) {{\n  said += 1\n  exhale \"say\", v\n  snuff v\n}}\n\
+                 pull f(x, y) {{\n{first}roll p = x\nroll q = y\nroll z = null\nroll n = 0\n\
+                 for t in [\"a\", \"b\"] {{\nroll s = t\nn += 1\nroll k = 0\ntry {{\n\
+                 if {a} {{\n{long}exhale \"yes\"\n}} else {{\n{long}exhale \"no\"\n}}\n\
+                 while k < 2 and {b} {{\n{long}k += 1\n}}\n\
+                 roll v = {c}\nexhale k, v\n\
+                 }} ashtray e {{\nexhale e.message, e.line\n}}\n}}\n}}\n\
+                 for x in [true, false] {{\nfor y in [0, \"t\"] {{\nf(x, y)\n}}\n}}\nexhale said\n"
+            );
+            let (want, want_steps) = tree_walker(&src, 0);
+            assert!(want.end.is_none(), "{want:?}:\n{src}");
+            for level in [0, 1] {
+                let m = compile(&src, level);
+                if !first.is_empty() {
+                    let f = functions(&m).into_iter().map(|f| f.reg_count).max();
+                    assert!(f > Some(256), "{f:?}");
+                }
+                // Held to the steps it should take: a loop that does not end
+                // is stopped.
+                let (got, got_steps) = vm(&m, want_steps + 1);
+                assert_eq!(got, want, "-O{level}:\n{src}");
+                assert_eq!(got_steps, want_steps, "-O{level}:\n{src}");
+            }
+        }
+    });
+}
+
+/// A condition holds no register past the test that reads it: it needs no
+/// larger frame than one value tested, and ten need the frame of one.
+#[test]
+fn a_condition_holds_no_register() {
+    let frame = |cond: &str, times: usize, level: u8| {
+        let body = format!("  if {cond} {{\n    exhale 1\n  }}\n").repeat(times);
+        let src = format!("pull f(xs, r) {{\n{body}}}\nf([1, 2], {{k: 1}})\n");
+        let m = compile(&src, level);
+        let f = functions(&m).into_iter().find(|f| f.name == "f");
+        f.expect("f").reg_count
+    };
+    for level in [0, 1] {
+        let value = frame("xs[0]", 1, level);
+        for cond in [
+            "xs[0] and xs[1]",
+            "r.k or xs[1] - 2",
+            "not (xs[1] and r.k) or xs[0]",
+            "(xs[0] or r.k) and (r.k and xs[1])",
+        ] {
+            let one = frame(cond, 1, level);
+            assert!(one <= value, "-O{level} {cond}: {one} over {value}");
+            assert_eq!(frame(cond, 10, level), one, "-O{level} {cond}, ten times");
+        }
+    }
+}
+
+/// A condition something else reads as well keeps its value. (No pass of ours
+/// leaves one read twice next to its branch: the CIR here is the lowered
+/// source with the `exhale` pointed at the condition by hand.)
+#[test]
+fn a_condition_read_again_keeps_its_value() {
+    for (cond, want) in [
+        ("a and b", "1\n2\n"),
+        ("a < b", "1\ntrue\n"),
+        ("not a", "false\n"),
+    ] {
+        let src = format!("roll a = 1\nroll b = 2\nif {cond} {{\n  exhale 1\n}}\nexhale a\n");
+        let mut m = cigscript::lower::cir::lower_source(&src, "t.cig").expect("lowers");
+        let instrs = &mut m.funcs[0].body.instrs;
+        let read = instrs.iter().find_map(|i| match &i.kind {
+            Kind::If { cond, .. } => Some(*cond),
+            _ => None,
+        });
+        for i in instrs {
+            if let Kind::Exhale(vs) = &mut i.kind {
+                vs[0] = read.expect("the `if`");
+            }
+        }
+        let module = bc::lower(&m).expect("lowers to bytecode");
+        assert_eq!(
+            vm(&module, 0).0.printed,
+            want,
+            "{cond}\n{}",
+            bc::disassemble(&module)
+        );
+    }
+}
+
+/// What `if` and `while` read of an `and`, an `or` or a `not` is where to go:
+/// no value is made of it, and none is tested twice.
+#[test]
+fn a_condition_makes_no_value_of_its_parts() {
+    let words = |t: &str| {
+        let ops = t.lines().filter_map(|l| l.split_whitespace().nth(1));
+        ops.map(str::to_string).collect::<Vec<_>>()
+    };
+    // The instructions of `if COND { .. }`, up to the mark of what is in it.
+    let condition = |cond: &str, level: u8| {
+        let src = format!(
+            "pull f(a, b, c) {{\n  if {cond} {{\n    snuff 1\n  }}\n  snuff 2\n}}\nexhale f(1, 2, 3)\n"
+        );
+        let listing = bc::disassemble(&compile(&src, level));
+        let at = listing.find(" f (").expect("f");
+        let ops = words(&listing[at..]);
+        let marks: Vec<usize> = (0..ops.len()).filter(|i| ops[*i] == "steps").collect();
+        ops[marks[0] + 1..marks[1]].join(" ")
+    };
+    for level in [0, 1] {
+        for (cond, want) in [
+            ("a and b", "testn testn"),
+            ("a or b", "test testn"),
+            ("not (a or b)", "test test"),
+            ("not (a and b)", "testn test"),
+            ("not not a", "testn"),
+            ("(a and b) or c", "testn test testn"),
+            ("(a or b) and not c", "test testn test"),
+            ("a > b and b >= c", "lej ltj"),
+            ("a == b or b != c", "eqj eqj"),
+            ("not (a < b) and c", "ltj testn"),
+            // Only a branch takes it as jumps.
+            ("(a and b) == c", "mov testn mov nej"),
+        ] {
+            assert_eq!(condition(cond, level), want, "-O{level} {cond}");
+        }
+        let src =
+            "roll k = 0\nroll done = false\nwhile k < 50 and not done {\n  k += 1\n}\nexhale k\n";
+        let turn = words(&loop_text(&bc::disassemble(&compile(src, level))));
+        assert_eq!(
+            turn.join(" "),
+            "steps ltj jmp test steps steps addk loop",
+            "-O{level}"
+        );
+    }
+}
+
 // ----- a call's window sits above every live register (cig-script#230 step 3) ------
 
 /// A value made after a call's window was taken (its first argument is

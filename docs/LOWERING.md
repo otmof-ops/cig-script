@@ -223,7 +223,10 @@ and so does what a list does not hold: more than 64 operands, a map
 with a computed key or one key twice. A value
 block (`and`, `or`, `??`, `?.`) makes its subject and the value its
 right side yields in its own result register when nothing else reads
-them.
+them. An `and`, an `or` or a `not` that only a branch reads makes no
+value: `while k < n and not done` is a compare-and-jump and a `test`,
+each of which leaves the loop. So do the parts of one that is part of
+such a condition, however deep.
 A `call`'s window is taken above every register in
 use, because the callee's frame starts at the window's second register
 and runs over everything above it (`docs/BYTECODE.md`, what
