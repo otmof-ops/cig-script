@@ -1,0 +1,1378 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! Which of a script's two paths is the faster, by the time its own runs
+//! took (`docs/decisions/0012-a-scripts-runs-decide-its-path.md`; the
+//! study behind it is `docs/research/learning.md`).
+//!
+//! A script with native code in the tin can run in two ways: with that
+//! code, or on its bytecode alone. The code is there because a model said
+//! it would pay (decision 0009), and the model counts instructions. Time
+//! does not always agree. So the runs are timed, the two paths are held to
+//! each other, and a script whose native code turns out the slower goes
+//! back to its bytecode until something about it changes.
+//!
+//! A **sample** is one run: the steps it took, the CPU time of its
+//! process, and the core it ended on. Its **pace** is the one over the
+//! other, CPU time a step. Steps are the same on both paths, so a run with
+//! twice the work has the same pace, near enough.
+//!
+//! This module is the record a script's samples are kept in and the rule
+//! that decides from it. It opens no file, reads no clock and draws no
+//! number: `crate::burn::paces` keeps the record and `cig run` takes the
+//! samples. So the rule can be played over recorded runs, and is
+//! (`tests::recorded`).
+//!
+//! **From one stage to the next.**
+//!
+//! 1. *Before a build* the script runs on its bytecode. A run that writes
+//!    its profile anyway leaves a sample, the last eight of which stay.
+//! 2. *Landed.* The first run of a new build is no sample: it finds files
+//!    no run has read yet.
+//! 3. *Checking.* The next three run on the native code. Where each of
+//!    them took less than nine tenths of the bytecode's least, the native
+//!    code is **plainly faster**, and no run on the bytecode was spent to
+//!    find out.
+//! 4. *Trial.* Otherwise each run draws its path. When both paths have 5
+//!    runs, and again at 8, 12, 18, 27 and 40, the two are compared.
+//! 5. *Decided.* **Faster** or **the same**: the native code stays.
+//!    **Slower:** the bytecode has the script back. Either way nothing is
+//!    timed or written any more, for thirty days or until there is
+//!    another build.
+//!
+//! **The bytes** ([`Record::to_bytes`]), every integer little-endian:
+//!
+//! ```text
+//! offset  length  field
+//!      0       8  "cigpace\0"
+//!      8       2  the format, 1
+//!     10       1  stage      0 before a build, 1 landed, 2 checking, 3 trial,
+//!                            4 faster, 5 the same, 6 slower
+//!     11       1  looks      0 to 6
+//!     12       1  before     0 to 8: runs on the bytecode from before
+//!     13       1  native     0 to 43: runs of the checks or the trial
+//!     14       1  bytecode   0 to 43
+//!     15       1  zero
+//!     16       8  decided    seconds since 1970
+//!     24       4  ratio      of the verdict, in ten thousandths
+//!     28       2  the runs on the native code it was read from
+//!     30       2  and on the bytecode
+//!     32      32  module     the module's own hash
+//!     64      32  build
+//!     96  16 x n  the samples: before, native, bytecode
+//!                 each: steps u64, nanoseconds in 48 bits, core u16
+//!      .      32  the BLAKE3 of everything before it
+//! ```
+//!
+//! The last field is no MAC. What the record decides is which of two paths
+//! a run takes that print the same, count the same and fail the same, so
+//! somebody who can write it can make a script slower and nothing else,
+//! and could as well remove the script's native code. It is there for a
+//! file that was cut short or damaged: that is no record, and the timing
+//! starts over.
+//!
+//! **Like is held to like.** Two samples are compared where their steps
+//! are within a sixteenth of each other, and their cores of one kind. A
+//! script with several commands is several kinds of work. And on a machine
+//! with fast and slow cores the core decides more than the path does: the
+//! same program took 27 ms on one and 58 ms on another.
+
+use crate::ranks::{self, Group};
+
+/// Samples of the bytecode from before a build that stay.
+const MOST_BEFORE: usize = 8;
+
+/// Runs on the native code after which it may be plainly faster.
+pub(crate) const CHECKS: usize = 3;
+
+/// Plainly faster: under this share of the least the bytecode took.
+const PLAINLY: f64 = 0.90;
+
+/// The trial is looked at when each path has this many runs, and ends at
+/// the last look.
+const LOOKS: [usize; 6] = [5, 8, 12, 18, 27, MOST];
+
+/// The runs each path has at the last look.
+pub(crate) const MOST: usize = 40;
+
+/// The path with fewer runs is taken without a draw where it is this many
+/// behind.
+const BEHIND: usize = 3;
+
+/// The most runs a path has in a trial: forty, and as many as one path can
+/// be ahead of the other.
+const MOST_DRAWN: usize = MOST + BEHIND;
+
+/// The native code is slower where it is slower than the bytecode would be
+/// with every run this much longer.
+const MARGIN: f64 = 1.01;
+
+/// How seldom two paths that are the same may look as far apart: for the
+/// verdict that takes the native code away, at each look, and for the one
+/// that keeps it. The second changes nothing about the script's runs, so
+/// it needs less.
+const SLOWER_AT: f64 = 0.005;
+const FASTER_AT: f64 = 0.05;
+
+/// How long a verdict holds, in seconds: thirty days.
+pub(crate) const HOLDS: u64 = 30 * 24 * 60 * 60;
+
+const HEADER_LEN: usize = 96;
+const SAMPLE_LEN: usize = 16;
+const SEAL_LEN: usize = 32;
+
+/// What a record starts with: its name and its format's number, 1.
+pub(crate) const START: [u8; 10] = *b"cigpace\0\x01\0";
+
+/// The most bytes a record is.
+pub(crate) const MOST_BYTES: usize =
+    HEADER_LEN + SAMPLE_LEN * (MOST_BEFORE + 2 * MOST_DRAWN) + SEAL_LEN;
+
+/// The most nanoseconds a sample holds: three days and six hours.
+const MOST_NANOS: u64 = (1 << 48) - 1;
+
+/// One run of a script, as far as its time goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Sample {
+    /// The steps the script took.
+    pub(crate) steps: u64,
+    /// The CPU time of the process, from its start to the end of the
+    /// script's own work, in nanoseconds.
+    pub(crate) nanos: u64,
+    /// The core it ended on.
+    pub(crate) core: u16,
+}
+
+impl Sample {
+    /// Nanoseconds a step.
+    fn pace(&self) -> f64 {
+        self.nanos as f64 / self.steps.max(1) as f64
+    }
+
+    fn to_bytes(self) -> [u8; SAMPLE_LEN] {
+        let rest = self.nanos.min(MOST_NANOS) | u64::from(self.core) << 48;
+        let mut bytes = [0; SAMPLE_LEN];
+        let (steps, after) = bytes.split_at_mut(8);
+        steps.copy_from_slice(&self.steps.to_le_bytes());
+        after.copy_from_slice(&rest.to_le_bytes());
+        bytes
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Option<Sample> {
+        let (steps, rest) = bytes.split_at_checked(8)?;
+        let rest = u64::from_le_bytes(rest.try_into().ok()?);
+        Some(Sample {
+            steps: u64::from_le_bytes(steps.try_into().ok()?),
+            nanos: rest & MOST_NANOS,
+            core: u16::try_from(rest >> 48).ok()?,
+        })
+    }
+
+    /// The two did as much work, to a sixteenth.
+    fn as_much_as(&self, other: &Sample) -> bool {
+        let (less, more) = (self.steps.min(other.steps), self.steps.max(other.steps));
+        within_a_sixteenth(less, more)
+    }
+}
+
+/// `more` is `less` and a sixteenth of it at the most.
+fn within_a_sixteenth(less: u64, more: u64) -> bool {
+    u128::from(more) * 16 <= u128::from(less) * 17
+}
+
+/// What a script runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Path {
+    /// The bytecode with the native code the tin has for it.
+    Native,
+    /// The bytecode alone.
+    Bytecode,
+}
+
+/// What the timed runs came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// The native code is the faster, and stays.
+    Faster,
+    /// No difference was found in forty runs of each: it stays.
+    Same,
+    /// It is the slower: the script runs on its bytecode.
+    Slower,
+}
+
+/// How far a script's timing has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// There was no native code yet.
+    Before,
+    /// A build landed, and no run on it has ended.
+    Landed,
+    /// Its first runs are held to those before it.
+    Checking,
+    /// Each run draws its path.
+    Trial,
+    /// The runs decided.
+    Decided(Verdict),
+}
+
+impl Stage {
+    const ALL: [Stage; 7] = [
+        Stage::Before,
+        Stage::Landed,
+        Stage::Checking,
+        Stage::Trial,
+        Stage::Decided(Verdict::Faster),
+        Stage::Decided(Verdict::Same),
+        Stage::Decided(Verdict::Slower),
+    ];
+}
+
+/// The native code a run found, by the MAC in its entry's header, which
+/// covers every byte of the entry; zeros for none.
+pub(crate) type Build = [u8; 32];
+
+/// No build.
+pub(crate) const NO_BUILD: Build = [0; 32];
+
+/// What one run is to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Choice {
+    /// The path it takes.
+    pub(crate) path: Path,
+    /// It is timed: when it has ended, [`Record::add`] has its sample.
+    pub(crate) timed: bool,
+    /// The build it was chosen for.
+    pub(crate) build: Build,
+    /// The build the record was of when it was chosen.
+    pub(crate) was_of: Build,
+}
+
+/// What the runs of a verdict came to, for whoever asks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Came {
+    /// The native code's time over the bytecode's, in ten thousandths.
+    pub ratio: u32,
+    /// The runs of each path it was read from.
+    pub native: u16,
+    pub bytecode: u16,
+}
+
+/// Where a script's timing stands, for whoever asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Standing {
+    pub stage: Stage,
+    /// The runs of the checks or of the trial so far.
+    pub native: usize,
+    pub bytecode: usize,
+    /// Of the last verdict, and when that was, in seconds since 1970.
+    pub came: Came,
+    pub decided: u64,
+}
+
+/// The timed runs of one script on one kind of machine under one cig.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Record {
+    stage: Stage,
+    /// The build the runs since [`Stage::Landed`] are of.
+    build: Build,
+    /// How many of the trial's looks are done.
+    looks: usize,
+    /// When it was decided, in seconds since 1970.
+    decided: u64,
+    came: Came,
+    /// Runs on the bytecode from before the build, the newest last.
+    before: Vec<Sample>,
+    native: Vec<Sample>,
+    bytecode: Vec<Sample>,
+}
+
+impl Record {
+    /// A script no run of which was timed.
+    pub(crate) fn new() -> Record {
+        Record {
+            stage: Stage::Before,
+            build: NO_BUILD,
+            looks: 0,
+            decided: 0,
+            came: Came::default(),
+            before: Vec::new(),
+            native: Vec::new(),
+            bytecode: Vec::new(),
+        }
+    }
+
+    /// The record of `module` as its file holds it.
+    pub(crate) fn to_bytes(&self, module: &[u8; 32]) -> Vec<u8> {
+        let count = |n: usize| u8::try_from(n).unwrap_or(u8::MAX);
+        let stage = Stage::ALL.iter().position(|stage| *stage == self.stage);
+        let mut bytes = Vec::with_capacity(MOST_BYTES);
+        bytes.extend_from_slice(&START);
+        bytes.extend([
+            count(stage.unwrap_or(0)),
+            count(self.looks),
+            count(self.before.len()),
+            count(self.native.len()),
+            count(self.bytecode.len()),
+            0,
+        ]);
+        bytes.extend_from_slice(&self.decided.to_le_bytes());
+        bytes.extend_from_slice(&self.came.ratio.to_le_bytes());
+        bytes.extend_from_slice(&self.came.native.to_le_bytes());
+        bytes.extend_from_slice(&self.came.bytecode.to_le_bytes());
+        bytes.extend_from_slice(module);
+        bytes.extend_from_slice(&self.build);
+        for sample in [&self.before, &self.native, &self.bytecode]
+            .into_iter()
+            .flatten()
+        {
+            bytes.extend_from_slice(&sample.to_bytes());
+        }
+        let seal = blake3::hash(&bytes);
+        bytes.extend_from_slice(seal.as_bytes());
+        bytes
+    }
+
+    /// The record in `bytes`, where they are one of `module`: whole,
+    /// undamaged, and every count within its bound.
+    pub(crate) fn from_bytes(module: &[u8; 32], bytes: &[u8]) -> Option<Record> {
+        let (said, seal) = bytes.split_at_checked(bytes.len().checked_sub(SEAL_LEN)?)?;
+        let (head, samples) = said.split_at_checked(HEADER_LEN)?;
+        let field = |at: usize, len: usize| head.get(at..at + len);
+        let small = |at: usize| Some(u16::from_le_bytes(field(at, 2)?.try_into().ok()?));
+        let one = |at: usize| Some(usize::from(*head.get(at)?));
+        if !head.starts_with(&START) || field(32, 32)? != module || one(15)? != 0 {
+            return None;
+        }
+        let (looks, before, native, bytecode) = (one(11)?, one(12)?, one(13)?, one(14)?);
+        if looks > LOOKS.len()
+            || before > MOST_BEFORE
+            || native.max(bytecode) > MOST_DRAWN
+            || samples.len() != SAMPLE_LEN * (before + native + bytecode)
+            || blake3::hash(said).as_bytes().as_slice() != seal
+        {
+            return None;
+        }
+        let mut samples = samples.chunks_exact(SAMPLE_LEN).map(Sample::from_bytes);
+        let mut next = |n: usize| samples.by_ref().take(n).collect::<Option<Vec<Sample>>>();
+        Some(Record {
+            stage: *Stage::ALL.get(one(10)?)?,
+            looks,
+            decided: u64::from_le_bytes(field(16, 8)?.try_into().ok()?),
+            came: Came {
+                ratio: u32::from_le_bytes(field(24, 4)?.try_into().ok()?),
+                native: small(28)?,
+                bytecode: small(30)?,
+            },
+            build: field(64, 32)?.try_into().ok()?,
+            before: next(before)?,
+            native: next(native)?,
+            bytecode: next(bytecode)?,
+        })
+    }
+
+    /// The runs of the trial, or of the checks before it, so far.
+    fn timed(&self) -> (usize, usize) {
+        (self.native.len(), self.bytecode.len())
+    }
+
+    pub(crate) fn standing(&self) -> Standing {
+        let (native, bytecode) = self.timed();
+        Standing {
+            stage: self.stage,
+            native,
+            bytecode,
+            came: self.came,
+            decided: self.decided,
+        }
+    }
+
+    /// The build the runs are of.
+    pub(crate) fn build(&self) -> &Build {
+        &self.build
+    }
+
+    /// The verdict is as old as a verdict gets, or from a time still to
+    /// come: a clock that was set back would keep it for good.
+    fn is_due(&self, now: u64) -> bool {
+        matches!(self.stage, Stage::Decided(_))
+            && (now < self.decided || now - self.decided > HOLDS)
+    }
+
+    /// What a run that found `build` is to do. What the runs decided
+    /// stands. Where they have not decided, `times` is asked whether this
+    /// run may be timed, and `draw` for its path where it draws one. A run
+    /// that is not timed uses the native code, which a model picked.
+    pub(crate) fn choose(
+        &self,
+        build: &Build,
+        now: u64,
+        times: impl FnOnce() -> bool,
+        draw: impl FnOnce() -> bool,
+    ) -> Choice {
+        let same = self.build == *build;
+        let (path, timed) = match self.stage {
+            Stage::Decided(verdict) if same && !self.is_due(now) => match verdict {
+                Verdict::Slower => (Path::Bytecode, false),
+                Verdict::Faster | Verdict::Same => (Path::Native, false),
+            },
+            _ if !times() => (Path::Native, false),
+            Stage::Trial if same => {
+                let (native, bytecode) = self.timed();
+                let path = match () {
+                    () if native >= bytecode + BEHIND => Path::Bytecode,
+                    () if bytecode >= native + BEHIND => Path::Native,
+                    () if draw() => Path::Native,
+                    () => Path::Bytecode,
+                };
+                (path, true)
+            }
+            // Another build, or a verdict that is due: from the start.
+            _ => (Path::Native, true),
+        };
+        Choice {
+            path,
+            timed,
+            build: *build,
+            was_of: self.build,
+        }
+    }
+
+    /// A run on the bytecode of a script with no native code has ended,
+    /// and wrote its profile.
+    pub(crate) fn add_before(&mut self, sample: Sample) {
+        self.before.push(sample);
+        self.keep_the_last_before();
+    }
+
+    fn keep_the_last_before(&mut self) {
+        let more = self.before.len().saturating_sub(MOST_BEFORE);
+        self.before.drain(..more);
+    }
+
+    /// A run that was timed has ended. `capacity` is how much a core gets
+    /// done beside the machine's strongest, which has 1024. `false` where
+    /// the run changes nothing: what it was chosen for is no longer what
+    /// the record is about.
+    pub(crate) fn add(
+        &mut self,
+        choice: &Choice,
+        sample: Sample,
+        now: u64,
+        capacity: &dyn Fn(u16) -> u32,
+    ) -> bool {
+        if self.build != choice.build {
+            // The first run of another build starts over. Where the record
+            // moved on while this run was going, to a build that landed
+            // since, this run's build is the older.
+            if self.build != choice.was_of {
+                return false;
+            }
+            self.land(choice.build);
+        } else if self.is_due(now) {
+            self.land(choice.build);
+        }
+        match (self.stage, choice.path) {
+            (Stage::Landed, Path::Native) => self.stage = Stage::Checking,
+            (Stage::Checking, Path::Native) => {
+                self.native.push(sample);
+                if self.native.len() < CHECKS {
+                    return true;
+                }
+                match self.plainly_faster(capacity) {
+                    Some(came) => self.decide(Verdict::Faster, came, now),
+                    // These three came one after another and nobody drew
+                    // them, so they say nothing in a trial.
+                    None => {
+                        self.stage = Stage::Trial;
+                        self.native.clear();
+                    }
+                }
+            }
+            (Stage::Trial, path) => {
+                let side = match path {
+                    Path::Native => &mut self.native,
+                    Path::Bytecode => &mut self.bytecode,
+                };
+                // Full only where two runs at once drew the same path.
+                if side.len() < MOST_DRAWN {
+                    side.push(sample);
+                }
+                self.look(now, capacity);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// A build has landed: what was found of another is over, and its runs
+    /// on the bytecode are runs from before this one.
+    fn land(&mut self, build: Build) {
+        self.stage = Stage::Landed;
+        self.build = build;
+        self.looks = 0;
+        self.native.clear();
+        self.before.append(&mut self.bytecode);
+        self.keep_the_last_before();
+    }
+
+    fn decide(&mut self, verdict: Verdict, came: Came, now: u64) {
+        self.stage = Stage::Decided(verdict);
+        self.decided = now;
+        self.came = came;
+        // The bytecode's runs stay for the next build to be held to.
+        self.native.clear();
+        self.before.append(&mut self.bytecode);
+        self.keep_the_last_before();
+    }
+
+    /// The last three runs on the native code each took less than nine
+    /// tenths of the least any run on the bytecode took for as much work,
+    /// on a core at least as strong: with a weaker core and less time, the
+    /// native code is the faster whatever the cores are.
+    fn plainly_faster(&self, capacity: &dyn Fn(u16) -> u32) -> Option<Came> {
+        let last = self.native.get(self.native.len().checked_sub(CHECKS)?..)?;
+        let bytecode = || self.before.iter().chain(&self.bytecode);
+        let mut shares = Vec::with_capacity(CHECKS);
+        for run in last {
+            let strong = u64::from(capacity(run.core)) * 7;
+            let least = bytecode()
+                .filter(|other| other.as_much_as(run))
+                .filter(|other| u64::from(capacity(other.core)) * 8 >= strong)
+                .map(Sample::pace)
+                .min_by(f64::total_cmp)?;
+            let share = run.pace() / least;
+            if share.is_nan() || share >= PLAINLY {
+                return None;
+            }
+            shares.push(share);
+        }
+        Some(Came {
+            ratio: in_ten_thousandths(ranks::median(&shares)),
+            native: counted(last.len()),
+            bytecode: counted(bytecode().count()),
+        })
+    }
+
+    /// Compare the two paths, where the trial has come to its next look.
+    fn look(&mut self, now: u64, capacity: &dyn Fn(u16) -> u32) {
+        if let Some(came) = self.plainly_faster(capacity) {
+            return self.decide(Verdict::Faster, came, now);
+        }
+        let (native, bytecode) = self.timed();
+        let Some(due) = LOOKS.get(self.looks) else {
+            return;
+        };
+        if native.min(bytecode) < *due {
+            return;
+        }
+        self.looks += 1;
+        let compared = Compared::of(&self.bytecode, &self.native, capacity);
+        let came = Came {
+            ratio: in_ten_thousandths(compared.ratio()),
+            native: counted(native),
+            bytecode: counted(bytecode),
+        };
+        if compared.slower() {
+            self.decide(Verdict::Slower, came, now);
+        } else if compared.faster() {
+            self.decide(Verdict::Faster, came, now);
+        } else if self.looks == LOOKS.len() {
+            self.decide(Verdict::Same, came, now);
+        }
+    }
+}
+
+fn counted(n: usize) -> u16 {
+    u16::try_from(n).unwrap_or(u16::MAX)
+}
+
+fn in_ten_thousandths(ratio: f64) -> u32 {
+    // A cast from a float ends at the type's ends, and has 0 for no number.
+    (ratio * 10_000.0).round() as u32
+}
+
+/// The two paths' runs, like held to like.
+struct Compared {
+    /// The paces of the bytecode's runs first, the native code's second,
+    /// and the steps of the group's smallest run.
+    groups: Vec<(Group, u64)>,
+}
+
+impl Compared {
+    fn of(bytecode: &[Sample], native: &[Sample], capacity: &dyn Fn(u16) -> u32) -> Compared {
+        let mut runs: Vec<(u32, u64, Path, f64)> = bytecode
+            .iter()
+            .map(|run| (Path::Bytecode, run))
+            .chain(native.iter().map(|run| (Path::Native, run)))
+            .map(|(path, run)| (capacity(run.core), run.steps, path, run.pace()))
+            .collect();
+        // The strongest cores first. Cores are of one kind where the
+        // weakest has seven eighths of what the strongest has.
+        runs.sort_by_key(|run| std::cmp::Reverse(run.0));
+        let mut groups = Vec::new();
+        let mut rest = runs.as_mut_slice();
+        while let Some(strongest) = rest.first().map(|run| u64::from(run.0)) {
+            let alike = rest
+                .iter()
+                .take_while(|run| u64::from(run.0) * 8 >= strongest * 7)
+                .count();
+            // At least the strongest itself, so that this ends.
+            let (kind, others) = rest.split_at_mut(alike.max(1));
+            kind.sort_by_key(|run| run.1);
+            let mut kind = &*kind;
+            while let Some(least) = kind.first().map(|run| run.1) {
+                let alike = kind
+                    .iter()
+                    .take_while(|run| within_a_sixteenth(least, run.1))
+                    .count();
+                let (group, more) = kind.split_at(alike.max(1));
+                let paces = |of: Path| {
+                    let of = group.iter().filter(|run| run.2 == of);
+                    of.map(|run| run.3).collect::<Vec<f64>>()
+                };
+                let group = Group {
+                    first: paces(Path::Bytecode),
+                    second: paces(Path::Native),
+                };
+                if !group.first.is_empty() && !group.second.is_empty() {
+                    groups.push((group, least));
+                }
+                kind = more;
+            }
+            rest = others;
+        }
+        Compared { groups }
+    }
+
+    /// The time of as many runs of each group as it has, on the native
+    /// code and on the bytecode, each run at its path's median pace.
+    fn time(&self) -> (f64, f64) {
+        self.groups.iter().fold((0.0, 0.0), |sum, (group, steps)| {
+            let runs = (group.first.len() + group.second.len()) as f64 * *steps as f64;
+            (
+                sum.0 + ranks::median(&group.second) * runs,
+                sum.1 + ranks::median(&group.first) * runs,
+            )
+        })
+    }
+
+    /// The native code's time over the bytecode's; 1 where no run of one
+    /// is like a run of the other.
+    fn ratio(&self) -> f64 {
+        match self.time() {
+            (native, bytecode) if bytecode > 0.0 => native / bytecode,
+            _ => 1.0,
+        }
+    }
+
+    /// The native code is slower than the bytecode and the margin, run by
+    /// run; and in all, so that a script whose many short runs lose a
+    /// little keeps the code its few long ones gain much by.
+    fn slower(&self) -> bool {
+        let (native, bytecode) = self.time();
+        let longer = |paces: &[f64]| paces.iter().map(|pace| pace * MARGIN).collect();
+        native > bytecode
+            && self.chance(|group| Group {
+                first: longer(&group.first),
+                second: group.second.clone(),
+            }) < SLOWER_AT
+    }
+
+    fn faster(&self) -> bool {
+        self.chance(|group| Group {
+            first: group.second.clone(),
+            second: group.first.clone(),
+        }) < FASTER_AT
+    }
+
+    /// How likely the second side of the groups, as `turned`, comes out as
+    /// much the larger when the two paths are the same.
+    fn chance(&self, turned: impl Fn(&Group) -> Group) -> f64 {
+        let groups: Vec<Group> = self.groups.iter().map(|(group, _)| turned(group)).collect();
+        ranks::second_is_larger(&groups)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    /// The cores of the machine the runs were recorded on.
+    fn capacity(core: u16) -> u32 {
+        match core {
+            0..=5 => 1024,
+            6..=13 => 774,
+            _ => 312,
+        }
+    }
+
+    const BUILD: Build = [7; 32];
+    const ANOTHER: Build = [9; 32];
+
+    /// xorshift: the same draws in every run of a test.
+    struct Draws(u64);
+
+    impl Draws {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() >> 11) as usize % n
+        }
+
+        /// 1, and up to `spread` more or less, most often near it.
+        fn about_one(&mut self, spread: f64) -> f64 {
+            let sum: f64 = (0..4)
+                .map(|_| (self.next() >> 11) as f64 / (1u64 << 53) as f64)
+                .sum();
+            1.0 + (sum - 2.0) / 2.0 * spread
+        }
+    }
+
+    fn run(steps: u64, micros: f64) -> Sample {
+        Sample {
+            steps,
+            nanos: (micros * 1000.0) as u64,
+            core: 6,
+        }
+    }
+
+    /// One run of a script from its start to its end: what it is told to
+    /// do, and what it leaves.
+    fn one(
+        record: &mut Record,
+        build: &Build,
+        now: u64,
+        draws: &mut Draws,
+        took: impl FnOnce(&mut Draws, Path) -> Sample,
+    ) -> Choice {
+        let choice = record.choose(build, now, || true, || draws.next() >> 40 & 1 == 1);
+        let sample = took(draws, choice.path);
+        if choice.timed {
+            record.add(&choice, sample, now, &capacity);
+        }
+        choice
+    }
+
+    /// Runs until the record is decided, 100 at the most: the verdict and
+    /// how many it took.
+    fn until_decided(
+        record: &mut Record,
+        draws: &mut Draws,
+        mut took: impl FnMut(&mut Draws, Path) -> Sample,
+    ) -> (Option<Verdict>, usize) {
+        for n in 1..=100 {
+            one(record, &BUILD, 1000, draws, &mut took);
+            if let Stage::Decided(verdict) = record.stage {
+                return (Some(verdict), n);
+            }
+        }
+        (None, 100)
+    }
+
+    #[test]
+    fn a_plain_winner_is_found_by_its_fourth_run_and_costs_none_on_the_bytecode() {
+        let mut draws = Draws(1);
+        let mut record = Record::new();
+        record.add_before(run(500_000, 8000.0));
+        record.add_before(run(500_000, 7600.0));
+        // The first run of the build finds nothing in memory: no sample.
+        let mut n = 0;
+        let (verdict, at) = until_decided(&mut record, &mut draws, |_, path| {
+            assert_eq!(path, Path::Native);
+            n += 1;
+            run(500_000, if n == 1 { 90_000.0 } else { 1500.0 })
+        });
+        assert_eq!((verdict, at), (Some(Verdict::Faster), 4));
+        assert_eq!((record.came.native, record.came.bytecode), (3, 2));
+        assert_eq!(record.came.ratio, 1974, "1.5 of the least, 7.6 ms");
+        // From here on nothing is timed.
+        let choice = record.choose(&BUILD, 2000, || true, || panic!("nothing is drawn"));
+        assert_eq!((choice.path, choice.timed), (Path::Native, false));
+    }
+
+    #[test]
+    fn nine_tenths_of_the_least_is_not_plain() {
+        for (micros, plain) in [(899.0, true), (901.0, false)] {
+            let mut record = Record::new();
+            record.add_before(run(100_000, 1000.0));
+            record.add_before(run(100_000, 5000.0));
+            for _ in 0..4 {
+                let choice = record.choose(&BUILD, 1000, || true, || true);
+                assert!(record.add(&choice, run(100_000, micros), 1000, &capacity));
+            }
+            let says = match plain {
+                true => Stage::Decided(Verdict::Faster),
+                false => Stage::Trial,
+            };
+            assert_eq!(record.stage, says, "{micros}");
+            // The checks are no draws of the trial.
+            assert_eq!(record.timed(), (0, 0));
+        }
+        // And with no run on the bytecode nothing is plain: the trial
+        // finds one, and then it is.
+        let mut record = Record::new();
+        let mut draws = Draws(3);
+        let mut on_the_bytecode = 0;
+        let (verdict, _) = until_decided(&mut record, &mut draws, |_, path| {
+            on_the_bytecode += usize::from(path == Path::Bytecode);
+            run(100_000, if path == Path::Native { 500.0 } else { 1000.0 })
+        });
+        assert_eq!(verdict, Some(Verdict::Faster));
+        assert!(on_the_bytecode <= BEHIND, "{on_the_bytecode} runs");
+    }
+
+    #[test]
+    fn a_loser_goes_back_to_its_bytecode_and_stays_there() {
+        for seed in 1..=200 {
+            let mut draws = Draws(seed);
+            let mut record = Record::new();
+            record.add_before(run(180_000, 3000.0));
+            let (verdict, at) = until_decided(&mut record, &mut draws, |draws, path| {
+                let own = if path == Path::Native { 1.10 } else { 1.0 };
+                run(180_000, 3000.0 * own * draws.about_one(0.08))
+            });
+            assert_eq!(verdict, Some(Verdict::Slower), "seed {seed}, {at} runs");
+            assert!(
+                (10_300..11_800).contains(&record.came.ratio),
+                "{:?}",
+                record.came
+            );
+            let choice = record.choose(&BUILD, 5000, || true, || panic!("nothing is drawn"));
+            assert_eq!((choice.path, choice.timed), (Path::Bytecode, false));
+            // It stands where nothing is timed as well. Another build, and
+            // a verdict that is old, are not that: the native code is used.
+            let untimed = |build: &Build, now| {
+                record.choose(build, now, || false, || panic!("nothing is drawn"))
+            };
+            assert_eq!(untimed(&BUILD, 5000), choice);
+            for (build, now) in [(ANOTHER, 5000), (BUILD, 5000 + HOLDS)] {
+                let choice = untimed(&build, now);
+                assert_eq!((choice.path, choice.timed), (Path::Native, false));
+            }
+        }
+    }
+
+    #[test]
+    fn paths_that_are_the_same_keep_the_native_code() {
+        let mut slower = 0;
+        for seed in 1..=2000 {
+            let mut draws = Draws(seed);
+            let mut record = Record::new();
+            record.add_before(run(180_000, 3000.0));
+            let (verdict, _) = until_decided(&mut record, &mut draws, |draws, _| {
+                run(180_000, 3000.0 * draws.about_one(0.15))
+            });
+            slower += usize::from(verdict == Some(Verdict::Slower));
+        }
+        // One in two hundred at the most, a chance at each of six looks
+        // with a margin before it.
+        assert!(slower <= 10, "{slower} of 2000 trials");
+    }
+
+    #[test]
+    fn the_draws_never_leave_one_path_far_behind() {
+        for luck in [false, true] {
+            let mut record = Record::new();
+            for n in 0..200 {
+                let choice = record.choose(&BUILD, 1000, || true, || luck);
+                // Two paces no look can tell apart.
+                let sample = run(100_000, 1000.0 + f64::from(n % 7));
+                record.add(&choice, sample, 1000, &capacity);
+                let (native, bytecode) = record.timed();
+                assert!(
+                    native.abs_diff(bytecode) <= BEHIND.max(CHECKS),
+                    "{native}, {bytecode}"
+                );
+                if matches!(record.stage, Stage::Decided(_)) {
+                    break;
+                }
+            }
+            assert_eq!(record.stage, Stage::Decided(Verdict::Same));
+            assert_eq!(record.came.native.min(record.came.bytecode), 40);
+        }
+    }
+
+    #[test]
+    fn another_build_starts_over_and_a_late_run_of_the_old_one_changes_nothing() {
+        let mut draws = Draws(5);
+        let mut record = Record::new();
+        record.add_before(run(180_000, 3000.0));
+        let slow =
+            |_: &mut Draws, path| run(180_000, if path == Path::Native { 4000.0 } else { 3000.0 });
+        assert_eq!(
+            until_decided(&mut record, &mut draws, slow).0,
+            Some(Verdict::Slower)
+        );
+        // A run of the old build is still going when the first run of the
+        // next one ends.
+        let mut late = record.choose(&BUILD, 1000, || true, || true);
+        late.timed = true;
+        let first = record.choose(&ANOTHER, 1000, || true, || panic!("nothing is drawn"));
+        assert_eq!((first.path, first.timed), (Path::Native, true));
+        assert!(record.add(&first, run(180_000, 9000.0), 1000, &capacity));
+        assert_eq!((record.stage, record.build), (Stage::Checking, ANOTHER));
+        assert_eq!(record.looks, 0, "its trial has every look before it");
+        let as_it_was = record.clone();
+        assert!(!record.add(&late, run(180_000, 1.0), 1000, &capacity));
+        assert_eq!(record, as_it_was);
+        // The bytecode's runs of the trial are what the next build is held
+        // to: it needs none of its own to be plainly faster.
+        for _ in 0..3 {
+            let choice = record.choose(&ANOTHER, 1000, || true, || panic!("nothing is drawn"));
+            record.add(&choice, run(180_000, 1000.0), 1000, &capacity);
+        }
+        assert_eq!(record.stage, Stage::Decided(Verdict::Faster));
+        // Two runs at once were both the first of a build: one of them is.
+        let mut record = Record::new();
+        let two = [0, 1].map(|_| record.choose(&BUILD, 1000, || true, || true));
+        for (choice, stage) in two.iter().zip([Stage::Checking, Stage::Checking]) {
+            assert!(record.add(choice, run(180_000, 1000.0), 1000, &capacity));
+            assert_eq!(record.stage, stage);
+        }
+        assert_eq!(record.timed(), (1, 0));
+    }
+
+    #[test]
+    fn a_verdict_holds_thirty_days_and_not_into_the_past() {
+        let mut draws = Draws(8);
+        let mut record = Record::new();
+        record.add_before(run(180_000, 3000.0));
+        let (verdict, _) = until_decided(&mut record, &mut draws, |_, path| {
+            run(180_000, if path == Path::Native { 4000.0 } else { 3000.0 })
+        });
+        assert_eq!((verdict, record.decided), (Some(Verdict::Slower), 1000));
+        let at = |now| {
+            let choice = record.choose(&BUILD, now, || true, || panic!("nothing is drawn"));
+            (choice.path, choice.timed)
+        };
+        assert_eq!(at(1000 + HOLDS), (Path::Bytecode, false));
+        assert_eq!(
+            at(1001 + HOLDS),
+            (Path::Native, true),
+            "it is looked at again"
+        );
+        assert_eq!(at(999), (Path::Native, true), "the clock was set back");
+        let choice = record.choose(&BUILD, 1001 + HOLDS, || true, || true);
+        assert!(record.add(&choice, run(180_000, 4000.0), 1001 + HOLDS, &capacity));
+        assert_eq!(record.stage, Stage::Checking);
+        assert_eq!(
+            record.before.len(),
+            6,
+            "with the bytecode's runs of the trial"
+        );
+    }
+
+    #[test]
+    fn only_as_much_work_is_compared() {
+        // Two commands of one script, one of a thousand steps and one of a
+        // million. The native code costs both 4%, and neither says so of
+        // the other: their paces are two hundred times apart.
+        let mut draws = Draws(11);
+        let mut record = Record::new();
+        let took = |draws: &mut Draws, path| {
+            let own = if path == Path::Native { 1.06 } else { 1.0 } * draws.about_one(0.04);
+            match draws.below(2) {
+                0 => run(1_000, 5000.0 * own),
+                _ => run(1_000_000, 25_000.0 * own),
+            }
+        };
+        assert_eq!(
+            until_decided(&mut record, &mut draws, took).0,
+            Some(Verdict::Slower)
+        );
+        // Work that is never the same twice is never compared: it stays.
+        let mut steps = 1000;
+        let mut record = Record::new();
+        let (verdict, _) = until_decided(&mut record, &mut draws, |_, path| {
+            steps += steps / 10;
+            run(steps, if path == Path::Native { 900.0 } else { 300.0 })
+        });
+        assert_eq!(verdict, Some(Verdict::Same));
+        assert_eq!(record.came.ratio, 10_000);
+    }
+
+    #[test]
+    fn many_short_runs_that_lose_a_little_do_not_outvote_a_long_one_that_gains() {
+        let mut draws = Draws(21);
+        let mut record = Record::new();
+        let (verdict, _) = until_decided(&mut record, &mut draws, |draws, path| {
+            let native = path == Path::Native;
+            match draws.below(5) {
+                0 => run(9_000_000, if native { 20_000.0 } else { 90_000.0 }),
+                _ => run(
+                    1_000,
+                    if native { 1100.0 } else { 1000.0 } * draws.about_one(0.02),
+                ),
+            }
+        });
+        assert_ne!(verdict, Some(Verdict::Slower));
+    }
+
+    #[test]
+    fn cores_are_compared_with_their_own_kind() {
+        // On a weak core everything takes three times as long. The native
+        // code is 8% slower on both.
+        let on = |core: u16, micros: f64| Sample {
+            core,
+            ..run(180_000, micros * if core < 6 { 1.0 } else { 3.0 })
+        };
+        let mut draws = Draws(4);
+        let mut record = Record::new();
+        let (verdict, at) = until_decided(&mut record, &mut draws, |draws, path| {
+            let own = if path == Path::Native { 1.08 } else { 1.0 };
+            let core = if draws.below(2) == 0 { 2 } else { 15 };
+            on(core, 1000.0 * own * draws.about_one(0.04))
+        });
+        assert_eq!(verdict, Some(Verdict::Slower), "after {at}");
+        // The native code on weak cores against the bytecode on strong
+        // ones: with less time all the same it is plainly faster, and with
+        // more nothing is said.
+        for (native, verdict) in [(200.0, Verdict::Faster), (900.0, Verdict::Same)] {
+            let mut record = Record::new();
+            record.add_before(on(2, 1000.0));
+            let (came, _) = until_decided(&mut record, &mut draws, |_, path| match path {
+                Path::Native => on(15, native),
+                Path::Bytecode => on(2, 1000.0),
+            });
+            assert_eq!(came, Some(verdict), "{native}");
+        }
+        // The other way round the core may be all of it.
+        let mut record = Record::new();
+        record.add_before(on(15, 1000.0));
+        let (came, _) = until_decided(&mut record, &mut draws, |_, path| match path {
+            Path::Native => on(2, 1000.0),
+            Path::Bytecode => on(15, 1000.0),
+        });
+        assert_eq!(came, Some(Verdict::Same));
+    }
+
+    /// Records at every stage.
+    fn every_stage() -> Vec<Record> {
+        let mut draws = Draws(17);
+        let mut all = vec![Record::new()];
+        for native in [2900.0, 3000.0, 3400.0, 400.0] {
+            let mut record = Record::new();
+            record.add_before(run(180_000, 3000.0));
+            for _ in 0..100 {
+                one(
+                    &mut record,
+                    &BUILD,
+                    1_800_000_000,
+                    &mut draws,
+                    |draws, path| {
+                        let own = if path == Path::Native { native } else { 3000.0 };
+                        run(180_000, own * draws.about_one(0.03))
+                    },
+                );
+                all.push(record.clone());
+            }
+        }
+        for stage in Stage::ALL {
+            let landed = Record {
+                stage: Stage::Landed,
+                ..Record::new()
+            };
+            assert!(
+                stage == Stage::Landed || all.iter().any(|r| r.stage == stage),
+                "{stage:?}"
+            );
+            all.push(landed);
+        }
+        all
+    }
+
+    #[test]
+    fn a_records_bytes_give_it_back_and_no_others_do() {
+        let module = [3; 32];
+        for record in every_stage() {
+            let bytes = record.to_bytes(&module);
+            assert!(bytes.len() <= MOST_BYTES);
+            assert_eq!(Record::from_bytes(&module, &bytes), Some(record));
+        }
+        let record = every_stage().pop().expect("some");
+        let bytes = record.to_bytes(&module);
+        assert_eq!(
+            Record::from_bytes(&[4; 32], &bytes),
+            None,
+            "another module's"
+        );
+        for at in 0..bytes.len() {
+            let mut other = bytes.clone();
+            other[at] ^= 1;
+            assert_eq!(Record::from_bytes(&module, &other), None, "byte {at}");
+            assert_eq!(
+                Record::from_bytes(&module, &bytes[..at]),
+                None,
+                "cut at {at}"
+            );
+        }
+        assert_eq!(
+            Record::from_bytes(&module, &[bytes, vec![0]].concat()),
+            None
+        );
+        // Under a seal that holds: what no record says is refused too.
+        let sealed = |change: &dyn Fn(&mut Vec<u8>)| {
+            let mut said = record.to_bytes(&module);
+            said.truncate(said.len() - SEAL_LEN);
+            change(&mut said);
+            let seal = blake3::hash(&said);
+            said.extend_from_slice(seal.as_bytes());
+            Record::from_bytes(&module, &said)
+        };
+        assert!(sealed(&|_| ()).is_some());
+        for (at, byte) in [
+            (0, 0),
+            (8, 2),
+            (10, 7),
+            (11, 7),
+            (12, 9),
+            (13, 44),
+            (14, 44),
+            (15, 1),
+        ] {
+            assert_eq!(sealed(&|said| said[at] = byte), None, "{byte} at {at}");
+        }
+        for count in [12, 13, 14] {
+            assert_eq!(sealed(&|said| said[count] += 1), None, "a sample short");
+        }
+        // Counts one past their bounds, with as many samples as they say.
+        for (at, most) in [(12, MOST_BEFORE), (13, MOST_DRAWN), (14, MOST_DRAWN)] {
+            for (n, reads) in [(most, true), (most + 1, false)] {
+                let read = sealed(&|said| {
+                    said.truncate(HEADER_LEN);
+                    said[12..15].fill(0);
+                    said[at] = n as u8;
+                    said.resize(HEADER_LEN + n * SAMPLE_LEN, 1);
+                });
+                assert_eq!(read.is_some(), reads, "{n} at {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sample_holds_the_longest_run_and_the_last_core() {
+        for sample in [
+            Sample {
+                steps: 0,
+                nanos: 0,
+                core: 0,
+            },
+            Sample {
+                steps: u64::MAX,
+                nanos: MOST_NANOS,
+                core: u16::MAX,
+            },
+            Sample {
+                steps: 1,
+                nanos: 2,
+                core: 3,
+            },
+        ] {
+            assert_eq!(Sample::from_bytes(&sample.to_bytes()), Some(sample));
+        }
+        let longer = Sample {
+            steps: 5,
+            nanos: u64::MAX,
+            core: 1,
+        };
+        let held = Sample::from_bytes(&longer.to_bytes()).expect("reads");
+        assert_eq!((held.nanos, held.core), (MOST_NANOS, 1));
+        assert_eq!(
+            Sample {
+                steps: 0,
+                nanos: 5,
+                core: 0
+            }
+            .pace(),
+            5.0
+        );
+    }
+
+    /// The runs recorded for the study, by set and case, in the order they
+    /// were made (`docs/research/data/learning/README.md`).
+    fn recordings() -> BTreeMap<(&'static str, &'static str), Vec<(Path, Sample)>> {
+        let mut all: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for line in include_str!("../docs/research/data/learning/runs.tsv")
+            .lines()
+            .skip(1)
+        {
+            let row: Vec<&str> = line.split('\t').collect();
+            let [set, case, path, steps, micros, core] = row[..] else {
+                panic!("{line}");
+            };
+            let path = match path {
+                "native" => Path::Native,
+                _ => Path::Bytecode,
+            };
+            let number = |s: &str| s.parse::<u64>().expect("a number");
+            let sample = Sample {
+                steps: number(steps),
+                nanos: number(micros) * 1000,
+                core: number(core) as u16,
+            };
+            // The commands of one script are one script.
+            let case = if set == "cigo" { "its commands" } else { case };
+            all.entry((set, case)).or_default().push((path, sample));
+        }
+        all
+    }
+
+    /// What 100 runs of a script came to after a build, many times over.
+    struct Played {
+        /// How many trials of a hundred came to each verdict: faster, the
+        /// same, slower, none yet.
+        came: [f64; 4],
+        /// The runs it took, the median.
+        at: usize,
+        /// The native code's time over the bytecode's.
+        ratio: f64,
+        /// What the runs took beyond as many on the faster path, in
+        /// percent, writes and all.
+        beyond: f64,
+    }
+
+    /// The rule played over recorded runs from `trials` places in them. A
+    /// run on the path it asks for is the next of that path in the
+    /// recording, so what one run shares with the next stays shared.
+    /// `itself` is a path that is both.
+    fn play(runs: &[(Path, Sample)], itself: Option<Path>, trials: usize) -> Played {
+        let mean = |path: Path| {
+            let of: Vec<f64> = runs
+                .iter()
+                .filter(|run| run.0 == itself.unwrap_or(path))
+                .map(|run| run.1.nanos as f64)
+                .collect();
+            of.iter().sum::<f64>() / of.len() as f64
+        };
+        let (native, bytecode) = (mean(Path::Native), mean(Path::Bytecode));
+        /// A record's write, as measured: a file made, written and renamed.
+        const WRITE: f64 = 22_000.0;
+        let mut draws = Draws(0x2023_1223);
+        let share = 100.0 / trials as f64;
+        let (mut came, mut ats, mut beyond) = ([0.0; 4], Vec::new(), 0.0);
+        for _ in 0..trials {
+            let mut at = draws.below(runs.len());
+            let mut next = |path: Path| {
+                let path = itself.unwrap_or(path);
+                loop {
+                    let run = &runs[at % runs.len()];
+                    at += 1;
+                    if run.0 == path {
+                        return run.1;
+                    }
+                }
+            };
+            let mut record = Record::new();
+            record.add_before(next(Path::Bytecode));
+            record.add_before(next(Path::Bytecode));
+            let (mut decided, mut cost) = (100, 0.0);
+            for n in 1..=100 {
+                let choice = one(&mut record, &BUILD, 1000, &mut draws, |_, path| next(path));
+                cost += if choice.path == Path::Native {
+                    native
+                } else {
+                    bytecode
+                };
+                cost += if choice.timed { WRITE } else { 0.0 };
+                if matches!(record.stage, Stage::Decided(_)) {
+                    decided = decided.min(n);
+                }
+            }
+            beyond += cost / (100.0 * native.min(bytecode)) - 1.0;
+            ats.push(decided);
+            came[match record.stage {
+                Stage::Decided(Verdict::Faster) => 0,
+                Stage::Decided(Verdict::Same) => 1,
+                Stage::Decided(Verdict::Slower) => 2,
+                _ => 3,
+            }] += share;
+        }
+        ats.sort_unstable();
+        Played {
+            came,
+            at: ats[ats.len() / 2],
+            ratio: native / bytecode,
+            beyond: beyond * share,
+        }
+    }
+
+    /// The rule against the runs it was made for: 4,976 of them, timed on
+    /// a machine with three kinds of core, idle and busy, pinned and free.
+    /// What it does with each case is a line of its output.
+    fn against_the_recordings(trials: usize) {
+        let (mut all, mut losers) = (Vec::new(), 0);
+        for ((set, case), runs) in recordings() {
+            let played = play(&runs, None, trials);
+            println!(
+                "{set:4} {case:13} native {:.3}: faster {:5.1}%, the same {:5.1}%, slower {:5.1}%, none {:4.1}%, after {:3} runs; {:.2}% beyond the best path, native alone {:.2}%",
+                played.ratio,
+                played.came[0],
+                played.came[1],
+                played.came[2],
+                played.came[3],
+                played.at,
+                played.beyond,
+                (played.ratio.max(1.0) - 1.0) * 100.0
+            );
+            match played.ratio {
+                // The two that lose: `richards`, and cigo warmed by hand.
+                ratio if ratio > 1.03 => {
+                    losers += 1;
+                    assert!(played.came[2] >= 95.0, "{set} {case}: {:?}", played.came);
+                    assert!(played.beyond < (ratio - 1.0) * 50.0, "{set} {case}");
+                }
+                ratio => {
+                    assert!(played.came[2] <= 5.0, "{set} {case}: {:?}", played.came);
+                    if ratio < 0.8 {
+                        assert!(played.came[0] > 99.9 && played.at == 4, "{set} {case}");
+                    }
+                }
+            }
+            assert!(played.beyond < 2.0, "{set} {case}: {:.2}%", played.beyond);
+            all.push(played.beyond);
+        }
+        assert_eq!((all.len(), losers), (40, 4));
+        let mean = all.iter().sum::<f64>() / all.len() as f64;
+        println!("in the mean {mean:.2}% beyond the best path");
+        assert!(mean < 0.7, "{mean}");
+        // A path held to itself: whatever is found is noise.
+        let mut slower = Vec::new();
+        for ((set, case), runs) in recordings() {
+            if set == "free" || set == "busy" {
+                for path in [Path::Native, Path::Bytecode] {
+                    let played = play(&runs, Some(path), trials);
+                    assert!(
+                        played.came[2] <= 5.0,
+                        "{set} {case} {path:?}: {:?}",
+                        played.came
+                    );
+                    slower.push(played.came[2]);
+                }
+            }
+        }
+        let share = slower.iter().sum::<f64>() / slower.len() as f64;
+        println!(
+            "a path held to itself is found slower in {share:.2}% of {} trials of 100 runs",
+            slower.len() * trials
+        );
+        assert!(share <= 1.0, "{share}");
+    }
+
+    #[test]
+    fn the_rule_finds_the_losers_among_recorded_runs_and_leaves_the_winners() {
+        against_the_recordings(25);
+    }
+
+    /// The table of `docs/research/learning.md`.
+    #[test]
+    #[ignore = "three minutes in a debug build: cargo test --release --lib -- --ignored --nocapture a_thousand"]
+    fn a_thousand_trials_of_each_recorded_case() {
+        against_the_recordings(1000);
+    }
+}

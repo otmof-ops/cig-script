@@ -296,6 +296,9 @@ pub enum Warmed {
         others: u64,
         /// Which profile the compiler was handed.
         from: BuiltFrom,
+        /// What the script's runs were timed at with this very code, where
+        /// they were: it was compiled before.
+        timing: Option<crate::pace::Standing>,
     },
     /// Nothing was installed, and any earlier entry is gone: why.
     Nothing {
@@ -2802,6 +2805,7 @@ pub(crate) fn warm_as(script: &Path, asked: Asked<'_>, raised: bool) -> Result<W
             loops_alone,
             others,
             from: from.clone(),
+            timing: timed_at(&hash),
         },
         Answered::Empty {
             report,
@@ -3528,6 +3532,9 @@ pub struct Now {
     /// What the profile's header says of this compiler: a verdict
     /// (`Some(0)`), so many tries (`Some(k)`), or nothing.
     pub judged: Option<u8>,
+    /// What its runs were timed at with the native code that is kept
+    /// (decision 0012), where any was.
+    pub timing: Option<crate::pace::Standing>,
 }
 
 /// What a report of `cig-cherry entries|bodies --auto --report` says,
@@ -3628,6 +3635,54 @@ fn is_program(path: &Path) -> bool {
     tail().is_ok_and(|tail| crate::program::carries_program(&tail))
 }
 
+/// The module the checked script `source` lowers to here, which is the one
+/// a run keeps for it; or why there is none. It is made in memory: the
+/// tin's own is not read, which would move its time.
+fn module_a_run_keeps(source: &str) -> Result<Vec<u8>, String> {
+    let lowered = crate::syntax::parse(source)
+        .ok()
+        .map(|program| crate::lower::module_bytes(&program, ""));
+    match lowered {
+        Some(Ok(module)) => Ok(module),
+        Some(Err(crate::lower::Failure::Refused(what))) => Err(format!(
+            "the lowering does not take it yet ({what}), so it runs on the tree-walker, which enters no native code"
+        )),
+        _ => Err(
+            "the lowering failed on it, so it runs on the tree-walker, which enters no native code"
+                .to_string(),
+        ),
+    }
+}
+
+/// What the runs of `module` were timed at with the native code the tin
+/// has for it now; `None` where it has none, or no run with it was timed.
+fn timed_at(module: &[u8; 32]) -> Option<crate::pace::Standing> {
+    let build = nativecache::find(module)?.build();
+    let record = crate::burn::paces::peek(module)?;
+    (*record.build() == build).then(|| record.standing())
+}
+
+/// `cig cherry reset <script>`: forget what the script's runs were timed
+/// at, so that the next ones are timed from the start. `false` where there
+/// was nothing to forget.
+pub(crate) fn reset(script: &Path) -> Result<bool, Stopped> {
+    let hash = match checked(script)? {
+        Checked::Script { source, .. } => module_a_run_keeps(&source)
+            .ok()
+            .and_then(|module| cig_bytecode::module_hash(&module)),
+        Checked::Nothing(_) => None,
+    };
+    let Some(hash) = hash else {
+        return Ok(false);
+    };
+    crate::burn::paces::forget(&hash).map_err(|e| {
+        Stopped::Tin(format!(
+            "what the runs of {} were timed at cannot be removed from the tin: {e}",
+            script.display()
+        ))
+    })
+}
+
 /// `cig cherry why <script>`: what the compiler makes of the profile the
 /// script's runs kept, as it stands now (decision 0009, section 8).
 ///
@@ -3686,25 +3741,9 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
         Checked::Script { source, .. } => source,
         Checked::Nothing(why) => return nothing(why),
     };
-    // The module the script lowers to here is the one a run keeps for
-    // it. It is made in memory: the tin's own is not read, which would
-    // move its time.
-    let lowered = crate::syntax::parse(&source)
-        .ok()
-        .map(|program| crate::lower::module_bytes(&program, ""));
-    let module = match lowered {
-        Some(Ok(module)) => module,
-        Some(Err(crate::lower::Failure::Refused(what))) => {
-            return nothing(format!(
-                "the lowering does not take it yet ({what}), so it runs on the tree-walker, which enters no native code"
-            ))
-        }
-        _ => {
-            return nothing(
-                "the lowering failed on it, so it runs on the tree-walker, which enters no native code"
-                    .to_string(),
-            )
-        }
+    let module = match module_a_run_keeps(&source) {
+        Ok(module) => module,
+        Err(why) => return nothing(why),
     };
     let unreadable = |what: String| {
         Stopped::Tin(format!(
@@ -3864,6 +3903,7 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
         script: report.script,
         notes: report.notes,
         now: Now {
+            timing: timed_at(&hash),
             kept: nativecache::find(&hash).is_some_and(|found| found.built().1 == known.maker),
             warm: config.warm().asks(),
             by_itself,

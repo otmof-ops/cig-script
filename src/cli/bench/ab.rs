@@ -150,7 +150,7 @@ pub fn mann_whitney(a: &[f64], b: &[f64]) -> (f64, f64) {
             1.0
         } else {
             let z = ((u_b - pairs / 2.0).abs() - 0.5).max(0.0) / var.sqrt();
-            erfc(z / std::f64::consts::SQRT_2)
+            crate::ranks::erfc(z / std::f64::consts::SQRT_2)
         }
     };
     (p.clamp(0.0, 1.0), effect)
@@ -160,53 +160,11 @@ pub fn mann_whitney(a: &[f64], b: &[f64]) -> (f64, f64) {
 /// the share of the C(n+m, n) equally likely orders that are at least as
 /// far from the middle.
 fn exact_p(n: usize, m: usize, u: usize) -> f64 {
-    let top = n * m;
-    // c[i][j][k]: orders of i and j timings with U = k.
-    let w = top + 1;
-    let idx = |i: usize, j: usize, k: usize| (i * (m + 1) + j) * w + k;
-    let mut c = vec![0f64; (n + 1) * (m + 1) * w];
-    for i in 0..=n {
-        for j in 0..=m {
-            for k in 0..=(i * j) {
-                c[idx(i, j, k)] = if i == 0 || j == 0 {
-                    if k == 0 {
-                        1.0
-                    } else {
-                        0.0
-                    }
-                } else {
-                    let from_i = if k >= j { c[idx(i - 1, j, k - j)] } else { 0.0 };
-                    let from_j = if k <= i * (j - 1) {
-                        c[idx(i, j - 1, k)]
-                    } else {
-                        0.0
-                    };
-                    from_i + from_j
-                };
-            }
-        }
-    }
-    let total: f64 = (0..=top).map(|k| c[idx(n, m, k)]).sum();
-    let lo = u.min(top - u);
-    let tail: f64 = (0..=lo).map(|k| c[idx(n, m, k)]).sum();
+    let counts = crate::ranks::orders(n, m);
+    let total: f64 = counts.iter().sum();
+    let lo = u.min((n * m).saturating_sub(u));
+    let tail: f64 = counts.iter().take(lo + 1).sum();
     (2.0 * tail / total).min(1.0)
-}
-
-/// Complementary error function (Abramowitz and Stegun 7.1.26; absolute
-/// error under 1.5e-7, far below the 0.01 the verdict cuts at).
-fn erfc(x: f64) -> f64 {
-    let z = x.abs();
-    let t = 1.0 / (1.0 + 0.327_591_1 * z);
-    let poly = t
-        * (0.254_829_592
-            + t * (-0.284_496_736
-                + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
-    let r = poly * (-z * z).exp();
-    if x >= 0.0 {
-        r
-    } else {
-        2.0 - r
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -710,6 +710,7 @@ remove
 repl
 report
 report-bundle
+reset
 revoke
 run
 runs

@@ -159,6 +159,8 @@
 //! nothing lies at that path are the folders `warm` searches asked too.
 
 use super::modcache;
+pub use super::shelf::Stats;
+use super::shelf::{is_real_dir, Shelf, LEFTOVER_AFTER};
 use cig_bytecode::serialize::HEADER_LEN as MODULE_HEADER_LEN;
 use cig_native::cache::{self, Entry, Header, Row, Versions, HEADER_LEN, HEAD_LEN, ROW_LEN};
 use cig_native::{Arch, Rule, Tables};
@@ -166,10 +168,10 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 /// The folder under the tin that holds the entries.
 pub const DIR: &str = "native";
+const SHELF: Shelf = Shelf(DIR);
 /// The file in that folder the one process that warms unasked holds
 /// locked while it works ([`warming`]). It holds nothing.
 pub const WARMING_LOCK: &str = "warming.lock";
@@ -183,14 +185,8 @@ const MAX_FAILURE: u64 = 8192;
 /// The native key's file name, in the keys directory.
 pub const KEY_FILE: &str = "native.key";
 
-/// The tin's folder under the state directory, as [`super::tin::dir`] has
-/// it.
-const TIN: &str = "tin";
 /// What an entry's name is hashed under, before the module's hash.
 const NAME_PREFIX: &[u8] = b"cig native cache 1\0";
-/// A temporary file older than this is what a write that never finished
-/// left behind: a live one is seconds old.
-const LEFTOVER_AFTER: Duration = Duration::from_secs(3600);
 /// The key's length, which the native key's file starts with.
 const KEY_LEN: usize = 32;
 /// What follows the key before the path, in a file that names a compiler:
@@ -208,7 +204,7 @@ const MAX_RECORD: usize = KEY_LEN
 
 /// Where the entries live: `<state>/tin/native`.
 fn root() -> PathBuf {
-    super::tin::dir().join(DIR)
+    SHELF.root()
 }
 
 /// The name of the entry for `module` (the BLAKE3 in the bytecode module's
@@ -231,27 +227,7 @@ pub fn name_of(module: &[u8; 32], arch: Arch) -> [u8; 32] {
 /// Where the entry named `name` lies: `<state>/tin/native/<first two
 /// hex>/<64 hex>`, as the module cache lays its own out.
 pub fn path_of(name: &[u8; 32]) -> PathBuf {
-    // The digits go to the stack and the path grows once: a run with no
-    // entry pays for this and the `stat` and nothing else.
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut digits = [0u8; 64];
-    for (pair, byte) in digits.chunks_exact_mut(2).zip(name) {
-        pair[0] = HEX[usize::from(byte >> 4)];
-        pair[1] = HEX[usize::from(byte & 15)];
-    }
-    let Ok(digits) = std::str::from_utf8(&digits) else {
-        // Not reached: the digits are ASCII. No entry lies at the folder.
-        return root();
-    };
-    // `tin::dir()` and `root()` spelled out, so the path is allocated
-    // once at its full length; a test holds the two to the same place.
-    let mut path = super::runs::home_dir();
-    path.reserve(TIN.len() + DIR.len() + digits.len() + 8);
-    path.push(TIN);
-    path.push(DIR);
-    path.push(&digits[..2]);
-    path.push(digits);
-    path
+    SHELF.path_of(name)
 }
 
 /// What this cig is: its `INTERFACE` and section format, the bytecode
@@ -1219,6 +1195,19 @@ impl Found {
         (self.header.profile, self.header.maker)
     }
 
+    /// Which build this is: the header's MAC, which covers every byte of
+    /// the entry. The same answer of the same compiler to the same profile
+    /// is the same build, made again or not. As read, like
+    /// [`Found::built`]: who writes another one here has a script timed
+    /// from the start and nothing more.
+    pub(crate) fn build(&self) -> crate::pace::Build {
+        let mac = self
+            .head
+            .get(HEAD_LEN..)
+            .and_then(|mac| mac.try_into().ok());
+        mac.unwrap_or(crate::pace::NO_BUILD)
+    }
+
     /// What the header says made the code, the length of the section,
     /// and the file's modified time: for `cig run --explain-tiers` and
     /// nothing else. As read, like [`Found::built`]. The time is when
@@ -1699,36 +1688,6 @@ fn entry_bytes(
     .map_err(refused)
 }
 
-/// Put an entry's file in its place: written under a private temporary
-/// name in the entry's folder and renamed over the entry, so the entry
-/// appears whole or not at all and a reader holding the old file keeps it.
-fn place(name: &[u8; 32], bytes: &[u8]) -> io::Result<()> {
-    match place_once(name, bytes) {
-        // A sweep takes a folder it finds empty, and can find this one
-        // empty between its making and the file's: once more.
-        Err(e) if e.kind() == io::ErrorKind::NotFound => place_once(name, bytes),
-        placed => placed,
-    }
-}
-
-fn place_once(name: &[u8; 32], bytes: &[u8]) -> io::Result<()> {
-    let path = path_of(name);
-    let shard = path.parent().unwrap_or(Path::new("."));
-    modcache::private_dirs()
-        .recursive(true)
-        .create(super::tin::dir())?;
-    modcache::own_dir(&root())?;
-    modcache::own_dir(shard)?;
-    let unique = modcache::nonce().ok_or_else(|| io::Error::other("no random number"))?;
-    let tmp = shard.join(format!(".{}.{unique}.tmp", hex::encode(name)));
-    let written = modcache::private_file(&tmp).and_then(|mut f| f.write_all(bytes));
-    let placed = written.and_then(|()| fs::rename(&tmp, &path));
-    if placed.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    placed
-}
-
 /// Install the entry for `module` from a section already accepted, with
 /// `tables` the section's own, `made_by` what the compiler said of
 /// itself and `maker` which compiler it is: makes the native key if there
@@ -1778,7 +1737,7 @@ pub fn install_from(
     let name = name_of(module, tables.arch);
     let key = record_or_new()?.key;
     let bytes = entry_bytes(&key, module, section, tables, made_by, profile, maker)?;
-    place(&name, &bytes)?;
+    SHELF.place(&name, &bytes)?;
     Ok(bytes.len() as u64)
 }
 
@@ -1794,66 +1753,9 @@ pub fn remove(module: &[u8; 32]) -> io::Result<bool> {
     }
 }
 
-/// What the cache holds, and what a sweep took: `entries` and `bytes` are
-/// what is there, `removed` and `removed_bytes` what [`sweep`] removed
-/// (both 0 from [`stats`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Stats {
-    pub entries: u64,
-    pub bytes: u64,
-    pub removed: u64,
-    pub removed_bytes: u64,
-}
-
-fn is_real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir())
-}
-
-/// The cache's own files under `tin/native/`: an entry, or what a write
-/// that never finished left beside one. Only real folders are entered and
-/// only plain files are listed, never through a link, and a file with any
-/// other name is never counted or removed.
-fn files() -> Vec<(PathBuf, fs::Metadata)> {
-    let mut out = Vec::new();
-    let root = root();
-    if !is_real_dir(&root) {
-        return out;
-    }
-    let Ok(shards) = fs::read_dir(&root) else {
-        return out;
-    };
-    for shard in shards.flatten() {
-        if !is_real_dir(&shard.path()) {
-            continue;
-        }
-        let Ok(inner) = fs::read_dir(shard.path()) else {
-            continue;
-        };
-        for f in inner.flatten() {
-            let path = f.path();
-            if !(modcache::is_entry(&path) || modcache::is_leftover(&path)) {
-                continue;
-            }
-            if let Ok(meta) = fs::symlink_metadata(&path) {
-                if meta.file_type().is_file() {
-                    out.push((path, meta));
-                }
-            }
-        }
-    }
-    out
-}
-
 /// The entries and their size, for `cig tin`.
 pub fn stats() -> Stats {
-    let mut s = Stats::default();
-    for (path, meta) in files() {
-        if modcache::is_entry(&path) {
-            s.entries += 1;
-            s.bytes += meta.len();
-        }
-    }
-    s
+    SHELF.stats()
 }
 
 /// The hash of every module the module cache keeps, read from the
@@ -1902,7 +1804,8 @@ fn header_of(path: &Path) -> Option<Header> {
 /// trust moves away from `maker`: so many other scripts' native code is
 /// not used until each is warmed again.
 pub fn entries_of(maker: &[u8; cache::MAKER_LEN], but: &[u8; 32]) -> u64 {
-    files()
+    SHELF
+        .files()
         .iter()
         .filter(|(path, _)| modcache::is_entry(path))
         .filter_map(|(path, _)| header_of(path))
@@ -1959,49 +1862,26 @@ pub fn sweep() -> Stats {
     let kept = kept_modules();
     let mine = this_cig();
     let trusted = trusted().map(|trusted| trusted.maker);
-    let mut s = Stats::default();
-    for (path, meta) in files() {
-        let old = |limit: Duration| modcache::age(&meta).is_some_and(|age| age > limit);
-        if !modcache::is_entry(&path) {
-            if old(LEFTOVER_AFTER) {
-                let _ = fs::remove_file(&path);
-            }
-            continue;
-        }
-        let gone = old(modcache::KEEP) || !still_loads(&path, &kept, &mine, trusted.as_ref());
-        if gone && fs::remove_file(&path).is_ok() {
-            s.removed += 1;
-            s.removed_bytes += meta.len();
-        } else {
-            s.entries += 1;
-            s.bytes += meta.len();
-        }
-    }
-    // Shards left empty go too; one that still holds something stays, and
-    // so does anything that is not a real folder of the cache's. Beside
-    // them, what a note of a failure that was never finished left behind
-    // ([`note_failure`]) goes after the same hour.
+    let swept =
+        SHELF.sweep(|path, _, old| old || !still_loads(path, &kept, &mine, trusted.as_ref()));
+    // Beside the entries' folders, what a note of a failure that was never
+    // finished left behind ([`note_failure`]) goes after an hour.
     let root = root();
     if is_real_dir(&root) {
-        if let Ok(shards) = fs::read_dir(&root) {
-            for shard in shards.flatten() {
-                let path = shard.path();
-                if is_real_dir(&path) {
-                    let _ = fs::remove_dir(&path);
-                } else if is_failure_leftover(&path) {
-                    let old = fs::symlink_metadata(&path)
-                        .ok()
-                        .filter(|meta| meta.file_type().is_file())
-                        .and_then(|meta| modcache::age(&meta))
-                        .is_some_and(|age| age > LEFTOVER_AFTER);
-                    if old {
-                        let _ = fs::remove_file(&path);
-                    }
-                }
+        for beside in fs::read_dir(&root).into_iter().flatten().flatten() {
+            let path = beside.path();
+            let old = is_failure_leftover(&path)
+                && fs::symlink_metadata(&path)
+                    .ok()
+                    .filter(|meta| meta.file_type().is_file())
+                    .and_then(|meta| modcache::age(&meta))
+                    .is_some_and(|age| age > LEFTOVER_AFTER);
+            if old {
+                let _ = fs::remove_file(&path);
             }
         }
     }
-    s
+    swept
 }
 
 /// A name [`note_failure`] writes under before it renames:
@@ -2020,7 +1900,7 @@ fn is_failure_leftover(path: &Path) -> bool {
 mod tests {
     use super::*;
     use cig_native::{Body, Section};
-    use std::time::SystemTime;
+    use std::time::{Duration, SystemTime};
 
     /// A scratch state directory and keys directory for one test.
     struct Home {
@@ -3630,7 +3510,7 @@ mod tests {
     /// Put `file` where the entry for `module` lies, as `install` puts
     /// one there.
     fn put(module: &[u8; 32], file: &[u8]) {
-        place(&name_of(module, host()), file).expect("placed");
+        SHELF.place(&name_of(module, host()), file).expect("placed");
     }
 
     /// The extents of the bodies [`section_of`] makes for three

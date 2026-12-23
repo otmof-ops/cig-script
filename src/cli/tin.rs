@@ -458,10 +458,14 @@ pub fn tin_cmd(ctx: &Ctx, cmd: Option<TinCommand>) -> i32 {
             // What ordinary runs found of each module, kept for the
             // compiler to read (#339).
             let profiles = crate::burn::profiles::stats();
+            // What a script's runs were timed at, for the choice between
+            // its native code and its bytecode (decision 0012).
+            let timings = crate::burn::paces::stats();
+            let so_far = crate::burn::paces::so_far();
             if ctx.json {
                 outln!(
                     "{}",
-                    serde_json::json!({"objects": u.objects, "bytes": u.stored, "stored": u.stored, "recipes": u.recipes, "logical": u.logical, "sealed": u.sealed, "sealed_bytes": u.sealed_bytes, "packs": u.packs, "packed": u.packed, "referenced": referenced, "dir": tin::dir(), "modules": modules.modules, "modules_bytes": modules.bytes, "refusals": modules.refusals, "entries": modules.entries, "native": native.entries, "native_bytes": native.bytes, "profiles": profiles.entries, "profiles_bytes": profiles.bytes})
+                    serde_json::json!({"objects": u.objects, "bytes": u.stored, "stored": u.stored, "recipes": u.recipes, "logical": u.logical, "sealed": u.sealed, "sealed_bytes": u.sealed_bytes, "packs": u.packs, "packed": u.packed, "referenced": referenced, "dir": tin::dir(), "modules": modules.modules, "modules_bytes": modules.bytes, "refusals": modules.refusals, "entries": modules.entries, "native": native.entries, "native_bytes": native.bytes, "profiles": profiles.entries, "profiles_bytes": profiles.bytes, "timings": timings.entries, "timings_bytes": timings.bytes, "timings_open": so_far.open, "timings_slower": so_far.slower})
                 );
             } else {
                 outln!(
@@ -524,6 +528,18 @@ pub fn tin_cmd(ctx: &Ctx, cmd: Option<TinCommand>) -> i32 {
                         profiles.entries,
                         if profiles.entries == 1 { "" } else { "s" },
                         profiles.bytes
+                    );
+                }
+                if timings.entries > 0 {
+                    outln!(
+                        "what the runs of {} script{} were timed at ({} bytes), kept so each runs on the faster of its native code and its bytecode{}; cig cherry reset drops it, and cig tin gc what no run read for 30 days",
+                        timings.entries,
+                        if timings.entries == 1 { "" } else { "s" },
+                        timings.bytes,
+                        match so_far.slower {
+                            0 => String::new(),
+                            slower => format!(" ({slower} on the bytecode)"),
+                        }
                     );
                 }
             }
@@ -760,10 +776,12 @@ pub fn tin_cmd(ctx: &Ctx, cmd: Option<TinCommand>) -> i32 {
             // the modules' own sweep too. The runs of its script find it
             // again.
             let profiles = crate::burn::profiles::sweep();
+            // And what its runs were timed at.
+            let timings = crate::burn::paces::sweep();
             if ctx.json {
                 outln!(
                     "{}",
-                    serde_json::json!({"removed": removed, "bytes": bytes, "kept": kept, "modules_removed": modules.entries, "modules_bytes": modules.bytes, "native_removed": native.removed, "native_bytes": native.removed_bytes, "profiles_removed": profiles.removed, "profiles_bytes": profiles.removed_bytes})
+                    serde_json::json!({"removed": removed, "bytes": bytes, "kept": kept, "modules_removed": modules.entries, "modules_bytes": modules.bytes, "native_removed": native.removed, "native_bytes": native.removed_bytes, "profiles_removed": profiles.removed, "profiles_bytes": profiles.removed_bytes, "timings_removed": timings.removed, "timings_bytes": timings.removed_bytes})
                 );
             } else {
                 eprintln!(
@@ -792,6 +810,14 @@ pub fn tin_cmd(ctx: &Ctx, cmd: Option<TinCommand>) -> i32 {
                         profiles.removed,
                         if profiles.removed == 1 { "" } else { "s" },
                         profiles.removed_bytes
+                    );
+                }
+                if timings.removed > 0 {
+                    eprintln!(
+                        "removed what the runs of {} script{} were timed at ({} bytes): no run read it for 30 days",
+                        timings.removed,
+                        if timings.removed == 1 { "" } else { "s" },
+                        timings.removed_bytes
                     );
                 }
             }

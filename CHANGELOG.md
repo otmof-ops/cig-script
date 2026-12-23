@@ -33,6 +33,22 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A script's own runs decide whether it uses its native code** (#339,
+  phase 3b; decision 0012, `docs/research/learning.md`). cig times the runs of
+  a script it has native code for, holds them to runs on the bytecode alone,
+  and stays with the faster. A clear winner is settled by its fourth run.
+  Where it is not clear each run draws its path, for 83 runs at the most, and
+  a script that is slower with its native code goes back to its bytecode.
+  - Of the 25 benchmark programs that is `richards` (1.08 of its bytecode's
+    time on this machine, 1.25 on an ARM one). cigo, warmed by hand, was
+    slower in all thirteen commands, by 1% to 10%.
+  - Over 4,976 recorded runs both are found in every trial but one in a
+    thousand. A script's first hundred runs cost 0.49% more than its best path
+    would, in the mean of forty cases. Two equal paths are taken for unequal
+    once in 37,000 runs.
+  - `cig run --explain-tiers` and `cig cherry why` say how it stands, `cig
+    cherry reset [<script>]` forgets it, and `cig config warm off` stops it.
+
 - **A function value is one block of memory** (#302, #339;
   `docs/research/closures.md`). A turn that makes a closure and calls it
   takes 0.79 of the instructions it took on the VM and 0.69 of the cycles.

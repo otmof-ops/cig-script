@@ -39,6 +39,10 @@
 //! | a stream, a compiled program, a script another cig runs or the lowering does not take | `nothing to weigh in <script>: <why>` | | 0 |
 //! | anything `warm` stops on before it compiles | | what `warm` says | as `warm` |
 //!
+//! `cig cherry reset [<script>]` forgets what the script's runs were timed
+//! at (decision 0012), or every script's: the next runs are timed from the
+//! start. It is here for the same reason as `__warm`.
+//!
 //! `--profile <PROFILE>` names a profile of the script's module, in the
 //! bytes `cig __feedback --profile` writes. `warm` reads it, holds it to
 //! the module, and hands it to the compiler after the script's text or
@@ -97,6 +101,11 @@ pub enum CherryCommand {
         /// The script to ask about.
         file: PathBuf,
     },
+    /// Forget what a script's runs were timed at, so that its next runs find out again whether its native code or its bytecode is the faster (`cig run --explain-tiers` says how that stands). Without a script, forget every script's. The native code itself stays.
+    Reset {
+        /// The script to time again.
+        file: Option<PathBuf>,
+    },
     /// Ask cig-cherry what of a script pays to compile, from the profile its runs kept, and keep the answer as `warm` would (what a run starts in the background once that profile has settled; decision 0009). Prints nothing; a failure is one line in `cig doctor`.
     #[command(hide = true, name = "__warm")]
     InternalWarm {
@@ -124,6 +133,7 @@ pub fn cherry_cmd(ctx: &Ctx, command: CherryCommand) -> i32 {
             warm(ctx, &file, verbose, asked)
         }
         CherryCommand::Why { file } => why(ctx, &file),
+        CherryCommand::Reset { file } => reset(ctx, file.as_deref()),
         CherryCommand::InternalWarm { file, background } => run::internal_warm(&file, background),
     }
 }
@@ -140,6 +150,29 @@ fn why(ctx: &Ctx, file: &Path) -> i32 {
         }
         Err(stopped) => stopped_exit(ctx, &name, false, stopped),
     }
+}
+
+/// `cig cherry reset [<script>]`: what is said, and the exit status.
+fn reset(ctx: &Ctx, file: Option<&Path>) -> i32 {
+    let Some(file) = file else {
+        let gone = crate::burn::paces::forget_all().removed;
+        outln!(
+            "forgot what the runs of {} were timed at",
+            counted(gone, "script")
+        );
+        return exit::OK;
+    };
+    let name = file.to_string_lossy().to_string();
+    match crate::cherry::reset(file) {
+        Ok(true) => outln!(
+            "forgot what the runs of {name} were timed at: the next ones are timed from the start"
+        ),
+        Ok(false) => {
+            outln!("no run of {name} as it is now was timed, so there is nothing to forget")
+        }
+        Err(stopped) => return stopped_exit(ctx, &name, false, stopped),
+    }
+    exit::OK
 }
 
 /// The steps one sample stands for, and the samples that make a
@@ -258,17 +291,22 @@ fn now_line(name: &str, now: &Now) -> String {
         settled,
         hot,
         judged,
+        timing,
     } = *now;
-    match judged {
+    match (judged, timing) {
+        (_, Some(timing)) if kept => format!(
+            "native code from this compiler is kept for it: {}",
+            super::tiers::paced(&timing, name).text
+        ),
         _ if kept => "native code from this compiler is kept for it, and its runs use it.".to_string(),
         _ if !warm => format!("warming is turned off (cig config warm on turns it on), so no run asks a compiler; cig cherry warm {name} compiles it by hand."),
         _ if !by_itself => format!("this cig-cherry is one that only PATH names, so no run starts it by itself; cig cherry warm {name} uses it."),
-        Some(0) => "a run has asked this compiler about this profile already, and nothing was kept; no run asks again until the profile or the compiler changes.".to_string(),
-        Some(tries) if tries >= crate::burn::profiles::MOST_TRIES => format!("a compiler was started for this profile three times and never finished, so no run starts it again; cig cherry warm {name} does it while you wait."),
-        Some(tries) => format!("a compiler was started for this profile {} and did not finish; a later run starts it again.", counted(u64::from(tries), "time")),
-        None if !settled => "the profile has not settled, so no run has asked yet: a run asks when it agrees with the one before it.".to_string(),
-        None if !hot => format!("no function is hot enough for a run to ask by itself about a script this long; cig cherry warm {name} compiles it whatever its volume."),
-        None => "nothing is kept yet: the next run that agrees with this profile asks by itself.".to_string(),
+        (Some(0), _) => "a run has asked this compiler about this profile already, and nothing was kept; no run asks again until the profile or the compiler changes.".to_string(),
+        (Some(tries), _) if tries >= crate::burn::profiles::MOST_TRIES => format!("a compiler was started for this profile three times and never finished, so no run starts it again; cig cherry warm {name} does it while you wait."),
+        (Some(tries), _) => format!("a compiler was started for this profile {} and did not finish; a later run starts it again.", counted(u64::from(tries), "time")),
+        (None, _) if !settled => "the profile has not settled, so no run has asked yet: a run asks when it agrees with the one before it.".to_string(),
+        (None, _) if !hot => format!("no function is hot enough for a run to ask by itself about a script this long; cig cherry warm {name} compiles it whatever its volume."),
+        (None, _) => "nothing is kept yet: the next run that agrees with this profile asks by itself.".to_string(),
     }
 }
 
@@ -319,6 +357,9 @@ fn say_report(report: &str) {
     }
 }
 
+/// The script's runs were slower with its native code.
+const SLOWER: crate::pace::Stage = crate::pace::Stage::Decided(crate::pace::Verdict::Slower);
+
 fn warm(ctx: &Ctx, file: &Path, verbose: bool, profile: Asked<'_>) -> i32 {
     let name = file.to_string_lossy().to_string();
     match crate::cherry::warm(file, profile) {
@@ -329,6 +370,7 @@ fn warm(ctx: &Ctx, file: &Path, verbose: bool, profile: Asked<'_>) -> i32 {
             loops_alone,
             others,
             from,
+            timing,
             ..
         }) => {
             say_moved(others);
@@ -345,6 +387,15 @@ fn warm(ctx: &Ctx, file: &Path, verbose: bool, profile: Asked<'_>) -> i32 {
                 say_report(&report);
             }
             outln!("{}", warmed_line(&name, functions, bytes));
+            // The same code as one its runs were timed with: what they
+            // came to stands, and where it is against the code, whoever
+            // warmed the script would wait for nothing.
+            if let Some(timing) = timing.filter(|timing| timing.stage == SLOWER) {
+                outln!(
+                    "  its runs were timed with this code before: {}",
+                    super::tiers::paced(&timing, &name).text
+                );
+            }
             exit::OK
         }
         Ok(Warmed::Nothing {
@@ -486,6 +537,7 @@ mod tests {
             settled: true,
             hot: true,
             judged: None,
+            timing: None,
         }
     }
 
@@ -608,6 +660,7 @@ mod tests {
             settled: false,
             hot: false,
             judged: Some(0),
+            timing: None,
         };
         assert_eq!(
             line(all),

@@ -2578,7 +2578,7 @@ fn explain_tiers_says_of_each_run_what_that_run_was() {
     // from what, and what each function did with it. The stand-in's
     // bodies stop where they are entered, so they count no step.
     let third = place.explained(&[]);
-    assert_eq!(third.len(), 5, "{third:?}");
+    assert_eq!(third.len(), 6, "{third:?}");
     assert_eq!(third[1], second[1]);
     let made = chrono::Utc::now().format("%Y-%m-%d").to_string();
     assert!(
@@ -2587,8 +2587,9 @@ fn explain_tiers_says_of_each_run_what_that_run_was() {
             && third[2].ends_with(" UTC by cig-cherry 0.0.0, from the profile the script's own runs kept, as it stands. In this run the loop bodies of 2 functions were loaded and counted no step."),
         "{third:?}"
     );
-    assert_eq!(third[3], "  the top level (line 1): no sample fell on its bytecode; its native code was loaded and counted no step.");
-    assert_eq!(third[4], "  sum (line 1): about 490,000 steps on the bytecode; its native code was loaded and counted no step.");
+    assert_eq!(third[3], "  its timing: whether it is faster is being timed: 0 of 3 runs so far, held to the script's runs from before it was there.");
+    assert_eq!(third[4], "  the top level (line 1): no sample fell on its bytecode; its native code was loaded and counted no step.");
+    assert_eq!(third[5], "  sum (line 1): about 490,000 steps on the bytecode; its native code was loaded and counted no step.");
     assert_eq!(place.processes(), 1, "the third run asks nothing");
     // The same as one object on standard output, after the run's own.
     let out = place.cig(
@@ -2852,13 +2853,13 @@ fn explain_tiers_says_what_a_compiler_made_of_the_script() {
         sum.closed = vec![sum.loops.first().map_or(0, |l| l.pc)];
     });
     let lost = place.explained(&[]);
-    assert_eq!(lost.len(), 6, "{lost:?}");
+    assert_eq!(lost.len(), 7, "{lost:?}");
     assert!(
         lost[2].contains(" by cig-cherry 0.0.0, from another profile than the one kept now (a file somebody named, or the kept one before it changed). In this run "),
         "{lost:?}"
     );
-    assert_eq!(lost[4], "  sum (line 1): about 490,000 steps on the bytecode; its native code was loaded and counted no step; from earlier runs the profile holds against it 1 build of it that lost, 1 way in that closed.");
-    assert_eq!(lost[5], "  next: two runs agree now, so cig-cherry was asked and this run waited for it (warm = wait): where something pays, the next run finds it compiled.");
+    assert_eq!(lost[5], "  sum (line 1): about 490,000 steps on the bytecode; its native code was loaded and counted no step; from earlier runs the profile holds against it 1 build of it that lost, 1 way in that closed.");
+    assert_eq!(lost[6], "  next: two runs agree now, so cig-cherry was asked and this run waited for it (warm = wait): where something pays, the next run finds it compiled.");
     assert_eq!(place.processes(), 2, "{:?}", place.ended());
 }
 
@@ -3127,7 +3128,7 @@ fn why_says_what_the_compiler_makes_of_the_kept_profile_and_changes_no_file() {
         [
             "s.cig: what cig-cherry 0.0.0 makes of the profile its runs kept. The numbers are machine instructions a run.",
             "  sum (line 1): at least 260,000 steps in one run; native code would save about 12 million and cost 8,600 to carry: compiled.",
-            "  now: native code from this compiler is kept for it, and its runs use it.",
+            "  now: native code from this compiler is kept for it: whether it is faster is being timed: 0 of 3 runs so far, held to the script's runs from before it was there.",
         ]
     );
     // The tin as it was: every file's bytes and both of its times.
@@ -3280,4 +3281,378 @@ fn run_help_lists_explain_tiers_and_a_line_with_it_is_read() {
         text(&refused.stderr)
     );
     assert_eq!(text(&refused.stdout), "");
+}
+
+/// Where the bytes of a record of timed runs say what (`src/pace.rs`).
+mod pace {
+    pub const STAGE: usize = 10;
+    pub const LOOKS: usize = 11;
+    pub const BEFORE: usize = 12;
+    pub const NATIVE: usize = 13;
+    pub const BYTECODE: usize = 14;
+    pub const DECIDED: usize = 16;
+    pub const RATIO: usize = 24;
+    pub const RUNS: usize = 28;
+    pub const SAMPLES: usize = 96;
+    pub const SEAL: usize = 32;
+    pub const FASTER: u8 = 4;
+    pub const SAME: u8 = 5;
+    pub const SLOWER: u8 = 6;
+}
+
+fn now() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.expect("a clock").as_secs()
+}
+
+impl Place {
+    /// The records of timed runs in this place's tin, by path.
+    fn records(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let shards = fs::read_dir(self.tin.home().join("tin").join("paces"));
+        for shard in shards.into_iter().flatten().flatten() {
+            for file in fs::read_dir(shard.path()).into_iter().flatten().flatten() {
+                out.push(file.path());
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// The bytes of the one record there is.
+    fn record(&self) -> Vec<u8> {
+        match &self.records()[..] {
+            [one] => fs::read(one).expect("a record"),
+            other => panic!("not one record: {other:?}"),
+        }
+    }
+
+    /// Change the one record there is, under a seal that holds.
+    fn rewrite_record(&self, change: impl FnOnce(&mut Vec<u8>)) {
+        let mut bytes = self.record();
+        bytes.truncate(bytes.len() - pace::SEAL);
+        change(&mut bytes);
+        let seal = blake3::hash(&bytes);
+        bytes.extend_from_slice(seal.as_bytes());
+        fs::write(&self.records()[0], bytes).expect("writes");
+    }
+
+    /// Make it say that the script's runs decided `stage`, `ago` seconds
+    /// ago, at 1.07 of the bytecode's time in 20 runs and 18.
+    fn decide(&self, stage: u8, ago: u64) {
+        self.rewrite_record(|bytes| {
+            bytes[pace::STAGE] = stage;
+            for count in [pace::LOOKS, pace::BEFORE, pace::NATIVE, pace::BYTECODE] {
+                bytes[count] = 0;
+            }
+            bytes.truncate(pace::SAMPLES);
+            bytes[pace::DECIDED..][..8].copy_from_slice(&(now() - ago).to_le_bytes());
+            bytes[pace::RATIO..][..4].copy_from_slice(&10_668u32.to_le_bytes());
+            bytes[pace::RUNS..][..4].copy_from_slice(&[20, 0, 18, 0]);
+        });
+    }
+
+    /// What a run says of the script's timing and of its native code.
+    fn timing(&self, vars: &[(&str, &str)]) -> (serde_json::Value, String) {
+        let mut all = vec![("CIG_WARM", "wait")];
+        all.extend_from_slice(vars);
+        let args = [
+            "--json",
+            "run",
+            "--engine",
+            "vm",
+            "--explain-tiers",
+            "s.cig",
+        ];
+        let out = self.cig(&args, &all);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert!(text(&out.stdout).starts_with("31249875000\n"));
+        let object = tiers_object(&out);
+        let why = object["native"]["why"].as_str().expect("a word");
+        (object["timing"].clone(), why.to_string())
+    }
+
+    /// The script with native code its own runs had made, and one run of
+    /// it since.
+    fn warmed() -> Place {
+        let place = Place::new(HOT);
+        place.good_stand_in(&stopping(HOT));
+        for _ in 0..3 {
+            place.run();
+        }
+        assert_eq!(place.entries().len(), 1);
+        place
+    }
+
+    /// What lies in the tin's folder, as it lies.
+    fn in_the_tin(&self) -> Vec<Lies> {
+        let tin = self.tin.home().join("tin");
+        let mut all = self.tin_as_it_lies();
+        all.retain(|lies| lies.0.starts_with(&tin));
+        all
+    }
+}
+
+#[test]
+fn the_runs_of_a_script_decide_between_its_two_paths_and_then_leave_nothing() {
+    let place = Place::new(HOT);
+    place.good_stand_in(&stopping(HOT));
+    // The two runs before there is native code each leave a sample.
+    place.run();
+    assert_eq!(
+        (place.record()[pace::STAGE], place.record()[pace::BEFORE]),
+        (0, 1)
+    );
+    place.run();
+    assert_eq!(
+        (place.record()[pace::STAGE], place.record()[pace::BEFORE]),
+        (0, 2)
+    );
+    // The first run with it is no sample, and the next three are.
+    for n in 0..3 {
+        let (timing, native) = place.timing(&[]);
+        assert_eq!(native, "loaded");
+        assert_eq!(timing["state"], "checking", "{timing}");
+        assert_eq!(
+            (&timing["run"], &timing["timed"]),
+            (&"native".into(), &true.into())
+        );
+        assert_eq!(timing["native_runs"], n, "{timing}");
+        assert!(timing["ratio"].is_null() && timing["decided"].is_null());
+    }
+    // Then it is plainly faster, or each run draws, until they decide.
+    let (mut drawn, mut last) = ([0, 0], serde_json::Value::Null);
+    for n in 0..90 {
+        let (timing, native) = place.timing(&[]);
+        let on_the_bytecode = timing["run"] == "bytecode";
+        assert_eq!(timing["timed"], true, "{timing}");
+        assert_eq!(
+            native == "drawn-without",
+            on_the_bytecode,
+            "{native}: {timing}"
+        );
+        drawn[usize::from(on_the_bytecode)] += 1;
+        last = timing;
+        if last["state"] != "trial" {
+            break;
+        }
+        assert!(
+            n > 0 || drawn == [1, 0],
+            "the last check is on the native code"
+        );
+    }
+    let state = last["state"].as_str().expect("a word").to_string();
+    assert!(
+        ["faster", "same", "slower"].contains(&state.as_str()),
+        "{last}"
+    );
+    assert!(
+        last["ratio"].as_f64().is_some_and(|ratio| ratio > 0.0),
+        "{last}"
+    );
+    assert!(
+        last["decided"].as_str().is_some_and(|at| at.contains('T')),
+        "{last}"
+    );
+    if drawn != [1, 0] {
+        assert!(drawn[0] >= 5 && drawn[1] >= 5, "{drawn:?}");
+    }
+    // From here on a run times nothing and writes nothing into the tin.
+    let before = place.in_the_tin();
+    for _ in 0..3 {
+        let (timing, native) = place.timing(&[]);
+        assert_eq!(
+            (&timing["state"], &timing["timed"]),
+            (&state.clone().into(), &false.into())
+        );
+        assert_eq!(native == "timed-slower", state == "slower");
+        assert_eq!(timing["run"] == "bytecode", state == "slower");
+        assert_eq!(
+            (&timing["ratio"], &timing["decided"]),
+            (&last["ratio"], &last["decided"])
+        );
+    }
+    assert_eq!(place.in_the_tin(), before);
+    assert_eq!(place.processes(), 1, "and no compiler was asked again");
+}
+
+#[test]
+fn a_script_that_was_slower_with_its_native_code_runs_without_until_something_changes() {
+    let place = Place::warmed();
+    place.decide(pace::SLOWER, 5);
+    let day = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let slower = format!("it takes 1.07 of the time the bytecode takes (20 runs with it and 18 without, timed on {day}), so the script runs on the bytecode alone. It is timed again in thirty days, when there is other native code, or after cig cherry reset s.cig.");
+    // With the `warm` setting off nothing is timed, and that stands.
+    for vars in [&[][..], &[("CIG_WARM", "0")]] {
+        let said = place.explained(vars);
+        assert_eq!(said[2], "  native code: none in this run: the tin has some for this script, and its runs were slower with it.");
+        assert_eq!(said[3], format!("  its timing: {slower}"));
+        assert_eq!(
+            said[4],
+            "  sum (line 1): about 490,000 steps on the bytecode."
+        );
+        assert_eq!(said.len(), 5, "{said:?}");
+    }
+    let (timing, native) = place.timing(&[]);
+    assert_eq!(native, "timed-slower");
+    let wants = serde_json::json!({
+        "state": "slower", "run": "bytecode", "timed": false, "native_runs": 20, "bytecode_runs": 18,
+        "ratio": 1.0668, "decided": timing["decided"], "text": slower,
+    });
+    assert_eq!(timing, wants);
+    // `why` says it, and so does a person's own warm of the same code.
+    let why = place.why();
+    assert_eq!(
+        why.last(),
+        Some(&format!(
+            "  now: native code from this compiler is kept for it: {slower}"
+        ))
+    );
+    let warm = place.cig(&["cherry", "warm", "s.cig"], &[]);
+    assert_eq!(warm.status.code(), Some(0), "{}", text(&warm.stderr));
+    let said = text(&warm.stdout);
+    assert!(said.starts_with("warmed s.cig: 2 functions, "), "{said}");
+    assert_eq!(
+        said.lines().nth(1),
+        Some(format!("  its runs were timed with this code before: {slower}").as_str())
+    );
+    assert_eq!(place.timing(&[]).1, "timed-slower", "the same build again");
+    // Thirty days on it is timed again.
+    place.decide(pace::SLOWER, 31 * 86_400);
+    let (timing, native) = place.timing(&[("CIG_WARM", "0")]);
+    assert_eq!(
+        (native.as_str(), &timing["timed"]),
+        ("loaded", &false.into())
+    );
+    let (timing, native) = place.timing(&[]);
+    assert_eq!(
+        (native.as_str(), &timing["state"]),
+        ("loaded", &"checking".into())
+    );
+    // And at once when there is other native code.
+    place.decide(pace::SLOWER, 5);
+    let (bytes, hash) = module_of(HOT);
+    let functions = cigscript::cig_bytecode::Reader::open(bytes)
+        .expect("reads")
+        .len() as u32;
+    let fewer: Vec<u32> = (1..functions).collect();
+    let other = cig_native::fixture::stopping_section(host(), hash, &fewer).expect("a loader");
+    place.good_stand_in(&other.to_bytes().expect("a section"));
+    let warm = place.cig(&["cherry", "warm", "s.cig"], &[]);
+    assert_eq!(warm.status.code(), Some(0), "{}", text(&warm.stderr));
+    assert_eq!(
+        text(&warm.stdout).lines().count(),
+        1,
+        "nothing was timed with it"
+    );
+    let (timing, native) = place.timing(&[]);
+    assert_eq!(
+        (native.as_str(), &timing["state"]),
+        ("loaded", &"checking".into())
+    );
+    assert_eq!(timing["native_runs"], 0);
+}
+
+#[test]
+fn what_the_runs_were_timed_at_can_be_forgotten() {
+    let place = Place::warmed();
+    let said = |args: &[&str]| {
+        let out = place.cig(args, &[]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        text(&out.stdout)
+    };
+    for (stage, native) in [
+        (pace::SLOWER, "timed-slower"),
+        (pace::FASTER, "loaded"),
+        (pace::SAME, "loaded"),
+    ] {
+        place.decide(stage, 5);
+        let (timing, came) = place.timing(&[]);
+        assert_eq!((came.as_str(), &timing["timed"]), (native, &false.into()));
+        assert_eq!(
+            said(&["cherry", "reset", "s.cig"]),
+            "forgot what the runs of s.cig were timed at: the next ones are timed from the start\n"
+        );
+        assert_eq!(place.records(), Vec::<PathBuf>::new());
+        assert_eq!(
+            said(&["cherry", "reset", "s.cig"]),
+            "no run of s.cig as it is now was timed, so there is nothing to forget\n"
+        );
+        let (timing, came) = place.timing(&[]);
+        assert_eq!(
+            (came.as_str(), &timing["state"]),
+            ("loaded", &"checking".into())
+        );
+    }
+    let tin = said(&["tin", "du"]);
+    assert!(
+        tin.contains("what the runs of 1 script were timed at ("),
+        "{tin}"
+    );
+    let object: serde_json::Value =
+        serde_json::from_str(&said(&["--json", "tin", "du"])).expect("an object");
+    assert_eq!(
+        (&object["timings"], &object["timings_bytes"]),
+        (&1.into(), &place.record().len().into())
+    );
+    let counts = || -> [serde_json::Value; 2] {
+        let object: serde_json::Value =
+            serde_json::from_str(&said(&["--json", "tin", "du"])).expect("an object");
+        ["timings_open", "timings_slower"].map(|key| object[key].clone())
+    };
+    assert_eq!(counts(), [1, 0], "its runs have not decided");
+    place.decide(pace::FASTER, 5);
+    assert_eq!(counts(), [0, 0]);
+    place.decide(pace::SLOWER, 5);
+    assert_eq!(counts(), [0, 1]);
+    assert!(said(&["tin", "du"]).contains(" its bytecode (1 on the bytecode); "));
+    assert_eq!(
+        said(&["cherry", "reset"]),
+        "forgot what the runs of 1 script were timed at\n"
+    );
+    assert_eq!(
+        said(&["cherry", "reset"]),
+        "forgot what the runs of 0 scripts were timed at\n"
+    );
+    assert_eq!(place.entries().len(), 1, "the native code stays");
+    let out = place.cig(&["cherry", "reset", "none.cig"], &[]);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
+}
+
+#[test]
+fn a_run_that_is_not_the_scripts_own_is_not_timed() {
+    // Before there is native code: a script with no warm function, and one
+    // whose runs keep no profile.
+    let place = Place::new(COLD);
+    place.run_of("s.cig", "45\n", &[]);
+    place.run_of("s.cig", "45\n", &[]);
+    assert!(!place.tin.home().join("tin").join("paces").exists());
+    let place = Place::new(HOT);
+    for vars in [("CIG_PROFILE", "0"), ("CIG_WARM", "0")] {
+        place.run_with(&[vars]);
+        assert_eq!(place.records(), Vec::<PathBuf>::new(), "{vars:?}");
+    }
+    // With it: nothing is written by a run on the bytecode because
+    // somebody said so, a dry run, or one with the setting off.
+    let place = Place::warmed();
+    let before = place.record();
+    assert_eq!((before[pace::STAGE], before[pace::NATIVE]), (2, 0));
+    place.run_with(&[("CIG_NATIVE", "0")]);
+    place.run_with(&[("CIG_WARM", "0")]);
+    place.run_with(&[("CIG_VALIDATE", "1")]);
+    let dry = place.cig(&["run", "--dry-run", "s.cig"], &[]);
+    assert_eq!(dry.status.code(), Some(0), "{}", text(&dry.stderr));
+    assert_eq!(place.record(), before);
+    place.run();
+    assert_eq!(place.record()[pace::NATIVE], 1, "and an ordinary run is");
+    // One that ends in an error has done a part of its work.
+    let failing = format!("{HOT}exhale sum(\"a word\")\n");
+    let place = Place::new(&failing);
+    place.good_stand_in(&stopping(&failing));
+    for _ in 0..5 {
+        let out = place.cig(&["run", "--engine", "vm", "s.cig"], &[("CIG_WARM", "wait")]);
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    }
+    assert_eq!(place.entries().len(), 1, "it is compiled all the same");
+    assert_eq!(place.records(), Vec::<PathBuf>::new());
 }

@@ -100,7 +100,7 @@ Then an answer that has code takes the place of the entry that is there, whoever
 
 ### 8. It can be turned off, and it can be asked
 
-- **`cig config warm on|off`,** and `CIG_WARM` where the file does not set it. Off, nothing is asked and nothing started; what is kept is used as before. For one run, whatever the file says, `CIG_NATIVE=0` runs the script on its bytecode and asks for nothing.
+- **`cig config warm on|off`,** and `CIG_WARM` where the file does not set it. Off, nothing is asked and nothing started; what is kept is used as before, unless the script's runs were slower with it (decision 0012). For one run, whatever the file says, `CIG_NATIVE=0` runs the script on its bytecode and asks for nothing.
 - **What is still to be built for the second:** `cig cherry why <script>`, which has the compiler say what it makes of the profile now and keeps nothing, and `cig run --explain-tiers`, which says after the run which engine ran it, what native code it had, and where its warm functions ran. Until then `cig doctor` has the last failure, and `cig runs <id>` the engine.
 
 ## What stays exact
@@ -130,6 +130,6 @@ Then an answer that has code takes the place of the entry that is there, whoever
 
 ## What would change it
 
-- **Measured time against the model's count.** Phase 3b of #339: [research/learning.md](../research/learning.md) says what that could gain on what was counted, and what has to be measured first.
+- **Measured time against the model's count.** It was measured, and [decision 0012](0012-a-scripts-runs-decide-its-path.md) has a script's own runs decide whether its native code is used.
 - **A function over its runs, not in one:** a script none of whose functions takes four samples in a run, and that runs thousands of times a day. It keeps no profile, so it stays on its bytecode for good. `deltablue` of the 25 benchmark programs is one: 58,591 steps, 3.6 samples, and machine code would take 60% off its bytecode's instructions.
 - **Compiled programs.** They take no sample (decision 0004, section 3) and so learn nothing where they run.

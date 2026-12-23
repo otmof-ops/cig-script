@@ -658,10 +658,18 @@ run has read or written it for about 30 days, and a file there that is no
 profile this cig reads (`profiles_removed` and `profiles_bytes` with
 `--json`). So the profiles of a cig that was built or installed again,
 whose modules `gc` removes at once, are there for each script's next run;
-a profile whose module is kept is not aged. Each is safe to
+a profile whose module is kept is not aged. What a script's runs were
+timed at with and without its native code, which decides whether it uses
+that code, is under `tin/paces/`, one file a script of at most 1,632
+bytes. `cig tin` counts them (`timings` and `timings_bytes` with
+`--json`, `timings_open` for the scripts whose runs have not decided, and
+`timings_slower` for those that were slower with their native code), `gc` removes one no run has read for about 30 days
+(`timings_removed` and `timings_bytes` with `--json`), and `cig cherry
+reset` removes a script's, or every one. Each is safe to
 remove: a module is lowered again on its script's next run, a script
-with no native entry runs on the bytecode until it is warmed again, and a
-profile is found again by the runs of its script.
+with no native entry runs on the bytecode until it is warmed again, a
+profile is found again by the runs of its script, and a script is timed
+again by them.
 
 A `.cigignore` at a pack root (one glob per line, `#` comments) lists what
 hop watching and the tin never look into; `.git`, `node_modules`, `target`,
@@ -1588,11 +1596,12 @@ rollback report ("cannot undo"). What the label covers:
 ## What a run says of its tiers: `cig run --explain-tiers`
 
 After the run, on standard error: the engine and why, the native code it
-had or why it had none, a line for each function that was warm in the run
-or has native code, and what comes next. Everything is read when the
-script's work is done and before the run keeps or starts anything, so it
-is of that run and not of what the run leaves behind. A run without the
-flag reads none of it.
+had or why it had none, how the timing of the script with and without it
+stands, a line for each function that was warm in the run or has native
+code, and what comes next. Everything is read when the script's work is
+done and before the run keeps or starts anything, so it is of that run
+and not of what the run leaves behind; only the timing has this run in
+it. A run without the flag reads none of it.
 
 With `--json` the same is one object on standard output, after the run's
 own object:
@@ -1604,10 +1613,11 @@ own object:
 | `tiers.engine.module` | `kept` (the tin had the module), `lowered` (this run made it), or null |
 | `tiers.engine.why`, `.text` | a word for the reason (`kept`, `lowered-short`, `lowered-asked`, `long-first`, `long-second`, `long-stream`, `refused`, `asked-tree`, `no-check`, `auto-lower-off`, `no-module`, `compiled-bytecode`, `compiled-script`) and the sentence |
 | `tiers.native.state` | `loaded` or `none` |
-| `tiers.native.why`, `.text` | a word for the reason (`loaded`; or `tree-walker`, `module-not-kept`, `not-this-machine`, `raised-rights`, `turned-off`, `recorded`, `another-cig`, `another-compiler`, `refused`, `warm-off`, `profile-off`, `not-sampled`, `no-warm-function`, `no-profile-kept`, `not-settled-first`, `not-settled`, `profile-not-written`, `not-hot-enough`, `no-compiler`, `judged-nothing`, `judged-failed`, `tried-out`, `not-started`, `bytecode`; `stream`, `dry-run`, `compiled`) and the sentence |
+| `tiers.native.why`, `.text` | a word for the reason (`loaded`; or `tree-walker`, `module-not-kept`, `not-this-machine`, `raised-rights`, `turned-off`, `recorded`, `another-cig`, `another-compiler`, `refused`, `warm-off`, `profile-off`, `not-sampled`, `no-warm-function`, `no-profile-kept`, `not-settled-first`, `not-settled`, `profile-not-written`, `not-hot-enough`, `no-compiler`, `judged-nothing`, `judged-failed`, `tried-out`, `not-started`, `drawn-without`, `timed-slower`, `bytecode`; `stream`, `dry-run`, `compiled`) and the sentence |
 | `tiers.native.bodies`, `.entries` | a loaded entry's loop bodies and typed entries |
 | `tiers.native.functions`, `.bytes`, `.made`, `.compiler`, `.from` | the functions with native code, the length of the code, the time the entry was made at or before (RFC 3339: its file's time, which a load moves forward once a day), the compiler's version line, and `own-runs`, `another-profile` or `no-profile`; absent where another entry took its place during the run |
 | `tiers.native.entered`, `.steps`, `.closed` | in this run: the functions whose loop body was loaded, the steps those bodies counted (a floor), and the ways in they gave back to the bytecode |
+| `tiers.timing` | null where the run found no native code, or found some with the `warm` setting off and nothing decided; else `state` (`checking`, `trial`, `faster`, `same`, `slower`), `run` (`native` or `bytecode`: what this run was told to run on), `timed` (whether its time counts), `native_runs`, `bytecode_runs`, `ratio` (the native code's time over the bytecode's; null before a verdict), `decided` (RFC 3339, or null) and `text`; what decides is [decision 0012](decisions/0012-a-scripts-runs-decide-its-path.md) |
 | `tiers.functions[]` | `index`, `name`, `line`, `samples`, `steps` (on the bytecode: the samples times 16,381), `body` (`ran`, `loaded`, `not-entered`, `unused`, or null), `native_steps`, `entries`, `closed`, `leaves`, `held` (`lost`, `closed`, `left`: what the kept profile holds against it from earlier runs, or null) and `text` |
 | `tiers.next[]` | `what` (`lowered-after-next`, `lowering`, `lowered`, `module-kept`, `profile-kept`, `profile-changed`, `asked`, `dry-run`) and `text` |
 
