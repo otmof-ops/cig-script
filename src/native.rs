@@ -671,9 +671,9 @@ pub(crate) mod tests {
     fn cigs_value_agrees_with_cig_natives_constants() {
         assert!(cig_native::value::agrees(
             &Value::Null,
-            &Value::Bool(true),
+            &Value::bool(true),
             (&Value::Int(-123_456_789), -123_456_789),
-            (&Value::Float(2.5_f64), 2.5_f64),
+            (&Value::float(2.5_f64), 2.5_f64),
         ));
     }
 

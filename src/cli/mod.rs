@@ -23,6 +23,7 @@ mod explain;
 mod forward;
 mod kept;
 mod language;
+mod line;
 mod parcel;
 mod pass;
 mod pin;
@@ -745,10 +746,51 @@ pub(crate) fn limit_cpu(child: u32, seconds: u64) {
     run::limit_cpu(child, seconds);
 }
 
+/// `cig`, from its start to its end: `src/main.rs` is only this.
+///
+/// The process ends on the interpreter's thread, where the work does
+/// ([`leave`]). Ended by the main thread it takes that thread's own end
+/// and a wait for the main one to be woken, some 30 us of a start.
+pub fn process() -> ! {
+    leave(enter(|code| leave(code)))
+}
+
+/// [`process`] for a binary with something to do when the work is done:
+/// the exit code is given back, and ending the process is the caller's.
+pub fn entry() -> i32 {
+    enter(|code| code)
+}
+
+/// End the process with `code`.
+///
+/// Where cig has its own allocator (its musl builds) the process ends at
+/// once. `std::process::exit` runs what C libraries leave for the end, and
+/// there the allocator gives back every page it holds, some twenty calls
+/// of the system that takes the whole process back a moment later. All
+/// that is ever left in this process is what standard output holds. A
+/// thread that still shows a child's output may be in a write that never
+/// ends, so then the standard library's way is taken, which waits for no
+/// thread.
+fn leave(code: i32) -> ! {
+    let own_allocator = cfg!(all(target_os = "linux", target_env = "musl"));
+    if own_allocator && !crate::stdlib::proc::a_child_is_shown() {
+        use std::io::Write as _;
+        let _ = std::io::stdout().flush();
+        // SAFETY: `_exit` takes a number and does not come back. Nothing
+        // in the process counts on being run at its end: cig registers
+        // nothing for it, and its files are written when they are written.
+        #[cfg(unix)]
+        unsafe {
+            libc::_exit(code)
+        }
+    }
+    std::process::exit(code)
+}
+
 /// What `cig` does when it starts: the program appended to this binary
 /// runs, when one is there (see [`crate::program`]); anything else is a
-/// command. `src/main.rs` is only this.
-pub fn entry() -> i32 {
+/// command. `then` has the exit code first, on the interpreter's thread.
+fn enter(then: fn(i32) -> i32) -> i32 {
     crate::timings::mark_entry();
     // The mark itself, not its length (a constant LTO folds): its bytes
     // stay in the binary for cigcompile to read.
@@ -756,7 +798,7 @@ pub fn entry() -> i32 {
     std::hint::black_box(crate::program::STAGES_MARK);
     crate::crash::install_hook();
     let program = crate::program::own();
-    if program.is_none() {
+    if cfg!(windows) && program.is_none() {
         crate::update::cleanup_old();
     }
     // Scripts recurse; give the evaluator a generous stack.
@@ -777,11 +819,11 @@ pub fn entry() -> i32 {
                     panic!("deliberate test panic (CIG_INTERNAL_PANIC is set)");
                 }
             }
-            match program {
+            then(match program {
                 None => main(),
                 Some(Ok(p)) => compiled::main(p),
                 Some(Err(why)) => compiled::refuse(&why),
-            }
+            })
         })
         .expect("could not start the interpreter thread");
     match handle.join() {
@@ -812,7 +854,8 @@ fn by_the_declarations(args: Vec<std::ffi::OsString>) -> Result<Cli, clap::Error
 }
 
 /// A command line, read: `first` is the line, and `again` gives it once
-/// more.
+/// more. A plain `cig run` is read by hand ([`line::plain_run`]), and any
+/// other line by the declarations.
 ///
 /// `cig run --explain-tiers` is not an argument clap is told of. An
 /// argument costs every `cig run` its building, its default and its
@@ -830,6 +873,9 @@ fn read_line(
     first: Vec<std::ffi::OsString>,
     again: impl Fn() -> Vec<std::ffi::OsString>,
 ) -> Result<Cli, clap::Error> {
+    if let Some(cli) = line::plain_run(&first) {
+        return Ok(cli);
+    }
     let refused = match by_the_declarations(first) {
         Ok(cli) => return Ok(cli),
         Err(refused) => refused,

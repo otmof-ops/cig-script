@@ -272,10 +272,10 @@ fn a_move_copies_a_value_of_any_kind_and_lets_go_of_what_the_register_held() {
                 // and the value by its source, its two copies in each
                 // set of registers, and `kinds`.
                 if let Value::Str(old) = old {
-                    assert_eq!(Rc::strong_count(old), 1, "{what}");
+                    assert_eq!(Text::count(old), 1, "{what}");
                 }
                 if let Value::Str(text) = v {
-                    assert_eq!(Rc::strong_count(text), 5, "{what}");
+                    assert_eq!(Text::count(text), 5, "{what}");
                 }
             }
         }
@@ -299,11 +299,7 @@ fn a_register_moved_to_itself_is_as_it_was_and_one_that_is_not_there_is_refused(
         (w[1].repr(), s[1].repr()),
         ("\"kept\"".to_string(), "\"kept\"".to_string())
     );
-    assert_eq!(
-        Rc::strong_count(held),
-        3,
-        "counted once a register, as before"
-    );
+    assert_eq!(Text::count(held), 3, "counted once a register, as before");
     // Checked registers that end before the move's: nothing is written,
     // and the general path refuses the instruction.
     let mut short = [Value::str("only")];

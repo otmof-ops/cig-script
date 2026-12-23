@@ -11,6 +11,7 @@ use crate::interp::env::Env;
 use crate::interp::Interp;
 use crate::syntax::ast::{Block, Expr};
 use crate::syntax::span::Span;
+pub use cig_native::text::Text;
 use indexmap::IndexMap;
 use std::cell::RefCell;
 use std::fmt::Write as _;
@@ -57,7 +58,54 @@ impl From<Vec<Value>> for Items {
     }
 }
 
-/// A runtime value.
+/// A float in a value: its bits.
+///
+/// A value is a kind and one word: a whole number or a pointer, whichever
+/// kind it is. The compiler passes such a value and gives one back in two
+/// machine registers, and moves it as those two. With an `f64` for one of
+/// its words, or a `bool` a byte long, the words were not of one sort any
+/// more: every value that a function took or gave back went through
+/// memory, written there as a byte and a word and read back as one,
+/// sixteen bytes at once. A processor cannot forward two narrow stores to
+/// one wide load. It waits for them to reach the cache, some twelve cycles,
+/// and it did so once for every value the interpreter handed on.
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+pub struct Real(u64);
+
+impl Real {
+    #[inline(always)]
+    pub fn new(x: f64) -> Real {
+        Real(x.to_bits())
+    }
+
+    #[inline(always)]
+    pub fn get(self) -> f64 {
+        f64::from_bits(self.0)
+    }
+}
+
+/// A bool in a value: a word ([`Real`] says why), of which the first byte
+/// is the bool. Machine code writes that byte alone.
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+pub struct Truth(u64);
+
+impl Truth {
+    #[inline(always)]
+    pub fn new(b: bool) -> Truth {
+        Truth(u64::from(b))
+    }
+
+    #[inline(always)]
+    pub fn get(self) -> bool {
+        self.0 as u8 != 0
+    }
+}
+
+/// A runtime value: a kind, and one word that is a whole number or a
+/// pointer. A kind that holds anything else, a second word or a word of
+/// another sort, undoes for all of them what [`Real`] is for.
 ///
 /// The representation is stated (`#[repr(C, u8)]`) and the tags are
 /// explicit: native code reads the tag byte and the payload by their
@@ -67,10 +115,10 @@ impl From<Vec<Value>> for Items {
 #[repr(C, u8)]
 pub enum Value {
     Null = cig_native::value::NULL,
-    Bool(bool) = cig_native::value::BOOL,
+    Bool(Truth) = cig_native::value::BOOL,
     Int(i64) = cig_native::value::INT,
-    Float(f64) = cig_native::value::FLOAT,
-    Str(Rc<str>) = cig_native::value::STR,
+    Float(Real) = cig_native::value::FLOAT,
+    Str(Text) = cig_native::value::STR,
     List(List) = cig_native::value::LIST,
     Map(Map) = cig_native::value::MAP,
     Func(Rc<Function>) = cig_native::value::FUNC,
@@ -80,20 +128,19 @@ pub enum Value {
 }
 
 // The layout native code is compiled against (cig-native's `value`
-// module): a 24-byte register, 8-byte aligned, tag at 0 and payload at 8.
+// module): a 16-byte register, 8-byte aligned, tag at 0 and payload at 8.
 const _: () = {
-    assert!(cig_native::value::SIZE == 24);
+    assert!(cig_native::value::SIZE == 16);
     assert!(cig_native::value::TAG == 0);
     assert!(cig_native::value::PAYLOAD == 8);
 };
-// `Value` has that size and alignment on every target with 64-bit
-// pointers: native code is made for no other. With narrower pointers
-// the payloads that hold pointers are narrower and `Value` has another
-// size; no native code is mapped there to read a frame by these numbers.
-#[cfg(target_pointer_width = "64")]
+// `Value` has that size and alignment on every target: a tag, and one
+// word that is an int, a float or a pointer. What may come back from a
+// call in its place has the same size: the tag says which it is.
 const _: () = {
     assert!(std::mem::size_of::<Value>() == cig_native::value::SIZE);
     assert!(std::mem::align_of::<Value>() == 8);
+    assert!(std::mem::size_of::<Option<Value>>() == 16);
 };
 
 #[cfg(test)]
@@ -173,7 +220,7 @@ pub struct ChainStep {
 
 /// A script-defined function (`pull` or `pack`).
 pub struct Function {
-    pub name: Option<Rc<str>>,
+    pub name: Option<Text>,
     /// The parameters' names. A compiled function has none: its arity is
     /// its own ([`Function::arity`]).
     pub params: Vec<String>,
@@ -274,12 +321,38 @@ pub struct Module {
 }
 
 impl Value {
+    #[inline(always)]
+    pub fn bool(b: bool) -> Value {
+        Value::Bool(Truth::new(b))
+    }
+
+    #[inline(always)]
+    pub fn float(x: f64) -> Value {
+        Value::Float(Real::new(x))
+    }
+
     pub fn str(s: impl AsRef<str>) -> Value {
-        Value::Str(Rc::from(s.as_ref()))
+        Value::Str(Text::new(s.as_ref()))
     }
 
     pub fn list(items: Vec<Value>) -> Value {
-        Value::List(Rc::new(RefCell::new(Items::from(items))))
+        Value::list_with(|to| *to = items)
+    }
+
+    /// A list made in its own block, and filled there.
+    ///
+    /// `Rc::new` takes what it is to hold as a value: that is put
+    /// together on the stack, eight bytes at a time, and then copied into
+    /// the block sixteen at a time, which a processor cannot forward from
+    /// the stores before it. It waited for them at every list and every
+    /// map a script made, some twelve cycles a copy.
+    #[inline(always)]
+    pub fn list_with(fill: impl FnOnce(&mut Vec<Value>)) -> Value {
+        let mut list = List::default();
+        if let Some(cell) = Rc::get_mut(&mut list) {
+            fill(&mut cell.get_mut().0);
+        }
+        Value::List(list)
     }
 
     /// A map of entries made elsewhere, each key copied into a string
@@ -293,6 +366,36 @@ impl Value {
     /// A map of entries that carry their shape.
     pub fn record(entries: crate::shape::Entries) -> Value {
         Value::Map(Rc::new(RefCell::new(entries)))
+    }
+
+    /// A map made in its own block and filled there, as
+    /// [`Value::list_with`] makes a list. `None` where `fill` gives up.
+    #[inline(always)]
+    pub fn record_with(
+        fill: impl FnOnce(&mut crate::shape::Entries) -> Option<()>,
+    ) -> Option<Value> {
+        let mut map = Map::default();
+        fill(Rc::get_mut(&mut map)?.get_mut())?;
+        Some(Value::Map(map))
+    }
+
+    /// [`Value::clone`] made part of the code that asks for it: for the
+    /// VM's loop, where a call is as long as the copy.
+    #[inline(always)]
+    pub(crate) fn copy(&self) -> Value {
+        match self {
+            Value::Null => Value::Null,
+            Value::Bool(b) => Value::Bool(*b),
+            Value::Int(n) => Value::Int(*n),
+            Value::Float(x) => Value::Float(*x),
+            Value::Str(s) => Value::Str(Text::clone(s)),
+            Value::List(l) => Value::List(Rc::clone(l)),
+            Value::Map(m) => Value::Map(Rc::clone(m)),
+            Value::Func(f) => Value::Func(Rc::clone(f)),
+            Value::Builtin(b) => Value::Builtin(Rc::clone(b)),
+            Value::Module(m) => Value::Module(Rc::clone(m)),
+            Value::Chain(c) => Value::Chain(Rc::clone(c)),
+        }
     }
 
     pub fn type_name(&self) -> &'static str {
@@ -333,9 +436,9 @@ impl Value {
     pub fn truthy(&self) -> bool {
         match self {
             Value::Null => false,
-            Value::Bool(b) => *b,
+            Value::Bool(b) => b.get(),
             Value::Int(i) => *i != 0,
-            Value::Float(f) => *f != 0.0,
+            Value::Float(f) => f.get() != 0.0,
             Value::Str(s) => !s.is_empty(),
             Value::List(l) => !l.borrow().is_empty(),
             Value::Map(m) => !m.borrow().is_empty(),
@@ -350,7 +453,7 @@ impl Value {
     pub fn as_f64(&self) -> Option<f64> {
         match self {
             Value::Int(i) => Some(*i as f64),
-            Value::Float(f) => Some(*f),
+            Value::Float(f) => Some(f.get()),
             _ => None,
         }
     }
@@ -366,11 +469,11 @@ impl Value {
     fn equals_in(&self, other: &Value, seen: &mut Vec<(usize, usize)>) -> bool {
         match (self, other) {
             (Value::Null, Value::Null) => true,
-            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Bool(a), Value::Bool(b)) => a.get() == b.get(),
             (Value::Int(a), Value::Int(b)) => a == b,
-            (Value::Float(a), Value::Float(b)) => a == b,
+            (Value::Float(a), Value::Float(b)) => a.get() == b.get(),
             (Value::Int(a), Value::Float(b)) | (Value::Float(b), Value::Int(a)) => {
-                (*a as f64) == *b
+                (*a as f64) == b.get()
             }
             (Value::Str(a), Value::Str(b)) => a == b,
             (Value::List(a), Value::List(b)) => {
@@ -480,9 +583,9 @@ impl Value {
         }
         match self {
             Value::Null => out.push_str("null"),
-            Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Value::Bool(b) => out.push_str(if b.get() { "true" } else { "false" }),
             Value::Int(i) => push_int(out, *i),
-            Value::Float(f) => out.push_str(&format_float(*f)),
+            Value::Float(f) => out.push_str(&format_float(f.get())),
             Value::Str(s) => write_quoted(out, s),
             Value::List(l) => {
                 out.push('[');
@@ -629,15 +732,15 @@ thread_local! {
     /// character's own number: what [`char_str`] hands out. Made whole
     /// the first time the thread asks for one, and not before: a run
     /// that never takes a string apart has none of it.
-    static ONE_BYTE: std::cell::OnceCell<Box<[Rc<str>]>> = const { std::cell::OnceCell::new() };
+    static ONE_BYTE: std::cell::OnceCell<Box<[Text]>> = const { std::cell::OnceCell::new() };
 }
 
 /// The strings of [`ONE_BYTE`].
 #[cold]
 #[inline(never)]
-fn one_byte_strs() -> Box<[Rc<str>]> {
+fn one_byte_strs() -> Box<[Text]> {
     (0u8..128)
-        .map(|byte| Rc::from(&*char::from(byte).encode_utf8(&mut [0; 4])))
+        .map(|byte| Text::new(char::from(byte).encode_utf8(&mut [0; 4])))
         .collect()
 }
 
@@ -650,9 +753,9 @@ fn fresh_char(c: char) -> Value {
 /// The one character of `table`'s at `c`, shared, or a string of its
 /// own for a character of more than one byte.
 #[inline(always)]
-fn char_from(table: &[Rc<str>], c: char) -> Value {
+fn char_from(table: &[Text], c: char) -> Value {
     match table.get(c as usize) {
-        Some(shared) => Value::Str(Rc::clone(shared)),
+        Some(shared) => Value::Str(Text::clone(shared)),
         None => fresh_char(c),
     }
 }
@@ -784,6 +887,23 @@ pub fn check_alloc(bytes: u128, what: &str, span: Span) -> Result<(), Diagnostic
     Ok(())
 }
 
+/// What [`check_values`] counts a value at, in bytes: the language's unit,
+/// and not what a value takes on this machine now. A value took 24 bytes
+/// when the ceiling was set (16 where pointers are 32 bits) and takes 16
+/// since a string is one word. A script is refused at the length it always
+/// was, with the number it always was: no release lowers a limit
+/// (`docs/COMPATIBILITY.md`), and none has to move this one.
+pub const COUNTED: u128 = if cfg!(target_pointer_width = "64") {
+    24
+} else {
+    16
+};
+
+/// [`check_alloc`] for `values` values.
+pub fn check_values(values: u128, what: &str, span: Span) -> Result<(), Diagnostic> {
+    check_alloc(values.saturating_mul(COUNTED), what, span)
+}
+
 // ----- argument helpers for builtins ------------------------------------------
 
 pub fn expect_str<'a>(
@@ -821,7 +941,7 @@ pub fn expect_key<'a>(
 pub fn expect_int(args: &[Value], i: usize, fname: &str, span: Span) -> Result<i64, Diagnostic> {
     match args.get(i) {
         Some(Value::Int(v)) => Ok(*v),
-        Some(Value::Float(f)) if f.fract() == 0.0 => Ok(*f as i64),
+        Some(Value::Float(f)) if f.get().fract() == 0.0 => Ok(f.get() as i64),
         Some(other) => Err(arg_type(fname, i, "an int", other, span)),
         None => Err(type_error(format!("{fname}: missing argument {}", i + 1))
             .code("E401")
@@ -924,17 +1044,45 @@ mod tests {
         m.insert("a".to_string(), Value::Int(1));
         m.insert(
             "b c".to_string(),
-            Value::list(vec![Value::Float(2.0), Value::str("x\"y")]),
+            Value::list(vec![Value::float(2.0), Value::str("x\"y")]),
         );
         let v = Value::map(m);
         assert_eq!(v.repr(), r#"{a: 1, "b c": [2.0, "x\"y"]}"#);
-        assert_eq!(Value::Float(2.5).repr(), "2.5");
+        assert_eq!(Value::float(2.5).repr(), "2.5");
         assert_eq!(Value::str("plain").display(), "plain");
+    }
+
+    /// Every float is the bits it was, and a bool is its first byte
+    /// whatever lies behind it: machine code writes that byte alone.
+    #[test]
+    fn a_float_and_a_bool_are_words_that_read_back_as_they_were() {
+        for x in [
+            0.0,
+            -0.0,
+            1.5,
+            -1e300,
+            f64::MIN_POSITIVE / 2.0,
+            f64::INFINITY,
+            f64::NAN,
+            f64::from_bits(0x7ff0_0000_dead_beef),
+        ] {
+            assert_eq!(Real::new(x).get().to_bits(), x.to_bits());
+            assert_eq!(
+                Value::float(x).as_f64().map(f64::to_bits),
+                Some(x.to_bits())
+            );
+        }
+        for b in [false, true] {
+            assert_eq!(Truth::new(b).get(), b);
+            assert_eq!(Value::bool(b).truthy(), b);
+        }
+        assert!(!Truth(0xdead_beef_dead_be00).get());
+        assert!(Truth(0xdead_beef_dead_be01).get());
     }
 
     #[test]
     fn equality_and_truthiness() {
-        assert!(Value::Int(1).equals(&Value::Float(1.0)));
+        assert!(Value::Int(1).equals(&Value::float(1.0)));
         assert!(!Value::Int(1).equals(&Value::str("1")));
         assert!(Value::list(vec![Value::Int(1)]).equals(&Value::list(vec![Value::Int(1)])));
         assert!(!Value::list(vec![]).truthy());
@@ -970,7 +1118,7 @@ mod tests {
         assert!(!a.equals(&record(&[("y", 1), ("x", 2)])));
         // A map with no shape, and maps of other keys and other sizes.
         let mut plain = IndexMap::new();
-        plain.insert("y".to_string(), Value::Float(2.0));
+        plain.insert("y".to_string(), Value::float(2.0));
         plain.insert("x".to_string(), Value::Int(1));
         let plain = Value::map(plain);
         assert_eq!(shape_of(&plain), NONE);
@@ -1031,9 +1179,9 @@ mod tests {
         });
         vec![
             Value::Null,
-            Value::Bool(true),
+            Value::bool(true),
             Value::Int(0),
-            Value::Float(0.0),
+            Value::float(0.0),
             Value::str("x"),
             Value::list(Vec::new()),
             Value::map(IndexMap::new()),
@@ -1139,9 +1287,9 @@ mod writer_tests {
 mod char_tests {
     use super::*;
 
-    fn text_of(v: &Value) -> Rc<str> {
+    fn text_of(v: &Value) -> Text {
         match v {
-            Value::Str(s) => Rc::clone(s),
+            Value::Str(s) => Text::clone(s),
             other => panic!("not a string: {}", other.repr()),
         }
     }
@@ -1152,10 +1300,10 @@ mod char_tests {
             let c = char::from(byte);
             let (a, b) = (text_of(&char_str(c)), text_of(&char_str(c)));
             assert_eq!(&*a, c.to_string().as_str(), "{byte}");
-            assert!(Rc::ptr_eq(&a, &b), "{byte}: one string for both");
+            assert!(Text::ptr_eq(&a, &b), "{byte}: one string for both");
         }
         // Two different characters are two strings.
-        assert!(!Rc::ptr_eq(
+        assert!(!Text::ptr_eq(
             &text_of(&char_str('a')),
             &text_of(&char_str('b'))
         ));
@@ -1173,8 +1321,8 @@ mod char_tests {
         ] {
             let (a, b) = (text_of(&char_str(c)), text_of(&char_str(c)));
             assert_eq!(&*a, c.to_string().as_str());
-            assert!(!Rc::ptr_eq(&a, &b), "{c:?}: each its own");
-            assert_eq!(Rc::strong_count(&a), 1, "{c:?}: held by nothing else");
+            assert!(!Text::ptr_eq(&a, &b), "{c:?}: each its own");
+            assert_eq!(Text::count(&a), 1, "{c:?}: held by nothing else");
         }
     }
 
@@ -1200,7 +1348,7 @@ mod char_tests {
                 );
             }
             for (v, c) in got.iter().zip(text.chars()) {
-                let shared = Rc::ptr_eq(&text_of(v), &text_of(&char_str(c)));
+                let shared = Text::ptr_eq(&text_of(v), &text_of(&char_str(c)));
                 assert_eq!(shared, c.is_ascii(), "{text:?} {c:?}");
             }
         }
@@ -1220,16 +1368,44 @@ mod char_tests {
             let a = text_of(&char_str('a'));
             assert!(one_byte_strs_made());
             // The thread's table and this handle.
-            assert_eq!(Rc::strong_count(&a), 2);
+            assert_eq!(Text::count(&a), 2);
             drop(char_strs("aaa"));
-            assert_eq!(
-                Rc::strong_count(&a),
-                2,
-                "a dropped copy gives its count back"
-            );
+            assert_eq!(Text::count(&a), 2, "a dropped copy gives its count back");
         })
         .join()
         .expect("the thread ran");
+    }
+}
+
+#[cfg(test)]
+mod ceiling_tests {
+    use super::*;
+
+    /// The length a list is refused at, and what the refusal says, are the
+    /// language's: they were set when a value took 24 bytes and do not
+    /// follow what it takes now.
+    #[test]
+    fn a_list_is_refused_at_the_length_and_with_the_number_it_always_was() {
+        assert_eq!(std::mem::size_of::<Value>(), 16);
+        // The default ceiling, 256 MiB, holds 11,184,810 values.
+        let most = 256 * 1024 * 1024 / COUNTED;
+        if cfg!(target_pointer_width = "64") {
+            assert_eq!(most, 11_184_810);
+        }
+        assert!(check_values(most, "repeat", Span::default()).is_ok());
+        let refused = check_values(most + 1, "repeat", Span::default());
+        let refused = refused.expect_err("one more is over it");
+        assert_eq!(refused.code, "E514");
+        let needs = (most + 1) * COUNTED;
+        assert_eq!(
+            refused.message,
+            format!("repeat would need {needs} bytes, over the ceiling of 268435456")
+        );
+        if cfg!(target_pointer_width = "64") {
+            assert_eq!(needs, 268_435_464);
+        }
+        // A count past what a number holds is refused, not wrapped.
+        assert!(check_values(u128::MAX, "repeat", Span::default()).is_err());
     }
 }
 
@@ -1279,11 +1455,11 @@ mod equality_tests {
                 eq
             }
             (Value::Null, Value::Null) => true,
-            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Bool(a), Value::Bool(b)) => a.get() == b.get(),
             (Value::Int(a), Value::Int(b)) => a == b,
-            (Value::Float(a), Value::Float(b)) => a == b,
+            (Value::Float(a), Value::Float(b)) => a.get() == b.get(),
             (Value::Int(a), Value::Float(b)) | (Value::Float(b), Value::Int(a)) => {
-                (*a as f64) == *b
+                (*a as f64) == b.get()
             }
             (Value::Str(a), Value::Str(b)) => a == b,
             _ => false,
@@ -1320,26 +1496,26 @@ mod equality_tests {
         // A map that holds itself under `me`.
         let own = map_of(&[("a", int(1))]);
         if let Value::Map(m) = &own {
-            m.borrow_mut().set(&Rc::from("me"), own.clone());
+            m.borrow_mut().set(&Text::from("me"), own.clone());
         }
         let own2 = map_of(&[("a", int(1))]);
         if let Value::Map(m) = &own2 {
-            m.borrow_mut().set(&Rc::from("me"), own2.clone());
+            m.borrow_mut().set(&Text::from("me"), own2.clone());
         }
         vec![
             Value::Null,
-            Value::Bool(true),
+            Value::bool(true),
             int(1),
             int(2),
-            Value::Float(1.0),
-            Value::Float(f64::NAN),
+            Value::float(1.0),
+            Value::float(f64::NAN),
             text("a"),
             text("b"),
             list(&[]),
             list(&[int(1)]),
             list(&[int(1), int(2)]),
             list(&[int(1), int(3)]),
-            list(&[Value::Float(1.0), int(2)]),
+            list(&[Value::float(1.0), int(2)]),
             list(&[text("a"), text("b")]),
             list(&[text("a"), text("c")]),
             list(&[int(1), list(&[int(2), list(&[int(3)])])]),

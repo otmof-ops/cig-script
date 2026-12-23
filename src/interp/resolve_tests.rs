@@ -557,7 +557,10 @@ fn rows_read_from_data_share_their_keys() {
     );
     for row in list.iter() {
         for (a, b) in keys_of(row).iter().zip(&first) {
-            assert!(Rc::ptr_eq(a, b), "a key of a later object is a copy");
+            assert!(
+                crate::value::Text::ptr_eq(a, b),
+                "a key of a later object is a copy"
+            );
         }
     }
     // Rows of a table: the map, its row and one string a field.

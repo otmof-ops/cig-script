@@ -277,7 +277,7 @@ pub(super) fn not_owners_alone(meta: &fs::Metadata) -> Option<&'static str> {
 /// The key in `path`, when it is a plain file of exactly 32 bytes that is
 /// this user's alone.
 fn read_key(path: &Path) -> Option<[u8; 32]> {
-    fs::symlink_metadata(path).ok()?;
+    // No file there is no refusal, and then there is none to open.
     if key_refusal(path).is_some() {
         return None;
     }

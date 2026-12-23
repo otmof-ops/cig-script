@@ -1435,16 +1435,16 @@ pub fn read<F: Read + Seek>(f: &mut F) -> Result<Option<Loaded>, String> {
 /// table rules wait for [`Loaded::check`].
 fn open<F: Read + Seek>(f: &mut F) -> Result<Option<Loaded>, String> {
     let end = f.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
-    if end >= TRAILER2_LEN {
-        let t = read_at(f, end - TRAILER2_LEN, TRAILER2_LEN)?;
-        if t[..8] == MAGIC2 {
-            return at_trailer2(f, end - TRAILER2_LEN, &t).map(Some);
-        }
-    }
-    if end >= TRAILER_LEN {
-        let t = read_at(f, end - TRAILER_LEN, TRAILER_LEN)?;
-        if t[..8] == MAGIC {
-            return at_trailer(f, end - TRAILER_LEN, &t).map(Some);
+    // The newer trailer is the longer one, so one read of the file's end
+    // finds either.
+    let last = read_at(f, end.saturating_sub(TRAILER2_LEN), end.min(TRAILER2_LEN))?;
+    for (magic, len) in [(MAGIC2, TRAILER2_LEN), (MAGIC, TRAILER_LEN)] {
+        let from = (last.len() as u64).checked_sub(len);
+        let Some(t) = from.and_then(|from| last.get(from as usize..)) else {
+            continue;
+        };
+        if t[..8] == magic {
+            return at_either(f, end - len, t).map(Some);
         }
     }
     let Some(image) = image_of(f, end) else {
@@ -1580,6 +1580,51 @@ pub(crate) fn read_at<F: Read + Seek>(f: &mut F, at: u64, len: u64) -> Result<Ve
         return Err(ENDS_EARLY.to_string());
     }
     Ok(b)
+}
+
+/// A file read at the places [`read_at`] names. A seek of the system's is
+/// a call of its own, and the look every start takes at its own file goes
+/// from place to place: here the place is kept, and given with each read
+/// where the system has such a call.
+struct AtPlaces<'f> {
+    file: &'f std::fs::File,
+    at: u64,
+}
+
+impl AtPlaces<'_> {
+    fn of(file: &std::fs::File) -> AtPlaces<'_> {
+        AtPlaces { file, at: 0 }
+    }
+}
+
+impl Read for AtPlaces<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        #[cfg(unix)]
+        let n = std::os::unix::fs::FileExt::read_at(self.file, buf, self.at)?;
+        #[cfg(not(unix))]
+        let n = {
+            let mut file = self.file;
+            file.seek(SeekFrom::Start(self.at))?;
+            file.read(buf)?
+        };
+        self.at += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for AtPlaces<'_> {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let from = |base: u64, by: i64| {
+            base.checked_add_signed(by)
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))
+        };
+        self.at = match to {
+            SeekFrom::Start(at) => at,
+            SeekFrom::End(by) => from(self.file.metadata()?.len(), by)?,
+            SeekFrom::Current(by) => from(self.at, by)?,
+        };
+        Ok(self.at)
+    }
 }
 
 /// Where an executable's own image ends in its file, and where a PE's
@@ -1878,11 +1923,11 @@ pub fn own() -> Option<Result<Opened, Unrunnable>> {
         // Before any thread starts: nothing else reads the environment yet.
         std::env::remove_var(SELF_ENV);
     }
-    let Some(mut f) = open_self() else {
+    let Some(f) = open_self() else {
         let name = self_name();
         return (!named_as_cig(&name)).then_some(Err(Unrunnable::Unreadable { name }));
     };
-    let mut p = match open(&mut f) {
+    let mut p = match open(&mut AtPlaces::of(&f)) {
         Ok(None) => return None,
         Ok(Some(p)) => p,
         Err(e) => return Some(Err(Unrunnable::Damaged(e))),
@@ -1907,11 +1952,11 @@ pub fn own() -> Option<Result<Opened, Unrunnable>> {
             cig: p.cig().to_string(),
         }));
     }
-    if let Err(e) = p.check(&mut f) {
+    if let Err(e) = p.check(&mut AtPlaces::of(&f)) {
         return Some(Err(Unrunnable::Damaged(e)));
     }
     if validate_by_env() {
-        if let Err(e) = p.validate(&mut f) {
+        if let Err(e) = p.validate(&mut AtPlaces::of(&f)) {
             return Some(Err(Unrunnable::Damaged(e)));
         }
     }
@@ -2009,6 +2054,59 @@ mod tests {
 
     fn sample() -> Program {
         Program::new("hello", "examples/hello.cig", "exhale \"hi\"\n", "test 0")
+    }
+
+    /// The reader a start looks at its own file with gives what the file
+    /// itself gives, at every place and from every kind of seek.
+    #[test]
+    fn a_file_read_at_places_is_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("f");
+        let bytes: Vec<u8> = (0..5_000_u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        let mut plain = std::fs::File::open(&path).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let mut placed = AtPlaces::of(&file);
+        for (to, len) in [
+            (SeekFrom::Start(0), 64),
+            (SeekFrom::Start(4_990), 64),
+            (SeekFrom::End(-56), 56),
+            (SeekFrom::End(0), 8),
+            (SeekFrom::Current(-100), 40),
+            (SeekFrom::Current(10), 40),
+            (SeekFrom::Start(9_000), 8),
+        ] {
+            assert_eq!(placed.seek(to).unwrap(), plain.seek(to).unwrap(), "{to:?}");
+            let mut a = Vec::new();
+            let mut b = Vec::new();
+            placed.by_ref().take(len).read_to_end(&mut a).unwrap();
+            plain.by_ref().take(len).read_to_end(&mut b).unwrap();
+            assert_eq!(a, b, "{len} bytes at {to:?}");
+        }
+        assert!(placed.seek(SeekFrom::End(-5_001)).is_err());
+        assert_eq!(read_at(&mut placed, 100, 50).unwrap(), bytes[100..150]);
+        assert_eq!(read_at(&mut placed, 4_990, 50).unwrap_err(), ENDS_EARLY);
+    }
+
+    /// Either trailer is found at the end of a file no longer than itself,
+    /// and a file shorter than both holds none.
+    #[test]
+    fn a_file_as_short_as_a_trailer_is_looked_at_and_not_past() {
+        for len in 0..=TRAILER2_LEN + 1 {
+            let bytes = vec![b'x'; len as usize];
+            assert!(read(&mut Cursor::new(&bytes)).unwrap().is_none(), "{len}");
+        }
+        // A trailer that says a program lies before it, and nothing does.
+        for (magic, len) in [(MAGIC, TRAILER_LEN), (MAGIC2, TRAILER2_LEN)] {
+            let mut t = vec![0_u8; len as usize];
+            t[..8].copy_from_slice(&magic);
+            t[8] = 9;
+            let why = match read(&mut Cursor::new(&t)) {
+                Err(why) => why,
+                Ok(_) => panic!("a program of 9 bytes before a file of {len}"),
+            };
+            assert!(why.contains("cannot hold"), "{why}");
+        }
     }
 
     #[test]
@@ -3546,16 +3644,13 @@ mod tests {
         assert_eq!(got.len(), 6, "{got:?}");
         assert!(got[3..].iter().all(|(_, r)| *r == early()), "{got:?}");
 
-        // Format 1: the last 56 bytes (no `CIGPROG2`), the trailer, the
-        // payload.
+        // Format 1: the last 56 bytes, which hold its trailer as they
+        // would the other, and the payload.
         let one = append(&tiny_elf(), &sample());
         let payload = one.len() as u64 - 64 - t1;
-        assert_eq!(
-            start(&one),
-            [(t2, early()), (t1, early()), (payload, early())]
-        );
+        assert_eq!(start(&one), [(t2, early()), (payload, early())]);
 
-        // Zeros after the trailer. Both trailers are looked for at the
+        // Zeros after the trailer. Either trailer is looked for at the
         // end; then the image's head and the payload's first bytes,
         // and a file that ends in either is not seen to be a program;
         // then the tail, and the program at the trailer found in it.
@@ -3565,7 +3660,6 @@ mod tests {
             start(&padded),
             [
                 (t2, early()),
-                (t1, early()),
                 (64, cig()),
                 (prefix, cig()),
                 (padded.len() as u64 - 64, early()),
@@ -3575,10 +3669,9 @@ mod tests {
         let padded = [&two[..], &zeros].concat();
         let got = start(&padded);
         assert_eq!(
-            got[..7],
+            got[..6],
             [
                 (t2, early()),
-                (t1, early()),
                 (64, cig()),
                 (prefix, cig()),
                 (padded.len() as u64 - 64, early()),
@@ -3586,8 +3679,8 @@ mod tests {
                 (table, early()),
             ]
         );
-        assert_eq!(got.len(), 10, "{got:?}");
-        assert!(got[7..].iter().all(|(_, r)| *r == early()), "{got:?}");
+        assert_eq!(got.len(), 9, "{got:?}");
+        assert!(got[6..].iter().all(|(_, r)| *r == early()), "{got:?}");
 
         // Signed after it was built: the PE's head, its COFF header,
         // its optional header and its section table (none of them a
@@ -3599,7 +3692,7 @@ mod tests {
         assert_eq!(
             start(&signed),
             [
-                &[(t2, early()), (t1, early())][..],
+                &[(t2, early())][..],
                 &headers,
                 &[
                     (prefix, cig()),
@@ -3616,9 +3709,9 @@ mod tests {
         let (record, table) = (x.record_len as u64, (x.t - x.table) as u64);
         let got = start(&signed);
         assert_eq!(
-            got[..10],
+            got[..9],
             [
-                &[(t2, early()), (t1, early())][..],
+                &[(t2, early())][..],
                 &headers,
                 &[
                     (prefix, cig()),
@@ -3629,8 +3722,8 @@ mod tests {
             ]
             .concat()
         );
-        assert_eq!(got.len(), 12, "{got:?}");
-        assert!(got[10..].iter().all(|(_, r)| *r == early()), "{got:?}");
+        assert_eq!(got.len(), 11, "{got:?}");
+        assert!(got[9..].iter().all(|(_, r)| *r == early()), "{got:?}");
     }
 
     #[test]

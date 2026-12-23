@@ -675,6 +675,37 @@ fn the_steps_of_an_entry_are_counted_at_the_point_entered_not_the_one_the_body_s
 }
 
 #[test]
+fn a_bodys_run_ends_where_it_was_told_to_right_behind_a_two_word_instruction() {
+    // R(256) = 40; R(257) = 2; R(300) = their sum; return it: every one of
+    // them two words long, so the fast loop runs them beside its window. The
+    // body is entered at pc 2 and has the interpreter run up to pc 4, where
+    // it leaves on a guess. Run on from there, the sum would be made under
+    // the body, and it would leave nowhere.
+    let m = module(main_fn(
+        301,
+        vec![
+            wide_prefix(1, 0),
+            Instr::asbx(Op::LOADINT, 0, 40),
+            wide_prefix(1, 0),
+            Instr::asbx(Op::LOADINT, 1, 2),
+            wide_prefix(1, (1 << 8) | 1),
+            abc(Op::ADD, 44, 0, 1),
+            wide_prefix(1, 0),
+            ret(44),
+        ],
+    ));
+    let p = program_resuming_at(&m, 0, &[2]);
+    super::native::RUN_AND_LEAVE.with(|c| c.set(Some((2, 4, 16))));
+    let before = super::BESIDE_THE_WINDOW.with(std::cell::Cell::get);
+    let (_, r) = leaving(None, None, true, || vm_run_bare(&p, vec![]));
+    super::native::RUN_AND_LEAVE.with(|c| c.set(None));
+    assert_eq!(r.expect("ran").repr(), "42");
+    assert_eq!(marks(&p), vec![(0, vec![], vec![(4, 1)])]);
+    let ran = super::BESIDE_THE_WINDOW.with(std::cell::Cell::get) - before;
+    assert_eq!(ran, 3, "each of the three once");
+}
+
+#[test]
 fn a_stop_without_the_mark_is_no_miss_and_a_build_for_tests_is_entered_whatever_its_leaves_do() {
     // The loop of 500 turns again, its first pc the one resume point,
     // the body leaving there at every entry with nothing run.
@@ -767,7 +798,7 @@ fn the_miss_that_gives_a_resume_point_up_is_reported_as_any_other() {
     // The 64th meets a float. Its count closes the point, and the
     // site's set has the float all the same: the driver that runs the
     // instruction in `again`'s place observes nothing.
-    assert_eq!(add(Value::Float(0.5)), ("2.5".to_string(), 1));
+    assert_eq!(add(Value::float(0.5)), ("2.5".to_string(), 1));
     let widened = Seen::Operands {
         left: TagSet::INT.join(TagSet::FLOAT),
         right: TagSet::INT,
@@ -821,7 +852,7 @@ fn again_reports_its_miss_to_the_observer_where_a_recording_is_open() {
         right: TagSet::INT,
     };
     assert_eq!(seen(&p), Some(ints));
-    assert_eq!(add(&mut i, &p, Value::Float(0.5), Value::Int(2)), "2.5");
+    assert_eq!(add(&mut i, &p, Value::float(0.5), Value::Int(2)), "2.5");
     let widened = Seen::Operands {
         left: TagSet::INT.join(TagSet::FLOAT),
         right: TagSet::INT,
@@ -1316,10 +1347,13 @@ fn the_hosts_fields_gives_a_view_of_a_map_that_has_a_shape() {
     assert_eq!(main.sites[7].get(), second_field(right as u32));
 }
 
+/// How far apart two fields of a record lie: an entry, a key and a value.
+const ENTRY: u16 = crate::shape::STEP as u16;
+
 /// What a site holds that found its field second in a map of `shape`: an
 /// entry, a key and a value, from the first.
 fn second_field(shape: u32) -> u64 {
-    cig_native::layout::field_cell(shape, 40, 1)
+    cig_native::layout::field_cell(shape, ENTRY, 1)
 }
 
 /// cig-script#243: what `fields` hands native code and what a site knows
@@ -1616,7 +1650,7 @@ fn a_record_past_a_row_keeps_its_shape_and_its_sites_learn() {
                 .collect();
             let want = match shape {
                 NONE => 0,
-                shape => cig_native::layout::field_cell(shape, 40 * last as u16, last as u16),
+                shape => cig_native::layout::field_cell(shape, ENTRY * last as u16, last as u16),
             };
             assert_eq!(learned, vec![want], "{n} fields");
         }
@@ -1917,10 +1951,10 @@ fn a_word_gives_the_fast_loop_the_operands_the_decoded_instruction_has() {
             };
             assert_eq!(lines.stop(0), switches, "{op:?}");
             if switches {
-                assert_eq!(w.op, Word::LEFT.op, "{op:?}");
+                assert_eq!(w, Word::LEFT, "{op:?}");
                 continue;
             }
-            assert_eq!(w.op, op);
+            assert_eq!(w.opcode(), op);
             if op == Op::NOP {
                 // A `nop` reads nothing and its word holds nothing: a
                 // count in a `nop` is the fast loop's own pair of
@@ -1951,10 +1985,7 @@ fn a_word_gives_the_fast_loop_the_operands_the_decoded_instruction_has() {
     let pair = [wide_prefix(1, 0), abc(Op::MOV, 0, 1, 0), ret(0)];
     let (_, code) = cig_bytecode::decode_table(&pair).expect("decodes");
     let words = Word::table(&code, &[], &[]);
-    assert_eq!(
-        words.iter().map(|w| w.op).collect::<Vec<_>>(),
-        vec![Op::WIDE, Op::WIDE, Word::LEFT.op]
-    );
+    assert_eq!(words, vec![Word::NONE, Word::NONE, Word::LEFT]);
 }
 
 #[test]
@@ -1964,7 +1995,7 @@ fn two_steps_in_a_row_are_counted_in_one_in_the_fast_loops_own_words() {
     fn read(words: &[Word]) -> Vec<Option<(u64, usize)>> {
         words
             .iter()
-            .map(|w| match w.op {
+            .map(|w| match w.opcode() {
                 Op::STEPS => Some((u64::from(Operands::bx(*w)), 1)),
                 Op::NOP if Operands::pair(*w) != 0 => Some((Operands::pair(*w), 2)),
                 _ => None,
@@ -2037,7 +2068,7 @@ fn two_steps_in_a_row_are_counted_in_one_in_the_fast_loops_own_words() {
         "the nesting of a pair"
     );
     for words in [&paired, &Word::table(&code, &[], &[])] {
-        assert_eq!(words[10].op, Op::NOP);
+        assert_eq!(words[10].opcode(), Op::NOP);
         assert_eq!((Operands::a(words[10]), Operands::pair(words[10])), (0, 0));
     }
     // The decoded instruction is the function's own: a `nop` of it is
@@ -2085,7 +2116,7 @@ fn a_pair_of_steps_ends_a_budget_where_two_steps_end_it() {
             proto
                 .paired
                 .iter()
-                .filter(|w| w.op == Op::NOP && Operands::pair(**w) != 0)
+                .filter(|w| w.opcode() == Op::NOP && Operands::pair(**w) != 0)
                 .count()
         })
         .sum();
@@ -2547,7 +2578,7 @@ fn fresh(v: &Value) -> Value {
                 }
                 let out = Value::map(Default::default());
                 made.push((at, out.clone()));
-                let parts: Vec<(Rc<str>, Value)> = m
+                let parts: Vec<(Text, Value)> = m
                     .borrow()
                     .iter()
                     .map(|(k, x)| (k.clone(), copy(x, made)))
@@ -2608,7 +2639,7 @@ fn same(x: &Value, y: &Value, seen: &mut Vec<(usize, usize)>) -> bool {
         hit
     };
     match (x, y) {
-        (Value::Float(p), Value::Float(q)) => p.to_bits() == q.to_bits(),
+        (Value::Float(p), Value::Float(q)) => p.get().to_bits() == q.get().to_bits(),
         (Value::List(p), Value::List(q)) => {
             if again(Rc::as_ptr(p) as usize, Rc::as_ptr(q) as usize) {
                 return true;
@@ -2773,7 +2804,7 @@ fn arithmetic_gives_the_interpreters_values_and_errors() {
         "5"
     );
     assert_eq!(
-        run2(Op::SUB, Value::Float(2.5), Value::Int(3))
+        run2(Op::SUB, Value::float(2.5), Value::Int(3))
             .unwrap()
             .repr(),
         "-0.5"
@@ -2805,7 +2836,7 @@ fn arithmetic_gives_the_interpreters_values_and_errors() {
         .err()
         .expect("an error");
     assert_eq!((e.code, e.message.as_str()), ("E502", "division by zero"));
-    let e = run2(Op::MOD, Value::Float(1.0), Value::Float(0.0))
+    let e = run2(Op::MOD, Value::float(1.0), Value::float(0.0))
         .err()
         .expect("an error");
     assert_eq!((e.code, e.message.as_str()), ("E502", "modulo by zero"));
@@ -2868,7 +2899,7 @@ fn negation_and_not() {
     let m = module(f);
     assert_eq!(exec_with(&m, vec![Value::Int(4)]).unwrap().repr(), "-4");
     assert_eq!(
-        exec_with(&m, vec![Value::Float(0.0)]).unwrap().repr(),
+        exec_with(&m, vec![Value::float(0.0)]).unwrap().repr(),
         "-0.0"
     );
     let e = exec_with(&m, vec![Value::Int(i64::MIN)])
@@ -2905,7 +2936,7 @@ fn negation_and_not() {
 fn comparisons_and_their_errors() {
     let run2 = |op, a, b| exec_with(&binop_module(op), vec![a, b]);
     assert_eq!(
-        run2(Op::EQ, Value::Int(1), Value::Float(1.0))
+        run2(Op::EQ, Value::Int(1), Value::float(1.0))
             .unwrap()
             .repr(),
         "true"
@@ -2920,7 +2951,7 @@ fn comparisons_and_their_errors() {
         run2(Op::LE, Value::Int(2), Value::Int(1)).unwrap().repr(),
         "false"
     );
-    let e = run2(Op::LT, Value::Float(f64::NAN), Value::Int(1))
+    let e = run2(Op::LT, Value::float(f64::NAN), Value::Int(1))
         .err()
         .expect("an error");
     assert_eq!((e.code, e.message.as_str()), ("E500", "cannot order a NaN"));
@@ -2950,7 +2981,14 @@ fn wide_arithmetic_names_registers_past_255() {
             ret(44),
         ],
     );
-    assert_eq!(ok(&module(f)), "42");
+    let m = module(f);
+    assert_eq!(ok(&m), "42");
+    // The fast loop ran all but the return, and not the general path.
+    let before = super::BESIDE_THE_WINDOW.with(std::cell::Cell::get);
+    let (_, r) = vm_run_bare(&program(&m), vec![]);
+    assert_eq!(r.expect("ran").repr(), "42");
+    let ran = super::BESIDE_THE_WINDOW.with(std::cell::Cell::get) - before;
+    assert_eq!(ran, 3);
 }
 
 // ----- control flow ----------------------------------------------------------------
@@ -2976,14 +3014,14 @@ fn jump_module(first: Instr) -> Module {
 fn fused_compare_and_jump() {
     // offset 2: target = 0 + 1 + 2 = 3.
     for (op, a, b, taken) in [
-        (Op::EQJ, Value::Int(1), Value::Float(1.0), true),
+        (Op::EQJ, Value::Int(1), Value::float(1.0), true),
         (Op::EQJ, Value::Int(1), Value::Int(2), false),
         (Op::NEJ, Value::Int(1), Value::Int(2), true),
         (Op::NEJ, Value::str("a"), Value::str("a"), false),
         (Op::LTJ, Value::Int(1), Value::Int(2), true),
         (Op::LTJ, Value::Int(2), Value::Int(2), false),
         (Op::LEJ, Value::Int(2), Value::Int(2), true),
-        (Op::LEJ, Value::Float(3.0), Value::Int(2), false),
+        (Op::LEJ, Value::float(3.0), Value::Int(2), false),
     ] {
         let m = jump_module(abc(op, 0, 1, 2));
         let got = exec_with(&m, vec![a, b]).unwrap().repr();
@@ -3555,7 +3593,7 @@ fn a_compiled_closure_carries_its_arity_and_label_without_parameter_names() {
     let (Some(gn), Some(hn)) = (&g.name, &h.name) else {
         panic!("no names")
     };
-    assert!(Rc::ptr_eq(gn, hn));
+    assert!(Text::ptr_eq(gn, hn));
     // Called from outside the VM with the wrong count: the interpreter's
     // E401, worded from the arity.
     let mut i = interp();
@@ -3729,20 +3767,20 @@ fn operand_table() -> Vec<Value> {
     m.insert("a".to_string(), Value::Int(1));
     vec![
         Value::Null,
-        Value::Bool(true),
-        Value::Bool(false),
+        Value::bool(true),
+        Value::bool(false),
         Value::Int(0),
         Value::Int(1),
         Value::Int(-1),
         Value::Int(7),
         Value::Int(i64::MAX),
         Value::Int(i64::MIN),
-        Value::Float(0.0),
-        Value::Float(-0.0),
-        Value::Float(2.5),
-        Value::Float(f64::NAN),
-        Value::Float(f64::INFINITY),
-        Value::Float(f64::NEG_INFINITY),
+        Value::float(0.0),
+        Value::float(-0.0),
+        Value::float(2.5),
+        Value::float(f64::NAN),
+        Value::float(f64::INFINITY),
+        Value::float(f64::NEG_INFINITY),
         Value::str(""),
         Value::str("abc"),
         Value::str("é漢🚬"),
@@ -3819,7 +3857,7 @@ fn the_vm_and_the_interpreter_agree_on_every_operator() {
         let vm = outcome(exec_with(&not, vec![v.clone()]));
         assert_eq!(
             vm,
-            outcome(Ok(Value::Bool(!v.truthy()))),
+            outcome(Ok(Value::bool(!v.truthy()))),
             "not {}",
             v.repr()
         );
@@ -5554,7 +5592,7 @@ fn printable_values() -> Vec<Value> {
     nested.insert("b c".to_string(), Value::str("q\"$\n\t\u{7}"));
     nested.insert(
         "n".to_string(),
-        Value::list(vec![Value::Null, Value::Float(1e20)]),
+        Value::list(vec![Value::Null, Value::float(1e20)]),
     );
     v.push(Value::map(nested));
     let looped = Value::list(vec![Value::Int(1)]);
@@ -5669,7 +5707,7 @@ fn interp_shows_each_part_as_interpolation_does() {
     f.constants = vec![Constant::Str("a=".into()), Constant::Str(" b=".into())];
     let m = module(f);
     for a in operand_table() {
-        for b in [Value::str("é"), Value::Float(1.0), Value::Null] {
+        for b in [Value::str("é"), Value::float(1.0), Value::Null] {
             let vars = [("a", a.clone()), ("b", b.clone())];
             let (want, e) = walker_run("exhale \"a=${a} b=${b}\"\n", &vars);
             assert!(e.is_none());
@@ -5770,7 +5808,7 @@ fn forprep_and_forloop_run_a_range() {
     // 10,000,000 numbers (E512), each at the forprep.
     let m = for_module(1);
     for (a, b) in [
-        (Value::Float(1.0), Value::Int(3)),
+        (Value::float(1.0), Value::Int(3)),
         (Value::Int(0), Value::str("x")),
         (Value::Int(0), Value::Int(10_000_001)),
         (Value::Int(i64::MIN), Value::Int(i64::MAX)),
@@ -5838,7 +5876,7 @@ fn iterprep_and_iternext_walk_the_interpreters_snapshot() {
     assert_eq!(out, "a\né\n😀\naé😀\n");
     let (out, _) = vm_run(&m, vec![Value::list(Vec::new())]);
     assert_eq!(out, "[]\n");
-    for v in [Value::Int(3), Value::Null, Value::Float(1.5)] {
+    for v in [Value::Int(3), Value::Null, Value::float(1.5)] {
         let (_, w) = walker_run("for x in v {\n  exhale x\n}\n", &[("v", v.clone())]);
         let w = w.expect("the tree-walker stops");
         let (out, r) = vm_run(&m, vec![v.clone()]);
@@ -5936,7 +5974,7 @@ fn lists_and_maps_build_and_store() {
     f.constants = vec![Constant::Str("a".into())];
     assert_eq!(ok(&module(f)), "{a: 9, \"5\": 2}");
     // A map literal's key that is neither a string nor an int.
-    let (_, w) = walker_run("roll m = {[k]: 1}\n", &[("k", Value::Float(1.5))]);
+    let (_, w) = walker_run("roll m = {[k]: 1}\n", &[("k", Value::float(1.5))]);
     let f = main_fn(
         3,
         vec![
@@ -6030,9 +6068,9 @@ fn data_objects() -> Vec<Value> {
         Value::str("héllo😀"),
         Value::str(""),
         Value::Null,
-        Value::Bool(true),
+        Value::bool(true),
         Value::Int(7),
-        Value::Float(2.5),
+        Value::float(2.5),
         math,
         Value::Builtin(Rc::new(
             *crate::stdlib::builtin_catalogue()[catalogue_index("len")],
@@ -6052,9 +6090,9 @@ fn the_vm_and_the_interpreter_agree_on_every_data_operation() {
         Value::str("a"),
         Value::str("zz"),
         Value::str("b c"),
-        Value::Float(1.0),
+        Value::float(1.0),
         Value::Null,
-        Value::Bool(true),
+        Value::bool(true),
     ];
     let getindex = {
         let mut f = main_fn(3, vec![abc(Op::GETINDEX, 2, 0, 1), ret(2)]);
@@ -9514,7 +9552,7 @@ fn callm_from_the_site_cache_is_the_interpreters_call() {
 #[test]
 fn callb_in_the_fast_loop_raises_where_the_general_path_does() {
     let int = catalogue_index("int") as u8;
-    let rs = Value::list(vec![Value::str("12"), Value::str("x"), Value::Float(2.5)]);
+    let rs = Value::list(vec![Value::str("12"), Value::str("x"), Value::float(2.5)]);
     same_calls_in_a_loop("int(r)", rs, |a| {
         a.op(Op::CALLB, 5, int, 1);
     });
@@ -9642,7 +9680,7 @@ fn the_fast_tier_matches_the_walker_on_changing_receivers() {
             s("a"),
             s("bc"),
             Value::Int(1),
-            Value::Float(2.5),
+            Value::float(2.5),
             s(""),
             Value::Null,
         ]),
@@ -9654,7 +9692,7 @@ fn the_fast_tier_matches_the_walker_on_changing_receivers() {
     same_calls_in_a_loop(
         "\"${r}|${r}\"",
         list(vec![
-            list(vec![s("q\"x"), Value::Int(i64::MIN), Value::Float(-0.0)]),
+            list(vec![s("q\"x"), Value::Int(i64::MIN), Value::float(-0.0)]),
             map(vec![("a b", s("é")), ("n", Value::Null)]),
             Value::Int(i64::MAX),
         ]),
@@ -9897,9 +9935,9 @@ fn the_depth_limit_is_caught_by_the_try_of_the_frame_that_calls() {
 fn same_value(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Null, Value::Null) => true,
-        (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::Bool(x), Value::Bool(y)) => x.get() == y.get(),
         (Value::Int(x), Value::Int(y)) => x == y,
-        (Value::Float(x), Value::Float(y)) => x.to_bits() == y.to_bits(),
+        (Value::Float(x), Value::Float(y)) => x.get().to_bits() == y.get().to_bits(),
         (Value::Str(x), Value::Str(y)) => x == y,
         _ => false,
     }
@@ -9909,7 +9947,7 @@ fn same_value(a: &Value, b: &Value) -> bool {
 fn number(n: super::Num) -> Value {
     match n {
         super::Num::Int(i) => Value::Int(i),
-        super::Num::Float(x) => Value::Float(x),
+        super::Num::Float(x) => Value::float(x),
     }
 }
 
@@ -9925,16 +9963,16 @@ fn the_fast_operators_give_binarys_value_or_leave_it_to_binary() {
         Value::Int(i64::MAX),
         Value::Int(i64::MIN),
         Value::Int(1 << 53),
-        Value::Float(0.0),
-        Value::Float(-0.0),
-        Value::Float(2.5),
-        Value::Float(-3.0),
-        Value::Float(f64::NAN),
-        Value::Float(f64::INFINITY),
-        Value::Float(1e300),
+        Value::float(0.0),
+        Value::float(-0.0),
+        Value::float(2.5),
+        Value::float(-3.0),
+        Value::float(f64::NAN),
+        Value::float(f64::INFINITY),
+        Value::float(1e300),
         Value::str("a"),
         Value::str("b"),
-        Value::Bool(true),
+        Value::bool(true),
         Value::Null,
         Value::list(vec![Value::Int(1)]),
     ];
@@ -9949,10 +9987,10 @@ fn the_fast_operators_give_binarys_value_or_leave_it_to_binary() {
                 (BinOp::Mul, num_mul(l, r).map(number)),
                 (BinOp::Div, num_div(l, r).map(number)),
                 (BinOp::Rem, num_mod(l, r).map(number)),
-                (BinOp::Eq, Some(Value::Bool(cmp_eq(l, r)))),
-                (BinOp::Ne, Some(Value::Bool(!cmp_eq(l, r)))),
-                (BinOp::Lt, cmp_lt(l, r).map(Value::Bool)),
-                (BinOp::Le, cmp_le(l, r).map(Value::Bool)),
+                (BinOp::Eq, Some(Value::bool(cmp_eq(l, r)))),
+                (BinOp::Ne, Some(Value::bool(!cmp_eq(l, r)))),
+                (BinOp::Lt, cmp_lt(l, r).map(Value::bool)),
+                (BinOp::Le, cmp_le(l, r).map(Value::bool)),
             ] {
                 let general = binary(op, l.clone(), r.clone(), span);
                 match (&fast, &general) {
@@ -9998,16 +10036,16 @@ fn int_division_and_mixed_numbers_run_on_the_fast_path_with_binarys_values() {
     let run2 = |op, a, b| exec_with(&binop_module(op), vec![a, b]).unwrap().repr();
     assert_eq!(run2(Op::DIV, Value::Int(12), Value::Int(4)), "3");
     assert_eq!(run2(Op::DIV, Value::Int(7), Value::Int(2)), "3.5");
-    assert_eq!(run2(Op::DIV, Value::Float(1.0), Value::Int(4)), "0.25");
-    assert_eq!(run2(Op::ADD, Value::Int(1), Value::Float(0.5)), "1.5");
-    assert_eq!(run2(Op::MUL, Value::Float(0.5), Value::Int(3)), "1.5");
-    assert_eq!(run2(Op::MOD, Value::Float(7.5), Value::Int(2)), "1.5");
-    assert_eq!(run2(Op::LT, Value::Int(1), Value::Float(1.5)), "true");
-    assert_eq!(run2(Op::LE, Value::Float(2.0), Value::Int(2)), "true");
-    assert_eq!(run2(Op::EQ, Value::Int(2), Value::Float(2.0)), "true");
+    assert_eq!(run2(Op::DIV, Value::float(1.0), Value::Int(4)), "0.25");
+    assert_eq!(run2(Op::ADD, Value::Int(1), Value::float(0.5)), "1.5");
+    assert_eq!(run2(Op::MUL, Value::float(0.5), Value::Int(3)), "1.5");
+    assert_eq!(run2(Op::MOD, Value::float(7.5), Value::Int(2)), "1.5");
+    assert_eq!(run2(Op::LT, Value::Int(1), Value::float(1.5)), "true");
+    assert_eq!(run2(Op::LE, Value::float(2.0), Value::Int(2)), "true");
+    assert_eq!(run2(Op::EQ, Value::Int(2), Value::float(2.0)), "true");
     let e = exec_with(
         &binop_module(Op::DIV),
-        vec![Value::Float(1.0), Value::Int(0)],
+        vec![Value::float(1.0), Value::Int(0)],
     )
     .err()
     .expect("an error");
@@ -10015,7 +10053,7 @@ fn int_division_and_mixed_numbers_run_on_the_fast_path_with_binarys_values() {
     assert_eq!(at_pc(&e), Some(0));
     let e = exec_with(
         &binop_module(Op::LT),
-        vec![Value::Float(f64::NAN), Value::Int(1)],
+        vec![Value::float(f64::NAN), Value::Int(1)],
     )
     .err()
     .expect("an error");
@@ -10034,9 +10072,9 @@ fn a_register_write_drops_the_old_value_only_when_it_owns_something() {
     assert_eq!(Rc::strong_count(&list), 2);
     for old in [
         Value::Null,
-        Value::Bool(true),
+        Value::bool(true),
         Value::Int(1),
-        Value::Float(1.0),
+        Value::float(1.0),
     ] {
         let mut slot = old;
         overwrite(&mut slot, Value::str("new"));
@@ -10085,7 +10123,7 @@ fn the_fast_loop_reaches_the_last_registers_a_byte_names() {
 /// only when the kind, the bits, or the code, message and span are.
 fn exact_outcome(r: &Result<Value, Diagnostic>) -> String {
     match r {
-        Ok(Value::Float(f)) => format!("float {:#x}", f.to_bits()),
+        Ok(Value::Float(f)) => format!("float {:#x}", f.get().to_bits()),
         Ok(v) => format!("{} {}", v.type_name(), v.repr()),
         Err(e) => format!("{} {:?} {} {:?}", e.code, e.kind, e.message, e.span),
     }
@@ -10140,12 +10178,12 @@ fn edge_grid() -> Vec<Value> {
             -9_223_372_036_854_775_808.0,
         ]
         .into_iter()
-        .map(Value::Float),
+        .map(Value::float),
     );
     v.extend([
         Value::Null,
-        Value::Bool(true),
-        Value::Bool(false),
+        Value::bool(true),
+        Value::bool(false),
         Value::str(""),
         Value::str("a"),
         Value::str("b"),
@@ -10157,9 +10195,9 @@ fn edge_grid() -> Vec<Value> {
 
 fn as_constant(v: &Value) -> Option<Constant> {
     match v {
-        Value::Bool(b) => Some(Constant::Bool(*b)),
+        Value::Bool(b) => Some(Constant::Bool(b.get())),
         Value::Int(i) => Some(Constant::Int(*i)),
-        Value::Float(f) => Some(Constant::Float(*f)),
+        Value::Float(f) => Some(Constant::Float(f.get())),
         Value::Str(s) => Some(Constant::Str(s.to_string())),
         _ => None,
     }
@@ -10390,8 +10428,8 @@ fn fast_iterprep_leaves_other_kinds_alone() {
     let left_alone = [
         Value::Int(3),
         Value::Null,
-        Value::Bool(true),
-        Value::Float(1.5),
+        Value::bool(true),
+        Value::float(1.5),
     ];
     for src in left_alone {
         let mut w: Box<Window> = Box::new(std::array::from_fn(|_| Value::Null));
@@ -10515,11 +10553,11 @@ fn fast_iternext_drops_the_old_loop_variable() {
     let a = Value::str("owns-memory-a");
     let b = Value::str("owns-memory-b");
     let a_rc = match &a {
-        Value::Str(s) => Rc::clone(s),
+        Value::Str(s) => Text::clone(s),
         _ => unreachable!(),
     };
     let b_rc = match &b {
-        Value::Str(s) => Rc::clone(s),
+        Value::Str(s) => Text::clone(s),
         _ => unreachable!(),
     };
     let list = Value::list(vec![a, b]);
@@ -10527,30 +10565,30 @@ fn fast_iternext_drops_the_old_loop_variable() {
     w[1] = list;
     w[2] = Value::Int(0);
     w[3] = Value::Null;
-    let start_a = Rc::strong_count(&a_rc);
-    let start_b = Rc::strong_count(&b_rc);
+    let start_a = Text::count(&a_rc);
+    let start_b = Text::count(&b_rc);
     assert_eq!((start_a, start_b), (2, 2), "sanity: list + rc handle");
     let mut i = interp();
     let mut f = Frame::new(0, 0, 0, NO_UPVALS, 0, 0);
     // Turn 1: R(3) = a. `a_rc` has one more ref (the window's R(3)).
     let out = fast_one(&mut *w, &mut i, &mut f, proto, &d, &[]);
     assert!(matches!(out, Some(Ok(1))));
-    assert_eq!(Rc::strong_count(&a_rc), start_a + 1);
-    assert_eq!(Rc::strong_count(&b_rc), start_b);
+    assert_eq!(Text::count(&a_rc), start_a + 1);
+    assert_eq!(Text::count(&b_rc), start_b);
     // Turn 2: R(3) = b. `a`'s extra ref is dropped, `b` gains one.
     let out = fast_one(&mut *w, &mut i, &mut f, proto, &d, &[]);
     assert!(matches!(out, Some(Ok(1))));
     assert_eq!(
-        Rc::strong_count(&a_rc),
+        Text::count(&a_rc),
         start_a,
         "`a` dropped from R(3) on the new write"
     );
-    assert_eq!(Rc::strong_count(&b_rc), start_b + 1);
+    assert_eq!(Text::count(&b_rc), start_b + 1);
     drop(w);
     // After dropping the window, R(1)'s list and the item in R(3) are
     // gone, so both are back to the handle this test still holds.
-    assert_eq!(Rc::strong_count(&a_rc), 1);
-    assert_eq!(Rc::strong_count(&b_rc), 1);
+    assert_eq!(Text::count(&a_rc), 1);
+    assert_eq!(Text::count(&b_rc), 1);
 }
 
 /// `CIG_VM_STATS` counts each instruction a run executes once: two wide
@@ -10600,7 +10638,7 @@ fn vm_stats_count_each_executed_instruction_once() {
 #[test]
 #[ignore = "sets the process's allocation ceiling: run alone, by exact name"]
 fn a_ceiling_below_the_window_runs_the_checked_registers_alike() {
-    let size = std::mem::size_of::<Value>();
+    let size = crate::value::COUNTED as usize;
     std::env::set_var("CIG_MAX_ALLOC", (100 * size).to_string());
     assert_eq!(
         crate::value::max_alloc(),
@@ -11397,7 +11435,7 @@ fn closures_that_hold_one_another_through_their_cells_are_dropped_on_a_small_sta
             });
             drop(outermost);
             let Value::Str(s) = &kept else { unreachable!() };
-            assert_eq!(Rc::strong_count(s), 1, "every cell was dropped");
+            assert_eq!(Text::count(s), 1, "every cell was dropped");
         })
         .expect("a thread")
         .join()
@@ -12586,7 +12624,7 @@ fn a_function_asked_for_again_is_recorded_again() {
 }
 
 fn ask(i: &mut Interp, _: &[Value], _: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::Bool(feedback::ask(i)))
+    Ok(Value::bool(feedback::ask(i)))
 }
 
 /// A builtin of the tests that asks for a recording when it is called.

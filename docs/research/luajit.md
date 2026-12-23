@@ -256,8 +256,8 @@ before this one.
   the full tagged pointer (`BC_TGETS`).
 - **Reject.** An 8-byte value needs `unsafe` in Rust, which the VM and the
   bytecode crate forbid. cig's form is its tagged `Value` in `src/value.rs`:
-  24 bytes today, 16 once the value of `docs/research/lua.md` entry 5 is
-  built. Take the order of tag tests: integer first for arithmetic
+  16 bytes ([decision 0010](../decisions/0010-a-value-is-two-words.md)),
+  where it was 24 when this was read. Take the order of tag tests: integer first for arithmetic
   (`num_add`, `num_sub`, `num_mul` in `src/vm/mod.rs`), container first for
   field and index.
 - **The experiment.** A field read is 88 machine instructions on cig's VM
@@ -700,7 +700,7 @@ before this one.
 | LuaJIT | why not | cig's form | where |
 |---|---|---|---|
 | the interpreter written in assembly | no `unsafe` in the VM, and one VM for every target | Rust handlers laid out by evidence, and a profile-guided build | A3 |
-| NaN-tagged values | needs `unsafe` | the tagged value, 24 bytes today, 16 with `lua.md` entry 5 | A5 |
+| NaN-tagged values | needs `unsafe` | the tagged value, 16 bytes since decision 0010 | A5 |
 | the incremental garbage collector | rollback stands on deterministic cleanup | reference counting | the entry below |
 | the FFI | a native call goes around the kernel | rejected | the entry below |
 | a JIT at run time, by default | no memory both written and executed at run time | compiled ahead of time, from a profile; a tier at run time is a later, separate decision | B1, B9 |

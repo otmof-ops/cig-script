@@ -9,7 +9,6 @@ use crate::interp::Interp;
 use crate::syntax::span::Span;
 use crate::value::{expect_int, expect_map, Builtin, Effect, Value};
 use std::io::Read;
-use std::rc::Rc;
 
 pub static GLOBALS: &[Builtin] = &[
     b("len", Effect::Pure, 1, Some(1), len),
@@ -75,9 +74,9 @@ fn int_from_float(f: f64, span: Span) -> Result<Value, Diagnostic> {
 pub(super) fn to_int(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     match &args[0] {
         Value::Int(i) => Ok(Value::Int(*i)),
-        Value::Float(f) if f.is_finite() => int_from_float(*f, span),
+        Value::Float(f) if f.get().is_finite() => int_from_float(f.get(), span),
         Value::Float(_) => Err(runtime("int: cannot convert a non-finite float").at(span)),
-        Value::Bool(b) => Ok(Value::Int(*b as i64)),
+        Value::Bool(b) => Ok(Value::Int(i64::from(b.get()))),
         Value::Str(s) => {
             let t = s.trim();
             if let Ok(i) = t.parse::<i64>() {
@@ -98,10 +97,10 @@ pub(super) fn to_int(_: &mut Interp, args: &[Value], span: Span) -> Result<Value
 
 pub(super) fn to_float(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     match &args[0] {
-        Value::Int(i) => Ok(Value::Float(*i as f64)),
+        Value::Int(i) => Ok(Value::float(*i as f64)),
         Value::Float(f) => Ok(Value::Float(*f)),
-        Value::Bool(b) => Ok(Value::Float(if *b { 1.0 } else { 0.0 })),
-        Value::Str(s) => s.trim().parse::<f64>().map(Value::Float).map_err(|_| {
+        Value::Bool(b) => Ok(Value::float(if b.get() { 1.0 } else { 0.0 })),
+        Value::Str(s) => s.trim().parse::<f64>().map(Value::float).map_err(|_| {
             runtime(format!(
                 "float: `{}` is not a number",
                 crate::value::truncate(s.trim(), 30)
@@ -113,7 +112,7 @@ pub(super) fn to_float(_: &mut Interp, args: &[Value], span: Span) -> Result<Val
 }
 
 fn to_bool(_: &mut Interp, args: &[Value], _: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::Bool(args[0].truthy()))
+    Ok(Value::bool(args[0].truthy()))
 }
 
 fn type_of(_: &mut Interp, args: &[Value], _: Span) -> Result<Value, Diagnostic> {
@@ -159,11 +158,7 @@ fn range(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic
 
 fn keys(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let m = expect_map(args, 0, "keys", span)?;
-    let v = m
-        .borrow()
-        .keys()
-        .map(|k| Value::Str(Rc::clone(k)))
-        .collect();
+    let v = m.borrow().keys().map(|k| Value::Str(k.clone())).collect();
     Ok(Value::list(v))
 }
 
@@ -178,7 +173,7 @@ fn entries(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnost
     let v = m
         .borrow()
         .iter()
-        .map(|(k, v)| Value::list(vec![Value::Str(Rc::clone(k)), v.clone()]))
+        .map(|(k, v)| Value::list(vec![Value::Str(k.clone()), v.clone()]))
         .collect();
     Ok(Value::list(v))
 }

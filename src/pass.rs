@@ -753,7 +753,7 @@ fn write_canonical(v: &crate::value::Value, out: &mut Vec<u8>) -> Result<(), Str
     use crate::value::Value;
     match v {
         Value::Null => out.extend_from_slice(b"null"),
-        Value::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
+        Value::Bool(b) => out.extend_from_slice(if b.get() { b"true" } else { b"false" }),
         Value::Int(n) => out.extend_from_slice(n.to_string().as_bytes()),
         Value::Float(_) => {
             return Err("a number with a fraction cannot be part of a pass's subject or result: use an integer or a string".to_string())
@@ -819,7 +819,7 @@ fn feed(h: &mut blake3::Hasher, v: &crate::value::Value, depth: usize) -> Option
             h.update(b"n");
         }
         Value::Bool(b) => {
-            h.update(if *b { b"t" } else { b"f" });
+            h.update(if b.get() { b"t" } else { b"f" });
         }
         Value::Int(n) => {
             h.update(b"i");
@@ -827,7 +827,7 @@ fn feed(h: &mut blake3::Hasher, v: &crate::value::Value, depth: usize) -> Option
         }
         Value::Float(x) => {
             h.update(b"d");
-            h.update(&x.to_bits().to_le_bytes());
+            h.update(&x.get().to_bits().to_le_bytes());
         }
         Value::Str(s) => {
             h.update(b"s");

@@ -12,7 +12,6 @@ use crate::syntax::span::Span;
 use crate::value::{expect_str, Builtin, Effect, Value};
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::path::PathBuf;
-use std::rc::Rc;
 
 pub static TABLE: &[Builtin] = &[
     b("json.parse", Effect::Pure, 1, Some(1), parse),
@@ -27,12 +26,12 @@ pub static TABLE: &[Builtin] = &[
 pub fn to_value(j: serde_json::Value) -> Value {
     match j {
         serde_json::Value::Null => Value::Null,
-        serde_json::Value::Bool(b) => Value::Bool(b),
+        serde_json::Value::Bool(b) => Value::bool(b),
         serde_json::Value::Number(n) => {
             if let Some(i) = n.as_i64() {
                 Value::Int(i)
             } else {
-                Value::Float(n.as_f64().unwrap_or(f64::NAN))
+                Value::float(n.as_f64().unwrap_or(f64::NAN))
             }
         }
         serde_json::Value::String(s) => Value::str(s),
@@ -100,7 +99,7 @@ impl<'de> Visitor<'de> for Reading<'_> {
     }
 
     fn visit_bool<E>(self, b: bool) -> Result<Value, E> {
-        Ok(Value::Bool(b))
+        Ok(Value::bool(b))
     }
 
     fn visit_i64<E>(self, i: i64) -> Result<Value, E> {
@@ -110,11 +109,11 @@ impl<'de> Visitor<'de> for Reading<'_> {
     fn visit_u64<E>(self, u: u64) -> Result<Value, E> {
         // Past an int's range a number is a float, as it is in
         // `to_value`.
-        Ok(i64::try_from(u).map_or(Value::Float(u as f64), Value::Int))
+        Ok(i64::try_from(u).map_or(Value::float(u as f64), Value::Int))
     }
 
     fn visit_f64<E>(self, f: f64) -> Result<Value, E> {
-        Ok(Value::Float(f))
+        Ok(Value::float(f))
     }
 
     fn visit_str<E>(self, s: &str) -> Result<Value, E> {
@@ -197,7 +196,7 @@ impl Visitor<'_> for KeyAt<'_> {
 
     fn visit_str<E>(self, s: &str) -> Result<(Key, bool), E> {
         match self.0.and_then(|like| like.get_index(self.1)) {
-            Some((key, _)) if **key == *s => Ok((Rc::clone(key), true)),
+            Some((key, _)) if **key == *s => Ok((key.clone(), true)),
             _ => Ok((Key::from(s), false)),
         }
     }
@@ -224,9 +223,9 @@ fn from_value_in(
     };
     Ok(match v {
         Value::Null => serde_json::Value::Null,
-        Value::Bool(b) => serde_json::Value::Bool(*b),
+        Value::Bool(b) => serde_json::Value::Bool(b.get()),
         Value::Int(i) => serde_json::Value::from(*i),
-        Value::Float(f) => serde_json::Number::from_f64(*f)
+        Value::Float(f) => serde_json::Number::from_f64(f.get())
             .map(serde_json::Value::Number)
             .ok_or_else(|| runtime("json: cannot encode a non-finite float").at(span))?,
         Value::Str(s) => serde_json::Value::String(s.to_string()),
@@ -353,7 +352,7 @@ mod tests {
     fn told(v: &Value) -> String {
         match v {
             Value::Int(i) => format!("int {i}"),
-            Value::Float(f) => format!("float {:?} {}", f.to_bits(), v.repr()),
+            Value::Float(f) => format!("float {:?} {}", f.get().to_bits(), v.repr()),
             Value::List(l) => {
                 let items: Vec<String> = l.borrow().iter().map(told).collect();
                 format!("[{}]", items.join(", "))
@@ -466,7 +465,10 @@ mod tests {
             }
         };
         let shared = |a: &[Key], b: &[Key]| -> Vec<bool> {
-            a.iter().zip(b).map(|(x, y)| Rc::ptr_eq(x, y)).collect()
+            a.iter()
+                .zip(b)
+                .map(|(x, y)| crate::value::Text::ptr_eq(x, y))
+                .collect()
         };
         // The same keys in the same places: one string each.
         let v = read("[{\"id\": 1, \"n\": 2}, {\"id\": 3, \"n\": 4}, {\"id\": 5, \"n\": 6}]")

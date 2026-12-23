@@ -10,7 +10,7 @@ use crate::diagnostics::{runtime, type_error, Diagnostic, Kind};
 use crate::shape::{Entries, Key, Named};
 use crate::syntax::ast::*;
 use crate::syntax::span::Span;
-use crate::value::{FnBody, Function, Value};
+use crate::value::{FnBody, Function, Text, Value};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -190,7 +190,7 @@ impl Interp {
         for stmt in stmts {
             if let Stmt::Pull(decl) = stmt {
                 let func = Value::Func(Rc::new(Function {
-                    name: Some(Rc::from(decl.name.as_str())),
+                    name: Some(Text::new(&decl.name)),
                     params: decl.params.clone(),
                     body: FnBody::Block(decl.body.clone()),
                     closure: env.clone(),
@@ -587,7 +587,7 @@ impl Interp {
     fn operand(&mut self, e: &Expr, env: &Env) -> Eval {
         match &e.kind {
             ExprKind::Int(i) => return Ok(Value::Int(*i)),
-            ExprKind::Float(f) => return Ok(Value::Float(*f)),
+            ExprKind::Float(f) => return Ok(Value::float(*f)),
             ExprKind::Ident(name) => {
                 if let Res::Local { depth, idx } = e.res.get() {
                     if !self.recording() {
@@ -606,9 +606,9 @@ impl Interp {
         let span = expr.span;
         match &expr.kind {
             ExprKind::Null => Ok(Value::Null),
-            ExprKind::Bool(b) => Ok(Value::Bool(*b)),
+            ExprKind::Bool(b) => Ok(Value::bool(*b)),
             ExprKind::Int(i) => Ok(Value::Int(*i)),
-            ExprKind::Float(f) => Ok(Value::Float(*f)),
+            ExprKind::Float(f) => Ok(Value::float(*f)),
             ExprKind::Ident(name) => {
                 if self.recording() {
                     return match self.recorded_get(env, name, span) {
@@ -748,7 +748,7 @@ impl Interp {
             ExprKind::Unary { op, expr: inner } => {
                 let v = self.eval(inner, env)?;
                 match op {
-                    UnOp::Not => Ok(Value::Bool(!v.truthy())),
+                    UnOp::Not => Ok(Value::bool(!v.truthy())),
                     UnOp::Neg => negate(v, span),
                 }
             }
@@ -1416,7 +1416,7 @@ fn compound_op(op: AssignOp) -> BinOp {
 /// map walks, on both engines. A key is the map's own string, shared: a
 /// walk copies none.
 pub(crate) fn keys_into(map: &crate::shape::Entries, into: &mut Vec<Value>) {
-    into.extend(map.keys().map(|k| Value::Str(Rc::clone(k))));
+    into.extend(map.keys().map(|k| Value::Str(Text::clone(k))));
 }
 
 /// `s[i]`: the character at `i`, from the end where `i` is negative, as a

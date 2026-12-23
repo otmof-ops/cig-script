@@ -30,16 +30,10 @@ pub(super) fn first_tier<R: FrameRegs + ?Sized>(
 ) -> Option<usize> {
     let mut i = interp();
     let mut f = Frame::new(0, 0, 0, NO_UPVALS, 0, 0);
-    fast(
-        regs,
-        &mut i,
-        &mut f,
-        proto,
-        d.op,
-        d.pc as usize,
-        Word::of(d),
-        &[],
-    )
+    match fast(regs, &mut i, &mut f, proto, d.pc as usize, Word::of(d), &[]) {
+        Some(First::Next(next)) => Some(next),
+        Some(First::Leave | First::NoWord) | None => None,
+    }
 }
 
 /// The second tier alone on `d`, as [`first_tier`].
@@ -65,8 +59,8 @@ pub(super) fn mixed_items() -> Vec<Value> {
         Value::list(vec![Value::Int(1)]),
         Value::map(m),
         Value::Null,
-        Value::Bool(true),
-        Value::Float(2.5),
+        Value::bool(true),
+        Value::float(2.5),
     ]
 }
 
@@ -197,9 +191,9 @@ fn a_window_that_is_not_a_list_and_an_int_is_not_the_first_tiers() {
         (Value::map(m), Value::Int(0)),
         (Value::Null, Value::Int(0)),
         (list(), Value::Null),
-        (list(), Value::Float(0.0)),
+        (list(), Value::float(0.0)),
         (list(), Value::str("0")),
-        (list(), Value::Bool(false)),
+        (list(), Value::bool(false)),
         (list(), list()),
     ];
     for (state, at) in windows {
@@ -242,10 +236,10 @@ fn a_window_that_is_not_a_list_and_an_int_is_not_the_first_tiers() {
 fn the_first_tier_copies_the_item_and_drops_what_the_variable_held() {
     let (prog, d) = next_item();
     let proto = prog.funcs.get(0).expect("loaded");
-    let text = |t: &str| -> (Value, Rc<str>) {
+    let text = |t: &str| -> (Value, Text) {
         let v = Value::str(t);
         let Value::Str(rc) = &v else { unreachable!() };
-        let rc = Rc::clone(rc);
+        let rc = Text::clone(rc);
         (v, rc)
     };
     let (a, a_rc) = text("owns-a");
@@ -260,9 +254,9 @@ fn the_first_tier_copies_the_item_and_drops_what_the_variable_held() {
     let counts = || {
         (
             Rc::strong_count(&list_rc),
-            Rc::strong_count(&a_rc),
-            Rc::strong_count(&b_rc),
-            Rc::strong_count(&old_rc),
+            Text::count(&a_rc),
+            Text::count(&b_rc),
+            Text::count(&old_rc),
         )
     };
     assert_eq!(counts(), (2, 2, 2, 2));
@@ -287,10 +281,10 @@ fn the_first_tier_copies_the_item_and_drops_what_the_variable_held() {
     // The list goes: the variable is the last holder of its item.
     w[1] = Value::Null;
     drop(list_rc);
-    assert_eq!((Rc::strong_count(&a_rc), Rc::strong_count(&b_rc)), (1, 2));
+    assert_eq!((Text::count(&a_rc), Text::count(&b_rc)), (1, 2));
     assert_eq!(w[3].repr(), "\"owns-b\"");
     drop(w);
-    assert_eq!(Rc::strong_count(&b_rc), 1);
+    assert_eq!(Text::count(&b_rc), 1);
 }
 
 /// `src` as the lowering makes it, run bare on the VM: what it printed,
@@ -657,10 +651,10 @@ fn a_snapshot_something_else_holds_is_left_as_it_is() {
 fn a_snapshot_written_over_keeps_every_count_right() {
     let (prog, d) = start_walk();
     let proto = prog.funcs.get(0).expect("loaded");
-    let held = |t: &str| -> (Value, Rc<str>) {
+    let held = |t: &str| -> (Value, Text) {
         let v = Value::str(t);
         let Value::Str(rc) = &v else { unreachable!() };
-        let rc = Rc::clone(rc);
+        let rc = Text::clone(rc);
         (v, rc)
     };
     let (old_a, old_a_rc) = held("old-a");
@@ -672,19 +666,16 @@ fn a_snapshot_written_over_keeps_every_count_right() {
     assert_eq!(second_tier(&mut *w, proto, &d), Some(1));
     // The last run's items are let go, and the source's are held once
     // more, by the snapshot.
+    assert_eq!((Text::count(&old_a_rc), Text::count(&old_b_rc)), (1, 1));
     assert_eq!(
-        (Rc::strong_count(&old_a_rc), Rc::strong_count(&old_b_rc)),
-        (1, 1)
-    );
-    assert_eq!(
-        Rc::strong_count(&new_a_rc),
+        Text::count(&new_a_rc),
         3,
         "the source, the snapshot, this test"
     );
     // A shorter source: what the snapshot held past it is let go too.
     w[0] = Value::list(Vec::new());
     assert_eq!(second_tier(&mut *w, proto, &d), Some(1));
-    assert_eq!(Rc::strong_count(&new_a_rc), 1);
+    assert_eq!(Text::count(&new_a_rc), 1);
     assert_eq!(w[1].repr(), "[]");
 }
 
@@ -755,14 +746,14 @@ fn the_second_tier_starts_a_walk_of_keys_and_of_characters_as_the_interpreter_do
     let Value::Map(entries) = &m else {
         unreachable!()
     };
-    let key = Rc::clone(entries.borrow().keys().next().expect("a key"));
+    let key = Text::clone(entries.borrow().keys().next().expect("a key"));
     let mut w: Box<Window> = Box::new(std::array::from_fn(|_| Value::Null));
     w[0] = m.clone();
     assert_eq!(second_tier(&mut *w, proto, &d), Some(1));
     let Value::Str(walked) = list_of_value(&w[1]).borrow()[0].clone() else {
         panic!("no string")
     };
-    assert!(Rc::ptr_eq(&walked, &key));
+    assert!(Text::ptr_eq(&walked, &key));
     // A map or a list that is being changed at this moment is left to
     // the general path, with nothing written.
     for busy in [m, Value::list(vec![Value::Int(1)])] {
@@ -939,7 +930,7 @@ fn the_second_tier_starts_a_range_the_general_path_would_start_and_no_other() {
     );
     // A bound or a step that is no int is the general path's, which raises.
     for (start, limit, step) in [
-        (Value::Float(0.0), Value::Int(3), Value::Int(1)),
+        (Value::float(0.0), Value::Int(3), Value::Int(1)),
         (Value::Int(0), Value::str("3"), Value::Int(1)),
         (Value::Int(0), Value::Int(3), Value::Null),
     ] {

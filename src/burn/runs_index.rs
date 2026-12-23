@@ -1381,18 +1381,24 @@ struct Held {
     _lock: fs::File,
 }
 
-/// Take the index lock, making the home when it is not there.
+/// Take the index lock, making the home when it is not there. A home that
+/// is there is left as it is: what its permissions have to be is
+/// `ensure_private`'s to say, once a run and by the `tin_perms` setting.
 fn hold() -> io::Result<Held> {
-    let home = home_dir();
-    fs::create_dir_all(&home)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&home, fs::Permissions::from_mode(0o700));
-    }
-    Ok(Held {
-        _lock: exclusive_lock(&lock_path())?,
-    })
+    let lock = match exclusive_lock(&lock_path()) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let home = home_dir();
+            fs::create_dir_all(&home)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&home, fs::Permissions::from_mode(0o700));
+            }
+            exclusive_lock(&lock_path())?
+        }
+        taken => taken?,
+    };
+    Ok(Held { _lock: lock })
 }
 
 /// The script's good runs as the whole index on the disk names them.
@@ -1819,6 +1825,24 @@ mod tests {
     const CCC: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
     const DDD: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
     const ZZZ: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+
+    /// The index lock makes the home it needs, private from the start, and
+    /// leaves one that is there as its owner has it: `tin_perms = off`
+    /// says so of every run, and this is taken twice in each.
+    #[cfg(unix)]
+    #[test]
+    fn the_lock_makes_a_home_that_is_missing_and_touches_none_that_is_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = Home::new();
+        let home = home_dir();
+        let mode = || fs::metadata(&home).unwrap().permissions().mode() & 0o777;
+        assert!(!home.exists());
+        drop(hold().unwrap());
+        assert_eq!(mode(), 0o700);
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o750)).unwrap();
+        drop(hold().unwrap());
+        assert_eq!(mode(), 0o750);
+    }
 
     /// A torn index file (no trailing newline: a crashed append) is a
     /// cache miss — `read_index_as_map` returns `InvalidData` — not a

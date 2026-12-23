@@ -98,7 +98,7 @@ fn pass_value(p: &Pass, hit: Option<bool>) -> Value {
     );
     m.insert("token".into(), Value::str(p.token()));
     if let Some(h) = hit {
-        m.insert("hit".into(), Value::Bool(h));
+        m.insert("hit".into(), Value::bool(h));
     }
     Value::record(m)
 }
@@ -435,7 +435,7 @@ fn unissued(result: &[u8], why: &str) -> Value {
     let mut m = Entries::unshaped(5);
     let value = super::json::read_slice(result).unwrap_or(Value::Null);
     m.insert("result".into(), value);
-    m.insert("hit".into(), Value::Bool(false));
+    m.insert("hit".into(), Value::bool(false));
     m.insert("id".into(), Value::Null);
     m.insert("token".into(), Value::Null);
     m.insert("why".into(), Value::str(why));
@@ -479,14 +479,14 @@ fn check(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
             if let Some(r) = i.recorder() {
                 r.pass(p.id());
             }
-            m.insert("ok".into(), Value::Bool(true));
+            m.insert("ok".into(), Value::bool(true));
             m.insert("why".into(), Value::Null);
         }
         Err(w) => {
             if let Some(r) = i.recorder() {
                 r.open_world("pass.check said no, and the answer can change".to_string());
             }
-            m.insert("ok".into(), Value::Bool(false));
+            m.insert("ok".into(), Value::bool(false));
             m.insert("why".into(), Value::str(w.to_string()));
         }
     }
@@ -519,13 +519,13 @@ fn spend(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         let mut ctx = CigCtx::new(&keys, &marks, store.as_ref());
         ctx.action = action;
         return match cig_pass::verify(&p, &ctx) {
-            Ok(_) => Ok(Value::Bool(true)),
+            Ok(_) => Ok(Value::bool(true)),
             Err(w @ cig_pass::Why::Spent { .. }) => Err(e("E735", format!("pass.spend: {w}"), s)),
             Err(w) => Err(e("E730", format!("pass.spend: {w}"), s)),
         };
     }
     match pass::spend(&p, |ctx| ctx.action = action) {
-        Ok(_) => Ok(Value::Bool(true)),
+        Ok(_) => Ok(Value::bool(true)),
         Err(w) if w.starts_with("spent") => Err(e("E735", format!("pass.spend: {w}"), s)
             .with_hint(
                 "a once pass is used once; ask for a new one (cig pass log shows the first use)",
@@ -583,5 +583,5 @@ pub(crate) fn input_value(input: &cig_pass::Input) -> Value {
 }
 
 fn recording(i: &mut Interp, _: &[Value], _: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::Bool(i.recording()))
+    Ok(Value::bool(i.recording()))
 }

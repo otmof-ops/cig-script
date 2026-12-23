@@ -104,7 +104,7 @@ fn normalize(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> 
 }
 
 fn is_abs(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::Bool(
+    Ok(Value::bool(
         Path::new(expect_str(a, 0, "path.is_abs", s)?).is_absolute(),
     ))
 }

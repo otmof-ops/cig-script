@@ -33,6 +33,61 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A start takes a fifth less time** (#306, #339). `cig run` of a one-line
+  script takes 0.79 of the time it took and 0.65 of cig's own
+  instructions, and a compiled program starts in 0.94. `cig run` started
+  0.2 ms slower than a compiled program does, which was most of what held
+  it from the best path on a short script. Of that 0.04 ms is left against
+  the program as it was, and 0.08 as it is. Nothing a run does or says has
+  changed.
+  - **A plain `cig run` line is read by hand.** cig made all of its
+    commands, with their flags and their help, before it looked at the
+    line. A line that names a script, and flags cig knows, once each, is
+    read without them. Any other line is read as it was and answered in
+    the same words, and a test holds the two readers to one answer over
+    91,000 lines.
+  - **A process that is done ends.** It ends on the thread that ran the
+    script, with no wait for another to wake. And on the musl builds, which
+    have an allocator of their own, the memory is no longer given back in
+    twenty pieces to a system that takes all of it back a moment later.
+  - **Each thing is looked for once, and read in one piece:** the
+    `.cig-version` in the folders above the script (twice until now), the
+    script, cig's own file, who the process is.
+  - **A home keeps the mode its owner gave it.** Writing the run index set
+    the home to `0700` twice a run, also where `tin_perms = off` says to
+    leave it. What a loose home means is asked once, when a run begins, as
+    it was.
+
+- **What a script does with values takes less time** (#339, R5; decision
+  0010, `docs/research/values.md`). The bytecode VM runs the programs of
+  `bench/compute` that do more than start in 0.83 of the time it took, and
+  the tree-walker in 0.77, by the geometric mean over 21 of them (`richards`
+  0.56 of its cycles on the VM, `sieve` on the tree-walker the same). Nothing
+  a script can see has changed.
+  - **A value is 16 bytes where it was 24.** A string was the one kind that
+    needed more: it is one word now, `cig_native::text::Text`, a pointer to
+    a block with its count, its length and its text. An entry of a map is 24
+    bytes where it was 40.
+  - **A value goes from function to function in two of the processor's
+    registers.** It went through memory, written as a byte and a word and
+    read back as one piece, and a processor waits some twelve cycles for
+    that. The compiler does it by itself when a value's word is of one sort
+    whatever its kind, so a float is kept as its bits and a bool as a word.
+  - **A new list and a new map are made in their own block** and not on the
+    stack and copied.
+  - **The VM's fast loop keeps in registers what every instruction needs:**
+    where the frame's registers are, and the pc. What is rare is out of its
+    way, and no instruction is asked anything before the jump to its code.
+  - **`E514` stays where it was.** A list or a deep recursion is refused at
+    the length it always was: a value is counted against the ceiling at its
+    old size.
+  - **Machine code kept before is made again.** Its registers were 24 bytes
+    apart (interface 3; now 4), so a script that was compiled by its own runs
+    or by `cig cherry warm` runs its bytecode until its next runs have had it
+    compiled. A program built at stage `c` carries its own runtime and is not
+    touched.
+  - CI holds the string's `unsafe` to both of Miri's models of borrowing.
+
 - **A person can ask which path a script took, and why** (#339). `cig run`
   picks between the tree-walker, the bytecode VM and native code that
   `cig-cherry` made from the script's own runs, and until now nothing

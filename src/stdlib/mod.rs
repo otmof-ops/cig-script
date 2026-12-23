@@ -21,7 +21,7 @@ mod math;
 mod methods;
 mod pass;
 mod path;
-mod proc;
+pub(crate) mod proc;
 mod text;
 mod time;
 
@@ -60,7 +60,7 @@ pub(crate) fn module(
         items.insert(key, Value::Builtin(Rc::new(*entry)));
     }
     for (k, v) in consts {
-        items.insert(k, Value::Float(*v));
+        items.insert(k, Value::float(*v));
     }
     Value::Module(Rc::new(Module { name, items }))
 }
@@ -549,8 +549,8 @@ mod tests {
         assert_eq!(
             tail,
             [
-                format!("pi={}", Value::Float(std::f64::consts::PI).repr()),
-                format!("e={}", Value::Float(std::f64::consts::E).repr()),
+                format!("pi={}", Value::float(std::f64::consts::PI).repr()),
+                format!("e={}", Value::float(std::f64::consts::E).repr()),
             ]
         );
         // `args` is the interpreter's own, declared when a script is given
@@ -652,7 +652,7 @@ mod tests {
         assert_eq!(out.repr(), "{a: 3, b: 1, \"1\": 1}");
         // A list with a non-string, non-int element is the existing
         // type error for a map key.
-        let bad = Value::list(vec![Value::str("a"), Value::Bool(true)]);
+        let bad = Value::list(vec![Value::str("a"), Value::bool(true)]);
         let err = i
             .call_method(&[bad], "counts", Span::default())
             .err()
@@ -686,7 +686,7 @@ mod tests {
         // `by` of a float tips the entry to a float.
         let two_half = i
             .call_method(
-                &[m.clone(), Value::str("a"), Value::Float(0.5)],
+                &[m.clone(), Value::str("a"), Value::float(0.5)],
                 "inc",
                 Span::default(),
             )
@@ -744,7 +744,7 @@ mod tests {
         // for any map; a float is no key.
         let both = call(&[list(vec![Value::str("1"), Value::Int(1)])], "counts").expect("counts");
         assert_eq!(both.repr(), "{\"1\": 2}");
-        assert!(call(&[list(vec![Value::Float(1.5)])], "counts").is_err());
+        assert!(call(&[list(vec![Value::float(1.5)])], "counts").is_err());
         assert_eq!(call(&[list(vec![])], "counts").expect("empty").repr(), "{}");
         // `inc`: the key is a string and `by` a number, checked before
         // anything is written; an int that would overflow is `+`'s error
@@ -765,11 +765,11 @@ mod tests {
             .expect("overflow");
         assert_eq!(over.code, "E503", "{}", over.message);
         assert_eq!(m.display(), format!("{{a: {}}}", i64::MAX));
-        let half = call(&[m.clone(), Value::str("b"), Value::Float(0.5)], "inc").expect("inc");
+        let half = call(&[m.clone(), Value::str("b"), Value::float(0.5)], "inc").expect("inc");
         assert_eq!(half.repr(), "0.5");
         // `count`: equality is `==`'s, so a NaN equals nothing, and a
         // list or a map is counted by what it holds.
-        let nan = Value::Float(f64::NAN);
+        let nan = Value::float(f64::NAN);
         assert_eq!(
             call(&[list(vec![nan.clone()]), nan], "count")
                 .expect("count")
@@ -801,7 +801,7 @@ mod tests {
             Value::Int(1),
             Value::Int(2),
             Value::Int(1),
-            Value::Float(1.0), // equals 1
+            Value::float(1.0), // equals 1
             Value::str("1"),   // not equal
         ]);
         let out = i
@@ -821,7 +821,7 @@ mod tests {
         let list = Value::list(vec![
             Value::Int(1),
             Value::Int(2),
-            Value::Float(3.0),
+            Value::float(3.0),
             Value::str("4"),
             inner.clone(),
             Value::Null,
@@ -836,16 +836,16 @@ mod tests {
         assert_eq!(has(Value::Int(2)), "true");
         assert_eq!(has(Value::Int(5)), "false");
         // Numbers compare by value, whichever kind each is.
-        assert_eq!(has(Value::Float(2.0)), "true");
+        assert_eq!(has(Value::float(2.0)), "true");
         assert_eq!(has(Value::Int(3)), "true");
-        assert_eq!(has(Value::Float(2.5)), "false");
+        assert_eq!(has(Value::float(2.5)), "false");
         // A string is no number, a list is found by what it holds.
         assert_eq!(has(Value::Int(4)), "false");
         assert_eq!(has(Value::str("4")), "true");
         assert_eq!(has(Value::list(vec![Value::Int(7)])), "true");
         assert_eq!(has(Value::list(vec![Value::Int(8)])), "false");
         assert_eq!(has(Value::Null), "true");
-        assert_eq!(has(Value::Bool(false)), "false");
+        assert_eq!(has(Value::bool(false)), "false");
         let mut none = Interp::new(Kernel::ephemeral(Mode::Run));
         let empty = none
             .call_method(
@@ -914,7 +914,7 @@ mod tests {
         let items = Value::list(vec![
             Value::str("a"),
             Value::Int(-12),
-            Value::Float(2.0),
+            Value::float(2.0),
             Value::Null,
             Value::list(vec![Value::str("q")]),
         ]);
@@ -978,7 +978,7 @@ mod tests {
                     // character is the thread's string for it.
                     let all = want.len() == text.len();
                     assert_eq!(
-                        Rc::ptr_eq(&got, own),
+                        crate::value::Text::ptr_eq(&got, own),
                         all,
                         "{text:?}.slice({start}, {end:?})"
                     );
@@ -988,7 +988,7 @@ mod tests {
                             unreachable!()
                         };
                         assert!(
-                            Rc::ptr_eq(&got, &shared),
+                            crate::value::Text::ptr_eq(&got, &shared),
                             "{text:?}.slice({start}, {end:?})"
                         );
                     }
@@ -1027,14 +1027,14 @@ mod tests {
         let mut m = indexmap::IndexMap::new();
         m.insert(
             "k".to_string(),
-            Value::list(vec![Value::Null, Value::Float(1e20)]),
+            Value::list(vec![Value::Null, Value::float(1e20)]),
         );
         let mut values = vec![
             Value::Null,
-            Value::Bool(true),
-            Value::Float(2.0),
-            Value::Float(-0.5),
-            Value::Float(f64::NAN),
+            Value::bool(true),
+            Value::float(2.0),
+            Value::float(-0.5),
+            Value::float(f64::NAN),
             Value::str(""),
             Value::str("a \"b\"\n"),
             Value::list(vec![Value::str("q"), Value::Int(1)]),
@@ -1064,7 +1064,7 @@ mod tests {
             assert_eq!(&**text, v.display().as_str(), "str({})", v.repr());
             // A string is handed back as it is, not copied.
             if let Value::Str(own) = v {
-                assert!(Rc::ptr_eq(own, text), "str({})", v.repr());
+                assert!(crate::value::Text::ptr_eq(own, text), "str({})", v.repr());
             }
         }
     }

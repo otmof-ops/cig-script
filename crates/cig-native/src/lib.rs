@@ -33,7 +33,7 @@
 //!   the same numbers in every build of the crate, for a code generator
 //!   on any host.
 //! - [`mod@value`]: what native code knows of a value in a frame
-//!   (interface 2): where its tag and payload are, and the tag number
+//!   (interface 4): its size, where its tag and payload are, and the tag number
 //!   of each kind of value a register can carry. [`value::agrees`]
 //!   holds a runtime's value type to these constants.
 //! - [`mod@tagset`]: a set of value tags in a 16-bit word. One set
@@ -52,8 +52,12 @@
 //!   called, the helpers' table ([`Helpers`], [`Host`]) that stands
 //!   between native code and the runtime, and [`loader::sealed`], a
 //!   memory file sealed against every change, for code that lies in no
-//!   file of its own. Every `unsafe` block of the crate is in this
-//!   module and in [`mod@value`].
+//!   file of its own.
+//! - [`mod@text`]: [`text::Text`], a counted string of one word. The
+//!   runtime's string: with it a value is two words.
+//!
+//! Every `unsafe` block of the crate is in [`loader`], in [`mod@value`] and
+//! in [`mod@text`].
 //!
 //! ## Trust
 //!
@@ -80,6 +84,9 @@
 //! holds for code mapped from a sealed memory file as for code mapped
 //! from a program's own: the memory file is filled before it is sealed,
 //! and sealed before it is mapped.
+//!
+//! A [`text::Text`] asks nothing of its caller: every way to make one is
+//! safe, and its module says what its `unsafe` rests on.
 //!
 //! ## Targets
 //!
@@ -110,6 +117,8 @@ pub mod layout;
 pub mod loader;
 pub mod profile;
 pub mod tagset;
+#[allow(unsafe_code)]
+pub mod text;
 #[allow(unsafe_code)]
 pub mod value;
 

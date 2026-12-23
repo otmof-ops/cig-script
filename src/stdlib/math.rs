@@ -28,7 +28,7 @@ fn abs(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
             .checked_abs()
             .map(Value::Int)
             .ok_or_else(|| runtime("math.abs: integer overflow").at(s)),
-        Value::Float(f) => Ok(Value::Float(f.abs())),
+        Value::Float(f) => Ok(Value::float(f.get().abs())),
         other => Err(type_error(format!(
             "math.abs: expected a number, got {}",
             other.type_name()
@@ -111,7 +111,7 @@ fn round(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         Some(_) => {
             let places = crate::value::expect_int(a, 1, "math.round", s)?.clamp(0, 15);
             let factor = 10f64.powi(places as i32);
-            Ok(Value::Float((x * factor).round() / factor))
+            Ok(Value::float((x * factor).round() / factor))
         }
     }
 }
@@ -121,7 +121,7 @@ fn sqrt(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     if x < 0.0 {
         return Err(runtime("math.sqrt: negative input").at(s));
     }
-    Ok(Value::Float(x.sqrt()))
+    Ok(Value::float(x.sqrt()))
 }
 
 fn pow(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
@@ -130,7 +130,7 @@ fn pow(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
             .checked_pow(u32::try_from(*exp).unwrap_or(u32::MAX))
             .map(Value::Int)
             .ok_or_else(|| runtime("math.pow: integer overflow").at(s)),
-        _ => Ok(Value::Float(
+        _ => Ok(Value::float(
             expect_num(a, 0, "math.pow", s)?.powf(expect_num(a, 1, "math.pow", s)?),
         )),
     }
@@ -153,7 +153,7 @@ fn clamp(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
             if lo > hi {
                 return Err(runtime("math.clamp: low bound is above high bound").at(s));
             }
-            Ok(Value::Float(x.clamp(lo, hi)))
+            Ok(Value::float(x.clamp(lo, hi)))
         }
     }
 }

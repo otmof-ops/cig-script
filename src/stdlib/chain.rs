@@ -392,7 +392,7 @@ fn run_chain_inner(
     }
     let mut m = Entries::unshaped(6);
     m.insert("chain".into(), Value::str(&chain.name));
-    m.insert("ok".into(), Value::Bool(failed.is_empty()));
+    m.insert("ok".into(), Value::bool(failed.is_empty()));
     m.insert("ms".into(), Value::Int(ms));
     m.insert("steps".into(), Value::list(reports));
     m.insert("failed".into(), Value::list(failed));
@@ -412,7 +412,7 @@ fn step_report(
     let mut m = Entries::unshaped(7);
     m.insert("name".into(), Value::str(label));
     m.insert("index".into(), Value::Int(index as i64));
-    m.insert("ok".into(), Value::Bool(ok));
+    m.insert("ok".into(), Value::bool(ok));
     m.insert("ms".into(), Value::Int(ms));
     m.insert("retries".into(), Value::Int(retries));
     m.insert("result".into(), result.unwrap_or(Value::Null));

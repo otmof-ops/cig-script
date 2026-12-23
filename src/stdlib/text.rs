@@ -44,7 +44,7 @@ fn regex(pattern: &str, s: Span) -> Result<Regex, Diagnostic> {
 fn matches(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_str(a, 0, "text.matches", s)?;
     let re = regex(expect_str(a, 1, "text.matches", s)?, s)?;
-    Ok(Value::Bool(re.is_match(text)))
+    Ok(Value::bool(re.is_match(text)))
 }
 
 fn find(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {

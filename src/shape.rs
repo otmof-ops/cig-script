@@ -60,12 +60,11 @@
 //! most [`MAX_SHAPES`] shapes. In each case the map goes on without a
 //! shape, which costs it what a map cost before there were shapes.
 
-use crate::value::Value;
+use crate::value::{Text, Value};
 use indexmap::IndexMap;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
-use std::rc::Rc;
 
 /// No shape: the map's keys are found by looking them up.
 pub const NONE: u32 = 0;
@@ -109,7 +108,7 @@ pub const MAX_SHAPES: usize = 1 << 16;
 struct Node {
     parent: u32,
     /// The key that makes this shape of its parent; empty for the root.
-    key: Rc<str>,
+    key: Text,
     /// The shapes made of this one, one for each key added to it so
     /// far, while there are at most [`SCAN`]; past that, the one number
     /// that names their table ([`TABLE`]).
@@ -118,7 +117,7 @@ struct Node {
 
 /// The children of a shape with many, by key. A key here is one the
 /// script wrote; a key from its data is only ever looked up.
-type ByKey = HashMap<Rc<str>, u32, BuildHasherDefault<KeyHasher>>;
+type ByKey = HashMap<Text, u32, BuildHasherDefault<KeyHasher>>;
 
 /// FxHash's mixing step, a multiply and a rotate per word, as the
 /// scopes hash their names (`interp::env`), with the high half folded
@@ -176,7 +175,7 @@ impl Tree {
     fn new() -> Tree {
         let root = || Node {
             parent: NONE,
-            key: Rc::from(""),
+            key: Text::new(""),
             kids: Vec::new(),
         };
         Tree {
@@ -213,7 +212,7 @@ impl Tree {
             return NONE;
         };
         let key = key_of(key, held);
-        by_key.insert(Rc::clone(&key), made);
+        by_key.insert(Text::clone(&key), made);
         self.nodes.push(Node {
             parent: from,
             key,
@@ -255,9 +254,9 @@ impl Tree {
                 let Some(k) = self.nodes.get(kid as usize) else {
                     return NONE;
                 };
-                by_key.insert(Rc::clone(&k.key), kid);
+                by_key.insert(Text::clone(&k.key), kid);
             }
-            by_key.insert(Rc::clone(&key), made);
+            by_key.insert(Text::clone(&key), made);
             self.tables.push(by_key);
             Some(TABLE + at)
         };
@@ -338,13 +337,13 @@ fn last_key(shape: u32) -> Option<Key> {
     }
     SHAPES.with(|tree| {
         let tree = tree.try_borrow().ok()?;
-        tree.nodes.get(shape as usize).map(|n| Rc::clone(&n.key))
+        tree.nodes.get(shape as usize).map(|n| Text::clone(&n.key))
     })
 }
 
 /// The keys of shape `shape`, first to last: for tests and for saying
 /// what a shape is. Empty for [`NONE`] and for [`EMPTY`].
-pub fn keys(shape: u32) -> Vec<Rc<str>> {
+pub fn keys(shape: u32) -> Vec<Text> {
     SHAPES.with(|tree| {
         let Ok(tree) = tree.try_borrow() else {
             return Vec::new();
@@ -355,7 +354,7 @@ pub fn keys(shape: u32) -> Vec<Rc<str>> {
             let Some(node) = tree.nodes.get(at as usize) else {
                 break;
             };
-            out.push(Rc::clone(&node.key));
+            out.push(Text::clone(&node.key));
             at = node.parent;
         }
         out.reverse();
@@ -364,7 +363,7 @@ pub fn keys(shape: u32) -> Vec<Rc<str>> {
 }
 
 /// A key of a map: a string the script holds, not a copy of it.
-pub type Key = Rc<str>;
+pub type Key = Text;
 
 /// The most keys a map holds as a row: as many as a shape has
 /// ([`MAX_KEYS`]). A map with a shape is a row, and a field is read by
@@ -501,7 +500,7 @@ fn slot_in_row<'a>(row: &'a mut [(Key, Value)], key: &str) -> Option<&'a mut Val
 /// made of the text.
 #[inline]
 fn key_of(name: &str, held: Option<&Key>) -> Key {
-    held.map_or_else(|| Rc::from(name), Rc::clone)
+    held.map_or_else(|| Text::from(name), Text::clone)
 }
 
 /// A map's entries, in insertion order, and its shape.
@@ -555,19 +554,20 @@ impl Entries {
     /// No entries, with room for `n` in one block. Room for more than a
     /// row holds makes the table at once, and so a map with no shape.
     pub fn with_capacity(n: usize) -> Entries {
+        let mut made = Entries::new();
+        made.make_room(n);
+        made
+    }
+
+    /// Give a new map the room [`Entries::with_capacity`] makes one with:
+    /// for a map that is made where it will lie.
+    #[inline]
+    pub fn make_room(&mut self, n: usize) {
         if n > RECORD {
-            return Entries {
-                row: Vec::new(),
-                many: Some(Box::new(IndexMap::with_capacity(n))),
-                shape: NONE,
-                _leave: crate::drops::Leave::new(),
-            };
-        }
-        Entries {
-            row: Vec::with_capacity(n),
-            many: None,
-            shape: EMPTY,
-            _leave: crate::drops::Leave::new(),
+            self.many = Some(Box::new(IndexMap::with_capacity(n)));
+            self.shape = NONE;
+        } else {
+            self.row.reserve_exact(n);
         }
     }
 
@@ -717,8 +717,8 @@ impl Entries {
     pub fn add_known<N: Named + ?Sized>(&mut self, name: &N, value: Value, to: u32) {
         debug_assert!(!self.contains_key(name.text()));
         let key = match name.held() {
-            Some(key) => Rc::clone(key),
-            None => last_key(to).unwrap_or_else(|| Rc::from(name.text())),
+            Some(key) => Text::clone(key),
+            None => last_key(to).unwrap_or_else(|| Text::from(name.text())),
         };
         self.push_new(key, value);
         if self.many.is_none() {
@@ -764,9 +764,9 @@ impl Entries {
                 }
             }
             // A table: one hash finds the key or its place.
-            Some(many) => return many.insert(Rc::clone(key), value),
+            Some(many) => return many.insert(Text::clone(key), value),
         }
-        self.put_new(Rc::clone(key), value);
+        self.put_new(Text::clone(key), value);
         None
     }
 
@@ -774,10 +774,10 @@ impl Entries {
         match &mut self.many {
             Some(many) => {
                 return match held {
-                    Some(key) => many.insert(Rc::clone(key), value),
+                    Some(key) => many.insert(Text::clone(key), value),
                     None => match many.get_mut(name) {
                         Some(slot) => Some(std::mem::replace(slot, value)),
-                        None => many.insert(Rc::from(name), value),
+                        None => many.insert(Text::from(name), value),
                     },
                 };
             }
@@ -794,9 +794,9 @@ impl Entries {
             let len = self.row.len();
             self.shape = child::<true>(self.shape, name, held, len);
             match held {
-                Some(key) => Rc::clone(key),
+                Some(key) => Text::clone(key),
                 // The shape's last key is this one: shared with the tree.
-                None => last_key(self.shape).unwrap_or_else(|| Rc::from(name)),
+                None => last_key(self.shape).unwrap_or_else(|| Text::from(name)),
             }
         };
         self.push_new(key, value);
@@ -921,7 +921,7 @@ impl Entries {
     /// and none is hashed.
     pub fn like(&self, mut value: impl FnMut(usize) -> Value) -> Entries {
         let row = self.row.iter().enumerate();
-        let row = row.map(|(place, (key, _))| (Rc::clone(key), value(place)));
+        let row = row.map(|(place, (key, _))| (Text::clone(key), value(place)));
         let row: Vec<(Key, Value)> = row.collect();
         let many = self.many.as_ref().map(|many| {
             let mut many = many.clone();
@@ -1498,7 +1498,7 @@ mod tests {
                 0..=24 => {
                     // By a key given up, and by one the caller keeps.
                     let old = match roll % 2 {
-                        0 => e.insert(Rc::clone(key), Value::Int(n)),
+                        0 => e.insert(Text::clone(key), Value::Int(n)),
                         _ => e.set(key, Value::Int(n)),
                     };
                     let (_, was) = put(&mut model, &mut spilled, key, n);
@@ -1506,7 +1506,7 @@ mod tests {
                     "insert"
                 }
                 25..=32 => {
-                    let (at, old) = e.insert_full(Rc::clone(key), Value::Int(n));
+                    let (at, old) = e.insert_full(Text::clone(key), Value::Int(n));
                     let (place, was) = put(&mut model, &mut spilled, key, n);
                     assert_eq!(at, place, "insert_full's place");
                     assert_eq!(old.map(|v| v.repr()), was.map(|v| v.to_string()));
@@ -1559,9 +1559,9 @@ mod tests {
                 }
                 69..=72 => {
                     let more: Vec<(Key, i64)> = (0..rolls.below(5))
-                        .map(|i| (Rc::clone(&keys[rolls.below(pool)]), n * 1000 + i as i64))
+                        .map(|i| (Text::clone(&keys[rolls.below(pool)]), n * 1000 + i as i64))
                         .collect();
-                    e.extend(more.iter().map(|(k, v)| (Rc::clone(k), Value::Int(*v))));
+                    e.extend(more.iter().map(|(k, v)| (Text::clone(k), Value::Int(*v))));
                     for (k, v) in &more {
                         put(&mut model, &mut spilled, k, *v);
                     }
@@ -1653,14 +1653,14 @@ mod tests {
                     }
                     assert_eq!(row.shape(), e.shape(), "a row like it");
                     for (a, b) in row.keys().zip(e.keys()) {
-                        assert!(Rc::ptr_eq(a, b), "a row like it shares its keys");
+                        assert!(Text::ptr_eq(a, b), "a row like it shares its keys");
                     }
                     e = row;
                     "like"
                 }
                 92..=93 => {
                     let all: Vec<(Key, Value)> =
-                        e.iter().map(|(k, v)| (Rc::clone(k), v.clone())).collect();
+                        e.iter().map(|(k, v)| (Text::clone(k), v.clone())).collect();
                     e = all.into_iter().collect();
                     spilled = a_table_when_made_anew(&model);
                     "collected from its entries"
@@ -1680,10 +1680,10 @@ mod tests {
                 _ => {
                     // A replace by each way of putting leaves the place.
                     if let Some((k, _)) = model.get_index(rolls.below(model.len().max(1))) {
-                        let k: Key = Rc::from(k.as_str());
+                        let k: Key = Text::from(k.as_str());
                         let at = model.get_index_of(&*k);
                         let shape = e.shape();
-                        assert!(e.insert(Rc::clone(&k), Value::Int(n)).is_some());
+                        assert!(e.insert(Text::clone(&k), Value::Int(n)).is_some());
                         assert!(e.add_field(&k, Value::Int(n)).is_some());
                         assert!(e.add_field(&*k, Value::Int(n)).is_some());
                         assert_eq!(e.get_index_of(&k), at, "a replaced key keeps its place");
@@ -1711,20 +1711,20 @@ mod tests {
             // Keys of one length and of several, one the start of
             // another, the empty key, and two that are equal text in two
             // blocks.
-            let mut keys: Vec<Key> = (0..48).map(|i| Rc::from(format!("k{i}"))).collect();
-            keys.extend(["", "k", "a key", "x", "y", "vx", "name"].map(Rc::from));
-            keys.push(Rc::from("x"));
-            keys.push(Rc::from(format!("k{}", 3)));
+            let mut keys: Vec<Key> = (0..48).map(|i| Text::from(format!("k{i}"))).collect();
+            keys.extend(["", "k", "a key", "x", "y", "vx", "name"].map(Text::from));
+            keys.push(Text::from("x"));
+            keys.push(Text::from(format!("k{}", 3)));
             // The same with keys among them that are longer than a row
             // takes past its first few entries: of one length, beginning
             // and ending alike; and one at the line and one past it.
             let mut with_long = keys.clone();
             for (at, n) in [(4, 10), (9, 11), (13, 12), (21, 13)] {
                 let long = format!("/srv/data/2026/12/23/host-{n}/metrics.json");
-                with_long.insert(at, Rc::from(long));
+                with_long.insert(at, Text::from(long));
             }
-            with_long.insert(14, Rc::from("x".repeat(SHORT)));
-            with_long.insert(15, Rc::from("y".repeat(SHORT + 1)));
+            with_long.insert(14, Text::from("x".repeat(SHORT)));
+            with_long.insert(15, Text::from("y".repeat(SHORT + 1)));
             record(&["k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9"]);
             record(&["x", "y", "vx"]);
             let mut rolls = Rolls(0x9e37_79b9_7f4a_7c15);
@@ -1794,9 +1794,9 @@ mod tests {
         // entry that makes the table and up to the last shape there is.
         let (mut named, mut computed, mut known) = (Entries::new(), Entries::new(), Entries::new());
         for (n, k) in keys.iter().enumerate() {
-            let key: Key = Rc::from(k.as_str());
+            let key: Key = Text::from(k.as_str());
             named.add_field(&key, Value::Null);
-            computed.insert(Rc::clone(&key), Value::Null);
+            computed.insert(Text::clone(&key), Value::Null);
             match shapes[n] {
                 NONE => drop(known.add_field(&key, Value::Null)),
                 to => known.add_known(&key, Value::Null, to),
@@ -1814,10 +1814,10 @@ mod tests {
         assert!(table.many.is_some());
         assert_eq!(table.shape(), NONE);
         for (n, k) in keys[..6].iter().enumerate() {
-            let key: Key = Rc::from(k.as_str());
+            let key: Key = Text::from(k.as_str());
             match n % 3 {
                 0 => drop(table.add_field(k, Value::Null)),
-                1 => drop(table.insert(Rc::clone(&key), Value::Null)),
+                1 => drop(table.insert(Text::clone(&key), Value::Null)),
                 _ => drop(table.set(&key, Value::Null)),
             }
             assert_eq!(table.shape(), NONE, "after {} keys", n + 1);
@@ -1878,8 +1878,8 @@ mod tests {
             // Keys of one length that begin and end alike, as paths with
             // one extension do, and short ones.
             let long =
-                |n: usize| -> Key { Rc::from(format!("/srv/data/host-{:02}/metrics.json", n)) };
-            let short = |n: usize| -> Key { Rc::from(format!("s{n}")) };
+                |n: usize| -> Key { Text::from(format!("/srv/data/host-{:02}/metrics.json", n)) };
+            let short = |n: usize| -> Key { Text::from(format!("s{n}")) };
             assert!(long(0).len() > SHORT);
             // The first few entries of a row may be as long as they are,
             // by every way in, and such a row has its shape.
@@ -1912,27 +1912,29 @@ mod tests {
             }
             assert_eq!(shapes(), before, "a shape was made for a table");
             // A key at the line stays in the row; one byte more does not.
-            let at_line: Key = Rc::from("k".repeat(SHORT));
-            let past_line: Key = Rc::from("k".repeat(SHORT + 1));
+            let at_line: Key = Text::from("k".repeat(SHORT));
+            let past_line: Key = Text::from("k".repeat(SHORT + 1));
             let mut row = Entries::new();
             for n in 0..FEW {
                 row.insert(short(n), Value::Null);
             }
-            row.insert(Rc::clone(&at_line), Value::Null);
+            row.insert(Text::clone(&at_line), Value::Null);
             assert!(row.many.is_none());
             // A long key that is there already is put over where it is.
             let mut early = Entries::new();
-            early.insert(Rc::clone(&past_line), Value::Int(1));
+            early.insert(Text::clone(&past_line), Value::Int(1));
             for n in 0..FEW + 3 {
                 early.insert(short(n), Value::Null);
             }
             assert!(early.many.is_none());
-            assert!(early.insert(Rc::clone(&past_line), Value::Int(2)).is_some());
+            assert!(early
+                .insert(Text::clone(&past_line), Value::Int(2))
+                .is_some());
             assert!(early.set(&past_line, Value::Int(3)).is_some());
             assert!(early.add_field(&past_line, Value::Int(4)).is_some());
             assert!(early.many.is_none(), "a key put over made a table");
             assert_eq!(early.get_index_of(&past_line), Some(0));
-            row.insert(Rc::clone(&past_line), Value::Null);
+            row.insert(Text::clone(&past_line), Value::Null);
             assert!(row.many.is_some());
             assert_eq!(row.len(), FEW + 2);
             // Entries made elsewhere, and collected: a row where a row
@@ -1945,7 +1947,8 @@ mod tests {
             let long_late: Vec<Key> = (0..FEW).map(short).chain([long(0)]).collect();
             for (keys, table) in [(all_short, false), (long_first, false), (long_late, true)] {
                 assert_eq!(Entries::from(made(keys.clone())).many.is_some(), table);
-                let collected: Entries = keys.iter().map(|k| (Rc::clone(k), Value::Null)).collect();
+                let collected: Entries =
+                    keys.iter().map(|k| (Text::clone(k), Value::Null)).collect();
                 assert_eq!(collected.many.is_some(), table);
                 assert_eq!(collected.len(), keys.len());
             }
@@ -1981,11 +1984,13 @@ mod tests {
     #[test]
     fn a_key_is_shared_and_never_copied() {
         std::thread::spawn(|| {
-            let held: Vec<Key> = (0..RECORD + 4).map(|n| Rc::from(format!("h{n}"))).collect();
+            let held: Vec<Key> = (0..RECORD + 4)
+                .map(|n| Text::from(format!("h{n}")))
+                .collect();
             let shared = |e: &Entries, upto: usize| {
                 for (i, k) in held.iter().enumerate().take(upto) {
                     let (have, _) = e.get_index(i).expect("an entry");
-                    assert!(Rc::ptr_eq(have, k), "{k} is a copy");
+                    assert!(Text::ptr_eq(have, k), "{k} is a copy");
                 }
             };
             // Put by `insert`, by name and by a known shape: the string
@@ -1994,7 +1999,7 @@ mod tests {
             let mut by_name = Entries::new();
             let mut by_set = Entries::new();
             for (n, k) in held.iter().enumerate() {
-                by_insert.insert(Rc::clone(k), Value::Int(n as i64));
+                by_insert.insert(Text::clone(k), Value::Int(n as i64));
                 by_name.add_field(k, Value::Int(n as i64));
                 by_set.set(k, Value::Int(n as i64));
                 shared(&by_insert, n + 1);
@@ -2005,23 +2010,19 @@ mod tests {
             // A key put where it is by a caller that keeps it: the map's
             // own string stays, and the caller's is not held.
             for k in &held {
-                let other: Key = Rc::from(&**k);
+                let other: Key = Text::from(&**k);
                 assert!(by_set.set(&other, Value::Null).is_some());
-                assert_eq!(
-                    Rc::strong_count(&other),
-                    1,
-                    "{k}: kept for a key that was there"
-                );
+                assert_eq!(Text::count(&other), 1, "{k}: kept for a key that was there");
             }
             shared(&by_set, held.len());
             let mut few = Entries::new();
             few.set(&held[0], Value::Int(1));
-            let other: Key = Rc::from(&*held[0]);
+            let other: Key = Text::from(&*held[0]);
             assert_eq!(
                 few.set(&other, Value::Int(2)).map(|v| v.repr()),
                 Some("1".to_string())
             );
-            assert_eq!(Rc::strong_count(&other), 1);
+            assert_eq!(Text::count(&other), 1);
             shared(&few, 1);
             // The shape's own keys are those strings too.
             let mut row = Entries::new();
@@ -2029,7 +2030,7 @@ mod tests {
                 row.add_field(k, Value::Null);
             }
             for (k, of_shape) in held.iter().zip(keys(row.shape())) {
-                assert!(Rc::ptr_eq(k, &of_shape), "the tree copied {k}");
+                assert!(Text::ptr_eq(k, &of_shape), "the tree copied {k}");
             }
             let to = row.shape();
             let mut known = Entries::new();
@@ -2044,11 +2045,11 @@ mod tests {
             shared(&row.clone(), 3);
             shared(&row.like(|_| Value::Null), 3);
             shared(&by_name.like(|_| Value::Null), held.len());
-            let again: Key = Rc::from("h1");
-            row.insert(Rc::clone(&again), Value::Int(7));
+            let again: Key = Text::from("h1");
+            row.insert(Text::clone(&again), Value::Int(7));
             row.add_field(&again, Value::Int(8));
             shared(&row, 3);
-            assert_eq!(Rc::strong_count(&again), 1, "a key put twice was kept");
+            assert_eq!(Text::count(&again), 1, "a key put twice was kept");
             // A name that is text alone takes the key its shape has: two
             // maps written with the same names hold one string for each.
             let a = record(&["p", "q", "r"]);
@@ -2057,12 +2058,12 @@ mod tests {
             for (i, of_shape) in of_shape.iter().enumerate() {
                 let (ka, _) = a.get_index(i).expect("an entry");
                 let (kb, _) = b.get_index(i).expect("an entry");
-                assert!(Rc::ptr_eq(ka, kb) && Rc::ptr_eq(ka, of_shape));
+                assert!(Text::ptr_eq(ka, kb) && Text::ptr_eq(ka, of_shape));
             }
             let mut c = record(&["p", "q"]);
             c.add_known("r", Value::Null, a.shape());
             let (kc, _) = c.get_index(2).expect("an entry");
-            assert!(Rc::ptr_eq(kc, &of_shape[2]));
+            assert!(Text::ptr_eq(kc, &of_shape[2]));
         })
         .join()
         .expect("every key was shared");
@@ -2102,7 +2103,7 @@ mod tests {
             // A row's step is an entry: a key and a value.
             if n > 1 && n <= RECORD {
                 assert_eq!(step, std::mem::size_of::<(Key, Value)>());
-                assert_eq!(step, 40);
+                assert_eq!(step, 24);
             }
             // What is read is what lies there.
             let read: Vec<usize> = e.values().map(|v| v as *const Value as usize).collect();
