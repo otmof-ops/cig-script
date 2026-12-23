@@ -1109,39 +1109,67 @@ fn a_store_from_the_end_of_a_list_is_the_general_paths_store() {
     }
 }
 
+/// [`asked`], with `value` where the body has an address to hand on.
+fn handed(
+    m: &Module,
+    pc: u32,
+    ask: super::native::Ask,
+    next: u32,
+    value: &Value,
+) -> Result<Value, Diagnostic> {
+    super::native::HANDED.with(|h| *h.borrow_mut() = Some(value.clone()));
+    let r = asked(m, pc, ask, next);
+    super::native::HANDED.with(|h| *h.borrow_mut() = None);
+    r
+}
+
 #[test]
-fn the_hosts_elem_is_a_lists_element_at_an_int() {
+fn the_hosts_take_puts_a_value_in_a_register_and_frees_what_was_there() {
     use super::native::Ask;
-    // `xs = [7, "a"]; i = ..; x = null; return x`, with the host asked
-    // for `x = xs[i]` where the `loadnull` stands: what a loop over a
-    // list needs of an item that owns memory.
-    let module_at = |i: i16| {
-        let mut f = main_fn(
-            3,
-            vec![
-                abc(Op::NEWLIST, 0, 2, 0),
-                Instr::asbx(Op::LOADINT, 1, 7),
-                abc(Op::APPENDLIST, 0, 1, 0),
-                Instr::abx(Op::LOADK, 1, 0),
-                abc(Op::APPENDLIST, 0, 1, 0),
-                Instr::asbx(Op::LOADINT, 1, i),
-                abc(Op::LOADNULL, 2, 0, 0),
-                ret(2),
-            ],
-        );
-        f.constants = vec![Constant::Str("a".to_string())];
-        module(f)
+    // `x = "a"; x = null; return x`, with the host handed a value for `x`
+    // where the `loadnull` stands: what machine code needs of a value that
+    // owns memory and lies in a list or a map.
+    let mut f = main_fn(
+        1,
+        vec![
+            Instr::abx(Op::LOADK, 0, 0),
+            abc(Op::LOADNULL, 0, 0, 0),
+            ret(0),
+        ],
+    );
+    f.constants = vec![Constant::Str("a".to_string())];
+    let m = module(f);
+    let row = Value::list(vec![Value::Int(7)]);
+    let Value::List(held) = &row else {
+        panic!("a list");
     };
-    for (i, want) in [(0, "7"), (1, "\"a\"")] {
-        let got = asked(&module_at(i), 6, Ask::Elem(2, 0, 1), 7).expect("ran");
+    for (value, want) in [
+        (Value::Int(7), "7"),
+        (Value::Str("b".into()), "\"b\""),
+        (row.clone(), "[7]"),
+    ] {
+        let got = handed(&m, 1, Ask::Take(0), 2, &value).expect("ran");
         assert_eq!(got.repr(), want);
     }
-    // No such element, an index that is no int, and no list: the host
-    // does nothing, and the bytecode's own instruction runs.
-    for (i, list, index) in [(2, 0, 1), (-1, 0, 1), (0, 0, 0), (0, 1, 1)] {
-        let got = asked(&module_at(i), 6, Ask::Elem(2, list, index), 7).expect("ran");
-        assert_eq!(got.repr(), "null", "{i} {list} {index}");
-    }
+    assert_eq!(Rc::strong_count(held), 1, "shared, and let go of again");
+    // A register that carries a cell is written through it: not the
+    // host's, and the bytecode's own instruction runs.
+    let mut getter = child_fn("get", 0, 1, vec![abc(Op::GETUP, 0, 0, 0), ret(0)]);
+    getter.upvalues = vec![captures(UpvalKind::ParentLocal, 0)];
+    let mut f = main_fn(
+        2,
+        vec![
+            Instr::asbx(Op::LOADINT, 0, 3),
+            abc(Op::CELLNEW, 0, 0, 0),
+            Instr::abx(Op::CLOSURE, 1, 0),
+            abc(Op::LOADNULL, 0, 0, 0),
+            abc(Op::CALL, 1, 0, 0),
+            ret(1),
+        ],
+    );
+    f.children = vec![getter];
+    let got = handed(&module(f), 3, Ask::Take(0), 4, &row).expect("ran");
+    assert_eq!(got.repr(), "null");
 }
 
 #[test]
@@ -1351,6 +1379,69 @@ fn the_hosts_fields_gives_a_view_of_a_map_that_has_a_shape() {
     // And after the run the `getfield`'s cell holds this shape and the
     // field's place, 1, one entry from the first.
     assert_eq!(main.sites[7].get(), second_field(right as u32));
+}
+
+#[test]
+fn the_hosts_look_is_a_view_of_a_record_or_a_list_where_it_lies() {
+    use super::native::Ask;
+    use cig_native::Item;
+    let m = module(main_fn(1, vec![abc(Op::LOADNULL, 0, 0, 0), ret(0)]));
+    let at = |value: &Value| {
+        super::native::VIEW.with(|v| v.set(None));
+        handed(&m, 0, Ask::Look, 0, value).expect("ran");
+        let view = super::native::VIEW.with(std::cell::Cell::take);
+        view.expect("asked")
+    };
+    // A record: its first value where it lies, its shape, and nobody holds
+    // it more than before.
+    let record = |keys: &[&str]| {
+        let mut entries = crate::shape::Entries::new();
+        for (i, key) in keys.iter().enumerate() {
+            entries.add_field(key, Value::Int(i as i64));
+        }
+        entries
+    };
+    let map = Rc::new(std::cell::RefCell::new(record(&["x", "y"])));
+    let (left, right, found) = at(&Value::Map(Rc::clone(&map))).expect("a view");
+    {
+        let mut entries = map.borrow_mut();
+        let (shape, first) = entries.record_mut().expect("a record");
+        assert_eq!(
+            (left, right),
+            (first as *mut Value as u64, u64::from(shape))
+        );
+        assert_eq!((found, first.repr().as_str()), (Item::Map as usize, "0"));
+    }
+    assert_eq!(Rc::strong_count(&map), 1);
+    // A list: its first element, and how many.
+    let Value::List(row) = Value::list(vec![Value::Int(5), Value::Null]) else {
+        panic!("a list");
+    };
+    let (left, right, found) = at(&Value::List(Rc::clone(&row))).expect("a view");
+    assert_eq!((found, right), (Item::List as usize, 2));
+    assert_eq!(left, row.borrow().as_ptr() as u64);
+    assert_eq!(Rc::strong_count(&row), 1);
+    // A map with no value, one with no shape, what is neither, and either
+    // while something else holds it.
+    let mut shapeless = record(&["x", "y"]);
+    shapeless.shift_remove("x");
+    assert!(shapeless.record_mut().is_none());
+    for value in [
+        Value::Map(Rc::new(std::cell::RefCell::new(record(&[])))),
+        Value::Map(Rc::new(std::cell::RefCell::new(shapeless))),
+        Value::Int(5),
+        Value::Str("a".into()),
+        Value::Null,
+    ] {
+        assert_eq!(at(&value), None, "{}", value.repr());
+    }
+    let (_a, _b) = (map.borrow(), row.borrow());
+    assert_eq!(at(&Value::Map(Rc::clone(&map))), None, "a map that is read");
+    assert_eq!(
+        at(&Value::List(Rc::clone(&row))),
+        None,
+        "a list that is read"
+    );
 }
 
 /// How far apart two fields of a record lie: an entry, a key and a value.

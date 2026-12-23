@@ -2450,8 +2450,8 @@ fn run_source_inner(
     let mut trial_note = None;
     // One look at the run history for the trial and for the sweep below.
     let history = crate::burn::runs::history();
-    let last_good = match script {
-        Script::Given(given)
+    let last_good = match (script, &script_sha) {
+        (Script::Given(given), Some(sha))
             if compiled.is_none()
                 && !args.dry_run
                 && !pin::dispatched()
@@ -2461,6 +2461,7 @@ fn run_source_inner(
                 ctx,
                 &args,
                 given,
+                sha,
                 parsed.as_ref(),
                 &name,
                 &trial_mode,
@@ -3440,10 +3441,16 @@ fn pin_warnings(program: &Program, pin: Option<&Pin>, name: &str) -> Vec<Diagnos
 /// stream cannot be read again, so where that version is on the shelf (or
 /// `--trial` would fetch it) the run is refused before anything of it has
 /// run (E810), and the returned status is that refusal's.
+///
+/// `source_sha` is the sha256 of the script's text, which every run has
+/// taken by now: of a large script it is a good part of the start, more
+/// than any of what is done with it here.
+#[allow(clippy::too_many_arguments)]
 fn trial_before_run(
     ctx: &Ctx,
     args: &super::RunArgs,
     script: &ScriptText,
+    source_sha: &str,
     program: Option<&Program>,
     name: &str,
     mode: &str,
@@ -3454,7 +3461,7 @@ fn trial_before_run(
     Option<(Version, std::path::PathBuf)>,
 ) {
     let source = script.text();
-    let Some((last, run_id)) = history.last_good(&sha256(source)) else {
+    let Some((last, run_id)) = history.last_good(source_sha) else {
         return (None, None, None);
     };
     let current = Version::current();
@@ -3514,9 +3521,8 @@ fn trial_before_run(
             );
         }
     };
-    let source_sha = sha256(source);
     let (here_v, there_v) = (current.to_string(), last.to_string());
-    if let Some(r) = trial::remembered(&source_sha, &args.args, &here_v, &there_v) {
+    if let Some(r) = trial::remembered(source_sha, &args.args, &here_v, &there_v) {
         if r.same {
             eprintln!(
                 "{}",
@@ -3594,7 +3600,7 @@ fn trial_before_run(
         recorded,
         &args.file,
         &bin,
-        &source_sha,
+        source_sha,
         &args.args,
         &here_v,
         &there_v,

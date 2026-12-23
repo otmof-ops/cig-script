@@ -168,16 +168,55 @@ pub struct Helpers {
     /// is no longer where machine code saw it when the instruction may
     /// add to a list or a map or take from one.
     pub quick: unsafe extern "C" fn(ctx: *mut Context, pc: u32) -> u32,
-    /// Offset 64. `elem(ctx, dst, list, index)`: register `dst` takes
-    /// the element of the list in register `list` at the int in
-    /// register `index`, whatever the element is. 1 when the runtime
-    /// did it; 0, with nothing changed, when it cannot (no list, no
-    /// int, no such element, a register that carries a cell). It is
-    /// what `for x in xs` needs of an item that owns memory: `iternext`
-    /// is the body's own instruction (it keeps the loop's place), so
-    /// the body reads an item that owns none where it lies and asks
-    /// for this one. It runs no instruction, as `copy` runs none.
-    pub elem: unsafe extern "C" fn(ctx: *mut Context, dst: u32, list: u32, index: u32) -> u32,
+    /// Offset 64. `take(ctx, dst, at)`: register `dst` takes the value that
+    /// lies at `at`, shared, as `copy` takes a register's: 1. 0, with
+    /// nothing changed, when the host cannot (the register carries a
+    /// cell). What the register held is freed, after the value is shared.
+    ///
+    /// It is for a value that owns memory, which native code cannot share
+    /// itself. **`at` is an address in view:** where the first value of a
+    /// view lies ([`Helpers::list`], [`Helpers::fields`],
+    /// [`Helpers::look`]) or another value of the same view, a list's
+    /// element by its index or a map's value by its site's distance, while
+    /// the view holds. It runs no instruction and changes nothing but
+    /// register `dst`, so what is in view stays in view, `dst`'s own and
+    /// what it led to apart.
+    pub take: unsafe extern "C" fn(ctx: *mut Context, dst: u32, at: u64) -> u32,
+    /// Offset 72. `look(ctx, at)`: a view on what the value at `at` holds,
+    /// where it lies. [`Item::MAP`] for a map that has a shape and a value:
+    /// `ctx.left` is then the address of its first value and `ctx.right`
+    /// its shape, as `fields` gives them for a map in a register.
+    /// [`Item::LIST`] for a list: `ctx.left` is the address of its first
+    /// element and `ctx.right` how many there are, as `list` gives them.
+    /// [`Item::NEITHER`] for anything else (another value, or a map or a
+    /// list something else holds), with nothing written.
+    ///
+    /// `at` is an address in view, as for `take`. It is what `rows[i].x`
+    /// and `grid[y][x]` need of the row: no register takes it, so no count
+    /// is kept and nothing is freed. The new view holds as long as the one
+    /// it was reached from. It runs no instruction and changes nothing.
+    pub look: unsafe extern "C" fn(ctx: *mut Context, at: u64) -> u32,
+}
+
+/// What [`Helpers::look`] found, as it answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Item {
+    /// Neither of the two, or none at all.
+    Neither = 0,
+    /// A map with a shape.
+    Map = 1,
+    /// A list.
+    List = 2,
+}
+
+impl Item {
+    /// What native code compares the answer with.
+    pub const NEITHER: u32 = Item::Neither as u32;
+    /// A map with a shape is in view.
+    pub const MAP: u32 = Item::Map as u32;
+    /// A list is in view.
+    pub const LIST: u32 = Item::List as u32;
 }
 
 // The layout the body is compiled against: nine pointers of eight bytes,
@@ -199,7 +238,8 @@ const _: () = {
     assert!(core::mem::offset_of!(Helpers, clear) == layout::HELPERS_CLEAR);
     assert!(core::mem::offset_of!(Helpers, fields) == layout::HELPERS_FIELDS);
     assert!(core::mem::offset_of!(Helpers, quick) == layout::HELPERS_QUICK);
-    assert!(core::mem::offset_of!(Helpers, elem) == layout::HELPERS_ELEM);
+    assert!(core::mem::offset_of!(Helpers, take) == layout::HELPERS_TAKE);
+    assert!(core::mem::offset_of!(Helpers, look) == layout::HELPERS_LOOK);
 
     // Every helper by name, with no `..`, as the context's fields are.
     const _: fn(&Helpers) = |it| {
@@ -212,7 +252,8 @@ const _: () = {
             clear: _,
             fields: _,
             quick: _,
-            elem: _,
+            take: _,
+            look: _,
         } = it;
     };
 };
@@ -222,6 +263,13 @@ const _: () = {
 /// method is caught there, the body is told [`Stop::Raised`] and
 /// [`Code::enter`] resumes the panic once the body has returned.
 pub trait Host {
+    /// A value of the runtime, as it lies in a list and in a map: what
+    /// `ctx.left` is the address of when [`Host::list`], [`Host::fields`]
+    /// or [`Host::look`] gave a view, and what
+    /// [`value`](mod@crate::value) says native code knows of. The glue
+    /// reads one at the address native code hands [`Helpers::take`] and
+    /// [`Helpers::look`].
+    type Value: Clone;
     /// Run the frame's bytecode from `from` while the pc stays in
     /// `from..to`. Returns the stop the body sees. Never
     /// [`Stop::Defect`]. A host may carry a call through to its return
@@ -267,11 +315,17 @@ pub trait Host {
     /// nothing changed when it did not, 2 when it raised (the error is
     /// the host's to give when the body returns `Stop::Raised(pc)`).
     fn quick(&mut self, ctx: &mut Context, pc: u32) -> u32;
-    /// Register `dst` takes the element of register `list`'s list at
-    /// register `index`'s int: `true` when it is done, `false` with
-    /// nothing changed when the host cannot. It runs no instruction,
-    /// and changes nothing but register `dst`.
-    fn elem(&mut self, ctx: &mut Context, dst: u32, list: u32, index: u32) -> bool;
+    /// Register `dst` takes `value`, which is shared already, and what it
+    /// held is freed: `true` when it is done, `false` with nothing changed
+    /// when the host cannot. It runs no instruction, and changes nothing
+    /// but register `dst`.
+    fn take(&mut self, ctx: &mut Context, dst: u32, value: Self::Value) -> bool;
+    /// Give native code a view on the map or the list `value` holds, which
+    /// lies in one that is in view: `ctx.left` and `ctx.right` as
+    /// [`Host::fields`] sets them for a map and [`Host::list`] for a list.
+    /// [`Item::Neither`] with nothing written otherwise. It runs no
+    /// instruction and changes no value.
+    fn look(&mut self, ctx: &mut Context, value: &Self::Value) -> Item;
 }
 
 /// Why there is no mapping, or no [`Code`].
@@ -662,7 +716,8 @@ impl Code {
             clear: sys::host_clear_c::<H>,
             fields: sys::host_fields_c::<H>,
             quick: sys::host_quick_c::<H>,
-            elem: sys::host_elem_c::<H>,
+            take: sys::host_take_c::<H>,
+            look: sys::host_look_c::<H>,
         };
         ctx.helpers = &helpers as *const Helpers;
         ctx.host = host as *mut H as *mut core::ffi::c_void;
@@ -702,7 +757,7 @@ mod sys {
     const _: () = assert!(core::mem::size_of::<usize>() == 8);
 
     use super::MapError;
-    use super::{Host, Stop};
+    use super::{Host, Item, Stop};
     use crate::Context;
     use std::any::Any;
     use std::cell::RefCell;
@@ -937,21 +992,27 @@ mod sys {
         }
     }
 
-    /// `extern "C"` glue for `Host::elem`. On panic, `0` with the
+    /// `extern "C"` glue for `Host::take`. On panic, `0` with the
     /// panic stashed.
-    pub(super) unsafe extern "C" fn host_elem_c<H: Host>(
+    pub(super) unsafe extern "C" fn host_take_c<H: Host>(
         ctx: *mut Context,
         dst: u32,
-        list: u32,
-        index: u32,
+        at: u64,
     ) -> u32 {
         // SAFETY: as in `host_run_c`.
         let host_ptr = unsafe { (*ctx).host as *mut H };
         let ctx_ptr = ctx;
         let result = catch_unwind(AssertUnwindSafe(|| {
+            // SAFETY: native code hands an address in view
+            // ([`Helpers::take`]): one the host gave it for a value of its
+            // own type, or counted from that inside the same list or map,
+            // which has not moved or been freed since. It is shared here,
+            // before the host writes the register: what the register held
+            // may be the last to hold what the value lies in.
+            let value = unsafe { (*(at as *const H::Value)).clone() };
             let host = unsafe { &mut *host_ptr };
             let cx = unsafe { &mut *ctx_ptr };
-            host.elem(cx, dst, list, index)
+            host.take(cx, dst, value)
         }));
         match result {
             Ok(true) => 1,
@@ -959,6 +1020,29 @@ mod sys {
             Err(payload) => {
                 store_panic(payload);
                 0
+            }
+        }
+    }
+
+    /// `extern "C"` glue for `Host::look`. On panic, "neither" with the
+    /// panic stashed.
+    pub(super) unsafe extern "C" fn host_look_c<H: Host>(ctx: *mut Context, at: u64) -> u32 {
+        // SAFETY: as in `host_run_c`.
+        let host_ptr = unsafe { (*ctx).host as *mut H };
+        let ctx_ptr = ctx;
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            // SAFETY: an address in view, as in `host_take_c`; nothing is
+            // written or freed while the host looks at the value.
+            let value = unsafe { &*(at as *const H::Value) };
+            let host = unsafe { &mut *host_ptr };
+            let cx = unsafe { &mut *ctx_ptr };
+            host.look(cx, value)
+        }));
+        match result {
+            Ok(item) => item as u32,
+            Err(payload) => {
+                store_panic(payload);
+                Item::NEITHER
             }
         }
     }
@@ -1289,12 +1373,16 @@ mod sys {
     }
 
     #[allow(clippy::extra_unused_type_parameters)]
-    pub(super) unsafe extern "C" fn host_elem_c<H: Host>(
+    pub(super) unsafe extern "C" fn host_take_c<H: Host>(
         _ctx: *mut Context,
         _dst: u32,
-        _list: u32,
-        _index: u32,
+        _at: u64,
     ) -> u32 {
+        0
+    }
+
+    #[allow(clippy::extra_unused_type_parameters)]
+    pub(super) unsafe extern "C" fn host_look_c<H: Host>(_ctx: *mut Context, _at: u64) -> u32 {
         0
     }
 }

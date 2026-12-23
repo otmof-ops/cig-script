@@ -33,6 +33,25 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **Native code looks at what lies inside a list or a record where it lies**
+  (otmof-ops/cig-compile#150, #339; decision 0013). `cig-native` has two
+  helpers that take an address in place of the one that took registers:
+  `look` gives a view of the list or the map a value holds, and `take` puts
+  a value in a register, shared. The interface is 5: a program built before
+  runs its bytecode on this cig, and a script warmed before is warmed again
+  by its own runs.
+  - With the compiler that uses them, a field of a record in a list
+    (`rows[i].x`) is 88 machine instructions where it was 259 as native code
+    and 248 on the VM, and `richards` runs in 0.36 of its bytecode's cycles,
+    where its native code was the slower of the two.
+- **A script's text is hashed once a run, and on ARM by the processor's own
+  instructions.** Every run takes the sha256 of its script for the record and
+  the tin, and took it a second time to look for the script's last good
+  version. A run of a 612 KB script is 1.6 million instructions shorter, of
+  22.8. On aarch64 the hash was computed in software: `sha2` uses the
+  processor's instructions there only when it is asked to, and on Linux and
+  macOS it is now. That brings in one crate, `sha2-asm` (MIT).
+
 - **A script's own runs decide whether it uses its native code** (#339,
   phase 3b; decision 0012, `docs/research/learning.md`). cig times the runs of
   a script it has native code for, holds them to runs on the bytecode alone,

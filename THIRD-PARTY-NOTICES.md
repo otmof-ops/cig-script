@@ -238,6 +238,7 @@ CigScript's binary links the Rust crates below, pulled from crates.io as package
 | libmimalloc-sys | 0.1.49 | Octavian Oncescu <octavonce@gmail.com> | https://github.com/purpleprotocol/mimalloc_rust/tree/master/libmimalloc-sys |
 | memoffset | 0.9.1 | Gilad Naaman <gilad.naaman@gmail.com> | https://github.com/Gilnaa/memoffset |
 | nix | 0.29.0 | The nix-rust Project Developers | https://github.com/nix-rust/nix |
+| sha2-asm | 0.6.4 | RustCrypto Developers | https://github.com/RustCrypto/asm-hashes |
 | simd-adler32 | 0.3.10 | Marvin Countryman <me@maar.vin> | https://github.com/mcountryman/simd-adler32 |
 | slab | 0.4.12 | Carl Lerche <me@carllerche.com> | https://github.com/tokio-rs/slab |
 | strsim | 0.11.1 | Danny Guo <danny@dannyguo.com>, maxbachmann <oss@maxbachmann.de> | https://github.com/rapidfuzz/strsim-rs |
@@ -260,6 +261,9 @@ CigScript's binary links the Rust crates below, pulled from crates.io as package
 
 | crate | version | holder | source |
 |---|---|---|---|
+| cig-bytecode | 0.1.0 | unrecorded | https://github.com/otmof-ops/cig-script |
+| cig-copy | 0.1.0 | unrecorded | https://github.com/otmof-ops/cig-script |
+| cig-native | 0.1.0 | unrecorded | https://github.com/otmof-ops/cig-script |
 | cig-pass | 0.1.0 | unrecorded | https://github.com/otmof-ops/cig-script |
 | cig-vault | 0.1.0 | unrecorded | https://github.com/otmof-ops/cig-script |
 

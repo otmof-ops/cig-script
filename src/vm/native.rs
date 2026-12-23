@@ -1014,7 +1014,7 @@ impl Native {
     /// not: a test's plain-Rust body, which [`Native::enter_body`] runs;
     /// outside tests, [`Stop::Defect`]`(0)`.
     #[inline]
-    pub(crate) fn enter_late<H: Host>(
+    pub(crate) fn enter_late<H: Host<Value = Value>>(
         &self,
         body: &BodyEntry,
         at: u32,
@@ -1050,7 +1050,7 @@ impl Native {
     /// only one. A warmed script pays the call.
     #[cold]
     #[inline(never)]
-    fn enter_own<H: Host>(
+    fn enter_own<H: Host<Value = Value>>(
         &self,
         body: &BodyEntry,
         at: u32,
@@ -1067,7 +1067,7 @@ impl Native {
     /// stop the body stopped with. A stop's bits that are no stop come
     /// back as [`Stop::Defect`]`(0)`.
     #[inline]
-    pub(crate) fn enter_body<H: Host>(
+    pub(crate) fn enter_body<H: Host<Value = Value>>(
         &self,
         body: &BodyEntry,
         at: u32,
@@ -1150,7 +1150,10 @@ impl Native {
                                 Ask::Push(list, value, dst) => host.push(ctx, list, value, dst),
                                 Ask::Copy(dst, src) => host.copy(ctx, dst, src),
                                 Ask::Clear(reg) => host.clear(ctx, reg),
-                                Ask::Elem(dst, list, index) => host.elem(ctx, dst, list, index),
+                                Ask::Take(dst) => {
+                                    let value = HANDED.with(|h| h.borrow().clone());
+                                    host.take(ctx, dst, value.expect("a value to take"))
+                                }
                                 Ask::Quick => {
                                     // Steps a body's machine code
                                     // would have counted by now.
@@ -1162,6 +1165,17 @@ impl Native {
                                         2 => return Stop::Raised(here),
                                         _ => false,
                                     }
+                                }
+                                Ask::Look => {
+                                    let found = HANDED.with(|h| {
+                                        host.look(ctx, h.borrow().as_ref().expect("a value"))
+                                    });
+                                    let given = match found {
+                                        cig_native::Item::Neither => None,
+                                        found => Some((ctx.left, ctx.right, found as usize)),
+                                    };
+                                    VIEW.with(|v| v.set(Some(given)));
+                                    false
                                 }
                                 Ask::Fields(reg) => {
                                     let given = host.fields(ctx, reg).then_some((
@@ -1571,6 +1585,9 @@ thread_local! {
     /// map's `fields`: `None` inside when it gave no view, else
     /// `ctx.left`, `ctx.right` and the address in `ctx.sites`.
     pub(crate) static VIEW: Cell<Option<Option<(u64, u64, usize)>>> = const { Cell::new(None) };
+    /// The value a test's body hands the host with [`Ask::Take`] and
+    /// [`Ask::Look`].
+    pub(crate) static HANDED: RefCell<Option<Value>> = const { RefCell::new(None) };
 }
 
 /// What a test's body asks its host for ([`ASK_AT`]).
@@ -1586,11 +1603,16 @@ pub(crate) enum Ask {
     /// `quick(pc)`, at the pc the body asks at. What it answered is
     /// kept in [`QUICK`].
     Quick,
-    /// `elem(dst, list, index)`.
-    Elem(u32, u32, u32),
+    /// `take(dst, at)`, with the value of [`HANDED`] where native code
+    /// has an address: the glue between the two shares it.
+    Take(u32),
     /// `fields(reg)`: what it gave is kept in [`VIEW`], and the
     /// bytecode goes on as if the host had done nothing.
     Fields(u32),
+    /// `look(at)`, at the value of [`HANDED`]: what it gave is kept in
+    /// [`VIEW`], with which of the two it found in the last place, and the
+    /// bytecode goes on as if the host had done nothing.
+    Look,
 }
 
 thread_local! {

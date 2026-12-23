@@ -132,4 +132,4 @@ pub use format::{
     ALIGN, BODY_LEN, ENTRY_LEN, FOOTER_LEN, INTERFACE, MAGIC, MAX_ARGS, MAX_BODY_FRAME, MAX_FRAME,
     MAX_ROWS, RESUME_LEN, SITE_LEN, VERSION,
 };
-pub use loader::{Code, Helpers, Host, MapError, Mapped, Stop};
+pub use loader::{Code, Helpers, Host, Item, MapError, Mapped, Stop};

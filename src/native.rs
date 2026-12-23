@@ -941,6 +941,7 @@ pub(crate) mod tests {
         }
 
         impl Host for Untouched {
+            type Value = u64;
             fn run(&mut self, _ctx: &mut Context, from: u32, _to: u32) -> Stop {
                 self.calls += 1;
                 Stop::At(from)
@@ -973,9 +974,13 @@ pub(crate) mod tests {
                 self.calls += 1;
                 0
             }
-            fn elem(&mut self, _ctx: &mut Context, _dst: u32, _list: u32, _index: u32) -> bool {
+            fn take(&mut self, _ctx: &mut Context, _dst: u32, _value: u64) -> bool {
                 self.calls += 1;
                 false
+            }
+            fn look(&mut self, _ctx: &mut Context, _value: &u64) -> cig_native::Item {
+                self.calls += 1;
+                cig_native::Item::Neither
             }
         }
     }

@@ -72,6 +72,14 @@ libmimalloc-sys = { version = "0.1.49", default-features = false }
 [target.'cfg(all(target_arch = "x86_64", target_env = "musl"))'.dependencies]
 cig-copy = { path = "crates/cig-copy", version = "0.1.0" }
 
+# Every run takes the sha256 of its script's text. `sha2` 0.10 does that with
+# the processor's own instructions on x86_64, and on aarch64 only when it is
+# asked to: without them a run of a 600 KB script spends about 2 ms on it.
+# It looks whether the processor has them when it runs. The crate behind this
+# is assembly the C compiler takes, which Microsoft's does not.
+[target.'cfg(all(target_arch = "aarch64", not(target_env = "msvc")))'.dependencies]
+sha2 = { version = "0.10", features = ["asm"] }
+
 [target.'cfg(windows)'.dependencies]
 # Job Objects: a hop's whole process tree ends with the hop on Windows.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_Storage_FileSystem", "Win32_System_IO"] }

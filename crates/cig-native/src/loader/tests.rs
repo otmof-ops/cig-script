@@ -935,12 +935,14 @@ pub(crate) mod on_linux {
     }
 
     /// What [`Recording`] keeps in `push_calls` first for a call of
-    /// `fields`, of `quick` and of `elem`: no register number.
+    /// `fields`, `quick`, `take` and `look`: no register number.
     const FIELDS: u32 = u32::MAX - 1;
     const QUICK: u32 = u32::MAX - 2;
-    const ELEM: u32 = u32::MAX - 3;
+    const TAKE: u32 = u32::MAX - 3;
+    const LOOK: u32 = u32::MAX - 4;
 
     impl Host for Recording {
+        type Value = u32;
         fn run(&mut self, _ctx: &mut Context, from: u32, to: u32) -> Stop {
             self.run_calls.push((from, to));
             assert!(
@@ -990,9 +992,18 @@ pub(crate) mod on_linux {
                 2
             }
         }
-        fn elem(&mut self, _ctx: &mut Context, dst: u32, list: u32, index: u32) -> bool {
-            self.push_calls.push((ELEM, dst, list << 8 | index));
+        fn take(&mut self, _ctx: &mut Context, dst: u32, value: u32) -> bool {
+            self.push_calls.push((TAKE, dst, value));
             self.push_returns
+        }
+        fn look(&mut self, ctx: &mut Context, value: &u32) -> Item {
+            self.push_calls.push((LOOK, *value, 0));
+            if !self.push_returns {
+                return Item::Neither;
+            }
+            ctx.left = 0x2000;
+            ctx.right = 9;
+            Item::List
         }
     }
 
@@ -1115,18 +1126,62 @@ pub(crate) mod on_linux {
         code
     }
 
+    /// [`through`], with the address `at` in place of the first number (3)
+    /// or of the second (5).
+    fn through_with_an_address(offset: u8, second: bool, at: u64) -> Vec<u8> {
+        let code = through(offset);
+        let mut out;
+        #[cfg(target_arch = "x86_64")]
+        {
+            // `mov esi, 3` or `mov edx, 5` becomes `mov rsi, at` or
+            // `mov rdx, at`.
+            let (from, mov) = if second { (17, 0xBA) } else { (12, 0xBE) };
+            assert_eq!(code[from], mov);
+            out = code[..from].to_vec();
+            out.extend([0x48, mov]);
+            out.extend(at.to_le_bytes());
+            out.extend(&code[from + 5..]);
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            // `mov w1, #3` or `mov w2, #5` becomes `movz` and three `movk`
+            // into x1 or x2.
+            let (from, reg) = if second { (20, 2) } else { (16, 1) };
+            assert_eq!(code[from] & 0x1F, reg);
+            out = code[..from].to_vec();
+            for part in 0..4u32 {
+                let bits = (at >> (16 * part)) as u32 & 0xFFFF;
+                let op = if part == 0 {
+                    0xD280_0000u32
+                } else {
+                    0xF280_0000
+                };
+                let word = op | part << 21 | bits << 5 | u32::from(reg);
+                out.extend(word.to_le_bytes());
+            }
+            out.extend(&code[from + 4..]);
+        }
+        out
+    }
+
     #[test]
-    fn enter_calls_fields_quick_and_elem_through_their_places_in_the_table() {
+    fn enter_calls_the_last_four_helpers_through_their_places_in_the_table() {
+        // A value of the runtime, where it lies: what `take` shares and
+        // `look` looks at.
+        let laid: Box<u32> = Box::new(41);
+        let at = &*laid as *const u32 as u64;
         // A body for each, after the entries: it calls the helper at
-        // that offset with 3, 5 and 2 and returns what that returns.
-        for (offset, want) in [
-            (48u8, (FIELDS, 3, 0)),
-            (56, (QUICK, 3, 0)),
-            (64, (ELEM, 3, 5 << 8 | 2)),
+        // that offset with 3, 5 and 2, an address in the place of the
+        // first or the second, and returns what that returns.
+        for (offset, calls, want) in [
+            (48u8, through(48), (FIELDS, 3, 0)),
+            (56, through(56), (QUICK, 3, 0)),
+            (64, through_with_an_address(64, true, at), (TAKE, 3, 41)),
+            (72, through_with_an_address(72, false, at), (LOOK, 41, 0)),
         ] {
             let mut section = section();
             let at = (code::ADD.len() + code::MARK.len() + code::TICK.len()) as u32;
-            section.code.extend_from_slice(&through(offset));
+            section.code.extend_from_slice(&calls);
             section.bodies = vec![Body {
                 func: 1,
                 offset: at,
@@ -1151,9 +1206,10 @@ pub(crate) mod on_linux {
                     push_returns: done,
                 };
                 let mut ctx = Context::new(100, 10);
-                // `fields` and `elem` answer 1 or 0; `quick` 1, or 2
-                // when the instruction raised.
+                // `fields` and `take` answer 1 or 0; `quick` 1, or 2
+                // when the instruction raised; `look` which it found.
                 let answer = match (offset, done) {
+                    (72, true) => Item::LIST,
                     (_, true) => 1,
                     (56, false) => 2,
                     (_, false) => 0,
@@ -1165,11 +1221,14 @@ pub(crate) mod on_linux {
                 );
                 assert_eq!(host.push_calls, vec![want], "the helper at {offset}");
                 assert!(host.run_calls.is_empty() && host.again_calls.is_empty());
-                // `fields` writes its view where the body reads it.
-                if offset == 48 {
-                    let view = if done { (0x1000, 7) } else { (0, 0) };
-                    assert_eq!((ctx.left, ctx.right), view);
-                }
+                // `fields` and `look` write their view where the body
+                // reads it.
+                let view = match (offset, done) {
+                    (48, true) => (0x1000, 7),
+                    (72, true) => (0x2000, 9),
+                    _ => (0, 0),
+                };
+                assert_eq!((ctx.left, ctx.right), view, "the helper at {offset}");
             }
         }
     }
@@ -1253,6 +1312,7 @@ pub(crate) mod on_linux {
             calls: std::cell::Cell<u32>,
         }
         impl Host for Panicky {
+            type Value = u32;
             fn run(&mut self, _ctx: &mut Context, _from: u32, _to: u32) -> Stop {
                 self.calls.set(self.calls.get() + 1);
                 panic!("host run blew up");
@@ -1278,8 +1338,11 @@ pub(crate) mod on_linux {
             fn quick(&mut self, _ctx: &mut Context, _pc: u32) -> u32 {
                 unreachable!("quick is not called in this test");
             }
-            fn elem(&mut self, _ctx: &mut Context, _dst: u32, _list: u32, _index: u32) -> bool {
-                unreachable!("elem is not called in this test");
+            fn take(&mut self, _ctx: &mut Context, _dst: u32, _value: u32) -> bool {
+                unreachable!("take is not called in this test");
+            }
+            fn look(&mut self, _ctx: &mut Context, _value: &u32) -> Item {
+                unreachable!("look is not called in this test");
             }
         }
         let code = armed_with_bodies();

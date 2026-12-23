@@ -789,6 +789,7 @@ mod tests {
         }
 
         impl Host for Untouched {
+            type Value = u64;
             fn run(&mut self, _ctx: &mut Context, from: u32, _to: u32) -> Stop {
                 self.calls += 1;
                 Stop::At(from)
@@ -821,9 +822,11 @@ mod tests {
                 self.calls += 1;
                 0
             }
-            fn elem(&mut self, _ctx: &mut Context, _dst: u32, _list: u32, _index: u32) -> bool {
-                self.calls += 1;
+            fn take(&mut self, _ctx: &mut Context, _dst: u32, _value: u64) -> bool {
                 false
+            }
+            fn look(&mut self, _ctx: &mut Context, _value: &u64) -> crate::Item {
+                crate::Item::Neither
             }
         }
     }
