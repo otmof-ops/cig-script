@@ -5538,18 +5538,27 @@ mod tests {
             dir.path(),
             &format!("echo $$ > '{}'\nexec sleep 600", pid_file.display()),
         );
-        let limit = Duration::from_millis(400);
-        let started = std::time::Instant::now();
-        let answer = talk(&exe, &["bodies"], b"a module", limit, 1024).expect("starts");
-        assert!(answer.status.is_none(), "it never ended by itself");
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "the limit held"
-        );
-        assert_eq!(
-            unusable(&answer, limit, "1 KiB").as_deref(),
-            Some("it did not answer in 400 milliseconds and was stopped")
-        );
+        // A machine with much else to do may not have come to the
+        // compiler's first line within the limit: then with a longer one.
+        for (limit, said) in [
+            (400, "400 milliseconds"),
+            (2_000, "2 seconds"),
+            (10_000, "10 seconds"),
+        ] {
+            let limit = Duration::from_millis(limit);
+            let started = std::time::Instant::now();
+            let answer = talk(&exe, &["bodies"], b"a module", limit, 1024).expect("starts");
+            assert!(answer.status.is_none(), "it never ended by itself");
+            assert!(
+                started.elapsed() < limit + Duration::from_secs(20),
+                "the limit held"
+            );
+            let want = format!("it did not answer in {said} and was stopped");
+            assert_eq!(unusable(&answer, limit, "1 KiB"), Some(want));
+            if pid_file.exists() {
+                break;
+            }
+        }
         let pid = fs::read_to_string(&pid_file).expect("it started");
         // Killed and reaped: the system has no such process any more.
         #[cfg(target_os = "linux")]

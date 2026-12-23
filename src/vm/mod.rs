@@ -106,7 +106,7 @@ use native::{has_body_room, BodyEntry, Has};
 pub use native::{stack_starts_here, Native, Unit, Worked};
 
 use cig_native::layout::field_cell;
-use cig_native::{Context as NativeCtx, Host, Stop as NativeStop};
+use cig_native::{Context as NativeCtx, Host, Item as NativeItem, Stop as NativeStop};
 
 /// `CIG_VM_STATS=1`: instructions executed and time by opcode, written to
 /// the run's error stream when a script ends. Built only with the
@@ -1476,6 +1476,8 @@ fn copy_into(slot: &mut Value, value: &Value) {
 macro_rules! body_host_helpers {
     ($Host:ident) => {
 impl Host for $Host<'_, '_, '_> {
+    type Value = Value;
+
     fn run(&mut self, ctx: &mut NativeCtx, from: u32, to: u32) -> NativeStop {
         // 2.3: count what the body took, and sync the frame's nesting.
         self.absorb_ctx(ctx);
@@ -1784,37 +1786,45 @@ impl Host for $Host<'_, '_, '_> {
         }
     }
 
-    fn elem(&mut self, _ctx: &mut NativeCtx, dst: u32, list: u32, index: u32) -> bool {
-        let at = |r: u32| self.base.saturating_add(r as usize);
-        let (dst, list, index) = (at(dst), at(list), at(index));
-        if !self.proto.plain
-            && [dst, list, index]
-                .iter()
-                .any(|i| matches!(self.m.cells.get(*i), Some(Some(_))))
-        {
+    fn take(&mut self, _ctx: &mut NativeCtx, dst: u32, value: Value) -> bool {
+        let i = self.base.saturating_add(dst as usize);
+        // A register that carries a cell is written through it.
+        if !self.proto.plain && matches!(self.m.cells.get(i), Some(Some(_))) {
             return false;
         }
-        let (Some(Value::List(items)), Some(Value::Int(n))) =
-            (self.m.stack.get(list), self.m.stack.get(index))
-        else {
-            return false;
-        };
-        let Ok(n) = usize::try_from(*n) else {
-            return false;
-        };
-        let v = match items.try_borrow() {
-            Ok(elements) => match elements.get(n) {
-                Some(v) => v.clone(),
-                None => return false,
-            },
-            Err(_) => return false,
-        };
-        match self.m.stack.get_mut(dst) {
+        match self.m.stack.get_mut(i) {
             Some(slot) => {
-                *slot = v;
+                overwrite(slot, value);
                 true
             }
             None => false,
+        }
+    }
+
+    fn look(&mut self, ctx: &mut NativeCtx, value: &Value) -> NativeItem {
+        // What something else holds is refused, as `fields` and `list`
+        // refuse it.
+        match value {
+            Value::Map(map) => {
+                let Ok(mut entries) = map.try_borrow_mut() else {
+                    return NativeItem::Neither;
+                };
+                let Some((shape, first)) = entries.record_mut() else {
+                    return NativeItem::Neither;
+                };
+                ctx.left = first as *mut Value as u64;
+                ctx.right = u64::from(shape);
+                NativeItem::Map
+            }
+            Value::List(items) => {
+                let Ok(mut items) = items.try_borrow_mut() else {
+                    return NativeItem::Neither;
+                };
+                ctx.left = items.as_mut_ptr() as u64;
+                ctx.right = items.len() as u64;
+                NativeItem::List
+            }
+            _ => NativeItem::Neither,
         }
     }
 }

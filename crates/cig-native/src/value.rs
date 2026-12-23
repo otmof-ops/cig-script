@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
-//! What native code knows of a value in a frame (interface 4, where a
+//! What native code knows of a value in a frame (since interface 4, where a
 //! register is 16 bytes; before it one was 24): a register's size and
 //! alignment, where its tag is, where its number or bool payload is, and
 //! the tag number of each kind of value a register can carry.
