@@ -118,8 +118,8 @@ pub fn pin_cmd(ctx: &Ctx, file: &Path, to: Option<String>) -> i32 {
 /// diagnostic was printed.
 pub fn pin_of(ctx: &Ctx, script: &ScriptText) -> Result<Option<Pin>, i32> {
     let file = script.path();
-    match pin::pin_for(file, script.text()) {
-        Ok(p) => Ok(p),
+    match script.pin() {
+        Ok(p) => Ok(p.clone()),
         Err(e) => {
             let d = crate::diagnostics::usage(format!(
                 "{}: the pin cannot be read: {e}",

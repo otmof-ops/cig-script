@@ -301,8 +301,11 @@ impl RunRecord {
     /// both (`save`); without it neither is flushed (`save_unsynced`).
     fn save_as(&self, durable: bool) -> io::Result<()> {
         let dir = self.dir();
+        let there = dir.is_dir();
         let write = || -> io::Result<()> {
-            fs::create_dir_all(&dir)?;
+            if !there {
+                fs::create_dir_all(&dir)?;
+            }
             let json = serde_json::to_string_pretty(self)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             // Written whole and renamed into place, so a process that dies
@@ -320,7 +323,7 @@ impl RunRecord {
             }
             Ok(())
         };
-        if dir.is_dir() {
+        if there {
             write()?;
             // Keep the run index in step (#149). A failure here is noted but
             // does not fail the save: the folder is the source of truth, and
@@ -474,13 +477,18 @@ pub fn newer_format(what: &str, format: u32, version: &str) -> io::Error {
 fn process_identity(pid: u32) -> Option<(String, String)> {
     #[cfg(target_os = "linux")]
     {
-        let comm = fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
-        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        // Field 22 (starttime) comes after the parenthesised name, which may
-        // itself hold spaces and parentheses.
-        let after = stat.rsplit_once(')')?.1;
-        let started = after.split_whitespace().nth(19)?.to_string();
-        Some((comm.trim().to_string(), format!("ticks:{started}")))
+        // A file of `/proc` says no length: room for all of it, or it comes
+        // in pieces of 32 bytes, 64, 128.
+        use std::io::Read as _;
+        let mut stat = String::with_capacity(1024);
+        let file = fs::File::open(format!("/proc/{pid}/stat")).ok()?;
+        file.take(1 << 16).read_to_string(&mut stat).ok()?;
+        // The name stands in parentheses, and may itself hold parentheses,
+        // spaces and line ends; field 22 (starttime) comes after it.
+        let (before, after) = stat.rsplit_once(')')?;
+        let name = before.split_once('(')?.1.trim().to_string();
+        let started = after.split_whitespace().nth(19)?;
+        Some((name, format!("ticks:{started}")))
     }
     #[cfg(all(unix, not(target_os = "linux")))]
     {
@@ -830,6 +838,46 @@ mod tests {
     /// A script, by the hash its records carry.
     const ABC: &str = "abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca";
     use std::sync::atomic::Ordering;
+
+    /// A process is known by its name and its start, whatever its name
+    /// holds: the characters `/proc/PID/stat` sets around a name are ones
+    /// a name may have.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_is_named_as_the_system_names_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sleep = ["/bin/sleep", "/usr/bin/sleep"];
+        let sleep = sleep.iter().find(|p| Path::new(p).exists()).unwrap();
+        for name in ["plain", "a) b (c", "back\\slash", "two\nlines", " spaced "] {
+            // Where one program is all of the system's tools, it goes by
+            // the name it is started with: then a link would do nothing.
+            let own = tmp.path().join(name);
+            fs::copy(sleep, &own).unwrap();
+            let mut started = std::process::Command::new(&own);
+            std::os::unix::process::CommandExt::arg0(&mut started, "sleep");
+            let mut child = started.arg("60").spawn().unwrap();
+            // A child is the test's own image until it has started the
+            // program it is for.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let seen = loop {
+                let seen = process_identity(child.id());
+                if seen.as_ref().is_some_and(|(n, _)| n == name.trim())
+                    || std::time::Instant::now() > deadline
+                {
+                    break seen;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            };
+            let again = process_identity(child.id());
+            child.kill().unwrap();
+            child.wait().unwrap();
+            let (seen_name, started) = seen.expect("it runs");
+            assert_eq!(seen_name, name.trim());
+            assert!(started.starts_with("ticks:") && started.len() > 6);
+            assert_eq!(again, Some((seen_name, started)));
+        }
+        assert_eq!(process_identity(u32::MAX), None);
+    }
 
     #[test]
     fn an_unreadable_record_with_no_journal_line_is_interrupted_not_damaged() {

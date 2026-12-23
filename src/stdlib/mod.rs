@@ -21,7 +21,7 @@ mod math;
 mod methods;
 mod pass;
 mod path;
-mod proc;
+pub(crate) mod proc;
 mod text;
 mod time;
 

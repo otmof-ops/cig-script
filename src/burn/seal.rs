@@ -1199,7 +1199,7 @@ pub fn ensure_keys_dir() -> Result<PathBuf, String> {
         use std::os::unix::fs::DirBuilderExt;
         match fs::symlink_metadata(&dir) {
             Ok(m) if m.file_type().is_dir() => {
-                check_keys_dir(&dir)?;
+                keys_dir_is_safe(&dir, &m)?;
             }
             _ => {
                 // Doesn't exist, or something else is in the way (a file,
@@ -1248,13 +1248,20 @@ pub fn ensure_keys_dir() -> Result<PathBuf, String> {
 /// wording the operator reads if any of those fails.
 #[cfg(unix)]
 pub fn check_keys_dir(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::MetadataExt;
     let md = fs::symlink_metadata(path).map_err(|e| {
         format!(
             "E721 burn: cannot look at the keys folder {}: {e}; move it aside or set CIG_KEYS_DIR to a folder only you can write",
             path.display()
         )
     })?;
+    keys_dir_is_safe(path, &md)
+}
+
+/// [`check_keys_dir`] of what `md` says of `path` itself (not of what a
+/// link there leads to), asked a moment ago.
+#[cfg(unix)]
+fn keys_dir_is_safe(path: &Path, md: &fs::Metadata) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
     if md.file_type().is_symlink() {
         return Err(format!(
             "E721 burn: the keys folder {} is a symlink; a read may be redirected. Move it aside or set CIG_KEYS_DIR to a folder only you can write",

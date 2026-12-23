@@ -2363,6 +2363,31 @@ enum Tee {
     Stderr,
 }
 
+/// How many threads show a child's output as it arrives.
+static SHOWN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Does a thread show a child's output still? It may outlive its hop, when
+/// a process the hop left behind holds the stream open.
+pub(crate) fn a_child_is_shown() -> bool {
+    SHOWN.load(std::sync::atomic::Ordering::SeqCst) != 0
+}
+
+/// One such thread, counted while it lives.
+struct Shown;
+
+impl Shown {
+    fn new() -> Shown {
+        SHOWN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Shown
+    }
+}
+
+impl Drop for Shown {
+    fn drop(&mut self) {
+        SHOWN.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 impl Tee {
     fn show(self, bytes: &[u8]) {
         // A terminal that went away is not the hop's failure: what the child
@@ -2390,7 +2415,10 @@ impl Capture {
         let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let (tx, rx) = std::sync::mpsc::channel();
         let into = buf.clone();
+        // Counted before the thread starts, so none is ever missed.
+        let shown = tee.map(|_| Shown::new());
         std::thread::spawn(move || {
+            let _shown = shown;
             if let Some(mut p) = pipe {
                 let mut chunk = [0u8; 8192];
                 loop {

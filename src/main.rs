@@ -606,5 +606,5 @@ mod heap {
 }
 
 fn main() {
-    std::process::exit(cigscript::cli::entry());
+    cigscript::cli::process()
 }

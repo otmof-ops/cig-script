@@ -160,7 +160,7 @@ pub fn check(ctx: &Ctx, script: &ScriptText, deny_warnings: bool) -> i32 {
         }
     };
     let mut rep = check::check(&program, &[]);
-    let pin = pin::pin_for(file, source).ok().flatten();
+    let pin = script.pin().clone().ok().flatten();
     rep.warnings
         .extend(pin_warnings(&program, pin.as_ref(), &name));
     let denied = deny_warnings && !rep.warnings.is_empty();
@@ -1975,8 +1975,9 @@ fn run_source_inner(
     let once = matches!(script, Script::Given(given) if given.once());
     let script_sha = source.map(sha256);
     let config = Config::load();
-    let pin = match (compiled, source) {
-        (None, Some(source)) => pin::pin_for(&args.file, source).ok().flatten(),
+    let pin = match (compiled, script) {
+        (None, Script::Given(given)) => given.pin().clone().ok().flatten(),
+        (None, Script::Text(source)) => pin::pin_for(&args.file, source).ok().flatten(),
         _ => None,
     };
     // A version file's pin is not in the script's bytes, so what it warns

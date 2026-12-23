@@ -38,6 +38,7 @@ pub struct ScriptText {
     text: String,
     once: bool,
     standard_input: bool,
+    pin: std::cell::OnceCell<Result<Option<crate::pin::Pin>, String>>,
 }
 
 impl ScriptText {
@@ -49,12 +50,14 @@ impl ScriptText {
         let file = std::fs::File::open(path)?;
         // A file whose kind cannot be asked is taken for one that is read
         // once: nothing is then left to a second read.
+        let meta = file.metadata().ok();
         let once = shares_its_position(path)
-            || file
-                .metadata()
-                .map_or(true, |meta| !meta.file_type().is_file());
+            || meta.as_ref().is_none_or(|meta| !meta.file_type().is_file());
         let standard_input = names_standard_input(path) || (once && is_standard_input(&file));
-        let mut buf = Vec::new();
+        // Room for all of it, and for a last read that finds the end: with
+        // none the text comes in pieces of 32 bytes, 64, 128.
+        let len = meta.map_or(0, |meta| meta.len()).min(MAX_SCRIPT_BYTES);
+        let mut buf = Vec::with_capacity(usize::try_from(len).unwrap_or(0) + 64);
         file.take(MAX_SCRIPT_BYTES + 1).read_to_end(&mut buf)?;
         if buf.len() as u64 > MAX_SCRIPT_BYTES {
             return Err(std::io::Error::other(
@@ -72,6 +75,7 @@ impl ScriptText {
             text,
             once,
             standard_input,
+            pin: std::cell::OnceCell::new(),
         })
     }
 
@@ -83,6 +87,14 @@ impl ScriptText {
     /// The text that was read.
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// The pin that governs the script ([`crate::pin::pin_for`]), or why it
+    /// cannot be read. It is looked for the first time it is asked for, in
+    /// the text and then in every folder above the script, and once.
+    pub fn pin(&self) -> &Result<Option<crate::pin::Pin>, String> {
+        self.pin
+            .get_or_init(|| crate::pin::pin_for(&self.path, &self.text))
     }
 
     /// Was the text read from something that gives it once (a pipe, a named
@@ -193,6 +205,45 @@ mod tests {
         assert_eq!(script.path(), path);
         assert!(!script.once());
         assert!(!script.from_standard_input());
+    }
+
+    #[test]
+    fn the_pin_is_looked_for_once_and_kept() {
+        let tmp = tempfile::tempdir().expect("a scratch folder");
+        let path = tmp.path().join("s.cig");
+        let beside = tmp.path().join(".cig-version");
+        std::fs::write(&path, "exhale 1\n").expect("a script");
+        std::fs::write(&beside, ">=1.2\n").expect("a version file");
+        let script = ScriptText::read(&path).expect("it reads");
+        let found = script.pin().clone().expect("it is one").expect("a pin");
+        assert_eq!(
+            found.source,
+            crate::pin::Source::VersionFile(beside.clone())
+        );
+        std::fs::remove_file(&beside).expect("gone");
+        assert_eq!(script.pin().as_ref().ok(), Some(&Some(found)));
+        // Another read of the script looks for itself.
+        let again = ScriptText::read(&path).expect("it reads");
+        assert_eq!(again.pin(), &Ok(None));
+        std::fs::write(&beside, "not a version\n").expect("a version file");
+        let bad = ScriptText::read(&path).expect("it reads");
+        let why = bad.pin().as_ref().expect_err("no version");
+        assert!(why.contains(".cig-version"), "{why}");
+    }
+
+    #[test]
+    fn a_script_of_any_length_is_read_whole() {
+        let tmp = tempfile::tempdir().expect("a scratch folder");
+        let path = tmp.path().join("s.cig");
+        for len in [0, 1, 31, 32, 33, 63, 64, 65, 8_191, 8_192, 8_193, 100_000] {
+            let text: String = ('a'..='z').cycle().take(len).collect();
+            std::fs::write(&path, &text).expect("a script");
+            let script = ScriptText::read(&path).expect("it reads");
+            assert!(
+                script.text() == text,
+                "{len} bytes were not read as written"
+            );
+        }
     }
 
     #[test]

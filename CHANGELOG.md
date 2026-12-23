@@ -33,6 +33,31 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A start takes a fifth less time** (#306, #339). `cig run` of a one-line
+  script takes 0.79 of the time it took and 0.65 of cig's own
+  instructions, and a compiled program starts in 0.94. `cig run` started
+  0.2 ms slower than a compiled program does, which was most of what held
+  it from the best path on a short script. Of that 0.04 ms is left against
+  the program as it was, and 0.08 as it is. Nothing a run does or says has
+  changed.
+  - **A plain `cig run` line is read by hand.** cig made all of its
+    commands, with their flags and their help, before it looked at the
+    line. A line that names a script, and flags cig knows, once each, is
+    read without them. Any other line is read as it was and answered in
+    the same words, and a test holds the two readers to one answer over
+    91,000 lines.
+  - **A process that is done ends.** It ends on the thread that ran the
+    script, with no wait for another to wake. And on the musl builds, which
+    have an allocator of their own, the memory is no longer given back in
+    twenty pieces to a system that takes all of it back a moment later.
+  - **Each thing is looked for once, and read in one piece:** the
+    `.cig-version` in the folders above the script (twice until now), the
+    script, cig's own file, who the process is.
+  - **A home keeps the mode its owner gave it.** Writing the run index set
+    the home to `0700` twice a run, also where `tin_perms = off` says to
+    leave it. What a loose home means is asked once, when a run begins, as
+    it was.
+
 - **What a script does with values takes less time** (#339, R5; decision
   0010, `docs/research/values.md`). The bytecode VM runs the programs of
   `bench/compute` that do more than start in 0.83 of the time it took, and
