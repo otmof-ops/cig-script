@@ -102,9 +102,9 @@ pub const fn field_cell(shape: u32, offset: u16, place: u16) -> u64 {
         | (place as u64) << (8 * FIELD_PLACE)
 }
 
-/// The size of the helpers' table: 80 bytes, ten function pointers of
+/// The size of the helpers' table: 88 bytes, eleven function pointers of
 /// eight bytes each.
-pub const HELPERS_SIZE: usize = 80;
+pub const HELPERS_SIZE: usize = 88;
 
 /// Where [`Helpers::run`](crate::Helpers::run) is.
 pub const HELPERS_RUN: usize = 0;
@@ -136,10 +136,13 @@ pub const HELPERS_TAKE: usize = 64;
 /// Where [`Helpers::look`](crate::Helpers::look) is.
 pub const HELPERS_LOOK: usize = 72;
 
+/// Where [`Helpers::captured`](crate::Helpers::captured) is.
+pub const HELPERS_CAPTURED: usize = 80;
+
 // What holds these numbers in every build, whatever its pointer width:
 // the 64-bit layout written out field by field, each field after the one
 // before it at that one's width (eight bytes for an `i64`, a `u64` or a
-// pointer, four for a `u32`), and the helper table as ten slots of
+// pointer, four for a `u32`), and the helper table as eleven slots of
 // eight bytes. A constant taken from the build's own types
 // (`size_of::<usize>()`, `offset_of!`) passes the assertions beside the
 // types where pointers are 64 bits and fails here where they are not.
@@ -176,5 +179,6 @@ const _: () = {
     assert!(HELPERS_QUICK == HELPERS_FIELDS + 8);
     assert!(HELPERS_TAKE == HELPERS_QUICK + 8);
     assert!(HELPERS_LOOK == HELPERS_TAKE + 8);
-    assert!(HELPERS_SIZE == HELPERS_LOOK + 8);
+    assert!(HELPERS_CAPTURED == HELPERS_LOOK + 8);
+    assert!(HELPERS_SIZE == HELPERS_CAPTURED + 8);
 };

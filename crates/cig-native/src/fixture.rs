@@ -828,6 +828,9 @@ mod tests {
             fn look(&mut self, _ctx: &mut Context, _value: &u64) -> crate::Item {
                 crate::Item::Neither
             }
+            fn captured(&mut self, _up: u32) -> *const u64 {
+                core::ptr::null()
+            }
         }
     }
 

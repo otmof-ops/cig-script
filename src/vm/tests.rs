@@ -1234,6 +1234,38 @@ fn the_hosts_quick_reads_an_upvalue_and_calls_a_builtin() {
 }
 
 #[test]
+fn the_hosts_quick_writes_a_captured_variable() {
+    // `v = "b"` in a closure over `v = 1`: a value that owns memory is the
+    // host's to write. Answered 0, it would count against the body.
+    let mut put = child_fn(
+        "put",
+        0,
+        1,
+        vec![Instr::abx(Op::LOADK, 0, 0), abc(Op::SETUP, 0, 0, 0), ret(0)],
+    );
+    put.constants = vec![Constant::Str("b".to_string())];
+    put.upvalues = vec![captures(UpvalKind::ParentLocal, 0)];
+    let mut f = main_fn(
+        2,
+        vec![
+            Instr::asbx(Op::LOADINT, 0, 1),
+            abc(Op::CELLNEW, 0, 0, 0),
+            Instr::abx(Op::CLOSURE, 1, 0),
+            abc(Op::CALL, 1, 0, 0),
+            ret(0),
+        ],
+    );
+    f.children = vec![put];
+    let m = module(f);
+    assert_eq!(exec(&m).expect("ran").repr(), "\"b\"");
+    super::native::ASK_IN.with(|c| c.set(Some(1)));
+    let (got, answer) = quickly(&m, 1, 2);
+    super::native::ASK_IN.with(|c| c.set(None));
+    let got = got.expect("ran").repr();
+    assert_eq!((got.as_str(), answer), ("\"b\"", Some(1)));
+}
+
+#[test]
 fn steps_a_body_counted_before_quick_raised_are_the_runs() {
     // `len(3)` raises. A body that had counted five steps of its own
     // when it asked the runtime to run the call leaves them in the
@@ -1442,6 +1474,63 @@ fn the_hosts_look_is_a_view_of_a_record_or_a_list_where_it_lies() {
         None,
         "a list that is read"
     );
+}
+
+/// Native code reads what a function captured where it lies: in the closure,
+/// or in the variable's cell where the variable is written after.
+#[test]
+fn the_host_says_where_what_a_closure_captured_lies() {
+    use super::native::Ask;
+    // What `captured(up)` answers inside `f`, whose body is the program's
+    // second, and the script's names after the run.
+    let ask = |src: &str, up: u32| {
+        let program = crate::syntax::parse(src).expect("parses");
+        let level = crate::lower::DEFAULT_LEVEL;
+        let lowered = crate::lower::lowered_with_cir(&program, "", level).expect("lowers");
+        let m = cig_bytecode::parse_module(&lowered.bytes).expect("a module");
+        super::native::CAPTURED.with(|c| c.set(None));
+        super::native::ASK_IN.with(|c| c.set(Some(1)));
+        let names = asked(&m, 0, Ask::Captured(up), 0).expect("ran");
+        super::native::ASK_IN.with(|c| c.set(None));
+        let at = super::native::CAPTURED.with(std::cell::Cell::take);
+        (at.expect("asked"), names)
+    };
+    let closure = |names: &Value| {
+        let Value::Map(names) = names else {
+            panic!("the names");
+        };
+        match names.borrow().get("f") {
+            Some(Value::Func(f)) => Rc::clone(f),
+            _ => panic!("f"),
+        }
+    };
+    // Never written after: the closure has the value itself.
+    let two = "roll xs = [7]\nroll n = 3\npull f() {\n  snuff xs.len() + n\n}\nexhale f()\n";
+    for (up, want) in [(0, "[7]"), (1, "3")] {
+        let (at, names) = ask(two, up);
+        let f = closure(&names);
+        match &captures_of(&f)[up as usize] {
+            Capture::Value(v) => {
+                assert_eq!((at, &*v.repr()), (std::ptr::from_ref(v) as usize, want));
+            }
+            Capture::Cell(_) => panic!("nobody writes it"),
+        }
+    }
+    // Written by the function: what its cell holds, there and after.
+    let (at, names) = ask(
+        "roll n = 3\npull f() {\n  n += 1\n}\nf()\nf()\nexhale n\n",
+        0,
+    );
+    match &captures_of(&closure(&names))[0] {
+        Capture::Cell(cell) => {
+            assert_eq!(at, cell.as_ptr() as usize);
+            assert_eq!(cell.borrow().repr(), "5");
+        }
+        Capture::Value(_) => panic!("f writes it"),
+    }
+    // No such capture: one past the last, and a function with none.
+    assert_eq!(ask(two, 2).0, 0);
+    assert_eq!(ask("pull f() {\n  snuff 1\n}\nexhale f()\n", 0).0, 0);
 }
 
 /// How far apart two fields of a record lie: an entry, a key and a value.
@@ -6479,6 +6568,47 @@ fn what_a_closure_sees_is_the_tree_walkers() {
         assert_eq!(script_agrees_under_bodies(src, 0), *want, "{src}");
         let made = quick_closures() - before;
         assert!(made >= *at_least, "{src}: {made} closures by the short way");
+    }
+}
+
+/// A captured variable is written in the fast loop, whatever it holds and
+/// whatever it is given, and everyone who has the variable sees it.
+#[test]
+fn a_captured_variable_is_written_in_the_fast_loop() {
+    let writes = || super::CAPTURED_WRITES.with(std::cell::Cell::get);
+    for (src, want, at_least) in [
+        // A number over a number, read by the function that declares it and
+        // by another closure.
+        (
+            "roll n = 0\npull add(by) {\n  n += by\n}\npull now() {\n  snuff n\n}\n\
+             for i in 0..4 {\n  add(i)\n}\nadd(0.5)\nexhale n, now()\n",
+            "6.5 6.5\n",
+            5,
+        ),
+        // What owns memory over what does, and back to nothing.
+        (
+            "roll v = \"a\"\npull put(x) {\n  roll was = v\n  v = x\n  snuff was\n}\n\
+             exhale put([1, 2]), put({k: 1}), put(\"b\"), put(null), v\n",
+            "a [1, 2] {k: 1} b null\n",
+            4,
+        ),
+        // The variable was the last to hold what the new value lay in.
+        (
+            "roll xs = [[[7]]]\npull down() {\n  xs = xs[0]\n}\ndown()\ndown()\nexhale xs\n",
+            "[7]\n",
+            2,
+        ),
+        // The function that has the variable is what the variable holds.
+        (
+            "roll me = 1\npull put() {\n  me = put\n}\nput()\nput()\nexhale me == put\n",
+            "true\n",
+            2,
+        ),
+    ] {
+        let before = writes();
+        assert_eq!(script_agrees_under_bodies(src, 0), want, "{src}");
+        let made = writes() - before;
+        assert!(made >= at_least, "{src}: {made} writes in the fast loop");
     }
 }
 

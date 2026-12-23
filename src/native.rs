@@ -982,6 +982,10 @@ pub(crate) mod tests {
                 self.calls += 1;
                 cig_native::Item::Neither
             }
+            fn captured(&mut self, _up: u32) -> *const u64 {
+                self.calls += 1;
+                std::ptr::null()
+            }
         }
     }
 

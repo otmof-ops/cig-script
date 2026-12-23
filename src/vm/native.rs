@@ -1177,6 +1177,13 @@ impl Native {
                                     VIEW.with(|v| v.set(Some(given)));
                                     false
                                 }
+                                Ask::Captured(up) => {
+                                    let at = host.captured(up);
+                                    // The test compares addresses, and reads
+                                    // nothing by this one.
+                                    CAPTURED.with(|c| c.set(Some(at as usize)));
+                                    false
+                                }
                                 Ask::Fields(reg) => {
                                     let given = host.fields(ctx, reg).then_some((
                                         ctx.left,
@@ -1585,6 +1592,9 @@ thread_local! {
     /// map's `fields`: `None` inside when it gave no view, else
     /// `ctx.left`, `ctx.right` and the address in `ctx.sites`.
     pub(crate) static VIEW: Cell<Option<Option<(u64, u64, usize)>>> = const { Cell::new(None) };
+    /// The address a test's body was last given by the host's `captured`
+    /// ([`Ask::Captured`]).
+    pub(crate) static CAPTURED: Cell<Option<usize>> = const { Cell::new(None) };
     /// The value a test's body hands the host with [`Ask::Take`] and
     /// [`Ask::Look`].
     pub(crate) static HANDED: RefCell<Option<Value>> = const { RefCell::new(None) };
@@ -1609,6 +1619,9 @@ pub(crate) enum Ask {
     /// `fields(reg)`: what it gave is kept in [`VIEW`], and the
     /// bytecode goes on as if the host had done nothing.
     Fields(u32),
+    /// `captured(up)`: the address is kept in [`CAPTURED`], and the bytecode
+    /// goes on as if the host had done nothing.
+    Captured(u32),
     /// `look(at)`, at the value of [`HANDED`]: what it gave is kept in
     /// [`VIEW`], with which of the two it found in the last place, and the
     /// bytecode goes on as if the host had done nothing.
