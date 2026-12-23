@@ -511,15 +511,15 @@ impl Interp {
                     Res::Local { depth, idx } if !self.recording() => Some((depth, idx)),
                     _ => None,
                 };
-                let new = match op {
-                    AssignOp::Set => rhs,
-                    _ => {
+                let new = match op.computes() {
+                    None => rhs,
+                    Some(op) => {
                         let resolved = at.and_then(|(d, i)| env.get_at(d, i, name));
                         let current = match resolved {
                             Some(v) => v,
                             None => env.get(name).ok_or_else(|| unknown_name(name, env, span))?,
                         };
-                        binary(compound_op(op), current, rhs, span)?
+                        binary(op, current, rhs, span)?
                     }
                 };
                 let result = match at {
@@ -548,11 +548,11 @@ impl Interp {
             AssignTarget::Index { object, index } => {
                 let obj = self.operand(object, env)?;
                 let idx = self.operand(index, env)?;
-                let new = match op {
-                    AssignOp::Set => rhs,
-                    _ => {
+                let new = match op.computes() {
+                    None => rhs,
+                    Some(op) => {
                         let current = stored_at(&obj, &idx, span, index.span, object.span)?;
-                        binary(compound_op(op), current, rhs, span)?
+                        binary(op, current, rhs, span)?
                     }
                 };
                 set_index(&obj, &idx, new, span, index.span, object.span)?;
@@ -560,19 +560,12 @@ impl Interp {
             }
             AssignTarget::Member { object, name, hint } => {
                 let obj = self.operand(object, env)?;
-                let new = match (&obj, op) {
-                    (_, AssignOp::Set) => rhs,
-                    (Value::Map(map), _) => {
-                        let current =
-                            field(&map.borrow(), name, hint).cloned().ok_or_else(|| {
-                                runtime(format!("map has no key `{name}`"))
-                                    .code("E505")
-                                    .at(span)
-                            })?;
-                        binary(compound_op(op), current, rhs, span)?
+                let new = match op.computes() {
+                    None => rhs,
+                    Some(op) => {
+                        let current = stored_field(&obj, name, hint, span, object.span)?;
+                        binary(op, current, rhs, span)?
                     }
-                    // Not a map: `set_field` says so before anything is read.
-                    _ => rhs,
                 };
                 set_field(&obj, name, new, hint, object.span)?;
                 Ok(())
@@ -1295,19 +1288,39 @@ pub(crate) fn set_field<N: Named + ?Sized>(
             }
             Ok(())
         }
-        other => Err(type_error(format!(
-            "cannot set `.{}` on {}",
-            name.text(),
-            other.type_name()
-        ))
-        .at(obj_span)),
+        other => Err(no_field_to_set(other, name.text(), obj_span)),
+    }
+}
+
+fn no_field_to_set(obj: &Value, name: &str, obj_span: Span) -> Diagnostic {
+    type_error(format!("cannot set `.{name}` on {}", obj.type_name())).at(obj_span)
+}
+
+/// The value a member assignment's target holds now, for `+=` and the like:
+/// E505 for a key the map does not have, and the store's own error for what
+/// is no map. Called, not inlined, as [`set_field`] is.
+#[inline(never)]
+pub(crate) fn stored_field(
+    obj: &Value,
+    name: &str,
+    hint: &Cell<u32>,
+    span: Span,
+    obj_span: Span,
+) -> Result<Value, Diagnostic> {
+    match obj {
+        Value::Map(map) => field(&map.borrow(), name, hint).cloned().ok_or_else(|| {
+            runtime(format!("map has no key `{name}`"))
+                .code("E505")
+                .at(span)
+        }),
+        other => Err(no_field_to_set(other, name, obj_span)),
     }
 }
 
 /// The value an indexed assignment target holds now, for `+=` and the like:
 /// E504 past a list's end, E505 for a missing key, and the store's own type
 /// errors otherwise.
-fn stored_at(
+pub(crate) fn stored_at(
     obj: &Value,
     idx: &Value,
     span: Span,
@@ -1399,16 +1412,6 @@ pub(crate) fn arity_mismatch(func: &Function, got: usize, span: Span) -> Diagnos
     ))
     .code("E401")
     .at(span)
-}
-
-fn compound_op(op: AssignOp) -> BinOp {
-    match op {
-        AssignOp::Add => BinOp::Add,
-        AssignOp::Sub => BinOp::Sub,
-        AssignOp::Mul => BinOp::Mul,
-        AssignOp::Div => BinOp::Div,
-        AssignOp::Set => unreachable!(),
-    }
 }
 
 /// A map's keys, first to last, added to `into`: what a `for` over the

@@ -423,8 +423,23 @@ pub enum OperandKind {
     /// An argument count (checked to fit the frame via a range check
     /// on the base register).
     Arity,
+    /// What a `nop` says to the instruction before it ([`note`]). A
+    /// listing shows it when it is not 0.
+    Note,
     /// A free u8/u16/u32 with no verifier rule attached.
     Any,
+}
+
+/// What the `nop` right after a `getfield` says in its `A`: what the read
+/// is for, and so what it does when there is no such field. A `getfield`
+/// with no `nop` after it is a plain `o.name`, which raises.
+pub mod note {
+    /// The read of a compound store (`o.name += v`). It fails as the store
+    /// would: at the `nop`'s row for an object that is no map, and with no
+    /// hint for a key that is missing.
+    pub const TO_STORE: u32 = 0;
+    /// `o?.name`: null for null and for a map without the key.
+    pub const SAFE: u32 = 1;
 }
 
 /// The per-opcode operand metadata.
@@ -461,7 +476,7 @@ fn info_for(op: Op) -> OpInfo {
         c: None,
     };
     match op {
-        NOP => abc(None, None, None),
+        NOP => abc(Note, None, None),
         MOV => abc(Reg, Reg, None),
         LOADK => abx(Reg, Const),
         LOADNULL => abc(Reg, None, None),

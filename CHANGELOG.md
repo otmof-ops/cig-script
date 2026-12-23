@@ -33,6 +33,16 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **`xs[i] += v`, `r.k += v` and `o?.k` cost what they say.** Before each of
+  them the lowering asked builtins what the operands were and compared the
+  names of the types, and for `o?.k` it looked through the map's keys. Each is
+  now one read, what it computes and one store. On the VM, in machine
+  instructions a turn: a list's element 1,139 → 289, a record's field 752 →
+  225, a map's key 1,339 → 381, an element of a list in a list 1,240 → 388;
+  `o?.k` 1,649 → 147, and 212 on null (521) and 406 for a key that is not
+  there (1,680). Native code reads and writes them where they lie, as it does
+  the long forms. What each raises, and where, is as it was. The lowering's
+  version is 6: what a cig kept of a script is made again.
 - **Native code looks at what lies inside a list or a record where it lies**
   (otmof-ops/cig-compile#150, #339; decision 0013). `cig-native` has two
   helpers that take an address in place of the one that took registers:

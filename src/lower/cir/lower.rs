@@ -12,9 +12,7 @@ use super::effects::kind_of;
 use super::ir::*;
 use crate::lower::ids::{IdMap, New as _};
 use crate::stdlib::{self, Member, Named};
-use crate::syntax::ast::{
-    self, AssignOp, AssignTarget, BinOp, Expr, ExprKind, LambdaBody, Stmt, StrPiece,
-};
+use crate::syntax::ast::{self, AssignTarget, BinOp, Expr, ExprKind, LambdaBody, Stmt, StrPiece};
 use crate::syntax::span::Span;
 use std::collections::HashMap;
 
@@ -658,7 +656,7 @@ impl Lowerer {
                         let Name::Var(var, _) = self.resolve(name)? else {
                             return Err(format!("assignment to the prelude name `{name}`"));
                         };
-                        let stored = match compound(*op) {
+                        let stored = match op.computes() {
                             None => v,
                             Some(bop) => {
                                 let old = self.value(out, *span, Kind::Load(var), Ty::Dynamic);
@@ -1256,16 +1254,6 @@ impl Lowerer {
 enum FnBody<'a> {
     Block(&'a [Stmt]),
     Expr(&'a Expr),
-}
-
-fn compound(op: AssignOp) -> Option<BinOp> {
-    match op {
-        AssignOp::Set => None,
-        AssignOp::Add => Some(BinOp::Add),
-        AssignOp::Sub => Some(BinOp::Sub),
-        AssignOp::Mul => Some(BinOp::Mul),
-        AssignOp::Div => Some(BinOp::Div),
-    }
 }
 
 /// A span with no line (synthesised in the parser) still points somewhere.

@@ -118,6 +118,20 @@ pub enum AssignOp {
     Div,
 }
 
+impl AssignOp {
+    /// What the assignment computes with the target's value before it
+    /// stores: `+` for `+=`, and nothing for `=`.
+    pub fn computes(self) -> Option<BinOp> {
+        match self {
+            AssignOp::Set => None,
+            AssignOp::Add => Some(BinOp::Add),
+            AssignOp::Sub => Some(BinOp::Sub),
+            AssignOp::Mul => Some(BinOp::Mul),
+            AssignOp::Div => Some(BinOp::Div),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum AssignTarget {
     /// The name, and where the checker found it.

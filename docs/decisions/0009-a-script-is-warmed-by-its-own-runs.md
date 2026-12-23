@@ -86,7 +86,7 @@ It holds on to nothing: the first thing it does is close every descriptor above 
 - a function: `S > (1 + E) x L`
 - the script: `16 x (sum of S - sum of L) > (1 + E) x C`
 
-`S` is the turns of its loops, from the samples at their `steps` instructions, times what the plan says a turn saves; `L` is 1.6 instructions for each byte of its machine code; `C` is the process, the compile and the write; and `E` is 0.57. A bucket of samples counts as its lower edge. cig-compile's decision 0010 has the figures, where each was measured, and what they do not cover: a site whose guess misses has no term, so some savings are predicted far too high.
+`S` is the turns of its loops, from the samples at their `steps` instructions, times what the plan says a turn saves; `L` is 1.6 instructions for each byte of its machine code; `C` is the process, the compile and the write; and `E` is how far a prediction may be over what is counted (0.57 when this was decided, of the error either way; 0.19 since 2026-12-23, of predictions that are too high). A bucket of samples counts as its lower edge. cig-compile's decision 0010 has the figures, where each was measured, and what they do not cover: a site whose guess misses has no term, so some savings are predicted far too high.
 
 Sixteen runs is a choice and not a measurement. A warm is done once for a script's text, at a priority nothing else feels. At four runs, three of the 25 compute programs stayed on their bytecode that gain 5 to 10% (they pay after 6, 7 and 13); at sixteen the thirteen commands of a 20,992-line script, two of which ran slower with everything compiled, still get nothing.
 

@@ -344,7 +344,7 @@ signed pc-relative jump, `U(i)` is an upvalue.
 
 | op | fmt | effect |
 |----|-----|--------|
-| `nop` | ABC | — |
+| `nop` A | ABC | nothing; right after some instructions it carries the position of one of their parts, and after a `getfield` its `A` says what the read is for |
 | `mov` A, B | ABC | `R(A) = R(B)` |
 | `loadk` A, Bx | ABx | `R(A) = K[Bx]` |
 | `loadnull` A | ABC | `R(A) = null` |
@@ -980,8 +980,9 @@ open. A lowering writes to them.
 - **Data.** `getfield`, `getindex`, `setfield`, `setindex`, `insertmap`
   and `callm` are the interpreter's own access, store and method call,
   with its errors (`E504`, `E505`, `E404`, `E405`, the type errors and
-  their hints) at the instruction's position. `getfield` is `.name`,
-  not `?.name`. `insertmap` takes a key as a map literal does (a string,
+  their hints) at the instruction's position. `getfield` is `.name`, and
+  `?.name` where the `nop` after it says so ([below](#how-the-vm-reads-it)).
+  `insertmap` takes a key as a map literal does (a string,
   or an int as its digits). `getfield` and `setfield` keep, per site,
   the position their key last had in the map, as the tree-walker keeps
   one per field expression; the position is only a guess, checked
@@ -1305,7 +1306,21 @@ open. A lowering writes to them.
   two: a wrong index type for a list or a map is raised at the first, an
   object that is neither a list nor a map at the second, and every other
   error at the instruction's own; without them everything is at the
-  instruction's. The run goes on past them.
+  instruction's. The run goes on past them. **A `getindex` with two is the
+  read of a compound store** (`xs[i] += v`): it fails as the store would, at
+  the positions the store's two would give, and a string is no object of
+  it. A key that is missing is `E505` with no hint, as for every `getindex`.
+- **`getfield A, B, C`** with no `nop` after it is `o.name`, and raises when
+  there is nothing to read. One `nop` says what else the read is for:
+  - `A = 0`: a compound store (`o.name += v`). An object that is no map is
+    the store's error (``cannot set `.name` on int``) at the `nop`'s row, and
+    a missing key is `E505` at the instruction's with no hint.
+  - `A = 1`: `o?.name`. Null, and a map without the key, give null; every
+    other object raises what `o.name` raises.
+  - Any other `A` stops with an internal error, once a read finds nothing.
+
+  A field that is there is read the same way under each, so native code and
+  the VM's fast path need not look at the `nop`.
 - **`chain.make A, B`** builds the chain `chain name { steps }` declares:
   `R(A+1)` is its name (a string), then a pair per step, the step's label
   (its name in the source for an identifier or a member, else null) and
@@ -1368,7 +1383,9 @@ table carries it as the `bytecode` section's version.
   of 92 bytes, 84 before; two tables after `callees` in a body) with no
   new number. No cig that wrote the earlier bytes was released, and what
   a cig keeps of a script is keyed by the lowering's version, which went
-  up (5), so nothing kept is read as the other layout.
+  up (5), so nothing kept is read as the other layout. What a `nop` says
+  after a `getfield`, and a second one after a `getindex`, came into it the
+  same way (the lowering's version is 6 since).
 - **The format is not final until a release carries it.** Version 3 may
   still change before one does.
 
