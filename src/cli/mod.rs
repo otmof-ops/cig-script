@@ -773,12 +773,9 @@ pub fn entry() -> i32 {
 /// ends, so then the standard library's way is taken, which waits for no
 /// thread.
 fn leave(code: i32) -> ! {
-    // (A cig that is built to count what it runs writes its counts at the end.)
-    let own_allocator = cfg!(all(
-        target_os = "linux",
-        target_env = "musl",
-        not(cig_counts_itself)
-    ));
+    #[cfg(cig_counts_itself)]
+    write_counts();
+    let own_allocator = cfg!(all(target_os = "linux", target_env = "musl"));
     if own_allocator && !crate::stdlib::proc::a_child_is_shown() {
         use std::io::Write as _;
         let _ = std::io::stdout().flush();
@@ -790,22 +787,31 @@ fn leave(code: i32) -> ! {
             libc::_exit(code)
         }
     }
-    // The standard library ends a process on Windows by the system's own
-    // call, which runs nothing a C library kept for the end; the counts are
-    // written by a function that is kept there.
-    #[cfg(all(windows, cig_counts_itself))]
-    {
-        use std::io::Write as _;
-        unsafe extern "C" {
-            fn exit(code: core::ffi::c_int) -> !;
-        }
-        let _ = std::io::stdout().flush();
-        // SAFETY: the C library's `exit`, which every Windows build links,
-        // takes a number and does not come back.
-        unsafe { exit(code) }
-    }
-    #[cfg(not(all(windows, cig_counts_itself)))]
     std::process::exit(code)
+}
+
+/// A cig that is built to count what it runs (`scripts/build-release.py`)
+/// writes its counts here. The runtime that counts would write them from
+/// what a C library runs at the end of a process. cig's musl builds and every
+/// Rust program on Windows end without that, and on macOS nothing was written
+/// either.
+#[cfg(cig_counts_itself)]
+fn write_counts() {
+    unsafe extern "C" {
+        fn __llvm_profile_initialize_file();
+        fn __llvm_profile_write_file() -> core::ffi::c_int;
+        fn __llvm_profile_reset_counters();
+    }
+    // SAFETY: three functions of the counting runtime, which rustc links into
+    // a build that counts and into no other. The first takes the file's name
+    // from `LLVM_PROFILE_FILE`, the second adds the counts to that file, and
+    // the third sets them to zero, so that a system that does run what a C
+    // library kept for the end adds nothing twice.
+    unsafe {
+        __llvm_profile_initialize_file();
+        __llvm_profile_write_file();
+        __llvm_profile_reset_counters();
+    }
 }
 
 /// What `cig` does when it starts: the program appended to this binary

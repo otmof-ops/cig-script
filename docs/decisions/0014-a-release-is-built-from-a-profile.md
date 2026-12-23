@@ -44,7 +44,7 @@ An Intel Core Ultra 7 255H, one core, medians of 5 runs, a static build on `main
 - **Trained without a loop over floats,** `mandel` took 1.15 of a plain build's cycles, and `nbody` lost nothing and gained nothing. An arm that never ran is moved out of the loop. So the training has to have every instruction with every kind of value scripts give it, and a new one needs a script there.
 - **Trained on the plain machine alone, with everything native code reaches counted as never run,** compiled programs took up to 1.18 (two strings compared) and 1.17 (`spectral`, which goes back and forth between its machine code and the VM). So each script is trained on all four machines, and what only native code calls has no counts at all. Two strings compared from machine code still take 1.09. No other compiled program is above 1.01.
 - **Keeping what never ran at full optimization** (`-pgso=false`) changed no program by more than the noise and made the binary 0.9 MB larger.
-- **A cig that counts has to end so that its counts are written.** They are written by a function the C library runs at the end. cig's musl builds end without it, and so does every Rust program on Windows, whose standard library asks the system itself. The first dry run of the release found the second: both Windows builds stopped with no counts, before anything was built from them.
+- **A cig that counts writes its counts itself, before it ends.** The runtime that counts leaves that to what a C library runs at the end of a process. cig's musl builds end without it, as every Rust program on Windows does, and on macOS nothing was written either. The first dry run of the release found it: three builds stopped with no counts, before anything was built from them.
 
 ## Consequences
 
