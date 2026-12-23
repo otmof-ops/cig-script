@@ -2257,7 +2257,14 @@ fn says_auto(said: &[u8]) -> bool {
 /// cig, or one that does not say, stops here (`E2384`). The mark is
 /// taken again when the compiler's last answer is in ([`answered`]), and
 /// what was hashed is what ran only where the two agree.
+///
+/// The compiler this cig trusts already is told by its mark alone, where
+/// that says all there is to know ([`as_it_was`]): the hash and the question
+/// were 100 of the 108 million cycles of warming `fib` again.
 fn known(compiler: &Path, script: &Path) -> Result<Known, Stopped> {
+    if let Some(known) = as_it_was(compiler, script) {
+        return Ok(known);
+    }
     let (seen, executable) = hashed_at(compiler, script)?;
     let (theirs, machines, said) = asked_what_it_is(compiler, script, false)?;
     known_as(
@@ -2269,6 +2276,27 @@ fn known(compiler: &Path, script: &Path) -> Result<Known, Stopped> {
         theirs,
         &machines,
     )
+}
+
+/// The compiler this cig trusts, where its file is as the last `warm` found
+/// it and is this cig's: which it is, with no byte read and nothing started.
+///
+/// Only for a file that is the compiler itself, which it says in its answer:
+/// `image` there is the hash of the file that answered, and it is the hash
+/// of the file that was started. A launcher's bytes and mark stay while what
+/// it starts is replaced, so what it starts names another file, and it is
+/// asked every time.
+fn as_it_was(compiler: &Path, script: &Path) -> Option<Known> {
+    let at = std::path::absolute(compiler).ok()?;
+    let trusted = nativecache::trusted().filter(|trusted| trusted.path == at)?;
+    let mark = nativecache::Mark::of(compiler).ok()?;
+    let stored = trusted.kept().filter(|_| trusted.knows(&mark))?;
+    let own = blake3::Hash::from_bytes(stored.exe).to_hex();
+    let said = std::str::from_utf8(&stored.said).ok()?;
+    said.lines()
+        .any(|line| line.strip_prefix("image ") == Some(own.as_str()))
+        .then(|| known_from(compiler, script, mark, stored))??
+        .ok()
 }
 
 /// The mark of the file at `compiler`, and then the hash of its bytes.
@@ -2400,18 +2428,12 @@ fn known_unasked(compiler: &Unasked, script: &Path) -> Result<Known, Stopped> {
     // which is what is read and started.
     let (at, start) = (compiler.path.as_path(), compiler.start.as_path());
     let trusted = nativecache::trusted().filter(|trusted| trusted.path == at);
-    // What the record keeps, where it hashes to the maker beside it.
-    let kept = |trusted: &nativecache::Trusted| {
-        trusted.stored.clone().filter(|stored| {
-            maker_of(&blake3::Hash::from_bytes(stored.exe), &stored.said) == trusted.maker
-        })
-    };
     let remembered = |stored: &nativecache::Stored| {
         known_from(at, script, compiler.mark, stored)
             .filter(|known| known.is_ok() || !own_place(at))
     };
     if let Some(trusted) = trusted.as_ref().filter(|t| t.knows(&compiler.mark)) {
-        if let Some(known) = kept(trusted).as_ref().and_then(remembered) {
+        if let Some(known) = trusted.kept().and_then(remembered) {
             return known;
         }
     }
@@ -2420,9 +2442,9 @@ fn known_unasked(compiler: &Unasked, script: &Path) -> Result<Known, Stopped> {
         return Err(replaced(at, script));
     }
     if let Some(trusted) = trusted.as_ref().filter(|t| !t.knows(&seen)) {
-        match kept(trusted) {
+        match trusted.kept() {
             Some(stored) if stored.exe == *executable.as_bytes() => {
-                if let Some(known) = remembered(&stored) {
+                if let Some(known) = remembered(stored) {
                     return known;
                 }
             }

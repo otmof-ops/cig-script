@@ -535,6 +535,53 @@ mod with_a_stand_in {
         assert_eq!(entries(&sb).len(), 1);
     }
 
+    /// A compiler that says its own file's hash is asked what it is once: a
+    /// second `warm` finds the file as it was, and starts it for the script
+    /// alone. A launcher says the hash of what it starts, which can change
+    /// behind it, and is asked every time.
+    #[test]
+    fn warm_asks_a_compiler_it_knows_nothing_and_a_launcher_every_time() {
+        let sb = Sandbox::new();
+        sb.write("s.cig", SCRIPT);
+        let image = sb.path().join("image");
+        let says = format!(
+            "{}\nprintf 'image %s\\n' \"$(cat '{}')\"",
+            print(&ours()),
+            image.display()
+        );
+        let exe = sb.home().join("bin").join("cig-cherry");
+        let hash = |path: &Path| blake3::hash(&fs::read(path).expect("reads")).to_hex();
+        stand_in(&sb, &says, &answer(&sb, &stopping(SCRIPT)));
+        // What the compiler was started for by one `warm`.
+        let warmed = || {
+            let before = started(&sb).len();
+            let out = sb.cig(&["cherry", "warm", "s.cig"]);
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+            assert!(text(&out.stdout).starts_with("warmed s.cig: 2 functions, "));
+            let words = started(&sb).split_off(before);
+            let first = |line: &String| line.split(' ').next().map(str::to_string);
+            words.iter().filter_map(first).collect::<Vec<_>>()
+        };
+        let asked = ["--versions", "entries", "bodies"];
+        fs::write(&image, hash(&exe).as_str()).expect("writes");
+        assert_eq!(warmed(), asked, "a compiler never seen");
+        assert_eq!(warmed(), asked[1..], "the same file");
+        // The same bytes in a new file: another mark.
+        stand_in(&sb, &says, &answer(&sb, &stopping(SCRIPT)));
+        assert_eq!(warmed(), asked, "a file put there since");
+        assert_eq!(warmed(), asked[1..], "and known again");
+        // Other bytes, which it names.
+        stand_in(&sb, &format!("{says}\n:"), &answer(&sb, &stopping(SCRIPT)));
+        fs::write(&image, hash(&exe).as_str()).expect("writes");
+        assert_eq!(warmed(), asked, "another compiler");
+        assert_eq!(warmed(), asked[1..], "and known in its turn");
+        // A launcher: what it starts is another file.
+        fs::write(&image, "0".repeat(64)).expect("writes");
+        stand_in(&sb, &says, &answer(&sb, &stopping(SCRIPT)));
+        assert_eq!(warmed(), asked, "a launcher");
+        assert_eq!(warmed(), asked, "a launcher, its own file as it was");
+    }
+
     #[test]
     fn warm_with_an_empty_answer_installs_nothing_and_removes_what_was_there() {
         let sb = Sandbox::new();

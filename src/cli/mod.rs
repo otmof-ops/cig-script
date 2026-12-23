@@ -773,7 +773,12 @@ pub fn entry() -> i32 {
 /// ends, so then the standard library's way is taken, which waits for no
 /// thread.
 fn leave(code: i32) -> ! {
-    let own_allocator = cfg!(all(target_os = "linux", target_env = "musl"));
+    // (A cig that is built to count what it runs writes its counts at the end.)
+    let own_allocator = cfg!(all(
+        target_os = "linux",
+        target_env = "musl",
+        not(cig_counts_itself)
+    ));
     if own_allocator && !crate::stdlib::proc::a_child_is_shown() {
         use std::io::Write as _;
         let _ = std::io::stdout().flush();

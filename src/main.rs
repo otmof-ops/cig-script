@@ -11,6 +11,41 @@ mod allocator;
 #[global_allocator]
 static ALLOCATOR: allocator::Mimalloc = allocator::Mimalloc;
 
+// The first instructions of a static cig on x86-64. It is loaded at an address
+// the kernel picks, so the C library's start writes that address into every
+// pointer of the program's data before anything else runs: 13,000 of them, on
+// every one of the 70 pages the data has. Each page is the file's until it is
+// written to, and is copied then, at a page fault each. Asked for beforehand
+// they come in with one call. A kernel before 5.14 does not know the request,
+// and nothing is lost: the pages come in as they are written.
+//
+// Nothing of the program can be used here: its pointers are not right yet.
+// So it is these instructions alone, which find the data relative to
+// themselves, and then the C library's own start with the stack as it was.
+//
+// (On aarch64 a static program is linked for one address: there is nothing to
+// write, and pages asked for would be copied for nothing.)
+//
+// `build.rs` names it to the linker.
+//
+// `madvise(the page of __init_array_start, up to _edata, MADV_POPULATE_WRITE)`
+#[cfg(all(target_os = "linux", target_env = "musl", target_arch = "x86_64"))]
+core::arch::global_asm!(
+    ".globl cig_entry",
+    ".type cig_entry, @function",
+    "cig_entry:",
+    "lea rdi, [rip + __init_array_start]",
+    "and rdi, -4096",
+    "lea rsi, [rip + _edata]",
+    "sub rsi, rdi",
+    "mov edx, 23",
+    "mov eax, 28",
+    "syscall",
+    "xor edx, edx",
+    "jmp _start",
+    ".size cig_entry, . - cig_entry",
+);
+
 // musl's `memcpy` and `memmove` on x86_64 start slowly on the small sizes cig
 // copies most; the static x86_64 build takes both from `crates/cig-copy`
 // (cig-script#243, step 0). `build.rs` has the linker wrap the two names for
@@ -98,7 +133,13 @@ mod heap {
     pub const ARENA_BYTES: usize = 1 << 30;
     /// Its head in 4 KiB pages: a hello's heap is in its first 6 MiB.
     pub const SMALL_HEAD_BYTES: usize = 8 << 20;
+    /// What mimalloc keeps of an arena this large in the arena itself, some
+    /// eighty bitmaps, and writes to before the first allocation.
+    pub const ARENA_BOOKS_BYTES: usize = 45 << 12;
     const HUGE: usize = 2 << 20;
+    /// `MADV_POPULATE_WRITE`, Linux 5.14 and later. A kernel that does not
+    /// know it says so, and the pages come in as they are touched.
+    const POPULATE_WRITE: c_int = 23;
 
     /// Whether `before_mimalloc` turned transparent huge pages off, so
     /// `small_head` turns them back on (and never one the parent set).
@@ -255,6 +296,8 @@ mod heap {
                     ARENA_BYTES - SMALL_HEAD_BYTES,
                     libc::MADV_HUGEPAGE,
                 );
+                // Brought in by one call: a page fault each otherwise.
+                libc::madvise(start.cast(), ARENA_BOOKS_BYTES, POPULATE_WRITE);
                 let mut id: *mut c_void = std::ptr::null_mut();
                 if !mi_manage_os_memory_ex(
                     start.cast(),
