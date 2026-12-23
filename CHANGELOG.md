@@ -89,8 +89,8 @@ the release does not publish without one (`tests/release_corpus.rs`,
   kind is known, and one character of a string is no new string**
   (#339, #243). Counted on the VM, a turn of `for x in xs { t = x }`
   over 1,000 items was 280 instructions where a range's was 134, and a
-  loop was dear to start: 560 over an empty list, start to end, and 985
-  over a range of one number (353 and 471 now).
+  loop was dear to start and end: 527 with an empty list, and 882 with a
+  range of one number (320 and 382 now).
   - **The next item is the fast loop's own.** `iternext` on the list
     `iterprep` leaves is run by the loop's first tier, the item copied
     into the loop's variable where it lies; it went through the second
@@ -126,25 +126,25 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
     | a turn of `for x in ...` over | 1 item | 4 | 64 | 1,000 |
     |---|---|---|---|---|
-    | a range | 1,015 to 501 | 354 to 214 | 147 to 124 | 134 to 119 |
-    | a list | 946 to 556 | 446 to 255 | 291 to 160 | 280 to 155 |
-    | a map (its keys) | 1,422 to 642 | 593 to 321 | 342 to 228 | 330 to 227 |
-    | a string (its characters) | 1,638 to 663 | 805 to 337 | 557 to 231 | 529 to 225 |
+    | a range | 1,015 to 500 | 354 to 214 | 147 to 124 | 134 to 119 |
+    | a list | 946 to 559 | 446 to 256 | 291 to 162 | 280 to 156 |
+    | a map (its keys) | 1,422 to 643 | 593 to 321 | 342 to 228 | 330 to 227 |
+    | a string (its characters) | 1,638 to 665 | 805 to 338 | 557 to 231 | 529 to 225 |
 
     | a form, in a loop | before | after |
     |---|---|---|
-    | `for x in xs { t = x }`, four items, whole | 1,707 | 941 |
+    | `for x in xs { t = x }`, four items, whole | 1,707 | 948 |
     | `xs + xs`, four items each | 1,363 | 729 |
-    | `a.slice(0, 1)` | 943 | 580 |
+    | `a.slice(0, 1)` | 944 | 582 |
     | `xs == [1]` | 620 | 473 |
     | `str(n)` | 555 | 412 |
-    | `xs.contains(3)` | 491 | 356 |
-    | `m.get("k", 0)` | 555 | 521 |
-    | `m.has("k")` | 518 | 485 |
-    | `a.starts_with("a")` | 415 | 385 |
+    | `xs.contains(3)` | 491 | 357 |
+    | `m.get("k", 0)` | 555 | 472 |
+    | `m.has("k")` | 518 | 436 |
+    | `a.starts_with("a")` | 415 | 383 |
     | `xs.push(1)` and `xs.pop()` | 678 | 663 |
     | `a + b` of two strings | 333 | 323 |
-    | `a[0]` | 274 | 204 |
+    | `a[0]` | 274 | 205 |
     | `yes and n > 3` | 215 | 187 |
     | `yes or n > 3` | 137 | 109 |
     | `a == b` of two strings | 102 | 94 |
@@ -153,24 +153,44 @@ the release does not publish without one (`tests/release_corpus.rs`,
     | `t == null` | 74 | 66 |
 
     Of the other forms counted (51 in all), `if a == "cd"` is 107 to
-    99, `a + "cd"` 339 to 331 and `"cd" + a` 333 to 323. Ten pay one
-    instruction, for the list join's place in the second tier: `-n`
-    100.7 to 101.7, the most at 1.0%, then `len(xs)`, `xs.len()`,
-    `a.len()`, `m.len()`, `int(a)`, `a.upper()`, `"${n} x"` and the two
-    literals, 0.2% to 0.4%. The rest are what they were.
+    99, `a + "cd"` 339 to 329 and `"cd" + a` 333 to 323. Nine pay one
+    instruction, for the list join's place in the second tier:
+    `len(xs)`, `xs.len()`, `a.len()`, `m.len()`, `int(a)`, `a.upper()`,
+    `"${n} x"` and the two literals, 0.2% to 0.4%. The rest are what
+    they were.
   - **Programs,** in instructions against the build before, on the VM:
-    `richards` 0.905, `sieve` 0.917, `nbody` 0.940, `json-deep` 0.959,
-    `words` 0.961, `dispatch` 0.963, `spectral` 0.972, `closures` 0.973,
-    `deltablue` 0.974, `mandel` 0.984, `csv` 0.987, `strings` 0.987,
-    `strbuild` 0.989, `regex-ish` 0.992, `fannkuch` 0.993, `lists` 0.994,
-    `maps` 0.994; the 25 together, by their geometric mean, 0.979. On the
+    `richards` 0.905, `sieve` 0.917, `nbody` 0.939, `json-deep` 0.961,
+    `dispatch` 0.963, `words` 0.965, `spectral` 0.970, `closures` 0.972,
+    `deltablue` 0.974, `mandel` 0.984, `strbuild` 0.986, `csv` 0.986,
+    `strings` 0.987, `regex-ish` 0.992, `fannkuch` 0.993, `lists` 0.994,
+    `trees` 0.996; the 25 together, by their geometric mean, 0.979. On the
     tree-walker, which takes the keys, the characters and the library from
-    the same functions: none moves by half a percent; together 1.000. No
-    program runs more than 1.001 times its instructions on either.
+    the same functions, none moves by a tenth of a percent. No program
+    runs more than 1.0001 times its instructions on either.
   - **Memory.** A thread that hands out no one-byte character has no
     table of them. A loop's list of what it last walked stays in its
-    register until the register is written, as it did; its room is now
-    that of the longest walk of that loop.
+    register until the register is written, as it did, and its room is
+    used again. A walk that needs less than an eighth of that room gives
+    back all of it past 1,024 items, so a loop that once walked ten
+    million does not hold their room through the short walks after it.
+
+- **What a run leaves behind gives way from the moment it is there**
+  (#290). The second run of a script over 4 KiB starts `cig __lower`, and
+  the run whose profile has settled starts `cig cherry __warm`; each gave
+  way to everything else once it had started, 0.6 ms in. The run now
+  gives it the idle scheduling class itself, by its process id, as soon
+  as it has started it (Linux; the lowest priority on other Unix
+  systems). A 500-line script's second run, against the tree-walker's
+  2.43 ms: 3.01 ms before and 2.54 with it, where a CPU is free, and with
+  every process held to one CPU 2.91 and 2.74 against 2.13; 1.26.0 takes
+  4.40 and 4.51 (medians of 101).
+- **A cig binary says in its bytes which bytecode it reads,** beside the
+  stages of program it runs (`cig-runtime-bytecode=3`). cigcompile asks
+  it before it builds. Between two releases a cig built from the source
+  has the version of the release before it and may write bytecode that
+  release cannot read: `cigcompile` made a program of it that ended with
+  `E1050`. `E1012` is its refusal of `--stage b` and `--stage c` for such
+  a runtime (`cig explain E1012`).
 
 - **A script that settles is warmed by its own run** (#339). Until now a
   script ran as native code only after somebody typed `cig cherry warm`.

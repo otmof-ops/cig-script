@@ -101,7 +101,22 @@ pub fn runtime_version(bytes: &[u8]) -> Option<String> {
 /// binary: `\0cig-runtime-stages=abc\0`. A compiler does not build a
 /// program on a runtime that does not run its stage. [`crate::cli::entry`]
 /// reads it once, so no linker drops it.
-pub static STAGES_MARK: &str = "\0cig-runtime-stages=abc\0";
+///
+/// Right after the stages it says the bytecode it reads, which is one
+/// format version and no other: `cig-runtime-bytecode=3\0`
+/// ([`runtime_bytecode`]). The version of cig does not say it: a cig built
+/// from the source after a release has the release's version until the
+/// next one, and may write bytecode the release's own binary cannot read.
+pub static STAGES_MARK: &str = "\0cig-runtime-stages=abc\0cig-runtime-bytecode=3\0";
+/// Where the stage letters begin in [`STAGES_MARK`], and where the text
+/// before the bytecode's number begins and ends.
+const STAGES_AT: usize = "\0cig-runtime-stages=".len();
+const BYTECODE_FROM: usize = STAGES_AT + "abc".len();
+const BYTECODE_AT: usize = BYTECODE_FROM + "\0cig-runtime-bytecode=".len();
+
+/// What a cig without the bytecode's mark reads: 1.26.0, the last release
+/// before it, and the ones that carried bytecode before that.
+const BYTECODE_UNSAID: u32 = 2;
 
 /// The stages a cig binary's bytes say it runs ([`STAGES_MARK`]), as
 /// their letters. A binary without the mark is a cig from before stage
@@ -109,7 +124,7 @@ pub static STAGES_MARK: &str = "\0cig-runtime-stages=abc\0";
 pub fn runtime_stages(bytes: &[u8]) -> String {
     // The mark without its letters: taken from the mark, so this search
     // adds no second copy of the text for it to find.
-    let needle = &STAGES_MARK.as_bytes()[..STAGES_MARK.len() - 4];
+    let needle = &STAGES_MARK.as_bytes()[..STAGES_AT];
     for at in memchr::memmem::find_iter(bytes, needle) {
         let start = at + needle.len();
         let rest = &bytes[start..bytes.len().min(start + 9)];
@@ -123,9 +138,40 @@ pub fn runtime_stages(bytes: &[u8]) -> String {
     "ab".to_string()
 }
 
-/// The cig binary in `bytes` runs programs of `stage`.
+/// The bytecode format version the cig binary in `bytes` says it reads
+/// ([`STAGES_MARK`]). A binary that says none is cig 1.26.0 or older.
+pub fn runtime_bytecode(bytes: &[u8]) -> u32 {
+    let needle = &STAGES_MARK.as_bytes()[BYTECODE_FROM..BYTECODE_AT];
+    for at in memchr::memmem::find_iter(bytes, needle) {
+        let start = at + needle.len();
+        // Up to nine digits, and a zero.
+        let rest = &bytes[start..bytes.len().min(start + 10)];
+        let end = rest.iter().position(|b| *b == 0).unwrap_or(0);
+        let said = std::str::from_utf8(&rest[..end]).unwrap_or_default();
+        if !said.is_empty() && said.bytes().all(|b| b.is_ascii_digit()) {
+            return said.parse().unwrap_or(BYTECODE_UNSAID);
+        }
+    }
+    BYTECODE_UNSAID
+}
+
+/// The stages of program that this cig's own lowering can make for the
+/// cig binary in `bytes`, as their letters: those it says it runs
+/// ([`runtime_stages`]), and of them only stage `a`, which carries no
+/// bytecode, where it does not read what this cig writes
+/// ([`runtime_bytecode`]).
+pub fn stages_made_for(bytes: &[u8]) -> String {
+    let mut stages = runtime_stages(bytes);
+    if runtime_bytecode(bytes) != u32::from(cig_bytecode::FORMAT_VERSION) {
+        stages.retain(|stage| stage == 'a');
+    }
+    stages
+}
+
+/// The cig binary in `bytes` runs programs of `stage` that this cig's
+/// lowering makes.
 pub fn runtime_runs(bytes: &[u8], stage: Stage) -> bool {
-    runtime_stages(bytes).contains(stage.as_str())
+    stages_made_for(bytes).contains(stage.as_str())
 }
 
 static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1989,7 +2035,6 @@ mod tests {
         // A cig from before the mark runs `a` and `b`.
         for old in [&b"no mark here"[..], b"\0cig-runtime-version=1.25.0\0"] {
             assert_eq!(runtime_stages(old), "ab");
-            assert!(runtime_runs(old, Stage::B) && !runtime_runs(old, Stage::C));
         }
         // What follows the mark's text is stage letters and a zero, or
         // it is not the mark.
@@ -2002,6 +2047,48 @@ mod tests {
             assert_eq!(runtime_stages(not), "ab");
         }
         assert_eq!(runtime_stages(b"\0cig-runtime-stages=ab\0"), "ab");
+    }
+
+    #[test]
+    fn a_runtime_says_the_bytecode_it_reads_and_gets_no_program_it_cannot_read() {
+        let ours = u32::from(cig_bytecode::FORMAT_VERSION);
+        // This cig's own mark: what it writes it reads.
+        let mut bytes = b"junk \0cig-runtime-bytecode=\x01 more".to_vec();
+        bytes.extend_from_slice(STAGES_MARK.as_bytes());
+        bytes.extend_from_slice(b"tail");
+        assert_eq!(runtime_bytecode(&bytes), ours);
+        assert_eq!(stages_made_for(&bytes), "abc");
+        // cig 1.26.0's release has the stages and no word on bytecode. It
+        // runs stage `c` programs, and none that this cig writes.
+        let released = b"\0cig-runtime-stages=abc\0 and \0cig-runtime-version=1.26.0\0";
+        assert_eq!(runtime_stages(released), "abc");
+        assert_eq!(runtime_bytecode(released), 2);
+        assert_eq!(stages_made_for(released), "a");
+        for (stage, runs) in [(Stage::A, true), (Stage::B, false), (Stage::C, false)] {
+            assert_eq!(runtime_runs(released, stage), runs, "{}", stage.as_str());
+        }
+        // A reader opens one version: a runtime that reads a later one
+        // reads this cig's as little as one that reads an earlier one.
+        let says = |n: u32| format!("\0cig-runtime-stages=ab\0cig-runtime-bytecode={n}\0");
+        for (n, stages) in [
+            (ours, "ab"),
+            (ours + 1, "a"),
+            (10 * ours, "a"),
+            (ours - 1, "a"),
+        ] {
+            assert_eq!(runtime_bytecode(says(n).as_bytes()), n);
+            assert_eq!(stages_made_for(says(n).as_bytes()), stages, "{n}");
+        }
+        // What follows the mark's text is digits and a zero, or it is not
+        // the mark.
+        for not in [
+            &b"\0cig-runtime-bytecode=\0"[..],
+            b"\0cig-runtime-bytecode=3x\0",
+            b"\0cig-runtime-bytecode=9",
+            b"\0cig-runtime-bytecode=99999999999\0",
+        ] {
+            assert_eq!(runtime_bytecode(not), 2);
+        }
     }
 
     #[test]

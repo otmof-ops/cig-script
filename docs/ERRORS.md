@@ -3384,6 +3384,7 @@ building and running compiled programs: the path, the runtime, the target, and a
 | [`E1009`](#e1009-a-script-whose-name-is-not-printable) | a script whose name is not printable *(cigcompile)* | not one of the four | rename the script to a name that shows as it is, then build again |
 | [`E1010`](#e1010-a-script-that-cannot-be-a-stage-b-program) | a script that cannot be a stage b program *(cigcompile)* | not one of the four | build it without --stage b, or rewrite the construct the message names |
 | [`E1011`](#e1011-native-code-this-target-or-this-runtime-does-not-run) | native code this target or this runtime does not run *(cigcompile)* | not one of the four | leave out --stage for the fastest program that can be had here, or pass a cig that runs stage c with --runtime |
+| [`E1012`](#e1012-the-runtime-reads-another-bytecode) | the runtime reads another bytecode *(cigcompile)* | not one of the four | pass the cig this cigcompile was built with: --runtime target/release/cig-runtime |
 | [`E1050`](#e1050-a-damaged-program) | a damaged program | not one of the four | compile it again (cigcompile build), or fetch it again from where it came from |
 | [`E1051`](#e1051-a-program-for-another-cig) | a program for another cig | not one of the four | compile it again with the cigcompile for this cig, or keep the binary cigcompile made |
 | [`E1054`](#e1054-a-program-with-raised-rights) | a program with raised rights | these are MY ciggies | run it with sudo instead, and take the bits off its file: chmod u-s,g-s, setcap -r |
@@ -3578,6 +3579,23 @@ A program records the name of the script it was compiled from, and prints it in 
 2. the target is macOS, Windows, FreeBSD or 32-bit Arm, where cig loads no native code (no probe; a suggestion, not a finding). **Remedy:** leave out --stage: the program runs its bytecode there
 
 Related: `E1010`.
+
+
+### E1012 the runtime reads another bytecode
+
+*usage · since 1.27.0 · arises in compile · from cigcompile*
+
+**Kind of no:** not one of the four (a mistake in the text, in the arithmetic, or in CigScript; syntax, type or logic error; an internal error).
+
+`cigcompile build --stage b` and `--stage c` ask for a program that carries bytecode, and a cig reads one version of it: a cig says in its own bytes which. This runtime has the version this cigcompile pins and reads another bytecode than this cigcompile writes, so a program made from the two would not start (E1050). Nothing was written. It happens to a cigcompile built from its source between two releases of cig, with the release's own cig as the runtime: a released cigcompile and the cig it pins always agree. Without `--stage`, cigcompile makes a stage a program for such a runtime, which carries the script and no bytecode, and says so.
+
+**What to type next:** pass the cig this cigcompile was built with: --runtime target/release/cig-runtime
+
+**Known causes**, ranked; doctor checks them in this order:
+
+1. cigcompile was built from its source, and the runtime is cig's release, which `cigcompile fetch` keeps (no probe; a suggestion, not a finding). **Remedy:** build cig-runtime from the same source (cargo build --release) and pass it with --runtime, or use a released cigcompile
+
+Related: `E1010`, `E1011`, `E1050`.
 
 
 ### E1050 a damaged program

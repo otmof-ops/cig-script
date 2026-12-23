@@ -364,11 +364,17 @@ fn prints(rest: &str) -> String {
 // ----- the section in the program --------------------------------------
 
 /// The `cig` these programs are built on says, in its bytes, that it
-/// runs stage `c` programs: what a compiler reads before it builds one.
+/// runs stage `c` programs and reads the bytecode this cig writes: what a
+/// compiler reads before it builds one.
 #[test]
-fn the_cig_binary_says_it_runs_stage_c_programs() {
+fn the_cig_binary_says_it_runs_stage_c_programs_and_which_bytecode_it_reads() {
     let bytes = fs::read(env!("CARGO_BIN_EXE_cig")).unwrap();
     assert_eq!(program::runtime_stages(&bytes), "abc");
+    assert_eq!(
+        program::runtime_bytecode(&bytes),
+        u32::from(cigscript::cig_bytecode::FORMAT_VERSION)
+    );
+    assert_eq!(program::stages_made_for(&bytes), "abc");
     assert!(program::runtime_runs(&bytes, Stage::C));
 }
 

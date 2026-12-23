@@ -75,6 +75,8 @@ It never moves the trust from one path to another. And a compiler whose `--versi
 
 It takes the lowest priority a user's process can have before it reads anything (`nice` 19, and on Linux the idle class), and `cig-cherry` inherits it. (One that somebody waits for, under `warm = wait`, keeps its own.) One runs at a time in a home, by a lock that is tried and not waited for. On a machine with one free CPU the script's next run goes first. The lowering's child does the same (#290).
 
+The run that started it gives it the idle class too, by its process id, as soon as it has started it. A process is loaded and started before it can give way itself, and the exit of the run waited for that: a 500-line script's second run took 1.24 of the tree-walker's time with a CPU free, and 1.05 with this call (1.37 and 1.29 with one CPU for both; medians of 101 rounds). It is not set between `fork` and `exec`, where it would hold from the first instruction: that needs a closure handed to the starter, which every start of every `cig` pays for ([`limit_cpu`](../../src/cli/run.rs) has the count). What is left on one CPU is 0.6 ms, once for each text of a script over 4 KiB.
+
 It holds on to nothing: the first thing it does is close every descriptor above the three standard ones, which it had from whoever started the run. A job under `flock` would otherwise keep its lock for as long as a compiler works. And the compiler is given its limit in CPU time, by the kernel: an idle process on a busy machine may wait minutes for a second of work, and that is no failure; and a compiler whose `cig` was killed still ends.
 
 ### 6. What pays

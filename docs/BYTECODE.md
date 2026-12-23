@@ -1345,11 +1345,17 @@ table carries it as the `bytecode` section's version.
 - A reader opens exactly its own version and refuses every other with
   `BadVersion`, surfaced as `E1050`. A program only runs on the cig that
   wrote it, so a reader keeps no code for an earlier version.
+- **A cig binary says in its own bytes which version it reads**
+  (`cig-runtime-bytecode=3` between two zero bytes, beside the stages of
+  program it runs; one that says nothing is 1.26.0 or older and reads 2).
+  cigcompile asks it before it builds: the version of cig does not tell,
+  since a cig built from the source after a release has the release's
+  version until the next one.
 - Version 1 (each function nested inside its parent, its tables
   count-prefixed, its strings inline and its line rows as five `u32` each)
   was never carried by a release; this reader refuses it.
 - Version 2 (a directory entry of 80 bytes, no table of callees, no
-  `callf`) was never carried by a release either; this reader refuses it.
+  `callf`) is what cig 1.22.0 to 1.26.0 carry; this reader refuses it.
   Nothing a cig keeps of a script outlives the change: a kept module is
   keyed by the build that lowered it, and an entry of the native cache
   names the bytecode's version and the lowering's (3 with that format),

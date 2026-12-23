@@ -3665,6 +3665,21 @@ probe = "none"
 remedy = "leave out --stage: the program runs its bytecode there"
 
 [[code]]
+code = "E1012"
+title = "the runtime reads another bytecode"
+meaning = "`cigcompile build --stage b` and `--stage c` ask for a program that carries bytecode, and a cig reads one version of it: a cig says in its own bytes which. This runtime has the version this cigcompile pins and reads another bytecode than this cigcompile writes, so a program made from the two would not start (E1050). Nothing was written. It happens to a cigcompile built from its source between two releases of cig, with the release's own cig as the runtime: a released cigcompile and the cig it pins always agree. Without `--stage`, cigcompile makes a stage a program for such a runtime, which carries the script and no bytecode, and says so."
+fix = "pass the cig this cigcompile was built with: --runtime target/release/cig-runtime"
+no = "none"
+arises = ["compile"]
+tags = ["compiler"]
+since = "1.27.0"
+related = ["E1010", "E1011", "E1050"]
+[[code.cause]]
+why = "cigcompile was built from its source, and the runtime is cig's release, which `cigcompile fetch` keeps"
+probe = "none"
+remedy = "build cig-runtime from the same source (cargo build --release) and pass it with --runtime, or use a released cigcompile"
+
+[[code]]
 code = "E1050"
 title = "a damaged program"
 meaning = "This program's bytes do not match the sha256 in its trailer, its record does not read, its trailer is not at its end, a section's bytes do not match the table, or the table does not read (format 2), or its bytecode does not verify (format 2 and later): it was cut short, edited, had bytes written after it once it was compiled, or carries a bytecode the verifier refuses. A format 2 program's start checks its trailer, its record and its section table; a section's bytes are checked when the program first uses that section, or at start for every section with CIG_VALIDATE=1. The message names the rule that failed. A program knows it is one even without its trailer (its record starts where its runtime's image ends), so a damaged program never runs as cig. Zero padding, or a Windows certificate table from signing, may follow the trailer. The sha256 catches damage, not tampering: programs are unsigned. A bytecode that fails to verify is refused with the rule and the `fn+pc` where it failed."
