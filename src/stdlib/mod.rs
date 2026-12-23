@@ -815,6 +815,49 @@ mod tests {
     }
 
     #[test]
+    fn a_list_contains_what_equals_one_of_its_items() {
+        let mut i = Interp::new(Kernel::ephemeral(Mode::Run));
+        let inner = Value::list(vec![Value::Int(7)]);
+        let list = Value::list(vec![
+            Value::Int(1),
+            Value::Int(2),
+            Value::Float(3.0),
+            Value::str("4"),
+            inner.clone(),
+            Value::Null,
+        ]);
+        let mut has = |wanted: Value| {
+            i.call_method(&[list.clone(), wanted], "contains", Span::default())
+                .expect("contains")
+                .repr()
+        };
+        // An int among ints, first, later and not at all.
+        assert_eq!(has(Value::Int(1)), "true");
+        assert_eq!(has(Value::Int(2)), "true");
+        assert_eq!(has(Value::Int(5)), "false");
+        // Numbers compare by value, whichever kind each is.
+        assert_eq!(has(Value::Float(2.0)), "true");
+        assert_eq!(has(Value::Int(3)), "true");
+        assert_eq!(has(Value::Float(2.5)), "false");
+        // A string is no number, a list is found by what it holds.
+        assert_eq!(has(Value::Int(4)), "false");
+        assert_eq!(has(Value::str("4")), "true");
+        assert_eq!(has(Value::list(vec![Value::Int(7)])), "true");
+        assert_eq!(has(Value::list(vec![Value::Int(8)])), "false");
+        assert_eq!(has(Value::Null), "true");
+        assert_eq!(has(Value::Bool(false)), "false");
+        let mut none = Interp::new(Kernel::ephemeral(Mode::Run));
+        let empty = none
+            .call_method(
+                &[Value::list(Vec::new()), Value::Int(1)],
+                "contains",
+                Span::default(),
+            )
+            .expect("contains");
+        assert_eq!(empty.repr(), "false");
+    }
+
+    #[test]
     fn string_count_counts_non_overlapping_matches_and_empty_sub_is_zero() {
         let mut i = Interp::new(Kernel::ephemeral(Mode::Run));
         let out = i
@@ -886,5 +929,143 @@ mod tests {
             bare.ok().map(|v| v.display()).as_deref(),
             Some("a-122.0null[\"q\"]")
         );
+    }
+
+    #[test]
+    fn a_slice_is_the_characters_between_its_bounds_whatever_the_text() {
+        // Against the slice as it was made before: the characters in a
+        // list, the bounds from the end and clamped, the part collected.
+        let old = |text: &str, start: i64, end: Option<i64>| -> String {
+            let chars: Vec<char> = text.chars().collect();
+            let len = chars.len() as i64;
+            let norm = |i: i64| (if i < 0 { len + i } else { i }).clamp(0, len) as usize;
+            let from = norm(start);
+            let to = end.map_or(chars.len(), norm).max(from);
+            chars[from..to].iter().collect()
+        };
+        let mut i = Interp::new(Kernel::ephemeral(Mode::Run));
+        let texts = [
+            "",
+            "a",
+            "abcdef",
+            "\u{e9}",
+            "a\u{e9}\u{1f600}z",
+            "\u{1f600}\u{1f600}",
+            "ab\u{e9}",
+            "\u{e9}ab",
+        ];
+        let mut cut = 0;
+        for text in texts {
+            let whole = Value::str(text);
+            let Value::Str(own) = &whole else {
+                unreachable!()
+            };
+            let n = text.chars().count() as i64;
+            for start in -n - 2..=n + 2 {
+                let ends = (-n - 2..=n + 2).map(Some).chain([None]);
+                for end in ends {
+                    let mut argv = vec![whole.clone(), Value::Int(start)];
+                    argv.extend(end.map(Value::Int));
+                    let got = i
+                        .call_method(&argv, "slice", Span::default())
+                        .expect("slice");
+                    let want = old(text, start, end);
+                    let Value::Str(got) = got else {
+                        panic!("{text:?}.slice({start}, {end:?}): no string");
+                    };
+                    assert_eq!(&*got, want.as_str(), "{text:?}.slice({start}, {end:?})");
+                    // All of it is the string itself; one one-byte
+                    // character is the thread's string for it.
+                    let all = want.len() == text.len();
+                    assert_eq!(
+                        Rc::ptr_eq(&got, own),
+                        all,
+                        "{text:?}.slice({start}, {end:?})"
+                    );
+                    if !all && want.len() == 1 {
+                        let c = want.chars().next().expect("one");
+                        let Value::Str(shared) = crate::value::char_str(c) else {
+                            unreachable!()
+                        };
+                        assert!(
+                            Rc::ptr_eq(&got, &shared),
+                            "{text:?}.slice({start}, {end:?})"
+                        );
+                    }
+                    cut += 1;
+                }
+            }
+        }
+        assert!(cut > 800, "{cut}");
+        // A null end is no end, and a bound that is no int is refused as before.
+        let to_the_end = i
+            .call_method(
+                &[Value::str("ab\u{e9}d"), Value::Int(2), Value::Null],
+                "slice",
+                Span::default(),
+            )
+            .expect("slice");
+        assert_eq!(to_the_end.display(), "\u{e9}d");
+        let refused = i
+            .call_method(
+                &[Value::str("abc"), Value::str("1")],
+                "slice",
+                Span::default(),
+            )
+            .err()
+            .expect("refused");
+        assert_eq!(refused.code, "E402");
+    }
+
+    #[test]
+    fn str_of_a_value_is_what_exhale_shows_and_a_string_is_itself() {
+        let mut i = Interp::new(Kernel::ephemeral(Mode::Run));
+        let to_str = builtin_catalogue()
+            .iter()
+            .find(|b| b.name == "str")
+            .expect("str");
+        let mut m = indexmap::IndexMap::new();
+        m.insert(
+            "k".to_string(),
+            Value::list(vec![Value::Null, Value::Float(1e20)]),
+        );
+        let mut values = vec![
+            Value::Null,
+            Value::Bool(true),
+            Value::Float(2.0),
+            Value::Float(-0.5),
+            Value::Float(f64::NAN),
+            Value::str(""),
+            Value::str("a \"b\"\n"),
+            Value::list(vec![Value::str("q"), Value::Int(1)]),
+            Value::map(m),
+        ];
+        for n in [
+            0,
+            1,
+            -1,
+            9,
+            10,
+            -10,
+            99,
+            100,
+            123_456,
+            -123_456,
+            i64::MAX,
+            i64::MIN,
+        ] {
+            values.push(Value::Int(n));
+        }
+        for v in &values {
+            let got = (to_str.func)(&mut i, std::slice::from_ref(v), Span::default()).expect("str");
+            let Value::Str(text) = &got else {
+                panic!("str({}) is no string", v.repr());
+            };
+            assert_eq!(&**text, v.display().as_str(), "str({})", v.repr());
+            // A string is handed back as it is, not copied.
+            if let Value::Str(own) = v {
+                assert!(Rc::ptr_eq(own, text), "str({})", v.repr());
+            }
+        }
     }
 }

@@ -1195,14 +1195,30 @@ fn ask_with(
     profile: Option<&[u8]>,
     auto: bool,
 ) -> Result<(Vec<u8>, String), Unanswered> {
+    // Only a process nobody waits for asks with `--auto`, but for `cig
+    // cherry why` ([`ask_as`]).
+    ask_as(compiler, what, profile, auto, auto)
+}
+
+/// [`ask_with`], told apart whether the question ends with `--auto` and
+/// whether nobody waits for the answer (`unasked`: the compiler is held
+/// to its own CPU time, [`within`]). `cig cherry why` asks with `--auto`
+/// while a person waits, and is held to the clock as `cig cherry warm`
+/// is.
+fn ask_as(
+    compiler: &Path,
+    what: Ask<'_>,
+    profile: Option<&[u8]>,
+    auto: bool,
+    unasked: bool,
+) -> Result<(Vec<u8>, String), Unanswered> {
     let Some(host) = Arch::host() else {
         return Err(Unanswered::Failed {
             what: "it has no machine to compile for here".to_string(),
             said: String::new(),
         });
     };
-    // Only a process nobody waits for asks with `--auto`.
-    let within = within(BODIES_LIMIT, auto);
+    let within = within(BODIES_LIMIT, unasked);
     let limit = within.wall;
     let (command, input, handed, lead) = match what {
         Ask::Entries(text) => ("entries", text.as_bytes(), "the script", ENTRIES_ASKED),
@@ -1378,7 +1394,7 @@ fn counted(n: usize, one: &str) -> String {
 /// typed entry, each counted once however many rows of argument types
 /// it has entries for. The top level is one of them when it has a body,
 /// as it was when a section held bodies alone.
-fn functions_of(tables: &Tables) -> usize {
+pub(crate) fn functions_of(tables: &Tables) -> usize {
     let bodies = tables.bodies.iter().map(|body| body.func);
     let entries = tables.entries.iter().map(|entry| entry.func);
     bodies
@@ -2533,7 +2549,7 @@ fn answered(question: &Question<'_>) -> Result<Answered, Stopped> {
         })
     };
     let (section, tables, report, loops_alone) =
-        match typed(compiler, script, source, module, handed, auto)
+        match typed(compiler, script, source, module, handed, auto, auto)
             .map_err(|e| e.stopped(&not_started))?
         {
             Typed::Taken {
@@ -3373,10 +3389,11 @@ fn typed(
     module: &[u8],
     profile: Option<&[u8]>,
     auto: bool,
+    unasked: bool,
 ) -> Result<Typed, Unstarted> {
     let name = script.display();
     let entries = Ask::Entries(source);
-    let (section, report) = match ask_with(compiler, entries, profile, auto) {
+    let (section, report) = match ask_as(compiler, entries, profile, auto, unasked) {
         Ok(answer) => answer,
         Err(Unanswered::Unknown) => {
             return Ok(Typed::LoopsAlone(Some(
@@ -3426,10 +3443,502 @@ fn typed(
     }
 }
 
+/// What `cig cherry why` came to where it did not stop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WhyCame {
+    /// There is nothing to weigh, and that is no failure: the sentence
+    /// that says why (a stream, a compiled program, a script another
+    /// cig runs, a script the lowering does not take).
+    Nothing(String),
+    /// No profile is kept for the script as it is now. `off` where the
+    /// `profile` setting is, so that its runs keep none.
+    NoProfile { off: bool },
+    /// The compiler weighed the kept profile.
+    Weighed(Weighed),
+}
+
+/// What a compiler made of a script's kept profile ([`why`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Weighed {
+    /// The compiler's own first line (`cig-cherry 0.6.0`).
+    pub compiler: String,
+    /// A line for each function the profile holds samples of or the
+    /// compiler said something of, ascending by index.
+    pub functions: Vec<WeighedFunction>,
+    /// The script's sum: what it saves a run, what it carries a run,
+    /// what a compile costs once, and whether that pays. `None` where
+    /// the compiler gave no sum.
+    pub script: Option<(i64, u64, u64, bool)>,
+    /// What the compiler said in place of a weighing, where it weighed
+    /// nothing (`auto: ...`).
+    pub notes: Vec<String>,
+    /// Where the script stands now.
+    pub now: Now,
+}
+
+/// One function of [`Weighed`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WeighedFunction {
+    /// Its index in the module: 0 is the top level.
+    pub index: u32,
+    /// Its name; `None` for the top level and a lambda.
+    pub name: Option<String>,
+    /// The line it starts at.
+    pub line: Option<u32>,
+    /// The most samples a run took in it, as the profile keeps them: at
+    /// least two to this power. `None` for a function no run sampled
+    /// warm.
+    pub bucket: Option<u8>,
+    /// What the compiler made of it.
+    pub weighed: Verdict,
+}
+
+/// What the compiler made of one function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// It was weighed: what its native code saves a run, what it costs
+    /// every run to carry, and whether it is compiled; where it is not,
+    /// the compiler's reason.
+    Weighed {
+        saves: i64,
+        carries: u64,
+        left_out: Option<String>,
+    },
+    /// The plan gives it no native code, so it was not weighed: the
+    /// compiler's reason.
+    NotPlanned(String),
+    /// The compiler said nothing of it.
+    Unsaid,
+}
+
+/// Where a script stands now, for the last line of `cig cherry why`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Now {
+    /// Native code made by this compiler is kept for it.
+    pub kept: bool,
+    /// The `warm` setting is on.
+    pub warm: bool,
+    /// A run would start this compiler by itself: it is not one that
+    /// only `PATH` names.
+    pub by_itself: bool,
+    /// Every sampled function of the profile is settled.
+    pub settled: bool,
+    /// A function of the profile is hot enough for a script this long.
+    pub hot: bool,
+    /// What the profile's header says of this compiler: a verdict
+    /// (`Some(0)`), so many tries (`Some(k)`), or nothing.
+    pub judged: Option<u8>,
+}
+
+/// What a report of `cig-cherry entries|bodies --auto --report` says,
+/// read line by line: `fn<i> auto saves <n> carries <n>: compiled` or
+/// `: left out, <why>` for each function weighed; `fn<i> none: <why>`
+/// for one the plan gives no code; `auto saves <n> carries <n> costs
+/// <n>: pays` or `: does not pay` for the script; `auto: <what>` where
+/// nothing was weighed. Any other line is not this report's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Report {
+    /// Function, saves, carries, and the reason it is left out.
+    pub(crate) weighed: Vec<(u32, i64, u64, Option<String>)>,
+    pub(crate) unplanned: Vec<(u32, String)>,
+    pub(crate) script: Option<(i64, u64, u64, bool)>,
+    pub(crate) notes: Vec<String>,
+}
+
+/// A count as the compiler writes one: digits with commas, and a minus
+/// sign before a loss.
+fn count_of(word: &str) -> Option<i64> {
+    let digits: String = word.chars().filter(|c| *c != ',').collect();
+    digits.parse().ok()
+}
+
+/// The report the compiler wrote, read ([`Report`]).
+pub(crate) fn report_of(text: &str) -> Report {
+    let mut report = Report::default();
+    // `saves <n> carries <n>[ costs <n>]`, and what follows the colon.
+    let sums = |rest: &str| -> Option<(i64, u64, Option<u64>, String)> {
+        let (counts, came) = rest.split_once(": ")?;
+        let mut words = counts.split_whitespace();
+        let mut named = |name: &str| match words.next() {
+            Some(word) if word == name => words.next().and_then(count_of),
+            _ => None,
+        };
+        let saves = named("saves")?;
+        let carries = u64::try_from(named("carries")?).ok()?;
+        let costs = named("costs").and_then(|costs| u64::try_from(costs).ok());
+        Some((saves, carries, costs, came.trim().to_string()))
+    };
+    for line in text.lines().map(str::trim) {
+        if let Some(note) = line.strip_prefix("auto: ") {
+            report.notes.push(note.to_string());
+        } else if let Some(rest) = line.strip_prefix("auto ") {
+            if let Some((saves, carries, Some(costs), came)) = sums(rest) {
+                report.script = Some((saves, carries, costs, came == "pays"));
+            }
+        } else if let Some((func, rest)) = line
+            .strip_prefix("fn")
+            .and_then(|rest| rest.split_once(' '))
+            .and_then(|(index, rest)| Some((index.parse::<u32>().ok()?, rest)))
+        {
+            if let Some(rest) = rest.strip_prefix("auto ") {
+                if let Some((saves, carries, _, came)) = sums(rest) {
+                    let left_out = match came.strip_prefix("left out, ") {
+                        Some(why) => Some(why.to_string()),
+                        None if came == "compiled" => None,
+                        None => Some(came),
+                    };
+                    report.weighed.push((func, saves, carries, left_out));
+                }
+            } else if let Some(why) = rest.strip_prefix("none: ") {
+                report.unplanned.push((func, why.to_string()));
+            }
+        }
+    }
+    report
+}
+
+/// Each function of `module` in its pre-order, which is the order of
+/// its indexes: its name (`None` for the top level and a lambda) and
+/// the line it starts at.
+fn functions_in(module: &cig_bytecode::Module) -> Vec<(Option<String>, u32)> {
+    fn walk(f: &cig_bytecode::Function, top: bool, out: &mut Vec<(Option<String>, u32)>) {
+        let named = !top && f.kind != cig_bytecode::FuncKind::Lambda && !f.name.is_empty();
+        out.push((named.then(|| f.name.clone()), f.span_base.line));
+        for child in &f.children {
+            walk(child, false, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(&module.main, true, &mut out);
+    out
+}
+
+/// Does the file at `path` end as a compiled program ends? Only its
+/// last bytes are read.
+fn is_program(path: &Path) -> bool {
+    use std::io::{Seek, SeekFrom};
+    let tail = || -> std::io::Result<Vec<u8>> {
+        let mut file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        file.seek(SeekFrom::Start(len.saturating_sub(64)))?;
+        let mut tail = Vec::new();
+        file.take(64).read_to_end(&mut tail)?;
+        Ok(tail)
+    };
+    tail().is_ok_and(|tail| crate::program::carries_program(&tail))
+}
+
+/// `cig cherry why <script>`: what the compiler makes of the profile the
+/// script's runs kept, as it stands now (decision 0009, section 8).
+///
+/// The compiler is asked what a process a run starts would ask it,
+/// `entries --auto --report` with the kept profile (and `bodies` where
+/// `entries` gives nothing to weigh), and its report is read. Nothing is
+/// kept and nothing is written: no module, no entry, no trust, no
+/// judging, no note for `cig doctor`, and no file's time is moved (the
+/// script is lowered in memory, and the profile is read by
+/// `profiles::peek`). The compiler is the one a run would start by
+/// itself ([`unasked`]), or, where there is none, the one `cig cherry
+/// warm` would find ([`compiler`]). It is held to what `warm` holds one
+/// to before it is asked: it has to be this cig's, and it has to take
+/// `--auto`. It is never refused from what the trust record remembers
+/// of it: a compiler the record does not vouch for is asked what it is
+/// now.
+///
+/// A script from a stream, a compiled program, a script pinned to
+/// another cig and one the lowering does not take have nothing to
+/// weigh, and that is said in a sentence and is no failure.
+pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
+    let nothing = |why: String| Ok(WhyCame::Nothing(why));
+    if crate::program::privileged() {
+        return nothing(
+            "cig is running with more rights than its caller, and with those it starts no compiler"
+                .to_string(),
+        );
+    }
+    if !HERE {
+        return nothing(
+            "cherry is not on this system (this cig loads native code on Linux, on x86-64 and aarch64)"
+                .to_string(),
+        );
+    }
+    let stream = "it comes from a stream (a pipe, a process substitution, standard input), and nothing is kept for a stream: no profile, so there is nothing to weigh, and no native code";
+    // Asked of the path before any open, as `warm` asks: a named pipe
+    // nobody writes to would never open.
+    if crate::script::names_a_descriptor(script) {
+        return nothing(stream.to_string());
+    }
+    match std::fs::metadata(script) {
+        Ok(meta) if meta.file_type().is_dir() => {
+            return nothing("it is not a regular file, and no profile is kept for one".to_string())
+        }
+        Ok(meta) if !meta.file_type().is_file() => return nothing(stream.to_string()),
+        Ok(_) => {}
+        Err(e) => return Err(unread(script, &e)),
+    }
+    if is_program(script) {
+        return nothing(
+            "it is a compiled program and not a script: what native code it has was made when it was compiled, it takes no samples and keeps no profile, so its runs do not change it and there is nothing to weigh"
+                .to_string(),
+        );
+    }
+    let source = match checked(script)? {
+        Checked::Script { source, .. } => source,
+        Checked::Nothing(why) => return nothing(why),
+    };
+    // The module the script lowers to here is the one a run keeps for
+    // it. It is made in memory: the tin's own is not read, which would
+    // move its time.
+    let lowered = crate::syntax::parse(&source)
+        .ok()
+        .map(|program| crate::lower::module_bytes(&program, ""));
+    let module = match lowered {
+        Some(Ok(module)) => module,
+        Some(Err(crate::lower::Failure::Refused(what))) => {
+            return nothing(format!(
+                "the lowering does not take it yet ({what}), so it runs on the tree-walker, which enters no native code"
+            ))
+        }
+        _ => {
+            return nothing(
+                "the lowering failed on it, so it runs on the tree-walker, which enters no native code"
+                    .to_string(),
+            )
+        }
+    };
+    let unreadable = |what: String| {
+        Stopped::Tin(format!(
+            "the module {} lowers to does not read: {what}",
+            script.display()
+        ))
+    };
+    let hash = cig_bytecode::module_hash(&module)
+        .ok_or_else(|| unreadable("it has no header".to_string()))?;
+    let config = crate::config::Config::load();
+    let Some(kept) = crate::burn::profiles::peek(&hash) else {
+        return Ok(WhyCame::NoProfile {
+            off: !config.profile_on(),
+        });
+    };
+    // The compiler a run would start by itself, else the one a person's
+    // `warm` finds. What the trust record remembers of a compiler is
+    // what its file said when it was last asked: where that does not
+    // tell which compiler it is, or refuses it (built for another cig),
+    // the file itself is hashed and asked, as `warm` asks one. So
+    // whatever `why` says of a compiler, the file said now. A run
+    // starts such a file by itself only in one of cig's own places.
+    let own = unasked();
+    let (at, start, known, by_itself) = match &own {
+        Some(own) => match known_unasked(own, script) {
+            Ok(known) => (own.path.clone(), own.start.clone(), Ok(known), true),
+            Err(_) => (
+                own.path.clone(),
+                own.start.clone(),
+                known(&own.start, script),
+                own_place(&own.path),
+            ),
+        },
+        None => {
+            let Some(found) = compiler() else {
+                return Err(Stopped::Missing(missing(None).replacen(
+                    "cig cherry warm needs",
+                    "cig cherry why needs",
+                    1,
+                )));
+            };
+            let at = std::path::absolute(&found).unwrap_or_else(|_| found.clone());
+            let known = known(&found, script);
+            (at, found, known, false)
+        }
+    };
+    let known = known.map_err(|stopped| match stopped {
+        Stopped::Missing(lines) => {
+            Stopped::Missing(lines.replacen("cig cherry warm needs", "cig cherry why needs", 1))
+        }
+        stopped => stopped,
+    })?;
+    if !known.auto {
+        return nothing(format!(
+            "{} does not say `auto 1` in its answer to `--versions`: it is from before cig-cherry weighs what pays, so it cannot say, and no run starts it by itself",
+            at.display()
+        ));
+    }
+    let handed = crate::burn::profiles::handed(&kept, &known.maker).ok_or_else(|| {
+        Stopped::Tin(format!(
+            "the profile kept for {} cannot be handed to a compiler",
+            script.display()
+        ))
+    })?;
+    let not_started = |e: std::io::Error| {
+        Stopped::Missing(missing(Some((start.as_path(), &e))).replacen(
+            "cig cherry warm needs",
+            "cig cherry why needs",
+            1,
+        ))
+    };
+    let profile = Some(handed.bytes.as_slice());
+    let report = match typed(&start, script, &source, &module, profile, true, false)
+        .map_err(|e| e.stopped(&not_started))?
+    {
+        Typed::Taken { report, .. } | Typed::NothingPays(report) => report,
+        Typed::LoopsAlone(_) => {
+            let bodies = Ask::Bodies(&module);
+            let (_, report) = ask_as(&start, bodies, profile, true, false).map_err(|e| {
+                Unstarted::of(e, &start, script, "it gave no answer to use").stopped(&not_started)
+            })?;
+            report
+        }
+    };
+    let report = report_of(&report);
+    let heads = cig_bytecode::parse_module(&module)
+        .map(|module| functions_in(&module))
+        .map_err(|e| unreadable(e.to_string()))?;
+    use cig_native::profile::Bucket;
+    let sampled = |index: u32| {
+        let function = kept.functions.iter().find(|f| f.index == index)?;
+        match function.bucket {
+            Bucket::Samples(k) => Some(k),
+            Bucket::Reached => None,
+        }
+    };
+    let mut indexes: Vec<u32> = kept
+        .functions
+        .iter()
+        .filter(|f| f.bucket != Bucket::Reached)
+        .map(|f| f.index)
+        .chain(report.weighed.iter().map(|w| w.0))
+        .collect();
+    indexes.sort_unstable();
+    indexes.dedup();
+    let functions = indexes
+        .into_iter()
+        .map(|index| {
+            let head = heads.get(index as usize);
+            let weighed = report.weighed.iter().find(|w| w.0 == index);
+            let unplanned = report.unplanned.iter().find(|u| u.0 == index);
+            WeighedFunction {
+                index,
+                name: head.and_then(|head| head.0.clone()),
+                line: head.map(|head| head.1),
+                bucket: sampled(index),
+                weighed: match (weighed, unplanned) {
+                    (Some((_, saves, carries, left_out)), _) => Verdict::Weighed {
+                        saves: *saves,
+                        carries: *carries,
+                        left_out: left_out.clone(),
+                    },
+                    (None, Some((_, why))) => Verdict::NotPlanned(why.clone()),
+                    (None, None) => Verdict::Unsaid,
+                },
+            }
+        })
+        .collect();
+    let said = String::from_utf8_lossy(&known.stored.said).to_string();
+    let line: String = said
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect();
+    use crate::burn::profiles::{self, By, Judging};
+    let judged = Judging::of(&kept, &at, By::Maker(&known.maker))
+        .and_then(|judging| judging.read(&kept.judged))
+        .map(|verdict| match verdict {
+            profiles::Verdict::Final => 0,
+            profiles::Verdict::Tried(tries) => tries,
+        });
+    let ask = profiles::ask_bucket(source.len());
+    let warm_functions = || {
+        kept.functions
+            .iter()
+            .filter(|f| f.bucket != Bucket::Reached)
+    };
+    Ok(WhyCame::Weighed(Weighed {
+        compiler: match line.trim().is_empty() {
+            true => format!("the generator {}", known.theirs.generator),
+            false => line,
+        },
+        functions,
+        script: report.script,
+        notes: report.notes,
+        now: Now {
+            kept: nativecache::find(&hash).is_some_and(|found| found.built().1 == known.maker),
+            warm: config.warm().asks(),
+            by_itself,
+            settled: warm_functions().all(|f| f.settled),
+            hot: warm_functions().any(|f| f.bucket >= Bucket::Samples(ask)),
+            judged,
+        },
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use cig_native::{Body, Section};
+
+    #[test]
+    fn a_report_is_read_line_by_line_and_what_is_not_its_own_is_passed_over() {
+        let text = "fn0 none: the top level has no loop\n\
+                    fn3 entry (int) -> int\n\
+                    fn3 body 412\n\
+                    total entries 1 bodies 1 functions 4 bytes 412\n\
+                    fn3 auto saves 12,300,000 carries 8,620: compiled\n\
+                    fn5 auto saves -1,200 carries 0: left out, by the profile it would lose\n\
+                    fn6 auto saves 10 carries 20: something a later compiler says\n\
+                    fn7 auto saves many carries 20: compiled\n\
+                    fnx auto saves 1 carries 2: compiled\n\
+                    auto saves 12,300,000 carries 179,508 costs 24,976,088: pays\n";
+        let report = report_of(text);
+        assert_eq!(
+            report.weighed,
+            [
+                (3, 12_300_000, 8_620, None),
+                (
+                    5,
+                    -1_200,
+                    0,
+                    Some("by the profile it would lose".to_string())
+                ),
+                (
+                    6,
+                    10,
+                    20,
+                    Some("something a later compiler says".to_string())
+                ),
+            ]
+        );
+        assert_eq!(
+            report.unplanned,
+            [(0, "the top level has no loop".to_string())]
+        );
+        assert_eq!(report.script, Some((12_300_000, 179_508, 24_976_088, true)));
+        assert_eq!(report.notes, Vec::<String>::new());
+        let not = report_of("auto saves 12 carries 179,508 costs 24,976,088: does not pay\n");
+        assert_eq!(not.script, Some((12, 179_508, 24_976_088, false)));
+        // A sum with no cost is no sum of the script, and a count that
+        // cannot be carried is none.
+        assert_eq!(report_of("auto saves 12 carries 5: pays\n").script, None);
+        assert_eq!(
+            report_of("auto saves 12 carries -5 costs 3: pays\n").script,
+            None
+        );
+        let nothing = report_of(
+            "auto: the plan names nothing to compile: nothing is weighed\n\
+             auto: the profile was measured with a quantum of 0 and has no volume: nothing is compiled\n",
+        );
+        assert_eq!(
+            nothing.notes,
+            [
+                "the plan names nothing to compile: nothing is weighed",
+                "the profile was measured with a quantum of 0 and has no volume: nothing is compiled",
+            ]
+        );
+        assert_eq!(nothing.script, None);
+        assert_eq!(report_of(""), Report::default());
+    }
     #[cfg(unix)]
     use std::fs;
 

@@ -432,4 +432,8 @@ lines and pays for all of them.
 
 **#290's one-CPU case.** A longer script's second run still leaves
 `cig __lower` behind, and on one CPU the two share it. That is now the
-case of scripts over 4 KiB alone.
+case of scripts over 4 KiB alone, and the process left behind runs in
+the scheduling class for work nobody waits for: it does not lower while
+anything else wants the CPU (record 0009, section 5). Of the ways #290
+weighs that is the second. The first, a pipe the process reads to its end
+before it lowers, was built and measured and bought nothing.

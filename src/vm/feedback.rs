@@ -31,6 +31,9 @@
 //! found and the kept profile lacks is one profile ([`found`]) for
 //! `crate::burn::profiles::keep`.
 
+pub(crate) use super::native::Body;
+#[cfg(test)]
+pub(crate) use super::native::Did;
 use super::{compiled, Cell, Program, Proto};
 use crate::interp::Interp;
 use crate::shape;
@@ -1557,6 +1560,156 @@ pub(crate) struct Found {
     pub(crate) agreed: Option<Profile>,
 }
 
+/// What a run that has ended says of itself, for `cig run
+/// --explain-tiers` ([`told`]). Everything here is read from what the
+/// run holds already: its samples, the kept profile it read, and what
+/// its native code counted. Nothing is read from the tin.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Told {
+    /// The run took samples: it was armed where it started on the VM.
+    pub(crate) sampled: bool,
+    /// The steps the run counted, the VM's and its native code's.
+    pub(crate) steps: u64,
+    /// What the run knows of its kept profile.
+    pub(crate) profile: Profiled,
+    /// The most samples one function took in this run.
+    pub(crate) hottest: u32,
+    /// The highest bucket of a function in the kept profile as the run
+    /// read it, where it read one that holds a sampled function.
+    pub(crate) kept_hottest: Option<u8>,
+    /// Each function that was warm in this run or that the native code
+    /// has something for, ascending by index.
+    pub(crate) functions: Vec<Ran>,
+}
+
+/// What a run that has ended knows of its kept profile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Profiled {
+    /// It never asked for it: no function turned warm.
+    #[default]
+    NotRead,
+    /// None is kept for this run: its script is no plain file, or the
+    /// tin cannot be written.
+    Never,
+    /// It asked and there was none: this run's is the first.
+    First,
+    /// It read one and found something the profile did not hold: a
+    /// site, a wider set, a hotter function or loop, a mark.
+    Changed,
+    /// It read one and found nothing new but that a function is
+    /// settled: the run agreed with the runs before it.
+    Settled,
+    /// It read one and changes nothing of it.
+    Same,
+}
+
+/// One function of a run that has ended ([`Told::functions`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Ran {
+    /// Its index in the program: 0 is the top level.
+    pub(crate) index: usize,
+    /// Its name; `None` for the top level and for a lambda.
+    pub(crate) name: Option<String>,
+    /// The line it starts at, where the function was loaded in this
+    /// run.
+    pub(crate) line: Option<u32>,
+    /// The samples it took in this run: each stands for a quantum of
+    /// the VM's own steps.
+    pub(crate) samples: u32,
+    /// What the native code has for it and what came of that.
+    pub(crate) native: Option<super::native::Did>,
+    /// What the kept profile, as the run read it, holds against native
+    /// code of it from earlier runs: the builds that lost, the resume
+    /// points that closed, and the places a guess kept failing at.
+    pub(crate) held: Option<(u8, usize, usize)>,
+}
+
+/// What the run that has ended in `interp` on `program` says of itself:
+/// `found` is what [`found`] gave for it. The profile's state is of the
+/// profile the run read and what the run found, before anything of it
+/// is kept: a run that settles its profile says [`Profiled::Settled`].
+pub(crate) fn told(interp: &Interp, program: &Program, found: Option<&Found>) -> Told {
+    let table = interp.samples.as_deref();
+    let kept = match table.map(|table| &table.kept) {
+        Some(Kept::Read(kept)) => kept.as_ref(),
+        _ => None,
+    };
+    let profile = match (table.map(|table| &table.kept), found) {
+        (Some(Kept::Never), _) => Profiled::Never,
+        (Some(Kept::Read(None)), _) => Profiled::First,
+        (Some(Kept::Read(Some(_))), Some(found)) => match &found.news {
+            None => Profiled::Same,
+            Some(news) => {
+                // The same question the run asks before it starts a
+                // compiler, with the lowest floor there is: the two
+                // differ in nothing but which functions are settled.
+                let least = bucket_of(WARM);
+                match crate::burn::profiles::outcome(kept, news, least).agreed {
+                    Some(_) => Profiled::Settled,
+                    None => Profiled::Changed,
+                }
+            }
+        },
+        _ => Profiled::NotRead,
+    };
+    let samples = |func: usize| {
+        table
+            .and_then(|table| table.by_function.get(func).copied())
+            .unwrap_or(0)
+    };
+    let did = match program.native.get() {
+        Some(Some(native)) => native.did(),
+        _ => Vec::new(),
+    };
+    let mut indexes: Vec<usize> = (0..program.heads.len())
+        .filter(|func| samples(*func) >= WARM)
+        .chain(did.iter().map(|did| did.func))
+        .collect();
+    indexes.sort_unstable();
+    indexes.dedup();
+    let functions = indexes
+        .into_iter()
+        .map(|index| {
+            let head = program.heads.get(index);
+            let proto = program.funcs.get(index);
+            let against = kept
+                .and_then(|kept| kept.functions.iter().find(|f| f.index as usize == index))
+                .filter(|f| f.marked())
+                .map(|f| (f.lost, f.closed.len(), f.left.len()));
+            Ran {
+                index,
+                name: head.and_then(|head| head.label.as_deref().map(str::to_string)),
+                // The function's first token, as its module has it.
+                line: proto
+                    .and_then(|proto| proto.spans.rows.first())
+                    .map(|span| span.line),
+                samples: samples(index),
+                native: did.iter().find(|did| did.func == index).cloned(),
+                held: against,
+            }
+        })
+        .collect();
+    let sampled = |bucket: &profile::Bucket| match bucket {
+        profile::Bucket::Samples(k) => Some(*k),
+        profile::Bucket::Reached => None,
+    };
+    Told {
+        sampled: interp.sampling().is_some(),
+        steps: interp.steps(),
+        profile,
+        hottest: table
+            .and_then(|table| table.by_function.iter().copied().max())
+            .unwrap_or(0),
+        kept_hottest: kept.and_then(|kept| {
+            kept.functions
+                .iter()
+                .filter_map(|f| sampled(&f.bucket))
+                .max()
+        }),
+        functions,
+    }
+}
+
 /// A test's sampling: every run this thread starts takes a sample each
 /// `quantum` steps, its recordings last `w` steps, and `kept` is what it
 /// reads for its kept profile, from no tin.
@@ -2303,6 +2456,128 @@ mod tests {
     /// whose one instruction no site is kept for, one nothing calls, and a
     /// top level that calls the first three and a method.
     const RECORDED: &str = "pull get(m) {\n  snuff m.y\n}\npull add(a, b) {\n  snuff a + b\n}\npull one() {\n  snuff 1\n}\npull never(a) {\n  snuff a - 1\n}\nroll xs = [1]\nroll t = get({x: 1, y: 2}) + get({y: 3})\nroll u = add(1, 2) + add(1.5, 2.5) + one()\nxs.push(u)\n";
+
+    /// A function that loops, called once: warm under a quantum of 61.
+    const TOLD: &str = "roll t = 0\npull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(2000)\n";
+
+    /// A sampled run of [`TOLD`] that read `kept`, and what it says of
+    /// itself: with its samples of `sum`, and what it would keep.
+    fn told_of(quantum: u64, kept: Option<Profile>) -> (Told, Option<Profile>) {
+        let ast = crate::syntax::parse(TOLD).expect("parses");
+        let (bytes, _) = match crate::lower::module_loaded(&ast, "") {
+            Ok(lowered) => lowered,
+            Err(_) => panic!("does not lower"),
+        };
+        let program = super::super::open(bytes).unwrap_or_else(|e| panic!("{}", e.message));
+        let mut interp = Interp::new(crate::burn::Kernel::ephemeral(crate::burn::Mode::Run));
+        interp.out = Box::new(std::io::sink());
+        interp.err = Box::new(std::io::sink());
+        let mut plan = TestSampling::every(quantum, 16);
+        plan.kept = kept;
+        SAMPLING.with(|s| *s.borrow_mut() = Some(plan));
+        let ran = super::super::run_script(&mut interp, &program);
+        end(&mut interp);
+        let found = found(&mut interp, &program, None, 2);
+        let told = told(&interp, &program, found.as_ref());
+        SAMPLING.with(|s| s.borrow_mut().take());
+        assert!(ran.is_ok());
+        assert_eq!(told.steps, interp.steps());
+        (told, found.and_then(|found| found.news))
+    }
+
+    #[test]
+    fn a_run_that_has_ended_says_its_warm_functions_and_how_its_profile_stands() {
+        // The first run that keeps a profile: `sum` is warm, by its
+        // name, the line it starts at and its samples.
+        let (first, kept) = told_of(61, None);
+        assert!(first.sampled);
+        assert_eq!(first.profile, Profiled::First);
+        assert_eq!(first.kept_hottest, None);
+        let [sum] = first.functions.as_slice() else {
+            panic!("one warm function: {:?}", first.functions);
+        };
+        assert_eq!(
+            (sum.index, sum.name.as_deref(), sum.line),
+            (1, Some("sum"), Some(2))
+        );
+        assert!(sum.samples >= 32, "{sum:?}");
+        assert_eq!(sum.samples, first.hottest);
+        assert_eq!((&sum.native, sum.held), (&None, None));
+        let kept = kept.expect("a profile to keep");
+        let bucket = bucket_of(sum.samples);
+        // A run that reads it finds nothing new, or nothing but that
+        // the function is settled.
+        let (second, news) = told_of(61, Some(kept.clone()));
+        let merged = crate::burn::profiles::after(Some(&kept), news.as_ref().unwrap_or(&kept));
+        assert!(
+            matches!(second.profile, Profiled::Settled | Profiled::Same),
+            "{:?}",
+            second.profile
+        );
+        assert_eq!(second.profile == Profiled::Same, news.is_none());
+        assert_eq!(second.kept_hottest, Some(bucket));
+        assert_eq!(second.functions, first.functions);
+        // The same profile with no function settled yet, as the tin
+        // holds a first one: this run finds that and nothing else.
+        let mut unsettled = kept.clone();
+        for function in &mut unsettled.functions {
+            function.settled = false;
+        }
+        let (settles, news) = told_of(61, Some(unsettled));
+        assert_eq!(settles.profile, Profiled::Settled);
+        assert!(news.is_some_and(|news| news.functions.iter().any(|f| f.settled)));
+        // And one that reads what the second left says the same of it.
+        let settled = merged.expect("the two merge");
+        let (third, news) = told_of(61, Some(settled.clone()));
+        assert_eq!((third.profile, news), (Profiled::Same, None));
+        // A profile that held less: this run found something.
+        let mut less = settled.clone();
+        for function in &mut less.functions {
+            function.bucket = profile::Bucket::Samples(2);
+            function.loops.clear();
+            function.sites.clear();
+        }
+        let (changed, _) = told_of(61, Some(less));
+        assert_eq!(changed.profile, Profiled::Changed);
+        assert_eq!(changed.kept_hottest, Some(2));
+        // What the profile holds against a function's native code.
+        let mut marked = settled;
+        for function in marked.functions.iter_mut().filter(|f| f.index == 1) {
+            function.lost = 2;
+            function.closed = vec![3];
+            function.left = vec![
+                profile::Left { pc: 5, count: 1 },
+                profile::Left { pc: 9, count: 1 },
+            ];
+        }
+        let (held, _) = told_of(61, Some(marked));
+        assert_eq!(held.functions[0].held, Some((2, 1, 2)));
+        // No warm function: the run never asked for its profile, and
+        // has no function to speak of.
+        let (cold, news) = told_of(5000, None);
+        assert!(cold.sampled);
+        assert_eq!((cold.profile, news), (Profiled::NotRead, None));
+        assert_eq!(cold.functions, Vec::new());
+        assert!(cold.hottest < WARM, "{}", cold.hottest);
+    }
+
+    #[test]
+    fn a_run_that_was_never_armed_says_it_took_no_sample() {
+        let (program, _, _) = ran(RECORDED, WHOLE, true);
+        let interp = Interp::new(crate::burn::Kernel::ephemeral(crate::burn::Mode::Run));
+        let told = told(&interp, &program, None);
+        assert_eq!(
+            told,
+            Told {
+                sampled: false,
+                steps: 0,
+                profile: Profiled::NotRead,
+                hottest: 0,
+                kept_hottest: None,
+                functions: Vec::new(),
+            }
+        );
+    }
 
     #[test]
     fn a_profile_names_the_callee_of_a_call_by_index_as_it_names_a_calls() {

@@ -222,7 +222,7 @@ fn s_split(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         Some(_) => {
             let sep = expect_str(a, 1, "split", s)?;
             if sep.is_empty() {
-                text.chars().map(|c| Value::str(c.to_string())).collect()
+                crate::value::char_strs(text)
             } else {
                 text.split(sep).map(Value::str).collect()
             }
@@ -239,12 +239,9 @@ fn s_lines(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     ))
 }
 fn s_chars(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::list(
-        expect_str(a, 0, "chars", s)?
-            .chars()
-            .map(|c| Value::str(c.to_string()))
-            .collect(),
-    ))
+    Ok(Value::list(crate::value::char_strs(expect_str(
+        a, 0, "chars", s,
+    )?)))
 }
 fn s_contains(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::Bool(
@@ -275,11 +272,41 @@ fn s_find(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         None => Value::Int(-1),
     })
 }
+/// `s.slice(start[, end])`, by characters. The whole text is the string
+/// itself, shared; one character is [`crate::value::char_str`]'s; a text
+/// of one-byte characters is cut where its bytes lie, and any other is
+/// walked once for its length and once more as far as the slice's end.
+/// No list of the characters is made.
 fn s_slice(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_str(a, 0, "slice", s)?;
-    let chars: Vec<char> = text.chars().collect();
-    let (start, end) = slice_bounds(a, chars.len(), "slice", s)?;
-    Ok(Value::str(chars[start..end].iter().collect::<String>()))
+    let one_byte = text.is_ascii();
+    let count = if one_byte {
+        text.len()
+    } else {
+        text.chars().count()
+    };
+    let (start, end) = slice_bounds(a, count, "slice", s)?;
+    if start == 0 && end == count {
+        return Ok(a[0].clone());
+    }
+    // Where the characters `start` and `end` begin, in bytes.
+    let (from, to) = if one_byte {
+        (start, end)
+    } else {
+        let mut starts = text.char_indices().map(|(at, _)| at);
+        let from = starts.nth(start).unwrap_or(text.len());
+        let to = match end - start {
+            0 => from,
+            n => starts.nth(n - 1).unwrap_or(text.len()),
+        };
+        (from, to)
+    };
+    let part = &text[from..to];
+    let mut chars = part.chars();
+    Ok(match (chars.next(), chars.next()) {
+        (Some(one), None) => crate::value::char_str(one),
+        _ => Value::str(part),
+    })
 }
 fn s_repeat(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let n = expect_int(a, 1, "repeat", s)?;
@@ -347,6 +374,13 @@ fn s_count(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 
 /// `(start, end)` for `.slice(start[, end])` with negative indexes counting
 /// from the end, clamped into range.
+///
+/// Part of each of its two callers, as it was while both were small:
+/// left to the compiler it became a function of its own when the
+/// string's slice grew, and a list's slice paid a call for it (counted,
+/// `fannkuch`, which copies a list a permutation: 1.002 times its
+/// instructions).
+#[inline(always)]
 fn slice_bounds(
     a: &[Value],
     len: usize,
@@ -447,11 +481,17 @@ fn l_slice(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::list(list[start..end].to_vec()))
 }
 fn l_contains(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+    let wanted = &a[1];
     Ok(Value::Bool(
         expect_list(a, 0, "contains", s)?
             .borrow()
             .iter()
-            .any(|v| v.equals(&a[1])),
+            .any(|v| match (v, wanted) {
+                // Two ints where they are matched: a list of numbers is
+                // searched with no call an item.
+                (Value::Int(x), Value::Int(y)) => x == y,
+                _ => v.equals(wanted),
+            }),
     ))
 }
 fn l_index_of(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {

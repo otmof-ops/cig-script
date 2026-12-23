@@ -1,0 +1,321 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! Everyday forms on the fast loop: `mov` in the first tier, written
+//! where the value's kind is matched; in the second tier `xs + ys` of
+//! two lists, and a method of a map called by a window (`m.has("k")`),
+//! which asks the map for a function under the method's name only where
+//! the site does not know the map's shape. A test that says a tier ran
+//! an instruction asks the tier ([`first_tier`], [`second_tier`],
+//! [`quickly`]).
+
+use super::loops::{first_tier, mixed_items, second_tier, shown};
+use super::*;
+
+/// `add R2, R0, R1` and a `ret`: the program and the instruction.
+fn sum() -> (Rc<Program>, DecodedInstr) {
+    fast_instr(3, abc(Op::ADD, 2, 0, 1), vec![ret(2)])
+}
+
+fn items_of(v: &Value) -> crate::value::List {
+    match v {
+        Value::List(l) => Rc::clone(l),
+        other => panic!("no list: {}", other.repr()),
+    }
+}
+
+#[test]
+fn the_second_tier_joins_two_lists_as_the_operator_does() {
+    let (prog, d) = sum();
+    let proto = prog.funcs.get(0).expect("loaded");
+    let lists = [
+        Vec::new(),
+        vec![Value::Int(1)],
+        vec![Value::str("a"), Value::Int(2)],
+        mixed_items(),
+    ];
+    for left in &lists {
+        for right in &lists {
+            let (l, r) = (Value::list(left.clone()), Value::list(right.clone()));
+            let want =
+                crate::interp::ops::binary(BinOp::Add, l.clone(), r.clone(), Span::default())
+                    .expect("joined");
+            let what = format!("{} + {}", l.repr(), r.repr());
+            let mut w: Box<Window> = Box::new(std::array::from_fn(|_| Value::Null));
+            let mut s = vec![Value::Null; 3];
+            for regs in [&mut w[..], &mut s[..]] {
+                regs[0] = l.clone();
+                regs[1] = r.clone();
+                regs[2] = Value::str("old");
+            }
+            assert_eq!(second_tier(&mut *w, proto, &d), Some(1), "{what}");
+            assert_eq!(second_tier(&mut s[..], proto, &d), Some(1), "{what}");
+            for regs in [&w[..], &s[..]] {
+                assert_eq!(regs[2].repr(), want.repr(), "{what}");
+                // A list of its own, with room for exactly its items, and
+                // the two it was made of as they were.
+                let made = items_of(&regs[2]);
+                assert!(!Rc::ptr_eq(&made, &items_of(&l)) && !Rc::ptr_eq(&made, &items_of(&r)));
+                assert_eq!(made.borrow().capacity(), left.len() + right.len(), "{what}");
+                assert_eq!(
+                    (regs[0].repr(), regs[1].repr()),
+                    (l.repr(), r.repr()),
+                    "{what}"
+                );
+            }
+        }
+    }
+    // One list with itself, and an item that is a list: the item is
+    // shared with the new list, not copied.
+    let inner = Value::list(vec![Value::Int(7)]);
+    let xs = Value::list(vec![inner.clone()]);
+    let mut w: Box<Window> = Box::new(std::array::from_fn(|_| Value::Null));
+    (w[0], w[1]) = (xs.clone(), xs.clone());
+    assert_eq!(second_tier(&mut *w, proto, &d), Some(1));
+    assert_eq!(w[2].repr(), "[[7], [7]]");
+    items_of(&inner).borrow_mut().push(Value::Int(8));
+    assert_eq!(w[2].repr(), "[[7, 8], [7, 8]]");
+    assert_eq!(
+        Rc::strong_count(&items_of(&inner)),
+        5,
+        "xs, twice the sum, and two here"
+    );
+    // The answer may go to an operand's own register.
+    let (prog_same, d_same) = fast_instr(3, abc(Op::ADD, 0, 0, 1), vec![ret(0)]);
+    let proto_same = prog_same.funcs.get(0).expect("loaded");
+    let mut w: Box<Window> = Box::new(std::array::from_fn(|_| Value::Null));
+    w[0] = Value::list(vec![Value::Int(1)]);
+    w[1] = Value::list(vec![Value::Int(2)]);
+    assert_eq!(second_tier(&mut *w, proto_same, &d_same), Some(1));
+    assert_eq!(shown(&w[..]), ["[1, 2]", "[2]", "null", "null"]);
+}
+
+#[test]
+fn a_sum_that_is_not_of_two_lists_or_two_strings_is_left_whole() {
+    let (prog, d) = sum();
+    let proto = prog.funcs.get(0).expect("loaded");
+    let list = || Value::list(vec![Value::Int(1)]);
+    for (l, r) in [
+        (list(), Value::Int(1)),
+        (Value::Int(1), list()),
+        (list(), Value::str("a")),
+        (Value::str("a"), list()),
+        (list(), Value::Null),
+        (Value::map(IndexMap::new()), list()),
+    ] {
+        let mut w: Box<Window> = Box::new(std::array::from_fn(|_| Value::Null));
+        (w[0], w[1], w[2]) = (fresh(&l), fresh(&r), Value::str("old"));
+        let before = shown(&w[..]);
+        assert_eq!(
+            second_tier(&mut *w, proto, &d),
+            None,
+            "{} + {}",
+            l.repr(),
+            r.repr()
+        );
+        assert_eq!(shown(&w[..]), before);
+    }
+    // A list that is being changed at this moment.
+    let mut w: Box<Window> = Box::new(std::array::from_fn(|_| Value::Null));
+    (w[0], w[1], w[2]) = (list(), list(), Value::str("old"));
+    let held = items_of(&w[1]);
+    let writing = held.borrow_mut();
+    assert_eq!(second_tier(&mut *w, proto, &d), None);
+    assert_eq!(w[2].repr(), "\"old\"");
+    drop(writing);
+    assert_eq!(second_tier(&mut *w, proto, &d), Some(1));
+    assert_eq!(w[2].repr(), "[1, 1]");
+}
+
+#[test]
+fn lists_joined_in_a_script_are_what_the_tree_walker_joins() {
+    for (src, prints) in [
+        ("stick xs = [1, 2]\nroll t = []\nfor i in 0..3 {\n  t = t + xs\n}\nexhale t, xs, xs + xs, [] + [], xs + [[xs]]\n", "[1, 2, 1, 2, 1, 2] [1, 2] [1, 2, 1, 2] [] [1, 2, [[1, 2]]]\n"),
+        ("roll xs = [1]\nxs = xs + xs\nxs.push(xs + [\"a\"])\nexhale xs\n", "[1, 1, [1, 1, \"a\"]]\n"),
+        ("exhale \"before\"\nstick xs = [1]\nexhale xs + 1\n", "before\n"),
+        ("exhale \"before\"\nstick xs = [1]\nexhale \"a\" + xs\n", "before\n"),
+    ] {
+        assert_eq!(script_agrees_under_bodies(src, 0), prints, "{src}");
+    }
+}
+
+/// `ms = [{a: 1}, {a: 2}, last]`, then `out.push(ms[i].has("a"))` for
+/// the first `turns` of them, and `out`; and the pc of the `callm`.
+fn has_of_maps(last: Instr, turns: i16) -> (Module, u32) {
+    use cig_bytecode::Operand::{Const, Reg};
+    let loadint = |r: u8, n: i16| Instr::asbx(Op::LOADINT, r, n);
+    let code = vec![
+        Instr::abx(Op::CLOSURE, 9, 0),
+        loadint(1, 1),
+        abc(Op::MAPOF, 6, 0, 0),
+        loadint(1, 2),
+        abc(Op::MAPOF, 7, 0, 0),
+        last, // pc 5: R8
+        abc(Op::LISTOF, 0, 2, 0),
+        abc(Op::NEWLIST, 5, 0, 0),
+        loadint(20, 0),
+        loadint(21, turns),
+        loadint(22, 1),
+        Instr::asbx(Op::FORPREP, 20, 7),
+        steps(1, 1),
+        abc(Op::GETINDEX, 2, 0, 23),
+        abc(Op::NOP, 0, 0, 0),
+        Instr::abx(Op::LOADK, 3, 0), // R3 = "a"
+        abc(Op::CALLM, 2, 1, 1),     // pc 16: R2 = R2.has(R3)
+        abc(Op::APPENDLIST, 5, 2, 0),
+        Instr::asbx(Op::FORLOOP, 20, -7),
+        steps(0, 0),
+        ret(5),
+    ];
+    let mut main = main_fn(24, code);
+    main.constants = vec![
+        Constant::Str("a".to_string()),
+        Constant::Str("has".to_string()),
+    ];
+    main.lists = vec![
+        vec![Const(0), Reg(1)],
+        vec![Const(1), Reg(9)],
+        vec![Reg(6), Reg(7), Reg(8)],
+    ];
+    main.children = vec![child_fn(
+        "f",
+        1,
+        2,
+        vec![Instr::asbx(Op::LOADINT, 1, 42), ret(1)],
+    )];
+    (module(main), 16)
+}
+
+#[test]
+fn a_window_call_of_a_maps_method_asks_the_map_only_where_the_site_does_not_know_its_shape() {
+    // Two maps of one shape with no `has`, then `{has: f}`: the site
+    // keeps the first shape, calls the second map's own `has` without
+    // looking through it, and still finds the function the third holds.
+    let (m, at) = has_of_maps(abc(Op::MAPOF, 8, 1, 0), 3);
+    assert_eq!(ok(&m), "[true, true, 42]");
+    assert_eq!(no_quick(|| ok(&m)), "[true, true, 42]");
+    let (got, answer) = quickly(&m, at, at + 1);
+    assert_eq!(got.expect("ran").repr(), "[true, true, 42]");
+    assert_eq!(answer, Some(0), "the function's call is the general path's");
+    // The first two alone: the second is the tier's, and the site holds
+    // the shape of the maps with no `has`.
+    let (m, at) = has_of_maps(abc(Op::MAPOF, 8, 1, 0), 2);
+    let (got, answer) = quickly(&m, at, at + 1);
+    assert_eq!(got.expect("ran").repr(), "[true, true]");
+    assert_eq!(answer, Some(1));
+    let p = program(&m);
+    run(&mut interp(), &p).expect("ran");
+    let proto = p.funcs.get(0).expect("loaded");
+    let kept = proto.sites[at as usize].get() as u32;
+    let said: Vec<String> = crate::shape::keys(kept)
+        .iter()
+        .map(|k| k.to_string())
+        .collect();
+    assert_eq!(said, ["a"], "the shape of the maps with no `has`");
+    // A third map of that very shape is a map with no `has` too.
+    let (m, at) = has_of_maps(abc(Op::MAPOF, 8, 0, 0), 3);
+    let (got, answer) = quickly(&m, at, at + 1);
+    assert_eq!(got.expect("ran").repr(), "[true, true, true]");
+    assert_eq!(answer, Some(1));
+}
+
+#[test]
+fn a_function_a_map_holds_under_a_methods_name_is_called_whatever_the_site_has_seen() {
+    // Maps with and without a function under `has`, of shapes the site
+    // has and has not met, one too large for a shape, and one that is
+    // given the function after the site learned its shape.
+    let src = "roll out = []\nstick plain = {k: 1, w: 2}\nstick other = {k: 1, w: 3}\nstick own = {k: 1, has: pack(key) => \"mine\"}\nstick big = {}\nfor i in 0..40 {\n  big[\"n${i}\"] = i\n}\nfor m in [plain, other, own, plain, big, own, other] {\n  out.push(m.has(\"k\"))\n}\nfor turn in 0..3 {\n  if turn == 1 {\n    plain[\"has\"] = pack(key) => \"added\"\n  }\n  out.push(plain.has(\"k\"))\n  out.push(other.get(\"w\", 0))\n  out.push(other.get(\"none\", turn))\n}\nexhale out\n";
+    assert_eq!(
+        script_agrees_under_bodies(src, 0),
+        "[true, true, \"mine\", true, false, \"mine\", true, true, 3, 0, \"added\", 3, 1, \"added\", 3, 2]\n"
+    );
+}
+
+#[test]
+fn a_move_copies_a_value_of_any_kind_and_lets_go_of_what_the_register_held() {
+    let builtin = interp()
+        .prelude_value("len", Span::default())
+        .expect("a builtin");
+    let mut kinds = mixed_items();
+    kinds.push(builtin);
+    let olds = [
+        Value::Null,
+        Value::Int(3),
+        Value::str("old"),
+        Value::list(Vec::new()),
+    ];
+    for (a, b) in [(1u8, 0u8), (0, 1), (0, 2), (2, 0)] {
+        let (prog, d) = fast_instr(3, abc(Op::MOV, a, b, 0), vec![ret(a)]);
+        let proto = prog.funcs.get(0).expect("loaded");
+        let (a, b) = (usize::from(a), usize::from(b));
+        for v in &kinds {
+            for old in &olds {
+                let what = format!("R{a} = R{b}: {} over {}", v.repr(), old.repr());
+                let mut w: Box<Window> = Box::new(std::array::from_fn(|_| Value::Null));
+                let mut s = vec![Value::Null; 3];
+                for regs in [&mut w[..], &mut s[..]] {
+                    regs[b] = v.clone();
+                    regs[a] = old.clone();
+                }
+                assert_eq!(first_tier(&mut *w, proto, &d), Some(1), "{what}");
+                assert_eq!(first_tier(&mut s[..], proto, &d), Some(1), "{what}");
+                for regs in [&w[..], &s[..]] {
+                    assert_eq!(regs[a].repr(), v.repr(), "{what}");
+                    assert_eq!(regs[b].repr(), v.repr(), "{what}: the source stays");
+                    // The very value, not a copy of what it holds.
+                    assert!(same(&regs[a], v, &mut Vec::new()), "{what}");
+                    if let (Value::List(x), Value::List(y)) = (&regs[a], v) {
+                        assert!(Rc::ptr_eq(x, y), "{what}");
+                    }
+                }
+                // What the registers held is held by `olds` alone again,
+                // and the value by its source, its two copies in each
+                // set of registers, and `kinds`.
+                if let Value::Str(old) = old {
+                    assert_eq!(Rc::strong_count(old), 1, "{what}");
+                }
+                if let Value::Str(text) = v {
+                    assert_eq!(Rc::strong_count(text), 5, "{what}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_register_moved_to_itself_is_as_it_was_and_one_that_is_not_there_is_refused() {
+    let (prog, d) = fast_instr(3, abc(Op::MOV, 1, 1, 0), vec![ret(1)]);
+    let proto = prog.funcs.get(0).expect("loaded");
+    let text = Value::str("kept");
+    let Value::Str(held) = &text else {
+        unreachable!()
+    };
+    let mut w: Box<Window> = Box::new(std::array::from_fn(|_| Value::Null));
+    let mut s = vec![Value::Null; 3];
+    (w[1], s[1]) = (text.clone(), text.clone());
+    assert_eq!(first_tier(&mut *w, proto, &d), Some(1));
+    assert_eq!(first_tier(&mut s[..], proto, &d), Some(1));
+    assert_eq!(
+        (w[1].repr(), s[1].repr()),
+        ("\"kept\"".to_string(), "\"kept\"".to_string())
+    );
+    assert_eq!(
+        Rc::strong_count(held),
+        3,
+        "counted once a register, as before"
+    );
+    // Checked registers that end before the move's: nothing is written,
+    // and the general path refuses the instruction.
+    let mut short = [Value::str("only")];
+    assert_eq!(
+        first_tier(&mut short[..], proto, &d),
+        None,
+        "R1 = R1 with one register"
+    );
+    for (a, b) in [(1u8, 0u8), (0, 1)] {
+        let (prog, d) = fast_instr(3, abc(Op::MOV, a, b, 0), vec![ret(a)]);
+        let proto = prog.funcs.get(0).expect("loaded");
+        assert_eq!(first_tier(&mut short[..], proto, &d), None, "R{a} = R{b}");
+        assert_eq!(short[0].repr(), "\"only\"");
+    }
+}

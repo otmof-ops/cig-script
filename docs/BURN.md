@@ -644,7 +644,12 @@ lies, the last four marks (length and times) its file was seen with, so
 that a home two machines share and a backup that links the file do not
 make it a stranger, and the hash of its file with its answer to
 `--versions`, so that a process nobody waits for neither hashes it nor
-asks it again. What ordinary runs
+asks it again. `cig cherry why script.cig` reads all of this and writes
+none of it: it lowers the script in memory, reads the kept profile
+without moving its time, and starts the compiler with the question a
+run's own process would put; no module, entry, trust, judging or
+`last-failure` is written, so the tin is byte for byte and time for time
+what it was. What ordinary runs
 found of a module, which `cig cherry warm` compiles from, is under
 `tin/profiles/`, one profile a module, at most 32,768 bytes each. `cig tin`
 counts them (`profiles` and `profiles_bytes` with `--json`). `gc`, after
@@ -1579,3 +1584,32 @@ rollback report ("cannot undo"). What the label covers:
   rest left as it is (`--force` retries the same entries with the
   changed-since checks overridden, and never redoes what a pass put back), and
   `cig unburn` refuses to start when it could not record itself.
+
+## What a run says of its tiers: `cig run --explain-tiers`
+
+After the run, on standard error: the engine and why, the native code it
+had or why it had none, a line for each function that was warm in the run
+or has native code, and what comes next. Everything is read when the
+script's work is done and before the run keeps or starts anything, so it
+is of that run and not of what the run leaves behind. A run without the
+flag reads none of it.
+
+With `--json` the same is one object on standard output, after the run's
+own object:
+
+| key | what it holds |
+|---|---|
+| `tiers.script` | the script as it was named |
+| `tiers.engine.ran` | `vm` or `tree` |
+| `tiers.engine.module` | `kept` (the tin had the module), `lowered` (this run made it), or null |
+| `tiers.engine.why`, `.text` | a word for the reason (`kept`, `lowered-short`, `lowered-asked`, `long-first`, `long-second`, `long-stream`, `refused`, `asked-tree`, `no-check`, `auto-lower-off`, `no-module`, `compiled-bytecode`, `compiled-script`) and the sentence |
+| `tiers.native.state` | `loaded` or `none` |
+| `tiers.native.why`, `.text` | a word for the reason (`loaded`; or `tree-walker`, `module-not-kept`, `not-this-machine`, `raised-rights`, `turned-off`, `recorded`, `another-cig`, `another-compiler`, `refused`, `warm-off`, `profile-off`, `not-sampled`, `no-warm-function`, `no-profile-kept`, `not-settled-first`, `not-settled`, `profile-not-written`, `not-hot-enough`, `no-compiler`, `judged-nothing`, `judged-failed`, `tried-out`, `not-started`, `bytecode`; `stream`, `dry-run`, `compiled`) and the sentence |
+| `tiers.native.bodies`, `.entries` | a loaded entry's loop bodies and typed entries |
+| `tiers.native.functions`, `.bytes`, `.made`, `.compiler`, `.from` | the functions with native code, the length of the code, the time the entry was made at or before (RFC 3339: its file's time, which a load moves forward once a day), the compiler's version line, and `own-runs`, `another-profile` or `no-profile`; absent where another entry took its place during the run |
+| `tiers.native.entered`, `.steps`, `.closed` | in this run: the functions whose loop body was loaded, the steps those bodies counted (a floor), and the ways in they gave back to the bytecode |
+| `tiers.functions[]` | `index`, `name`, `line`, `samples`, `steps` (on the bytecode: the samples times 16,381), `body` (`ran`, `loaded`, `not-entered`, `unused`, or null), `native_steps`, `entries`, `closed`, `leaves`, `held` (`lost`, `closed`, `left`: what the kept profile holds against it from earlier runs, or null) and `text` |
+| `tiers.next[]` | `what` (`lowered-after-next`, `lowering`, `lowered`, `module-kept`, `profile-kept`, `profile-changed`, `asked`, `dry-run`) and `text` |
+
+The sentences are for people and may be worded otherwise in a later
+release; the words and the keys are what a program reads.

@@ -1219,6 +1219,24 @@ impl Found {
         (self.header.profile, self.header.maker)
     }
 
+    /// What the header says made the code, the length of the section,
+    /// and the file's modified time: for `cig run --explain-tiers` and
+    /// nothing else. As read, like [`Found::built`]. The time is when
+    /// the entry was installed or, where a load found it a day old and
+    /// moved its time ([`modcache::touch_if_old`]), that load: the entry
+    /// was made then or before. (The file's birth would say exactly
+    /// when. It is not asked for: std's reader of it keeps a message in
+    /// the binary whose address the loader settles at every start of
+    /// every command.)
+    pub fn made(&self) -> (String, u64, Option<std::time::SystemTime>) {
+        let written = self.file.metadata().and_then(|meta| meta.modified()).ok();
+        (
+            self.header.versions.generator.clone(),
+            self.header.section_len,
+            written,
+        )
+    }
+
     /// How many rows the header says: a row a body, and one more when
     /// the entry holds the entries' unit. Trusted for nothing, and not
     /// the count of bodies where there is a unit: that is

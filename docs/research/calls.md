@@ -200,6 +200,53 @@ first-tier move each, about 40 instructions, and standing two operands
 side by side for a list form came to more (`xs.contains(3)`: 286 of the
 VM's own as a window, 318 as a list form).
 
+**The builtins behind the dearest forms** (cig-script#339's shared
+losses; the same count, musl build, against the build before, each
+without the `mov` below): `str(n)`
+554.7 to 410.5 (its text is written once: it was a `String` and its
+block, then the value and its block), `xs.contains(3)` 490.8 to 386.8
+(two ints are compared where they are met: `equals_in` was called an
+item), `a.slice(0, 1)` 943.2 to 612.5 (no list of the characters, no
+`String`, and one character is the thread's string for it), `xs == [1]`
+620.2 to 471.7 (a comparison of two lists took a block for the pairs it
+had seen; it keeps a pair now only from where a list holds a list).
+Two changes to the fast loop went in with them:
+
+- **`mov` written by `copy_into`** (the two registers parted at the
+  higher one): 34 instructions for an int became 19, a turn of a loop
+  over a list of ints 169.9 became 154.9 and of a range 133.8 became
+  118.7, `yes and n > 3` 214.8 became 186.8, and no form of the 51 is
+  dearer for it. A first version that also handed `put_result`, which
+  `fast_call` uses, to a helper cost `s + s` 12 instructions:
+  `build_str`'s closure left the string arm again.
+- **`xs + ys` of two lists in the second tier,** behind the string arm's
+  way out and marked cold as the list forms are: 1,363 to 729, `s + s`
+  332.6 to 322.6 (the closure is part of both copies of `fast_call`
+  now), and ten forms that pass through `fast_call` pay one instruction
+  each (`-n` 100.7 to 101.7, the most at 1.0%; the four `len`s, `int(a)`,
+  `a.upper()`, an interpolation and the two literals 0.2% to 0.4%).
+
+Three more were built and counted, and are not in the tree:
+
+- **The shape kept at a window `callm`'s site,** as `callm.l` keeps it
+  (a map of a shape the site has met with no key of the method's name
+  is not searched for a function under that name): `m.get("k", 0)`
+  520.9 to 474.9 and `m.has("k")` 484.8 to 438.8, nothing dearer. Not
+  taken with these; nothing found against it.
+- **`try.enter` and a plain `try.leave` beside the fast loop,** where
+  `call` and `ret` switch frames (the tiers have no way to a frame's
+  open tries): 827 to 590 for a `try` that raises nothing, and 1.011
+  times `fib`'s instructions, 1.005 `closures`', 1.004 `dispatch`'s:
+  every call and return met one more compare. Rejected as built; the
+  two instructions would have to be reached through the way out that
+  is there already.
+- **`push_int` as digits written once and appended in one piece:**
+  rejected. A piece appended by `push_str` has to be a `&str`, which in
+  safe Rust is `from_utf8`'s walk of it, and the append is a call of
+  `memcpy`: about 50 instructions more for a number of three digits
+  than a `push` a digit (`words` on the tree-walker 1.009, `strings`
+  1.005).
+
 The two rows with a cell are `97ad202`'s. The fast loop has since been given
 the functions that have one ([closures.md](closures.md), step C). The row of
 the callback is of the same day: a built-in now makes all its calls on one

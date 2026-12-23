@@ -923,13 +923,13 @@ impl Interp {
     pub(crate) fn iterate(&mut self, v: Value, span: Span) -> Result<Vec<Value>, Diagnostic> {
         match v {
             Value::List(l) => Ok(l.borrow().clone()),
-            // A key is the map's own string, shared: a walk copies none.
-            Value::Map(m) => Ok(m
-                .borrow()
-                .keys()
-                .map(|k| Value::Str(Rc::clone(k)))
-                .collect()),
-            Value::Str(s) => Ok(s.chars().map(|c| Value::str(c.to_string())).collect()),
+            Value::Map(m) => {
+                let mut keys = Vec::new();
+                keys_into(&m.borrow(), &mut keys);
+                Ok(keys)
+            }
+            // A character of one byte is the thread's one string for it.
+            Value::Str(s) => Ok(crate::value::char_strs(&s)),
             other => Err(
                 type_error(format!("cannot iterate over {}", other.type_name()))
                     .code("E405")
@@ -1412,6 +1412,13 @@ fn compound_op(op: AssignOp) -> BinOp {
     }
 }
 
+/// A map's keys, first to last, added to `into`: what a `for` over the
+/// map walks, on both engines. A key is the map's own string, shared: a
+/// walk copies none.
+pub(crate) fn keys_into(map: &crate::shape::Entries, into: &mut Vec<Value>) {
+    into.extend(map.keys().map(|k| Value::Str(Rc::clone(k))));
+}
+
 /// `s[i]`: the character at `i`, from the end where `i` is negative, as a
 /// string; none past either end. The string is walked only as far as it.
 pub(crate) fn char_at(s: &str, i: i64) -> Option<Value> {
@@ -1419,7 +1426,7 @@ pub(crate) fn char_at(s: &str, i: i64) -> Option<Value> {
         Ok(at) => s.chars().nth(at),
         Err(_) => s.chars().nth_back(usize::try_from(-(i + 1)).ok()?),
     }?;
-    Some(Value::str(&*c.encode_utf8(&mut [0; 4])))
+    Some(crate::value::char_str(c))
 }
 
 pub fn normalize_index(i: i64, len: usize) -> Option<usize> {

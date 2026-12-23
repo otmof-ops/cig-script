@@ -15,8 +15,14 @@ use cig_bytecode::{
 use cig_native::tagset::TagSet;
 use indexmap::IndexMap;
 
+/// Everyday forms in the second tier: two lists joined, and a method
+/// of a map by the shape its site keeps.
+mod forms;
 /// The list forms, by modules written by hand.
 mod lists;
+/// `for x in v`: a list's next item in the first tier, and what a walk
+/// sees of a list, a map or a string that changes under it.
+mod loops;
 
 // ----- builders --------------------------------------------------------------------
 
@@ -10365,7 +10371,9 @@ fn fast_iterprep_on_a_list_writes_the_snapshot_and_the_index() {
     check(&s[1], &s[2], "slice", true);
 }
 
-/// The fast `ITERPREP` arm falls through for anything that is not a list.
+/// The fast `ITERPREP` arm falls through for anything a loop cannot
+/// walk. (A map's keys and a string's characters are the tier's:
+/// `tests/loops.rs`.)
 #[test]
 fn fast_iterprep_leaves_other_kinds_alone() {
     let (prog, d) = fast_instr(
@@ -10379,11 +10387,7 @@ fn fast_iterprep_leaves_other_kinds_alone() {
         ],
     );
     let proto = prog.funcs.get(0).expect("loaded");
-    let mut m = IndexMap::new();
-    m.insert("a".to_string(), Value::Int(1));
     let left_alone = [
-        Value::map(m),
-        Value::str("abc"),
         Value::Int(3),
         Value::Null,
         Value::Bool(true),

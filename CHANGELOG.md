@@ -33,6 +33,165 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A person can ask which path a script took, and why** (#339). `cig run`
+  picks between the tree-walker, the bytecode VM and native code that
+  `cig-cherry` made from the script's own runs, and until now nothing
+  said which. Two ways to ask:
+
+  - **`cig run --explain-tiers <script>`** says after the run, on
+    standard error and after everything else the run prints: the engine
+    and the reason for it (the module was kept, or lowered now; the
+    script is longer than 4 KiB and this is its first or second run; the
+    lowering refuses it, with its reason; `--engine tree`, `CIG_ENGINE`,
+    `--no-check` or `auto_lower = off` said so); the native code (how
+    many functions, how many bytes, made on or before which time (an
+    entry's file keeps no exact one), by which compiler's
+    version line, from the profile its own runs kept, another profile or
+    none; or none, and the first reason that holds: not for this
+    machine, turned off, another compiler's, no function warm, the
+    profile has not settled, no function hot enough for a script this
+    long, no compiler a run may start, judged and nothing kept, tried
+    three times and stopped); for each function that was warm in the run
+    or has native code, its name and line, its steps on the bytecode and
+    in native code, what its native code gave up in the run and what the
+    profile holds against it from earlier runs; and what comes next.
+    What is said is of that run: everything is read before the run keeps
+    or starts anything, so the run that has the script compiled says it
+    ran on the bytecode. With `--json` it is one object, `{"tiers":
+    ...}`, on standard output after the run's own (keys in
+    `docs/BURN.md`). The script's output, exit status and record are the
+    same with the flag and without. A stream, a dry run and a compiled
+    program (which takes the flag among its own run flags) get one
+    sentence each.
+  - **`cig cherry why <script>`** asks `cig-cherry` what it makes of the
+    kept profile now (`entries --auto --report`, and `bodies` where that
+    gives nothing to weigh) and prints it a function a line: how hot it
+    was in one run, what native code would save a run and cost to carry,
+    compiled or left out and the compiler's reason; then the script's
+    sum against what a compile costs once, and where the script stands
+    (kept, judged, not settled, not hot enough, a compiler only `PATH`
+    names). Numbers are machine instructions by the compiler's count,
+    rounded to two figures. With no profile kept it says what the script
+    lacks: a function is sampled each 16,381 steps, and four samples in
+    one run make it warm. It keeps nothing, trusts no compiler, judges
+    no profile and moves no file's time. A stream, a compiled program
+    and a script the VM does not run get `nothing to weigh in <script>:
+    <why>` and exit 0.
+  - `cig doctor`'s line for the last failure of a warming names `cig
+    cherry why <script>`.
+
+  A function's line counts steps and not entries into native code: the
+  VM keeps no count of entries, and none was added. A run without the
+  flag reads nothing of this.
+
+- **A `for` takes its next item in the fast loop and starts without
+  leaving it, a copy from one variable to another is written where its
+  kind is known, and one character of a string is no new string**
+  (#339, #243). Counted on the VM, a turn of `for x in xs { t = x }`
+  over 1,000 items was 280 instructions where a range's was 134, and a
+  loop was dear to start and end: 527 with an empty list, and 882 with a
+  range of one number (320 and 382 now).
+  - **The next item is the fast loop's own.** `iternext` on the list
+    `iterprep` leaves is run by the loop's first tier, the item copied
+    into the loop's variable where it lies; it went through the second
+    tier and a function of its own, 85 of the 280.
+  - **Starting a loop.** `forprep` and `iterprep` over a map or a
+    string left the fast loop for the general path and came back; both
+    are the second tier's now. A loop that runs again writes its
+    snapshot over the list its last run left, when nothing else holds
+    that list: no block taken and none given back, and a number in it
+    is no longer dropped by a call. The snapshot is still taken when
+    the loop starts: a script that changes what it walks sees what it
+    saw.
+  - **`mov`,** the instruction behind `t = x` and behind every argument
+    of a call with two or more, copies its value into the register
+    where its kind is matched: 34 instructions for an int were 19 of
+    the copy's own work put together on the stack and written whole.
+  - **`xs + ys` of two lists** is the fast loop's second tier's, as
+    `a + b` of two strings is: it left the loop for the general path,
+    and the list it made was grown twice.
+  - **One string for each one-byte character,** made once a thread,
+    the first time one is handed out, and shared from then on: by
+    `for c in s`, `s[i]`, `s.chars()`, `s.split("")` and a slice of one
+    character. Each was a block (two, where the character went through
+    a `String`) taken and given back. A character of more than one
+    byte is a string of its own, as before.
+  - **In the library.** Two lists or two maps are compared with nothing
+    kept until one of them holds a list or a map (a block was taken for
+    every `==` of two lists). `str(v)` writes its text once, and a
+    string is itself. `s.slice` makes no list of the characters, and
+    all of a string is that string. `xs.contains` compares two ints
+    where it meets them.
+  - **Counted,** instructions a turn on the VM, before and after:
+
+    | a turn of `for x in ...` over | 1 item | 4 | 64 | 1,000 |
+    |---|---|---|---|---|
+    | a range | 1,015 to 500 | 354 to 214 | 147 to 124 | 134 to 119 |
+    | a list | 946 to 559 | 446 to 256 | 291 to 162 | 280 to 156 |
+    | a map (its keys) | 1,422 to 643 | 593 to 321 | 342 to 228 | 330 to 227 |
+    | a string (its characters) | 1,638 to 665 | 805 to 338 | 557 to 231 | 529 to 225 |
+
+    | a form, in a loop | before | after |
+    |---|---|---|
+    | `for x in xs { t = x }`, four items, whole | 1,707 | 948 |
+    | `xs + xs`, four items each | 1,363 | 729 |
+    | `a.slice(0, 1)` | 944 | 582 |
+    | `xs == [1]` | 620 | 473 |
+    | `str(n)` | 555 | 412 |
+    | `xs.contains(3)` | 491 | 357 |
+    | `m.get("k", 0)` | 555 | 472 |
+    | `m.has("k")` | 518 | 436 |
+    | `a.starts_with("a")` | 415 | 383 |
+    | `xs.push(1)` and `xs.pop()` | 678 | 663 |
+    | `a + b` of two strings | 333 | 323 |
+    | `a[0]` | 274 | 205 |
+    | `yes and n > 3` | 215 | 187 |
+    | `yes or n > 3` | 137 | 109 |
+    | `a == b` of two strings | 102 | 94 |
+    | `a == "cd"` | 107 | 99 |
+    | `a != "cd"` | 142 | 134 |
+    | `t == null` | 74 | 66 |
+
+    Of the other forms counted (51 in all), `if a == "cd"` is 107 to
+    99, `a + "cd"` 339 to 329 and `"cd" + a` 333 to 323. Nine pay one
+    instruction, for the list join's place in the second tier:
+    `len(xs)`, `xs.len()`, `a.len()`, `m.len()`, `int(a)`, `a.upper()`,
+    `"${n} x"` and the two literals, 0.2% to 0.4%. The rest are what
+    they were.
+  - **Programs,** in instructions against the build before, on the VM:
+    `richards` 0.905, `sieve` 0.917, `nbody` 0.939, `json-deep` 0.961,
+    `dispatch` 0.963, `words` 0.965, `spectral` 0.970, `closures` 0.972,
+    `deltablue` 0.974, `mandel` 0.984, `strbuild` 0.986, `csv` 0.986,
+    `strings` 0.987, `regex-ish` 0.992, `fannkuch` 0.993, `lists` 0.994,
+    `trees` 0.996; the 25 together, by their geometric mean, 0.979. On the
+    tree-walker, which takes the keys, the characters and the library from
+    the same functions, none moves by a tenth of a percent. No program
+    runs more than 1.0001 times its instructions on either.
+  - **Memory.** A thread that hands out no one-byte character has no
+    table of them. A loop's list of what it last walked stays in its
+    register until the register is written, as it did, and its room is
+    used again. A walk that needs less than an eighth of that room gives
+    back all of it past 1,024 items, so a loop that once walked ten
+    million does not hold their room through the short walks after it.
+
+- **What a run leaves behind gives way from the moment it is there**
+  (#290). The second run of a script over 4 KiB starts `cig __lower`, and
+  the run whose profile has settled starts `cig cherry __warm`; each gave
+  way to everything else once it had started, 0.6 ms in. The run now
+  gives it the idle scheduling class itself, by its process id, as soon
+  as it has started it (Linux; the lowest priority on other Unix
+  systems). A 500-line script's second run, against the tree-walker's
+  2.43 ms: 3.01 ms before and 2.54 with it, where a CPU is free, and with
+  every process held to one CPU 2.91 and 2.74 against 2.13; 1.26.0 takes
+  4.40 and 4.51 (medians of 101).
+- **A cig binary says in its bytes which bytecode it reads,** beside the
+  stages of program it runs (`cig-runtime-bytecode=3`). cigcompile asks
+  it before it builds. Between two releases a cig built from the source
+  has the version of the release before it and may write bytecode that
+  release cannot read: `cigcompile` made a program of it that ended with
+  `E1050`. `E1012` is its refusal of `--stage b` and `--stage c` for such
+  a runtime (`cig explain E1012`).
+
 - **A script that settles is warmed by its own run** (#339). Until now a
   script ran as native code only after somebody typed `cig cherry warm`.
   Now the run that finds the profile it keeps settled, with a function

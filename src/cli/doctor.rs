@@ -564,12 +564,12 @@ fn warm_failure_line(failure: &crate::burn::nativecache::Failure) -> String {
     // where nothing stops it.
     if failure.what == crate::burn::nativecache::STOPPED_THRICE {
         return format!(
-            "{} (on {script} with {compiler}, last {when}): cig cherry warm {script} does it while you wait",
+            "{} (on {script} with {compiler}, last {when}): cig cherry warm {script} does it while you wait, and cig cherry why {script} says what the compiler makes of it",
             failure.what
         );
     }
     format!(
-        "last failed {when}, on {script} with {compiler}: {}",
+        "last failed {when}, on {script} with {compiler}: {}; cig cherry why {script} asks the compiler again and keeps nothing",
         failure.what
     )
 }

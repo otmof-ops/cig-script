@@ -232,6 +232,7 @@ E1000-E1099  building and running compiled programs: the path, the runtime, the 
   E1009  a script whose name is not printable usage
   E1010  a script that cannot be a stage b program usage
   E1011  native code this target or this runtime does not run usage
+  E1012  the runtime reads another bytecode usage
   E1050  a damaged program                  usage
   E1051  a program for another cig          usage
   E1054  a program with raised rights       usage
@@ -3698,6 +3699,22 @@ E1011 native code this target or this runtime does not run  (usage, build family
      remedy: leave out --stage: the program runs its bytecode there
 
   arises in: compile  ·  related: E1010  ·  tags: compiler
+
+======== E1012 ========
+E1012 the runtime reads another bytecode  (usage, build family, since 1.27.0)
+
+  kind of no: not one of the four  (a mistake in the text, in the arithmetic, or in CigScript; syntax, type or logic error; an internal error)
+
+  `cigcompile build --stage b` and `--stage c` ask for a program that carries bytecode, and a cig reads one version of it: a cig says in its own bytes which. This runtime has the version this cigcompile pins and reads another bytecode than this cigcompile writes, so a program made from the two would not start (E1050). Nothing was written. It happens to a cigcompile built from its source between two releases of cig, with the release's own cig as the runtime: a released cigcompile and the cig it pins always agree. Without `--stage`, cigcompile makes a stage a program for such a runtime, which carries the script and no bytecode, and says so.
+
+  what to type next: pass the cig this cigcompile was built with: --runtime target/release/cig-runtime
+
+  known causes, ranked; doctor checks them in this order
+  1. cigcompile was built from its source, and the runtime is cig's release, which `cigcompile fetch` keeps
+     probe: none; a suggestion, not a finding
+     remedy: build cig-runtime from the same source (cargo build --release) and pass it with --runtime, or use a released cigcompile
+
+  arises in: compile  ·  related: E1010, E1011, E1050  ·  tags: compiler
 
 ======== E1050 ========
 E1050 a damaged program  (usage, build family, since 1.15.0)

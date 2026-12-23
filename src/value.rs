@@ -96,6 +96,55 @@ const _: () = {
     assert!(std::mem::align_of::<Value>() == 8);
 };
 
+#[cfg(test)]
+thread_local! {
+    /// How many pairs of lists or maps this thread's comparisons kept
+    /// while they walked them ([`all_equal`]).
+    static PAIRS_KEPT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether a value holds other values: only two of these can lead a
+/// comparison back to a pair it is already in.
+#[inline(always)]
+fn holds_values(v: &Value) -> bool {
+    matches!(v, Value::List(_) | Value::Map(_))
+}
+
+/// Whether every pair of `pairs` is equal: the items of two lists, or the
+/// values of two maps, that are being compared as the pair `key`.
+///
+/// `key` goes into `seen` for as long as the pairs below it are walked,
+/// so a pair that leads back to it ends there. It goes in when the first
+/// pair of two containers is met, and not before: no other pair looks
+/// into `seen`, and two lists of numbers or strings, which are most of
+/// the lists a script compares, are compared with nothing kept and no
+/// block taken for it.
+#[inline]
+fn all_equal<'v>(
+    pairs: impl Iterator<Item = (&'v Value, &'v Value)>,
+    key: (usize, usize),
+    seen: &mut Vec<(usize, usize)>,
+) -> bool {
+    let mut kept = false;
+    let mut equal = true;
+    for (x, y) in pairs {
+        if !kept && holds_values(x) && holds_values(y) {
+            seen.push(key);
+            kept = true;
+            #[cfg(test)]
+            PAIRS_KEPT.with(|n| n.set(n.get() + 1));
+        }
+        if !x.equals_in(y, seen) {
+            equal = false;
+            break;
+        }
+    }
+    if kept {
+        seen.pop();
+    }
+    equal
+}
+
 /// An ordered list of steps declared with `chain name { ... }`.
 pub struct Chain {
     pub name: String,
@@ -335,12 +384,8 @@ impl Value {
                 if seen.contains(&key) {
                     return true;
                 }
-                seen.push(key);
                 let (a, b) = (a.borrow(), b.borrow());
-                let eq =
-                    a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.equals_in(y, seen));
-                seen.pop();
-                eq
+                a.len() == b.len() && all_equal(a.iter().zip(b.iter()), key, seen)
             }
             (Value::Map(a), Value::Map(b)) => {
                 if Rc::ptr_eq(a, b) {
@@ -353,24 +398,28 @@ impl Value {
                 if seen.contains(&key) {
                     return true;
                 }
-                seen.push(key);
                 let (a, b) = (a.borrow(), b.borrow());
+                if a.len() != b.len() {
+                    return false;
+                }
                 // Maps of one shape have the same keys in the same
                 // places: their values are compared place by place, in
                 // the order a lookup of each key would compare them.
                 let same_keys = a.shape() != crate::shape::NONE && a.shape() == b.shape();
-                let eq = a.len() == b.len()
-                    && match same_keys {
-                        true => a
-                            .values()
-                            .zip(b.values())
-                            .all(|(v, w)| v.equals_in(w, seen)),
-                        false => a
-                            .iter()
-                            .all(|(k, v)| b.get(k).is_some_and(|w| v.equals_in(w, seen))),
-                    };
-                seen.pop();
-                eq
+                match same_keys {
+                    true => all_equal(a.values().zip(b.values()), key, seen),
+                    false => {
+                        // A key the other map lacks ends the walk, as a
+                        // value that differs does.
+                        let mut missing = false;
+                        let pairs = a.iter().map_while(|(k, v)| {
+                            let w = b.get(k);
+                            missing |= w.is_none();
+                            w.map(|w| (v, w))
+                        });
+                        all_equal(pairs, key, seen) && !missing
+                    }
+                }
             }
             (Value::Func(a), Value::Func(b)) => Rc::ptr_eq(a, b),
             (Value::Builtin(a), Value::Builtin(b)) => Rc::ptr_eq(a, b),
@@ -573,6 +622,94 @@ pub fn try_build_str<E>(write: impl FnOnce(&mut String) -> Result<(), E>) -> Res
             Ok(Value::str(own))
         }
     })
+}
+
+thread_local! {
+    /// One string for each of the 128 one-byte characters, at the
+    /// character's own number: what [`char_str`] hands out. Made whole
+    /// the first time the thread asks for one, and not before: a run
+    /// that never takes a string apart has none of it.
+    static ONE_BYTE: std::cell::OnceCell<Box<[Rc<str>]>> = const { std::cell::OnceCell::new() };
+}
+
+/// The strings of [`ONE_BYTE`].
+#[cold]
+#[inline(never)]
+fn one_byte_strs() -> Box<[Rc<str>]> {
+    (0u8..128)
+        .map(|byte| Rc::from(&*char::from(byte).encode_utf8(&mut [0; 4])))
+        .collect()
+}
+
+/// A string of its own for the one character `c`.
+#[inline]
+fn fresh_char(c: char) -> Value {
+    Value::str(&*c.encode_utf8(&mut [0; 4]))
+}
+
+/// The one character of `table`'s at `c`, shared, or a string of its
+/// own for a character of more than one byte.
+#[inline(always)]
+fn char_from(table: &[Rc<str>], c: char) -> Value {
+    match table.get(c as usize) {
+        Some(shared) => Value::Str(Rc::clone(shared)),
+        None => fresh_char(c),
+    }
+}
+
+/// The string of the one character `c`: what `s[i]`, a slice of one, and
+/// each item of `for c in s`, `s.chars()` and `s.split("")` are.
+///
+/// A one-byte character is the thread's one string for it, shared: no
+/// block is taken for it and none is given back when it is dropped. A
+/// string is never changed where it lies, so two holders of one cannot
+/// tell. Any other character is a string of its own.
+#[inline]
+pub fn char_str(c: char) -> Value {
+    if c.is_ascii() {
+        // No table while the thread's own storage is being torn down.
+        let shared = ONE_BYTE.try_with(|table| char_from(table.get_or_init(one_byte_strs), c));
+        if let Ok(shared) = shared {
+            return shared;
+        }
+    }
+    fresh_char(c)
+}
+
+/// Every character of `text` as [`char_str`] gives it, first to last.
+pub fn char_strs(text: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    char_strs_into(text, &mut out);
+    out
+}
+
+/// [`char_strs`] added to `out`.
+///
+/// A text of one-byte characters has as many characters as bytes, and
+/// `out` is given room for exactly those. Any other text is not counted
+/// before it is walked (counted on 20,000 two-byte characters, the count
+/// cost 2.2 instructions a character more than the room it saved): `out`
+/// grows as a vector does.
+pub fn char_strs_into(text: &str, out: &mut Vec<Value>) {
+    if text.is_empty() {
+        return;
+    }
+    if text.is_ascii() {
+        out.reserve_exact(text.len());
+    }
+    let shared = ONE_BYTE.try_with(|table| {
+        let table = table.get_or_init(one_byte_strs);
+        out.extend(text.chars().map(|c| char_from(table, c)));
+    });
+    if shared.is_err() {
+        out.extend(text.chars().map(fresh_char));
+    }
+}
+
+/// Whether this thread has made its one-byte strings.
+#[cfg(test)]
+pub(crate) fn one_byte_strs_made() -> bool {
+    ONE_BYTE.with(|table| table.get().is_some())
 }
 
 pub fn format_float(f: f64) -> String {
@@ -964,6 +1101,15 @@ mod writer_tests {
             probe.push(x);
             probe.push(x >> 33);
         }
+        // Every count of digits, at its first and last number, both signs.
+        let mut ten: i64 = 1;
+        for _ in 0..18 {
+            ten *= 10;
+            for n in [ten - 1, ten, ten + 1] {
+                probe.push(n);
+                probe.push(-n);
+            }
+        }
         for i in probe {
             let mut out = String::from("k");
             push_int(&mut out, i);
@@ -986,5 +1132,296 @@ mod writer_tests {
         let big = build_str(|out| out.push_str(&"x".repeat(SCRATCH_KEEP + 1)));
         assert_eq!(big.display().len(), SCRATCH_KEEP + 1);
         assert_eq!(build_str(|out| out.push_str("after")).display(), "after");
+    }
+}
+
+#[cfg(test)]
+mod char_tests {
+    use super::*;
+
+    fn text_of(v: &Value) -> Rc<str> {
+        match v {
+            Value::Str(s) => Rc::clone(s),
+            other => panic!("not a string: {}", other.repr()),
+        }
+    }
+
+    #[test]
+    fn every_one_byte_character_is_one_shared_string_of_that_character() {
+        for byte in 0u8..128 {
+            let c = char::from(byte);
+            let (a, b) = (text_of(&char_str(c)), text_of(&char_str(c)));
+            assert_eq!(&*a, c.to_string().as_str(), "{byte}");
+            assert!(Rc::ptr_eq(&a, &b), "{byte}: one string for both");
+        }
+        // Two different characters are two strings.
+        assert!(!Rc::ptr_eq(
+            &text_of(&char_str('a')),
+            &text_of(&char_str('b'))
+        ));
+    }
+
+    #[test]
+    fn a_character_of_more_than_one_byte_is_a_string_of_its_own() {
+        for c in [
+            '\u{80}',
+            '\u{e9}',
+            '\u{7ff}',
+            '\u{20ac}',
+            '\u{1f600}',
+            char::MAX,
+        ] {
+            let (a, b) = (text_of(&char_str(c)), text_of(&char_str(c)));
+            assert_eq!(&*a, c.to_string().as_str());
+            assert!(!Rc::ptr_eq(&a, &b), "{c:?}: each its own");
+            assert_eq!(Rc::strong_count(&a), 1, "{c:?}: held by nothing else");
+        }
+    }
+
+    #[test]
+    fn the_characters_of_a_text_are_what_char_str_gives_for_each() {
+        for text in [
+            "",
+            "a",
+            "abca",
+            "a\u{e9}\u{1f600}z",
+            "\u{e9}\u{e9}",
+            "\u{0}\u{7f}\u{80}",
+        ] {
+            let got = char_strs(text);
+            let want: Vec<String> = text.chars().map(|c| c.to_string()).collect();
+            let shown: Vec<String> = got.iter().map(|v| text_of(v).to_string()).collect();
+            assert_eq!(shown, want, "{text:?}");
+            if text.is_ascii() {
+                assert_eq!(
+                    got.capacity(),
+                    want.len(),
+                    "{text:?}: room for exactly these"
+                );
+            }
+            for (v, c) in got.iter().zip(text.chars()) {
+                let shared = Rc::ptr_eq(&text_of(v), &text_of(&char_str(c)));
+                assert_eq!(shared, c.is_ascii(), "{text:?} {c:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_thread_makes_its_one_byte_strings_when_it_first_hands_one_out() {
+        // A thread of its own: another test's thread may have made them.
+        std::thread::spawn(|| {
+            assert!(!one_byte_strs_made());
+            // Nothing that hands out no one-byte character makes them.
+            let _ = char_strs("");
+            let _ = char_str('\u{e9}');
+            let _ = Value::str("abc");
+            let _ = build_str(|out| out.push('a'));
+            assert!(!one_byte_strs_made());
+            let a = text_of(&char_str('a'));
+            assert!(one_byte_strs_made());
+            // The thread's table and this handle.
+            assert_eq!(Rc::strong_count(&a), 2);
+            drop(char_strs("aaa"));
+            assert_eq!(
+                Rc::strong_count(&a),
+                2,
+                "a dropped copy gives its count back"
+            );
+        })
+        .join()
+        .expect("the thread ran");
+    }
+}
+
+#[cfg(test)]
+mod equality_tests {
+    use super::*;
+
+    /// Equality as it was walked before: every pair of lists or maps
+    /// kept from the moment it is entered.
+    fn old_equals(x: &Value, y: &Value, seen: &mut Vec<(usize, usize)>) -> bool {
+        match (x, y) {
+            (Value::List(a), Value::List(b)) => {
+                if Rc::ptr_eq(a, b) {
+                    return true;
+                }
+                let key = (
+                    Rc::as_ptr(a) as *const () as usize,
+                    Rc::as_ptr(b) as *const () as usize,
+                );
+                if seen.contains(&key) {
+                    return true;
+                }
+                seen.push(key);
+                let (a, b) = (a.borrow(), b.borrow());
+                let eq = a.len() == b.len()
+                    && a.iter().zip(b.iter()).all(|(x, y)| old_equals(x, y, seen));
+                seen.pop();
+                eq
+            }
+            (Value::Map(a), Value::Map(b)) => {
+                if Rc::ptr_eq(a, b) {
+                    return true;
+                }
+                let key = (
+                    Rc::as_ptr(a) as *const () as usize,
+                    Rc::as_ptr(b) as *const () as usize,
+                );
+                if seen.contains(&key) {
+                    return true;
+                }
+                seen.push(key);
+                let (a, b) = (a.borrow(), b.borrow());
+                let eq = a.len() == b.len()
+                    && a.iter()
+                        .all(|(k, v)| b.get(k).is_some_and(|w| old_equals(v, w, seen)));
+                seen.pop();
+                eq
+            }
+            (Value::Null, Value::Null) => true,
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Int(a), Value::Int(b)) => a == b,
+            (Value::Float(a), Value::Float(b)) => a == b,
+            (Value::Int(a), Value::Float(b)) | (Value::Float(b), Value::Int(a)) => {
+                (*a as f64) == *b
+            }
+            (Value::Str(a), Value::Str(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    fn map_of(entries: &[(&str, Value)]) -> Value {
+        let mut m = IndexMap::new();
+        for (k, v) in entries {
+            m.insert(k.to_string(), v.clone());
+        }
+        Value::map(m)
+    }
+
+    /// A list that holds itself after `items`.
+    fn looped(items: Vec<Value>) -> Value {
+        let v = Value::list(items);
+        if let Value::List(l) = &v {
+            l.borrow_mut().push(v.clone());
+        }
+        v
+    }
+
+    fn samples() -> Vec<Value> {
+        let int = Value::Int;
+        let text = |t: &str| Value::str(t);
+        let list = |items: &[Value]| Value::list(items.to_vec());
+        let many: Vec<(String, Value)> = (0..40).map(|i| (format!("k{i}"), int(i))).collect();
+        let many: Vec<(&str, Value)> = many.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let mut other = many.clone();
+        other[39] = ("k39", int(-1));
+        let mut renamed = many.clone();
+        renamed[39] = ("other", int(39));
+        // A map that holds itself under `me`.
+        let own = map_of(&[("a", int(1))]);
+        if let Value::Map(m) = &own {
+            m.borrow_mut().set(&Rc::from("me"), own.clone());
+        }
+        let own2 = map_of(&[("a", int(1))]);
+        if let Value::Map(m) = &own2 {
+            m.borrow_mut().set(&Rc::from("me"), own2.clone());
+        }
+        vec![
+            Value::Null,
+            Value::Bool(true),
+            int(1),
+            int(2),
+            Value::Float(1.0),
+            Value::Float(f64::NAN),
+            text("a"),
+            text("b"),
+            list(&[]),
+            list(&[int(1)]),
+            list(&[int(1), int(2)]),
+            list(&[int(1), int(3)]),
+            list(&[Value::Float(1.0), int(2)]),
+            list(&[text("a"), text("b")]),
+            list(&[text("a"), text("c")]),
+            list(&[int(1), list(&[int(2), list(&[int(3)])])]),
+            list(&[int(1), list(&[int(2), list(&[int(4)])])]),
+            list(&[int(1), list(&[int(2), list(&[int(3)])]), int(5)]),
+            list(&[map_of(&[("a", int(1))]), int(2)]),
+            list(&[map_of(&[("a", int(2))]), int(2)]),
+            list(&[list(&[]), map_of(&[])]),
+            list(&[map_of(&[]), list(&[])]),
+            map_of(&[]),
+            map_of(&[("a", int(1))]),
+            map_of(&[("a", int(1)), ("b", int(2))]),
+            map_of(&[("b", int(2)), ("a", int(1))]),
+            map_of(&[("a", int(1)), ("c", int(2))]),
+            map_of(&[("a", int(1)), ("b", int(3))]),
+            map_of(&[("a", list(&[int(1)])), ("b", int(2))]),
+            map_of(&[("b", int(2)), ("a", list(&[int(1)]))]),
+            map_of(&[("a", list(&[int(9)])), ("b", int(2))]),
+            map_of(&[("a", Value::Null), ("b", int(2))]),
+            map_of(&[("x", Value::Null), ("b", int(2))]),
+            map_of(&many),
+            map_of(&many),
+            map_of(&other),
+            map_of(&renamed),
+            looped(vec![int(1)]),
+            looped(vec![int(1)]),
+            looped(vec![int(2)]),
+            looped(vec![int(1), list(&[int(1)])]),
+            list(&[int(1), looped(vec![int(1)])]),
+            own,
+            own2,
+        ]
+    }
+
+    #[test]
+    fn equality_is_what_it_was_for_every_pair() {
+        let values = samples();
+        let (mut equal, mut unequal) = (0, 0);
+        for x in &values {
+            for y in &values {
+                let want = old_equals(x, y, &mut Vec::new());
+                assert_eq!(x.equals(y), want, "{} == {}", x.repr(), y.repr());
+                match want {
+                    true => equal += 1,
+                    false => unequal += 1,
+                }
+            }
+        }
+        assert!(equal > 60 && unequal > 1500, "{equal} {unequal}");
+    }
+
+    #[test]
+    fn a_pair_is_kept_only_from_where_a_container_holds_a_container() {
+        let kept = |x: &Value, y: &Value| {
+            let before = PAIRS_KEPT.with(std::cell::Cell::get);
+            let eq = x.equals(y);
+            (eq, PAIRS_KEPT.with(std::cell::Cell::get) - before)
+        };
+        let flat = |n: i64| Value::list((0..n).map(Value::Int).collect());
+        let words = || Value::list(vec![Value::str("a"), Value::str("b")]);
+        // Numbers and strings: nothing kept, equal or not, long or short.
+        assert_eq!(kept(&flat(4), &flat(4)), (true, 0));
+        assert_eq!(kept(&flat(4), &flat(1)), (false, 0));
+        assert_eq!(kept(&flat(0), &flat(0)), (true, 0));
+        assert_eq!(kept(&words(), &words()), (true, 0));
+        assert_eq!(
+            kept(
+                &map_of(&[("a", Value::Int(1))]),
+                &map_of(&[("a", Value::Int(1))])
+            ),
+            (true, 0)
+        );
+        // A list in a list: the outer pair is kept once, the inner one
+        // holds no container and is not.
+        let nested = || Value::list(vec![Value::Int(1), flat(2), flat(3)]);
+        assert_eq!(kept(&nested(), &nested()), (true, 1));
+        // A list that holds itself against another that does: kept, found
+        // again, and the walk ends.
+        assert_eq!(
+            kept(&looped(vec![Value::Int(1)]), &looped(vec![Value::Int(1)])),
+            (true, 1)
+        );
+        assert!(!kept(&looped(vec![Value::Int(1)]), &looped(vec![Value::Int(2)])).0);
     }
 }

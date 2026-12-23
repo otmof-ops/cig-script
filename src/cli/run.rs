@@ -1168,6 +1168,43 @@ fn give_way() {
     }
 }
 
+/// Have the process `child`, just started in the background, give way to
+/// everything else, as it has itself give way when it gets that far
+/// ([`give_way`]): set on it from here, by its process id, the moment the
+/// run that started it has the CPU again.
+///
+/// On one CPU that is what lets the run finish. A process is loaded and
+/// started before it can set anything itself, 0.6 ms that the exit of the
+/// run that left it behind waited for (#290).
+fn have_it_give_way(child: u32) {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `sched_setscheduler` takes two integers and a pointer
+        // to a priority, which is zero for the idle class and lives
+        // through the call, for a process this one started and has not
+        // reaped. It says so or fails.
+        unsafe {
+            let idle: libc::c_int = 0;
+            let _ = libc::syscall(
+                libc::SYS_sched_setscheduler,
+                child as libc::c_long,
+                libc::c_long::from(libc::SCHED_IDLE),
+                std::ptr::from_ref(&idle),
+            );
+        }
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        // SAFETY: `setpriority` takes three integers, changes nothing but
+        // that process's niceness, and says so or fails.
+        let _ = unsafe { libc::setpriority(libc::PRIO_PROCESS, child as _, 19) };
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = child;
+    }
+}
+
 /// Hold the process `child`, just started, to `seconds` of its own CPU
 /// time: the kernel's limit (`RLIMIT_CPU`), set on it from here by its
 /// process id. At the limit the kernel sends it `SIGXCPU`, which ends a
@@ -1266,6 +1303,94 @@ pub(crate) fn warm_command(
     Some(cmd)
 }
 
+/// What the end of a run tells whoever watches it: nobody (`()`), or
+/// `--explain-tiers` ([`Explaining`]). Every call is in line, so a run
+/// nobody watches executes what it did before there was a watcher.
+trait Watch {
+    /// What the run's samples came to, before anything of it is kept.
+    fn found(
+        &mut self,
+        _interp: &Interp,
+        _module: &crate::vm::Program,
+        _found: Option<&crate::vm::feedback::Found>,
+    ) {
+    }
+    /// The run agreed with the profile that stands, and is about to ask.
+    fn settled(&mut self, _stands: &cig_native::profile::Profile, _script: &std::path::Path) {}
+    /// What the ask came to.
+    fn asked(&mut self, _came: Asked) {}
+}
+
+impl Watch for () {}
+
+/// `--explain-tiers`, watching the end of its run.
+struct Explaining {
+    /// What the run holds, as it is said ([`super::tiers::explain`]).
+    seen: super::tiers::Seen,
+    /// What the profile's header said of the compiler before the run
+    /// started anything ([`judged_before`]).
+    before: (Option<crate::burn::profiles::Verdict>, Option<String>),
+}
+
+impl Watch for Explaining {
+    fn found(
+        &mut self,
+        interp: &Interp,
+        module: &crate::vm::Program,
+        found: Option<&crate::vm::feedback::Found>,
+    ) {
+        self.seen.told = Some(crate::vm::feedback::told(interp, module, found));
+        self.seen.agreed = found.is_some_and(|found| found.agreed.is_some());
+    }
+
+    fn settled(&mut self, stands: &cig_native::profile::Profile, script: &std::path::Path) {
+        self.before = judged_before(stands, script);
+    }
+
+    fn asked(&mut self, came: Asked) {
+        self.seen.asked = asked_seen(came, std::mem::take(&mut self.before));
+    }
+}
+
+/// What the run's samples and recordings found goes to the kept profile
+/// here, after the script's own work and whatever the run leaves
+/// behind, and only where it is more than the profile the run read
+/// (decision 0004, section 7). A run that took no sample finds nothing
+/// and reads nothing. A profile that cannot be kept fails no run and is
+/// not said (`cig doctor` says a profile key or folder it cannot use).
+///
+/// Then the last thing a run does: where its samples agree with the
+/// profile it keeps and nobody judged that profile, it starts the
+/// process that asks a compiler, and does not wait (decision 0009,
+/// [`warm_after`]). How hot a function has to be for that goes by the
+/// script's length, `bytes` (`profiles::ask_bucket`).
+#[inline(always)]
+fn keep_and_ask<W: Watch>(
+    interp: &mut Interp,
+    module: &std::rc::Rc<crate::vm::Program>,
+    built: Option<&crate::vm::feedback::Built>,
+    bytes: usize,
+    script: &std::path::Path,
+    config: &Config,
+    watch: &mut W,
+) {
+    let ask = crate::burn::profiles::ask_bucket(bytes);
+    let found = crate::vm::feedback::found(interp, module, built, ask);
+    watch.found(interp, module, found.as_ref());
+    if let Some(found) = found {
+        // Kept first, where there is something to keep: the process
+        // the ask starts judges the profile as this run leaves it.
+        let kept = match &found.news {
+            Some(news) => crate::burn::profiles::keep(news).is_ok(),
+            None => true,
+        };
+        if let (true, Some(stands)) = (kept, &found.agreed) {
+            watch.settled(stands, script);
+            watch.asked(warm_after(script, stands, config));
+        }
+    }
+}
+
 /// The ask at the end of an ordinary run (decision 0009): where the run
 /// agreed with the profile it keeps, and no compiler has judged that
 /// profile, `cig cherry __warm <script>` is started, once, and not waited for.
@@ -1302,40 +1427,213 @@ pub(crate) fn warm_command(
 ///
 /// With `warm = wait` the run waits for the process, for a test and for
 /// a benchmark whose settling waits.
-fn warm_after(script: &std::path::Path, stands: &cig_native::profile::Profile, config: &Config) {
+fn warm_after(
+    script: &std::path::Path,
+    stands: &cig_native::profile::Profile,
+    config: &Config,
+) -> Asked {
     use crate::burn::profiles;
     let setting = config.warm();
     if !setting.asks() {
-        return;
+        return Asked::Off;
     }
     if !crate::native::LOADS || !crate::program::native_by_env() {
-        return;
+        return Asked::NoNative;
     }
     let Some(compiler) = crate::cherry::unasked() else {
-        return;
+        return Asked::NoCompiler;
     };
     // A verdict of that compiler, or three tries with none, and nothing
     // is started: two ends of one hash. A profile nobody ever judged
     // (the first time a script settles) is told by its empty word, and
     // nothing of it is hashed.
     if stands.judged != cig_native::profile::NOT_JUDGED {
-        let judging = profiles::Judging::of(stands, &compiler.path, compiler.by());
-        if judging.is_none_or(|judging| judging.stands(&stands.judged)) {
-            return;
+        match profiles::Judging::of(stands, &compiler.path, compiler.by()) {
+            None => return Asked::NotStarted,
+            Some(judging) if judging.stands(&stands.judged) => return Asked::Stands,
+            Some(_) => {}
         }
     }
     let waited = setting == crate::config::Warm::Wait;
     let Some(mut cmd) = warm_command(script, waited) else {
-        return;
+        return Asked::NotStarted;
     };
     // A start that fails changes nothing about the run.
     match waited {
-        true => {
-            let _ = cmd.status();
-        }
-        false => {
-            let _ = cmd.spawn();
-        }
+        true => match cmd.status() {
+            Ok(_) => Asked::Waited,
+            Err(_) => Asked::NotStarted,
+        },
+        false => match cmd.spawn() {
+            Ok(child) => {
+                have_it_give_way(child.id());
+                Asked::Started
+            }
+            Err(_) => Asked::NotStarted,
+        },
+    }
+}
+
+/// What [`warm_after`] came to. No run says it; `--explain-tiers` reads
+/// it ([`asked_seen`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asked {
+    /// The `warm` setting is off.
+    Off,
+    /// Native code is turned off, or this cig loads none here.
+    NoNative,
+    /// There is no compiler a run may start.
+    NoCompiler,
+    /// A verdict of that compiler stands, or three tries with none.
+    Stands,
+    /// The process could not be started, or the profile is one no
+    /// judging can be made of.
+    NotStarted,
+    /// The process was started, and the run did not wait.
+    Started,
+    /// The process was started, and the run waited for it.
+    Waited,
+}
+
+/// `--explain-tiers`: who chose the engine the run asked for
+/// ([`engine_asked`]'s order).
+fn chosen_by(flag: Option<EngineArg>, config: &Config) -> super::tiers::ChosenBy {
+    use super::tiers::ChosenBy;
+    if flag.is_some() {
+        return ChosenBy::Flag;
+    }
+    if std::env::var("CIG_ENGINE").is_ok_and(|v| !v.trim().is_empty()) {
+        return ChosenBy::Variable;
+    }
+    match EngineArg::named(&config.get("engine")) {
+        Some(EngineArg::Vm | EngineArg::Tree) => ChosenBy::Setting,
+        _ => ChosenBy::Nobody,
+    }
+}
+
+/// `--explain-tiers`: the native code the tin has for the module the
+/// run is on, and what the run was given of it. Read when the script's
+/// work is done and before the run keeps or starts anything, so it is
+/// the entry this run had: where the file that lies there now was built
+/// from another profile or by another compiler than the entry the run
+/// was given, another took its place meanwhile, and only what the run
+/// holds itself is said.
+fn entry_seen(attached: Option<&Attached>, module: Option<[u8; 32]>) -> super::tiers::Entry {
+    use super::tiers::{Entry, From, Made, MadeFile};
+    use crate::burn::{nativecache, profiles};
+    let Some(hash) = module.filter(|_| crate::native::LOADS) else {
+        return Entry::None;
+    };
+    let found = nativecache::find(&hash);
+    let Some(attached) = attached else {
+        // The run was given none: there is none, the run did not look
+        // (native code is turned off), or the file that lies there is
+        // not one this cig reads.
+        let lies = || {
+            let name = nativecache::name_of(&hash, cig_native::Arch::host()?);
+            let meta = std::fs::symlink_metadata(nativecache::path_of(&name)).ok()?;
+            meta.file_type().is_file().then_some(())
+        };
+        return match found {
+            Some(_) => Entry::Unlooked,
+            None if !crate::program::privileged() && lies().is_some() => Entry::AnotherCig,
+            None => Entry::None,
+        };
+    };
+    let Some(built) = attached.built else {
+        // An entry was found and its head did not pass.
+        let trusted = nativecache::trusted().map(|trusted| trusted.maker);
+        return match (found.map(|found| found.built().1), trusted) {
+            (Some(maker), Some(trusted)) if maker != trusted => Entry::AnotherCompiler,
+            (Some(_), None) => Entry::AnotherCompiler,
+            _ => Entry::Refused,
+        };
+    };
+    let same = found.filter(|found| found.built() == (built.profile, built.maker));
+    let file = same.and_then(|found| {
+        let (generator, _, born) = found.made();
+        let head = found.head()?;
+        // The compiler's own first line where it is the one this cig
+        // trusts, whose answer the trust record keeps.
+        let said = nativecache::trusted()
+            .filter(|trusted| trusted.maker == built.maker)
+            .and_then(|trusted| trusted.stored)
+            .and_then(|stored| {
+                let said = String::from_utf8_lossy(&stored.said).to_string();
+                let line: String = said.lines().next()?.chars().take(80).collect();
+                (!line.trim().is_empty() && !line.chars().any(char::is_control)).then_some(line)
+            });
+        let from = match built.profile {
+            cig_native::cache::NO_PROFILE => From::Nothing,
+            profile => {
+                match profiles::peek(&hash).and_then(|kept| profiles::handed(&kept, &built.maker)) {
+                    Some(handed) if handed.hash == profile => From::OwnRuns,
+                    _ => From::Another,
+                }
+            }
+        };
+        Some(MadeFile {
+            functions: crate::cherry::functions_of(head.tables()),
+            bytes: u64::from(head.tables().code_len),
+            made: born
+                .and_then(|born| born.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|since| i64::try_from(since.as_secs()).ok()),
+            compiler: said.unwrap_or_else(|| format!("the generator {generator}")),
+            from,
+        })
+    });
+    Entry::Used(Made {
+        bodies: attached.bodies,
+        entries: attached.entries,
+        file,
+    })
+}
+
+/// `--explain-tiers`: what the header of the profile a run agreed with
+/// says of the compiler a run would start, read before the run starts
+/// anything: a verdict, the tries so far, or nothing; and what a process
+/// last failed on for this script, where `cig doctor` has that.
+fn judged_before(
+    stands: &cig_native::profile::Profile,
+    script: &std::path::Path,
+) -> (Option<crate::burn::profiles::Verdict>, Option<String>) {
+    use crate::burn::{nativecache, profiles};
+    let verdict = crate::cherry::unasked().and_then(|compiler| {
+        profiles::Judging::of(stands, &compiler.path, compiler.by())?.read(&stands.judged)
+    });
+    let lies_at = std::path::absolute(script).unwrap_or_else(|_| script.to_path_buf());
+    let failed = nativecache::last_failure()
+        .filter(|failure| failure.script == lies_at.to_string_lossy())
+        .filter(|failure| failure.what != nativecache::STOPPED_THRICE)
+        .map(|failure| failure.what);
+    (verdict, failed)
+}
+
+/// `--explain-tiers`: what the ask came to, as it is said.
+fn asked_seen(
+    came: Asked,
+    (verdict, failed): (Option<crate::burn::profiles::Verdict>, Option<String>),
+) -> Option<super::tiers::Asked> {
+    use super::tiers;
+    use crate::burn::profiles::{Verdict, MOST_TRIES};
+    match came {
+        // Said by what turned it off, before the ask is looked at.
+        Asked::Off | Asked::NoNative => None,
+        Asked::NoCompiler => Some(tiers::Asked::NoCompiler(
+            crate::cherry::passed_over().map(|(found, _)| found),
+        )),
+        Asked::Stands => Some(match verdict {
+            Some(Verdict::Tried(tries)) if tries >= MOST_TRIES => tiers::Asked::TriedOut,
+            _ => tiers::Asked::Judged(failed),
+        }),
+        Asked::NotStarted => Some(tiers::Asked::NotStarted),
+        Asked::Started | Asked::Waited => Some(tiers::Asked::Started {
+            before: match verdict {
+                Some(Verdict::Tried(tries)) => tries,
+                _ => 0,
+            },
+            waited: came == Asked::Waited,
+        }),
     }
 }
 
@@ -1426,7 +1724,9 @@ fn spawn_background_lower(script: &std::path::Path) {
     if let Some(mut cmd) = lower_command(script) {
         // Nobody waits for this one: it is told so, and gives way.
         cmd.arg("--background");
-        let _ = cmd.spawn();
+        if let Ok(child) = cmd.spawn() {
+            have_it_give_way(child.id());
+        }
     }
 }
 
@@ -2576,33 +2876,86 @@ fn run_source_inner(
             AfterWork::SpawnWait => lower_in_foreground(&args.file),
         }
     }
-    // What the run's samples and recordings found goes to the kept profile
-    // here, after the script's own work and whatever the run leaves
-    // behind, and only where it is more than the profile the run read
-    // (decision 0004, section 7). A run that took no sample finds nothing
-    // and reads nothing. A profile that cannot be kept fails no run and is
-    // not said (`cig doctor` says a profile key or folder it cannot use).
-    if let Some(module) = &module {
-        let built = attached.as_ref().and_then(|a| a.built);
-        // How hot a function has to be for a question goes by the
-        // script's length (`profiles::ask_bucket`).
-        let ask = crate::burn::profiles::ask_bucket(source.as_ref().map_or(0, |s| s.len()));
-        if let Some(found) = crate::vm::feedback::found(&mut interp, module, built.as_ref(), ask) {
-            // Kept first, where there is something to keep: the process
-            // the ask starts judges the profile as this run leaves it.
-            let kept = match &found.news {
-                Some(news) => crate::burn::profiles::keep(news).is_ok(),
-                None => true,
-            };
-            // The last thing a run does, after the script's own work and
-            // all it leaves behind: where its samples agree with the
-            // profile it keeps and nobody judged that profile, it starts
-            // the process that asks a compiler, and does not wait
-            // (decision 0009).
-            if let (true, Some(stands)) = (kept, &found.agreed) {
-                warm_after(&args.file, stands, &config);
-            }
+    // The end of a run: what its samples found is kept, and where they
+    // agree with the kept profile a compiler may be asked
+    // ([`keep_and_ask`]). `--explain-tiers` watches that, and says last,
+    // after everything else the run prints, what this run was. What it
+    // says is read here, when the script's work is done and before the
+    // run keeps or starts anything: so it is of this run, and not of
+    // what the run leaves for the next. A run without the flag takes
+    // the other way, which reads none of it.
+    if args.explain_tiers {
+        use super::tiers;
+        let bytes = source.as_ref().map_or(0, |s| s.len());
+        let mut watch = Explaining {
+            before: (None, None),
+            seen: tiers::Seen {
+                script: name.clone(),
+                what: match (compiled.is_some(), args.dry_run, once) {
+                    (true, _, _) => tiers::What::Compiled,
+                    (_, true, _) => tiers::What::DryRun,
+                    (_, _, true) => tiers::What::Stream,
+                    _ => tiers::What::Script,
+                },
+                on_vm: module.is_some(),
+                engine: engine_choice,
+                chosen_by: chosen_by(args.engine, &config),
+                no_check: args.no_check,
+                auto_lower,
+                plan,
+                module: chosen.module,
+                why_tree: chosen.why_tree.clone(),
+                bytes,
+                module_kept: kept_module.is_some(),
+                loads: crate::native::LOADS,
+                raised: crate::program::privileged(),
+                native_off: !crate::program::native_by_env(),
+                recorded: args.feedback.is_some()
+                    || crate::vm::feedback::steps_from_env().is_some(),
+                entry: match compiled {
+                    Some(_) => tiers::Entry::None,
+                    None => entry_seen(attached.as_ref(), kept_module),
+                },
+                worked: module.as_ref().and_then(|module| module.native_worked()),
+                warm: config.warm(),
+                profile_on: config.profile_on(),
+                told: None,
+                ask_bucket: crate::burn::profiles::ask_bucket(bytes),
+                agreed: false,
+                asked: None,
+            },
+        };
+        if let Some(module) = &module {
+            let built = attached.as_ref().and_then(|a| a.built);
+            keep_and_ask(
+                &mut interp,
+                module,
+                built.as_ref(),
+                bytes,
+                &args.file,
+                &config,
+                &mut watch,
+            );
         }
+        let explained = tiers::explain(&watch.seen);
+        match ctx.json {
+            true => outln!("{}", tiers::json(&explained)),
+            false => tiers::lines(&explained)
+                .iter()
+                .for_each(|line| eprintln!("{line}")),
+        }
+    } else if let Some(module) = &module {
+        let built = attached.as_ref().and_then(|a| a.built);
+        let bytes = source.as_ref().map_or(0, |s| s.len());
+        keep_and_ask(
+            &mut interp,
+            module,
+            built.as_ref(),
+            bytes,
+            &args.file,
+            &config,
+            &mut (),
+        );
     }
     // The run is over: what came of an entry in the native cache is said
     // here, as it is on every earlier way out of this function.

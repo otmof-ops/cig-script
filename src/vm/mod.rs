@@ -5976,6 +5976,10 @@ thread_local! {
     /// How often a `steps` of this thread's machines was one the countdown
     /// did not hold ([`Machine::steps_at_the_stop`]).
     pub(crate) static AT_THE_STOP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Items of a list the first tier of this thread's fast loops gave a
+    /// `for` ([`fast`]'s `iternext`): a test that compares such a loop
+    /// with the general path's reads it to know which of the two ran.
+    pub(crate) static LIST_ITEMS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Calls this thread's machines made between two runs of the fast
     /// loop ([`quick_call`]).
     pub(crate) static QUICK_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -6348,6 +6352,12 @@ trait FrameRegs {
     fn reg_mut(&mut self, x: u32) -> Option<&mut Value>;
     /// `R(first..first+n)`.
     fn regs(&self, first: u32, n: usize) -> Option<&[Value]>;
+    /// A loop's window `R(first..first+4)`, each register of it apart
+    /// from the others: one can be read while another is written.
+    fn loop_window(&mut self, first: u32) -> Option<&mut [Value; 4]>;
+    /// `R(dst)` to write and `R(src)` to read, two registers: `None`
+    /// when they are one, or when either is not there.
+    fn pair(&mut self, dst: u32, src: u32) -> Option<(&mut Value, &Value)>;
 }
 
 impl FrameRegs for Window {
@@ -6367,6 +6377,15 @@ impl FrameRegs for Window {
         let first = first as usize;
         self.get(first..first.saturating_add(n))
     }
+    #[inline(always)]
+    fn loop_window(&mut self, first: u32) -> Option<&mut [Value; 4]> {
+        self.get_mut(first as usize..)?.first_chunk_mut()
+    }
+    #[inline(always)]
+    fn pair(&mut self, dst: u32, src: u32) -> Option<(&mut Value, &Value)> {
+        debug_assert!((dst as usize) < REG_WINDOW && (src as usize) < REG_WINDOW);
+        two_of(self, dst as usize % REG_WINDOW, src as usize % REG_WINDOW)
+    }
 }
 
 impl FrameRegs for [Value] {
@@ -6383,6 +6402,30 @@ impl FrameRegs for [Value] {
     fn regs(&self, first: u32, n: usize) -> Option<&[Value]> {
         let first = first as usize;
         self.get(first..first.saturating_add(n))
+    }
+    #[inline(always)]
+    fn loop_window(&mut self, first: u32) -> Option<&mut [Value; 4]> {
+        self.get_mut(first as usize..)?.first_chunk_mut()
+    }
+    #[inline(always)]
+    fn pair(&mut self, dst: u32, src: u32) -> Option<(&mut Value, &Value)> {
+        two_of(self, dst as usize, src as usize)
+    }
+}
+
+/// `regs[dst]` to write and `regs[src]` to read: the registers parted
+/// at the higher of the two, so each lies in a part of its own. `None`
+/// when the two are one register, or when either is past the end.
+#[inline(always)]
+fn two_of(regs: &mut [Value], dst: usize, src: usize) -> Option<(&mut Value, &Value)> {
+    if dst < src {
+        let (low, high) = regs.split_at_mut_checked(src)?;
+        Some((low.get_mut(dst)?, high.first()?))
+    } else if src < dst {
+        let (low, high) = regs.split_at_mut_checked(dst)?;
+        Some((high.first_mut()?, low.get(src)?))
+    } else {
+        None
     }
 }
 
@@ -6618,7 +6661,22 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
             nest_frame(&mut interp.loop_depth, frame, d.a());
             return Some(pc + 2);
         }
-        Op::MOV => regs.reg(d.b())?.clone(),
+        // The copy is written into `R(A)` where its kind is matched
+        // ([`copy_into`]): made as one value and moved in, an int's was
+        // put together on the stack, padding and all, and written whole
+        // (34 instructions for an int, counted, where this is 19).
+        Op::MOV => {
+            match regs.pair(d.a(), d.b()) {
+                Some((slot, value)) => copy_into(slot, value),
+                // A register moved to itself is as it was; one that is
+                // not there is the general path's to refuse.
+                None if d.a() == d.b() => {
+                    regs.reg(d.a())?;
+                }
+                None => return None,
+            }
+            return Some(next);
+        }
         Op::LOADK => proto.consts.get(d.bx() as usize)?.clone(),
         Op::LOADNULL => return put(regs, d.a(), Value::Null, next),
         Op::LOADBOOL => return put_bool(regs, d.a(), d.b() != 0, next),
@@ -6818,6 +6876,27 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
             drop(old);
             return Some(past_nops(proto, next, 2));
         }
+        // `for x in xs`: the next item of the list `iterprep` left, copied
+        // into the loop's variable where the item lies. A window that
+        // holds anything else is the second tier's, which leaves it to
+        // the general path.
+        Op::ITERNEXT => {
+            let [_, list, at, slot] = regs.loop_window(d.a())?;
+            let (Value::List(list), Value::Int(at)) = (&*list, at) else {
+                return None;
+            };
+            let items = list.try_borrow().ok()?;
+            // An index below zero has no item, as on the general path.
+            let Some(item) = usize::try_from(*at).ok().and_then(|i| items.get(i)) else {
+                return fast_jump(pc, d.sbx());
+            };
+            copy_into(slot, item);
+            // The index is below the list's length: one more is no overflow.
+            *at = at.wrapping_add(1);
+            #[cfg(test)]
+            LIST_ITEMS.with(|n| n.set(n.get() + 1));
+            return Some(next);
+        }
         _ => return None,
     };
     overwrite(regs.reg_mut(d.a())?, v);
@@ -6845,13 +6924,15 @@ fn fast_call<R: FrameRegs + ?Sized>(
     let pc = d.pc as usize;
     let next = pc + d.width as usize;
     match d.op {
-        // `for x in xs`. In this tier and not the first, whose dispatch
-        // every instruction passes through: counted, two more cases
-        // there cost `mandel` and `loop` 4% of their machine
-        // instructions, and neither has such a loop. Their work is out
-        // of line so this function's own frame stays what it was.
+        // What starts a loop, once a loop: `iterprep` over a list, a map
+        // or a string, and `forprep`. In this tier and not the first,
+        // whose dispatch every instruction passes through: counted, two
+        // more cases there cost `mandel` and `loop` 4% of their machine
+        // instructions. Their work is out of line so this function's own
+        // frame stays what it was. A loop's next item is the first
+        // tier's, and nothing here for what it leaves.
         Op::ITERPREP => fast_iterprep(regs, d.a, next).map(Ok),
-        Op::ITERNEXT => fast_iternext(regs, d.a, fast_jump(pc, d.b_s)?, next).map(Ok),
+        Op::FORPREP => fast_forprep(regs, d.a, fast_jump(pc, d.b_s)?, next).map(Ok),
         Op::CALLB => {
             let b = *crate::stdlib::builtin_catalogue().get(d.b_u as usize)?;
             if b.calls_back {
@@ -6877,17 +6958,24 @@ fn fast_call<R: FrameRegs + ?Sized>(
             }
             if let Value::Map(map) = recv {
                 // A function the map holds under the name is called
-                // instead: the general path's case.
-                let Value::Str(name) = proto.consts.get(d.b_u as usize)? else {
-                    return None;
-                };
-                let held = map
-                    .try_borrow()
-                    .ok()?
-                    .get(name)
-                    .is_some_and(|f| matches!(f, Value::Func(_) | Value::Builtin(_)));
-                if held {
-                    return None;
+                // instead: the general path's case. A map's shape says
+                // which keys it has, so the site keeps the shape of the
+                // last map it found with no key of the method's name, and
+                // a map of that shape is not looked through again
+                // ([`fast_callm_l`] keeps the same).
+                let map = map.try_borrow().ok()?;
+                let site = proto.sites.get(pc)?;
+                let shape = map.shape();
+                if shape == shape::NONE || site.get() != u64::from(shape) {
+                    let Value::Str(name) = proto.consts.get(d.b_u as usize)? else {
+                        return None;
+                    };
+                    match map.get(name) {
+                        Some(Value::Func(_) | Value::Builtin(_)) => return None,
+                        Some(_) => {}
+                        None if shape != shape::NONE => site.set(u64::from(shape)),
+                        None => {}
+                    }
                 }
             }
             let span = span_of(proto, pc);
@@ -6912,7 +7000,10 @@ fn fast_call<R: FrameRegs + ?Sized>(
                 _ => proto.consts.get(d.c as usize)?,
             };
             let (Value::Str(l), Value::Str(rv)) = (regs.reg(d.b_u)?, right) else {
-                return None;
+                // Two lists, behind a call that is marked cold
+                // ([`list_tier`]'s reason): the string arm is weighed as
+                // it was.
+                return fast_join(regs, proto, d);
             };
             let made = crate::value::build_str(|out| {
                 out.reserve(l.len() + rv.len());
@@ -7178,6 +7269,40 @@ fn list_tier<R: FrameRegs + ?Sized>(
         Op::MAPOF => fast_mapof(regs, interp, proto, d),
         _ => None,
     }
+}
+
+/// `R(A) = R(B) + R(C)` for two lists in the fast loop's second tier:
+/// a new list of the left one's items and then the right one's, as
+/// `binary` makes it, in a buffer of exactly their number. `None`, with
+/// nothing written, for any other pair, and for a list that is being
+/// changed at this moment.
+///
+/// Marked cold, which it is not, and never part of [`fast_call`]: that
+/// function's `add` arm is the string arm it was, with this behind the
+/// way out of it that led nowhere.
+#[cold]
+#[inline(never)]
+fn fast_join<R: FrameRegs + ?Sized>(
+    regs: &mut R,
+    proto: &Proto,
+    d: &DecodedInstr,
+) -> Option<Result<usize, Fault>> {
+    let right = match d.op {
+        Op::ADD => regs.reg(d.c)?,
+        _ => proto.consts.get(d.c as usize)?,
+    };
+    let (Value::List(l), Value::List(r)) = (regs.reg(d.b_u)?, right) else {
+        return None;
+    };
+    let made = {
+        let (l, r) = (l.try_borrow().ok()?, r.try_borrow().ok()?);
+        let mut items = Vec::with_capacity(l.len().checked_add(r.len())?);
+        items.extend(l.iter().map(copy_of));
+        items.extend(r.iter().map(copy_of));
+        Value::list(items)
+    };
+    put_result(regs, d.a, made);
+    Some(Ok(d.pc as usize + d.width as usize))
 }
 
 /// `callb.l A, B, L` in the fast loop's second tier: a builtin that
@@ -7494,59 +7619,148 @@ fn put_result<R: FrameRegs + ?Sized>(regs: &mut R, a: u32, v: Value) {
     }
 }
 
-/// `iterprep` for the fast loop, where the source is a list: the loop
-/// walks a snapshot of the list, which is what `Interp::iterate` gives
-/// for one (a clone of its items, and nothing else: no check, no step,
-/// no error). A map, a string or anything else returns `None` before
-/// anything is written, and the general path runs the instruction.
+/// `iterprep` for the fast loop: the loop walks a snapshot of its source,
+/// which is what [`Interp::iterate`] gives (a list's items, a map's keys,
+/// a string's characters, and nothing else: no check, no step, no
+/// error). Anything else, and a list or a map that is being changed at
+/// this moment, returns `None` before anything is written, and the
+/// general path runs the instruction.
+///
+/// The snapshot is a list of the loop's own in `R(A+1)`. A loop that
+/// runs again finds the list of its last run there, and where nothing
+/// else holds that list (nothing a script writes can), its two blocks
+/// serve again: the items are written over the old ones in place, and
+/// no block is taken or given back, but for the room of a walk far
+/// longer than this one ([`ROOM_KEPT`]). The list is as long as the
+/// source when it has been filled, whatever it held.
 #[inline(never)]
 fn fast_iterprep<R: FrameRegs + ?Sized>(regs: &mut R, a: u32, next: usize) -> Option<usize> {
-    let items: Vec<Value> = {
-        let Value::List(src) = regs.reg(a)? else {
-            return None;
-        };
-        src.try_borrow().ok()?.clone()
+    let [source, state, at, _] = regs.loop_window(a)?;
+    let source = &*source;
+    // Whether the source can be read now, before anything is written.
+    match source {
+        Value::List(list) => drop(list.try_borrow().ok()?),
+        Value::Map(map) => drop(map.try_borrow().ok()?),
+        Value::Str(_) => {}
+        _ => return None,
+    }
+    let kept = match state {
+        Value::List(list) => Rc::get_mut(list).map(RefCell::get_mut),
+        _ => None,
     };
-    // Both registers are there before either is written.
-    regs.reg(a + 1)?;
-    regs.reg(a + 2)?;
-    overwrite(regs.reg_mut(a + 1)?, Value::list(items));
-    overwrite(regs.reg_mut(a + 2)?, Value::Int(0));
+    match kept {
+        Some(items) => {
+            snapshot_into(items, source);
+            if items.capacity() > ROOM_KEPT && items.capacity() / 8 > items.len() {
+                give_room_back(items);
+            }
+        }
+        None => {
+            let mut items = Vec::new();
+            snapshot_into(&mut items, source);
+            overwrite(state, Value::list(items));
+        }
+    }
+    overwrite(at, Value::Int(0));
     Some(next)
 }
 
-/// `iternext` for the fast loop, with the window as `iterprep` leaves
-/// it: a list in `R(A+1)`, an int in `R(A+2)`. The list's `Rc` is not
-/// cloned; the element is read under a shared borrow. Past the end (or
-/// at a negative index) it goes on at `target`, the general path's "no
-/// item". Any other window returns `None` with nothing written.
+/// The items a loop's list always keeps room for between two walks. One
+/// with more room than this that a walk fills to less than an eighth
+/// gives the rest back: a loop that once walked ten million items does
+/// not hold their room through every short walk after it.
+const ROOM_KEPT: usize = 1024;
+
+/// The room of `items` past [`ROOM_KEPT`] and past what it holds, given
+/// back.
+#[cold]
 #[inline(never)]
-fn fast_iternext<R: FrameRegs + ?Sized>(
+fn give_room_back(items: &mut Vec<Value>) {
+    items.shrink_to(ROOM_KEPT);
+}
+
+/// What a loop walks of `source`, in `items` in place of what it held:
+/// a list's items as they are now, a map's keys, a string's characters.
+/// The keys and the characters come from the functions the tree-walker
+/// takes them from.
+#[inline(always)]
+fn snapshot_into(items: &mut Vec<Value>, source: &Value) {
+    match source {
+        Value::List(list) => {
+            if let Ok(list) = list.try_borrow() {
+                copy_items(items, &list);
+            }
+        }
+        Value::Map(map) => {
+            if let Ok(map) = map.try_borrow() {
+                items.clear();
+                crate::interp::keys_into(&map, items);
+            }
+        }
+        Value::Str(text) => {
+            items.clear();
+            crate::value::char_strs_into(text, items);
+        }
+        _ => {}
+    }
+}
+
+/// `*into = from.to_vec()` in the room `into` has: an item `into` holds
+/// already is written over where it lies ([`copy_into`]), the rest are
+/// added, and what `into` holds past `from`'s length is dropped. Nothing
+/// is allocated while `into` has the room.
+#[inline(always)]
+fn copy_items(into: &mut Vec<Value>, from: &[Value]) {
+    // Each of the two calls is made only where it has something to do:
+    // a loop over a list as long as the last one makes neither.
+    if into.len() > from.len() {
+        into.truncate(from.len());
+    }
+    let had = into.len();
+    for (slot, item) in into.iter_mut().zip(from) {
+        copy_into(slot, item);
+    }
+    if had < from.len() {
+        if let Some(rest) = from.get(had..) {
+            into.extend(rest.iter().map(copy_of));
+        }
+    }
+}
+
+/// `forprep` for the fast loop, on a window of three ints with a step
+/// that is not zero: the turns counted as [`Machine::for_window`] counts
+/// them, the jump to `target` when there is none, and otherwise the
+/// start in `R(A+3)`. `None`, with nothing written, for what the general
+/// path raises on (a bound that is no int, more turns than a range may
+/// have), for a step of zero, and for bounds further apart than an int
+/// holds, which it counts in wider numbers.
+#[inline(never)]
+fn fast_forprep<R: FrameRegs + ?Sized>(
     regs: &mut R,
     a: u32,
     target: usize,
     next: usize,
 ) -> Option<usize> {
-    let at = match regs.reg(a + 2)? {
-        Value::Int(n) => *n,
-        _ => return None,
+    let [start, limit, step, item] = regs.loop_window(a)?;
+    let (Value::Int(start), Value::Int(limit), Value::Int(step)) = (&*start, &*limit, &*step)
+    else {
+        return None;
     };
-    let got: Option<Value> = {
-        let Value::List(items) = regs.reg(a + 1)? else {
-            return None;
-        };
-        let held = items.try_borrow().ok()?;
-        usize::try_from(at).ok().and_then(|i| held.get(i).cloned())
+    let (start, limit, step) = (*start, *limit, *step);
+    let width = match step.cmp(&0) {
+        std::cmp::Ordering::Greater => limit.checked_sub(start)?,
+        std::cmp::Ordering::Less => start.checked_sub(limit)?,
+        std::cmp::Ordering::Equal => return None,
     };
-    regs.reg(a + 3)?;
-    match got {
-        Some(item) => {
-            overwrite(regs.reg_mut(a + 2)?, Value::Int(at.saturating_add(1)));
-            overwrite(regs.reg_mut(a + 3)?, item);
-            Some(next)
-        }
-        None => Some(target),
+    if width <= 0 {
+        return Some(target);
     }
+    // The last turn may be a short one: a width of 1 is one turn
+    // whatever the step.
+    let turns = (width.unsigned_abs() - 1) / step.unsigned_abs() + 1;
+    range_fits(0, i64::try_from(turns).ok()?, Span::default()).ok()?;
+    overwrite(item, Value::Int(start));
+    Some(next)
 }
 
 /// `*slot = v`, without the call that drops the old value when it owns

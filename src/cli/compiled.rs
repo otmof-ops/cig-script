@@ -29,6 +29,7 @@ struct Opts {
     unburn_to: Option<String>,
     chains: bool,
     interp: bool,
+    explain_tiers: bool,
     info: bool,
     help: bool,
     args: Vec<String>,
@@ -57,6 +58,7 @@ fn parse(argv: &[String]) -> Result<Opts, (String, String)> {
             "--cig-program" => o.info = true,
             "--chains" => o.chains = true,
             "--interp" => o.interp = true,
+            "--explain-tiers" => o.explain_tiers = true,
             "--help" | "-h" => o.help = true,
             "--max-steps" | "--unburn" | "--explain" | "--light" | "--seal-key-fd"
             | "--unburn-last" | "--unburn-since" | "--unburn-to" => {
@@ -168,6 +170,7 @@ run flags (before the program's own arguments):
   --light <chain>    run the program, then light the chain it declares (cig light)
   --chains           list the chains the program declares (cig chains)
   --interp           run the program's script on the interpreter, not its bytecode
+  --explain-tiers    after the run, say which engine ran it and what native code it had
   --unburn <run>     put a past run of this program back (cig unburn)
   --unburn-last N    put back this program's newest N runs, newest first
   --unburn-since AGE put back its runs started within AGE (90s, 30m, 2h, 3d, 1w)
@@ -320,6 +323,7 @@ pub fn main(p: Opened) -> i32 {
         engine: None,
         timings: None,
         stats: None,
+        explain_tiers: o.explain_tiers,
         args: o.args,
         feedback: None,
     };

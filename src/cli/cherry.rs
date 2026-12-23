@@ -27,6 +27,18 @@
 //! | a code of the `cherry` family | | the diagnostic | 1 |
 //! | the tin or the disk | | one line | 1 |
 //!
+//! `cig cherry why <script>` asks the compiler what it makes of the
+//! profile the script's runs kept, and says it a function a line
+//! ([`crate::cherry::why`] asks and keeps nothing; [`why_lines`] is what
+//! is said). It changes no file.
+//!
+//! | what happened | standard output | standard error | exit |
+//! |---|---|---|---|
+//! | the compiler weighed the profile | a line a function, the script's sum, where it stands now | | 0 |
+//! | no profile is kept yet | what the script still lacks | | 0 |
+//! | a stream, a compiled program, a script another cig runs or the lowering does not take | `nothing to weigh in <script>: <why>` | | 0 |
+//! | anything `warm` stops on before it compiles | | what `warm` says | as `warm` |
+//!
 //! `--profile <PROFILE>` names a profile of the script's module, in the
 //! bytes `cig __feedback --profile` writes. `warm` reads it, holds it to
 //! the module, and hands it to the compiler after the script's text or
@@ -58,7 +70,9 @@
 //! with `--verbose` and without it; with none there is no line.
 
 use super::{exit, run, Ctx};
-use crate::cherry::{Asked, Stopped, Warmed};
+#[cfg(test)]
+use crate::cherry::WeighedFunction;
+use crate::cherry::{Asked, Now, Stopped, Verdict, Warmed, Weighed, WhyCame};
 use std::path::{Path, PathBuf};
 
 #[derive(clap::Subcommand)]
@@ -77,6 +91,11 @@ pub enum CherryCommand {
         /// Hand the compiler no profile, whatever the script's runs left in the tin. Without this and without `--profile`, the profile kept for the script is handed over where there is one.
         #[arg(long, conflicts_with = "profile")]
         no_profile: bool,
+    },
+    /// Ask cig-cherry what it makes of the profile a script's runs kept, and say it a function a line: how hot it was, what native code would save a run and cost to carry, whether it is compiled and why; then the script's sum against what a compile costs, and where the script stands now. Keeps nothing, changes no file and runs no line of the script; `cig run --explain-tiers` says what one run did.
+    Why {
+        /// The script to ask about.
+        file: PathBuf,
     },
     /// Ask cig-cherry what of a script pays to compile, from the profile its runs kept, and keep the answer as `warm` would (what a run starts in the background once that profile has settled; decision 0009). Prints nothing; a failure is one line in `cig doctor`.
     #[command(hide = true, name = "__warm")]
@@ -104,7 +123,152 @@ pub fn cherry_cmd(ctx: &Ctx, command: CherryCommand) -> i32 {
             };
             warm(ctx, &file, verbose, asked)
         }
+        CherryCommand::Why { file } => why(ctx, &file),
         CherryCommand::InternalWarm { file, background } => run::internal_warm(&file, background),
+    }
+}
+
+/// `cig cherry why <script>`: what is said, and the exit status.
+fn why(ctx: &Ctx, file: &Path) -> i32 {
+    let name = file.to_string_lossy().to_string();
+    match crate::cherry::why(file) {
+        Ok(why) => {
+            for line in why_lines(&name, &why) {
+                outln!("{line}");
+            }
+            exit::OK
+        }
+        Err(stopped) => stopped_exit(ctx, &name, false, stopped),
+    }
+}
+
+/// The steps one sample stands for, and the samples that make a
+/// function warm, as `cig cherry why` says them.
+const QUANTUM: u64 = crate::vm::feedback::QUANTUM;
+const WARM: u32 = crate::vm::feedback::WARM;
+
+/// What `cig cherry why` says of `name`, a line each.
+fn why_lines(name: &str, why: &WhyCame) -> Vec<String> {
+    use super::tiers::about;
+    let weighed = match why {
+        WhyCame::Nothing(why) => return vec![format!("nothing to weigh in {name}: {why}")],
+        WhyCame::NoProfile { off } => {
+            let mut lines = vec![
+                format!("no profile is kept for {name} as it is now, so there is nothing to weigh yet."),
+                format!(
+                    "  what it lacks: a run on the VM in which one of its functions is warm. A function is sampled each 16,381 steps, and {WARM} samples in one run make it warm (about {} steps of its own). A run that finds one keeps a profile, and when a later run agrees with it, cig-cherry is asked what pays.",
+                    about(u64::from(WARM) * QUANTUM)
+                ),
+            ];
+            if *off {
+                lines.push("  the `profile` setting is off, so its runs take no samples and keep none: cig config profile on turns it on.".to_string());
+            }
+            lines.push(format!(
+                "  cig run --explain-tiers {name} says what one run of it does."
+            ));
+            return lines;
+        }
+        WhyCame::Weighed(weighed) => weighed,
+    };
+    let Weighed {
+        compiler,
+        functions,
+        script,
+        notes,
+        now,
+    } = weighed;
+    let mut lines = vec![format!(
+        "{name}: what {compiler} makes of the profile its runs kept. The numbers are machine instructions a run."
+    )];
+    for function in functions {
+        let named = match (&function.name, function.index) {
+            (Some(name), _) => name.clone(),
+            (None, 0) => "the top level".to_string(),
+            (None, _) => "a function with no name".to_string(),
+        };
+        let named = match function.line {
+            Some(line) => format!("{named} (line {line})"),
+            None => named,
+        };
+        let hot = match function.bucket {
+            Some(bucket) => format!(
+                "at least {} steps in one run",
+                about((1u64 << bucket.min(40)) * QUANTUM)
+            ),
+            None => "not warm in any run".to_string(),
+        };
+        let came = match &function.weighed {
+            Verdict::Weighed {
+                saves,
+                carries,
+                left_out,
+            } => {
+                let sum = match saves {
+                    0 => "native code would save nothing".to_string(),
+                    1.. => format!(
+                        "native code would save about {} and cost {} to carry",
+                        about(saves.unsigned_abs()),
+                        about(*carries)
+                    ),
+                    _ => format!(
+                        "native code would lose about {} and cost {} to carry",
+                        about(saves.unsigned_abs()),
+                        about(*carries)
+                    ),
+                };
+                match left_out {
+                    None => format!("{sum}: compiled"),
+                    Some(why) => format!("{sum}: left out, {why}"),
+                }
+            }
+            Verdict::NotPlanned(why) => {
+                format!("not weighed, the plan gives it no native code: {why}")
+            }
+            Verdict::Unsaid => "the compiler said nothing of it".to_string(),
+        };
+        lines.push(format!("  {named}: {hot}; {came}."));
+    }
+    lines.extend(notes.iter().map(|note| format!("  the compiler: {note}.")));
+    if let Some((saves, carries, costs, pays)) = script {
+        let sum = match saves {
+            0.. => format!("would save about {}", about(saves.unsigned_abs())),
+            _ => format!("would lose about {}", about(saves.unsigned_abs())),
+        };
+        lines.push(format!(
+            "  the script: its native code {sum} and carry {}, against {} to compile it once: {}.",
+            about(*carries),
+            about(*costs),
+            match pays {
+                true => "that pays, so it is compiled",
+                false => "that does not pay, so nothing is compiled",
+            }
+        ));
+    }
+    lines.push(format!("  now: {}", now_line(name, now)));
+    lines
+}
+
+/// Where the script stands now, as the last line of `cig cherry why`
+/// says it: the first of these that holds.
+fn now_line(name: &str, now: &Now) -> String {
+    let Now {
+        kept,
+        warm,
+        by_itself,
+        settled,
+        hot,
+        judged,
+    } = *now;
+    match judged {
+        _ if kept => "native code from this compiler is kept for it, and its runs use it.".to_string(),
+        _ if !warm => format!("warming is turned off (cig config warm on turns it on), so no run asks a compiler; cig cherry warm {name} compiles it by hand."),
+        _ if !by_itself => format!("this cig-cherry is one that only PATH names, so no run starts it by itself; cig cherry warm {name} uses it."),
+        Some(0) => "a run has asked this compiler about this profile already, and nothing was kept; no run asks again until the profile or the compiler changes.".to_string(),
+        Some(tries) if tries >= crate::burn::profiles::MOST_TRIES => format!("a compiler was started for this profile three times and never finished, so no run starts it again; cig cherry warm {name} does it while you wait."),
+        Some(tries) => format!("a compiler was started for this profile {} and did not finish; a later run starts it again.", counted(u64::from(tries), "time")),
+        None if !settled => "the profile has not settled, so no run has asked yet: a run asks when it agrees with the one before it.".to_string(),
+        None if !hot => format!("no function is hot enough for a run to ask by itself about a script this long; cig cherry warm {name} compiles it whatever its volume."),
+        None => "nothing is kept yet: the next run that agrees with this profile asks by itself.".to_string(),
     }
 }
 
@@ -302,6 +466,179 @@ mod tests {
         // said before there was a kept profile: nothing.
         assert_eq!(BuiltFrom::None(NoProfile::NotKept).line("s.cig"), None);
         assert_eq!(BuiltFrom::None(NoProfile::NotReached).line("s.cig"), None);
+    }
+
+    fn weighed(weighed: Verdict) -> WeighedFunction {
+        WeighedFunction {
+            index: 1,
+            name: Some("sum".to_string()),
+            line: Some(1),
+            bucket: Some(4),
+            weighed,
+        }
+    }
+
+    fn now() -> Now {
+        Now {
+            kept: false,
+            warm: true,
+            by_itself: true,
+            settled: true,
+            hot: true,
+            judged: None,
+        }
+    }
+
+    #[test]
+    fn why_says_a_function_a_line_then_the_scripts_sum_and_where_it_stands() {
+        let top = WeighedFunction {
+            index: 0,
+            name: None,
+            line: Some(1),
+            bucket: None,
+            weighed: Verdict::Weighed {
+                saves: -1200,
+                carries: 0,
+                left_out: Some("by the profile it would lose".to_string()),
+            },
+        };
+        let lambda = WeighedFunction {
+            index: 2,
+            name: None,
+            line: None,
+            bucket: Some(2),
+            weighed: Verdict::NotPlanned("it has no loop".to_string()),
+        };
+        let came = WhyCame::Weighed(Weighed {
+            compiler: "cig-cherry 0.6.0".to_string(),
+            functions: vec![
+                top,
+                weighed(Verdict::Weighed {
+                    saves: 12_300_000,
+                    carries: 8_620,
+                    left_out: None,
+                }),
+                lambda,
+            ],
+            script: Some((12_300_000, 179_508, 24_976_088, true)),
+            notes: Vec::new(),
+            now: now(),
+        });
+        assert_eq!(
+            why_lines("s.cig", &came),
+            [
+                "s.cig: what cig-cherry 0.6.0 makes of the profile its runs kept. The numbers are machine instructions a run.",
+                "  the top level (line 1): not warm in any run; native code would lose about 1,200 and cost 0 to carry: left out, by the profile it would lose.",
+                "  sum (line 1): at least 260,000 steps in one run; native code would save about 12 million and cost 8,600 to carry: compiled.",
+                "  a function with no name: at least 66,000 steps in one run; not weighed, the plan gives it no native code: it has no loop.",
+                "  the script: its native code would save about 12 million and carry 180,000, against 25 million to compile it once: that pays, so it is compiled.",
+                "  now: nothing is kept yet: the next run that agrees with this profile asks by itself.",
+            ]
+        );
+        // The sum that does not pay, a function that saves nothing, one
+        // the compiler said nothing of, and what it said in place of a
+        // weighing.
+        let came = WhyCame::Weighed(Weighed {
+            compiler: "cig-cherry 0.6.0".to_string(),
+            functions: vec![
+                weighed(Verdict::Weighed {
+                    saves: 0,
+                    carries: 0,
+                    left_out: Some(
+                        "the profile has no sample in what would be machine code".to_string(),
+                    ),
+                }),
+                weighed(Verdict::Unsaid),
+            ],
+            script: Some((-40, 170_888, 6_300_000, false)),
+            notes: vec!["the plan names nothing to compile: nothing is weighed".to_string()],
+            now: now(),
+        });
+        let said = why_lines("s.cig", &came);
+        assert_eq!(said[1], "  sum (line 1): at least 260,000 steps in one run; native code would save nothing: left out, the profile has no sample in what would be machine code.");
+        assert_eq!(
+            said[2],
+            "  sum (line 1): at least 260,000 steps in one run; the compiler said nothing of it."
+        );
+        assert_eq!(
+            said[3],
+            "  the compiler: the plan names nothing to compile: nothing is weighed."
+        );
+        assert_eq!(said[4], "  the script: its native code would lose about 40 and carry 170,000, against 6.3 million to compile it once: that does not pay, so nothing is compiled.");
+        // No sum where the compiler gave none.
+        let came = WhyCame::Weighed(Weighed {
+            compiler: "cig-cherry 0.6.0".to_string(),
+            functions: Vec::new(),
+            script: None,
+            notes: Vec::new(),
+            now: now(),
+        });
+        assert_eq!(why_lines("s.cig", &came).len(), 2);
+    }
+
+    #[test]
+    fn why_says_what_a_script_with_no_profile_lacks_and_a_sentence_where_nothing_is_weighed() {
+        assert_eq!(
+            why_lines("s.cig", &WhyCame::NoProfile { off: false }),
+            [
+                "no profile is kept for s.cig as it is now, so there is nothing to weigh yet.",
+                "  what it lacks: a run on the VM in which one of its functions is warm. A function is sampled each 16,381 steps, and 4 samples in one run make it warm (about 66,000 steps of its own). A run that finds one keeps a profile, and when a later run agrees with it, cig-cherry is asked what pays.",
+                "  cig run --explain-tiers s.cig says what one run of it does.",
+            ]
+        );
+        let off = why_lines("s.cig", &WhyCame::NoProfile { off: true });
+        assert_eq!(off.len(), 4);
+        assert_eq!(off[2], "  the `profile` setting is off, so its runs take no samples and keep none: cig config profile on turns it on.");
+        assert_eq!(
+            why_lines(
+                "p",
+                &WhyCame::Nothing("it is a compiled program".to_string())
+            ),
+            ["nothing to weigh in p: it is a compiled program"]
+        );
+    }
+
+    #[test]
+    fn where_a_script_stands_now_is_the_first_thing_that_holds() {
+        let line = |now: Now| now_line("s.cig", &now);
+        let all = Now {
+            kept: true,
+            warm: false,
+            by_itself: false,
+            settled: false,
+            hot: false,
+            judged: Some(0),
+        };
+        assert_eq!(
+            line(all),
+            "native code from this compiler is kept for it, and its runs use it."
+        );
+        let all = Now { kept: false, ..all };
+        assert_eq!(line(all), "warming is turned off (cig config warm on turns it on), so no run asks a compiler; cig cherry warm s.cig compiles it by hand.");
+        let all = Now { warm: true, ..all };
+        assert_eq!(line(all), "this cig-cherry is one that only PATH names, so no run starts it by itself; cig cherry warm s.cig uses it.");
+        let all = Now {
+            by_itself: true,
+            ..all
+        };
+        assert_eq!(line(all), "a run has asked this compiler about this profile already, and nothing was kept; no run asks again until the profile or the compiler changes.");
+        assert_eq!(line(Now { judged: Some(3), ..all }), "a compiler was started for this profile three times and never finished, so no run starts it again; cig cherry warm s.cig does it while you wait.");
+        assert_eq!(line(Now { judged: Some(1), ..all }), "a compiler was started for this profile 1 time and did not finish; a later run starts it again.");
+        assert_eq!(line(Now { judged: Some(2), ..all }), "a compiler was started for this profile 2 times and did not finish; a later run starts it again.");
+        let all = Now {
+            judged: None,
+            ..all
+        };
+        assert_eq!(line(all), "the profile has not settled, so no run has asked yet: a run asks when it agrees with the one before it.");
+        let all = Now {
+            settled: true,
+            ..all
+        };
+        assert_eq!(line(all), "no function is hot enough for a run to ask by itself about a script this long; cig cherry warm s.cig compiles it whatever its volume.");
+        assert_eq!(
+            line(Now { hot: true, ..all }),
+            "nothing is kept yet: the next run that agrees with this profile asks by itself."
+        );
     }
 
     #[test]

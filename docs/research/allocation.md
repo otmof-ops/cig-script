@@ -70,7 +70,7 @@ script can see?
 | `overwrite` | `src/vm/mod.rs:6389-6398` | one test of the old value's kind: null, bool, int and float are forgotten with no call, anything else is dropped |
 | `ret` | `src/vm/mod.rs:4719-4720`, `4781-4791` | moves the result out of its register and stores it in the caller's `R(A)` |
 | frame entry | `src/vm/mod.rs:4564-4571` | sets the callee's registers past its parameters to null through `overwrite`: where most stale references are counted down |
-| `for` over a list | `src/vm/mod.rs:6337-6350`, `6358-6384` | `iterprep` clones the whole `Vec` into a new list, and `iternext` clones each element again |
+| `for` over a list | `fast_iterprep`, the `iternext` arm of `fast`, `src/vm/mod.rs` | `iterprep` copies every item into the loop's own list, and `iternext` copies each one again into the loop's variable. Since #339's shared losses the copy is written over the list the loop's last run left (below, experiment 7) |
 | `list.push` | `src/stdlib/methods.rs:379-383`; native helper `src/vm/mod.rs:1451-1479` | always writes in place, and returns a clone of the list |
 | drop of a list | no `impl Drop` in `src/value.rs` | the compiler's glue: count down; at zero drop each element, free the buffer, free the block |
 
@@ -435,6 +435,21 @@ and C touches every list site in the standard library for a few percent.
    is 32 + 24n bytes today and 32 + 16n with a 16-byte value.
 7. **What `iterprep`'s snapshot costs** on `lists` after C. It decides whether
    the snapshot is studied next.
+
+   Measured before C, with #339's shared losses (instructions on the VM, an
+   item of a list of 1,000 ints walked by `for x in xs { t = x }`, musl
+   build, from an Intel PT trace of every instruction): the snapshot was
+   36 of the turn's 195, 20 to copy the item (`to_vec`) and 16 to drop it
+   when the loop next ran (`drop_glue` called for each int), and two
+   blocks a loop, taken at `iterprep` and given back at the next one. The
+   loop's own list in `R(A+1)` is now written over in place when nothing
+   else holds it (`Rc::get_mut`): 14 an item, no block and no drop call.
+   A loop over an empty list went from 560 instructions to 353, start to
+   end, and one over one item from 906 to 516; a turn of 1,000 from 280
+   to 155, with the next item taken in the fast loop's first tier and
+   `mov` written by its kind. What is left is the copy itself. A snapshot that copies nothing until the list is written
+   needs every write to a list to ask whether a walk is under way, in
+   `Items` and in the native code that pushes: not tried.
 
 ## Not settled
 

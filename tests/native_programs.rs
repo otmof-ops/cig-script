@@ -364,11 +364,17 @@ fn prints(rest: &str) -> String {
 // ----- the section in the program --------------------------------------
 
 /// The `cig` these programs are built on says, in its bytes, that it
-/// runs stage `c` programs: what a compiler reads before it builds one.
+/// runs stage `c` programs and reads the bytecode this cig writes: what a
+/// compiler reads before it builds one.
 #[test]
-fn the_cig_binary_says_it_runs_stage_c_programs() {
+fn the_cig_binary_says_it_runs_stage_c_programs_and_which_bytecode_it_reads() {
     let bytes = fs::read(env!("CARGO_BIN_EXE_cig")).unwrap();
     assert_eq!(program::runtime_stages(&bytes), "abc");
+    assert_eq!(
+        program::runtime_bytecode(&bytes),
+        u32::from(cigscript::cig_bytecode::FORMAT_VERSION)
+    );
+    assert_eq!(program::stages_made_for(&bytes), "abc");
     assert!(program::runtime_runs(&bytes, Stage::C));
 }
 
@@ -537,6 +543,94 @@ exhale t
             "attached=1 loaded=yes entered=1 steps=0 refused=0 entries=6 unit=no closed=0\n"
         );
     }
+}
+
+/// `--explain-tiers` of a compiled program (#339): the engine its stage
+/// gives it, and one sentence for the native code it was compiled with
+/// and what that did, a body that lost its guesses included. And `cig
+/// cherry why` of a program: a sentence, and no error.
+#[test]
+fn a_program_asked_to_explain_its_tiers_says_them_in_a_sentence() {
+    if !NATIVE {
+        return;
+    }
+    let s = Sandbox::new();
+    let rest = "\
+pull bump(n) { snuff n + 1 }
+roll i = 0
+roll t = 0
+while i < 200 {
+  t = bump(t)
+  i += 1
+}
+exhale t
+";
+    let bump = lower(&format!("{SCRIPT}{rest}")).index["bump"];
+    // `bump`'s body leaves on a guess at every call: its one way in is
+    // given back to the bytecode at the 64th.
+    let leaves = program_with_body_under(&s, rest, bump, LEAVES_AT_ZERO, &[0], native::Rule::Loops);
+    let said = |args: &[&str], vars: &[(&str, &str)]| -> Vec<String> {
+        let mut c = s.command(&leaves);
+        c.args(args);
+        for (name, value) in vars {
+            c.env(name, value);
+        }
+        let out = output(&mut c).unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), "200\n", "the same run");
+        text(&out.stderr).lines().map(str::to_string).collect()
+    };
+    assert_eq!(
+        said(&[], &[]),
+        Vec::<String>::new(),
+        "nothing without the flag"
+    );
+    let explained = said(&["--explain-tiers"], &[]);
+    assert_eq!(explained.len(), 3, "{explained:?}");
+    assert!(
+        explained[0].starts_with("tiers of ") && explained[0].ends_with(", this run:"),
+        "{explained:?}"
+    );
+    assert_eq!(
+        explained[1..],
+        [
+            "  engine: the bytecode VM: a compiled program runs the bytecode it carries.",
+            "  native code: what the program was compiled with (1 loop body, 6 typed entries): in this run the native code of 1 function was loaded and counted no steps. It gave 1 way in back to the bytecode, where its guesses failed too often. A compiled program takes no samples, and its runs do not warm it.",
+        ]
+    );
+    // With its native code off, and on the tree-walker.
+    assert_eq!(
+        said(&["--explain-tiers"], &[("CIG_NATIVE", "0")])[2],
+        "  native code: none loaded: the program carries none, or none for this machine, or CIG_NATIVE=0 turned it off. A compiled program takes no samples, and its runs do not warm it."
+    );
+    assert_eq!(
+        said(&["--interp", "--explain-tiers"], &[])[1],
+        "  engine: the tree-walker: this compiled program carries no bytecode (stage a), or `--interp` was said."
+    );
+    // The program's own help names the flag, and its own arguments
+    // still follow the run's.
+    let help = output(s.command(&leaves).arg("--help")).unwrap();
+    assert!(text(&help.stdout).contains("  --explain-tiers    after the run, say which engine ran it and what native code it had\n"), "{}", text(&help.stdout));
+    assert_eq!(
+        said(&["--explain-tiers", "--", "--explain-tiers"], &[]).len(),
+        3
+    );
+    // `cig cherry why` of a program weighs nothing and says why.
+    let why = output(
+        s.command(Path::new(env!("CARGO_BIN_EXE_cig")))
+            .args(["cherry", "why"])
+            .arg(&leaves),
+    )
+    .unwrap();
+    assert_eq!(why.status.code(), Some(0), "{}", text(&why.stderr));
+    assert_eq!(text(&why.stderr), "");
+    assert_eq!(
+        text(&why.stdout),
+        format!(
+            "nothing to weigh in {}: it is a compiled program and not a script: what native code it has was made when it was compiled, it takes no samples and keeps no profile, so its runs do not change it and there is nothing to weigh\n",
+            leaves.display()
+        )
+    );
 }
 
 #[test]
