@@ -1064,20 +1064,25 @@ open. A lowering writes to them.
   cell pays for it where the cell is used, and its other instructions
   are the ones of any function, beside native code as without it. The
   loop runs the moves, constants, arithmetic and compares on numbers,
-  jumps, `steps`, `forloop`, `getup`/`cellget`, reads of a list item, a
-  map key or a field, stores into a list item or a field, and, in a
-  second tier, `iternext`
-  (whatever the loop walks: `iterprep` leaves a list of what there is to
-  visit), `iterprep` where the source is a list, `newlist`,
+  jumps, `steps`, `forloop`, `iternext` (whatever the loop walks:
+  `iterprep` leaves a list of what there is to visit, and the next item
+  is copied from it into the loop's variable), `getup`/`cellget`, reads
+  of a list item, a map key or a field, stores into a list item or a
+  field, and, in a second tier, what starts a loop (`forprep` on three
+  ints, and `iterprep` over a list, a map or a string, which writes its
+  snapshot over the one the loop's last run left in `R(A+1)` when
+  nothing else holds that list), `newlist`,
   `appendlist`, `newmap`, `insertmap` with a string key, `setindex` on a
   map with a string key, `interp`, `interp.l`, `listof`, `mapof`, `add`
-  of two strings, and `callb`, `callm`, `callb.l` and
+  of two strings or of two lists, and `callb`, `callm`, `callb.l` and
   `callm.l` of a builtin that cannot call a script function (every builtin
   except `map`, `filter`, `reduce`, `each`, `any`, `all`, `find`,
   `sort_by`, `light`, `pass.issue` and `pass.memo`; for `callm` and
   `callm.l`, only when the site's method fits the receiver's type; for
   `callb.l`, only with a count of arguments the builtin takes and while
-  no pass is recording). The five list forms are no cases of the first
+  no pass is recording; a `callm` or `callm.l` on a map asks the map for
+  a function under the method's name unless its site has met the map's
+  shape with no such key). The five list forms are no cases of the first
   tier's dispatch, nor of the second's as it was: the second tier hands
   them on to a function for each. A register a list names is read with a
   check, since a one-word list form can name a register past 255 and the

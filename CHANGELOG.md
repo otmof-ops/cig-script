@@ -33,6 +33,94 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A `for` takes its next item in the fast loop and starts without
+  leaving it, a copy from one variable to another is written where its
+  kind is known, and one character of a string is no new string**
+  (#339, #243). Counted on the VM, a turn of `for x in xs { t = x }`
+  over 1,000 items was 280 instructions where a range's was 134, and a
+  loop was dear to start: 560 over an empty list, start to end, and 985
+  over a range of one number (353 and 471 now).
+  - **The next item is the fast loop's own.** `iternext` on the list
+    `iterprep` leaves is run by the loop's first tier, the item copied
+    into the loop's variable where it lies; it went through the second
+    tier and a function of its own, 85 of the 280.
+  - **Starting a loop.** `forprep` and `iterprep` over a map or a
+    string left the fast loop for the general path and came back; both
+    are the second tier's now. A loop that runs again writes its
+    snapshot over the list its last run left, when nothing else holds
+    that list: no block taken and none given back, and a number in it
+    is no longer dropped by a call. The snapshot is still taken when
+    the loop starts: a script that changes what it walks sees what it
+    saw.
+  - **`mov`,** the instruction behind `t = x` and behind every argument
+    of a call with two or more, copies its value into the register
+    where its kind is matched: 34 instructions for an int were 19 of
+    the copy's own work put together on the stack and written whole.
+  - **`xs + ys` of two lists** is the fast loop's second tier's, as
+    `a + b` of two strings is: it left the loop for the general path,
+    and the list it made was grown twice.
+  - **One string for each one-byte character,** made once a thread,
+    the first time one is handed out, and shared from then on: by
+    `for c in s`, `s[i]`, `s.chars()`, `s.split("")` and a slice of one
+    character. Each was a block (two, where the character went through
+    a `String`) taken and given back. A character of more than one
+    byte is a string of its own, as before.
+  - **In the library.** Two lists or two maps are compared with nothing
+    kept until one of them holds a list or a map (a block was taken for
+    every `==` of two lists). `str(v)` writes its text once, and a
+    string is itself. `s.slice` makes no list of the characters, and
+    all of a string is that string. `xs.contains` compares two ints
+    where it meets them.
+  - **Counted,** instructions a turn on the VM, before and after:
+
+    | a turn of `for x in ...` over | 1 item | 4 | 64 | 1,000 |
+    |---|---|---|---|---|
+    | a range | 1,015 to 501 | 354 to 214 | 147 to 124 | 134 to 119 |
+    | a list | 946 to 556 | 446 to 255 | 291 to 160 | 280 to 155 |
+    | a map (its keys) | 1,422 to 642 | 593 to 321 | 342 to 228 | 330 to 227 |
+    | a string (its characters) | 1,638 to 663 | 805 to 337 | 557 to 231 | 529 to 225 |
+
+    | a form, in a loop | before | after |
+    |---|---|---|
+    | `for x in xs { t = x }`, four items, whole | 1,707 | 941 |
+    | `xs + xs`, four items each | 1,363 | 729 |
+    | `a.slice(0, 1)` | 943 | 580 |
+    | `xs == [1]` | 620 | 473 |
+    | `str(n)` | 555 | 412 |
+    | `xs.contains(3)` | 491 | 356 |
+    | `m.get("k", 0)` | 555 | 521 |
+    | `m.has("k")` | 518 | 485 |
+    | `a.starts_with("a")` | 415 | 385 |
+    | `xs.push(1)` and `xs.pop()` | 678 | 663 |
+    | `a + b` of two strings | 333 | 323 |
+    | `a[0]` | 274 | 204 |
+    | `yes and n > 3` | 215 | 187 |
+    | `yes or n > 3` | 137 | 109 |
+    | `a == b` of two strings | 102 | 94 |
+    | `a == "cd"` | 107 | 99 |
+    | `a != "cd"` | 142 | 134 |
+    | `t == null` | 74 | 66 |
+
+    Of the other forms counted (51 in all), `if a == "cd"` is 107 to
+    99, `a + "cd"` 339 to 331 and `"cd" + a` 333 to 323. Ten pay one
+    instruction, for the list join's place in the second tier: `-n`
+    100.7 to 101.7, the most at 1.0%, then `len(xs)`, `xs.len()`,
+    `a.len()`, `m.len()`, `int(a)`, `a.upper()`, `"${n} x"` and the two
+    literals, 0.2% to 0.4%. The rest are what they were.
+  - **Programs,** in instructions against the build before, on the VM:
+    `richards` 0.905, `sieve` 0.917, `nbody` 0.940, `json-deep` 0.959,
+    `words` 0.961, `dispatch` 0.963, `spectral` 0.972, `closures` 0.973,
+    `deltablue` 0.974, `mandel` 0.984, `csv` 0.987, `strings` 0.987,
+    `strbuild` 0.989, `regex-ish` 0.992, `fannkuch` 0.993, `lists` 0.994,
+    `maps` 0.994; the 25 together, by their geometric mean, 0.979. On the
+    tree-walker, which takes the keys, the characters and the library from
+    the same functions: none moves by half a percent; together 1.000. No
+    program runs more than 1.001 times its instructions on either.
+  - **Memory.** A thread that hands out no one-byte character has no
+    table of them. A loop's list of what it last walked stays in its
+    register until the register is written, as it did; its room is now
+    that of the longest walk of that loop.
+
 - **A script that settles is warmed by its own run** (#339). Until now a
   script ran as native code only after somebody typed `cig cherry warm`.
   Now the run that finds the profile it keeps settled, with a function

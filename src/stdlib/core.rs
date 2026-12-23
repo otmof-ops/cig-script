@@ -40,8 +40,16 @@ fn len(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> 
     }))
 }
 
+/// `str(v)`: `v` as `exhale` shows it. A string is itself, shared; an
+/// int's digits are written on the stack and copied once; anything else
+/// is written into the thread's buffer and copied once
+/// ([`crate::value::build_str`]). No `String` is made and dropped.
 fn to_str(_: &mut Interp, args: &[Value], _: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::str(args[0].display()))
+    Ok(match &args[0] {
+        Value::Str(_) => args[0].clone(),
+        Value::Int(i) => Value::str(crate::value::int_text(*i, &mut [0u8; 20])),
+        other => crate::value::build_str(|out| other.write_display(out)),
+    })
 }
 
 fn repr(_: &mut Interp, args: &[Value], _: Span) -> Result<Value, Diagnostic> {
