@@ -350,7 +350,7 @@ mod tests {
                 assert!(first
                     .iter()
                     .zip(&this)
-                    .all(|(a, b)| std::rc::Rc::ptr_eq(a, b)));
+                    .all(|(a, b)| crate::value::Text::ptr_eq(a, b)));
             }
             // A row read from data has no shape.
             for row in list.iter() {

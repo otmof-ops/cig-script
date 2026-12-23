@@ -42,8 +42,9 @@ pub const VERSION: u32 = 2;
 /// signature and the helpers' table ([`MAX_BODY_FRAME`]). Interface 3
 /// has a field's distance in its site's cell ([`Context::sites`](crate::Context::sites)),
 /// where 2 had its place alone and the step from one value to the next
-/// came with each map.
-pub const INTERFACE: u32 = 3;
+/// came with each map. Interface 4 has registers of 16 bytes
+/// ([`value::SIZE`](crate::value::SIZE)), where they were 24.
+pub const INTERFACE: u32 = 4;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64

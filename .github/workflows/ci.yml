@@ -411,7 +411,7 @@ jobs:
     needs: [changes, reuse]
     if: needs.changes.outputs.code_changed == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
@@ -422,6 +422,17 @@ jobs:
             mkdir -p fuzz/corpus/$t
             cargo +nightly fuzz run $t fuzz/corpus/$t -- -max_total_time=60
           done
+      # Every string of a script is one of crates/cig-native/src/text.rs, whose `unsafe` is held to
+      # both of Miri's models of borrowing. The nightly is named by its date: the newest may come
+      # without Miri.
+      - name: the string under Miri
+        working-directory: crates/cig-native
+        env:
+          MIRI: nightly-2026-12-22
+        run: |
+          rustup toolchain install "$MIRI" --profile minimal --component miri --component rust-src
+          cargo "+$MIRI" miri test --lib text::
+          MIRIFLAGS=-Zmiri-tree-borrows cargo "+$MIRI" miri test --lib text::
 
   # No hosted runner: a VM. It must not hold a merge back when the VM itself
   # misbehaves, so its failure is reported, not fatal; the log says.

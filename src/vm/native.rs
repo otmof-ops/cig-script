@@ -1470,9 +1470,9 @@ fn int(slot: u64) -> i64 {
 fn value(ty: Ty, slot: u64) -> Value {
     match ty {
         Ty::Null => Value::Null,
-        Ty::Bool => Value::Bool(slot != 0),
+        Ty::Bool => Value::bool(slot != 0),
         Ty::Int => Value::Int(int(slot)),
-        Ty::Float => Value::Float(f64::from_bits(slot)),
+        Ty::Float => Value::float(f64::from_bits(slot)),
     }
 }
 
@@ -1481,8 +1481,8 @@ fn value(ty: Ty, slot: u64) -> Value {
 pub(super) fn slot(ty: Ty, v: &Value) -> Option<u64> {
     match (ty, v) {
         (Ty::Int, Value::Int(i)) => Some(u64::from_ne_bytes(i.to_ne_bytes())),
-        (Ty::Float, Value::Float(f)) => Some(f.to_bits()),
-        (Ty::Bool, Value::Bool(b)) => Some(u64::from(*b)),
+        (Ty::Float, Value::Float(f)) => Some(f.get().to_bits()),
+        (Ty::Bool, Value::Bool(b)) => Some(u64::from(b.get())),
         (Ty::Null, Value::Null) => Some(0),
         _ => None,
     }
@@ -1854,7 +1854,7 @@ mod tests {
             let table = b.between().expect("nothing holds it");
             let blank: Vec<usize> = (0..10)
                 .filter(|pc| {
-                    table.code[*pc].is_none() && table.words[*pc].op == cig_bytecode::Op::WIDE
+                    table.code[*pc].is_none() && table.words[*pc].opcode() == cig_bytecode::Op::WIDE
                 })
                 .collect();
             assert_eq!(
@@ -1871,12 +1871,14 @@ mod tests {
         assert!(b.missed(1));
         let table = b.between().expect("nothing holds it");
         let blank: Vec<usize> = (0..10)
-            .filter(|pc| table.code[*pc].is_none() && table.words[*pc].op == cig_bytecode::Op::WIDE)
+            .filter(|pc| {
+                table.code[*pc].is_none() && table.words[*pc].opcode() == cig_bytecode::Op::WIDE
+            })
             .collect();
         assert_eq!(blank, vec![0, 7]);
         assert_eq!(table.code[4].map(|d| d.pc), Some(4));
         assert!(
-            table.words[4].op != cig_bytecode::Op::WIDE,
+            table.words[4].opcode() != cig_bytecode::Op::WIDE,
             "and its word with it"
         );
     }
@@ -1943,7 +1945,7 @@ mod tests {
         let read = |words: &[Word]| -> Vec<String> {
             words
                 .iter()
-                .map(|w| match w.op {
+                .map(|w| match w.opcode() {
                     Op::WIDE => "-".to_string(),
                     Op::NOP => format!("pair {}", Operands::pair(*w)),
                     Op::STEPS => format!("steps {}", Operands::bx(*w)),
@@ -2454,10 +2456,10 @@ mod tests {
         let cases = [
             (Ty::Int, Value::Int(-2)),
             (Ty::Int, Value::Int(i64::MIN)),
-            (Ty::Float, Value::Float(-0.0)),
-            (Ty::Float, Value::Float(f64::INFINITY)),
-            (Ty::Bool, Value::Bool(true)),
-            (Ty::Bool, Value::Bool(false)),
+            (Ty::Float, Value::float(-0.0)),
+            (Ty::Float, Value::float(f64::INFINITY)),
+            (Ty::Bool, Value::bool(true)),
+            (Ty::Bool, Value::bool(false)),
             (Ty::Null, Value::Null),
         ];
         for (ty, v) in &cases {
@@ -2472,8 +2474,10 @@ mod tests {
                 );
             }
         }
-        assert_eq!(slot(Ty::Float, &Value::Float(-0.0)), Some(1 << 63));
-        assert!(matches!(value(Ty::Float, f64::NAN.to_bits()), Value::Float(f) if f.is_nan()));
+        assert_eq!(slot(Ty::Float, &Value::float(-0.0)), Some(1 << 63));
+        assert!(
+            matches!(value(Ty::Float, f64::NAN.to_bits()), Value::Float(f) if f.get().is_nan())
+        );
         assert!(slot(Ty::Int, &Value::str("7")).is_none());
         // Every operator a site can name is one of cig's.
         for o in 0..=255u8 {

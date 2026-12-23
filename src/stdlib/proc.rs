@@ -1252,7 +1252,7 @@ fn parse_box_spec(
             // refuse `watch: true` there with a plain message where every
             // other os knob is parsed, so the refusal says which knob and
             // which os before the box is built.
-            ("watch", Value::Str(w)) if w.to_string() == "reads" => {
+            ("watch", Value::Str(w)) if &**w == "reads" => {
                 #[cfg(not(target_os = "linux"))]
                 {
                     return Err(type_error(format!(
@@ -2555,8 +2555,8 @@ fn result_map(code: i32, out: &str, err: &str, duration_ms: i64, simulated: bool
     m.insert("out".into(), Value::str(out));
     m.insert("err".into(), Value::str(err));
     m.insert("duration_ms".into(), Value::Int(duration_ms));
-    m.insert("timed_out".into(), Value::Bool(false));
-    m.insert("simulated".into(), Value::Bool(simulated));
+    m.insert("timed_out".into(), Value::bool(false));
+    m.insert("simulated".into(), Value::bool(simulated));
     Value::record(m)
 }
 
@@ -3277,7 +3277,7 @@ fn apply_layer(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic
         m.insert("written".into(), Value::Int(kept.written as i64));
         m.insert("removed".into(), Value::Int(kept.removed as i64));
         m.insert("home".into(), home_paths(&home));
-        m.insert("simulated".into(), Value::Bool(true));
+        m.insert("simulated".into(), Value::bool(true));
         return Ok(Value::record(m));
     }
     // The home writes asked for go first (the pack's apply drops the layer,
@@ -3862,7 +3862,7 @@ fn pipe(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
                         sm.insert("signal".into(), Value::Int(signals[n] as i64));
                     }
                     if closed_early(n) {
-                        sm.insert("closed_early".into(), Value::Bool(true));
+                        sm.insert("closed_early".into(), Value::bool(true));
                     }
                     Value::record(sm)
                 })

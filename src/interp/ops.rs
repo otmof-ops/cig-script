@@ -8,7 +8,7 @@
 use crate::diagnostics::{runtime, type_error, Diagnostic};
 use crate::syntax::ast::BinOp;
 use crate::syntax::span::Span;
-use crate::value::Value;
+use crate::value::{Text, Value};
 
 /// A value, or the error the operator raises.
 pub type Eval = Result<Value, Diagnostic>;
@@ -35,10 +35,7 @@ pub fn binary(op: BinOp, l: Value, r: Value, span: Span) -> Eval {
                 .map(Int)
                 .ok_or_else(|| runtime("integer overflow in `+`").code("E503").at(span)),
             // One block: both texts copied once into the new string.
-            (Str(a), Str(b)) => Ok(crate::value::build_str(|out| {
-                out.push_str(a);
-                out.push_str(b);
-            })),
+            (Str(a), Str(b)) => Ok(Str(Text::joined(a, b))),
             (List(a), List(b)) => {
                 let mut v = a.borrow().clone();
                 v.extend(b.borrow().iter().cloned());
@@ -49,7 +46,7 @@ pub fn binary(op: BinOp, l: Value, r: Value, span: Span) -> Eval {
                     "build strings with interpolation: \"total: ${n}\", or convert with str(n)",
                 )),
             _ => match (l.as_f64(), r.as_f64()) {
-                (Some(a), Some(b)) => Ok(Float(a + b)),
+                (Some(a), Some(b)) => Ok(Value::float(a + b)),
                 _ => Err(type_err("add")),
             },
         },
@@ -59,7 +56,7 @@ pub fn binary(op: BinOp, l: Value, r: Value, span: Span) -> Eval {
                 .map(Int)
                 .ok_or_else(|| runtime("integer overflow in `-`").code("E503").at(span)),
             _ => match (l.as_f64(), r.as_f64()) {
-                (Some(a), Some(b)) => Ok(Float(a - b)),
+                (Some(a), Some(b)) => Ok(Value::float(a - b)),
                 _ => Err(type_err("subtract")),
             },
         },
@@ -82,7 +79,7 @@ pub fn binary(op: BinOp, l: Value, r: Value, span: Span) -> Eval {
                 Ok(Value::str(s.repeat(*n as usize)))
             }
             _ => match (l.as_f64(), r.as_f64()) {
-                (Some(a), Some(b)) => Ok(Float(a * b)),
+                (Some(a), Some(b)) => Ok(Value::float(a * b)),
                 _ => Err(type_err("multiply")),
             },
         },
@@ -102,7 +99,7 @@ pub fn binary(op: BinOp, l: Value, r: Value, span: Span) -> Eval {
                     if b == 0.0 {
                         Err(runtime("division by zero").code("E502").at(span))
                     } else {
-                        Ok(Float(a / b))
+                        Ok(Value::float(a / b))
                     }
                 }
                 _ => Err(type_err("divide")),
@@ -116,14 +113,14 @@ pub fn binary(op: BinOp, l: Value, r: Value, span: Span) -> Eval {
                     if b == 0.0 {
                         Err(runtime("modulo by zero").code("E502").at(span))
                     } else {
-                        Ok(Float(a % b))
+                        Ok(Value::float(a % b))
                     }
                 }
                 _ => Err(type_err("take the remainder of")),
             },
         },
-        BinOp::Eq => Ok(Bool(l.equals(&r))),
-        BinOp::Ne => Ok(Bool(!l.equals(&r))),
+        BinOp::Eq => Ok(Value::bool(l.equals(&r))),
+        BinOp::Ne => Ok(Value::bool(!l.equals(&r))),
         BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
             let ord = match (&l, &r) {
                 (Int(a), Int(b)) => a.cmp(b),
@@ -135,7 +132,7 @@ pub fn binary(op: BinOp, l: Value, r: Value, span: Span) -> Eval {
                     _ => return Err(type_err("compare")),
                 },
             };
-            Ok(Bool(match op {
+            Ok(Value::bool(match op {
                 BinOp::Lt => ord.is_lt(),
                 BinOp::Le => ord.is_le(),
                 BinOp::Gt => ord.is_gt(),
@@ -163,7 +160,7 @@ pub fn negate(v: Value, span: Span) -> Eval {
                 .code("E503")
                 .at(span)
         }),
-        Value::Float(f) => Ok(Value::Float(-f)),
+        Value::Float(f) => Ok(Value::float(-f.get())),
         other => Err(type_error(format!("cannot negate {}", other.type_name()))
             .code("E403")
             .at(span)),
@@ -176,37 +173,40 @@ pub fn negate(v: Value, span: Span) -> Eval {
 /// NaN in an ordering) as before.
 #[inline(always)]
 pub(crate) fn fast_binary(op: BinOp, l: &Value, r: &Value) -> Option<Value> {
-    use Value::{Bool, Float, Int};
+    use Value::{Float, Int};
     match (l, r) {
         (Int(a), Int(b)) => match op {
             BinOp::Add => a.checked_add(*b).map(Int),
             BinOp::Sub => a.checked_sub(*b).map(Int),
             BinOp::Mul => a.checked_mul(*b).map(Int),
             BinOp::Rem if *b != 0 => Some(Int(a.wrapping_rem(*b))),
-            BinOp::Lt => Some(Bool(a < b)),
-            BinOp::Le => Some(Bool(a <= b)),
-            BinOp::Gt => Some(Bool(a > b)),
-            BinOp::Ge => Some(Bool(a >= b)),
-            BinOp::Eq => Some(Bool(a == b)),
-            BinOp::Ne => Some(Bool(a != b)),
+            BinOp::Lt => Some(Value::bool(a < b)),
+            BinOp::Le => Some(Value::bool(a <= b)),
+            BinOp::Gt => Some(Value::bool(a > b)),
+            BinOp::Ge => Some(Value::bool(a >= b)),
+            BinOp::Eq => Some(Value::bool(a == b)),
+            BinOp::Ne => Some(Value::bool(a != b)),
             _ => None,
         },
-        (Float(a), Float(b)) => match op {
-            BinOp::Add => Some(Float(a + b)),
-            BinOp::Sub => Some(Float(a - b)),
-            BinOp::Mul => Some(Float(a * b)),
-            BinOp::Div if *b != 0.0 => Some(Float(a / b)),
-            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                let ord = a.partial_cmp(b)?;
-                Some(Bool(match op {
-                    BinOp::Lt => ord.is_lt(),
-                    BinOp::Le => ord.is_le(),
-                    BinOp::Gt => ord.is_gt(),
-                    _ => ord.is_ge(),
-                }))
+        (Float(a), Float(b)) => {
+            let (a, b) = (a.get(), b.get());
+            match op {
+                BinOp::Add => Some(Value::float(a + b)),
+                BinOp::Sub => Some(Value::float(a - b)),
+                BinOp::Mul => Some(Value::float(a * b)),
+                BinOp::Div if b != 0.0 => Some(Value::float(a / b)),
+                BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                    let ord = a.partial_cmp(&b)?;
+                    Some(Value::bool(match op {
+                        BinOp::Lt => ord.is_lt(),
+                        BinOp::Le => ord.is_le(),
+                        BinOp::Gt => ord.is_gt(),
+                        _ => ord.is_ge(),
+                    }))
+                }
+                _ => None,
             }
-            _ => None,
-        },
+        }
         _ => None,
     }
 }

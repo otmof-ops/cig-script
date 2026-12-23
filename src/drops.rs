@@ -403,7 +403,7 @@ mod tests {
             let kept = Value::str("the innermost");
             drop(lists(DEEP, kept.clone()));
             let Value::Str(s) = &kept else { unreachable!() };
-            assert_eq!(Rc::strong_count(s), 1, "every level was dropped");
+            assert_eq!(crate::value::Text::count(s), 1, "every level was dropped");
             // The list DEPTH levels inside the outermost hands its items
             // over, and then every DEPTH lists one does: an entry is
             // dropped under the loop's own level.
@@ -439,9 +439,9 @@ mod tests {
                 m.borrow_mut().insert("a".into(), v);
                 Value::Map(m)
             });
-            assert_eq!(Rc::strong_count(s), 2);
+            assert_eq!(crate::value::Text::count(s), 2);
             drop(deep);
-            assert_eq!(Rc::strong_count(s), 1, "every level was dropped");
+            assert_eq!(crate::value::Text::count(s), 1, "every level was dropped");
             assert!(handed() > 0);
             assert_eq!(looked(), 1, "one loop, by the outermost drop");
             at_rest();
@@ -577,11 +577,15 @@ mod tests {
             // What the deep value handed over while the unwind passed
             // was left alone, and waits.
             assert!(waiting());
-            assert_eq!(Rc::strong_count(s), 2);
+            assert_eq!(crate::value::Text::count(s), 2);
             assert_eq!(looked(), 0);
             // The next outermost drop takes it along.
             drop(lists(DEEP, Value::Null));
-            assert_eq!(Rc::strong_count(s), 1, "what waited was dropped too");
+            assert_eq!(
+                crate::value::Text::count(s),
+                1,
+                "what waited was dropped too"
+            );
             at_rest();
         });
     }
@@ -603,9 +607,13 @@ mod tests {
             assert!(caught.is_err(), "the loop unwound");
             assert_eq!(level(), 0, "the level is as it was");
             assert!(waiting());
-            assert_eq!(Rc::strong_count(s), 2);
+            assert_eq!(crate::value::Text::count(s), 2);
             drop(lists(DEEP, Value::Null));
-            assert_eq!(Rc::strong_count(s), 1, "what waited was dropped too");
+            assert_eq!(
+                crate::value::Text::count(s),
+                1,
+                "what waited was dropped too"
+            );
             at_rest();
         });
     }

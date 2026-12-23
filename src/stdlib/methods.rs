@@ -244,17 +244,17 @@ fn s_chars(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     )?)))
 }
 fn s_contains(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::Bool(
+    Ok(Value::bool(
         expect_str(a, 0, "contains", s)?.contains(expect_str(a, 1, "contains", s)?),
     ))
 }
 fn s_starts_with(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::Bool(
+    Ok(Value::bool(
         expect_str(a, 0, "starts_with", s)?.starts_with(expect_str(a, 1, "starts_with", s)?),
     ))
 }
 fn s_ends_with(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::Bool(
+    Ok(Value::bool(
         expect_str(a, 0, "ends_with", s)?.ends_with(expect_str(a, 1, "ends_with", s)?),
     ))
 }
@@ -351,7 +351,7 @@ fn s_reverse(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> 
     ))
 }
 fn s_is_empty(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::Bool(expect_str(a, 0, "is_empty", s)?.is_empty()))
+    Ok(Value::bool(expect_str(a, 0, "is_empty", s)?.is_empty()))
 }
 fn s_to_int(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     super::core::to_int(i, &a[..1], s)
@@ -408,7 +408,7 @@ fn l_len(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     ))
 }
 fn l_is_empty(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::Bool(
+    Ok(Value::bool(
         expect_list(a, 0, "is_empty", s)?.borrow().is_empty(),
     ))
 }
@@ -482,7 +482,7 @@ fn l_slice(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 }
 fn l_contains(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let wanted = &a[1];
-    Ok(Value::Bool(
+    Ok(Value::bool(
         expect_list(a, 0, "contains", s)?
             .borrow()
             .iter()
@@ -551,10 +551,10 @@ fn l_any(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let mut calls = i.calls(&f, items.len(), s);
     for item in items {
         if calls.call([item])?.truthy() {
-            return Ok(Value::Bool(true));
+            return Ok(Value::bool(true));
         }
     }
-    Ok(Value::Bool(false))
+    Ok(Value::bool(false))
 }
 fn l_all(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "all", s)?.borrow().clone();
@@ -562,10 +562,10 @@ fn l_all(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let mut calls = i.calls(&f, items.len(), s);
     for item in items {
         if !calls.call([item])?.truthy() {
-            return Ok(Value::Bool(false));
+            return Ok(Value::bool(false));
         }
     }
-    Ok(Value::Bool(true))
+    Ok(Value::bool(true))
 }
 fn l_find(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "find", s)?.borrow().clone();
@@ -585,7 +585,7 @@ pub(crate) fn compare(a: &Value, b: &Value) -> Ordering {
     match (a, b) {
         (Value::Int(x), Value::Int(y)) => x.cmp(y),
         (Value::Str(x), Value::Str(y)) => x.cmp(y),
-        (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
+        (Value::Bool(x), Value::Bool(y)) => x.get().cmp(&y.get()),
         _ => match (a.as_f64(), b.as_f64()) {
             (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
             _ => rank(a).cmp(&rank(b)).then_with(|| a.repr().cmp(&b.repr())),
@@ -676,13 +676,13 @@ fn l_sum(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
             }
             Value::Float(f) => {
                 any_float = true;
-                float_sum += f;
+                float_sum += f.get();
             }
             other => return Err(type_error(format!("sum: cannot add {}", other.type_name())).at(s)),
         }
     }
     Ok(if any_float {
-        Value::Float(float_sum + int_sum as f64)
+        Value::float(float_sum + int_sum as f64)
     } else {
         Value::Int(int_sum)
     })
@@ -761,10 +761,7 @@ fn l_repeat(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     }
     let n = n as u128;
     let len = items.len() as u128;
-    let bytes = len
-        .saturating_mul(n)
-        .saturating_mul(std::mem::size_of::<Value>() as u128);
-    crate::value::check_alloc(bytes, "repeat", s)?;
+    crate::value::check_values(len.saturating_mul(n), "repeat", s)?;
     // `.saturating_mul` might have clamped: the ceiling check already
     // refused anything that big, but a pedantic cast here keeps the
     // allocation itself from overflowing `usize` on a 32-bit build.
@@ -830,9 +827,7 @@ fn l_extend(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         ys.borrow().iter().cloned().collect()
     };
     let have = xs.borrow().len() as u128;
-    let bytes =
-        (have + appended.len() as u128).saturating_mul(std::mem::size_of::<Value>() as u128);
-    crate::value::check_alloc(bytes, "extend", s)?;
+    crate::value::check_values(have + appended.len() as u128, "extend", s)?;
     let mut inner = xs.borrow_mut();
     inner.reserve(appended.len());
     inner.extend(appended);
@@ -846,7 +841,7 @@ fn m_len(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::Int(expect_map(a, 0, "len", s)?.borrow().len() as i64))
 }
 fn m_is_empty(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::Bool(
+    Ok(Value::bool(
         expect_map(a, 0, "is_empty", s)?.borrow().is_empty(),
     ))
 }
@@ -855,7 +850,7 @@ fn m_keys(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         expect_map(a, 0, "keys", s)?
             .borrow()
             .keys()
-            .map(|k| Value::Str(Rc::clone(k)))
+            .map(|k| Value::Str(k.clone()))
             .collect(),
     ))
 }
@@ -873,7 +868,7 @@ fn m_entries(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> 
         expect_map(a, 0, "entries", s)?
             .borrow()
             .iter()
-            .map(|(k, v)| Value::list(vec![Value::Str(Rc::clone(k)), v.clone()]))
+            .map(|(k, v)| Value::list(vec![Value::Str(k.clone()), v.clone()]))
             .collect(),
     ))
 }
@@ -881,7 +876,7 @@ fn m_has(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let m = expect_map(a, 0, "has", s)?;
     let k = expect_str(a, 1, "has", s)?;
     let has = m.borrow().contains_key(k);
-    Ok(Value::Bool(has))
+    Ok(Value::bool(has))
 }
 fn m_get(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let m = expect_map(a, 0, "get", s)?;
@@ -929,7 +924,7 @@ fn m_inc(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let by = match a.get(2) {
         None => By::Int(1),
         Some(Value::Int(n)) => By::Int(*n),
-        Some(Value::Float(f)) => By::Float(*f),
+        Some(Value::Float(f)) => By::Float(f.get()),
         Some(other) => {
             return Err(type_error(format!(
                 "inc: argument 3 must be a number, got {} ({})",
@@ -945,7 +940,7 @@ fn m_inc(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let mut inner = map.borrow_mut();
     let idx = match inner.get_index_of(key) {
         Some(idx) => idx,
-        None => inner.insert_full(Rc::clone(key), Value::Int(0)).0,
+        None => inner.insert_full(key.clone(), Value::Int(0)).0,
     };
     let (_, slot) = inner.get_index_mut(idx).expect("just-inserted entry");
     let new = match (&slot, &by) {
@@ -953,9 +948,9 @@ fn m_inc(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
             n.checked_add(*d)
                 .ok_or_else(|| runtime("inc: integer overflow").code("E503").at(s))?,
         ),
-        (Value::Int(n), By::Float(d)) => Value::Float(*n as f64 + d),
-        (Value::Float(n), By::Int(d)) => Value::Float(n + *d as f64),
-        (Value::Float(n), By::Float(d)) => Value::Float(n + d),
+        (Value::Int(n), By::Float(d)) => Value::float(*n as f64 + d),
+        (Value::Float(n), By::Int(d)) => Value::float(n.get() + *d as f64),
+        (Value::Float(n), By::Float(d)) => Value::float(n.get() + d),
         (other, _) => {
             return Err(type_error(format!(
                 "inc: the entry at {} is {}, not a number ({})",

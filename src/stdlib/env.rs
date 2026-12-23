@@ -40,7 +40,7 @@ fn get(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 fn has(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let key = expect_str(a, 0, "env.has", s)?;
     rec_var(i, key);
-    Ok(Value::Bool(std::env::var_os(key).is_some()))
+    Ok(Value::bool(std::env::var_os(key).is_some()))
 }
 
 fn all(i: &mut Interp, _: &[Value], _: Span) -> Result<Value, Diagnostic> {

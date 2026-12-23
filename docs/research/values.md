@@ -13,8 +13,16 @@ cig-compile#35.
 - **Measured.** What a value's copies cost today, on `97ad202` built as a
   release is (static musl, rustc 1.99.1), on the bytecode VM with native code
   off. The rows and the script that makes every figure are in
-  [data/calls/](data/calls/). No 16-byte build exists: every size here is
-  worked out from the types, and what rustc emits for them is owed.
+  [data/calls/](data/calls/). No 16-byte build existed when this was
+  written: every size here is worked out from the types.
+- **Built** ([decision 0010](../decisions/0010-a-value-is-two-words.md)):
+  candidate (1), with the string's count a whole word and no room kept for a
+  hash, and one thing this study did not see. What keeps rustc from passing
+  such an enum in registers is that its payloads are of different sorts, a
+  whole number, an `f64`, a `bool` of one byte. With the float as its bits and
+  the bool as a word it goes in two registers, with no `unsafe`, and that was
+  worth more than the size. Of "What is left to measure", 1 to 3 are answered
+  there, and 4 to 8 are open.
 - **Order.** #339 puts this study first. The counts put it after the call
   ([calls.md](calls.md)). Nothing of the design is dropped.
 - **The rules every answer is held to.** A script sees the same behavior on

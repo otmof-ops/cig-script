@@ -86,7 +86,7 @@ use crate::interp::{
 use crate::shape::{self, Entries};
 use crate::syntax::ast::BinOp;
 use crate::syntax::span::Span;
-use crate::value::{Builtin, FnBody, Function, Value};
+use crate::value::{Builtin, FnBody, Function, Text, Value};
 use cig_bytecode::opcode::Fmt;
 use cig_bytecode::{
     decode_table, verify_function, verify_upvalues, CalleeHead, Constant, DecodedInstr, FuncKind,
@@ -296,7 +296,7 @@ struct Head {
     /// The name a closure of it carries (`<pull name>`): `None` for a
     /// lambda or a function without a name. Made once, shared by every
     /// closure.
-    label: Option<Rc<str>>,
+    label: Option<Text>,
     kind: FuncKind,
     arity: usize,
     /// What each upvalue captures from the function that makes the closure.
@@ -1150,17 +1150,17 @@ impl $Host<'_, '_, '_> {
 impl $Host<'_, '_, '_> {
     /// Register `r` of the body's frame, to write.
     #[inline(always)]
-    fn slot(&mut self, r: u8) -> Option<&mut Value> {
-        self.m.stack.get_mut(self.base.checked_add(usize::from(r))?)
+    fn slot(&mut self, r: u32) -> Option<&mut Value> {
+        self.m.stack.get_mut(self.base.checked_add(r as usize)?)
     }
 
     /// Registers `dst` and `src` of the body's frame, the first to
     /// write and the second to read. None when they are one register:
     /// that is the fast path's own function's to run.
     #[inline(always)]
-    fn two(&mut self, dst: u8, src: u8) -> Option<(&mut Value, &Value)> {
-        let d = self.base.checked_add(usize::from(dst))?;
-        let s = self.base.checked_add(usize::from(src))?;
+    fn two(&mut self, dst: u32, src: u32) -> Option<(&mut Value, &Value)> {
+        let d = self.base.checked_add(dst as usize)?;
+        let s = self.base.checked_add(src as usize)?;
         match d.cmp(&s) {
             std::cmp::Ordering::Less => {
                 let (low, high) = self.m.stack.split_at_mut_checked(s)?;
@@ -1184,8 +1184,8 @@ impl $Host<'_, '_, '_> {
         let slot = self
             .m
             .stack
-            .get_mut(self.base.checked_add(usize::from(w.a))?)?;
-        let cell = self.m.upvals.get(up as usize)?.get(usize::from(w.b))?;
+            .get_mut(self.base.checked_add(w.a() as usize)?)?;
+        let cell = self.m.upvals.get(up as usize)?.get(w.b() as usize)?;
         copy_into(slot, &*cell.try_borrow().ok()?);
         Some(())
     }
@@ -1194,7 +1194,7 @@ impl $Host<'_, '_, '_> {
     #[inline(always)]
     fn quick_getfield(&mut self, at: usize, w: Word) -> Option<()> {
         let proto = self.proto;
-        let (slot, object) = self.two(w.a, w.b)?;
+        let (slot, object) = self.two(w.a(), w.b())?;
         let Value::Map(map) = object else {
             return None;
         };
@@ -1204,7 +1204,7 @@ impl $Host<'_, '_, '_> {
         let found = match shaped(&map, site) {
             Some(i) => map.field(i)?,
             None => {
-                let Value::Str(name) = proto.consts.get(usize::from(w.c))? else {
+                let Value::Str(name) = proto.consts.get(w.c() as usize)? else {
                     return None;
                 };
                 let i = field_index(&map, name, proto.hints.get(at)?)?;
@@ -1222,16 +1222,16 @@ impl $Host<'_, '_, '_> {
     fn quick_setfield(&mut self, at: usize, w: Word) -> Option<()> {
         let proto = self.proto;
         let regs = self.m.stack.get(self.base..)?;
-        let Value::Map(map) = regs.get(usize::from(w.a))? else {
+        let Value::Map(map) = regs.get(w.a() as usize)? else {
             return None;
         };
-        let value = regs.get(usize::from(w.c))?;
+        let value = regs.get(w.c() as usize)?;
         let mut map = map.try_borrow_mut().ok()?;
         let site = proto.sites.get(at)?;
         let slot = match shaped(&map, site) {
             Some(i) => map.field_mut(i)?,
             None => {
-                let Value::Str(name) = proto.consts.get(usize::from(w.b))? else {
+                let Value::Str(name) = proto.consts.get(w.b() as usize)? else {
                     return None;
                 };
                 let i = field_index(&map, name, proto.hints.get(at)?)?;
@@ -1247,11 +1247,11 @@ impl $Host<'_, '_, '_> {
     /// as the fast path runs it.
     #[inline(always)]
     fn quick_getindex(&mut self, w: Word) -> Option<()> {
-        let Value::Int(i) = self.m.stack.get(self.base.checked_add(usize::from(w.c))?)? else {
+        let Value::Int(i) = self.m.stack.get(self.base.checked_add(w.c() as usize)?)? else {
             return None;
         };
         let at = usize::try_from(*i).ok()?;
-        let (slot, object) = self.two(w.a, w.b)?;
+        let (slot, object) = self.two(w.a(), w.b())?;
         let Value::List(list) = object else {
             return None;
         };
@@ -1263,7 +1263,7 @@ impl $Host<'_, '_, '_> {
     #[inline(always)]
     fn quick_constant(&mut self, w: Word) -> Option<()> {
         let proto = self.proto;
-        copy_into(self.slot(w.a)?, proto.consts.get(Operands::bx(w) as usize)?);
+        copy_into(self.slot(w.a())?, proto.consts.get(Operands::bx(w) as usize)?);
         Some(())
     }
 
@@ -1282,17 +1282,12 @@ impl $Host<'_, '_, '_> {
             return 0;
         };
         let (interp, proto) = (&mut *self.m.interp, self.proto);
-        let end = self.base.saturating_add(REG_WINDOW);
-        let window = match d.wide {
-            true => None,
-            false => self.m.stack.get_mut(self.base..end),
+        let Some(regs) = self.m.stack.get_mut(self.base..) else {
+            return 0;
         };
-        let done = match window.and_then(|s| <&mut Window>::try_from(s).ok()) {
-            Some(regs) => fast_call(regs, interp, proto, d),
-            None => match self.m.stack.get_mut(self.base..) {
-                Some(regs) => fast_call(regs, interp, proto, d),
-                None => return 0,
-            },
+        let done = match regs.first_chunk_mut() {
+            Some(w) if !d.wide => second_tier::<Window>(w, interp, proto, at),
+            _ => fast_call(regs, interp, proto, d),
         };
         match done {
             Some(Ok(_)) => 1,
@@ -1333,11 +1328,7 @@ impl $Host<'_, '_, '_> {
         let Some(frame) = frames.last_mut() else {
             return 0;
         };
-        let ups: &[Cell] = if frame.up == NO_UPVALS {
-            &[]
-        } else {
-            upvals.get(frame.up as usize).map_or(&[], |u| u)
-        };
+        let ups = captured(upvals, frame);
         let Some(regs) = stack.get_mut(self.base..) else {
             return 0;
         };
@@ -1360,30 +1351,11 @@ impl $Host<'_, '_, '_> {
 
 body_host!(BodyHost, Bodied);
 
-/// `*slot = value.clone()`, with each kind's copy written straight into
-/// the slot: its tag and its payload, and for a value that owns memory
-/// its count taken first.
-///
-/// A copy made as a value and then moved in is built on the stack a
-/// field at a time and read back whole, sixteen bytes at once, and a
-/// processor cannot forward two narrow stores to one wide load: it
-/// waits for them to reach the cache, some fifteen cycles, at every
-/// copy. Written here in place there is no such load.
+/// `*slot = value.clone()`, without the call that drops the old value when
+/// it owns nothing ([`overwrite`]).
 #[inline(always)]
 fn copy_into(slot: &mut Value, value: &Value) {
-    match value {
-        Value::Null => overwrite(slot, Value::Null),
-        Value::Bool(b) => overwrite(slot, Value::Bool(*b)),
-        Value::Int(n) => overwrite(slot, Value::Int(*n)),
-        Value::Float(x) => overwrite(slot, Value::Float(*x)),
-        Value::Str(s) => overwrite(slot, Value::Str(Rc::clone(s))),
-        Value::List(l) => overwrite(slot, Value::List(Rc::clone(l))),
-        Value::Map(m) => overwrite(slot, Value::Map(Rc::clone(m))),
-        Value::Func(f) => overwrite(slot, Value::Func(Rc::clone(f))),
-        Value::Builtin(b) => overwrite(slot, Value::Builtin(Rc::clone(b))),
-        Value::Module(m) => overwrite(slot, Value::Module(Rc::clone(m))),
-        Value::Chain(c) => overwrite(slot, Value::Chain(Rc::clone(c))),
-    }
+    overwrite(slot, value.copy());
 }
 
 /// A body's host as the loader calls it ([`Host`]): made for each
@@ -1671,26 +1643,26 @@ impl Host for $Host<'_, '_, '_> {
         // What a body asks for most, each in a few instructions of its
         // own: the fast path's arm for it, without the loop's function
         // around it (whose frame is the price of every arm it holds).
-        let done = match w.op {
-            Op::GETUP | Op::CELLGET => self.quick_upvalue(w),
-            Op::GETFIELD => self.quick_getfield(at, w),
-            Op::SETFIELD => self.quick_setfield(at, w),
-            Op::GETINDEX => self.quick_getindex(w),
-            Op::LOADK => self.quick_constant(w),
+        let done = match w.op() {
+            byte::GETUP | byte::CELLGET => self.quick_upvalue(w),
+            byte::GETFIELD => self.quick_getfield(at, w),
+            byte::SETFIELD => self.quick_setfield(at, w),
+            byte::GETINDEX => self.quick_getindex(w),
+            byte::LOADK => self.quick_constant(w),
             // What only the fast path's second tier runs goes straight
             // to it.
-            Op::CALLB
-            | Op::CALLM
-            | Op::INTERP
-            | Op::NEWLIST
-            | Op::NEWMAP
-            | Op::APPENDLIST
-            | Op::INSERTMAP
-            | Op::CALLB_L
-            | Op::CALLM_L
-            | Op::INTERP_L
-            | Op::LISTOF
-            | Op::MAPOF => return self.quick_second(at),
+            byte::CALLB
+            | byte::CALLM
+            | byte::INTERP
+            | byte::NEWLIST
+            | byte::NEWMAP
+            | byte::APPENDLIST
+            | byte::INSERTMAP
+            | byte::CALLB_L
+            | byte::CALLM_L
+            | byte::INTERP_L
+            | byte::LISTOF
+            | byte::MAPOF => return self.quick_second(at),
             _ => return self.quick_rest(at),
         };
         match done {
@@ -1828,8 +1800,8 @@ impl Known {
 
 /// The name a closure of a function carries: none for a lambda or an
 /// empty name.
-fn label(name: &str, kind: FuncKind) -> Option<Rc<str>> {
-    (kind != FuncKind::Lambda && !name.is_empty()).then(|| Rc::from(name))
+fn label(name: &str, kind: FuncKind) -> Option<Text> {
+    (kind != FuncKind::Lambda && !name.is_empty()).then(|| Text::new(name))
 }
 
 /// Append `f` and then its children, recursively, in the verifier's
@@ -1973,9 +1945,9 @@ fn build(
 
 fn constant(c: &Constant) -> Value {
     match c {
-        Constant::Bool(b) => Value::Bool(*b),
+        Constant::Bool(b) => Value::bool(*b),
         Constant::Int(i) => Value::Int(*i),
-        Constant::Float(f) => Value::Float(*f),
+        Constant::Float(f) => Value::float(*f),
         Constant::Str(s) => Value::str(s),
     }
 }
@@ -2756,21 +2728,32 @@ impl Machine<'_, $Tier> {
         &mut self,
         proto: &Proto,
         later: Lines<'_>,
-        mut pc: usize,
+        pc: usize,
         base: usize,
         stops: &S,
     ) -> Result<usize, Fault> {
-        let end = base.saturating_add(REG_WINDOW);
-        if self.window && self.stack.len() < end {
-            // Once for each new depth a run reaches. Refused (the ceiling
-            // on the registers' memory), the checked registers serve, and
-            // the machine stops asking: every later entry would be
-            // refused the same way, at the price of an error built and
-            // dropped each time.
-            if self.grow_to(end, Span::default()).is_err() {
-                self.window = false;
-            }
+        // The first instruction is the function's own, whatever `later`
+        // has there.
+        match self.run_window_to(proto, proto.lines(), later, pc, base, stops) {
+            Left::Here(at) => Ok(at),
+            Left::Wide(at) => self.run_fast_wide_to(proto, later, at, base, stops),
+            Left::Raised(e) => Err(e),
         }
+    }
+
+    /// [`Machine::run_window`] for a function with a body: the
+    /// instruction at `pc` is read from `first`.
+    #[inline(always)]
+    fn run_window_to<S: StopAt>(
+        &mut self,
+        proto: &Proto,
+        first: Lines<'_>,
+        later: Lines<'_>,
+        pc: usize,
+        base: usize,
+        stops: &S,
+    ) -> Left {
+        self.make_window(base);
         let Machine {
             interp,
             stack,
@@ -2780,72 +2763,45 @@ impl Machine<'_, $Tier> {
         } = self;
         let interp: &mut Interp = interp;
         let Some(frame) = frames.last_mut() else {
-            return Ok(pc);
+            return Left::Here(pc);
         };
-        // The frame's closure's upvalues, found through the frame once
-        // here (none when it captured nothing): a call, a return and a
-        // tail call all leave this loop, so the frame is the same one
-        // until it does.
-        let upvals: &[Cell] = if frame.up == NO_UPVALS {
-            &[]
-        } else {
-            upvals.get(frame.up as usize).map_or(&[], |u| u)
+        let upvals = captured(upvals, frame);
+        let Some(regs) = stack.get_mut(base..) else {
+            return Left::Here(pc);
         };
-        // The first instruction is the function's own, whatever `later`
-        // has there.
-        let mut code = proto.lines();
+        match regs.first_chunk_mut() {
+            Some(w) => fast_run_to::<Window, S>(
+                w, interp, frame, proto, first, later, pc, upvals, stops,
+            ),
+            None => fast_run_to_checked(
+                regs, interp, frame, proto, first, later, pc, upvals, stops,
+            ),
+        }
+    }
+
+    /// [`Machine::run_fast_wide`] for a function with a body: what
+    /// follows the instruction at `at` is read from `later`, and nothing
+    /// that `stops` names is run.
+    #[inline(never)]
+    fn run_fast_wide_to<S: StopAt>(
+        &mut self,
+        proto: &Proto,
+        later: Lines<'_>,
+        mut at: usize,
+        base: usize,
+        stops: &S,
+    ) -> Result<usize, Fault> {
         loop {
-            let stop = match stack
-                .get_mut(base..end)
-                .and_then(|s| <&mut Window>::try_from(s).ok())
-            {
-                Some(w) => fast_run_to(w, interp, frame, proto, code, later, pc, upvals, stops),
-                None => match stack.get_mut(base..) {
-                    Some(regs) => {
-                        fast_run_to(regs, interp, frame, proto, code, later, pc, upvals, stops)
-                    }
-                    None => Stop::Here(pc),
-                },
+            let Some(next) = self.run_wide(proto, at, base)? else {
+                return Ok(at);
             };
-            match stop {
-                Stop::Here(at) => return Ok(at),
-                // A two-word instruction names registers past a byte: it
-                // runs on the checked registers, and the window again
-                // after it.
-                Stop::Wide(at) => {
-                    let (Some(regs), Some(Some(d))) = (stack.get_mut(base..), proto.code.get(at))
-                    else {
-                        return Ok(at);
-                    };
-                    #[cfg(feature = "bench-stats")]
-                    let timer = stats::start(d.op);
-                    let done = fast_one(regs, interp, frame, proto, d, upvals);
-                    #[cfg(feature = "bench-stats")]
-                    if done.is_some() {
-                        stats::stop(timer);
-                    }
-                    match done {
-                        Some(Ok(next)) => {
-                            pc = next;
-                            if stops.stops(pc) {
-                                return Ok(pc);
-                            }
-                            // It ran: what follows is read from `later`.
-                            code = later;
-                        }
-                        Some(Err(e)) => {
-                            frame.pc = at;
-                            return Err(e);
-                        }
-                        None => return Ok(at),
-                    }
-                }
-                // As on the general path: the frame's pc is where the
-                // error is offered to the tries.
-                Stop::Raised(at, e) => {
-                    frame.pc = at;
-                    return Err(e);
-                }
+            if stops.stops(next) {
+                return Ok(next);
+            }
+            match self.run_window_to(proto, later, later, next, base, stops) {
+                Left::Here(at) => return Ok(at),
+                Left::Wide(wide) => at = wide,
+                Left::Raised(e) => return Err(e),
             }
         }
     }
@@ -3206,11 +3162,7 @@ impl<T: Tier> Machine<'_, T> {
         if len <= self.stack.len() {
             return Ok(());
         }
-        crate::value::check_alloc(
-            (len as u128).saturating_mul(std::mem::size_of::<Value>() as u128),
-            "the VM's registers",
-            span,
-        )?;
+        crate::value::check_values(len as u128, "the VM's registers", span)?;
         self.stack.resize(len, Value::Null);
         self.cells.resize(len, None);
         Ok(())
@@ -3707,19 +3659,27 @@ impl<T: Tier> Machine<'_, T> {
     /// numbers index with no check, and otherwise the stack from the base
     /// on, read with a check. The interpreter and the frame are borrowed
     /// beside them, so nothing in the loop goes back through the machine.
-    #[inline(never)]
-    fn run_fast(&mut self, proto: &Proto, mut pc: usize, base: usize) -> Result<usize, Fault> {
-        let end = base.saturating_add(REG_WINDOW);
-        if self.window && self.stack.len() < end {
-            // Once for each new depth a run reaches. Refused (the ceiling
-            // on the registers' memory), the checked registers serve, and
-            // the machine stops asking: every later entry would be
-            // refused the same way, at the price of an error built and
-            // dropped each time.
-            if self.grow_to(end, Span::default()).is_err() {
-                self.window = false;
-            }
+    ///
+    /// It ends where its loop ends, and holds nothing for afterwards: a
+    /// two-word instruction, which names registers past a byte, is
+    /// [`Machine::run_fast_wide`]'s to run. With a loop around the loop
+    /// for them, the machine itself was held in a register of the
+    /// processor through every instruction, for the one in thousands that
+    /// needed it again.
+    #[inline(always)]
+    fn run_fast(&mut self, proto: &Proto, pc: usize, base: usize) -> Result<usize, Fault> {
+        match self.run_window(proto, pc, base) {
+            Left::Here(at) => Ok(at),
+            Left::Wide(at) => self.run_fast_wide(proto, at, base),
+            Left::Raised(e) => Err(e),
         }
+    }
+
+    /// [`Machine::run_fast`] up to a two-word instruction: the fast loop
+    /// itself, in a function of its own.
+    #[inline(never)]
+    fn run_window(&mut self, proto: &Proto, pc: usize, base: usize) -> Left {
+        self.make_window(base);
         let Machine {
             interp,
             stack,
@@ -3729,61 +3689,92 @@ impl<T: Tier> Machine<'_, T> {
         } = self;
         let interp: &mut Interp = interp;
         let Some(frame) = frames.last_mut() else {
-            return Ok(pc);
+            return Left::Here(pc);
         };
-        // The frame's closure's upvalues, found through the frame once
-        // here (none when it captured nothing): a call, a return and a
-        // tail call all leave this loop, so the frame is the same one
-        // until it does.
-        let upvals: &[Cell] = if frame.up == NO_UPVALS {
-            &[]
-        } else {
-            upvals.get(frame.up as usize).map_or(&[], |u| u)
+        let upvals = captured(upvals, frame);
+        let Some(regs) = stack.get_mut(base..) else {
+            return Left::Here(pc);
         };
+        match regs.first_chunk_mut() {
+            Some(w) => fast_run::<Window>(w, interp, frame, proto, pc, upvals),
+            None => fast_run_checked(regs, interp, frame, proto, pc, upvals),
+        }
+    }
+
+    /// The two-word instruction at `at`, on the registers read with a
+    /// check, and the window again after it: [`Machine::run_fast`] from
+    /// there on.
+    #[inline(never)]
+    fn run_fast_wide(&mut self, proto: &Proto, mut at: usize, base: usize) -> Result<usize, Fault> {
         loop {
-            let stop = match stack
-                .get_mut(base..end)
-                .and_then(|s| <&mut Window>::try_from(s).ok())
-            {
-                Some(w) => fast_run(w, interp, frame, proto, pc, upvals),
-                None => match stack.get_mut(base..) {
-                    Some(regs) => fast_run(regs, interp, frame, proto, pc, upvals),
-                    None => Stop::Here(pc),
-                },
+            let Some(next) = self.run_wide(proto, at, base)? else {
+                return Ok(at);
             };
-            match stop {
-                Stop::Here(at) => return Ok(at),
-                // A two-word instruction names registers past a byte: it
-                // runs on the checked registers, and the window again
-                // after it.
-                Stop::Wide(at) => {
-                    let (Some(regs), Some(Some(d))) = (stack.get_mut(base..), proto.code.get(at))
-                    else {
-                        return Ok(at);
-                    };
-                    #[cfg(feature = "bench-stats")]
-                    let timer = stats::start(d.op);
-                    let done = fast_one(regs, interp, frame, proto, d, upvals);
-                    #[cfg(feature = "bench-stats")]
-                    if done.is_some() {
-                        stats::stop(timer);
-                    }
-                    match done {
-                        Some(Ok(next)) => pc = next,
-                        Some(Err(e)) => {
-                            frame.pc = at;
-                            return Err(e);
-                        }
-                        None => return Ok(at),
-                    }
-                }
-                // As on the general path: the frame's pc is where the
-                // error is offered to the tries.
-                Stop::Raised(at, e) => {
-                    frame.pc = at;
-                    return Err(e);
-                }
+            match self.run_window(proto, next, base) {
+                Left::Here(at) => return Ok(at),
+                Left::Wide(wide) => at = wide,
+                Left::Raised(e) => return Err(e),
             }
+        }
+    }
+
+    /// The two-word instruction at `at`, on the registers read with a
+    /// check: the pc after it, or `None` where the fast path does not run
+    /// it either.
+    fn run_wide(&mut self, proto: &Proto, at: usize, base: usize) -> Result<Option<usize>, Fault> {
+        let Machine {
+            interp,
+            stack,
+            frames,
+            upvals,
+            ..
+        } = self;
+        let (Some(frame), Some(regs), Some(Some(d))) =
+            (frames.last_mut(), stack.get_mut(base..), proto.code.get(at))
+        else {
+            return Ok(None);
+        };
+        let upvals = captured(upvals, frame);
+        #[cfg(feature = "bench-stats")]
+        let timer = stats::start(d.op);
+        let done = fast_wide(regs, interp, frame, proto, d, upvals);
+        #[cfg(feature = "bench-stats")]
+        if done.is_some() {
+            stats::stop(timer);
+        }
+        match done {
+            Some(Ok(next)) => {
+                #[cfg(test)]
+                BESIDE_THE_WINDOW.with(|n| n.set(n.get() + 1));
+                Ok(Some(next))
+            }
+            Some(Err(e)) => {
+                frame.pc = at;
+                Err(e)
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Have the stack hold the window of registers of a frame at `base`.
+    #[inline(always)]
+    fn make_window(&mut self, base: usize) {
+        let end = base.saturating_add(REG_WINDOW);
+        if self.stack.len() < end {
+            self.grow_window(end);
+        }
+    }
+
+    /// Grow the stack to `end`, for a window: once for each new depth a
+    /// run reaches. Refused (the ceiling on the registers' memory), the
+    /// checked registers serve, and the machine stops asking: every later
+    /// entry would be refused the same way, at the price of an error built
+    /// and dropped each time.
+    #[cold]
+    #[inline(never)]
+    fn grow_window(&mut self, end: usize) {
+        if self.window && self.grow_to(end, Span::default()).is_err() {
+            self.window = false;
         }
     }
 
@@ -3999,7 +3990,7 @@ impl<T: Tier> Machine<'_, T> {
                 self.set(base, d.a, v, span)?;
             }
             Op::LOADNULL => self.set(base, d.a, Value::Null, span)?,
-            Op::LOADBOOL => self.set(base, d.a, Value::Bool(d.b_u != 0), span)?,
+            Op::LOADBOOL => self.set(base, d.a, Value::bool(d.b_u != 0), span)?,
             Op::LOADINT => self.set(base, d.a, Value::Int(i64::from(d.b_s)), span)?,
             Op::LOADG => {
                 let v = self
@@ -4039,7 +4030,7 @@ impl<T: Tier> Machine<'_, T> {
                 self.set(base, d.a, v, span)?;
             }
             Op::NOT => {
-                let v = Value::Bool(!self.get(base, d.b_u, span)?.truthy());
+                let v = Value::bool(!self.get(base, d.b_u, span)?.truthy());
                 self.set(base, d.a, v, span)?;
             }
 
@@ -5715,9 +5706,9 @@ fn part_spans(proto: &Proto, next: usize, n: usize, span: Span) -> Vec<Span> {
 }
 
 /// The string constant `K[i]`: a field or method name (verified a string).
-fn name(proto: &Proto, i: u32, span: Span) -> Result<Rc<str>, Fault> {
+fn name(proto: &Proto, i: u32, span: Span) -> Result<Text, Fault> {
     match proto.consts.get(i as usize) {
-        Some(Value::Str(s)) => Ok(Rc::clone(s)),
+        Some(Value::Str(s)) => Ok(Text::clone(s)),
         _ => Err(broken("a name that is not a string constant", span).into()),
     }
 }
@@ -5980,6 +5971,10 @@ thread_local! {
     /// `for` ([`fast`]'s `iternext`): a test that compares such a loop
     /// with the general path's reads it to know which of the two ran.
     pub(crate) static LIST_ITEMS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Two-word instructions this thread's machines ran beside the fast
+    /// loop's window ([`Machine::run_wide`]): the general path runs them as
+    /// well, and gives the same.
+    pub(crate) static BESIDE_THE_WINDOW: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Calls this thread's machines made between two runs of the fast
     /// loop ([`quick_call`]).
     pub(crate) static QUICK_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -6084,34 +6079,27 @@ const REG_WINDOW: usize = 512;
 type Window = [Value; REG_WINDOW];
 
 /// One instruction as the fast loop reads it: the instruction's own
-/// word, four bytes, with its opcode decoded. A decoded instruction is
-/// thirty-two bytes of fields widened for the verifier and the general
-/// path; the loop needs a byte of each, so it reads the word, as the
-/// file has it, and widens what an arm uses.
+/// word, as the file has it: its opcode in the low byte, then `A`, `B` and
+/// `C`. A decoded instruction is thirty-two bytes of fields widened for
+/// the verifier and the general path; the loop needs a byte of each, so it
+/// reads the word and widens what an arm uses. One number and not four
+/// fields, so that it is read from memory once: with a field for the
+/// opcode the compiler read that byte first and then the word again.
 ///
-/// `op` is [`Op::WIDE`] where the loop reads no instruction: both words
-/// of a `WIDE` pair (its operands do not fit a byte; the loop is handed
-/// the decoded instruction), and, in a body's table, a resume point.
-/// `WIDE` is a prefix, never an instruction a frame runs, so the loop's
-/// arms have none for it and it costs the loop no test of its own.
-#[derive(Clone, Copy)]
-struct Word {
-    op: Op,
-    a: u8,
-    b: u8,
-    c: u8,
-}
-
-const _: () = assert!(std::mem::size_of::<Word>() == 4);
+/// The opcode is [`Op::WIDE`] where the loop reads no instruction: both
+/// words of a `WIDE` pair (its operands do not fit a byte; the loop is
+/// handed the decoded instruction), and, in a body's table, a resume
+/// point. `WIDE` is a prefix, never an instruction a frame runs, so the
+/// loop has an arm for it that leaves, and it costs the loop no test of
+/// its own.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+#[repr(transparent)]
+struct Word(u32);
 
 impl Word {
     /// No instruction for the fast loop here.
-    const NONE: Word = Word {
-        op: Op::WIDE,
-        a: 0,
-        b: 0,
-        c: 0,
-    };
+    const NONE: Word = Word::new(Op::WIDE, 0, 0, 0);
 
     /// An instruction the fast loop leaves to the general path whatever
     /// its registers hold: every `call`, `callf`, `ret` and `tailcall`,
@@ -6121,12 +6109,23 @@ impl Word {
     /// of its own, and a caller asks whether it would stop with one compare
     /// ([`Lines::stop`]). [`Word::NONE`] would not do: the loop reads the
     /// decoded instruction there and runs it.
-    const LEFT: Word = Word {
-        op: Op::TAILCALL,
-        a: 0,
-        b: 0,
-        c: 0,
-    };
+    const LEFT: Word = Word::new(Op::TAILCALL, 0, 0, 0);
+
+    const fn new(op: Op, a: u8, b: u8, c: u8) -> Word {
+        Word(u32::from_le_bytes([op as u8, a, b, c]))
+    }
+
+    /// Whether this is an instruction of `op`.
+    #[inline(always)]
+    fn is(self, op: Op) -> bool {
+        Operands::op(self) == op as u8
+    }
+
+    /// Its opcode, for what counts instructions by theirs.
+    #[cfg(any(test, feature = "bench-stats"))]
+    fn opcode(self) -> Op {
+        Op::from_byte(Operands::op(self)).unwrap_or(Op::WIDE)
+    }
 
     /// The word of a decoded instruction: [`Word::LEFT`] for what
     /// switches frames, none for any other of two words. A `nop` has no
@@ -6141,29 +6140,19 @@ impl Word {
             return Word::NONE;
         }
         if d.op == Op::NOP {
-            return Word {
-                op: Op::NOP,
-                a: 0,
-                b: 0,
-                c: 0,
-            };
+            return Word::new(Op::NOP, 0, 0, 0);
         }
         // `Bx` lies where `B` and `C` do: its low byte, then its high.
         let (b, c) = match d.fmt {
             Fmt::ABC => (d.b_u as u8, d.c as u8),
             Fmt::ABx | Fmt::AsBx => (d.b_u as u8, (d.b_u >> 8) as u8),
         };
-        Word {
-            op: d.op,
-            a: d.a as u8,
-            b,
-            c,
-        }
+        Word::new(d.op, d.a as u8, b, c)
     }
 
     /// Two `steps` counted in one ([`Word::paired`]).
     fn is_pair(self) -> bool {
-        self.op == Op::NOP && Operands::pair(self) != 0
+        self.is(Op::NOP) && Operands::pair(self) != 0
     }
 
     /// The words of a decoded function, one a pc.
@@ -6207,7 +6196,8 @@ impl Word {
         let mut words = plain.clone();
         for (pc, pair) in plain.windows(2).enumerate() {
             let [first, second] = pair else { continue };
-            if first.op != Op::STEPS || second.op != Op::STEPS || first.a != second.a {
+            let nest = Operands::a(*first);
+            if !first.is(Op::STEPS) || !second.is(Op::STEPS) || nest != Operands::a(*second) {
                 continue;
             }
             let both = Operands::bx(*first) + Operands::bx(*second);
@@ -6216,12 +6206,7 @@ impl Word {
             };
             let [b, c] = count.to_le_bytes();
             if let Some(word) = words.get_mut(pc) {
-                *word = Word {
-                    op: Op::NOP,
-                    a: first.a,
-                    b,
-                    c,
-                };
+                *word = Word::new(Op::NOP, nest as u8, b, c);
             }
         }
         words
@@ -6243,7 +6228,7 @@ impl Lines<'_> {
     /// [`Word::LEFT`].
     #[inline(always)]
     fn stop(self, pc: usize) -> bool {
-        self.words.get(pc).is_some_and(|w| w.op == Word::LEFT.op)
+        self.words.get(pc) == Some(&Word::LEFT)
     }
 }
 
@@ -6251,6 +6236,8 @@ impl Lines<'_> {
 /// its word or from its decoded form: one source for both, so a
 /// two-word instruction is run by the code a one-word one is.
 trait Operands: Copy {
+    /// The opcode's byte ([`byte`]).
+    fn op(self) -> u8;
     /// `A`.
     fn a(self) -> u32;
     /// `B` of an `ABC` instruction.
@@ -6276,28 +6263,32 @@ trait Operands: Copy {
 
 impl Operands for Word {
     #[inline(always)]
+    fn op(self) -> u8 {
+        self.0 as u8
+    }
+    #[inline(always)]
     fn a(self) -> u32 {
-        u32::from(self.a)
+        (self.0 >> 8) & 0xff
     }
     #[inline(always)]
     fn b(self) -> u32 {
-        u32::from(self.b)
+        (self.0 >> 16) & 0xff
     }
     #[inline(always)]
     fn c(self) -> u32 {
-        u32::from(self.c)
+        self.0 >> 24
     }
     #[inline(always)]
     fn bx(self) -> u32 {
-        u32::from(u16::from_le_bytes([self.b, self.c]))
+        self.0 >> 16
     }
     #[inline(always)]
     fn sbx(self) -> i32 {
-        i32::from(i16::from_le_bytes([self.b, self.c]))
+        self.0 as i32 >> 16
     }
     #[inline(always)]
     fn sc(self) -> i32 {
-        i32::from(self.c as i8)
+        self.0 as i32 >> 24
     }
     #[inline(always)]
     fn width(self) -> usize {
@@ -6310,6 +6301,10 @@ impl Operands for Word {
 }
 
 impl Operands for &DecodedInstr {
+    #[inline(always)]
+    fn op(self) -> u8 {
+        self.op as u8
+    }
     #[inline(always)]
     fn a(self) -> u32 {
         self.a
@@ -6461,15 +6456,43 @@ impl StopAt for Outside {
     }
 }
 
-/// Where a run of the fast loop stopped.
-enum Stop {
+/// Where a run of the fast loop left the function's code. Two machine
+/// words, whichever it is: a result inside a result is written to memory
+/// and read back, once for each call and each return a script makes.
+enum Left {
     /// At this pc: an instruction the fast path does not run here (the
     /// general path runs it from the start), or no instruction at all.
     Here(usize),
     /// At a two-word instruction, on registers indexed with no check.
     Wide(usize),
-    /// A builtin called at this pc raised.
-    Raised(usize, Fault),
+    /// A builtin raised. The frame's pc is the call's then, which is where
+    /// the error is offered to the tries, as on the general path.
+    Raised(Fault),
+}
+
+/// What one instruction of a fast loop came to.
+enum Step {
+    /// It ran: the next pc.
+    Next(usize),
+    /// As [`Left::Here`], at this instruction.
+    Here,
+    /// As [`Left::Wide`], at this instruction.
+    Wide,
+    /// As [`Left::Raised`].
+    Raised(Fault),
+}
+
+/// The upvalues of a frame's closure (none when it captured nothing),
+/// found through the frame once for a run of the fast loop: a call, a
+/// return and a tail call all leave it, so the frame is the same one until
+/// it does.
+#[inline(always)]
+fn captured<'m>(upvals: &'m [Rc<[Cell]>], frame: &Frame) -> &'m [Cell] {
+    if frame.up == NO_UPVALS {
+        &[]
+    } else {
+        upvals.get(frame.up as usize).map_or(&[], |u| u)
+    }
 }
 
 /// The fast loop over `regs` from `pc`, until an instruction it does not
@@ -6482,14 +6505,17 @@ fn fast_run<R: FrameRegs + ?Sized>(
     proto: &Proto,
     mut pc: usize,
     upvals: &[Cell],
-) -> Stop {
+) -> Left {
     let lines = proto.paired_lines();
     loop {
         match fast_at(regs, interp, frame, proto, lines, pc, upvals) {
-            Ok(Some(Ok(next))) => pc = next,
-            Ok(Some(Err(e))) => return Stop::Raised(pc, e),
-            Ok(None) => return Stop::Here(pc),
-            Err(stop) => return stop,
+            Step::Next(next) => pc = next,
+            Step::Here => return Left::Here(pc),
+            Step::Wide => return Left::Wide(pc),
+            Step::Raised(e) => {
+                frame.pc = pc;
+                return Left::Raised(e);
+            }
         }
     }
 }
@@ -6512,23 +6538,81 @@ fn fast_run_to<R: FrameRegs + ?Sized, S: StopAt>(
     mut pc: usize,
     upvals: &[Cell],
     stops: &S,
-) -> Stop {
+) -> Left {
     let mut lines = first;
     loop {
-        let done = fast_at(regs, interp, frame, proto, lines, pc, upvals);
+        let step = fast_at(regs, interp, frame, proto, lines, pc, upvals);
         lines = later;
-        match done {
-            Ok(Some(Ok(next))) => {
+        match step {
+            Step::Next(next) => {
                 pc = next;
                 if stops.stops(pc) {
-                    return Stop::Here(pc);
+                    return Left::Here(pc);
                 }
             }
-            Ok(Some(Err(e))) => return Stop::Raised(pc, e),
-            Ok(None) => return Stop::Here(pc),
-            Err(stop) => return stop,
+            Step::Here => return Left::Here(pc),
+            Step::Wide => return Left::Wide(pc),
+            Step::Raised(e) => {
+                frame.pc = pc;
+                return Left::Raised(e);
+            }
         }
     }
+}
+
+/// [`fast_run`] on registers read with a check: the loop of a run whose
+/// registers are at the ceiling of their memory, so that no window of them
+/// could be made. Out of line, as [`fast_wide`] is, and for its reason.
+#[cold]
+#[inline(never)]
+fn fast_run_checked(
+    regs: &mut [Value],
+    interp: &mut Interp,
+    frame: &mut Frame,
+    proto: &Proto,
+    pc: usize,
+    upvals: &[Cell],
+) -> Left {
+    fast_run(regs, interp, frame, proto, pc, upvals)
+}
+
+/// [`fast_run_to`] on registers read with a check, as
+/// [`fast_run_checked`] is [`fast_run`].
+#[allow(clippy::too_many_arguments)]
+#[cold]
+#[inline(never)]
+fn fast_run_to_checked<S: StopAt>(
+    regs: &mut [Value],
+    interp: &mut Interp,
+    frame: &mut Frame,
+    proto: &Proto,
+    first: Lines<'_>,
+    later: Lines<'_>,
+    pc: usize,
+    upvals: &[Cell],
+    stops: &S,
+) -> Left {
+    fast_run_to(regs, interp, frame, proto, first, later, pc, upvals, stops)
+}
+
+/// A two-word instruction beside the fast loop, on registers read with a
+/// check ([`Left::Wide`]).
+///
+/// Out of line: it is every instruction there is once more, and inlined
+/// beside the loop it was allocated the processor's registers together
+/// with it. What the loop holds from one instruction to the next (where
+/// the frame's registers are, first of all) then lay on the stack, and
+/// was read from there at every operand.
+#[inline(never)]
+fn fast_wide(
+    regs: &mut [Value],
+    interp: &mut Interp,
+    frame: &mut Frame,
+    proto: &Proto,
+    d: &DecodedInstr,
+    upvals: &[Cell],
+) -> Option<Result<usize, Fault>> {
+    fast_one(regs, interp, frame, proto, d, upvals)
 }
 
 /// One instruction on the fast path: the first tier here, the second
@@ -6543,19 +6627,16 @@ fn fast_one<R: FrameRegs + ?Sized>(
     d: &DecodedInstr,
     upvals: &[Cell],
 ) -> Option<Result<usize, Fault>> {
-    match fast(regs, interp, frame, proto, d.op, d.pc as usize, d, upvals) {
-        Some(next) => Some(Ok(next)),
-        // What switches frames is the machine's loop's: the second tier
-        // has nothing for it, and is not called to say so.
-        None if matches!(d.op, Op::CALL | Op::CALLF | Op::RET | Op::TAILCALL) => None,
+    match fast(regs, interp, frame, proto, d.pc as usize, d, upvals) {
+        Some(First::Next(next)) => Some(Ok(next)),
+        Some(First::Leave | First::NoWord) => None,
         None => fast_call(regs, interp, proto, d),
     }
 }
 
 /// One instruction of a fast loop, at `pc` of `lines`: read from its
 /// word where it has one, and from its decoded form where it is two
-/// words long and the registers are read with a check. `Err` is where
-/// the loop stops without having run it.
+/// words long and the registers are read with a check.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 fn fast_at<R: FrameRegs + ?Sized>(
@@ -6566,45 +6647,24 @@ fn fast_at<R: FrameRegs + ?Sized>(
     lines: Lines<'_>,
     pc: usize,
     upvals: &[Cell],
-) -> Result<Option<Result<usize, Fault>>, Stop> {
+) -> Step {
     let Some(w) = lines.words.get(pc) else {
-        return Err(Stop::Here(pc));
+        return Step::Here;
     };
     #[cfg(feature = "bench-stats")]
-    let timer = (w.op != Op::WIDE).then(|| stats::start(w.op));
-    let done = match fast(regs, interp, frame, proto, w.op, pc, *w, upvals) {
-        Some(next) => Some(Ok(next)),
-        None => fast_rest(regs, interp, frame, proto, lines, pc, w.op, upvals)?,
-    };
-    // An instruction left to the general path is counted there, once.
-    #[cfg(feature = "bench-stats")]
-    if let (Some(timer), true) = (timer, done.is_some()) {
-        stats::stop(timer);
-    }
-    Ok(done)
-}
-
-/// What [`fast_at`] does with an instruction the first tier did not run
-/// from its word: the second tier, which is handed the decoded
-/// instruction; nothing, for what switches frames (that is the
-/// machine's loop's); and, where the word is none, the decoded
-/// instruction of two words on checked registers, or the loop's stop.
-#[allow(clippy::too_many_arguments)]
-#[inline(always)]
-fn fast_rest<R: FrameRegs + ?Sized>(
-    regs: &mut R,
-    interp: &mut Interp,
-    frame: &mut Frame,
-    proto: &Proto,
-    lines: Lines<'_>,
-    pc: usize,
-    op: Op,
-    upvals: &[Cell],
-) -> Result<Option<Result<usize, Fault>>, Stop> {
-    match op {
-        Op::CALL | Op::CALLF | Op::RET | Op::TAILCALL => Ok(None),
-        Op::WIDE => match lines.code.get(pc) {
-            Some(Some(_)) if R::BYTE_INDEXED => Err(Stop::Wide(pc)),
+    let timer = (!w.is(Op::WIDE)).then(|| stats::start(w.opcode()));
+    let done = match fast(regs, interp, frame, proto, pc, *w, upvals) {
+        Some(First::Next(next)) => {
+            #[cfg(feature = "bench-stats")]
+            if let Some(timer) = timer {
+                stats::stop(timer);
+            }
+            return Step::Next(next);
+        }
+        // What switches frames is the machine's loop's.
+        Some(First::Leave) => return Step::Here,
+        Some(First::NoWord) => match lines.code.get(pc) {
+            Some(Some(_)) if R::BYTE_INDEXED => return Step::Wide,
             Some(Some(d)) => {
                 #[cfg(feature = "bench-stats")]
                 let timer = stats::start(d.op);
@@ -6613,21 +6673,64 @@ fn fast_rest<R: FrameRegs + ?Sized>(
                 if done.is_some() {
                     stats::stop(timer);
                 }
-                Ok(done)
+                done
             }
-            _ => Err(Stop::Here(pc)),
+            // A resume point of the function's body.
+            _ => return Step::Here,
         },
-        _ => match proto.code.get(pc) {
-            Some(Some(d)) => Ok(fast_call(regs, interp, proto, d)),
-            _ => Err(Stop::Here(pc)),
-        },
+        None => {
+            let done = second_tier(regs, interp, proto, pc);
+            // An instruction left to the general path is counted there,
+            // once.
+            #[cfg(feature = "bench-stats")]
+            if let (Some(timer), true) = (timer, done.is_some()) {
+                stats::stop(timer);
+            }
+            done
+        }
+    };
+    match done {
+        Some(Ok(next)) => Step::Next(next),
+        Some(Err(e)) => Step::Raised(e),
+        None => Step::Here,
+    }
+}
+
+/// What the first tier says of an instruction it does not hand on.
+enum First {
+    /// It ran, and this is the next pc.
+    Next(usize),
+    /// It switches frames, or names a register with a cell: the loop ends.
+    Leave,
+    /// There is no instruction of one word here ([`Word::NONE`]).
+    NoWord,
+}
+
+/// The opcodes the fast path matches on, as the bytes they are: a word's
+/// is matched as it was read, with no step between that makes an [`Op`]
+/// of it.
+mod byte {
+    use super::Op;
+    macro_rules! bytes {
+        ($($op:ident)*) => { $(pub(super) const $op: u8 = Op::$op as u8;)* };
+    }
+    bytes! {
+        NOP MOV LOADK LOADNULL LOADBOOL LOADINT
+        ADD SUB MUL DIV MOD ADDK SUBK MULK DIVK MODK
+        EQ LT LE EQK LTK LEK NOT EQJ NEJ LTJ LEJ
+        JMP LOOP TEST TESTN STEPS FORLOOP ITERNEXT
+        GETUP CELLGET GETINDEX GETFIELD SETFIELD SETINDEX
+        CALL CALLF RET TAILCALL WIDE
+        CALLB CALLM INTERP NEWLIST NEWMAP APPENDLIST INSERTMAP
+        CALLB_L CALLM_L INTERP_L LISTOF MAPOF
     }
 }
 
 /// The common cases of the hot instructions in a frame whose registers
 /// carry no cell: the next pc when `d` ran here, `None` when it did not
-/// and changed nothing, so the general path runs it from the start and
-/// raises its error, if any, with the tree-walker's code and position.
+/// and changed nothing, so the second tier or the general path runs it from
+/// the start and raises its error, if any, with the tree-walker's code and
+/// position.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 fn fast<R: FrameRegs + ?Sized, I: Operands>(
@@ -6635,19 +6738,20 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
     interp: &mut Interp,
     frame: &mut Frame,
     proto: &Proto,
-    op: Op,
     pc: usize,
     d: I,
     upvals: &[Cell],
-) -> Option<usize> {
-    let next = pc + d.width();
-    let v = match op {
-        Op::NOP => {
+) -> Option<First> {
+    let after = pc + d.width();
+    let next = || Some(First::Next(after));
+    let jump = |offset| Some(First::Next(loop_jump(pc, offset)));
+    let v = match d.op() {
+        byte::NOP => {
             // A `nop` of the function, or in the fast loop's own words
             // a pair of `steps` counted in one, two words long.
             let n = d.pair();
             if n == 0 {
-                return Some(next);
+                return next();
             }
             // The countdown: one compare, one branch, one subtraction.
             // The count is derived from `base - left`, so advancing by
@@ -6659,13 +6763,9 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
             }
             interp.left -= n;
             nest_frame(&mut interp.loop_depth, frame, d.a());
-            return Some(pc + 2);
+            return Some(First::Next(pc + 2));
         }
-        // The copy is written into `R(A)` where its kind is matched
-        // ([`copy_into`]): made as one value and moved in, an int's was
-        // put together on the stack, padding and all, and written whole
-        // (34 instructions for an int, counted, where this is 19).
-        Op::MOV => {
+        byte::MOV => {
             match regs.pair(d.a(), d.b()) {
                 Some((slot, value)) => copy_into(slot, value),
                 // A register moved to itself is as it was; one that is
@@ -6675,121 +6775,154 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
                 }
                 None => return None,
             }
-            return Some(next);
+            return next();
         }
-        Op::LOADK => proto.consts.get(d.bx() as usize)?.clone(),
-        Op::LOADNULL => return put(regs, d.a(), Value::Null, next),
-        Op::LOADBOOL => return put_bool(regs, d.a(), d.b() != 0, next),
-        Op::LOADINT => return put_num(regs, d.a(), Num::Int(i64::from(d.sbx())), next),
+        byte::LOADK => proto.consts.get(d.bx() as usize)?.copy(),
+        byte::LOADNULL => {
+            put(regs, d.a(), Value::Null)?;
+            return next();
+        }
+        byte::LOADBOOL => {
+            put_bool(regs, d.a(), d.b() != 0)?;
+            return next();
+        }
+        byte::LOADINT => {
+            put_num(regs, d.a(), Num::Int(i64::from(d.sbx())))?;
+            return next();
+        }
         // Each operator where its opcode is matched, as `op_arith` does
         // in Lua: two ints, two floats, or an int and a float (which
         // `binary` computes as two floats), and `None` for the rest
         // (overflow, a zero divisor, a NaN in an ordering, any other
         // type), which the general path runs with `binary`.
-        Op::ADD => {
+        byte::ADD => {
             let n = num_add(regs.reg(d.b())?, regs.reg(d.c())?)?;
-            return put_num(regs, d.a(), n, next);
+            put_num(regs, d.a(), n)?;
+            return next();
         }
-        Op::SUB => {
+        byte::SUB => {
             let n = num_sub(regs.reg(d.b())?, regs.reg(d.c())?)?;
-            return put_num(regs, d.a(), n, next);
+            put_num(regs, d.a(), n)?;
+            return next();
         }
-        Op::MUL => {
+        byte::MUL => {
             let n = num_mul(regs.reg(d.b())?, regs.reg(d.c())?)?;
-            return put_num(regs, d.a(), n, next);
+            put_num(regs, d.a(), n)?;
+            return next();
         }
-        Op::DIV => {
+        byte::DIV => {
             let n = num_div(regs.reg(d.b())?, regs.reg(d.c())?)?;
-            return put_num(regs, d.a(), n, next);
+            put_num(regs, d.a(), n)?;
+            return next();
         }
-        Op::MOD => {
+        byte::MOD => {
             let n = num_mod(regs.reg(d.b())?, regs.reg(d.c())?)?;
-            return put_num(regs, d.a(), n, next);
+            put_num(regs, d.a(), n)?;
+            return next();
         }
-        Op::EQ => {
+        byte::EQ => {
             let t = cmp_eq(regs.reg(d.b())?, regs.reg(d.c())?);
-            return put_bool(regs, d.a(), t, next);
+            put_bool(regs, d.a(), t)?;
+            return next();
         }
-        Op::LT => {
+        byte::LT => {
             let t = cmp_lt(regs.reg(d.b())?, regs.reg(d.c())?)?;
-            return put_bool(regs, d.a(), t, next);
+            put_bool(regs, d.a(), t)?;
+            return next();
         }
-        Op::LE => {
+        byte::LE => {
             let t = cmp_le(regs.reg(d.b())?, regs.reg(d.c())?)?;
-            return put_bool(regs, d.a(), t, next);
+            put_bool(regs, d.a(), t)?;
+            return next();
         }
-        Op::ADDK => {
+        byte::ADDK => {
             let n = num_add(regs.reg(d.b())?, proto.consts.get(d.c() as usize)?)?;
-            return put_num(regs, d.a(), n, next);
+            put_num(regs, d.a(), n)?;
+            return next();
         }
-        Op::SUBK => {
+        byte::SUBK => {
             let n = num_sub(regs.reg(d.b())?, proto.consts.get(d.c() as usize)?)?;
-            return put_num(regs, d.a(), n, next);
+            put_num(regs, d.a(), n)?;
+            return next();
         }
-        Op::MULK => {
+        byte::MULK => {
             let n = num_mul(regs.reg(d.b())?, proto.consts.get(d.c() as usize)?)?;
-            return put_num(regs, d.a(), n, next);
+            put_num(regs, d.a(), n)?;
+            return next();
         }
-        Op::DIVK => {
+        byte::DIVK => {
             let n = num_div(regs.reg(d.b())?, proto.consts.get(d.c() as usize)?)?;
-            return put_num(regs, d.a(), n, next);
+            put_num(regs, d.a(), n)?;
+            return next();
         }
-        Op::MODK => {
+        byte::MODK => {
             let n = num_mod(regs.reg(d.b())?, proto.consts.get(d.c() as usize)?)?;
-            return put_num(regs, d.a(), n, next);
+            put_num(regs, d.a(), n)?;
+            return next();
         }
-        Op::EQK => {
+        byte::EQK => {
             let t = cmp_eq(regs.reg(d.b())?, proto.consts.get(d.c() as usize)?);
-            return put_bool(regs, d.a(), t, next);
+            put_bool(regs, d.a(), t)?;
+            return next();
         }
-        Op::LTK => {
+        byte::LTK => {
             let t = cmp_lt(regs.reg(d.b())?, proto.consts.get(d.c() as usize)?)?;
-            return put_bool(regs, d.a(), t, next);
+            put_bool(regs, d.a(), t)?;
+            return next();
         }
-        Op::LEK => {
+        byte::LEK => {
             let t = cmp_le(regs.reg(d.b())?, proto.consts.get(d.c() as usize)?)?;
-            return put_bool(regs, d.a(), t, next);
+            put_bool(regs, d.a(), t)?;
+            return next();
         }
-        Op::NOT => {
-            let t = !regs.reg(d.b())?.truthy();
-            return put_bool(regs, d.a(), t, next);
+        byte::NOT => {
+            let t = !is_true(regs.reg(d.b())?);
+            put_bool(regs, d.a(), t)?;
+            return next();
         }
-        Op::EQJ | Op::NEJ | Op::LTJ | Op::LEJ => {
-            let (l, rv) = (regs.reg(d.a())?, regs.reg(d.b())?);
-            let t = match op {
-                Op::EQJ => cmp_eq(l, rv),
-                Op::NEJ => !cmp_eq(l, rv),
-                Op::LTJ => cmp_lt(l, rv)?,
-                _ => cmp_le(l, rv)?,
-            };
-            return if t { fast_jump(pc, d.sc()) } else { Some(next) };
+        // An arm each, as the arithmetic has: one arm for the four asked
+        // the opcode again behind its operands.
+        byte::EQJ => {
+            let t = cmp_eq(regs.reg(d.a())?, regs.reg(d.b())?);
+            return if t { jump(d.sc()) } else { next() };
         }
-        Op::JMP | Op::LOOP => return fast_jump(pc, d.sbx()),
-        Op::TEST | Op::TESTN => {
-            let truthy = regs.reg(d.a())?.truthy();
-            return if truthy == (op == Op::TEST) {
-                fast_jump(pc, d.sbx())
-            } else {
-                Some(next)
-            };
+        byte::NEJ => {
+            let t = cmp_eq(regs.reg(d.a())?, regs.reg(d.b())?);
+            return if t { next() } else { jump(d.sc()) };
         }
-        Op::STEPS => {
+        byte::LTJ => {
+            let t = cmp_lt(regs.reg(d.a())?, regs.reg(d.b())?)?;
+            return if t { jump(d.sc()) } else { next() };
+        }
+        byte::LEJ => {
+            let t = cmp_le(regs.reg(d.a())?, regs.reg(d.b())?)?;
+            return if t { jump(d.sc()) } else { next() };
+        }
+        byte::JMP | byte::LOOP => return jump(d.sbx()),
+        byte::TEST => {
+            let t = is_true(regs.reg(d.a())?);
+            return if t { jump(d.sbx()) } else { next() };
+        }
+        byte::TESTN => {
+            let t = is_true(regs.reg(d.a())?);
+            return if t { next() } else { jump(d.sbx()) };
+        }
+        byte::STEPS => {
             let n = u64::from(d.bx());
             if interp.left < n {
                 return None;
             }
             interp.left -= n;
             nest_frame(&mut interp.loop_depth, frame, d.a());
-            return Some(next);
+            return next();
         }
-        Op::FORLOOP => {
+        byte::FORLOOP => {
             let (Value::Int(cur), Value::Int(limit), Value::Int(step)) =
                 (regs.reg(d.a())?, regs.reg(d.a() + 1)?, regs.reg(d.a() + 2)?)
             else {
                 return None;
             };
             let (cur, limit, step) = (*cur, *limit, *step);
-            let target = fast_jump(pc, d.sbx())?;
             regs.reg(d.a() + 3)?;
             let more = cur
                 .checked_add(step)
@@ -6798,27 +6931,27 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
                 Some(n) => {
                     overwrite(regs.reg_mut(d.a())?, Value::Int(n));
                     overwrite(regs.reg_mut(d.a() + 3)?, Value::Int(n));
-                    Some(target)
+                    jump(d.sbx())
                 }
-                None => Some(next),
+                None => next(),
             };
         }
-        Op::GETUP | Op::CELLGET => upvals.get(d.b() as usize)?.try_borrow().ok()?.clone(),
-        Op::GETINDEX => {
+        byte::GETUP | byte::CELLGET => upvals.get(d.b() as usize)?.try_borrow().ok()?.copy(),
+        byte::GETINDEX => {
             let obj = regs.reg(d.b())?;
             let idx = regs.reg(d.c())?;
             let v = match (obj, idx) {
                 (Value::List(list), Value::Int(i)) => {
                     let at = usize::try_from(*i).ok()?;
-                    list.try_borrow().ok()?.get(at)?.clone()
+                    list.try_borrow().ok()?.get(at)?.copy()
                 }
-                (Value::Map(map), Value::Str(key)) => map.try_borrow().ok()?.get(key)?.clone(),
+                (Value::Map(map), Value::Str(key)) => map.try_borrow().ok()?.get(key)?.copy(),
                 _ => return None,
             };
             overwrite(regs.reg_mut(d.a())?, v);
-            return Some(past_nops(proto, next, 1));
+            return Some(First::Next(past_nops(proto, pc + d.width(), 1)));
         }
-        Op::GETFIELD => {
+        byte::GETFIELD => {
             let Value::Map(map) = regs.reg(d.b())? else {
                 return None;
             };
@@ -6826,7 +6959,7 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
             let site = proto.sites.get(pc)?;
             let v = match shaped(&map, site) {
                 // A map of the site's shape is a row.
-                Some(i) => map.field(i)?.clone(),
+                Some(i) => map.field(i)?.copy(),
                 None => {
                     let Value::Str(name) = proto.consts.get(d.c() as usize)? else {
                         return None;
@@ -6835,16 +6968,16 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
                     // The site is found again here, so the read by
                     // shape above keeps nothing at hand for this one.
                     learn(&map, proto.sites.get(pc)?, i);
-                    map.get_index(i)?.1.clone()
+                    map.get_index(i)?.1.copy()
                 }
             };
             v
         }
-        Op::SETFIELD => {
+        byte::SETFIELD => {
             let Value::Map(map) = regs.reg(d.a())? else {
                 return None;
             };
-            let v = regs.reg(d.c())?.clone();
+            let v = regs.reg(d.c())?;
             let mut map = map.try_borrow_mut().ok()?;
             let site = proto.sites.get(pc)?;
             let slot = match shaped(&map, site) {
@@ -6858,29 +6991,29 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
                     map.get_index_mut(i)?.1
                 }
             };
-            let old = std::mem::replace(slot, v);
+            let old = std::mem::replace(slot, v.copy());
             drop(map);
-            drop(old);
-            return Some(next);
+            release(old);
+            return next();
         }
-        Op::SETINDEX => {
+        byte::SETINDEX => {
             let (Value::List(list), Value::Int(i)) = (regs.reg(d.a())?, regs.reg(d.b())?) else {
                 return None;
             };
             let at = usize::try_from(*i).ok()?;
-            let v = regs.reg(d.c())?.clone();
+            let v = regs.reg(d.c())?;
             let mut list = list.try_borrow_mut().ok()?;
             let slot = list.get_mut(at)?;
-            let old = std::mem::replace(slot, v);
+            let old = std::mem::replace(slot, v.copy());
             drop(list);
-            drop(old);
-            return Some(past_nops(proto, next, 2));
+            release(old);
+            return Some(First::Next(past_nops(proto, pc + d.width(), 2)));
         }
         // `for x in xs`: the next item of the list `iterprep` left, copied
         // into the loop's variable where the item lies. A window that
         // holds anything else is the second tier's, which leaves it to
         // the general path.
-        Op::ITERNEXT => {
+        byte::ITERNEXT => {
             let [_, list, at, slot] = regs.loop_window(d.a())?;
             let (Value::List(list), Value::Int(at)) = (&*list, at) else {
                 return None;
@@ -6888,19 +7021,40 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
             let items = list.try_borrow().ok()?;
             // An index below zero has no item, as on the general path.
             let Some(item) = usize::try_from(*at).ok().and_then(|i| items.get(i)) else {
-                return fast_jump(pc, d.sbx());
+                return jump(d.sbx());
             };
             copy_into(slot, item);
             // The index is below the list's length: one more is no overflow.
             *at = at.wrapping_add(1);
             #[cfg(test)]
             LIST_ITEMS.with(|n| n.set(n.get() + 1));
-            return Some(next);
+            return next();
         }
-        _ => return None,
+        byte::CALL | byte::CALLF | byte::RET | byte::TAILCALL => return Some(First::Leave),
+        byte::WIDE => return Some(First::NoWord),
+        // Every other byte there is, each by itself: so the match is whole,
+        // and nothing asks whether an opcode is past its last arm before
+        // the jump to its own. (A range here would be asked about first.)
+        #[rustfmt::skip]
+        0x06 | 0x07 | 0x08 | 0x09 | 0x0a | 0x0b | 0x0c | 0x0d | 0x0e | 0x0f
+        | 0x15 | 0x16 | 0x1c | 0x1d | 0x1e | 0x1f
+        | 0x2b | 0x2c | 0x2d | 0x2e | 0x2f
+        | 0x32 | 0x33 | 0x36 | 0x39 | 0x3a | 0x3b | 0x3c | 0x3d | 0x3e | 0x3f
+        | 0x40 | 0x41 | 0x46 | 0x47 | 0x48 | 0x49 | 0x4a | 0x4b | 0x4c | 0x4d | 0x4e | 0x4f
+        | 0x51 | 0x52 | 0x56 | 0x57 | 0x58 | 0x59 | 0x5a | 0x5b | 0x5c | 0x5d | 0x5e | 0x5f
+        | 0x60 | 0x62 | 0x63 | 0x65 | 0x66 | 0x67 | 0x68 | 0x69 | 0x6a | 0x6b | 0x6c | 0x6d | 0x6e | 0x6f
+        | 0x70 | 0x71 | 0x72 | 0x73 | 0x74 | 0x75 | 0x76 | 0x77 | 0x78 | 0x79 | 0x7a | 0x7b | 0x7c | 0x7d | 0x7e | 0x7f
+        | 0x80 | 0x81 | 0x82 | 0x83 | 0x84 | 0x85 | 0x86 | 0x87 | 0x88 | 0x89 | 0x8a | 0x8b | 0x8c | 0x8d | 0x8e | 0x8f
+        | 0x90 | 0x91 | 0x92 | 0x93 | 0x94 | 0x95 | 0x96 | 0x97 | 0x98 | 0x99 | 0x9a | 0x9b | 0x9c | 0x9d | 0x9e | 0x9f
+        | 0xa1 | 0xa2 | 0xa3 | 0xa4 | 0xa5 | 0xa6 | 0xa7 | 0xa8 | 0xa9 | 0xaa | 0xab | 0xac | 0xad | 0xae | 0xaf
+        | 0xb0 | 0xb1 | 0xb2 | 0xb3 | 0xb4 | 0xb5 | 0xb6 | 0xb7 | 0xb8 | 0xb9 | 0xba | 0xbb | 0xbc | 0xbd | 0xbe | 0xbf
+        | 0xc0 | 0xc1 | 0xc2 | 0xc3 | 0xc4 | 0xc5 | 0xc6 | 0xc7 | 0xc8 | 0xc9 | 0xca | 0xcb | 0xcc | 0xcd | 0xce | 0xcf
+        | 0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 | 0xd8 | 0xd9 | 0xda | 0xdb | 0xdc | 0xdd | 0xde | 0xdf
+        | 0xe0 | 0xe1 | 0xe2 | 0xe3 | 0xe4 | 0xe5 | 0xe6 | 0xe7 | 0xe8 | 0xe9 | 0xea | 0xeb | 0xec | 0xed | 0xee | 0xef
+        | 0xf1 | 0xf2 | 0xf3 | 0xf4 | 0xf5 | 0xf6 | 0xf7 | 0xf8 | 0xf9 | 0xfa | 0xfb | 0xfc | 0xfd | 0xfe | 0xff => return None,
     };
     overwrite(regs.reg_mut(d.a())?, v);
-    Some(next)
+    next()
 }
 
 /// The fast loop's second tier, for a frame whose registers carry no
@@ -6916,6 +7070,37 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
 /// moves the step count or the loop depth.
 #[inline(never)]
 fn fast_call<R: FrameRegs + ?Sized>(
+    regs: &mut R,
+    interp: &mut Interp,
+    proto: &Proto,
+    d: &DecodedInstr,
+) -> Option<Result<usize, Fault>> {
+    run_second_tier(regs, interp, proto, d)
+}
+
+/// [`fast_call`] on the instruction at `pc`, for the fast loop. Marked
+/// cold, which says nothing of how often a script calls a builtin: it says
+/// that an arm of the first tier seldom gives up, so that the compiler lays
+/// each out in one piece, with the way here to the side. With no word on
+/// it the arms were laid out as chains of jumps, and a processor takes one
+/// jump a cycle.
+#[cold]
+#[inline(never)]
+fn second_tier<R: FrameRegs + ?Sized>(
+    regs: &mut R,
+    interp: &mut Interp,
+    proto: &Proto,
+    pc: usize,
+) -> Option<Result<usize, Fault>> {
+    match proto.code.get(pc) {
+        Some(Some(d)) => run_second_tier(regs, interp, proto, d),
+        _ => None,
+    }
+}
+
+/// What [`fast_call`] and [`second_tier`] do.
+#[inline(always)]
+fn run_second_tier<R: FrameRegs + ?Sized>(
     regs: &mut R,
     interp: &mut Interp,
     proto: &Proto,
@@ -7005,11 +7190,7 @@ fn fast_call<R: FrameRegs + ?Sized>(
                 // it was.
                 return fast_join(regs, proto, d);
             };
-            let made = crate::value::build_str(|out| {
-                out.reserve(l.len() + rv.len());
-                out.push_str(l);
-                out.push_str(rv);
-            });
+            let made = Value::Str(Text::joined(l, rv));
             put_result(regs, d.a, made);
             Some(Ok(next))
         }
@@ -7017,7 +7198,7 @@ fn fast_call<R: FrameRegs + ?Sized>(
         Op::NEG => {
             let made = match regs.reg(d.b_u)? {
                 Value::Int(n) => Value::Int(n.checked_neg()?),
-                Value::Float(x) => Value::Float(-x),
+                Value::Float(x) => Value::float(-x.get()),
                 _ => return None,
             };
             put_result(regs, d.a, made);
@@ -7033,7 +7214,7 @@ fn fast_call<R: FrameRegs + ?Sized>(
             let made = match regs.reg(d.b_u)? {
                 Value::List(list) => {
                     let list = list.try_borrow().ok()?;
-                    list.get(normalize_index(*i, list.len())?)?.clone()
+                    list.get(normalize_index(*i, list.len())?)?.copy()
                 }
                 Value::Str(s) => char_at(s, *i)?,
                 _ => return None,
@@ -7042,28 +7223,31 @@ fn fast_call<R: FrameRegs + ?Sized>(
             Some(Ok(past_nops(proto, next, 1)))
         }
         Op::NEWLIST => {
-            let made = Value::list(Vec::with_capacity(d.b_u as usize));
+            let made = Value::list_with(|items| items.reserve_exact(d.b_u as usize));
             put_result(regs, d.a, made);
             Some(Ok(next))
         }
         Op::NEWMAP => {
-            let made = Value::record(Entries::with_capacity(d.b_u as usize));
+            let made = Value::record_with(|map| {
+                map.make_room(d.b_u as usize);
+                Some(())
+            })?;
             put_result(regs, d.a, made);
             Some(Ok(next))
         }
         Op::APPENDLIST => {
-            let v = regs.reg(d.b_u)?.clone();
+            let v = regs.reg(d.b_u)?;
             let Value::List(list) = regs.reg(d.a)? else {
                 return None;
             };
-            list.try_borrow_mut().ok()?.push(v);
+            list.try_borrow_mut().ok()?.push(v.copy());
             Some(Ok(next))
         }
         Op::INSERTMAP => {
             let Value::Str(key) = regs.reg(d.b_u)? else {
                 return None;
             };
-            let v = regs.reg(d.c)?.clone();
+            let v = regs.reg(d.c)?;
             let Value::Map(map) = regs.reg(d.a)? else {
                 return None;
             };
@@ -7077,38 +7261,38 @@ fn fast_call<R: FrameRegs + ?Sized>(
                 let site = proto.sites.get(pc)?;
                 let (found, from) = (site.get(), map.shape());
                 if from != shape::NONE && (found >> 32) as u32 == from {
-                    map.add_known(key, v, found as u32);
+                    map.add_known(key, v.copy(), found as u32);
                     None
                 } else {
                     let len = map.len();
-                    let old = map.add_field(key, v);
+                    let old = map.add_field(key, v.copy());
                     if from != shape::NONE && map.shape() != shape::NONE && map.len() > len {
                         site.set(u64::from(from) << 32 | u64::from(map.shape()));
                     }
                     old
                 }
             } else {
-                insert_other(proto, d, &mut map, key, v)
+                insert_other(proto, d, &mut map, key, v.copy())
             };
             drop(map);
             drop(old);
             Some(Ok(next))
         }
         Op::SETINDEX => {
-            let v = regs.reg(d.c)?.clone();
+            let v = regs.reg(d.c)?;
             let old = match (regs.reg(d.a)?, regs.reg(d.b_u)?) {
                 (Value::Map(map), Value::Str(key)) => {
                     let mut map = map.try_borrow_mut().ok()?;
                     // A key already there keeps its place (as `insert`
                     // does), and a new one is the string the script
                     // holds, shared.
-                    map.set(key, v)
+                    map.set(key, v.copy())
                 }
                 // From the end of a list: the first tier has the rest.
                 (Value::List(list), Value::Int(i)) => {
                     let mut list = list.try_borrow_mut().ok()?;
                     let at = normalize_index(*i, list.len())?;
-                    Some(std::mem::replace(list.get_mut(at)?, v))
+                    Some(std::mem::replace(list.get_mut(at)?, v.copy()))
                 }
                 _ => return None,
             };
@@ -7206,7 +7390,7 @@ fn many_side_by_side<R: FrameRegs + ?Sized>(
 ) -> Option<Vec<Value>> {
     let mut many = Vec::with_capacity(list.len());
     for o in list {
-        many.push(operand(regs, consts, *o)?.clone());
+        many.push(operand(regs, consts, *o)?.copy());
     }
     Some(many)
 }
@@ -7221,22 +7405,6 @@ fn give_up(slot: &mut Value) {
         Value::List(l) => drop(l),
         Value::Map(m) => drop(m),
         other => drop(other),
-    }
-}
-
-/// A copy of `v`, each kind's made where it is matched ([`copy_into`]'s
-/// reason, for a value that is built into a list or a map).
-#[inline(always)]
-fn copy_of(v: &Value) -> Value {
-    match v {
-        Value::Null => Value::Null,
-        Value::Bool(b) => Value::Bool(*b),
-        Value::Int(n) => Value::Int(*n),
-        Value::Float(x) => Value::Float(*x),
-        Value::Str(s) => Value::Str(Rc::clone(s)),
-        Value::List(l) => Value::List(Rc::clone(l)),
-        Value::Map(m) => Value::Map(Rc::clone(m)),
-        other => other.clone(),
     }
 }
 
@@ -7296,10 +7464,12 @@ fn fast_join<R: FrameRegs + ?Sized>(
     };
     let made = {
         let (l, r) = (l.try_borrow().ok()?, r.try_borrow().ok()?);
-        let mut items = Vec::with_capacity(l.len().checked_add(r.len())?);
-        items.extend(l.iter().map(copy_of));
-        items.extend(r.iter().map(copy_of));
-        Value::list(items)
+        let room = l.len().checked_add(r.len())?;
+        Value::list_with(|items| {
+            items.reserve_exact(room);
+            items.extend(l.iter().map(Value::copy));
+            items.extend(r.iter().map(Value::copy));
+        })
     };
     put_result(regs, d.a, made);
     Some(Ok(d.pc as usize + d.width as usize))
@@ -7479,11 +7649,20 @@ fn interpolate_list<R: FrameRegs + ?Sized>(
 /// `listof`'s list: each operand copied into the list it makes.
 #[inline(always)]
 fn list_of<R: FrameRegs + ?Sized>(regs: &R, consts: &[Value], list: &[Operand]) -> Option<Value> {
-    let mut items = Vec::with_capacity(list.len());
-    for o in list {
-        items.push(copy_of(operand(regs, consts, *o)?));
-    }
-    Some(Value::list(items))
+    // One copy after another into room that is there, with no test of it
+    // at each.
+    let mut whole = true;
+    let made = Value::list_with(|items| {
+        items.reserve_exact(list.len());
+        items.extend(list.iter().map(|o| match operand(regs, consts, *o) {
+            Some(v) => v.copy(),
+            None => {
+                whole = false;
+                Value::Null
+            }
+        }));
+    });
+    whole.then_some(made)
 }
 
 /// `mapof`'s map: a key and a value in turn from `list`, every key a
@@ -7507,25 +7686,27 @@ fn map_of<R: FrameRegs + ?Sized>(
     consts: &[Value],
 ) -> Option<Value> {
     let known = site.get() as u32;
-    let mut map = Entries::with_capacity(list.len() / 2);
-    for pair in list.chunks_exact(2) {
-        let [key, value] = pair else {
-            return None;
-        };
-        let Value::Str(key) = operand(regs, consts, *key)? else {
-            return None;
-        };
-        let value = copy_of(operand(regs, consts, *value)?);
-        if known == shape::NONE {
-            map.add_field(key, value);
-        } else {
-            map.add_known(key, value, known);
+    Value::record_with(|map| {
+        map.make_room(list.len() / 2);
+        for pair in list.chunks_exact(2) {
+            let [key, value] = pair else {
+                return None;
+            };
+            let Value::Str(key) = operand(regs, consts, *key)? else {
+                return None;
+            };
+            let value = operand(regs, consts, *value)?.copy();
+            if known == shape::NONE {
+                map.add_field(key, value);
+            } else {
+                map.add_known(key, value, known);
+            }
         }
-    }
-    if known == shape::NONE && map.shape() != shape::NONE {
-        site.set(u64::from(map.shape()));
-    }
-    Some(Value::record(map))
+        if known == shape::NONE && map.shape() != shape::NONE {
+            site.set(u64::from(map.shape()));
+        }
+        Some(())
+    })
 }
 
 /// The registers `R(0)`, `R(1)`, and on: the list of a row of operands
@@ -7596,26 +7777,12 @@ fn list_form<R: FrameRegs + ?Sized>(
 }
 
 /// `R(a) = v` for a value a function has just returned (a builtin's
-/// result, a string built, a list made). It is read out of the call's
-/// own result as its tag and its payload and stored as those: moved as
-/// a whole value it is read back sixteen bytes at once from where the
-/// function wrote it a field at a time, which a processor cannot
-/// forward, and every such instruction waits some fifteen cycles for
-/// the stores to reach the cache.
+/// result, a string built, a list made): nothing, where the frame has no
+/// such register.
 #[inline(always)]
 fn put_result<R: FrameRegs + ?Sized>(regs: &mut R, a: u32, v: Value) {
-    let Some(slot) = regs.reg_mut(a) else {
-        return;
-    };
-    match v {
-        Value::Int(n) => overwrite(slot, Value::Int(n)),
-        Value::Float(x) => overwrite(slot, Value::Float(x)),
-        Value::Bool(b) => overwrite(slot, Value::Bool(b)),
-        Value::Null => overwrite(slot, Value::Null),
-        Value::Str(s) => overwrite(slot, Value::Str(s)),
-        Value::List(l) => overwrite(slot, Value::List(l)),
-        Value::Map(m) => overwrite(slot, Value::Map(m)),
-        other => overwrite(slot, other),
+    if let Some(slot) = regs.reg_mut(a) {
+        overwrite(slot, v);
     }
 }
 
@@ -7722,7 +7889,7 @@ fn copy_items(into: &mut Vec<Value>, from: &[Value]) {
     }
     if had < from.len() {
         if let Some(rest) = from.get(had..) {
-            into.extend(rest.iter().map(copy_of));
+            into.extend(rest.iter().map(Value::copy));
         }
     }
 }
@@ -7765,6 +7932,12 @@ fn fast_forprep<R: FrameRegs + ?Sized>(
 
 /// `*slot = v`, without the call that drops the old value when it owns
 /// nothing (null, a bool, an int, a float: one test of its kind).
+///
+/// An old value that owns memory is dropped after the new one is in its
+/// place, and out of line. The new one is two machine registers: kept over
+/// that call, as `*slot = v` keeps it, it would take two of the six a call
+/// leaves alone, at every place a register is written, and the fast loop's
+/// own state would live on the stack instead.
 #[inline(always)]
 fn overwrite(slot: &mut Value, v: Value) {
     if matches!(
@@ -7773,8 +7946,28 @@ fn overwrite(slot: &mut Value, v: Value) {
     ) {
         std::mem::forget(std::mem::replace(slot, v));
     } else {
-        *slot = v;
+        release(std::mem::replace(slot, v));
     }
+}
+
+/// Drop a value taken out of its place: a call only when it owns memory.
+#[inline(always)]
+fn release(old: Value) {
+    if matches!(
+        old,
+        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+    ) {
+        std::mem::forget(old);
+    } else {
+        let_go(old);
+    }
+}
+
+/// Drop what a register held.
+#[cold]
+#[inline(never)]
+fn let_go(old: Value) {
+    drop(old);
 }
 
 /// Set a frame's loop nesting to `nest`, keeping the interpreter's loop
@@ -7795,6 +7988,15 @@ fn fast_jump(pc: usize, offset: i32) -> Option<usize> {
     usize::try_from((pc as i64) + 1 + i64::from(offset)).ok()
 }
 
+/// [`fast_jump`] inside the fast loop: a target before the first
+/// instruction is a pc past the last one here, and the loop stops at any
+/// pc that has no word. So a jump has no way to fail, and nothing of it is
+/// asked twice.
+#[inline(always)]
+fn loop_jump(pc: usize, offset: i32) -> usize {
+    pc.wrapping_add_signed(offset as isize).wrapping_add(1)
+}
+
 /// The pc an instruction goes on at when it jumps: `None` for one that
 /// never jumps, and for a target before the first instruction.
 fn jump_target(d: &DecodedInstr) -> Option<usize> {
@@ -7813,45 +8015,46 @@ fn jump_target(d: &DecodedInstr) -> Option<usize> {
 #[inline(always)]
 fn mixed(l: &Value, r: &Value) -> Option<(f64, f64)> {
     match (l, r) {
-        (Value::Int(a), Value::Float(b)) => Some((*a as f64, *b)),
-        (Value::Float(a), Value::Int(b)) => Some((*a, *b as f64)),
+        (Value::Int(a), Value::Float(b)) => Some((*a as f64, b.get())),
+        (Value::Float(a), Value::Int(b)) => Some((a.get(), *b as f64)),
         _ => None,
     }
 }
 
-/// A number an arithmetic instruction makes, before it is a value in a
-/// register: two scalars the compiler keeps in machine registers, where
-/// a [`Value`] on its way to one was built in memory and copied.
+/// A number an arithmetic instruction makes, on its way to a register: an
+/// int or a float and nothing else, so that each is stored by the way that
+/// made it, with its kind known there. As a [`Value`] of any kind it was
+/// stored by one way for both (`mandel` and `spectral` took 15 and 10%
+/// longer).
 #[derive(Clone, Copy)]
 enum Num {
     Int(i64),
     Float(f64),
 }
 
-/// `R(a) = n`, a number: the kind and the payload are stored, and
-/// nothing else of the register is.
+/// `R(a) = n`, a number.
 #[inline(always)]
-fn put_num<R: FrameRegs + ?Sized>(regs: &mut R, a: u32, n: Num, next: usize) -> Option<usize> {
+fn put_num<R: FrameRegs + ?Sized>(regs: &mut R, a: u32, n: Num) -> Option<()> {
     let slot = regs.reg_mut(a)?;
     match n {
         Num::Int(i) => overwrite(slot, Value::Int(i)),
-        Num::Float(x) => overwrite(slot, Value::Float(x)),
+        Num::Float(x) => overwrite(slot, Value::float(x)),
     }
-    Some(next)
+    Some(())
 }
 
 /// `R(a) = t`, a bool.
 #[inline(always)]
-fn put_bool<R: FrameRegs + ?Sized>(regs: &mut R, a: u32, t: bool, next: usize) -> Option<usize> {
-    overwrite(regs.reg_mut(a)?, Value::Bool(t));
-    Some(next)
+fn put_bool<R: FrameRegs + ?Sized>(regs: &mut R, a: u32, t: bool) -> Option<()> {
+    overwrite(regs.reg_mut(a)?, Value::bool(t));
+    Some(())
 }
 
 /// `R(a) = v`.
 #[inline(always)]
-fn put<R: FrameRegs + ?Sized>(regs: &mut R, a: u32, v: Value, next: usize) -> Option<usize> {
+fn put<R: FrameRegs + ?Sized>(regs: &mut R, a: u32, v: Value) -> Option<()> {
     overwrite(regs.reg_mut(a)?, v);
-    Some(next)
+    Some(())
 }
 
 /// `l + r` on numbers, as `binary` gives it: `None` on overflow and for
@@ -7860,7 +8063,7 @@ fn put<R: FrameRegs + ?Sized>(regs: &mut R, a: u32, v: Value, next: usize) -> Op
 fn num_add(l: &Value, r: &Value) -> Option<Num> {
     match (l, r) {
         (Value::Int(a), Value::Int(b)) => a.checked_add(*b).map(Num::Int),
-        (Value::Float(a), Value::Float(b)) => Some(Num::Float(a + b)),
+        (Value::Float(a), Value::Float(b)) => Some(Num::Float(a.get() + b.get())),
         _ => mixed(l, r).map(|(a, b)| Num::Float(a + b)),
     }
 }
@@ -7870,7 +8073,7 @@ fn num_add(l: &Value, r: &Value) -> Option<Num> {
 fn num_sub(l: &Value, r: &Value) -> Option<Num> {
     match (l, r) {
         (Value::Int(a), Value::Int(b)) => a.checked_sub(*b).map(Num::Int),
-        (Value::Float(a), Value::Float(b)) => Some(Num::Float(a - b)),
+        (Value::Float(a), Value::Float(b)) => Some(Num::Float(a.get() - b.get())),
         _ => mixed(l, r).map(|(a, b)| Num::Float(a - b)),
     }
 }
@@ -7880,7 +8083,7 @@ fn num_sub(l: &Value, r: &Value) -> Option<Num> {
 fn num_mul(l: &Value, r: &Value) -> Option<Num> {
     match (l, r) {
         (Value::Int(a), Value::Int(b)) => a.checked_mul(*b).map(Num::Int),
-        (Value::Float(a), Value::Float(b)) => Some(Num::Float(a * b)),
+        (Value::Float(a), Value::Float(b)) => Some(Num::Float(a.get() * b.get())),
         _ => mixed(l, r).map(|(a, b)| Num::Float(a * b)),
     }
 }
@@ -7900,7 +8103,7 @@ fn num_div(l: &Value, r: &Value) -> Option<Num> {
             }
             (*a as f64, *b as f64)
         }
-        (Value::Float(a), Value::Float(b)) => (*a, *b),
+        (Value::Float(a), Value::Float(b)) => (a.get(), b.get()),
         _ => mixed(l, r)?,
     };
     (b != 0.0).then(|| Num::Float(a / b))
@@ -7913,10 +8116,20 @@ fn num_mod(l: &Value, r: &Value) -> Option<Num> {
         (Value::Int(a), Value::Int(b)) => {
             return (*b != 0).then(|| Num::Int(a.wrapping_rem(*b)));
         }
-        (Value::Float(a), Value::Float(b)) => (*a, *b),
+        (Value::Float(a), Value::Float(b)) => (a.get(), b.get()),
         _ => mixed(l, r)?,
     };
     (b != 0.0).then(|| Num::Float(a % b))
+}
+
+/// [`Value::truthy`], of a bool where it is asked: what a script tests is
+/// one nearly always, and the function goes by the value's kind first.
+#[inline(always)]
+fn is_true(v: &Value) -> bool {
+    match v {
+        Value::Bool(b) => b.get(),
+        _ => v.truthy(),
+    }
 }
 
 /// `l == r` for any two values (`Value::equals`, as `binary` computes it).
@@ -7924,7 +8137,7 @@ fn num_mod(l: &Value, r: &Value) -> Option<Num> {
 fn cmp_eq(l: &Value, r: &Value) -> bool {
     match (l, r) {
         (Value::Int(a), Value::Int(b)) => a == b,
-        (Value::Float(a), Value::Float(b)) => a == b,
+        (Value::Float(a), Value::Float(b)) => a.get() == b.get(),
         _ => l.equals(r),
     }
 }
@@ -7935,7 +8148,7 @@ fn cmp_eq(l: &Value, r: &Value) -> bool {
 fn order(l: &Value, r: &Value) -> Option<std::cmp::Ordering> {
     match (l, r) {
         (Value::Int(a), Value::Int(b)) => Some(a.cmp(b)),
-        (Value::Float(a), Value::Float(b)) => a.partial_cmp(b),
+        (Value::Float(a), Value::Float(b)) => a.get().partial_cmp(&b.get()),
         (Value::Str(a), Value::Str(b)) => Some(a.cmp(b)),
         _ => {
             let (a, b) = mixed(l, r)?;
@@ -8017,25 +8230,25 @@ fn field_at(proto: &Proto, at: usize, map: &Entries, name: &str) -> Option<usize
 /// literal's key loaded by one word, the common one, runs the code it
 /// ran before the other was read at all.
 #[inline(always)]
-fn literal_key(proto: &Proto, d: &DecodedInstr, key: &Rc<str>) -> bool {
+fn literal_key(proto: &Proto, d: &DecodedInstr, key: &Text) -> bool {
     let Some(w) = (d.pc as usize)
         .checked_sub(1)
         .and_then(|p| proto.words.get(p))
     else {
         return false;
     };
-    w.op == Op::LOADK
+    w.is(Op::LOADK)
         && Operands::a(*w) == d.b_u
         && matches!(
             proto.consts.get(Operands::bx(*w) as usize),
-            Some(Value::Str(k)) if Rc::ptr_eq(k, key)
+            Some(Value::Str(k)) if Text::ptr_eq(k, key)
         )
 }
 
 /// [`literal_key`] for the general path: the one-word `loadk`, or the
 /// two-word one.
 #[inline(always)]
-fn written_key(proto: &Proto, d: &DecodedInstr, key: &Rc<str>) -> bool {
+fn written_key(proto: &Proto, d: &DecodedInstr, key: &Text) -> bool {
     literal_key(proto, d, key) || (after_two_words(proto, d) && wide_literal_key(proto, d, key))
 }
 
@@ -8048,7 +8261,7 @@ fn after_two_words(proto: &Proto, d: &DecodedInstr) -> bool {
     (d.pc as usize)
         .checked_sub(1)
         .and_then(|p| proto.words.get(p))
-        .is_some_and(|w| w.op == Op::WIDE)
+        .is_some_and(|w| w.is(Op::WIDE))
 }
 
 /// Whether the instruction that ends just before the `insertmap` is a
@@ -8058,7 +8271,7 @@ fn after_two_words(proto: &Proto, d: &DecodedInstr) -> bool {
 /// level of a long script is). Called, not inlined: in such a function
 /// it runs for every key of every literal, but only there.
 #[inline(never)]
-fn wide_literal_key(proto: &Proto, d: &DecodedInstr, key: &Rc<str>) -> bool {
+fn wide_literal_key(proto: &Proto, d: &DecodedInstr, key: &Text) -> bool {
     let Some(Some(load)) = (d.pc as usize)
         .checked_sub(2)
         .and_then(|p| proto.code.get(p))
@@ -8070,7 +8283,7 @@ fn wide_literal_key(proto: &Proto, d: &DecodedInstr, key: &Rc<str>) -> bool {
         && load.a == d.b_u
         && matches!(
             proto.consts.get(load.b_u as usize),
-            Some(Value::Str(k)) if Rc::ptr_eq(k, key)
+            Some(Value::Str(k)) if Text::ptr_eq(k, key)
         )
 }
 
@@ -8084,13 +8297,13 @@ fn insert_other(
     proto: &Proto,
     d: &DecodedInstr,
     map: &mut Entries,
-    key: &Rc<str>,
+    key: &Text,
     v: Value,
 ) -> Option<Value> {
     if after_two_words(proto, d) && wide_literal_key(proto, d, key) {
         map.add_field(key, v)
     } else {
-        map.insert(Rc::clone(key), v)
+        map.insert(Text::clone(key), v)
     }
 }
 

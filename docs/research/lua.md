@@ -113,6 +113,8 @@ measure against Lua itself"); #243 is the round after it.
 
 - **What Lua does, and why.** `TValue` is an 8-byte union and a tag, 16
   bytes (`lobject.h`); a copy is two stores (`setobj`).
+- **Done** ([decision 0010](../decisions/0010-a-value-is-two-words.md)): a
+  value is 16 bytes and a map's entry 24.
 - **Take.** `Value` is 24 bytes because `Rc<str>` is a fat pointer; with
   `Value::Str(Rc<StrObj>)` it compiles to 16 (and `Option` of it to 16): a
   register, list element or argument a third smaller, a map entry 32 bytes

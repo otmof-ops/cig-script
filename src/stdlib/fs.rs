@@ -282,35 +282,35 @@ fn read_lines(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic>
 fn exists(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let p = path_arg(a, 0, "fs.exists", s)?;
     if let Some(kind) = ghost_kind(i, &p) {
-        return Ok(Value::Bool(kind.is_some()));
+        return Ok(Value::bool(kind.is_some()));
     }
     if i.recording() {
         rec_presence(i, &p);
     }
     // A dangling symlink exists as far as `fs.rm` and `fs.mv` are concerned.
-    Ok(Value::Bool(fs::symlink_metadata(&p).is_ok()))
+    Ok(Value::bool(fs::symlink_metadata(&p).is_ok()))
 }
 
 fn is_file(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let p = path_arg(a, 0, "fs.is_file", s)?;
     if let Some(kind) = ghost_kind(i, &p) {
-        return Ok(Value::Bool(kind == Some(false)));
+        return Ok(Value::bool(kind == Some(false)));
     }
     if i.recording() {
         rec_presence(i, &p);
     }
-    Ok(Value::Bool(p.is_file()))
+    Ok(Value::bool(p.is_file()))
 }
 
 fn is_dir(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let p = path_arg(a, 0, "fs.is_dir", s)?;
     if let Some(kind) = ghost_kind(i, &p) {
-        return Ok(Value::Bool(kind == Some(true)));
+        return Ok(Value::bool(kind == Some(true)));
     }
     if i.recording() {
         rec_presence(i, &p);
     }
-    Ok(Value::Bool(p.is_dir()))
+    Ok(Value::bool(p.is_dir()))
 }
 
 fn size(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
@@ -784,12 +784,12 @@ fn mkdir(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         None => p.is_dir(),
     };
     if already {
-        return Ok(Value::Bool(false));
+        return Ok(Value::bool(false));
     }
     if i.effect("fs.mkdir", Op::Mkdir { path: p.clone() }, s)? == Decision::Execute {
         fs::create_dir_all(&p).map_err(|e| io_err("fs.mkdir", &p, e, s))?;
     }
-    Ok(Value::Bool(true))
+    Ok(Value::bool(true))
 }
 
 fn rm(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {

@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
-//! What native code knows of a value in a frame (interface 2): a
-//! register's size and alignment, where its tag is, where its number
-//! or bool payload is, and the tag number of each kind of value a
-//! register can carry.
+//! What native code knows of a value in a frame (interface 4, where a
+//! register is 16 bytes; before it one was 24): a register's size and
+//! alignment, where its tag is, where its number or bool payload is, and
+//! the tag number of each kind of value a register can carry.
 //!
 //! The tags are a flat numbering from 0 to [`TAG_COUNT`] minus one, so a
 //! tag fits in a `u8` and the set of all tags fits in [`TAG_COUNT`] bits.
@@ -22,7 +22,7 @@
 
 /// A register's size: the distance from one register of a frame to the
 /// next.
-pub const SIZE: usize = 24;
+pub const SIZE: usize = 16;
 
 /// Where a value's tag is, in a register: one byte.
 pub const TAG: usize = 0;
@@ -34,7 +34,9 @@ pub const PAYLOAD: usize = 8;
 /// The tag of `null`. Its payload is not read.
 pub const NULL: u8 = 0;
 
-/// The tag of a bool. Its payload is one byte, 0 or 1.
+/// The tag of a bool. Its payload is one byte, 0 or 1. The seven bytes
+/// behind it are nobody's: native code need not write them, and what reads
+/// a bool looks at the first byte alone.
 pub const BOOL: u8 = 1;
 
 /// The tag of a 64-bit signed integer. Its payload is the int's `i64`.
@@ -186,8 +188,7 @@ pub fn agrees<T>(null: &T, yes: &T, int: (&T, i64), float: (&T, f64)) -> bool {
 mod tests {
     use super::*;
 
-    // Pinned to size 24 by a dummy variant whose payload is 16 bytes,
-    // so the `repr(C, u8)` layout matches cig's own `Value`.
+    // A tag and a word, as cig's own `Value` is.
     #[repr(C, u8)]
     #[derive(Clone)]
     #[allow(dead_code)]
@@ -196,8 +197,7 @@ mod tests {
         Bool(bool) = 1,
         Int(i64) = 2,
         Float(f64) = 3,
-        // Forces the enum's size to be (1 + padding + 16) = 24 bytes.
-        Big([u64; 2]) = 4,
+        Owned(u64) = 4,
     }
 
     #[test]
@@ -288,7 +288,7 @@ mod tests {
 
     #[test]
     fn a_type_whose_tags_differ_is_refused() {
-        // Two orders where the tags do not line up. Padded to 24 bytes.
+        // Two orders where the tags do not line up.
         #[repr(C, u8)]
         #[derive(Clone)]
         #[allow(dead_code)]
@@ -299,7 +299,6 @@ mod tests {
             // finds a Float there.
             Float(f64) = 2,
             Int(i64) = 3,
-            Big([u64; 2]) = 4,
         }
         assert_eq!(core::mem::size_of::<Swapped>(), SIZE);
         assert!(!agrees(
