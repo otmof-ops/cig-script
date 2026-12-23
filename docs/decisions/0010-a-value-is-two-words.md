@@ -102,6 +102,10 @@ Medians of 15 runs of each build in turn on the VM and 9 on the tree-walker, on 
 - **Copies made by hand at each place** (`match` on the kind, store the payload): faster than the 16-byte value alone, and none of it needed once a value is two registers. Written as one function that took a value apart and put it together, the compiler saw that it did nothing and undid it.
 - **A `clone` with one test for "has a count".** The compiler makes one jump on the kind and one increment of it. A string's differs from the others' in how it ends the process, which keeps the two apart.
 
+## What is not settled
+
+- **A value of 8 bytes.** cig-compile#35 (its stage S5) asks for a NaN-boxed value of one word, built and timed beside this one, and the better of the two kept. This record settles 16 bytes against 24. Study 11 of cig-compile rejects the smaller one on paper: an int is a whole `i64` here, so one past 48 bits would be a block of its own, and every kind would be read through `unsafe`. The prototype has the last word.
+
 ## Consequences
 
 - **cig and the compiler move together,** as for every interface: cig-compile's next pin of cig brings its generator to 16-byte registers with no change of its own but fingerprints.

@@ -428,11 +428,11 @@ jobs:
       - name: the string under Miri
         working-directory: crates/cig-native
         env:
-          MIRI: nightly-2026-12-22
+          NIGHTLY: nightly-2026-12-22  # not `MIRI`: cargo-miri reads that as the path to its interpreter
         run: |
-          rustup toolchain install "$MIRI" --profile minimal --component miri --component rust-src
-          cargo "+$MIRI" miri test --lib text::
-          MIRIFLAGS=-Zmiri-tree-borrows cargo "+$MIRI" miri test --lib text::
+          rustup toolchain install "$NIGHTLY" --profile minimal --component miri --component rust-src
+          cargo "+$NIGHTLY" miri test --lib text::
+          MIRIFLAGS=-Zmiri-tree-borrows cargo "+$NIGHTLY" miri test --lib text::
 
   # No hosted runner: a VM. It must not hold a merge back when the VM itself
   # misbehaves, so its failure is reported, not fatal; the log says.
