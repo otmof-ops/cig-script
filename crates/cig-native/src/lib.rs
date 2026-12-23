@@ -56,8 +56,10 @@
 //! - [`mod@text`]: [`text::Text`], a counted string of one word. The
 //!   runtime's string: with it a value is two words.
 //!
-//! Every `unsafe` block of the crate is in [`loader`], in [`mod@value`] and
-//! in [`mod@text`].
+//! - [`mod@place`]: a function that starts on a line of the processor's.
+//!
+//! Every `unsafe` block of the crate is in [`loader`], in [`mod@value`], in
+//! [`mod@text`] and in [`mod@place`].
 //!
 //! ## Trust
 //!
@@ -115,6 +117,8 @@ pub mod format;
 pub mod layout;
 #[allow(unsafe_code)]
 pub mod loader;
+#[allow(unsafe_code)]
+pub mod place;
 pub mod profile;
 pub mod tagset;
 #[allow(unsafe_code)]

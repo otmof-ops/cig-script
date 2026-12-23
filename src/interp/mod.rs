@@ -108,6 +108,9 @@ pub struct Interp {
     /// The bytecode VM's register vectors, kept between two runs of it
     /// (each callback from a builtin into a compiled function is one).
     pub(crate) vm_regs: Option<crate::vm::Regs>,
+    /// The process ends when this interpreter's run is over
+    /// ([`Interp::ends_with_the_process`]).
+    pub(crate) last: bool,
     /// The run's recordings (decision 0003): `None` in a run that records nothing.
     pub(crate) recordings: Option<Box<crate::vm::feedback::Recordings>>,
     /// The run's samples (decision 0004): `None` until the first is taken.
@@ -180,9 +183,24 @@ impl Interp {
             recs: Vec::new(),
             script_path: None,
             vm_regs: None,
+            last: false,
             recordings: None,
             samples: None,
         }
+    }
+
+    /// The process ends when this run is over: what the script still holds
+    /// then is left where it is, for the system to take back with the rest
+    /// of the process, and is not taken apart value by value first. A
+    /// table read from a file and alive at a script's end cost it a
+    /// twentieth of its time. No value has a drop that does anything but
+    /// free memory; what has (the journal, a lock, a key) is no value, and
+    /// ends as it always did.
+    pub fn ends_with_the_process(&mut self) {
+        self.last = true;
+        // One count more, and the scopes are never without one.
+        std::mem::forget(Env::clone(&self.globals));
+        std::mem::forget(Env::clone(&self.prelude));
     }
 
     /// Run a journaled compensation: its `unburn { }` source with the state

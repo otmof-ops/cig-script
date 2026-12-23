@@ -10,7 +10,7 @@ use crate::diagnostics::{runtime, type_error, Diagnostic, Kind};
 use crate::shape::{Entries, Key, Named};
 use crate::syntax::ast::*;
 use crate::syntax::span::Span;
-use crate::value::{FnBody, Function, Text, Value};
+use crate::value::{FnBody, FnCode, Function, Text, Value, Walked};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -73,7 +73,9 @@ impl Calls<'_> {
                 }
                 crate::vm::Again::load(cf, self.span)?;
                 self.on = match std::mem::replace(&mut self.on, On::Moved) {
-                    On::Interp(interp) => On::Vm(crate::vm::Again::new(interp, cf, self.many)),
+                    On::Interp(interp) => {
+                        On::Vm(crate::vm::Again::new(interp, func, cf, self.many))
+                    }
                     on => on,
                 };
                 if let On::Vm(again) = &mut self.on {
@@ -189,12 +191,12 @@ impl Interp {
     fn hoist(&mut self, stmts: &[Stmt], env: &Env) -> Exec {
         for stmt in stmts {
             if let Stmt::Pull(decl) = stmt {
-                let func = Value::Func(Rc::new(Function {
-                    name: Some(Text::new(&decl.name)),
-                    params: decl.params.clone(),
-                    body: FnBody::Block(decl.body.clone()),
-                    closure: env.clone(),
-                }));
+                let func = Value::Func(Rc::new(Function::walked(
+                    Some(Text::new(&decl.name)),
+                    &decl.params,
+                    FnCode::Block(decl.body.clone()),
+                    env,
+                )));
                 if !env.declare(&decl.name, func, false) {
                     return Err(Signal::Error(
                         crate::diagnostics::check(format!(
@@ -669,16 +671,15 @@ impl Interp {
                 if let Value::Func(func) = &f {
                     // A compiled function takes its arguments as values, not
                     // a scope: it goes the general way, to `call_function`.
-                    if !matches!(func.body, FnBody::Compiled(_)) && func.params.len() == args.len()
-                    {
+                    if let Some(w) = func.as_walked().filter(|w| w.params.len() == args.len()) {
                         // The arguments go straight into the callee's frame:
                         // no list, no allocation (cig-script#146).
-                        let scope = Scope::child(&func.closure);
-                        for (param, a) in func.params.iter().zip(args) {
+                        let scope = Scope::child(&w.closure);
+                        for (param, a) in w.params.iter().zip(args) {
                             let v = self.operand(a, env)?;
                             scope.declare(param, v, true);
                         }
-                        return self.run_call(func, scope, span);
+                        return self.run_call(w, scope, span);
                     }
                 }
                 let mut argv = Vec::with_capacity(args.len());
@@ -779,15 +780,15 @@ impl Interp {
                 }
                 self.call_method(&argv, name, span)
             }
-            ExprKind::Lambda { params, body } => Ok(Value::Func(Rc::new(Function {
-                name: None,
-                params: params.clone(),
-                body: match body {
-                    LambdaBody::Expr(e) => FnBody::Expr(e.clone()),
-                    LambdaBody::Block(b) => FnBody::Block(b.clone()),
-                },
-                closure: env.clone(),
-            }))),
+            ExprKind::Lambda { params, body } => {
+                let code = match body {
+                    LambdaBody::Expr(e) => FnCode::Expr(e.clone()),
+                    LambdaBody::Block(b) => FnCode::Block(b.clone()),
+                };
+                Ok(Value::Func(Rc::new(Function::walked(
+                    None, params, code, env,
+                ))))
+            }
             ExprKind::Pipe { lhs, rhs } => {
                 let piped = self.eval(lhs, env)?;
                 match &rhs.kind {
@@ -997,29 +998,27 @@ impl Interp {
         if args.len() != func.arity() {
             return Err(arity_mismatch(func, args.len(), span));
         }
-        if let FnBody::Compiled(cf) = &func.body {
-            return crate::vm::call_compiled(self, func, cf, args, span);
-        }
-        let scope = Scope::child(&func.closure);
-        for (param, arg) in func.params.iter().zip(args) {
+        let w = match &func.body {
+            FnBody::Compiled(cf) => return crate::vm::call_compiled(self, func, cf, args, span),
+            FnBody::Walked(w) => w,
+        };
+        let scope = Scope::child(&w.closure);
+        for (param, arg) in w.params.iter().zip(args) {
             scope.declare(param, arg, true);
         }
-        self.run_call(func, scope, span)
+        self.run_call(w, scope, span)
     }
 
-    /// Run `func`'s body in `scope`, which already holds its arguments.
-    fn run_call(&mut self, func: &Rc<Function>, scope: Env, span: Span) -> Eval {
+    /// Run a function's body in `scope`, which already holds its arguments.
+    fn run_call(&mut self, w: &Walked, scope: Env, span: Span) -> Eval {
         self.enter_call(span)?;
-        let result = match &func.body {
-            FnBody::Expr(e) => self.eval(e, &scope).map_err(Signal::Error),
-            FnBody::Block(b) => {
+        let result = match &w.code {
+            FnCode::Expr(e) => self.eval(e, &scope).map_err(Signal::Error),
+            FnCode::Block(b) => {
                 // A body `check::resolve` left for its first call.
-                crate::check::enter(&func.params, b);
+                crate::check::enter(&w.params, b);
                 self.exec_block_in(&b.stmts, &scope).map(|()| Value::Null)
             }
-            // `call_function` sends a compiled function to the VM before a
-            // scope is made, and the fast call path leaves it to that.
-            FnBody::Compiled(_) => Err(Signal::Error(crate::vm::misrouted(span))),
         };
         self.leave_call();
         Scope::release(scope);

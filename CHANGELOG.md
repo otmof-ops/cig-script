@@ -33,6 +33,29 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A function value is one block of memory** (#302, #339;
+  `docs/research/closures.md`). A turn that makes a closure and calls it
+  takes 0.79 of the instructions it took on the VM and 0.69 of the cycles.
+  A closure was three blocks: the function, the list of what it captured,
+  and a cell for each variable. It is one, with the variable in it, and one
+  more where it captured two or more.
+  - **A captured variable is shared only where something writes it after the
+    closure is made.** Any other is a copy, which a script cannot tell from
+    the variable.
+  - **On the tree-walker** a function no longer copies the names of its
+    parameters each time it is made.
+- **What a script still holds when it ends is left to the system** (#302).
+  A table read from a file and alive at the end was taken apart value by
+  value, just before the process ended. `json` and `regex-ish` of
+  `bench/compute` run 0.94 of the instructions they ran, `csv` 0.95,
+  `strings` 0.96, on the VM and the tree-walker alike. The journal, the
+  locks and the run's record end as they did.
+- **The VM's loop lies the same in every build** (decision 0011). It starts
+  on a line of 64 bytes, and no jump of the binary lies across the end of
+  one. Before, any change anywhere could move it to where the processor
+  runs it badly: one build took 1.25 times as long as another for the same
+  instructions of one program. The x86-64 binary is 2% larger.
+
 - **A start takes a fifth less time** (#306, #339). `cig run` of a one-line
   script takes 0.79 of the time it took and 0.65 of cig's own
   instructions, and a compiled program starts in 0.94. `cig run` started

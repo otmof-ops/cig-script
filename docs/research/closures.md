@@ -18,8 +18,8 @@ three heap blocks.
   least of eleven `perf stat` runs, and callgrind for the split by function.
   The rows and the script that makes every figure are in
   [data/calls/](data/calls/).
-- **Built.** Steps 0, A and C of the design below. Step B, the closure in one
-  block, is not.
+- **Built.** All four steps of the design below: 0, A and C first, and then B,
+  the closure in one block.
 - **The rules every answer is held to.** A script sees the same behavior on
   every engine. `src/vm/` is safe Rust. A loop variable is fresh each turn.
   Memory is counted and freed at once. The VM and native code share one value
@@ -37,8 +37,8 @@ three heap blocks.
    63 scripts, 27 still have one.
 3. **The fast loop now runs the functions that keep a cell.** It stops only at
    the instructions that name a register with one.
-4. **A closure is still three blocks.** Making one is 731 to 881 instructions,
-   105 of them the allocator's. That is step B, the smallest of the four.
+4. **A closure is one block.** It was three. A turn that makes one and calls it
+   takes 1,404 instructions where it took 1,777.
 
 ## What cig did at `97ad202`
 
@@ -336,31 +336,68 @@ build of the same main:
 The other 24 compute programs run 0.981 to 1.000 of what they ran, and the
 geometric mean of the 25 is 0.992.
 
-**Step B. One block (#302). Not built.**
+**Step B. One block (#302). Built.**
 
 ```rust
-enum Capture { Val(Value), Cell(Rc<RefCell<Value>>) } // 24 bytes if the tag folds into Value's
-enum Captures { None, One(Capture), Many(Rc<[Capture]>) } // 32 bytes
-pub struct CompiledFn { program: Rc<Program>, index: u32, arity: u32, caps: Captures } // 48 bytes, 40 today
+enum Capture { Value(Value), Cell(Rc<..>) }                  // 16 bytes, a value's size
+enum Held { None, One(Capture), More(Box<[Capture]>) }       // 24
+struct CompiledFn { program: Rc<Program>, index: u32, arity: u32, captures: Captures } // 40
+struct Function { name: Option<Text>, body: FnBody }         // 56, and 72 with its two counts
 ```
 
-- **Sizes.** `Function` grows from 96 to about 104 bytes and its block from
-  112 to about 120, in place of 112 + 24 + 48 in three blocks. These are
-  worked out from the types and need a size assertion.
-- **`capture`** returns `Val(copy)` for a plain register whose upvalue no
-  function writes, and the cell otherwise. "No function writes" is computed at
-  load for each upvalue: no `setup` to it in the child or through any
-  descendant's chain. A verified module keeps today's meaning.
-- **Frames.** `Machine.upvals` becomes `Vec<Rc<Function>>`, with one count a
-  call as today. The `getup` arm (`6067`), `quick_upvalue` (`1099-1109`) and
-  `cell_op` (`3883-3890`) match on the capture.
-- **After A a closure is still three blocks.** `capture` makes the private
-  cell that `cellnew` no longer does. B removes it.
-- **What it is worth.** Two of three blocks a closure. The allocator is 105 of
-  the 731 instructions that make a closure of two blocks, and 154 of the 2,857
-  of a turn of `closures` (5%) for three. #302's 13% was counted while two
-  thirds of that program's allocations took mimalloc's long route, and does
-  not hold now.
+- **How many variables a closure captures** decided the shape. Every closure of
+  the compute programs that captures at all captures one. Of 179 that the
+  tests' scripts make, 107 capture none, 57 one, 15 more. Of the 662 cigo makes
+  at its start, 218 capture none, 143 one, and 301 (46%) two or more, 52 of
+  them nine or more: they are its top level's pulls. So one lies in the closure's own
+  block, and more lie in one block beside it, whatever their number. A form
+  with two inline would serve one in eight of cigo's and make every closure
+  larger.
+- **A capture is a value, or a cell where the register carried one.** 1,830 of
+  the 1,903 variables those closures capture are plain copies, and each was a
+  block of 40 bytes.
+- **What a copy cannot do is stated, not worked out.** The first design had the
+  loader look for a write (`setup`) through every descendant, to give a
+  captured register without a cell a cell after all. cig's lowering writes no
+  such module: a slot a closure writes is always shared, by step A's own rule.
+  It now refuses to emit one, and the VM ends a module by hand that has one
+  with `E900`. No function's code is read before it runs.
+- **`Function` is what each engine needs of it.** The tree-walker's has the
+  parameters' names and the scope, the VM's has neither. The names were a list
+  of strings copied for every closure the tree-walker made; they are the
+  syntax tree's own now, shared.
+- **Frames** hold the closure itself, with one count a call as before.
+- **A chain of closures that capture one another** is dropped no deeper on the
+  stack than it was: what a closure captured is guarded as a list's items are
+  (`src/drops.rs`).
+- **`closure` is made between two runs of the loop,** as calls and returns are.
+  It took the general path, 226 instructions to leave the loop and come back.
+
+| a turn that makes a closure of one variable and calls it | before | after |
+|---|---:|---:|
+| blocks, and their bytes | 3, 168 | 1, 72 |
+| instructions | 1,777 | 1,404 |
+| cycles | 371 | 257 |
+| `closures`, the whole program: instructions, cycles | 1 | 0.835, 0.835 |
+
+**A loop's cost and what ran before it** (#302's second question). mimalloc
+hands out a page's blocks from a list, and what the list holds depends on what
+the heap did before. The turn above takes 1,404.05 instructions on a fresh
+heap, 1,404.15 after 5,000 closures made and dropped one by one, and 1,402.46
+after 5,000 held at once. With three blocks a closure the three were 1,776.6,
+1,775.7 and 1,769.5. What is left is a tenth of a percent, and neither a list
+of the VM's own nor a setting of the allocator's is worth that.
+
+**The top level was never freed.** A compiled function held the interpreter's
+global scope, which holds the script's top-level names when it ends, those of
+functions among them. So the scope held itself. It no longer does. (On the
+tree-walker it does: a function there reads its names from that scope.) Freed
+at the end of a run, the largest programs' data would have cost `json-deep` 2.5% of
+its instructions, and it already cost others more: a list in a register of the
+top level was taken apart value by value just before the process ended. A run
+that ends its process leaves both to the system now
+(`Interp::ends_with_the_process`): `json` and `regex-ish` run 0.94 of their
+instructions, `csv` 0.95, `strings` 0.96, `lists` and `sieve` 0.97.
 
 **Order: 0, A, C, then B.** A came first because it needs no VM change and
 shrinks what B and C serve. C came before B because the general path cost a
@@ -375,27 +412,24 @@ function several times what the allocator costs a closure.
 | `getup` for values and `cellget` for cells, decided in the bytecode | Splits one arm of the hot `match` in two and changes the format. The run-time match inside the one arm is tried first. |
 | `setup` in the fast loop's second tier | `fast_call` has no upvalue list (`6153-6158`): its signature and its two callers in the loop would change. |
 
-**Risk.** B edits hot functions (`quick_call`, the `getup` arm). New code in
-the other arm of a hot `match` has moved the arm a compiled program runs
-(`docs/decisions/0007-the-native-cache-in-the-tin.md`, "Weighed and not
-taken"), and two added first-tier cases cost `mandel` and `loop` 4% (the
-comment at `src/vm/mod.rs:6162-6166`). Every program is counted, not the one
-the change is for.
+**The risk was real.** B edits what the loop's functions are given, and that
+moved their code: the same instructions took up to 1.25 times the cycles in one
+build and not in the next. Where the loop lies is now the same in every build
+([decision 0011](../decisions/0011-where-the-vms-loop-lies.md)). Reading a
+closure's captures is out of line, so a call of a function that captured
+nothing does not step around it.
 
 ## What is left to measure
 
 1. **The instructions run in the functions that still have a cell,** over the
    benchmarks and cigo. If over about a third of them name a cell register,
    the marked table does too little and entry 3's full form replaces it.
-2. **Captures a closure made,** as a distribution (0, 1, 2, 3 or more). If two
-   or more is above about a fifth, `Captures` gets a `Two` arm, which grows
-   the block by 24 bytes, or the spill is counted.
-3. **`size_of` of `Capture`, `CompiledFn` and `Function` after B,** and the
-   allocator's cost for the new block against the three old ones on
-   `closures`. If one larger block costs more than the three, `Function`
-   shrinks first.
-4. **Every program's instruction count for B against main.** An unrelated
-   program above 1.002 sends the change back.
+2. *(Captures a closure made: counted, in step B.)*
+3. *(The sizes after B: in step B, and held by an assertion in
+   `src/vm/mod.rs`.)*
+4. *(Every program for B against main: no program runs more than 1.013 of its
+   instructions, and that much is the longer instructions of decision 0011;
+   the geometric mean of 21 is 0.981, and 0.983 of the cycles.)*
 5. **`cellnew` run against captures taken of that register.** If cells are
    often made and never captured, entry 5's lazy cell is added.
 6. **`setup` run,** over the benchmarks. cigo's start runs none.
@@ -405,8 +439,6 @@ the change is for.
 - **Capture-free pulls as constants** (entry 7). They would take the cell from
   the functions that keep one for a pull naming itself, and the `getup` from
   every call of a named function.
-- **`Function`'s 96 bytes.** `params: Vec<String>` (24) and `closure: Env` (8)
-  are unused by a compiled function.
 - **Typed entries for a function whose captures are copied.** The generator
   refuses a function with a captured variable (`qualify.rs:264`) and one that
   makes a closure (`388`). An owner of a captured slot always makes a closure,

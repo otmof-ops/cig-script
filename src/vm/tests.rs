@@ -242,6 +242,12 @@ fn quick() -> (u64, u64) {
     )
 }
 
+/// How many function values this thread's machines made between two runs
+/// of the fast loop ([`super::quick_closure`]).
+fn quick_closures() -> u64 {
+    super::QUICK_CLOSURES.with(std::cell::Cell::get)
+}
+
 /// How many of those calls were a `callf`'s ([`super::quick_callf`]).
 fn quick_callfs() -> u64 {
     super::QUICK_CALLFS.with(std::cell::Cell::get)
@@ -781,7 +787,7 @@ fn the_miss_that_gives_a_resume_point_up_is_reported_as_any_other() {
         let before = entered();
         let r = leaving(None, None, true, || {
             let args = vec![a, Value::Int(2)];
-            super::run_frame(&mut i, &p, 0, Rc::from(Vec::new()), args, true)
+            super::run_frame(&mut i, &p, 0, None, args, true)
         });
         super::native::THROUGH_AGAIN.with(|c| c.set(false));
         (r.expect("ran").repr(), entered() - before)
@@ -821,7 +827,7 @@ fn again_reports_its_miss_to_the_observer_where_a_recording_is_open() {
     let add = |i: &mut Interp, p: &Rc<Program>, a: Value, b: Value| {
         super::native::THROUGH_AGAIN.with(|c| c.set(true));
         let before = entered();
-        let r = super::run_frame(i, p, 0, Rc::from(Vec::new()), vec![a, b], true);
+        let r = super::run_frame(i, p, 0, None, vec![a, b], true);
         super::native::THROUGH_AGAIN.with(|c| c.set(false));
         assert_eq!(entered() - before, 1, "the body was entered");
         r.expect("ran").repr()
@@ -3587,7 +3593,7 @@ fn a_compiled_closure_carries_its_arity_and_label_without_parameter_names() {
     let (Value::Func(g), Value::Func(h)) = (&xs[0], &xs[1]) else {
         panic!("not functions")
     };
-    assert!(g.params.is_empty());
+    assert!(g.as_walked().is_none());
     assert_eq!(g.arity(), 2);
     assert_eq!(xs[0].repr(), "<pull add>");
     let (Some(gn), Some(hn)) = (&g.name, &h.name) else {
@@ -3649,7 +3655,7 @@ fn callbacks_reuse_one_set_of_registers_and_carry_nothing_over() {
         let kept = i.vm_regs.as_ref().expect("a kept set");
         assert!(kept.stack.is_empty() && kept.cells.is_empty());
         assert!(kept.frames.is_empty() && kept.tries.is_empty());
-        assert!(kept.burns.is_empty() && kept.upvals.is_empty());
+        assert!(kept.burns.is_empty() && kept.closures.is_empty());
         assert!(kept.stack.capacity() > 0);
         // A second run takes it and gives it back.
         assert_eq!(
@@ -6334,6 +6340,100 @@ fn closures_capture_per_iteration() {
     assert_eq!(got, want);
 }
 
+/// What a closure sees is the variable, whichever of the two forms it has
+/// it in: scripts of every kind of capture give what the tree-walker gives,
+/// on every machine. With each, how many of its closures the VM makes
+/// between two runs of its loop at the least.
+#[test]
+fn what_a_closure_sees_is_the_tree_walkers() {
+    let scripts: &[(&str, u64, &str)] = &[
+        // Nothing, one variable, several, a parameter and a loop's own.
+        ("roll fs = []\nfor i in 0..3 {\n  fs.push(pack(x) => x + 1)\n}\nexhale fs.map(pack(f) => f(1))\n", 3, "[2, 2, 2]\n"),
+        ("roll fs = []\nfor i in 0..3 {\n  fs.push(pack(x) => x + i)\n}\nexhale fs.map(pack(f) => f(10))\n", 3, "[10, 11, 12]\n"),
+        ("pull five(a, b) {\n  roll fs = []\n  for i in 0..3 {\n    stick c = \"c${i}\"\n    stick d = [i]\n    fs.push(pack(x) => [a, b, c, d, i, x])\n  }\n  snuff fs\n}\nfor f in five(1, \"b\") {\n  exhale f(null)\n}\n", 3,
+         "[1, \"b\", \"c0\", [0], 0, null]\n[1, \"b\", \"c1\", [1], 1, null]\n[1, \"b\", \"c2\", [2], 2, null]\n"),
+        // Written after it was captured, by the function that declares it.
+        ("roll n = 1\nstick f = pack() => n\nn = 2\nexhale f()\nn = 3\nexhale f()\n", 0, "2\n3\n"),
+        // Written by the closure, and by a second one that shares it.
+        ("pull pair() {\n  roll n = 0\n  pull up() {\n    n = n + 1\n    snuff n\n  }\n  snuff {up: up, now: pack() => n}\n}\nstick a = pair()\nstick b = pair()\na.up()\na.up()\nb.up()\nexhale a.now(), b.now()\n", 0, "2 1\n"),
+        // One captured variable shared and one copied, in one closure.
+        ("roll fs = []\nfor i in 0..3 {\n  roll n = i\n  pull add(by) {\n    n = n + by + i\n    snuff n\n  }\n  fs.push(add)\n}\nfor f in fs {\n  f(10)\n  exhale f(100)\n}\n", 0, "110\n113\n116\n"),
+        // A captured list is the same list; a captured map the same map.
+        ("roll xs = [1]\nstick m = {k: 1}\nstick push = pack(x) => xs.push(x)\nstick look = pack() => [xs, m.k]\nxs.push(2)\npush(3)\nm.k = 9\nexhale look(), xs\n", 0, "[[1, 2, 3], 9] [1, 2, 3]\n"),
+        // A closure that captures a closure, three deep, and hands on what
+        // it captured itself.
+        ("pull wrap(f, by) {\n  snuff pack(x) => f(x) + by\n}\nroll f = pack(x) => x\nfor i in 0..4 {\n  f = wrap(f, i)\n}\nexhale f(100)\nstick three = pack(a) => pack(b) => pack(c) => [a, b, c]\nexhale three(1)(2)(3)\n", 1, "106\n[1, 2, 3]\n"),
+        // Two variables handed on through a closure to one inside it, the
+        // second first; and one of the two a shared one.
+        (
+            "stick deep = pack(a, b) => pack() => [a, pack() => [b, a]]\nstick r = deep(1, 2)()\nexhale r[0], r[1]()\n",
+            0,
+            "1 [2, 1]\n",
+        ),
+        (
+            "pull outer(a) {\n  roll n = 0\n  snuff pack() => [a, {up: pack() => step(), now: pack() => [n, a]}]\n  pull step() {\n    n = n + 1\n    snuff n\n  }\n}\nstick o = outer(\"a\")()[1]\no.up()\no.up()\nexhale o.now()\n",
+            0,
+            "[2, \"a\"]\n",
+        ),
+        // Pulls that name themselves and each other.
+        ("pull outer(n) {\n  pull even(k) {\n    if k == 0 {\n      snuff n\n    }\n    snuff odd(k - 1)\n  }\n  pull odd(k) {\n    if k == 0 {\n      snuff -n\n    }\n    snuff even(k - 1)\n  }\n  snuff even\n}\nexhale outer(7)(10), outer(8)(3)\n", 0, "7 -8\n"),
+        // Kept in a map and called as its method, handed to a builtin, and
+        // alive after everything it was made beside is gone.
+        ("pull make(name) {\n  roll calls = 0\n  snuff {\n    hello: pack(who) => \"${name} to ${who}\",\n    each: pack(xs) => xs.map(pack(x) => name + str(x))\n  }\n}\nstick o = make(\"cig\")\nexhale o.hello(\"jay\"), o.each([1, 2])\n", 0, "cig to jay [\"cig1\", \"cig2\"]\n"),
+        // Made on an error's way, and by a function that is run again.
+        ("roll fs = []\nfor i in 0..4 {\n  try {\n    if i % 2 == 0 {\n      cough \"no ${i}\"\n    }\n    fs.push(pack() => \"yes ${i}\")\n  } ashtray err {\n    fs.push(pack() => err.message)\n  }\n}\nexhale fs.map(pack(f) => f())\n", 0, "[\"no 0\", \"yes 1\", \"no 2\", \"yes 3\"]\n"),
+    ];
+    for (src, at_least, want) in scripts {
+        let before = quick_closures();
+        assert_eq!(script_agrees_under_bodies(src, 0), *want, "{src}");
+        let made = quick_closures() - before;
+        assert!(made >= *at_least, "{src}: {made} closures by the short way");
+    }
+}
+
+/// A closure has a copy of what it captured from a register without a
+/// cell, and a copy is not a variable to write: the lowering never asks
+/// for it (a slot a closure writes has a cell), and a module by hand that
+/// does stops there, wherever the write stands and whoever hands the copy
+/// on.
+#[test]
+fn a_copy_a_closure_has_is_not_written() {
+    for op in [Op::SETUP, Op::CELLSET] {
+        for through in [false, true] {
+            let mut writes = child_fn("", 0, 1, vec![abc(op, 0, 0, 0), ret(0)]);
+            writes.kind = FuncKind::Lambda;
+            let of = match through {
+                true => UpvalKind::ParentUpvalue,
+                false => UpvalKind::ParentLocal,
+            };
+            writes.upvalues = vec![captures(of, 0)];
+            let child = if through {
+                let mut middle = child_fn("", 0, 1, vec![Instr::abx(Op::CLOSURE, 0, 0), ret(0)]);
+                middle.kind = FuncKind::Lambda;
+                middle.upvalues = vec![captures(UpvalKind::ParentLocal, 0)];
+                middle.children = vec![writes];
+                middle
+            } else {
+                writes
+            };
+            let mut code = vec![Instr::abx(Op::CLOSURE, 1, 0), abc(Op::CALL, 1, 0, 0)];
+            if through {
+                code.push(abc(Op::CALL, 1, 0, 0));
+            }
+            code.push(ret(1));
+            let mut f = main_fn(2, code);
+            f.children = vec![child];
+            let e = match exec(&module(f)) {
+                Err(e) => e,
+                Ok(v) => panic!("{op} wrote a copy and gave {}", v.repr()),
+            };
+            assert_eq!(e.code, "E900", "{e:?}");
+            let said = format!("`{op}` writes a variable its closure has a copy of");
+            assert!(e.message.contains(&said), "{e:?}");
+        }
+    }
+}
+
 #[test]
 fn cells_share_a_variable_between_a_function_and_its_closures() {
     // roll n = 0; pull inc() { n = n + 1 }; inc(); inc(); exhale n
@@ -6408,18 +6508,13 @@ fn cells_share_a_variable_between_a_function_and_its_closures() {
     f.children = vec![middle];
     assert_eq!(ok(&module(f)), "80");
 
-    // A register with no cell is captured as a copy: the closure's writes
-    // stay its own, and later writes of the parent do not reach it.
+    // A register with no cell is captured as a copy: later writes of the
+    // parent do not reach it, however often it is read.
     let mut own = child_fn(
         "",
         0,
         1,
-        vec![
-            abc(Op::GETUP, 0, 0, 0),
-            abc(Op::ADDK, 0, 0, 0),
-            abc(Op::SETUP, 0, 0, 0),
-            ret(0),
-        ],
+        vec![abc(Op::GETUP, 0, 0, 0), abc(Op::ADDK, 0, 0, 0), ret(0)],
     );
     own.kind = FuncKind::Lambda;
     own.constants = vec![Constant::Int(1)];
@@ -6433,14 +6528,14 @@ fn cells_share_a_variable_between_a_function_and_its_closures() {
             abc(Op::MOV, 2, 1, 0),
             abc(Op::CALL, 2, 0, 0), // 11
             abc(Op::MOV, 3, 1, 0),
-            abc(Op::CALL, 3, 0, 0), // 12
+            abc(Op::CALL, 3, 0, 0), // 11
             abc(Op::ADD, 2, 2, 3),
-            abc(Op::ADD, 2, 2, 0), // 11 + 12 + 100
+            abc(Op::ADD, 2, 2, 0), // 11 + 11 + 100
             ret(2),
         ],
     );
     f.children = vec![own];
-    assert_eq!(ok(&module(f)), "123");
+    assert_eq!(ok(&module(f)), "122");
 
     // A pull that calls itself: its closure captures its own cell.
     let mut fact = child_fn(
@@ -11405,37 +11500,112 @@ fn one_functions_record_prints_alone_and_a_function_without_one_says_so() {
     );
 }
 
-/// cig-script#351. What `pull wrap(f) { snuff pack() => f }` makes on
-/// the VM, called on its own result: a closure whose one cell holds the
-/// closure made before it. 200,000 of them are dropped on a stack that
-/// holds a frame of glue each for a few thousand.
+/// What a script holds at its top level goes when its interpreter does,
+/// pulls among it or not: a compiled pull held the scope that holds the
+/// pull, and so kept everything beside it. (One the tree-walker made holds
+/// its scope still: that is what it reads its names from.) A run its
+/// process ends with keeps all of it, on purpose, in the VM's registers and
+/// in the interpreter's scopes: nothing is taken apart that the system
+/// takes back whole.
 #[test]
-fn closures_that_hold_one_another_through_their_cells_are_dropped_on_a_small_stack() {
+fn a_scripts_top_level_is_freed_with_its_interpreter_unless_the_process_ends() {
+    // How many hold the script's one argument at the end, this test among
+    // them.
+    let holders = |src: &str, last: bool, on_the_vm: bool| {
+        let ast = crate::syntax::parse(src).expect("parses");
+        let mut i = interp();
+        i.out = Box::new(Buf::default());
+        if last {
+            i.ends_with_the_process();
+        }
+        i.set_args(&["held by the script, and once here".to_string()]);
+        let kept = match i.globals.get("args") {
+            Some(Value::List(args)) => args.borrow()[0].clone(),
+            _ => panic!("no args"),
+        };
+        let done = if on_the_vm {
+            let Ok(bytes) = crate::lower::module_bytes(&ast, "t.cig") else {
+                panic!("does not lower");
+            };
+            let p = super::open(bytes).expect("opens");
+            run_script(&mut i, &p)
+        } else {
+            i.run_program(&ast)
+        };
+        done.expect("runs");
+        drop(i);
+        match &kept {
+            Value::Str(s) => Text::count(s),
+            _ => panic!("not a string"),
+        }
+    };
+    let pulls = "stick all = [args, {k: args[0]}]\npull f(x) {\n  snuff [x, all]\n}\nstick g = pack() => f(all)\nexhale g().len()\n";
+    let name = "stick mine = args[0]\nexhale mine.len()\n";
+    // A block's own name is in a register and in no scope that stays.
+    let block = "for x in [args[0]] {\n  stick own = x\n  exhale own.len()\n}\n";
+    assert_eq!(holders(pulls, false, true), 1, "pulls, on the VM");
+    for on_the_vm in [false, true] {
+        for src in [name, block] {
+            assert_eq!(holders(src, false, on_the_vm), 1, "{src} VM {on_the_vm}");
+        }
+        // The list of the arguments, which the prelude has, and the name.
+        assert!(holders(name, true, on_the_vm) >= 3, "VM {on_the_vm}");
+    }
+    assert!(holders(block, true, true) >= 3, "the registers");
+}
+
+/// A value of `p`'s first function that captured `what`.
+fn closure_over(p: &Rc<Program>, what: Vec<Capture>) -> Value {
+    let mut what = what;
+    let held = match what.len() {
+        0 => Held::None,
+        1 => Held::One(what.remove(0)),
+        _ => Held::More(what.into()),
+    };
+    Value::Func(Rc::new(Function {
+        name: None,
+        body: FnBody::Compiled(CompiledFn {
+            program: Rc::clone(p),
+            index: 0,
+            arity: 0,
+            captures: Captures(held, crate::drops::Leave::new()),
+        }),
+    }))
+}
+
+/// cig-script#351. What `pull wrap(f) { snuff pack() => f }` makes on
+/// the VM, called on its own result: a closure that holds the closure made
+/// before it, by its value or, where the variable is shared, in a cell;
+/// and the same with something beside it. 200,000 of them are dropped on a
+/// stack that holds a frame of glue each for a few thousand.
+#[test]
+fn closures_that_hold_one_another_are_dropped_on_a_small_stack() {
+    type Take = fn(Value) -> Vec<Capture>;
+    let ways: [Take; 4] = [
+        |inside| vec![Capture::Value(inside)],
+        |inside| vec![Capture::Cell(cell(inside))],
+        |inside| vec![Capture::Value(Value::Int(1)), Capture::Value(inside)],
+        |inside| vec![Capture::Cell(cell(inside)), Capture::Value(Value::Null)],
+    ];
+    for take in ways {
+        hold_one_another(take);
+    }
+}
+
+fn hold_one_another(take: fn(Value) -> Vec<Capture>) {
     std::thread::Builder::new()
         .stack_size(256 * 1024)
-        .spawn(|| {
+        .spawn(move || {
             let p = program(&module(main_fn(
                 1,
                 vec![Instr::asbx(Op::LOADINT, 0, 1), ret(0)],
             )));
-            let globals = crate::interp::env::Scope::root();
             let kept = Value::str("the innermost");
-            let outermost = (0..200_000).fold(kept.clone(), |inside, _| {
-                Value::Func(Rc::new(Function {
-                    name: None,
-                    params: Vec::new(),
-                    body: FnBody::Compiled(CompiledFn {
-                        program: Rc::clone(&p),
-                        index: 0,
-                        arity: 0,
-                        upvals: Rc::from(vec![cell(inside)]),
-                    }),
-                    closure: Rc::clone(&globals),
-                }))
-            });
+            let outermost =
+                (0..200_000).fold(kept.clone(), |inside, _| closure_over(&p, take(inside)));
             drop(outermost);
             let Value::Str(s) = &kept else { unreachable!() };
-            assert_eq!(Text::count(s), 1, "every cell was dropped");
+            assert_eq!(Text::count(s), 1, "every closure was dropped");
         })
         .expect("a thread")
         .join()

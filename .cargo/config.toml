@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+# How cig is built in this repository, its releases included.
+
+# No jump of the machine code lies across the end of a 64-byte line. A processor may not keep
+# such a jump in mind: on an Intel Core Ultra 7 255H one at the end of a small loop in the VM was
+# met as a new one every time, the code around it was decoded again every time, and a script that
+# calls a function a turn (`bench/compute/dispatch.cig`) took 1.25 times as long for the same
+# instructions. Any change anywhere can move a jump there, or away. The assembler makes the
+# instructions before such a jump longer: the binary is 2% larger.
+[target.'cfg(target_arch = "x86_64")']
+rustflags = [
+    "-C",
+    "llvm-args=-x86-align-branch-boundary=64 -x86-align-branch=fused+jcc+jmp -x86-pad-max-prefix-size=5",
+]

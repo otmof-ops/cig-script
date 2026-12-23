@@ -605,7 +605,7 @@ pub(super) fn observe(
         }
         Op::CALL | Op::TAILCALL => {
             let callee = reg(proto, stack, cells, at(d.a), |v| {
-                compiled(v, program).and_then(|(_, cf)| u32::try_from(cf.index).ok())
+                compiled(v, program).map(|(_, cf)| cf.index)
             });
             if let Some(callee) = callee {
                 record.merge(pc, |seen| seen.call(callee));

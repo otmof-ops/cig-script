@@ -1125,6 +1125,20 @@ impl<'c, 'm> FnLower<'c, 'm> {
         }
     }
 
+    /// `setup u, x`: a write to the slot `v` of an enclosing function. A
+    /// closure has a cell of a slot that is shared, and of any other a
+    /// copy, which is not a variable to write: a slot a closure writes is
+    /// always shared ([`crate::lower::cir::shared`]).
+    fn write_captured(&mut self, v: VarId, u: u32, x: u32) -> Result<(), Error> {
+        if !self.shared(v) {
+            return Err(Error::Internal(format!(
+                "captured slot {} is written and has no cell",
+                v.0
+            )));
+        }
+        self.abc(Op::SETUP, u, x, 0)
+    }
+
     fn slot(&mut self, v: VarId) -> Result<Slot, Error> {
         let owner = self.var_info(v).map(|x| x.owner);
         if owner != Some(self.f.id) {
@@ -2557,7 +2571,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                     // Made in place.
                     Slot::Reg(s) if s == x => {}
                     Slot::Reg(s) => self.abc(Op::MOV, s, x, 0)?,
-                    Slot::Up(u) => self.abc(Op::SETUP, u, x, 0)?,
+                    Slot::Up(u) => self.write_captured(*v, u, x)?,
                 }
             }
             // A computed map key, checked where the tree-walker checks it
@@ -3135,7 +3149,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 }
                 match self.slot(*name)? {
                     Slot::Reg(r) => self.abc(Op::MOV, r, w, 0)?,
-                    Slot::Up(u) => self.abc(Op::SETUP, u, w, 0)?,
+                    Slot::Up(u) => self.write_captured(*name, u, w)?,
                 }
                 for k in 0..2 + 2 * n {
                     self.free(w + k);

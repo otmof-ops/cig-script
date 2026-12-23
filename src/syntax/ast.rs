@@ -138,7 +138,9 @@ pub enum AssignTarget {
 #[derive(Clone, Debug)]
 pub struct FnDecl {
     pub name: String,
-    pub params: Vec<String>,
+    /// The parameters' names, shared with every function value made of
+    /// this declaration.
+    pub params: Rc<[String]>,
     pub body: Rc<Block>,
     pub span: Span,
 }
@@ -399,7 +401,8 @@ pub enum ExprKind {
         index: Box<Expr>,
     },
     Lambda {
-        params: Vec<String>,
+        /// Shared as a declaration's are ([`FnDecl::params`]).
+        params: Rc<[String]>,
         body: LambdaBody,
     },
     /// `lhs >> rhs`: call `rhs` with `lhs` prepended to its arguments.
