@@ -2391,9 +2391,156 @@ fn an_index_error_is_raised_where_the_tree_walker_raises_it() {
     });
 }
 
+/// Member reads and stores of every kind of object: plain, `?.` and
+/// compound, as plain statements, in a `try`, in a loop, as an argument, as
+/// an operand and nested, with a constant, a variable and a call that
+/// changes the object on the right.
+fn member_corpus() -> Vec<(String, String)> {
+    let objects = [
+        ("map", "{k: 3, j: 1}"),
+        ("map-float", "{j: 0, k: 1.5}"),
+        ("map-string", "{k: \"s\"}"),
+        ("map-null", "{k: null}"),
+        ("map-without", "{j: 1}"),
+        ("empty", "{}"),
+        ("list", "[10, 20]"),
+        ("string", "\"ab\""),
+        ("null", "null"),
+        ("int", "5"),
+        ("bool", "true"),
+        ("function", "pack(x) => x"),
+    ];
+    let shapes = [
+        ("read", "exhale o.k\n"),
+        ("safe", "exhale o?.k\n"),
+        ("safe-spaced", "exhale 1 ==   o  ?.  k\n"),
+        ("safe-chained", "exhale o?.k?.j\n"),
+        ("safe-default", "exhale o?.k ?? 7, o?.zz ?? 8\n"),
+        ("safe-arg", "exhale str(o?.k), 1\n"),
+        ("safe-over-itself", "roll p = o\np = p?.k\nexhale p\n"),
+        (
+            "safe-try",
+            "try {\n  exhale o?.k\n} ashtray e {\n  exhale e.message, e.line\n}\nexhale \"after\"\n",
+        ),
+        (
+            "safe-loop",
+            "roll os = [o, {k: 1}, null, {}, o]\nfor p in os {\n  exhale p?.k\n}\n",
+        ),
+        ("store", "o.k = 7\nexhale o\n"),
+        ("add", "o.k += 1\nexhale o\n"),
+        ("add-spaced", "o  .  k += 1\nexhale o\n"),
+        ("sub", "o.k -= 1.5\nexhale o\n"),
+        ("mul", "o.k *= 2\nexhale o\n"),
+        ("div", "o.k /= 0\nexhale o\n"),
+        ("add-text", "o.k += \"t\"\nexhale o\n"),
+        ("add-null", "o.k += null\nexhale o\n"),
+        ("add-variable", "roll n = 4\no.k += n\nexhale o\n"),
+        ("add-itself", "o.k += o.k\nexhale o\n"),
+        (
+            "add-changed-by-its-right",
+            "pull f() {\n  o.k = 10\n  snuff 1\n}\no.k += f()\nexhale o\n",
+        ),
+        (
+            "add-try",
+            "try {\n  o.k += 1\n} ashtray e {\n  exhale e.message, e.line\n}\nexhale o\n",
+        ),
+        ("add-loop", "for i in 0..3 {\n  o.k += i\n}\nexhale o\n"),
+        ("add-nested", "roll w = [o]\nw[0].k += 1\nexhale w\n"),
+        ("add-in-a-map", "roll w = {o: o}\nw.o.k *= 2\nexhale w\n"),
+        ("add-to-a-new-key", "o.zz += 1\nexhale o\n"),
+    ];
+    let mut c = Vec::new();
+    for (on, o) in objects {
+        for (sn, s) in shapes {
+            for decl in ["roll", "stick"] {
+                c.push((
+                    format!("{on}.k {sn} {decl}"),
+                    format!("{decl} o = {o}\n{s}"),
+                ));
+            }
+        }
+    }
+    c
+}
+
+/// Every member program at -O0 and -O1 runs as the tree-walker does, with
+/// no budget and with every step budget from 1 to one past its total:
+/// the value, or the error's code, message, hint, line and column.
+#[test]
+fn a_member_error_is_raised_where_the_tree_walker_raises_it() {
+    big_stack(|| {
+        let (mut runs, mut errors) = (0, 0);
+        for (name, src) in member_corpus() {
+            let (want, total) = tree_walker(&src, 0);
+            errors += usize::from(want.end.is_some());
+            for level in [0, 1] {
+                let m = compile(&src, level);
+                for max in std::iter::once(0).chain(1..=total + 1) {
+                    let (want, want_steps) = tree_walker(&src, max);
+                    let (got, got_steps) = vm(&m, max);
+                    assert_eq!(got, want, "{name} -O{level} --max-steps {max}:\n{src}");
+                    assert_eq!(got_steps, want_steps, "{name} -O{level} --max-steps {max}");
+                    runs += 1;
+                }
+            }
+        }
+        println!(
+            "{runs} runs agree ({} programs, {errors} of them stop on an error)",
+            member_corpus().len()
+        );
+    });
+}
+
+/// The instructions of the pull `f`, by name, but for its step counts, and
+/// a `nop` with what it says.
+fn ops_of_f(m: &cig_bytecode::Module) -> Vec<String> {
+    let listing = bc::disassemble(m);
+    let lines = listing.lines().map(str::trim_start);
+    lines
+        .skip_while(|l| !(l.starts_with("fn ") && l.contains(" f (")))
+        .skip(1)
+        .take_while(|l| !l.starts_with("fn "))
+        .filter_map(|l| {
+            let mut words = l.split_whitespace();
+            words.next()?.parse::<u32>().ok()?;
+            let op = words.next().filter(|op| *op != "steps")?;
+            Some(match (op, words.next()) {
+                ("nop", Some(said)) => format!("nop {said}"),
+                _ => op.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// A short form is one read, what it computes and one store: no builtin is
+/// asked what the operands are, and a constant is read from the pool. The
+/// `nop`s after the read say which read it is.
+#[test]
+fn a_short_form_reads_once_and_asks_no_builtin() {
+    let cases = [
+        ("o.k += 1", &["getfield", "nop", "addk", "setfield"][..]),
+        ("o.k -= n", &["getfield", "nop", "sub", "setfield"]),
+        ("o[n] *= 2", &["getindex", "nop", "nop", "mulk", "setindex"]),
+        ("o[n] /= n", &["getindex", "nop", "nop", "div", "setindex"]),
+        ("n = o?.k", &["getfield", "nop 1"]),
+    ];
+    for level in [0, 1] {
+        for (form, want) in cases {
+            let src =
+                format!("pull f(o, n) {{\n  {form}\n  snuff n\n}}\nexhale f({{k: 1}}, \"k\")\n");
+            let ops = ops_of_f(&compile(&src, level));
+            assert_eq!(&ops[..want.len()], want, "-O{level} {form}: {ops:?}");
+            // And the value back, with a move at the most.
+            let rest: Vec<&str> = ops[want.len()..].iter().map(String::as_str).collect();
+            let more = rest.iter().all(|op| ["mov", "ret"].contains(op));
+            assert!(more && rest.len() <= 3, "-O{level} {form}: {ops:?}");
+        }
+    }
+}
+
 /// An index read is one `getindex` and a `nop`, a plain store one
 /// `setindex` and two `nop`s, with no `type_of`; the `nop`s carry the
-/// index's and the object's positions. A compound store keeps its checks.
+/// index's and the object's positions.
 #[test]
 fn an_index_is_one_instruction_and_its_positions() {
     for level in [0, 1] {
@@ -2419,11 +2566,6 @@ fn an_index_is_one_instruction_and_its_positions() {
         for row in ["@3:10", "@3:13", "@4:6"] {
             assert!(lines.contains(row), "-O{level} {row}: {lines}");
         }
-        let t = bc::disassemble(&compile("roll xs = [1]\nxs[0] += 1\n", level));
-        assert!(
-            t.contains("callb"),
-            "-O{level}: a compound keeps its checks:\n{t}"
-        );
     }
 }
 
@@ -3773,11 +3915,13 @@ fn a_function_past_the_tables_reach_falls_back_to_windows() {
 
         // 80,000 constants: the ones past 65,535 are loaded, and the list
         // names the registers.
-        let mut src = String::from("roll t = [0, 0]\nroll s = 0\n");
+        let mut src = String::from("roll t = [0, 0]\nroll s = 0\nroll m = {k: 1}\nm.k += 1\n");
         for k in 0..40_000 {
             src.push_str(&format!("t = [{k}, {}]\ns += t[1] - t[0]\n", k + 100_000));
         }
-        src.push_str("exhale s, t, {k: 99999, w: 139999}\n");
+        // A short form's constant too.
+        src.push_str("m.k += 200001\nt[0] -= 200002\n");
+        src.push_str("exhale s, t, m, {k: 99999, w: 139999}\n");
         let m = compile(&src, 0);
         assert!(m.main.constants.len() > 70_000);
         let c = op_counts(&m);

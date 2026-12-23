@@ -226,6 +226,8 @@ fn format_operand(
 ) -> String {
     match kind {
         OperandKind::None => String::new(),
+        OperandKind::Note if v == 0 => String::new(),
+        OperandKind::Note => format!("{v}"),
         OperandKind::Reg => format!("R{v}"),
         OperandKind::RegRange => format!("R{v}"),
         OperandKind::RegRangeCount => format!("x{v}"),

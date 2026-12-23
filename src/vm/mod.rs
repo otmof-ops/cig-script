@@ -81,13 +81,14 @@ use crate::diagnostics::{internal, usage, Diagnostic};
 use crate::interp::ops::{binary, fast_binary, negate, range_fits};
 use crate::interp::{
     arity_mismatch, burn_label, chain_step, char_at, error_value, exhale_part, make_chain, map_key,
-    normalize_index, outside_burn, pack_root, set_field, set_index, Interp,
+    normalize_index, outside_burn, pack_root, set_field, set_index, stored_at, stored_field,
+    Interp,
 };
 use crate::shape::{self, Entries};
 use crate::syntax::ast::BinOp;
 use crate::syntax::span::Span;
 use crate::value::{Builtin, FnBody, Function, Text, Value};
-use cig_bytecode::opcode::Fmt;
+use cig_bytecode::opcode::{note, Fmt};
 use cig_bytecode::{
     decode_table, verify_function, verify_upvalues, CalleeHead, Constant, DecodedInstr, FuncKind,
     Function as BcFunction, HandlerEntry, LineEntry, Op, Operand, ParseError, Reader, RegionLabel,
@@ -4625,7 +4626,7 @@ impl<T: Tier> Machine<'_, T> {
                 };
                 let v = match hit {
                     Some(v) => v,
-                    None => self.interp.member(obj, &name, false, span)?,
+                    None => self.no_field(proto, next, obj, &name, span)?,
                 };
                 self.set(base, d.a, v, span)?;
             }
@@ -4657,12 +4658,18 @@ impl<T: Tier> Machine<'_, T> {
             // the object's (`setindex`): `index` and `set_index` raise a
             // wrong index type there, and a store into what is not a list
             // or a map at the object's, as the tree-walker does. The run
-            // goes on past them.
+            // goes on past them. A read with both is a compound store's
+            // (`xs[i] += v`): it fails as the store would.
             Op::GETINDEX => {
                 let obj = self.get(base, d.b_u, span)?;
                 let idx = self.get(base, d.c, span)?;
                 let idx_span = part_span(proto, next, 0, span);
-                let v = self.interp.index(obj, idx, span, idx_span)?;
+                let v = if reads_to_store(proto, next) {
+                    let obj_span = part_span(proto, next, 1, span);
+                    stored_at(&obj, &idx, span, idx_span, obj_span)?
+                } else {
+                    self.interp.index(obj, idx, span, idx_span)?
+                };
                 self.set(base, d.a, v, span)?;
                 return Ok(Flow::Next(past_nops(proto, next, 1)));
             }
@@ -5493,6 +5500,31 @@ impl<T: Tier> Machine<'_, T> {
 }
 
 impl<T: Tier> Machine<'_, T> {
+    /// What the `getfield` ending at `next` gives, or raises, for an object
+    /// that has no such field: the `nop` after it says what the read is for
+    /// ([`note`]).
+    #[cold]
+    #[inline(never)]
+    fn no_field(
+        &mut self,
+        proto: &Proto,
+        next: usize,
+        obj: Value,
+        name: &str,
+        span: Span,
+    ) -> Result<Value, Fault> {
+        let at = span_of(proto, next);
+        match said_after(proto, next) {
+            None => Ok(self.interp.member(obj, name, false, span)?),
+            Some(note::SAFE) => Ok(self.interp.member(obj, name, true, span)?),
+            Some(note::TO_STORE) => {
+                let hint = std::cell::Cell::new(0);
+                Ok(stored_field(&obj, name, &hint, span, at)?)
+            }
+            Some(_) => Err(misuse(Op::NOP, "says what no field read knows", at).into()),
+        }
+    }
+
     /// The burn instructions, `pack` and `chain.make`.
     fn burn_op(
         &mut self,
@@ -7402,7 +7434,7 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
             };
             let (Value::Str(l), Value::Str(rv)) = (regs.reg(d.b_u)?, right) else {
                 // Two lists, behind a call that is marked cold
-                // ([`list_tier`]'s reason): the string arm is weighed as
+                // ([`far_tier`]'s reason): the string arm is weighed as
                 // it was.
                 return fast_join(regs, proto, d);
             };
@@ -7422,7 +7454,8 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
         }
         // What the first tier's `getindex` leaves: an index from the end
         // of a list, and one into a string. Past either end is the general
-        // path's, which raises.
+        // path's, which raises, and so is a string whose character is read
+        // to be stored again.
         Op::GETINDEX => {
             let Value::Int(i) = regs.reg(d.c)? else {
                 return None;
@@ -7432,7 +7465,7 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
                     let list = list.try_borrow().ok()?;
                     list.get(normalize_index(*i, list.len())?)?.copy()
                 }
-                Value::Str(s) => char_at(s, *i)?,
+                Value::Str(s) if !reads_to_store(proto, next) => char_at(s, *i)?,
                 _ => return None,
             };
             put_result(regs, d.a, made);
@@ -7515,11 +7548,13 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
             drop(old);
             Some(Ok(past_nops(proto, next, 2)))
         }
-        // The list forms, in functions of their own behind one that is
-        // marked cold ([`list_tier`]): this function's frame, and what
-        // the compiler makes of the arms above, stay what they were.
-        Op::CALLB_L | Op::CALLM_L | Op::INTERP_L | Op::LISTOF | Op::MAPOF => {
-            list_tier(regs, interp, proto, d)
+        // The list forms, and what the first tier's `getfield` leaves
+        // (nothing to read, which is null where the script asked with
+        // `?.`), in functions of their own behind one that is marked cold
+        // ([`far_tier`]): this function's frame, and what the compiler
+        // makes of the arms above, stay what they were.
+        Op::CALLB_L | Op::CALLM_L | Op::INTERP_L | Op::LISTOF | Op::MAPOF | Op::GETFIELD => {
+            far_tier(regs, interp, proto, d)
         }
         _ => None,
     }
@@ -7624,10 +7659,10 @@ fn give_up(slot: &mut Value) {
     }
 }
 
-/// The second tier's way to the list forms: which of the five, and on to
-/// its function, which takes what this one was given, as it was given
-/// (the three that call nothing take the interpreter too, unused), so
-/// that going on is a jump.
+/// The second tier's way to the list forms and to a field read that found
+/// nothing: which of the six, and on to its function, which takes what
+/// this one was given, as it was given (those that call nothing take the
+/// interpreter too, unused), so that going on is a jump.
 ///
 /// Marked cold, which it is not. A compiler weighs every way out of
 /// [`fast_call`]'s `match` alike unless told otherwise, and five more
@@ -7639,7 +7674,7 @@ fn give_up(slot: &mut Value) {
 /// were there are weighed as they were.
 #[cold]
 #[inline(never)]
-fn list_tier<R: FrameRegs + ?Sized>(
+fn far_tier<R: FrameRegs + ?Sized>(
     regs: &mut R,
     interp: &mut Interp,
     proto: &Proto,
@@ -7651,6 +7686,7 @@ fn list_tier<R: FrameRegs + ?Sized>(
         Op::INTERP_L => fast_interp_l(regs, interp, proto, d),
         Op::LISTOF => fast_listof(regs, interp, proto, d),
         Op::MAPOF => fast_mapof(regs, interp, proto, d),
+        Op::GETFIELD => fast_no_field(regs, interp, proto, d),
         _ => None,
     }
 }
@@ -8537,6 +8573,53 @@ fn field_index(map: &Entries, name: &str, hint: &std::cell::Cell<u32>) -> Option
     let i = map.get_index_of(name)?;
     hint.set(u32::try_from(i).unwrap_or(0));
     Some(i)
+}
+
+/// `o?.name` where there is nothing to read: null for null and for a map
+/// without the key. Every other miss raises, and is the general path's.
+#[inline(never)]
+fn fast_no_field<R: FrameRegs + ?Sized>(
+    regs: &mut R,
+    _: &mut Interp,
+    proto: &Proto,
+    d: &DecodedInstr,
+) -> Option<Result<usize, Fault>> {
+    let next = d.pc as usize + d.width as usize;
+    if said_after(proto, next) != Some(note::SAFE) {
+        return None;
+    }
+    match regs.reg(d.b_u)? {
+        Value::Null => {}
+        Value::Map(map) => {
+            let Value::Str(name) = proto.consts.get(d.c as usize)? else {
+                return None;
+            };
+            if map.try_borrow().ok()?.get(name).is_some() {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    put_result(regs, d.a, Value::Null);
+    Some(Ok(next))
+}
+
+/// What the `nop` after the `getfield` ending at `next` says of it
+/// ([`note`]); none when there is no `nop`.
+#[inline]
+fn said_after(proto: &Proto, next: usize) -> Option<u32> {
+    match proto.code.get(next) {
+        Some(Some(d)) if d.op == Op::NOP => Some(d.a),
+        _ => None,
+    }
+}
+
+/// Whether the `getindex` ending at `next` reads what a compound store
+/// (`xs[i] += v`) computes with: two `nop`s come after it, as after the
+/// store.
+#[inline]
+fn reads_to_store(proto: &Proto, next: usize) -> bool {
+    past_nops(proto, next, 2) == next + 2
 }
 
 /// The pc after the instruction ending at `next` and the run of at most

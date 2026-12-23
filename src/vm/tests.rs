@@ -9418,6 +9418,104 @@ fn a_store_raises_at_the_index_the_object_or_itself() {
     assert_eq!(ok(&module(f)), "7");
 }
 
+/// Two `nop`s after a `getindex` make it the read of a compound store: what
+/// it raises is what the store raises, word for word and place for place.
+#[test]
+fn an_index_read_to_be_stored_fails_as_the_store_would() {
+    for (obj, idx) in [
+        ("list", "bool"),
+        ("map", "int"),
+        ("null", "int"),
+        ("string", "int"),
+        ("string", "far"),
+        ("string", "bool"),
+        ("list", "far"),
+    ] {
+        let (store, _) = index_error(obj, idx, true, 2);
+        let (read, _) = index_error(obj, idx, false, 2);
+        assert_eq!(
+            (read.code, &read.message, &read.hint, at_pc(&read)),
+            (store.code, &store.message, &store.hint, at_pc(&store)),
+            "{obj}[{idx}] +="
+        );
+    }
+    // A key that is missing is no error of a store: it is the read's own.
+    let (read, at) = index_error("map", "missing", false, 2);
+    assert_eq!((read.code, at_pc(&read)), ("E505", Some(at)));
+    assert_eq!(read.hint, None);
+}
+
+/// `R1 = R0.k`, a `nop` with `note` in its `A` when there is one: what the
+/// read gives, or raises, and the pc of the `getfield`.
+fn field_read(obj: &str, note: Option<u8>) -> (Result<String, Diagnostic>, u32) {
+    let mut code = vec![Instr::asbx(Op::LOADINT, 3, 5)];
+    code.extend(match obj {
+        "with" | "without" => vec![
+            abc(Op::NEWMAP, 0, 1, 0),
+            Instr::abx(Op::LOADK, 4, u16::from(obj == "without")),
+            abc(Op::INSERTMAP, 0, 4, 3),
+        ],
+        "int" => vec![abc(Op::MOV, 0, 3, 0)],
+        _ => vec![abc(Op::LOADNULL, 0, 0, 0)],
+    });
+    let at = code.len() as u32;
+    code.push(abc(Op::GETFIELD, 1, 0, 0));
+    code.extend(note.map(|a| abc(Op::NOP, a, 0, 0)));
+    code.push(ret(1));
+    let mut f = main_fn(5, code);
+    f.constants = vec![Constant::Str("k".into()), Constant::Str("other".into())];
+    (exec(&module(f)).map(|v| v.repr()), at)
+}
+
+/// The `nop` after a `getfield` says what the read is for, and so what it
+/// does when there is no such field.
+#[test]
+fn a_nop_after_a_field_read_says_what_the_read_is_for() {
+    use cig_bytecode::opcode::note;
+    let (stored, safe) = (Some(note::TO_STORE as u8), Some(note::SAFE as u8));
+    for said in [None, stored, safe] {
+        assert_eq!(field_read("with", said).0.unwrap(), "5", "{said:?}");
+    }
+    let raised = |obj, said| {
+        let (e, at) = field_read(obj, said);
+        let e = e.expect_err("raises");
+        (e.code, e.message.clone(), e.hint.clone(), at_pc(&e), at)
+    };
+    // A plain read: at the instruction, with the way out in a hint.
+    let (code, message, hint, pc, at) = raised("without", None);
+    assert_eq!(
+        (code, &*message, pc),
+        ("E505", "map has no key `k`", Some(at))
+    );
+    assert!(hint.is_some_and(|h| h.contains("?.k")));
+    for obj in ["int", "null"] {
+        let (.., pc, at) = raised(obj, None);
+        assert_eq!(pc, Some(at), "{obj}.k");
+    }
+    // To be stored: the missing key is the read's, with no hint, and what is
+    // no map is the store's, at the `nop`.
+    let (code, message, hint, pc, at) = raised("without", stored);
+    assert_eq!(
+        (code, &*message, pc),
+        ("E505", "map has no key `k`", Some(at))
+    );
+    assert_eq!(hint, None);
+    for obj in ["int", "null"] {
+        let (code, message, _, pc, at) = raised(obj, stored);
+        let want = format!("cannot set `.k` on {obj}");
+        assert_eq!((code, message, pc), ("E400", want, Some(at + 1)));
+    }
+    // Safe: null for null and for a map without the key, and no more.
+    assert_eq!(field_read("null", safe).0.unwrap(), "null");
+    assert_eq!(field_read("without", safe).0.unwrap(), "null");
+    let (plain, asked) = (raised("int", None), raised("int", safe));
+    assert_eq!(asked, plain);
+    // Anything else is no word of this format.
+    let (_, message, _, pc, at) = raised("null", Some(2));
+    assert!(message.contains("`nop` says"), "{message}");
+    assert_eq!(pc, Some(at + 1));
+}
+
 // ----- the lazy start: a function verified and loaded at its first entry ---------
 
 /// The module through a compiled program's start: serialized, then

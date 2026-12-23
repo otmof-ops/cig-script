@@ -261,11 +261,13 @@ one `setindex`, each followed by a `nop` carrying the index's position
 the IR stores: the VM reports a wrong index type at the index and a
 value that cannot be indexed at the object, as the interpreter does,
 and never runs the `nop`s. A compound store (`xs[i] += v`, `m.k += v`)
-checks its operands' types first, so its error stays the store's
-rather than the read's. An `exhale` part or interpolation piece is
-turned to text where the interpreter shows it, before a later part
-can change it. A computed map key is
-checked by its own `key` instruction, before the entry's value runs.
+is one read, what it computes (with a constant from the pool where `v` is
+one) and one store. Its error is the store's rather than the read's: a
+second `nop` after the `getindex`, and one after the `getfield`, tell the VM
+which read it is. `o?.name` is a `getfield` too, with a `nop 1` after it.
+An `exhale` part or interpolation piece is turned to text where the
+interpreter shows it, before a later part can change it. A computed map
+key is checked by its own `key` instruction, before the entry's value runs.
 A `try` is laid out as the format sets out: `try.enter`, the body
 (the handler's range), the `ashtray` block, then the `finally` block,
 each ending with `try.leave`; `break`, `continue` and `snuff` leave

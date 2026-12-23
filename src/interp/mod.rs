@@ -13,7 +13,7 @@ pub(crate) mod record;
 
 pub(crate) use eval::{
     arity_mismatch, burn_label, chain_step, char_at, depth_exceeded, exhale_part, keys_into,
-    make_chain, map_key, pack_root, set_field, set_index,
+    make_chain, map_key, pack_root, set_field, set_index, stored_at, stored_field,
 };
 pub use eval::{closest, error_value, normalize_index};
 

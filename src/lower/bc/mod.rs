@@ -102,9 +102,9 @@
 //!   `nop`s that carry the index's position (and a store's, the
 //!   object's): the VM raises each error at the position the tree-walker
 //!   gives it, and never dispatches the `nop`s. A compound index store
-//!   and a compound member store check their operands' types first
-//!   (`type_of`): they read before they store, and their errors are the
-//!   store's;
+//!   and a compound member store read before they store, and their errors
+//!   are the store's: a `nop` more after the read says so, and one after
+//!   an `o?.name` that what is not there is null;
 //! - every instruction gets the span of the CIR instruction it came from,
 //!   and the line table keeps a row wherever the span changes from the
 //!   instruction before it.
@@ -129,6 +129,7 @@ use crate::lower::cir::ir::{
 use crate::lower::ids::{IdMap as HashMap, IdSet as HashSet, List, New as _};
 use crate::syntax::ast::{AssignOp, BinOp, BurnClass, UnOp};
 use crate::syntax::span::Span;
+use cig_bytecode::opcode::note;
 use cig_bytecode::{
     self as bc, verify_module, wide_prefix, BurnRegion, Constant, HandlerEntry, Instr as Word,
     LineEntry, Op, Operand, RegionLabel, RegionRow, SpanBase, UpvalDesc, UpvalKind, LIST_MOST,
@@ -1559,15 +1560,26 @@ impl<'c, 'm> FnLower<'c, 'm> {
         swaps.then_some(true)
     }
 
+    /// Whether what a store computes (`xs[i] += 1`) is lowered with a
+    /// constant operand: `k_form` for the operation inside a store.
+    fn stored_k(&self, op: BinOp, val: ValueId) -> bool {
+        k_op(op).is_some() && self.pool_const(val)
+    }
+
     /// Count the reads of constants `i` takes from the pool: a binary
-    /// operation's `K`, and a list form's operands (a list form reads a
-    /// constant of the pool from the pool).
+    /// operation's `K`, a compound store's, and a list form's operands (a
+    /// list form reads a constant of the pool from the pool).
     fn count_k_reads(&self, i: &Instr, k_reads: &mut List<u32>) {
         let mut read = |v: ValueId| {
             k_reads.put(v.0, k_reads.get(v.0) + 1);
         };
         if let (Some(swap), Kind::Binary(_, a, b)) = (self.k_form(i), &i.kind) {
             read(if swap { *a } else { *b });
+        }
+        if let Kind::SetIndex { op, val, .. } | Kind::SetMember { op, val, .. } = &i.kind {
+            if op.computes().is_some_and(|op| self.stored_k(op, *val)) {
+                read(*val);
+            }
         }
         if self.listed(i) {
             i.kind.each_use(&mut |v| {
@@ -2119,9 +2131,25 @@ impl<'c, 'm> FnLower<'c, 'm> {
         r
     }
 
-    /// `a op K` with a constant operand. A constant index past 16 bits (a
-    /// pool that large) takes the register form, the constant loaded.
+    /// `a op K` with a constant operand.
     fn binary_k(&mut self, i: &'m Instr, op: BinOp, x: ValueId, k: ValueId) -> Result<(), Error> {
+        let xr = self.val(x)?;
+        let r = self.define(i)?;
+        let k_first = matches!(i.kind, Kind::Binary(_, a, _) if a == k);
+        self.with_k(op, r, xr, k, k_first)
+    }
+
+    /// `R(r) = R(x) op K`, `k` the constant's value. A constant index past
+    /// 16 bits (a pool that large) takes the register form, the constant
+    /// loaded and the operands in the source's order (`k_first`).
+    fn with_k(
+        &mut self,
+        op: BinOp,
+        r: u32,
+        x: u32,
+        k: ValueId,
+        k_first: bool,
+    ) -> Result<(), Error> {
         let key = match self.def_of(k).map(|d| &d.kind) {
             Some(Kind::Const(Const::Bool(b))) => ConstKey::Bool(*b),
             Some(Kind::Const(Const::Int(n))) => ConstKey::Int(*n),
@@ -2129,16 +2157,14 @@ impl<'c, 'm> FnLower<'c, 'm> {
             Some(Kind::Const(Const::Str(s))) => ConstKey::Str(s),
             _ => return Err(Error::Internal(format!("%{} is not a constant", k.0))),
         };
-        let (code, negate) =
-            k_op(op).ok_or_else(|| Error::Internal("a binary operator with no K form".into()))?;
-        let xr = self.val(x)?;
         let c = self.konst(key);
-        let r = self.define(i)?;
-        if c <= 0xFFFF {
-            self.abc(code, r, xr, c)?;
+        let negate = if c <= 0xFFFF {
+            let (code, negate) = k_op(op).ok_or_else(|| not_plain(op))?;
+            self.abc(code, r, x, c)?;
+            negate
         } else {
-            // The register form, operands in the source's order.
-            let kr = match self.homes.get(k.0).reg() {
+            let (code, negate) = r_op(op).ok_or_else(|| not_plain(op))?;
+            let (kr, loaded) = match self.homes.get(k.0).reg() {
                 Some(kr) => (kr, false),
                 None => {
                     let t = self.alloc();
@@ -2146,25 +2172,13 @@ impl<'c, 'm> FnLower<'c, 'm> {
                     (t, true)
                 }
             };
-            let (l, rr) = match i.kind {
-                Kind::Binary(_, a, _) if a == k => (kr.0, xr),
-                _ => (xr, kr.0),
-            };
-            let base = match code {
-                Op::ADDK => Op::ADD,
-                Op::SUBK => Op::SUB,
-                Op::MULK => Op::MUL,
-                Op::DIVK => Op::DIV,
-                Op::MODK => Op::MOD,
-                Op::EQK => Op::EQ,
-                Op::LTK => Op::LT,
-                _ => Op::LE,
-            };
-            self.abc(base, r, l, rr)?;
-            if kr.1 {
-                self.free(kr.0);
+            let (a, b) = if k_first { (kr, x) } else { (x, kr) };
+            self.abc(code, r, a, b)?;
+            if loaded {
+                self.free(kr);
             }
-        }
+            negate
+        };
         if negate {
             self.abc(Op::NOT, r, r, 0)?;
         }
@@ -2621,36 +2635,16 @@ impl<'c, 'm> FnLower<'c, 'm> {
                     return self.binary_k(i, *op, x, k);
                 }
                 let (a, b) = (self.val(*a)?, self.val(*b)?);
-                let (code, negate) = match op {
-                    BinOp::Add => (Op::ADD, false),
-                    BinOp::Sub => (Op::SUB, false),
-                    BinOp::Mul => (Op::MUL, false),
-                    BinOp::Div => (Op::DIV, false),
-                    BinOp::Rem => (Op::MOD, false),
-                    BinOp::Eq => (Op::EQ, false),
-                    BinOp::Ne => (Op::EQ, true),
-                    BinOp::Lt => (Op::LT, false),
-                    BinOp::Le => (Op::LE, false),
-                    BinOp::Gt => (Op::LE, true),
-                    BinOp::Ge => (Op::LT, true),
-                    // Read by a `for` as its bounds: nothing to make here.
-                    BinOp::Range
-                        if i.result
-                            .is_some_and(|v| matches!(self.made_of(v), Made::Bounds { .. })) =>
-                    {
-                        return Ok(())
+                if *op == BinOp::Range {
+                    let bounds = |v| matches!(self.made_of(v), Made::Bounds { .. });
+                    if i.result.is_some_and(bounds) {
+                        // Read by a `for` as its bounds: nothing to make here.
+                        return Ok(());
                     }
-                    BinOp::Range => {
-                        let r = self.define(i)?;
-                        return self.range_value(r, a, b);
-                    }
-                    BinOp::And | BinOp::Or | BinOp::Coalesce => {
-                        return Err(Error::Internal(format!(
-                            "`{}` as a plain binary operator",
-                            op.symbol()
-                        )))
-                    }
-                };
+                    let r = self.define(i)?;
+                    return self.range_value(r, a, b);
+                }
+                let (code, negate) = r_op(*op).ok_or_else(|| not_plain(*op))?;
                 let r = self.define(i)?;
                 self.abc(code, r, a, b)?;
                 if negate {
@@ -3027,7 +3021,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 let r = self.define(i)?;
                 let k = self.konst(ConstKey::Str(name));
                 if *safe {
-                    self.safe_member(r, o, name, k)?;
+                    self.safe_member(r, o, k)?;
                 } else {
                     self.abc(Op::GETFIELD, r, o, k)?;
                 }
@@ -3045,8 +3039,8 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 obj_at,
                 idx_at,
             } => {
-                let (o, x, v) = (self.val(*obj)?, self.val(*idx)?, self.val(*val)?);
-                self.index_store(o, x, v, *op, *idx_at, *obj_at)?;
+                let (o, x) = (self.val(*obj)?, self.val(*idx)?);
+                self.index_store(o, x, *val, *op, *idx_at, *obj_at)?;
             }
             Kind::SetMember {
                 obj,
@@ -3055,9 +3049,9 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 val,
                 obj_at,
             } => {
-                let (o, v) = (self.val(*obj)?, self.val(*val)?);
+                let o = self.val(*obj)?;
                 let k = self.konst(ConstKey::Str(name));
-                self.member_store(o, name, k, v, *op, *obj_at)?;
+                self.member_store(o, k, *val, *op, *obj_at)?;
             }
             Kind::CallMethod { recv, name, args } if self.listed(i) => {
                 // The receiver, then the arguments.
@@ -3568,132 +3562,82 @@ impl<'c, 'm> FnLower<'c, 'm> {
         self.at(at, |s| s.abc(Op::NOP, 0, 0, 0))
     }
 
-    /// `R(o)[R(x)] op= R(v)`. The tree-walker puts a wrong index type for
+    /// `R(t) = R(t) op v`, what a compound store computes.
+    fn compute(&mut self, op: BinOp, t: u32, v: ValueId) -> Result<(), Error> {
+        if self.stored_k(op, v) {
+            return self.with_k(op, t, t, v, false);
+        }
+        let (code, _) = r_op(op).ok_or_else(|| not_plain(op))?;
+        let v = self.val(v)?;
+        self.abc(code, t, t, v)
+    }
+
+    /// `R(o)[R(x)] op= v`. The tree-walker puts a wrong index type for
     /// a list or a map at the index (`at`), a value that cannot be
     /// indexed at the object (`obj_at`), and the rest (`E504`, a missing
     /// key in a compound, the operator's own error) at the statement. A
-    /// compound checks the operands' types first (`type_of`) and reads
-    /// with `getindex` (the same `E504` and `E505`, with no hint) only
-    /// once the store is known to be one that can happen.
+    /// compound reads before it stores, and its read fails as the store
+    /// would: two `nop`s after the `getindex` say so, with the positions a
+    /// store's two have. What was read that way can be stored.
     fn index_store(
         &mut self,
         o: u32,
         x: u32,
-        v: u32,
+        v: ValueId,
         op: AssignOp,
         at: Span,
         obj_at: Span,
     ) -> Result<(), Error> {
-        let Some(code) = compound(op) else {
+        let Some(op) = op.computes() else {
             // One `setindex` at the statement's position, then a `nop` at
             // the index's and one at the object's: the VM raises a wrong
             // index type for a list or a map at the first, a store into
             // anything else at the second, and the rest at the
             // instruction's, through the interpreter's own `set_index`.
+            let v = self.val(v)?;
             self.abc(Op::SETINDEX, o, x, v)?;
             self.at(at, |s| s.abc(Op::NOP, 0, 0, 0))?;
             return self.at(obj_at, |s| s.abc(Op::NOP, 0, 0, 0));
         };
-        // A compound keeps its checks: it reads before it stores, and a
-        // wrong index type or object must still be the store's error, at
-        // the store's positions, not the read's.
-        let to = self.type_name_of(o)?;
-        let ti = self.type_name_of(x)?;
-        let (seq, map, ok, bad, end) = (
-            self.label(),
-            self.label(),
-            self.label(),
-            self.label(),
-            self.label(),
-        );
-        self.jump_if_is(to, "list", seq, true)?;
-        self.jump_if_is(to, "map", map, true)?;
-        self.at(obj_at, |s| s.abc(Op::SETINDEX, o, x, v))?;
-        self.jump(Op::JMP, 0, end)?;
-        self.place(seq);
-        self.jump_if_is(ti, "int", ok, true)?;
-        self.jump(Op::JMP, 0, bad)?;
-        self.place(map);
-        self.jump_if_is(ti, "string", ok, true)?;
-        self.place(bad);
-        self.at(at, |s| s.abc(Op::SETINDEX, o, x, v))?;
-        self.jump(Op::JMP, 0, end)?;
-        self.place(ok);
         let t = self.alloc();
-        self.abc(Op::GETINDEX, t, o, x)?;
-        self.abc(code, t, t, v)?;
+        self.index_read(t, o, x, at)?;
+        self.at(obj_at, |s| s.abc(Op::NOP, 0, 0, 0))?;
+        self.compute(op, t, v)?;
         self.abc(Op::SETINDEX, o, x, t)?;
         self.free(t);
-        self.place(end);
-        self.free(to);
-        self.free(ti);
         Ok(())
     }
 
-    /// `R(o).name op= R(v)`: `setfield`'s type error is at the object. A
-    /// compound on a map reads with `getindex`, whose `E505` carries no
-    /// hint, as the tree-walker's compound assignment does not.
+    /// `R(o).name op= v`: `setfield`'s type error is at the object. A
+    /// compound's read fails as the store would, with no hint for a missing
+    /// key: a `nop` after the `getfield` says so, at the object's position.
+    /// What was read that way can be stored.
     fn member_store(
         &mut self,
         o: u32,
-        name: &'m str,
         k: u32,
-        v: u32,
+        v: ValueId,
         op: AssignOp,
         obj_at: Span,
     ) -> Result<(), Error> {
-        let Some(code) = compound(op) else {
+        let Some(op) = op.computes() else {
+            let v = self.val(v)?;
             return self.at(obj_at, |s| s.abc(Op::SETFIELD, o, k, v));
         };
-        let to = self.type_name_of(o)?;
-        let (map, end) = (self.label(), self.label());
-        self.jump_if_is(to, "map", map, true)?;
-        self.at(obj_at, |s| s.abc(Op::SETFIELD, o, k, v))?;
-        self.jump(Op::JMP, 0, end)?;
-        self.place(map);
-        let (t, key) = (self.alloc(), self.alloc());
-        let c = self.konst(ConstKey::Str(name));
-        self.abx(Op::LOADK, key, c)?;
-        self.abc(Op::GETINDEX, t, o, key)?;
-        self.abc(code, t, t, v)?;
-        self.at(obj_at, |s| s.abc(Op::SETFIELD, o, k, t))?;
-        self.place(end);
+        let t = self.alloc();
+        self.abc(Op::GETFIELD, t, o, k)?;
+        self.at(obj_at, |s| s.abc(Op::NOP, note::TO_STORE, 0, 0))?;
+        self.compute(op, t, v)?;
+        self.abc(Op::SETFIELD, o, k, t)?;
         self.free(t);
-        self.free(key);
-        self.free(to);
         Ok(())
     }
 
-    /// `R(r) = R(o)?.name`: null for null and for a map without the key
-    /// (`getfield` is the plain `.`), the plain member read otherwise.
-    fn safe_member(&mut self, r: u32, o: u32, name: &'m str, k: u32) -> Result<(), Error> {
-        let keys = builtin("keys")?;
-        let to = self.type_name_of(o)?;
-        let (null, map, end) = (self.label(), self.label(), self.label());
-        self.jump_if_is(to, "null", null, true)?;
-        self.jump_if_is(to, "map", map, true)?;
+    /// `R(r) = R(o)?.name`: null for null and for a map without the key, the
+    /// plain member read otherwise. The `nop` after the `getfield` says so.
+    fn safe_member(&mut self, r: u32, o: u32, k: u32) -> Result<(), Error> {
         self.abc(Op::GETFIELD, r, o, k)?;
-        self.jump(Op::JMP, 0, end)?;
-        self.place(map);
-        // `keys(o).contains(name)`: a list's method, which a map's own
-        // entries cannot stand in for.
-        let w = self.alloc();
-        self.list_form(w, Form::Builtin(keys), &[Src::Reg(o)])?;
-        let contains = self.konst(ConstKey::Str("contains"));
-        self.list_form(
-            w,
-            Form::Method(contains),
-            &[Src::Reg(w), Src::Lit(Lit::Str(name))],
-        )?;
-        self.jump(Op::TESTN, w, null)?;
-        self.free(w);
-        self.abc(Op::GETFIELD, r, o, k)?;
-        self.jump(Op::JMP, 0, end)?;
-        self.place(null);
-        self.abc(Op::LOADNULL, r, 0, 0)?;
-        self.place(end);
-        self.free(to);
-        Ok(())
+        self.abc(Op::NOP, note::SAFE, 0, 0)
     }
 
     /// `R(r) = R(a)..R(b)`, the list. `forprep` checks the bounds as
@@ -4013,6 +3957,30 @@ fn waiting<T>(table: &mut HashMap<ir::InstrId, T>, id: ir::InstrId) -> Option<T>
     table.remove(&id)
 }
 
+/// A binary operator's form with its operands in registers, and whether a
+/// `not` follows it. None for a range, and for what does not always read
+/// its right operand.
+fn r_op(op: BinOp) -> Option<(Op, bool)> {
+    Some(match op {
+        BinOp::Add => (Op::ADD, false),
+        BinOp::Sub => (Op::SUB, false),
+        BinOp::Mul => (Op::MUL, false),
+        BinOp::Div => (Op::DIV, false),
+        BinOp::Rem => (Op::MOD, false),
+        BinOp::Eq => (Op::EQ, false),
+        BinOp::Ne => (Op::EQ, true),
+        BinOp::Lt => (Op::LT, false),
+        BinOp::Le => (Op::LE, false),
+        BinOp::Gt => (Op::LE, true),
+        BinOp::Ge => (Op::LT, true),
+        BinOp::Range | BinOp::And | BinOp::Or | BinOp::Coalesce => return None,
+    })
+}
+
+fn not_plain(op: BinOp) -> Error {
+    Error::Internal(format!("`{}` as a plain binary operator", op.symbol()))
+}
+
 /// A binary operator's form with a constant right operand, and whether a
 /// `not` follows it.
 fn k_op(op: BinOp) -> Option<(Op, bool)> {
@@ -4052,17 +4020,6 @@ fn writes(i: &Instr, v: VarId, deep: bool) -> bool {
         };
     });
     hit
-}
-
-/// The operator of a compound assignment.
-fn compound(op: AssignOp) -> Option<Op> {
-    match op {
-        AssignOp::Set => None,
-        AssignOp::Add => Some(Op::ADD),
-        AssignOp::Sub => Some(Op::SUB),
-        AssignOp::Mul => Some(Op::MUL),
-        AssignOp::Div => Some(Op::DIV),
-    }
 }
 
 /// Does a block end in a terminator (nothing falls out of it)?

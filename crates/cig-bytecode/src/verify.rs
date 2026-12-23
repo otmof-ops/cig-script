@@ -755,6 +755,7 @@ fn check_scalar(
         | OperandKind::Wide
         | OperandKind::Builtin
         | OperandKind::Arity
+        | OperandKind::Note
         | OperandKind::RegRange
         | OperandKind::RegRangeCount
         | OperandKind::BurnOpPacked
