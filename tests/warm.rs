@@ -57,10 +57,13 @@ const COLD: &str = "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n
 /// [`MILD`] after 100 kB of comments: a script that long is asked about
 /// where a function took eight samples in one run, and `sum` takes seven.
 fn mild_and_long() -> String {
+    after_comments(100_000, MILD)
+}
+
+/// `script` after `bytes` of comments, at least.
+fn after_comments(bytes: usize, script: &str) -> String {
     let comment = "# a line that says nothing and makes the script a line longer\n";
-    let mut script = comment.repeat(100_000 / comment.len() + 1);
-    script.push_str(MILD);
-    script
+    comment.repeat(bytes / comment.len() + 1) + script
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -1629,6 +1632,93 @@ fn the_lowering_gives_way_before_it_reads_unless_somebody_waits_for_it() {
             "{command:?} with nobody told to give way: {waited:#?}"
         );
     }
+}
+
+/// A process is loaded and started before it can give way itself, and
+/// on one CPU the run that left it behind waits for that (#290). So the
+/// run gives it the idle class as soon as it has started it, by its
+/// process id: the last thing it asks of the system about it. Read from
+/// the calls the run itself makes, under `strace`; skipped where there is
+/// none.
+#[test]
+fn a_run_has_what_it_leaves_behind_give_way_from_the_start() {
+    let have = Command::new("strace")
+        .args(["-o", "/dev/null", "true"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if !have {
+        eprintln!("skipped: no strace that can trace on this machine");
+        return;
+    }
+    // Every process that was started to be left behind, and every call
+    // that sets another process's priority: what a process asks for
+    // itself names no process (0).
+    let calls =
+        |place: &Place, script: &str, vars: &[(&str, &str)]| -> (Vec<String>, Vec<String>) {
+            let trace = place.at("trace");
+            let cig = Path::new(env!("CARGO_BIN_EXE_cig"));
+            let mut command = place.command_on(Path::new("strace"), &[], vars);
+            let status = command
+                .args([
+                    "-f",
+                    "-e",
+                    "trace=setpriority,sched_setscheduler,execve",
+                    "-o",
+                ])
+                .arg(&trace)
+                .arg(cig)
+                .args(["run", script])
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .expect("strace runs");
+            assert!(status.success(), "{script}");
+            let text = fs::read_to_string(&trace).expect("the trace");
+            let id = |line: &str| {
+                line.split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let started: Vec<String> = text
+                .lines()
+                .filter(|l| l.contains("execve(") && l.contains("--background"))
+                .map(id)
+                .collect();
+            let another = |line: &str, call: &str| {
+                line.split_once(call)
+                    .is_some_and(|(_, args)| !args.starts_with("0,"))
+            };
+            let set = text
+                .lines()
+                .filter(|l| {
+                    another(l, "sched_setscheduler(") || another(l, "setpriority(PRIO_PROCESS, ")
+                })
+                .map(str::to_string)
+                .collect();
+            (started, set)
+        };
+    let given_way = |(started, set): &(Vec<String>, Vec<String>)| {
+        assert_eq!(started.len(), 1, "{started:?} {set:?}");
+        let what = format!("sched_setscheduler({}, SCHED_IDLE, [0]", started[0]);
+        assert_eq!(set.len(), 1, "one call, about that process: {set:?}");
+        assert!(set[0].contains(&what), "{what}: {set:?}");
+    };
+    // The lowering a long script's second run leaves behind.
+    let place = Place::new(HOT);
+    // Longer than a first run lowers.
+    fs::write(place.at("long.cig"), after_comments(5_000, COLD)).expect("the script");
+    let on = [("CIG_AUTO_LOWER", "on"), ("CIG_WARM", "on")];
+    assert_eq!(calls(&place, "long.cig", &on), (Vec::new(), Vec::new()));
+    given_way(&calls(&place, "long.cig", &on));
+    // The process that has a settled script compiled.
+    let place = Place::new(HOT);
+    place.settle();
+    place.good_stand_in(&stopping(HOT));
+    given_way(&calls(&place, "s.cig", &on));
 }
 
 #[test]

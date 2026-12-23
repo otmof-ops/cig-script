@@ -1168,6 +1168,43 @@ fn give_way() {
     }
 }
 
+/// Have the process `child`, just started in the background, give way to
+/// everything else, as it has itself give way when it gets that far
+/// ([`give_way`]): set on it from here, by its process id, the moment the
+/// run that started it has the CPU again.
+///
+/// On one CPU that is what lets the run finish. A process is loaded and
+/// started before it can set anything itself, 0.6 ms that the exit of the
+/// run that left it behind waited for (#290).
+fn have_it_give_way(child: u32) {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `sched_setscheduler` takes two integers and a pointer
+        // to a priority, which is zero for the idle class and lives
+        // through the call, for a process this one started and has not
+        // reaped. It says so or fails.
+        unsafe {
+            let idle: libc::c_int = 0;
+            let _ = libc::syscall(
+                libc::SYS_sched_setscheduler,
+                child as libc::c_long,
+                libc::c_long::from(libc::SCHED_IDLE),
+                std::ptr::from_ref(&idle),
+            );
+        }
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        // SAFETY: `setpriority` takes three integers, changes nothing but
+        // that process's niceness, and says so or fails.
+        let _ = unsafe { libc::setpriority(libc::PRIO_PROCESS, child as _, 19) };
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = child;
+    }
+}
+
 /// Hold the process `child`, just started, to `seconds` of its own CPU
 /// time: the kernel's limit (`RLIMIT_CPU`), set on it from here by its
 /// process id. At the limit the kernel sends it `SIGXCPU`, which ends a
@@ -1334,7 +1371,9 @@ fn warm_after(script: &std::path::Path, stands: &cig_native::profile::Profile, c
             let _ = cmd.status();
         }
         false => {
-            let _ = cmd.spawn();
+            if let Ok(child) = cmd.spawn() {
+                have_it_give_way(child.id());
+            }
         }
     }
 }
@@ -1426,7 +1465,9 @@ fn spawn_background_lower(script: &std::path::Path) {
     if let Some(mut cmd) = lower_command(script) {
         // Nobody waits for this one: it is told so, and gives way.
         cmd.arg("--background");
-        let _ = cmd.spawn();
+        if let Ok(child) = cmd.spawn() {
+            have_it_give_way(child.id());
+        }
     }
 }
 
