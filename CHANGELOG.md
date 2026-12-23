@@ -33,6 +33,19 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A release is built from a profile of what cig runs** (#243, #339; decision
+  0014). It is built once to count, runs the repository's scripts, and is
+  built again from the counts (`scripts/build-release.py`). On 50 programs that
+  took no part in that, a script takes 13% fewer cycles in cig, 10.7% with the
+  kernel's; `trees` takes 19% fewer, `fib` 13%. None is slower. The binary is
+  11% smaller. ARMv7's is cross-built, cannot be trained, and stays as it was.
+- **A start asks for the pages it writes to at once** where each was a page
+  fault: 113 of a one-line script's 301. A start on x86-64 Linux takes 3% fewer
+  cycles.
+- **`cig cherry warm` asks a compiler it knows nothing.** Every warm hashed the
+  compiler's 19 MB file and had the compiler hash itself, 96 of the 108 million
+  cycles of warming a small script. Where the file is as the last warm left it,
+  and is the compiler and no launcher, neither is done.
 - **A condition's `and`, `or` and `not` are jumps** (#339,
   otmof-ops/cig-compile#152). `if a > 0 and c >= a` made a value of each
   comparison, tested it, made another of the `and` and tested that: six

@@ -202,10 +202,18 @@ jobs:
             done
             sleep $((i * 15))
           done
-      - run: ${{ matrix.tool }} build --release --target ${{ matrix.target }}
+      # Built once to count what it runs, trained on the repository's scripts, built again from the
+      # counts, and held to the programs of bench/compute (docs/decisions/0014).
+      - name: build it from a profile of what it runs
+        if: matrix.tool == 'cargo'
+        shell: bash
+        run: '"$(command -v python3 || command -v python)" scripts/build-release.py ${{ matrix.target }}'
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
+      - name: build it with no profile (this runner cannot run the target)
+        if: matrix.tool == 'cross'
+        run: cross build --release --target ${{ matrix.target }}
       - name: name and checksum the asset (matches update::asset_name)
         shell: bash
         run: |

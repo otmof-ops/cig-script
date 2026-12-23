@@ -2154,6 +2154,14 @@ pub fn run_script(interp: &mut Interp, program: &Rc<Program>) -> Result<(), Diag
     }
 }
 
+/// The machine this run is to be on, in a cig that is built to count what it
+/// runs (decision 0014). Its training puts every script on each of the four:
+/// a build from a profile takes what never ran for what never will.
+#[cfg(cig_counts_itself)]
+fn counted_on() -> Option<String> {
+    std::env::var("CIG_COUNT_ON").ok()
+}
+
 /// Run one function of a loaded module with `args` as its parameters.
 pub(crate) fn run_function(
     interp: &mut Interp,
@@ -2175,6 +2183,14 @@ pub(crate) fn run_function(
     // no body has typed entries alone: its script runs on the one that
     // looks for no body, so its bytecode runs as a compiled program's
     // without bodies does. A call still asks for a typed entry there.
+    #[cfg(cig_counts_itself)]
+    match counted_on().as_deref() {
+        Some("late") => return run_frame_on::<Late>(interp, program, index, None, args, true),
+        Some("late-plain") => {
+            return run_frame_on::<LatePlain>(interp, program, index, None, args, true)
+        }
+        _ => {}
+    }
     if program.late.get() {
         return match program.has_bodies.get() {
             true => run_frame_on::<Late>(interp, program, index, None, args, true),
@@ -2227,6 +2243,10 @@ fn run_frame(
     args: Vec<Value>,
     window: bool,
 ) -> Result<Value, Diagnostic> {
+    #[cfg(cig_counts_itself)]
+    if matches!(counted_on().as_deref(), Some("bodied" | "late")) {
+        return run_frame_on::<Bodied>(interp, program, index, closure, args, window);
+    }
     // The machine with bodies in it only for a program that has some.
     match program.has_bodies.get() {
         true => run_frame_on::<Bodied>(interp, program, index, closure, args, window),

@@ -12,6 +12,8 @@
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    // Set by `scripts/build-release.py` for the cig that counts what it runs.
+    println!("cargo::rustc-check-cfg=cfg(cig_counts_itself)");
     let cfg = |name: &str| std::env::var(name).unwrap_or_default();
     if cfg("CARGO_CFG_TARGET_ARCH") == "x86_64" && cfg("CARGO_CFG_TARGET_ENV") == "musl" {
         for name in ["memcpy", "memmove"] {
