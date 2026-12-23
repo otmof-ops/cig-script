@@ -192,6 +192,22 @@ pub fn read(module: &[u8; 32]) -> Option<Profile> {
     read_as(module, crate::program::privileged())
 }
 
+/// [`read`], with nothing written: a profile a day old keeps its time.
+/// What `cig cherry why` reads, which changes no file of the tin. So
+/// the sweep learns nothing from it: only a run, or a warming, says
+/// that a profile is in use.
+pub fn peek(module: &[u8; 32]) -> Option<Profile> {
+    if crate::program::privileged() {
+        return None;
+    }
+    let path = path_of(&name_of(module));
+    if !fs::symlink_metadata(&path).ok()?.file_type().is_file() {
+        return None;
+    }
+    let key = || modcache::mac_key(KEY_FILE, false);
+    read_at(&path, module, key).map(|read| read.kept)
+}
+
 /// [`read`], told whether the process runs with more than its caller's
 /// rights. Private: only [`read`] says what the process's rights are,
 /// and only this module's tests say otherwise.

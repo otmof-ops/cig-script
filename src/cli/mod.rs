@@ -30,6 +30,7 @@ mod repl;
 mod report;
 mod run;
 mod runs;
+mod tiers;
 mod tin;
 mod update;
 mod vault_admin;
@@ -488,6 +489,9 @@ pub struct RunArgs {
     /// Write allocation counters as JSON lines the same way (needs a build with the `bench-stats` feature; says so when it has none).
     #[arg(long, value_name = "FD", num_args = 0..=1, require_equals = true, default_missing_value = "")]
     pub stats: Option<String>,
+    /// `--explain-tiers`: say after the run which engine ran the script, what native code it had and where its warm functions ran. Not an argument clap is told of: [`read_line`] takes it from a command line that names it.
+    #[arg(skip)]
+    pub explain_tiers: bool,
     /// Arguments passed to the script as `args`.
     #[arg(last = true)]
     pub args: Vec<String>,
@@ -570,6 +574,7 @@ pub(crate) const WORDS: &str = "\
 --diff
 --dry-run
 --engine
+--explain-tiers
 --family
 --file
 --fix
@@ -721,7 +726,8 @@ vault
 verify
 versions
 vm
-warm";
+warm
+why";
 
 /// `cig __lower`'s work, in this process: the script's module (or the
 /// reason the lowering keeps none) put in the tin under the key `cig run`
@@ -787,10 +793,83 @@ pub fn entry() -> i32 {
     }
 }
 
+/// The one flag of `cig run` that clap is not told of ([`read_line`]).
+const EXPLAIN_TIERS: &str = "--explain-tiers";
+
+/// What `cig run --help` says of [`EXPLAIN_TIERS`], after clap's own
+/// lines ([`help_more`]).
+const EXPLAIN_TIERS_HELP: &str = "      --explain-tiers
+          After the run, say on standard error which engine ran the script and why, what native code it had (or why it had none), where each warm function ran, and what comes next; with `--json`, as one object, `{\"tiers\": ...}`, on standard output. `cig cherry why` asks the compiler what it makes of the script";
+
+/// A command line read by the declarations: the one place clap is
+/// called from, so that the command tree is built and taken apart in
+/// one place, as it was before there was [`read_line`]. (Out of line on
+/// purpose: a second place that takes a tree apart moved what the
+/// compiler made of the first, counted at 590 instructions a start.)
+#[inline(never)]
+fn by_the_declarations(args: Vec<std::ffi::OsString>) -> Result<Cli, clap::Error> {
+    Cli::try_parse_from(args)
+}
+
+/// A command line, read: `first` is the line, and `again` gives it once
+/// more.
+///
+/// `cig run --explain-tiers` is not an argument clap is told of. An
+/// argument costs every `cig run` its building, its default and its
+/// place in what was matched, whether or not it is given (some
+/// thousands of instructions, where a start of `hello` is a million),
+/// and this one is for the rare run somebody asks about. So a line is
+/// read by the declarations alone, as before there was the flag, and
+/// one clap takes that way has paid nothing for it. Only where clap
+/// refuses the line is it looked through for the flag, up to a `--`
+/// (after which a word is the script's own): where the flag is there,
+/// the line is read once more without it, and the run it names is told.
+/// The flag is `run`'s: with any other command it is refused. A line
+/// without the flag is refused as clap refused it.
+fn read_line(
+    first: Vec<std::ffi::OsString>,
+    again: impl Fn() -> Vec<std::ffi::OsString>,
+) -> Result<Cli, clap::Error> {
+    let refused = match by_the_declarations(first) {
+        Ok(cli) => return Ok(cli),
+        Err(refused) => refused,
+    };
+    let line = again();
+    let own = line.iter().take_while(|word| *word != "--");
+    let Some(at) = own.into_iter().position(|word| word == EXPLAIN_TIERS) else {
+        return Err(refused);
+    };
+    let without = line.into_iter().enumerate();
+    let without = without.filter(|(i, _)| *i != at).map(|(_, word)| word);
+    let mut cli = by_the_declarations(without.collect())?;
+    match &mut cli.command {
+        Command::Run(run) => {
+            run.explain_tiers = true;
+            Ok(cli)
+        }
+        _ => Err(clap::Error::raw(
+            clap::error::ErrorKind::UnknownArgument,
+            "`--explain-tiers` is a flag of `cig run`, which says after a run which engine ran the script and what native code it had\n",
+        )),
+    }
+}
+
+/// What is said after clap's own help where the help is `cig run`'s:
+/// the flag clap is not told of.
+fn help_more(answer: &clap::Error) -> Option<&'static str> {
+    let helps = matches!(
+        answer.kind(),
+        clap::error::ErrorKind::DisplayHelp
+            | clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+    );
+    (helps && answer.to_string().contains("Usage: cig run ")).then_some(EXPLAIN_TIERS_HELP)
+}
+
 pub fn main() -> i32 {
     // The words a crash report may keep: a constant, nothing is made.
     crate::crash::know_listed_words(WORDS);
-    let cli = match Cli::try_parse() {
+    let line = || std::env::args_os().collect();
+    let cli = match read_line(line(), line) {
         Ok(cli) => cli,
         Err(e) => {
             // --help and --version are answers, not errors. A malformed
@@ -803,6 +882,9 @@ pub fn main() -> i32 {
                 exit::OK
             };
             let _ = e.print();
+            if let Some(more) = help_more(&e) {
+                outln!("{more}");
+            }
             return code;
         }
     };
@@ -957,6 +1039,7 @@ fn dispatch(ctx: Ctx, command: Command, script: Option<crate::script::ScriptText
                     engine: a.engine,
                     timings: None,
                     stats: None,
+                    explain_tiers: false,
                     args: a.args,
                     feedback: None,
                 },
@@ -1231,6 +1314,8 @@ mod tests {
         // names alone.
         let mut tree = Vec::new();
         words_of(&built(), &mut tree);
+        // And the one flag clap is not told of (`read_line`).
+        tree.push(EXPLAIN_TIERS.to_string());
         tree.sort_unstable();
         tree.dedup();
         let listed: Vec<&str> = WORDS.lines().collect();
@@ -1284,6 +1369,8 @@ mod tests {
             "warm",
             "--verbose",
             "--no-profile",
+            "--explain-tiers",
+            "why",
         ] {
             assert!(listed.contains(&word), "{word} is not found");
         }
@@ -1353,6 +1440,7 @@ mod tests {
             let declared = cmd.get_arguments().filter(|a| declared(a));
             declared.map(|a| a.get_id().to_string()).collect()
         };
+        // (`--explain-tiers` is not among them: clap is not told of it.)
         assert_eq!(own("run").len(), 12, "{:?}", own("run"));
         assert!(own("run").contains(&"max_steps".to_string()));
         assert_eq!(own("check"), ["file", "deny_warnings"]);
@@ -1373,6 +1461,7 @@ mod tests {
             own("cherry warm"),
             ["file", "verbose", "profile", "no_profile"]
         );
+        assert_eq!(own("cherry why"), ["file"]);
         // Every name a start has is a built command, and the built tree
         // has the commands under them besides.
         for name in &names {
@@ -1386,5 +1475,160 @@ mod tests {
         // With arguments deferred, clap looks at a command's declaration
         // when that command is first built: here, for all of them.
         Cli::command().debug_assert();
+    }
+
+    /// What `read_line` makes of `cig` and `words`.
+    fn parsed(words: &[&str]) -> Result<Cli, clap::Error> {
+        let line = || -> Vec<std::ffi::OsString> {
+            let line = std::iter::once("cig").chain(words.iter().copied());
+            line.map(std::ffi::OsString::from).collect()
+        };
+        read_line(line(), line)
+    }
+
+    /// The run a command line asks for.
+    fn run_of(words: &[&str]) -> RunArgs {
+        match parsed(words).map(|cli| cli.command) {
+            Ok(Command::Run(run)) => run,
+            Ok(_) => panic!("{words:?} is another command"),
+            Err(e) => panic!("{words:?}: {e}"),
+        }
+    }
+
+    #[test]
+    fn explain_tiers_is_runs_flag_and_costs_a_line_without_it_no_argument() {
+        // Without it: what clap reads from the declarations alone.
+        let plain = run_of(&["run", "s.cig"]);
+        assert!(!plain.explain_tiers);
+        assert_eq!(plain.file, PathBuf::from("s.cig"));
+        // With it, wherever `run` takes a flag, and with the global
+        // flags and `run`'s own around it.
+        for words in [
+            &["run", "--explain-tiers", "s.cig"][..],
+            &["run", "s.cig", "--explain-tiers"],
+            &[
+                "--json",
+                "run",
+                "--explain-tiers",
+                "--engine",
+                "vm",
+                "s.cig",
+            ],
+            &[
+                "run",
+                "--dry-run",
+                "s.cig",
+                "--explain-tiers",
+                "--",
+                "a",
+                "b",
+            ],
+        ] {
+            let run = run_of(words);
+            assert!(run.explain_tiers, "{words:?}");
+            assert_eq!(run.file, PathBuf::from("s.cig"), "{words:?}");
+        }
+        let all = run_of(&[
+            "run",
+            "--dry-run",
+            "s.cig",
+            "--explain-tiers",
+            "--",
+            "a",
+            "b",
+        ]);
+        assert!(all.dry_run);
+        assert_eq!(all.args, ["a", "b"]);
+        let engine = run_of(&[
+            "--json",
+            "run",
+            "--explain-tiers",
+            "--engine",
+            "vm",
+            "s.cig",
+        ]);
+        assert_eq!(engine.engine, Some(run::EngineArg::Vm));
+        // After `--` it is the script's own word.
+        let own = run_of(&["run", "s.cig", "--", "--explain-tiers", "-h"]);
+        assert!(!own.explain_tiers);
+        assert_eq!(own.args, ["--explain-tiers", "-h"]);
+        // It is no other command's.
+        for words in [
+            &["check", "--explain-tiers", "s.cig"][..],
+            &["light", "--explain-tiers", "s.cig", "build"],
+            &["__feedback", "--explain-tiers", "s.cig"],
+        ] {
+            let refused = parsed(words)
+                .err()
+                .unwrap_or_else(|| panic!("{words:?} is taken"));
+            assert!(refused.use_stderr(), "{words:?}");
+            assert_eq!(
+                refused.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{words:?}"
+            );
+        }
+        // It takes no value, and a line that names it twice, or that is
+        // wrong without it, is refused as clap refuses it.
+        for words in [
+            &["run", "--explain-tiers=yes", "s.cig"][..],
+            &["run", "--explain-tier", "s.cig"],
+            &["run", "--explain-tiers", "--explain-tiers", "s.cig"],
+            &["run", "--explain-tiers", "--no-such-flag", "s.cig"],
+        ] {
+            let refused = parsed(words)
+                .err()
+                .unwrap_or_else(|| panic!("{words:?} is taken"));
+            assert_eq!(
+                refused.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{words:?}"
+            );
+            assert!(
+                !refused.to_string().contains("is a flag of `cig run`"),
+                "{words:?}"
+            );
+        }
+        // After `--` it is never looked for: a line that is wrong
+        // otherwise is refused as clap refuses it, whatever follows.
+        let after = parsed(&["eval", "1", "--", "--explain-tiers"]);
+        let after = after.err().expect("eval takes one word");
+        assert!(
+            !after.to_string().contains("is a flag of `cig run`"),
+            "{after}"
+        );
+        // With another command it is said whose it is.
+        let others = parsed(&["check", "--explain-tiers", "s.cig"])
+            .err()
+            .expect("refused");
+        assert!(
+            others
+                .to_string()
+                .contains("`--explain-tiers` is a flag of `cig run`"),
+            "{others}"
+        );
+        // `run`'s help has it after clap's own lines, and no other help.
+        for words in [&["run", "--help"][..], &["run", "-h"]] {
+            let help = parsed(words).err().expect("help is an answer");
+            assert!(!help.use_stderr());
+            let more = help_more(&help).expect("run's help says the flag");
+            assert!(more.starts_with("      --explain-tiers\n          After the run, say on standard error which engine ran the script"), "{more}");
+        }
+        for words in [
+            &["--help"][..],
+            &["check", "--help"],
+            &["cherry", "why", "--help"],
+            &["run"],
+        ] {
+            let answer = parsed(words).err().expect("an answer or a refusal");
+            assert_eq!(help_more(&answer), None, "{words:?}");
+        }
+        // The help of `cherry why` is clap's own.
+        let why = parsed(&["cherry", "why", "--help"]).err().expect("help");
+        assert!(
+            why.to_string()
+                .contains("Ask cig-cherry what it makes of the profile a script's runs kept"),
+            "{why}"
+        );
     }
 }

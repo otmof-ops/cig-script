@@ -33,6 +33,57 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A person can ask which path a script took, and why** (#339). `cig run`
+  picks between the tree-walker, the bytecode VM and native code that
+  `cig-cherry` made from the script's own runs, and until now nothing
+  said which. Two ways to ask:
+
+  - **`cig run --explain-tiers <script>`** says after the run, on
+    standard error and after everything else the run prints: the engine
+    and the reason for it (the module was kept, or lowered now; the
+    script is longer than 4 KiB and this is its first or second run; the
+    lowering refuses it, with its reason; `--engine tree`, `CIG_ENGINE`,
+    `--no-check` or `auto_lower = off` said so); the native code (how
+    many functions, how many bytes, made on or before which time (an
+    entry's file keeps no exact one), by which compiler's
+    version line, from the profile its own runs kept, another profile or
+    none; or none, and the first reason that holds: not for this
+    machine, turned off, another compiler's, no function warm, the
+    profile has not settled, no function hot enough for a script this
+    long, no compiler a run may start, judged and nothing kept, tried
+    three times and stopped); for each function that was warm in the run
+    or has native code, its name and line, its steps on the bytecode and
+    in native code, what its native code gave up in the run and what the
+    profile holds against it from earlier runs; and what comes next.
+    What is said is of that run: everything is read before the run keeps
+    or starts anything, so the run that has the script compiled says it
+    ran on the bytecode. With `--json` it is one object, `{"tiers":
+    ...}`, on standard output after the run's own (keys in
+    `docs/BURN.md`). The script's output, exit status and record are the
+    same with the flag and without. A stream, a dry run and a compiled
+    program (which takes the flag among its own run flags) get one
+    sentence each.
+  - **`cig cherry why <script>`** asks `cig-cherry` what it makes of the
+    kept profile now (`entries --auto --report`, and `bodies` where that
+    gives nothing to weigh) and prints it a function a line: how hot it
+    was in one run, what native code would save a run and cost to carry,
+    compiled or left out and the compiler's reason; then the script's
+    sum against what a compile costs once, and where the script stands
+    (kept, judged, not settled, not hot enough, a compiler only `PATH`
+    names). Numbers are machine instructions by the compiler's count,
+    rounded to two figures. With no profile kept it says what the script
+    lacks: a function is sampled each 16,381 steps, and four samples in
+    one run make it warm. It keeps nothing, trusts no compiler, judges
+    no profile and moves no file's time. A stream, a compiled program
+    and a script the VM does not run get `nothing to weigh in <script>:
+    <why>` and exit 0.
+  - `cig doctor`'s line for the last failure of a warming names `cig
+    cherry why <script>`.
+
+  A function's line counts steps and not entries into native code: the
+  VM keeps no count of entries, and none was added. A run without the
+  flag reads nothing of this.
+
 - **A `for` takes its next item in the fast loop and starts without
   leaving it, a copy from one variable to another is written where its
   kind is known, and one character of a string is no new string**

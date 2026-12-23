@@ -421,6 +421,46 @@ pub(crate) struct Marks {
     pub(crate) left: Vec<(u32, u64)>,
 }
 
+/// What the native code has for one function and what came of it in a
+/// run that has ended ([`Native::did`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Did {
+    /// The function, by its index in the program.
+    pub(crate) func: usize,
+    /// Its body, where the tables have one.
+    pub(crate) body: Option<Body>,
+    /// How many typed entries the tables have for it: one for each row
+    /// of argument types.
+    pub(crate) entries: usize,
+}
+
+/// What came of a function's body in a run that has ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Body {
+    /// No frame of the function came on top once the native code was
+    /// loaded: the body's code was never read.
+    NotCome,
+    /// A frame came and the body is not used: its code did not load
+    /// (the loader's reason), or one of its resume points starts no
+    /// instruction of the function (`None`).
+    Unused(Option<String>),
+    /// The body's code is loaded and held against the function.
+    Held {
+        /// The steps its machine code counted: a floor
+        /// ([`Worked::steps`]).
+        steps: u64,
+        /// Its resume points: the places the bytecode hands a frame to
+        /// it.
+        points: usize,
+        /// How many of them the give-up rule closed in this run.
+        closed: usize,
+        /// How often the body left on a guess that failed.
+        leaves: u64,
+        /// At how many places it did.
+        left_at: usize,
+    },
+}
+
 /// What the bodies did, read when a run has ended ([`Native::worked`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Worked {
@@ -800,6 +840,51 @@ impl Native {
             _ => None,
         })
         .collect()
+    }
+
+    /// What the native code has for each function it has anything for,
+    /// and what came of it, read when a run has ended: for `cig run
+    /// --explain-tiers`. Ascending by function. Nothing is counted for
+    /// it anywhere: the steps are the ones the give-up rule keeps of
+    /// each resume point ([`BodyEntry::own_steps`]), the closed points
+    /// are read from the table the driver reads, and the leaves are the
+    /// ones [`Native::left`] counts out of line.
+    pub(crate) fn did(&self) -> Vec<Did> {
+        let rows = |func: usize| {
+            let of = match &self.typed {
+                Some(typed) => &typed.of,
+                None => &self.of,
+            };
+            of.get(func).map_or(0, |&(_, count)| count)
+        };
+        let funcs = self.raw.len().max(self.of.len());
+        (0..funcs)
+            .filter_map(|func| {
+                let body = match (self.raw.get(func), self.bodies.get(func)) {
+                    (Some(Some(_)), Some(cell)) => Some(match cell.get() {
+                        None => Body::NotCome,
+                        Some(None) => Body::Unused(self.unloaded(func).map(|why| why.to_string())),
+                        Some(Some(body)) => {
+                            let leaves = self.leaves_of(func);
+                            Body::Held {
+                                steps: body.own_steps(),
+                                points: body.pcs.len(),
+                                closed: body.closed(),
+                                leaves: leaves.iter().map(|(_, n)| *n).fold(0, u64::saturating_add),
+                                left_at: leaves.len(),
+                            }
+                        }
+                    }),
+                    _ => None,
+                };
+                let entries = rows(func);
+                (body.is_some() || entries > 0).then_some(Did {
+                    func,
+                    body,
+                    entries,
+                })
+            })
+            .collect()
     }
 
     /// A body of function `func` left on a guess and stopped at `pc`
@@ -2255,6 +2340,70 @@ mod tests {
             }]
         );
         assert_eq!(native.worked().closed, 1);
+        // And function by function, for `cig run --explain-tiers`: the
+        // steps are what the points count since their last look (the
+        // point entered at pc 0 was looked at after 64 leaves, and has
+        // counted six times 17 since), the leaves are all of them.
+        assert_eq!(
+            native.did(),
+            [Did {
+                func: 1,
+                body: Some(Body::Held {
+                    steps: 102,
+                    points: 3,
+                    closed: 1,
+                    leaves: 134,
+                    left_at: 2,
+                }),
+                entries: 0,
+            }]
+        );
+    }
+
+    #[test]
+    fn what_the_native_code_did_says_a_body_nobody_came_to_and_one_that_is_not_used() {
+        // A body for function 1 of three: no frame of it has come.
+        let native = Native::for_tests_resuming_at(3, 1, &[0, 4]);
+        let waiting = [Did {
+            func: 1,
+            body: Some(Body::NotCome),
+            entries: 0,
+        }];
+        assert_eq!(native.did(), waiting);
+        // A function with no body is asked and is none of them.
+        let code = ten_nops();
+        assert!(asked(&native, 0, &code).is_none());
+        assert_eq!(native.did(), waiting);
+        // Held, with nothing counted yet.
+        asked(&native, 1, &code).expect("a body");
+        assert_eq!(
+            native.did(),
+            [Did {
+                func: 1,
+                body: Some(Body::Held {
+                    steps: 0,
+                    points: 2,
+                    closed: 0,
+                    leaves: 0,
+                    left_at: 0,
+                }),
+                entries: 0,
+            }]
+        );
+        // A body whose resume point starts no instruction is not used,
+        // and no loader said why.
+        let misplaced = Native::for_tests_resuming_at(3, 2, &[99]);
+        assert!(asked(&misplaced, 2, &code).is_none());
+        assert_eq!(
+            misplaced.did(),
+            [Did {
+                func: 2,
+                body: Some(Body::Unused(None)),
+                entries: 0,
+            }]
+        );
+        // A program with native code and no body has nothing to say.
+        assert_eq!(Native::for_tests_resuming_at(3, 1, &[]).did().len(), 1);
     }
 
     const SIZE: usize = 64 << 20;

@@ -1038,7 +1038,9 @@ fn a_compiler_that_fails_is_judged_once_and_said_once_and_not_started_again() {
                 && said[0].contains(" UTC, on ")
                 && said[0].contains("s.cig with ")
                 && said[0].contains("cig-cherry: ")
-                && said[0].contains(phrase),
+                && said[0].contains(phrase)
+                && said[0].ends_with("s.cig asks the compiler again and keeps nothing")
+                && said[0].contains("; cig cherry why "),
             "{what}: {said:?}"
         );
         let json = place.cig(&["--json", "__doctor"], &[]);
@@ -1913,7 +1915,8 @@ fn a_process_stopped_each_time_is_started_three_times_and_no_more() {
                     said[0]
                         .starts_with("warming       stopped before it was done three times (on ")
                         && said[0].contains("s.cig with ")
-                        && said[0].ends_with("s.cig does it while you wait")
+                        && said[0].contains("s.cig does it while you wait, and cig cherry why ")
+                        && said[0].ends_with("s.cig says what the compiler makes of it")
                         && said[0].contains("): cig cherry warm "),
                     "{said:?}"
                 );
@@ -1926,6 +1929,14 @@ fn a_process_stopped_each_time_is_started_three_times_and_no_more() {
     for _ in 0..3 {
         place.run();
     }
+    assert_eq!(place.processes(), 3);
+    // And a run that is asked says why it has no native code.
+    let said = place.explained(&[]);
+    assert_eq!(
+        said[2],
+        "  native code: none: a compiler was started for this profile three times and was stopped each time before it was done, so no run starts it again. cig cherry warm s.cig does it while you wait."
+    );
+    assert_eq!(said.len(), 4, "{said:?}");
     assert_eq!(place.processes(), 3);
     let direct = place.cig(&["cherry", "__warm", "s.cig"], &[]);
     assert_eq!(direct.status.code(), Some(0));
@@ -2417,4 +2428,854 @@ fn the_process_a_run_leaves_behind_shows_as_cig_and_says_what_it_does() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(place.ended(), ["Kept"]);
+}
+
+// ----- `cig run --explain-tiers` and `cig cherry why` (#339) -----
+
+/// What `--explain-tiers` wrote: standard error from its first line on.
+fn tiers(out: &Output) -> Vec<String> {
+    let said = text(&out.stderr);
+    let lines = said.lines().skip_while(|l| !l.starts_with("tiers of "));
+    lines.map(str::to_string).collect()
+}
+
+/// The three words of what was said: the engine's, the native code's,
+/// and each `next`, from the object `--json` writes last.
+fn tiers_object(out: &Output) -> serde_json::Value {
+    let said = text(&out.stdout);
+    let last = said.lines().last().expect("a last line");
+    let object: serde_json::Value = serde_json::from_str(last).expect("an object");
+    object["tiers"].clone()
+}
+
+/// One file of a tin as it lies: its path, its bytes, and its modified
+/// and changed times, each in seconds and nanoseconds.
+type Lies = (PathBuf, Vec<u8>, i64, i64, i64, i64);
+
+/// [`COLD`] after 5 kB of comments: longer than a first run lowers.
+fn cold_and_long() -> String {
+    let comment = "# a line that says nothing and makes the script a line longer\n";
+    let mut script = comment.repeat(5_000 / comment.len() + 1);
+    script.push_str(COLD);
+    script
+}
+
+impl Place {
+    /// `cig run --engine vm --explain-tiers s.cig`, waiting for a process
+    /// it starts: what it said of itself. The run's own output and exit
+    /// status are held to what the script gives without the flag.
+    fn explained(&self, vars: &[(&str, &str)]) -> Vec<String> {
+        let mut all = vec![("CIG_WARM", "wait")];
+        all.extend_from_slice(vars);
+        let out = self.cig(&["run", "--engine", "vm", "--explain-tiers", "s.cig"], &all);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), "31249875000\n");
+        let said = tiers(&out);
+        assert_eq!(said[0], "tiers of s.cig, this run:", "{said:?}");
+        said
+    }
+
+    /// `cig cherry why s.cig`: what it printed, having ended with 0 and
+    /// written nothing on standard error.
+    fn why(&self) -> Vec<String> {
+        let out = self.cig(&["cherry", "why", "s.cig"], &[]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stderr), "");
+        text(&out.stdout).lines().map(str::to_string).collect()
+    }
+
+    /// Every file under the tin's folder (the home, with the tin, the
+    /// runs and the config, and the keys beside it): its bytes, its
+    /// length, and its modified and changed times to the nanosecond.
+    fn tin_as_it_lies(&self) -> Vec<Lies> {
+        use std::os::unix::fs::MetadataExt;
+        fn walk(dir: &Path, out: &mut Vec<Lies>) {
+            let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+                .map(|d| d.filter_map(|e| e.ok().map(|e| e.path())).collect())
+                .unwrap_or_default();
+            entries.sort();
+            for path in entries {
+                let meta = fs::symlink_metadata(&path).expect("a file's times");
+                let times = (
+                    meta.mtime(),
+                    meta.mtime_nsec(),
+                    meta.ctime(),
+                    meta.ctime_nsec(),
+                );
+                let bytes = match meta.is_file() {
+                    true => fs::read(&path).expect("a file's bytes"),
+                    false => Vec::new(),
+                };
+                out.push((path.clone(), bytes, times.0, times.1, times.2, times.3));
+                if meta.is_dir() {
+                    walk(&path, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(self.tin.dir.path(), &mut out);
+        out
+    }
+
+    /// Make every file of the tin three days old, as a tin that was not
+    /// used since is: a read that marks a file as in use moves the time
+    /// of one that old.
+    fn age_the_tin(&self) {
+        fn walk(dir: &Path) {
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let meta = fs::symlink_metadata(&path).expect("a file's kind");
+                if meta.is_dir() {
+                    walk(&path);
+                } else if meta.is_file() {
+                    let old = std::time::SystemTime::now() - Duration::from_secs(3 * 86_400);
+                    let file = fs::OpenOptions::new().write(true).open(&path);
+                    file.and_then(|file| file.set_modified(old)).expect("ages");
+                }
+            }
+        }
+        walk(&self.tin.home().join("tin"));
+    }
+}
+
+#[test]
+fn explain_tiers_says_of_each_run_what_that_run_was() {
+    let place = Place::new(HOT);
+    place.good_stand_in(&stopping(HOT));
+    // The first run lowers the script and keeps a first profile.
+    let first = place.explained(&[]);
+    assert_eq!(
+        first,
+        [
+            "tiers of s.cig, this run:".to_string(),
+            "  engine: the bytecode VM: `--engine vm` asks for it, and this run lowered the script itself and kept the module.".to_string(),
+            "  native code: none yet: the profile has not settled. This is the first run that kept one, and a compiler is asked when a later run agrees with it.".to_string(),
+            "  sum (line 1): about 490,000 steps on the bytecode.".to_string(),
+            "  next: the module is kept, so the next run starts on the VM without lowering anything.".to_string(),
+            "  next: this run kept a first profile of the script; when a later run agrees with it, cig-cherry is asked what pays.".to_string(),
+        ]
+    );
+    assert_eq!(place.processes(), 0);
+    // The second agrees with it and has the script compiled. What it
+    // says is of itself: it ran on the bytecode, though the entry is
+    // there by the time it says so.
+    let second = place.explained(&[]);
+    assert_eq!(place.ended(), ["Kept"]);
+    assert_eq!(place.entries().len(), 1);
+    assert_eq!(
+        second,
+        [
+            "tiers of s.cig, this run:",
+            "  engine: the bytecode VM, on the module the tin keeps for this text (an earlier run made it).",
+            "  native code: none in this run: every step of it ran on the bytecode.",
+            "  sum (line 1): about 490,000 steps on the bytecode.",
+            "  next: two runs agree now, so cig-cherry was asked and this run waited for it (warm = wait): where something pays, the next run finds it compiled.",
+        ]
+    );
+    // The third has the native code: what it is, who made it, when and
+    // from what, and what each function did with it. The stand-in's
+    // bodies stop where they are entered, so they count no step.
+    let third = place.explained(&[]);
+    assert_eq!(third.len(), 5, "{third:?}");
+    assert_eq!(third[1], second[1]);
+    let made = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    assert!(
+        third[2].starts_with("  native code: 2 functions (2 loop bodies), ")
+            && third[2].contains(&format!(" bytes, made on or before {made} at "))
+            && third[2].ends_with(" UTC by cig-cherry 0.0.0, from the profile the script's own runs kept, as it stands. In this run the loop bodies of 2 functions were loaded and counted no step."),
+        "{third:?}"
+    );
+    assert_eq!(third[3], "  the top level (line 1): no sample fell on its bytecode; its native code was loaded and counted no step.");
+    assert_eq!(third[4], "  sum (line 1): about 490,000 steps on the bytecode; its native code was loaded and counted no step.");
+    assert_eq!(place.processes(), 1, "the third run asks nothing");
+    // The same as one object on standard output, after the run's own.
+    let out = place.cig(
+        &[
+            "--json",
+            "run",
+            "--engine",
+            "vm",
+            "--explain-tiers",
+            "s.cig",
+        ],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        tiers(&out),
+        Vec::<String>::new(),
+        "nothing on standard error"
+    );
+    let stdout = text(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 3, "{stdout}");
+    assert_eq!(lines[0], "31249875000");
+    assert!(lines[1].starts_with("{\"run\":"), "{stdout}");
+    let object = tiers_object(&out);
+    assert_eq!(object["script"], "s.cig");
+    assert_eq!(object["engine"]["ran"], "vm");
+    assert_eq!(object["engine"]["module"], "kept");
+    assert_eq!(object["engine"]["why"], "kept");
+    assert_eq!(object["native"]["state"], "loaded");
+    assert_eq!(
+        object["native"]["text"]
+            .as_str()
+            .map(|t| format!("  native code: {t}")),
+        Some(third[2].clone())
+    );
+    assert_eq!(object["native"]["bodies"], 2);
+    assert_eq!(object["native"]["functions"], 2);
+    assert_eq!(object["native"]["compiler"], "cig-cherry 0.0.0");
+    assert_eq!(object["native"]["from"], "own-runs");
+    assert!(
+        object["native"]["made"]
+            .as_str()
+            .is_some_and(|at| at.starts_with(&made)),
+        "{object}"
+    );
+    assert_eq!(object["native"]["entered"], 2);
+    assert_eq!(object["functions"][1]["name"], "sum");
+    assert_eq!(object["functions"][1]["line"], 1);
+    assert_eq!(object["functions"][1]["samples"], 30);
+    assert_eq!(object["functions"][1]["body"], "loaded");
+    assert_eq!(object["next"], serde_json::json!([]));
+    // Native code turned off for one run: it is there, and not used.
+    let off = place.explained(&[("CIG_NATIVE", "0")]);
+    assert_eq!(off[2], "  native code: none in this run: CIG_NATIVE=0 turns native code off. The tin has some for this script, and a run without the variable uses it.");
+    assert_eq!(off[3], second[3]);
+    assert_eq!(off.len(), 4, "{off:?}");
+    // The script is edited: another text, another module, and its first
+    // run again.
+    fs::write(place.at("s.cig"), HOT_TOO).expect("the script");
+    let out = place.cig(
+        &["run", "--explain-tiers", "s.cig"],
+        &[("CIG_WARM", "wait")],
+    );
+    assert_eq!(text(&out.stdout), "31250125000\n");
+    let edited = tiers(&out);
+    assert_eq!(
+        edited[1],
+        format!(
+            "  engine: the bytecode VM: the script is no longer than 4 KiB ({} bytes), so this run lowered it itself and kept the module.",
+            HOT_TOO.len()
+        )
+    );
+    assert_eq!(edited[2..], first[2..]);
+    assert_eq!(place.processes(), 1);
+}
+
+#[test]
+fn explain_tiers_says_why_a_script_has_no_native_code() {
+    // No function of it is warm.
+    let place = Place::new(COLD);
+    place.good_stand_in(&stopping(COLD));
+    let out = place.cig(&["run", "--explain-tiers", "s.cig"], &[]);
+    let cold = tiers(&out);
+    assert_eq!(text(&out.stdout), "45\n");
+    assert_eq!(cold.len(), 4, "{cold:?}");
+    assert!(
+        cold[2].starts_with("  native code: none: no function ran long enough to be looked at. A function is sampled each 16,381 steps and is warm at 4 samples in one run (about 66,000 steps of its own); this run took ")
+            && cold[2].ends_with(" steps in all, and its busiest function 0 samples."),
+        "{cold:?}"
+    );
+    assert_eq!(
+        cold[3],
+        "  next: the module is kept, so the next run starts on the VM without lowering anything."
+    );
+    // Warm, and never hot enough for a script this long.
+    let place = Place::new(&mild_and_long());
+    place.good_stand_in(&stopping(&mild_and_long()));
+    let says = "1799970000\n";
+    for _ in 0..2 {
+        place.run_of("s.cig", says, &[("CIG_WARM", "wait")]);
+    }
+    let out = place.cig(
+        &["run", "--explain-tiers", "s.cig"],
+        &[("CIG_WARM", "wait")],
+    );
+    assert_eq!(text(&out.stdout), says);
+    let mild = tiers(&out);
+    assert_eq!(
+        mild[2],
+        format!(
+            "  native code: none: its runs agree, and no function is hot enough to ask a compiler about. For a script of {} bytes a function has to take 8 samples in one run (about 130,000 steps), and none has taken 8 (about 130,000).",
+            {
+                let n = mild_and_long().len().to_string();
+                format!("{},{}", &n[..n.len() - 3], &n[n.len() - 3..])
+            }
+        )
+    );
+    let line = mild_and_long()
+        .lines()
+        .take_while(|l| l.starts_with('#'))
+        .count()
+        + 1;
+    assert_eq!(
+        mild[3],
+        format!("  sum (line {line}): about 110,000 steps on the bytecode.")
+    );
+    assert_eq!(mild.len(), 4, "{mild:?}");
+    place.untouched("a script that is not hot enough");
+    assert_eq!(
+        place.why().last().map(String::as_str),
+        Some("  now: no function is hot enough for a run to ask by itself about a script this long; cig cherry warm s.cig compiles it whatever its volume.")
+    );
+    // Hot and settled, with no compiler anywhere cig starts one from.
+    let place = Place::new(HOT);
+    place.explained(&[]);
+    let none = place.explained(&[]);
+    assert_eq!(none[2], "  native code: none: no compiler is there. A run starts only the cig-cherry this cig trusts or one in cig's own folders (beside cig, $CIGSCRIPT_HOME/bin, ~/.cigscript/bin), never one that only PATH names.");
+    assert_eq!(none.len(), 4, "{none:?}");
+    // Warming turned off.
+    place.good_stand_in(&stopping(HOT));
+    let off = place.explained(&[("CIG_WARM", "0")]);
+    assert_eq!(off[2], "  native code: none: warming is turned off (the `warm` setting, or CIG_WARM), so no run asks a compiler. cig cherry warm s.cig compiles it by hand.");
+    place.untouched("warming turned off");
+    // The profile setting off: no sample, so nothing to say of a
+    // function.
+    let unprofiled = place.explained(&[("CIG_PROFILE", "0")]);
+    assert_eq!(unprofiled[2], "  native code: none: the `profile` setting is off, so runs take no samples and nothing says what is hot.");
+    assert_eq!(unprofiled.len(), 3, "{unprofiled:?}");
+}
+
+#[test]
+fn explain_tiers_says_what_a_compiler_made_of_the_script() {
+    // Judged, and nothing pays: the compiler's empty answer.
+    let place = Place::new(HOT);
+    place.settle();
+    let (_, hash) = module_of(HOT);
+    let nothing = cig_native::Section {
+        arch: host(),
+        module: hash,
+        code: Vec::new(),
+        entries: Vec::new(),
+        sites: Vec::new(),
+        bodies: Vec::new(),
+        rule: cig_native::Rule::Loops,
+    }
+    .to_bytes()
+    .expect("a section with no code");
+    let report = "echo 'fn1 auto saves 10 carries 0: left out, it does not save 1.57 times what it carries' >&2\necho 'auto saves 0 carries 170,888 costs 6,300,000: does not pay' >&2";
+    let answer = place.answer(&nothing);
+    let answer = answer.lines().take(2).collect::<Vec<_>>().join("\n");
+    place.stand_in_in(
+        &place.own_bin(),
+        "started",
+        &print(&versions(true)),
+        &format!("{answer}\n{report}"),
+        "exit 9",
+    );
+    let asks = place.explained(&[]);
+    assert_eq!(place.ended(), ["Nothing"]);
+    assert_eq!(
+        asks[2],
+        "  native code: none in this run: every step of it ran on the bytecode."
+    );
+    let judged = place.explained(&[]);
+    assert_eq!(judged[2], "  native code: none: cig-cherry judged this profile and nothing was kept. By its count nothing of the script pays, or it could not do the work; cig cherry why s.cig says which, and no run asks again until the profile or the compiler changes.");
+    assert_eq!(judged.len(), 4, "{judged:?}");
+    assert_eq!(place.processes(), 1);
+    // And `why` says which: the compiler's own count, function by
+    // function and in all.
+    assert_eq!(
+        place.why(),
+        [
+            "s.cig: what cig-cherry 0.0.0 makes of the profile its runs kept. The numbers are machine instructions a run.",
+            "  sum (line 1): at least 260,000 steps in one run; native code would save about 10 and cost 0 to carry: left out, it does not save 1.57 times what it carries.",
+            "  the script: its native code would save about 0 and carry 170,000, against 6.3 million to compile it once: that does not pay, so nothing is compiled.",
+            "  now: a run has asked this compiler about this profile already, and nothing was kept; no run asks again until the profile or the compiler changes.",
+        ]
+    );
+    assert_eq!(place.processes(), 1, "`why` starts no process of cig's");
+    // Judged, and the compiler failed: what `cig doctor` holds of it.
+    let place = Place::new(HOT);
+    place.settle();
+    place.stand_in_in(
+        &place.own_bin(),
+        "started",
+        &print(&versions(true)),
+        "cat > /dev/null\necho 'the plan broke' >&2\nexit 4",
+        "exit 9",
+    );
+    place.explained(&[]);
+    assert_eq!(place.ended().len(), 1, "{:?}", place.ended());
+    let failed = place.explained(&[]);
+    assert!(
+        failed[2].starts_with("  native code: none: cig-cherry was asked about this profile and failed (")
+            && failed[2].contains("cig-cherry failed on s.cig: asked for the typed entries, its generator failed on the script with the profile (exit status 4): the plan broke). No run asks again until the profile or the compiler changes; cig cherry why s.cig asks now and keeps nothing."),
+        "{failed:?}"
+    );
+    // `why` meets the same failure, says it as `warm` does, and leaves
+    // the doctor's line as it is.
+    let doctor = place.doctor();
+    let out = place.cig(&["cherry", "why", "s.cig"], &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("error[E2382 "),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(text(&out.stdout), "");
+    assert_eq!(place.doctor(), doctor);
+    // Another compiler's: the trust moved, by a person's `warm` of
+    // another script, to a compiler that did not make this entry.
+    let place = Place::new(HOT);
+    place.good_stand_in(&stopping(HOT));
+    for _ in 0..2 {
+        place.run();
+    }
+    assert_eq!(place.entries().len(), 1);
+    fs::write(place.at("t.cig"), HOT_TOO).expect("another script");
+    place.stand_in(
+        &print(&versions(true).replace("stand-in-1", "stand-in-2")),
+        &place.answer(&stopping(HOT_TOO)),
+    );
+    let by_hand = place.cig(&["cherry", "warm", "t.cig"], &[]);
+    assert_eq!(by_hand.status.code(), Some(0), "{}", text(&by_hand.stderr));
+    let others = place.explained(&[("CIG_WARM", "0")]);
+    assert_eq!(others[2], "  native code: none: the tin has native code for it that another compiler made than the cig-cherry this cig trusts now, so it is not used. cig cherry warm s.cig makes it again.");
+    // What a build of it lost is in the profile, and said of the
+    // function it is held against.
+    let place = Place::new(HOT);
+    place.good_stand_in(&stopping(HOT));
+    for _ in 0..2 {
+        place.run();
+    }
+    let maker: [u8; 32] = place.trusted().expect("trusted").0.try_into().expect("32");
+    place.rewrite_kept(HOT, |kept| {
+        kept.maker = maker;
+        let sum = kept.functions.iter_mut().find(|f| f.index == 1);
+        let sum = sum.expect("sum");
+        sum.lost = 1;
+        sum.closed = vec![sum.loops.first().map_or(0, |l| l.pc)];
+    });
+    let lost = place.explained(&[]);
+    assert_eq!(lost.len(), 6, "{lost:?}");
+    assert!(
+        lost[2].contains(" by cig-cherry 0.0.0, from another profile than the one kept now (a file somebody named, or the kept one before it changed). In this run "),
+        "{lost:?}"
+    );
+    assert_eq!(lost[4], "  sum (line 1): about 490,000 steps on the bytecode; its native code was loaded and counted no step; from earlier runs the profile holds against it 1 build of it that lost, 1 way in that closed.");
+    assert_eq!(lost[5], "  next: two runs agree now, so cig-cherry was asked and this run waited for it (warm = wait): where something pays, the next run finds it compiled.");
+    assert_eq!(place.processes(), 2, "{:?}", place.ended());
+}
+
+#[test]
+fn explain_tiers_says_when_a_run_leaves_the_compiler_behind() {
+    let place = Place::new(HOT);
+    place.good_stand_in(&stopping(HOT));
+    place.run_with(&[("CIG_WARM", "0")]);
+    let out = place.cig(&["run", "--engine", "vm", "--explain-tiers", "s.cig"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let said = tiers(&out);
+    assert_eq!(
+        said[2],
+        "  native code: none in this run: every step of it ran on the bytecode."
+    );
+    assert_eq!(said[4], "  next: two runs agree now, so cig-cherry was started in the background: where something pays, the next run finds it compiled.");
+    // The process it left behind ends by itself.
+    let began = Instant::now();
+    while place.ended().is_empty() {
+        assert!(
+            began.elapsed() < Duration::from_secs(120),
+            "the process did not end"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(place.ended(), ["Kept"]);
+}
+
+#[test]
+fn explain_tiers_says_why_the_tree_walker_ran_a_script() {
+    let long = cold_and_long();
+    let bytes = {
+        let n = long.len().to_string();
+        format!("{},{}", &n[..n.len() - 3], &n[n.len() - 3..])
+    };
+    let place = Place::new(&long);
+    let run = |vars: &[(&str, &str)], more: &[&str]| {
+        let mut args = vec!["run", "--explain-tiers"];
+        args.extend_from_slice(more);
+        args.push("s.cig");
+        let out = place.cig(&args, vars);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), "45\n");
+        tiers(&out)
+    };
+    let wait = [("CIG_AUTO_LOWER", "wait")];
+    // Asked for, before anything is kept: by the flag, by the variable.
+    assert_eq!(
+        run(&[], &["--engine", "tree"]),
+        [
+            "tiers of s.cig, this run:",
+            "  engine: the tree-walker, because `--engine tree` asks for it.",
+            "  native code: none: native code is entered from the bytecode VM, and this run was on the tree-walker.",
+        ]
+    );
+    assert_eq!(
+        run(&[("CIG_ENGINE", "tree")], &[])[1],
+        "  engine: the tree-walker, because CIG_ENGINE=tree asks for it."
+    );
+    assert_eq!(
+        run(&[], &["--no-check"])[1],
+        "  engine: the tree-walker, because `--no-check` runs the script as written and only the tree-walker does that."
+    );
+    // The setting that keeps a long script off the VM.
+    assert_eq!(
+        run(&[("CIG_AUTO_LOWER", "off")], &[]),
+        [
+            "tiers of s.cig, this run:",
+            "  engine: the tree-walker, because the `auto_lower` setting is off and the tin keeps no module for this text.",
+            "  native code: none: native code is entered from the bytecode VM, and this run was on the tree-walker.",
+        ]
+    );
+    // Its first run, its second, and its third.
+    assert_eq!(
+        run(&wait, &[]),
+        [
+            "tiers of s.cig, this run:".to_string(),
+            format!("  engine: the tree-walker, because the script is longer than 4 KiB ({bytes} bytes) and this is its first run: a script that long takes the tree-walker twice before its bytecode is made."),
+            "  native code: none: native code is entered from the bytecode VM, and this run was on the tree-walker.".to_string(),
+            "  next: the next run is on the tree-walker too, and makes the script's bytecode in the background when it ends; the run after that is on the VM.".to_string(),
+        ]
+    );
+    assert_eq!(
+        run(&wait, &[])[1..],
+        [
+            format!("  engine: the tree-walker, because the script is longer than 4 KiB ({bytes} bytes) and this is its second run: its bytecode is made after this run and not before."),
+            "  native code: none: native code is entered from the bytecode VM, and this run was on the tree-walker.".to_string(),
+            "  next: the script's bytecode was made when this run ended (auto_lower = wait), so the next run is on the VM.".to_string(),
+        ]
+    );
+    let third = run(&wait, &[]);
+    assert_eq!(third[1], "  engine: the bytecode VM, on the module the tin keeps for this text (an earlier run made it).");
+    assert!(
+        third[2].starts_with("  native code: none: no function ran long enough to be looked at."),
+        "{third:?}"
+    );
+    assert_eq!(third.len(), 3, "{third:?}");
+    // A script the lowering does not take, at the run that finds that
+    // out and at the run that reads it from the tin.
+    let refused = fs::read_to_string(corpus_run::root().join("tests/walker/resolve-shadow.cig"))
+        .expect("the corpus has this script");
+    let place = Place::new(&refused);
+    for _ in 0..2 {
+        let out = place.cig(&["run", "--explain-tiers", "s.cig"], &[]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let said = tiers(&out);
+        assert!(
+            said[1].starts_with(
+                "  engine: the tree-walker, because the lowering does not take it yet: "
+            ) && said[1].ends_with('.'),
+            "{said:?}"
+        );
+        assert_eq!(said[2], "  native code: none: native code is entered from the bytecode VM, and this run was on the tree-walker.");
+        assert_eq!(said.len(), 3, "{said:?}");
+    }
+}
+
+#[test]
+fn a_run_with_explain_tiers_is_the_run_without_it() {
+    // A script that says something, burns a file, and has a hot loop;
+    // and one that fails after it burned.
+    let good = "exhale \"RAN\"\nburn {\n  fs.write_text(\"made.txt\", \"x\")\n}\npull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(250000)\n";
+    let bad = format!("{good}exhale 1 % 0\n");
+    for (source, status) in [(good, 0), (bad.as_str(), 1)] {
+        let run = |explain: bool| {
+            let place = Place::new(source);
+            place.good_stand_in(&stopping(source));
+            let mut outs = Vec::new();
+            for _ in 0..3 {
+                let mut args = vec!["run"];
+                if explain {
+                    args.push("--explain-tiers");
+                }
+                args.push("s.cig");
+                let before = corpus_run::run_folders(&place.tin);
+                let out = place.cig(&args, &[("CIG_WARM", "wait")]);
+                let made: Vec<PathBuf> = corpus_run::run_folders(&place.tin)
+                    .difference(&before)
+                    .cloned()
+                    .collect();
+                let record = corpus_run::recorded(&made, place.cwd.path());
+                let stderr = text(&out.stderr);
+                let own: Vec<String> = stderr
+                    .lines()
+                    .take_while(|l| !l.starts_with("tiers of "))
+                    .map(|l| corpus_run::normal(l, place.cwd.path()))
+                    .collect();
+                let said = tiers(&out);
+                assert_eq!(said.is_empty(), !explain, "{stderr}");
+                // What is said comes after everything else the run
+                // writes there.
+                assert_eq!(own.len() + said.len(), stderr.lines().count(), "{stderr}");
+                let made = fs::read_to_string(place.at("made.txt")).ok();
+                outs.push((out.status.code(), text(&out.stdout), own, record, made));
+                let _ = fs::remove_file(place.at("made.txt"));
+            }
+            // (The word of the judging names the compiler by its path,
+            // which is each place's own.)
+            let judged = place.judged() != "-";
+            (outs, place.processes(), place.entries().len(), judged)
+        };
+        let (plain, explained) = (run(false), run(true));
+        assert_eq!(plain.0[0].0, Some(status));
+        assert_eq!(plain.0.len(), 3);
+        assert_eq!(plain, explained);
+    }
+}
+
+#[test]
+fn explain_tiers_has_a_sentence_for_a_stream_and_for_a_dry_run() {
+    let place = Place::new(HOT);
+    place.good_stand_in(&stopping(HOT));
+    let stream = |args: &[&str]| {
+        let mut child = place
+            .command(args, &[("CIG_WARM", "wait")])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("cig starts");
+        use std::io::Write;
+        let mut stdin = child.stdin.take().expect("its standard input");
+        stdin.write_all(HOT.as_bytes()).expect("the script");
+        drop(stdin);
+        let out = child.wait_with_output().expect("cig ends");
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), "31249875000\n");
+        tiers(&out)
+    };
+    for _ in 0..3 {
+        assert_eq!(
+            stream(&["run", "--explain-tiers", "/dev/stdin"]),
+            [
+                "tiers of /dev/stdin, this run:".to_string(),
+                format!("  engine: the bytecode VM: the script is no longer than 4 KiB ({} bytes), so this run lowered it itself; it came from a stream, so the module is not kept.", HOT.len()),
+                "  native code: none: the script came from a stream (a pipe, a process substitution, standard input), and nothing is kept for a stream: no profile and no native code, so nothing of it is ever compiled.".to_string(),
+            ]
+        );
+    }
+    place.untouched("a script from a stream");
+    // `why` of a stream reads nothing and says the same in a sentence:
+    // of a pipe, and of a descriptor a file lies behind, which the
+    // shell opened for this one command.
+    for behind_a_file in [false, true] {
+        let mut command = place.command(&["cherry", "why", "/dev/stdin"], &[]);
+        command.stdin(match behind_a_file {
+            true => Stdio::from(fs::File::open(place.at("s.cig")).expect("opens")),
+            false => Stdio::piped(),
+        });
+        let child = command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let out = child
+            .expect("cig starts")
+            .wait_with_output()
+            .expect("cig ends");
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stderr), "");
+        assert_eq!(text(&out.stdout), "nothing to weigh in /dev/stdin: it comes from a stream (a pipe, a process substitution, standard input), and nothing is kept for a stream: no profile, so there is nothing to weigh, and no native code\n");
+    }
+    // A dry run, of a script nothing is kept for and of one that is
+    // warmed: it says what it is, and nothing of the functions.
+    let dry = |place: &Place| {
+        let out = place.cig(&["run", "--dry-run", "--explain-tiers", "s.cig"], &[]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        tiers(&out)
+    };
+    assert_eq!(
+        dry(&place)[1..],
+        [
+            format!("  engine: the bytecode VM: the script is no longer than 4 KiB ({} bytes), so this run lowered it itself and kept the module.", HOT.len()),
+            "  native code: none looked at: this was a dry run, which takes no samples and keeps no profile, so it says nothing of where an ordinary run of the script goes.".to_string(),
+        ]
+    );
+    for _ in 0..3 {
+        place.run();
+    }
+    assert_eq!(place.entries().len(), 1);
+    let warmed = dry(&place);
+    assert!(
+        warmed[2].starts_with("  native code: 2 functions (2 loop bodies), "),
+        "{warmed:?}"
+    );
+    assert_eq!(
+        warmed.last().map(String::as_str),
+        Some("  next: this was a dry run: it takes no samples and keeps no profile, so nothing follows from it.")
+    );
+}
+
+#[test]
+fn why_says_what_the_compiler_makes_of_the_kept_profile_and_changes_no_file() {
+    // A warmed script: a line a function, and where it stands.
+    let place = Place::new(HOT);
+    place.good_stand_in(&stopping(HOT));
+    for _ in 0..3 {
+        place.run();
+    }
+    let (starts, processes) = (place.started().len(), place.processes());
+    place.age_the_tin();
+    let before = place.tin_as_it_lies();
+    assert!(before.len() > 10, "{} files", before.len());
+    let said = place.why();
+    assert_eq!(
+        said,
+        [
+            "s.cig: what cig-cherry 0.0.0 makes of the profile its runs kept. The numbers are machine instructions a run.",
+            "  sum (line 1): at least 260,000 steps in one run; native code would save about 12 million and cost 8,600 to carry: compiled.",
+            "  now: native code from this compiler is kept for it, and its runs use it.",
+        ]
+    );
+    // The tin as it was: every file's bytes and both of its times.
+    let after = place.tin_as_it_lies();
+    assert_eq!(before.len(), after.len());
+    for (was, is) in before.iter().zip(&after) {
+        assert_eq!(was, is, "{}", was.0.display());
+    }
+    // It asked the compiler what a run's process asks it, and started
+    // no process of cig's own.
+    let started = place.started();
+    assert_eq!(started.len(), starts + 2, "{started:?}");
+    assert!(
+        started[starts].starts_with(&format!("entries --arch {} --report --profile ", machine()))
+            && started[starts].ends_with(" --auto")
+            && started[starts + 1].starts_with("bodies ")
+            && started[starts + 1].ends_with(" --auto"),
+        "{started:?}"
+    );
+    assert_eq!(place.processes(), processes);
+    // A settled script nobody has asked about: what the compiler would
+    // make of it, with nothing kept, trusted or judged for it.
+    let place = Place::new(HOT);
+    place.good_stand_in(&stopping(HOT));
+    place.settle();
+    place.age_the_tin();
+    let before = place.tin_as_it_lies();
+    let said = place.why();
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert_eq!(
+        said[2],
+        "  now: nothing is kept yet: the next run that agrees with this profile asks by itself."
+    );
+    assert_eq!(before, place.tin_as_it_lies());
+    assert_eq!(place.processes(), 0);
+    assert!(!place.tin.home().join("tin").join("native").exists());
+    assert_eq!(place.trusted(), None, "`why` trusts no compiler");
+    assert_eq!(place.judged(), "-", "and judges no profile");
+    assert_eq!(place.doctor(), Vec::<String>::new());
+    // It asked what it is first: nothing is kept that would say.
+    let started = place.started();
+    assert_eq!(started.len(), 3, "{started:?}");
+    assert_eq!(started[0], "--versions");
+    // One run, so a profile that has not settled.
+    let place = Place::new(HOT);
+    place.good_stand_in(&stopping(HOT));
+    place.run();
+    assert_eq!(
+        place.why().last().map(String::as_str),
+        Some("  now: the profile has not settled, so no run has asked yet: a run asks when it agrees with the one before it.")
+    );
+    // A compiler that only PATH names: `why` asks it, a person typed
+    // that, and says that no run would.
+    let place = Place::new(HOT);
+    place.settle();
+    place.stand_in_in(
+        &place.at("path"),
+        "started",
+        &print(&versions(true)),
+        "exit 2",
+        &place.answer(&stopping(HOT)),
+    );
+    let said = place.why();
+    assert_eq!(said[2], "  now: this cig-cherry is one that only PATH names, so no run starts it by itself; cig cherry warm s.cig uses it.");
+    assert_eq!(place.trusted(), None);
+    // No profile yet: what the script lacks.
+    let place = Place::new(COLD);
+    place.good_stand_in(&stopping(COLD));
+    place.run_of("s.cig", "45\n", &[]);
+    assert_eq!(
+        place.why(),
+        [
+            "no profile is kept for s.cig as it is now, so there is nothing to weigh yet.",
+            "  what it lacks: a run on the VM in which one of its functions is warm. A function is sampled each 16,381 steps, and 4 samples in one run make it warm (about 66,000 steps of its own). A run that finds one keeps a profile, and when a later run agrees with it, cig-cherry is asked what pays.",
+            "  cig run --explain-tiers s.cig says what one run of it does.",
+        ]
+    );
+    assert_eq!(
+        place.started(),
+        Vec::<String>::new(),
+        "no compiler is asked"
+    );
+    // A profile, and no compiler anywhere: as `warm` ends.
+    let place = Place::new(HOT);
+    place.settle();
+    let out = place.cig(&["cherry", "why", "s.cig"], &[]);
+    assert_eq!(out.status.code(), Some(127), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).starts_with("cig cherry why needs cig-cherry, which is not installed\nlooked for it on PATH, then in "),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(text(&out.stdout), "");
+}
+
+/// The flag on the command line of the built `cig`: `run --help` has
+/// its lines after clap's own, a line with it runs, a line that gives
+/// it to another command is refused, and after `--` it is the script's.
+#[test]
+fn run_help_lists_explain_tiers_and_a_line_with_it_is_read() {
+    let place = Place::new("exhale args\n");
+    for help in ["--help", "-h"] {
+        let out = place.cig(&["run", help], &[]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let said = text(&out.stdout);
+        assert!(said.contains("Usage: cig run "), "{said}");
+        assert!(
+            said.trim_end().ends_with("`cig cherry why` asks the compiler what it makes of the script")
+                && said.contains("\n      --explain-tiers\n          After the run, say on standard error which engine ran the script and why"),
+            "{said}"
+        );
+    }
+    let other = place.cig(&["check", "--help"], &[]);
+    assert!(
+        !text(&other.stdout).contains("--explain-tiers"),
+        "{}",
+        text(&other.stdout)
+    );
+    let why = place.cig(&["cherry", "why", "--help"], &[]);
+    assert_eq!(why.status.code(), Some(0));
+    assert!(
+        text(&why.stdout)
+            .contains("Ask cig-cherry what it makes of the profile a script's runs kept"),
+        "{}",
+        text(&why.stdout)
+    );
+    // Before the script, after it, and after `--`.
+    for args in [
+        &["run", "--explain-tiers", "s.cig", "--", "a"][..],
+        &["run", "s.cig", "--explain-tiers", "--", "a"],
+    ] {
+        let out = place.cig(args, &[]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), "[\"a\"]\n");
+        assert_eq!(
+            tiers(&out).first().map(String::as_str),
+            Some("tiers of s.cig, this run:")
+        );
+    }
+    let own = place.cig(&["run", "s.cig", "--", "--explain-tiers"], &[]);
+    assert_eq!(own.status.code(), Some(0), "{}", text(&own.stderr));
+    assert_eq!(text(&own.stdout), "[\"--explain-tiers\"]\n");
+    assert_eq!(tiers(&own), Vec::<String>::new());
+    // Another command's line with it: a usage error, as any other.
+    let refused = place.cig(&["check", "--explain-tiers", "s.cig"], &[]);
+    assert_eq!(refused.status.code(), Some(3), "{}", text(&refused.stderr));
+    assert!(
+        text(&refused.stderr).contains("`--explain-tiers` is a flag of `cig run`"),
+        "{}",
+        text(&refused.stderr)
+    );
+    assert_eq!(text(&refused.stdout), "");
 }
