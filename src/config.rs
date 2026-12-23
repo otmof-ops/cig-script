@@ -169,7 +169,7 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     (
         "warm",
         "on",
-        "whether a script's own runs have it compiled: on (the run that finds the kept profile settled, with a function hot enough in one run to pay for the question (four samples of 16,381 steps for a script of up to 75 kB, more for a longer one), starts `cig cherry __warm` once in the background, which asks cig-cherry what pays and keeps that as `cig cherry warm` would; the run does not wait and says nothing; a process that is stopped before it is done is started again by a later run, three times at the most), wait (the same, and the run waits for it: for tests and benchmarks), off (no run asks and nothing is started; native code that is kept is still used, and `cig cherry warm` still works); CIG_WARM counts where this is not set, and 0, false and off turn it off there; for one run, whatever this says, CIG_NATIVE=0 runs the bytecode and asks nothing. A run starts only the cig-cherry this cig trusts (the file you warmed with, or a newer one in cig's own folders) or, with none trusted, one in cig's own folders, never one that only PATH names",
+        "whether a script's own runs have it compiled, and are timed to see whether it is faster for it: on (the run that finds the kept profile settled, with a function hot enough in one run to pay for the question (four samples of 16,381 steps for a script of up to 75 kB, more for a longer one), starts `cig cherry __warm` once in the background, which asks cig-cherry what pays and keeps that as `cig cherry warm` would; the run does not wait and says nothing; a process that is stopped before it is done is started again by a later run, three times at the most; the runs with that code are then timed against runs on the bytecode, until one is found faster), wait (the same, and the run waits for it: for tests and benchmarks), off (no run asks, nothing is started and nothing is timed; native code that is kept is still used, unless the script's runs were slower with it, and `cig cherry warm` still works); CIG_WARM counts where this is not set, and 0, false and off turn it off there; for one run, whatever this says, CIG_NATIVE=0 runs the bytecode and asks nothing. A run starts only the cig-cherry this cig trusts (the file you warmed with, or a newer one in cig's own folders) or, with none trusted, one in cig's own folders, never one that only PATH names",
     ),
 ];
 
@@ -177,9 +177,11 @@ pub const KEYS: &[(&str, &str, &str)] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Warm {
     /// A run whose kept profile has settled starts `cig cherry __warm` and does
-    /// not wait for it.
+    /// not wait for it, and the runs with what that keeps are timed (decision
+    /// 0012).
     On,
-    /// No run asks, and nothing is started.
+    /// No run asks, nothing is started and nothing is timed. What the
+    /// timed runs decided before stands.
     Off,
     /// As `On`, and the run waits for the process: for tests, and for a
     /// benchmark whose settling waits for it.
@@ -187,7 +189,7 @@ pub enum Warm {
 }
 
 impl Warm {
-    /// A run may start the process.
+    /// A run may start the process, and may be timed.
     pub fn asks(self) -> bool {
         self != Warm::Off
     }

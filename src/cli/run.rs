@@ -776,23 +776,37 @@ fn may_attach_native(compiled: bool, command: bool) -> bool {
 fn attach_native(
     module: &std::rc::Rc<crate::vm::Program>,
     hash: Option<[u8; 32]>,
+    timing: &mut Timing,
+    config: &Config,
 ) -> Option<Attached> {
     // Where cig has no loader there is no entry to find, and a run asks
     // the file system nothing.
     if !crate::native::LOADS {
         return None;
     }
-    let found = crate::burn::nativecache::find(&hash?)?;
+    let hash = hash?;
+    let found = crate::burn::nativecache::find(&hash)?;
     let recorded = crate::vm::feedback::steps_from_env().is_some();
     if !attaches_by_env(crate::program::native_by_env(), recorded) {
         return None;
+    }
+    // The script's runs decide whether it is used (decision 0012): this
+    // one may be drawn to run without it, or it lost.
+    let validates = crate::program::validate_by_env();
+    if timing.on && !recorded && !validates {
+        let times = || config.warm().asks();
+        let choice = crate::burn::paces::choose(&hash, &found.build(), times);
+        timing.choice = Some(choice);
+        if choice.path == crate::pace::Path::Bytecode {
+            return None;
+        }
     }
     let (profile, maker) = found.built();
     let (bodies, entries, built) = match found.head() {
         Some(head) => {
             let held = (head.bodies(), head.entries());
             module.offer_native(crate::native::Source::cached(head));
-            if crate::program::validate_by_env() {
+            if validates {
                 let _ = module.load_native();
             }
             let built = crate::vm::feedback::Built { profile, maker };
@@ -800,12 +814,68 @@ fn attach_native(
         }
         None => (0, 0, None),
     };
+    // An entry that is not used says nothing of its pace.
+    if built.is_none() {
+        timing.choice = None;
+    }
     Some(Attached {
         module: std::rc::Rc::clone(module),
         bodies,
         entries,
         built,
     })
+}
+
+/// A run's part in deciding which of its script's two paths is the faster
+/// (decision 0012).
+struct Timing {
+    /// The run goes by what its script's runs decided: a `cig run` of a
+    /// script, for real ([`goes_by_its_runs`]). Where they have not
+    /// decided it is timed itself, but not with the `warm` setting off:
+    /// then cig does nothing about a script's tiers that it has not done.
+    /// No compiler is asked, no run is timed, nothing is written, and what
+    /// was decided stands.
+    on: bool,
+    /// What it was told to do, where it found native code.
+    choice: Option<crate::pace::Choice>,
+    /// What it took, where the script ended as it should.
+    took: Option<crate::pace::Sample>,
+}
+
+/// A run goes by what its script's runs decided: never a compiled
+/// program's (`compiled`), whose code is its own; one `cig __feedback`
+/// records (`command`); or a dry run (`dry`), whose burns do nothing and
+/// take no time.
+fn goes_by_its_runs(compiled: bool, command: bool, dry: bool) -> bool {
+    !compiled && !command && !dry
+}
+
+impl Timing {
+    /// The script has ended after `steps`, as it should (`ended`) or by an
+    /// error. The clock is read by a run that is timed, and by one that
+    /// took a sample (`sampled`), which may leave its time for a build to
+    /// come; by no other.
+    fn ends(&mut self, ended: bool, sampled: bool, steps: u64) {
+        let asks = self.choice.map_or(sampled, |choice| choice.timed);
+        if self.on && ended && asks {
+            self.took = crate::burn::paces::sample(steps);
+        }
+    }
+
+    /// What the run leaves of its time, last of all it does: its sample
+    /// where it was timed; and where there was no native code, a sample
+    /// of the bytecode when the run `left` something for a build to come.
+    /// What cannot be kept is not kept, and fails no run.
+    fn keep(&self, module: Option<[u8; 32]>, left: bool, config: &Config) {
+        let (Some(module), Some(took)) = (module, self.took) else {
+            return;
+        };
+        let _ = match self.choice {
+            Some(choice) => crate::burn::paces::add(&module, &choice, took),
+            None if left && config.warm().asks() => crate::burn::paces::add_before(&module, took),
+            None => Ok(()),
+        };
+    }
 }
 
 /// A run takes samples (decision 0004, sections 3 and 4): a `cig run` on
@@ -1364,6 +1434,9 @@ impl Watch for Explaining {
 /// process that asks a compiler, and does not wait (decision 0009,
 /// [`warm_after`]). How hot a function has to be for that goes by the
 /// script's length, `bytes` (`profiles::ask_bucket`).
+///
+/// `true` where the run wrote the profile or started that process: it left
+/// something for a build to come.
 #[inline(always)]
 fn keep_and_ask<W: Watch>(
     interp: &mut Interp,
@@ -1373,7 +1446,7 @@ fn keep_and_ask<W: Watch>(
     script: &std::path::Path,
     config: &Config,
     watch: &mut W,
-) {
+) -> bool {
     let ask = crate::burn::profiles::ask_bucket(bytes);
     let found = crate::vm::feedback::found(interp, module, built, ask);
     watch.found(interp, module, found.as_ref());
@@ -1384,11 +1457,16 @@ fn keep_and_ask<W: Watch>(
             Some(news) => crate::burn::profiles::keep(news).is_ok(),
             None => true,
         };
+        let mut left = kept && found.news.is_some();
         if let (true, Some(stands)) = (kept, &found.agreed) {
             watch.settled(stands, script);
-            watch.asked(warm_after(script, stands, config));
+            let came = warm_after(script, stands, config);
+            left |= matches!(came, Asked::Started | Asked::Waited);
+            watch.asked(came);
         }
+        return left;
     }
+    false
 }
 
 /// The ask at the end of an ordinary run (decision 0009): where the run
@@ -1586,6 +1664,22 @@ fn entry_seen(attached: Option<&Attached>, module: Option<[u8; 32]>) -> super::t
         bodies: attached.bodies,
         entries: attached.entries,
         file,
+    })
+}
+
+/// `--explain-tiers`: how the timing of the script's two paths stands
+/// with this run in it, where the run had a part in it.
+fn paced_seen(timing: &Timing, module: Option<[u8; 32]>) -> Option<super::tiers::Paced> {
+    let choice = timing.choice?;
+    let record = crate::burn::paces::read(&module?).filter(|r| *r.build() == choice.build);
+    // With nothing timed and nothing decided there is nothing to say.
+    if record.is_none() && !choice.timed {
+        return None;
+    }
+    Some(super::tiers::Paced {
+        path: choice.path,
+        timed: choice.timed,
+        standing: record.unwrap_or_else(crate::pace::Record::new).standing(),
     })
 }
 
@@ -2097,6 +2191,11 @@ fn run_source_inner(
     // what came of it when this function returns, wherever it returns.
     let may_attach = may_attach_native(compiled.is_some(), args.feedback.is_some());
     let mut attached: Option<Attached> = None;
+    let mut timing = Timing {
+        on: goes_by_its_runs(compiled.is_some(), args.feedback.is_some(), args.dry_run),
+        choice: None,
+        took: None,
+    };
     // A compiled program's module, which says what its native code did
     // when this function returns, wherever it returns ([`Ran`]).
     let _ran = match (compiled, &module) {
@@ -2119,7 +2218,7 @@ fn run_source_inner(
             let hash = cig_bytecode::module_hash(&bytes);
             let opened = open_module(bytes, "the kept module");
             if let (true, Ok(opened)) = (may_attach, &opened) {
-                attached = attach_native(opened, hash);
+                attached = attach_native(opened, hash, &mut timing, &config);
             }
             t.end("compile-load", load_t);
             match opened {
@@ -2235,7 +2334,7 @@ fn run_source_inner(
             let hash = cig_bytecode::module_hash(&bytes);
             let opened = open_module(bytes, "the kept module");
             if let (true, Ok(opened)) = (may_attach, &opened) {
-                attached = attach_native(opened, hash);
+                attached = attach_native(opened, hash, &mut timing, &config);
             }
             t.end("compile-load", load_t);
             if let Ok(m) = opened {
@@ -2497,6 +2596,8 @@ fn run_source_inner(
                 }
             }
             let result = crate::vm::run_script(&mut interp, module);
+            let (sampled, steps) = (interp.samples.is_some(), interp.steps());
+            timing.ends(result.is_ok(), sampled, steps);
             // What follows the script's own work in this interpreter (a
             // chain lit by name, a rollback's compensations) is not sampled,
             // and no recording goes on in it.
@@ -2917,10 +3018,14 @@ fn run_source_inner(
                 native_off: !crate::program::native_by_env(),
                 recorded: args.feedback.is_some()
                     || crate::vm::feedback::steps_from_env().is_some(),
-                entry: match compiled {
-                    Some(_) => tiers::Entry::None,
-                    None => entry_seen(attached.as_ref(), kept_module),
+                entry: match (compiled, timing.choice) {
+                    (Some(_), _) => tiers::Entry::None,
+                    (None, Some(choice)) if choice.path == crate::pace::Path::Bytecode => {
+                        tiers::Entry::Without
+                    }
+                    (None, _) => entry_seen(attached.as_ref(), kept_module),
                 },
+                paced: None,
                 worked: module.as_ref().and_then(|module| module.native_worked()),
                 warm: config.warm(),
                 profile_on: config.profile_on(),
@@ -2932,7 +3037,7 @@ fn run_source_inner(
         };
         if let Some(module) = &module {
             let built = attached.as_ref().and_then(|a| a.built);
-            keep_and_ask(
+            let left = keep_and_ask(
                 &mut interp,
                 module,
                 built.as_ref(),
@@ -2941,7 +3046,9 @@ fn run_source_inner(
                 &config,
                 &mut watch,
             );
+            timing.keep(kept_module, left, &config);
         }
+        watch.seen.paced = paced_seen(&timing, kept_module);
         let explained = tiers::explain(&watch.seen);
         match ctx.json {
             true => outln!("{}", tiers::json(&explained)),
@@ -2952,7 +3059,7 @@ fn run_source_inner(
     } else if let Some(module) = &module {
         let built = attached.as_ref().and_then(|a| a.built);
         let bytes = source.as_ref().map_or(0, |s| s.len());
-        keep_and_ask(
+        let left = keep_and_ask(
             &mut interp,
             module,
             built.as_ref(),
@@ -2961,6 +3068,7 @@ fn run_source_inner(
             &config,
             &mut (),
         );
+        timing.keep(kept_module, left, &config);
     }
     // The run is over: what came of an entry in the native cache is said
     // here, as it is on every earlier way out of this function.

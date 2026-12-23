@@ -320,6 +320,12 @@ pub fn problem() -> Option<String> {
 /// waited on: a pipe put in a file's place would hold a plain open until
 /// someone wrote to it.
 pub(super) fn open_plain(path: &Path) -> io::Result<fs::File> {
+    open_plain_of(path).map(|(file, _)| file)
+}
+
+/// [`open_plain`], with what the system said of the file: its length and
+/// its times.
+pub(super) fn open_plain_of(path: &Path) -> io::Result<(fs::File, fs::Metadata)> {
     let mut opts = fs::OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -334,13 +340,14 @@ pub(super) fn open_plain(path: &Path) -> io::Result<fs::File> {
         opts.access_mode(0x8000_0000 | 0x0100);
     }
     let file = opts.open(path)?;
-    if !file.metadata()?.is_file() {
+    let meta = file.metadata()?;
+    if !meta.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "not a plain file",
         ));
     }
-    Ok(file)
+    Ok((file, meta))
 }
 
 /// A new file only its owner can read, refusing to follow a link.

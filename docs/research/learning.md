@@ -29,9 +29,13 @@ true. It rests on [cost-model.md](cost-model.md),
 - **Read in the pinned trees.** OpenJDK `jdk-27-ga` and Graal `vm-25.2.4` (GPL,
   ideas only), V8 `15.8.62.31`, WebKit `wpewebkit-2.54.3`, ART
   `android-17.0.0_r1`, .NET runtime `v11.0.0`, PyPy `release-pypy3.12-v8.0.1`.
-- **Measured.** Nothing new. Every cig figure is from the three pages or from
-  #339, and section 6 lists what is owed.
-- **Not built.** No record, no trial, no simulator.
+- **Measured since,** on 2026-12-23: the ten measurements of section 6, but for
+  what needs a reboot, a battery or another machine. Section 9 has them, and
+  what they changed. Sections 1 to 8 are as they were written before.
+- **Built** from both, as
+  [decision 0012](../decisions/0012-a-scripts-runs-decide-its-path.md):
+  `src/pace.rs` and `src/burn/paces.rs`. The simulator was not needed: the rule
+  is played over recorded runs (`src/pace.rs`, `against_the_recordings`).
 
 ## The answer
 
@@ -487,3 +491,84 @@ Known by record only; no claim above rests on their text:
 - **Feeding the default back.** The record's samples are what `cig bench` would
   need, but one entry's layout offset is in them. How many builds average it
   out is Kalibera and Jones's question, not answered for cig.
+
+## 9. What was measured, and what it changed
+
+On 2026-12-23, on an Intel Core Ultra 7 255H (six performance cores, eight
+efficiency cores and two low-power ones), Linux 7.0, ext4. cig is `main` at
+`bc51284` built as a release is, with a probe that writes the CPU time, the
+steps and the core at both ends of a script; cig-compile at `37fe40c`. The rows,
+the script that made them and the probe are in
+[data/learning](data/learning/). "Spread" is the standard deviation over the
+mean of one path's runs of one case, the median over the cases.
+
+| # | what was asked | what came of it |
+|---|---|---|
+| 1 | the spread between runs | 5.1% of the process's CPU time as a user runs it, 4.6% on one performance core, 3.6% on one efficiency core, **25% with a program spinning on every core** |
+| 2 | cigo's commands as one script | never comparable as they are: from 47 to 15,701 ns a step. Each command has as many steps every time, so like can be held to like |
+| 3 | the cases timed | below |
+| 4 | what the chooser itself costs | the CPU clock 0.14 us, a record's read 1.0 us, its write 21.4 us on ext4 and 4.6 us on a tmpfs; btrfs not measured |
+| 5 | the CPU clock's grain | no step over 0.1 us: the clock is fine enough |
+| 6 | a path against itself | found slower in 0.27% of 24,000 trials of a hundred runs, idle and busy, by the rule as built |
+| 7 | the first run of a build against the fifth | 2% to 29% dearer (`sieve`, `loop`); the second is as the fifth. One run is dropped |
+| 8 | the bytecode's runs before a build against those days later | owed, with a reboot and a battery. What is known: the same program takes 1.1 to 1.4 times as long on an efficiency core and 2 to 3 times on a low-power one |
+| 9 | how often the model's pick loses by over 3% | one of the 12 benchmark programs that compile themselves; none of the 21 loops of the plan's own kit that do; ten of cigo's thirteen commands, warmed by hand |
+| 10 | whether a user may count instructions | refused here; other systems were not asked |
+
+**In time against by count.** Native code over bytecode, one performance core,
+medians of 24 runs (cigo 16) and the least of 3 counts:
+
+| case | instructions | time |
+|---|---:|---:|
+| `fib`, `mandel`, `loop`, `fannkuch`, `sieve` | 0.08, 0.10, 0.21, 0.32, 0.39 | 0.24, 0.15, 0.37, 0.34, 0.57 |
+| `deltablue`, `nbody` (by hand, no profile) | 0.39, 0.63 | 0.83, 0.72 |
+| `words`, `lists`, `strings`, `regex-ish`, `csv` | 0.96, 0.93, 0.90, 0.94, 0.99 | 0.95, 0.95, 0.96, 0.98, 1.00 |
+| `spectral`, `trees` | 1.01, 1.01 | 1.00, 1.00 |
+| **`richards`** | **1.11** | **1.11** |
+| cigo's eight short commands | 1.00 to 1.01 | 1.02 to 1.10 |
+| cigo `agent hook`, a heredoc and 200 commands | 1.11, 1.12 | 1.05, 1.08 |
+
+**What it changed in sections 1 and 4.**
+
+- **The ceiling is higher than the counts of section 1 said, and the one rule
+  is worth it.** `richards` was 1.0159 of its bytecode by count when they were
+  made. Since then the VM's records and closures got cheaper and the plan's
+  figures did not, and it is 1.11. Its own runs still had it compiled.
+- **Whoever is timed is every run with native code,** not only one with a warm
+  function: cigo's short commands take no sample and lose the most.
+- **The core belongs in the sample.** Among runs on one kind of core the busy
+  machine's spread is 7% to 9% and not 25%. The kernel says how strong each
+  core is in one small file (`cpu_capacity`).
+- **Like is held to like,** by the steps and the core, where section 4 compared
+  the pace of all runs.
+- **The margin is 1% and not 3%,** with looks at 5, 8, 12, 18, 27 and 40 and a
+  chance of 0.5% at each. By R11's numbers half of the trials would leave cigo
+  as it was.
+- **To keep the native code needs less than to take it away:** a chance under
+  5%, and no margin.
+- **The spend is not counted.** A trial ends after 83 runs whatever it finds.
+  Over a hundred runs it costs 0.49% in the mean of the forty cases, and 1.58%
+  where there is a loser to be found.
+- **The record's last field is a hash and no MAC.** It decides nothing a script
+  can show.
+- **No surprise count.** A verdict holds thirty days, and a build that changes
+  ends it at once.
+
+**A second design was built and measured: the trial inside one run.** The VM
+stops each 16,381 steps to take a sample, so a run can close a loop's resume
+points at one sample and open them at the next, and time each window by the
+thread's CPU clock: both paths on the same core within a millisecond, no run a
+user waits for, and no record of many runs. Over 25 runs of each program with
+the path drawn for each window, every output was right, and where the native code
+wins big one run is enough: `loop` 12.3 us against 71.5 a window, `nbody` 91.5
+against 292. Two things stand against it.
+
+- **Machine code that was stopped has to have a way back in.** `sieve`'s inner
+  loop has none of its own, so after a stop inside it the bytecode has the rest
+  of that loop, however long. Giving every loop of a body one is a condition in
+  the generator. It costs `mandel` 36% more instructions, whose float registers
+  then live on the stack, two compiled programs 4% to 5%, and the rest nothing.
+- **Where the answer is open, the windows are few and unlike.** `csv`,
+  `strings`, `lists` and `regex-ish` have 4 to 8 a run, and the middle half of
+  them lie 70% of their median apart or more, because each does another part of
+  the script. Whole runs of the same scripts differ by 5%.

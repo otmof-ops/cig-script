@@ -109,17 +109,19 @@
 //! [`handed`] does the same for what a compiler is given, so a compiler
 //! never reads another's marks.
 
+use super::shelf::Shelf;
+pub use super::shelf::Stats;
 use super::{modcache, nativecache};
 use crate::vm::feedback;
 use cig_native::profile::{self, Bucket, Function, Mismatch, Profile};
 use std::collections::HashSet;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 /// The folder under the tin that holds the profiles.
 pub const DIR: &str = "profiles";
+const SHELF: Shelf = Shelf(DIR);
 /// The profile key's file name, in the keys directory.
 pub const KEY_FILE: &str = "profile.key";
 /// The longest file a profile is kept in, its MAC with it: the writer
@@ -142,15 +144,12 @@ const MOST_RECORD: usize = MOST_PROFILE / 2;
 const NAME_PREFIX: &[u8] = b"cig kept profile 1\0";
 /// What a judging's word is hashed under, before the handed hash.
 const JUDGED_PREFIX: &[u8] = b"cig profile judged 2\0";
-/// A temporary file older than this is what a write that never finished
-/// left behind: a live one is seconds old.
-const LEFTOVER_AFTER: Duration = Duration::from_secs(3600);
 /// Where a profile's bytes say which module they are of.
 const MODULE_AT: usize = 12;
 
 /// Where the profiles live: `<state>/tin/profiles`.
 fn root() -> PathBuf {
-    super::tin::dir().join(DIR)
+    SHELF.root()
 }
 
 /// The name of the kept profile of `module` (the BLAKE3 in the bytecode
@@ -166,8 +165,7 @@ pub fn name_of(module: &[u8; 32]) -> [u8; 32] {
 /// Where the profile named `name` lies: `<state>/tin/profiles/<first two
 /// hex>/<64 hex>`, as the two caches lay their own out.
 pub fn path_of(name: &[u8; 32]) -> PathBuf {
-    let digits = hex::encode(name);
-    root().join(&digits[..2]).join(digits)
+    SHELF.path_of(name)
 }
 
 /// The MAC of a profile's bytes under the profile key.
@@ -426,7 +424,7 @@ fn keep_under(found: &Profile, trusted: Option<&[u8; 32]>) -> io::Result<Kept> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no profile key"))?;
     let tag = mac(&key, &bytes);
     bytes.extend_from_slice(tag.as_bytes());
-    place(&name_of(&found.module), &bytes)?;
+    SHELF.place(&name_of(&found.module), &bytes)?;
     Ok(Kept::Written)
 }
 
@@ -913,38 +911,8 @@ fn judge_as(
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no profile key"))?;
     let tag = mac(&key, &bytes);
     bytes.extend_from_slice(tag.as_bytes());
-    place(&name_of(module), &bytes)?;
+    SHELF.place(&name_of(module), &bytes)?;
     Ok(Judged::Written)
-}
-
-/// Put a profile's file in its place: written under a private temporary
-/// name in its folder and renamed over the file, so the profile appears
-/// whole or not at all and a reader holding the old file keeps it.
-fn place(name: &[u8; 32], bytes: &[u8]) -> io::Result<()> {
-    match place_once(name, bytes) {
-        // A sweep takes a folder it finds empty, and can find this one
-        // empty between its making and the file's: once more.
-        Err(e) if e.kind() == io::ErrorKind::NotFound => place_once(name, bytes),
-        placed => placed,
-    }
-}
-
-fn place_once(name: &[u8; 32], bytes: &[u8]) -> io::Result<()> {
-    let path = path_of(name);
-    let shard = path.parent().unwrap_or(Path::new("."));
-    modcache::private_dirs()
-        .recursive(true)
-        .create(super::tin::dir())?;
-    modcache::own_dir(&root())?;
-    modcache::own_dir(shard)?;
-    let unique = modcache::nonce().ok_or_else(|| io::Error::other("no random number"))?;
-    let tmp = shard.join(format!(".{}.{unique}.tmp", hex::encode(name)));
-    let written = modcache::private_file(&tmp).and_then(|mut f| f.write_all(bytes));
-    let placed = written.and_then(|()| fs::rename(&tmp, &path));
-    if placed.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    placed
 }
 
 /// What a compiler is handed of a kept profile, and what an entry built
@@ -988,66 +956,9 @@ fn handed_to(kept: &Profile, maker: Option<&[u8; 32]>) -> Option<Handed> {
     })
 }
 
-/// What the folder holds, and what a sweep took: `entries` and `bytes`
-/// are what is there, `removed` and `removed_bytes` what [`sweep`]
-/// removed (both 0 from [`stats`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Stats {
-    pub entries: u64,
-    pub bytes: u64,
-    pub removed: u64,
-    pub removed_bytes: u64,
-}
-
-fn is_real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir())
-}
-
-/// The folder's own files under `tin/profiles/`: a profile, or what a
-/// write that never finished left beside one. Only real folders are
-/// entered and only plain files are listed, never through a link, and a
-/// file with any other name is never counted or removed.
-fn files() -> Vec<(PathBuf, fs::Metadata)> {
-    let mut out = Vec::new();
-    let root = root();
-    if !is_real_dir(&root) {
-        return out;
-    }
-    let Ok(shards) = fs::read_dir(&root) else {
-        return out;
-    };
-    for shard in shards.flatten() {
-        if !is_real_dir(&shard.path()) {
-            continue;
-        }
-        let Ok(inner) = fs::read_dir(shard.path()) else {
-            continue;
-        };
-        for f in inner.flatten() {
-            let path = f.path();
-            if !(modcache::is_entry(&path) || modcache::is_leftover(&path)) {
-                continue;
-            }
-            if let Ok(meta) = fs::symlink_metadata(&path) {
-                if meta.file_type().is_file() {
-                    out.push((path, meta));
-                }
-            }
-        }
-    }
-    out
-}
-
 /// The kept profiles and their size, for `cig tin`.
 pub fn stats() -> Stats {
-    let mut s = Stats::default();
-    for (path, meta) in files() {
-        if modcache::is_entry(&path) {
-            s.entries += 1;
-            s.bytes += meta.len();
-        }
-    }
-    s
+    SHELF.stats()
 }
 
 /// The module the file at `path` says it is a profile of, when it starts
@@ -1135,38 +1046,9 @@ pub fn problem() -> Option<String> {
 /// it again.
 pub fn sweep() -> Stats {
     let kept = nativecache::kept_modules();
-    let mut s = Stats::default();
-    for (path, meta) in files() {
-        let old = |limit: Duration| modcache::age(&meta).is_some_and(|age| age > limit);
-        if !modcache::is_entry(&path) {
-            if old(LEFTOVER_AFTER) {
-                let _ = fs::remove_file(&path);
-            }
-            continue;
-        }
-        let stays = module_of(&path, &meta)
-            .is_some_and(|module| kept.contains(&module) || !old(modcache::KEEP));
-        if !stays && fs::remove_file(&path).is_ok() {
-            s.removed += 1;
-            s.removed_bytes += meta.len();
-        } else {
-            s.entries += 1;
-            s.bytes += meta.len();
-        }
-    }
-    // Shards left empty go too; one that still holds something stays, and
-    // so does anything that is not a real folder of the cache's.
-    let root = root();
-    if is_real_dir(&root) {
-        if let Ok(shards) = fs::read_dir(&root) {
-            for shard in shards.flatten() {
-                if is_real_dir(&shard.path()) {
-                    let _ = fs::remove_dir(shard.path());
-                }
-            }
-        }
-    }
-    s
+    SHELF.sweep(|path, meta, old| {
+        module_of(path, meta).is_none_or(|module| old && !kept.contains(&module))
+    })
 }
 
 #[cfg(test)]
@@ -1175,7 +1057,7 @@ pub(crate) mod tests {
     use cig_native::profile::{Left, Loop, Seen, Site};
     use cig_native::tagset::TagSet;
     use std::cell::Cell;
-    use std::time::SystemTime;
+    use std::time::{Duration, SystemTime};
 
     /// A scratch state directory and keys directory for one test.
     pub(crate) struct Home {

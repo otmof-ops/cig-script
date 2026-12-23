@@ -26,11 +26,13 @@
 //! | `native.why`, `native.text` | a word for the reason, and the sentence |
 //! | `native.functions`, `.bodies`, `.entries`, `.bytes`, `.made`, `.compiler`, `.from` | what a loaded entry holds: the functions with native code, its loop bodies and typed entries, the length of its code, the time it was made at or before (RFC 3339: its file's time, which a load moves forward once a day), the compiler's version line, and `own-runs`, `another-profile` or `no-profile` |
 //! | `native.entered`, `.steps`, `.closed` | in this run: the functions whose native code was loaded, the steps that code counted (a floor), and the ways in it gave back to the bytecode |
+//! | `timing` | null where the run found no native code, or with the `warm` setting off and nothing decided; else `state` (`checking`, `trial`, `faster`, `same`, `slower`), `run` (`native` or `bytecode`: what this run was told to run on), `timed` (this run's time counts), `native_runs`, `bytecode_runs` and `ratio` (the native code's time over the bytecode's; null before a verdict), `decided` (RFC 3339, or null) and `text` |
 //! | `functions[]` | one for each function that was warm in this run or has native code: `index`, `name`, `line`, `samples`, `steps` (on the bytecode: the samples times 16,381), `body` (`ran`, `loaded`, `not-entered`, `unused` or null), `native_steps`, `entries`, `closed`, `leaves`, `held` (`lost`, `closed`, `left` from earlier runs, or null) and `text` |
 //! | `next[]` | `what` (a word) and `text` for each thing that follows from this run |
 
 use super::run::{AutoLower, ChoiceOutcome, EngineArg};
 use crate::config::Warm;
+use crate::pace::{Path, Stage, Standing, Verdict, CHECKS, MOST};
 use crate::vm::feedback::{Body, Profiled, Ran, Told, QUANTUM, WARM};
 use crate::vm::{Unit, Worked};
 
@@ -74,8 +76,23 @@ pub(crate) enum Entry {
     AnotherCompiler,
     /// Some, by the trusted compiler, that did not pass its checks.
     Refused,
+    /// Some, and the run was told to do without it: its runs decide
+    /// whether it is used ([`Paced`]).
+    Without,
     /// The run was given it.
     Used(Made),
+}
+
+/// A run of a script whose native code is timed against its bytecode
+/// (decision 0012).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Paced {
+    /// What this run was told to run on.
+    pub(crate) path: Path,
+    /// This run was timed for it.
+    pub(crate) timed: bool,
+    /// How the timing stands with this run in it.
+    pub(crate) standing: Standing,
 }
 
 /// A native entry a run was given.
@@ -167,6 +184,8 @@ pub(crate) struct Seen {
     /// The run was recorded from its first instruction.
     pub(crate) recorded: bool,
     pub(crate) entry: Entry,
+    /// The script's timed runs, where the run had a part in them.
+    pub(crate) paced: Option<Paced>,
     /// What the native code did, where the run loaded any.
     pub(crate) worked: Option<Worked>,
     pub(crate) warm: Warm,
@@ -204,6 +223,8 @@ pub(crate) struct Explained {
     pub(crate) native: Said,
     /// The entry the run was given, and what it did.
     pub(crate) loaded: Option<(Made, Option<Worked>)>,
+    /// What the script's runs were timed at.
+    pub(crate) timing: Option<(Paced, Said)>,
     pub(crate) functions: Vec<(Ran, String)>,
     pub(crate) next: Vec<Said>,
 }
@@ -573,6 +594,19 @@ fn native(seen: &Seen) -> Said {
                 format!("none: the tin has native code for it that did not pass its checks (the compiler's file changed since it was made, or the entry is damaged), so it is not used. cig cherry warm {script} makes it again."),
             )
         }
+        Entry::Without => {
+            let slower = seen.paced.is_some_and(|paced| !paced.timed);
+            return match slower {
+                true => said(
+                    "timed-slower",
+                    "none in this run: the tin has some for this script, and its runs were slower with it.".to_string(),
+                ),
+                false => said(
+                    "drawn-without",
+                    "none in this run: the tin has some for this script, and this run was drawn to go without it, so that the two can be compared.".to_string(),
+                ),
+            };
+        }
         Entry::None | Entry::Unlooked | Entry::Used(_) => {}
     }
     if !seen.warm.asks() {
@@ -677,6 +711,51 @@ fn native(seen: &Seen) -> Said {
         Asked::Started { .. } => said(
             "bytecode",
             "none in this run: every step of it ran on the bytecode.".to_string(),
+        ),
+    }
+}
+
+/// How a script's timing stands, in a word and a sentence about its
+/// native code: what `--explain-tiers` and `cig cherry why` say of it.
+pub(crate) fn paced(standing: &Standing, script: &str) -> Said {
+    let came = &standing.came;
+    let day = i64::try_from(standing.decided)
+        .ok()
+        .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0))
+        .map_or(String::new(), |at| at.format(" on %Y-%m-%d").to_string());
+    let hundredths = came.ratio.saturating_add(50) / 100;
+    let timed = format!(
+        "it takes {}.{:02} of the time the bytecode takes ({} with it and {} without, timed{day})",
+        hundredths / 100,
+        hundredths % 100,
+        counted(u64::from(came.native), "run", "runs"),
+        came.bytecode,
+    );
+    match standing.stage {
+        Stage::Before => said("not-timed", "no run with it was timed yet.".to_string()),
+        Stage::Landed | Stage::Checking => said(
+            "checking",
+            format!(
+                "whether it is faster is being timed: {} of {CHECKS} runs so far, held to the script's runs from before it was there.",
+                standing.native
+            ),
+        ),
+        Stage::Trial => said(
+            "trial",
+            format!(
+                "it is not plainly faster than the bytecode, so each run draws whether to use it: {} with it and {} without so far, {MOST} of each at the most.",
+                counted(standing.native as u64, "run", "runs"),
+                standing.bytecode
+            ),
+        ),
+        Stage::Decided(Verdict::Faster) => said("faster", format!("{timed}, so it is used.")),
+        Stage::Decided(Verdict::Same) => said(
+            "same",
+            format!("{timed}, which is no difference so many runs can tell, so it is used."),
+        ),
+        Stage::Decided(Verdict::Slower) => said(
+            "slower",
+            format!("{timed}, so the script runs on the bytecode alone. It is timed again in thirty days, when there is other native code, or after cig cherry reset {script}."),
         ),
     }
 }
@@ -902,6 +981,9 @@ pub(crate) fn explain(seen: &Seen) -> Explained {
         engine: engine(seen),
         native: native(seen),
         loaded: used,
+        timing: seen
+            .paced
+            .map(|run| (run, paced(&run.standing, &seen.script))),
         functions,
         next: next(seen),
     }
@@ -914,6 +996,9 @@ pub(crate) fn lines(explained: &Explained) -> Vec<String> {
         format!("  engine: {}", explained.engine.text),
         format!("  native code: {}", explained.native.text),
     ];
+    if let Some((_, timing)) = &explained.timing {
+        out.push(format!("  its timing: {}", timing.text));
+    }
     out.extend(
         explained
             .functions
@@ -980,6 +1065,41 @@ pub(crate) fn json(explained: &Explained) -> serde_json::Value {
             native.push(("closed", Value::from(worked.closed)));
         }
     }
+    let timing = explained
+        .timing
+        .as_ref()
+        .map_or(Value::Null, |(run, said)| {
+            let standing = &run.standing;
+            let decided = matches!(standing.stage, Stage::Decided(_));
+            let runs = match decided {
+                true => (
+                    usize::from(standing.came.native),
+                    usize::from(standing.came.bytecode),
+                ),
+                false => (standing.native, standing.bytecode),
+            };
+            let at = i64::try_from(standing.decided)
+                .ok()
+                .filter(|_| decided)
+                .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0));
+            let ratio = decided.then(|| f64::from(standing.came.ratio) / 10_000.0);
+            object(vec![
+                ("state", text(said.why)),
+                (
+                    "run",
+                    text(match run.path {
+                        Path::Native => "native",
+                        Path::Bytecode => "bytecode",
+                    }),
+                ),
+                ("timed", Value::from(run.timed)),
+                ("native_runs", Value::from(runs.0)),
+                ("bytecode_runs", Value::from(runs.1)),
+                ("ratio", Value::from(ratio)),
+                ("decided", Value::from(at.map(|at| at.to_rfc3339()))),
+                ("text", text(&said.text)),
+            ])
+        });
     let functions: Vec<Value> = explained
         .functions
         .iter()
@@ -1042,6 +1162,7 @@ pub(crate) fn json(explained: &Explained) -> serde_json::Value {
             ("script", text(&explained.script)),
             ("engine", engine),
             ("native", object(native)),
+            ("timing", timing),
             ("functions", Value::from(functions)),
             ("next", Value::from(next)),
         ]),
@@ -1099,6 +1220,7 @@ mod tests {
             native_off: false,
             recorded: false,
             entry: Entry::None,
+            paced: None,
             worked: None,
             warm: Warm::On,
             profile_on: true,
