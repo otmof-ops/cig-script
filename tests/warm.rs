@@ -1705,7 +1705,9 @@ fn a_run_has_what_it_leaves_behind_give_way_from_the_start() {
         };
     let given_way = |(started, set): &(Vec<String>, Vec<String>)| {
         assert_eq!(started.len(), 1, "{started:?} {set:?}");
-        let what = format!("sched_setscheduler({}, SCHED_IDLE, [0]", started[0]);
+        // As far as the class: how a version of `strace` writes the
+        // priority behind it (`[0]`, `{sched_priority=0}`) is its own.
+        let what = format!("sched_setscheduler({}, SCHED_IDLE, ", started[0]);
         assert_eq!(set.len(), 1, "one call, about that process: {set:?}");
         assert!(set[0].contains(&what), "{what}: {set:?}");
     };
