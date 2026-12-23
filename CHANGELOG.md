@@ -33,6 +33,100 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A script that settles is warmed by its own run** (#339). Until now a
+  script ran as native code only after somebody typed `cig cherry warm`.
+  Now the run that finds the profile it keeps settled, with a function
+  hot enough in one run to pay for the question (four samples in a script
+  of up to 75 kB, more in a longer one), starts a process as its last act
+  and does not wait (`ps` shows `cig cherry __warm --background --
+  <script>`): a hidden command that takes the lowest priority there is,
+  asks `cig-cherry` what pays by what the runs measured (`--auto`, with
+  the kept profile), and keeps the answer by the code `cig cherry warm`
+  keeps one with. Neither the run nor the process prints anything: a
+  failure is one line of `cig doctor`.
+
+  - **Once, and three times at the most where it is stopped.** The
+    process writes into the profile that it set out before it starts the
+    compiler, and a verdict over that when it has one. A verdict stands
+    until the script's text, what its runs find, the compiler's bytes or
+    cig's version changes; which functions are settled, and the dates of
+    a compiler whose bytes are the same, change nothing. Where no
+    verdict came (the process was stopped, the compiler ran out of time,
+    there was no room to start it, the lock could not be taken), a later
+    run starts it again, three times in all; then `cig doctor` says so,
+    and `cig cherry warm <script>` does it while you wait.
+  - **Which compiler is started with nobody asking:** the file a `cig
+    cherry warm` ran, where it lies, or a newer one in cig's own places
+    (beside the `cig` executable, `$CIGSCRIPT_HOME/bin`,
+    `~/.cigscript/bin`); with none trusted, one in cig's own places.
+    Never one that only `PATH` names, never one at another path than the
+    trusted one's, never a changed file outside cig's own places (`cig
+    doctor` says it changed), and only a file and a folder that are the
+    user's or root's and that nobody else can write, a link followed to
+    where it ends (`cig doctor` says where one is passed over, and to
+    install it with `ciginstaller` where the folder is not the user's).
+    A compiler without the line `auto 1` in `--versions` is not asked.
+  - **What it holds and how long it may take:** the process closes every
+    descriptor it was handed above its three standard streams, which are
+    the null device; its compiler is held by the kernel to its own CPU
+    time (10 seconds to say what it is, 60 a question), and by the clock
+    only to an hour. `cig cherry warm` keeps its limits by the clock.
+  - **The setting:** `cig config warm on|off|wait`, default `on`.
+    `CIG_WARM` counts where the file does not set `warm` (`0`, `false`
+    and `off` turn it off there); for one run, whatever the file says,
+    `CIG_NATIVE=0`. `wait` makes the run wait for the process, for tests
+    and benchmarks.
+  - **What it costs, counted:** a run with no function that warm executes
+    about 80 instructions more than before (of 1.26 million for
+    `hello`), none of them in the script's own work; the run that asks
+    and starts the process about 53,000 more than one that does not;
+    a later run that finds its profile judged about 13,000. A look
+    hashes the compiler and asks it what it is once; the trust record
+    then keeps both.
+  - `cig cherry warm` now judges the kept profile, whichever profile it
+    handed the compiler (`--profile FILE` and `--no-profile` too), so no
+    run starts a compiler behind what a person did.
+  - The `cig __lower` a run leaves behind takes the lowest priority
+    first, as the new process does: on one CPU the next run no longer
+    waits behind a lowering nobody waits for. One that a run waits for
+    (`auto_lower = wait`) or that somebody types keeps its priority.
+  - The tin: `tin/native/warming.lock` (one process at a time) and
+    `tin/native/last-failure` (the doctor's line). A kept profile's
+    `judged` is a word made of cig's version, what the compiler is
+    handed, who the compiler is and where, and a verdict or a count of
+    tries; a profile judged by nothing reads as before. The native key's
+    file keeps, after the compiler it trusts, the last four marks of its
+    file and what it hashed to and answered; a record without them reads
+    as before, and an older cig reads one with them as trusting no
+    compiler until its next `cig cherry warm`.
+
+- **Compiled code finds a record's field with no multiply** (#339;
+  `cig-native` interface 3). A field instruction keeps, for its site, the
+  shape of the last map it found its field in, and native code read the
+  field's place there, asked with each map how far one value lies from the
+  next, and multiplied. The site holds the distance itself now, so a field
+  of a map of that shape is one compare, one load and one add. How far
+  apart a map's values lie is no longer something native code is told.
+  - The question native code asks of a map is answered from the map's row:
+    34 machine instructions, where it took 40 on 1.26.0 and 63 when small
+    maps became rows (#243).
+  - `richards`, warmed, runs 0.888 of its bytecode's instructions where it
+    ran 1.004, and `nbody` 0.341 where it ran 0.366.
+  - Native code compiled for interface 2 is not used by this cig, nor code
+    for this one by an older cig: a script is warmed again.
+
+- **A lowering left behind by a run no longer holds what the run's caller
+  had open** (a fix a job could notice; wrong since 1.26.0). The `cig
+  __lower` that a second run of a script leaves behind inherited every
+  open descriptor of the run, and so of whoever started the run: under
+  `flock -n 9 cig run job.cig` the lock stayed held until the lowering
+  was done, so a scheduler's next job could be skipped; a test harness
+  that hands its children a pipe on descriptor 3 waited on it. The
+  process now closes every descriptor above its three standard streams
+  first (`close_range`, or the system's list of open ones where the
+  kernel has none). A `cig __lower` that somebody types, or that a run
+  waits for, keeps what it is handed.
+
 - **A script of up to 4 KiB runs on the VM from its first run** (#339).
   Under `auto`, the default, it took three: the tree-walker twice, with a
   `cig __lower` started by the second that lowered the script and kept its

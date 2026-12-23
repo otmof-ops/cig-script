@@ -2614,18 +2614,17 @@ pub(crate) mod tests {
 
     /// A typed entry cannot stop in the middle (decision 0004, section 2):
     /// it is handed the budget's true end and never a sample point, so it
-    /// runs through one, and the sample it ran past falls at the next
-    /// `steps` of its caller. `same` counts one step a call in machine
-    /// code, between two steps of the top level: at every quantum tried a
-    /// sample point lies on one of the entry's steps, and the run prints,
-    /// counts and ends as the run that takes no sample does, under every
-    /// budget.
+    /// runs through one. Its steps lead to no sample: the point moves on
+    /// by them, and each sample falls where a quantum of the caller's own
+    /// steps ends. `same` counts one step a call in machine code, between
+    /// two steps of the top level, and the run prints, counts and ends as
+    /// the run that takes no sample does, under every budget.
     #[cfg(all(
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
     #[test]
-    fn a_typed_entry_runs_through_a_sample_point_and_its_caller_takes_the_sample() {
+    fn a_typed_entrys_steps_lead_to_no_sample_and_its_callers_own_do() {
         use crate::vm::feedback::{TestSampling, SAMPLING, WARM};
         use cached::*;
         use cig_native::profile::{Bucket, Function, Profile};
@@ -2683,15 +2682,13 @@ pub(crate) mod tests {
                     at.iter().all(|s| s.1 == Some(0)),
                     "quantum {quantum}: {at:?}"
                 );
-                // One at least was due on a step of the entry's, and fell
-                // at the caller's next `steps`, one step on.
-                let (mut due, mut past) = (u64::from(quantum), 0);
-                for (count, _, _) in &at {
-                    assert!((due..=due + 1).contains(count), "quantum {quantum}: {at:?}");
-                    past += usize::from(*count > due);
-                    due = count + u64::from(quantum);
-                }
-                assert!(past >= 1, "quantum {quantum}: {at:?}");
+                // A line is a step of the caller's and one of the entry's
+                // after it, so the caller's step number `n` is the run's
+                // step `2n - 1`: a sample falls at each `quantum`th.
+                let own = u64::from(quantum);
+                let want: Vec<u64> = (1..=30 / own).map(|k| 2 * own * k - 1).collect();
+                let counts: Vec<u64> = at.iter().map(|(count, _, _)| *count).collect();
+                assert_eq!(counts, want, "quantum {quantum}");
                 for budget in 1..=total {
                     let (want, _) = run(budget, None);
                     let (got, _) = run(budget, Some(quantum));

@@ -33,8 +33,8 @@
 //!     48       8  window     the steps a recording lasts; 0: the whole run
 //!     56       4  warm       the samples that make a function warm
 //!     60       4  functions  how many function records follow
-//!     64      32  judged     the hash of what was handed over when it was
-//!                            last judged; zeros: never
+//!     64      32  judged     the word of whoever last judged it; zeros:
+//!                            never
 //!     96      32  maker      the compiler its marks are of; zeros: none
 //!
 //! a function record: 10 bytes, then its records
@@ -72,15 +72,17 @@
 //! warm: a reader with other values reads the sites and not the
 //! buckets ([`Profile::measured_with`]).
 //!
-//! **The header says what was last judged.** `judged` is the hash of
-//! the bytes a compiler was handed of the profile
-//! ([`Profile::for_compiler`]) when whoever decides what to compile last
-//! looked at it, and zeros before any look. So "changed since it was
-//! judged" is a comparison of two hashes, and cannot be true of one
-//! content and false of another that two writers made at once: a count
-//! of changes, which this field was first, could not say which content
-//! it counted. It says nothing of the module, so it is not among what a
-//! compiler is handed.
+//! **The header says what was last judged.** `judged` is one word of
+//! whoever decides what to compile, left when it last looked at the
+//! profile, and zeros before any look. The word is the judge's own: it
+//! is made from the hash of the bytes a compiler was handed of the
+//! profile ([`Profile::for_compiler`]) and from whatever else the judge
+//! holds a judging to, and only the judge can make it again to compare.
+//! So "changed since it was judged" is a comparison of two words, and
+//! cannot be true of one content and false of another that two writers
+//! made at once: a count of changes, which this field was first, could
+//! not say which content it counted. It says nothing of the module, so
+//! it is not among what a compiler is handed.
 //!
 //! **A shape is its keys, in order.** A shape's number is one run's
 //! own, so the profile keeps what the number stands for: the keys the
@@ -317,13 +319,16 @@ pub struct Profile {
     pub window: u64,
     /// The samples that made a function warm in those runs.
     pub warm: u32,
-    /// The hash of what a compiler was handed of the profile when
-    /// whoever decides what to compile last looked at it: the BLAKE3 of
-    /// [`Profile::for_compiler`]'s bytes, as an entry of the native
-    /// cache records it. [`NOT_JUDGED`] before any look, and in a
-    /// profile no kept file gave (a run's own, an export, what a
-    /// compiler is handed). This module computes no hash and holds the
-    /// field to nothing.
+    /// The word of whoever decides what to compile, left when it last
+    /// looked at the profile. It is the judge's word and no reader's:
+    /// 32 bytes the judge makes from what it looked at (in `cig`, the
+    /// hash of what a compiler was handed of the profile, that
+    /// compiler's path and its file's mark) and makes again to learn
+    /// whether the profile is still as it was judged. A reader of a
+    /// profile carries it and reads nothing in it. [`NOT_JUDGED`] before
+    /// any look, and in a profile no kept file gave (a run's own, an
+    /// export, what a compiler is handed). This module computes no hash
+    /// and holds the field to nothing.
     pub judged: [u8; 32],
     /// The compiler the marks are of (`lost`, [`Function::left`],
     /// [`Function::closed`]): its maker, as an entry of the native
@@ -1517,8 +1522,8 @@ impl Profile {
     /// module; without them the bytes are what a compiler reads and
     /// nothing else, so a hash over them is the same for two profiles
     /// a compiler could not tell apart (decision 0008, section 8).
-    /// That hash is what `judged` holds, so it cannot be of bytes that
-    /// hold it.
+    /// That hash is part of what `judged` is made of, so it cannot be
+    /// of bytes that hold it.
     ///
     /// The marks stay, under no name. What [`Profile::to_bytes`]
     /// takes of a profile it takes of this one.

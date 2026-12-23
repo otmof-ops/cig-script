@@ -2,9 +2,18 @@
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
 //! `cig cherry`: native code for a script's typed entries and planned
-//! loops, kept in the tin. `warm` is the one command: [`crate::cherry::warm`] does the work
-//! and prints nothing, and what a user reads and what `cig` exits with
-//! is decided here.
+//! loops, kept in the tin. `warm` is the one command a person types:
+//! [`crate::cherry::warm`] does the work and prints nothing, and what a
+//! user reads and what `cig` exits with is decided here.
+//!
+//! `cig cherry __warm <script>` is the other, hidden: what a run starts
+//! by itself once the profile it keeps has settled
+//! ([`run::internal_warm`]). It prints nothing and always exits with 0.
+//! It is a command under `cherry` and not one of `cig`'s own because a
+//! start of any `cig` builds every top-level command's name: the 33rd of
+//! them made the list of commands grow, and every start, `hello`'s too,
+//! executed 9,674 instructions more (counted). Under `cherry` it is
+//! built only when `cherry` is the command.
 //!
 //! | what happened | standard output | standard error | exit |
 //! |---|---|---|---|
@@ -69,6 +78,15 @@ pub enum CherryCommand {
         #[arg(long, conflicts_with = "profile")]
         no_profile: bool,
     },
+    /// Ask cig-cherry what of a script pays to compile, from the profile its runs kept, and keep the answer as `warm` would (what a run starts in the background once that profile has settled; decision 0009). Prints nothing; a failure is one line in `cig doctor`.
+    #[command(hide = true, name = "__warm")]
+    InternalWarm {
+        /// The script to warm.
+        file: PathBuf,
+        /// Nobody waits for this process (what a run says that leaves it behind and ends): it takes the lowest priority there is first. Without this it keeps its priority, as a command somebody typed or waits for does.
+        #[arg(long)]
+        background: bool,
+    },
 }
 
 pub fn cherry_cmd(ctx: &Ctx, command: CherryCommand) -> i32 {
@@ -86,6 +104,7 @@ pub fn cherry_cmd(ctx: &Ctx, command: CherryCommand) -> i32 {
             };
             warm(ctx, &file, verbose, asked)
         }
+        CherryCommand::InternalWarm { file, background } => run::internal_warm(&file, background),
     }
 }
 

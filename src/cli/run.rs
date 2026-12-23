@@ -914,7 +914,15 @@ impl Chosen {
 /// this exit code anyway (the parent never waits for it under `on`, and
 /// only reads its status under `wait`, where failure to lower is
 /// correctly represented by an unchanged cache).
-pub fn internal_lower(file: &std::path::Path) -> i32 {
+pub fn internal_lower(file: &std::path::Path, background: bool) -> i32 {
+    // Where nobody waits for this process (the run that left it behind
+    // said so), it steps out of every other's way first, before it reads
+    // anything (#290).
+    if background {
+        let_go();
+        give_way();
+        name_self();
+    }
     // A path that is not a regular file (a device, a pipe, a process
     // substitution): keeping a module for its one-time read would give a
     // later run the wrong module. Nothing to do. `fs::metadata` (not
@@ -1050,6 +1058,287 @@ fn lowered_warned(
     pin_in_script && !pinned.is_empty()
 }
 
+/// Close every descriptor above the three standard streams: the first
+/// thing a process does that a run left behind and nobody waits for.
+/// Whatever the run's caller had open (a lock held by `flock -n 9 cig
+/// run job.cig` from a job scheduler, a test harness's pipe on
+/// descriptor 3), the run inherited, and so did its child; the caller's
+/// lock stayed held, and its pipe open, for as long as the child worked.
+/// The child uses none of them: it was started with its standard streams
+/// on the null device and nothing else of its own.
+///
+/// In the child, and not between `fork` and `exec` in the run: the run
+/// starts it by `posix_spawn`, which a closure there would turn into a
+/// `fork` of a process as large as the run has become.
+///
+/// One call where the kernel has it (`close_range`, Linux 5.9); where it
+/// has not, the open descriptors are read from the system's list of them
+/// and closed one by one.
+fn let_go() {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `close_range` takes three integers and closes
+        // descriptors this process inherited and has no handle for; it
+        // touches no memory.
+        let closed = unsafe {
+            libc::syscall(
+                libc::SYS_close_range,
+                3 as libc::c_long,
+                libc::c_uint::MAX as libc::c_long,
+                0 as libc::c_long,
+            )
+        };
+        if closed == 0 {
+            return;
+        }
+    }
+    #[cfg(unix)]
+    {
+        let list = match cfg!(target_os = "linux") {
+            true => "/proc/self/fd",
+            false => "/dev/fd",
+        };
+        // Listed whole first: the list is read through a descriptor of
+        // its own, which is closed again before any other is.
+        let open: Vec<libc::c_int> = std::fs::read_dir(list)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+            .filter(|fd| *fd > 2)
+            .collect();
+        for fd in open {
+            // SAFETY: a descriptor above the standard three that this
+            // process was handed and holds no handle for; one that is
+            // closed already (the list's own) says so and nothing else.
+            let _ = unsafe { libc::close(fd) };
+        }
+    }
+}
+
+/// Take the lowest priority the system has for a user's process: what a
+/// process nobody waits for does first, before it reads anything, so
+/// that the next run of anything does not wait behind it (#290: on one
+/// CPU a run started right after another waited behind that one's
+/// lowering). On Unix the niceness goes to 19; on Linux the scheduling
+/// class is the idle one besides, which runs only when nothing else
+/// wants the CPU. Each is a hint: where the system refuses one, the
+/// process goes on as it was. Whatever this process starts afterwards
+/// (`cig-cherry`, for `cig cherry __warm`) inherits both.
+///
+/// It is the process's own act, on itself: the run that started it set
+/// nothing, in itself or between `fork` and `exec`: it says only that
+/// nobody waits (`--background`), which it alone knows. A process
+/// somebody waits for (`auto_lower = wait`, `warm = wait`, a command a
+/// person or a test typed) is not told so and does not call this: on
+/// a busy machine an idle-class process may not run for a long time, and
+/// the one who waits would wait with it.
+///
+/// On Linux both are asked of the kernel by number (`syscall`), which
+/// this binary calls already: a C library function it did not call
+/// before is one more address settled at every start of every `cig`,
+/// and no start but this command's has any use for these two.
+fn give_way() {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `setpriority` takes three integers and changes nothing
+        // but the calling thread's niceness; `sched_setscheduler` takes
+        // two and a pointer to a priority, which is zero for the idle
+        // class and lives through the call. Each says so or fails.
+        unsafe {
+            // A word of a system call, whatever type a C library gives
+            // the constant (and a `long` is 32 bits on 32-bit ARM).
+            let which = libc::PRIO_PROCESS as libc::c_long;
+            let (this, lowest): (libc::c_long, libc::c_long) = (0, 19);
+            let _ = libc::syscall(libc::SYS_setpriority, which, this, lowest);
+            let idle: libc::c_int = 0;
+            let _ = libc::syscall(
+                libc::SYS_sched_setscheduler,
+                this,
+                libc::c_long::from(libc::SCHED_IDLE),
+                std::ptr::from_ref(&idle),
+            );
+        }
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        // SAFETY: `setpriority` takes three integers, changes nothing but
+        // this process's niceness, and says so or fails.
+        let _ = unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 19) };
+    }
+}
+
+/// Hold the process `child`, just started, to `seconds` of its own CPU
+/// time: the kernel's limit (`RLIMIT_CPU`), set on it from here by its
+/// process id. At the limit the kernel sends it `SIGXCPU`, which ends a
+/// program that does not catch it, and two seconds later ends it
+/// whatever it does.
+///
+/// A limit of the kernel's and not a clock of the starter's: it holds
+/// when the starter is gone, and a child that is given no CPU (the idle
+/// class on a busy machine) does not run out of it. It counts the CPU
+/// time the child has used since it began, so setting it a moment after
+/// the start bounds the same total. Where the child already has a lower
+/// limit, that one stays. On a system with no such call the child runs
+/// with no limit of this kind.
+///
+/// **Not between `fork` and `exec`,** where decision 0009 first put it:
+/// that needs a closure handed to the starter, and a closure's table of
+/// two addresses is settled at every start of every `cig` (counted: 28
+/// instructions more for `hello`, which has nothing to do with any of
+/// this). What is given up is the moment between the start and this
+/// call: a starter that is killed inside it leaves a child with no
+/// limit.
+///
+/// The call is made by its number, as [`give_way`]'s are: a C library
+/// function this binary did not call is one more address settled at
+/// every start.
+pub(crate) fn limit_cpu(child: u32, seconds: u64) {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `prlimit64` reads and writes the two words of each
+        // structure it is handed, which live on this stack through the
+        // call, for a process this one started and has not reaped.
+        unsafe {
+            let who = child as libc::c_long;
+            let which = libc::RLIMIT_CPU as libc::c_long;
+            let mut has = [u64::MAX; 2];
+            let none = std::ptr::null::<[u64; 2]>();
+            let _ = libc::syscall(libc::SYS_prlimit64, who, which, none, has.as_mut_ptr());
+            let wants = [seconds.min(has[1]), seconds.saturating_add(2).min(has[1])];
+            let nowhere = std::ptr::null_mut::<[u64; 2]>();
+            let _ = libc::syscall(libc::SYS_prlimit64, who, which, wants.as_ptr(), nowhere);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (child, seconds);
+    }
+}
+
+/// `cig cherry __warm <script>`: the process a run starts once its kept profile
+/// has settled ([`warm_after`]). All of it is [`crate::cherry::warm_unasked`];
+/// here it takes its priority first, where nobody waits for it. It prints
+/// nothing, and its exit status is always 0: nothing reads it, and what
+/// it could not do is in the tin (a profile judged or not, one line for
+/// `cig doctor`).
+pub fn internal_warm(file: &std::path::Path, background: bool) -> i32 {
+    if background {
+        let_go();
+        give_way();
+        name_self();
+    }
+    // For a test process to read: a line when the process starts and one
+    // when it ends, with what it came to. Unset outside tests.
+    let log = std::env::var_os(WARM_LOG_ENV).filter(|path| !path.is_empty());
+    if let Some(log) = &log {
+        append_line(log, "started\n");
+    }
+    let looked = crate::cherry::warm_unasked(file);
+    if let Some(log) = &log {
+        append_line(log, &format!("ended {looked:?}\n"));
+    }
+    exit::OK
+}
+
+/// The variable [`internal_warm`] reads: a file to append its two lines
+/// to. Only `cig cherry __warm` looks for it.
+const WARM_LOG_ENV: &str = "CIG_INTERNAL_WARM_LOG";
+
+/// The `cig cherry __warm <script>` command this cig would run, started as a
+/// `__lower` child is ([`prepare_detached`]): its three standard streams
+/// on the null device, so it holds no pipe of the run's open, and a
+/// process group of its own. `--` stands before the script, so a script
+/// whose name starts with a dash is a script. Unless the run waits for
+/// it (`waited`), the child is told that nobody does (`--background`).
+pub(crate) fn warm_command(
+    script: &std::path::Path,
+    waited: bool,
+) -> Option<std::process::Command> {
+    let mut cmd = crate::program::self_command().ok()?;
+    cmd.arg("cherry").arg("__warm");
+    if !waited {
+        cmd.arg("--background");
+    }
+    cmd.arg("--").arg(script);
+    prepare_detached(&mut cmd);
+    named_cig(&mut cmd);
+    Some(cmd)
+}
+
+/// The ask at the end of an ordinary run (decision 0009): where the run
+/// agreed with the profile it keeps, and no compiler has judged that
+/// profile, `cig cherry __warm <script>` is started, once, and not waited for.
+///
+/// Every test, in this order, each cheaper than what follows it:
+///
+/// 1. The run was sampled, a function turned warm in it, and it read
+///    its kept profile.
+/// 2. A function of the profile was sampled as often as a script of this
+///    length asks for ([`crate::burn::profiles::ask_bucket`]) in one
+///    run, and what the run found changes nothing of the profile but
+///    which functions are settled: no site, no set, no bucket, no mark.
+///    For a script whose runs are alike that is its second sampled run,
+///    which settles it. The caller wrote the settled profile before it
+///    came here, so the process judges what stands.
+/// 3. The `warm` setting is not off.
+/// 4. Native code is not turned off (`CIG_NATIVE=0`), and this cig loads
+///    it on this system.
+/// 5. A compiler is there that may be started with nobody asking
+///    ([`crate::cherry::unasked`]): one read of the native key's file
+///    and at most four `stat`s, and no process.
+/// 6. The profile is not judged by that compiler as its file lies there
+///    (one hash).
+///
+/// A run that fails any of them does nothing and says nothing. The
+/// first two are answered before this is called
+/// ([`crate::burn::profiles::agreed`]), so that a run with no warm
+/// function fails with one look at a cell and calls nothing, and one
+/// whose warm functions never ran so long with one look at each of
+/// their buckets: `stands` is the profile as it stands after a run that
+/// passed both. A run with raised rights, a
+/// dry run, a script on a stream and a run with the `profile` setting
+/// off take no samples, and never come this far.
+///
+/// With `warm = wait` the run waits for the process, for a test and for
+/// a benchmark whose settling waits.
+fn warm_after(script: &std::path::Path, stands: &cig_native::profile::Profile, config: &Config) {
+    use crate::burn::profiles;
+    let setting = config.warm();
+    if !setting.asks() {
+        return;
+    }
+    if !crate::native::LOADS || !crate::program::native_by_env() {
+        return;
+    }
+    let Some(compiler) = crate::cherry::unasked() else {
+        return;
+    };
+    // A verdict of that compiler, or three tries with none, and nothing
+    // is started: two ends of one hash. A profile nobody ever judged
+    // (the first time a script settles) is told by its empty word, and
+    // nothing of it is hashed.
+    if stands.judged != cig_native::profile::NOT_JUDGED {
+        let judging = profiles::Judging::of(stands, &compiler.path, compiler.by());
+        if judging.is_none_or(|judging| judging.stands(&stands.judged)) {
+            return;
+        }
+    }
+    let waited = setting == crate::config::Warm::Wait;
+    let Some(mut cmd) = warm_command(script, waited) else {
+        return;
+    };
+    // A start that fails changes nothing about the run.
+    match waited {
+        true => {
+            let _ = cmd.status();
+        }
+        false => {
+            let _ = cmd.spawn();
+        }
+    }
+}
+
 /// Configure `cmd` the way a `__lower` child is: three standard
 /// streams on the null device, and (on Unix) a process group of its
 /// own; on Windows the detached-process creation flags. Shared with
@@ -1083,7 +1372,37 @@ pub(crate) fn lower_command(script: &std::path::Path) -> Option<std::process::Co
     let mut cmd = crate::program::self_command().ok()?;
     cmd.arg("__lower").arg(script);
     prepare_detached(&mut cmd);
+    named_cig(&mut cmd);
     Some(cmd)
+}
+
+/// Have what `cmd` starts show as `cig` where processes are listed: its
+/// own first argument is `cig`, and not the path cig starts itself by
+/// (`/proc/self/exe`, which a listing would show as `exe`). So `ps`
+/// shows `cig cherry __warm --background -- s.cig`, and a person who
+/// finds a compiler at work sees what started it.
+fn named_cig(cmd: &mut std::process::Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.arg0("cig");
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = cmd;
+    }
+}
+
+/// The other half of [`named_cig`], which only the process itself can
+/// do: its name as the kernel keeps it (what `ps -o comm`, `top` and
+/// `pgrep` show) is the name of the file it was started from, `exe`.
+/// A process a run left behind makes it `cig`. Where that cannot be
+/// written, the name stays.
+fn name_self() {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::fs::write("/proc/self/comm", "cig");
+    }
 }
 
 /// Is `file` a regular file (links followed)? A device, a pipe, a
@@ -1105,6 +1424,8 @@ fn spawn_background_lower(script: &std::path::Path) {
         return;
     }
     if let Some(mut cmd) = lower_command(script) {
+        // Nobody waits for this one: it is told so, and gives way.
+        cmd.arg("--background");
         let _ = cmd.spawn();
     }
 }
@@ -1122,6 +1443,7 @@ fn lower_in_foreground(script: &std::path::Path) {
         return;
     }
     if let Some(mut cmd) = lower_command(script) {
+        // Somebody waits for this one: it keeps its priority.
         let _ = cmd.status();
     }
 }
@@ -2262,8 +2584,24 @@ fn run_source_inner(
     // not said (`cig doctor` says a profile key or folder it cannot use).
     if let Some(module) = &module {
         let built = attached.as_ref().and_then(|a| a.built);
-        if let Some(found) = crate::vm::feedback::found(&mut interp, module, built.as_ref()) {
-            let _ = crate::burn::profiles::keep(&found);
+        // How hot a function has to be for a question goes by the
+        // script's length (`profiles::ask_bucket`).
+        let ask = crate::burn::profiles::ask_bucket(source.as_ref().map_or(0, |s| s.len()));
+        if let Some(found) = crate::vm::feedback::found(&mut interp, module, built.as_ref(), ask) {
+            // Kept first, where there is something to keep: the process
+            // the ask starts judges the profile as this run leaves it.
+            let kept = match &found.news {
+                Some(news) => crate::burn::profiles::keep(news).is_ok(),
+                None => true,
+            };
+            // The last thing a run does, after the script's own work and
+            // all it leaves behind: where its samples agree with the
+            // profile it keeps and nobody judged that profile, it starts
+            // the process that asks a compiler, and does not wait
+            // (decision 0009).
+            if let (true, Some(stands)) = (kept, &found.agreed) {
+                warm_after(&args.file, stands, &config);
+            }
         }
     }
     // The run is over: what came of an entry in the native cache is said
@@ -3310,6 +3648,50 @@ mod engine_tests {
             .collect();
         assert_eq!(args[0], "__lower");
         assert_eq!(args[1], script.to_string_lossy());
+    }
+
+    /// `warm_command` runs cig with `__warm -- <script>`, and tells the
+    /// child that its parent waits only where it does. The `--` makes a
+    /// script whose name starts with a dash a script.
+    #[test]
+    fn warm_command_runs_cig_warm_with_the_script_after_two_dashes() {
+        let args = |script: &str, waited: bool| -> Vec<String> {
+            let cmd = warm_command(std::path::Path::new(script), waited)
+                .expect("self_command is ok under tests");
+            assert!(!cmd.get_program().is_empty(), "program path is set");
+            cmd.get_args()
+                .map(|a| a.to_string_lossy().to_string())
+                .collect()
+        };
+        assert_eq!(
+            args("s.cig", false),
+            ["cherry", "__warm", "--background", "--", "s.cig"]
+        );
+        assert_eq!(args("s.cig", true), ["cherry", "__warm", "--", "s.cig"]);
+        assert_eq!(
+            args("--background", true),
+            ["cherry", "__warm", "--", "--background"]
+        );
+        // As clap reads them: the script is the script, dash or no dash,
+        // and that nobody waits is the parent's word alone.
+        use clap::Parser;
+        let parsed = |script: &str, waited: bool| {
+            let mut line = vec!["cig".to_string()];
+            line.extend(args(script, waited));
+            match crate::cli::Cli::try_parse_from(line).map(|cli| cli.command) {
+                Ok(crate::cli::Command::Cherry {
+                    command: crate::cli::cherry::CherryCommand::InternalWarm { file, background },
+                }) => (file.to_string_lossy().to_string(), background),
+                _ => panic!("{script} does not parse as cig cherry __warm"),
+            }
+        };
+        assert_eq!(parsed("s.cig", false), ("s.cig".to_string(), true));
+        assert_eq!(parsed("s.cig", true), ("s.cig".to_string(), false));
+        assert_eq!(
+            parsed("--background", true),
+            ("--background".to_string(), false)
+        );
+        assert_eq!(parsed("--json", false), ("--json".to_string(), true));
     }
 
     /// `is_regular_file` follows symlinks (`fs::metadata`, not

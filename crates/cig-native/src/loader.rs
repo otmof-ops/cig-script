@@ -141,13 +141,12 @@ pub struct Helpers {
     /// Offset 48. `fields(ctx, reg)`: 1 when register `reg` holds a map
     /// that has a shape, whose values native code may read and write
     /// where they lie until its next call of a helper. `ctx.left` is
-    /// then the address of the map's first value, and `ctx.right` holds
-    /// the map's shape in its low half and, in its high half, how many
-    /// bytes lie from one value to the next. 0 otherwise (no map, a map
-    /// without a shape or without a value, one something else holds),
-    /// with nothing written. A map of a given shape has the same keys
-    /// in the same places as every other of it, so a field's place
-    /// found once ([`Context::sites`]) is its place in each.
+    /// then the address of the map's first value, and `ctx.right` the
+    /// map's shape. 0 otherwise (no map, a map without a shape or
+    /// without a value, one something else holds), with nothing written.
+    /// A map of a given shape has the same keys in the same places as
+    /// every other of it, so how far a field's value lies from the first,
+    /// found once ([`Context::sites`]), is how far it lies in each.
     pub fields: unsafe extern "C" fn(ctx: *mut Context, reg: u32) -> u32,
     /// Offset 56. `quick(ctx, pc)`: run the one instruction at `pc`
     /// where the frame stands, without the interpreter's loop, when it
@@ -259,8 +258,7 @@ pub trait Host {
     fn clear(&mut self, ctx: &mut Context, reg: u32) -> bool;
     /// Give native code a view on the values of register `reg`'s map,
     /// when it holds one that has a shape and a value: set `ctx.left`
-    /// to the address of the first value and `ctx.right` to the shape
-    /// (low half) and the bytes from one value to the next (high half),
+    /// to the address of the first value and `ctx.right` to the shape,
     /// and return `true`. Return `false` with nothing written
     /// otherwise.
     fn fields(&mut self, ctx: &mut Context, reg: u32) -> bool;

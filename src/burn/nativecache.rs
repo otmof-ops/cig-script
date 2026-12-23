@@ -78,6 +78,31 @@
 //!    100  path_len  path         where its file lies
 //! ```
 //!
+//! and after the path, only where there is something to say there:
+//!
+//! ```text
+//!      4  "more"
+//!      4  older          0 to 3: how many marks follow
+//!  32 each               the marks its file had before the last, the
+//!                        newest first, each as the five fields above
+//!     32  exe            the BLAKE3 of its executable; zeros: not kept
+//!      4  said_len       0 to 4096; 0: not kept
+//! said_len  said         its answer to `--versions`
+//! ```
+//!
+//! **The same bytes are the same compiler, whatever their mark.** A
+//! home that two machines share, with the compiler outside it, gives
+//! one path two changed times; a backup that links the file moves its
+//! changed time and nothing else. So the record keeps the last four
+//! marks seen of the maker it trusts ([`Trusted::knows`]), and a file
+//! at the trusted path with any of them is the trusted compiler. A mark
+//! it does not know costs a process nobody asked for one hash of the
+//! file: `exe` tells the same bytes from others, with no start
+//! ([`Stored`]). `exe` and `said` are kept so that such a process
+//! neither hashes the file nor asks `--versions` where the mark is
+//! known. They are no secret, and the maker is their hash, so what is
+//! kept is believed only where it hashes to the maker beside it.
+//!
 //! **The key is the file's first 32 bytes, whatever follows them.** What
 //! follows is the compiler, when it is exactly the table above. Anything
 //! else there (nothing, a record cut short, bytes past its path, a shape
@@ -145,6 +170,16 @@ use std::time::Duration;
 
 /// The folder under the tin that holds the entries.
 pub const DIR: &str = "native";
+/// The file in that folder the one process that warms unasked holds
+/// locked while it works ([`warming`]). It holds nothing.
+pub const WARMING_LOCK: &str = "warming.lock";
+/// The file in that folder that says what the last such process failed
+/// on, for `cig doctor` ([`note_failure`]).
+pub const LAST_FAILURE: &str = "last-failure";
+/// What that file starts with.
+const FAILURE_START: &str = "cig last failure 1";
+/// The most that is read of it, and so the most a line of it is shown.
+const MAX_FAILURE: u64 = 8192;
 /// The native key's file name, in the keys directory.
 pub const KEY_FILE: &str = "native.key";
 
@@ -165,7 +200,11 @@ const TRUST_LEN: usize = cache::MAKER_LEN + 8 + (8 + 4) + (8 + 4) + 4;
 /// The longest path of a compiler the native key's file holds.
 const MAX_COMPILER_PATH: usize = 4096;
 /// The longest native key's file: no more is read of one.
-const MAX_RECORD: usize = KEY_LEN + TRUST_LEN + MAX_COMPILER_PATH;
+const MAX_RECORD: usize = KEY_LEN
+    + TRUST_LEN
+    + MAX_COMPILER_PATH
+    + (4 + 4 + (MARKS - 1) * 32 + 32 + 4)
+    + MAX_STORED_ANSWER;
 
 /// Where the entries live: `<state>/tin/native`.
 fn root() -> PathBuf {
@@ -290,7 +329,12 @@ impl Mark {
     /// The mark of the file `path` leads to, through any link, as
     /// starting a program there would follow it: one `stat`.
     pub fn of(path: &Path) -> io::Result<Mark> {
-        let meta = fs::metadata(path)?;
+        Mark::of_meta(&fs::metadata(path)?)
+    }
+
+    /// The mark in what the system said of a file: [`Mark::of`], for a
+    /// caller that asked already and reads more of the answer.
+    fn of_meta(meta: &fs::Metadata) -> io::Result<Mark> {
         #[cfg(unix)]
         let mark = {
             use std::os::unix::fs::MetadataExt;
@@ -320,6 +364,25 @@ impl Mark {
         };
         Ok(mark)
     }
+
+    /// The mark as 32 bytes, each part little-endian in the order the
+    /// native key's file has them: the length, the modified time's
+    /// seconds and nanoseconds, the changed time's. What a judging of a
+    /// kept profile is hashed over, beside the compiler's path
+    /// ([`super::profiles::Judging`]).
+    pub(super) fn said(&self) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        let (len, rest) = out.split_at_mut(8);
+        len.copy_from_slice(&self.len.to_le_bytes());
+        let (secs, rest) = rest.split_at_mut(8);
+        secs.copy_from_slice(&self.secs.to_le_bytes());
+        let (nanos, rest) = rest.split_at_mut(4);
+        nanos.copy_from_slice(&self.nanos.to_le_bytes());
+        let (changed_secs, changed_nanos) = rest.split_at_mut(8);
+        changed_secs.copy_from_slice(&self.changed_secs.to_le_bytes());
+        changed_nanos.copy_from_slice(&self.changed_nanos.to_le_bytes());
+        out
+    }
 }
 
 /// The compiler this cig trusts, as the native key's file records it.
@@ -327,10 +390,63 @@ impl Mark {
 pub struct Trusted {
     /// Its maker: what an entry's header has to name to be used.
     pub maker: [u8; cache::MAKER_LEN],
-    /// The mark of its file when `cig cherry warm` accepted it.
+    /// The mark of its file when it was last accepted.
     pub mark: Mark,
     /// Where its file lies.
     pub path: PathBuf,
+    /// The marks its file had before that, the newest first, three at
+    /// the most: the same bytes are the same compiler, whatever their
+    /// mark ([`Trusted::knows`]).
+    pub older: Vec<Mark>,
+    /// What its file hashed to and what it answered to `--versions`,
+    /// where that is kept ([`Stored`]).
+    pub stored: Option<Stored>,
+}
+
+/// What identifies the trusted compiler beside its maker: the BLAKE3 of
+/// its executable's bytes and the bytes of its answer to `--versions`.
+/// The maker is a hash of the two; kept, they spare a process nobody
+/// asked for the hash of the file and the start that asks, where the
+/// file has a mark the record knows, and they tell the same bytes under
+/// a new mark from other bytes with one hash and no start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stored {
+    /// The BLAKE3 of the executable's bytes.
+    pub exe: [u8; 32],
+    /// Its answer to `--versions`, as it wrote it: at most
+    /// [`MAX_STORED_ANSWER`] bytes, or it is not kept.
+    pub said: Vec<u8>,
+}
+
+/// The most marks the record keeps of the compiler it trusts.
+pub const MARKS: usize = 4;
+/// The longest answer to `--versions` the record keeps. A compiler's is
+/// some two hundred bytes.
+pub const MAX_STORED_ANSWER: usize = 4096;
+/// What starts the part of the record that follows the path.
+const MORE: &[u8; 4] = b"more";
+
+impl Trusted {
+    /// The compiler whose maker is `maker`, at `path`, with `mark`, and
+    /// nothing else known of it.
+    pub fn new(maker: [u8; cache::MAKER_LEN], mark: Mark, path: PathBuf) -> Trusted {
+        Trusted {
+            maker,
+            mark,
+            path,
+            older: Vec::new(),
+            stored: None,
+        }
+    }
+
+    /// `mark` is one the record has seen of this compiler's file: the
+    /// last, or one of the three before it. A file at the trusted path
+    /// with such a mark is the trusted compiler: a home that two
+    /// machines share, and a backup that links the file, give one file
+    /// more than one changed time, and its bytes are the same.
+    pub fn knows(&self, mark: &Mark) -> bool {
+        self.mark == *mark || self.older.contains(mark)
+    }
 }
 
 /// The native key's file, read: the key, and the compiler this cig
@@ -340,14 +456,20 @@ struct Record {
     trusted: Option<Trusted>,
 }
 
+/// A compiler's path as the bytes that are written of it: in the native
+/// key's file, and into the word a judging leaves in a kept profile
+/// ([`super::profiles::Judging`]). `None` for a path that has none.
 #[cfg(unix)]
-fn compiler_path_bytes(path: &Path) -> Option<&[u8]> {
+pub(super) fn compiler_path_bytes(path: &Path) -> Option<&[u8]> {
     use std::os::unix::ffi::OsStrExt;
     Some(path.as_os_str().as_bytes())
 }
 
+/// A compiler's path as the bytes that are written of it: in the native
+/// key's file, and into the word a judging leaves in a kept profile
+/// ([`super::profiles::Judging`]). `None` for a path that has none.
 #[cfg(not(unix))]
-fn compiler_path_bytes(path: &Path) -> Option<&[u8]> {
+pub(super) fn compiler_path_bytes(path: &Path) -> Option<&[u8]> {
     path.to_str().map(str::as_bytes)
 }
 
@@ -384,7 +506,79 @@ fn record_bytes(key: &[u8; KEY_LEN], trusted: Option<&Trusted>) -> Option<Vec<u8
     out.extend_from_slice(&trusted.mark.changed_nanos.to_le_bytes());
     out.extend_from_slice(&u32::try_from(path.len()).ok()?.to_le_bytes());
     out.extend_from_slice(path);
+    // What follows the path, only where there is something to say: a
+    // record of a compiler with one mark and nothing stored is, byte for
+    // byte, what it was before there was more.
+    let stored = trusted
+        .stored
+        .as_ref()
+        .filter(|stored| stored.said.len() <= MAX_STORED_ANSWER);
+    if trusted.older.is_empty() && stored.is_none() {
+        return Some(out);
+    }
+    let older = trusted.older.get(..trusted.older.len().min(MARKS - 1))?;
+    out.extend_from_slice(MORE);
+    out.extend_from_slice(&u32::try_from(older.len()).ok()?.to_le_bytes());
+    for mark in older {
+        out.extend_from_slice(&mark.said());
+    }
+    let (exe, said): (&[u8; 32], &[u8]) = match stored {
+        Some(stored) => (&stored.exe, &stored.said),
+        None => (&[0; 32], &[]),
+    };
+    out.extend_from_slice(exe);
+    out.extend_from_slice(&u32::try_from(said.len()).ok()?.to_le_bytes());
+    out.extend_from_slice(said);
     Some(out)
+}
+
+/// A mark from its 32 bytes ([`Mark::said`]).
+fn mark_from(said: &[u8; 32]) -> Mark {
+    let (len, rest) = said.split_at(8);
+    let (secs, rest) = rest.split_at(8);
+    let (nanos, rest) = rest.split_at(4);
+    let (changed_secs, changed_nanos) = rest.split_at(8);
+    let u64_of = |bytes: &[u8]| u64::from_le_bytes(bytes.try_into().unwrap_or([0; 8]));
+    let u32_of = |bytes: &[u8]| u32::from_le_bytes(bytes.try_into().unwrap_or([0; 4]));
+    Mark {
+        len: u64_of(len),
+        secs: u64_of(secs),
+        nanos: u32_of(nanos),
+        changed_secs: u64_of(changed_secs),
+        changed_nanos: u32_of(changed_nanos),
+    }
+}
+
+/// What follows the path in a record, when those bytes are exactly what
+/// [`record_bytes`] writes there: the older marks and what is stored.
+/// `None` for any other bytes.
+fn more_from(rest: &[u8]) -> Option<(Vec<Mark>, Option<Stored>)> {
+    let (tag, rest) = rest.split_first_chunk::<4>()?;
+    if tag != MORE {
+        return None;
+    }
+    let (count, mut rest) = rest.split_first_chunk::<4>()?;
+    let count = usize::try_from(u32::from_le_bytes(*count)).ok()?;
+    if count >= MARKS {
+        return None;
+    }
+    let mut older = Vec::with_capacity(count);
+    for _ in 0..count {
+        let (mark, after) = rest.split_first_chunk::<32>()?;
+        older.push(mark_from(mark));
+        rest = after;
+    }
+    let (exe, rest) = rest.split_first_chunk::<32>()?;
+    let (said_len, said) = rest.split_first_chunk::<4>()?;
+    let said_len = usize::try_from(u32::from_le_bytes(*said_len)).ok()?;
+    if said_len > MAX_STORED_ANSWER || said.len() != said_len {
+        return None;
+    }
+    let stored = (said_len > 0).then(|| Stored {
+        exe: *exe,
+        said: said.to_vec(),
+    });
+    Some((older, stored))
 }
 
 /// The compiler in what follows the key, when those bytes are exactly
@@ -399,12 +593,19 @@ fn trusted_from(tail: &[u8]) -> Option<Trusted> {
     let (nanos, rest) = rest.split_first_chunk::<4>()?;
     let (changed_secs, rest) = rest.split_first_chunk::<8>()?;
     let (changed_nanos, rest) = rest.split_first_chunk::<4>()?;
-    let (path_len, path) = rest.split_first_chunk::<4>()?;
+    let (path_len, rest) = rest.split_first_chunk::<4>()?;
     let path_len = usize::try_from(u32::from_le_bytes(*path_len)).ok()?;
-    if path_len == 0 || path_len > MAX_COMPILER_PATH || path.len() != path_len {
+    if path_len == 0 || path_len > MAX_COMPILER_PATH {
         return None;
     }
+    let (path, more) = rest.split_at_checked(path_len)?;
+    let (older, stored) = match more.is_empty() {
+        true => (Vec::new(), None),
+        false => more_from(more)?,
+    };
     Some(Trusted {
+        older,
+        stored,
         maker: *maker,
         mark: Mark {
             len: u64::from_le_bytes(*len),
@@ -521,6 +722,135 @@ pub fn trusted() -> Option<Trusted> {
     read_record()?.trusted
 }
 
+/// Why a compiler's file is not started with nobody asking
+/// ([`unasked_mark`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unstarted {
+    /// No program lies there: nothing, something that is no plain file,
+    /// a file nobody may execute, or one that cannot be asked about.
+    NotThere,
+    /// A program lies there, and another user could put another in its
+    /// place: what says so, as the rest of a sentence about the path.
+    Others(&'static str),
+}
+
+/// What says that somebody other than this user can write the file or
+/// folder with this metadata, as far as one `stat` tells: it belongs to
+/// another user than this one and root; anyone may write it; or its
+/// group may, and the group is not this process's own. `None` where
+/// nothing says so.
+///
+/// A write bit for this process's own group passes: a system that gives
+/// each user a group of their own leaves that bit on every file the user
+/// makes (a umask of 002), and one `stat` cannot tell such a group from
+/// one with other members.
+#[cfg(unix)]
+fn others_write(meta: &fs::Metadata, folder: bool) -> Option<&'static str> {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: both take nothing and cannot fail.
+    let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let mode = meta.mode();
+    match folder {
+        _ if meta.uid() != user && meta.uid() != 0 => Some(match folder {
+            false => "belongs to another user",
+            true => "lies in a folder that belongs to another user",
+        }),
+        false if mode & 0o002 != 0 => Some("can be written by anyone"),
+        true if mode & 0o002 != 0 => Some("lies in a folder anyone can write"),
+        false if mode & 0o020 != 0 && meta.gid() != group => {
+            Some("can be written by a group that is not yours")
+        }
+        true if mode & 0o020 != 0 && meta.gid() != group => {
+            Some("lies in a folder a group that is not yours can write")
+        }
+        _ => None,
+    }
+}
+
+#[cfg(not(unix))]
+fn others_write(_meta: &fs::Metadata, _folder: bool) -> Option<&'static str> {
+    None
+}
+
+/// The mark of the compiler at `path`, where a process nobody asked for
+/// may start it (decision 0009), and the path to start it by: a program
+/// lies there (a plain file that somebody may execute), and neither the
+/// file nor the folder it lies in can be written by anyone but this user
+/// and root ([`others_write`]). Two `stat`s: the file's, which is also
+/// where the mark comes from, and the folder's.
+///
+/// **A link is followed before it is judged.** Where `path` names a
+/// link, the file and the folder that are checked are the ones the link
+/// ends at, through every link on the way (the system's own resolving of
+/// the name), and the link's own folder is checked too: whoever can
+/// write that one can put another link there. The path that comes back
+/// is then the one the checks were made on, and that is what is started,
+/// so a link pointed elsewhere after the look starts nothing else. For a
+/// name that is no link the path is `path` itself.
+///
+/// A compiler started with nobody asking runs as this user the moment a
+/// script's run finds its profile settled. Where another user can
+/// replace its file, that start is theirs to cause, so such a file is
+/// left to `cig cherry warm`, which a person types.
+///
+/// Not asked: the folders further up the path (a folder on the way that
+/// is itself a link among them), and whether this process's own group
+/// has other members.
+pub fn unasked_mark(path: &Path) -> Result<(Mark, PathBuf), Unstarted> {
+    let named = fs::symlink_metadata(path).map_err(|_| Unstarted::NotThere)?;
+    let folder_of = |file: &Path| {
+        let folder = file.parent()?;
+        (!folder.as_os_str().is_empty()).then(|| folder.to_path_buf())
+    };
+    let folder_passes = |folder: &Path| {
+        let around = fs::metadata(folder).map_err(|_| Unstarted::NotThere)?;
+        match others_write(&around, true) {
+            Some(why) => Err(Unstarted::Others(why)),
+            None => Ok(()),
+        }
+    };
+    // The file the name leads to, and what the system says of it: for a
+    // plain name, what it said already.
+    let (start, meta) = match named.file_type().is_symlink() {
+        false => (path.to_path_buf(), named),
+        true => {
+            folder_passes(&folder_of(path).ok_or(Unstarted::NotThere)?)?;
+            let real = fs::canonicalize(path).map_err(|_| Unstarted::NotThere)?;
+            let meta = fs::symlink_metadata(&real).map_err(|_| Unstarted::NotThere)?;
+            (real, meta)
+        }
+    };
+    if !meta.is_file() {
+        return Err(Unstarted::NotThere);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Err(Unstarted::NotThere);
+        }
+    }
+    if let Some(why) = others_write(&meta, false) {
+        return Err(Unstarted::Others(why));
+    }
+    folder_passes(&folder_of(&start).ok_or(Unstarted::NotThere)?)?;
+    let mark = Mark::of_meta(&meta).map_err(|_| Unstarted::NotThere)?;
+    Ok((mark, start))
+}
+
+/// The maker of the compiler this cig trusts, where the file at `compiler`
+/// with the mark `mark` is that compiler as it was accepted: the record
+/// names this path and this mark. `None` for any other file: one at
+/// another path, one put at the trusted path since, and every file where
+/// no compiler is trusted. Whose marks a kept profile hands to the
+/// compiler at `compiler` is this maker's, and nobody's where there is
+/// none ([`super::profiles::Judging`]).
+pub fn maker_at(compiler: &Path, mark: &Mark) -> Option<[u8; cache::MAKER_LEN]> {
+    trusted()
+        .filter(|trusted| trusted.path == compiler && trusted.knows(mark))
+        .map(|trusted| trusted.maker)
+}
+
 /// Record that the compiler whose maker is `maker`, whose file at `path`
 /// has the mark `mark`, is the one this cig trusts: from then on an entry
 /// loads only where its header names `maker`, and only while the file at
@@ -543,18 +873,83 @@ pub fn trust(
     mark: Mark,
     path: &Path,
 ) -> io::Result<Option<[u8; cache::MAKER_LEN]>> {
+    trust_as(maker, mark, path, None, false)
+}
+
+/// [`trust`], for a process nobody asked for (decision 0009): it records
+/// the compiler where none is trusted yet, and where the trusted one
+/// lies at this same `path` (a newer file there is that compiler
+/// updated). Where the record names a compiler at another path, nothing
+/// is written and this is an error: moving the trust from one path to
+/// another is a person's act, which `cig cherry warm` is.
+///
+/// The record is read and then written, as [`trust`] does it: a `warm`
+/// by hand that trusts another path between the two is written over.
+/// That `warm` then finds its entry made by a compiler no longer trusted
+/// and says so.
+pub fn trust_unasked(
+    maker: &[u8; cache::MAKER_LEN],
+    mark: Mark,
+    path: &Path,
+) -> io::Result<Option<[u8; cache::MAKER_LEN]>> {
+    trust_as(maker, mark, path, None, true)
+}
+
+/// [`trust`], with what the compiler's file hashed to and answered
+/// (`stored`, kept beside the maker: [`Stored`]); with `same_path`, as
+/// [`trust_unasked`] does it, only where no compiler is trusted or the
+/// trusted one lies at `path`.
+///
+/// **The marks.** Where the record already trusts this maker at this
+/// path, `mark` becomes its last mark and the one before it is kept
+/// behind it, [`MARKS`] in all, the oldest going: the same bytes under
+/// another mark are the same compiler. Another maker, or another path,
+/// starts with this mark alone. What was stored stays where nothing new
+/// is given for the same maker.
+pub fn trust_as(
+    maker: &[u8; cache::MAKER_LEN],
+    mark: Mark,
+    path: &Path,
+    stored: Option<&Stored>,
+    same_path: bool,
+) -> io::Result<Option<[u8; cache::MAKER_LEN]>> {
     let refused = |what: &'static str| io::Error::new(io::ErrorKind::InvalidInput, what);
     if !path.is_absolute() {
         return Err(refused("the compiler's path is not absolute"));
     }
-    let said = Trusted {
-        maker: *maker,
-        mark,
-        path: path.to_path_buf(),
-    };
     let record = record_or_new()?;
+    let stored = stored.filter(|stored| stored.said.len() <= MAX_STORED_ANSWER);
+    let said = match &record.trusted {
+        Some(now) if now.maker == *maker && now.path == path => {
+            let mut older: Vec<Mark> = std::iter::once(now.mark)
+                .chain(now.older.iter().copied())
+                .filter(|seen| *seen != mark)
+                .collect();
+            older.truncate(MARKS - 1);
+            Trusted {
+                maker: *maker,
+                mark,
+                path: path.to_path_buf(),
+                older,
+                stored: stored.cloned().or_else(|| now.stored.clone()),
+            }
+        }
+        _ => Trusted {
+            maker: *maker,
+            mark,
+            path: path.to_path_buf(),
+            older: Vec::new(),
+            stored: stored.cloned(),
+        },
+    };
     if record.trusted.as_ref() == Some(&said) {
         return Ok(None);
+    }
+    if same_path && record.trusted.as_ref().is_some_and(|now| now.path != path) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "this cig trusts a compiler at another path, and only cig cherry warm moves that",
+        ));
     }
     let bytes = record_bytes(&record.key, Some(&said))
         .ok_or_else(|| refused("the compiler's path is longer than 4096 bytes"))?;
@@ -574,6 +969,124 @@ pub fn trust(
         .trusted
         .map(|before| before.maker)
         .filter(|before| before != maker))
+}
+
+/// The one process that warms scripts with nobody asking, for this home:
+/// an exclusive lock on `tin/native/warming.lock`, tried and never waited
+/// for. `Ok(None)` where another process holds it: the caller then ends
+/// quietly, and a later run asks again. The lock goes with the handle,
+/// so a process that is killed holds nothing after it, and no later one
+/// has a stale marker to take over.
+///
+/// A lock that cannot be taken is not a lock that is held: where the
+/// folder or the file cannot be made, or the file system has no such
+/// lock (`ENOLCK` or `ENOSYS` on some network homes), this is an error
+/// with the system's reason, and the caller counts a try and says so in
+/// `cig doctor`. Taken for "another is at work", it would have every
+/// settled run start a process that ends at once, for good.
+pub fn warming() -> io::Result<Option<fs::File>> {
+    modcache::private_dirs()
+        .recursive(true)
+        .create(super::tin::dir())?;
+    modcache::own_dir(&root())?;
+    super::lock::try_lock_file(&root().join(WARMING_LOCK))
+}
+
+/// What the note for `cig doctor` says where a process set out the last
+/// time it may and no verdict was written over that: it was stopped
+/// each time before it was done ([`note_failure`]).
+pub const STOPPED_THRICE: &str = "stopped before it was done three times";
+
+/// What the last process that warmed unasked failed on
+/// ([`last_failure`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    /// When, in seconds since 1970.
+    pub when: u64,
+    /// The compiler's path.
+    pub compiler: String,
+    /// The script's path.
+    pub script: String,
+    /// What failed, in one line.
+    pub what: String,
+}
+
+/// A value as one line of the failure's file holds it: no control
+/// character, and no more than 1,024 characters.
+fn one_line(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(1024)
+        .collect()
+}
+
+/// Keep what a process that warmed unasked failed on, for `cig doctor`:
+/// `what` failed, on `script`, with the compiler at `compiler`, now. One
+/// file, `tin/native/last-failure`, which the next failure replaces and
+/// a success with the same compiler removes ([`forget_failure`]).
+/// Written under a private temporary name and renamed into place.
+/// Nothing reads it but `cig doctor`, and no run says anything of it.
+pub fn note_failure(compiler: &Path, script: &Path, what: &str) -> io::Result<()> {
+    let when = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let text = format!(
+        "{FAILURE_START}\n{when}\n{}\n{}\n{}\n",
+        one_line(&compiler.to_string_lossy()),
+        one_line(&script.to_string_lossy()),
+        one_line(what)
+    );
+    modcache::private_dirs()
+        .recursive(true)
+        .create(super::tin::dir())?;
+    modcache::own_dir(&root())?;
+    let unique = modcache::nonce().ok_or_else(|| io::Error::other("no random number"))?;
+    let tmp = root().join(format!(".{LAST_FAILURE}.{unique}.tmp"));
+    let written = modcache::private_file(&tmp).and_then(|mut f| f.write_all(text.as_bytes()));
+    let placed = written.and_then(|()| fs::rename(&tmp, root().join(LAST_FAILURE)));
+    if placed.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    placed
+}
+
+/// The failure [`note_failure`] kept, where one is kept and reads: a
+/// plain file of this cig's own form, at most 8 KiB of it.
+pub fn last_failure() -> Option<Failure> {
+    let path = root().join(LAST_FAILURE);
+    if !fs::symlink_metadata(&path).ok()?.file_type().is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    modcache::open_plain(&path)
+        .ok()?
+        .take(MAX_FAILURE)
+        .read_to_string(&mut text)
+        .ok()?;
+    let mut lines = text.lines();
+    if lines.next()? != FAILURE_START {
+        return None;
+    }
+    let when = lines.next()?.parse().ok()?;
+    let mut line = || lines.next().map(one_line);
+    Some(Failure {
+        when,
+        compiler: line()?,
+        script: line()?,
+        what: line()?,
+    })
+}
+
+/// Remove the kept failure where it is of the compiler at `compiler`:
+/// that compiler has since answered a script and the answer was taken.
+/// A failure of another compiler stays.
+pub fn forget_failure(compiler: &Path) {
+    let same = last_failure()
+        .is_some_and(|failure| failure.compiler == one_line(&compiler.to_string_lossy()));
+    if same {
+        let _ = fs::remove_file(root().join(LAST_FAILURE));
+    }
 }
 
 /// An entry that is there: its file, open, the path it was opened by, and
@@ -778,7 +1291,7 @@ impl Found {
         }
         match Mark::of(&trusted.path) {
             // The trusted compiler, where it was and as it was.
-            Ok(now) if now == trusted.mark => {}
+            Ok(now) if trusted.knows(&now) => {}
             // Nothing lies there. A compiler found where `warm` looks is
             // one no `warm` has accepted, in another place than the
             // last; with none found, a compiler that is gone has fixed
@@ -1447,18 +1960,40 @@ pub fn sweep() -> Stats {
         }
     }
     // Shards left empty go too; one that still holds something stays, and
-    // so does anything that is not a real folder of the cache's.
+    // so does anything that is not a real folder of the cache's. Beside
+    // them, what a note of a failure that was never finished left behind
+    // ([`note_failure`]) goes after the same hour.
     let root = root();
     if is_real_dir(&root) {
         if let Ok(shards) = fs::read_dir(&root) {
             for shard in shards.flatten() {
-                if is_real_dir(&shard.path()) {
-                    let _ = fs::remove_dir(shard.path());
+                let path = shard.path();
+                if is_real_dir(&path) {
+                    let _ = fs::remove_dir(&path);
+                } else if is_failure_leftover(&path) {
+                    let old = fs::symlink_metadata(&path)
+                        .ok()
+                        .filter(|meta| meta.file_type().is_file())
+                        .and_then(|meta| modcache::age(&meta))
+                        .is_some_and(|age| age > LEFTOVER_AFTER);
+                    if old {
+                        let _ = fs::remove_file(&path);
+                    }
                 }
             }
         }
     }
     s
+}
+
+/// A name [`note_failure`] writes under before it renames:
+/// `.last-failure.<digits>.tmp`.
+fn is_failure_leftover(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix(".last-failure."))
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+        .is_some_and(|unique| !unique.is_empty() && unique.bytes().all(|b| b.is_ascii_digit()))
 }
 
 // A section is made for the machine the tests run on, so they are built
@@ -3523,14 +4058,7 @@ mod tests {
         assert_eq!(trust(&MAKER, seen, &compiler).unwrap(), None);
         super::install(&module, &bytes, &tables, &made_by(), &MAKER).unwrap();
         assert!(loads(), "the compiler is as it was trusted");
-        assert_eq!(
-            trusted(),
-            Some(Trusted {
-                maker: MAKER,
-                mark: seen,
-                path: compiler.clone()
-            })
-        );
+        assert_eq!(trusted(), Some(Trusted::new(MAKER, seen, compiler.clone())));
 
         // Replaced in place by another build: another length.
         fs::write(&real, "another build").unwrap();
@@ -3609,7 +4137,10 @@ mod tests {
             ),
         ];
         for (what, other) in others {
-            assert_eq!(trust(&MAKER, other, &compiler).unwrap(), None);
+            // The record is to know this mark of the maker and no other:
+            // another maker's turn empties what it knew of this one.
+            trust(&[0xEE; 32], other, &compiler).unwrap();
+            assert_eq!(trust(&MAKER, other, &compiler).unwrap(), Some([0xEE; 32]));
             assert_eq!(trusted().map(|t| t.mark), Some(other), "{what}");
             assert!(find(&module).is_some());
             assert!(
@@ -3728,7 +4259,7 @@ mod tests {
         no_path[96..100].copy_from_slice(&0u32.to_le_bytes());
         let mut past_a_record = record[..100].to_vec();
         past_a_record[96..100].copy_from_slice(&4097u32.to_le_bytes());
-        past_a_record.resize(100 + 4097, b'a');
+        past_a_record.resize(MAX_RECORD + 1, b'a');
         assert!(past_a_record.len() > MAX_RECORD);
         // A record without the changed time: another shape of the tail.
         let another_shape = [&record[..84], &record[96..]].concat();
@@ -3765,9 +4296,25 @@ mod tests {
         longest[96..100].copy_from_slice(&4096u32.to_le_bytes());
         longest.resize(100 + 4096, b'a');
         longest[100] = b'/';
-        assert_eq!(longest.len(), MAX_RECORD);
+        assert_eq!(longest.len(), KEY_LEN + TRUST_LEN + MAX_COMPILER_PATH);
         rewrite_key(&longest);
         assert!(read_record().is_some_and(|r| r.trusted.is_some()));
+        // And with all that may follow such a path, the longest record:
+        // three older marks and the longest answer that is kept.
+        let mut fullest = longest.clone();
+        fullest.extend_from_slice(MORE);
+        fullest.extend_from_slice(&3u32.to_le_bytes());
+        fullest.extend_from_slice(&[7; 3 * 32]);
+        fullest.extend_from_slice(&[5; 32]);
+        fullest.extend_from_slice(&(MAX_STORED_ANSWER as u32).to_le_bytes());
+        fullest.resize(fullest.len() + MAX_STORED_ANSWER, b'v');
+        assert_eq!(fullest.len(), MAX_RECORD);
+        rewrite_key(&fullest);
+        let read = read_record()
+            .and_then(|r| r.trusted)
+            .expect("the fullest record");
+        assert_eq!(read.older.len(), 3);
+        assert_eq!(read.stored.map(|s| s.said.len()), Some(MAX_STORED_ANSWER));
 
         // No key: shorter than one. Nothing is trusted or signed under
         // it, the error says which file, why, and what to do, and the
@@ -4376,5 +4923,268 @@ mod tests {
         assert_eq!(open_on(&path), 1);
         assert!(found.head().is_none());
         assert_eq!(open_on(&path), 0, "a head that did not pass left one");
+    }
+
+    /// The trust a process nobody asked for may record: from no compiler
+    /// to one, and a newer file at the trusted path. Never another path.
+    #[test]
+    fn an_unasked_trust_never_moves_from_one_path_to_another() {
+        let home = Home::new();
+        let dir = home.tmp.path().join("bin");
+        fs::create_dir_all(&dir).unwrap();
+        let (here, there) = (dir.join("cig-cherry"), dir.join("another"));
+        fs::write(&here, b"a compiler").unwrap();
+        fs::write(&there, b"another compiler").unwrap();
+        let mark = Mark::of(&here).unwrap();
+        // None is trusted: this one is, from here on.
+        assert_eq!(trust_unasked(&[1; 32], mark, &here).unwrap(), None);
+        assert_eq!(
+            trusted().map(|t| (t.maker, t.path)),
+            Some(([1; 32], here.clone()))
+        );
+        assert_eq!(maker_at(&here, &mark), Some([1; 32]));
+        // The same again writes nothing.
+        assert_eq!(trust_unasked(&[1; 32], mark, &here).unwrap(), None);
+        // A newer file at that path is that compiler updated.
+        fs::write(&here, b"a newer compiler").unwrap();
+        let newer = Mark::of(&here).unwrap();
+        assert_eq!(maker_at(&here, &newer), None, "not accepted yet");
+        assert_eq!(
+            trust_unasked(&[2; 32], newer, &here).unwrap(),
+            Some([1; 32])
+        );
+        assert_eq!(maker_at(&here, &newer), Some([2; 32]));
+        assert_eq!(maker_at(&here, &mark), None);
+        // Another path: refused, and the record is as it was, to the byte.
+        let record = fs::read(key_file()).unwrap();
+        let other = Mark::of(&there).unwrap();
+        let error = trust_unasked(&[3; 32], other, &there).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(key_file()).unwrap(), record);
+        assert_eq!(maker_at(&there, &other), None);
+        // `cig cherry warm` moves it: a person typed that.
+        assert_eq!(trust(&[3; 32], other, &there).unwrap(), Some([2; 32]));
+        assert_eq!(maker_at(&there, &other), Some([3; 32]));
+        // And from then on the first path is the other one.
+        let error = trust_unasked(&[2; 32], newer, &here).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn one_process_warms_at_a_time_and_a_dropped_lock_is_free() {
+        let _home = Home::new();
+        let first = warming().unwrap().expect("the first holds it");
+        assert!(
+            matches!(warming(), Ok(None)),
+            "a second is not let in, and does not wait"
+        );
+        assert!(root().join(WARMING_LOCK).is_file());
+        drop(first);
+        let again = warming().unwrap().expect("free once the holder is gone");
+        drop(again);
+        // The lock's file is no entry: nothing counts it or sweeps it.
+        assert_eq!(stats(), Stats::default());
+        assert_eq!(sweep(), Stats::default());
+        assert!(root().join(WARMING_LOCK).is_file());
+    }
+
+    #[test]
+    fn a_failure_is_one_file_that_the_next_replaces_and_a_success_of_its_compiler_removes() {
+        let _home = Home::new();
+        assert_eq!(last_failure(), None);
+        forget_failure(Path::new("/opt/bin/cig-cherry"));
+        assert!(!root().exists(), "a look at nothing makes nothing");
+        let (compiler, script) = (
+            Path::new("/opt/bin/cig-cherry"),
+            Path::new("/home/me/s.cig"),
+        );
+        note_failure(compiler, script, "it ended with exit status 9").unwrap();
+        let kept = last_failure().expect("kept");
+        assert_eq!(
+            (
+                kept.compiler.as_str(),
+                kept.script.as_str(),
+                kept.what.as_str()
+            ),
+            (
+                "/opt/bin/cig-cherry",
+                "/home/me/s.cig",
+                "it ended with exit status 9"
+            )
+        );
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert!(kept.when <= now && kept.when + 60 > now, "{}", kept.when);
+        // The next failure takes its place: one file, and no other.
+        note_failure(compiler, Path::new("/home/me/t.cig"), "it did not answer").unwrap();
+        let kept = last_failure().expect("kept");
+        assert_eq!(kept.script, "/home/me/t.cig");
+        let names: Vec<String> = fs::read_dir(root())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, [LAST_FAILURE]);
+        // Nothing of another program reaches a line raw: no line's end,
+        // no control character, and no more than a line holds.
+        let long = "x".repeat(5000);
+        note_failure(
+            Path::new("/opt/bin/cig\ncherry"),
+            script,
+            &format!("it said\n\x1b[31mred\x07 {long}"),
+        )
+        .unwrap();
+        let kept = last_failure().expect("kept");
+        assert_eq!(kept.compiler, "/opt/bin/cigcherry");
+        assert!(
+            kept.what.starts_with("it said[31mred x"),
+            "{}",
+            &kept.what[..40]
+        );
+        assert_eq!(kept.what.chars().count(), 1024);
+        // A success of another compiler leaves it; one of the same
+        // compiler removes it.
+        forget_failure(compiler);
+        assert!(last_failure().is_some());
+        forget_failure(Path::new("/opt/bin/cig\ncherry"));
+        assert_eq!(last_failure(), None);
+        assert!(!root().join(LAST_FAILURE).exists());
+        // A file in its place that is not one cig wrote is no failure.
+        fs::write(root().join(LAST_FAILURE), "something else\n1\na\nb\nc\n").unwrap();
+        assert_eq!(last_failure(), None);
+        // The sweep leaves the file, and takes what a note that never
+        // finished left behind once it is an hour old.
+        note_failure(compiler, script, "it ended with exit status 9").unwrap();
+        let young = root().join(".last-failure.123.tmp");
+        let old = root().join(".last-failure.456.tmp");
+        fs::write(&young, "x").unwrap();
+        fs::write(&old, "x").unwrap();
+        set_age(&old, Duration::from_secs(2 * 3600));
+        sweep();
+        assert!(last_failure().is_some());
+        assert!(young.exists() && !old.exists());
+    }
+
+    /// The same bytes are the same compiler, whatever their mark: the
+    /// record keeps the last four marks seen of the maker it trusts, and
+    /// the fifth pushes the oldest out.
+    #[test]
+    fn the_record_knows_the_last_four_marks_of_the_maker_it_trusts() {
+        let home = Home::new();
+        let dir = home.tmp.path().join("bin");
+        fs::create_dir_all(&dir).unwrap();
+        let here = dir.join("cig-cherry");
+        fs::write(&here, b"a compiler").unwrap();
+        let first = Mark::of(&here).unwrap();
+        let later = |n: u64| Mark {
+            changed_secs: first.changed_secs + n,
+            ..first
+        };
+        assert_eq!(trust(&[1; 32], first, &here).unwrap(), None);
+        // One mark and nothing stored: the record is what it always was.
+        let plain = fs::read(key_file()).unwrap();
+        assert_eq!(plain.len(), KEY_LEN + TRUST_LEN + here.as_os_str().len());
+        // Three more marks of the same maker: all four are known, the
+        // newest is the record's own, and nothing moved.
+        for n in 1..=3 {
+            assert_eq!(trust(&[1; 32], later(n), &here).unwrap(), None);
+            assert_eq!(trusted().map(|t| t.mark), Some(later(n)));
+        }
+        let known = trusted().unwrap();
+        assert_eq!(known.older, [later(2), later(1), first]);
+        for mark in [first, later(1), later(2), later(3)] {
+            assert!(known.knows(&mark));
+            assert_eq!(maker_at(&here, &mark), Some([1; 32]), "{mark:?}");
+        }
+        // A mark seen before comes to the front and none is kept twice.
+        assert_eq!(trust(&[1; 32], later(1), &here).unwrap(), None);
+        assert_eq!(
+            trusted().map(|t| (t.mark, t.older)),
+            Some((later(1), vec![later(3), later(2), first]))
+        );
+        // The fifth: the oldest is known no more.
+        assert_eq!(trust(&[1; 32], later(4), &here).unwrap(), None);
+        let known = trusted().unwrap();
+        assert_eq!(known.older.len(), MARKS - 1);
+        assert!(!known.knows(&first), "five marks are kept");
+        assert_eq!(maker_at(&here, &first), None);
+        assert!([later(1), later(2), later(3), later(4)]
+            .iter()
+            .all(|mark| known.knows(mark)));
+        // A mark never seen is nobody's, and at another path none is.
+        assert_eq!(maker_at(&here, &later(9)), None);
+        assert_eq!(maker_at(&dir.join("another"), &later(4)), None);
+        // Another maker at the path starts with its own mark alone.
+        assert_eq!(trust(&[2; 32], later(5), &here).unwrap(), Some([1; 32]));
+        let known = trusted().unwrap();
+        assert_eq!((known.mark, known.older.len()), (later(5), 0));
+        assert_eq!(maker_at(&here, &later(4)), None);
+    }
+
+    /// What the record keeps of the compiler beside its maker reads back
+    /// as it was written, stays where a later trust of the same maker
+    /// brings none, and goes with the maker.
+    #[test]
+    fn what_a_compiler_hashed_to_and_answered_is_kept_beside_its_maker() {
+        let home = Home::new();
+        let here = home.tmp.path().join("cig-cherry");
+        fs::write(&here, b"a compiler").unwrap();
+        let mark = Mark::of(&here).unwrap();
+        let stored = Stored {
+            exe: [5; 32],
+            said: b"cig-cherry 1\nauto 1\n".to_vec(),
+        };
+        assert_eq!(
+            super::trust_as(&[1; 32], mark, &here, Some(&stored), false).unwrap(),
+            None
+        );
+        assert_eq!(trusted().and_then(|t| t.stored), Some(stored.clone()));
+        // The same again writes nothing.
+        let record = fs::read(key_file()).unwrap();
+        super::trust_as(&[1; 32], mark, &here, Some(&stored), true).unwrap();
+        assert_eq!(fs::read(key_file()).unwrap(), record);
+        // A later mark of the same maker, with nothing new to keep.
+        let later = Mark {
+            changed_secs: mark.changed_secs + 1,
+            ..mark
+        };
+        trust(&[1; 32], later, &here).unwrap();
+        let known = trusted().unwrap();
+        assert_eq!(known.stored, Some(stored.clone()));
+        assert_eq!((known.mark, known.older.as_slice()), (later, &[mark][..]));
+        // Cut short anywhere in what follows the path, the record trusts
+        // no compiler, and the key is still the key.
+        let record = fs::read(key_file()).unwrap();
+        let key = record[..KEY_LEN].to_vec();
+        let path_ends = KEY_LEN + TRUST_LEN + here.as_os_str().len();
+        for cut in [path_ends + 1, path_ends + 9, record.len() - 1] {
+            fs::write(key_file(), &record[..cut]).unwrap();
+            assert_eq!(trusted(), None, "cut at {cut}");
+            assert_eq!(read_record().map(|r| r.key.to_vec()), Some(key.clone()));
+        }
+        // And with a byte more than it says, or another word where
+        // "more" stands.
+        let mut longer = record.clone();
+        longer.push(0);
+        fs::write(key_file(), &longer).unwrap();
+        assert_eq!(trusted(), None);
+        let mut other = record.clone();
+        other[path_ends] ^= 1;
+        fs::write(key_file(), &other).unwrap();
+        assert_eq!(trusted(), None);
+        fs::write(key_file(), &record).unwrap();
+        assert!(trusted().is_some());
+        // An answer longer than the record keeps is not kept, and the
+        // compiler is trusted all the same.
+        let long = Stored {
+            exe: [6; 32],
+            said: vec![b'a'; MAX_STORED_ANSWER + 1],
+        };
+        super::trust_as(&[2; 32], mark, &here, Some(&long), false).unwrap();
+        assert_eq!(
+            trusted().map(|t| (t.maker, t.stored)),
+            Some(([2; 32], None))
+        );
     }
 }

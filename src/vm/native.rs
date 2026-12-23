@@ -1289,7 +1289,7 @@ impl Native {
         // One step for each mark native code passed.
         let took = u64::try_from(budget.saturating_sub(ctx.steps_left)).unwrap_or(0);
         if status == 0 {
-            interp.add_steps(took);
+            interp.add_steps_of_code(took);
             // It passed no more marks than the budget had steps for, and
             // gave none back.
             if ctx.steps_left < 0 || ctx.steps_left > budget {
@@ -1301,7 +1301,7 @@ impl Native {
             return Ok(value(ret, slot));
         }
         let Some(site) = self.sites.get(ctx.site as usize) else {
-            interp.add_steps(took);
+            interp.add_steps_of_code(took);
             return Err(internal(format!(
                 "native code left with status {status} at site {}, which the program does not have",
                 ctx.site
@@ -1316,7 +1316,7 @@ impl Native {
             .at(span)
         };
         if u8::try_from(status).ok().and_then(Exit::from_u8) != Some(site.kind) {
-            interp.add_steps(took);
+            interp.add_steps_of_code(took);
             return Err(wrong("that is not the site's kind"));
         }
         if site.kind == Exit::Budget {
@@ -1324,7 +1324,7 @@ impl Native {
             // took it below zero: with -1, having passed every mark the
             // budget had steps for and the one that spent it.
             if ctx.steps_left != -1 {
-                interp.add_steps(took);
+                interp.add_steps_of_code(took);
                 return Err(wrong("and not with the budget one step overspent"));
             }
             // Every mark but that last is counted here. The last is the
@@ -1345,7 +1345,7 @@ impl Native {
                 .err()
                 .unwrap_or_else(|| wrong("and the step budget is not spent")));
         }
-        interp.add_steps(took);
+        interp.add_steps_of_code(took);
         let raised = match site.kind {
             Exit::Operator => match bin_op(site.op) {
                 Some(op) => binary(

@@ -116,7 +116,7 @@ written 16 times in 6 files and once more as a turbofish
 | `crates/cig-native/src/value.rs:25` | `SIZE = 24`, the one number |
 | the same file, `189-201`, `291-303` | test enums padded to 24 by a `[u64; 2]` variant |
 | `src/value.rs:44-47` | the comment and the assertion |
-| `crates/cig-native/src/format.rs:43` | `INTERFACE = 2`, which a layout change moves (`layout.rs:26-33`); "interface 2" in `value.rs:4`, `lib.rs:29`, `36`; `format/tests.rs:217` asserts the pair `(2, 2)` |
+| `crates/cig-native/src/format.rs:43` | `INTERFACE = 2` (3 since 2026-12-23, for a field's distance in its site's cell), which a layout change moves (`layout.rs:26-33`); "interface 2" in `value.rs:4`, `lib.rs:29`, `36`; `format/tests.rs:217` asserts the pair `(2, 2)` |
 | `src/vm/tests.rs:1066`, `9444` | read `size_of::<Value>()`, so they follow |
 | `crates/cig-copy/src/lib.rs:8` and its README | "a 24-byte value" |
 | [lua.md](lua.md) entry 5, [luajit.md](luajit.md) A5 and its table of what cig does not take, `docs/decisions/0005` | prose |
@@ -351,7 +351,7 @@ and `Value::Str` holds a `Text`. Nothing else in the enum moves.
   `u64`, and an assertion that holds `Option<Value>` and `Result<Value,
   Fault>` to 16 bytes (expected from the tag's unused values; not compiled
   here).
-- `crates/cig-native/src/format.rs`: `INTERFACE` goes to 3, so no kept body
+- `crates/cig-native/src/format.rs`: `INTERFACE` goes up by one, so no kept body
   made for 24-byte registers is entered.
 - The generator is rebuilt against the new constants, and its multiply by 24
   becomes a shift by 4.

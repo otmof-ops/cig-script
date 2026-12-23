@@ -5,7 +5,7 @@
 
 - Status: accepted
 - Date: 2026-12-20
-- Amended: 2026-12-22 (section 7: where the profile's format 2 holds what a run keeps of a failed guess, otmof-ops/cig-script#339); 2026-12-23 (section 4: a pair of counts for each resume point, where a body had one, otmof-ops/cig-script#339)
+- Amended: 2026-12-22 (section 7: where the profile's format 2 holds what a run keeps of a failed guess, otmof-ops/cig-script#339); 2026-12-23 (section 4: a pair of counts for each resume point, where a body had one; section 6: a run starts the compiler in one case, otmof-ops/cig-script#339)
 - Issues: otmof-ops/cig-script#279 (decision (d)), otmof-ops/cig-script#256
 
 ## Context
@@ -90,6 +90,8 @@ The runtime has to tell a guess's leave from a body that stopped at a call, at a
 ### 6. Nothing is compiled in a run
 
 A function's body arrives once in a run, and `cig run` never starts the compiler (`otmof-ops/cig-compile`'s decision 0009, point 4). A new build is made only when someone runs `cig cherry warm` again. Inside a run, what a failing guess can cost is held to the rate the give-up rule of section 4 allows, and by nothing else: the guess is not compiled again wider, and no code is swapped in.
+
+**Amended 2026-12-23.** A run starts the compiler in one case, after the script's own work and without waiting for it: its kept profile has settled, or changed since a compiler judged it, and holds a function hot enough to ask about (record [0009](0009-a-script-is-warmed-by-its-own-runs.md)). What comes back is for the next run. Nothing is compiled in a run, or swapped into one, as before.
 
 ### 7. What a run keeps of a guess that failed
 

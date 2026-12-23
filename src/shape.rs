@@ -388,6 +388,11 @@ pub type Key = Rc<str>;
 /// walk of the row, or a hash.
 pub const RECORD: usize = MAX_KEYS;
 
+/// The bytes from one value of a row to the next: an entry, a key and a
+/// value. Native code is told how far a field lies from the first
+/// (`vm::learn`), never this.
+pub(crate) const STEP: usize = std::mem::size_of::<(Key, Value)>();
+
 /// A row of more entries than this takes no key longer than [`SHORT`].
 /// Up to this many, a map was always looked through.
 const FEW: usize = 8;
@@ -888,6 +893,19 @@ impl Entries {
             row: self.row.iter_mut(),
             many: self.many.as_mut().map(|many| many.iter_mut()),
         }
+    }
+
+    /// The shape of a record and its first field's value, which the others
+    /// follow at one [`STEP`] each: what machine code finds a field by.
+    /// `None` for a map with no shape or no entry. A map with a shape is a
+    /// row, so nothing but the row is looked at: machine code asks this at
+    /// every turn of a loop over records.
+    #[inline(always)]
+    pub(crate) fn record_mut(&mut self) -> Option<(u32, &mut Value)> {
+        if self.shape == NONE {
+            return None;
+        }
+        self.row.first_mut().map(|(_, first)| (self.shape, first))
     }
 
     /// Every value, to change in place.

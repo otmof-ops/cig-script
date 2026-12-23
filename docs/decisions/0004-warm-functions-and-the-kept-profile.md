@@ -5,7 +5,7 @@
 
 - Status: accepted
 - Date: 2026-11-25
-- Amended: 2026-12-22 (sections 4, 5, 6, 7, 10 and 11: where the kept profile lies, when it is read and written, when a function is settled, what was last judged, its bound and its sweep, from what sampling an ordinary run was counted to cost and to find, and from a review of the first build of it, otmof-ops/cig-script#339)
+- Amended: 2026-12-22 (sections 4, 5, 6, 7, 10 and 11: where the kept profile lies, when it is read and written, when a function is settled, what was last judged, its bound and its sweep, from what sampling an ordinary run was counted to cost and to find, and from a review of the first build of it, otmof-ops/cig-script#339); 2026-12-23 (section 2: the steps native code counts lead to no sample; section 7: what `judged` is a hash of, record 0009)
 - Issue: otmof-ops/cig-script#279, decision (c)
 
 ## Context
@@ -49,6 +49,8 @@ The countdown the fast arms keep runs to the lesser of two points: the budget's 
 ### 2. Native code takes no sample
 
 Native code is given the distance to the budget's end, as today, and never the distance to a sample point: it cannot tell the two apart, and the runtime treats a budget that ran out early as an error. So native code runs through sample points. The steps it counted arrive in bulk, and the next `steps` the interpreter runs finds the count past the sample point and takes **one** sample, for the function on top; the next point is set from the count, so a long stretch of native code is one sample and not a run of them. A stretch of native code is therefore under-sampled: a limit, stated. (Only a compiled program has native code today, and section 3 keeps those out; the limit will matter when code compiled from a profile runs under `cig run`.)
+
+**Amended 2026-12-23.** It matters now, and one sample for a stretch was one too many. The interpreter's next `steps` is the caller's, so a loop that calls a compiled function looked as hot as that function is, up to a thousand times what it runs itself, and the next profile was judged on that. The steps native code counts lead to no sample: the point moves on by them (`Interp::sample_is_the_vms`), and a sample falls where a quantum of the VM's own steps ends. What runs as machine code is known to be compiled and is not looked for again.
 
 ### 3. Only `cig run` samples
 
@@ -114,6 +116,8 @@ Counted on 2026-12-23 with the build itself: in 200 runs of cigo's thirteen comm
 The writer reads the kept profile again just before it writes, merges what the run found into it, and writes nothing where that is what the file already holds. The merge is the same either way round (section 8), so this is safe; it shortens the time in which another run's write can be lost from the length of the run to the moment between the read and the rename. A write that is lost all the same is found again by a later run (section 6: nothing is settled over a record a write was lost from).
 
 **What was last judged is in the header, as a hash.** Whoever decides what to compile records what it looked at: the hash of the bytes a compiler was handed of the profile. "Changed since it was judged" is then one comparison, of that hash with the hash of what the profile hands over now. The first form of this was a count of changes, and the count at which the profile was last judged; two writers that read one file both wrote the count plus one, so two contents could carry one number, and a judging of the first stood over the second. A run's write never sets the hash and never clears it. The judging is written by its own call, and only where the file, read again, still hands over those bytes.
+
+**Amended 2026-12-23.** The hash takes in more than those bytes: which compiler was asked, the path of its file, this cig's version, and how far the look came (one try, two, three, or a verdict). A run asks a compiler by itself now (record [0009](0009-a-script-is-warmed-by-its-own-runs.md)), so the word has to say for whom the answer stands, and a look that is stopped each time has to come to an end. Which functions are settled is left out of what is hashed: that one more is says nothing new about what to compile.
 
 A kept profile that was measured with another quantum, recording length or warm count does not merge with what a run found. The run's profile takes its place where it holds a function; a run that found none leaves the file as it is.
 

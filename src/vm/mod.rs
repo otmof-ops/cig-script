@@ -105,6 +105,7 @@ mod tests;
 use native::{has_body_room, BodyEntry, Has};
 pub use native::{stack_starts_here, Native, Unit, Worked};
 
+use cig_native::layout::field_cell;
 use cig_native::{Context as NativeCtx, Host, Stop as NativeStop};
 
 /// `CIG_VM_STATS=1`: instructions executed and time by opcode, written to
@@ -325,10 +326,12 @@ struct Proto {
     /// ([`crate::stdlib::method_slot`]; 0 before the first call).
     hints: Vec<std::cell::Cell<u32>>,
     /// Per pc, what a `getfield` or `setfield` there last found of a map
-    /// that has a shape: the shape in the high half, the field's place
-    /// in the low ([`shaped`]). True of every map of that shape for the
-    /// whole run, so it is never taken back; zero (no shape) until then.
-    /// Native code reads these cells where they lie.
+    /// that has a shape: the shape, how far the field's value lies from
+    /// the map's first, and the field's place ([`learn`], [`shaped`]).
+    /// True of every map of that shape for the whole run, so it is never
+    /// taken back; zero (no shape) until then. Native code reads these
+    /// cells where they lie, as `cig_native::layout` places what is in
+    /// them.
     sites: Vec<std::cell::Cell<u64>>,
     /// What a recording saw at each pc (decision 0003, section 5): made when a
     /// recording first reaches the function, and never written into the bytecode.
@@ -1006,7 +1009,7 @@ impl $Host<'_, '_, '_> {
     fn absorb_ctx(&mut self, ctx: &NativeCtx) {
         let took = self.last_given.saturating_sub(ctx.steps_left);
         if took > 0 {
-            self.m.interp.add_steps(took.max(0) as u64);
+            self.m.interp.add_steps_of_code(took.max(0) as u64);
             // The body's own work, entered at this resume point, which
             // the guesses that fail there are set against.
             self.pair.counted(took.max(0) as u64);
@@ -1644,26 +1647,14 @@ impl Host for $Host<'_, '_, '_> {
         let Ok(mut entries) = map.try_borrow_mut() else {
             return false;
         };
-        let shape = entries.shape();
-        if shape == shape::NONE {
-            return false;
-        }
-        // The values lie in one block, each entry after the last: the
-        // first one's address and the distance to the second place
-        // every one of them.
-        let mut values = entries.values_mut();
-        let Some(first) = values.next() else {
+        // The values lie in one block, each an entry after the last: the
+        // first one's address and what a site knows of the shape
+        // ([`learn`]) place every one of them.
+        let Some((shape, first)) = entries.record_mut() else {
             return false;
         };
-        let first = first as *mut Value as u64;
-        let step = values.next().map_or(0, |second| {
-            (second as *mut Value as u64).wrapping_sub(first)
-        });
-        let Ok(step) = u32::try_from(step) else {
-            return false;
-        };
-        ctx.left = first;
-        ctx.right = u64::from(shape) | u64::from(step) << 32;
+        ctx.left = first as *mut Value as u64;
+        ctx.right = u64::from(shape);
         true
     }
 
@@ -3045,7 +3036,7 @@ impl Machine<'_, $Tier> {
         if !matches!(stop, NativeStop::Raised(_)) || quick_raised {
             let took = last_given.saturating_sub(ctx.steps_left);
             if took > 0 {
-                self.interp.add_steps(took.max(0) as u64);
+                self.interp.add_steps_of_code(took.max(0) as u64);
                 pair.counted(took.max(0) as u64);
             }
             self.set_nest(ctx.nest);
@@ -4602,7 +4593,8 @@ impl<T: Tier> Machine<'_, T> {
         // The run's sample (decision 0004, section 1), after the budget's
         // own logic: the function on top, at this `steps`. A function it
         // makes warm may be asked for here, and is then found below.
-        if self.interp.sample_due() {
+        // Steps that machine code counted lead to none.
+        if self.interp.sample_due() && self.interp.sample_is_the_vms() {
             let func = self.frames.last().map(|f| f.func);
             feedback::sample(self.interp, program, func, d.pc);
         }
@@ -7763,15 +7755,24 @@ fn cmp_le(l: &Value, r: &Value) -> Option<bool> {
 fn shaped(map: &Entries, site: &std::cell::Cell<u64>) -> Option<usize> {
     let found = site.get();
     let shape = map.shape();
-    (shape != shape::NONE && (found >> 32) as u32 == shape).then_some(found as u32 as usize)
+    (shape != shape::NONE && (found >> 32) as u32 == shape).then_some(usize::from(found as u16))
 }
 
 /// A site found its field at `index` of `map`: kept, when the map has a
-/// shape, for the next map of that shape.
+/// shape, for the next map of that shape. The place is what the VM reads
+/// a row by, and the bytes to it from the first value what native code
+/// does.
 #[inline(always)]
 fn learn(map: &Entries, site: &std::cell::Cell<u64>, index: usize) {
-    if let (true, Ok(i)) = (map.shape() != shape::NONE, u32::try_from(index)) {
-        site.set(u64::from(map.shape()) << 32 | u64::from(i));
+    // A map with a shape has no more keys than a record, whose last value
+    // lies within what the cell holds.
+    const { assert!(shape::RECORD * shape::STEP <= 1 << 16) };
+    let Ok(place) = u16::try_from(index) else {
+        return;
+    };
+    if map.shape() != shape::NONE {
+        let offset = place.wrapping_mul(shape::STEP as u16);
+        site.set(field_cell(map.shape(), offset, place));
     }
 }
 
