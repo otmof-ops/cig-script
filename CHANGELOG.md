@@ -33,6 +33,11 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A function writes a variable it captured without leaving the VM's fast
+  loop.** `total += x` in a function, where `total` is declared outside it,
+  took 500 machine instructions and takes 174; a plain `k = i` took 405 and
+  takes 80. The loop read such a variable and left every write to the general
+  path.
 - **`xs[i] += v`, `r.k += v` and `o?.k` cost what they say.** Before each of
   them the lowering asked builtins what the operands were and compared the
   names of the types, and for `o?.k` it looked through the map's keys. Each is
@@ -47,13 +52,17 @@ the release does not publish without one (`tests/release_corpus.rs`,
   (otmof-ops/cig-compile#150, #339; decision 0013). `cig-native` has two
   helpers that take an address in place of the one that took registers:
   `look` gives a view of the list or the map a value holds, and `take` puts
-  a value in a register, shared. The interface is 5: a program built before
-  runs its bytecode on this cig, and a script warmed before is warmed again
-  by its own runs.
+  a value in a register, shared. A third, `captured`, says where the value
+  lies that a captured variable holds. The interface is 6: a program built
+  before runs its bytecode on this cig, and a script warmed before is warmed
+  again by its own runs.
   - With the compiler that uses them, a field of a record in a list
     (`rows[i].x`) is 88 machine instructions where it was 259 as native code
     and 248 on the VM, and `richards` runs in 0.36 of its bytecode's cycles,
     where its native code was the slower of the two.
+  - A captured variable that is counted up is 45 machine instructions a turn
+    where it was 652, and `nbody`, which works on a list it captured, runs in
+    0.60 of its bytecode's cycles with that and in 0.73 without.
 - **A script's text is hashed once a run, and on ARM by the processor's own
   instructions.** Every run takes the sha256 of its script for the record and
   the tin, and took it a second time to look for the script's last good

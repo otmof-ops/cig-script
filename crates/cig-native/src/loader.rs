@@ -196,6 +196,20 @@ pub struct Helpers {
     /// is kept and nothing is freed. The new view holds as long as the one
     /// it was reached from. It runs no instruction and changes nothing.
     pub look: unsafe extern "C" fn(ctx: *mut Context, at: u64) -> u32,
+    /// Offset 80. `captured(ctx, up)`: the address of the value that the
+    /// variable captured as upvalue `up` holds, in the closure whose body
+    /// this is, or 0 when there is no such capture. It is an address `take`
+    /// and `look` take, and native code reads and writes the value there as
+    /// it does an element of a list in view.
+    ///
+    /// **The address stands for as long as the body runs:** the frame holds
+    /// the closure, and neither the closure nor the cell of a variable that
+    /// is shared moves. What lies there is another value once the variable
+    /// is written, by an instruction of this function (`setup`) or by any
+    /// other while the interpreter runs; a view reached from it ends with
+    /// that, as one reached from a register does when the register is
+    /// written.
+    pub captured: unsafe extern "C" fn(ctx: *mut Context, up: u32) -> u64,
 }
 
 /// What [`Helpers::look`] found, as it answers.
@@ -219,7 +233,7 @@ impl Item {
     pub const LIST: u32 = Item::List as u32;
 }
 
-// The layout the body is compiled against: nine pointers of eight bytes,
+// The layout the body is compiled against: eleven pointers of eight bytes,
 // which `layout` states as constants. Each constant is held to its field
 // on every target with 64-bit pointers, as the context's are and for the
 // same reason (`context.rs`); with narrower pointers each slot is four
@@ -240,6 +254,7 @@ const _: () = {
     assert!(core::mem::offset_of!(Helpers, quick) == layout::HELPERS_QUICK);
     assert!(core::mem::offset_of!(Helpers, take) == layout::HELPERS_TAKE);
     assert!(core::mem::offset_of!(Helpers, look) == layout::HELPERS_LOOK);
+    assert!(core::mem::offset_of!(Helpers, captured) == layout::HELPERS_CAPTURED);
 
     // Every helper by name, with no `..`, as the context's fields are.
     const _: fn(&Helpers) = |it| {
@@ -254,6 +269,7 @@ const _: () = {
             quick: _,
             take: _,
             look: _,
+            captured: _,
         } = it;
     };
 };
@@ -326,6 +342,11 @@ pub trait Host {
     /// [`Item::Neither`] with nothing written otherwise. It runs no
     /// instruction and changes no value.
     fn look(&mut self, ctx: &mut Context, value: &Self::Value) -> Item;
+    /// Where the value lies that the variable captured as upvalue `up` of
+    /// the body's closure holds: an address that stands for as long as the
+    /// body's frame does ([`Helpers::captured`]). Null when there is no such
+    /// capture. It runs no instruction and changes nothing.
+    fn captured(&mut self, up: u32) -> *const Self::Value;
 }
 
 /// Why there is no mapping, or no [`Code`].
@@ -718,6 +739,7 @@ impl Code {
             quick: sys::host_quick_c::<H>,
             take: sys::host_take_c::<H>,
             look: sys::host_look_c::<H>,
+            captured: sys::host_captured_c::<H>,
         };
         ctx.helpers = &helpers as *const Helpers;
         ctx.host = host as *mut H as *mut core::ffi::c_void;
@@ -1043,6 +1065,24 @@ mod sys {
             Err(payload) => {
                 store_panic(payload);
                 Item::NEITHER
+            }
+        }
+    }
+
+    /// `extern "C"` glue for `Host::captured`. On panic, "none" with the
+    /// panic stashed.
+    pub(super) unsafe extern "C" fn host_captured_c<H: Host>(ctx: *mut Context, up: u32) -> u64 {
+        // SAFETY: as in `host_run_c`.
+        let host_ptr = unsafe { (*ctx).host as *mut H };
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let host = unsafe { &mut *host_ptr };
+            host.captured(up)
+        }));
+        match result {
+            Ok(at) => at as u64,
+            Err(payload) => {
+                store_panic(payload);
+                0
             }
         }
     }
@@ -1383,6 +1423,11 @@ mod sys {
 
     #[allow(clippy::extra_unused_type_parameters)]
     pub(super) unsafe extern "C" fn host_look_c<H: Host>(_ctx: *mut Context, _at: u64) -> u32 {
+        0
+    }
+
+    #[allow(clippy::extra_unused_type_parameters)]
+    pub(super) unsafe extern "C" fn host_captured_c<H: Host>(_ctx: *mut Context, _up: u32) -> u64 {
         0
     }
 }

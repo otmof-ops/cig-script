@@ -528,6 +528,29 @@ impl Capture {
             Capture::Cell(cell) => Some(cell.try_borrow().ok()?.copy()),
         }
     }
+
+    /// The variable holds `v` from now on. `None`, with nothing written,
+    /// while its cell is in use, and where the closure has a copy: no
+    /// variable to write.
+    #[inline(always)]
+    fn write(&self, v: &Value) -> Option<()> {
+        let Capture::Cell(cell) = self else {
+            return None;
+        };
+        let old = std::mem::replace(&mut *cell.try_borrow_mut().ok()?, v.copy());
+        release(old);
+        Some(())
+    }
+
+    /// Where the value lies that the variable holds. It stays there for as
+    /// long as the closure lives: a closure and a cell are blocks that
+    /// nothing moves.
+    fn at(&self) -> *const Value {
+        match self {
+            Capture::Value(v) => std::ptr::from_ref(v),
+            Capture::Cell(cell) => cell.as_ptr().cast_const(),
+        }
+    }
 }
 
 /// What a closure captured, one for each upvalue of its function. A
@@ -1827,6 +1850,15 @@ impl Host for $Host<'_, '_, '_> {
             }
             _ => NativeItem::Neither,
         }
+    }
+
+    fn captured(&mut self, up: u32) -> *const Value {
+        let closure = (self.m.frames.last())
+            .filter(|frame| frame.up != NO_UPVALS)
+            .and_then(|frame| self.m.closures.get(frame.up as usize));
+        closure
+            .and_then(|closure| captures_of(closure).get(up as usize))
+            .map_or(std::ptr::null(), Capture::at)
     }
 }
     };
@@ -6200,6 +6232,10 @@ thread_local! {
     /// `for` ([`fast`]'s `iternext`): a test that compares such a loop
     /// with the general path's reads it to know which of the two ran.
     pub(crate) static LIST_ITEMS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Writes of a captured variable this thread's fast loops made
+    /// ([`fast_setup`]): the general path makes them as well, and leaves
+    /// the same.
+    pub(crate) static CAPTURED_WRITES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Two-word instructions this thread's machines ran beside the fast
     /// loop's window ([`Machine::run_wide`]): the general path runs them as
     /// well, and gives the same.
@@ -6967,7 +7003,7 @@ mod byte {
         ADD SUB MUL DIV MOD ADDK SUBK MULK DIVK MODK
         EQ LT LE EQK LTK LEK NOT EQJ NEJ LTJ LEJ
         JMP LOOP TEST TESTN STEPS FORLOOP ITERNEXT
-        GETUP CELLGET GETINDEX GETFIELD SETFIELD SETINDEX
+        GETUP CELLGET SETUP CELLSET GETINDEX GETFIELD SETFIELD SETINDEX
         CALL CALLF RET TAILCALL WIDE
         CALLB CALLM INTERP NEWLIST NEWMAP APPENDLIST INSERTMAP
         CALLB_L CALLM_L INTERP_L LISTOF MAPOF
@@ -7185,6 +7221,10 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
             };
         }
         byte::GETUP | byte::CELLGET => captures.get(d.b() as usize)?.read()?,
+        byte::SETUP | byte::CELLSET => {
+            fast_setup(captures, d.a(), regs.reg(d.b())?)?;
+            return next();
+        }
         byte::GETINDEX => {
             let obj = regs.reg(d.b())?;
             let idx = regs.reg(d.c())?;
@@ -7290,7 +7330,7 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
         | 0x32 | 0x33 | 0x36 | 0x39 | 0x3a | 0x3b | 0x3c | 0x3d | 0x3e | 0x3f
         | 0x40 | 0x41 | 0x46 | 0x47 | 0x48 | 0x49 | 0x4a | 0x4b | 0x4c | 0x4d | 0x4e | 0x4f
         | 0x51 | 0x52 | 0x56 | 0x57 | 0x58 | 0x59 | 0x5a | 0x5b | 0x5c | 0x5d | 0x5e | 0x5f
-        | 0x60 | 0x62 | 0x63 | 0x65 | 0x66 | 0x67 | 0x68 | 0x69 | 0x6a | 0x6b | 0x6c | 0x6d | 0x6e | 0x6f
+        | 0x60 | 0x63 | 0x66 | 0x67 | 0x68 | 0x69 | 0x6a | 0x6b | 0x6c | 0x6d | 0x6e | 0x6f
         | 0x70 | 0x71 | 0x72 | 0x73 | 0x74 | 0x75 | 0x76 | 0x77 | 0x78 | 0x79 | 0x7a | 0x7b | 0x7c | 0x7d | 0x7e | 0x7f
         | 0x80 | 0x81 | 0x82 | 0x83 | 0x84 | 0x85 | 0x86 | 0x87 | 0x88 | 0x89 | 0x8a | 0x8b | 0x8c | 0x8d | 0x8e | 0x8f
         | 0x90 | 0x91 | 0x92 | 0x93 | 0x94 | 0x95 | 0x96 | 0x97 | 0x98 | 0x99 | 0x9a | 0x9b | 0x9c | 0x9d | 0x9e | 0x9f
@@ -7303,6 +7343,17 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
     };
     overwrite(regs.reg_mut(d.a())?, v);
     next()
+}
+
+/// `setup` and `cellset` in the fast loop: the captured variable `up` holds
+/// `v`. Never part of [`fast`]: what that function's other arms cost depends
+/// on what it holds.
+#[inline(never)]
+fn fast_setup(captures: &[Capture], up: u32, v: &Value) -> Option<()> {
+    captures.get(up as usize)?.write(v)?;
+    #[cfg(test)]
+    CAPTURED_WRITES.with(|n| n.set(n.get() + 1));
+    Some(())
 }
 
 /// The fast loop's second tier, for a frame whose registers carry no

@@ -935,11 +935,12 @@ pub(crate) mod on_linux {
     }
 
     /// What [`Recording`] keeps in `push_calls` first for a call of
-    /// `fields`, `quick`, `take` and `look`: no register number.
+    /// `fields`, `quick`, `take`, `look` and `captured`: no register number.
     const FIELDS: u32 = u32::MAX - 1;
     const QUICK: u32 = u32::MAX - 2;
     const TAKE: u32 = u32::MAX - 3;
     const LOOK: u32 = u32::MAX - 4;
+    const CAPTURED: u32 = u32::MAX - 5;
 
     impl Host for Recording {
         type Value = u32;
@@ -1004,6 +1005,13 @@ pub(crate) mod on_linux {
             ctx.left = 0x2000;
             ctx.right = 9;
             Item::List
+        }
+        fn captured(&mut self, up: u32) -> *const u32 {
+            self.push_calls.push((CAPTURED, up, 0));
+            match self.push_returns {
+                true => core::ptr::without_provenance(8),
+                false => core::ptr::null(),
+            }
         }
     }
 
@@ -1165,7 +1173,7 @@ pub(crate) mod on_linux {
     }
 
     #[test]
-    fn enter_calls_the_last_four_helpers_through_their_places_in_the_table() {
+    fn enter_calls_the_last_five_helpers_through_their_places_in_the_table() {
         // A value of the runtime, where it lies: what `take` shares and
         // `look` looks at.
         let laid: Box<u32> = Box::new(41);
@@ -1178,6 +1186,7 @@ pub(crate) mod on_linux {
             (56, through(56), (QUICK, 3, 0)),
             (64, through_with_an_address(64, true, at), (TAKE, 3, 41)),
             (72, through_with_an_address(72, false, at), (LOOK, 41, 0)),
+            (80, through(80), (CAPTURED, 3, 0)),
         ] {
             let mut section = section();
             let at = (code::ADD.len() + code::MARK.len() + code::TICK.len()) as u32;
@@ -1207,9 +1216,11 @@ pub(crate) mod on_linux {
                 };
                 let mut ctx = Context::new(100, 10);
                 // `fields` and `take` answer 1 or 0; `quick` 1, or 2
-                // when the instruction raised; `look` which it found.
+                // when the instruction raised; `look` which it found; and
+                // `captured` an address, or none.
                 let answer = match (offset, done) {
                     (72, true) => Item::LIST,
+                    (80, true) => 8,
                     (_, true) => 1,
                     (56, false) => 2,
                     (_, false) => 0,
@@ -1343,6 +1354,9 @@ pub(crate) mod on_linux {
             }
             fn look(&mut self, _ctx: &mut Context, _value: &u32) -> Item {
                 unreachable!("look is not called in this test");
+            }
+            fn captured(&mut self, _up: u32) -> *const u32 {
+                unreachable!("captured is not called in this test");
             }
         }
         let code = armed_with_bodies();

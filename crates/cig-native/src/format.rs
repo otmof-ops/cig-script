@@ -45,8 +45,9 @@ pub const VERSION: u32 = 2;
 /// came with each map. Interface 4 has registers of 16 bytes
 /// ([`value::SIZE`](crate::value::SIZE)), where they were 24. Interface 5
 /// has [`Helpers::take`](crate::Helpers::take) where 4 had `elem`, and
-/// [`Helpers::look`](crate::Helpers::look) after it.
-pub const INTERFACE: u32 = 5;
+/// [`Helpers::look`](crate::Helpers::look) after it. Interface 6 has
+/// [`Helpers::captured`](crate::Helpers::captured) after those.
+pub const INTERFACE: u32 = 6;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64
