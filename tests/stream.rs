@@ -523,8 +523,23 @@ fn chains_and_light_by_a_stream_work_on_the_script() {
             text(&light.stderr)
         );
         assert_eq!(text(&light.stdout), "step a\n", "{by:?}");
-        assert_eq!(text(&light.stderr), text(&lit.stderr), "{by:?}");
+        assert_eq!(
+            without_times(&text(&light.stderr)),
+            without_times(&text(&lit.stderr)),
+            "{by:?}"
+        );
     }
+}
+
+/// What a chain says of its steps, without how long each took: no two runs
+/// need agree on that.
+fn without_times(said: &str) -> String {
+    said.lines()
+        .map(|line| match line.rsplit_once(" (") {
+            Some((step, time)) if time.ends_with(" ms)") => format!("{step} (timed)\n"),
+            _ => format!("{line}\n"),
+        })
+        .collect()
 }
 
 // ----- one open ----------------------------------------------------------------
