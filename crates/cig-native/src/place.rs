@@ -13,7 +13,12 @@
 
 /// Makes the function this is made part of start on a line of 64 bytes, on
 /// the systems whose linkers place each function by the alignment it asks
-/// for (Linux and Windows).
+/// for: Linux, and Windows on x86-64.
+///
+/// Not Windows on ARM. A function's entry in that system's unwind tables
+/// holds its exact length, which the assembler works out before it knows
+/// how far such a filling reaches, and it refuses the function
+/// ("Failed to evaluate function length in SEH unwind info").
 ///
 /// The assembler gives a piece of code the largest alignment asked for
 /// anywhere in it, and a compiler hands it each function as a piece of its
@@ -23,7 +28,11 @@
 pub fn starts_on_a_line() {
     #[cfg(all(
         any(target_arch = "x86_64", target_arch = "aarch64"),
-        not(any(miri, target_vendor = "apple"))
+        not(any(
+            miri,
+            target_vendor = "apple",
+            all(target_arch = "aarch64", target_os = "windows")
+        ))
     ))]
     // SAFETY: the assembler writes instructions that do nothing, or none;
     // no register, no memory and no flag is read or written.

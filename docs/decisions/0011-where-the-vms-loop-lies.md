@@ -27,7 +27,7 @@ In the second build the last jump of a small loop, the one that clears a callee'
 
 ## The decision
 
-1. **The loop starts on a line.** `cig_native::place::starts_on_a_line` is an assembler directive in a path of the loop that is never taken. It raises the alignment of the whole function, and nobody runs the bytes it fills in. (Linux and Windows. macOS places functions otherwise.)
+1. **The loop starts on a line.** `cig_native::place::starts_on_a_line` is an assembler directive in a path of the loop that is never taken. It raises the alignment of the whole function, and nobody runs the bytes it fills in. (Linux, and Windows on x86-64. macOS places functions otherwise, and the unwind tables of Windows on ARM need a function's exact length, which the assembler cannot give with such a filling in it.)
 2. **No jump lies across the end of a line,** in any function. The assembler is told so by `.cargo/config.toml`, for x86-64 (`-x86-align-branch-boundary=64`), and to make room by lengthening instructions before it adds any (`-x86-pad-max-prefix-size=5`).
 
 ## What was tried
