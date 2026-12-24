@@ -793,8 +793,7 @@ fn leave(code: i32) -> ! {
 /// A cig that is built to count what it runs (`scripts/build-release.py`)
 /// writes its counts here. The runtime that counts would write them from
 /// what a C library runs at the end of a process. cig's musl builds and every
-/// Rust program on Windows end without that, and on macOS nothing was written
-/// either.
+/// Rust program on Windows end without that.
 #[cfg(cig_counts_itself)]
 fn write_counts() {
     unsafe extern "C" {

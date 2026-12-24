@@ -83,6 +83,12 @@ def profdata():
 def build(target, folder, flags):
     """cig for `target` with rustc's `flags` beside the ones of .cargo/config.toml."""
     env = {k: v for k, v in os.environ.items() if k not in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS")}
+    # The C in it (zstd) neither counts nor is built from the counts. Where the C compiler is
+    # a clang, its build hands it rustc's profile flags. That clang is another one than rustc's
+    # own: Apple's counts in an older layout, and two layouts in one binary end in a crash.
+    if "msvc" not in target:
+        name = f"CFLAGS_{target.replace('-', '_')}"
+        env[name] = f"{env.get(name, '')} -fno-profile-generate -fno-profile-use".strip()
     start = time.time()
     subprocess.run(
         ["cargo", "build", "--release", "--locked", "--bin", "cig", "--target", target]
@@ -142,30 +148,81 @@ def scripts():
                 yield path, text
 
 
+class Counts:
+    """What the training counted: a file for each run, gathered into one profile.
+
+    A file each, because cig is loaded at another address each time, and what is known of
+    a call through a pointer is the address it went to. The runtime that counts can add a
+    run to the file of the one before, but it adds those addresses as they are: one call in
+    four kept the name of what it called. llvm-profdata reads each file by its own. (And on
+    Windows on ARM a run that added to another's file crashed.)
+    """
+
+    AT_ONCE = 64
+
+    def __init__(self, tool, folder):
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+        self.tool, self.folder, self.whole = tool, folder, folder / "whole.profdata"
+        self.runs, self.files = 0, []
+
+    def of(self, home, *args, **env):
+        """One run of the counting cig in `home`: it comes to an end, and leaves its counts."""
+        own = self.folder / f"{self.runs}.profraw"
+        run = home.run(*args, LLVM_PROFILE_FILE=str(own), **env)
+        what = " ".join([pathlib.Path(str(a)).name for a in args] + [f"{k}={v}" for k, v in env.items()])
+        if run is None:
+            fail(f"cig {what} did not end within two minutes")
+        # An error of the script's is an end like another; a signal, or a fault, is not.
+        if not 0 <= run.returncode < 64:
+            said = run.stderr.decode(errors="replace").strip()[-600:]
+            fail(f"cig {what} ended with {run.returncode} ({run.returncode & 0xFFFFFFFF:#x}): {said}")
+        if not own.exists():
+            fail(f"cig {what} left no counts")
+        self.runs += 1
+        self.files.append(own)
+        if len(self.files) == self.AT_ONCE:
+            self.gather()
+
+    def gather(self):
+        """The runs so far, in one file: a run's own takes megabytes."""
+        if self.files:
+            before, after = [self.whole] if self.whole.exists() else [], self.folder / "next.profdata"
+            subprocess.run([self.tool, "merge", "-o", after, *before, *self.files], check=True)
+            os.replace(after, self.whole)
+            for own in self.files:
+                own.unlink()
+            self.files = []
+
+    def profile(self):
+        """What cig is built from: the counts, but for what the training cannot reach."""
+        self.gather()
+        profile = self.folder / "cig.profdata"
+        subprocess.run([self.tool, "merge", f"--no-function={UNTRAINED}", "-o", profile, self.whole], check=True)
+        return profile
+
+
 def train(cig, counts):
     start, ran = time.time(), 0
-    with Home(cig, {"LLVM_PROFILE_FILE": str(counts / "%4m.profraw")}) as home:
+    with Home(cig) as home:
         for path, text in scripts():
             script = pathlib.Path(home.dir, path.name)
             script.write_text(text, encoding="utf-8", newline="\n")
-            first = home.run("run", script)
-            # An error of the script's is an end like another; a signal is not.
-            if first is None or not 0 <= first.returncode < 64:
-                fail(f"{path.relative_to(ROOT)} did not run to its end")
-            # From the module the first run kept, then on each of the other machines.
-            home.run("run", script)
+            # The second is from the module the first kept.
+            counts.of(home, "run", script)
+            counts.of(home, "run", script)
             for machine in MACHINES:
-                home.run("run", "--engine", "vm", script, CIG_COUNT_ON=machine)
-            home.run("run", "--engine", "tree", script)
-            home.run("check", script)
+                counts.of(home, "run", "--engine", "vm", script, CIG_COUNT_ON=machine)
+            counts.of(home, "run", "--engine", "tree", script)
+            counts.of(home, "check", script)
             ran += 1
         hello = pathlib.Path(home.dir, "hello.cig")
         hello.write_text('exhale "hello"\n', encoding="utf-8", newline="\n")
         for _ in range(STARTS):
-            home.run("run", hello)
+            counts.of(home, "run", hello)
         for args in (["--version"], ["--help"], ["run", "--help"], ["fmt", "--check", hello], ["runs"]):
-            home.run(*args)
-    say(f"trained on {ran} scripts in {time.time() - start:.0f} s")
+            counts.of(home, *args)
+    say(f"trained on {ran} scripts, {counts.runs} runs, in {time.time() - start:.0f} s")
 
 
 def check(cig):
@@ -188,18 +245,11 @@ def main():
     if len(sys.argv) != 2 or sys.argv[1].startswith("-"):
         sys.exit(__doc__)
     target, folder = sys.argv[1], pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
-    tool, counts = profdata(), folder / "counting" / "counts"
-    shutil.rmtree(counts, ignore_errors=True)
-    counts.mkdir(parents=True)
-    counting = build(target, folder / "counting", [f"-Cprofile-generate={counts.as_posix()}", "--cfg=cig_counts_itself"])
-    train(counting, counts)
-    raw = sorted(map(str, counts.glob("*.profraw")))
-    if not raw:
-        fail("the training left no counts")
-    whole, profile = str(counts / "whole.profdata"), counts / "cig.profdata"
-    subprocess.run([tool, "merge", "-o", whole, *raw], check=True)
-    subprocess.run([tool, "merge", f"--no-function={UNTRAINED}", "-o", str(profile), whole], check=True)
-    check(build(target, folder, [f"-Cprofile-use={profile.as_posix()}"]))
+    counts = Counts(profdata(), folder / "counting" / "counts")
+    # Each run is told where its counts go. The folder is for one that is not.
+    generate = f"-Cprofile-generate={counts.folder.as_posix()}"
+    train(build(target, folder / "counting", [generate, "--cfg=cig_counts_itself"]), counts)
+    check(build(target, folder, [f"-Cprofile-use={counts.profile().as_posix()}"]))
 
 
 if __name__ == "__main__":
