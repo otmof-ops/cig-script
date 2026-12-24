@@ -449,7 +449,7 @@ fn settle(merged: &mut Profile, base: Option<&Profile>) {
 /// The marks of two records of one function are at the same places, and it
 /// lost as many builds. How often a place was left is not compared: more
 /// of the same says nothing new of the function.
-fn same_marks(had: &Function, has: &Function) -> bool {
+pub(crate) fn same_marks(had: &Function, has: &Function) -> bool {
     let left = |f: &Function| f.left.iter().map(|l| l.pc).collect::<Vec<_>>();
     had.closed == has.closed && had.lost == has.lost && left(had) == left(has)
 }
@@ -531,6 +531,34 @@ pub(crate) fn ask_bucket(bytes: usize) -> u8 {
         bucket += 1;
     }
     bucket
+}
+
+/// What a question takes, in the processor's cycles, its kernel's part
+/// included (decision 0015): two processes, a small script read, checked,
+/// lowered and weighed, and a hot loop or two of it compiled. In time, and not
+/// in instructions as [`QUESTION`] has it: a compiler that starts executes
+/// hardly two instructions a cycle, and a loop of bytecode five or six.
+const ASKING: u64 = 30_000_000;
+
+/// The same, for each byte of the script.
+const ASKING_A_BYTE: u64 = 1_500;
+
+/// What a step of bytecode takes, in cycles: 41 over the 25 benchmark programs
+/// all together, 61 in the median one.
+const A_STEP: u64 = 50;
+
+/// The samples of its bytecode a run takes before it asks a compiler while it
+/// still runs (decision 0015), for a script of `bytes`.
+///
+/// By then the run has taken as long as the question will. So a question never
+/// doubles what a run costs, however soon the run ends after it, and a run
+/// that goes on for as long again has its answer for most of that. For a
+/// script of 2 kB that is 40 samples, some seven milliseconds; for one of a
+/// megabyte 1,900.
+pub(crate) fn asks_after(bytes: usize) -> u64 {
+    let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+    let takes = ASKING_A_BYTE.saturating_mul(bytes).saturating_add(ASKING);
+    (takes / (feedback::QUANTUM * A_STEP)).max(u64::from(feedback::WARM))
 }
 
 /// `after`, the kept profile with a run's findings merged in, holds a
@@ -1722,6 +1750,25 @@ pub(crate) mod tests {
             let saved = |bucket: u8| (RUNS * feedback::QUANTUM * SAVED_A_STEP) << bucket;
             assert!(saved(ask) >= question, "{bytes}");
             assert!(ask == 2 || saved(ask - 1) < question, "{bytes}");
+        }
+    }
+
+    /// A run asks while it runs once it has taken as long as the question
+    /// will: a longer script later, and never before a function can be warm.
+    #[test]
+    fn a_run_asks_once_it_has_taken_as_long_as_the_question_will() {
+        assert_eq!(asks_after(0), 36);
+        assert_eq!(asks_after(2_000), 40);
+        assert_eq!(asks_after(1_000_000), 1_868);
+        assert!(asks_after(usize::MAX) > 1 << 40);
+        let mut last = u64::from(feedback::WARM);
+        for bytes in (0..2_000_000).step_by(997) {
+            let after = asks_after(bytes);
+            assert!(after >= last, "{bytes}");
+            last = after;
+            let ran = |samples: u64| samples * feedback::QUANTUM * A_STEP;
+            let takes = ASKING + ASKING_A_BYTE * bytes as u64;
+            assert!(ran(after) <= takes && ran(after + 1) > takes, "{bytes}");
         }
     }
 

@@ -31,6 +31,7 @@ A **sample** is one run: its steps, the CPU time of its process up to the end of
 | before there is native code | a run that writes its profile, or starts the compiler, also leaves a sample. The last eight stay |
 | the first run of a new build | is not a sample: it is 2% to 29% dearer, for files no run has read yet |
 | the next three | run on the native code. Where each took less than nine tenths of the least the bytecode took, it is **plainly faster**, and that is the end of it |
+| where no run on the bytecode is there to hold them to | the next one is on the bytecode, and the three are held to that one (decision 0015: the script's first run got its native code while it ran, and was no sample of either path) |
 | otherwise | **each run draws its path,** one in two. When both have 5 runs, and at 8, 12, 18, 27 and 40, the two are compared |
 | decided | nothing is timed and nothing written any more. **Slower:** runs use the bytecode alone. **Faster**, or **the same** after forty of each: they use the native code |
 

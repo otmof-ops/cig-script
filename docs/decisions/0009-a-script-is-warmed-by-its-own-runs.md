@@ -120,9 +120,9 @@ Then an answer that has code takes the place of the entry that is there, whoever
 
 ## Weighed and not taken
 
-- **Compiling in the run.** `cig` would have to link a compiler, and the median compile is longer than the median run.
+- **Compiling in the run.** `cig` would have to link a compiler, and the median compile is longer than the median run. (Built since, without a compiler in `cig`, for the runs that are longer: [decision 0015](0015-native-code-comes-while-the-script-runs.md).)
 - **A daemon that warms.** A second program to install, start, watch and trust, for work that comes at the end of a run anyway.
-- **Warming at the first run with a warm function.** Its profile is one run's, and may be half of what the script does. Decision 0003 says what a first recording misses.
+- **Warming at the first run with a warm function.** Its profile is one run's, and may be half of what the script does. Decision 0003 says what a first recording misses. (A run that has taken as long as the question will asks all the same, for itself: decision 0015.)
 - **Leaving the cost rule to `cig`.** Two programs would hold one table and disagree the day one of them is updated.
 - **Trusting the first `cig-cherry` on `PATH`,** as `warm` does. See section 4.
 - **Asking again after a failure, some runs later.** It needs a count, so a write at every run. The three tries of section 3 are written by the process and not by the run.

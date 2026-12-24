@@ -584,6 +584,24 @@ struct Attached {
     /// The generator the header names, for the run's record: of an entry
     /// whose head passed too.
     made_by: Option<String>,
+    /// The entry is not used from the start: the run takes it at this sample
+    /// of its bytecode, with so many steps from one sample to the next
+    /// ([`late_by_env`]).
+    late: Option<(u64, u64)>,
+}
+
+/// The variable [`late_by_env`] reads.
+const NATIVE_AT_ENV: &str = "CIG_INTERNAL_NATIVE_AT";
+
+/// For a suite that has runs go over to their native code in the middle
+/// (decision 0015): with `CIG_INTERNAL_NATIVE_AT=<n>:<steps>` a run that found
+/// an entry takes it at its `n`th sample, and it takes a sample each `steps`
+/// steps. Read by a run that found an entry, and by no other. Unset outside
+/// tests.
+fn late_by_env() -> Option<(u64, u64)> {
+    let said = std::env::var(NATIVE_AT_ENV).ok()?;
+    let (at, every) = said.split_once(':')?;
+    Some((at.parse().ok()?, every.parse().ok()?))
 }
 
 impl Drop for Attached {
@@ -793,6 +811,17 @@ fn attach_native(
     if !attaches_by_env(crate::program::native_by_env(), recorded) {
         return None;
     }
+    if let Some(late) = late_by_env() {
+        timing.on = false;
+        return Some(Attached {
+            module: std::rc::Rc::clone(module),
+            bodies: 0,
+            entries: 0,
+            built: None,
+            made_by: None,
+            late: Some(late),
+        });
+    }
     // The script's runs decide whether it is used (decision 0012): this
     // one may be drawn to run without it, or it lost.
     let validates = crate::program::validate_by_env();
@@ -830,6 +859,7 @@ fn attach_native(
         entries,
         built,
         made_by,
+        late: None,
     })
 }
 
@@ -1474,6 +1504,12 @@ fn keep_and_ask<W: Watch>(
             None => true,
         };
         let mut left = kept && found.news.is_some();
+        // A process the run started is at work for this script still, and
+        // one works at a time.
+        if crate::vm::asking::is_awaited(interp) {
+            watch.asked(Asked::Before);
+            return true;
+        }
         if let (true, Some(stands)) = (kept, &found.agreed) {
             watch.settled(stands, script);
             let came = warm_after(script, stands, config);
@@ -1568,6 +1604,162 @@ fn warm_after(
     }
 }
 
+/// How much more of its bytecode a run that started with native code runs
+/// before it asks. It has what the runs before it asked for, and its time may
+/// count for or against that (decision 0012): only one that goes on for long
+/// on its bytecode all the same has something new to ask about.
+const HAS_SOME: u64 = 16;
+
+/// What a run is given to ask a compiler with while it runs (decision 0015):
+/// nothing where the script's runs decided, or this one was drawn, to go
+/// without native code (`path`). Whether the `warm` setting lets it is read
+/// when it comes to ask: most runs never do.
+fn asks_while_it_runs(
+    path: Option<crate::pace::Path>,
+    built: Option<crate::vm::feedback::Built>,
+    bytes: usize,
+) -> Option<crate::vm::asking::Asks> {
+    if path == Some(crate::pace::Path::Bytecode) {
+        return None;
+    }
+    let first = crate::burn::profiles::asks_after(bytes);
+    Some(crate::vm::asking::Asks {
+        first: match built {
+            None => first,
+            Some(_) => first.saturating_mul(HAS_SOME),
+        },
+        built,
+        whom: crate::vm::asking::Whom::ACompiler(ask_beside),
+    })
+}
+
+/// Ask a compiler about what a run has seen so far, beside the run: on a
+/// thread of its own that looks whether there is one to ask, keeps the
+/// profile, starts the process the end of a run would ([`warm_command`]),
+/// waits for it, and reads what it left. Under `warm = wait` the run does it
+/// itself.
+///
+/// The process is the one that decides what may be kept (decision 0009), it
+/// has none of the run's streams, and it goes on where the run ends first:
+/// what it keeps is then the next run's.
+fn ask_beside(
+    interp: &Interp,
+    question: crate::vm::asking::Question,
+) -> Option<crate::vm::asking::Asked> {
+    use crate::vm::asking::{Asked, Came};
+    let script = interp.script_path.clone()?;
+    let setting = Config::load().warm();
+    if !setting.asks() {
+        return Some(Asked::Answered(Came::Never));
+    }
+    if setting == crate::config::Warm::Wait {
+        return Some(Asked::Answered(asked_beside(&script, &question, true)));
+    }
+    let (tell, answer) = std::sync::mpsc::sync_channel(1);
+    let work = move || {
+        // The run may be over: then nobody listens.
+        let _ = tell.send(asked_beside(&script, &question, false));
+    };
+    // A thread that cannot be started is a question that is not asked.
+    let thread = std::thread::Builder::new().name("cig-ask".into());
+    thread.spawn(work).ok()?;
+    Some(Asked::AtWork(answer))
+}
+
+/// [`ask_beside`]'s work.
+fn asked_beside(
+    script: &std::path::Path,
+    question: &crate::vm::asking::Question,
+    waits: bool,
+) -> crate::vm::asking::Came {
+    use crate::vm::asking::Came;
+    if !crate::native::LOADS || !crate::program::native_by_env() {
+        return Came::Never;
+    }
+    let Some(compiler) = crate::cherry::unasked() else {
+        return Came::Never;
+    };
+    match asked_of(&compiler, script, question, waits) {
+        Some(entry) => Came::Entry(Box::new(entry)),
+        None => Came::Nothing,
+    }
+}
+
+/// The entry `compiler` leaves for what a run has seen, where it leaves one.
+fn asked_of(
+    compiler: &crate::cherry::Unasked,
+    script: &std::path::Path,
+    question: &crate::vm::asking::Question,
+    waits: bool,
+) -> Option<crate::vm::asking::Entry> {
+    use crate::burn::{nativecache, paces, profiles};
+    let stands = &question.stands;
+    // That compiler judged this very profile, or was started three times for
+    // it and never finished.
+    if stands.judged != cig_native::profile::NOT_JUDGED
+        && profiles::Judging::of(stands, &compiler.path, compiler.by())?.stands(&stands.judged)
+    {
+        return None;
+    }
+    // Kept first: the process reads the profile where it is kept.
+    if let Some(news) = &question.news {
+        profiles::keep(news).ok()?;
+    }
+    let mut child = warm_command(script, waits)?.spawn().ok()?;
+    if !waits {
+        have_it_give_way(child.id());
+    }
+    child.wait().ok()?;
+    let found = nativecache::find(&stands.module)?;
+    // Not where the script's runs were slower with this very code.
+    let choice = paces::choose(&stands.module, &found.build(), || false);
+    if choice.path == crate::pace::Path::Bytecode {
+        return None;
+    }
+    entry_of(found)
+}
+
+/// An entry that was found, its head read and checked, for a run that is
+/// running to take.
+fn entry_of(found: crate::burn::nativecache::Found) -> Option<crate::vm::asking::Entry> {
+    let (profile, maker) = found.built();
+    let made_by = found.generator().to_string();
+    let head = found.head()?;
+    Some(crate::vm::asking::Entry {
+        head,
+        built: crate::vm::feedback::Built { profile, maker },
+        made_by,
+    })
+}
+
+/// The run took native code while it ran: from here on that is the entry it
+/// had. Its time is no sample of either path (decision 0012), since it was on
+/// both.
+fn took_while_it_ran(
+    interp: &Interp,
+    module: &std::rc::Rc<crate::vm::Program>,
+    attached: &mut Option<Attached>,
+    timing: &mut Timing,
+) {
+    let Some(took) = crate::vm::asking::took(interp) else {
+        return;
+    };
+    timing.on = false;
+    timing.choice = None;
+    let has = attached.get_or_insert_with(|| Attached {
+        module: std::rc::Rc::clone(module),
+        bodies: 0,
+        entries: 0,
+        built: None,
+        made_by: None,
+        late: None,
+    });
+    has.bodies = took.bodies;
+    has.entries = took.entries;
+    has.built = Some(took.built);
+    has.made_by = Some(took.made_by.clone());
+}
+
 /// What [`warm_after`] came to. No run says it; `--explain-tiers` reads
 /// it ([`asked_seen`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1587,6 +1779,8 @@ enum Asked {
     Started,
     /// The process was started, and the run waited for it.
     Waited,
+    /// The run asked while it ran, and ended before there was an answer.
+    Before,
 }
 
 /// `--explain-tiers`: who chose the engine the run asked for
@@ -1729,6 +1923,7 @@ fn asked_seen(
     match came {
         // Said by what turned it off, before the ask is looked at.
         Asked::Off | Asked::NoNative => None,
+        Asked::Before => Some(tiers::Asked::Before),
         Asked::NoCompiler => Some(tiers::Asked::NoCompiler(
             crate::cherry::passed_over().map(|(found, _)| found),
         )),
@@ -2601,7 +2796,18 @@ fn run_source_inner(
             // The run's samples (decision 0004): armed here, where a `cig
             // run` starts on the VM, and nowhere else. A run that takes no
             // sample pays this and nothing more.
-            if let Some(hash) = kept_module {
+            let late = attached.as_ref().and_then(|a| a.late);
+            if let (Some((at, every)), Some(hash)) = (late, kept_module) {
+                let program = std::rc::Rc::as_ptr(module) as usize;
+                interp.arm_samples(every, program, hash);
+                interp.asks = Some(crate::vm::asking::Asks {
+                    first: at,
+                    built: None,
+                    whom: crate::vm::asking::Whom::TheTin(|module| {
+                        entry_of(crate::burn::nativecache::find(module)?)
+                    }),
+                });
+            } else if let Some(hash) = kept_module {
                 if may_sample(
                     compiled.is_some(),
                     args.feedback.is_some(),
@@ -2611,9 +2817,15 @@ fn run_source_inner(
                     crate::program::privileged(),
                 ) {
                     crate::vm::feedback::sample_run(&mut interp, module, hash);
+                    interp.asks = asks_while_it_runs(
+                        timing.choice.map(|choice| choice.path),
+                        attached.as_ref().and_then(|a| a.built),
+                        source.as_ref().map_or(0, |s| s.len()),
+                    );
                 }
             }
             let result = crate::vm::run_script(&mut interp, module);
+            took_while_it_ran(&interp, module, &mut attached, &mut timing);
             let (sampled, steps) = (interp.samples.is_some(), interp.steps());
             timing.ends(result.is_ok(), sampled, steps);
             // What follows the script's own work in this interpreter (a
@@ -2798,6 +3010,9 @@ fn run_source_inner(
         // and the ledger has nothing to keep for it (#129).
         let wrote = !interp.kernel.journal().wrote_nothing();
         record.journal_head = wrote.then(|| interp.kernel.journal().head().to_string());
+        if let Some(took) = crate::vm::asking::took(&interp) {
+            record.engine = chosen.note(true, false, Some(&took.made_by));
+        }
         record.finish(status, error);
         // The ledger: where this run's record ended, under this machine's
         // key, so a journal cut short or swapped is caught later.
@@ -3000,6 +3215,10 @@ fn run_source_inner(
             AfterWork::SpawnWait => lower_in_foreground(&args.file),
         }
     }
+    // A suite's run, with samples of its own measure, keeps none of them.
+    if attached.as_ref().is_some_and(|a| a.late.is_some()) {
+        return code;
+    }
     // The end of a run: what its samples found is kept, and where they
     // agree with the kept profile a compiler may be asked
     // ([`keep_and_ask`]). `--explain-tiers` watches that, and says last,
@@ -3045,6 +3264,7 @@ fn run_source_inner(
                 },
                 paced: None,
                 worked: module.as_ref().and_then(|module| module.native_worked()),
+                during: crate::vm::asking::told(&interp).to_vec(),
                 warm: config.warm(),
                 profile_on: config.profile_on(),
                 told: None,

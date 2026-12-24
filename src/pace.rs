@@ -426,6 +426,9 @@ impl Record {
                 };
                 (path, true)
             }
+            // The checks are done, and no run on the bytecode is there to
+            // hold them to: this one is.
+            Stage::Checking if same && self.native.len() >= CHECKS => (Path::Bytecode, true),
             // Another build, or a verdict that is due: from the start.
             _ => (Path::Native, true),
         };
@@ -474,19 +477,21 @@ impl Record {
         match (self.stage, choice.path) {
             (Stage::Landed, Path::Native) => self.stage = Stage::Checking,
             (Stage::Checking, Path::Native) => {
-                self.native.push(sample);
-                if self.native.len() < CHECKS {
-                    return true;
+                // As many as fit, where several runs at once were told to.
+                if self.native.len() < MOST_DRAWN {
+                    self.native.push(sample);
                 }
-                match self.plainly_faster(capacity) {
-                    Some(came) => self.decide(Verdict::Faster, came, now),
-                    // These three came one after another and nobody drew
-                    // them, so they say nothing in a trial.
-                    None => {
-                        self.stage = Stage::Trial;
-                        self.native.clear();
-                    }
+                // A script whose first run took its native code while it ran
+                // (decision 0015) has none on the bytecode to be held to. The
+                // next run is one.
+                let done = self.native.len() >= CHECKS;
+                if done && self.before.iter().any(|other| other.as_much_as(&sample)) {
+                    self.end_the_checks(now, capacity);
                 }
+            }
+            (Stage::Checking, Path::Bytecode) => {
+                self.add_before(sample);
+                self.end_the_checks(now, capacity);
             }
             (Stage::Trial, path) => {
                 let side = match path {
@@ -502,6 +507,19 @@ impl Record {
             _ => return false,
         }
         true
+    }
+
+    /// The checks are over: plainly faster, or a trial says.
+    fn end_the_checks(&mut self, now: u64, capacity: &dyn Fn(u16) -> u32) {
+        match self.plainly_faster(capacity) {
+            Some(came) => self.decide(Verdict::Faster, came, now),
+            // These came one after another and nobody drew them, so they say
+            // nothing in a trial.
+            None => {
+                self.stage = Stage::Trial;
+                self.native.clear();
+            }
+        }
     }
 
     /// A build has landed: what was found of another is over, and its runs
@@ -814,17 +832,58 @@ mod tests {
             // The checks are no draws of the trial.
             assert_eq!(record.timed(), (0, 0));
         }
-        // And with no run on the bytecode nothing is plain: the trial
-        // finds one, and then it is.
+    }
+
+    #[test]
+    fn a_build_with_no_run_on_the_bytecode_to_be_held_to_gets_one() {
+        // The first run of the script took its native code while it ran, and
+        // was no sample. The fifth of the runs after it is on the bytecode.
         let mut record = Record::new();
         let mut draws = Draws(3);
-        let mut on_the_bytecode = 0;
-        let (verdict, _) = until_decided(&mut record, &mut draws, |_, path| {
-            on_the_bytecode += usize::from(path == Path::Bytecode);
+        let mut paths = Vec::new();
+        let (verdict, at) = until_decided(&mut record, &mut draws, |_, path| {
+            paths.push(path);
             run(100_000, if path == Path::Native { 500.0 } else { 1000.0 })
         });
-        assert_eq!(verdict, Some(Verdict::Faster));
-        assert!(on_the_bytecode <= BEHIND, "{on_the_bytecode} runs");
+        assert_eq!((verdict, at), (Some(Verdict::Faster), 5));
+        let native = Path::Native;
+        assert_eq!(paths, [native, native, native, native, Path::Bytecode]);
+        assert_eq!((record.came.native, record.came.bytecode), (3, 1));
+        // It is one run, whatever it says: where the native code is not
+        // plainly the faster, or did other work, the trial begins.
+        for (steps, micros) in [(100_000, 550.0), (300_000, 9000.0)] {
+            let mut record = Record::new();
+            for n in 1..=5 {
+                assert_ne!(record.stage, Stage::Trial, "run {n}");
+                one(
+                    &mut record,
+                    &BUILD,
+                    1000,
+                    &mut draws,
+                    |_, path| match path {
+                        Path::Native => run(100_000, 500.0),
+                        Path::Bytecode => run(steps, micros),
+                    },
+                );
+            }
+            assert_eq!(record.stage, Stage::Trial, "{steps} steps in {micros}");
+            assert_eq!(record.timed(), (0, 0));
+        }
+        // Two runs at once that were both told to use the native code.
+        let mut record = Record::new();
+        for _ in 0..3 {
+            one(&mut record, &BUILD, 1000, &mut draws, |_, _| {
+                run(100_000, 500.0)
+            });
+        }
+        let both = [(); 2].map(|()| record.choose(&BUILD, 1000, || true, || true));
+        for choice in both {
+            assert_eq!(choice.path, Path::Native);
+            assert!(record.add(&choice, run(100_000, 500.0), 1000, &capacity));
+        }
+        assert_eq!((record.stage, record.timed()), (Stage::Checking, (4, 0)));
+        let next = record.choose(&BUILD, 1000, || true, || panic!("nothing is drawn"));
+        assert_eq!((next.path, next.timed), (Path::Bytecode, true));
     }
 
     #[test]

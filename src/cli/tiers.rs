@@ -25,6 +25,7 @@
 //! | `native.state` | `loaded` or `none` |
 //! | `native.why`, `native.text` | a word for the reason, and the sentence |
 //! | `native.functions`, `.bodies`, `.entries`, `.bytes`, `.made`, `.compiler`, `.from` | what a loaded entry holds: the functions with native code, its loop bodies and typed entries, the length of its code, the time it was made at or before (RFC 3339: its file's time, which a load moves forward once a day), the compiler's version line, and `own-runs`, `another-profile` or `no-profile` |
+//! | `native.asked` | the questions this run asked a compiler while it ran, where it asked any: `at` (the steps it had counted) and `took` (the steps it had counted when it took native code for an answer, or null) |
 //! | `native.entered`, `.steps`, `.closed` | in this run: the functions whose native code was loaded, the steps that code counted (a floor), and the ways in it gave back to the bytecode |
 //! | `timing` | null where the run found no native code, or with the `warm` setting off and nothing decided; else `state` (`checking`, `trial`, `faster`, `same`, `slower`), `run` (`native` or `bytecode`: what this run was told to run on), `timed` (this run's time counts), `native_runs`, `bytecode_runs` and `ratio` (the native code's time over the bytecode's; null before a verdict), `decided` (RFC 3339, or null) and `text` |
 //! | `functions[]` | one for each function that was warm in this run or has native code: `index`, `name`, `line`, `samples`, `steps` (on the bytecode: the samples times 16,381), `body` (`ran`, `loaded`, `not-entered`, `unused` or null), `native_steps`, `entries`, `closed`, `leaves`, `held` (`lost`, `closed`, `left` from earlier runs, or null) and `text` |
@@ -33,6 +34,7 @@
 use super::run::{AutoLower, ChoiceOutcome, EngineArg};
 use crate::config::Warm;
 use crate::pace::{Path, Stage, Standing, Verdict, CHECKS, MOST};
+use crate::vm::asking::During;
 use crate::vm::feedback::{Body, Profiled, Ran, Told, QUANTUM, WARM};
 use crate::vm::{Unit, Worked};
 
@@ -152,6 +154,9 @@ pub(crate) enum Asked {
     /// The process was started, and how often one was started for this
     /// profile before; `waited` where the run waited for it.
     Started { before: u8, waited: bool },
+    /// The run asked while it ran (decision 0015), and ended before there
+    /// was an answer.
+    Before,
 }
 
 /// What a run holds when its work is done ([`explain`] reads it).
@@ -188,6 +193,8 @@ pub(crate) struct Seen {
     pub(crate) paced: Option<Paced>,
     /// What the native code did, where the run loaded any.
     pub(crate) worked: Option<Worked>,
+    /// The questions the run asked while it ran (decision 0015).
+    pub(crate) during: Vec<During>,
     pub(crate) warm: Warm,
     pub(crate) profile_on: bool,
     /// The run's samples and functions, where it was on the VM.
@@ -223,6 +230,8 @@ pub(crate) struct Explained {
     pub(crate) native: Said,
     /// The entry the run was given, and what it did.
     pub(crate) loaded: Option<(Made, Option<Worked>)>,
+    /// What the run asked while it ran.
+    pub(crate) during: Vec<During>,
     /// What the script's runs were timed at.
     pub(crate) timing: Option<(Paced, Said)>,
     pub(crate) functions: Vec<(Ran, String)>,
@@ -531,7 +540,18 @@ fn kind_sentence(seen: &Seen) -> Option<Said> {
 fn native(seen: &Seen) -> Said {
     let script = &seen.script;
     if let Entry::Used(made) = &seen.entry {
-        return said("loaded", loaded(made, seen.worked));
+        let has = loaded(made, seen.worked);
+        return match seen.during.iter().rev().find_map(|d| d.took_at.map(|at| (d.asked_at, at))) {
+            Some((asked, took)) => said(
+                "came",
+                format!(
+                    "came while the script ran: this run asked cig-cherry after {} steps and has had it since step {}. It is {has}",
+                    about(asked),
+                    about(took),
+                ),
+            ),
+            None => said("loaded", has),
+        };
     }
     if let Some(kind) = kind_sentence(seen) {
         return kind;
@@ -708,7 +728,7 @@ fn native(seen: &Seen) -> Said {
             "not-started",
             "none: its runs agree now, and the process that asks a compiler could not be started. A later run tries again.".to_string(),
         ),
-        Asked::Started { .. } => said(
+        Asked::Started { .. } | Asked::Before => said(
             "bytecode",
             "none in this run: every step of it ran on the bytecode.".to_string(),
         ),
@@ -733,6 +753,13 @@ pub(crate) fn paced(standing: &Standing, script: &str) -> Said {
     );
     match standing.stage {
         Stage::Before => said("not-timed", "no run with it was timed yet.".to_string()),
+        Stage::Checking if standing.native >= CHECKS => said(
+            "checking",
+            format!(
+                "whether it is faster is being timed: {} with it are done, and the next is on the bytecode, to hold them to.",
+                counted(standing.native as u64, "run", "runs"),
+            ),
+        ),
         Stage::Landed | Stage::Checking => said(
             "checking",
             format!(
@@ -932,6 +959,12 @@ fn next(seen: &Seen) -> Vec<Said> {
         )),
         _ => {}
     }
+    if seen.asked == Some(Asked::Before) {
+        out.push(said(
+            "asked-during",
+            "this run asked cig-cherry while it ran and ended before there was an answer: where something pays, the next run finds it compiled.".to_string(),
+        ));
+    }
     if let Some(Asked::Started { before, waited }) = &seen.asked {
         let tries = match before {
             0 => String::new(),
@@ -981,6 +1014,7 @@ pub(crate) fn explain(seen: &Seen) -> Explained {
         engine: engine(seen),
         native: native(seen),
         loaded: used,
+        during: seen.during.clone(),
         timing: seen
             .paced
             .map(|run| (run, paced(&run.standing, &seen.script))),
@@ -1039,6 +1073,15 @@ pub(crate) fn json(explained: &Explained) -> serde_json::Value {
         ("why", text(explained.native.why)),
         ("text", text(&explained.native.text)),
     ];
+    if !explained.during.is_empty() {
+        let asked = explained.during.iter().map(|question| {
+            object(vec![
+                ("at", Value::from(question.asked_at)),
+                ("took", Value::from(question.took_at)),
+            ])
+        });
+        native.push(("asked", Value::Array(asked.collect())));
+    }
     if let Some((made, worked)) = &explained.loaded {
         native.push(("bodies", Value::from(made.bodies)));
         native.push(("entries", Value::from(made.entries)));
@@ -1222,6 +1265,7 @@ mod tests {
             entry: Entry::None,
             paced: None,
             worked: None,
+            during: Vec::new(),
             warm: Warm::On,
             profile_on: true,
             told: Some(told(Profiled::NotRead, 2)),
@@ -1832,6 +1876,51 @@ mod tests {
                 "this was a dry run: it takes no samples and keeps no profile, so nothing follows from it.".to_string()
             )]
         );
+    }
+
+    #[test]
+    fn a_run_that_asked_while_it_ran_says_when_and_what_came_of_it() {
+        let during = |took_at: Option<u64>| During {
+            asked_at: 900_955,
+            took_at,
+        };
+        // It asked twice and took what came the second time.
+        let explained = explain(&Seen {
+            entry: Entry::Used(made(2, 0, From::OwnRuns)),
+            worked: Some(worked(2, 4_095_250)),
+            during: vec![during(None), during(Some(2_620_960))],
+            ..seen()
+        });
+        assert_eq!(explained.native.why, "came");
+        assert_eq!(
+            explained.native.text,
+            "came while the script ran: this run asked cig-cherry after 900,000 steps and has had it since step 2.6 million. It is 2 functions (2 loop bodies), 4,120 bytes, made on or before 2026-12-23 at 04:26 UTC by cig-cherry 0.6.0, from the profile the script's own runs kept, as it stands. In this run the loop bodies of 2 functions were loaded and counted at least 4.1 million steps."
+        );
+        let asked = &json(&explained)["tiers"]["native"]["asked"];
+        assert_eq!(
+            asked,
+            &serde_json::json!([
+                {"at": 900_955, "took": null},
+                {"at": 900_955, "took": 2_620_960},
+            ])
+        );
+        // It started with native code, asked for more, and nothing came.
+        let explained = explain(&Seen {
+            entry: Entry::Used(made(2, 0, From::OwnRuns)),
+            during: vec![during(None)],
+            ..seen()
+        });
+        assert_eq!(explained.native.why, "loaded");
+        // It ended before there was an answer.
+        let explained = explain(&Seen {
+            during: vec![during(None)],
+            told: Some(told(Profiled::Same, 64)),
+            asked: Some(Asked::Before),
+            ..seen()
+        });
+        assert_eq!(explained.native.why, "bytecode");
+        let next: Vec<_> = explained.next.iter().map(|said| said.why).collect();
+        assert_eq!(next, ["asked-during"]);
     }
 
     #[test]
