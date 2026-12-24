@@ -343,6 +343,15 @@ impl Scope {
         drop(parent);
     }
 
+    /// Let go of what this scope names, whoever holds the scope: a function
+    /// of its own does, and one that ends with the process is never without a
+    /// holder ([`super::Interp::ends_with_the_process`]).
+    pub(super) fn let_go(&self) {
+        let vars = self.vars.replace(Vars::new());
+        // Nothing is borrowed any more: a value's own end may come by here.
+        drop(vars);
+    }
+
     /// When this scope was made (see `next_serial`).
     pub fn serial(&self) -> u64 {
         self.serial

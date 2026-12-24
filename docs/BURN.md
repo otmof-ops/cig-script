@@ -1611,7 +1611,7 @@ own object:
 | `tiers.script` | the script as it was named |
 | `tiers.engine.ran` | `vm` or `tree` |
 | `tiers.engine.module` | `kept` (the tin had the module), `lowered` (this run made it), or null |
-| `tiers.engine.why`, `.text` | a word for the reason (`kept`, `lowered-short`, `lowered-asked`, `long-first`, `long-second`, `long-stream`, `refused`, `asked-tree`, `no-check`, `auto-lower-off`, `no-module`, `compiled-bytecode`, `compiled-script`) and the sentence |
+| `tiers.engine.why`, `.text` | a word for the reason (`kept`, `lowered-short`, `lowered-waits`, `lowered-asked`, `started-over`, `long-first`, `long-second`, `long-stream`, `refused`, `asked-tree`, `no-check`, `auto-lower-off`, `no-module`, `compiled-bytecode`, `compiled-script`) and the sentence |
 | `tiers.native.state` | `loaded` or `none` |
 | `tiers.native.why`, `.text` | a word for the reason (`loaded`, or `came` where the run took it while it ran; or `tree-walker`, `module-not-kept`, `not-this-machine`, `raised-rights`, `turned-off`, `recorded`, `another-cig`, `another-compiler`, `refused`, `warm-off`, `profile-off`, `not-sampled`, `no-warm-function`, `no-profile-kept`, `not-settled-first`, `not-settled`, `profile-not-written`, `not-hot-enough`, `no-compiler`, `judged-nothing`, `judged-failed`, `tried-out`, `not-started`, `drawn-without`, `timed-slower`, `bytecode`; `stream`, `dry-run`, `compiled`) and the sentence |
 | `tiers.native.bodies`, `.entries` | a loaded entry's loop bodies and typed entries |

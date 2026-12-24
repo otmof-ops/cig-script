@@ -2485,6 +2485,31 @@ fn a_run_that_goes_on_has_its_native_code_before_it_ends() {
 }
 
 #[test]
+fn a_run_that_goes_on_says_what_it_is_in_to_a_compiler_that_asks() {
+    // `sum` is called once, and the run is in its loop when it asks. A
+    // compiler that says it takes them is told the functions with a frame:
+    // the top level and `sum`.
+    let place = Place::new(LONG);
+    let says = format!("{}\nrunning 1", versions(true));
+    place.stand_in(&print(&says), &place.answer(&stopping(LONG)));
+    place.run_of("s.cig", LONG_SAYS, &[("CIG_WARM", "wait")]);
+    let started = place.started();
+    assert_eq!(started[0], "--versions", "{started:?}");
+    assert!(started.len() > 1, "{started:?}");
+    for line in &started[1..] {
+        assert!(line.ends_with(" --auto --running 0,1"), "{started:?}");
+    }
+    assert_eq!(place.ended(), ["Kept"]);
+    // One that a run asks when it is over is in nothing any more.
+    let place = Place::new(HOT);
+    place.stand_in(&print(&says), &place.answer(&stopping(HOT)));
+    place.settle();
+    place.run();
+    let started = place.started();
+    assert!(asked(&started), "{started:?}");
+}
+
+#[test]
 fn a_run_does_not_wait_for_an_answer_and_the_next_run_has_it() {
     let place = Place::new(LONG);
     let go = place.at("go");
@@ -2555,12 +2580,124 @@ fn a_run_asks_nobody_with_warming_off_or_with_no_compiler() {
     let alone = Place::new(LONG);
     alone.run_of("s.cig", LONG_SAYS, &[("CIG_WARM", "wait")]);
     alone.untouched("no compiler");
+    // What such a run saw is kept at its end all the same, so that the next
+    // one like it settles the profile and the ones after it record nothing.
+    alone.run_of("s.cig", LONG_SAYS, &[("CIG_WARM", "wait")]);
+    assert!(place.settled(), "{}", place.kept());
+    assert!(alone.settled(), "{}", alone.kept());
     // And a run that ends before a question would pay asks at its end, as it
     // did: at the second one that agrees.
     let place = Place::new(HOT);
     place.good_stand_in(&stopping(HOT));
     place.run();
     assert_eq!(place.processes(), 0);
+}
+
+// ----- a long script's first run that goes on (decision 0016) -----
+
+/// [`LONG`] after 5 kB of comments, printing a hundred lines before its loop:
+/// a script a first run leaves to the tree-walker, which looks after 26,000
+/// steps whether it starts over.
+fn long_and_talkative() -> String {
+    let lines = "for i in 0..100 {\n  exhale \"line\", i\n}\n";
+    after_comments(5_000, &format!("{lines}{LONG}"))
+}
+
+#[test]
+fn a_long_scripts_first_run_starts_over_on_the_vm_when_it_goes_on() {
+    let place = Place::new(&long_and_talkative());
+    let off = [("CIG_WARM", "off")];
+    let explained = ["run", "--explain-tiers", "--json", "s.cig"];
+    let walked = place.cig(&["run", "--engine", "tree", "s.cig"], &off);
+    let out = place.cig(&explained, &off);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    // Every line once, in its order, whatever was out when it started over.
+    assert!(
+        text(&out.stdout).starts_with(&text(&walked.stdout)),
+        "{}",
+        text(&out.stdout)
+    );
+    assert_eq!(text(&walked.stdout).lines().count(), 101);
+    let said = tiers_object(&out);
+    assert_eq!(said["engine"]["why"], "started-over", "{said}");
+    assert_eq!(said["engine"]["ran"], "vm");
+    assert_eq!(said["engine"]["module"], "lowered");
+    // Its record says so, and that it was one run.
+    let runs = place.cig(&["runs", "--json"], &[]);
+    let runs = text(&runs.stdout);
+    assert_eq!(runs.matches("started_over").count(), 1, "{runs}");
+    let folders = fs::read_dir(place.tin.home().join("runs")).expect("the runs");
+    let shown: String = folders
+        .flatten()
+        .filter(|run| run.path().is_dir())
+        .map(|run| run.file_name().to_string_lossy().to_string())
+        .map(|id| text(&place.cig(&["runs", &id], &[]).stdout))
+        .collect();
+    let said = "it began on the tree-walker and started over after 2";
+    assert_eq!(shown.matches(said).count(), 1, "{shown}");
+    // The module is kept: the next run starts on the VM.
+    let said = tiers_object(&place.cig(&explained, &off));
+    assert_eq!(said["engine"]["why"], "kept", "{said}");
+}
+
+#[test]
+fn a_long_scripts_first_run_that_did_what_is_done_once_stays_where_it_is() {
+    let off = [("CIG_WARM", "off")];
+    let explained = ["run", "--explain-tiers", "--json", "s.cig"];
+    for once in [
+        "log.info(\"begins\")\n",
+        "pack { \".\" }\nburn {\n  fs.write_text(\"made\", \"once\")\n}\n",
+    ] {
+        let place = Place::new(&after_comments(5_000, &format!("{once}{LONG}")));
+        for why in ["long-first", "long-second"] {
+            let out = place.cig(&explained, &off);
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+            let said = tiers_object(&out);
+            assert_eq!(said["engine"]["why"], why, "{once}{said}");
+        }
+    }
+    // One that ends before it looks is what it was, and so is one that was
+    // told which engine to take.
+    let place = Place::new(&cold_and_long());
+    let said = tiers_object(&place.cig(&explained, &off));
+    assert_eq!(said["engine"]["why"], "long-first", "{said}");
+    let place = Place::new(&long_and_talkative());
+    let asked = [
+        "run",
+        "--explain-tiers",
+        "--json",
+        "--engine",
+        "tree",
+        "s.cig",
+    ];
+    let said = tiers_object(&place.cig(&asked, &off));
+    assert_eq!(said["engine"]["why"], "asked-tree", "{said}");
+}
+
+#[test]
+fn a_long_script_that_waits_is_on_the_vm_from_its_first_run() {
+    let off = [("CIG_WARM", "off")];
+    let explained = ["run", "--explain-tiers", "--json", "s.cig"];
+    let waits = "for i in 0..3 {\n  time.sleep_ms(1)\n}\n";
+    let place = Place::new(&after_comments(5_000, waits));
+    let said = tiers_object(&place.cig(&explained, &off));
+    assert_eq!(said["engine"]["why"], "lowered-waits", "{said}");
+    // One so long that lowering it would be a wait of its own does not.
+    let place = Place::new(&after_comments(70_000, waits));
+    let said = tiers_object(&place.cig(&explained, &off));
+    assert_eq!(said["engine"]["why"], "long-first", "{said}");
+}
+
+#[test]
+fn a_long_scripts_very_first_run_has_native_code_before_it_ends() {
+    let script = long_and_talkative();
+    let place = Place::new(&script);
+    place.good_stand_in(&stopping(&script));
+    let args = ["run", "--explain-tiers", "--json", "s.cig"];
+    let out = place.cig(&args, &[("CIG_WARM", "wait")]);
+    let said = tiers_object(&out);
+    assert_eq!(said["engine"]["why"], "started-over", "{said}");
+    assert_eq!(said["native"]["why"], "came", "{said}");
 }
 
 // ----- `cig run --explain-tiers` and `cig cherry why` (#339) -----

@@ -5062,8 +5062,7 @@ impl<T: Tier> Machine<'_, T> {
         // makes warm may be asked for here, and is then found below.
         // Steps that machine code counted lead to none.
         if self.interp.sample_due() && self.interp.sample_is_the_vms() {
-            let func = self.frames.last().map(|f| f.func);
-            feedback::sample(self.interp, program, func, d.pc);
+            feedback::sample(self.interp, program, &self.frames, d.pc);
         }
         let next = d.pc as usize + d.width as usize;
         if program.builds.get() != 0 {

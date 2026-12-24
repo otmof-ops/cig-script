@@ -9,6 +9,7 @@ mod eval;
 /// pair, or the error it raises. Public so the compiler can hold its
 /// native code to them in its own tests.
 pub mod ops;
+mod over;
 pub(crate) mod record;
 
 pub(crate) use eval::{
@@ -118,6 +119,9 @@ pub struct Interp {
     /// What the run asks a compiler with while it runs (decision 0015):
     /// `None` in one that does not.
     pub(crate) asks: Option<crate::vm::asking::Asks>,
+    /// A run on the tree-walker that may start over on the VM (decision
+    /// 0016), and one that did.
+    over: over::Over,
 }
 
 /// E701: `name` changes the world outside every burn block. The
@@ -190,7 +194,34 @@ impl Interp {
             recordings: None,
             samples: None,
             asks: None,
+            over: over::Over::default(),
         }
+    }
+
+    /// Every count as [`Interp::new`] makes it and the script's names gone,
+    /// with the kernel, the output, the budget and the script's name as they
+    /// are: for a run that starts over ([`Interp::start_over`]).
+    fn begin_again(&mut self) {
+        self.globals.let_go();
+        self.burn_depth = 0;
+        self.unlit_depth = 0;
+        self.call_depth = 0;
+        self.loop_depth = 0;
+        self.cough_payload = None;
+        self.exit_requested = None;
+        self.chain_stack.clear();
+        self.recs.clear();
+        self.over = over::Over::default();
+        self.point = u64::MAX;
+        self.set_steps(0);
+    }
+
+    /// The countdown stops at the count `at` too, on the tree-walker, which
+    /// takes no samples: `u64::MAX` for nowhere but the budget's end.
+    fn stop_at(&mut self, at: u64) {
+        let s = self.steps();
+        self.point = at;
+        self.set_steps(s);
     }
 
     /// The process ends when this run is over: what the script still holds
@@ -510,7 +541,7 @@ impl Interp {
         }
         self.left = self.stop().saturating_sub(s);
         self.base = s.wrapping_add(self.left);
-        Ok(())
+        self.look_whether_to_start_over(s, span)
     }
 
     #[cold]
@@ -550,6 +581,7 @@ impl Interp {
     /// A burn block starts: effects are allowed from here, simulated in an
     /// `unlit` one.
     pub(crate) fn burn_open(&mut self, unlit: bool) {
+        self.over.note(over::Done::Once);
         self.burn_depth += 1;
         if unlit {
             self.unlit_depth += 1;
@@ -607,6 +639,7 @@ impl Interp {
         if roots.is_empty() {
             return Ok(());
         }
+        self.over.note(over::Done::Once);
         self.kernel.set_pack(roots).map_err(|d| d.or_at(span))
     }
 

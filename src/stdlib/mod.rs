@@ -44,6 +44,7 @@ pub(crate) const fn b(
         max_args,
         func,
         calls_back: false,
+        repeats: true,
     }
 }
 

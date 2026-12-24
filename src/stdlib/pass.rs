@@ -23,14 +23,18 @@ use crate::value::{expect_str, opt_map, Builtin, Effect, Value};
 use cig_pass::{Action, IssueError, Network, Pass};
 
 pub const TABLE: &[Builtin] = &[
-    b("pass.issue", Effect::Read, 3, Some(4), issue).calling_back(),
-    b("pass.find", Effect::Read, 2, Some(3), find),
-    b("pass.memo", Effect::Read, 3, Some(4), memo).calling_back(),
-    b("pass.check", Effect::Read, 1, Some(2), check),
-    b("pass.narrow", Effect::Pure, 2, Some(2), narrow),
-    b("pass.spend", Effect::Read, 1, Some(2), spend),
-    b("pass.show", Effect::Pure, 1, Some(1), show),
-    b("pass.recording", Effect::Pure, 0, Some(0), recording),
+    b("pass.issue", Effect::Read, 3, Some(4), issue)
+        .calling_back()
+        .only_once(),
+    b("pass.find", Effect::Read, 2, Some(3), find).only_once(),
+    b("pass.memo", Effect::Read, 3, Some(4), memo)
+        .calling_back()
+        .only_once(),
+    b("pass.check", Effect::Read, 1, Some(2), check).only_once(),
+    b("pass.narrow", Effect::Pure, 2, Some(2), narrow).only_once(),
+    b("pass.spend", Effect::Read, 1, Some(2), spend).only_once(),
+    b("pass.show", Effect::Pure, 1, Some(1), show).only_once(),
+    b("pass.recording", Effect::Pure, 0, Some(0), recording).only_once(),
 ];
 
 // ----- conversions -----------------------------------------------------------------

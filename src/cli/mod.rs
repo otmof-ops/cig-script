@@ -631,6 +631,7 @@ pub(crate) const WORDS: &str = "\
 --repo
 --require-pass
 --root
+--running
 --samples
 --save
 --schema
@@ -1432,6 +1433,7 @@ mod tests {
             "__lower",
             "__warm",
             "--background",
+            "--running",
             "__feedback",
             "--steps",
             "--function",
@@ -1518,7 +1520,7 @@ mod tests {
         assert!(own("run").contains(&"max_steps".to_string()));
         assert_eq!(own("check"), ["file", "deny_warnings"]);
         assert_eq!(own("__lower"), ["file", "background"]);
-        assert_eq!(own("cherry __warm"), ["file", "background"]);
+        assert_eq!(own("cherry __warm"), ["file", "background", "running"]);
         let feedback = own("__feedback");
         assert_eq!(feedback.len(), 4 + own("run").len(), "{feedback:?}");
         assert_eq!(

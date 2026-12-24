@@ -176,8 +176,13 @@ pub(crate) struct Seen {
     pub(crate) module: Option<&'static str>,
     /// Why the tree-walker ran a script the VM could have had.
     pub(crate) why_tree: Option<String>,
+    /// The run began on the tree-walker and started over after so many steps
+    /// (decision 0016).
+    pub(crate) over: Option<u64>,
     /// The script's length.
     pub(crate) bytes: usize,
+    /// That is more than every first run lowers.
+    pub(crate) long: bool,
     /// The tin keeps the module the run was on.
     pub(crate) module_kept: bool,
     /// This cig loads native code on this system.
@@ -315,6 +320,17 @@ fn engine(seen: &Seen) -> Said {
             ),
         };
     }
+    if let (true, Some(steps)) = (seen.on_vm, seen.over) {
+        return said(
+            "started-over",
+            format!(
+                "the bytecode VM: the script is longer than 4 KiB ({} bytes), so this run began on the tree-walker. After {} steps it had gone on for long and had done nothing that is done once, so it lowered the script itself{} and started over.",
+                grouped(bytes as u64),
+                about(steps),
+                kept_or_not(seen)
+            ),
+        );
+    }
     if seen.on_vm {
         return match (seen.module, seen.engine) {
             (Some("cached"), _) => said(
@@ -326,6 +342,14 @@ fn engine(seen: &Seen) -> Said {
                 format!(
                     "the bytecode VM: {} asks for it, and this run lowered the script itself{}.",
                     chosen(seen, "vm"),
+                    kept_or_not(seen)
+                ),
+            ),
+            _ if seen.long => said(
+                "lowered-waits",
+                format!(
+                    "the bytecode VM: the script waits somewhere (time.sleep_ms), and beside that lowering its {} bytes is nothing, so this run did it itself{}.",
+                    grouped(bytes as u64),
                     kept_or_not(seen)
                 ),
             ),
@@ -1256,7 +1280,9 @@ mod tests {
             plan: ChoiceOutcome::VmCached,
             module: Some("cached"),
             why_tree: None,
+            over: None,
             bytes: 92,
+            long: false,
             module_kept: true,
             loads: true,
             raised: false,
@@ -1875,6 +1901,32 @@ mod tests {
                 "dry-run",
                 "this was a dry run: it takes no samples and keeps no profile, so nothing follows from it.".to_string()
             )]
+        );
+    }
+
+    #[test]
+    fn a_long_script_on_the_vm_in_its_first_run_says_how_it_got_there() {
+        let long = Seen {
+            module: Some("lowered"),
+            bytes: 18_740,
+            long: true,
+            ..seen()
+        };
+        let engine = |seen: &Seen| {
+            let said = explain(seen).engine;
+            (said.why, said.text)
+        };
+        let over = Seen {
+            over: Some(99_211),
+            ..long.clone()
+        };
+        assert_eq!(
+            engine(&over),
+            ("started-over", "the bytecode VM: the script is longer than 4 KiB (18,740 bytes), so this run began on the tree-walker. After 99,000 steps it had gone on for long and had done nothing that is done once, so it lowered the script itself and kept the module and started over.".to_string())
+        );
+        assert_eq!(
+            engine(&long),
+            ("lowered-waits", "the bytecode VM: the script waits somewhere (time.sleep_ms), and beside that lowering its 18,740 bytes is nothing, so this run did it itself and kept the module.".to_string())
         );
     }
 

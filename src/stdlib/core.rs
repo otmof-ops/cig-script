@@ -24,8 +24,10 @@ pub static GLOBALS: &[Builtin] = &[
     b("entries", Effect::Pure, 1, Some(1), entries),
     b("assert", Effect::Pure, 1, Some(2), assert),
     b("exit", Effect::Pure, 0, Some(1), exit),
-    b("stdin", Effect::Read, 0, Some(0), stdin),
-    b("light", Effect::Pure, 1, Some(2), super::chain::light).calling_back(),
+    b("stdin", Effect::Read, 0, Some(0), stdin).only_once(),
+    b("light", Effect::Pure, 1, Some(2), super::chain::light)
+        .calling_back()
+        .only_once(),
 ];
 
 fn len(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> {

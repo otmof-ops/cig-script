@@ -270,13 +270,15 @@ The rows: `cig run` is cig's interpreter; stage a and stage b are programs [cigc
 
 Whole processes, start-up included, on a 2018 laptop on battery. cig's times include a start-up cost that grows with its run history, which this run found ([#252](https://github.com/otmof-ops/cig-script/issues/252)).
 
-**`cig run` runs on the VM by default** from 1.26.0 (1.25.0 has the VM behind `cig run --engine vm`, [measured here](docs/ENGINES-1.25.0.md)). A script of up to 4 KiB is on the VM from its first run, which lowers it and keeps its module in the tin. A longer script's first two runs take the tree-walker, as every script's did in 1.26.0: the second leaves a `cig __lower` behind that lowers the script and keeps its module, and every later run takes the VM. `cig run --engine tree` is still there. Measured on another machine than the table above, on the source as it was before the release ([the run](docs/ENGINES-2026-11-25.md)): over the 21 compute programs the default takes 0.47 of the tree-walker's time, faster on 19, level on 2 and slower on 0; against `--engine vm` with the module kept, it takes 0.99 on the geometric mean. Against the other languages in the same rounds, cig's time over theirs at the geometric mean, and the programs it is faster on, level on and slower on:
+**`cig run` runs on the VM by default** from 1.26.0 (1.25.0 has the VM behind `cig run --engine vm`, [measured here](docs/ENGINES-1.25.0.md)). A script of up to 4 KiB is on the VM from its first run, which lowers it and keeps its module in the tin. A longer script's first two runs begin on the tree-walker, as every script's did in 1.26.0: the second leaves a `cig __lower` behind that lowers the script and keeps its module, and every later run takes the VM. One that goes on for long starts over on the VM (below). `cig run --engine tree` is still there. Measured on another machine than the table above, on the source as it was before the release ([the run](docs/ENGINES-2026-11-25.md)): over the 21 compute programs the default takes 0.47 of the tree-walker's time, faster on 19, level on 2 and slower on 0; against `--engine vm` with the module kept, it takes 0.99 on the geometric mean. Against the other languages in the same rounds, cig's time over theirs at the geometric mean, and the programs it is faster on, level on and slower on:
 
 | time ÷ theirs | Lua | LuaJIT `-joff` | LuaJIT | CPython | Node | Rust |
 |---|---:|---:|---:|---:|---:|---:|
 | `cig run` | 1.35 (4/0/14) | 1.55 (5/0/13) | 2.54 (3/0/15) | 0.63 (19/1/1) | 0.22 (18/1/1) | 6.45 (0/0/6) |
 
 A script of up to 4 KiB is lowered by its own first run ([counted and timed here](docs/ENGINES-FIRST-RUNS-2026-12-23.md)): over the 25 benchmark programs a first run executes 0.48 of what 1.26.0's did, and a script that computes nothing pays 0.2 to 0.4 ms once (`hello` 1.85 ms, where 1.26.0 took 1.69). A longer script gets onto the VM without a run that does the lowering itself ([measured here](docs/ENGINES-FIRST-RUNS-2026-11-25.md)): on 500 lines the first run takes 0.97 of the tree-walker's time, and the second, which starts the lowering in a process of its own, 1.10 (1.77 where that process has to share one CPU with it). From its third run on, cigo's 20,992-line script starts in 10.5 ms where the tree-walker takes 30.5, and the 500-line script in 2.7 ms against 3.3.
+
+**A longer script's first run that goes on starts over on the VM.** It has taken twice as long as its lowering will (some four milliseconds for a script of 19 kB), and so far it changed nothing: no `burn`, no wait, no line of standard input. Then it lowers the script, keeps the module and begins again, and nobody can tell: what it has printed is not printed twice. A first run that takes 370 ms on the tree-walker takes 92 on the VM, and 40 where its machine code comes on the way. One that ends sooner costs what it did. A script of up to 64 KiB that waits somewhere (`time.sleep_ms`), as a game does, is lowered by its own first run. ([Decision 0016](docs/decisions/0016-a-first-run-that-goes-on-starts-over-on-the-vm.md).)
 
 ### Stage c: native code for loops, lists and records (from 1.26.0)
 
@@ -697,10 +699,11 @@ ends is stopped with `E515` and its line; `0` disables it.
 default) chooses what runs a script. `auto` is the default, and it is
 the VM: a script of up to 4 KiB is lowered by its own first run, which
 keeps the module for the runs after it. A longer script takes three runs
-to get there, and none of them does the lowering itself: its first runs
-on the tree-walker and leaves an empty mark in the tin, its second
-leaves a `cig __lower` process behind, which lowers the script and keeps
-the module, and from its third run on the VM runs it. (A config key,
+to get there: its first runs on the tree-walker and leaves an empty mark
+in the tin, its second leaves a `cig __lower` process behind, which
+lowers the script and keeps the module, and from its third run on the VM
+runs it. A run of it that goes on for long starts over on the VM before
+that. (A config key,
 `auto_lower`, turns the lowering off, or asks a run to wait for that
 process: the latter for deterministic tests.) `vm` lowers a script of
 any length now and keeps the module; `tree`

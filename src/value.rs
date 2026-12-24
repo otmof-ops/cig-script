@@ -317,9 +317,22 @@ pub struct Builtin {
     /// steps, a pass's work), and so run the VM again inside the call. The
     /// VM's fast loop calls only builtins without it.
     pub calls_back: bool,
+    /// Calling it a second time, in a run that starts over, does what the
+    /// first call did, or, for one that reads, reads again
+    /// ([`crate::interp`]'s `over`). Without it: a line of standard input, a
+    /// wait, a line of the log, a chain, a pass.
+    pub repeats: bool,
 }
 
 impl Builtin {
+    /// The same builtin, marked as one whose call is not to be made again.
+    pub const fn only_once(self) -> Builtin {
+        Builtin {
+            repeats: false,
+            ..self
+        }
+    }
+
     /// The same builtin, marked as one that can call a script function.
     pub const fn calling_back(self) -> Builtin {
         Builtin {
@@ -1207,6 +1220,7 @@ mod tests {
             max_args: Some(0),
             func: placeholder_builtin,
             calls_back: false,
+            repeats: true,
         });
         let module = Rc::new(Module {
             name: "noop",

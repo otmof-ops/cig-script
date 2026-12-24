@@ -13,7 +13,7 @@ pub static TABLE: &[Builtin] = &[
     b("time.now_ms", Effect::Read, 0, Some(0), now_ms),
     b("time.now_iso", Effect::Read, 0, Some(0), now_iso),
     b("time.stamp", Effect::Read, 0, Some(0), stamp),
-    b("time.sleep_ms", Effect::Pure, 1, Some(1), sleep_ms),
+    b("time.sleep_ms", Effect::Pure, 1, Some(1), sleep_ms).only_once(),
     b("time.format_ms", Effect::Pure, 1, Some(2), format_ms),
 ];
 
