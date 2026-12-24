@@ -24,6 +24,8 @@
 //! where the stack has room for that many ([`has_room`]).
 
 use super::{Lines, Word};
+use cig_bytecode::opcode::Op;
+
 use crate::diagnostics::{internal, Diagnostic};
 use crate::interp::ops::{binary, negate, range_fits};
 use crate::interp::{depth_exceeded, Interp};
@@ -52,11 +54,61 @@ const MISS_WINDOW: u32 = 64;
 /// did in place of the interpreter.
 const STEPS_A_MISS: u64 = 16;
 
+/// The steps a body is given at a time in a run that is to stay in hand
+/// ([`BodyEntry::share`]; decision 0017, section 1). When they are counted its
+/// machine code leaves, as it does where the budget ends, the run looks at what
+/// is due, and the loop is machine code again from its next turn on. So a run
+/// that is in one loop for hours comes by some twenty times a second, and that
+/// costs it one turn on the bytecode each time.
+pub(crate) const SLICE: u32 = 1 << 24;
+
+/// The share of a body that is given whatever the budget holds.
+pub(super) const WHOLE: u32 = u32::MAX;
+
 /// A function's instructions with none at a resume point of its body:
 /// the decoded code, and the words the fast loop reads, kept alike.
 pub(crate) struct Between {
     pub(super) code: Vec<Option<DecodedInstr>>,
     pub(super) words: Vec<Word>,
+}
+
+/// A frame on the bytecode of `code` comes to a way in in every turn of every
+/// loop it can be in, whatever the turn does: from the first instruction of
+/// each loop on, the bytecode meets one of `pcs` before anything is asked that
+/// can go two ways inside the loop.
+///
+/// So a body with this can be left at any step, or not be used for a while, and
+/// no frame is on its bytecode for more than a turn because of it.
+pub(super) fn comes_back(code: &[Option<DecodedInstr>], pcs: &[u32]) -> bool {
+    let loops = code.iter().flatten().filter_map(|d| {
+        let first = super::jump_target(d)?;
+        (first <= d.pc as usize).then_some((first, d.pc as usize))
+    });
+    let met = |(first, last): (usize, usize)| {
+        let mut pc = first;
+        while pc <= last {
+            if pcs.binary_search(&(pc as u32)).is_ok() {
+                return true;
+            }
+            let Some(Some(d)) = code.get(pc) else {
+                return false;
+            };
+            // A jump out of the loop ends its turns; one inside it may go
+            // round a way in, and one that always jumps is not followed.
+            let inside = super::jump_target(d).is_some_and(|to| (first..=last).contains(&to));
+            if inside
+                || matches!(
+                    d.op,
+                    Op::JMP | Op::LOOP | Op::RET | Op::TAILCALL | Op::THROW
+                )
+            {
+                return false;
+            }
+            pc += d.width as usize;
+        }
+        false
+    };
+    loops.into_iter().all(met)
 }
 
 /// One function's body as the VM finds it: where it lies in [`Code`], the
@@ -68,10 +120,6 @@ pub(crate) struct BodyEntry {
     /// entry of the native cache it finds the body's own code
     /// ([`Native::own`]), where the body is alone, at index 0.
     code_index: usize,
-    /// For each resume index, the first-word pc of that resume point.
-    /// Boxed, with [`Self::pairs`], so that the body's cell keeps its
-    /// size (`the_cell_of_a_functions_body_keeps_its_size`).
-    pcs: Box<[u32]>,
     /// For each first-word pc of the function, the resume index at that
     /// pc, else [`NO_RESUME`]: the driver's lookup is one load and one
     /// compare per instruction. A resume point the VM gave up
@@ -86,17 +134,25 @@ pub(crate) struct BodyEntry {
     between: RefCell<Between>,
     /// For each resume index, the instruction `between` has none for, and
     /// its word.
-    taken: Vec<Option<(DecodedInstr, Word)>>,
-    /// For each resume index, the counts the give-up rule keeps of the
-    /// body entered there ([`Pair`]). One pair a resume point, never one
+    taken: Box<[Option<(DecodedInstr, Word)>]>,
+    /// For each resume index, its pc and the counts the give-up rule keeps
+    /// of the body entered there ([`Pair`]). One pair a resume point, never one
     /// a body: a way in that fails at every entry is judged on what the
     /// body did entered that way, whatever a loop of the same body
     /// counts entered another (decision 0008, section 4).
     pairs: Box<[Pair]>,
-    /// How many words the function's code has: where the tests'
-    /// plain-Rust body runs to.
-    #[cfg_attr(not(test), allow(dead_code))]
-    code_len: u32,
+    /// The steps the body counted that `pairs` no longer hold: each look of
+    /// the give-up rule starts a point's count again.
+    before: Cell<u64>,
+    /// The steps its machine code is given at a time: a [`SLICE`], a trial's
+    /// turn, none while it is off for one, or [`WHOLE`] for no end but the
+    /// budget's, which is all there is for one that does not come back.
+    share: Cell<u32>,
+    /// It has a way in at each of its loops ([`comes_back`]): only such a body
+    /// is given less than the whole budget.
+    comes_back: bool,
+    /// A trial of the run found the bytecode the faster ([`BodyEntry::close`]).
+    given_up: Cell<bool>,
 }
 
 /// The give-up rule's counts of one resume point of a body: what the
@@ -107,7 +163,6 @@ pub(crate) struct BodyEntry {
 /// ([`BodyEntry::pair`]), and the host holds it for that entry: the
 /// steps the body counts are added through the reference, with no
 /// lookup of their own.
-#[derive(Default)]
 pub(crate) struct Pair {
     /// The steps the body's machine code has counted, entered at this
     /// point, since `misses` was last zero: its own work, which its
@@ -119,6 +174,8 @@ pub(crate) struct Pair {
     /// The guesses that failed in the body entered at this point since
     /// `misses` was last zero.
     misses: Cell<u32>,
+    /// The first-word pc of the resume point.
+    pc: u32,
 }
 
 impl Pair {
@@ -145,8 +202,12 @@ impl BodyEntry {
     /// the loop runs a turn there as it does anywhere. Where the second is
     /// a resume point they are two again: the loop would go on past it.
     fn resolve(code_index: usize, pcs: &[u32], lines: Lines<'_>) -> Option<BodyEntry> {
-        let code_len = lines.code.len();
-        let resume_at: Box<[Cell<u32>]> = (0..code_len).map(|_| Cell::new(NO_RESUME)).collect();
+        let resume_at: Box<[Cell<u32>]> = lines.code.iter().map(|_| Cell::new(NO_RESUME)).collect();
+        let pair_at = |pc: &u32| Pair {
+            own: Cell::new(0),
+            misses: Cell::new(0),
+            pc: *pc,
+        };
         let mut code = lines.code.to_vec();
         let mut words = lines.words.to_vec();
         for before in pcs.iter().filter_map(|pc| pc.checked_sub(1)) {
@@ -169,12 +230,14 @@ impl BodyEntry {
         }
         Some(BodyEntry {
             code_index,
-            pcs: pcs.into(),
             resume_at,
             between: RefCell::new(Between { code, words }),
-            taken,
-            pairs: pcs.iter().map(|_| Pair::default()).collect(),
-            code_len: u32::try_from(code_len).ok()?,
+            taken: taken.into(),
+            pairs: pcs.iter().map(pair_at).collect(),
+            before: Cell::new(0),
+            share: Cell::new(WHOLE),
+            comes_back: comes_back(lines.code, pcs),
+            given_up: Cell::new(false),
         })
     }
 
@@ -210,11 +273,44 @@ impl BodyEntry {
         self.pairs.get(at as usize)
     }
 
+    /// How many words the function's code has: where the tests' plain-Rust
+    /// body runs to.
+    #[cfg(test)]
+    fn code_len(&self) -> u32 {
+        self.resume_at.len() as u32
+    }
+
     /// The steps the body's machine code counted, entered at any of its
-    /// resume points, since each point's last look.
-    fn own_steps(&self) -> u64 {
+    /// resume points.
+    pub(super) fn own_steps(&self) -> u64 {
         let own = self.pairs.iter().map(|pair| pair.own.get());
-        own.fold(0, u64::saturating_add)
+        own.fold(self.before.get(), u64::saturating_add)
+    }
+
+    /// The part of `budget` the body's machine code is given now: when it is
+    /// entered, and each time the interpreter has run something for it.
+    #[inline(always)]
+    pub(crate) fn given(&self, budget: i64) -> i64 {
+        match self.share.get() {
+            WHOLE => budget,
+            share => budget.min(i64::from(share)),
+        }
+    }
+
+    /// Give its machine code `steps` at a time from here on, where the body can
+    /// be left at any of them.
+    fn give(&self, steps: u32) {
+        if self.comes_back {
+            self.share.set(steps);
+        }
+    }
+
+    /// The body is entered nowhere any more, since a trial found the bytecode
+    /// the faster: each of its resume points is closed, as
+    /// [`BodyEntry::missed`] closes one.
+    pub(super) fn close(&self) {
+        self.given_up.set(true);
+        (0..self.pairs.len()).for_each(|at| self.close_at(at));
     }
 
     /// Count a guess that failed in native code entered at resume index
@@ -264,10 +360,18 @@ impl BodyEntry {
         // finds: neither count is carried into the next.
         pair.misses.set(0);
         let own = pair.own.replace(0);
+        self.before.set(self.before.get().saturating_add(own));
         if own >= u64::from(MISS_WINDOW).saturating_mul(STEPS_A_MISS) {
             return false;
         }
-        let pc = self.pcs.get(at as usize).copied();
+        self.close_at(at as usize);
+        true
+    }
+
+    /// Resume point `at` is one no longer: the bytecode has its instruction
+    /// back, and the frame that comes to it goes on there.
+    fn close_at(&self, at: usize) {
+        let pc = self.pairs.get(at).map(|pair| pair.pc);
         if let Some(cell) = pc.and_then(|pc| self.resume_at.get(pc as usize)) {
             cell.set(NO_RESUME);
         }
@@ -277,7 +381,7 @@ impl BodyEntry {
         // pc that is no resume point: the VM runs it and goes on.
         if let (Some(pc), Some((instr, own)), Ok(mut between)) = (
             pc,
-            self.taken.get(at as usize).copied().flatten(),
+            self.taken.get(at).copied().flatten(),
             self.between.try_borrow_mut(),
         ) {
             let Between { code, words } = &mut *between;
@@ -288,7 +392,6 @@ impl BodyEntry {
                 *word = own;
             }
         }
-        true
     }
 
     /// Count a guess this body left on, in native code entered at
@@ -325,12 +428,16 @@ impl BodyEntry {
     /// The pcs of the resume points the give-up rule closed, ascending
     /// ([`Self::closed`] counts them).
     fn closed_pcs(&self) -> Vec<u32> {
-        let closed = |pc: &&u32| {
+        self.pcs_closed().collect()
+    }
+
+    fn pcs_closed(&self) -> impl Iterator<Item = u32> + '_ {
+        let closed = |pc: &u32| {
             self.resume_at
-                .get(**pc as usize)
+                .get(*pc as usize)
                 .is_some_and(|cell| cell.get() == NO_RESUME)
         };
-        self.pcs.iter().filter(closed).copied().collect()
+        self.pairs.iter().map(|pair| pair.pc).filter(closed)
     }
 
     /// How many of the body's resume points the give-up rule closed
@@ -341,12 +448,7 @@ impl BodyEntry {
     /// strictly ascending (the section's format holds them so), so each
     /// pc here is one point, and a point closed twice counts once.
     fn closed(&self) -> usize {
-        let closed = |pc: &&u32| {
-            self.resume_at
-                .get(**pc as usize)
-                .is_some_and(|cell| cell.get() == NO_RESUME)
-        };
-        self.pcs.iter().filter(closed).count()
+        self.pcs_closed().count()
     }
 
     /// The resume index at `pc`, when `pc` is one of the body's resume
@@ -403,7 +505,7 @@ impl Has {
 
     /// The function has a body in the section ([`Native::body_of`]
     /// says whether it is one that can be entered).
-    #[cfg(test)]
+    #[inline(always)]
     pub(super) fn body(self) -> bool {
         self.0 & Has::BODY != 0
     }
@@ -446,13 +548,13 @@ pub(crate) enum Body {
     Unused(Option<String>),
     /// The body's code is loaded and held against the function.
     Held {
-        /// The steps its machine code counted: a floor
-        /// ([`Worked::steps`]).
+        /// The steps its machine code counted.
         steps: u64,
         /// Its resume points: the places the bytecode hands a frame to
         /// it.
         points: usize,
-        /// How many of them the give-up rule closed in this run.
+        /// How many of them were closed in this run: by the give-up rule, or
+        /// all of them after a trial.
         closed: usize,
         /// How often the body left on a guess that failed.
         leaves: u64,
@@ -467,9 +569,7 @@ pub struct Worked {
     /// The functions whose body is held: its code loaded, and held
     /// against the function's own instructions.
     pub entered: usize,
-    /// The steps those bodies' machine code counted. A floor: the count
-    /// of a resume point starts again at each window of the guesses
-    /// that failed in the body entered there ([`BodyEntry::missed`]).
+    /// The steps those bodies' machine code counted.
     pub steps: u64,
     /// The functions with a body in the tables whose first frame came
     /// and whose body is not used: its code did not load, or one of its
@@ -482,6 +582,9 @@ pub struct Worked {
     /// leaves outran its own work there, and the bytecode has that
     /// point back for the rest of the run.
     pub closed: usize,
+    /// The functions a trial of the run gave back to the bytecode, which was
+    /// the faster there.
+    pub given_up: usize,
     /// The typed entries' rows: a compiled program's own, or those of
     /// an entry of the native cache.
     pub entries: usize,
@@ -561,6 +664,10 @@ pub struct Native {
     /// ([`Rule::Every`], a build for tests): its bodies are entered
     /// whatever their guesses do, so that every one of them runs.
     patient: bool,
+    /// The steps a body is given at a time that has a way in at each of its
+    /// loops ([`BodyEntry::share`]): [`WHOLE`], but in a run that is to stay
+    /// in hand ([`SLICE`]).
+    slice: Cell<u32>,
     /// The leaves on a guess this run, a (function, pc its body stopped
     /// at), ascending: what the kept profile's `left` records are made
     /// of (decision 0008, section 7). Written where a leave is counted
@@ -689,6 +796,7 @@ impl Native {
             raw,
             bodies,
             patient: false,
+            slice: Cell::new(WHOLE),
             leaves: RefCell::new(Vec::new()),
             typed: None,
             unit: OnceCell::new(),
@@ -814,7 +922,10 @@ impl Native {
                 Some(Some(body)) => {
                     worked.entered += 1;
                     worked.steps = worked.steps.saturating_add(body.own_steps());
-                    worked.closed += body.closed();
+                    match body.given_up.get() {
+                        true => worked.given_up += 1,
+                        false => worked.closed += body.closed(),
+                    }
                 }
                 // Asked, and not held. A function with no body in the
                 // tables is asked too, and is none of these.
@@ -823,6 +934,41 @@ impl Native {
             }
         }
         worked
+    }
+
+    /// Give every body `steps` at a time that can be left at any of them,
+    /// those that come later too.
+    pub(super) fn in_slices(&self, steps: u32) {
+        self.slice.set(steps);
+        self.held_bodies().for_each(|(_, body)| body.give(steps));
+    }
+
+    /// The bodies that were asked for and are held, by their function.
+    fn held_bodies(&self) -> impl Iterator<Item = (usize, &BodyEntry)> {
+        let held = self.bodies.iter().enumerate();
+        held.filter_map(|(func, cell)| Some((func, cell.get()?.as_ref()?)))
+    }
+
+    /// The body of function `func`, where it is held.
+    pub(super) fn held_body(&self, func: usize) -> Option<&BodyEntry> {
+        self.bodies.get(func)?.get()?.as_ref()
+    }
+
+    /// The functions whose native code can be off for a while with no harm: a
+    /// body is held, and a frame meets a way back into it in every turn of
+    /// every loop. With each the steps its body counted.
+    pub(super) fn to_try(&self) -> Vec<(usize, u64)> {
+        self.held_bodies()
+            .filter(|(_, body)| body.comes_back)
+            .map(|(func, body)| (func, body.own_steps()))
+            .collect()
+    }
+
+    /// Give the body of function `func` `steps` at a time, where it is held.
+    pub(super) fn give(&self, func: usize, steps: u32) {
+        if let Some(body) = self.held_body(func) {
+            body.give(steps);
+        }
     }
 
     /// What each held body leaves for the kept profile, read when a run
@@ -868,7 +1014,7 @@ impl Native {
                             let leaves = self.leaves_of(func);
                             Body::Held {
                                 steps: body.own_steps(),
-                                points: body.pcs.len(),
+                                points: body.pairs.len(),
                                 closed: body.closed(),
                                 leaves: leaves.iter().map(|(_, n)| *n).fold(0, u64::saturating_add),
                                 left_at: leaves.len(),
@@ -971,6 +1117,7 @@ impl Native {
                     return BodyEntry::resolve(*index, &all, lines);
                 }
                 let body = BodyEntry::resolve(*index, pcs, lines)?;
+                body.give(self.slice.get());
                 // A compiled program's bodies are in its one mapping,
                 // each at its index in the tables: there is nothing to
                 // load. A body of an entry is read, checked, sealed and
@@ -1093,7 +1240,7 @@ impl Native {
                     if let Some(pc) = DEFECT.with(Cell::take) {
                         return Stop::Defect(pc);
                     }
-                    let pc = body.pcs.get(at as usize).copied().unwrap_or(0);
+                    let pc = body.pair(at).map_or(0, |pair| pair.pc);
                     // Steps a body's machine code would have counted
                     // by the time it is where a test says.
                     if let Some((here, steps, once)) = OWN_AT.with(Cell::get) {
@@ -1195,7 +1342,7 @@ impl Native {
                                 }
                             };
                             let from = if done { next } else { here };
-                            return host.run(ctx, from, body.code_len);
+                            return host.run(ctx, from, body.code_len());
                         }
                     }
                     if THROUGH_AGAIN.with(Cell::get) {
@@ -1217,7 +1364,7 @@ impl Native {
                     }
                     let to = match ONE_AT_A_TIME.with(Cell::get) {
                         true => pc.saturating_add(1),
-                        false => body.code_len,
+                        false => body.code_len(),
                     };
                     host.run(ctx, pc, to)
                 }
@@ -1769,17 +1916,51 @@ mod tests {
         assert!(!Has::NEITHER.entry() && !Has::NEITHER.body());
     }
 
-    /// The cell a function's body is found in is 144 bytes, as it was
-    /// before an entry's bodies were loaded one at a time. The driver
+    /// The cell a function's body is found in is 128 bytes. The driver
     /// indexes the cells by that size at every switch of the frame on
     /// top, and what the compiler makes of the multiply is part of what
-    /// a compiled program runs each turn. A field added to
-    /// [`BodyEntry`] moves it: an entry's own code is kept beside the
-    /// cells for that reason ([`Native::own`]).
+    /// a compiled program runs each turn: a shift. A field added to
+    /// [`BodyEntry`] moves it: the pc of a resume point is kept with its
+    /// counts for that reason ([`Pair`]), and an entry's own code beside the
+    /// cells ([`Native::own`]).
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn the_cell_of_a_functions_body_keeps_its_size() {
-        assert_eq!(std::mem::size_of::<OnceCell<Option<BodyEntry>>>(), 144);
+        assert_eq!(std::mem::size_of::<OnceCell<Option<BodyEntry>>>(), 128);
+    }
+
+    #[test]
+    fn a_body_is_given_its_share_of_the_budget_where_it_can_be_left() {
+        use cig_bytecode::Instr;
+        // A loop over pcs 0 to 2, and an instruction after it.
+        let nop = Instr::abc(Op::NOP, 0, 0, 0);
+        let words = [nop, nop, Instr::asbx(Op::LOOP, 0, -3), nop];
+        let (_, code) = cig_bytecode::decode_table(&words).expect("decodes");
+        let budgets = [i64::MAX, 1_000, 3];
+        let given = |body: &BodyEntry| budgets.map(|budget| body.given(budget));
+        // With a way in at pc 1 every turn of it can be left. A body that is
+        // asked for after the run said so is given no more than it said, and
+        // neither is one that was held before.
+        let native = Native::for_tests_resuming_at(3, 1, &[1]);
+        native.in_slices(100);
+        let body = asked(&native, 1, &code).expect("a body");
+        assert_eq!(given(body), [100, 100, 3]);
+        native.in_slices(7);
+        assert_eq!(given(body), [7, 7, 3]);
+        native.give(1, 0);
+        assert_eq!(given(body), [0, 0, 0]);
+        native.give(1, WHOLE);
+        assert_eq!(given(body), budgets);
+        assert_eq!(native.to_try(), [(1, 0)]);
+        // With one after the loop alone it is given everything, whatever
+        // anybody says, and no trial is of it.
+        let native = Native::for_tests_resuming_at(3, 2, &[3]);
+        native.in_slices(100);
+        let body = asked(&native, 2, &code).expect("a body");
+        assert_eq!(given(body), budgets);
+        native.give(2, 0);
+        assert_eq!(given(body), budgets);
+        assert_eq!(native.to_try(), []);
     }
 
     #[test]
@@ -1826,8 +2007,7 @@ mod tests {
         );
         // The held body's guesses fail at its second resume point until
         // the give-up rule closes it. The window's end starts that
-        // point's own count again, which is why the steps are a floor,
-        // and leaves the other point's as it was.
+        // point's own count again, and what it held stays counted.
         for _ in 0..MISS_WINDOW - 1 {
             assert!(!held.missed(1));
         }
@@ -1836,7 +2016,7 @@ mod tests {
             native.worked(),
             Worked {
                 entered: 1,
-                steps: 7,
+                steps: 12,
                 refused: 1,
                 closed: 1,
                 ..tables
@@ -2378,15 +2558,15 @@ mod tests {
         );
         assert_eq!(native.worked().closed, 1);
         // And function by function, for `cig run --explain-tiers`: the
-        // steps are what the points count since their last look (the
-        // point entered at pc 0 was looked at after 64 leaves, and has
-        // counted six times 17 since), the leaves are all of them.
+        // steps are all the points counted, whatever looks there were (the
+        // point entered at pc 0 had one after 64 leaves), and so are the
+        // leaves.
         assert_eq!(
             native.did(),
             [Did {
                 func: 1,
                 body: Some(Body::Held {
-                    steps: 102,
+                    steps: 70 * 17,
                     points: 3,
                     closed: 1,
                     leaves: 134,

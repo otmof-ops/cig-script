@@ -1754,6 +1754,7 @@ pub(crate) mod tests {
                 refused: 0,
                 bodies: 1,
                 closed: 0,
+                given_up: 0,
                 entries: 1,
                 unit: Unit::Refused,
             };
@@ -1792,6 +1793,7 @@ pub(crate) mod tests {
                 refused: 0,
                 bodies: 1,
                 closed: 0,
+                given_up: 0,
                 entries: 1,
                 unit: Unit::Loaded,
             };

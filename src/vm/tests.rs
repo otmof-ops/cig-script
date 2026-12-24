@@ -34,6 +34,8 @@ fn interp_in(mode: Mode) -> Interp {
     let mut i = Interp::new(Kernel::ephemeral(mode));
     i.out = Box::new(std::io::sink());
     i.err = Box::new(std::io::sink());
+    // It tries nothing before half a billion steps, but in `in_turns`.
+    i.trying = Some(super::trying::tests::a_runs(|| true));
     i.set_max_steps(0);
     i
 }
@@ -667,17 +669,16 @@ fn the_steps_of_an_entry_are_counted_at_the_point_entered_not_the_one_the_body_s
         let steps = p.native_worked().map(|worked| worked.steps);
         (entered() - before, marks(&p), steps)
     };
-    // Kept: 500 entries, every one a leave at pc 6. The last look was
-    // at the 448th leave, and the 52 entries since counted 16 each.
+    // Kept: 500 entries, every one a leave at pc 6, that counted 16 each.
     let kept = vec![(0, vec![], vec![(6, 500)])];
-    assert_eq!(entries(16), (500, kept, Some(52 * 16)));
+    assert_eq!(entries(16), (500, kept, Some(500 * 16)));
     // At 15 steps an entry the point entered at, pc 5, is the one
     // closed, at its 64th leave, and pc 6 stands. The bytecode then
     // runs pc 5, and the body is entered at pc 6 in each of the 436
     // turns left, where it hands the interpreter the rest of the turn
-    // and counts nothing.
+    // and counts nothing more.
     let closed = vec![(0, vec![5], vec![(6, 64)])];
-    assert_eq!(entries(15), (500, closed, Some(0)));
+    assert_eq!(entries(15), (500, closed, Some(64 * 15)));
 }
 
 #[test]
@@ -2556,7 +2557,34 @@ fn script_agrees_under_bodies(src: &str, budget: u64) -> String {
             );
         }
     }
+    // A run that tries its functions (decision 0017): one after the other has
+    // its native code, its bytecode and its native code again, in turns of so
+    // many steps, from wherever the run is.
+    for (turn, every) in [(1, 1), (3, 2)] {
+        for style in STYLES.iter().filter(|style| style.3.is_none()) {
+            let got = in_turns(turn, (10, 10), every, || {
+                in_style(*style, || {
+                    super::stack_starts_here(2 << 20);
+                    let p = open(&bytes);
+                    p.attach_test_bodies_for_every_pc();
+                    run_one(&p)
+                })
+            });
+            assert_eq!(
+                got, want,
+                "{src}: {} in turns of {turn} steps, a stop each {every} (budget {budget})",
+                style.0
+            );
+        }
+    }
     want.0
+}
+
+/// `f` with every run this thread starts trying its functions in turns of
+/// `turn` steps, a stop each `every` steps, by a clock on which a step takes
+/// `paces.0` with a function's native code and `paces.1` without it.
+fn in_turns<T>(turn: u32, paces: (u64, u64), every: u64, f: impl FnOnce() -> T) -> T {
+    super::trying::tests::trying(turn, paces, || sampled(TestSampling::every(every, 3), f).0)
 }
 
 /// `src` begun on the tree-walker, which looks at its step `at` whether to
@@ -14468,4 +14496,193 @@ fn only_these_builtins_are_not_called_a_second_time() {
             "time.sleep_ms",
         ]
     );
+}
+
+// ----- a run that lasts tries its functions (decision 0017) -----
+
+/// A function called 4,000 times with a loop of its own, and another beside it.
+const TRIED: &str = "pull work(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\npull rest(n) { snuff n }\nroll all = 0\nfor k in 0..4000 {\n  all += work(9) + rest(k)\n}\nexhale all\n";
+
+/// [`TRIED`] with a body for `work` alone, tried in turns of 50 steps by a clock
+/// with these `paces`: what came of it, the marks its body leaves, and how many
+/// bodies were entered.
+fn tried(paces: (u64, u64)) -> (Vec<super::trying::Tried>, Vec<u32>, u64) {
+    super::stack_starts_here(2 << 20);
+    let p = script_program(TRIED);
+    let work = func_named(&p, "work");
+    p.attach_test_bodies_to(&[work]);
+    let before = entered();
+    let i = in_turns(50, paces, 7, || {
+        let mut i = interp();
+        run_script(&mut i, &p).expect("ran");
+        i
+    });
+    let marks = p.native_marks();
+    let closed = marks.iter().flat_map(|m| m.closed.clone()).collect();
+    let told = super::trying::told(&i).to_vec();
+    assert!(told.iter().all(|t| t.func == work), "{told:?}");
+    (told, closed, entered() - before)
+}
+
+#[test]
+fn a_function_that_is_slower_with_its_native_code_is_given_up() {
+    let (told, closed, slower) = tried((12, 10));
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].given_up, "{told:?}");
+    assert!((1_150..=1_250).contains(&told[0].ratio), "{told:?}");
+    // Every way in is closed, as the give-up rule closes one, and the kept
+    // profile says so to the next build.
+    assert!(closed.contains(&0) && closed.len() > 5, "{closed:?}");
+    // One that is faster stays, with every way in.
+    let (told, closed, faster) = tried((10, 12));
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        !told[0].given_up && closed.is_empty(),
+        "{told:?} {closed:?}"
+    );
+    assert!(faster > 4 * slower, "{slower} and {faster} entered");
+    // So does one that is neither, after the last look.
+    let (told, closed, same) = tried((10, 10));
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        !told[0].given_up && closed.is_empty(),
+        "{told:?} {closed:?}"
+    );
+    assert!((950..=1_050).contains(&told[0].ratio), "{told:?}");
+    assert!(same > 4 * slower, "{slower} and {same} entered");
+}
+
+#[test]
+fn a_function_is_tried_for_what_it_did_on_either_path() {
+    // The tests' bodies have the interpreter run everything: machine code that
+    // is entered all the time and counts no step. `work` does nine tenths of
+    // the run so, and `rest` one step in 25 or so.
+    super::stack_starts_here(2 << 20);
+    let tried = |worth: u64| {
+        let p = script_program(TRIED);
+        let both = [func_named(&p, "work"), func_named(&p, "rest")];
+        p.attach_test_bodies_to(&both);
+        let run_it = || {
+            let mut i = interp();
+            run_script(&mut i, &p).expect("ran");
+            i
+        };
+        let i = super::trying::tests::trying_what_is_worth(worth, 50, (10, 10), || {
+            sampled(TestSampling::every(7, 3), run_it).0
+        });
+        let told = super::trying::told(&i).iter();
+        told.map(|t| t.func == both[0]).collect::<Vec<_>>()
+    };
+    assert_eq!(tried(2), [true], "half of the run or more");
+    assert_eq!(tried(100), [true, false], "the one that did the most first");
+    assert!(tried(1).is_empty(), "nobody did all of it");
+}
+
+#[test]
+fn a_function_that_is_off_its_native_code_is_on_its_bytecode() {
+    super::stack_starts_here(2 << 20);
+    let p = script_program(TRIED);
+    let [work, rest] = ["work", "rest"].map(|name| func_named(&p, name));
+    p.attach_test_bodies_to(&[work, rest]);
+    let entries = || {
+        let before = entered();
+        run_script(&mut interp(), &p).expect("ran");
+        entered() - before
+    };
+    let both = entries();
+    assert!(both >= 8_000, "{both} entered: 4,000 calls of each");
+    p.runs_native(work, None);
+    let one = entries();
+    assert!((4_000..=both / 2).contains(&one), "{one} of {both} entered");
+    p.runs_native(rest, None);
+    assert_eq!(entries(), 0);
+    p.runs_native(work, Some(100));
+    p.runs_native(rest, Some(100));
+    assert_eq!(entries(), both, "each has it again");
+    p.gives_up(work);
+    assert_eq!(entries(), one);
+}
+
+#[test]
+fn a_run_that_may_not_tries_nothing_and_neither_does_one_that_is_short() {
+    let p = script_program(TRIED);
+    p.attach_test_bodies_to(&[func_named(&p, "work")]);
+    let i = in_turns(50, (12, 10), 7, || {
+        let mut i = interp();
+        i.trying = Some(super::trying::tests::a_runs(|| false));
+        run_script(&mut i, &p).expect("ran");
+        i
+    });
+    assert!(i.trying.is_none(), "it asked once, and that was no");
+    // With the rule a run goes by, 4,000 calls are no time at all.
+    let mut i = interp();
+    sampled(TestSampling::every(7, 3), || run_script(&mut i, &p))
+        .0
+        .expect("ran");
+    assert!(i.trying.is_some() && super::trying::told(&i).is_empty());
+}
+
+#[test]
+fn a_function_is_tried_once_a_build() {
+    // Two functions that are the same either way, and another build after
+    // both were tried: each is tried once more.
+    let src = TRIED.replace("4000", "12000");
+    let p = script_program(&src);
+    let both = [func_named(&p, "work"), func_named(&p, "rest")];
+    let i = super::trying::tests::trying(50, (10, 10), || {
+        let mut i = interp();
+        coming_with(&both, &[2, 9_000], 7, || run_script(&mut i, &p)).expect("ran");
+        i
+    });
+    let mut told: Vec<usize> = super::trying::told(&i).iter().map(|t| t.func).collect();
+    told.sort_unstable();
+    let [work, rest] = both;
+    let mut want = [work, work, rest, rest];
+    want.sort_unstable();
+    assert_eq!(told, want);
+}
+
+#[test]
+fn a_body_is_left_at_any_step_only_where_each_of_its_loops_has_a_way_back() {
+    let code = |ops: &[Instr]| -> Vec<Option<DecodedInstr>> {
+        let (_, code) = cig_bytecode::instr::decode_table(ops).expect("decodes");
+        code
+    };
+    let comes_back = super::native::comes_back;
+    // 0 steps ; 1 test r0 +3 (out) ; 2 mov ; 3 mov ; 4 loop (to 0) ; 5 ret
+    let turns = code(&[
+        steps(1, 1),
+        Instr::asbx(Op::TEST, 0, 3),
+        abc(Op::MOV, 1, 0, 0),
+        abc(Op::MOV, 2, 0, 0),
+        Instr::asbx(Op::LOOP, 0, -5),
+        ret(0),
+    ]);
+    // A way in anywhere a turn passes, the question whether it goes on
+    // included.
+    for pcs in [&[0][..], &[1], &[2], &[3], &[0, 5]] {
+        assert!(comes_back(&turns, pcs), "{pcs:?}");
+    }
+    for pcs in [&[][..], &[5]] {
+        assert!(!comes_back(&turns, pcs), "{pcs:?}");
+    }
+    // 0 steps ; 1 test r0 +1 (to 3, inside) ; 2 mov ; 3 mov ; 4 loop (to 0)
+    let forks = code(&[
+        steps(1, 1),
+        Instr::asbx(Op::TEST, 0, 1),
+        abc(Op::MOV, 1, 0, 0),
+        abc(Op::MOV, 2, 0, 0),
+        Instr::asbx(Op::LOOP, 0, -5),
+        ret(0),
+    ]);
+    assert!(comes_back(&forks, &[0]) && comes_back(&forks, &[1]));
+    // The turn may go round 2, and what comes after a fork is not followed.
+    assert!(!comes_back(&forks, &[2]) && !comes_back(&forks, &[3]));
+    // Two loops, and each needs its own.
+    let two: Vec<Instr> = [steps(1, 1), Instr::asbx(Op::LOOP, 0, -2)].repeat(2);
+    let two = code(&two);
+    assert!(comes_back(&two, &[0, 2]));
+    assert!(!comes_back(&two, &[0]) && !comes_back(&two, &[2]));
+    // No loop: a frame is on its way out in any case.
+    assert!(comes_back(&code(&[abc(Op::MOV, 1, 0, 0), ret(1)]), &[]));
 }

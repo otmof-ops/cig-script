@@ -26,9 +26,9 @@
 //! | `native.why`, `native.text` | a word for the reason, and the sentence |
 //! | `native.functions`, `.bodies`, `.entries`, `.bytes`, `.made`, `.compiler`, `.from` | what a loaded entry holds: the functions with native code, its loop bodies and typed entries, the length of its code, the time it was made at or before (RFC 3339: its file's time, which a load moves forward once a day), the compiler's version line, and `own-runs`, `another-profile` or `no-profile` |
 //! | `native.asked` | the questions this run asked a compiler while it ran, where it asked any: `at` (the steps it had counted) and `took` (the steps it had counted when it took native code for an answer, or null) |
-//! | `native.entered`, `.steps`, `.closed` | in this run: the functions whose native code was loaded, the steps that code counted (a floor), and the ways in it gave back to the bytecode |
+//! | `native.entered`, `.steps`, `.closed` | in this run: the functions whose native code was loaded, the steps that code counted, and the ways in it gave back to the bytecode where its guesses failed |
 //! | `timing` | null where the run found no native code, or with the `warm` setting off and nothing decided; else `state` (`checking`, `trial`, `faster`, `same`, `slower`), `run` (`native` or `bytecode`: what this run was told to run on), `timed` (this run's time counts), `native_runs`, `bytecode_runs` and `ratio` (the native code's time over the bytecode's; null before a verdict), `decided` (RFC 3339, or null) and `text` |
-//! | `functions[]` | one for each function that was warm in this run or has native code: `index`, `name`, `line`, `samples`, `steps` (on the bytecode: the samples times 16,381), `body` (`ran`, `loaded`, `not-entered`, `unused` or null), `native_steps`, `entries`, `closed`, `leaves`, `held` (`lost`, `closed`, `left` from earlier runs, or null) and `text` |
+//! | `functions[]` | one for each function that was warm in this run or has native code: `index`, `name`, `line`, `samples`, `steps` (on the bytecode: the samples times 16,381), `body` (`ran`, `loaded`, `not-entered`, `unused` or null), `native_steps`, `entries`, `closed`, `leaves`, `held` (`lost`, `closed`, `left` from earlier runs, or null), `tried` (what the run found when it had the function on its native code and on its bytecode in turns: `at`, the steps it had counted then, `ratio`, its time with the native code over its time without, and `given_up`; or null) and `text` |
 //! | `next[]` | `what` (a word) and `text` for each thing that follows from this run |
 
 use super::run::{AutoLower, ChoiceOutcome, EngineArg};
@@ -483,7 +483,7 @@ fn loaded(made: &Made, worked: Option<Worked>) -> String {
                         counted(entered as u64, "function", "functions")
                     ),
                     (entered, steps) => format!(
-                        "the loop bodies of {} were loaded and counted at least {} steps",
+                        "the loop bodies of {} were loaded and counted about {} steps",
                         counted(entered as u64, "function", "functions"),
                         about(steps)
                     ),
@@ -515,6 +515,12 @@ fn loaded(made: &Made, worked: Option<Worked>) -> String {
                     counted(worked.closed as u64, "way in", "ways in")
                 ));
             }
+            if worked.given_up > 0 {
+                did.push_str(&format!(
+                    " It gave {} back to the bytecode, which was the faster there when it tried both.",
+                    counted(worked.given_up as u64, "function", "functions")
+                ));
+            }
             did
         }
     };
@@ -544,7 +550,7 @@ fn kind_sentence(seen: &Seen) -> Option<Said> {
                     counted(worked.entered as u64, "function", "functions"),
                     match worked.steps {
                         0 => "no".to_string(),
-                        steps => format!("at least {}", about(steps)),
+                        steps => format!("about {}", about(steps)),
                     },
                     match worked.closed {
                         0 => String::new(),
@@ -840,7 +846,7 @@ fn function(ran: &Ran, any_native: bool) -> String {
     let mut parts = Vec::new();
     match body {
         Some(Body::Held { steps, .. }) if *steps > 0 => {
-            parts.push(format!("at least {} steps in native code", about(*steps)));
+            parts.push(format!("about {} steps in native code", about(*steps)));
             parts.push(bytecode);
         }
         Some(Body::Held { .. }) => {
@@ -878,7 +884,7 @@ fn function(ran: &Ran, any_native: bool) -> String {
         ..
     }) = body
     {
-        if *closed > 0 {
+        if *closed > 0 && !ran.tried.is_some_and(|tried| tried.given_up) {
             parts.push(format!(
                 "in this run it gave {closed} of its {} into native code back to the bytecode",
                 counted(*points as u64, "way", "ways")
@@ -891,6 +897,18 @@ fn function(ran: &Ran, any_native: bool) -> String {
                 counted(*left_at as u64, "place", "places")
             ));
         }
+    }
+    if let Some(tried) = &ran.tried {
+        let ratio = f64::from(tried.ratio) / 1_000.0;
+        parts.push(match tried.given_up {
+            true => format!(
+                "this run tried it both ways and took {ratio:.2} times as long with its native code, so from step {} on it is on its bytecode",
+                about(tried.at)
+            ),
+            false => format!(
+                "this run tried it both ways and took {ratio:.2} of the time with its native code"
+            ),
+        });
     }
     if let Some((lost, closed, left)) = ran.held {
         let mut against = Vec::new();
@@ -1196,6 +1214,13 @@ pub(crate) fn json(explained: &Explained) -> serde_json::Value {
                     ("left", Value::from(left)),
                 ])
             });
+            let tried = ran.tried.map(|tried| {
+                object(vec![
+                    ("at", Value::from(tried.at)),
+                    ("ratio", Value::from(f64::from(tried.ratio) / 1_000.0)),
+                    ("given_up", Value::from(tried.given_up)),
+                ])
+            });
             object(vec![
                 ("index", Value::from(ran.index)),
                 ("name", Value::from(ran.name.clone())),
@@ -1208,6 +1233,7 @@ pub(crate) fn json(explained: &Explained) -> serde_json::Value {
                 ("closed", Value::from(closed)),
                 ("leaves", Value::from(leaves)),
                 ("held", held.unwrap_or(Value::Null)),
+                ("tried", tried.unwrap_or(Value::Null)),
                 ("text", text(said)),
             ])
         })
@@ -1240,6 +1266,7 @@ pub(crate) fn json(explained: &Explained) -> serde_json::Value {
 mod tests {
     use super::*;
     use crate::vm::feedback::Did;
+    use crate::vm::trying::Tried;
 
     fn sum(samples: u32) -> Ran {
         Ran {
@@ -1249,6 +1276,7 @@ mod tests {
             samples,
             native: None,
             held: None,
+            tried: None,
         }
     }
 
@@ -1871,7 +1899,7 @@ mod tests {
             }),
         );
         assert_eq!(why, "compiled");
-        assert_eq!(text, "what the program was compiled with (2 loop bodies, 1 typed entry): in this run the native code of 1 function was loaded and counted at least 250,000 steps. A compiled program takes no samples, and its runs do not warm it.");
+        assert_eq!(text, "what the program was compiled with (2 loop bodies, 1 typed entry): in this run the native code of 1 function was loaded and counted about 250,000 steps. A compiled program takes no samples, and its runs do not warm it.");
         let (_, text) = one(What::Compiled, Some(worked(0, 0)));
         assert!(text.contains("the native code of 0 functions was loaded and counted no steps. A compiled program"), "{text}");
         let (_, text) = one(
@@ -1946,7 +1974,7 @@ mod tests {
         assert_eq!(explained.native.why, "came");
         assert_eq!(
             explained.native.text,
-            "came while the script ran: this run asked cig-cherry after 900,000 steps and has had it since step 2.6 million. It is 2 functions (2 loop bodies), 4,120 bytes, made on or before 2026-12-23 at 04:26 UTC by cig-cherry 0.6.0, from the profile the script's own runs kept, as it stands. In this run the loop bodies of 2 functions were loaded and counted at least 4.1 million steps."
+            "came while the script ran: this run asked cig-cherry after 900,000 steps and has had it since step 2.6 million. It is 2 functions (2 loop bodies), 4,120 bytes, made on or before 2026-12-23 at 04:26 UTC by cig-cherry 0.6.0, from the profile the script's own runs kept, as it stands. In this run the loop bodies of 2 functions were loaded and counted about 4.1 million steps."
         );
         let asked = &json(&explained)["tiers"]["native"]["asked"];
         assert_eq!(
@@ -1989,7 +2017,7 @@ mod tests {
         };
         assert_eq!(
             with(made(2, 0, From::OwnRuns), Some(worked(2, 4_095_250))),
-            "2 functions (2 loop bodies), 4,120 bytes, made on or before 2026-12-23 at 04:26 UTC by cig-cherry 0.6.0, from the profile the script's own runs kept, as it stands. In this run the loop bodies of 2 functions were loaded and counted at least 4.1 million steps."
+            "2 functions (2 loop bodies), 4,120 bytes, made on or before 2026-12-23 at 04:26 UTC by cig-cherry 0.6.0, from the profile the script's own runs kept, as it stands. In this run the loop bodies of 2 functions were loaded and counted about 4.1 million steps."
         );
         let typed = with(
             made(0, 1, From::Nothing),
@@ -2044,7 +2072,7 @@ mod tests {
         };
         assert_eq!(
             with(replaced, Some(worked(1, 9000))),
-            "2 loop bodies; another entry took its place in the tin while this run was going, so no more is said of the one it had. In this run the loop bodies of 1 function were loaded and counted at least 9,000 steps."
+            "2 loop bodies; another entry took its place in the tin while this run was going, so no more is said of the one it had. In this run the loop bodies of 1 function were loaded and counted about 9,000 steps."
         );
         // A time that does not read is said so.
         let mut undated = made(1, 0, From::OwnRuns);
@@ -2086,7 +2114,7 @@ mod tests {
         };
         assert_eq!(
             function(&ran, true),
-            "sum (line 1): at least 4.1 million steps in native code; about 66,000 steps on the bytecode."
+            "sum (line 1): about 4.1 million steps in native code; about 66,000 steps on the bytecode."
         );
         let gave_up = Ran {
             native: body(held(900, 1, 128), 0),
@@ -2095,7 +2123,25 @@ mod tests {
         };
         assert_eq!(
             function(&gave_up, true),
-            "sum (line 1): at least 900 steps in native code; no sample fell on its bytecode; in this run it gave 1 of its 2 ways into native code back to the bytecode; it left its native code on a guess that failed 128 times at 1 place; from earlier runs the profile holds against it 2 builds of it that lost, 1 way in that closed, 3 places where a guess kept failing."
+            "sum (line 1): about 900 steps in native code; no sample fell on its bytecode; in this run it gave 1 of its 2 ways into native code back to the bytecode; it left its native code on a guess that failed 128 times at 1 place; from earlier runs the profile holds against it 2 builds of it that lost, 1 way in that closed, 3 places where a guess kept failing."
+        );
+        let tried = |given_up: bool, ratio: u32| Ran {
+            native: body(held(9_000_000, if given_up { 2 } else { 0 }, 0), 0),
+            tried: Some(Tried {
+                func: 1,
+                given_up,
+                ratio,
+                at: 540_000_000,
+            }),
+            ..sum(4)
+        };
+        assert_eq!(
+            function(&tried(true, 1_183), true),
+            "sum (line 1): about 9 million steps in native code; about 66,000 steps on the bytecode; this run tried it both ways and took 1.18 times as long with its native code, so from step 540 million on it is on its bytecode."
+        );
+        assert_eq!(
+            function(&tried(false, 836), true),
+            "sum (line 1): about 9 million steps in native code; about 66,000 steps on the bytecode; this run tried it both ways and took 0.84 of the time with its native code."
         );
         let idle = Ran {
             native: body(held(0, 0, 0), 2),
@@ -2287,6 +2333,12 @@ mod tests {
                 entries: 1,
             }),
             held: Some((1, 2, 3)),
+            tried: Some(Tried {
+                func: 1,
+                given_up: false,
+                ratio: 840,
+                at: 540_000_000,
+            }),
             ..sum(4)
         };
         let seen = Seen {
@@ -2310,7 +2362,7 @@ mod tests {
         assert!(said[2].starts_with(
             "  native code: 2 functions (1 loop body and 1 typed entry), 4,120 bytes, made on or before "
         ));
-        assert!(said[3].starts_with("  sum (line 1): at least 4.1 million steps in native code; about 66,000 steps on the bytecode; it has 1 typed entry"));
+        assert!(said[3].starts_with("  sum (line 1): about 4.1 million steps in native code; about 66,000 steps on the bytecode; it has 1 typed entry"));
         assert_eq!(
             said[4],
             "  sum (line 1): about 490,000 steps on the bytecode; it has no native code."
@@ -2360,11 +2412,13 @@ mod tests {
                 "closed": 1,
                 "leaves": 64,
                 "held": { "lost": 1, "closed": 2, "left": 3 },
+                "tried": { "at": 540_000_000, "ratio": 0.84, "given_up": false },
                 "text": explained.functions[0].1,
             })
         );
         assert_eq!(tiers["functions"][1]["body"], serde_json::Value::Null);
         assert_eq!(tiers["functions"][1]["held"], serde_json::Value::Null);
+        assert_eq!(tiers["functions"][1]["tried"], serde_json::Value::Null);
         assert_eq!(tiers["functions"][1]["steps"], 491_430);
         assert_eq!(
             tiers["next"],

@@ -1266,6 +1266,17 @@ pub(super) fn sample(interp: &mut Interp, program: &Rc<Program>, frames: &[Frame
     }
 }
 
+/// The steps function `func` took on its bytecode in this run, as its samples
+/// have them.
+pub(super) fn steps_on_bytecode(interp: &Interp, func: usize) -> u64 {
+    let taken = interp
+        .samples
+        .as_deref()
+        .and_then(|table| table.by_function.get(func));
+    let quantum = interp.sampling().map_or(0, |(quantum, _, _)| quantum);
+    quantum.saturating_mul(taken.copied().unwrap_or(0).into())
+}
+
 /// A sample fell in `func`, which is warm, at the `steps` at `pc`: is it to
 /// be recorded now?
 ///
@@ -1678,6 +1689,10 @@ pub(crate) struct Ran {
     /// code of it from earlier runs: the builds that lost, the resume
     /// points that closed, and the places a guess kept failing at.
     pub(crate) held: Option<(u8, usize, usize)>,
+    /// What a trial of this run came to that had the function on its native
+    /// code and on its bytecode in turns: the last, where a new build had it
+    /// tried again.
+    pub(crate) tried: Option<super::trying::Tried>,
 }
 
 /// What the run that has ended in `interp` on `program` says of itself:
@@ -1714,6 +1729,7 @@ pub(crate) fn told(interp: &Interp, program: &Program, found: Option<&Found>) ->
             .unwrap_or(0)
     };
     let did = program.held().map(super::Native::did).unwrap_or_default();
+    let tried = super::trying::told(interp);
     let mut indexes: Vec<usize> = (0..program.heads.len())
         .filter(|func| samples(*func) >= WARM)
         .chain(did.iter().map(|did| did.func))
@@ -1739,6 +1755,7 @@ pub(crate) fn told(interp: &Interp, program: &Program, found: Option<&Found>) ->
                 samples: samples(index),
                 native: did.iter().find(|did| did.func == index).cloned(),
                 held: against,
+                tried: tried.iter().rev().find(|t| t.func == index).copied(),
             }
         })
         .collect();

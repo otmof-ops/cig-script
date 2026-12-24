@@ -221,6 +221,27 @@ pub(crate) fn sample(steps: u64) -> Option<Sample> {
     None
 }
 
+/// The nanoseconds a processor has worked on this thread since it began,
+/// where the system says them. A run that sleeps, as a game does between two
+/// frames, has the same clock before and after.
+pub(crate) fn worked() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: the call writes one value, which lives on this stack through
+        // it, or says that it did not.
+        let said = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+        let seconds = u64::try_from(time.tv_sec).ok().filter(|_| said == 0)?;
+        let nanos = u64::try_from(time.tv_nsec).ok()?;
+        seconds.checked_mul(1_000_000_000)?.checked_add(nanos)
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 /// How much `core` gets done beside the machine's strongest, which has
 /// 1024, as the kernel's scheduler has it; 1024 where it does not say,
 /// which is a machine whose cores are all one kind.
@@ -334,6 +355,21 @@ mod tests {
 
     fn file() -> std::path::PathBuf {
         SHELF.path_of(&name_of(&MODULE))
+    }
+
+    #[test]
+    fn the_processors_clock_goes_on_with_work_and_not_with_time() {
+        let Some(before) = worked() else {
+            return;
+        };
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let slept = worked().expect("it said the time before") - before;
+        assert!(slept < 20_000_000, "{slept} ns of work in a sleep of 30 ms");
+        let mut n = 0u64;
+        while worked().expect("it said the time before") - before < 5_000_000 {
+            n = std::hint::black_box(n + 1);
+        }
+        assert!(n > 0);
     }
 
     #[test]
