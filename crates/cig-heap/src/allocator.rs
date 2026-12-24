@@ -269,43 +269,4 @@ mod tests {
             }
         }
     }
-
-    #[cfg(feature = "bench-stats")]
-    #[test]
-    fn the_counting_wrapper_still_counts() {
-        use std::alloc::{alloc, alloc_zeroed, dealloc, realloc};
-        let counts = || cigscript::benchstats::snapshot().expect("a build that counts");
-        // Three allocations of 100, 300 and 64 bytes and two frees, through
-        // the process's own allocator. Another thread of the test binary may
-        // allocate in the same moment, so the sequence is tried again until
-        // it is counted alone.
-        let mut seen = Vec::new();
-        for _ in 0..50 {
-            let before = counts();
-            // SAFETY: layouts of sizes that are not zero; each block resized
-            // with the layout it was made with and freed once with the
-            // layout it then has.
-            unsafe {
-                let first = Layout::from_size_align(100, 8).expect("a layout");
-                let p = alloc(first);
-                let p = realloc(p, first, 300);
-                let second = Layout::from_size_align(64, 16).expect("a layout");
-                let q = alloc_zeroed(second);
-                assert!(!p.is_null() && !q.is_null());
-                dealloc(p, Layout::from_size_align(300, 8).expect("a layout"));
-                dealloc(q, second);
-            }
-            let after = counts();
-            let delta = (
-                after.allocs - before.allocs,
-                after.bytes - before.bytes,
-                after.frees - before.frees,
-            );
-            if delta == (3, 464, 2) {
-                return;
-            }
-            seen.push(delta);
-        }
-        panic!("three allocations of 464 bytes and two frees were never counted as that: {seen:?}");
-    }
 }

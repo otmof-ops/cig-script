@@ -43,7 +43,13 @@ the release does not publish without one (`tests/release_corpus.rs`,
   was asked before.
 - **A run's record says what made its native code**, by the generator the
   kept entry names, and `cig runs <id>` shows it. A compiled program's record
-  has room for its back end (`backend`), and the run's record repeats it.
+  has room for its back end (`backend`), the run's record repeats it, and
+  `--cig-program` shows it.
+- **The heap of cig's static builds is a crate** (`crates/cig-heap`), so that
+  `cig-cherry` can have it too: mimalloc with its first megabytes in small
+  pages, and one line in a `main.rs` that takes it. `crates/cig-copy` has the
+  same line. Nothing changes in `cig`. In `cig-cherry` the two take a third
+  off a compile of any size.
 - **Loading native code makes no room for what it does not read** (#339,
   otmof-ops/cig-compile#144). The tables of a script's native code are read
   before its code and without it. cig asked for a buffer as long as both, and

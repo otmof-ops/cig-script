@@ -2,14 +2,11 @@
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
 // musl's allocator is slow under an interpreter's allocation pattern; musl
-// builds (the released Linux binaries) use mimalloc instead (#146), asked
-// the way `allocator` asks it (cig-script#302).
-#[cfg(target_env = "musl")]
-mod allocator;
-
-#[cfg(all(target_env = "musl", not(feature = "bench-stats")))]
-#[global_allocator]
-static ALLOCATOR: allocator::Mimalloc = allocator::Mimalloc;
+// builds (the released Linux binaries) use mimalloc instead (#146), its first
+// megabytes in small pages: `crates/cig-heap`. It is nothing on any other
+// target.
+#[cfg(not(feature = "bench-stats"))]
+cig_heap::take!();
 
 // The first instructions of a static cig on x86-64. It is loaded at an address
 // the kernel picks, so the C library's start writes that address into every
@@ -49,605 +46,66 @@ core::arch::global_asm!(
 // musl's `memcpy` and `memmove` on x86_64 start slowly on the small sizes cig
 // copies most; the static x86_64 build takes both from `crates/cig-copy`
 // (cig-script#243, step 0). `build.rs` has the linker wrap the two names for
-// this binary. These two references are in the binary's own object, so the
-// linker has the routines whatever order it reads the crates in.
+// this binary.
 #[cfg(all(target_arch = "x86_64", target_env = "musl"))]
-mod copy {
-    use core::ffi::c_void;
-
-    type Copy = unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> *mut c_void;
-
-    #[used]
-    static MEMCPY: Copy = cig_copy::__wrap_memcpy;
-    #[used]
-    static MEMMOVE: Copy = cig_copy::__wrap_memmove;
-}
+cig_copy::take!();
 
 // `--features bench-stats` wraps whichever allocator the platform uses in one
 // that counts, for `cig bench --stats` (#179). Off in releases.
 #[cfg(all(target_env = "musl", feature = "bench-stats"))]
 #[global_allocator]
-static ALLOCATOR: cigscript::benchstats::Counting<allocator::Mimalloc> =
-    cigscript::benchstats::Counting(allocator::Mimalloc);
+static ALLOCATOR: cigscript::benchstats::Counting<cig_heap::Mimalloc> =
+    cigscript::benchstats::Counting(cig_heap::Mimalloc);
+#[cfg(feature = "bench-stats")]
+cig_heap::head!();
 #[cfg(all(not(target_env = "musl"), feature = "bench-stats"))]
 #[global_allocator]
 static ALLOCATOR: cigscript::benchstats::Counting<std::alloc::System> =
     cigscript::benchstats::Counting(std::alloc::System);
 
-// The heap's first megabytes in small pages (cig-compile#30; carton 0.2.0
-// rows 9 and 10). Left alone, mimalloc 3 reserves a 1 GiB arena at the
-// first allocation and asks for all of it to be backed with 2 MiB pages. A
-// short program touches a few hundred KB spread over its first 6 MB, so on a
-// kernel whose transparent huge pages are `madvise` (Ubuntu) or `always`
-// (Debian, Arch) it zeroed and kept four 2 MiB pages: a compiled hello went
-// from 5.2 MB to 13.9 MB at its peak and started about 0.7 ms later. A long
-// one gains from them (json runs 24% faster than in 4 KiB pages).
-//
-// Before `main` and the first allocation this maps the 1 GiB arena itself,
-// marks its first 8 MiB `MADV_NOHUGEPAGE` and the rest `MADV_HUGEPAGE`, and
-// only then gives it to mimalloc, so nothing in the head is ever touched as a
-// huge page, even on an `always` kernel. A script that outgrows it gets
-// mimalloc's next arena as before. mimalloc's page map is mapped and first
-// touched while transparent huge pages are off for the process
-// (`PR_SET_THP_DISABLE`, from the first constructor to the end of this one);
-// the switch is put back before `main`, so nothing passes to a hop's
-// processes. Only musl builds link mimalloc; other targets are unchanged.
-// A 32-bit build keeps mimalloc's own arena (a gigabyte is a third of its
-// address space), and so does a kernel that refuses to overcommit.
-//
-// mimalloc's options are read here at a cost the environment's size does
-// not move (cig-script#306). mimalloc reads an option the first time it is
-// asked for, from a variable `mimalloc_<option>` in either case, and finds
-// it by comparing that name with every variable there is: 47 options, seven
-// of them under a second name. It keeps an answer of "not set" only once
-// its own constructor has run, which in a build by gcc is after
-// `small_head`, so `small_head` made 67 such walks. Now one walk answers
-// for them (`options_read`): where no variable begins `mimalloc_`, mimalloc
-// reads its options from an empty list while `small_head` runs. Where one
-// does, nothing is hidden. An option mimalloc first comes to after `main`
-// has begun is read from the environment then, as before.
-#[cfg(all(target_env = "musl", target_pointer_width = "64"))]
-mod heap {
-    use std::ffi::{c_char, c_int, c_void};
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    extern "C" {
-        fn mi_manage_os_memory_ex(
-            start: *mut c_void,
-            size: usize,
-            is_committed: bool,
-            is_pinned: bool,
-            is_zero: bool,
-            numa_node: c_int,
-            exclusive: bool,
-            arena_id: *mut *mut c_void,
-        ) -> bool;
-        fn mi_malloc(size: usize) -> *mut c_void;
-        fn mi_free(p: *mut c_void);
-        /// The C library's list of the environment: pointers to
-        /// `NAME=value` strings, a null pointer after the last.
-        static mut environ: *const *const c_char;
-    }
-
-    /// The arena's address space: reserved, nothing resident until touched.
-    pub const ARENA_BYTES: usize = 1 << 30;
-    /// Its head in 4 KiB pages: a hello's heap is in its first 6 MiB.
-    pub const SMALL_HEAD_BYTES: usize = 8 << 20;
-    /// What mimalloc keeps of an arena this large in the arena itself, some
-    /// eighty bitmaps, and writes to before the first allocation.
-    pub const ARENA_BOOKS_BYTES: usize = 45 << 12;
-    const HUGE: usize = 2 << 20;
-    /// `MADV_POPULATE_WRITE`, Linux 5.14 and later. A kernel that does not
-    /// know it says so, and the pages come in as they are touched.
-    const POPULATE_WRITE: c_int = 23;
-
-    /// Whether `before_mimalloc` turned transparent huge pages off, so
-    /// `small_head` turns them back on (and never one the parent set).
-    static THP_OFF_HERE: AtomicBool = AtomicBool::new(false);
-
-    /// What every variable mimalloc reads an option from begins with,
-    /// whatever its case (`mi_option_init`, `src/options.c`).
-    const OPTION_PREFIX: &[u8] = b"mimalloc_";
-
-    /// Does a variable of `env` begin as one of mimalloc's does? mimalloc
-    /// compares names without regard to the case of `a` to `z`
-    /// (`_mi_prim_getenv`, `src/prim/unix/prim.c`), and so does this.
-    ///
-    /// # Safety
-    ///
-    /// `env` is a list as the C library keeps it: pointers to
-    /// NUL-terminated strings, ended by a null pointer.
-    unsafe fn names_an_option(mut env: *const *const c_char) -> bool {
-        // SAFETY: the caller's list. A variable is read one byte at a
-        // time and no further than its first byte that differs from the
-        // prefix, which its NUL does.
-        unsafe {
-            while !(*env).is_null() {
-                let variable = (*env).cast::<u8>();
-                let mut same = 0;
-                while same < OPTION_PREFIX.len()
-                    && (*variable.add(same)).to_ascii_lowercase() == OPTION_PREFIX[same]
-                {
-                    same += 1;
-                }
-                if same == OPTION_PREFIX.len() {
-                    return true;
-                }
-                env = env.add(1);
-            }
-        }
-        false
-    }
-
-    /// Run `read`, in which mimalloc reads options, with one walk of the
-    /// environment in place of one for every option read. Where no
-    /// variable begins `mimalloc_`, each of those reads would find nothing:
-    /// the C library's list points at an empty one while `read` runs, so
-    /// each finds nothing at once, and is put back before this returns.
-    /// Where one does, `read` runs with the environment as it is.
-    ///
-    /// # Safety
-    ///
-    /// The process has no second thread, and `read` reads the environment
-    /// for nothing but mimalloc's options.
-    unsafe fn options_read(read: impl FnOnce()) {
-        // SAFETY: the C library set `environ` before any constructor ran,
-        // and with one thread nothing else reads or writes it meanwhile.
-        // The empty list outlives `read`, the only code that sees it.
-        unsafe {
-            let kept = environ;
-            if kept.is_null() || names_an_option(kept) {
-                return read();
-            }
-            let none: [*const c_char; 1] = [std::ptr::null()];
-            // Declared after `none`, so dropped before it: the list is put
-            // back however `read` ends, before the empty one goes away.
-            let _put_back = PutBack(kept);
-            environ = none.as_ptr();
-            read();
-        }
-    }
-
-    /// Puts the C library's list of the environment back when dropped.
-    struct PutBack(*const *const c_char);
-
-    impl Drop for PutBack {
-        fn drop(&mut self) {
-            // SAFETY: as in `options_read`: one thread, and the list put
-            // back is the one the C library made.
-            unsafe { environ = self.0 }
-        }
-    }
-
-    extern "C" fn before_mimalloc() {
-        // SAFETY: prctl with documented options and no pointers.
-        unsafe {
-            if libc::prctl(libc::PR_GET_THP_DISABLE, 0, 0, 0, 0) == 0
-                && libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0) == 0
-            {
-                THP_OFF_HERE.store(true, Ordering::Relaxed);
-            }
-        }
-    }
-
-    /// Does the kernel refuse to overcommit (`vm.overcommit_memory = 2`)?
-    /// There a writable mapping is charged in full when it is made, so a
-    /// 1 GiB arena would be charged to every process whether or not it is
-    /// touched. mimalloc commits as the heap grows on such a kernel: the
-    /// heap is left to it. Read with `open` and `read` on the stack, since
-    /// nothing may allocate before the arena is handed over.
-    fn strict_overcommit() -> bool {
-        // SAFETY: a read of a few bytes of a /proc file into a stack buffer.
-        unsafe {
-            let fd = libc::open(
-                c"/proc/sys/vm/overcommit_memory".as_ptr(),
-                libc::O_RDONLY | libc::O_CLOEXEC,
-            );
-            if fd < 0 {
-                return false;
-            }
-            let mut b = [0u8; 4];
-            let n = libc::read(fd, b.as_mut_ptr().cast(), b.len());
-            libc::close(fd);
-            n > 0 && b[0] == b'2'
-        }
-    }
-
-    extern "C" fn small_head() {
-        // SAFETY: a constructor, so the process has one thread; what runs
-        // is `arena_and_page_map` and mimalloc under it, which read the
-        // environment only for mimalloc's options.
-        unsafe { options_read(arena_and_page_map) }
-    }
-
-    fn arena_and_page_map() {
-        // SAFETY: an anonymous private mapping of our own, trimmed to a
-        // 2 MiB-aligned 1 GiB; `madvise` only changes how it is backed;
-        // mimalloc is handed memory nothing else uses, mapped readable and
-        // writable and zero, and keeps it for the life of the process. The
-        // allocation and free that follow are mimalloc's own pair.
-        unsafe {
-            let len = ARENA_BYTES + HUGE;
-            let raw = if strict_overcommit() {
-                libc::MAP_FAILED
-            } else {
-                libc::mmap(
-                    std::ptr::null_mut(),
-                    len,
-                    libc::PROT_READ | libc::PROT_WRITE,
-                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
-                    -1,
-                    0,
-                )
-            };
-            if raw != libc::MAP_FAILED {
-                let lead = (HUGE - raw as usize % HUGE) % HUGE;
-                if lead > 0 {
-                    libc::munmap(raw, lead);
-                }
-                let start = raw.cast::<u8>().add(lead);
-                let tail = HUGE - lead;
-                if tail > 0 {
-                    libc::munmap(start.add(ARENA_BYTES).cast(), tail);
-                }
-                libc::madvise(start.cast(), SMALL_HEAD_BYTES, libc::MADV_NOHUGEPAGE);
-                libc::madvise(
-                    start.add(SMALL_HEAD_BYTES).cast(),
-                    ARENA_BYTES - SMALL_HEAD_BYTES,
-                    libc::MADV_HUGEPAGE,
-                );
-                // Brought in by one call: a page fault each otherwise.
-                libc::madvise(start.cast(), ARENA_BOOKS_BYTES, POPULATE_WRITE);
-                let mut id: *mut c_void = std::ptr::null_mut();
-                if !mi_manage_os_memory_ex(
-                    start.cast(),
-                    ARENA_BYTES,
-                    true,
-                    false,
-                    true,
-                    -1,
-                    false,
-                    &mut id,
-                ) {
-                    libc::munmap(start.cast(), ARENA_BYTES);
-                }
-            }
-            // The page map's first touch, while huge pages are still off.
-            mi_free(mi_malloc(16));
-            if THP_OFF_HERE.load(Ordering::Relaxed) {
-                libc::prctl(libc::PR_SET_THP_DISABLE, 0, 0, 0, 0);
-            }
-        }
-    }
-
-    /// First: before anything of mimalloc's runs, so before the page map
-    /// is mapped. (Built by clang, mimalloc's own constructor has priority
-    /// 101, just after this; built by gcc it has none and runs last.)
-    #[used]
-    #[link_section = ".init_array.00100"]
-    static BEFORE_MIMALLOC: extern "C" fn() = before_mimalloc;
-
-    /// Then, before `main` and the first allocation.
-    #[used]
-    #[link_section = ".init_array"]
-    static SMALL_HEAD: extern "C" fn() = small_head;
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use std::ffi::{c_long, CString};
-
-        extern "C" {
-            /// One of mimalloc's options, by its number in `mi_option_t`; 0,
-            /// with nothing read, for a number past the last.
-            fn mi_option_get(option: c_int) -> c_long;
-        }
-
-        /// mimalloc's options in the order of their numbers (`mi_option_t`,
-        /// `include/mimalloc.h`), each with the value it has when the
-        /// environment sets none (`mi_options`, `src/options.c`, as this
-        /// build's defines leave it; the sizes are in KiB).
-        const OPTIONS: [(&str, c_long); 47] = [
-            ("show_errors", 0),
-            ("show_stats", 0),
-            ("verbose", 0),
-            ("deprecated_eager_commit", 1),
-            ("arena_eager_commit", 2),
-            ("purge_decommits", 1),
-            ("allow_large_os_pages", 0),
-            ("reserve_huge_os_pages", 0),
-            ("reserve_huge_os_pages_at", -1),
-            ("reserve_os_memory", 0),
-            ("deprecated_segment_cache", 0),
-            ("deprecated_page_reset", 0),
-            ("deprecated_abandoned_page_purge", 0),
-            ("deprecated_segment_reset", 0),
-            ("deprecated_eager_commit_delay", 1),
-            ("purge_delay", 1000),
-            ("use_numa_nodes", 0),
-            ("disallow_os_alloc", 0),
-            ("os_tag", 100),
-            ("max_errors", 32),
-            ("max_warnings", 32),
-            ("deprecated_max_segment_reclaim", 10),
-            ("destroy_on_exit", 0),
-            ("arena_reserve", 1 << 20),
-            ("arena_purge_mult", 1),
-            ("deprecated_purge_extend_delay", 1),
-            ("disallow_arena_alloc", 0),
-            ("retry_on_oom", 400),
-            ("visit_abandoned", 0),
-            ("guarded_min", 0),
-            ("guarded_max", 1 << 30),
-            ("guarded_precise", 0),
-            ("guarded_sample_rate", 0),
-            ("guarded_sample_seed", 0),
-            ("generic_collect", 10_000),
-            ("page_reclaim_on_free", 0),
-            ("page_full_retain", 2),
-            ("page_max_candidates", 4),
-            ("max_vabits", 0),
-            ("pagemap_commit", 0),
-            ("page_commit_on_demand", 0),
-            ("page_max_reclaim", -1),
-            ("page_cross_thread_max_reclaim", 32),
-            ("allow_thp", 1),
-            ("minimal_purge_size", 0),
-            ("arena_max_object_size", 2 << 20),
-            ("arena_is_numa_local", 0),
-        ];
-
-        /// The variable that tells a helper below which child it is.
-        const CHILD_VAR: &str = "CIG_TEST_MIMALLOC_OPTIONS";
-
-        /// Every option's value, by its number.
-        fn values() -> Vec<c_long> {
-            (0..OPTIONS.len())
-                // SAFETY: `mi_option_get` takes any number.
-                .map(|number| unsafe { mi_option_get(number as c_int) })
-                .collect()
-        }
-
-        /// What a helper prints once its assertions have held. A helper
-        /// that returns before them prints nothing, and its parent fails.
-        const HELD: &str = "heap-helper-held";
-
-        /// Say that `helper`'s assertions have held.
-        fn held(helper: &str) {
-            println!("{HELD}: {helper}");
-        }
-
-        /// This test binary again, running one helper in an environment
-        /// that sets no option of mimalloc's but through `variables`: did
-        /// the helper pass, and say that its assertions held?
-        fn helper_passes(helper: &str, variables: &[(&str, &str)]) -> Result<(), String> {
-            use std::process::{Command, Stdio};
-            use wait_timeout::ChildExt;
-            let mut command = Command::new(std::env::current_exe().expect("this test binary"));
-            for (name, _) in std::env::vars_os() {
-                let lower = name.to_string_lossy().to_ascii_lowercase();
-                if lower.starts_with("mimalloc_") {
-                    command.env_remove(name);
-                }
-            }
-            let mut child = command
-                .args(["--ignored", "--exact", "--test-threads=1", "--nocapture"])
-                .arg(format!("heap::tests::{helper}"))
-                .env(CHILD_VAR, helper)
-                .envs(variables.iter().copied())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .expect("start the helper");
-            if child
-                .wait_timeout(std::time::Duration::from_secs(120))
-                .expect("wait")
-                .is_none()
-            {
-                child.kill().ok();
-                child.wait().ok();
-                return Err(format!("{helper} did not finish in 120 s"));
-            }
-            let out = child.wait_with_output().expect("the helper's output");
-            let said = String::from_utf8_lossy(&out.stdout);
-            let held = said.contains(&format!("{HELD}: {helper}\n"));
-            if out.status.success() && said.contains("1 passed") && held {
-                Ok(())
-            } else {
-                Err(format!("{said}\n{}", String::from_utf8_lossy(&out.stderr)))
-            }
-        }
-
-        /// Is this process the child a test started to run `helper`?
-        fn is_child(helper: &str) -> bool {
-            std::env::var(CHILD_VAR).is_ok_and(|v| v == helper)
-        }
-
-        #[test]
-        fn a_variable_names_an_option_when_it_begins_mimalloc_in_either_case() {
-            let named = |variables: &[&str]| {
-                let held: Vec<CString> = variables
-                    .iter()
-                    .map(|v| CString::new(*v).expect("no NUL"))
-                    .collect();
-                let mut list: Vec<*const c_char> = held.iter().map(|v| v.as_ptr()).collect();
-                list.push(std::ptr::null());
-                // SAFETY: NUL-terminated strings that outlive the call,
-                // and a null pointer after the last.
-                unsafe { names_an_option(list.as_ptr()) }
-            };
-            assert!(!named(&[]));
-            let others = [
-                "PATH=/usr/bin:/bin",
-                "HOME=/home/a",
-                "M=1",
-                "",
-                "=",
-                "mimalloc",
-                "MIMALLOC",
-                "MIMALLOC=1",
-                "MIMALLOCX_VERBOSE=1",
-                "MI_MALLOC_VERBOSE=1",
-                "XMIMALLOC_VERBOSE=1",
-                "CIG_MIMALLOC_VERBOSE=1",
-            ];
-            assert!(!named(&others));
-            for one in [
-                "MIMALLOC_VERBOSE=1",
-                "mimalloc_verbose=1",
-                "MiMaLlOc_Purge_Delay=0",
-                "MIMALLOC_RESET_DELAY=5",
-                "MIMALLOC_NOT_AN_OPTION=1",
-                "MIMALLOC_=",
-                "mimalloc_",
-            ] {
-                assert!(named(&[one]), "{one}");
-                let mut first = vec![one];
-                first.extend(others);
-                assert!(named(&first), "{one} first");
-                let mut last = others.to_vec();
-                last.push(one);
-                assert!(named(&last), "{one} last");
-            }
-        }
-
-        /// The child of the test below: nothing in its environment sets an
-        /// option, so `small_head` read them from an empty list.
-        #[test]
-        #[ignore = "a helper: every_option_has_its_own_value_when_the_environment_sets_none runs it"]
-        fn helper_options_unset() {
-            if !is_child("helper_options_unset") {
-                return;
-            }
-            // An option mimalloc has not come to yet is still read from
-            // the environment when it does: `os_tag` is read on macOS only.
-            // That holds for a build by gcc (`musl-gcc`, as CI and the
-            // release build), where mimalloc's constructor runs after
-            // `small_head`; built by clang its constructor runs first, reads
-            // every option, and this expectation would not hold.
-            // SAFETY: only this one test runs in this process, so no
-            // other thread reads the environment meanwhile.
-            unsafe { std::env::set_var("MIMALLOC_OS_TAG", "77") };
-            for (got, (name, value)) in values().iter().zip(OPTIONS) {
-                let want = if name == "os_tag" { 77 } else { value };
-                assert_eq!(*got, want, "{name}");
-            }
-            // SAFETY: `mi_option_get` takes any number.
-            assert_eq!(unsafe { mi_option_get(OPTIONS.len() as c_int) }, 0);
-            held("helper_options_unset");
-        }
-
-        #[test]
-        fn every_option_has_its_own_value_when_the_environment_sets_none() {
-            helper_passes("helper_options_unset", &[]).unwrap_or_else(|e| panic!("{e}"));
-        }
-
-        /// The child of the test below: its environment sets three options,
-        /// one in lower case and one under its older name.
-        #[test]
-        #[ignore = "a helper: an_option_set_in_the_environment_is_read_from_it runs it"]
-        fn helper_options_set() {
-            if !is_child("helper_options_set") {
-                return;
-            }
-            for (got, (name, value)) in values().iter().zip(OPTIONS) {
-                let want = match name {
-                    "purge_delay" => 7,
-                    "arena_purge_mult" => 3,
-                    "purge_decommits" => 0,
-                    _ => value,
-                };
-                assert_eq!(*got, want, "{name}");
-            }
-            held("helper_options_set");
-        }
-
-        #[test]
-        fn an_option_set_in_the_environment_is_read_from_it() {
-            let variables = [
-                ("MIMALLOC_PURGE_DELAY", "7"),
-                ("mimalloc_arena_purge_mult", "3"),
-                ("MIMALLOC_RESET_DECOMMITS", "off"),
-            ];
-            helper_passes("helper_options_set", &variables).unwrap_or_else(|e| panic!("{e}"));
-        }
-
-        /// The child of the test below: what `options_read` shows the code
-        /// it runs, and what it leaves behind. Its environment sets no
-        /// option when it starts.
-        #[test]
-        #[ignore = "a helper: the_environment_is_hidden_only_when_it_sets_no_option_and_is_always_put_back runs it"]
-        fn helper_options_read() {
-            if !is_child("helper_options_read") {
-                return;
-            }
-            // One `options_read`: the list its code saw, whether that list
-            // was empty, and the list afterwards.
-            let look = || {
-                let (mut seen, mut empty) = (std::ptr::null(), false);
-                // SAFETY: only this one test runs in this process, so no
-                // other thread reads or writes the environment meanwhile;
-                // the list is read while `options_read` keeps it alive.
-                unsafe {
-                    options_read(|| {
-                        seen = environ;
-                        empty = (*environ).is_null();
-                    });
-                    (seen, empty, environ)
-                }
-            };
-            let check = |what: &str, hidden: bool| {
-                // SAFETY: as above. The list is put back by hand before
-                // anything is asserted, so a failure is reported by a
-                // process whose environment is in place.
-                let real = unsafe { environ };
-                let (seen, empty, after) = look();
-                unsafe { environ = real };
-                assert_eq!(after, real, "{what}: the environment was not put back");
-                if hidden {
-                    assert!(seen != real && empty, "{what}: the environment was shown");
-                } else {
-                    assert!(seen == real && !empty, "{what}: the environment was hidden");
-                }
-            };
-            check("no variable of mimalloc's", true);
-            for variable in [
-                "MIMALLOC_OS_TAG",
-                "mimalloc_os_tag",
-                "MiMalloc_Not_An_Option",
-            ] {
-                // SAFETY: as above.
-                unsafe { std::env::set_var(variable, "1") };
-                check(variable, false);
-                // SAFETY: as above.
-                unsafe { std::env::remove_var(variable) };
-                check("the variable gone again", true);
-            }
-            // And when the code it runs panics, silently here.
-            // SAFETY: as above.
-            let real = unsafe { environ };
-            let hook = std::panic::take_hook();
-            std::panic::set_hook(Box::new(|_| {}));
-            // SAFETY: as above.
-            let ended = std::panic::catch_unwind(|| unsafe {
-                options_read(|| panic!("a read that panics"));
-            });
-            // SAFETY: as above.
-            let after = unsafe { environ };
-            unsafe { environ = real };
-            std::panic::set_hook(hook);
-            assert!(ended.is_err());
-            assert_eq!(after, real, "a panic left the environment hidden");
-            held("helper_options_read");
-        }
-
-        #[test]
-        fn the_environment_is_hidden_only_when_it_sets_no_option_and_is_always_put_back() {
-            helper_passes("helper_options_read", &[]).unwrap_or_else(|e| panic!("{e}"));
-        }
-    }
-}
-
 fn main() {
     cigscript::cli::process()
+}
+
+#[cfg(all(test, feature = "bench-stats"))]
+mod tests {
+    use std::alloc::Layout;
+
+    #[test]
+    fn the_counting_wrapper_still_counts() {
+        use std::alloc::{alloc, alloc_zeroed, dealloc, realloc};
+        let counts = || cigscript::benchstats::snapshot().expect("a build that counts");
+        // Three allocations of 100, 300 and 64 bytes and two frees, through
+        // the process's own allocator. Another thread of the test binary may
+        // allocate in the same moment, so the sequence is tried again until
+        // it is counted alone.
+        let mut seen = Vec::new();
+        for _ in 0..50 {
+            let before = counts();
+            // SAFETY: layouts of sizes that are not zero; each block resized
+            // with the layout it was made with and freed once with the
+            // layout it then has.
+            unsafe {
+                let first = Layout::from_size_align(100, 8).expect("a layout");
+                let p = alloc(first);
+                let p = realloc(p, first, 300);
+                let second = Layout::from_size_align(64, 16).expect("a layout");
+                let q = alloc_zeroed(second);
+                assert!(!p.is_null() && !q.is_null());
+                dealloc(p, Layout::from_size_align(300, 8).expect("a layout"));
+                dealloc(q, second);
+            }
+            let after = counts();
+            let delta = (
+                after.allocs - before.allocs,
+                after.bytes - before.bytes,
+                after.frees - before.frees,
+            );
+            if delta == (3, 464, 2) {
+                return;
+            }
+            seen.push(delta);
+        }
+        panic!("three allocations of 464 bytes and two frees were never counted as that: {seen:?}");
+    }
 }

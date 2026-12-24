@@ -12,7 +12,7 @@ categories = ["command-line-utilities", "development-tools"]
 default-run = "cig"
 
 [workspace]
-members = [".", "crates/cig-bytecode", "crates/cig-copy", "crates/cig-native", "crates/cig-pass", "crates/cig-vault"]
+members = [".", "crates/cig-bytecode", "crates/cig-copy", "crates/cig-heap", "crates/cig-native", "crates/cig-pass", "crates/cig-vault"]
 exclude = ["crates/cig-bytecode/fuzz", "crates/cig-native/fuzz", "crates/cig-pass/fuzz"]
 
 [lib]
@@ -50,19 +50,14 @@ flate2 = "1"
 cig-pass = { path = "crates/cig-pass", version = "0.1.0" }
 cig-bytecode = { path = "crates/cig-bytecode", version = "0.1.0" }
 cig-native = { path = "crates/cig-native", version = "0.1.0" }
+# mimalloc for the static musl build, and nothing for any other.
+cig-heap = { path = "crates/cig-heap", version = "0.1.0" }
 blake3 = { version = "1", features = ["pure"] }
 zstd = { version = "0.13", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 cig-vault = { path = "crates/cig-vault", version = "0.1.0" }
-
-# The static musl build's own allocator makes every allocation-heavy script 2
-# to 5x slower than the same code on glibc (cig-script#146), so musl alone
-# links mimalloc. Every other target keeps the system allocator. The C library
-# is all cig takes: `src/allocator.rs` asks it itself (cig-script#302).
-[target.'cfg(target_env = "musl")'.dependencies]
-libmimalloc-sys = { version = "0.1.49", default-features = false }
 
 # musl's `memcpy` on x86_64 is the string instruction, which costs tens of
 # cycles to start however little it copies (cig-script#243, step 0): 41% of

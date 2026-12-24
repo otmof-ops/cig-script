@@ -33,7 +33,7 @@ that exercise callbacks and caught errors:
 
 ## The decision
 
-cig has its own `GlobalAlloc` (`src/allocator.rs`) that calls mimalloc
+cig has its own `GlobalAlloc` (`crates/cig-heap/src/allocator.rs`) that calls mimalloc
 directly and asks as Rust's own allocator asks the C library: the plain
 entry (`mi_malloc`, `mi_zalloc`, `mi_realloc`) when the layout's
 alignment is at most 16 (8 where pointers are 32 bits) and at most its
@@ -111,12 +111,12 @@ after. That is what is left of #302.
 mimalloc serving ordinary alignments from the size class through its
 aligned entry: the wrapper would then save nothing, though it would cost
 nothing to keep. A target where a block of 16 bytes or more is not
-aligned to 16: `src/allocator.rs` states the places in mimalloc's source
+aligned to 16: `crates/cig-heap/src/allocator.rs` states the places in mimalloc's source
 that its claim rests on, so a new mimalloc is read against them.
 
 ## Done when
 
-- [x] cig's musl builds allocate through `src/allocator.rs`, and the
+- [x] cig's musl builds allocate through `crates/cig-heap/src/allocator.rs`, and the
       `mimalloc` crate is gone from the tree and from the notices.
 - [x] The alignment and resize tests pass on the musl target.
 - [x] The 27 programs are counted before and after with a control, and
