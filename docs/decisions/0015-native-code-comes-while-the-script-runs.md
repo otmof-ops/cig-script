@@ -65,6 +65,8 @@ A run that ends before is what it was: it keeps its profile, and the second that
 
 **It asks about what it has seen so far.** That is one run's profile, and may be half of what the script does. Decision 0009 would not compile from that at the end of a run, because the next run could wait. Here the run itself is what waits, and each guess is under a test in any case.
 
+**It says what it is in.** A compiler gives a function no body where every call of it goes to a typed entry, since nothing would enter one. But the frame that is in such a function's loop makes no call any more: with an entry alone it stayed on its bytecode to the loop's end, for ever in a script that has one loop. So the question names the functions the run has a frame of (`--running`), and the compiler gives each of them a way in at every loop's head. It is told so only where it says that it takes that (`running 1` in its `--versions`). The first run of a loop of 60 million turns in a function called once takes 213 ms, where it took 628; with its code from the start it takes 204.
+
 **It asks again** when it has run as much bytecode again as it had by the last question, and only where there is something new: a function without native code that turned warm or hotter, a place or a type it had not seen, a guess that lost. That is how code follows a program whose work changes. A run takes eight builds at the most. One that started with kept native code asks when it has run sixteen times as much on its bytecode, since what it has was asked for by the runs before it.
 
 ### 3. The run never waits

@@ -1480,7 +1480,7 @@ pub(crate) fn limit_cpu(child: u32, seconds: u64) {
 /// nothing, and its exit status is always 0: nothing reads it, and what
 /// it could not do is in the tin (a profile judged or not, one line for
 /// `cig doctor`).
-pub fn internal_warm(file: &std::path::Path, background: bool) -> i32 {
+pub fn internal_warm(file: &std::path::Path, background: bool, running: &[u32]) -> i32 {
     if background {
         let_go();
         give_way();
@@ -1492,7 +1492,7 @@ pub fn internal_warm(file: &std::path::Path, background: bool) -> i32 {
     if let Some(log) = &log {
         append_line(log, "started\n");
     }
-    let looked = crate::cherry::warm_unasked(file);
+    let looked = crate::cherry::warm_unasked(file, running);
     if let Some(log) = &log {
         append_line(log, &format!("ended {looked:?}\n"));
     }
@@ -1509,14 +1509,20 @@ const WARM_LOG_ENV: &str = "CIG_INTERNAL_WARM_LOG";
 /// process group of its own. `--` stands before the script, so a script
 /// whose name starts with a dash is a script. Unless the run waits for
 /// it (`waited`), the child is told that nobody does (`--background`).
+/// A run that is not over names the functions it has a frame of
+/// (`running`).
 pub(crate) fn warm_command(
     script: &std::path::Path,
     waited: bool,
+    running: &[u32],
 ) -> Option<std::process::Command> {
     let mut cmd = crate::program::self_command().ok()?;
     cmd.arg("cherry").arg("__warm");
     if !waited {
         cmd.arg("--background");
+    }
+    if !running.is_empty() {
+        cmd.arg("--running").arg(crate::cherry::listed(running));
     }
     cmd.arg("--").arg(script);
     prepare_detached(&mut cmd);
@@ -1690,7 +1696,7 @@ fn warm_after(
         }
     }
     let waited = setting == crate::config::Warm::Wait;
-    let Some(mut cmd) = warm_command(script, waited) else {
+    let Some(mut cmd) = warm_command(script, waited, &[]) else {
         return Asked::NotStarted;
     };
     // A start that fails changes nothing about the run.
@@ -1810,7 +1816,9 @@ fn asked_of(
     if let Some(news) = &question.news {
         profiles::keep(news).ok()?;
     }
-    let mut child = warm_command(script, waits)?.spawn().ok()?;
+    let mut child = warm_command(script, waits, &question.running)?
+        .spawn()
+        .ok()?;
     if !waits {
         have_it_give_way(child.id());
     }
@@ -4464,17 +4472,23 @@ mod engine_tests {
     /// script whose name starts with a dash a script.
     #[test]
     fn warm_command_runs_cig_warm_with_the_script_after_two_dashes() {
-        let args = |script: &str, waited: bool| -> Vec<String> {
-            let cmd = warm_command(std::path::Path::new(script), waited)
+        let args_in = |script: &str, waited: bool, running: &[u32]| -> Vec<String> {
+            let cmd = warm_command(std::path::Path::new(script), waited, running)
                 .expect("self_command is ok under tests");
             assert!(!cmd.get_program().is_empty(), "program path is set");
             cmd.get_args()
                 .map(|a| a.to_string_lossy().to_string())
                 .collect()
         };
+        let args = |script: &str, waited: bool| args_in(script, waited, &[]);
         assert_eq!(
             args("s.cig", false),
             ["cherry", "__warm", "--background", "--", "s.cig"]
+        );
+        let of_a_run = args_in("s.cig", true, &[0, 3]);
+        assert_eq!(
+            of_a_run,
+            ["cherry", "__warm", "--running", "0,3", "--", "s.cig"]
         );
         assert_eq!(args("s.cig", true), ["cherry", "__warm", "--", "s.cig"]);
         assert_eq!(
@@ -4484,16 +4498,31 @@ mod engine_tests {
         // As clap reads them: the script is the script, dash or no dash,
         // and that nobody waits is the parent's word alone.
         use clap::Parser;
-        let parsed = |script: &str, waited: bool| {
+        let parsed_in = |script: &str, waited: bool, running: &[u32]| {
+            use crate::cli::{cherry::CherryCommand, Command};
             let mut line = vec!["cig".to_string()];
-            line.extend(args(script, waited));
+            line.extend(args_in(script, waited, running));
             match crate::cli::Cli::try_parse_from(line).map(|cli| cli.command) {
-                Ok(crate::cli::Command::Cherry {
-                    command: crate::cli::cherry::CherryCommand::InternalWarm { file, background },
-                }) => (file.to_string_lossy().to_string(), background),
+                Ok(Command::Cherry {
+                    command:
+                        CherryCommand::InternalWarm {
+                            file,
+                            background,
+                            running,
+                        },
+                }) => (file.to_string_lossy().to_string(), background, running),
                 _ => panic!("{script} does not parse as cig cherry __warm"),
             }
         };
+        let parsed = |script: &str, waited: bool| {
+            let (file, background, running) = parsed_in(script, waited, &[]);
+            assert!(running.is_empty(), "{script}");
+            (file, background)
+        };
+        for running in [vec![7], vec![0, 3, 12]] {
+            let of = parsed_in("s.cig", false, &running);
+            assert_eq!(of, ("s.cig".to_string(), true, running));
+        }
         assert_eq!(parsed("s.cig", false), ("s.cig".to_string(), true));
         assert_eq!(parsed("s.cig", true), ("s.cig".to_string(), false));
         assert_eq!(

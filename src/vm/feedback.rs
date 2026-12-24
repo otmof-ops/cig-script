@@ -34,7 +34,7 @@
 pub(crate) use super::native::Body;
 #[cfg(test)]
 pub(crate) use super::native::Did;
-use super::{compiled, Cell, Program, Proto};
+use super::{compiled, Cell, Frame, Program, Proto};
 use crate::interp::Interp;
 use crate::shape;
 use crate::value::Value;
@@ -1194,8 +1194,8 @@ pub(crate) fn sample_run(interp: &mut Interp, program: &Rc<Program>, module: [u8
 
 /// One sample (decision 0004, section 1), taken by the cold function of a
 /// machine after the budget's own logic ([`super::Machine`]'s
-/// `steps_at_the_stop`): `func` is the function on top of that machine's
-/// frames, `program` the program it runs, and `pc` the pc of the `steps`
+/// `steps_at_the_stop`): `frames` are that machine's, the function on top is
+/// sampled, `program` is the program it runs, and `pc` the pc of the `steps`
 /// instruction the sample fell at. The next sample point is set from the
 /// count. A sample of another program's function, or with no frame, is
 /// credited to none and counted.
@@ -1206,7 +1206,8 @@ pub(crate) fn sample_run(interp: &mut Interp, program: &Rc<Program>, module: [u8
 ///
 /// And at each of them a run that may ask a compiler looks whether it is
 /// time to, or whether an answer is there ([`super::asking`]).
-pub(super) fn sample(interp: &mut Interp, program: &Rc<Program>, func: Option<usize>, pc: u32) {
+pub(super) fn sample(interp: &mut Interp, program: &Rc<Program>, frames: &[Frame], pc: u32) {
+    let func = frames.last().map(|f| f.func);
     #[cfg(test)]
     SAMPLING.with(|s| {
         if let Some(plan) = s.borrow_mut().as_mut() {
@@ -1261,7 +1262,7 @@ pub(super) fn sample(interp: &mut Interp, program: &Rc<Program>, func: Option<us
     #[cfg(test)]
     super::asking::comes_in_tests(program, interp.samples.as_deref().map_or(0, |t| t.taken));
     if interp.asks.is_some() {
-        super::asking::at_a_sample(interp, program);
+        super::asking::at_a_sample(interp, program, frames);
     }
 }
 

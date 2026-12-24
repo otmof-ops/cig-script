@@ -16,13 +16,14 @@
 //! none never asks. Only a run that takes samples can: it asks at one, and it
 //! takes the answer at one.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use cig_native::profile::Profile;
 
 use super::feedback::{self, Built};
-use super::Program;
+use super::{Frame, Program};
 use crate::burn::nativecache::Head;
 use crate::interp::Interp;
 
@@ -31,6 +32,10 @@ use crate::interp::Interp;
 /// last did, so a run that takes this many has run 128 times what paid for the
 /// first question, on bytecode alone.
 pub(super) const MOST_BUILDS: usize = 8;
+
+/// The frames a question looks at, from the one on top: where a recursion is
+/// deeper than this, its functions are among them.
+const FRAMES: usize = 1_000;
 
 /// What a run is given to ask with.
 #[derive(Clone, Copy)]
@@ -60,6 +65,11 @@ pub(crate) struct Question {
     pub(crate) news: Option<Profile>,
     /// The kept profile with that in it.
     pub(crate) stands: Profile,
+    /// The functions it has a frame of now, by their index, ascending. One
+    /// whose every call takes a typed entry has no body otherwise, and its
+    /// frame, in the middle of a loop, makes no call any more: it needs a way
+    /// into that loop.
+    pub(crate) running: Vec<u32>,
 }
 
 /// A question that was asked.
@@ -133,8 +143,9 @@ pub(crate) struct Took {
 /// since the last one, it asks.
 ///
 /// While an answer is awaited this is one look at a queue at each sample, so
-/// each 16,381 steps, and nothing else.
-pub(super) fn at_a_sample(interp: &mut Interp, program: &Rc<Program>) {
+/// each 16,381 steps, and nothing else. `frames` are the machine's that took
+/// the sample.
+pub(super) fn at_a_sample(interp: &mut Interp, program: &Rc<Program>, frames: &[Frame]) {
     let Some(asks) = interp.asks else {
         return;
     };
@@ -161,7 +172,7 @@ pub(super) fn at_a_sample(interp: &mut Interp, program: &Rc<Program>) {
     // again: what questions cost a run is never more than what it does.
     table.asking.next = taken.saturating_mul(2);
     match asks.whom {
-        Whom::ACompiler(start) => ask(interp, program, start),
+        Whom::ACompiler(start) => ask(interp, program, frames, start),
         Whom::TheTin(entry) => {
             interp.asks = None;
             let module = interp.sampling().map(|(_, _, module)| module);
@@ -188,7 +199,12 @@ fn go_on(interp: &mut Interp, program: &Rc<Program>, came: Came) {
 /// Hand over what the run has seen, where there is something to ask about: a
 /// function is warm, the tin keeps a profile of this script, and the native
 /// code the run has, if it has some, was made without knowing all of it.
-fn ask(interp: &mut Interp, program: &Rc<Program>, start: fn(&Interp, Question) -> Option<Asked>) {
+fn ask(
+    interp: &mut Interp,
+    program: &Rc<Program>,
+    frames: &[Frame],
+    start: fn(&Interp, Question) -> Option<Asked>,
+) {
     let built = built(interp);
     let Some(found) = feedback::found(interp, program, built.as_ref(), 0) else {
         return;
@@ -199,9 +215,12 @@ fn ask(interp: &mut Interp, program: &Rc<Program>, start: fn(&Interp, Question) 
     if built.is_some() && !feedback::is_worth_another_build(interp, program, &stands) {
         return;
     }
+    let on_top = frames.iter().rev().take(FRAMES);
+    let running: BTreeSet<u32> = on_top.filter_map(|f| u32::try_from(f.func).ok()).collect();
     let question = Question {
         news: found.news,
         stands: stands.clone(),
+        running: running.into_iter().collect(),
     };
     let Some(asked) = start(interp, question) else {
         return;

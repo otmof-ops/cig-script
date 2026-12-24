@@ -2485,6 +2485,31 @@ fn a_run_that_goes_on_has_its_native_code_before_it_ends() {
 }
 
 #[test]
+fn a_run_that_goes_on_says_what_it_is_in_to_a_compiler_that_asks() {
+    // `sum` is called once, and the run is in its loop when it asks. A
+    // compiler that says it takes them is told the functions with a frame:
+    // the top level and `sum`.
+    let place = Place::new(LONG);
+    let says = format!("{}\nrunning 1", versions(true));
+    place.stand_in(&print(&says), &place.answer(&stopping(LONG)));
+    place.run_of("s.cig", LONG_SAYS, &[("CIG_WARM", "wait")]);
+    let started = place.started();
+    assert_eq!(started[0], "--versions", "{started:?}");
+    assert!(started.len() > 1, "{started:?}");
+    for line in &started[1..] {
+        assert!(line.ends_with(" --auto --running 0,1"), "{started:?}");
+    }
+    assert_eq!(place.ended(), ["Kept"]);
+    // One that a run asks when it is over is in nothing any more.
+    let place = Place::new(HOT);
+    place.stand_in(&print(&says), &place.answer(&stopping(HOT)));
+    place.settle();
+    place.run();
+    let started = place.started();
+    assert!(asked(&started), "{started:?}");
+}
+
+#[test]
 fn a_run_does_not_wait_for_an_answer_and_the_next_run_has_it() {
     let place = Place::new(LONG);
     let go = place.at("go");

@@ -65,6 +65,10 @@ the release does not publish without one (`tests/release_corpus.rs`,
     ways a compiler can fail took the script with it.
   - A run asks again when its bytecode has gone on for as long again and it
     found something new, so code follows a program whose work changes.
+  - It names the functions it is in when it asks, and the compiler gives each
+    of them a way in at every loop's head. The first run of a loop of 60
+    million turns, in a function that is called once, takes 213 ms where it
+    took 628.
   - `cig run --explain-tiers` says that the code came while the script ran,
     and from which step on; `--json` lists the questions
     (`tiers.native.asked`).

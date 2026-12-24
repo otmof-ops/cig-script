@@ -121,6 +121,9 @@ pub enum CherryCommand {
         /// Nobody waits for this process (what a run says that leaves it behind and ends): it takes the lowest priority there is first. Without this it keeps its priority, as a command somebody typed or waits for does.
         #[arg(long)]
         background: bool,
+        /// The functions the run that asks has a frame of, by their index in the script's module, with a comma between two: it is not over, and they need a way into their loops.
+        #[arg(long, value_name = "I,J,...", value_delimiter = ',')]
+        running: Vec<u32>,
     },
 }
 
@@ -142,7 +145,11 @@ pub fn cherry_cmd(ctx: &Ctx, command: CherryCommand) -> i32 {
         }
         CherryCommand::Why { file } => why(ctx, &file),
         CherryCommand::Reset { file } => reset(ctx, file.as_deref()),
-        CherryCommand::InternalWarm { file, background } => run::internal_warm(&file, background),
+        CherryCommand::InternalWarm {
+            file,
+            background,
+            running,
+        } => run::internal_warm(&file, background, &running),
     }
 }
 

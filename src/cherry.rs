@@ -1195,15 +1195,27 @@ pub(crate) fn ask(
     ask_as(compiler, what, profile, How::default())
 }
 
+/// Functions by their index, as a command line has them.
+pub(crate) fn listed(functions: &[u32]) -> String {
+    let each: Vec<String> = functions.iter().map(u32::to_string).collect();
+    each.join(",")
+}
+
 /// How a question is put, beside what it asks.
 #[derive(Clone, Copy, Default)]
 struct How<'a> {
     /// The command line has `--auto`: the compiler answers with a section
     /// of what pays by the profile's volumes, or with an empty one
     /// (`otmof-ops/cig-compile`'s part of decision 0009). Only a compiler
-    /// whose `--versions` has the line `auto 1` is asked so ([`says_auto`]),
+    /// whose `--versions` has the line `auto 1` is asked so ([`says`]),
     /// and only with a profile.
     auto: bool,
+    /// The functions a run has a frame of while it asks, by their index in the
+    /// module: each needs a way into its loops, even where its calls all go to
+    /// typed entries, since that frame makes none any more. Named with `auto`
+    /// alone, and only to a compiler whose `--versions` has the line
+    /// `running 1`.
+    running: &'a [u32],
     /// Nobody waits for the answer: the compiler is held to its own CPU
     /// time ([`within`]). `cig cherry why` asks with `--auto` while a person
     /// waits, and is held to the clock as `cig cherry warm` is.
@@ -1220,7 +1232,13 @@ fn ask_as(
     profile: Option<&[u8]>,
     how: How<'_>,
 ) -> Result<(Vec<u8>, String), Unanswered> {
-    let How { auto, unasked, by } = how;
+    let How {
+        auto,
+        running,
+        unasked,
+        by,
+    } = how;
+    let running = (auto && !running.is_empty()).then(|| listed(running));
     let Some(host) = Arch::host() else {
         return Err(Unanswered::Failed {
             what: "it has no machine to compile for here".to_string(),
@@ -1252,6 +1270,9 @@ fn ask_as(
     };
     if auto {
         args.push("--auto");
+    }
+    if let Some(running) = &running {
+        args.extend(["--running", running]);
     }
     if let Some(by) = by {
         args.extend(["--backend", by]);
@@ -2250,6 +2271,8 @@ struct Known {
     /// Its answer to `--versions` has the line `auto 1`: it takes
     /// `--auto`, and answers with what pays by the profile's volumes.
     auto: bool,
+    /// And the line `running 1`: it takes `--running`.
+    running: bool,
     /// The back end that was chosen ([`by_name`]); `None` is the one the
     /// compiler takes by itself.
     by: Option<String>,
@@ -2315,14 +2338,14 @@ fn by_name(
     }
 }
 
-/// The answer to `--versions` has the line `auto 1`, whatever else it
-/// has. A compiler says with it that `entries` and `bodies` take
-/// `--auto`; one that says another number there speaks of another
-/// `--auto` than this cig asks with.
-fn says_auto(said: &[u8]) -> bool {
+/// The answer to `--versions` has the line `<option> 1`, whatever else it
+/// has. A compiler says with it that `entries` and `bodies` take that option;
+/// one that says another number there speaks of another than this cig asks
+/// with.
+fn says(said: &[u8], option: &str) -> bool {
     String::from_utf8_lossy(said).lines().any(|line| {
         let mut words = line.split_whitespace();
-        (words.next(), words.next(), words.next()) == (Some("auto"), Some("1"), None)
+        (words.next(), words.next(), words.next()) == (Some(option), Some("1"), None)
     })
 }
 
@@ -2439,7 +2462,8 @@ fn known_as(
     Ok(Known {
         seen,
         maker: maker_of(&blake3::Hash::from_bytes(exe), &said),
-        auto: says_auto(&said),
+        auto: says(&said, "auto"),
+        running: says(&said, "running"),
         by: None,
         theirs,
         stored: nativecache::Stored { exe, said },
@@ -2575,6 +2599,8 @@ struct Question<'a> {
     /// Ask with `--auto`: the compiler answers with what pays by the
     /// profile's volumes, or with nothing.
     auto: bool,
+    /// [`How::running`].
+    running: &'a [u32],
     earlier: Earlier,
 }
 
@@ -2624,10 +2650,12 @@ fn answered(question: &Question<'_>) -> Result<Answered, Stopped> {
         handed,
         built_from,
         auto,
+        running,
         earlier,
     } = *question;
     let how = How {
         auto,
+        running,
         unasked: auto,
         by: known.by.as_deref(),
     };
@@ -2878,6 +2906,7 @@ pub(crate) fn warm_as(
         handed,
         built_from,
         auto: false,
+        running: &[],
         earlier: Earlier::Goes,
     });
     // A person had this compiler look at the script, whatever came of
@@ -2959,8 +2988,11 @@ pub(crate) enum Looked {
 /// settled and no compiler has judged it (decision 0009). It prints
 /// nothing, on any stream. What it came to is for a test to read: no
 /// run and no person is told.
-pub(crate) fn warm_unasked(script: &Path) -> Looked {
-    warm_unasked_as(script, crate::program::privileged())
+///
+/// `running` is what the run that asked has a frame of, where it is not over
+/// ([`How::running`]).
+pub(crate) fn warm_unasked(script: &Path, running: &[u32]) -> Looked {
+    warm_unasked_as(script, crate::program::privileged(), running)
 }
 
 /// [`warm_unasked`], told whether the process runs with more than its
@@ -2996,7 +3028,7 @@ pub(crate) fn warm_unasked(script: &Path) -> Looked {
 /// 8. A failure is kept as one line for `cig doctor`
 ///    ([`nativecache::note_failure`]); a look that did not fail removes
 ///    an earlier failure of the same compiler.
-pub(crate) fn warm_unasked_as(script: &Path, raised: bool) -> Looked {
+pub(crate) fn warm_unasked_as(script: &Path, raised: bool, running: &[u32]) -> Looked {
     use crate::burn::profiles::{self, Judging, Verdict, MOST_TRIES};
     if raised {
         return Looked::NotAsked("raised rights");
@@ -3089,7 +3121,10 @@ pub(crate) fn warm_unasked_as(script: &Path, raised: bool) -> Looked {
         return Looked::Passed(tried, what);
     }
     PASSES.with(|passes| passes.set(false));
-    let Looking { tried, came } = look(script, &source, &module, &hash, &kept, &compiler, tried);
+    let text = &source;
+    let Looking { tried, came } = look(
+        script, text, &module, &hash, &kept, &compiler, tried, running,
+    );
     let passed = PASSES.with(std::cell::Cell::get);
     // The word over the try: a verdict, whatever came of the look, by
     // the compiler as the trust knows it now; or, where the look only
@@ -3248,6 +3283,7 @@ struct Looking {
 ///   would go on at every run.
 /// - **An answer that is not empty** is the script's entry from here on,
 ///   as it is after `cig cherry warm`: one module has one entry.
+#[allow(clippy::too_many_arguments)]
 fn look(
     script: &Path,
     source: &str,
@@ -3256,6 +3292,7 @@ fn look(
     kept: &cig_native::profile::Profile,
     compiler: &Unasked,
     tried: u8,
+    running: &[u32],
 ) -> Looking {
     use crate::burn::profiles::{self, By, Judging, Verdict, MOST_TRIES};
     let stop = |tried: u8, stopped: Stopped| Looking {
@@ -3345,6 +3382,10 @@ fn look(
         handed: Some(&handed.bytes),
         built_from: handed.hash,
         auto: true,
+        running: match known.running {
+            true => running,
+            false => &[],
+        },
         earlier: match lost {
             true => Earlier::Goes,
             false => Earlier::Stays,
@@ -3930,6 +3971,7 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
     let profile = Some(handed.bytes.as_slice());
     let how = How {
         auto: true,
+        running: &[],
         unasked: false,
         by: known.by.as_deref(),
     };
@@ -6106,6 +6148,7 @@ mod tests {
             },
             maker: [7; cache::MAKER_LEN],
             auto: true,
+            running: false,
             by: None,
             stored: nativecache::Stored {
                 exe: [0; 32],
@@ -6174,7 +6217,7 @@ mod tests {
             "cig-cherry 0.6.0\ncigscript 1.26.0\nauto 1\narch x86-64\n",
             "  auto \t 1  \r\ngenerator g",
         ] {
-            assert!(says_auto(said.as_bytes()), "{said:?}");
+            assert!(says(said.as_bytes(), "auto"), "{said:?}");
         }
         for said in [
             "",
@@ -6187,12 +6230,15 @@ mod tests {
             "generator auto 1",
             "cigscript 1.26.0\narch x86-64\n",
         ] {
-            assert!(!says_auto(said.as_bytes()), "{said:?}");
+            assert!(!says(said.as_bytes(), "auto"), "{said:?}");
         }
+        let both = "auto 1\nrunning 1\n";
+        assert!(says(both.as_bytes(), "auto") && says(both.as_bytes(), "running"));
+        assert!(!says(b"auto 1\n", "running"));
     }
 
     /// `--auto` ends the command line of a question asked with it, after
-    /// the profile's count, and is on no other.
+    /// the profile's count, and is on no other. What a run is in follows it.
     #[cfg(unix)]
     #[test]
     fn a_question_asked_with_auto_ends_with_it() {
@@ -6201,15 +6247,26 @@ mod tests {
         };
         let dir = tempfile::tempdir().expect("tempdir");
         let echo = stand_in(dir.path(), "cat > /dev/null\nprintf '%s' \"$*\"");
-        let line = |what: Ask<'_>, profile: Option<&[u8]>, auto: bool| {
+        let line_of = |what: Ask<'_>, profile: Option<&[u8]>, auto: bool, running: &[u32]| {
             let how = How {
                 auto,
+                running,
                 unasked: auto,
                 by: None,
             };
             let (answer, _) = ask_as(&echo, what, profile, how).expect("answers");
             String::from_utf8(answer).expect("text")
         };
+        let line =
+            |what: Ask<'_>, profile: Option<&[u8]>, auto: bool| line_of(what, profile, auto, &[]);
+        assert_eq!(
+            line_of(Ask::Entries("the text"), Some(b"prof"), true, &[0, 12]),
+            format!("entries --arch {host} --report --profile 4 --auto --running 0,12")
+        );
+        assert_eq!(
+            line_of(Ask::Entries("the text"), Some(b"prof"), false, &[0, 12]),
+            format!("entries --arch {host} --report --profile 4")
+        );
         assert_eq!(
             line(Ask::Entries("the text"), Some(b"prof"), true),
             format!("entries --arch {host} --report --profile 4 --auto")
@@ -6476,7 +6533,7 @@ mod tests {
         let script = home.tmp.path().join("s.cig");
         fs::write(&script, SCRIPT).expect("writes");
         assert_eq!(
-            warm_unasked_as(&script, true),
+            warm_unasked_as(&script, true, &[]),
             Looked::NotAsked("raised rights")
         );
         assert!(!home.tmp.path().join("home").exists());
@@ -6484,7 +6541,7 @@ mod tests {
         // With ordinary rights and nothing kept for the script: the lock
         // is taken and let go, and nothing else is made.
         assert_eq!(
-            warm_unasked_as(&script, false),
+            warm_unasked_as(&script, false, &[]),
             Looked::NotAsked("no module is kept")
         );
         assert!(
