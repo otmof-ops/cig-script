@@ -132,5 +132,5 @@ First runs, in homes that never saw the script, on the build with the change aga
 
 ## What is still to come
 
-- **Whether the code is faster is measured by later runs,** and a run that got a slower build keeps it to its end. For one that lasts for hours that is a long time. #256 has the run measure it itself (step 5 of "How it works").
+- **Whether the code is faster is measured by later runs,** and a run that got a slower build kept it to its end. Since [decision 0017](0017-a-run-that-lasts-tries-its-native-code.md) a run that lasts measures it itself.
 - **Which code a JIT can make.** Seven of the 25 benchmark programs stay on their bytecode even warmed, since the compiler takes none of their hot functions yet (otmof-ops/cig-compile#144, otmof-ops/cig-script#279, M8).

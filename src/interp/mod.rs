@@ -119,6 +119,9 @@ pub struct Interp {
     /// What the run asks a compiler with while it runs (decision 0015):
     /// `None` in one that does not.
     pub(crate) asks: Option<crate::vm::asking::Asks>,
+    /// Its trials of its own native code against its bytecode, where it lasts
+    /// (decision 0017): `None` in a run that makes none.
+    pub(crate) trying: Option<crate::vm::trying::Trying>,
     /// A run on the tree-walker that may start over on the VM (decision
     /// 0016), and one that did.
     over: over::Over,
@@ -194,6 +197,7 @@ impl Interp {
             recordings: None,
             samples: None,
             asks: None,
+            trying: None,
             over: over::Over::default(),
         }
     }

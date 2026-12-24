@@ -103,7 +103,9 @@ pub(crate) mod feedback;
 mod native;
 #[cfg(test)]
 mod tests;
+pub(crate) mod trying;
 
+pub(crate) use native::SLICE;
 use native::{has_body_room, BodyEntry, Has};
 pub use native::{stack_starts_here, Native, Unit, Worked};
 
@@ -284,6 +286,9 @@ pub struct Program {
     /// cache: the run's own machine is [`Late`] for an entry with a
     /// body and [`LatePlain`] for one with none.
     late: std::cell::Cell<bool>,
+    /// The steps a body is given at a time that can be left at any of them, in
+    /// each build the run has ([`Program::in_slices`]).
+    slice: std::cell::Cell<u32>,
 }
 
 /// The loaded functions, by pre-order index.
@@ -749,6 +754,7 @@ fn load_as(v: Verified<'_>, hash: Option<[u8; 32]>) -> Result<Rc<Program>, Diagn
         builds: std::cell::Cell::new(0),
         has_bodies: std::cell::Cell::new(false),
         late: std::cell::Cell::new(false),
+        slice: std::cell::Cell::new(native::WHOLE),
     }))
 }
 
@@ -793,6 +799,7 @@ pub fn open(bytes: Vec<u8>) -> Result<Rc<Program>, Diagnostic> {
         builds: std::cell::Cell::new(0),
         has_bodies: std::cell::Cell::new(false),
         late: std::cell::Cell::new(false),
+        slice: std::cell::Cell::new(native::WHOLE),
     });
     program.ready(0, Span::default())?;
     Ok(program)
@@ -910,6 +917,51 @@ impl Program {
         true
     }
 
+    /// The run is to stay in hand: a body is given `steps` at a time
+    /// ([`native::SLICE`]), where it can be left at any of them, in every build
+    /// the program has or gets.
+    pub(crate) fn in_slices(&self, steps: u32) {
+        self.slice.set(steps);
+        if let Some(native) = self.held() {
+            native.in_slices(steps);
+        }
+    }
+
+    /// The functions a trial can be of ([`Native::to_try`]), of the build the
+    /// program has.
+    fn to_try(&self) -> Vec<(usize, u64)> {
+        self.held().map(Native::to_try).unwrap_or_default()
+    }
+
+    /// The steps the machine code of function `func`'s body has counted.
+    fn counted_by(&self, func: usize) -> u64 {
+        let body = self.held().and_then(|native| native.held_body(func));
+        body.map_or(0, native::BodyEntry::own_steps)
+    }
+
+    /// Function `func` has its native code, given `steps` at a time, or runs on
+    /// its bytecode (`None`): from the next call of it, and from the next stop
+    /// of a frame of it that is running. One whose machine code is under the
+    /// frame that runs leaves at its next step, since it is given none.
+    fn runs_native(&self, func: usize, steps: Option<u32>) {
+        if let Some(native) = self.held() {
+            native.give(func, steps.unwrap_or(0));
+        }
+        self.stamp_one(func, |has| match steps {
+            Some(_) => has,
+            None => Has::NEITHER,
+        });
+    }
+
+    /// Function `func` is on its bytecode for good, or until another build
+    /// comes: its body's ways in are closed, as the give-up rule closes one.
+    fn gives_up(&self, func: usize) {
+        self.runs_native(func, None);
+        if let Some(body) = self.held().and_then(|native| native.held_body(func)) {
+            body.close();
+        }
+    }
+
     /// What the held bodies leave for the kept profile, read when a run
     /// has ended ([`Native::marks`]). Nothing with no native code loaded,
     /// and nothing is loaded to answer.
@@ -951,11 +1003,15 @@ impl Program {
     /// loaded. A function loaded later is told as it is loaded
     /// ([`Program::ready`]).
     fn stamp(&self) {
-        for (index, slot) in self.funcs.0.iter().enumerate() {
-            if let Some(proto) = slot.get() {
-                let has = self.has_now(index).with_cells(!proto.plain);
-                proto.native.set(has);
-            }
+        (0..self.funcs.0.len()).for_each(|index| self.stamp_one(index, |has| has));
+    }
+
+    /// Tell function `index`, where it is loaded, what `of` makes of what the
+    /// native code has for it.
+    fn stamp_one(&self, index: usize, of: impl Fn(Has) -> Has) {
+        if let Some(proto) = self.funcs.0.get(index).and_then(OnceCell::get) {
+            let has = of(self.has_now(index)).with_cells(!proto.plain);
+            proto.native.set(has);
         }
     }
 
@@ -1008,12 +1064,14 @@ impl Program {
     ) -> Result<Native, crate::native::Unused> {
         let arity = |i: u32| self.heads.get(i as usize).map(|h| h.arity);
         let funcs = self.heads.len();
-        Ok(match source.load(&hash, arity)? {
+        let native = match source.load(&hash, arity)? {
             crate::native::Loaded::Section(code, tables) => Native::new(code, tables, funcs),
             // No code is read and nothing is mapped: a body's code is
             // loaded at its function's first frame.
             crate::native::Loaded::Entry(lazy) => Native::lazy(lazy, funcs),
-        })
+        };
+        native.in_slices(self.slice.get());
+        Ok(native)
     }
 
     /// Every body of `native` can be entered: its function loads, each
@@ -1301,7 +1359,7 @@ impl $Host<'_, '_, '_> {
     /// stack may have grown).
     #[inline]
     fn refresh_ctx(&mut self, ctx: &mut NativeCtx) {
-        let budget = native::budget_for(self.m.interp);
+        let budget = self.body.given(native::budget_for(self.m.interp));
         ctx.steps_left = budget;
         self.last_given = budget;
         ctx.nest = self.m.frames.last().map_or(0, |f| f.nest);
@@ -2978,7 +3036,7 @@ fn body_of_top<'p>(
     frame: Option<&Frame>,
     proto: &Proto,
 ) -> Option<&'p BodyEntry> {
-    if !program.has_bodies.get() {
+    if !proto.native.get().body() {
         return None;
     }
     program.native()?.body_of(frame?.func, proto.paired_lines())
@@ -3364,7 +3422,7 @@ impl Machine<'_, $Tier> {
         if let Some(f) = self.frames.last_mut() {
             f.pc = pc;
         }
-        let budget = native::budget_for(self.interp);
+        let budget = body.given(native::budget_for(self.interp));
         let depth = i64::try_from(self.interp.calls_left()).unwrap_or(i64::MAX);
         let nest = self.frames.last().map_or(0, |f| f.nest);
         let Some(frame_ptr) = frame_r0(&mut self.stack, base) else {
@@ -5061,13 +5119,20 @@ impl<T: Tier> Machine<'_, T> {
         // own logic: the function on top, at this `steps`. A function it
         // makes warm may be asked for here, and is then found below.
         // Steps that machine code counted lead to none.
-        if self.interp.sample_due() && self.interp.sample_is_the_vms() {
-            feedback::sample(self.interp, program, &self.frames, d.pc);
+        let mut looks_again = program.builds.get() != 0;
+        if self.interp.sample_due() {
+            if self.interp.sample_is_the_vms() {
+                feedback::sample(self.interp, program, &self.frames, d.pc);
+            }
+            // A sample point is as good a place as any to have a function's
+            // native code off for a while, or on again (decision 0017).
+            looks_again |= trying::at_a_stop(self.interp, program) || program.builds.get() != 0;
         }
         let next = d.pc as usize + d.width as usize;
-        if program.builds.get() != 0 {
+        if looks_again {
             // Native code came while the program ran, at this sample or
-            // before it. A machine that cannot be in it hands its frames to
+            // before it, or a function has it no more, or again. A machine
+            // that cannot be in it hands its frames to
             // one that can; a recording that is due is found there. One that
             // can looks again what the function on top has now.
             if let Some(f) = self.frames.last_mut() {

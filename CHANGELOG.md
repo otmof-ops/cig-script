@@ -33,6 +33,22 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A run that lasts tries its native code against its bytecode** (#256, #279,
+  #339; decision 0017). Whole runs are timed with the native code and without
+  it, which says nothing to a server that runs for a month, and not which
+  function is slow. Now a run that has gone on for half a billion steps, a
+  second or more, has one function at a time on its native code and on its
+  bytecode in turns, and takes the time the processor worked. One that is
+  slower with its native code has its bytecode back, and the kept profile has
+  the next build leave it out.
+  - Over a game loop, matrix products and work whose types change halfway it
+    costs nothing that can be measured (0.998, 1.003 and 1.004 of the time).
+    Every function tried there is faster with its native code.
+  - A native loop comes back to the interpreter every 16 million steps, twenty
+    to fifty times a second. That is how a run in one endless loop is tried,
+    and how it gets better code when there is some.
+  - `cig run --explain-tiers` says what was found (`tried` with `--json`), and
+    its count of the steps in native code is exact now, where it was a floor.
 - **A longer script's first run that goes on starts over on the VM** (#256,
   #339; decision 0016). A script over 4 KiB was on the tree-walker in its first
   two runs, however long they lasted, and while you edit a script every run of

@@ -2509,6 +2509,41 @@ fn a_run_that_goes_on_says_what_it_is_in_to_a_compiler_that_asks() {
     assert!(asked(&started), "{started:?}");
 }
 
+/// Two million calls of a function that does next to nothing.
+const CALLS: &str =
+    "pull one(n) { snuff n + 1 }\nroll t = 0\nwhile t < 2000000 { t = one(t) }\nexhale t\n";
+
+#[test]
+fn a_run_that_lasts_gives_a_function_up_that_is_slower_with_its_native_code() {
+    // The stand-in's bodies stop where they are entered: a call of `one` goes
+    // into machine code and out again, and runs on the bytecode all the same.
+    let place = Place::new(CALLS);
+    place.good_stand_in(&stopping(CALLS));
+    let warmed = place.cig(&["cherry", "warm", "s.cig"], &[]);
+    assert_eq!(warmed.status.code(), Some(0), "{}", text(&warmed.stderr));
+    let stats = place.at("stats");
+    // Trials from the first steps on, as a run has them later.
+    let vars = [
+        ("CIG_INTERNAL_TRYING", "60000:60000"),
+        ("CIG_INTERNAL_NATIVE_STATS", stats.to_str().expect("a path")),
+    ];
+    let out = place.cig(&["run", "--explain-tiers", "--json", "s.cig"], &vars);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).starts_with("2000000\n"));
+    let said = tiers_object(&out);
+    let functions = said["functions"].as_array().expect("its functions");
+    let one = functions.iter().find(|f| f["name"] == "one").expect("one");
+    assert_eq!(one["tried"]["given_up"], true, "{said}");
+    assert!(one["tried"]["ratio"].as_f64().expect("a ratio") > 1.01);
+    assert_eq!(one["closed"], 1, "{said}");
+    let line = place.lines("stats");
+    assert!(line[0].ends_with(" given_up=1"), "{line:?}");
+    // It was on both paths, so its time is no sample of either, and the marks
+    // it leaves are for the next build.
+    let paces = place.tin.home().join("tin").join("paces");
+    assert!(!paces.exists(), "the run left its time");
+}
+
 #[test]
 fn a_run_does_not_wait_for_an_answer_and_the_next_run_has_it() {
     let place = Place::new(LONG);

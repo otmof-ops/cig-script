@@ -600,6 +600,33 @@ struct Attached {
     /// of its bytecode, with so many steps from one sample to the next
     /// ([`late_by_env`]).
     late: Option<(u64, u64)>,
+    /// The steps a body is given at a time ([`slice_by_env`]), where a suite
+    /// says how many.
+    slice: Option<u32>,
+    /// What its trials go by ([`tries_by_env`]), where a suite says so.
+    tries: Option<crate::vm::trying::Rule>,
+}
+
+/// The variable [`slice_by_env`] reads.
+const SLICE_ENV: &str = "CIG_INTERNAL_SLICE";
+
+/// For a suite that has machine code leave wherever it can (decision 0017,
+/// section 1): with `CIG_INTERNAL_SLICE=<steps>` a body is given so many steps at
+/// a time, and not a slice of the usual size. Read by a run that found an entry,
+/// and by no other. Unset outside tests.
+fn slice_by_env() -> Option<u32> {
+    std::env::var(SLICE_ENV).ok()?.parse().ok()
+}
+
+/// The variable [`tries_by_env`] reads.
+const TRYING_ENV: &str = "CIG_INTERNAL_TRYING";
+
+/// For a suite whose runs try their functions all the time (decision 0017):
+/// `CIG_INTERNAL_TRYING=<turn>:<first>`, with `:give-up` after it where every
+/// trial is to end so ([`crate::vm::trying::Rule::read`]). Read by a run that
+/// found an entry, and by no other. Unset outside tests.
+fn tries_by_env() -> Option<crate::vm::trying::Rule> {
+    crate::vm::trying::Rule::read(&std::env::var(TRYING_ENV).ok()?)
 }
 
 /// The variable [`late_by_env`] reads.
@@ -620,7 +647,11 @@ impl Drop for Attached {
     fn drop(&mut self) {
         let held = self.module.native_worked();
         let (worked, unit) = (native_worked_line(held), unit_word(held));
-        note_attached(&stats_line(self.bodies, worked, self.entries, unit));
+        let mut line = stats_line(self.bodies, worked, self.entries, unit);
+        if let Some(given_up) = held.map(|worked| worked.given_up).filter(|n| *n > 0) {
+            line = format!("{} given_up={given_up}\n", line.trim_end());
+        }
+        note_attached(&line);
     }
 }
 
@@ -675,6 +706,9 @@ fn unit_word(held: Option<crate::vm::Worked>) -> &'static str {
 /// `closed` above 0 says a body's guesses failed at a resume point until
 /// the bytecode took it back: right in any run, and what a build from a
 /// profile that lies is held to by cig-compile's differential suite.
+///
+/// Where the run's trials gave functions up (decision 0017), `given_up` and how
+/// many follow it.
 ///
 /// A compiled program writes the same line ([`Ran`]).
 fn stats_line(
@@ -832,6 +866,8 @@ fn attach_native(
             built: None,
             made_by: None,
             late: Some(late),
+            slice: slice_by_env(),
+            tries: tries_by_env(),
         });
     }
     // The script's runs decide whether it is used (decision 0012): this
@@ -872,6 +908,8 @@ fn attach_native(
         built,
         made_by,
         late: None,
+        slice: slice_by_env(),
+        tries: tries_by_env(),
     })
 }
 
@@ -1744,6 +1782,21 @@ fn asks_while_it_runs(
     })
 }
 
+/// A run that lasts tries its functions with their native code and without it
+/// (decision 0017): not one that is on its bytecode alone (`path`), and not with
+/// the `warm` setting off, which is read when the first trial is due: most runs
+/// are over long before.
+fn tries_while_it_runs(
+    path: Option<crate::pace::Path>,
+    rule: Option<crate::vm::trying::Rule>,
+) -> Option<crate::vm::trying::Trying> {
+    if path == Some(crate::pace::Path::Bytecode) || !crate::native::LOADS {
+        return None;
+    }
+    let may = || Config::load().warm().asks();
+    Some(crate::vm::trying::Trying::new(may, rule))
+}
+
 /// Ask a compiler about what a run has seen so far, beside the run: on a
 /// thread of its own that looks whether there is one to ask, keeps the
 /// profile, starts the process the end of a run would ([`warm_command`]),
@@ -1866,6 +1919,8 @@ fn took_while_it_ran(
         built: None,
         made_by: None,
         late: None,
+        slice: None,
+        tries: None,
     });
     has.bodies = took.bodies;
     has.entries = took.entries;
@@ -2900,6 +2955,8 @@ fn run_source_inner(
             // run` starts on the VM, and nowhere else. A run that takes no
             // sample pays this and nothing more.
             let late = attached.as_ref().and_then(|a| a.late);
+            let slice = attached.as_ref().and_then(|a| a.slice);
+            let tries = attached.as_ref().and_then(|a| a.tries);
             if let (Some((at, every)), Some(hash)) = (late, kept_module) {
                 let program = std::rc::Rc::as_ptr(module) as usize;
                 interp.arm_samples(every, program, hash);
@@ -2910,6 +2967,12 @@ fn run_source_inner(
                         entry_of(crate::burn::nativecache::find(module)?)
                     }),
                 });
+                if let Some(slice) = slice {
+                    module.in_slices(slice);
+                }
+                if tries.is_some() {
+                    interp.trying = tries_while_it_runs(None, tries);
+                }
             } else if let Some(hash) = kept_module {
                 if may_sample(
                     compiled.is_some(),
@@ -2925,11 +2988,22 @@ fn run_source_inner(
                         attached.as_ref().and_then(|a| a.built),
                         source.as_ref().map_or(0, |s| s.len()),
                     );
+                    if goes_by_its_runs(compiled.is_some(), args.feedback.is_some(), args.dry_run) {
+                        interp.trying =
+                            tries_while_it_runs(timing.choice.map(|choice| choice.path), tries);
+                    }
+                    module.in_slices(slice.unwrap_or(crate::vm::SLICE));
                 }
             }
             let result = crate::vm::run_script(&mut interp, module);
             let result = result.and_then(|()| interp.printed_it_all());
             took_while_it_ran(&interp, module, &mut attached, &mut timing);
+            // It was on its native code for a while and then on less of it: its
+            // time is no sample of either path.
+            if crate::vm::trying::told(&interp).iter().any(|t| t.given_up) {
+                timing.on = false;
+                timing.choice = None;
+            }
             let (sampled, steps) = (interp.samples.is_some(), interp.steps());
             timing.ends(result.is_ok(), sampled, steps);
             // What follows the script's own work in this interpreter (a
@@ -4465,6 +4539,16 @@ mod engine_tests {
             .collect();
         assert_eq!(args[0], "__lower");
         assert_eq!(args[1], script.to_string_lossy());
+    }
+
+    #[test]
+    fn a_run_on_its_bytecode_alone_tries_nothing() {
+        use crate::pace::Path;
+        assert!(tries_while_it_runs(Some(Path::Bytecode), None).is_none());
+        for path in [None, Some(Path::Native)] {
+            let tries = tries_while_it_runs(path, None).is_some();
+            assert_eq!(tries, crate::native::LOADS, "{path:?}");
+        }
     }
 
     /// `warm_command` runs cig with `__warm -- <script>`, and tells the
