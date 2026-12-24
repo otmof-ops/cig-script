@@ -15,7 +15,7 @@ A compiler can be told. A program is built once so that it counts what it runs, 
 
 ## The decision
 
-`scripts/build-release.py TARGET` builds every release asset whose target its runner can run. A cross-built one (ARMv7) is built as before.
+`scripts/build-release.py TARGET` builds every release asset whose target its runner can run. A cross-built one (ARMv7) is built as before, and so is Windows on ARM (below).
 
 1. A cig that counts what it runs is built, with `--cfg cig_counts_itself`.
 2. It is trained: it runs the repository's scripts that change nothing (`bench/`, the studies' programs, the tests' scripts; 122 today), each on the tree-walker and on **each of the VM's four machines**, and starts sixty times.
@@ -46,7 +46,8 @@ An Intel Core Ultra 7 255H, one core, medians of 5 runs, a static build on `main
 - **Keeping what never ran at full optimization** (`-pgso=false`) changed no program by more than the noise and made the binary 0.9 MB larger.
 - **A cig that counts writes its counts itself, before it ends.** The runtime that counts leaves that to what a C library runs at the end of a process. cig's musl builds end without it, as every Rust program on Windows does. The first dry run of the release found it: three builds stopped with no counts, before anything was built from them.
 - **The C in cig has no part in it.** zstd's build hands rustc's profile flags on where the C compiler is a clang. On macOS that is Apple's, whose counts have an older layout than rustc's, and one binary with both of them crashed where the counts were set back to zero. So C is built without a profile, everywhere.
-- **Each run of the training has a file of its own.** The runtime can add a run to the file of the one before. On Windows on ARM that crashed. Everywhere else it lost something nobody had seen: cig is loaded at another address each time, and what is counted of a call through a pointer is the address it went to. Of the calls through a pointer in 48 runs, 24% had a name for what was called. With a file for each run, read one by one, 99.9% have one. Over the 50 programs that cig is not trained on it is 1.1% fewer cycles.
+- **Windows on ARM cannot be built from a profile yet.** Its linker puts zeros before the names of the functions a cig counted. The toolchain's own `llvm-profdata` reads them as a name that is empty and refuses the file, and the runtime that counts crashed on it. That asset is built without a profile until a toolchain can.
+- **Each run of the training has a file of its own.** The runtime can add a run to the file of the one before, and lost something by it that nobody had seen: cig is loaded at another address each time, and what is counted of a call through a pointer is the address it went to. Of the calls through a pointer in 48 runs, 24% had a name for what was called. With a file for each run, read one by one, 99.9% have one. Over the 50 programs that cig is not trained on it is 1.1% fewer cycles.
 
 ## Consequences
 

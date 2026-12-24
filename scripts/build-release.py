@@ -15,7 +15,8 @@ leaves its own. In between it
 4. holds the result to the expected output of every program of bench/compute.
 
 TARGET has to be one this machine can run. It needs the toolchain's `llvm-tools`
-component, and adds it with rustup where it is missing.
+component, and adds it with rustup where it is missing. A target that cannot be built from
+a profile (PLAIN) is built without one, and held to the same output.
 """
 
 import json
@@ -54,6 +55,13 @@ STARTS = 60
 # all it is compiled as in a plain build. (With counts of zero, a compiled program that
 # goes back and forth between its machine code and the VM took 1.17 of the time.)
 UNTRAINED = "8BodyHost|8LateHost|11call_native|host_[a-z]+_c|6native6Native|10cig_native6loader|11nativecache"
+
+
+# Built without a profile, and why. Try each again when rust-toolchain.toml moves.
+PLAIN = {
+    "aarch64-pc-windows-msvc": "llvm-profdata refuses what a cig counts there: the linker puts zeros "
+    "before the names of the functions, and it reads them as a name that is empty (Rust 1.99.1)",
+}
 
 
 def say(text):
@@ -154,8 +162,7 @@ class Counts:
     A file each, because cig is loaded at another address each time, and what is known of
     a call through a pointer is the address it went to. The runtime that counts can add a
     run to the file of the one before, but it adds those addresses as they are: one call in
-    four kept the name of what it called. llvm-profdata reads each file by its own. (And on
-    Windows on ARM a run that added to another's file crashed.)
+    four kept the name of what it called. llvm-profdata reads each file by its own.
     """
 
     AT_ONCE = 64
@@ -245,6 +252,9 @@ def main():
     if len(sys.argv) != 2 or sys.argv[1].startswith("-"):
         sys.exit(__doc__)
     target, folder = sys.argv[1], pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
+    if target in PLAIN:
+        say(f"no profile for {target}: {PLAIN[target]}")
+        return check(build(target, folder, []))
     counts = Counts(profdata(), folder / "counting" / "counts")
     # Each run is told where its counts go. The folder is for one that is not.
     generate = f"-Cprofile-generate={counts.folder.as_posix()}"
