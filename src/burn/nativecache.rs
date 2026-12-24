@@ -1284,9 +1284,9 @@ impl Found {
     }
 
     /// What [`Found::head`] checks, and beside the head three things: the
-    /// buffer the tables were parsed from, which is the section's bytes
-    /// with its code left as zeros and a tables part that passed the
-    /// header's MAC (the tests' whole read fills the bodies into it);
+    /// bytes the tables were parsed from, which are what the section has
+    /// after its code and passed the header's MAC (the tests' whole read
+    /// puts the bodies before them);
     /// the file's times as they were before any read, for the mark; and
     /// the open file, for the mark too, which the caller closes. On a
     /// failure the file is closed here.
@@ -1362,20 +1362,16 @@ impl Found {
             rows.push(row);
         }
 
-        // The section with its code left out: zeros where the code lies
-        // (pages the system hands over untouched, where the buffer is
-        // mapped fresh), and the tables part read into its end. The
-        // format's reader of a section's tables takes a whole section,
-        // holds its length to the footer's counts, and reads nothing
-        // before the code's end.
-        let mut section = vec![0u8; section_len];
-        let tables_part = section.get_mut(code_len as usize..)?;
-        read_at(&file, tables_part, code_at + u64::from(code_len)).ok()?;
+        // What the section holds after its code, and no room for the code: a
+        // buffer as long as the whole section, for one of 100 KB, had the
+        // system clear 2 MB for it.
+        let mut tables_part = vec![0u8; section_len.checked_sub(code_len as usize)?];
+        read_at(&file, &mut tables_part, code_at + u64::from(code_len)).ok()?;
 
         // The MAC, last of what is compared. `blake3::Hash` compares in
         // constant time.
         let (said, mac) = head.split_at(HEAD_LEN);
-        if header_mac(&key, said, row_bytes, tables_part)
+        if header_mac(&key, said, row_bytes, &tables_part)
             != blake3::Hash::from_bytes(mac.try_into().ok()?)
         {
             return None;
@@ -1387,7 +1383,7 @@ impl Found {
         // extents: when the tables hold an entry the first row is the
         // unit's, from the code's first byte to the first body, and row
         // `i + 1` is body `i`; when they hold none, row `i` is body `i`.
-        let tables = Tables::parse(&section).ok()?;
+        let tables = Tables::parse_end(&tables_part, header.section_len).ok()?;
         if tables.arch != header.arch
             || tables.module != header.module
             || tables.rule != Rule::Loops
@@ -1407,7 +1403,7 @@ impl Found {
             rows,
             tables,
         };
-        Some((head, section, meta, file))
+        Some((head, tables_part, meta, file))
     }
 }
 
@@ -2100,7 +2096,9 @@ mod tests {
                 header: self.header.clone(),
                 head: self.head,
             };
-            let (head, mut section, meta, file) = found.checked()?;
+            let (head, tables_part, meta, file) = found.checked()?;
+            let mut section = vec![0u8; head.tables.code_len as usize];
+            section.extend_from_slice(&tables_part);
             if head.entries() > 0 {
                 let unit = head.unit()?;
                 section

@@ -424,7 +424,17 @@ mod tests {
                         let choice = choose(&MODULE, &BUILD, || true);
                         // Two paces no look tells apart.
                         let _ = add(&MODULE, &choice, took(3000 + (n * 7 + k) % 5));
-                        assert!(read(&MODULE).is_some(), "whole at any moment");
+                        // On Windows a file that is just being replaced
+                        // cannot be opened, and a run that meets that
+                        // knows of no record, as its script's first does.
+                        match fs::read(file()) {
+                            Ok(bytes) => {
+                                let read = Record::from_bytes(&MODULE, &bytes);
+                                assert!(read.is_some(), "whole at any moment");
+                            }
+                            Err(_) if cfg!(windows) => {}
+                            Err(e) => panic!("there at any moment: {e}"),
+                        }
                     }
                 });
             }
