@@ -410,6 +410,10 @@ pub struct Record {
     /// Every argument is the program's (written only when set).
     #[serde(default, skip_serializing_if = "is_false")]
     pub own_flags: bool,
+    /// What made its machine code, by the name `cigcompile build --backend`
+    /// takes: written where there is machine code and its maker says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -554,6 +558,8 @@ pub struct Build {
     pub target: String,
     /// Every argument is the program's.
     pub own_flags: bool,
+    /// What made its machine code, where it has some.
+    pub backend: Option<String>,
     /// The sections after `source`, in table order.
     pub sections: Vec<Section>,
 }
@@ -571,6 +577,7 @@ impl Build {
             opt: "0".to_string(),
             target: target.to_string(),
             own_flags: false,
+            backend: None,
             sections: Vec::new(),
         }
     }
@@ -646,6 +653,7 @@ pub fn append2(runtime: &[u8], b: &Build) -> Result<Vec<u8>, String> {
         target: b.target.clone(),
         runtime_sha256: hex::encode(Sha256::digest(runtime)),
         own_flags: b.own_flags,
+        backend: b.backend.clone(),
     };
     check_record(&record)?;
     let source_encoding = if b.source.len() >= DEFLATE_FROM {

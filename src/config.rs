@@ -167,6 +167,11 @@ pub const KEYS: &[(&str, &str, &str)] = &[
         "sign each run's journal (format 3: a keyed chain under the tin's key, plus a ledger line per run) so a script cannot rewrite the record; off writes format 2 for anyone who needs older cigs to read new runs",
     ),
     (
+        "backend",
+        "auto",
+        "which of cig-cherry's back ends makes the machine code of what is warmed: auto (the one cig-cherry takes by itself) or a name `cig-cherry --versions` lists, as cranelift or own; `cig cherry warm --backend` chooses for one script, and CIG_BACKEND counts where this is not set. What is kept already stays as it is until its script is warmed again",
+    ),
+    (
         "warm",
         "on",
         "whether a script's own runs have it compiled, and are timed to see whether it is faster for it: on (the run that finds the kept profile settled, with a function hot enough in one run to pay for the question (four samples of 16,381 steps for a script of up to 75 kB, more for a longer one), starts `cig cherry __warm` once in the background, which asks cig-cherry what pays and keeps that as `cig cherry warm` would; the run does not wait and says nothing; a process that is stopped before it is done is started again by a later run, three times at the most; the runs with that code are then timed against runs on the bytecode, until one is found faster), wait (the same, and the run waits for it: for tests and benchmarks), off (no run asks, nothing is started and nothing is timed; native code that is kept is still used, unless the script's runs were slower with it, and `cig cherry warm` still works); CIG_WARM counts where this is not set, and 0, false and off turn it off there; for one run, whatever this says, CIG_NATIVE=0 runs the bytecode and asks nothing. A run starts only the cig-cherry this cig trusts (the file you warmed with, or a newer one in cig's own folders) or, with none trusted, one in cig's own folders, never one that only PATH names",
@@ -193,6 +198,12 @@ impl Warm {
     pub fn asks(self) -> bool {
         self != Warm::Off
     }
+}
+
+/// Whether a word may name a back end of cig-cherry's.
+pub(crate) fn is_name(word: &str) -> bool {
+    let letters = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    (1..=32).contains(&word.len()) && word.chars().all(letters)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -277,6 +288,12 @@ impl Config {
         }
     }
 
+    /// The back end the `backend` setting names, or `CIG_BACKEND` where the
+    /// file does not set it: `None` for `auto`, and for nothing.
+    pub fn backend(&self) -> Option<String> {
+        Some(self.get("backend")).filter(|name| !matches!(name.as_str(), "auto" | ""))
+    }
+
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
         let Some((_, _, _)) = KEYS.iter().find(|(k, _, _)| *k == key) else {
             let known: Vec<&str> = KEYS.iter().map(|(k, _, _)| *k).collect();
@@ -312,6 +329,13 @@ impl Config {
             }
             ("profile", "on" | "off") => {}
             ("profile", other) => return Err(format!("profile must be on or off, not `{other}`")),
+            // Which ones there are is cig-cherry's to say.
+            ("backend", name) if is_name(name) => {}
+            ("backend", other) => {
+                return Err(format!(
+                    "backend must be auto or a back end's name, in small letters, digits and `-`, not `{other}`"
+                ))
+            }
             ("warm", "on" | "off" | "wait") => {}
             ("warm", other) => return Err(format!("warm must be on, off or wait, not `{other}`")),
             ("auto_lower", "on" | "off" | "wait") => {}

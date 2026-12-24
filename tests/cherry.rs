@@ -2005,6 +2005,71 @@ mod with_a_stand_in {
         assert_eq!(entry.header.profile, *blake3::hash(&profile).as_bytes());
     }
 
+    /// A compiler that lists its back ends is asked with the one that is
+    /// chosen, by the flag before the setting before the environment, and the
+    /// entry names that one's generator. Its maker is its file's, whichever
+    /// made the code. A name it does not list compiles nothing.
+    #[test]
+    fn a_back_end_is_chosen_and_the_entry_names_it() {
+        let sb = Sandbox::new();
+        sb.write("s.cig", SCRIPT);
+        let section = stopping(SCRIPT);
+        let lists = format!(
+            "{}\nbackend first stand-in-1\nbackend second stand-in-2",
+            ours()
+        );
+        stand_in(&sb, &print(&lists), &answer(&sb, &section));
+        let warm = |args: &[&str], envs: &[(&str, &str)]| {
+            let _ = fs::remove_file(sb.path().join("started"));
+            let all = [&["cherry", "warm", "s.cig"], args].concat();
+            let out = sb.cig_with(&all, envs);
+            let asked = started(&sb)
+                .into_iter()
+                .filter(|line| line.starts_with("bodies"));
+            let asked: Vec<String> = asked.collect();
+            (out.status.code(), text(&out.stderr), asked)
+        };
+        let made_by = || {
+            let (entry, _) = kept(&sb);
+            (entry.header.versions.generator.clone(), entry.header.maker)
+        };
+        let plain = format!("bodies --arch {} --report", machine());
+        let second = format!("{plain} --backend second");
+        let (code, _, asked) = warm(&[], &[]);
+        assert_eq!((code, asked), (Some(0), vec![plain.clone()]));
+        let (generator, maker) = made_by();
+        assert_eq!(generator, "stand-in-1");
+
+        let (code, _, asked) = warm(&["--backend", "second"], &[]);
+        assert_eq!((code, asked), (Some(0), vec![second.clone()]));
+        assert_eq!(made_by(), ("stand-in-2".to_string(), maker));
+
+        // From the environment, and the flag over it.
+        let env = [("CIG_BACKEND", "second")];
+        let (code, _, asked) = warm(&[], &env);
+        assert_eq!((code, asked), (Some(0), vec![second.clone()]));
+        let (code, _, asked) = warm(&["--backend", "auto"], &env);
+        assert_eq!((code, asked), (Some(0), vec![plain.clone()]));
+        assert_eq!(made_by().0, "stand-in-1");
+
+        // From the setting, which counts before the environment.
+        let out = sb.cig(&["config", "backend", "second"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let (code, _, asked) = warm(&[], &[("CIG_BACKEND", "first")]);
+        assert_eq!((code, asked), (Some(0), vec![second]));
+        let out = sb.cig(&["config", "backend", "../x"]);
+        assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
+
+        // One it does not have: nothing is compiled, and what is kept stays.
+        let (code, said, asked) = warm(&["--backend", "third"], &[]);
+        assert_eq!((code, asked), (Some(1), Vec::new()));
+        assert!(
+            said.contains("has no back end `third`: it has first and second; nothing was compiled"),
+            "{said}"
+        );
+        assert_eq!(made_by(), ("stand-in-2".to_string(), maker));
+    }
+
     /// With no `--profile`, `warm` asks what it asked before there was
     /// one and hands over what it handed over, and the entry's header
     /// says it was built from no profile: 32 zeros. The section is the

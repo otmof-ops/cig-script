@@ -90,6 +90,15 @@
 //! one thing, and that is where `warm` says the compiler takes no
 //! profile ([`Unanswered::NoProfile`]).
 //!
+//! **A compiler may have more than one back end** to make machine code
+//! with. Its answer to `--versions` then has a line `backend <name>
+//! <generator>` for each ([`back_ends`]), and the command line of either
+//! question ends with `--backend <name>` where one was chosen: by
+//! `cig cherry warm --backend`, or by the `backend` setting ([`by_name`]).
+//! The entry's header names that one's generator. The maker stays the
+//! file's own, whichever of its back ends made an entry: what is wrong
+//! with one of them is put right with other bytes.
+//!
 //! **Which compiler made an entry** is in the entry's header: its
 //! maker, a BLAKE3 over the bytes of the compiler's executable and the
 //! bytes of its answer to `--versions` ([`maker_of`]). The text a
@@ -1183,38 +1192,35 @@ pub(crate) fn ask(
     what: Ask<'_>,
     profile: Option<&[u8]>,
 ) -> Result<(Vec<u8>, String), Unanswered> {
-    ask_with(compiler, what, profile, false)
+    ask_as(compiler, what, profile, How::default())
 }
 
-/// [`ask`]; with `auto`, the command line ends with `--auto`: the
-/// compiler answers with a section of what pays by the profile's
-/// volumes, or with an empty one (`otmof-ops/cig-compile`'s part of
-/// decision 0009). Only a compiler whose `--versions` has the line
-/// `auto 1` is asked so ([`says_auto`]), and only with a profile. With
-/// `auto` false the command line is, byte for byte, [`ask`]'s.
-fn ask_with(
-    compiler: &Path,
-    what: Ask<'_>,
-    profile: Option<&[u8]>,
+/// How a question is put, beside what it asks.
+#[derive(Clone, Copy, Default)]
+struct How<'a> {
+    /// The command line has `--auto`: the compiler answers with a section
+    /// of what pays by the profile's volumes, or with an empty one
+    /// (`otmof-ops/cig-compile`'s part of decision 0009). Only a compiler
+    /// whose `--versions` has the line `auto 1` is asked so ([`says_auto`]),
+    /// and only with a profile.
     auto: bool,
-) -> Result<(Vec<u8>, String), Unanswered> {
-    // Only a process nobody waits for asks with `--auto`, but for `cig
-    // cherry why` ([`ask_as`]).
-    ask_as(compiler, what, profile, auto, auto)
+    /// Nobody waits for the answer: the compiler is held to its own CPU
+    /// time ([`within`]). `cig cherry why` asks with `--auto` while a person
+    /// waits, and is held to the clock as `cig cherry warm` is.
+    unasked: bool,
+    /// The back end that was chosen: the command line ends with its name.
+    by: Option<&'a str>,
 }
 
-/// [`ask_with`], told apart whether the question ends with `--auto` and
-/// whether nobody waits for the answer (`unasked`: the compiler is held
-/// to its own CPU time, [`within`]). `cig cherry why` asks with `--auto`
-/// while a person waits, and is held to the clock as `cig cherry warm`
-/// is.
+/// [`ask`], put some way. With none said the command line is, byte for
+/// byte, [`ask`]'s.
 fn ask_as(
     compiler: &Path,
     what: Ask<'_>,
     profile: Option<&[u8]>,
-    auto: bool,
-    unasked: bool,
+    how: How<'_>,
 ) -> Result<(Vec<u8>, String), Unanswered> {
+    let How { auto, unasked, by } = how;
     let Some(host) = Arch::host() else {
         return Err(Unanswered::Failed {
             what: "it has no machine to compile for here".to_string(),
@@ -1246,6 +1252,9 @@ fn ask_as(
     };
     if auto {
         args.push("--auto");
+    }
+    if let Some(by) = by {
+        args.extend(["--backend", by]);
     }
     let answer = talk_within(compiler, &args, input, within, cache::MAX_SECTION)
         .map_err(Unanswered::NotStarted)?;
@@ -2126,8 +2135,14 @@ fn keep(script: &crate::script::ScriptText) -> Result<Kept, Stopped> {
 /// ([`Asked::File`]), or none ([`Asked::None`]). Where none is handed,
 /// for whichever reason, everything is as it was before there was a
 /// profile, and the entry says it was built from none.
-pub fn warm(script: &Path, profile: Asked<'_>) -> Result<Warmed, Stopped> {
-    warm_as(script, profile, crate::program::privileged())
+///
+/// `by` names the back end of the compiler's that makes the machine code
+/// (`--backend`). Without one the `backend` setting does, and without that
+/// the compiler takes its own.
+pub fn warm(script: &Path, profile: Asked<'_>, by: Option<&str>) -> Result<Warmed, Stopped> {
+    let set = crate::config::Config::load().backend();
+    let by = by.or(set.as_deref()).filter(|by| *by != "auto");
+    warm_as(script, profile, by, crate::program::privileged())
 }
 
 /// A script as a warming reads it ([`checked`]).
@@ -2235,9 +2250,69 @@ struct Known {
     /// Its answer to `--versions` has the line `auto 1`: it takes
     /// `--auto`, and answers with what pays by the profile's volumes.
     auto: bool,
+    /// The back end that was chosen ([`by_name`]); `None` is the one the
+    /// compiler takes by itself.
+    by: Option<String>,
     /// What its file hashed to and what it answered, for the trust
     /// record to keep beside the maker.
     stored: nativecache::Stored,
+}
+
+/// The back ends a compiler lists in its answer to `--versions`, a line
+/// `backend <name> <generator>` each: its name, and the generator an entry
+/// made by it names. A line that is not one an entry's header can hold is
+/// passed over, and a compiler from before there was a choice has none.
+fn back_ends(said: &[u8]) -> Vec<(String, String)> {
+    let text = String::from_utf8_lossy(said);
+    let one = |line: &str| {
+        let mut words = line.split_whitespace();
+        match (words.next(), words.next(), words.next(), words.next()) {
+            (Some("backend"), Some(name), Some(generator), None)
+                if crate::config::is_name(name) && generator.len() <= cache::GENERATOR_LEN =>
+            {
+                Some((name.to_string(), generator.to_string()))
+            }
+            _ => None,
+        }
+    };
+    text.lines().filter_map(one).collect()
+}
+
+/// The compiler with the back end of that name chosen: what it makes from
+/// here on is made by that one, and names its generator. `Err` where it has
+/// none of that name.
+fn by_name(
+    mut known: Known,
+    name: Option<&str>,
+    compiler: &Path,
+    script: &Path,
+) -> Result<Known, Stopped> {
+    let Some(name) = name else {
+        return Ok(known);
+    };
+    let all = back_ends(&known.stored.said);
+    match all.iter().find(|(own, _)| own == name) {
+        Some((_, generator)) => {
+            known.theirs.generator.clone_from(generator);
+            known.by = Some(name.to_string());
+            Ok(known)
+        }
+        None => {
+            let has = match &all[..] {
+                [] => "it lists none, so it is from before there was a choice".to_string(),
+                all => {
+                    let names: Vec<&str> = all.iter().map(|(name, _)| name.as_str()).collect();
+                    format!("it has {}", names.join(" and "))
+                }
+            };
+            Err(Stopped::Tin(format!(
+                "{} has no back end `{}`: {has}; nothing was compiled, and {} runs as it did before",
+                compiler.display(),
+                quoted(name),
+                script.display()
+            )))
+        }
+    }
 }
 
 /// The answer to `--versions` has the line `auto 1`, whatever else it
@@ -2365,6 +2440,7 @@ fn known_as(
         seen,
         maker: maker_of(&blake3::Hash::from_bytes(exe), &said),
         auto: says_auto(&said),
+        by: None,
         theirs,
         stored: nativecache::Stored { exe, said },
     })
@@ -2550,6 +2626,11 @@ fn answered(question: &Question<'_>) -> Result<Answered, Stopped> {
         auto,
         earlier,
     } = *question;
+    let how = How {
+        auto,
+        unasked: auto,
+        by: known.by.as_deref(),
+    };
     let not_started = |e: std::io::Error| Stopped::Missing(missing(Some((compiler, &e))));
     let still_it = || match nativecache::Mark::of(compiler) {
         Ok(now) if now == known.seen => Ok(()),
@@ -2574,7 +2655,7 @@ fn answered(question: &Question<'_>) -> Result<Answered, Stopped> {
         })
     };
     let (section, tables, report, loops_alone) =
-        match typed(compiler, script, source, module, handed, auto, auto)
+        match typed(compiler, script, source, module, handed, how)
             .map_err(|e| e.stopped(&not_started))?
         {
             Typed::Taken {
@@ -2597,7 +2678,7 @@ fn answered(question: &Question<'_>) -> Result<Answered, Stopped> {
             // entries.
             Typed::LoopsAlone(why) => {
                 let bodies = Ask::Bodies(module);
-                let (section, report) = ask_with(compiler, bodies, handed, auto).map_err(|e| {
+                let (section, report) = ask_as(compiler, bodies, handed, how).map_err(|e| {
                     Unstarted::of(e, compiler, script, "it gave no answer to use")
                         .stopped(&not_started)
                 })?;
@@ -2652,7 +2733,12 @@ fn answered(question: &Question<'_>) -> Result<Answered, Stopped> {
 /// more rights than its caller. With raised rights nothing is done at
 /// all: the script is not read, nor the profile, no module is kept, no
 /// compiler is looked for or started, and no key is made.
-pub(crate) fn warm_as(script: &Path, asked: Asked<'_>, raised: bool) -> Result<Warmed, Stopped> {
+pub(crate) fn warm_as(
+    script: &Path,
+    asked: Asked<'_>,
+    by: Option<&str>,
+    raised: bool,
+) -> Result<Warmed, Stopped> {
     let nothing = |why: String| {
         Ok(Warmed::Nothing {
             why,
@@ -2722,7 +2808,7 @@ pub(crate) fn warm_as(script: &Path, asked: Asked<'_>, raised: bool) -> Result<W
     };
     // Which compiler it is, and what it was built for, before anything
     // is compiled.
-    let known = known(&compiler, script)?;
+    let known = by_name(known(&compiler, script)?, by, &compiler, script)?;
     // It is this cig's, so it is the compiler this cig trusts from here
     // on, whatever it then has to give for this script. The record names
     // its file by an absolute path: a run asks about it from the folder
@@ -3176,7 +3262,10 @@ fn look(
         tried,
         came: Err(stopped),
     };
-    let known = match known_unasked(compiler, script) {
+    let set = crate::config::Config::load().backend();
+    let known = known_unasked(compiler, script)
+        .and_then(|known| by_name(known, set.as_deref(), &compiler.path, script));
+    let known = match known {
         Ok(known) => known,
         Err(stopped) => return stop(tried, stopped),
     };
@@ -3405,7 +3494,7 @@ fn nothing_pays(section: &[u8], module: &[u8]) -> bool {
 /// still come to [`Typed::LoopsAlone`]: `bodies` is asked next with the
 /// same profile, and says which it was.
 ///
-/// With `auto` the question ends with `--auto` ([`ask_with`]), and the
+/// With `auto` the question ends with `--auto` ([`ask_as`]), and the
 /// table has one row more, read before the others: a section with no
 /// code that names the kept module is [`Typed::NothingPays`].
 fn typed(
@@ -3414,12 +3503,11 @@ fn typed(
     source: &str,
     module: &[u8],
     profile: Option<&[u8]>,
-    auto: bool,
-    unasked: bool,
+    how: How<'_>,
 ) -> Result<Typed, Unstarted> {
     let name = script.display();
     let entries = Ask::Entries(source);
-    let (section, report) = match ask_as(compiler, entries, profile, auto, unasked) {
+    let (section, report) = match ask_as(compiler, entries, profile, how) {
         Ok(answer) => answer,
         Err(Unanswered::Unknown) => {
             return Ok(Typed::LoopsAlone(Some(
@@ -3445,7 +3533,7 @@ fn typed(
     };
     // Only a compiler asked with `--auto` says that nothing pays. To a
     // `warm` a person typed, a section with nothing in it is no answer.
-    if auto && nothing_pays(&section, module) {
+    if how.auto && nothing_pays(&section, module) {
         return Ok(Typed::NothingPays(report));
     }
     match weigh(&section, module, entries) {
@@ -3812,6 +3900,8 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
             (at, found, known, false)
         }
     };
+    let set = config.backend();
+    let known = known.and_then(|known| by_name(known, set.as_deref(), &at, script));
     let known = known.map_err(|stopped| match stopped {
         Stopped::Missing(lines) => {
             Stopped::Missing(lines.replacen("cig cherry warm needs", "cig cherry why needs", 1))
@@ -3838,13 +3928,18 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
         ))
     };
     let profile = Some(handed.bytes.as_slice());
-    let report = match typed(&start, script, &source, &module, profile, true, false)
+    let how = How {
+        auto: true,
+        unasked: false,
+        by: known.by.as_deref(),
+    };
+    let report = match typed(&start, script, &source, &module, profile, how)
         .map_err(|e| e.stopped(&not_started))?
     {
         Typed::Taken { report, .. } | Typed::NothingPays(report) => report,
         Typed::LoopsAlone(_) => {
             let bodies = Ask::Bodies(&module);
-            let (_, report) = ask_as(&start, bodies, profile, true, false).map_err(|e| {
+            let (_, report) = ask_as(&start, bodies, profile, how).map_err(|e| {
                 Unstarted::of(e, &start, script, "it gave no answer to use").stopped(&not_started)
             })?;
             report
@@ -5455,7 +5550,7 @@ mod tests {
             (script.clone(), Asked::File(no_profile.as_path())),
             (script.clone(), Asked::None),
         ] {
-            match warm_as(&script, profile, true) {
+            match warm_as(&script, profile, None, true) {
                 Ok(Warmed::Nothing {
                     why, report, from, ..
                 }) => {
@@ -5481,7 +5576,7 @@ mod tests {
         // The same call without them goes on to the compiler, where this
         // is the compiler `cig` finds: so it was the rights that stopped it.
         if compiler().as_deref() == Some(exe.as_path()) {
-            match warm_as(&script, Asked::Kept, false) {
+            match warm_as(&script, Asked::Kept, None, false) {
                 Err(Stopped::Failed(d, _)) => assert_eq!(d.code, "E2384"),
                 other => panic!("the stand-in is built for another cig: {other:?}"),
             }
@@ -5509,7 +5604,7 @@ mod tests {
         let reason = "the lowering does not take it yet: a construct";
         modcache::store_refusal(&key, reason).expect("keeps the refusal");
         // Said as it was kept, before any compiler is looked for.
-        match warm(&script, Asked::Kept) {
+        match warm(&script, Asked::Kept, None) {
             Ok(Warmed::Nothing { why, report, .. }) => {
                 assert_eq!(why, reason);
                 assert_eq!(report, "");
@@ -5972,6 +6067,77 @@ mod tests {
     }
 
     #[test]
+    fn a_compiler_lists_its_back_ends_a_line_each() {
+        let two = |name: &str, generator: &str| (name.to_string(), generator.to_string());
+        assert_eq!(
+            back_ends(
+                b"cig-cherry 0.7.0\nauto 1\nbackend cranelift g-1+cranelift-0.137.3\nbackend own g-1+own-1\nimage 00\n"
+            ),
+            [two("cranelift", "g-1+cranelift-0.137.3"), two("own", "g-1+own-1")]
+        );
+        // From before there was a choice.
+        assert_eq!(back_ends(b"cig-cherry 0.6.0\ngenerator g\nauto 1\n"), []);
+        // What no entry could name, and what is no such line.
+        let long = format!("backend own {}\n", "g".repeat(cache::GENERATOR_LEN + 1));
+        for said in [
+            "backend own\n",
+            "backend own g more\n",
+            "backend Own g\n",
+            "backend ../own g\n",
+            "backends own g\n",
+            long.as_str(),
+        ] {
+            assert_eq!(back_ends(said.as_bytes()), [], "{said:?}");
+        }
+    }
+
+    #[test]
+    fn a_back_end_is_chosen_by_a_name_the_compiler_lists() {
+        let known = |said: &str| Known {
+            seen: nativecache::Mark::of(Path::new(".")).expect("a mark"),
+            theirs: Versions {
+                built_for: "1.0.0".to_string(),
+                lower_version: 1,
+                lower_level: 1,
+                bytecode: 1,
+                section: 1,
+                interface: 1,
+                generator: "g+cranelift".to_string(),
+            },
+            maker: [7; cache::MAKER_LEN],
+            auto: true,
+            by: None,
+            stored: nativecache::Stored {
+                exe: [0; 32],
+                said: said.as_bytes().to_vec(),
+            },
+        };
+        let (at, script) = (Path::new("/opt/cig-cherry"), Path::new("x.cig"));
+        let lists = "backend cranelift g+cranelift\nbackend own g+own\n";
+        let taken = |name: Option<&str>| {
+            let known = by_name(known(lists), name, at, script).expect("taken");
+            (known.by, known.theirs.generator, known.maker)
+        };
+        // Its own choice is none of ours, and its maker is its file's.
+        let maker = [7; cache::MAKER_LEN];
+        assert_eq!(taken(None), (None, "g+cranelift".to_string(), maker));
+        let own = (Some("own".to_string()), "g+own".to_string(), maker);
+        assert_eq!(taken(Some("own")), own);
+        let refused = |said: &str, name: &str| match by_name(known(said), Some(name), at, script) {
+            Err(Stopped::Tin(line)) => line,
+            _ => panic!("{name} was taken"),
+        };
+        assert_eq!(
+            refused(lists, "llvm"),
+            "/opt/cig-cherry has no back end `llvm`: it has cranelift and own; nothing was compiled, and x.cig runs as it did before"
+        );
+        assert_eq!(
+            refused("auto 1\n", "own"),
+            "/opt/cig-cherry has no back end `own`: it lists none, so it is from before there was a choice; nothing was compiled, and x.cig runs as it did before"
+        );
+    }
+
+    #[test]
     fn the_hook_can_shorten_a_limit_and_never_lengthen_it() {
         let ten = Duration::from_secs(10);
         assert_eq!(shortened(ten, None), ten);
@@ -6036,7 +6202,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let echo = stand_in(dir.path(), "cat > /dev/null\nprintf '%s' \"$*\"");
         let line = |what: Ask<'_>, profile: Option<&[u8]>, auto: bool| {
-            let (answer, _) = ask_with(&echo, what, profile, auto).expect("answers");
+            let how = How {
+                auto,
+                unasked: auto,
+                by: None,
+            };
+            let (answer, _) = ask_as(&echo, what, profile, how).expect("answers");
             String::from_utf8(answer).expect("text")
         };
         assert_eq!(
