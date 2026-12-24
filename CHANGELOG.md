@@ -44,7 +44,8 @@ the release does not publish without one (`tests/release_corpus.rs`,
   built again from the counts (`scripts/build-release.py`). On 50 programs that
   took no part in that, a script takes 13% fewer cycles in cig, 10.7% with the
   kernel's; `trees` takes 19% fewer, `fib` 13%. None is slower. The binary is
-  11% smaller. ARMv7's is cross-built, cannot be trained, and stays as it was.
+  11% smaller. ARMv7's is cross-built and cannot be trained, and Windows on
+  ARM's counts cannot be read by the toolchain: those two stay as they were.
 - **A start asks for the pages it writes to at once** where each was a page
   fault: 113 of a one-line script's 301. A start on x86-64 Linux takes 3% fewer
   cycles.
