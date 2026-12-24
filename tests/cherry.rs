@@ -367,6 +367,17 @@ mod with_a_stand_in {
         )
     }
 
+    /// The id of the one run whose record names what made its native code.
+    fn run_with_native(sb: &Sandbox) -> String {
+        let named = runs(sb).into_iter().find(|run| {
+            let record = fs::read_to_string(run.join("run.json")).unwrap_or_default();
+            let record = serde_json::from_str::<serde_json::Value>(&record);
+            record.is_ok_and(|record| record["engine"]["native"].is_string())
+        });
+        let named = named.expect("a run with native code");
+        named.file_name().expect("a name").to_string_lossy().into()
+    }
+
     /// The maker of the compiler the sandbox trusts, when it trusts
     /// one: the 32 bytes after the key in the native key's file.
     fn trusted_maker(sb: &Sandbox) -> Option<Vec<u8>> {
@@ -494,7 +505,7 @@ mod with_a_stand_in {
         assert_eq!(text(&run.stdout), "45\n");
         assert_eq!(text(&run.stdout), text(&tree.stdout));
         assert_eq!(text(&run.stderr), text(&tree.stderr));
-        let engines: Vec<serde_json::Value> = {
+        let mut engines: Vec<serde_json::Value> = {
             let mut records: Vec<serde_json::Value> = runs(&sb)
                 .iter()
                 .filter_map(|r| fs::read_to_string(r.join("run.json")).ok())
@@ -505,6 +516,18 @@ mod with_a_stand_in {
             });
             records.into_iter().map(|r| r["engine"].clone()).collect()
         };
+        // The record names what made the run's native code, where this
+        // tree's `cig run` attaches an entry.
+        let made_by = engines[0]
+            .as_object_mut()
+            .and_then(|engine| engine.remove("native"));
+        let attached = stats.exists();
+        assert_eq!(made_by, attached.then(|| serde_json::json!("stand-in-1")));
+        if attached {
+            let shown = text(&sb.cig(&["runs", &run_with_native(&sb)]).stdout);
+            let line = "  native    kept native code, made by stand-in-1\n";
+            assert!(shown.contains(line), "{shown}");
+        }
         assert_eq!(
             engines,
             [
@@ -2006,7 +2029,7 @@ mod with_a_stand_in {
     }
 
     /// A compiler that lists its back ends is asked with the one that is
-    /// chosen, by the flag before the setting before the environment, and the
+    /// chosen, by the flag before the environment before the setting, and the
     /// entry names that one's generator. Its maker is its file's, whichever
     /// made the code. A name it does not list compiles nothing.
     #[test]
@@ -2052,10 +2075,14 @@ mod with_a_stand_in {
         assert_eq!((code, asked), (Some(0), vec![plain.clone()]));
         assert_eq!(made_by().0, "stand-in-1");
 
-        // From the setting, which counts before the environment.
+        // From the setting, and one run's choice over it.
         let out = sb.cig(&["config", "backend", "second"]);
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let first = format!("{plain} --backend first");
         let (code, _, asked) = warm(&[], &[("CIG_BACKEND", "first")]);
+        assert_eq!((code, asked), (Some(0), vec![first]));
+        assert_eq!(made_by().0, "stand-in-1");
+        let (code, _, asked) = warm(&[], &[]);
         assert_eq!((code, asked), (Some(0), vec![second]));
         let out = sb.cig(&["config", "backend", "../x"]);
         assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));

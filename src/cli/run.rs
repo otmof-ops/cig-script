@@ -581,6 +581,9 @@ struct Attached {
     /// entry whose head passed: the marks its bodies leave are kept only
     /// where that is the kept profile as it stands.
     built: Option<crate::vm::feedback::Built>,
+    /// The generator the header names, for the run's record: of an entry
+    /// whose head passed too.
+    made_by: Option<String>,
 }
 
 impl Drop for Attached {
@@ -802,18 +805,21 @@ fn attach_native(
         }
     }
     let (profile, maker) = found.built();
-    let (bodies, entries, built) = match found.head() {
+    let generator = found.generator().to_string();
+    let (bodies, entries, made_by) = match found.head() {
         Some(head) => {
             let held = (head.bodies(), head.entries());
             module.offer_native(crate::native::Source::cached(head));
             if validates {
                 let _ = module.load_native();
             }
-            let built = crate::vm::feedback::Built { profile, maker };
-            (held.0, held.1, Some(built))
+            (held.0, held.1, Some(generator))
         }
         None => (0, 0, None),
     };
+    let built = made_by
+        .is_some()
+        .then_some(crate::vm::feedback::Built { profile, maker });
     // An entry that is not used says nothing of its pace.
     if built.is_none() {
         timing.choice = None;
@@ -823,6 +829,7 @@ fn attach_native(
         bodies,
         entries,
         built,
+        made_by,
     })
 }
 
@@ -945,8 +952,14 @@ impl Chosen {
     /// The record's `engine`: which engine ran, where its module came
     /// from, and why the tree-walker ran a script that asked for the VM
     /// or that `auto` had a cached refusal for. A compiled program's
-    /// engine is its stage's and its module its own.
-    fn note(&self, on_vm: bool, compiled: bool) -> Option<serde_json::Value> {
+    /// engine is its stage's and its module its own. `made_by` is what made
+    /// the native code the run was given, where it was given some.
+    fn note(
+        &self,
+        on_vm: bool,
+        compiled: bool,
+        made_by: Option<&str>,
+    ) -> Option<serde_json::Value> {
         let mut v = serde_json::json!({ "engine": if on_vm { "vm" } else { "tree" } });
         if !compiled {
             if let (true, Some(from)) = (on_vm, self.module) {
@@ -960,6 +973,9 @@ impl Chosen {
                     v["why"] = serde_json::json!(why);
                 }
             }
+        }
+        if let Some(made_by) = made_by {
+            v["native"] = serde_json::json!(made_by);
         }
         Some(v)
     }
@@ -2505,7 +2521,8 @@ fn run_source_inner(
         &args.args,
         if args.dry_run { "dry-run" } else { "run" },
     );
-    record.engine = chosen.note(module.is_some(), compiled.is_some());
+    let made_by = attached.as_ref().and_then(|a| a.made_by.as_deref());
+    record.engine = chosen.note(module.is_some(), compiled.is_some(), made_by);
     if let Some(p) = compiled {
         // The script's sha256 as the program's record gives it, at either
         // stage: `cig runs` and `--unburn` see one program.

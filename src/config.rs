@@ -169,7 +169,7 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     (
         "backend",
         "auto",
-        "which of cig-cherry's back ends makes the machine code of what is warmed: auto (the one cig-cherry takes by itself) or a name `cig-cherry --versions` lists, as cranelift or own; `cig cherry warm --backend` chooses for one script, and CIG_BACKEND counts where this is not set. What is kept already stays as it is until its script is warmed again",
+        "which of cig-cherry's back ends makes the machine code of what is warmed: auto (the one cig-cherry takes by itself) or a name `cig-cherry --versions` lists, as cranelift or own; `cig cherry warm --backend` and CIG_BACKEND choose for one run. What is kept already stays as it is until its script is warmed again",
     ),
     (
         "warm",
@@ -288,10 +288,13 @@ impl Config {
         }
     }
 
-    /// The back end the `backend` setting names, or `CIG_BACKEND` where the
-    /// file does not set it: `None` for `auto`, and for nothing.
+    /// The back end that is asked for: `CIG_BACKEND`, for one run, else the
+    /// `backend` setting. `None` for `auto`, and for nothing.
     pub fn backend(&self) -> Option<String> {
-        Some(self.get("backend")).filter(|name| !matches!(name.as_str(), "auto" | ""))
+        let one_run = std::env::var("CIG_BACKEND").ok();
+        let one_run = one_run.filter(|name| !name.is_empty());
+        let name = one_run.unwrap_or_else(|| self.get("backend"));
+        Some(name).filter(|name| name != "auto")
     }
 
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {

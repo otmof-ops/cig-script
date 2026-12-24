@@ -1204,6 +1204,11 @@ impl Found {
         (self.header.profile, self.header.maker)
     }
 
+    /// The generator the header names, as read, like [`Found::built`].
+    pub(crate) fn generator(&self) -> &str {
+        &self.header.versions.generator
+    }
+
     /// Which build this is: the header's MAC, which covers every byte of
     /// the entry. The same answer of the same compiler to the same profile
     /// is the same build, made again or not. As read, like

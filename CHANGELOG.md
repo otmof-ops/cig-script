@@ -36,13 +36,14 @@ the release does not publish without one (`tests/release_corpus.rs`,
 - **A back end you choose.** `cig-cherry` is about to have two that make
   machine code: Cranelift's and cig's own (otmof-ops/cig-compile#144). `cig
   cherry warm --backend NAME` says which one a script's native code is made
-  by, `cig config backend NAME` says it for every script, and `CIG_BACKEND`
-  where the setting is not there. `auto`, the default, leaves it to the
-  compiler. A kept entry names the generator that made it, and a compiled
-  program's record has room for the same (`backend`). A name the compiler
-  does not list compiles nothing and says which ones it has. With a compiler
-  that has no choice to offer nothing changes: it is asked what it was asked
-  before.
+  by, `CIG_BACKEND` says it for one run, and `cig config backend NAME` for
+  every script. `auto`, the default, leaves it to the compiler. A name the
+  compiler does not list compiles nothing and says which ones it has. With a
+  compiler that has no choice to offer nothing changes: it is asked what it
+  was asked before.
+- **A run's record says what made its native code**, by the generator the
+  kept entry names, and `cig runs <id>` shows it. A compiled program's record
+  has room for its back end (`backend`), and the run's record repeats it.
 - **Loading native code makes no room for what it does not read** (#339,
   otmof-ops/cig-compile#144). The tables of a script's native code are read
   before its code and without it. cig asked for a buffer as long as both, and
