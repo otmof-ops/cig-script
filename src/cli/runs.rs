@@ -726,6 +726,9 @@ fn show(ctx: &Ctx, id: &str, all: &[RunRecord], verify: bool) -> i32 {
             "  engine    {}{detail}",
             e["engine"].as_str().unwrap_or("?")
         );
+        if let Some(made_by) = e["native"].as_str() {
+            outln!("  native    kept native code, made by {made_by}");
+        }
     }
     if !rec.args.is_empty() {
         outln!("  args      {}", rec.args.join(" "));

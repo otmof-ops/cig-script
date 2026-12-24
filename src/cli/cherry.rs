@@ -57,6 +57,10 @@
 //! `--no-profile` compiles from none whatever is kept. The two options
 //! together are a usage error.
 //!
+//! `--backend <NAME>` says which of the compiler's back ends makes the
+//! machine code, over what the `backend` setting says. A name it does not
+//! list is one line on standard error and exit 1, with nothing compiled.
+//!
 //! With `--verbose`, standard error also has what the compiler reported
 //! and, where `warm` asked for the script's typed entries and kept its
 //! loops alone, one line that says why, before the report. Before both
@@ -95,6 +99,9 @@ pub enum CherryCommand {
         /// Hand the compiler no profile, whatever the script's runs left in the tin. Without this and without `--profile`, the profile kept for the script is handed over where there is one.
         #[arg(long, conflicts_with = "profile")]
         no_profile: bool,
+        /// Which of the compiler's back ends makes the machine code: `auto` (its own choice) or a name `cig-cherry --versions` lists, as `cranelift` or `own`. Without this the `backend` setting says which.
+        #[arg(long, value_name = "NAME")]
+        backend: Option<String>,
     },
     /// Ask cig-cherry what it makes of the profile a script's runs kept, and say it a function a line: how hot it was, what native code would save a run and cost to carry, whether it is compiled and why; then the script's sum against what a compile costs, and where the script stands now. Keeps nothing, changes no file and runs no line of the script; `cig run --explain-tiers` says what one run did.
     Why {
@@ -124,13 +131,14 @@ pub fn cherry_cmd(ctx: &Ctx, command: CherryCommand) -> i32 {
             verbose,
             profile,
             no_profile,
+            backend,
         } => {
             let asked = match (&profile, no_profile) {
                 (Some(file), _) => Asked::File(file),
                 (None, true) => Asked::None,
                 (None, false) => Asked::Kept,
             };
-            warm(ctx, &file, verbose, asked)
+            warm(ctx, &file, verbose, asked, backend.as_deref())
         }
         CherryCommand::Why { file } => why(ctx, &file),
         CherryCommand::Reset { file } => reset(ctx, file.as_deref()),
@@ -360,9 +368,9 @@ fn say_report(report: &str) {
 /// The script's runs were slower with its native code.
 const SLOWER: crate::pace::Stage = crate::pace::Stage::Decided(crate::pace::Verdict::Slower);
 
-fn warm(ctx: &Ctx, file: &Path, verbose: bool, profile: Asked<'_>) -> i32 {
+fn warm(ctx: &Ctx, file: &Path, verbose: bool, profile: Asked<'_>, by: Option<&str>) -> i32 {
     let name = file.to_string_lossy().to_string();
-    match crate::cherry::warm(file, profile) {
+    match crate::cherry::warm(file, profile, by) {
         Ok(Warmed::Installed {
             functions,
             bytes,

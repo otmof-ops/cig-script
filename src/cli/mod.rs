@@ -563,6 +563,7 @@ pub(crate) const WORDS: &str = "\
 --allowed-signers
 --apply
 --arg
+--backend
 --background
 --binary
 --boxed
@@ -1531,7 +1532,7 @@ mod tests {
         assert_eq!(own("box apply"), ["run", "seq"]);
         assert_eq!(
             own("cherry warm"),
-            ["file", "verbose", "profile", "no_profile"]
+            ["file", "verbose", "profile", "no_profile", "backend"]
         );
         assert_eq!(own("cherry why"), ["file"]);
         // Every name a start has is a built command, and the built tree

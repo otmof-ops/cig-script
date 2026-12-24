@@ -413,7 +413,8 @@ fn text(b: &[u8]) -> String {
 }
 
 /// Take out of a run's record what differs between any two runs: the
-/// id, the folder, the times and the process. The journal's head is a
+/// id, the folder, the times and the process, and between one with native
+/// code and one without: what made it. The journal's head is a
 /// hash over lines that carry a time: what is kept of it is whether the
 /// run has one.
 fn steady(run: &mut serde_json::Value) {
@@ -423,6 +424,11 @@ fn steady(run: &mut serde_json::Value) {
     }
     if let Some(head) = run.get_mut("journal_head").filter(|h| h.is_string()) {
         *head = serde_json::json!("<head>");
+    }
+    // What made its native code, which only a run that was given some says.
+    let engine = run.get_mut("engine").and_then(|e| e.as_object_mut());
+    if let Some(made_by) = engine.and_then(|engine| engine.remove("native")) {
+        assert_eq!(made_by, "a-test", "the generator these entries name");
     }
 }
 

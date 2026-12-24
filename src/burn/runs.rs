@@ -129,6 +129,8 @@ pub struct RunRecord {
     /// `module` says where the VM's module came from (`cached` from the
     /// tin, or `lowered` by this run); `asked` and `why` are there when the
     /// run asked for the VM and the tree-walker ran the script instead.
+    /// `native` is what made the native code the run was given, by the
+    /// generator's name in the kept entry; without it the run had none.
     /// Absent in records from before 1.25.0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<serde_json::Value>,
