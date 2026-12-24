@@ -99,6 +99,10 @@ pub(super) struct Asking {
     next: u64,
     /// The answer it is to look for.
     awaited: Option<Receiver<Came>>,
+    /// The profile it last asked about: what the native code that comes was
+    /// made from. The tin may hold less, since not every question is one that
+    /// keeps what the run saw.
+    pub(super) about: Option<Profile>,
     /// What became of each question, for whoever asks what the run did.
     told: Vec<During>,
     /// The last build it took.
@@ -206,8 +210,7 @@ fn ask(interp: &mut Interp, program: &Rc<Program>, start: fn(&Interp, Question) 
     let Some(table) = interp.samples.as_deref_mut() else {
         return;
     };
-    // What the run finds from here on is held against what it asked about.
-    table.kept = feedback::Kept::Read(Some(stands));
+    table.asking.about = Some(stands);
     table.asking.told.push(During {
         asked_at,
         took_at: None,

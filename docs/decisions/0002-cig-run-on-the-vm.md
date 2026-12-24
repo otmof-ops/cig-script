@@ -289,6 +289,8 @@ had under one build of cig.
   most of the lowering, and cold-start cases remain the ones this
   change is for. The alternative is left open for cig-cherry (#256).
 
+**Since then** ([decision 0016](0016-a-first-run-that-goes-on-starts-over-on-the-vm.md)): a run on the tree-walker under `auto` that goes on for long starts over on the VM, and a script that waits somewhere is lowered by its own first run. A run that ends before it is what this table says.
+
 **The mark.** A file beside the modules, named `<key>.seen` under the
 key the script's module would have, made with `create_new` through the
 module cache's own way of making private files. It holds nothing and is

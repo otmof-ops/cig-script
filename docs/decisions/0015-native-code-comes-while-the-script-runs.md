@@ -131,5 +131,4 @@ First runs, in homes that never saw the script, on the build with the change aga
 ## What is still to come
 
 - **Whether the code is faster is measured by later runs,** and a run that got a slower build keeps it to its end. For one that lasts for hours that is a long time. #256 has the run measure it itself (step 5 of "How it works").
-- **A script longer than 4 KiB is on the tree-walker in its first two runs** (decision 0002), for as long as they last, and the tree-walker enters no native code. A first run that goes on should get to the VM.
 - **Which code a JIT can make.** Seven of the 25 benchmark programs stay on their bytecode even warmed, since the compiler takes none of their hot functions yet (otmof-ops/cig-compile#144, otmof-ops/cig-script#279, M8).

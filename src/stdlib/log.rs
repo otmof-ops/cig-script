@@ -11,10 +11,10 @@ use crate::syntax::span::Span;
 use crate::value::{Builtin, Effect, Value};
 
 pub static TABLE: &[Builtin] = &[
-    b("log.debug", Effect::Pure, 1, None, debug),
-    b("log.info", Effect::Pure, 1, None, info),
-    b("log.warn", Effect::Pure, 1, None, warn),
-    b("log.error", Effect::Pure, 1, None, error),
+    b("log.debug", Effect::Pure, 1, None, debug).only_once(),
+    b("log.info", Effect::Pure, 1, None, info).only_once(),
+    b("log.warn", Effect::Pure, 1, None, warn).only_once(),
+    b("log.error", Effect::Pure, 1, None, error).only_once(),
 ];
 
 fn emit(i: &mut Interp, level: &str, a: &[Value]) -> Result<Value, Diagnostic> {

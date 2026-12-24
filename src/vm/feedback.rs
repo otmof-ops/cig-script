@@ -1046,7 +1046,7 @@ pub(crate) const WARM: u32 = 4;
 
 /// What a run has asked the tin about its kept profile.
 #[derive(Default)]
-pub(super) enum Kept {
+enum Kept {
     /// Nothing yet: no function has turned warm.
     #[default]
     NotAsked,
@@ -1074,9 +1074,8 @@ pub(crate) struct Samples {
     none: u32,
     /// The samples credited to a function of the run's program.
     pub(super) taken: u64,
-    /// The kept profile, once the run has asked for it: with what the run
-    /// found, from the moment it asked a compiler about that.
-    pub(super) kept: Kept,
+    /// The kept profile, once the run has asked for it.
+    kept: Kept,
     /// What it asks a compiler while it runs, and what came of it.
     pub(super) asking: super::asking::Asking,
 }
@@ -1520,12 +1519,15 @@ pub(crate) fn found(
         let recordings = interp.recordings.as_deref();
         f.settled = table.seen_whole(func) && !recordings.is_some_and(|r| r.missed(func));
     }
-    let stands = match (built, kept) {
-        (Some(built), Some(kept)) => crate::burn::profiles::handed(kept, &built.maker)
+    // The profile the native code was made from: the one the run asked about,
+    // where the code came while it ran, or the one it read.
+    let from = table.asking.about.as_ref().or(kept);
+    let stands = match (built, from) {
+        (Some(built), Some(from)) => crate::burn::profiles::handed(from, &built.maker)
             .is_some_and(|handed| handed.hash == built.profile),
         _ => false,
     };
-    if let (true, Some(built), Some(kept)) = (stands, built, kept) {
+    if let (true, Some(built), Some(from)) = (stands, built, from) {
         for mark in &marks {
             let left: Vec<profile::Left> = mark
                 .left
@@ -1545,7 +1547,7 @@ pub(crate) fn found(
             f.left = left;
             f.closed.clone_from(&mark.closed);
             if !mark.closed.is_empty() {
-                let lost = kept.functions.iter().find(|k| k.index == index);
+                let lost = from.functions.iter().find(|k| k.index == index);
                 let lost = lost.map_or(0, |k| k.lost);
                 f.lost = lost.saturating_add(1).min(profile::LOST_MOST);
             }
@@ -1578,20 +1580,24 @@ pub(super) fn stands(interp: &Interp, news: Option<&Profile>) -> Option<Profile>
 }
 
 /// `stands`, the profile as it is with what the run found, holds something
-/// that native code made from the one the run read could not know: a function
+/// that the native code the run has could not know, made from the profile the
+/// run asked about last, or from the one it read: a function
 /// it has none for that turned warm, or hotter; or, in any function, a place,
 /// a type or a guess that lost.
 ///
 /// That a function with native code ran longer on its bytecode is none of
 /// these: another build of it would be the one there is.
 pub(super) fn is_worth_another_build(interp: &Interp, program: &Program, stands: &Profile) -> bool {
-    let table = interp.samples.as_deref();
-    let kept = match table.map(|table| &table.kept) {
-        Some(Kept::Read(Some(kept))) => kept,
+    let Some(table) = interp.samples.as_deref() else {
+        return true;
+    };
+    let known = match (&table.asking.about, &table.kept) {
+        (Some(about), _) => about,
+        (None, Kept::Read(Some(kept))) => kept,
         _ => return true,
     };
     stands.functions.iter().any(|now| {
-        let Some(was) = kept.functions.iter().find(|f| f.index == now.index) else {
+        let Some(was) = known.functions.iter().find(|f| f.index == now.index) else {
             return !program.has_code_for(now.index as usize);
         };
         let learned = now.sites != was.sites || !crate::burn::profiles::same_marks(was, now);

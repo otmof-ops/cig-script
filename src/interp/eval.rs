@@ -84,7 +84,10 @@ impl Calls<'_> {
             }
         }
         match (&mut self.on, &self.f) {
-            (On::Interp(interp), Value::Builtin(b)) => interp.call_builtin(b, &args, self.span),
+            (On::Interp(interp), Value::Builtin(b)) => {
+                interp.over.called(b);
+                interp.call_builtin(b, &args, self.span)
+            }
             (On::Interp(interp), f) => interp.call(f, Vec::from(args), self.span),
             _ => Err(crate::vm::misrouted(self.span)),
         }
@@ -399,7 +402,9 @@ impl Interp {
                         result = self.exec_block_in(&handler.stmts, &scope);
                     }
                 }
-                if let Some(fin) = finally {
+                // A script that is being left to start over has not come to
+                // its end here.
+                if let Some(fin) = finally.as_ref().filter(|_| !self.over.leaves()) {
                     // Runs whatever happened, exit() included. Its own
                     // signal wins; otherwise the pending one carries on,
                     // payload intact.
@@ -940,7 +945,10 @@ impl Interp {
     pub fn call(&mut self, f: &Value, args: Vec<Value>, span: Span) -> Eval {
         match f {
             Value::Func(func) => self.call_function(func, args, span),
-            Value::Builtin(b) => self.call_builtin(b, &args, span),
+            Value::Builtin(b) => {
+                self.over.called(b);
+                self.call_builtin(b, &args, span)
+            }
             Value::Module(m) => Err(type_error(format!(
                 "`{}` is a module, not a function",
                 m.name
@@ -1227,8 +1235,13 @@ pub(crate) fn exhale_part(line: &mut String, i: usize, v: &Value) {
 impl Interp {
     /// Write a finished `exhale` line, with its newline, to the output. A
     /// reader that went away (`| head`) stops the script quietly (E513).
+    ///
+    /// A run that started over leaves out what is out already.
     pub(crate) fn write_exhaled(&mut self, mut line: String) -> Result<(), Diagnostic> {
         line.push('\n');
+        if self.is_out(line.as_bytes())? {
+            return Ok(());
+        }
         if let Err(e) = self.out.write_all(line.as_bytes()) {
             if e.kind() == std::io::ErrorKind::BrokenPipe {
                 // The reader went away (e.g. `| head`): stop quietly.

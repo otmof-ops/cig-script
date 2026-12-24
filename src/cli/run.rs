@@ -363,6 +363,18 @@ impl AutoLower {
 /// between runs.
 const LOWERED_AT_ONCE: usize = 4 << 10;
 
+/// The longest script that is lowered by its own first run because it waits
+/// somewhere (decision 0016, section 4): 12 milliseconds of lowering.
+const LOWERED_IF_IT_WAITS: usize = 64 << 10;
+
+/// The script waits somewhere in its text: a game's loop does, and a script
+/// that asks for something again and again. Such a run has done what is done
+/// once by the time it could start over, and beside a wait nobody notices the
+/// lowering.
+pub(crate) fn waits(text: &str) -> bool {
+    text.len() <= LOWERED_IF_IT_WAITS && text.contains("time.sleep_ms")
+}
+
 /// The engine this run asks for: the flag, else `CIG_ENGINE`, else the
 /// config's `engine`. The variable is read before the config, so one run
 /// or one shell can choose whatever the default says. A value that names
@@ -965,6 +977,93 @@ fn run_script(
     code
 }
 
+/// A script this run lowered itself ([`lower_now`]).
+struct LoweredNow {
+    /// Its module as the lowering loaded it to check it.
+    module: std::rc::Rc<crate::vm::Program>,
+    /// The hash of the module's bytes, which the module does not know.
+    hash: Option<[u8; 32]>,
+    /// The tin keeps those bytes for the next run.
+    kept: bool,
+}
+
+/// Lower a checked script and keep its module under `keeps`, or why the
+/// lowering does not take it, for the runs to come. `None` where it does not:
+/// the run is the tree-walker's, and `chosen` says why.
+///
+/// A module that cannot be kept is lowered again next time; the run goes on
+/// either way. A mark an earlier `auto` run left under the key is cleared: a
+/// module beside a mark is the cleanup case the sweep handles.
+fn lower_now(
+    program: &crate::syntax::ast::Program,
+    keeps: Option<&modcache::Key>,
+    warned: bool,
+    t: &crate::timings::Timings,
+    timings: Option<&crate::timings::Timings>,
+    chosen: &mut Chosen,
+) -> Option<LoweredNow> {
+    let refused = |reason: String| {
+        if let Some(key) = keeps {
+            if modcache::store_refusal(key, &reason).is_ok() {
+                modcache::clear_seen(key);
+            }
+        }
+        Some(reason)
+    };
+    match crate::lower::module_loaded_timed(program, "", timings) {
+        Ok((bytes, module)) => {
+            let mut kept = false;
+            if let Some(key) = keeps {
+                let keep_t = t.start();
+                if modcache::store(key, &bytes, warned).is_ok() {
+                    modcache::clear_seen(key);
+                    kept = true;
+                }
+                t.end("compile-keep", keep_t);
+            }
+            chosen.module = Some("lowered");
+            return Some(LoweredNow {
+                hash: cig_bytecode::module_hash(&bytes),
+                module,
+                kept,
+            });
+        }
+        Err(crate::lower::Failure::Refused(what)) => {
+            chosen.why_tree = refused(format!("the lowering does not take it yet: {what}"));
+        }
+        Err(crate::lower::Failure::Internal(e)) => {
+            chosen.why_tree = refused(format!("the lowering failed on it: {e}"));
+        }
+        Err(crate::lower::Failure::Crashed(e)) => {
+            // The crash hook has said what broke and where its report is;
+            // this says what happens to the run.
+            eprintln!("  = the lowering is what crashed: this run goes on, on the tree-walker");
+            chosen.why_tree = Some(format!("the lowering crashed on it: {e}"));
+        }
+    }
+    None
+}
+
+/// What lowering takes, in the processor's cycles for each byte of a script
+/// (counted for scripts of 5 to 370 kB), and what a step takes on the
+/// tree-walker: 156 over the 25 benchmark programs all together, 186 in the
+/// median one.
+const LOWERING_A_BYTE: u64 = 450;
+const A_WALKED_STEP: u64 = 170;
+
+/// The steps after which a run on the tree-walker looks whether it starts over
+/// on the VM (decision 0016), for a script of `bytes`: when it has taken twice
+/// as long as lowering the script will.
+///
+/// A run that ends before pays nothing for the possibility, and most do. One
+/// that ends just after pays three quarters of its time. From four times what
+/// the lowering takes on it is the faster way, and three to four times as fast
+/// in the end.
+fn looks_after(bytes: usize) -> u64 {
+    let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+    bytes.saturating_mul(2 * LOWERING_A_BYTE) / A_WALKED_STEP
+}
+
 /// What a script's engine choice came to, for the run's record.
 #[derive(Default)]
 struct Chosen {
@@ -976,6 +1075,9 @@ struct Chosen {
     /// Ran on the tree-walker: why. `asked_vm` says whether the user
     /// asked for the VM or `auto` fell back from a cached refusal.
     why_tree: Option<String>,
+    /// The run began on the tree-walker and started over on the VM after so
+    /// many steps.
+    over: Option<u64>,
 }
 
 impl Chosen {
@@ -994,6 +1096,9 @@ impl Chosen {
         if !compiled {
             if let (true, Some(from)) = (on_vm, self.module) {
                 v["module"] = serde_json::json!(from);
+            }
+            if let Some(steps) = self.over {
+                v["started_over"] = serde_json::json!(steps);
             }
             if !on_vm {
                 if self.asked_vm {
@@ -2367,7 +2472,7 @@ fn run_source_inner(
     // not short, and `auto_lower` not `off`. Every other cell is settled
     // without the mark.
     let module_cached_initially = kept.is_some() || safe_to_use_cached.is_some();
-    let short = source.is_some_and(|text| text.len() <= LOWERED_AT_ONCE);
+    let short = source.is_some_and(|text| text.len() <= LOWERED_AT_ONCE || waits(text));
     let want_seen = !args.no_check
         && engine_choice == EngineArg::Auto
         && !module_cached_initially
@@ -2570,53 +2675,10 @@ fn run_source_inner(
             // as a rule given once.
             let leaves = !once || engine_choice == EngineArg::Vm;
             let keeps = key.as_ref().filter(|_| leaves);
-            match crate::lower::module_loaded_timed(program, "", timings) {
-                Ok((bytes, m)) => {
-                    lowered_hash = cig_bytecode::module_hash(&bytes);
-                    if let Some(key) = keeps {
-                        // A module that cannot be kept is lowered again
-                        // next time; the run goes on either way. A
-                        // mark an earlier `auto` run left under this
-                        // key is cleared: a module beside a mark is
-                        // the cleanup case the sweep handles.
-                        let keep_t = t.start();
-                        if modcache::store(key, &bytes, warned).is_ok() {
-                            modcache::clear_seen(key);
-                            kept_module = lowered_hash;
-                        }
-                        t.end("compile-keep", keep_t);
-                    }
-                    // The module as the lowering loaded it to check it:
-                    // the bytes are for the next run.
-                    module = Some(m);
-                    chosen.module = Some("lowered");
-                }
-                Err(crate::lower::Failure::Refused(what)) => {
-                    let reason = format!("the lowering does not take it yet: {what}");
-                    if let Some(key) = keeps {
-                        if modcache::store_refusal(key, &reason).is_ok() {
-                            modcache::clear_seen(key);
-                        }
-                    }
-                    chosen.why_tree = Some(reason);
-                }
-                Err(crate::lower::Failure::Internal(e)) => {
-                    let reason = format!("the lowering failed on it: {e}");
-                    if let Some(key) = keeps {
-                        if modcache::store_refusal(key, &reason).is_ok() {
-                            modcache::clear_seen(key);
-                        }
-                    }
-                    chosen.why_tree = Some(reason);
-                }
-                Err(crate::lower::Failure::Crashed(e)) => {
-                    // The crash hook has said what broke and where its
-                    // report is; this says what happens to the run.
-                    eprintln!(
-                        "  = the lowering is what crashed: this run goes on, on the tree-walker"
-                    );
-                    chosen.why_tree = Some(format!("the lowering crashed on it: {e}"));
-                }
+            if let Some(lowered) = lower_now(program, keeps, warned, t, timings, &mut chosen) {
+                lowered_hash = lowered.hash;
+                kept_module = lowered.hash.filter(|_| lowered.kept);
+                module = Some(lowered.module);
             }
         }
     }
@@ -2626,7 +2688,7 @@ fn run_source_inner(
     // (`TreeWalkerThenLowerWait`). Nothing else leaves anything behind.
     // A stream leaves nothing: a later run could not be told from this
     // one by its path, and a `__lower` child could not read it.
-    let after_work = match plan {
+    let mut after_work = match plan {
         _ if once => None,
         ChoiceOutcome::TreeWalkerThenMarkSeen => Some(AfterWork::MarkSeen),
         ChoiceOutcome::TreeWalkerThenLower => Some(AfterWork::Spawn),
@@ -2780,10 +2842,43 @@ fn run_source_inner(
 
     t.end("begin", begin_t);
     let run_t = t.start();
+    // A long script's first runs are the tree-walker's. One that goes on for
+    // long starts over on the VM, where it did nothing that is done once
+    // (decision 0016).
+    let mut ended = None;
+    let looks = matches!(
+        plan,
+        ChoiceOutcome::TreeWalkerThenMarkSeen
+            | ChoiceOutcome::TreeWalkerThenLower
+            | ChoiceOutcome::TreeWalkerThenLowerWait
+    ) && !args.dry_run;
+    if let (true, None, Some(program)) = (looks, &module, &*parsed) {
+        interp.looks_at(looks_after(source.map_or(0, str::len)));
+        let result = interp.run_program(program);
+        match interp.starts_over() {
+            false => ended = Some(result),
+            true => {
+                chosen.over = Some(interp.steps());
+                interp.start_over();
+                interp.set_args(&args.args);
+                // The script is lowered here and its module kept, or it is
+                // known that it cannot be: nothing is left to do at the end.
+                after_work = None;
+                let timings = if t.active() { Some(t) } else { None };
+                let keeps = key.as_ref().filter(|_| !once);
+                if let Some(lowered) = lower_now(program, keeps, warned, t, timings, &mut chosen) {
+                    lowered_hash = lowered.hash;
+                    kept_module = lowered.hash.filter(|_| lowered.kept);
+                    module = Some(lowered.module);
+                }
+            }
+        }
+    }
     // The module on the VM when the run has one, else the tree on the
     // tree-walker. One of the two is always there: a script without a
     // module was parsed.
     let mut result = match (&module, &*parsed) {
+        _ if ended.is_some() => ended.unwrap_or(Ok(())),
         (Some(module), _) => {
             // One count more: the module goes with the process, too.
             std::mem::forget(std::rc::Rc::clone(module));
@@ -2825,6 +2920,7 @@ fn run_source_inner(
                 }
             }
             let result = crate::vm::run_script(&mut interp, module);
+            let result = result.and_then(|()| interp.printed_it_all());
             took_while_it_ran(&interp, module, &mut attached, &mut timing);
             let (sampled, steps) = (interp.samples.is_some(), interp.steps());
             timing.ends(result.is_ok(), sampled, steps);
@@ -3010,8 +3106,10 @@ fn run_source_inner(
         // and the ledger has nothing to keep for it (#129).
         let wrote = !interp.kernel.journal().wrote_nothing();
         record.journal_head = wrote.then(|| interp.kernel.journal().head().to_string());
-        if let Some(took) = crate::vm::asking::took(&interp) {
-            record.engine = chosen.note(true, false, Some(&took.made_by));
+        let took = crate::vm::asking::took(&interp);
+        if took.is_some() || chosen.over.is_some() {
+            let made_by = took.map(|took| took.made_by.as_str());
+            record.engine = chosen.note(module.is_some(), false, made_by);
         }
         record.finish(status, error);
         // The ledger: where this run's record ended, under this machine's
@@ -3249,6 +3347,7 @@ fn run_source_inner(
                 module: chosen.module,
                 why_tree: chosen.why_tree.clone(),
                 bytes,
+                long: bytes > LOWERED_AT_ONCE,
                 module_kept: kept_module.is_some(),
                 loads: crate::native::LOADS,
                 raised: crate::program::privileged(),
@@ -3265,6 +3364,7 @@ fn run_source_inner(
                 paced: None,
                 worked: module.as_ref().and_then(|module| module.native_worked()),
                 during: crate::vm::asking::told(&interp).to_vec(),
+                over: chosen.over,
                 warm: config.warm(),
                 profile_on: config.profile_on(),
                 told: None,

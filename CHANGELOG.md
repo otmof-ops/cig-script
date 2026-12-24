@@ -33,6 +33,22 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A longer script's first run that goes on starts over on the VM** (#256,
+  #339; decision 0016). A script over 4 KiB was on the tree-walker in its first
+  two runs, however long they lasted, and while you edit a script every run of
+  it is a first run. Now a run that has taken twice as long as its lowering
+  will, and has changed nothing so far, lowers the script and begins again on
+  the VM. What it has printed is not printed twice. The first run of a script
+  of 19 kB that took 364 ms takes 50, its machine code included.
+  - A run that ends before that costs what it did. One that ends just after it
+    pays 0.7 ms (5 kB) to 11 ms (92 kB), once for each text of the script.
+  - It stays on the tree-walker where it opened a `burn`, read standard input,
+    slept, logged, lit a chain or touched a pass, and where it read a file or
+    a clock and has printed something.
+  - A script of up to 64 KiB that calls `time.sleep_ms` is lowered by its own
+    first run, as a script of up to 4 KiB is.
+  - `cig run --explain-tiers` says so (`started-over`, `lowered-waits`), and
+    `cig runs <id>` has the step it started over at.
 - **A run that goes on gets its native code before it ends** (#256, #279,
   #339; decision 0015). Until now a script had its machine code from its third
   run on: the first kept what it saw, the second asked a compiler as it ended.

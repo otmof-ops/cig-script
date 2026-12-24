@@ -726,6 +726,9 @@ fn show(ctx: &Ctx, id: &str, all: &[RunRecord], verify: bool) -> i32 {
             "  engine    {}{detail}",
             e["engine"].as_str().unwrap_or("?")
         );
+        if let Some(steps) = e["started_over"].as_u64() {
+            outln!("            it began on the tree-walker and started over after {steps} steps");
+        }
         if let Some(made_by) = e["native"].as_str() {
             outln!("  native    kept native code, made by {made_by}");
         }

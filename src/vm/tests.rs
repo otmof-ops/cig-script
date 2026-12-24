@@ -2531,6 +2531,12 @@ fn script_agrees_under_bodies(src: &str, budget: u64) -> String {
         });
         assert_eq!(got, want, "{src}: {} (budget {budget})", style.0);
     }
+    // A run that begins on the tree-walker and starts over here (decision
+    // 0016), wherever that finds it, or goes on there where it may not.
+    for at in [1, 2, 7, 40] {
+        let got = walked_until(src, budget, at).0;
+        assert_eq!(got, want, "{src}: looking at step {at} (budget {budget})");
+    }
     // Native code that comes while the script runs (decision 0015): at that
     // stop the frames go over to the machine that enters it, wherever that
     // is: in a callee, a loop, a `try`, a builtin's callback. And another
@@ -2551,6 +2557,32 @@ fn script_agrees_under_bodies(src: &str, budget: u64) -> String {
         }
     }
     want.0
+}
+
+/// `src` begun on the tree-walker, which looks at its step `at` whether to
+/// start over on the VM, as `cig run` has a long script's first run do: what
+/// it prints and how it ends, and whether it started over.
+fn walked_until(src: &str, budget: u64, at: u64) -> ((String, String), bool) {
+    let ast = crate::syntax::parse(src).expect("parses");
+    assert!(crate::check::check(&ast, &[]).ok(), "{src}");
+    let buf = Buf::default();
+    let mut i = interp();
+    i.set_max_steps(budget);
+    i.out = Box::new(buf.clone());
+    i.looks_at(at);
+    let mut r = i.run_program(&ast);
+    let over = i.starts_over();
+    if over {
+        i.start_over();
+        let bytes = crate::lower::module_bytes(&ast, "t.cig")
+            .unwrap_or_else(|_| panic!("{src}: does not lower"));
+        let p = super::open(bytes).unwrap_or_else(|e| panic!("{src}: {}", e.message));
+        r = run_script(&mut i, &p);
+    }
+    let all = i.printed_it_all();
+    assert!(all.is_ok(), "{src}: it printed less than it had");
+    assert_eq!((i.loop_depth, i.call_depth_for_tests()), (0, 0), "{src}");
+    ((buf.text(), ending(r.err(), i.exit_requested)), over)
 }
 
 /// `f` with every run this thread starts given a build of native code at each
@@ -8055,6 +8087,7 @@ fn mark_value() -> Value {
         max_args: Some(0),
         func: mark,
         calls_back: false,
+        repeats: true,
     }))
 }
 
@@ -12907,6 +12940,7 @@ fn no_fast_arm_counts_a_step_while_a_recording_is_open() {
             max_args: Some(0),
             func: probe,
             calls_back: false,
+            repeats: true,
         }))
     };
     let lefts = |record: bool| {
@@ -13164,6 +13198,7 @@ fn ask_value() -> Value {
         max_args: Some(0),
         func: ask,
         calls_back: false,
+        repeats: true,
     }))
 }
 
@@ -14293,4 +14328,102 @@ fn a_run_that_waits_for_an_answer_asks_nothing_else_and_one_with_nobody_to_ask_s
     });
     assert_eq!((at.len(), awaited), (0, false));
     assert!(ASKED.with(|a| a.borrow().len()) > 5);
+}
+
+// ----- a run on the tree-walker that starts over on the VM (decision 0016) -----
+
+/// A loop of 100 turns, as `cig run` would leave it on the tree-walker, with
+/// `first` before it and `each` in it: what it prints, and whether it started
+/// over at step 150.
+fn looks_with(first: &str, each: &str) -> (String, bool) {
+    let src =
+        format!("{first}\nroll t = 0\nfor i in 0..100 {{\n  t += i\n  {each}\n}}\nexhale t\n");
+    let ((said, ended), over) = walked_until(&src, 0, 150);
+    assert_eq!((said.clone(), ended.clone()), walked(&src, 0), "{src}");
+    assert!(ended.starts_with("ok"), "{src}: {ended}");
+    (said, over)
+}
+
+#[test]
+fn a_run_that_only_worked_things_out_starts_over_and_prints_nothing_twice() {
+    assert_eq!(looks_with("", ""), ("4950\n".to_string(), true));
+    // Its first 50 turns are printed when it starts over.
+    let (said, over) = looks_with("exhale \"begins\"", "exhale i, \"a line\"");
+    assert!(over);
+    assert_eq!(said.lines().count(), 102);
+    // Through a function, a builtin's callback, a `try` and what follows it.
+    let (said, over) = looks_with(
+        "pull f(x) {\n  try {\n    snuff [1, 2, 3].map(pack(y) => x / y).sum()\n  } finally {\n    exhale \"finally\"\n  }\n}",
+        "t += f(i)",
+    );
+    assert!(over);
+    assert_eq!(said.matches("finally").count(), 100, "{said}");
+    // It has read something, and printed nothing of it yet.
+    assert!(looks_with("stick here = fs.cwd()", "").1);
+}
+
+#[test]
+fn a_run_that_did_what_is_done_once_goes_on_where_it_is() {
+    for once in [
+        "log.debug(\"a line of the log\")",
+        "time.sleep_ms(0)",
+        "burn { }",
+        "chain c {\n  pack() => 1\n}\nlight(c)",
+        // The builtin itself is what another one calls.
+        "[0].map(time.sleep_ms)",
+        "[\"a line of the log\"].map(log.debug)",
+    ] {
+        let parses = crate::syntax::parse(once).is_ok();
+        assert!(parses, "{once}");
+        assert!(!looks_with(once, "").1, "{once}");
+    }
+    // What it read may be another the next time, and it has printed since,
+    // or before: the lines might not be the same.
+    assert!(!looks_with("stick here = fs.cwd()\nexhale \"read\"", "").1);
+    assert!(!looks_with("exhale \"reads\"\nstick here = fs.cwd()", "").1);
+}
+
+#[test]
+fn a_run_looks_once_and_a_short_one_never() {
+    let src = "roll t = 0\nfor i in 0..100 {\n  t += i\n}\nexhale t\n";
+    assert!(!walked_until(src, 0, 10_000).1);
+    // The budget is the script's, not the runs': the second counts from
+    // nothing, and ends where the only one would have.
+    for budget in [120, 150, 201, 202, 203] {
+        let (got, over) = walked_until(src, budget, 100);
+        assert!(over, "{budget}");
+        assert_eq!(got, walked(src, budget), "{budget}");
+    }
+    // The budget ends before it looks.
+    assert_eq!(walked_until(src, 50, 100), (walked(src, 50), false));
+}
+
+#[test]
+fn only_these_builtins_are_not_called_a_second_time() {
+    let mut once: Vec<&str> = crate::stdlib::builtin_catalogue()
+        .iter()
+        .filter(|b| !b.repeats)
+        .map(|b| b.name)
+        .collect();
+    once.sort_unstable();
+    assert_eq!(
+        once,
+        [
+            "light",
+            "log.debug",
+            "log.error",
+            "log.info",
+            "log.warn",
+            "pass.check",
+            "pass.find",
+            "pass.issue",
+            "pass.memo",
+            "pass.narrow",
+            "pass.recording",
+            "pass.show",
+            "pass.spend",
+            "stdin",
+            "time.sleep_ms",
+        ]
+    );
 }
