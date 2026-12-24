@@ -98,6 +98,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+pub(crate) mod asking;
 pub(crate) mod feedback;
 mod native;
 #[cfg(test)]
@@ -269,6 +270,12 @@ pub struct Program {
     native: OnceCell<Option<Native>>,
     /// Where that code lies, until it is loaded.
     native_source: std::cell::Cell<Option<crate::native::Source>>,
+    /// The builds of native code it was given while it ran, in the order
+    /// they came: the last is the one in use ([`Program::take_build`]). None
+    /// is let go of before the program is, since a frame may be in its code.
+    came: OnceCell<Box<[OnceCell<Native>; asking::MOST_BUILDS]>>,
+    /// How many came.
+    builds: std::cell::Cell<usize>,
     /// The native code has a body for some function: the VM looks for
     /// one when a frame comes on top. `false` keeps a program without
     /// bodies from loading its section before a call needs it.
@@ -738,6 +745,8 @@ fn load_as(v: Verified<'_>, hash: Option<[u8; 32]>) -> Result<Rc<Program>, Diagn
         hash,
         native: OnceCell::new(),
         native_source: std::cell::Cell::new(None),
+        came: OnceCell::new(),
+        builds: std::cell::Cell::new(0),
         has_bodies: std::cell::Cell::new(false),
         late: std::cell::Cell::new(false),
     }))
@@ -780,6 +789,8 @@ pub fn open(bytes: Vec<u8>) -> Result<Rc<Program>, Diagnostic> {
         known,
         native: OnceCell::new(),
         native_source: std::cell::Cell::new(None),
+        came: OnceCell::new(),
+        builds: std::cell::Cell::new(0),
         has_bodies: std::cell::Cell::new(false),
         late: std::cell::Cell::new(false),
     });
@@ -815,31 +826,111 @@ impl Program {
     /// offered, it was never asked for, or it could not be loaded. For
     /// an entry of the native cache, loaded says that the program holds
     /// the entry's tables, not that any code was mapped.
+    ///
+    /// Of a program that was given another build while it ran, what the last
+    /// one did, with the steps all of them counted.
     pub fn native_worked(&self) -> Option<Worked> {
-        self.native.get()?.as_ref().map(Native::worked)
+        let mut worked = self.held()?.worked();
+        for earlier in self.earlier_builds() {
+            worked.steps = worked.steps.saturating_add(earlier.worked().steps);
+        }
+        Some(worked)
+    }
+
+    /// The native code the program has, loaded: the last build that came,
+    /// where one did. Nothing is loaded to answer.
+    fn held(&self) -> Option<&Native> {
+        match self.builds.get() {
+            0 => self.native.get()?.as_ref(),
+            _ => self.last_build(),
+        }
+    }
+
+    /// The last build of native code that came while the program ran.
+    #[inline]
+    fn last_build(&self) -> Option<&Native> {
+        let last = self.builds.get().checked_sub(1)?;
+        self.came.get()?.get(last)?.get()
+    }
+
+    /// The builds the program had before the one it has.
+    fn earlier_builds(&self) -> impl Iterator<Item = &Native> {
+        let builds = self.builds.get();
+        let first = match builds {
+            0 => None,
+            _ => self.native.get().and_then(Option::as_ref),
+        };
+        let came = self.came.get().into_iter().flat_map(|came| came.iter());
+        let before_the_last = came.take(builds.saturating_sub(1));
+        first
+            .into_iter()
+            .chain(before_the_last.filter_map(OnceCell::get))
+    }
+
+    /// The native code the program has holds some for function `index`.
+    fn has_code_for(&self, index: usize) -> bool {
+        self.held()
+            .is_some_and(|native| native.has(index) != Has::NEITHER)
+    }
+
+    /// The program was given as many builds as it takes.
+    fn is_full_of_builds(&self) -> bool {
+        self.builds.get() >= asking::MOST_BUILDS
+    }
+
+    /// Native code came while the program ran: it has this build from here
+    /// on. `module` is the hash of its module, which a program that this run
+    /// lowered does not know. `false` where the code cannot be used, and
+    /// nothing has changed then.
+    ///
+    /// What runs goes on where it is. A machine finds the build at its next
+    /// stop ([`Machine::steps_at_the_stop`]), a call when it is made.
+    fn take_build(&self, source: crate::native::Source, module: [u8; 32]) -> bool {
+        let (bodies, late) = (source.bodies() > 0, source.is_cached());
+        let Ok(native) = self.native_of(source, self.hash.unwrap_or(module)) else {
+            return false;
+        };
+        self.go_on_with(native, bodies, late)
+    }
+
+    /// [`Program::take_build`], with the native code itself.
+    fn go_on_with(&self, native: Native, bodies: bool, late: bool) -> bool {
+        let builds = self.builds.get();
+        let came = self.came.get_or_init(Default::default);
+        let Some(slot) = came.get(builds) else {
+            return false;
+        };
+        if slot.set(native).is_err() {
+            return false;
+        }
+        self.has_bodies.set(bodies);
+        self.late.set(late);
+        self.builds.set(builds + 1);
+        self.stamp();
+        true
     }
 
     /// What the held bodies leave for the kept profile, read when a run
     /// has ended ([`Native::marks`]). Nothing with no native code loaded,
     /// and nothing is loaded to answer.
     pub(crate) fn native_marks(&self) -> Vec<native::Marks> {
-        match self.native.get() {
-            Some(Some(native)) => native.marks(),
-            _ => Vec::new(),
-        }
+        self.held().map(Native::marks).unwrap_or_default()
     }
 
     /// Whether the program holds native code: offered, asked for and
     /// loaded. One look at a cell, for a run that says what its native
     /// code did ([`Self::native_worked`]) only where it had some.
     pub fn native_loaded(&self) -> bool {
-        matches!(self.native.get(), Some(Some(_)))
+        self.held().is_some()
     }
 
     /// What the native code has for function `index`, as far as it is
     /// known now: the loaded code's answer; neither, with no code to
     /// load; not known, with code offered and not loaded yet.
     fn has_now(&self, index: usize) -> Has {
+        if let Some(native) = self.last_build() {
+            return native.has(index);
+        }
         match self.native.get() {
             Some(Some(native)) => native.has(index),
             Some(None) => Has::NEITHER,
@@ -905,14 +996,24 @@ impl Program {
         let (Some(source), Some(hash)) = (self.native_source.take(), self.hash) else {
             return Ok(None);
         };
+        self.native_of(source, hash).map(Some)
+    }
+
+    /// The native code of `source` for this program, whose module's hash
+    /// is `hash`.
+    fn native_of(
+        &self,
+        source: crate::native::Source,
+        hash: [u8; 32],
+    ) -> Result<Native, crate::native::Unused> {
         let arity = |i: u32| self.heads.get(i as usize).map(|h| h.arity);
         let funcs = self.heads.len();
-        Ok(Some(match source.load(&hash, arity)? {
+        Ok(match source.load(&hash, arity)? {
             crate::native::Loaded::Section(code, tables) => Native::new(code, tables, funcs),
             // No code is read and nothing is mapped: a body's code is
             // loaded at its function's first frame.
             crate::native::Loaded::Entry(lazy) => Native::lazy(lazy, funcs),
-        }))
+        })
     }
 
     /// Every body of `native` can be entered: its function loads, each
@@ -954,13 +1055,29 @@ impl Program {
         Ok(())
     }
 
-    /// The program's native code, loaded at the first call that asks.
+    /// The program's native code, loaded at the first call that asks, or
+    /// the last build that came while it ran.
     #[inline(always)]
     fn native(&self) -> Option<&Native> {
+        if self.builds.get() != 0 {
+            return self.last_build();
+        }
         match self.native.get() {
             Some(n) => n.as_ref(),
             None => self.first_native(),
         }
+    }
+
+    /// For tests only: native code comes while the program runs, a body
+    /// for each function `with` names, or for every one where it names
+    /// none, as [`Program::attach_test_bodies_to`] gives them.
+    #[cfg(test)]
+    pub(crate) fn come_for_tests(&self, with: &[usize]) {
+        let native = match with {
+            [] => Native::for_tests_every_pc(self.heads.len()),
+            with => Native::for_tests_every_pc_of(self.heads.len(), with),
+        };
+        assert!(self.go_on_with(native, true, true), "room for a build");
     }
 
     /// For tests only: give every function a body in plain Rust that
@@ -1592,7 +1709,7 @@ impl Host for $Host<'_, '_, '_> {
                 Ok(Flow::Switched) if d.op == Op::STEPS => {
                     pc = pc.saturating_add(d.width as usize);
                 }
-                Ok(Flow::Return(_)) | Ok(Flow::Switched) => {
+                Ok(Flow::Return(_)) | Ok(Flow::Switched) | Ok(Flow::Behind) => {
                     // 2.3: `run` runs no instruction that can do this.
                     // That it did is an internal error, kept and raised.
                     self.raised = Some(Box::new(
@@ -2360,6 +2477,37 @@ impl<'i> Again<'i> {
     ) -> Result<Value, Diagnostic> {
         let (program, index, closure) = (&self.program, self.index, self.closure.as_ref());
         match &mut self.on {
+            Some(On::Plain(m)) if program.builds.get() == 0 => {
+                m.again(program, index, closure, args, span)
+            }
+            Some(On::Bodied(m)) => m.again(program, index, closure, args, span),
+            // Native code came while the calls went on: from here on they
+            // are on the machine that enters bodies.
+            Some(On::Plain(_)) => self.call_behind(args, span),
+            None => Err(broken("a call on a machine given back", span)),
+        }
+    }
+}
+
+impl Again<'_> {
+    /// A call after native code came to the program, on a machine without
+    /// bodies: the calls from here on are on the one with bodies, where the
+    /// program has some.
+    #[cold]
+    #[inline(never)]
+    fn call_behind<const N: usize>(
+        &mut self,
+        args: [Value; N],
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        self.on = match self.on.take() {
+            Some(On::Plain(m)) if self.program.has_bodies.get() => {
+                Some(On::Bodied(m.with_bodies()))
+            }
+            other => other,
+        };
+        let (program, index, closure) = (&self.program, self.index, self.closure.as_ref());
+        match &mut self.on {
             Some(On::Plain(m)) => m.again(program, index, closure, args, span),
             Some(On::Bodied(m)) => m.again(program, index, closure, args, span),
             None => Err(broken("a call on a machine given back", span)),
@@ -2542,6 +2690,12 @@ trait Tier: Sized {
     /// The machine with bodies of a compiled program's shape runs the loop
     /// itself; every other lends it its frames ([`lend`]).
     fn carry(m: &mut Machine<'_, Self>, program: &Rc<Program>) -> Result<(), Fault>;
+    /// Native code came while the program ran, and it takes another machine
+    /// than this one to be in it: asked at a stop of this machine.
+    fn is_behind(program: &Program) -> bool;
+    /// Where that is so: run this machine's frames to their end on the one it
+    /// takes ([`go_over`]).
+    fn over(m: &mut Machine<'_, Self>, program: &Rc<Program>) -> Result<Value, Fault>;
 }
 
 /// A machine's frames lent to the recording loop, which is the machine
@@ -2559,7 +2713,37 @@ trait Tier: Sized {
 #[cold]
 #[inline(never)]
 fn lend<T: Tier>(m: &mut Machine<'_, T>, program: &Rc<Program>) -> Result<(), Fault> {
-    let mut lent: Machine<'_, Bodied> = Machine {
+    on_another(m, |on: &mut Machine<'_, Bodied>| on.record(program))
+}
+
+/// Native code came while the program ran, and `m` is a machine that is in
+/// none, or in typed entries alone: its frames run to their end on `U`, which
+/// is in what came.
+///
+/// Every frame of `m` stands at an instruction of the bytecode with its
+/// registers in place, as at any stop, and a machine without bodies has no
+/// native code on the stack under it. So this is what [`lend`] is, for longer:
+/// `U` goes on at the frame on top, and what it answers is `m`'s answer. An
+/// error it comes back with was offered to every try there was.
+#[cold]
+#[inline(never)]
+fn go_over<T: Tier, U: Tier>(
+    m: &mut Machine<'_, T>,
+    program: &Rc<Program>,
+) -> Result<Value, Fault> {
+    #[cfg(test)]
+    WENT_OVER.with(|n| n.set(n.get() + 1));
+    on_another(m, |on: &mut Machine<'_, U>| on.exec(program))
+}
+
+/// Have another machine do `work` on the frames of `m`, and take them back
+/// whatever it answers.
+#[inline(always)]
+fn on_another<T: Tier, U: Tier, R>(
+    m: &mut Machine<'_, T>,
+    work: impl FnOnce(&mut Machine<'_, U>) -> R,
+) -> R {
+    let mut on: Machine<'_, U> = Machine {
         tier: std::marker::PhantomData,
         interp: &mut *m.interp,
         stack: std::mem::take(&mut m.stack),
@@ -2570,7 +2754,7 @@ fn lend<T: Tier>(m: &mut Machine<'_, T>, program: &Rc<Program>) -> Result<(), Fa
         closures: std::mem::take(&mut m.closures),
         window: m.window,
     };
-    let out = lent.record(program);
+    let out = work(&mut on);
     let Machine {
         stack,
         cells,
@@ -2580,7 +2764,7 @@ fn lend<T: Tier>(m: &mut Machine<'_, T>, program: &Rc<Program>) -> Result<(), Fa
         closures,
         window,
         ..
-    } = lent;
+    } = on;
     (
         m.stack, m.cells, m.frames, m.tries, m.burns, m.closures, m.window,
     ) = (stack, cells, frames, tries, burns, closures, window);
@@ -2629,6 +2813,17 @@ impl Tier for Plain {
         // Asked by the tests' starts alone: `found` is this machine's door.
         lend(m, program)
     }
+
+    fn is_behind(program: &Program) -> bool {
+        program.builds.get() != 0
+    }
+
+    fn over(m: &mut Machine<'_, Self>, program: &Rc<Program>) -> Result<Value, Fault> {
+        match program.has_bodies.get() {
+            true => go_over::<Plain, Late>(m, program),
+            false => go_over::<Plain, LatePlain>(m, program),
+        }
+    }
 }
 
 impl Tier for Bodied {
@@ -2664,6 +2859,19 @@ impl Tier for Bodied {
 
     fn carry(m: &mut Machine<'_, Self>, program: &Rc<Program>) -> Result<(), Fault> {
         m.record(program)
+    }
+
+    fn is_behind(_: &Program) -> bool {
+        // It is in whatever build the program has.
+        false
+    }
+
+    fn over(_: &mut Machine<'_, Self>, _: &Rc<Program>) -> Result<Value, Fault> {
+        Err(broken(
+            "a machine that is in every build of native code went over",
+            Span::default(),
+        )
+        .into())
     }
 }
 
@@ -2713,12 +2921,44 @@ pub(crate) struct Regs {
 /// past this gives its vectors back to the allocator instead.
 const KEPT_REGISTERS: usize = 1 << 14;
 
+impl<'i> Machine<'i, Plain> {
+    /// The machine with bodies, on this one's registers. No frame is on it:
+    /// it is between two calls.
+    fn with_bodies(self) -> Machine<'i, Bodied> {
+        let Machine {
+            tier: _,
+            interp,
+            stack,
+            cells,
+            frames,
+            tries,
+            burns,
+            closures,
+            window,
+        } = self;
+        Machine {
+            tier: std::marker::PhantomData,
+            interp,
+            stack,
+            cells,
+            frames,
+            tries,
+            burns,
+            closures,
+            window,
+        }
+    }
+}
+
 /// What an instruction did to the flow.
 enum Flow {
     Next(usize),
     Return(Value),
     /// A call pushed or replaced a frame, which carries its own pc.
     Switched,
+    /// Native code came while the program ran, and it takes another machine
+    /// to be in it. The frame on top carries its own pc.
+    Behind,
 }
 
 /// What a body returned from `Machine::enter_body_at`: a stop that did
@@ -2872,7 +3112,8 @@ impl Machine<'_, Bodied> {
                     above_the_entry(out, proto, pc)?;
                     (pc, base, proto) = self.top(program)?;
                 }
-                Flow::Switched => (pc, base, proto) = self.top(program)?,
+                // The machine with bodies is behind no build.
+                Flow::Switched | Flow::Behind => (pc, base, proto) = self.top(program)?,
             }
         }
     }
@@ -3590,9 +3831,14 @@ impl<T: Tier> Machine<'_, T> {
         loop {
             match self.run_frame_code(program, 0) {
                 Ok(Some(v)) => return Ok(v),
-                // The driver left its loop with the run not over: a recording
-                // is due. Only the tests' hook makes a driver do that.
+                // The driver left its loop with the run not over: the rest
+                // is another machine's, or, by the tests' hook alone, a
+                // recording is due. What the other machine answers is the
+                // answer: an error among it has been offered to the tries.
                 Ok(None) => {
+                    if T::is_behind(program) {
+                        return T::over(self, program);
+                    }
                     #[cfg(test)]
                     self.recorded(program)?;
                 }
@@ -3837,6 +4083,7 @@ impl<T: Tier> Machine<'_, T> {
                         body = body_of_top(program, self.frames.last(), proto);
                     }
                 }
+                Flow::Behind => return Ok(None),
                 Flow::Switched => {
                     // A `steps` of a machine with bodies found a recording
                     // open or asked for, and this loop is the run's own or
@@ -4819,6 +5066,22 @@ impl<T: Tier> Machine<'_, T> {
             feedback::sample(self.interp, program, func, d.pc);
         }
         let next = d.pc as usize + d.width as usize;
+        if program.builds.get() != 0 {
+            // Native code came while the program ran, at this sample or
+            // before it. A machine that cannot be in it hands its frames to
+            // one that can; a recording that is due is found there. One that
+            // can looks again what the function on top has now.
+            if let Some(f) = self.frames.last_mut() {
+                f.pc = next;
+            }
+            if T::is_behind(program) {
+                return Ok(Flow::Behind);
+            }
+            if feedback::at_the_stop(self.interp) {
+                T::found(self, program)?;
+            }
+            return Ok(Flow::Switched);
+        }
         if !feedback::at_the_stop(self.interp) {
             return Ok(Flow::Next(next));
         }
@@ -6248,6 +6511,9 @@ thread_local! {
     /// How often a `steps` of this thread's machines was one the countdown
     /// did not hold ([`Machine::steps_at_the_stop`]).
     pub(crate) static AT_THE_STOP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How often a machine of this thread handed its frames to the one that
+    /// is in a build of native code that came ([`go_over`]).
+    pub(crate) static WENT_OVER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Items of a list the first tier of this thread's fast loops gave a
     /// `for` ([`fast`]'s `iternext`): a test that compares such a loop
     /// with the general path's reads it to know which of the two ran.
@@ -8754,6 +9020,19 @@ impl Tier for Late {
         // the cache entry: the recording is of the bytecode.
         lend(m, program)
     }
+
+    fn is_behind(_: &Program) -> bool {
+        // It is in whatever build the program has.
+        false
+    }
+
+    fn over(_: &mut Machine<'_, Self>, _: &Rc<Program>) -> Result<Value, Fault> {
+        Err(broken(
+            "a machine that is in every build of native code went over",
+            Span::default(),
+        )
+        .into())
+    }
 }
 
 body_host!(LateHost, Late);
@@ -8808,5 +9087,14 @@ impl Tier for LatePlain {
     fn carry(m: &mut Machine<'_, Self>, program: &Rc<Program>) -> Result<(), Fault> {
         // Asked by the tests' starts alone: `found` is this machine's door.
         lend(m, program)
+    }
+
+    fn is_behind(program: &Program) -> bool {
+        // A build with bodies came after one with typed entries alone.
+        program.has_bodies.get()
+    }
+
+    fn over(m: &mut Machine<'_, Self>, program: &Rc<Program>) -> Result<Value, Fault> {
+        go_over::<LatePlain, Late>(m, program)
     }
 }

@@ -1046,7 +1046,7 @@ pub(crate) const WARM: u32 = 4;
 
 /// What a run has asked the tin about its kept profile.
 #[derive(Default)]
-enum Kept {
+pub(super) enum Kept {
     /// Nothing yet: no function has turned warm.
     #[default]
     NotAsked,
@@ -1072,8 +1072,13 @@ pub(crate) struct Samples {
     /// The samples credited to no function: one of another program's
     /// function, and one taken with no frame.
     none: u32,
-    /// The kept profile, once the run has asked for it.
-    kept: Kept,
+    /// The samples credited to a function of the run's program.
+    pub(super) taken: u64,
+    /// The kept profile, once the run has asked for it: with what the run
+    /// found, from the moment it asked a compiler about that.
+    pub(super) kept: Kept,
+    /// What it asks a compiler while it runs, and what came of it.
+    pub(super) asking: super::asking::Asking,
 }
 
 /// What a run asks of one of its functions.
@@ -1199,6 +1204,9 @@ pub(crate) fn sample_run(interp: &mut Interp, program: &Rc<Program>, module: [u8
 /// From a function's [`WARM`]th sample on the run looks whether to record
 /// it ([`warm`]): at each doubling of its samples, and at those of a place
 /// of it, where one `steps` instruction takes its [`WARM`]th.
+///
+/// And at each of them a run that may ask a compiler looks whether it is
+/// time to, or whether an answer is there ([`super::asking`]).
 pub(super) fn sample(interp: &mut Interp, program: &Rc<Program>, func: Option<usize>, pc: u32) {
     #[cfg(test)]
     SAMPLING.with(|s| {
@@ -1219,6 +1227,7 @@ pub(super) fn sample(interp: &mut Interp, program: &Rc<Program>, func: Option<us
         table.by_function.resize(functions, 0);
         table.asks.resize(functions, Asks::Open);
     }
+    table.taken += 1;
     let mut count = 0;
     if let Some(n) = table.by_function.get_mut(func) {
         *n = n.saturating_add(1);
@@ -1249,6 +1258,11 @@ pub(super) fn sample(interp: &mut Interp, program: &Rc<Program>, func: Option<us
     };
     if look {
         warm(interp, program, func, pc);
+    }
+    #[cfg(test)]
+    super::asking::comes_in_tests(program, interp.samples.as_deref().map_or(0, |t| t.taken));
+    if interp.asks.is_some() {
+        super::asking::at_a_sample(interp, program);
     }
 }
 
@@ -1551,6 +1565,41 @@ pub(crate) fn found(
     })
 }
 
+/// The kept profile as the run read it, with `news` in it: what a run that
+/// asks while it runs asks about. `None` where it read none and has none.
+pub(super) fn stands(interp: &Interp, news: Option<&Profile>) -> Option<Profile> {
+    let Kept::Read(kept) = &interp.samples.as_deref()?.kept else {
+        return None;
+    };
+    match news {
+        Some(news) => crate::burn::profiles::after(kept.as_ref(), news),
+        None => kept.clone(),
+    }
+}
+
+/// `stands`, the profile as it is with what the run found, holds something
+/// that native code made from the one the run read could not know: a function
+/// it has none for that turned warm, or hotter; or, in any function, a place,
+/// a type or a guess that lost.
+///
+/// That a function with native code ran longer on its bytecode is none of
+/// these: another build of it would be the one there is.
+pub(super) fn is_worth_another_build(interp: &Interp, program: &Program, stands: &Profile) -> bool {
+    let table = interp.samples.as_deref();
+    let kept = match table.map(|table| &table.kept) {
+        Some(Kept::Read(Some(kept))) => kept,
+        _ => return true,
+    };
+    stands.functions.iter().any(|now| {
+        let Some(was) = kept.functions.iter().find(|f| f.index == now.index) else {
+            return !program.has_code_for(now.index as usize);
+        };
+        let learned = now.sites != was.sites || !crate::burn::profiles::same_marks(was, now);
+        let hotter = now.bucket != was.bucket || now.loops != was.loops;
+        learned || (hotter && !program.has_code_for(now.index as usize))
+    })
+}
+
 /// What a run's samples and recordings came to ([`found`]).
 pub(crate) struct Found {
     /// What there is to keep, where it is more than the run read.
@@ -1657,10 +1706,7 @@ pub(crate) fn told(interp: &Interp, program: &Program, found: Option<&Found>) ->
             .and_then(|table| table.by_function.get(func).copied())
             .unwrap_or(0)
     };
-    let did = match program.native.get() {
-        Some(Some(native)) => native.did(),
-        _ => Vec::new(),
-    };
+    let did = program.held().map(super::Native::did).unwrap_or_default();
     let mut indexes: Vec<usize> = (0..program.heads.len())
         .filter(|func| samples(*func) >= WARM)
         .chain(did.iter().map(|did| did.func))

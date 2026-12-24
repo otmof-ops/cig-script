@@ -2531,7 +2531,46 @@ fn script_agrees_under_bodies(src: &str, budget: u64) -> String {
         });
         assert_eq!(got, want, "{src}: {} (budget {budget})", style.0);
     }
+    // Native code that comes while the script runs (decision 0015): at that
+    // stop the frames go over to the machine that enters it, wherever that
+    // is: in a callee, a loop, a `try`, a builtin's callback. And another
+    // build after it.
+    for (at, every) in [(&[1][..], 1), (&[2], 1), (&[5, 6], 1), (&[1, 3], 3)] {
+        for style in STYLES.iter().filter(|style| style.3.is_none()) {
+            let got = coming(at, every, || {
+                in_style(*style, || {
+                    super::stack_starts_here(2 << 20);
+                    run_one(&open(&bytes))
+                })
+            });
+            assert_eq!(
+                got, want,
+                "{src}: {} from sample {at:?} on, one each {every} steps (budget {budget})",
+                style.0
+            );
+        }
+    }
     want.0
+}
+
+/// `f` with every run this thread starts given a build of native code at each
+/// of the samples `at`, one sample each `every` steps: a body for every
+/// function.
+fn coming<T>(at: &[u64], every: u64, f: impl FnOnce() -> T) -> T {
+    coming_with(&[], at, every, f)
+}
+
+/// [`coming`], with a body for the functions `with` names alone.
+fn coming_with<T>(with: &[usize], at: &[u64], every: u64, f: impl FnOnce() -> T) -> T {
+    use super::asking::{Comes, COMES};
+    let comes = Comes {
+        at: at.to_vec(),
+        with: with.to_vec(),
+    };
+    COMES.with(|c| *c.borrow_mut() = comes);
+    let (out, _) = sampled(TestSampling::every(every, 3), f);
+    COMES.with(|c| *c.borrow_mut() = Comes::default());
+    out
 }
 
 /// Scripts whose calls matter: in loops, nested, recursive, through
@@ -14096,4 +14135,162 @@ fn a_sample_of_another_programs_function_or_with_no_frame_is_credited_to_none() 
     );
     // Each moved the sample point a quantum on from the count.
     assert_eq!(i.sample_at_for_tests(), 61);
+}
+
+// ----- native code that comes while the script runs (decision 0015) -----
+
+use super::asking::{Asked, Asks, Came, Question, Whom};
+
+/// How often a machine of this thread went over to a build that came.
+fn went_over() -> u64 {
+    super::WENT_OVER.with(std::cell::Cell::get)
+}
+
+#[test]
+fn a_loop_that_is_running_goes_on_in_the_native_code_that_comes() {
+    super::stack_starts_here(2 << 20);
+    let run_it = || run(&mut interp(), &script_program(SAMPLED)).expect("ran");
+    let before = (entered(), went_over());
+    run_it();
+    assert_eq!((entered(), went_over()), before, "none came");
+    // Two builds: the machine goes over once, and is in the second as it is.
+    coming(&[5, 9], 7, run_it);
+    assert_eq!(went_over() - before.1, 1);
+    assert!(entered() > before.0, "no body was entered");
+}
+
+#[test]
+fn a_call_finds_the_native_code_that_came_for_its_function() {
+    // The caller has no body, so its loop runs on the bytecode, which makes
+    // each call by itself where the function has no native code. 400 turns of
+    // three steps call `inc` once each, and it has a body from turn 12 on.
+    super::stack_starts_here(2 << 20);
+    let p = script_program(SAMPLED);
+    let inc = func_named(&p, "inc");
+    let e = entered();
+    coming_with(&[inc], &[5], 7, || run(&mut interp(), &p)).expect("ran");
+    let bodies = entered() - e;
+    assert!(
+        (380..=400).contains(&bodies),
+        "{bodies} bodies were entered"
+    );
+}
+
+#[test]
+fn a_builtins_callbacks_go_on_in_the_native_code_that_comes() {
+    // A hundred calls on one machine ([`Again`]): the code comes in one of
+    // the first, and the ones after that one enter a body each.
+    let src = "stick xs = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]\nroll ys = xs + xs + xs + xs + xs + xs + xs + xs + xs + xs\npull twice(x) {\n  roll y = x\n  y += x\n  snuff y\n}\nstick zs = ys.map(twice)\n";
+    super::stack_starts_here(2 << 20);
+    let e = entered();
+    coming(&[4], 7, || {
+        run(&mut interp(), &script_program(src)).expect("ran")
+    });
+    assert!(entered() - e > 80, "{} entered", entered() - e);
+}
+
+#[test]
+fn an_error_after_going_over_is_offered_to_each_try_once() {
+    // The error is raised once the frames are on the other machine, passes
+    // a `finally`, and is caught two frames up: each says so once.
+    let src = "pull f(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff 1 / (n - n)\n}\npull g(n) {\n  try {\n    snuff f(n)\n  } finally {\n    exhale \"finally\"\n  }\n}\nfor k in 0..2 {\n  try {\n    g(200)\n  } ashtray e {\n    exhale \"caught\", k\n  }\n}\ng(200)\n";
+    let ends = |at: &[u64]| {
+        let buf = Buf::default();
+        let mut i = interp();
+        i.out = Box::new(buf.clone());
+        let r = coming(at, 7, || run_script(&mut i, &script_program(src)));
+        assert_eq!((i.loop_depth, i.call_depth_for_tests()), (0, 0));
+        let d = r.expect_err("the last one is caught by nobody");
+        (buf.text(), d.code, d.message, d.line)
+    };
+    let want = ends(&[]);
+    assert_eq!(want.0, "finally\ncaught 0\nfinally\ncaught 1\nfinally\n");
+    for at in [3, 11, 40, 90, 130] {
+        let o = went_over();
+        assert_eq!(ends(&[at]), want, "at {at}");
+        assert_eq!(went_over() - o, 1, "at {at}");
+    }
+}
+
+thread_local! {
+    /// What a test's asker was asked, and what it does with the other end of
+    /// each answer.
+    static ASKED: std::cell::RefCell<Vec<(bool, usize)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    static OPEN: std::cell::RefCell<Vec<std::sync::mpsc::SyncSender<Came>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn note(question: &Question) {
+    let entry = (question.news.is_some(), question.stands.functions.len());
+    ASKED.with(|a| a.borrow_mut().push(entry));
+}
+
+/// `SAMPLED` with ten times the turns, asking `start` from its 4th sample on:
+/// the steps it asked at, and whether an answer is still awaited at its end.
+fn asking(start: fn(&Interp, Question) -> Option<Asked>) -> (Vec<u64>, bool) {
+    ASKED.with(|a| a.borrow_mut().clear());
+    let mut i = interp();
+    i.asks = Some(Asks {
+        first: 4,
+        built: None,
+        whom: Whom::ACompiler(start),
+    });
+    let src = SAMPLED.replace("0..400", "0..4000");
+    let (r, _) = sampled(TestSampling::every(7, 3), || {
+        run(&mut i, &script_program(&src))
+    });
+    r.expect("ran");
+    let at = super::asking::told(&i).iter().map(|d| d.asked_at).collect();
+    OPEN.with(|o| o.borrow_mut().clear());
+    (at, super::asking::is_awaited(&i))
+}
+
+#[test]
+fn a_run_asks_when_it_has_run_enough_and_again_when_it_has_run_as_much_again() {
+    // Nothing comes of it: the thread that asked is gone.
+    let (at, awaited) = asking(|_, question| {
+        note(&question);
+        let (_, answer) = std::sync::mpsc::sync_channel(1);
+        Some(Asked::AtWork(answer))
+    });
+    // 12,000 steps are 1,700 samples: at 4, 8, 16 and so on. The first look
+    // after a question finds nobody at the other end and sets the next.
+    assert!((6..=9).contains(&at.len()), "{at:?}");
+    for pair in at.windows(2) {
+        let grew = pair[1] as f64 / pair[0] as f64;
+        assert!((1.9..=2.7).contains(&grew), "{at:?}");
+    }
+    assert!((28..=60).contains(&at[0]), "{at:?}");
+    assert!(!awaited);
+    // The first had something to keep. From then on the run holds what it
+    // finds against what it asked about.
+    let asked = ASKED.with(|a| a.borrow().clone());
+    assert_eq!(asked[0], (true, 2));
+    assert_eq!(asked.len(), at.len());
+}
+
+#[test]
+fn a_run_that_waits_for_an_answer_asks_nothing_else_and_one_with_nobody_to_ask_stops() {
+    // Somebody is at work on it to the end of the run.
+    let (at, awaited) = asking(|_, question| {
+        note(&question);
+        let (tell, answer) = std::sync::mpsc::sync_channel(1);
+        OPEN.with(|o| o.borrow_mut().push(tell));
+        Some(Asked::AtWork(answer))
+    });
+    assert_eq!((at.len(), awaited), (1, true));
+    // There is no compiler here.
+    let (at, awaited) = asking(|_, question| {
+        note(&question);
+        Some(Asked::Answered(Came::Never))
+    });
+    assert_eq!((at.len(), awaited), (1, false));
+    // It could not ask at all: nothing is told, and it tries again later.
+    let (at, awaited) = asking(|_, question| {
+        note(&question);
+        None
+    });
+    assert_eq!((at.len(), awaited), (0, false));
+    assert!(ASKED.with(|a| a.borrow().len()) > 5);
 }

@@ -2432,6 +2432,137 @@ fn the_process_a_run_leaves_behind_shows_as_cig_and_says_what_it_does() {
     assert_eq!(place.ended(), ["Kept"]);
 }
 
+// ----- native code in the run that asked for it (decision 0015) -----
+
+/// `sum` turns its loop two million times: 244 samples in one run, where a
+/// script this short asks after 36.
+const LONG: &str =
+    "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(2000000)\n";
+
+/// What [`LONG`] prints.
+const LONG_SAYS: &str = "1999999000000\n";
+
+#[test]
+fn a_run_that_goes_on_has_its_native_code_before_it_ends() {
+    let place = Place::new(LONG);
+    place.good_stand_in(&stopping(LONG));
+    let stats = place.at("stats");
+    let stats = stats.to_str().expect("a path");
+    // The first run there is of the script: it asks, waits, as it is told
+    // to, and goes on in what came.
+    let args = ["run", "--explain-tiers", "--json", "s.cig"];
+    let vars = [("CIG_WARM", "wait"), ("CIG_INTERNAL_NATIVE_STATS", stats)];
+    let out = place.cig(&args, &vars);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let said = tiers_object(&out);
+    assert_eq!(said["native"]["why"], "came", "{said}");
+    assert!(
+        text(&out.stdout).starts_with(LONG_SAYS),
+        "{}",
+        text(&out.stdout)
+    );
+    assert!(asked(&place.started()), "{:?}", place.started());
+    assert_eq!((place.processes(), place.ended()), (1, vec!["Kept".into()]));
+    let line = place.lines("stats");
+    assert_eq!(line.len(), 1, "{line:?}");
+    assert!(
+        line[0].starts_with("attached=2 loaded=yes entered="),
+        "{line:?}"
+    );
+    // Its record names what made the code it ended with.
+    let runs = place.cig(&["runs", "--json"], &[]);
+    let runs: serde_json::Value = serde_json::from_slice(&runs.stdout).expect("the runs");
+    let native = runs.to_string();
+    assert!(native.contains("stand-in-1"), "{native}");
+    // It was on both paths, so its time is no sample of either.
+    let paces = place.tin.home().join("tin").join("paces");
+    assert!(!paces.exists(), "the run left its time");
+    // The next run starts with it.
+    let out = place.cig(&args, &vars);
+    let said = tiers_object(&out);
+    assert_eq!(said["native"]["why"], "loaded", "{said}");
+    assert_eq!(said["timing"]["state"], "checking", "{said}");
+}
+
+#[test]
+fn a_run_does_not_wait_for_an_answer_and_the_next_run_has_it() {
+    let place = Place::new(LONG);
+    let go = place.at("go");
+    // A compiler that answers when it is let: long after the run.
+    let slow = format!(
+        "while [ ! -e '{}' ]; do sleep 0.05; done\n{}",
+        go.display(),
+        place.answer(&stopping(LONG))
+    );
+    place.stand_in(&print(&versions(true)), &slow);
+    let explained = ["run", "--explain-tiers", "--json", "s.cig"];
+    let out = place.cig(&explained, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let said = tiers_object(&out);
+    assert_eq!(said["native"]["state"], "none", "{said}");
+    let next = said["next"].to_string();
+    assert!(next.contains("asked-during"), "{said}");
+    // One process, and the end of the run started no other.
+    assert_eq!((place.processes(), place.ended().len()), (1, 0));
+    // The run was on the bytecode to its end: its time is what the native
+    // code to come is held to.
+    let paces = place.tin.home().join("tin").join("paces");
+    assert!(paces.exists(), "the run left no time");
+    fs::write(&go, "").expect("lets it go");
+    let began = Instant::now();
+    while place.ended().is_empty() {
+        assert!(began.elapsed() < Duration::from_secs(180), "it never ended");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(place.ended(), ["Kept"]);
+    let out = place.cig(&explained, &[]);
+    assert_eq!(tiers_object(&out)["native"]["why"], "loaded");
+}
+
+#[test]
+fn a_compiler_that_goes_wrong_costs_the_run_that_asked_nothing() {
+    let wrong = [
+        ("crashes", "kill -SEGV $$"),
+        ("aborts", "kill -ABRT $$"),
+        ("fails", "echo 'thread main panicked' >&2\nexit 101"),
+        ("answers nonsense", "cat > /dev/null\necho nonsense"),
+        ("says nothing", "exit 0"),
+    ];
+    for (what, does) in wrong {
+        let place = Place::new(LONG);
+        place.stand_in_in(
+            &place.own_bin(),
+            "started",
+            &print(&versions(true)),
+            does,
+            does,
+        );
+        for vars in [[("CIG_WARM", "wait")], [("CIG_WARM", "on")]] {
+            let out = place.run_of("s.cig", LONG_SAYS, &vars);
+            assert_eq!(text(&out.stderr), "", "{what}");
+        }
+        assert!(place.entries().is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn a_run_asks_nobody_with_warming_off_or_with_no_compiler() {
+    let place = Place::new(LONG);
+    place.good_stand_in(&stopping(LONG));
+    place.run_of("s.cig", LONG_SAYS, &[("CIG_WARM", "off")]);
+    place.run_of("s.cig", LONG_SAYS, &[("CIG_NATIVE", "0")]);
+    place.untouched("turned off");
+    let alone = Place::new(LONG);
+    alone.run_of("s.cig", LONG_SAYS, &[("CIG_WARM", "wait")]);
+    alone.untouched("no compiler");
+    // And a run that ends before a question would pay asks at its end, as it
+    // did: at the second one that agrees.
+    let place = Place::new(HOT);
+    place.good_stand_in(&stopping(HOT));
+    place.run();
+    assert_eq!(place.processes(), 0);
+}
+
 // ----- `cig run --explain-tiers` and `cig cherry why` (#339) -----
 
 /// What `--explain-tiers` wrote: standard error from its first line on.

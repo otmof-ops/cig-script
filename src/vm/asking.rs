@@ -1,0 +1,306 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! Native code for a run that is still running (decision 0015).
+//!
+//! A `cig run` that has run as much of its bytecode as a question to a
+//! compiler costs hands over what it has seen so far, and goes on. When the
+//! answer is there it takes it at its next sample ([`at_a_sample`]): the
+//! program has another build of native code ([`Program::take_build`]), and the
+//! frames that run are in it from the next call of a function with a body, or
+//! from the next loop head a body can be entered at ([`super::Tier::over`]).
+//! Nothing here waits for anything.
+//!
+//! Who is asked, by what process, and what may be taken is not decided here:
+//! the command line gives a run the means ([`Asks`]), and a run that is given
+//! none never asks. Only a run that takes samples can: it asks at one, and it
+//! takes the answer at one.
+
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, TryRecvError};
+
+use cig_native::profile::Profile;
+
+use super::feedback::{self, Built};
+use super::Program;
+use crate::burn::nativecache::Head;
+use crate::interp::Interp;
+
+/// The builds of native code a run takes while it runs, at the most. A run
+/// asks again when it has run as much of its bytecode again as it had when it
+/// last did, so a run that takes this many has run 128 times what paid for the
+/// first question, on bytecode alone.
+pub(super) const MOST_BUILDS: usize = 8;
+
+/// What a run is given to ask with.
+#[derive(Clone, Copy)]
+pub(crate) struct Asks {
+    /// The samples of its bytecode it takes before it asks the first time.
+    pub(crate) first: u64,
+    /// The native code it started with, as the entry's header has it.
+    pub(crate) built: Option<Built>,
+    pub(crate) whom: Whom,
+}
+
+/// Whom a run asks.
+#[derive(Clone, Copy)]
+pub(crate) enum Whom {
+    /// A compiler, by this. `None` is a question that could not be asked.
+    ACompiler(fn(&Interp, Question) -> Option<Asked>),
+    /// Nobody: the tin has an entry, and the run takes it at the first sample
+    /// it would ask at. For the suites, which have a run go over to its native
+    /// code at every place it can.
+    TheTin(fn(&[u8; 32]) -> Option<Entry>),
+}
+
+/// What a run asks about.
+pub(crate) struct Question {
+    /// What it found that the kept profile does not hold: to be kept before
+    /// anybody is asked.
+    pub(crate) news: Option<Profile>,
+    /// The kept profile with that in it.
+    pub(crate) stands: Profile,
+}
+
+/// A question that was asked.
+pub(crate) enum Asked {
+    /// Somebody is at work on it. The answer comes here, once; where the other
+    /// end is gone without one, nothing came of it.
+    AtWork(Receiver<Came>),
+    /// The run waited for the answer, as it was told to for a test or a
+    /// benchmark that wants the same run every time.
+    Answered(Came),
+}
+
+/// What came of a question.
+pub(crate) enum Came {
+    /// An entry of the native cache, its head read and checked by whoever
+    /// waited for it.
+    Entry(Box<Entry>),
+    /// No native code: nothing pays, or something went wrong. The run may ask
+    /// again.
+    Nothing,
+    /// There is nobody to ask, and there will not be in this run.
+    Never,
+}
+
+/// An entry of the native cache a run can take.
+pub(crate) struct Entry {
+    pub(crate) head: Head,
+    pub(crate) built: Built,
+    /// The generator its header names.
+    pub(crate) made_by: String,
+}
+
+/// How a run's questions stand: a part of its samples.
+#[derive(Default)]
+pub(super) struct Asking {
+    /// The samples at which it asks next: 0 before it first did.
+    next: u64,
+    /// The answer it is to look for.
+    awaited: Option<Receiver<Came>>,
+    /// What became of each question, for whoever asks what the run did.
+    told: Vec<During>,
+    /// The last build it took.
+    took: Option<Took>,
+}
+
+/// One question a run asked while it ran.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct During {
+    /// The steps the run had counted when it asked.
+    pub(crate) asked_at: u64,
+    /// The steps it had counted when it took native code for an answer.
+    pub(crate) took_at: Option<u64>,
+}
+
+/// The native code a run took while it ran.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Took {
+    pub(crate) built: Built,
+    pub(crate) made_by: String,
+    /// The bodies and the typed entries' rows in its tables.
+    pub(crate) bodies: usize,
+    pub(crate) entries: usize,
+}
+
+/// The run took a sample of its own bytecode: an answer that is there is
+/// taken, and where none is awaited and the run has run enough of its bytecode
+/// since the last one, it asks.
+///
+/// While an answer is awaited this is one look at a queue at each sample, so
+/// each 16,381 steps, and nothing else.
+pub(super) fn at_a_sample(interp: &mut Interp, program: &Rc<Program>) {
+    let Some(asks) = interp.asks else {
+        return;
+    };
+    let Some(table) = interp.samples.as_deref_mut() else {
+        return;
+    };
+    let taken = table.taken;
+    if let Some(answer) = &table.asking.awaited {
+        let came = match answer.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Ok(came) => came,
+            Err(TryRecvError::Disconnected) => Came::Nothing,
+        };
+        return go_on(interp, program, came);
+    }
+    let due = match table.asking.next {
+        0 => asks.first,
+        next => next,
+    };
+    if taken < due || program.is_full_of_builds() {
+        return;
+    }
+    // Whatever comes of it, the next one is due when as much has been run
+    // again: what questions cost a run is never more than what it does.
+    table.asking.next = taken.saturating_mul(2);
+    match asks.whom {
+        Whom::ACompiler(start) => ask(interp, program, start),
+        Whom::TheTin(entry) => {
+            interp.asks = None;
+            let module = interp.sampling().map(|(_, _, module)| module);
+            if let Some(entry) = module.and_then(|module| entry(&module)) {
+                take(interp, program, entry);
+            }
+        }
+    }
+}
+
+/// The answer is there.
+fn go_on(interp: &mut Interp, program: &Rc<Program>, came: Came) {
+    if let Some(table) = interp.samples.as_deref_mut() {
+        table.asking.awaited = None;
+        table.asking.next = table.taken.saturating_mul(2);
+    }
+    match came {
+        Came::Entry(entry) => take(interp, program, *entry),
+        Came::Nothing => {}
+        Came::Never => interp.asks = None,
+    }
+}
+
+/// Hand over what the run has seen, where there is something to ask about: a
+/// function is warm, the tin keeps a profile of this script, and the native
+/// code the run has, if it has some, was made without knowing all of it.
+fn ask(interp: &mut Interp, program: &Rc<Program>, start: fn(&Interp, Question) -> Option<Asked>) {
+    let built = built(interp);
+    let Some(found) = feedback::found(interp, program, built.as_ref(), 0) else {
+        return;
+    };
+    let Some(stands) = feedback::stands(interp, found.news.as_ref()) else {
+        return;
+    };
+    if built.is_some() && !feedback::is_worth_another_build(interp, program, &stands) {
+        return;
+    }
+    let question = Question {
+        news: found.news,
+        stands: stands.clone(),
+    };
+    let Some(asked) = start(interp, question) else {
+        return;
+    };
+    let asked_at = interp.steps();
+    let Some(table) = interp.samples.as_deref_mut() else {
+        return;
+    };
+    // What the run finds from here on is held against what it asked about.
+    table.kept = feedback::Kept::Read(Some(stands));
+    table.asking.told.push(During {
+        asked_at,
+        took_at: None,
+    });
+    match asked {
+        Asked::AtWork(answer) => table.asking.awaited = Some(answer),
+        Asked::Answered(came) => go_on(interp, program, came),
+    }
+}
+
+/// The program goes on with the native code that came, where it is another
+/// build than the one it has.
+fn take(interp: &mut Interp, program: &Rc<Program>, entry: Entry) {
+    let Some((_, _, module)) = interp.sampling() else {
+        return;
+    };
+    if built(interp) == Some(entry.built) {
+        return;
+    }
+    let Entry {
+        head,
+        built,
+        made_by,
+    } = entry;
+    let (bodies, entries) = (head.bodies(), head.entries());
+    if !program.take_build(crate::native::Source::cached(head), module) {
+        return;
+    }
+    let took_at = interp.steps();
+    let Some(table) = interp.samples.as_deref_mut() else {
+        return;
+    };
+    if let Some(last) = table.asking.told.last_mut() {
+        last.took_at = Some(took_at);
+    }
+    table.asking.took = Some(Took {
+        built,
+        made_by,
+        bodies,
+        entries,
+    });
+}
+
+/// What the native code the run has now was built from and by.
+fn built(interp: &Interp) -> Option<Built> {
+    let took = took(interp).map(|took| took.built);
+    took.or_else(|| interp.asks.and_then(|asks| asks.built))
+}
+
+/// The native code the run took while it ran: the last, where it took more
+/// than one.
+pub(crate) fn took(interp: &Interp) -> Option<&Took> {
+    interp.samples.as_deref()?.asking.took.as_ref()
+}
+
+/// The run asked, and no answer has come: the process it left behind goes on
+/// without it, and what it keeps is the next run's.
+pub(crate) fn is_awaited(interp: &Interp) -> bool {
+    let table = interp.samples.as_deref();
+    table.is_some_and(|table| table.asking.awaited.is_some())
+}
+
+/// The run's questions, in the order it asked them.
+pub(crate) fn told(interp: &Interp) -> &[During] {
+    interp
+        .samples
+        .as_deref()
+        .map_or(&[], |table| &table.asking.told)
+}
+
+/// What native code comes to the runs of a thread while a test says so, in
+/// plain Rust ([`Program::come_for_tests`]).
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Comes {
+    /// The samples at which a build comes.
+    pub(crate) at: Vec<u64>,
+    /// The functions it has a body for: every one where this is empty.
+    pub(crate) with: Vec<usize>,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static COMES: std::cell::RefCell<Comes> = std::cell::RefCell::default();
+}
+
+/// [`COMES`]'s part in a sample, the run's `taken`th.
+#[cfg(test)]
+pub(super) fn comes_in_tests(program: &Program, taken: u64) {
+    COMES.with(|comes| {
+        let comes = comes.borrow();
+        if comes.at.contains(&taken) {
+            program.come_for_tests(&comes.with);
+        }
+    });
+}

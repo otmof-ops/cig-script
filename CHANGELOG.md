@@ -33,6 +33,27 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A run that goes on gets its native code before it ends** (#256, #279,
+  #339; decision 0015). Until now a script had its machine code from its third
+  run on: the first kept what it saw, the second asked a compiler as it ended.
+  A run that has taken as long as the question will, 7 ms for a script of 2
+  kB, now asks while it runs, goes on, and takes the code at its next sample,
+  in the middle of the loop it is in. The first run of a matrix product takes
+  0.39 of the time it took, `richards` 0.60, `mandel` 0.65, a game loop 0.67,
+  `nbody` 0.80. A game's 99th-percentile frame is 14% shorter, its longest no
+  longer than before.
+  - The run never waits, and the compiler is a process of its own: one that
+    crashes or hangs costs a compile and not the run. The other way, a
+    compiler inside `cig` on a thread, was built too. It has the code 2.4 to
+    4.4 ms sooner, once a script, and is 1.66 MB longer; and three of five
+    ways a compiler can fail took the script with it.
+  - A run asks again when its bytecode has gone on for as long again and it
+    found something new, so code follows a program whose work changes.
+  - `cig run --explain-tiers` says that the code came while the script ran,
+    and from which step on; `--json` lists the questions
+    (`tiers.native.asked`).
+  - A script whose first run got its code this way has no run on the bytecode
+    to hold the next ones to (decision 0012): the fifth run after it is one.
 - **A script's own `stick text` is not the module `text`** (#382). The check
   refused `text.len()` with E307 where the script had given the name `text`,
   or that of any other module, to something of its own by `stick`. It took

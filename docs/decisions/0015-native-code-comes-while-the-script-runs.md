@@ -1,0 +1,135 @@
+<!-- SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script) -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# 0015: Native code comes while the script runs
+
+- Status: accepted
+- Date: 2026-12-24
+- Amends: 0009 (section 2: a run may ask before its profile has settled), 0012 (section 1: a run that was on both paths is no sample, and a build with no run on the bytecode to be held to gets one)
+- Issues: otmof-ops/cig-script#256 ("In-process JIT"), otmof-ops/cig-script#279 (S4), otmof-ops/cig-script#339 (step 4b)
+
+## Context
+
+A script's runs warm it (decision 0009): the first keeps what it saw, a later one that agrees starts the compiler as it ends, and the run after that has the native code. A script that is run a hundred times a day hardly notices the first three. A game that is played for an hour, a server that runs for a month, or a computation that is started once never gets past them.
+
+#256 asks for native code in the run that is running, and for the way there to be found by building it both ways:
+
+- **(A)** the code generator linked into `cig`, compiling on a thread of the run;
+- **(B)** a process of its own that starts `cig-cherry`, as the end of a run does today.
+
+The parts that a frame needs to go from bytecode to native code in the middle of a loop were there: a frame's registers lie in the same place for both (decision 0013), and native code has ways in at its loops' heads (cig-compile's decision 0008).
+
+## What was built and measured
+
+Both, and two shapes between them that the first numbers suggested: **(B1)** the run starts `cig-cherry` itself and keeps the answer, one process and not two; **(C)** the generator linked into `cig`, but run as a process. Static release builds, first runs in empty homes that know their compiler, on performance cores of an Intel Core Ultra 7 255H with nothing else running; 31 runs each, taken in turns.
+
+| | A, a thread | B, `cig` starts `cig-cherry` | B1, `cig-cherry` alone | C, `cig` alone |
+|---|---:|---:|---:|---:|
+| from the question to native code running, seven programs | 2.7 to 11.4 ms | 5.1 to 15.8 | 3.7 to 14.2 | 4.3 to 14.4 |
+| a frame of a game loop, 99th percentile (450 µs on bytecode) | 377 µs | 392 | 394 | 401 |
+| its longest frame, in the median run (686 µs) | 609 µs | 631 | 600 | 636 |
+| memory at the peak, everything together | 24 to 39 MB | 23 to 42 | 23 to 44 | 21 to 40 |
+| of it in the run itself | all | 2 to 4 | 2 to 4 | 2 to 4 |
+| `cig` gets longer by | 1.66 MB (8.8%) | 0 | 0 | 1.66 MB |
+| each start of `cig` gets longer by | 9 µs (1.7%) | 0 | 0 | 9 µs |
+
+What a compiler that goes wrong costs the run that asked it:
+
+| the compiler | A | B, B1, C |
+|---|---|---|
+| panics | the compile | the compile |
+| never ends | the compile, and a processor until the run ends | the compile |
+| aborts | **the run** | the compile |
+| overflows its stack | **the run** | the compile |
+| eats the memory there is | **the run** | the compile |
+
+## The decision
+
+### 1. A process of its own (B)
+
+A thread is 2.4 to 4.4 ms faster to the code. That is won once: the code is kept, and every later run starts with it. The 9 µs are paid by every run of every script, and so is the memory of a generator most runs never use. And three of the five ways a compiler can fail take the script with them, which #256 rules out.
+
+B1 wins back 1.1 to 1.6 ms of that. But where the run ends before the answer, there is nobody left to check it and keep it. With B the process goes on without the run, and what it keeps is the next run's. With B1 a script that runs for 15 ms would ask in three runs and never have anything.
+
+So the run does while it runs what it did at its end: it starts `cig cherry __warm`, and everything decision 0009 settled about that process holds: who may be started, one at a time, three tries, the checks, the lowest priority.
+
+### 2. A run asks when it has taken as long as the question will
+
+A question takes 30 million cycles, and 1,500 more for each byte of the script; it was counted for scripts of 350 bytes to 370 kB. A step of bytecode takes 41 to 61. So a run asks after
+
+    (30,000,000 + 1,500 x bytes) / (16,381 x 50) samples
+
+which is 40 for a script of 2 kB, 7 ms into its run, and 1,900 for one of a megabyte. How much longer a run will go on nobody knows. This way a question never doubles what a run costs, whenever the run ends; and a run that goes on for as long again has its answer for most of that time.
+
+A run that ends before is what it was: it keeps its profile, and the second that agrees asks (decision 0009).
+
+**It asks about what it has seen so far.** That is one run's profile, and may be half of what the script does. Decision 0009 would not compile from that at the end of a run, because the next run could wait. Here the run itself is what waits, and each guess is under a test in any case.
+
+**It asks again** when it has run as much bytecode again as it had by the last question, and only where there is something new: a function without native code that turned warm or hotter, a place or a type it had not seen, a guess that lost. That is how code follows a program whose work changes. A run takes eight builds at the most. One that started with kept native code asks when it has run sixteen times as much on its bytecode, since what it has was asked for by the runs before it.
+
+### 3. The run never waits
+
+It gathers what it saw and starts a thread, which takes 0.2 ms, once a question. The thread writes the profile, starts the process, waits for it, and finds, reads and checks the entry it left. At each of its samples, 16,381 steps apart, the run looks whether the thread has something for it. It takes the entry's tables at once, and the code of each function when a frame of that function first needs it.
+
+### 4. The frames go over at a sample
+
+At a sample every frame stands at an instruction of the bytecode, with its registers in place and the step count exact. So going over is handing six vectors to the machine that enters native code, which goes on from the frame on top. It enters a body at the next call of a function that has one, or at the next loop's head there is a way in at. An error raised later passes every `try` the script has open, as it would have.
+
+Code that was there before stays until the run ends, since a frame may be in it. Nothing is ever written over.
+
+### 5. The end of the run
+
+- What the run found is kept, as before. It usually found more than it had asked about, since it ran on: the profile is then a new one, and a later run that agrees with it asks once more. So a long script is compiled twice in its first runs, in the background, and then no more.
+- Where a process is at work still, the run starts no other.
+- **Its time is no sample** of either path (decision 0012): it was on both.
+- A script whose first run got its code this way has no run on the bytecode to hold the next ones to. The fifth run after it is one: three on the native code are held to it, and where they are plainly faster that is all.
+
+### 6. It can be seen, and turned off
+
+`cig run --explain-tiers` says that the code came while the script ran, after how many steps the run asked and from which step it had it; `--json` has every question. `cig runs <id>` names what made the code. `cig config warm off` turns off all that cig starts by itself, this among it, and `CIG_NATIVE=0` does for one run.
+
+## What it brings
+
+First runs, in homes that never saw the script, on the build with the change against the one before it (31 each, taken in turns, on six performance cores with nothing else running):
+
+| | before | after | |
+|---|---:|---:|---:|
+| `unseen`, one matrix product | 86.3 ms | 33.8 ms | 0.39 |
+| `richards` | 32.8 | 19.7 | 0.60 |
+| `mandel` | 18.4 | 11.9 | 0.65 |
+| `game`, 1,500 frames without a pause | 506 | 341 | 0.67 |
+| `fannkuch` | 21.9 | 17.1 | 0.78 |
+| `nbody` | 35.4 | 28.4 | 0.80 |
+| `shifts`, whose hot function changes half-way | 223 | 186 | 0.83 |
+| `sieve` | 15.8 | 14.7 | 0.93 |
+| `loop`, which ends just after it asked | 3.8 | 4.0 | 1.05 |
+
+`server`, `spectral`, `words`, `fib`, `strbuild` and four of cig-compile's programs are the same: they end before a question pays, or the compiler has nothing for them.
+
+**No frame suffers.** Of the game loop at its own pace, 7,188 frames each: the 99th percentile of a run goes from 456 to 390 µs (p = 0.006), and its longest frame is as long as before (570 and 648 µs, p = 0.49). With everything on one processor it is 460 to 391, and 714 and 694. That is #256's budget: the 99th percentile may not be slower with the JIT than without.
+
+## What stays exact
+
+- **Rule 5** (every engine behaves identically). A run that went over prints, writes, burns and fails as the tree-walker does, and stops at the same step of a budget. In cig's own tests native code comes to every script at its first, second, fifth and sixth sample, with a sample at each step and at every third, and in five styles of body. cig-compile's differential suite has real machine code come at a loop's every turn ([`CIG_INTERNAL_NATIVE_AT`](../../src/cli/run.rs)).
+- **Rule 8** (no memory is both writable and executable): the code comes the way a kept entry's always does.
+- **Rule 9** (`unsafe` in the audited crate): nothing here is.
+- **Rule 10** (`cig` never links a compiler).
+
+## What it costs
+
+- **A run that never asks**: 200 machine instructions at its start, a comparison each 16,381 steps, and two instructions for each call a builtin makes of a function.
+- **The run that asks**: 0.2 ms, all told, where it ends at once.
+- **`cig`** is 47 kB longer.
+
+## Weighed and not taken
+
+- **Asking at once,** when the first function is warm. It wins a few milliseconds in a run that goes on, and a script that ends sooner has paid for a compile it might never use.
+- **Going by the clock.** Steps say how much bytecode there is to save; time spent waiting or in a builtin does not.
+- **Compiling the hottest function first and the others after it.** The plan compiles what pays by the profile, which this early is one function or two.
+- **Leaving a frame where it is and entering native code at calls alone.** A script's main loop is entered once.
+
+## What is still to come
+
+- **Whether the code is faster is measured by later runs,** and a run that got a slower build keeps it to its end. For one that lasts for hours that is a long time. #256 has the run measure it itself (step 5 of "How it works").
+- **A script longer than 4 KiB is on the tree-walker in its first two runs** (decision 0002), for as long as they last, and the tree-walker enters no native code. A first run that goes on should get to the VM.
+- **Which code a JIT can make.** Seven of the 25 benchmark programs stay on their bytecode even warmed, since the compiler takes none of their hot functions yet (otmof-ops/cig-compile#144, otmof-ops/cig-script#279, M8).

@@ -115,6 +115,9 @@ pub struct Interp {
     pub(crate) recordings: Option<Box<crate::vm::feedback::Recordings>>,
     /// The run's samples (decision 0004): `None` until the first is taken.
     pub(crate) samples: Option<Box<crate::vm::feedback::Samples>>,
+    /// What the run asks a compiler with while it runs (decision 0015):
+    /// `None` in one that does not.
+    pub(crate) asks: Option<crate::vm::asking::Asks>,
 }
 
 /// E701: `name` changes the world outside every burn block. The
@@ -186,6 +189,7 @@ impl Interp {
             last: false,
             recordings: None,
             samples: None,
+            asks: None,
         }
     }
 
