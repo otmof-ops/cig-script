@@ -1,0 +1,27 @@
+[package]
+name = "cig-heap"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "cig-heap: the heap of cig's static builds, mimalloc with its first megabytes in small pages"
+license = "FSL-1.1-ALv2"
+repository = "https://github.com/otmof-ops/cig-script"
+readme = "README.md"
+keywords = ["allocator", "mimalloc", "musl"]
+categories = ["memory-management"]
+
+[lib]
+name = "cig_heap"
+path = "src/lib.rs"
+
+# musl's own allocator makes every allocation-heavy script 2 to 5x slower
+# than the same code on glibc (cig-script#146), so musl alone links mimalloc.
+# The C library is all that is taken: `src/allocator.rs` asks it itself
+# (cig-script#302).
+[target.'cfg(target_env = "musl")'.dependencies]
+libmimalloc-sys = { version = "0.1.49", default-features = false }
+libc = "0.2"
+
+# A test runs its own binary again, and does not wait for it for ever.
+[target.'cfg(target_env = "musl")'.dev-dependencies]
+wait-timeout = "0.2"

@@ -442,6 +442,15 @@ name = "cig-copy"
 version = "0.1.0"
 
 [[package]]
+name = "cig-heap"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "libmimalloc-sys",
+ "wait-timeout",
+]
+
+[[package]]
 name = "cig-native"
 version = "0.1.0"
 dependencies = [
@@ -489,6 +498,7 @@ dependencies = [
  "chrono",
  "cig-bytecode",
  "cig-copy",
+ "cig-heap",
  "cig-native",
  "cig-pass",
  "cig-vault",
@@ -503,7 +513,6 @@ dependencies = [
  "indexmap",
  "keyring",
  "libc",
- "libmimalloc-sys",
  "memchr",
  "regex",
  "serde",

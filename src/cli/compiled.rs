@@ -400,6 +400,12 @@ fn native_summary(p: &Opened) -> Option<String> {
         cig_native::Arch::X86_64 => "x86-64",
         cig_native::Arch::Aarch64 => "aarch64",
     };
+    // What made it, where the program's record says.
+    let summary = p.summary();
+    let by = match summary["backend"].as_str() {
+        Some(by) => format!(" by the back end `{by}`"),
+        None => String::new(),
+    };
     // What it holds: bodies (a function's code, run on its frame) and
     // entries (a function's code for one row of argument types).
     let holds = |entries: usize, bodies: usize| {
@@ -419,10 +425,10 @@ fn native_summary(p: &Opened) -> Option<String> {
     };
     Some(match source.describe() {
         Ok((a, n, b)) if cig_native::Arch::host() == Some(a) => {
-            format!("{} for {}, this machine's", holds(n, b), arch(a))
+            format!("{} for {}{by}, this machine's", holds(n, b), arch(a))
         }
         Ok((a, n, b)) => format!(
-            "{} for {}, not this machine's: the bytecode runs",
+            "{} for {}{by}, not this machine's: the bytecode runs",
             holds(n, b),
             arch(a)
         ),

@@ -17,12 +17,13 @@
 //! bytes a forward copy uses `rep movsb` where the processor says that is
 //! fast (ERMS). Nothing here needs more than SSE2, which every x86_64 has.
 //!
-//! **How a build reaches them.** The root crate's build script passes
-//! `--wrap=memcpy` and `--wrap=memmove` to the linker on x86_64 musl, so
-//! every reference in the program, in the allocator and in the C library
-//! itself goes to `__wrap_memcpy` and `__wrap_memmove` below. A build
-//! where the symbols are missing does not link: the routines cannot go
-//! missing quietly. Every other target keeps its C library's.
+//! **How a build reaches them.** The build script of a binary's crate
+//! passes `--wrap=memcpy` and `--wrap=memmove` to the linker on x86_64 musl,
+//! so every reference in the program, in the allocator and in the C library
+//! itself goes to `__wrap_memcpy` and `__wrap_memmove` below. The binary
+//! names both at its root, by [`take!`]. A build where the symbols are
+//! missing does not link: the routines cannot go missing quietly. Every
+//! other target keeps its C library's.
 //!
 //! **`no_builtins`, and always optimized.** The compiler must not turn a
 //! loop in this crate into a call to `memcpy`, nor call it to move a
@@ -31,6 +32,24 @@
 //! optimized in every profile, where a load or a store is an instruction.
 #![no_std]
 #![no_builtins]
+
+/// These routines for a binary on x86_64 musl, whose build script has the
+/// linker wrap the two names. One line at the root of its `main.rs`: the two
+/// references it makes are in the binary's own object, so the linker has the
+/// routines whatever order it reads the crates in.
+#[macro_export]
+macro_rules! take {
+    () => {
+        const _: () = {
+            use core::ffi::c_void;
+            type Copy = unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> *mut c_void;
+            #[used]
+            static MEMCPY: Copy = $crate::__wrap_memcpy;
+            #[used]
+            static MEMMOVE: Copy = $crate::__wrap_memmove;
+        };
+    };
+}
 
 #[cfg(target_arch = "x86_64")]
 mod x86_64 {

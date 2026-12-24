@@ -93,6 +93,8 @@ impl Sandbox {
         let target = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
         let mut b = Build::new(name, &script, source, "test-compiler 0", &target);
         b.stage = Stage::C;
+        // A program's name says here what its record names as the back end.
+        b.backend = name.strip_prefix("by-").map(str::to_string);
         b.sections.push(Section {
             id: "bytecode".to_string(),
             version: bc::FORMAT_VERSION,
@@ -413,22 +415,29 @@ fn a_programs_native_section_lies_on_a_64_kib_boundary_behind_zeros() {
 #[test]
 fn the_program_says_what_its_native_section_holds() {
     let s = Sandbox::new();
-    let exe = program(&s, "p", "exhale add(40, 2)\n");
-    let out = s.prog(&exe, &["--cig-program"]);
-    let said = text(&out.stdout);
-    assert!(said.contains("format         2, stage c"), "{said}");
-    let line = said
-        .lines()
-        .find(|l| l.contains("native code"))
-        .unwrap_or_else(|| panic!("no native line:\n{said}"));
-    let want = if NATIVE {
-        "6 entries for x86-64, this machine's"
-    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
-        "6 entries for x86-64, not this machine's: the bytecode runs"
-    } else {
-        "not loaded on this system: the bytecode runs"
-    };
-    assert_eq!(line.trim(), format!("native code    {want}"));
+    // The record of a program from before there was a choice names nothing
+    // that made its machine code.
+    for (name, by) in [("p", ""), ("by-hand", " by the back end `hand`")] {
+        let exe = program(&s, name, "exhale add(40, 2)\n");
+        let out = s.prog(&exe, &["--cig-program"]);
+        let said = text(&out.stdout);
+        assert!(said.contains("format         2, stage c"), "{said}");
+        let line = said
+            .lines()
+            .find(|l| l.contains("native code"))
+            .unwrap_or_else(|| panic!("no native line:\n{said}"));
+        let want = if NATIVE {
+            format!("6 entries for x86-64{by}, this machine's")
+        } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+            format!("6 entries for x86-64{by}, not this machine's: the bytecode runs")
+        } else {
+            "not loaded on this system: the bytecode runs".to_string()
+        };
+        assert_eq!(line.trim(), format!("native code    {want}"));
+        let said = text(&s.prog(&exe, &["--cig-program", "--json"]).stdout);
+        let json: serde_json::Value = serde_json::from_str(&said).expect("json");
+        assert_eq!(json["backend"].as_str(), name.strip_prefix("by-"), "{said}");
+    }
 }
 
 // ----- bodies ----------------------------------------------------------

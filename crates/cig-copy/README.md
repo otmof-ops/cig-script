@@ -19,8 +19,9 @@ Nothing needs more than SSE2, which every x86_64 has.
 The root crate's build script passes `--wrap=memcpy` and `--wrap=memmove`
 to the linker for the `cig` binary on x86_64 musl, so every reference in
 the program, in its allocator and in the C library goes to
-`__wrap_memcpy` and `__wrap_memmove` here. A build where they are missing
-does not link. Every other target keeps its C library's routines, and on
+`__wrap_memcpy` and `__wrap_memmove` here, which `cig_copy::take!()` at the
+root of `main.rs` names. A build where they are missing does not link.
+`cig-cherry`, the compiler `cig` starts, is built the same way. Every other target keeps its C library's routines, and on
 those this crate is only its tests.
 
 The tests copy every size from 0 to 400 bytes and sizes around each
