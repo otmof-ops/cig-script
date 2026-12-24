@@ -48,8 +48,9 @@ the release does not publish without one (`tests/release_corpus.rs`,
 - **The heap of cig's static builds is a crate** (`crates/cig-heap`), so that
   `cig-cherry` can have it too: mimalloc with its first megabytes in small
   pages, and one line in a `main.rs` that takes it. `crates/cig-copy` has the
-  same line. Nothing changes in `cig`. In `cig-cherry` the two take a third
-  off a compile of any size.
+  same line. Nothing changes in `cig`: a run takes the same instructions.
+  With both, `cig-cherry` compiles cigo's 20,664 lines in 0.60 of the
+  machine's cycles, `nbody` in 0.57, and 75 mostly tiny programs in 0.84.
 - **Loading native code makes no room for what it does not read** (#339,
   otmof-ops/cig-compile#144). The tables of a script's native code are read
   before its code and without it. cig asked for a buffer as long as both, and

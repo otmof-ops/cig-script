@@ -5,8 +5,8 @@ pages.
 
 A release of cig for Linux is a static binary on musl. musl's allocator makes
 a script that allocates much take 2 to 5 times as long as the same code on
-glibc, and a compile by `cig-cherry` half as long again. A binary takes this
-heap with one line at the root of its `main.rs`:
+glibc, and a third of the time `cig-cherry` took to compile went to it. A
+binary takes this heap with one line at the root of its `main.rs`:
 
 ```rust
 cig_heap::take!();
