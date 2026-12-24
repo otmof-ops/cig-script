@@ -4,6 +4,7 @@
 //! The VM core against hand-built modules, and against the tree-walker.
 
 use super::feedback::{Recordings, Seen, TestPlan};
+use super::native::Placing;
 use super::*;
 use crate::burn::{Kernel, Mode};
 use crate::diagnostics::Kind;
@@ -18,6 +19,8 @@ use indexmap::IndexMap;
 /// Everyday forms in the second tier: two lists joined, and a method
 /// of a map by the shape its site keeps.
 mod forms;
+/// Calls a body has in place.
+mod in_place;
 /// The list forms, by modules written by hand.
 mod lists;
 /// `for x in v`: a list's next item in the first tier, and what a walk
@@ -112,8 +115,7 @@ fn program_with_test_bodies(m: &Module) -> Rc<Program> {
 /// that failed (`Host::again`); and one that asks for one as machine code
 /// does (`Host::quick`).
 fn driven<T>(m: &Module, mut f: impl FnMut(&Rc<Program>) -> T) -> Vec<T> {
-    STYLES
-        .into_iter()
+    styles()
         .map(|style| in_style(style, || f(&program_with_test_bodies(m))))
         .collect()
 }
@@ -133,63 +135,172 @@ enum Turn {
 /// turn, whether calls are left to the VM's own loop, and the recordings.
 /// The four of them that leave a record are there again with recordings
 /// of two steps started wherever a driver can start one (decision 0003).
-type Style = (&'static str, Turn, bool, Option<TestPlan>);
+type Style = (&'static str, Turn, bool, Option<TestPlan>, Place);
 const STYLES: [Style; 9] = [
     (
         "the whole function, calls carried",
         Turn::Whole,
         false,
         None,
+        Place::Never,
     ),
     (
         "the whole function, calls left to the VM",
         Turn::Whole,
         true,
         None,
+        Place::Never,
     ),
-    ("one instruction at a time", Turn::One, false, None),
+    (
+        "one instruction at a time",
+        Turn::One,
+        false,
+        None,
+        Place::Never,
+    ),
     (
         "one instruction as a failed guess",
         Turn::Again,
         false,
         None,
+        Place::Never,
     ),
-    ("one instruction through `quick`", Turn::Quick, false, None),
+    (
+        "one instruction through `quick`",
+        Turn::Quick,
+        false,
+        None,
+        Place::Never,
+    ),
     (
         "the whole function, calls carried, with recordings",
         Turn::Whole,
         false,
         Some(TestPlan::SHORT),
+        Place::Never,
     ),
     (
         "the whole function, calls left to the VM, with recordings",
         Turn::Whole,
         true,
         Some(TestPlan::SHORT),
+        Place::Never,
     ),
     (
         "one instruction at a time, with recordings",
         Turn::One,
         false,
         Some(TestPlan::SHORT),
+        Place::Never,
     ),
     (
         "one instruction as a failed guess, with recordings",
         Turn::Again,
         false,
         Some(TestPlan::SHORT),
+        Place::Never,
     ),
 ];
 
+/// What a tests' body does at a `callf` it can have in place
+/// ([`cig_native::Helpers::ready`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    /// The call is an instruction like any other.
+    Never,
+    /// It has the call in place, and opens its frame for each of the callee's
+    /// instructions, which it runs as its turn says.
+    Every,
+    /// The same, and it stops inside after so many of them, with the frame
+    /// open: the bytecode goes on there.
+    Stops(u32),
+}
+
+/// The styles that have calls in place.
+const PLACED: [Style; 8] = [
+    (
+        "calls in place, an instruction at a time",
+        Turn::One,
+        false,
+        None,
+        Place::Every,
+    ),
+    (
+        "calls in place, as much as `run` runs",
+        Turn::Whole,
+        false,
+        None,
+        Place::Every,
+    ),
+    (
+        "calls in place, each instruction a failed guess",
+        Turn::Again,
+        false,
+        None,
+        Place::Every,
+    ),
+    (
+        "calls in place, through `quick`",
+        Turn::Quick,
+        false,
+        None,
+        Place::Every,
+    ),
+    (
+        "calls in place, left at once",
+        Turn::One,
+        false,
+        None,
+        Place::Stops(0),
+    ),
+    (
+        "calls in place, left after three instructions",
+        Turn::Quick,
+        true,
+        None,
+        Place::Stops(3),
+    ),
+    (
+        "calls in place, an instruction at a time, with recordings",
+        Turn::One,
+        false,
+        Some(TestPlan::SHORT),
+        Place::Every,
+    ),
+    (
+        "calls in place, left after two failed guesses, with recordings",
+        Turn::Again,
+        false,
+        Some(TestPlan::SHORT),
+        Place::Stops(2),
+    ),
+];
+
+/// Every style: what a run must be the same in.
+fn styles() -> impl Iterator<Item = Style> + Clone {
+    STYLES.into_iter().chain(PLACED)
+}
+
 /// `f` with the tests' bodies in `style`.
 fn in_style<T>(style: Style, f: impl FnOnce() -> T) -> T {
-    let (_, turn, leave, plan) = style;
+    let (_, turn, leave, plan, place) = style;
     super::native::ONE_AT_A_TIME.with(|c| c.set(turn == Turn::One));
     super::native::THROUGH_AGAIN.with(|c| c.set(turn == Turn::Again));
     super::native::THROUGH_QUICK.with(|c| c.set(turn == Turn::Quick));
     super::native::LEAVE_AT_CALLS.with(|c| c.set(leave));
     feedback::TEST.with(|c| c.set(plan));
+    let stops_after = match place {
+        Place::Stops(after) => Some(after),
+        Place::Never | Place::Every => None,
+    };
+    let placing = (place != Place::Never).then_some(Placing {
+        stops_after,
+        on_a_guess: false,
+        program: None,
+    });
+    super::native::PLACING.set(placing);
     let out = f();
+    super::native::PLACING.set(None);
     super::native::ONE_AT_A_TIME.with(|c| c.set(false));
     super::native::THROUGH_AGAIN.with(|c| c.set(false));
     super::native::THROUGH_QUICK.with(|c| c.set(false));
@@ -635,7 +746,9 @@ fn a_failing_point_is_closed_alone_when_it_is_the_second_of_its_bodys_table() {
     assert_eq!(entered() - before, 364);
     assert_eq!(marks(&p), [(1, vec![2], vec![(2, 64)])]);
     let f = p.funcs.get(1).expect("f");
-    let body = p.native().and_then(|native| native.body_of(1, f.lines()));
+    let body = p
+        .native()
+        .and_then(|native| native.body_of(1, f.lines(), |_| None));
     let body = body.expect("the body of f");
     assert_eq!((body.at(0), body.at(2)), (Some(0), None));
     // What the point that pays counted is still its own: the steps of
@@ -760,7 +873,9 @@ fn a_leave_closes_the_resume_point_the_body_was_entered_at_and_no_other() {
     // The point the leaves were counted at is the one closed: the
     // landing, by its index, and not the first of the body's table.
     let top = p.funcs.get(0).expect("the top level");
-    let body = p.native().and_then(|native| native.body_of(0, top.lines()));
+    let body = p
+        .native()
+        .and_then(|native| native.body_of(0, top.lines(), |_| None));
     let body = body.expect("the top level's body");
     assert_eq!(body.at(3), Some(0), "the point before the loop stands");
     assert_eq!(body.at(5), None, "the landing is closed");
@@ -2523,7 +2638,7 @@ fn script_agrees_under_bodies(src: &str, budget: u64) -> String {
             "{src}: with no body, {name}"
         );
     }
-    for style in STYLES {
+    for style in styles() {
         let got = in_style(style, || {
             super::stack_starts_here(2 << 20);
             let p = open(&bytes);
@@ -2543,9 +2658,9 @@ fn script_agrees_under_bodies(src: &str, budget: u64) -> String {
     // is: in a callee, a loop, a `try`, a builtin's callback. And another
     // build after it.
     for (at, every) in [(&[1][..], 1), (&[2], 1), (&[5, 6], 1), (&[1, 3], 3)] {
-        for style in STYLES.iter().filter(|style| style.3.is_none()) {
+        for style in styles().filter(|style| style.3.is_none()) {
             let got = coming(at, every, || {
-                in_style(*style, || {
+                in_style(style, || {
                     super::stack_starts_here(2 << 20);
                     run_one(&open(&bytes))
                 })
@@ -2561,9 +2676,9 @@ fn script_agrees_under_bodies(src: &str, budget: u64) -> String {
     // its native code, its bytecode and its native code again, in turns of so
     // many steps, from wherever the run is.
     for (turn, every) in [(1, 1), (3, 2)] {
-        for style in STYLES.iter().filter(|style| style.3.is_none()) {
+        for style in styles().filter(|style| style.3.is_none()) {
             let got = in_turns(turn, (10, 10), every, || {
-                in_style(*style, || {
+                in_style(style, || {
                     super::stack_starts_here(2 << 20);
                     let p = open(&bytes);
                     p.attach_test_bodies_for_every_pc();
@@ -5627,19 +5742,25 @@ fn a_function_runs_the_same_whichever_of_its_registers_carry_cells() {
             .map(|d| d.expect("it verified").pc)
             .filter(|_| rng.below(4) == 0)
             .collect();
-        for turn in [Turn::One, Turn::Whole, Turn::Quick] {
+        for (turn, place) in [
+            (Turn::One, Place::Never),
+            (Turn::Whole, Place::Never),
+            (Turn::Quick, Place::Never),
+            (Turn::One, Place::Every),
+            (Turn::Whole, Place::Stops(2)),
+        ] {
             super::stack_starts_here(2 << 20);
             let p = program(&m);
             p.attach_test_body_resuming_at(0, &at);
-            let style = ("", turn, false, None);
+            let style = ("", turn, false, None, place);
             let beside = in_style(style, || left_by(&mut i, &p, budget));
-            assert_eq!(got, beside, "program {n}, {turn:?} at {at:?}: {m:?}");
+            assert_eq!(
+                got, beside,
+                "program {n}, {turn:?} at {at:?}, calls in place {place:?}: {m:?}"
+            );
         }
         if n % 24 == 0 {
-            for (style, d) in STYLES
-                .iter()
-                .zip(driven(&m, |p| left_by(&mut interp(), p, budget)))
-            {
+            for (style, d) in styles().zip(driven(&m, |p| left_by(&mut interp(), p, budget))) {
                 assert_eq!(got, d, "program {n}, {}: {m:?}", style.0);
             }
         }
@@ -11272,9 +11393,9 @@ fn a_driven_run_in_a_recording_style_leaves_a_record() {
         let plan = feedback::TEST.with(std::cell::Cell::get);
         (plan.is_some(), made_by(p, args()))
     });
-    assert_eq!(got.len(), STYLES.len());
-    for (style, (planned, (made, has))) in STYLES.into_iter().zip(got) {
-        let (name, turn, _, plan) = style;
+    assert_eq!(got.len(), styles().count());
+    for (style, (planned, (made, has))) in styles().zip(got) {
+        let (name, turn, _, plan, _) = style;
         assert_eq!(planned, plan.is_some(), "{name}");
         if plan.is_none() {
             // No plan: no recording and no record.
@@ -11368,7 +11489,7 @@ fn a_callback_does_not_quiet_the_recordings_after_it() {
     let mut ways: Vec<(&str, Option<Style>, Option<TestPlan>)> =
         vec![("bare, short recordings", None, Some(TestPlan::SHORT))];
     for style in STYLES {
-        let (name, turn, _, plan) = style;
+        let (name, turn, _, plan, _) = style;
         if plan.is_some() && turn != Turn::Whole {
             ways.push((name, Some(style), None));
         }
@@ -12190,7 +12311,7 @@ fn a_call_by_index_is_carried_under_a_body_and_made_beside_the_loop_without_one(
     let p = program(&m);
     p.attach_test_bodies_for_every_pc();
     let c = carried();
-    let style = ("", Turn::Whole, true, None);
+    let style = ("", Turn::Whole, true, None, Place::Never);
     let left = in_style(style, || run(&mut interp(), &p));
     assert_eq!(left.expect("ran").repr(), "30");
     assert_eq!(carried() - c, 0);
@@ -12584,10 +12705,7 @@ fn a_random_module_that_calls_by_index_runs_the_same_on_each_machine_and_in_ever
         assert_eq!(quick_callfs(), before, "the general path made them");
         assert_eq!(got, general, "the general path: {m:?}");
         general_made += 1;
-        for (style, d) in STYLES
-            .iter()
-            .zip(driven(&m, |p| left_by(&mut dry(), p, budget)))
-        {
+        for (style, d) in styles().zip(driven(&m, |p| left_by(&mut dry(), p, budget))) {
             assert_eq!(got, d, "{}: {m:?}", style.0);
         }
         held += 1;
@@ -12999,7 +13117,7 @@ fn a_bodys_run_goes_on_when_a_steps_finds_a_recording() {
     assert!(want.is_ok());
     let mut styles = 0;
     for style in STYLES {
-        let (name, turn, _, plan) = style;
+        let (name, turn, _, plan, _) = style;
         if turn != Turn::Whole || plan.is_some() {
             continue;
         }
@@ -14098,7 +14216,7 @@ fn the_marks_of_a_body_are_kept_only_of_an_entry_built_from_the_kept_profile_as_
     let proto = p.funcs.get(inc).expect("inc");
     let native = p.native().expect("native code");
     let body = native
-        .body_of(inc, proto.lines())
+        .body_of(inc, proto.lines(), |_| None)
         .expect("a body that is held");
     // 64 leaves on a guess at pc 2, and one fewer at pc 1.
     let mut ctx = Context::new(0, 0);

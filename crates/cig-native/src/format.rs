@@ -2,14 +2,17 @@
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
 //! The layout of a `native` section's body: the code, the entry table,
-//! the site table, the body table, the resume table and the footer.
+//! the site table, the body table, the call table, the resume table and the
+//! footer.
 //!
 //! ```text
 //! code           the machine code, from the body's first byte
 //! zero padding   to a multiple of 8
 //! entry table    count x 24 bytes
 //! site table     count x 24 bytes
-//! body table     count x 16 bytes: func u32, offset u32, first u32, count u32
+//! body table     count x 24 bytes: func u32, offset u32, and the first and
+//!                the count, u32 each, of its resume points and of its calls
+//! call table     count x 8 bytes:  within u32, pc u32
 //! resume table   count x 4 bytes:  pc u32
 //! zero padding   to a multiple of 8
 //! footer         80 bytes, at the body's end
@@ -34,8 +37,9 @@ use core::fmt;
 /// The footer's first eight bytes.
 pub const MAGIC: [u8; 8] = *b"CIGNATV1";
 
-/// The format version this crate writes and reads.
-pub const VERSION: u32 = 2;
+/// The format version this crate writes and reads. Version 3 has the calls a
+/// body has in place ([`Placed`]).
+pub const VERSION: u32 = 3;
 
 /// The interface version this crate writes and reads: the context's
 /// layout, the entry convention, [`MAX_FRAME`], and the body's
@@ -46,8 +50,11 @@ pub const VERSION: u32 = 2;
 /// ([`value::SIZE`](crate::value::SIZE)), where they were 24. Interface 5
 /// has [`Helpers::take`](crate::Helpers::take) where 4 had `elem`, and
 /// [`Helpers::look`](crate::Helpers::look) after it. Interface 6 has
-/// [`Helpers::captured`](crate::Helpers::captured) after those.
-pub const INTERFACE: u32 = 6;
+/// [`Helpers::captured`](crate::Helpers::captured) after those. Interface 7
+/// has calls in place ([`Placed`]): [`Context::within`](crate::Context::within),
+/// [`Context::placed`](crate::Context::placed),
+/// [`Helpers::run_in`](crate::Helpers::run_in) and the two after it.
+pub const INTERFACE: u32 = 7;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64
@@ -89,7 +96,10 @@ pub const ENTRY_LEN: usize = 24;
 pub const SITE_LEN: usize = 24;
 
 /// A body's length in the table.
-pub const BODY_LEN: usize = 16;
+pub const BODY_LEN: usize = 24;
+
+/// A call in place's length in the table.
+pub const PLACED_LEN: usize = 8;
 
 /// A resume point's length in the table.
 pub const RESUME_LEN: usize = 4;
@@ -274,6 +284,28 @@ impl Rule {
     }
 }
 
+/// A call a body has in place: machine code of the function a `callf` names
+/// is where the call was, and no frame is made for it.
+///
+/// **On which registers.** The ones the call would give it: the function's
+/// `R(0)` is `R(A + 1)` of the function the `callf` is in, so its arguments are
+/// where the bytecode puts them, and every register of it is at a place in the
+/// body's frame that both sides reckon from the bytecode alone.
+///
+/// **What the runtime does for one.** Nothing while machine code runs. Where
+/// somebody has to see the frame, it makes it, from this row: when the body
+/// asks for an instruction of the function to be run, and when the body
+/// returns a stop inside it ([`Context::within`](crate::Context::within)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Placed {
+    /// The call it is inside of, by its place among the body's
+    /// [`calls`](Body::calls) counted from 1; 0 where it is a call of the
+    /// body's own function.
+    pub within: u32,
+    /// The pc of the `callf` in that function.
+    pub pc: u32,
+}
+
 /// One function's body: the function's index in the module (0 is the
 /// top level), where its code starts, and the pcs it can be entered at.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -286,6 +318,9 @@ pub struct Body {
     /// first is `0`. Its index here is the `at` the body is entered
     /// with.
     pub resumes: Vec<u32>,
+    /// The calls it has in place, each after the one it is inside of. Machine
+    /// code names one by its place here, counted from 1.
+    pub calls: Vec<Placed>,
 }
 
 /// One specialization: a function, a row of argument types, and where
@@ -567,6 +602,29 @@ pub enum FormatError {
         /// How many pcs are past the last body's run.
         extra: u32,
     },
+    /// The same as [`FormatError::ResumeRunMismatch`], of a body's calls.
+    CallRunMismatch {
+        /// The body.
+        at: usize,
+        /// The `first` and `count` found.
+        found: (u32, u32),
+        /// Where the run should start, and how many are left.
+        expected: (u32, u32),
+    },
+    /// The call table has rows no body's run reaches.
+    CallTableHasExtra {
+        /// How many rows are past the last body's run.
+        extra: u32,
+    },
+    /// A call in place says it is inside of itself, a later one, or none.
+    CallWithinNone {
+        /// The body.
+        at: usize,
+        /// The call, by its place among the body's.
+        call: usize,
+        /// What it says it is inside of.
+        within: u32,
+    },
     /// The footer's `rule` is not 0, 1 or 2.
     BadRule {
         /// The code found.
@@ -680,6 +738,24 @@ impl fmt::Display for FormatError {
                 f,
                 "the resume table has {extra} pcs past the last body's run"
             ),
+            CallRunMismatch {
+                at,
+                found,
+                expected,
+            } => write!(
+                f,
+                "body {at}'s run of calls (first {}, count {}) does not follow the previous body's (expected first {}, up to {} left)",
+                found.0, found.1, expected.0, expected.1
+            ),
+            CallTableHasExtra { extra } => write!(
+                f,
+                "the call table has {extra} rows past the last body's run"
+            ),
+            CallWithinNone { at, call, within } => write!(
+                f,
+                "call {} of body {at} is inside of call {within}, which is none before it",
+                call + 1
+            ),
             BadRule { found } => write!(f, "rule code {found} names none"),
         }
     }
@@ -711,7 +787,8 @@ impl std::error::Error for FormatError {}
 /// a multiple of the architecture's instruction size; at least one
 /// resume point, and strictly ascending; with their
 /// `first` and `count` running back-to-back over the resume table and
-/// covering it exactly.
+/// covering it exactly, and the same of their calls and the call table; and
+/// each call inside of none or of one before it.
 fn check(
     arch: Arch,
     code_len: u32,
@@ -825,6 +902,12 @@ fn check(
         for w in b.resumes.windows(2) {
             if w[1] <= w[0] {
                 return Err(FormatError::ResumesOutOfOrder { at, pc: w[1] });
+            }
+        }
+        for (call, placed) in b.calls.iter().enumerate() {
+            let within = placed.within;
+            if within as usize > call {
+                return Err(FormatError::CallWithinNone { at, call, within });
             }
         }
     }
@@ -958,7 +1041,7 @@ fn code_padding(code_len: u32) -> u32 {
 }
 
 /// The zero bytes between the resume table and the footer. The entry,
-/// site and body tables are 8-byte aligned and have 8-byte-multiple
+/// site, body and call tables are 8-byte aligned and have 8-byte-multiple
 /// widths; only the resume table (4 bytes a row) can leave an odd
 /// multiple of 4 behind.
 fn resume_padding(resume_count: u32) -> u32 {
@@ -968,21 +1051,54 @@ fn resume_padding(resume_count: u32) -> u32 {
     (resume_count % 2) * RESUME_LEN as u32
 }
 
-/// A body's 16 bytes.
-fn put_body(out: &mut Vec<u8>, b: &Body, first: u32) {
-    out.extend_from_slice(&b.func.to_le_bytes());
-    out.extend_from_slice(&b.offset.to_le_bytes());
-    out.extend_from_slice(&first.to_le_bytes());
-    // At most `u32::MAX` resumes: the writer's count fits in a u32
-    // because the resume table's own length fits.
-    let count = b.resumes.len() as u32;
-    out.extend_from_slice(&count.to_le_bytes());
+/// A body's 24 bytes: `resumes` and `calls` are where its run of each starts.
+fn put_body(out: &mut Vec<u8>, b: &Body, resumes: u32, calls: u32) {
+    // At most `u32::MAX` of either: the writer's counts fit in a u32
+    // because the tables' own lengths fit.
+    let (of_resumes, of_calls) = (b.resumes.len() as u32, b.calls.len() as u32);
+    for v in [b.func, b.offset, resumes, of_resumes, calls, of_calls] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
 }
 
-/// A body from its 16 bytes' first 12: the resumes are filled in after
-/// the resume table is read.
-fn get_body_head(b: &[u8; BODY_LEN]) -> (u32, u32, u32, u32) {
-    (u32_at(b, 0), u32_at(b, 4), u32_at(b, 8), u32_at(b, 12))
+/// A body from its 24 bytes: its function, its offset, and the `(first,
+/// count)` of its resume points and of its calls, which are filled in after
+/// their tables are read.
+fn get_body_head(b: &[u8; BODY_LEN]) -> (u32, u32, Run, Run) {
+    let run = |at| (u32_at(b, at), u32_at(b, at + 4));
+    (u32_at(b, 0), u32_at(b, 4), run(8), run(16))
+}
+
+/// The first row of a body's run in a table, and how many rows it has.
+type Run = (u32, u32);
+
+/// The runs of one table as the bodies are read: each has to start where the
+/// one before it ended, inside the table.
+struct Runs {
+    next: u32,
+    left: u32,
+}
+
+impl Runs {
+    /// The body's run is the next one; where it is not, what it should be.
+    fn take(&mut self, (first, count): Run) -> Result<(), Run> {
+        if first != self.next || count > self.left {
+            return Err((self.next, self.left));
+        }
+        self.next = self.next.saturating_add(count);
+        self.left -= count;
+        Ok(())
+    }
+}
+
+/// The rows of `run`, of `len` bytes each, in `table`.
+fn rows(table: &[u8], (first, count): Run, len: usize) -> Option<core::slice::ChunksExact<'_, u8>> {
+    let from = first as usize * len;
+    Some(
+        table
+            .get(from..from + count as usize * len)?
+            .chunks_exact(len),
+    )
 }
 
 impl Section {
@@ -998,6 +1114,8 @@ impl Section {
         let body_count = count("bodies", self.bodies.len())?;
         let resume_total: usize = self.bodies.iter().map(|b| b.resumes.len()).sum();
         let resume_count = count("resume points", resume_total)?;
+        let call_total: usize = self.bodies.iter().map(|b| b.calls.len()).sum();
+        let call_count = count("calls in place", call_total)?;
         check(
             self.arch,
             code_len,
@@ -1012,6 +1130,7 @@ impl Section {
                 + self.entries.len() * ENTRY_LEN
                 + self.sites.len() * SITE_LEN
                 + self.bodies.len() * BODY_LEN
+                + call_total * PLACED_LEN
                 + resume_total * RESUME_LEN
                 + 8
                 + FOOTER_LEN,
@@ -1024,11 +1143,16 @@ impl Section {
         for s in &self.sites {
             put_site(&mut out, s);
         }
-        let mut first: u32 = 0;
+        // `check` ran: the totals fit a u32, so do the runs' firsts.
+        let (mut resumes, mut calls) = (0, 0);
         for b in &self.bodies {
-            put_body(&mut out, b, first);
-            // `check` ran: `resume_total` fits a u32, so does `first`.
-            first += b.resumes.len() as u32;
+            put_body(&mut out, b, resumes, calls);
+            resumes += b.resumes.len() as u32;
+            calls += b.calls.len() as u32;
+        }
+        for call in self.bodies.iter().flat_map(|b| &b.calls) {
+            out.extend_from_slice(&call.within.to_le_bytes());
+            out.extend_from_slice(&call.pc.to_le_bytes());
         }
         for b in &self.bodies {
             for pc in &b.resumes {
@@ -1048,10 +1172,9 @@ impl Section {
             out.extend_from_slice(&v.to_le_bytes());
         }
         out.extend_from_slice(&self.module);
-        for v in [body_count, resume_count, self.rule.as_u32()] {
+        for v in [body_count, resume_count, self.rule.as_u32(), call_count] {
             out.extend_from_slice(&v.to_le_bytes());
         }
-        out.extend_from_slice(&[0; 4]);
         Ok(out)
     }
 
@@ -1136,13 +1259,7 @@ impl Tables {
         module.copy_from_slice(&footer[32..64]);
         let (bodies_n, resumes_n, rule_v) =
             (u32_at(footer, 64), u32_at(footer, 68), u32_at(footer, 72));
-        if let Some(i) = footer[76..].iter().position(|b| *b != 0) {
-            return Err(FormatError::NonzeroReserved {
-                region: "footer",
-                at: 0,
-                offset: 76 + i,
-            });
-        }
+        let calls_n = u32_at(footer, 76);
         let rule = Rule::from_u32(rule_v).ok_or(FormatError::BadRule { found: rule_v })?;
 
         // The body is exactly its parts. In 64 bits the sum cannot
@@ -1154,6 +1271,7 @@ impl Tables {
             + u64::from(entries_n) * ENTRY_LEN as u64
             + u64::from(sites_n) * SITE_LEN as u64
             + u64::from(bodies_n) * BODY_LEN as u64
+            + u64::from(calls_n) * PLACED_LEN as u64
             + u64::from(resumes_n) * RESUME_LEN as u64
             + u64::from(resume_pad)
             + FOOTER_LEN as u64;
@@ -1174,7 +1292,8 @@ impl Tables {
         let entries_at = code_len as usize + code_pad as usize;
         let sites_at = entries_at + entries_n as usize * ENTRY_LEN;
         let bodies_at = sites_at + sites_n as usize * SITE_LEN;
-        let resumes_at = bodies_at + bodies_n as usize * BODY_LEN;
+        let calls_at = bodies_at + bodies_n as usize * BODY_LEN;
+        let resumes_at = calls_at + calls_n as usize * PLACED_LEN;
         let resume_pad_at = resumes_at + resumes_n as usize * RESUME_LEN;
         let footer_at = resume_pad_at + resume_pad as usize;
         let (
@@ -1182,13 +1301,15 @@ impl Tables {
             Some(entry_bytes),
             Some(site_bytes),
             Some(body_bytes),
+            Some(call_bytes),
             Some(resume_bytes),
             Some(resume_pad_bytes),
         ) = (
             part(code_len as usize, entries_at),
             part(entries_at, sites_at),
             part(sites_at, bodies_at),
-            part(bodies_at, resumes_at),
+            part(bodies_at, calls_at),
+            part(calls_at, resumes_at),
             part(resumes_at, resume_pad_at),
             part(resume_pad_at, footer_at),
         )
@@ -1219,51 +1340,70 @@ impl Tables {
             };
             sites.push(get_site(b, at)?);
         }
-        // Read the body heads, check the resume runs cover the table,
-        // then slice out each body's pcs from the resume bytes.
+        // Read the body heads, check that the runs cover their tables, then
+        // slice out each body's calls and pcs.
         let mut heads = Vec::with_capacity(bodies_n as usize);
-        let mut expected_first: u32 = 0;
-        let mut left: u32 = resumes_n;
+        let mut resume_runs = Runs {
+            next: 0,
+            left: resumes_n,
+        };
+        let mut call_runs = Runs {
+            next: 0,
+            left: calls_n,
+        };
         for (at, chunk) in body_bytes.chunks_exact(BODY_LEN).enumerate() {
             let Ok(b) = <&[u8; BODY_LEN]>::try_from(chunk) else {
                 return Err(short);
             };
-            let (func, offset, first, count) = get_body_head(b);
-            if first != expected_first || count > left {
+            let head = get_body_head(b);
+            let (_, _, found, calls) = head;
+            if let Err(expected) = resume_runs.take(found) {
                 return Err(FormatError::ResumeRunMismatch {
                     at,
-                    found: (first, count),
-                    expected: (expected_first, left),
+                    found,
+                    expected,
                 });
             }
-            expected_first = expected_first.saturating_add(count);
-            left -= count;
-            heads.push((func, offset, first, count));
+            if let Err(expected) = call_runs.take(calls) {
+                return Err(FormatError::CallRunMismatch {
+                    at,
+                    found: calls,
+                    expected,
+                });
+            }
+            heads.push(head);
         }
-        if left != 0 {
-            return Err(FormatError::ResumeTableHasExtra { extra: left });
+        if resume_runs.left != 0 {
+            return Err(FormatError::ResumeTableHasExtra {
+                extra: resume_runs.left,
+            });
+        }
+        if call_runs.left != 0 {
+            return Err(FormatError::CallTableHasExtra {
+                extra: call_runs.left,
+            });
         }
         let mut bodies = Vec::with_capacity(bodies_n as usize);
-        for (at, (func, offset, first, count)) in heads.into_iter().enumerate() {
-            let from = first as usize * RESUME_LEN;
-            let to = from + count as usize * RESUME_LEN;
-            let Some(slice) = resume_bytes.get(from..to) else {
+        for (func, offset, resumes, calls) in heads {
+            let (Some(resumes), Some(calls)) = (
+                rows(resume_bytes, resumes, RESUME_LEN),
+                rows(call_bytes, calls, PLACED_LEN),
+            ) else {
                 return Err(short);
             };
-            let mut resumes = Vec::with_capacity(count as usize);
-            for chunk in slice.chunks_exact(RESUME_LEN) {
-                let mut word = [0u8; 4];
-                word.copy_from_slice(chunk);
-                resumes.push(u32::from_le_bytes(word));
-            }
-            // `check` below catches an empty resume list and resume
-            // points out of order; here we build the list and `check`
-            // sees it like any other.
-            let _ = at;
+            // `check` below catches an empty resume list, resume points out
+            // of order and a call inside of none; here the lists are built
+            // and `check` sees them like any other.
             bodies.push(Body {
                 func,
                 offset,
-                resumes,
+                resumes: resumes.map(|row| u32_at(row, 0)).collect(),
+                calls: calls
+                    .map(|row| Placed {
+                        within: u32_at(row, 0),
+                        pc: u32_at(row, 4),
+                    })
+                    .collect(),
             });
         }
         check(arch, code_len, &entries, &sites, &bodies)?;

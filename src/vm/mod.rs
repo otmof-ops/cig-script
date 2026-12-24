@@ -385,6 +385,17 @@ struct Proto {
 }
 
 impl Proto {
+    /// A frame of it holds its registers and nothing beside them: no cell, no
+    /// try, no burn and no nesting, since it has no loop. A body may have a
+    /// call of it in place ([`cig_native::Placed`]).
+    fn is_bare(&self) -> bool {
+        let back = |d: &DecodedInstr| jump_target(d).is_some_and(|to| to <= d.pc as usize);
+        self.plain
+            && self.handlers.is_empty()
+            && self.regions.is_empty()
+            && !self.code.iter().flatten().any(back)
+    }
+
     /// The function's instructions as a fast loop reads them.
     #[inline(always)]
     fn lines(&self) -> Lines<'_> {
@@ -1092,10 +1103,10 @@ impl Program {
                     d.message
                 ))
             })?;
-            let entered = self
-                .funcs
-                .get(func)
-                .and_then(|proto| native.body_of(func, proto.paired_lines()));
+            let entered = self.funcs.get(func).and_then(|proto| {
+                let place = |rows: &[_]| self.calls_in_place(func, rows);
+                native.body_of(func, proto.paired_lines(), place)
+            });
             if entered.is_none() {
                 // The loader's own reason, of its own kind: a refusal by
                 // the system stays one.
@@ -1179,6 +1190,16 @@ impl Program {
         self.stamp();
     }
 
+    /// For tests only: a body in plain Rust for function `func` alone, that
+    /// has `calls` in place ([`Native::for_tests_with_calls`]).
+    #[cfg(test)]
+    pub(crate) fn attach_test_body_with_calls(&self, func: usize, calls: &[cig_native::Placed]) {
+        let native = Native::for_tests_with_calls(self.heads.len(), func, calls);
+        let _ = self.native.set(Some(native));
+        self.has_bodies.set(true);
+        self.stamp();
+    }
+
     #[cold]
     #[inline(never)]
     fn first_native(&self) -> Option<&Native> {
@@ -1187,6 +1208,45 @@ impl Program {
             .get_or_init(|| self.native_from_source().ok().flatten());
         self.stamp();
         native.as_ref()
+    }
+
+    /// The calls the body of function `func` has in place, as its tables say
+    /// it ([`native::Calls`]): each is a `callf` of the function it says it is
+    /// in, of one that can be in place, which is loaded here. `None` where one
+    /// is not, and the body is not used.
+    fn calls_in_place(&self, func: usize, rows: &[cig_native::Placed]) -> Option<native::Calls> {
+        #[cfg(test)]
+        let all = match rows {
+            [] => native::Placing::rows(self, func),
+            _ => rows.to_vec(),
+        };
+        #[cfg(test)]
+        let rows = &all;
+        let mut calls = native::Calls::default();
+        for placed in rows {
+            let caller = match placed.within {
+                0 => func,
+                within => calls.call(within)?.func,
+            };
+            let of = self.funcs.get(caller)?;
+            let d = of.code.get(placed.pc as usize)?.as_ref()?;
+            let callee = d.c as usize;
+            if d.op != Op::CALLF || !of.plain || !self.can_be_in_place(callee) {
+                return None;
+            }
+            let target = self.funcs.get(callee)?;
+            // The cells of a function are where they are for the run.
+            let cells = target.sites.as_ptr().cast::<u64>();
+            calls.add(*placed, (d.a, d.width), (callee, target.reg_count, cells))?;
+        }
+        Some(calls)
+    }
+
+    /// Function `index` can be in place in a body: it loads, and a frame of
+    /// it is [bare](Proto::is_bare).
+    fn can_be_in_place(&self, index: usize) -> bool {
+        self.ready(index, Span::default()).is_ok()
+            && self.funcs.get(index).is_some_and(Proto::is_bare)
     }
 
     /// Make function `index` ready to run: nothing when it is loaded; at
@@ -1309,6 +1369,9 @@ struct $Host<'a, 'i, 'p> {
     /// context: the steps the body counted up to the instruction are
     /// still in it when the body returns.
     quick_raised: bool,
+    /// The body's own function and registers, while the host stands in a call
+    /// in place ([`Host::step_in`]), and how many frames were made for that.
+    own: Option<((&'p Proto, usize), usize)>,
 }
 
 impl $Host<'_, '_, '_> {
@@ -1351,6 +1414,51 @@ impl $Host<'_, '_, '_> {
             &self.m.cells,
             self.base,
         );
+    }
+
+    /// Make the frames of the calls in place the body is in
+    /// ([`NativeCtx::within`]), the outermost first: what a call by index
+    /// makes ([`quick_callf`]), with the registers as they lie. The innermost
+    /// is on top then, and `proto` and `base` are its. How many it made.
+    ///
+    /// The body's own frame gets its nesting, which was in the context. A
+    /// function in place has no loop: the context's is the innermost frame's
+    /// from here, and that is 0.
+    #[cold]
+    #[inline(never)]
+    fn go_inside(&mut self, ctx: &mut NativeCtx) -> usize {
+        self.m.set_nest(std::mem::take(&mut ctx.nest));
+        let mut made = 0;
+        if let Some(calls) = self.body.calls() {
+            self.make_frames(calls, ctx.within, self.base, &mut made);
+        }
+        made
+    }
+
+    /// [`Self::go_inside`]'s frames, up to call `within`'s: `own` is where the
+    /// body's registers start.
+    fn make_frames(&mut self, calls: &native::Calls, within: u32, own: usize, made: &mut usize) {
+        let Some(call) = calls.call(within) else {
+            return;
+        };
+        self.make_frames(calls, call.within, own, made);
+        let Some(target) = self.program.funcs.get(call.func) else {
+            return;
+        };
+        // The body was entered with room for all of them
+        // ([`Machine::has_room_in_place`]).
+        let _ = self.m.interp.try_enter_call();
+        let (tries, burns) = (self.m.tries.len(), self.m.burns.len());
+        if let Some(caller) = self.m.frames.last_mut() {
+            caller.pc = call.after;
+            caller.site = call.pc as usize;
+        }
+        let first = own.saturating_add(call.first);
+        self.m
+            .frames
+            .push(Frame::new(call.func, first, 0, NO_UPVALS, tries, burns));
+        (self.proto, self.base) = (target, first);
+        *made += 1;
     }
 
     /// Give the body a fresh view of the context: `steps_left` set to
@@ -1458,7 +1566,7 @@ impl $Host<'_, '_, '_> {
     }
 }
 
-impl $Host<'_, '_, '_> {
+impl<'p> $Host<'_, '_, 'p> {
     /// Register `r` of the body's frame, to write.
     #[inline(always)]
     fn slot(&mut self, r: u32) -> Option<&mut Value> {
@@ -1554,11 +1662,26 @@ impl $Host<'_, '_, '_> {
         Some(())
     }
 
-    /// `getindex A, B, C` for a list and an int it has an element at,
-    /// as the fast path runs it.
+    /// `getindex A, B, C` for a list and an int it has an element at, and
+    /// for a map and a text it has, as the fast path runs it.
     #[inline(always)]
     fn quick_getindex(&mut self, w: Word) -> Option<()> {
-        let Value::Int(i) = self.m.stack.get(self.base.checked_add(w.c() as usize)?)? else {
+        let by = self.m.stack.get(self.base.checked_add(w.c() as usize)?)?;
+        if let Value::Str(key) = by {
+            let Value::Map(map) = self.m.stack.get(self.base.checked_add(w.b() as usize)?)? else {
+                return None;
+            };
+            let at = map.try_borrow().ok()?.get_index_of(key)?;
+            // Copied from where it lies to the register, in one piece: by way
+            // of a value of this function's own it was written in two and read
+            // in one, and the processor waits for that.
+            let (slot, Value::Map(map)) = self.two(w.a(), w.b())? else {
+                return None;
+            };
+            copy_into(slot, map.try_borrow().ok()?.get_index(at)?.1);
+            return Some(());
+        }
+        let Value::Int(i) = by else {
             return None;
         };
         let at = usize::try_from(*i).ok()?;
@@ -1570,12 +1693,84 @@ impl $Host<'_, '_, '_> {
         Some(())
     }
 
+    /// `setindex A, B, C` for a map and a text, as the fast path's second
+    /// tier runs it.
+    #[inline(always)]
+    fn quick_setindex(&mut self, w: Word) -> Option<()> {
+        let regs = self.m.stack.get(self.base..)?;
+        let (Value::Map(map), Value::Str(key)) = (regs.get(w.a() as usize)?, regs.get(w.b() as usize)?)
+        else {
+            return None;
+        };
+        let value = regs.get(w.c() as usize)?.copy();
+        // The map is let go of before what it held is dropped.
+        let old = map.try_borrow_mut().ok()?.set(key, value);
+        drop(old);
+        Some(())
+    }
+
     /// `loadk A, Bx`, as the fast path runs it.
     #[inline(always)]
     fn quick_constant(&mut self, w: Word) -> Option<()> {
         let proto = self.proto;
         copy_into(self.slot(w.a())?, proto.consts.get(Operands::bx(w) as usize)?);
         Some(())
+    }
+
+    /// The function of call in place `within`, and where its registers start;
+    /// `None` when the body has no such call.
+    #[inline(always)]
+    fn inside(&self, within: u32) -> Option<(&'p Proto, usize)> {
+        let call = self.body.calls()?.call(within)?;
+        let target = self.program.funcs.get(call.func)?;
+        Some((target, self.base.checked_add(call.first)?))
+    }
+
+    /// [`Host::quick`] for the function the host stands in. Part of both of
+    /// its callers, with the small parts it asks: it is what machine code asks
+    /// for most, and one function each.
+    #[inline(always)]
+    fn quick_here(&mut self, pc: u32) -> u32 {
+        let at = pc as usize;
+        // The fast path's own code, on registers that carry no cell: an
+        // instruction that names one that does is not run here.
+        if self.proto.lines().stop(at) {
+            return 0;
+        }
+        let Some(w) = self.proto.words.get(at).copied() else {
+            return 0;
+        };
+        // What a body asks for most, each in a few instructions of its
+        // own: the fast path's arm for it, without the loop's function
+        // around it (whose frame is the price of every arm it holds).
+        let done = match w.op() {
+            byte::GETUP | byte::CELLGET => self.quick_upvalue(w),
+            byte::GETFIELD => self.quick_getfield(at, w),
+            byte::SETFIELD => self.quick_setfield(at, w),
+            byte::GETINDEX => self.quick_getindex(w),
+            byte::SETINDEX => self.quick_setindex(w),
+            byte::LOADK => self.quick_constant(w),
+            // What only the fast path's second tier runs goes straight
+            // to it.
+            byte::CALLB
+            | byte::CALLM
+            | byte::INTERP
+            | byte::NEWLIST
+            | byte::NEWMAP
+            | byte::APPENDLIST
+            | byte::INSERTMAP
+            | byte::CALLB_L
+            | byte::CALLM_L
+            | byte::INTERP_L
+            | byte::LISTOF
+            | byte::MAPOF => return self.quick_second(at),
+            _ => return self.quick_rest(at),
+        };
+        match done {
+            Some(()) => 1,
+            // The arm's uncommon case may still be the fast path's.
+            None => self.quick_rest(at),
+        }
     }
 
     /// [`Host::quick`] for an instruction of the fast path's second
@@ -1588,6 +1783,7 @@ impl $Host<'_, '_, '_> {
     /// code and the loop run one instance of the tier, the one with no
     /// check at a register and its small parts made part of it. A list
     /// form reads its list's registers with a check there too.
+    #[inline(always)]
     fn quick_second(&mut self, at: usize) -> u32 {
         let Some(Some(d)) = self.proto.code.get(at) else {
             return 0;
@@ -1944,45 +2140,48 @@ impl Host for $Host<'_, '_, '_> {
     }
 
     fn quick(&mut self, _ctx: &mut NativeCtx, pc: u32) -> u32 {
-        let at = pc as usize;
-        // The fast path's own code, on registers that carry no cell: an
-        // instruction that names one that does is not run here.
-        if self.proto.lines().stop(at) {
-            return 0;
+        self.quick_here(pc)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn step_in(&mut self, ctx: &mut NativeCtx) -> bool {
+        if self.inside(ctx.within).is_none() {
+            return false;
         }
-        let Some(w) = self.proto.words.get(at).copied() else {
+        let own = (self.proto, self.base);
+        self.own = Some((own, self.go_inside(ctx)));
+        true
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn step_out(&mut self, ctx: &mut NativeCtx) {
+        let Some((own, made)) = self.own.take() else {
+            return;
+        };
+        for _ in 0..made {
+            if let Some(ended) = self.m.frames.pop() {
+                self.m.release(&ended);
+            }
+        }
+        (self.proto, self.base) = own;
+        self.refresh_ctx(ctx);
+    }
+
+    /// The function and its registers stand as if a frame of it were on top.
+    /// None is made: what `quick` runs asks nothing else of one, since such a
+    /// function captured nothing, and an error is placed when the body returns
+    /// it.
+    fn quick_in(&mut self, ctx: &mut NativeCtx, pc: u32) -> u32 {
+        let Some((target, base)) = self.inside(ctx.within) else {
             return 0;
         };
-        // What a body asks for most, each in a few instructions of its
-        // own: the fast path's arm for it, without the loop's function
-        // around it (whose frame is the price of every arm it holds).
-        let done = match w.op() {
-            byte::GETUP | byte::CELLGET => self.quick_upvalue(w),
-            byte::GETFIELD => self.quick_getfield(at, w),
-            byte::SETFIELD => self.quick_setfield(at, w),
-            byte::GETINDEX => self.quick_getindex(w),
-            byte::LOADK => self.quick_constant(w),
-            // What only the fast path's second tier runs goes straight
-            // to it.
-            byte::CALLB
-            | byte::CALLM
-            | byte::INTERP
-            | byte::NEWLIST
-            | byte::NEWMAP
-            | byte::APPENDLIST
-            | byte::INSERTMAP
-            | byte::CALLB_L
-            | byte::CALLM_L
-            | byte::INTERP_L
-            | byte::LISTOF
-            | byte::MAPOF => return self.quick_second(at),
-            _ => return self.quick_rest(at),
-        };
-        match done {
-            Some(()) => 1,
-            // The arm's uncommon case may still be the fast path's.
-            None => self.quick_rest(at),
-        }
+        let own = (self.proto, self.base);
+        (self.proto, self.base) = (target, base);
+        let done = self.quick_here(pc);
+        (self.proto, self.base) = own;
+        done
     }
 
     fn take(&mut self, _ctx: &mut NativeCtx, dst: u32, value: Value) -> bool {
@@ -3027,6 +3226,9 @@ enum BodyFlow {
     /// the driver runs this one instruction before entering the body
     /// again (2.4).
     At(usize),
+    /// It stopped inside a call it has in place ([`native::Calls`]): the frame
+    /// of that call is made and on top, with the pc it stopped at.
+    Inside,
 }
 
 /// The body of the function on top, when the frame has one.
@@ -3039,7 +3241,9 @@ fn body_of_top<'p>(
     if !proto.native.get().body() {
         return None;
     }
-    program.native()?.body_of(frame?.func, proto.paired_lines())
+    let func = frame?.func;
+    let place = |rows: &[_]| program.calls_in_place(func, rows);
+    program.native()?.body_of(func, proto.paired_lines(), place)
 }
 
 /// The address of `R(0)` in a frame at `base`: the first register of
@@ -3391,8 +3595,24 @@ impl Machine<'_, $Tier> {
         }
     }
 
+    /// The frames of a body's calls in place can be made whenever somebody has
+    /// to see one: so many calls may still nest, and the register stack
+    /// reaches as far as the functions' registers do; with a window for each,
+    /// as a frame of it would have on this machine.
+    #[inline(never)]
+    fn has_room_in_place(&mut self, calls: &native::Calls, base: usize) -> bool {
+        let end = base.saturating_add(calls.regs);
+        if self.interp.calls_left() < calls.deep || self.grow_to(end, Span::default()).is_err() {
+            return false;
+        }
+        self.make_window(base.saturating_add(calls.last));
+        true
+    }
+
     /// Enter the body `body` at resume index `at` on the frame on top,
     /// at pc `pc`, and come back with how it stopped (2.3, 2.4).
+    /// It stops at `pc` with nothing run where there is no room for the calls
+    /// it has in place.
     ///
     /// Before: the context is set up with the steps left of the budget,
     /// the depth left, the frame's address (R(0)) and the frame's loop
@@ -3415,8 +3635,19 @@ impl Machine<'_, $Tier> {
         body: &BodyEntry,
         at: u32,
     ) -> Result<BodyFlow, Fault> {
+        let calls = body.calls();
+        if calls.is_some_and(|calls| !self.has_room_in_place(calls, base)) {
+            // The bytecode goes on, which has each limit where it is.
+            return Ok(BodyFlow::At(pc));
+        }
         #[cfg(test)]
         native::ENTERED.with(|n| n.set(n.get() + 1));
+        #[cfg(test)]
+        native::PLACING.with(|p| {
+            if let Some(placing) = &mut *p.borrow_mut() {
+                placing.program = Some(Rc::clone(program));
+            }
+        });
         // The instruction's pc is where an error raised inside the body
         // is offered to the tries.
         if let Some(f) = self.frames.last_mut() {
@@ -3436,6 +3667,7 @@ impl Machine<'_, $Tier> {
         // A `Cell<u64>` is laid out as its `u64`: the cells are read
         // where they lie, and they stay where they are for the run.
         ctx.sites = proto.sites.as_ptr().cast::<u64>();
+        ctx.placed = calls.map_or(std::ptr::null(), |calls| calls.cells().as_ptr());
         ctx.nest = nest;
         let native = program.native().ok_or_else(|| {
             broken(
@@ -3452,6 +3684,8 @@ impl Machine<'_, $Tier> {
                 proto.spans.get(pc).copied().unwrap_or_default(),
             )
         })?;
+        // It stopped inside a call it has in place ([`NativeCtx::within`]).
+        let inside;
         // The host borrows this machine exclusively for the body's run.
         let (stop, raised, last_given, quick_raised) = {
             let mut host = $Host {
@@ -3466,8 +3700,14 @@ impl Machine<'_, $Tier> {
                 last_given: budget,
                 raised: None,
                 quick_raised: false,
+                own: None,
             };
             let stop = native.$enter(body, at, &mut ctx, &mut host);
+            inside = ctx.within != 0;
+            if inside {
+                // The frames of the calls it stopped in stay.
+                host.go_inside(&mut ctx);
+            }
             (stop, host.raised, host.last_given, host.quick_raised)
         };
         // Count the steps the body took since the host last gave it a
@@ -3524,7 +3764,10 @@ impl Machine<'_, $Tier> {
                 if let Some(f) = self.frames.last_mut() {
                     f.pc = new_pc as usize;
                 }
-                Ok(BodyFlow::At(new_pc as usize))
+                Ok(match inside {
+                    true => BodyFlow::Inside,
+                    false => BodyFlow::At(new_pc as usize),
+                })
             }
             NativeStop::Raised(_) => unreachable!("handled above"),
             NativeStop::Defect(err_pc) => {
@@ -3974,12 +4217,15 @@ impl<T: Tier> Machine<'_, T> {
                         if let Some(at) = b.at(pc) {
                             if has_body_room() {
                                 match T::enter(self, program, proto, base, pc, b, at)? {
-                                    BodyFlow::At(new_pc) => {
-                                        pc = new_pc;
-                                        just_at = Some(new_pc);
-                                        continue;
+                                    BodyFlow::At(new_pc) => pc = new_pc,
+                                    BodyFlow::Inside => {
+                                        (pc, base, proto) = self.top(program)?;
+                                        let top = self.frames.last();
+                                        body = body_of_top(program, top, proto);
                                     }
                                 }
+                                just_at = Some(pc);
+                                continue;
                             }
                             // No room on the stack: the bytecode runs,
                             // which is always right.

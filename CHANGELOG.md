@@ -33,6 +33,16 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **Native code can have a function in place that works on lists and maps**
+  (#256, #279, #339; decision 0018). It is what cig-compile needs to write such
+  a function where a loop calls it. The call makes no frame: the VM makes one
+  from the bytecode when somebody has to see it, which is where an instruction
+  in there is the interpreter's, where native code stops in the middle, or for
+  an error. Nothing changes in this build of cig but the interface: `cig-native`
+  is at section version 3 and interface 7, and native code made for an older one
+  is made again.
+  - Where native code has the runtime write a map by a text (`m[k] = v`), that
+    takes 137 machine instructions fewer, and a read 44.
 - **A run that lasts tries its native code against its bytecode** (#256, #279,
   #339; decision 0017). Whole runs are timed with the native code and without
   it, which says nothing to a server that runs for a month, and not which

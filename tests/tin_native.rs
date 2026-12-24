@@ -88,6 +88,7 @@ fn helper_install() {
             func: 0,
             offset: 0,
             resumes: vec![0],
+            calls: vec![],
         }],
         rule: Rule::Loops,
     }

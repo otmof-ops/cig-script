@@ -34,7 +34,7 @@ use crate::syntax::span::Span;
 use crate::value::Value;
 use cig_bytecode::DecodedInstr;
 use cig_native::{
-    op, Code, Context, Exit, Host, Rule, Site, Stop, Tables, Ty, MAX_ARGS, MAX_BODY_FRAME,
+    op, Code, Context, Exit, Host, Placed, Rule, Site, Stop, Tables, Ty, MAX_ARGS, MAX_BODY_FRAME,
     MAX_FRAME,
 };
 use std::cell::{Cell, OnceCell, Ref, RefCell};
@@ -68,8 +68,8 @@ pub(super) const WHOLE: u32 = u32::MAX;
 /// A function's instructions with none at a resume point of its body:
 /// the decoded code, and the words the fast loop reads, kept alike.
 pub(crate) struct Between {
-    pub(super) code: Vec<Option<DecodedInstr>>,
-    pub(super) words: Vec<Word>,
+    pub(super) code: Box<[Option<DecodedInstr>]>,
+    pub(super) words: Box<[Word]>,
 }
 
 /// A frame on the bytecode of `code` comes to a way in in every turn of every
@@ -114,6 +114,10 @@ pub(super) fn comes_back(code: &[Option<DecodedInstr>], pcs: &[u32]) -> bool {
 /// One function's body as the VM finds it: where it lies in [`Code`], the
 /// pc of each resume point, and (indexed by first-word pc) the resume
 /// index at that pc, or [`NO_RESUME`].
+///
+/// Two lines of the cache, on both of them: the driver finds a function's body
+/// by a multiple of that size, which is a shift.
+#[repr(align(64))]
 pub(crate) struct BodyEntry {
     /// The body's index in the tables. For a compiled program that is
     /// its index in the program's one mapped code. For a body of an
@@ -153,6 +157,125 @@ pub(crate) struct BodyEntry {
     comes_back: bool,
     /// A trial of the run found the bytecode the faster ([`BodyEntry::close`]).
     given_up: Cell<bool>,
+    /// The calls it has in place; `None`, for most, where it has none.
+    calls: Option<Box<Calls>>,
+}
+
+/// The calls a body has in place ([`Placed`]), as the VM makes their frames:
+/// reckoned once, from the instructions of the functions they are in.
+#[derive(Default)]
+pub(crate) struct Calls {
+    each: Vec<Call>,
+    /// For each, where its function's site cells are
+    /// ([`Context::placed`]).
+    cells: Vec<*const u64>,
+    /// How many registers from the body's `R(0)` they reach, and where the
+    /// last of their functions' registers start.
+    pub(super) regs: usize,
+    pub(super) last: usize,
+    /// The most of them that are one in another.
+    pub(super) deep: usize,
+}
+
+/// One call a body has in place.
+#[derive(Clone, Copy)]
+pub(crate) struct Call {
+    /// The call it is inside of, counted from 1; 0 in the body's own function.
+    pub(super) within: u32,
+    /// The pc of the `callf`, in the function it is in, and the one after it.
+    pub(super) pc: u32,
+    pub(super) after: usize,
+    /// The function it calls, and that one's `R(0)`, counted from the body's.
+    pub(super) func: usize,
+    pub(super) first: usize,
+}
+
+impl Calls {
+    /// The call the body names `within` ([`Context::within`]).
+    #[inline]
+    pub(super) fn call(&self, within: u32) -> Option<Call> {
+        self.each.get((within as usize).checked_sub(1)?).copied()
+    }
+
+    /// What [`Context::placed`] points to while a body with these calls runs.
+    pub(super) fn cells(&self) -> &[*const u64] {
+        &self.cells
+    }
+
+    /// The call `placed` is one of these, after the ones that are there: with
+    /// its function `func`, that has `regs` registers and its site cells at
+    /// `cells`, and the `callf`'s `a` and width.
+    pub(super) fn add(
+        &mut self,
+        placed: Placed,
+        (a, width): (u32, u32),
+        (func, regs, cells): (usize, usize, *const u64),
+    ) -> Option<()> {
+        let around = match placed.within {
+            0 => 0,
+            within => self.call(within)?.first,
+        };
+        let first = around.checked_add(a as usize)?.checked_add(1)?;
+        self.each.push(Call {
+            within: placed.within,
+            pc: placed.pc,
+            after: placed.pc.checked_add(width)? as usize,
+            func,
+            first,
+        });
+        self.cells.push(cells);
+        self.regs = self.regs.max(first.checked_add(regs)?);
+        self.last = self.last.max(first);
+        self.deep = self.deep.max(self.nested(self.each.len() as u32));
+        Some(())
+    }
+
+    /// How many calls call `within` is in, itself among them.
+    fn nested(&self, within: u32) -> usize {
+        let around = |within: &u32| self.call(*within).map(|call| call.within);
+        std::iter::successors(Some(within), around)
+            .take_while(|within| *within != 0)
+            .count()
+    }
+
+    /// The call at `pc` of the function the body is in, `within`.
+    #[cfg(test)]
+    fn at(&self, within: u32, pc: u32) -> Option<u32> {
+        let at = self
+            .each
+            .iter()
+            .position(|c| (c.within, c.pc) == (within, pc));
+        at.map(|at| at as u32 + 1)
+    }
+}
+
+/// A function's body as the tables give it.
+struct Row {
+    /// Its index in them.
+    index: usize,
+    resumes: Vec<u32>,
+    calls: Vec<Placed>,
+}
+
+impl Row {
+    /// The body at `index` of the tables.
+    fn of(index: usize, body: cig_native::Body) -> Row {
+        Row {
+            index,
+            resumes: body.resumes,
+            calls: body.calls,
+        }
+    }
+
+    /// The tests' body `index`, with resume points `resumes`.
+    #[cfg(test)]
+    fn resuming(index: usize, resumes: Vec<u32>) -> Row {
+        Row {
+            index,
+            resumes,
+            calls: Vec::new(),
+        }
+    }
 }
 
 /// The give-up rule's counts of one resume point of a body: what the
@@ -231,14 +354,24 @@ impl BodyEntry {
         Some(BodyEntry {
             code_index,
             resume_at,
-            between: RefCell::new(Between { code, words }),
+            between: RefCell::new(Between {
+                code: code.into(),
+                words: words.into(),
+            }),
             taken: taken.into(),
             pairs: pcs.iter().map(pair_at).collect(),
             before: Cell::new(0),
             share: Cell::new(WHOLE),
             comes_back: comes_back(lines.code, pcs),
             given_up: Cell::new(false),
+            calls: None,
         })
+    }
+
+    /// The calls it has in place, where it has any.
+    #[inline]
+    pub(super) fn calls(&self) -> Option<&Calls> {
+        self.calls.as_deref()
     }
 
     /// The pc of the instruction after the one at `pc`: one word on, or two
@@ -650,12 +783,13 @@ pub struct Native {
     /// one without.
     has: Vec<Has>,
     /// For each function of the module, its body as the section gives
-    /// it: its index in the mapped code and its resume points.
-    raw: Vec<Option<(usize, Vec<u32>)>>,
+    /// it.
+    raw: Vec<Option<Row>>,
     /// For each function, its body held against the function's own
     /// instructions, the first time a frame of it is on top: `None`
     /// when one of its resume points starts no instruction of the
-    /// function, or when it is a body of an entry and its code did not
+    /// function, when a call it has in place cannot be, or when it is a
+    /// body of an entry and its code did not
     /// load, and the body is then never entered. A function is read
     /// and verified at its first entry, so its body is looked at then
     /// and not when the section is loaded.
@@ -700,10 +834,10 @@ impl Native {
     /// its functions, with that function's parameter count, and every
     /// body is for one of its functions.
     pub(crate) fn new(code: Code, tables: Tables, funcs: usize) -> Native {
-        let mut raw: Vec<Option<(usize, Vec<u32>)>> = (0..funcs).map(|_| None).collect();
+        let mut raw: Vec<Option<Row>> = (0..funcs).map(|_| None).collect();
         for (index, body) in tables.bodies.into_iter().enumerate() {
             if let Some(slot) = raw.get_mut(body.func as usize) {
-                *slot = Some((index, body.resumes));
+                *slot = Some(Row::of(index, body));
             }
         }
         let bodies = (0..funcs).map(|_| OnceCell::new()).collect();
@@ -730,10 +864,10 @@ impl Native {
     pub(crate) fn lazy(lazy: crate::native::Lazy, funcs: usize) -> Native {
         let lazy = Rc::new(lazy);
         let tables = lazy.tables();
-        let mut raw: Vec<Option<(usize, Vec<u32>)>> = (0..funcs).map(|_| None).collect();
+        let mut raw: Vec<Option<Row>> = (0..funcs).map(|_| None).collect();
         for (index, body) in tables.bodies.iter().enumerate() {
             if let Some(slot) = raw.get_mut(body.func as usize) {
-                *slot = Some((index, body.resumes.clone()));
+                *slot = Some(Row::of(index, body.clone()));
             }
         }
         let bodies = (0..funcs).map(|_| OnceCell::new()).collect();
@@ -762,7 +896,7 @@ impl Native {
         sites: Vec<Site>,
         entries: Vec<cig_native::Entry>,
         funcs: usize,
-        raw: Vec<Option<(usize, Vec<u32>)>>,
+        raw: Vec<Option<Row>>,
         bodies: Vec<OnceCell<Option<BodyEntry>>>,
     ) -> Native {
         let mut of = vec![(0, 0); funcs];
@@ -824,7 +958,7 @@ impl Native {
     #[cfg(test)]
     pub(crate) fn for_tests_every_pc_of(funcs: usize, with: &[usize]) -> Native {
         let raw = (0..funcs)
-            .map(|i| with.contains(&i).then(|| (i, Vec::new())))
+            .map(|i| with.contains(&i).then(|| Row::resuming(i, Vec::new())))
             .collect();
         let bodies = (0..funcs).map(|_| OnceCell::new()).collect();
         let mut native = Native::build(None, Vec::new(), Vec::new(), funcs, raw, bodies);
@@ -841,11 +975,22 @@ impl Native {
     #[cfg(test)]
     pub(crate) fn for_tests_resuming_at(funcs: usize, func: usize, pcs: &[u32]) -> Native {
         let raw = (0..funcs)
-            .map(|i| (i == func).then(|| (i, pcs.to_vec())))
+            .map(|i| (i == func).then(|| Row::resuming(i, pcs.to_vec())))
             .collect();
         let bodies = (0..funcs).map(|_| OnceCell::new()).collect();
         let mut native = Native::build(None, Vec::new(), Vec::new(), funcs, raw, bodies);
         native.patient = true;
+        native
+    }
+
+    /// The tests' [`Native`] with one body, for function `func`, whose tables
+    /// say that it has `calls` in place.
+    #[cfg(test)]
+    pub(crate) fn for_tests_with_calls(funcs: usize, func: usize, calls: &[Placed]) -> Native {
+        let mut native = Native::for_tests_resuming_at(funcs, func, &[0]);
+        if let Some(Some(row)) = native.raw.get_mut(func) {
+            row.calls = calls.to_vec();
+        }
         native
     }
 
@@ -973,17 +1118,20 @@ impl Native {
 
     /// What each held body leaves for the kept profile, read when a run
     /// has ended: the resume points the give-up rule closed and the
-    /// leaves on a guess a pc. Nothing is counted for it on any path but
-    /// the one a leave already takes out of line ([`BodyEntry::left`]).
+    /// leaves on a guess a pc. A function a body has in place has leaves
+    /// of its own there, held body or none. Nothing is counted for it on
+    /// any path but the one a leave already takes out of line
+    /// ([`BodyEntry::left`]).
     pub(crate) fn marks(&self) -> Vec<Marks> {
-        let held = self.bodies.iter().enumerate();
-        held.filter_map(|(func, cell)| match cell.get() {
-            Some(Some(body)) => Some(Marks {
+        let each = self.bodies.iter().enumerate();
+        each.filter_map(|(func, cell)| {
+            let held = cell.get().and_then(Option::as_ref);
+            let left = self.leaves_of(func);
+            (held.is_some() || !left.is_empty()).then(|| Marks {
                 func,
-                closed: body.closed_pcs(),
-                left: self.leaves_of(func),
-            }),
-            _ => None,
+                closed: held.map(BodyEntry::closed_pcs).unwrap_or_default(),
+                left,
+            })
         })
         .collect()
     }
@@ -1097,26 +1245,50 @@ impl Native {
     ///
     /// The first time, in order: the function's row of the tables (none,
     /// no body); its resume points held against the function's
-    /// instructions (a body that cannot be entered is never read); and,
+    /// instructions (a body that cannot be entered is never read); its
+    /// calls in place, which `place` reckons from their functions (`None`,
+    /// no body, where one of them cannot be); and,
     /// for a body of an entry of the native cache, its code, loaded
     /// into the body's own cell ([`Native::own`]). A failed load leaves
     /// the function with no body for the rest of the run, and touches
     /// no other function. A compiled program's code is mapped already.
     #[inline]
-    pub(super) fn body_of(&self, func: usize, lines: Lines<'_>) -> Option<&BodyEntry> {
+    pub(super) fn body_of(
+        &self,
+        func: usize,
+        lines: Lines<'_>,
+        place: impl FnOnce(&[Placed]) -> Option<Calls>,
+    ) -> Option<&BodyEntry> {
         self.bodies
             .get(func)?
             .get_or_init(|| {
-                let (index, pcs) = self.raw.get(func)?.as_ref()?;
+                let row = self.raw.get(func)?.as_ref()?;
+                let (index, pcs) = (&row.index, &row.resumes[..]);
+                #[cfg(test)]
+                let all: Vec<u32> = (0..lines.code.len())
+                    .filter(|pc| lines.code.get(*pc).is_some_and(Option::is_some))
+                    .filter_map(|pc| u32::try_from(pc).ok())
+                    .collect();
+                #[cfg(test)]
+                let pcs = if self.every_pc { &all[..] } else { pcs };
+                let mut body = BodyEntry::resolve(*index, pcs, lines)?;
+                let some = !row.calls.is_empty();
+                // The tests' bodies have every call in place that can be.
+                #[cfg(test)]
+                let some = some || PLACING.with(|p| p.borrow().is_some());
+                if some {
+                    let Some(calls) = place(&row.calls) else {
+                        let why = "a call it has in place is none that can be";
+                        let why = crate::native::Unused::Damaged(why.to_string());
+                        self.unloaded.borrow_mut().push((func, why));
+                        return None;
+                    };
+                    body.calls = Some(Box::new(calls));
+                }
                 #[cfg(test)]
                 if self.every_pc {
-                    let all: Vec<u32> = (0..lines.code.len())
-                        .filter(|pc| lines.code.get(*pc).is_some_and(Option::is_some))
-                        .filter_map(|pc| u32::try_from(pc).ok())
-                        .collect();
-                    return BodyEntry::resolve(*index, &all, lines);
+                    return Some(body);
                 }
-                let body = BodyEntry::resolve(*index, pcs, lines)?;
                 body.give(self.slice.get());
                 // A compiled program's bodies are in its one mapping,
                 // each at its index in the tables: there is nothing to
@@ -1344,6 +1516,9 @@ impl Native {
                             let from = if done { next } else { here };
                             return host.run(ctx, from, body.code_len());
                         }
+                    }
+                    if let Some(placing) = PLACING.with(|p| p.borrow().clone()) {
+                        return placing.body(body, pc, ctx, host);
                     }
                     if THROUGH_AGAIN.with(Cell::get) {
                         // One instruction, as a guess that failed.
@@ -1745,6 +1920,221 @@ thread_local! {
     /// The value a test's body hands the host with [`Ask::Take`] and
     /// [`Ask::Look`].
     pub(crate) static HANDED: RefCell<Option<Value>> = const { RefCell::new(None) };
+    /// The tests' bodies have calls in place ([`Placing`]).
+    pub(crate) static PLACING: RefCell<Option<Placing>> = const { RefCell::new(None) };
+    /// How many calls this thread's bodies had in place, and in how many of
+    /// them they stopped with the call's frame open.
+    pub(crate) static PLACED: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+}
+
+/// How the tests' bodies have calls in place.
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct Placing {
+    /// How many instructions of a call in place the body has done when it
+    /// stops inside it; `None` to go on to the return.
+    pub(crate) stops_after: Option<u32>,
+    /// A stop inside is a leave on a guess.
+    pub(crate) on_a_guess: bool,
+    /// The program whose body is entered: a compiler has the functions it
+    /// writes where they are called, and the tests' body reads them here.
+    pub(crate) program: Option<Rc<super::Program>>,
+}
+
+/// The most calls in place one in another, and the most a body has: a
+/// function that calls itself would have itself in place for as long as calls
+/// may nest.
+#[cfg(test)]
+const DEEPEST: usize = 3;
+#[cfg(test)]
+const MOST: usize = 200;
+
+#[cfg(test)]
+impl Placing {
+    fn instr(&self, func: usize, pc: u32) -> Option<&DecodedInstr> {
+        let of = self.program.as_deref()?.funcs.get(func)?;
+        of.code.get(pc as usize)?.as_ref()
+    }
+
+    /// What the tables of the body of `func` say of its calls in place: every
+    /// `callf` whose function can be, [`DEEPEST`] deep.
+    pub(super) fn rows(program: &super::Program, func: usize) -> Vec<Placed> {
+        let calls = |func: usize| {
+            let _ = program.ready(func, Span::default());
+            let of = program.funcs.get(func);
+            let code = of.into_iter().flat_map(|of| of.code.iter().flatten());
+            let calls = code.filter(|d| d.op == Op::CALLF);
+            let calls = calls.filter(|d| program.can_be_in_place(d.c as usize));
+            calls.map(|d| (d.pc, d.c as usize)).collect::<Vec<_>>()
+        };
+        let mut rows = Vec::new();
+        let mut around = vec![(0, func)];
+        for _ in 0..DEEPEST {
+            for (within, func) in std::mem::take(&mut around) {
+                for (pc, func) in calls(func) {
+                    if rows.len() < MOST {
+                        rows.push(Placed { within, pc });
+                        around.push((rows.len() as u32, func));
+                    }
+                }
+            }
+        }
+        rows
+    }
+
+    /// The body `entry` of `func`, entered at `pc`: the call that is there, in
+    /// place, or one instruction, and the call it leads to. So it has every
+    /// call of the function in place that it can: the bytecode runs what a
+    /// body stops at.
+    fn body<H: Host>(&self, entry: &BodyEntry, pc: u32, ctx: &mut Context, host: &mut H) -> Stop {
+        assert_eq!(ctx.within, 0, "a body is entered in its own function");
+        if let Some(stop) = self.at(entry, pc, ctx, host) {
+            return stop;
+        }
+        match self.one(entry.code_index, pc, false, ctx, host) {
+            Stop::At(next) if next != pc => {
+                let call = self.at(entry, next, ctx, host);
+                call.unwrap_or(Stop::At(next))
+            }
+            stop => stop,
+        }
+    }
+
+    /// What the body does at `pc` of its own function where a `callf` it has
+    /// in place is there: the callee's instructions one after another on the
+    /// registers the call would give it, each by a helper that is told where
+    /// the body is ([`Context::within`]), and at its `ret` what a `ret` does.
+    /// It stops after the call, or inside it. `None` where there is no such
+    /// call: it is an instruction like any other then.
+    fn at<H: Host>(
+        &self,
+        entry: &BodyEntry,
+        pc: u32,
+        ctx: &mut Context,
+        host: &mut H,
+    ) -> Option<Stop> {
+        let calls = entry.calls()?;
+        let mut within = self.into(calls, 0, entry.code_index, pc, ctx, host)?;
+        let (mut placed, mut now, mut done) = (1, 0, 0);
+        let stop = loop {
+            let here = calls.call(within)?;
+            let first = here.first as u32;
+            let d = self.instr(here.func, now)?;
+            if self.stops_after == Some(done) {
+                if self.on_a_guess {
+                    ctx.flags |= Context::LEFT_ON_A_GUESS;
+                }
+                break Stop::At(now);
+            }
+            done += 1;
+            if d.op == Op::RET {
+                // The result is moved, as a return moves it: nothing the
+                // function held is held any longer.
+                let given = first + d.a;
+                assert!(host.copy(ctx, first - 1, given) && host.clear(ctx, given));
+                (within, now) = (here.within, here.after as u32);
+                match within {
+                    0 => break Stop::At(now),
+                    _ => continue,
+                }
+            }
+            if let Some(call) = self.into(calls, within, here.func, now, ctx, host) {
+                placed += 1;
+                (within, now) = (call, 0);
+                continue;
+            }
+            ctx.within = within;
+            let stop = self.one(here.func, now, true, ctx, host);
+            assert_eq!(ctx.within, within, "where the body is, is its own to say");
+            if stop == Stop::At(now) || !matches!(stop, Stop::At(_)) {
+                // Nothing goes on here: the bytecode has the frames.
+                break stop;
+            }
+            ctx.within = 0;
+            // The context is the body's own: as a helper leaves it that is
+            // asked for nothing there.
+            let left = (ctx.frame, ctx.steps_left, ctx.nest);
+            assert_eq!(host.run(ctx, pc, pc), Stop::At(pc));
+            assert_eq!((ctx.frame, ctx.steps_left, ctx.nest), left);
+            if let Stop::At(next) = stop {
+                now = next;
+            }
+        };
+        ctx.within = within;
+        PLACED.with(|n| {
+            let (in_place, stopped) = n.get();
+            n.set((in_place + placed, stopped + u64::from(within != 0)));
+        });
+        Some(stop)
+    }
+
+    /// The body goes into the call at `pc` of `caller`, where it is `within`,
+    /// when it has that one in place: a call gives its function null in every
+    /// register past the arguments.
+    fn into<H: Host>(
+        &self,
+        calls: &Calls,
+        within: u32,
+        caller: usize,
+        pc: u32,
+        ctx: &mut Context,
+        host: &mut H,
+    ) -> Option<u32> {
+        let id = calls.at(within, pc)?;
+        let d = self.instr(caller, pc)?;
+        let call = calls.call(id)?;
+        let of = self.program.as_deref()?.funcs.get(call.func)?;
+        for reg in d.b_u..of.reg_count as u32 {
+            assert!(host.clear(ctx, call.first as u32 + reg));
+        }
+        Some(id)
+    }
+
+    /// The instruction at `pc` of `func`, by the helper this body runs its
+    /// instructions with; or all from there on, where it hands over what it
+    /// can and `whole` says that it may. In a call in place the host is had to
+    /// stand there first, as the loader's helpers for one do.
+    fn one<H: Host>(
+        &self,
+        func: usize,
+        pc: u32,
+        whole: bool,
+        ctx: &mut Context,
+        host: &mut H,
+    ) -> Stop {
+        let inside = ctx.within != 0;
+        let d = self.instr(func, pc);
+        let next = pc + d.map_or(1, |d| d.width);
+        let quick = THROUGH_QUICK.with(Cell::get);
+        if quick {
+            let done = match inside {
+                true => host.quick_in(ctx, pc),
+                false => host.quick(ctx, pc),
+            };
+            match done {
+                1 => {
+                    QUICK_RAN.with(|n| n.set(n.get() + 1));
+                    return Stop::At(next);
+                }
+                2 => return Stop::Raised(pc),
+                _ => {}
+            }
+        }
+        let of = self.program.as_deref().and_then(|p| p.funcs.get(func));
+        let to = match of {
+            Some(of) if whole && !quick && !ONE_AT_A_TIME.with(Cell::get) => of.code.len() as u32,
+            _ => next,
+        };
+        assert!(!inside || host.step_in(ctx));
+        let stop = match THROUGH_AGAIN.with(Cell::get) {
+            true => host.again(ctx, pc),
+            false => host.run(ctx, pc, to),
+        };
+        if inside {
+            host.step_out(ctx);
+        }
+        stop
+    }
 }
 
 /// What a test's body asks its host for ([`ASK_AT`]).
@@ -1864,6 +2254,7 @@ mod tests {
                 words: &words,
                 code,
             },
+            |_| None,
         )
     }
 
@@ -1895,7 +2286,8 @@ mod tests {
             entry(1, vec![Ty::Float]),
             entry(3, vec![Ty::Int]),
         ];
-        let raw = vec![None, None, Some((0, vec![0])), Some((1, vec![0])), None];
+        let row = |index| Some(Row::resuming(index, vec![0]));
+        let raw = vec![None, None, row(0), row(1), None];
         let bodies = (0..5).map(|_| OnceCell::new()).collect();
         let native = Native::build(None, Vec::new(), entries, 5, raw, bodies);
         let entries: Vec<bool> = (0..6).map(|f| native.has(f).entry()).collect();
@@ -1920,9 +2312,9 @@ mod tests {
     /// indexes the cells by that size at every switch of the frame on
     /// top, and what the compiler makes of the multiply is part of what
     /// a compiled program runs each turn: a shift. A field added to
-    /// [`BodyEntry`] moves it: the pc of a resume point is kept with its
-    /// counts for that reason ([`Pair`]), and an entry's own code beside the
-    /// cells ([`Native::own`]).
+    /// [`BodyEntry`] past its eight bytes to spare moves it: the pc of a
+    /// resume point is kept with its counts for that reason ([`Pair`]), and an
+    /// entry's own code beside the cells ([`Native::own`]).
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn the_cell_of_a_functions_body_keeps_its_size() {
@@ -1967,7 +2359,8 @@ mod tests {
     fn what_the_bodies_did_counts_a_body_that_was_asked_for_and_is_not_used() {
         // Four functions: 1 and 2 have a body, and the second resume
         // point of 2's starts no instruction; 0 and 3 have none.
-        let raw = vec![None, Some((0, vec![0, 4])), Some((1, vec![0, 99])), None];
+        let row = |index, resumes: &[u32]| Some(Row::resuming(index, resumes.to_vec()));
+        let raw = vec![None, row(0, &[0, 4]), row(1, &[0, 99]), None];
         let bodies = (0..4).map(|_| OnceCell::new()).collect();
         let native = Native::build(None, Vec::new(), Vec::new(), 4, raw, bodies);
         let code = ten_nops();

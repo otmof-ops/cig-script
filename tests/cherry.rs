@@ -279,11 +279,13 @@ mod with_a_stand_in {
                     func: 0,
                     offset: 0,
                     resumes: vec![0],
+                    calls: vec![],
                 },
                 Body {
                     func: 1,
                     offset: 8,
                     resumes: vec![0],
+                    calls: vec![],
                 },
             ],
             rule: Rule::Loops,

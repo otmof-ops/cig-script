@@ -80,8 +80,15 @@ impl Stop {
     }
 }
 
-/// The runtime's functions a body calls, through the context. Interface
-/// 2 has nine.
+/// The runtime's functions a body calls, through the context.
+///
+/// **A pc is of the body's own function,** and the instruction there is run on
+/// its registers. The three helpers that take one have a second each, for the
+/// function of the call in place that [`Context::within`] names (`run_in`,
+/// `again_in`, `quick_in`): functions of their own, so that the first ones,
+/// which a body may ask for in every turn of a loop, have nothing to tell
+/// apart. A register given by its number is counted from the body's own
+/// `R(0)`, wherever the body is.
 ///
 /// Each field's offset in this table is part of the interface: a body
 /// loads a function pointer by its offset here and calls through it in
@@ -210,6 +217,17 @@ pub struct Helpers {
     /// that, as one reached from a register does when the register is
     /// written.
     pub captured: unsafe extern "C" fn(ctx: *mut Context, up: u32) -> u64,
+    /// Offset 88. `run_in(ctx, from, to)`: [`run`](Helpers::run) in the
+    /// function of the call in place the context names ([`Context::within`]).
+    /// The frames of that call and of the ones around it are there while it
+    /// runs, and gone again when it returns.
+    pub run_in: unsafe extern "C" fn(ctx: *mut Context, from: u32, to: u32) -> u64,
+    /// Offset 96. `again_in(ctx, pc)`: [`again`](Helpers::again) there, with
+    /// the frames as `run_in` has them.
+    pub again_in: unsafe extern "C" fn(ctx: *mut Context, pc: u32) -> u64,
+    /// Offset 104. `quick_in(ctx, pc)`: [`quick`](Helpers::quick) there, on the
+    /// function's registers. No frame is made for it.
+    pub quick_in: unsafe extern "C" fn(ctx: *mut Context, pc: u32) -> u32,
 }
 
 /// What [`Helpers::look`] found, as it answers.
@@ -233,7 +251,7 @@ impl Item {
     pub const LIST: u32 = Item::List as u32;
 }
 
-// The layout the body is compiled against: eleven pointers of eight bytes,
+// The layout the body is compiled against: fourteen pointers of eight bytes,
 // which `layout` states as constants. Each constant is held to its field
 // on every target with 64-bit pointers, as the context's are and for the
 // same reason (`context.rs`); with narrower pointers each slot is four
@@ -255,6 +273,9 @@ const _: () = {
     assert!(core::mem::offset_of!(Helpers, take) == layout::HELPERS_TAKE);
     assert!(core::mem::offset_of!(Helpers, look) == layout::HELPERS_LOOK);
     assert!(core::mem::offset_of!(Helpers, captured) == layout::HELPERS_CAPTURED);
+    assert!(core::mem::offset_of!(Helpers, run_in) == layout::HELPERS_RUN_IN);
+    assert!(core::mem::offset_of!(Helpers, again_in) == layout::HELPERS_AGAIN_IN);
+    assert!(core::mem::offset_of!(Helpers, quick_in) == layout::HELPERS_QUICK_IN);
 
     // Every helper by name, with no `..`, as the context's fields are.
     const _: fn(&Helpers) = |it| {
@@ -270,6 +291,9 @@ const _: () = {
             take: _,
             look: _,
             captured: _,
+            run_in: _,
+            again_in: _,
+            quick_in: _,
         } = it;
     };
 };
@@ -347,6 +371,19 @@ pub trait Host {
     /// body's frame does ([`Helpers::captured`]). Null when there is no such
     /// capture. It runs no instruction and changes nothing.
     fn captured(&mut self, up: u32) -> *const Self::Value;
+    /// Stand in the call in place the context names ([`Context::within`]), with
+    /// the frames made of it and of the ones around it: the next [`Host::run`]
+    /// or [`Host::again`] is for that call's function, on its registers
+    /// ([`Helpers::run_in`], [`Helpers::again_in`]). `false` with nothing
+    /// changed when the body has no such call.
+    fn step_in(&mut self, ctx: &mut Context) -> bool;
+    /// Stand in the body's own function again, after [`Host::step_in`], with
+    /// the frames gone and the context the body's.
+    fn step_out(&mut self, ctx: &mut Context);
+    /// [`Host::quick`] for the instruction at `pc` of the function of the call
+    /// in place the context names, on its registers ([`Helpers::quick_in`]).
+    /// `0` when the body has no such call.
+    fn quick_in(&mut self, ctx: &mut Context, pc: u32) -> u32;
 }
 
 /// Why there is no mapping, or no [`Code`].
@@ -740,6 +777,9 @@ impl Code {
             take: sys::host_take_c::<H>,
             look: sys::host_look_c::<H>,
             captured: sys::host_captured_c::<H>,
+            run_in: sys::host_run_in_c::<H>,
+            again_in: sys::host_again_in_c::<H>,
+            quick_in: sys::host_quick_in_c::<H>,
         };
         ctx.helpers = &helpers as *const Helpers;
         ctx.host = host as *mut H as *mut core::ffi::c_void;
@@ -992,16 +1032,24 @@ mod sys {
         }
     }
 
-    /// `extern "C"` glue for `Host::quick`. On panic, `0` with the
-    /// panic stashed.
-    pub(super) unsafe extern "C" fn host_quick_c<H: Host>(ctx: *mut Context, pc: u32) -> u32 {
+    /// What `quick` and `quick_in` answer. On panic, `0` with the panic
+    /// stashed.
+    ///
+    /// # Safety
+    ///
+    /// `ctx` is what a body gives a helper ([`Code::enter`]).
+    #[inline(always)]
+    unsafe fn answer<H: Host>(
+        ctx: *mut Context,
+        ask: impl FnOnce(&mut H, &mut Context) -> u32,
+    ) -> u32 {
         // SAFETY: as in `host_run_c`.
         let host_ptr = unsafe { (*ctx).host as *mut H };
         let ctx_ptr = ctx;
         let result = catch_unwind(AssertUnwindSafe(|| {
             let host = unsafe { &mut *host_ptr };
             let cx = unsafe { &mut *ctx_ptr };
-            host.quick(cx, pc)
+            ask(host, cx)
         }));
         match result {
             // What is none of the three answers is "it did not run".
@@ -1012,6 +1060,18 @@ mod sys {
                 0
             }
         }
+    }
+
+    /// `extern "C"` glue for `Host::quick`.
+    pub(super) unsafe extern "C" fn host_quick_c<H: Host>(ctx: *mut Context, pc: u32) -> u32 {
+        // SAFETY: the context is a body's.
+        unsafe { answer::<H>(ctx, |host, cx| host.quick(cx, pc)) }
+    }
+
+    /// `extern "C"` glue for `Host::quick_in`.
+    pub(super) unsafe extern "C" fn host_quick_in_c<H: Host>(ctx: *mut Context, pc: u32) -> u32 {
+        // SAFETY: the context is a body's.
+        unsafe { answer::<H>(ctx, |host, cx| host.quick_in(cx, pc)) }
     }
 
     /// `extern "C"` glue for `Host::take`. On panic, `0` with the
@@ -1085,6 +1145,57 @@ mod sys {
                 0
             }
         }
+    }
+
+    /// What `ask` gives with the host standing in the call in place the context
+    /// names ([`Host::step_in`]): `run` or `again`, asked for through the
+    /// body's own table, as the body asks for them. Where there is no such
+    /// call it is [`Stop::Defect`] at `pc`, and nothing is asked.
+    ///
+    /// # Safety
+    ///
+    /// `ctx` is what a body gives a helper ([`Code::enter`]).
+    unsafe fn within<H: Host>(
+        ctx: *mut Context,
+        pc: u32,
+        ask: impl FnOnce(&super::Helpers) -> u64,
+    ) -> u64 {
+        // SAFETY: as in `host_run_c`. Neither borrow outlives the call of the
+        // host it is for: `ask` begins after the first and ends before the
+        // second.
+        let host = || unsafe { &mut *((*ctx).host as *mut H) };
+        let cx = || unsafe { &mut *ctx };
+        match catch_unwind(AssertUnwindSafe(|| host().step_in(cx()))) {
+            Ok(true) => {}
+            Ok(false) => return Stop::Defect(pc).bits(),
+            Err(payload) => {
+                store_panic(payload);
+                return Stop::Defect(pc).bits();
+            }
+        }
+        // SAFETY: the table is the one `Code::enter` made for this call of the
+        // body, on its own stack.
+        let given = ask(unsafe { &*(*ctx).helpers });
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| host().step_out(cx()))) {
+            store_panic(payload);
+        }
+        given
+    }
+
+    /// `extern "C"` glue for `run` in a call in place ([`within`]).
+    pub(super) unsafe extern "C" fn host_run_in_c<H: Host>(
+        ctx: *mut Context,
+        from: u32,
+        to: u32,
+    ) -> u64 {
+        // SAFETY: the context is a body's, and so is the helper asked for.
+        unsafe { within::<H>(ctx, from, |it| (it.run)(ctx, from, to)) }
+    }
+
+    /// `extern "C"` glue for `again` in a call in place ([`within`]).
+    pub(super) unsafe extern "C" fn host_again_in_c<H: Host>(ctx: *mut Context, pc: u32) -> u64 {
+        // SAFETY: as in `host_run_in_c`.
+        unsafe { within::<H>(ctx, pc, |it| (it.again)(ctx, pc)) }
     }
 
     /// The seals a memory file holds before [`sealed`] gives it out: no
@@ -1428,6 +1539,25 @@ mod sys {
 
     #[allow(clippy::extra_unused_type_parameters)]
     pub(super) unsafe extern "C" fn host_captured_c<H: Host>(_ctx: *mut Context, _up: u32) -> u64 {
+        0
+    }
+
+    #[allow(clippy::extra_unused_type_parameters)]
+    pub(super) unsafe extern "C" fn host_run_in_c<H: Host>(
+        _ctx: *mut Context,
+        _from: u32,
+        _to: u32,
+    ) -> u64 {
+        0
+    }
+
+    #[allow(clippy::extra_unused_type_parameters)]
+    pub(super) unsafe extern "C" fn host_again_in_c<H: Host>(_ctx: *mut Context, _pc: u32) -> u64 {
+        0
+    }
+
+    #[allow(clippy::extra_unused_type_parameters)]
+    pub(super) unsafe extern "C" fn host_quick_in_c<H: Host>(_ctx: *mut Context, _pc: u32) -> u32 {
         0
     }
 }

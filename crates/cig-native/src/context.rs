@@ -5,7 +5,7 @@
 
 use crate::loader::Helpers;
 
-/// The 80 bytes native code and its caller share for one call from the
+/// The 88 bytes native code and its caller share for one call from the
 /// caller: the two counts native code spends, where it writes why it
 /// left, and (for a body) the frame, the helper table and the host the
 /// helpers find their host by.
@@ -60,8 +60,21 @@ pub struct Context {
     /// Bodies: the frame's loop nesting, as the last `steps` instruction
     /// set it. Zero for an entry.
     pub nest: u32,
-    /// Zero.
-    pub zero: u32,
+    /// Bodies: the call in place the body is in, by its place among the
+    /// body's calls counted from 1 ([`Placed`](crate::Placed)); 0 in the
+    /// body's own function, and at every entry.
+    ///
+    /// **The body writes it** where somebody has to see the call's frame:
+    /// before it has an instruction of the call's function run
+    /// ([`Helpers::run_in`], [`Helpers::again_in`], [`Helpers::quick_in`]),
+    /// and before it returns a stop inside the call. The pc it gives is that function's
+    /// then. It writes 0 again when it goes on after such a helper.
+    ///
+    /// **The runtime reads it** there: it makes the frames of that call and of
+    /// the ones around it, from what the bytecode says of each, with the
+    /// registers as they lie. After a helper they are gone again. After a stop
+    /// they stay, and the bytecode goes on in the innermost.
+    pub within: u32,
     /// Bodies: the address of the function's site cells, one of eight
     /// bytes for each pc of its code: what a field instruction at that
     /// pc last found in a map that has a shape. In a cell, the shape
@@ -72,6 +85,11 @@ pub struct Context {
     /// has found one there. Native code reads the cells; only the
     /// runtime writes them. Null for an entry.
     pub sites: *const u64,
+    /// Bodies: the address of a table with a pointer for each of the body's
+    /// calls in place, in their order: where the site cells of that call's
+    /// function are, as `sites` is where the body's own are. Null for a body
+    /// that has none, and for an entry.
+    pub placed: *const *const u64,
 }
 
 impl Context {
@@ -117,8 +135,9 @@ impl Context {
             helpers: core::ptr::null(),
             host: core::ptr::null_mut(),
             nest: 0,
-            zero: 0,
+            within: 0,
             sites: core::ptr::null(),
+            placed: core::ptr::null(),
         }
     }
 }
@@ -149,8 +168,9 @@ const _: () = {
     assert!(core::mem::offset_of!(Context, helpers) == layout::CONTEXT_HELPERS);
     assert!(core::mem::offset_of!(Context, host) == layout::CONTEXT_HOST);
     assert!(core::mem::offset_of!(Context, nest) == layout::CONTEXT_NEST);
-    assert!(core::mem::offset_of!(Context, zero) == layout::CONTEXT_ZERO);
+    assert!(core::mem::offset_of!(Context, within) == layout::CONTEXT_WITHIN);
     assert!(core::mem::offset_of!(Context, sites) == layout::CONTEXT_SITES);
+    assert!(core::mem::offset_of!(Context, placed) == layout::CONTEXT_PLACED);
 
     // Every field by name, with no `..`: a field added to `Context` does
     // not compile until it is named here, with its constant and its
@@ -167,8 +187,9 @@ const _: () = {
             helpers: _,
             host: _,
             nest: _,
-            zero: _,
+            within: _,
             sites: _,
+            placed: _,
         } = it;
     };
 };
@@ -185,8 +206,8 @@ mod tests {
         assert!(c.frame.is_null());
         assert!(c.helpers.is_null());
         assert!(c.host.is_null());
-        assert_eq!((c.nest, c.zero), (0, 0));
-        assert!(c.sites.is_null());
+        assert_eq!((c.nest, c.within), (0, 0));
+        assert!(c.sites.is_null() && c.placed.is_null());
     }
 
     #[test]

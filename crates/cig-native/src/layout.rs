@@ -32,8 +32,8 @@
 //! size of the runtime's own value type is no substitute: with narrower
 //! pointers it has another size.
 
-/// The context's size: 80 bytes, aligned to 8.
-pub const CONTEXT_SIZE: usize = 80;
+/// The context's size: 88 bytes, aligned to 8.
+pub const CONTEXT_SIZE: usize = 88;
 
 /// Where [`Context::steps_left`](crate::Context::steps_left) is: an
 /// `i64`.
@@ -71,14 +71,16 @@ pub const CONTEXT_HOST: usize = 56;
 /// Where [`Context::nest`](crate::Context::nest) is: a `u32`.
 pub const CONTEXT_NEST: usize = 64;
 
-/// Where [`Context::zero`](crate::Context::zero) is: a `u32`. Native
-/// code never reads it; it is here so that the constants name every
-/// field.
-pub const CONTEXT_ZERO: usize = 68;
+/// Where [`Context::within`](crate::Context::within) is: a `u32`.
+pub const CONTEXT_WITHIN: usize = 68;
 
 /// Where [`Context::sites`](crate::Context::sites) is: a pointer of
 /// eight bytes.
 pub const CONTEXT_SITES: usize = 72;
+
+/// Where [`Context::placed`](crate::Context::placed) is: a pointer of
+/// eight bytes, to a table of such pointers.
+pub const CONTEXT_PLACED: usize = 80;
 
 /// Where, in a field instruction's cell of
 /// [`Context::sites`](crate::Context::sites), the shape is: a `u32`.
@@ -102,9 +104,9 @@ pub const fn field_cell(shape: u32, offset: u16, place: u16) -> u64 {
         | (place as u64) << (8 * FIELD_PLACE)
 }
 
-/// The size of the helpers' table: 88 bytes, eleven function pointers of
-/// eight bytes each.
-pub const HELPERS_SIZE: usize = 88;
+/// The size of the helpers' table: 112 bytes, fourteen function pointers
+/// of eight bytes each.
+pub const HELPERS_SIZE: usize = 112;
 
 /// Where [`Helpers::run`](crate::Helpers::run) is.
 pub const HELPERS_RUN: usize = 0;
@@ -139,10 +141,19 @@ pub const HELPERS_LOOK: usize = 72;
 /// Where [`Helpers::captured`](crate::Helpers::captured) is.
 pub const HELPERS_CAPTURED: usize = 80;
 
+/// Where [`Helpers::run_in`](crate::Helpers::run_in) is.
+pub const HELPERS_RUN_IN: usize = 88;
+
+/// Where [`Helpers::again_in`](crate::Helpers::again_in) is.
+pub const HELPERS_AGAIN_IN: usize = 96;
+
+/// Where [`Helpers::quick_in`](crate::Helpers::quick_in) is.
+pub const HELPERS_QUICK_IN: usize = 104;
+
 // What holds these numbers in every build, whatever its pointer width:
 // the 64-bit layout written out field by field, each field after the one
 // before it at that one's width (eight bytes for an `i64`, a `u64` or a
-// pointer, four for a `u32`), and the helper table as eleven slots of
+// pointer, four for a `u32`), and the helper table as fourteen slots of
 // eight bytes. A constant taken from the build's own types
 // (`size_of::<usize>()`, `offset_of!`) passes the assertions beside the
 // types where pointers are 64 bits and fails here where they are not.
@@ -159,9 +170,10 @@ const _: () = {
     assert!(CONTEXT_HELPERS == CONTEXT_FRAME + 8);
     assert!(CONTEXT_HOST == CONTEXT_HELPERS + 8);
     assert!(CONTEXT_NEST == CONTEXT_HOST + 8);
-    assert!(CONTEXT_ZERO == CONTEXT_NEST + 4);
-    assert!(CONTEXT_SITES == CONTEXT_ZERO + 4);
-    assert!(CONTEXT_SIZE == CONTEXT_SITES + 8);
+    assert!(CONTEXT_WITHIN == CONTEXT_NEST + 4);
+    assert!(CONTEXT_SITES == CONTEXT_WITHIN + 4);
+    assert!(CONTEXT_PLACED == CONTEXT_SITES + 8);
+    assert!(CONTEXT_SIZE == CONTEXT_PLACED + 8);
 
     // A field's cell: eight bytes, the shape in the last four.
     assert!(FIELD_PLACE == 0);
@@ -180,5 +192,8 @@ const _: () = {
     assert!(HELPERS_TAKE == HELPERS_QUICK + 8);
     assert!(HELPERS_LOOK == HELPERS_TAKE + 8);
     assert!(HELPERS_CAPTURED == HELPERS_LOOK + 8);
-    assert!(HELPERS_SIZE == HELPERS_CAPTURED + 8);
+    assert!(HELPERS_RUN_IN == HELPERS_CAPTURED + 8);
+    assert!(HELPERS_AGAIN_IN == HELPERS_RUN_IN + 8);
+    assert!(HELPERS_QUICK_IN == HELPERS_AGAIN_IN + 8);
+    assert!(HELPERS_SIZE == HELPERS_QUICK_IN + 8);
 };
