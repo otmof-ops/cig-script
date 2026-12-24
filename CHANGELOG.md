@@ -33,6 +33,11 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A script's own `stick text` is not the module `text`** (#382). The check
+  refused `text.len()` with E307 where the script had given the name `text`,
+  or that of any other module, to something of its own by `stick`. It took
+  what cig calls so for what cannot be assigned to. The same went for a
+  burn it asked for (E303) and for what it says of a shell's arguments.
 - **A back end you choose.** `cig-cherry` is about to have two that make
   machine code: Cranelift's and cig's own (otmof-ops/cig-compile#144). `cig
   cherry warm --backend NAME` says which one a script's native code is made

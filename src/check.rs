@@ -21,6 +21,9 @@ enum Binding {
     Mutable,
     Immutable,
     Function,
+    /// A name of cig's own: a builtin, a module, `args`. A script's own
+    /// `stick text` is not the module `text`.
+    Builtin,
 }
 
 /// A scope's names: each one's binding and its position among the names the
@@ -225,9 +228,9 @@ impl<'a> Checker<'a> {
         let names = stdlib::prelude_names();
         root.names.reserve(names.len() + 1 + extra_globals.len());
         for name in names {
-            root.add(name, Binding::Immutable);
+            root.add(name, Binding::Builtin);
         }
-        root.add("args", Binding::Immutable);
+        root.add("args", Binding::Builtin);
         for g in extra_globals {
             root.add(g, Binding::Mutable);
         }
@@ -716,7 +719,7 @@ impl<'a> Checker<'a> {
                                     }
                                 }
                             }
-                            Some(Binding::Immutable) => {
+                            Some(Binding::Immutable | Binding::Builtin) => {
                                 self.error_code(
                                     "E302",
                                     format!("`{name}` is a stick and cannot be reassigned"),
@@ -1011,31 +1014,25 @@ impl<'a> Checker<'a> {
                 ..
             } => {
                 // `fs.rm(...)` parses as a method call on the module ident.
-                if let (true, ExprKind::Ident(module)) = (self.diagnose, &receiver.kind) {
+                if let Some(module) = self.module_of(receiver) {
                     if module == "proc" && name == "run" {
                         self.shell_check(args, expr.span);
                     }
                     if module == "proc" {
                         self.skip_check(args, expr.span);
                     }
-                    if stdlib::is_module(module) && self.lookup(module) == Some(Binding::Immutable)
-                    {
-                        let qualified = format!("{module}.{name}");
-                        self.pack_check(&qualified, args);
-                        self.device_check(&qualified, args);
-                        self.member_check(module, name, expr.span);
-                        self.effect_by_name(&qualified, expr.span);
-                    }
+                    let qualified = format!("{module}.{name}");
+                    self.pack_check(&qualified, args);
+                    self.device_check(&qualified, args);
+                    self.member_check(module, name, expr.span);
+                    self.effect_by_name(&qualified, expr.span);
                 }
                 self.expr(receiver);
                 args.iter().for_each(|a| self.expr(a));
             }
             ExprKind::Member { object, name, .. } => {
-                if let (true, ExprKind::Ident(module)) = (self.diagnose, &object.kind) {
-                    if stdlib::is_module(module) && self.lookup(module) == Some(Binding::Immutable)
-                    {
-                        self.member_check(module, name, expr.span);
-                    }
+                if let Some(module) = self.module_of(object) {
+                    self.member_check(module, name, expr.span);
                 }
                 self.expr(object);
             }
@@ -1075,9 +1072,20 @@ impl<'a> Checker<'a> {
     /// A direct call of an effectful global outside any burn.
     fn effect_check(&mut self, callee: &Expr) {
         if let ExprKind::Ident(name) = &callee.kind {
-            if self.lookup(name) == Some(Binding::Immutable) {
+            if self.lookup(name) == Some(Binding::Builtin) {
                 self.effect_by_name(name, callee.span);
             }
+        }
+    }
+
+    /// The module an expression names, where this pass reports: one of
+    /// cig's, and not a name the script gave something of its own.
+    fn module_of<'e>(&self, e: &'e Expr) -> Option<&'e str> {
+        match &e.kind {
+            ExprKind::Ident(name) if self.diagnose && stdlib::is_module(name) => {
+                (self.lookup(name) == Some(Binding::Builtin)).then_some(name.as_str())
+            }
+            _ => None,
         }
     }
 
@@ -1164,6 +1172,33 @@ mod tests {
     fn module_typos_are_caught() {
         let r = run("exhale fs.read_txt(\"x\")");
         assert!(r.errors[0].hint.as_deref().unwrap().contains("read_text"));
+    }
+
+    /// A name the script gives something of its own is that, and not the
+    /// module cig has of the same name: whatever declared it, and no
+    /// further than its scope.
+    #[test]
+    fn a_module_is_not_a_name_the_script_has_of_its_own() {
+        for own in [
+            "stick text = \"a\"\nexhale text.len()",
+            "roll text = \"a\"\nexhale text.len()",
+            "pull f(text) { snuff text.len() }\nexhale f(\"a\")",
+            "for text in [\"a\"] { exhale text.len() }",
+            "stick text = {len: 1}\nexhale text.len",
+            "stick fs = {rm: pack(x) => x}\nfs.rm(1)",
+            "stick proc = {run: pack(x) => x}\nproc.run(\"a | b\")",
+        ] {
+            let r = run(own);
+            assert!(r.errors.is_empty(), "{own}: {:?}", r.errors);
+            assert!(r.warnings.is_empty(), "{own}: {:?}", r.warnings);
+        }
+        for cigs in [
+            "exhale text.len(\"a\")",
+            "if true { stick text = 1\nexhale text }\nexhale text.len(\"a\")",
+        ] {
+            assert_eq!(run(cigs).errors[0].code, "E307", "{cigs}");
+        }
+        assert_eq!(run("fs.rm(\"x\")").errors[0].code, "E303");
     }
 
     #[test]

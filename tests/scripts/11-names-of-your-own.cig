@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# a script's own names over a module's: whatever declares one, what it holds is what is asked
+stick text = "abc"
+exhale text.len(), text.upper()
+roll path = [3, 1, 2]
+path.push(4)
+exhale path.len(), path[3]
+stick math = {abs: 7, pi: "mine"}
+exhale math.abs, math.pi, math.keys()
+stick json = pack(x) => x + 1
+exhale json(1)
+for env in ["a", "bc"] { exhale env.len() }
+pull of(hash, csv) { snuff hash.len() + csv }
+exhale of("four", 5)
+if true {
+  stick fs = "inner"
+  exhale fs.len()
+}
+# and where the script has none of its own, the module is there
+exhale fs.exists("/definitely/not/here"), hash.short("abc")

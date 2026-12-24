@@ -36,3 +36,33 @@
 #
 # 1.26.0, compared with 1.25.0 on 2026-12-22: 211 scripts, 1,055 runs, no
 # difference, no row.
+
+# A script's own `stick text` was taken for the module `text`, and the script
+# was refused by the check. It runs now.
+[[meant]]
+script = "tests/scripts/11-names-of-your-own.cig"
+differs = "exit"
+because = "#382"
+heading = "Fixes that change what a script did"
+release = "1.27.0"
+
+[[meant]]
+script = "tests/scripts/11-names-of-your-own.cig"
+differs = "output"
+because = "#382"
+heading = "Fixes that change what a script did"
+release = "1.27.0"
+
+[[meant]]
+script = "tests/scripts/11-names-of-your-own.cig"
+differs = "said"
+because = "#382"
+heading = "Fixes that change what a script did"
+release = "1.27.0"
+
+[[meant]]
+script = "tests/scripts/11-names-of-your-own.cig"
+differs = "record"
+because = "#382"
+heading = "Fixes that change what a script did"
+release = "1.27.0"
