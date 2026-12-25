@@ -1314,6 +1314,13 @@ the release does not publish without one (`tests/release_corpus.rs`,
   cells, a two-word `callf`); random modules that call by index, the
   same on the machine with no body and in every style of body; and a
   profile's site.
+- **The studies behind cig-cherry are public** (#279;
+  `docs/research/cherry/`). Eight studies of what a just-in-time compiler has to
+  decide that an ahead-of-time compiler does not: when to compile, collecting
+  feedback, entering a running loop, exits, caches and signing, what the system
+  allows, the roads not taken, and what to write in place. Each cites its
+  systems by file at a pinned commit, and the README says what cig measured
+  first, which papers were read, and what became of every recommendation.
 
 ## 1.26.0 — 2026-12-23
 
