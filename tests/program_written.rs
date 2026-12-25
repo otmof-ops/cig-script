@@ -333,6 +333,45 @@ fn a_damaged_or_newer_section_shows_the_place_as_lowered_and_says_so() {
     assert!(said.contains("\"line\":3,\"col\":32"), "{said}");
 }
 
+/// Section `guesses` is the compiler's: what it guessed the native code
+/// from. Nothing that runs a program reads it, so a program with it,
+/// whole, damaged or of a version nobody wrote, says and does what the
+/// program without it does.
+#[test]
+fn a_program_with_guesses_runs_as_without_them() {
+    let s = Sandbox::new();
+    let guesses = |version: u16, bytes: &[u8]| Section {
+        id: program::GUESSES_SECTION.to_string(),
+        version,
+        encoding: program::Encoding::Stored,
+        required: false,
+        bytes: bytes.to_vec(),
+    };
+    let bare = s.program("bare", Stage::B, Vec::new());
+    let whole = s.program("whole", Stage::B, vec![guesses(3, b"cigprof\0 and so on")]);
+    let newer = s.program("newer", Stage::B, vec![guesses(99, b"something else")]);
+    // Its body changed after the table was written.
+    let mut bytes = fs::read(&whole).unwrap();
+    let at = body_at(&whole, program::GUESSES_SECTION);
+    bytes[at + 3] ^= 0x55;
+    let damaged = s.place("damaged", &bytes);
+    for args in [&[][..], &["made"], &["appended"], &["fine"]] {
+        let want = s.run(&bare, &[], args);
+        for exe in [&whole, &newer, &damaged] {
+            let got = s.run(exe, &[], args);
+            assert_eq!(got.status.code(), want.status.code(), "{args:?}");
+            assert_eq!(text(&got.stdout), text(&want.stdout), "{args:?}");
+            assert_eq!(text(&got.stderr), text(&want.stderr), "{args:?}");
+        }
+    }
+    // It is listed, and it sorts before `native`, as an id a reader does
+    // not know by name.
+    let listed = text(&s.run(&whole, &["--cig-program"], &[]).stdout);
+    assert!(listed.contains("guesses"), "{listed}");
+    assert!(program::GUESSES_SECTION < program::NATIVE_SECTION);
+    assert!(!program::KNOWN_SECTIONS.contains(&program::GUESSES_SECTION));
+}
+
 /// A program whose runtime does not know the section holds the table's
 /// rules for it and skips it: its id sorts after the ids a reader knows by
 /// name, as any id it does not know.

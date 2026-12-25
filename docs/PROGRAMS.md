@@ -25,7 +25,7 @@ trailer            56 bytes, "CIGPROG2" first
 
 **A table entry** (64 bytes): the id (8, lower-case ASCII letters, digits and `-`, a letter first, zero-padded), the body's version (u16), the encoding (u8: `0` stored as is, `1` raw DEFLATE, RFC 1951), flags (u8: bit 0 required, other bits `0`), the decoded length (u32), the offset from `P` (u64), the stored length (u64), and the sha256 of the stored bytes (32).
 
-**The record** is one JSON object without whitespace, its keys in this order: `format` (`2`), `name`, `file`, `sha256` (of the script's text, decoded, hex; as in format 1, so `cig runs` and `--unburn` work across formats), `cig`, `compiler`, `stage` (`"a"` runs the source on the tree-walker, `"b"` the bytecode on the VM, `"c"` the bytecode on the VM with the `native` section's code called from it), `opt` (the level it was built at), `target` (the target triple, at most 64 characters), `runtime_sha256` (the sha256 of the bytes before `P`), and `own_flags` (`true`, written only when set). A reader ignores keys it does not know. `name`, `file`, `compiler` and `cig` follow format 1's limits; `opt` and `target` are printable text.
+**The record** is one JSON object without whitespace, its keys in this order: `format` (`2`), `name`, `file`, `sha256` (of the script's text, decoded, hex; as in format 1, so `cig runs` and `--unburn` work across formats), `cig`, `compiler`, `stage` (`"a"` runs the source on the tree-walker, `"b"` the bytecode on the VM, `"c"` the bytecode on the VM with the `native` section's code called from it), `opt` (the level it was built at), `target` (the target triple, at most 64 characters), `runtime_sha256` (the sha256 of the bytes before `P`), `own_flags` (`true`, written only when set), `backend` (what made the machine code, where there is some and its maker says so) and `guessed` (how many functions have machine code with a guess from a declared type, written where any has). A reader ignores keys it does not know. `name`, `file`, `compiler` and `cig` follow format 1's limits; `opt` and `target` are printable text.
 
 **The sections:**
 
@@ -36,6 +36,7 @@ trailer            56 bytes, "CIGPROG2" first
 | `tree`, `snap` | the checked tree and the top level's constants, archived | optional | absent | absent |
 | `sbom` | the program's CycloneDX SBOM, DEFLATE | optional | optional | optional |
 | `native` | machine code for some of the script's functions, with its tables (the `cig-native` crate's layout), stored as is | absent | absent | present, not required |
+| `guesses` | what the compiler guessed the native code from, beside what it proved: a profile's bytes (`cig-native`'s `profile`), made from the types a `.cigar` file declares. `cigcompile verify` compiles the program again from it. Nothing that runs a program reads it, whole or damaged or of another version | absent | absent | optional |
 | `written` | for a script that was lowered from another file: that file, and where each place of the script was written in it ([below](#a-script-lowered-from-another-file)); DEFLATE when it is 4 KiB or more | optional | optional | optional |
 
 The same inputs give the same bytes.

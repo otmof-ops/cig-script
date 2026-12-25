@@ -65,6 +65,17 @@ the release does not publish without one (`tests/release_corpus.rs`,
   bench --auto` over five programs: what a user gets without asking beside the
   best of the VM, warmed and compiled. A report, until its rows come from the
   runners.
+- **A program may carry what its native code was guessed from** (#339, step
+  C3; cig-compile's decision 0022). Section `guesses` of a stage `c` program
+  holds a profile's bytes: the types a `.cigar` file declares, as the compiler
+  turned them into guesses. It is the compiler's and its `verify`'s. Nothing
+  that runs a program reads it: a program with the section, whole, damaged or
+  of another version, runs as the program without it (test
+  `a_program_with_guesses_runs_as_without_them`). The record's `guessed` says
+  how many functions have such a guess, written where any has. For the
+  family's compilers: `program::GUESSES_SECTION`, `Record::guessed`,
+  `Build::guessed`. Format: `docs/PROGRAMS.md`.
+
 - **A name for a constant costs nothing** (#279, #339; decision 0022). `stick
   MOD = 1000003` at the top of a script was captured by every function that read
   it. It is the constant there now, as if it were written out, and a function
