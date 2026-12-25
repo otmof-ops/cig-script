@@ -438,6 +438,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "cig-cherry-stand-in"
+version = "0.0.0"
+
+[[package]]
 name = "cig-copy"
 version = "0.1.0"
 
