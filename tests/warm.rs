@@ -2529,11 +2529,14 @@ fn a_run_that_lasts_gives_a_function_up_that_is_slower_with_its_native_code() {
     ];
     // A run decides by what it measures of itself, and on a machine that is
     // busy with something else one may not see enough. It then changes nothing
-    // and leaves nothing, so the next run is asked the same.
+    // and leaves its time as any run does. That is taken away, so that what is
+    // there in the end is the deciding run's.
+    let paces = place.tin.home().join("tin").join("paces");
     let mut asked = 0;
     let said = loop {
         asked += 1;
         let _ = std::fs::remove_file(&stats);
+        let _ = std::fs::remove_dir_all(&paces);
         let out = place.cig(&["run", "--explain-tiers", "--json", "s.cig"], &vars);
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
         assert!(text(&out.stdout).starts_with("2000000\n"));
@@ -2550,7 +2553,6 @@ fn a_run_that_lasts_gives_a_function_up_that_is_slower_with_its_native_code() {
     assert_eq!(one["closed"], 1, "{said}");
     // It was on both paths, so its time is no sample of either, and the marks
     // it leaves are for the next build.
-    let paces = place.tin.home().join("tin").join("paces");
     assert!(!paces.exists(), "the run left its time");
 }
 
