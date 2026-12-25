@@ -2,6 +2,8 @@
 
 **Status:** accepted and built, 2026-12-25 (#339, step 4b; #279, S5; #256, "The JIT is cig's adaptive optimising tier"). It adds to [0008](0008-exits-for-guesses.md) and [0013](0013-native-code-looks-at-a-value-where-it-lies.md). The compiler's half is cig-compile's.
 
+**Research:** [calls.md](../research/calls.md). A call and its return are 568 to 737 machine instructions, nearly half of which is not the call, and moving code did not take it off. What is left is what the call does, so native code has to do without the call.
+
 ## Context
 
 A call costs the VM 410 machine instructions, and most functions that programs call often do less than that themselves: 2 to 27 instructions of bytecode, no loop. cig-compile has begun to write such a function where a loop calls it, for functions that work on numbers alone. Those are easy. They change nothing anyone can see, so when machine code meets something it doesn't cover, it forgets what it did and the VM makes the whole call.

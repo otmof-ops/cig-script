@@ -36,6 +36,7 @@ trailer            56 bytes, "CIGPROG2" first
 | `tree`, `snap` | the checked tree and the top level's constants, archived | optional | absent | absent |
 | `sbom` | the program's CycloneDX SBOM, DEFLATE | optional | optional | optional |
 | `native` | machine code for some of the script's functions, with its tables (the `cig-native` crate's layout), stored as is | absent | absent | present, not required |
+| `written` | for a script that was lowered from another file: that file, and where each place of the script was written in it ([below](#a-script-lowered-from-another-file)); DEFLATE when it is 4 KiB or more | optional | optional | optional |
 
 The same inputs give the same bytes.
 
@@ -65,6 +66,30 @@ The same inputs give the same bytes.
 The `source` body of a stage `b` program is read only when something uses it, and checked the first time: `--interp`, `--chains`, `--light` when the name is not a chain the program declared (for the list of chains in the hint), and an error that quotes its line. When an error is reported and the `source` body does not match, the program's own error is still reported, with its position and without the quoted line, followed by `= note: the line is not shown: this program's source section is damaged (E1050): ...` (`note` in `--json`); the exit code is the program's error's.
 
 **`CIG_VALIDATE=1`** makes a start read, hash and decode every section before the program runs, so a damaged body anywhere is refused at once, `--help` included.
+
+#### A script lowered from another file
+
+A program made from a `.cig` script runs the script's text, and an error's place in that text is its place in the file. A program made from a file in another language of the family (a medium or full CigarScript file) runs the CigScript the file was lowered to. Such a program carries section `written`, version 1, and shows a run-time error **where the file was written**: `file` names that file, and the line, the column, the quoted line and the caret are its own ([decision 0021](decisions/0021-a-program-knows-where-its-file-was-written.md)).
+
+```text
+rows        u32, how many rows follow
+row         12 bytes each: lowered (u32), written (u32), kind (u32)
+the file    every byte after the rows: the file as written, UTF-8
+```
+
+A row says where the script's text from offset `lowered` on, up to the next row's `lowered`, was written. Offsets are bytes; the rows are in the order of `lowered`, each greater than the one before; text before the first row has no place.
+
+| kind | the script's text is | its place in the file | an error there is shown |
+|---|---|---|---|
+| `0` copied | the file's own, byte for byte | `written` plus the distance from `lowered` | at that place, with a caret from the error's start to its end as written, up to the line's end |
+| `1` made | what the lowering wrote in place of something in the file | `written`, for all of it | as the whole line at `written`, from its first character that is not blank to its last |
+| `2` appended | what the lowering put after the file | none | in the script's text, as a program without the section shows it |
+
+- **Who reads it.** No start does: the section is one more entry of the table. An error about to be shown reads the body, checks it against the table's sha256 and finds its row. A program without the section behaves as it always did.
+- **`--json`** gives `line` and `col` as written, and the run's record keeps the diagnostic as it was shown. The journal keeps a burn's line in the script's text, as before.
+- **The rules,** held before anything of the body is used: the rows fit in the body; each kind is `0`, `1` or `2`; the rows are in order; a copied or made row's `written` lies in the file, on a character's first byte; the file is UTF-8. A copied place that runs past the file's end or lands inside a character is no place, and the error is shown in the script's text.
+- **A section that does not read** (it does not match the table, breaks a rule, or has a version this cig does not read) never hides the program's error: the error is reported as a program without the section reports it, followed by `= note: the place is shown as lowered: this program's written section is damaged (E1050): ...` (`note` in `--json`); the exit code is the program's error's. `CIG_VALIDATE=1` refuses such a program at its start.
+- **A cig that does not know the section** skips it: it is not required, and its id sorts where any id a reader does not know sorts. Such a program shows its places in the script's text.
 
 ### Format 1
 
@@ -126,7 +151,7 @@ A program without `own_flags` is unchanged.
 
 ## Same as `cig run`, and what differs
 
-The same: the kernel, burns, rollback, `--dry-run`, error positions (they point at `file` as compiled), and the burn protocol.
+The same: the kernel, burns, rollback, `--dry-run`, error positions (they point at `file` as compiled; for a script lowered from another file, at that file [as written](#a-script-lowered-from-another-file)), and the burn protocol.
 
 - **No check at start.** The script was checked when it was compiled, and the warnings were shown then. Its names are still resolved as the check resolves them, by the check's own walk without its diagnostics, so the tree-walker (stage `a`, and `--interp`) reads a variable from its place as `cig run` does: the top level before the first line runs, a function's body the first time it is called. Nothing is reported there; a name it cannot place is looked up by name when it is read, as it always was. `cig run --no-check` does the same.
 - **No pin, no trial.** The program is its cig, so there is nothing to dispatch to or compare against.

@@ -4,7 +4,7 @@
 
 use cigscript::lower::cir::free::{calls_free, drop_known, is_free, pull_slots};
 use cigscript::lower::cir::ir::{
-    self, Block, Class, Const, FuncId, FuncKind, Instr, InstrId, Kind, Module, Ty, ValueId,
+    self, Block, Class, Const, Func, FuncId, FuncKind, Instr, InstrId, Kind, Module, Ty, ValueId,
     ValueInfo, VarId,
 };
 use cigscript::lower::cir::lower::Fail;
@@ -1752,7 +1752,7 @@ fn the_free_set_is_the_pulls_that_capture_nothing_once_calls_by_name_are_taken_o
         ),
         (
             "a pull that captures data takes out the pulls that call it, however far",
-            "stick k = 3\npull data(a) {\n  snuff a + k\n}\npull via(a) {\n  snuff data(a)\n}\npull far(a) {\n  snuff via(a)\n}\npull plain(a) {\n  snuff a\n}\nexhale far(1), plain(2)\n",
+            "stick k = len([1, 2, 3])\npull data(a) {\n  snuff a + k\n}\npull via(a) {\n  snuff data(a)\n}\npull far(a) {\n  snuff via(a)\n}\npull plain(a) {\n  snuff a\n}\nexhale far(1), plain(2)\n",
             vec![
                 pull("data", false, &["k"], true),
                 pull("via", false, &["data"], true),
@@ -1843,7 +1843,7 @@ fn captures_that_do_not_add_up_are_a_bug_of_the_lowering_on_every_build() {
     // Worked out again, a module's captures come out as they are; one the
     // lowering would not make is refused, with debug assertions or without:
     // left alone, it would keep closures its calls no longer read.
-    let src = "stick x = 1\npull f() { snuff x }\nexhale f()\n";
+    let src = "stick x = [1]\npull f() { snuff x }\nexhale f()\n";
     let mut m = lower_source(src, "f.cig").unwrap();
     let text = print::print(&m);
     drop_known(&mut m).expect("the lowering's own module");
@@ -1853,6 +1853,168 @@ fn captures_that_do_not_add_up_are_a_bug_of_the_lowering_on_every_build() {
     match drop_known(&mut m) {
         Err(Fail::Bug(what)) => assert!(what.contains("a capture is missing"), "{what}"),
         other => panic!("{other:?}"),
+    }
+}
+
+// ----- constants where they are read ------------------------------------------
+
+/// The one pull called `f` of `src`: the names it captures, and its text.
+fn reader(src: &str) -> (Vec<String>, String) {
+    let m = lower_source(src, "f.cig").unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    let mut named = m.funcs.iter().filter(|f| f.name.as_deref() == Some("f"));
+    let (f, None) = (named.next().expect("an `f`"), named.next()) else {
+        panic!("one `f`: {src}");
+    };
+    let name = |v: &VarId| m.vars[v.0 as usize].name.clone();
+    let text = print::print(&m);
+    let from = text
+        .find(&format!("func @{} ", f.id.0))
+        .expect("it is printed");
+    let own = &text[from..];
+    let own = own.find("\n}").map_or(own, |end| &own[..end]);
+    (f.captures.iter().map(name).collect(), own.to_string())
+}
+
+/// A `stick` that is declared with a constant is that constant in every
+/// function that reads it, and is not captured for it.
+#[test]
+fn a_stick_with_a_constant_is_that_constant_in_the_functions_that_read_it() {
+    let text = |bytes: usize| "x".repeat(bytes);
+    for (declared, is) in [
+        ("stick k = 3".to_string(), "const 3"),
+        ("stick k = -3".to_string(), "const -3"),
+        ("stick k = 1.5".to_string(), "const 1.5"),
+        ("stick k = true".to_string(), "const true"),
+        ("stick k = null".to_string(), "const null"),
+        ("stick k = \"three\"".to_string(), "const \"three\""),
+        // One that comes of others.
+        (
+            "stick two = 2\nstick k = two * two - 1".to_string(),
+            "const 3",
+        ),
+        ("stick k = \"a\" + \"b\"".to_string(), "const \"ab\""),
+        ("stick k = 2 < 3".to_string(), "const true"),
+        // As long as a text may be.
+        (format!("stick k = \"{}\"", text(64)), "const \"xxxx"),
+    ] {
+        let src = format!("{declared}\npull f() {{\n  snuff k\n}}\nexhale f()\n");
+        let (captures, own) = reader(&src);
+        assert!(captures.is_empty(), "{declared}: {captures:?}");
+        assert!(own.contains(is), "{declared}: {own}");
+    }
+    // What the text does not say, or says too long, is captured as it was.
+    for declared in [
+        "roll k = 3".to_string(),
+        "stick k = [3]".to_string(),
+        "stick k = {a: 3}".to_string(),
+        "stick k = len(\"abc\")".to_string(),
+        "stick n = len(\"abc\")\nstick k = n + 1".to_string(),
+        "stick k = \"${1}\"".to_string(),
+        // An operator that can fail runs where it stands.
+        "stick k = 9223372036854775807 + 1".to_string(),
+        "stick k = 7 / 2".to_string(),
+        format!("stick k = \"{}\"", text(65)),
+        format!("stick k = \"{}\" + \"{}\"", text(33), text(32)),
+    ] {
+        let src = format!("{declared}\npull f() {{\n  snuff k\n}}\nexhale f()\n");
+        assert_eq!(reader(&src).0, ["k"], "{declared}");
+    }
+}
+
+/// Whose it is goes by the slot and not by the name, however deep the reader
+/// lies; and a function between the two hands nothing down.
+#[test]
+fn a_constant_is_read_from_the_slot_that_is_meant() {
+    let of = |src: &str| {
+        let (captures, own) = reader(src);
+        assert!(captures.is_empty(), "{captures:?}: {src}");
+        own
+    };
+    let inner = "stick k = 1\npull g(n) {\n  stick k = 2\n  pull f() {\n    snuff k\n  }\n  snuff f() + n\n}\nexhale g(k)\n";
+    assert!(of(inner).contains("const 2"));
+    let outer = "stick k = 1\npull g(n) {\n  pull f() {\n    snuff k\n  }\n  {\n    stick k = 2\n    n + k\n  }\n  snuff f()\n}\nexhale g(k)\n";
+    let outer = outer.replace(
+        "  {\n    stick k = 2\n    n + k\n  }\n",
+        "  if n > 0 {\n    stick k = 2\n    exhale k\n  }\n",
+    );
+    assert!(of(&outer).contains("const 1"));
+    // One the function computes from an outer one, for a function inside it.
+    let deep = "stick a = 10\npull g() {\n  stick b = a + 1\n  pull f() {\n    snuff b * 2\n  }\n  snuff f()\n}\nexhale g()\n";
+    assert!(of(deep).contains("const 11"));
+    // `g` captured `k` only to hand it to `f`.
+    let handed = "stick k = 1\npull g() {\n  stick l = pack() {\n    pull f() {\n      snuff k\n    }\n    snuff f()\n  }\n  snuff l()\n}\nexhale g()\n";
+    let m = lower_source(handed, "f.cig").unwrap();
+    assert!(m.funcs.iter().all(|f| f.captures.is_empty()));
+    let k = m.vars.iter().find(|v| v.name == "k").unwrap();
+    assert!(!k.captured, "nobody captures it any more");
+    // A value goes by its number in its own function: that the top level has a
+    // constant of the same number says nothing of what `g` is given.
+    let many: String = (0..40).map(|n| format!("stick n{n} = {n}\n")).collect();
+    let given = format!("{many}pull h() {{\n  snuff n0\n}}\npull g() {{\n  stick k = len(\"abc\")\n  pull f() {{\n    snuff k\n  }}\n  snuff f()\n}}\nexhale h(), g()\n");
+    assert_eq!(reader(&given).0, ["k"]);
+    // A parameter of the name is no constant.
+    let own = "stick k = 1\npull f(k) {\n  snuff k\n}\nexhale f(5)\n";
+    assert!(!of(own).contains("const"));
+}
+
+/// It is put where it is read in any block of the function, with its type, and a
+/// slot that is declared inside a block is as well known as one at the top.
+#[test]
+fn a_constant_is_put_into_every_block_and_from_every_block() {
+    /// The constants 3 of `b` whose value is known to be an int, and the slots
+    /// that are read.
+    fn look(m: &Module, f: &Func, b: &Block, found: &mut (usize, Vec<String>)) {
+        for i in &b.instrs {
+            match &i.kind {
+                Kind::Const(Const::Int(3)) => {
+                    let r = i.result.expect("a value");
+                    found.0 += usize::from(f.vals[r.0 as usize].ty == Ty::Int);
+                }
+                Kind::Load(v) => found.1.push(m.vars[v.0 as usize].name.clone()),
+                _ => {}
+            }
+            for inside in i.kind.blocks() {
+                look(m, f, inside, found);
+            }
+        }
+    }
+    for (src, reads) in [
+        // Read in a branch in a loop.
+        (
+            "stick k = 3\npull f(n) {\n  roll t = 0\n  for i in 0..n {\n    if i > 1 { t = t + k }\n  }\n  snuff t\n}\nexhale f(4)\n",
+            &["n", "i", "t", "t"][..],
+        ),
+        // Declared in a loop, and read by a function that is made there.
+        (
+            "pull g(n) {\n  roll t = 0\n  for i in 0..n {\n    stick k = 3\n    pull f() { snuff k }\n    t = t + f()\n  }\n  snuff t\n}\nexhale g(4)\n",
+            &[],
+        ),
+    ] {
+        assert!(reader(src).0.is_empty(), "{src}");
+        let m = lower_source(src, "f.cig").unwrap();
+        let named = |f: &&Func| f.name.as_deref() == Some("f");
+        let f = m.funcs.iter().find(named).unwrap();
+        let mut found = (0, Vec::new());
+        look(&m, f, &f.body, &mut found);
+        assert_eq!(found, (1, reads.iter().map(|r| r.to_string()).collect()), "{src}");
+    }
+}
+
+/// A function that could run before the declaration is still the
+/// tree-walker's to run: there the name is not declared yet, and is no
+/// constant.
+#[test]
+fn a_constant_that_could_be_read_before_its_declaration_is_still_refused() {
+    for src in [
+        "try { exhale f() } ashtray e { exhale e.message }\nstick k = 5\npull f() { snuff k }\nexhale f()\n",
+        "pull g(n) {\n  if n > 0 { exhale f() }\n  stick k = 9\n  pull f() { snuff k + 1 }\n  snuff f()\n}\nexhale g(0)\n",
+    ] {
+        match lower_source(src, "f.cig") {
+            Err(LowerError::Refused { what: why, .. }) => {
+                assert!(why.contains("a name read before its declaration"), "{why}");
+            }
+            other => panic!("{src}: {:?}", other.map(|m| print::print(&m))),
+        }
     }
 }
 

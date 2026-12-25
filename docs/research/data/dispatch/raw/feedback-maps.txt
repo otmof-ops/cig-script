@@ -1,0 +1,7 @@
+25000
+feedback: recordings=1 steps=all
+fn0 - started
+  13 setindex operands {map} {string}
+  29 mulk operands {int} {int}
+  32 callm method {map} 3:5
+  35 addk operands {int} {int}

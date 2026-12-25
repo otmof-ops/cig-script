@@ -1,0 +1,12 @@
+1108889 6 80000
+feedback: recordings=1 steps=all
+fn0 - started
+  4 callm method {list} 2:8
+  11 mul operands {int} {int}
+  21 callm method {list} 2:2
+  26 callm method {list} 2:22
+  32 callm method {string} 1:12
+  37 callm method {string} 1:13
+  42 callm method {string} 1:6
+  45 callm.l method {string} 1:0
+  48 callm.l method {list} 2:0

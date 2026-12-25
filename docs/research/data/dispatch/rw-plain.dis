@@ -1,0 +1,2228 @@
+
+cig:     file format elf64-x86-64
+
+
+Disassembly of section .text:
+
+00000000004c9400 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_>:
+  4c9400:	push   %rbp
+  4c9401:	push   %r15
+  4c9403:	push   %r14
+  4c9405:	push   %r13
+  4c9407:	push   %r12
+  4c9409:	push   %rbx
+  4c940a:	sub    $0x98,%rsp
+  4c9411:	mov    %rcx,%r14
+  4c9414:	mov    %rdx,%r15
+  4c9417:	mov    %rsi,%r12
+  4c941a:	mov    %rcx,%rax
+  4c941d:	add    $0x200,%rax
+  4c9423:	mov    $0xffffffffffffffff,%rsi
+  4c942a:	cmovae %rax,%rsi
+  4c942e:	cmp    %rsi,0x10(%rdi)
+  4c9432:	jb     4cb74d <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x234d>
+  4c9438:	cs cs cs cs mov 0x40(%rdi),%rbx
+  4c9440:	test   %rbx,%rbx
+  4c9443:	je     4cb765 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2365>
+  4c9449:	mov    0x90(%rdi),%rax
+  4c9450:	mov    %rax,0x30(%rsp)
+  4c9455:	shl    $0x6,%rbx
+  4c9459:	mov    0x38(%rdi),%rbp
+  4c945d:	mov    -0x10(%rbp,%rbx,1),%edx
+  4c9461:	cmp    $0xffffffff,%edx
+  4c9464:	jne    4cb785 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2385>
+  4c946a:	mov    $0x8,%eax
+  4c946f:	xor    %r10d,%r10d
+  4c9472:	mov    0x10(%rdi),%rsi
+  4c9476:	sub    %r14,%rsi
+  4c9479:	jb     4cb711 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2311>
+  4c947f:	add    %rbx,%rbp
+  4c9482:	shl    $0x4,%r14
+  4c9486:	add    0x8(%rdi),%r14
+  4c948a:	cmp    $0x200,%rsi
+  4c9491:	jb     4cb7bc <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x23bc>
+  4c9497:	mov    0x70(%r12),%rcx
+  4c949c:	mov    %rcx,0x90(%rsp)
+  4c94a4:	cmp    %rcx,%r15
+  4c94a7:	jae    4cb711 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2311>
+  4c94ad:	mov    %r10,0x70(%rsp)
+  4c94b2:	mov    %rax,0x68(%rsp)
+  4c94b7:	mov    %rbp,0x60(%rsp)
+  4c94bc:	mov    0x68(%r12),%rax
+  4c94c1:	mov    %rax,0x88(%rsp)
+  4c94c9:	mov    0x38(%r12),%rax
+  4c94ce:	mov    %rax,0x78(%rsp)
+  4c94d3:	mov    %r12,0x8(%rsp)
+  4c94d8:	mov    0x40(%r12),%rax
+  4c94dd:	mov    %rax,0x80(%rsp)
+  4c94e5:	jmp    4c952d <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x12d>
+  4c94e7:	xorps  %xmm0,%xmm0
+  4c94ea:	cvtsi2sdq 0x8(%rax),%xmm0
+  4c94f0:	mulsd  0x8(%rcx),%xmm0
+  4c94f5:	movq   %xmm0,%rax
+  4c94fa:	shr    $0x4,%ebx
+  4c94fd:	and    $0xff0,%ebx
+  4c9503:	lea    (%r14,%rbx,1),%rcx
+  4c9507:	movzbl (%r14,%rbx,1),%edx
+  4c950c:	cmp    $0x4,%dl
+  4c950f:	jae    4ca858 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1458>
+  4c9515:	movb   $0x3,(%rcx)
+  4c9518:	mov    %rax,0x8(%rcx)
+  4c951c:	mov    %r12,%r15
+  4c951f:	cmp    0x90(%rsp),%r15
+  4c9527:	jae    4cb711 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2311>
+  4c952d:	mov    %r15,%r13
+  4c9530:	mov    0x88(%rsp),%rax
+  4c9538:	mov    (%rax,%r15,4),%ebx
+  4c953c:	lea    0x1(%r15),%r12
+  4c9540:	movzbl %bl,%eax
+  4c9543:	lea    0x8c6272(%rip),%rcx        # d8f7bc <_fini+0x1600a>
+  4c954a:	movslq (%rcx,%rax,4),%rax
+  4c954e:	add    %rcx,%rax
+  4c9551:	jmp    *%rax
+  4c9553:	mov    %r14,%rdi
+  4c9556:	mov    0x30(%rsp),%rsi
+  4c955b:	mov    0x8(%rsp),%rdx
+  4c9560:	mov    %r13,%rcx
+  4c9563:	call   6f800 <_RINvNtCsewj9LrkYEa5_9cigscript2vm11second_tierANtNtB4_5value5Valuej200_EB4_>
+  4c9568:	mov    %rdx,%r15
+  4c956b:	test   %rax,%rax
+  4c956e:	je     4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4c9570:	jmp    4cb6f1 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x22f1>
+  4c9575:	movzbl %bh,%edx
+  4c9578:	shr    $0xc,%ebx
+  4c957b:	and    $0xff0,%ebx
+  4c9581:	add    %r14,%rbx
+  4c9584:	mov    0x68(%rsp),%rdi
+  4c9589:	mov    0x70(%rsp),%rsi
+  4c958e:	mov    %rbx,%rcx
+  4c9591:	call   47ea00 <_RNvNtCsewj9LrkYEa5_9cigscript2vm10fast_setup>
+  4c9596:	mov    %r12,%r15
+  4c9599:	test   %al,%al
+  4c959b:	jne    4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4c959d:	jmp    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c959f:	mov    %ebx,%eax
+  4c95a1:	shr    $0x10,%eax
+  4c95a4:	movzbl %al,%eax
+  4c95a7:	cmp    %rax,0x70(%rsp)
+  4c95ac:	jbe    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c95ae:	shl    $0x4,%eax
+  4c95b1:	mov    0x68(%rsp),%rdx
+  4c95b6:	lea    (%rdx,%rax,1),%rcx
+  4c95ba:	cs cs movzbl (%rdx,%rax,1),%eax
+  4c95c0:	cmp    $0xff,%eax
+  4c95c5:	je     4ca39c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0xf9c>
+  4c95cb:	mov    %eax,%edx
+  4c95cd:	lea    0x8c671c(%rip),%rsi        # d8fcf0 <_fini+0x1653e>
+  4c95d4:	movslq (%rsi,%rdx,4),%rdx
+  4c95d8:	add    %rsi,%rdx
+  4c95db:	jmp    *%rdx
+  4c95dd:	mov    %eax,%ecx
+  4c95df:	jmp    4cb649 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2249>
+  4c95e4:	mov    %ebx,%eax
+  4c95e6:	shr    $0xc,%eax
+  4c95e9:	and    $0xff0,%eax
+  4c95ee:	cmpb   $0x6,(%r14,%rax,1)
+  4c95f3:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c95f9:	add    %r14,%rax
+  4c95fc:	mov    0x8(%rax),%r15
+  4c9600:	mov    0x10(%r15),%rax
+  4c9604:	movabs $0x7fffffffffffffff,%rcx
+  4c960e:	cmp    %rcx,%rax
+  4c9611:	jae    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c9617:	lea    0x10(%r15),%rcx
+  4c961b:	inc    %rax
+  4c961e:	mov    %rcx,0x10(%rsp)
+  4c9623:	mov    %rax,(%rcx)
+  4c9626:	mov    0x8(%rsp),%rax
+  4c962b:	mov    0x28(%rax),%rsi
+  4c962f:	cmp    %rsi,%r13
+  4c9632:	jae    4caed3 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1ad3>
+  4c9638:	cs cs cs cs mov 0x38(%r15),%eax
+  4c9640:	test   %eax,%eax
+  4c9642:	je     4ca3e7 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0xfe7>
+  4c9648:	mov    0x8(%rsp),%rcx
+  4c964d:	mov    0x20(%rcx),%rcx
+  4c9651:	mov    (%rcx,%r13,8),%rcx
+  4c9655:	mov    %rcx,%rdx
+  4c9658:	shr    $0x20,%rdx
+  4c965c:	cmp    %edx,%eax
+  4c965e:	jne    4ca3e7 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0xfe7>
+  4c9664:	movzwl %cx,%eax
+  4c9667:	cmp    0x28(%r15),%rax
+  4c966b:	jae    4caed3 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1ad3>
+  4c9671:	mov    0x20(%r15),%rdx
+  4c9675:	lea    (%rax,%rax,2),%rax
+  4c9679:	lea    (%rdx,%rax,8),%rcx
+  4c967d:	movzbl 0x8(%rdx,%rax,8),%eax
+  4c9682:	lea    0x8c65b7(%rip),%rdx        # d8fc40 <_fini+0x1648e>
+  4c9689:	movslq (%rdx,%rax,4),%rsi
+  4c968d:	add    %rdx,%rsi
+  4c9690:	jmp    *%rsi
+  4c9692:	xor    %ecx,%ecx
+  4c9694:	jmp    4cb641 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2241>
+  4c9699:	mov    %ebx,%r15d
+  4c969c:	shr    $0x4,%r15d
+  4c96a0:	and    $0xff0,%r15d
+  4c96a7:	cmpb   $0x5,0x10(%r14,%r15,1)
+  4c96ad:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c96b3:	add    %r14,%r15
+  4c96b6:	cs cs cs cs cmpb $0x2,0x20(%r15)
+  4c96bf:	nop
+  4c96c0:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c96c6:	mov    0x18(%r15),%rcx
+  4c96ca:	mov    0x10(%rcx),%rax
+  4c96ce:	movabs $0x7fffffffffffffff,%rdx
+  4c96d8:	cmp    %rdx,%rax
+  4c96db:	jae    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c96e1:	lea    0x10(%rcx),%rbp
+  4c96e5:	lea    0x1(%rax),%rdx
+  4c96e9:	mov    %rdx,0x0(%rbp)
+  4c96ed:	mov    0x28(%r15),%rsi
+  4c96f1:	test   %rsi,%rsi
+  4c96f4:	js     4ca472 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1072>
+  4c96fa:	nopw   0x0(%rax,%rax,1)
+  4c9700:	cmp    0x28(%rcx),%rsi
+  4c9704:	jae    4ca472 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1072>
+  4c970a:	mov    0x20(%rcx),%rax
+  4c970e:	shl    $0x4,%rsi
+  4c9712:	lea    (%rax,%rsi,1),%rdx
+  4c9716:	movzbl (%rax,%rsi,1),%eax
+  4c971a:	movzbl %al,%ecx
+  4c971d:	lea    0x8c6498(%rip),%rsi        # d8fbbc <_fini+0x1640a>
+  4c9724:	movslq (%rsi,%rcx,4),%rdi
+  4c9728:	add    %rsi,%rdi
+  4c972b:	jmp    *%rdi
+  4c972d:	mov    0x8(%rdx),%rcx
+  4c9731:	incq   (%rcx)
+  4c9734:	jne    4cb574 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2174>
+  4c973a:	jmp    4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4c973f:	mov    %ebx,%eax
+  4c9741:	shr    $0x4,%eax
+  4c9744:	and    $0xff0,%eax
+  4c9749:	cmpb   $0x2,(%r14,%rax,1)
+  4c974e:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c9754:	add    %r14,%rax
+  4c9757:	cmpb   $0x2,0x10(%rax)
+  4c975b:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c9761:	cmpb   $0x2,0x20(%rax)
+  4c9765:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c976b:	mov    0x28(%rax),%rdx
+  4c976f:	mov    0x8(%rax),%rcx
+  4c9773:	add    %rdx,%rcx
+  4c9776:	jo     4cb6b5 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x22b5>
+  4c977c:	xor    %esi,%esi
+  4c977e:	xor    %edi,%edi
+  4c9780:	cmp    0x18(%rax),%rcx
+  4c9784:	setl   %sil
+  4c9788:	setg   %dil
+  4c978c:	test   %rdx,%rdx
+  4c978f:	cmovg  %esi,%edi
+  4c9792:	movzbl %dil,%edx
+  4c9796:	mov    %r12,%r15
+  4c9799:	cmp    $0x1,%rdx
+  4c979d:	jne    4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4c97a3:	mov    %rcx,0x8(%rax)
+  4c97a7:	movzbl 0x30(%rax),%edx
+  4c97ab:	cmp    $0x4,%dl
+  4c97ae:	jae    4cb545 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2145>
+  4c97b4:	movb   $0x2,0x30(%rax)
+  4c97b8:	cs cs cs cs mov %rcx,0x38(%rax)
+  4c97c0:	jmp    4ca588 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1188>
+  4c97c5:	mov    %ebx,%eax
+  4c97c7:	shr    $0x4,%eax
+  4c97ca:	and    $0xff0,%eax
+  4c97cf:	cmpb   $0x6,(%r14,%rax,1)
+  4c97d4:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c97da:	add    %r14,%rax
+  4c97dd:	mov    0x8(%rax),%rbp
+  4c97e1:	cmpq   $0x0,0x10(%rbp)
+  4c97e6:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c97ec:	lea    0x10(%rbp),%rax
+  4c97f0:	mov    %rax,0x10(%rsp)
+  4c97f5:	movq   $0xffffffffffffffff,(%rax)
+  4c97fc:	mov    0x8(%rsp),%rax
+  4c9801:	cmp    0x28(%rax),%r13
+  4c9805:	jae    4cafbc <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1bbc>
+  4c980b:	mov    %ebx,%ecx
+  4c980d:	shr    $0x14,%ecx
+  4c9810:	and    $0xfffffff0,%ecx
+  4c9813:	add    %r14,%rcx
+  4c9816:	mov    %rcx,0x38(%rsp)
+  4c981b:	mov    0x20(%rax),%rdx
+  4c981f:	mov    0x38(%rbp),%eax
+  4c9822:	test   %eax,%eax
+  4c9824:	je     4ca488 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1088>
+  4c982a:	mov    (%rdx,%r13,8),%rcx
+  4c982e:	mov    %rdx,%rsi
+  4c9831:	mov    %rcx,%rdx
+  4c9834:	shr    $0x20,%rdx
+  4c9838:	cmp    %edx,%eax
+  4c983a:	cs cs cs mov %rsi,%rdx
+  4c9840:	jne    4ca488 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1088>
+  4c9846:	movzwl %cx,%eax
+  4c9849:	cmp    0x28(%rbp),%rax
+  4c984d:	jae    4cafbc <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1bbc>
+  4c9853:	mov    0x20(%rbp),%rcx
+  4c9857:	lea    (%rax,%rax,2),%rax
+  4c985b:	lea    (%rcx,%rax,8),%rdx
+  4c985f:	add    $0x8,%rdx
+  4c9863:	jmp    4caf56 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1b56>
+  4c9868:	mov    %ebx,%eax
+  4c986a:	shr    $0x18,%eax
+  4c986d:	mov    0x8(%rsp),%rcx
+  4c9872:	cmp    %rax,0xb8(%rcx)
+  4c9879:	jbe    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c987f:	mov    %ebx,%edx
+  4c9881:	shr    $0xc,%edx
+  4c9884:	and    $0xff0,%edx
+  4c988a:	lea    (%r14,%rdx,1),%rcx
+  4c988e:	shl    $0x4,%eax
+  4c9891:	mov    0x8(%rsp),%rsi
+  4c9896:	add    0xb0(%rsi),%rax
+  4c989d:	movzbl (%r14,%rdx,1),%edx
+  4c98a2:	cmp    $0x3,%edx
+  4c98a5:	jne    4c9dfc <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x9fc>
+  4c98ab:	movzbl (%rax),%edx
+  4c98ae:	cmp    $0x2,%edx
+  4c98b1:	je     4ca7d4 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x13d4>
+  4c98b7:	nopw   0x0(%rax,%rax,1)
+  4c98c0:	cmp    $0x3,%edx
+  4c98c3:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c98c9:	movsd  0x8(%rcx),%xmm0
+  4c98ce:	subsd  0x8(%rax),%xmm0
+  4c98d3:	jmp    4c94f5 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0xf5>
+  4c98d8:	mov    %ebx,%edx
+  4c98da:	shr    $0x18,%edx
+  4c98dd:	mov    0x8(%rsp),%rax
+  4c98e2:	cmp    %rdx,0xb8(%rax)
+  4c98e9:	jbe    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c98ef:	mov    0x8(%rsp),%rax
+  4c98f4:	mov    0xb0(%rax),%rdi
+  4c98fb:	mov    %ebx,%esi
+  4c98fd:	shr    $0xc,%esi
+  4c9900:	and    $0xff0,%esi
+  4c9906:	lea    (%r14,%rsi,1),%rcx
+  4c990a:	shl    $0x4,%edx
+  4c990d:	lea    (%rdi,%rdx,1),%rax
+  4c9911:	movzbl (%r14,%rsi,1),%esi
+  4c9916:	movzbl (%rdi,%rdx,1),%edx
+  4c991a:	cmp    $0x2,%esi
+  4c991d:	jne    4ca70d <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x130d>
+  4c9923:	cmp    $0x2,%dl
+  4c9926:	jne    4ca70d <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x130d>
+  4c992c:	mov    0x8(%rcx),%rcx
+  4c9930:	cmp    0x8(%rax),%rcx
+  4c9934:	jmp    4cafea <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1bea>
+  4c9939:	mov    %ebx,%eax
+  4c993b:	shr    $0x4,%eax
+  4c993e:	and    $0xff0,%eax
+  4c9943:	lea    (%r14,%rax,1),%rdi
+  4c9947:	mov    %ebx,%esi
+  4c9949:	shr    $0xc,%esi
+  4c994c:	and    $0xff0,%esi
+  4c9952:	add    %r14,%rsi
+  4c9955:	movzbl (%r14,%rax,1),%eax
+  4c995a:	cmp    $0x2,%eax
+  4c995d:	je     4ca864 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1464>
+  4c9963:	cmp    $0x3,%eax
+  4c9966:	jne    4ca87f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x147f>
+  4c996c:	cmpb   $0x3,(%rsi)
+  4c996f:	jne    4ca87f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x147f>
+  4c9975:	movsd  0x8(%rdi),%xmm0
+  4c997a:	ucomisd 0x8(%rsi),%xmm0
+  4c997f:	mov    %r12,%r15
+  4c9982:	jne    4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4c9988:	jnp    4cb19e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1d9e>
+  4c998e:	jmp    4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4c9993:	mov    %ebx,%edx
+  4c9995:	shr    $0xc,%edx
+  4c9998:	and    $0xff0,%edx
+  4c999e:	lea    (%r14,%rdx,1),%rcx
+  4c99a2:	mov    %ebx,%eax
+  4c99a4:	shr    $0x14,%eax
+  4c99a7:	and    $0xfffffff0,%eax
+  4c99aa:	add    %r14,%rax
+  4c99ad:	movzbl (%r14,%rdx,1),%edx
+  4c99b2:	cmp    $0x3,%edx
+  4c99b5:	je     4c9a35 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x635>
+  4c99b7:	nopw   0x0(%rax,%rax,1)
+  4c99c0:	cmp    $0x2,%edx
+  4c99c3:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c99c9:	movzbl (%rax),%edx
+  4c99cc:	cmp    $0x2,%edx
+  4c99cf:	je     4ca78d <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x138d>
+  4c99d5:	cmp    $0x3,%edx
+  4c99d8:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c99de:	xorps  %xmm0,%xmm0
+  4c99e1:	cvtsi2sdq 0x8(%rcx),%xmm0
+  4c99e7:	mulsd  0x8(%rax),%xmm0
+  4c99ec:	jmp    4c94f5 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0xf5>
+  4c99f1:	mov    %ebx,%eax
+  4c99f3:	cs shr $0x18,%eax
+  4c99f7:	cs cs cs cs mov 0x8(%rsp),%rcx
+  4c9a00:	cmp    %rax,0xb8(%rcx)
+  4c9a07:	jbe    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c9a0d:	mov    %ebx,%edx
+  4c9a0f:	shr    $0xc,%edx
+  4c9a12:	and    $0xff0,%edx
+  4c9a18:	lea    (%r14,%rdx,1),%rcx
+  4c9a1c:	shl    $0x4,%eax
+  4c9a1f:	mov    0x8(%rsp),%rsi
+  4c9a24:	add    0xb0(%rsi),%rax
+  4c9a2b:	movzbl (%r14,%rdx,1),%edx
+  4c9a30:	cmp    $0x3,%edx
+  4c9a33:	jne    4c99b7 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x5b7>
+  4c9a35:	cs cs cs cs movzbl (%rax),%edx
+  4c9a3c:	nopl   0x0(%rax)
+  4c9a40:	cmp    $0x2,%edx
+  4c9a43:	je     4c94e7 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0xe7>
+  4c9a49:	cmp    $0x3,%edx
+  4c9a4c:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c9a52:	movsd  0x8(%rcx),%xmm0
+  4c9a57:	mulsd  0x8(%rax),%xmm0
+  4c9a5c:	jmp    4c94f5 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0xf5>
+  4c9a61:	mov    %ebx,%eax
+  4c9a63:	shr    $0x18,%eax
+  4c9a66:	mov    0x8(%rsp),%rcx
+  4c9a6b:	cmp    %rax,0xb8(%rcx)
+  4c9a72:	jbe    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c9a78:	mov    %ebx,%edx
+  4c9a7a:	shr    $0xc,%edx
+  4c9a7d:	and    $0xff0,%edx
+  4c9a83:	lea    (%r14,%rdx,1),%rcx
+  4c9a87:	shl    $0x4,%eax
+  4c9a8a:	mov    0x8(%rsp),%rsi
+  4c9a8f:	add    0xb0(%rsi),%rax
+  4c9a96:	movzbl (%r14,%rdx,1),%edx
+  4c9a9b:	cmp    $0x3,%edx
+  4c9a9e:	je     4ca79d <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x139d>
+  4c9aa4:	cmp    $0x2,%edx
+  4c9aa7:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c9aad:	movzbl (%rax),%edx
+  4c9ab0:	cmp    $0x2,%edx
+  4c9ab3:	je     4cab64 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1764>
+  4c9ab9:	nopl   0x0(%rax)
+  4c9ac0:	cmp    $0x3,%edx
+  4c9ac3:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c9ac9:	xorps  %xmm0,%xmm0
+  4c9acc:	cvtsi2sdq 0x8(%rcx),%xmm0
+  4c9ad2:	movsd  0x8(%rax),%xmm1
+  4c9ad7:	jmp    4caba7 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x17a7>
+  4c9adc:	movzbl %bh,%eax
+  4c9adf:	shr    $0x10,%ebx
+  4c9ae2:	movzbl %bl,%ecx
+  4c9ae5:	cmp    %eax,%ecx
+  4c9ae7:	je     4c951c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11c>
+  4c9aed:	shl    $0x4,%ecx
+  4c9af0:	lea    (%r14,%rcx,1),%rsi
+  4c9af4:	movzbl (%r14,%rcx,1),%ecx
+  4c9af9:	movzbl %cl,%edx
+  4c9afc:	lea    0x8c6271(%rip),%rdi        # d8fd74 <_fini+0x165c2>
+  4c9b03:	movslq (%rdi,%rdx,4),%r8
+  4c9b07:	add    %rdi,%r8
+  4c9b0a:	jmp    *%r8
+  4c9b0d:	mov    0x8(%rsi),%rdx
+  4c9b11:	incq   (%rdx)
+  4c9b14:	jne    4cb3a7 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1fa7>
+  4c9b1a:	jmp    4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4c9b1f:	mov    %ebx,%eax
+  4c9b21:	sar    $0x10,%eax
+  4c9b24:	cltq
+  4c9b26:	shr    $0x4,%ebx
+  4c9b29:	and    $0xff0,%ebx
+  4c9b2f:	cs cs cs cs lea (%r14,%rbx,1),%rcx
+  4c9b37:	cs cs cs movzbl (%r14,%rbx,1),%edx
+  4c9b3f:	nop
+  4c9b40:	cmp    $0x4,%dl
+  4c9b43:	jae    4cb26e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1e6e>
+  4c9b49:	movb   $0x2,(%rcx)
+  4c9b4c:	jmp    4c9518 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x118>
+  4c9b51:	mov    %ebx,%eax
+  4c9b53:	shr    $0x10,%eax
+  4c9b56:	mov    %r12,%r15
+  4c9b59:	je     4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4c9b5f:	mov    0x30(%rsp),%rcx
+  4c9b64:	mov    0x418(%rcx),%rcx
+  4c9b6b:	sub    %rax,%rcx
+  4c9b6e:	jb     4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c9b74:	mov    0x30(%rsp),%rsi
+  4c9b79:	mov    %rcx,0x418(%rsi)
+  4c9b80:	movzbl %bh,%eax
+  4c9b83:	mov    0x60(%rsp),%rdi
+  4c9b88:	mov    -0x18(%rdi),%edx
+  4c9b8b:	mov    0x490(%rsi),%ecx
+  4c9b91:	cmp    %eax,%edx
+  4c9b93:	jne    4c9b99 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x799>
+  4c9b95:	cmp    %eax,%ecx
+  4c9b97:	jae    4c9bb8 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x7b8>
+  4c9b99:	xor    %esi,%esi
+  4c9b9b:	sub    %edx,%ecx
+  4c9b9d:	cmovb  %esi,%ecx
+  4c9ba0:	add    %eax,%ecx
+  4c9ba2:	mov    $0xffffffff,%edx
+  4c9ba7:	cmovae %ecx,%edx
+  4c9baa:	mov    0x30(%rsp),%rcx
+  4c9baf:	mov    %edx,0x490(%rcx)
+  4c9bb5:	mov    %eax,-0x18(%rdi)
+  4c9bb8:	add    $0x2,%r13
+  4c9bbc:	cs mov %r13,%r15
+  4c9bc0:	jmp    4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4c9bc5:	mov    %ebx,%edx
+  4c9bc7:	shr    $0x18,%edx
+  4c9bca:	mov    0x8(%rsp),%rax
+  4c9bcf:	cmp    %rdx,0xb8(%rax)
+  4c9bd6:	jbe    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c9bdc:	mov    0x8(%rsp),%rax
+  4c9be1:	mov    0xb0(%rax),%rdi
+  4c9be8:	mov    %ebx,%esi
+  4c9bea:	shr    $0xc,%esi
+  4c9bed:	and    $0xff0,%esi
+  4c9bf3:	lea    (%r14,%rsi,1),%rcx
+  4c9bf7:	shl    $0x4,%edx
+  4c9bfa:	lea    (%rdi,%rdx,1),%rax
+  4c9bfe:	movzbl (%r14,%rsi,1),%esi
+  4c9c03:	movzbl (%rdi,%rdx,1),%edx
+  4c9c07:	cmp    $0x2,%esi
+  4c9c0a:	jne    4ca74d <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x134d>
+  4c9c10:	cmp    $0x2,%dl
+  4c9c13:	jne    4ca74d <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x134d>
+  4c9c19:	mov    0x8(%rcx),%rcx
+  4c9c1d:	cmp    0x8(%rax),%rcx
+  4c9c21:	setl   %al
+  4c9c24:	jmp    4cb228 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1e28>
+  4c9c29:	mov    %ebx,%eax
+  4c9c2b:	shr    $0x4,%eax
+  4c9c2e:	and    $0xff0,%eax
+  4c9c33:	lea    (%r14,%rax,1),%rdi
+  4c9c37:	mov    %ebx,%esi
+  4c9c39:	shr    $0xc,%esi
+  4c9c3c:	and    $0xff0,%esi
+  4c9c42:	add    %r14,%rsi
+  4c9c45:	movzbl (%r14,%rax,1),%eax
+  4c9c4a:	cmp    $0x2,%eax
+  4c9c4d:	je     4ca8ce <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x14ce>
+  4c9c53:	cmp    $0x3,%eax
+  4c9c56:	jne    4ca8e9 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x14e9>
+  4c9c5c:	cmpb   $0x3,(%rsi)
+  4c9c5f:	jne    4ca8e9 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x14e9>
+  4c9c65:	movsd  0x8(%rdi),%xmm0
+  4c9c6a:	ucomisd 0x8(%rsi),%xmm0
+  4c9c6f:	mov    %r12,%r15
+  4c9c72:	jne    4cb19e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1d9e>
+  4c9c78:	jnp    4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4c9c7e:	xchg   %ax,%ax
+  4c9c80:	jmp    4cb19e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1d9e>
+  4c9c85:	mov    %ebx,%eax
+  4c9c87:	shr    $0x4,%eax
+  4c9c8a:	and    $0xff0,%eax
+  4c9c8f:	lea    (%r14,%rax,1),%rdi
+  4c9c93:	cmpb   $0x1,(%r14,%rax,1)
+  4c9c98:	jne    4ca511 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1111>
+  4c9c9e:	cmpb   $0x0,0x8(%rdi)
+  4c9ca2:	mov    %r12,%r15
+  4c9ca5:	jne    4ca588 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1188>
+  4c9cab:	jmp    4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4c9cb0:	shr    $0x4,%ebx
+  4c9cb3:	and    $0xff0,%ebx
+  4c9cb9:	lea    (%r14,%rbx,1),%rax
+  4c9cbd:	movzbl (%r14,%rbx,1),%ecx
+  4c9cc2:	cmp    $0x4,%cl
+  4c9cc5:	jae    4cb376 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1f76>
+  4c9ccb:	movb   $0x0,(%rax)
+  4c9cce:	movq   $0x0,0x8(%rax)
+  4c9cd6:	jmp    4c951c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11c>
+  4c9cdb:	mov    %ebx,%edx
+  4c9cdd:	shr    $0xc,%edx
+  4c9ce0:	and    $0xff0,%edx
+  4c9ce6:	lea    (%r14,%rdx,1),%rcx
+  4c9cea:	mov    %ebx,%eax
+  4c9cec:	shr    $0x14,%eax
+  4c9cef:	and    $0xfffffff0,%eax
+  4c9cf2:	add    %r14,%rax
+  4c9cf5:	cs cs cs movzbl (%r14,%rdx,1),%edx
+  4c9cfd:	nopl   (%rax)
+  4c9d00:	cmp    $0x5,%edx
+  4c9d03:	je     4ca645 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1245>
+  4c9d09:	cmp    $0x6,%edx
+  4c9d0c:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c9d12:	cmpb   $0x4,(%rax)
+  4c9d15:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c9d1b:	mov    0x8(%rcx),%rsi
+  4c9d1f:	mov    0x10(%rsi),%rbp
+  4c9d23:	movabs $0x7fffffffffffffff,%rcx
+  4c9d2d:	cmp    %rcx,%rbp
+  4c9d30:	jae    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c9d36:	lea    0x10(%rsi),%rcx
+  4c9d3a:	mov    %rcx,0x10(%rsp)
+  4c9d3f:	lea    0x1(%rbp),%rcx
+  4c9d43:	mov    %rcx,0x10(%rsi)
+  4c9d47:	mov    0x8(%rax),%rdx
+  4c9d4b:	mov    0x8(%rdx),%rcx
+  4c9d4f:	add    $0x10,%rdx
+  4c9d53:	mov    0x30(%rsi),%r15
+  4c9d57:	test   %r15,%r15
+  4c9d5a:	je     4cadae <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x19ae>
+  4c9d60:	mov    %r15,%rdi
+  4c9d63:	mov    %rdx,%rsi
+  4c9d66:	mov    %rcx,%rdx
+  4c9d69:	call   25db40 <_RINvMs3_NtCs3epjnnkKB7E_8indexmap3mapINtB6_8IndexMapNtNtCs9IfRvRH42at_10cig_native4text4TextNtNtCsewj9LrkYEa5_9cigscript5value5ValueE12get_index_ofeEB1w_>
+  4c9d6e:	test   $0x1,%al
+  4c9d70:	je     4cb67f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x227f>
+  4c9d76:	cs cs cs cs mov 0x10(%r15),%rsi
+  4c9d7e:	xchg   %ax,%ax
+  4c9d80:	cmp    %rsi,%rdx
+  4c9d83:	jae    4cb81c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x241c>
+  4c9d89:	shl    $0x5,%rdx
+  4c9d8d:	add    0x8(%r15),%rdx
+  4c9d91:	movzbl (%rdx),%eax
+  4c9d94:	movzbl %al,%ecx
+  4c9d97:	lea    0x8c5efa(%rip),%rsi        # d8fc98 <_fini+0x164e6>
+  4c9d9e:	movslq (%rsi,%rcx,4),%rdi
+  4c9da2:	add    %rsi,%rdi
+  4c9da5:	mov    0x10(%rsp),%r8
+  4c9daa:	jmp    *%rdi
+  4c9dac:	mov    %ebx,%eax
+  4c9dae:	shr    $0xc,%eax
+  4c9db1:	and    $0xff0,%eax
+  4c9db6:	lea    (%r14,%rax,1),%rdi
+  4c9dba:	cs cmpb $0x1,(%r14,%rax,1)
+  4c9dc0:	jne    4ca523 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1123>
+  4c9dc6:	cmpb   $0x0,0x8(%rdi)
+  4c9dca:	setne  %al
+  4c9dcd:	xor    $0x1,%al
+  4c9dcf:	jmp    4cb228 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1e28>
+  4c9dd4:	mov    %ebx,%edx
+  4c9dd6:	shr    $0xc,%edx
+  4c9dd9:	and    $0xff0,%edx
+  4c9ddf:	lea    (%r14,%rdx,1),%rcx
+  4c9de3:	mov    %ebx,%eax
+  4c9de5:	shr    $0x14,%eax
+  4c9de8:	and    $0xfffffff0,%eax
+  4c9deb:	add    %r14,%rax
+  4c9dee:	movzbl (%r14,%rdx,1),%edx
+  4c9df3:	cmp    $0x3,%edx
+  4c9df6:	je     4c98ab <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x4ab>
+  4c9dfc:	nopl   0x0(%rax)
+  4c9e00:	cmp    $0x2,%edx
+  4c9e03:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c9e09:	movzbl (%rax),%edx
+  4c9e0c:	cmp    $0x2,%edx
+  4c9e0f:	je     4ca7c5 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x13c5>
+  4c9e15:	cmp    $0x3,%edx
+  4c9e18:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c9e1e:	xorps  %xmm0,%xmm0
+  4c9e21:	cvtsi2sdq 0x8(%rcx),%xmm0
+  4c9e27:	subsd  0x8(%rax),%xmm0
+  4c9e2c:	jmp    4c94f5 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0xf5>
+  4c9e31:	mov    %ebx,%ecx
+  4c9e33:	shr    $0x4,%ecx
+  4c9e36:	and    $0xff0,%ecx
+  4c9e3c:	cmpb   $0x5,(%r14,%rcx,1)
+  4c9e41:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c9e47:	mov    %ebx,%eax
+  4c9e49:	shr    $0xc,%eax
+  4c9e4c:	and    $0xff0,%eax
+  4c9e51:	add    %r14,%rax
+  4c9e54:	cmpb   $0x2,(%rax)
+  4c9e57:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c9e5d:	mov    0x8(%rax),%rax
+  4c9e61:	test   %rax,%rax
+  4c9e64:	js     4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c9e6a:	add    %r14,%rcx
+  4c9e6d:	mov    0x8(%rcx),%rcx
+  4c9e71:	cmpq   $0x0,0x10(%rcx)
+  4c9e76:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c9e7c:	movq   $0xffffffffffffffff,0x10(%rcx)
+  4c9e84:	cmp    0x28(%rcx),%rax
+  4c9e88:	jae    4cb38d <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1f8d>
+  4c9e8e:	shr    $0x14,%ebx
+  4c9e91:	and    $0xfffffff0,%ebx
+  4c9e94:	add    %r14,%rbx
+  4c9e97:	mov    0x20(%rcx),%rdx
+  4c9e9b:	movzbl (%rbx),%edi
+  4c9e9e:	movzbl %dil,%r8d
+  4c9ea2:	lea    0x8c5d3f(%rip),%rsi        # d8fbe8 <_fini+0x16436>
+  4c9ea9:	movslq (%rsi,%r8,4),%r9
+  4c9ead:	add    %rsi,%r9
+  4c9eb0:	jmp    *%r9
+  4c9eb3:	cs cs mov 0x8(%rbx),%r8
+  4c9eb9:	cs cs cs cs incq (%r8)
+  4c9ec0:	jne    4cb286 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1e86>
+  4c9ec6:	jmp    4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4c9ecb:	mov    %ebx,%eax
+  4c9ecd:	shr    $0xc,%eax
+  4c9ed0:	and    $0xff0,%eax
+  4c9ed5:	lea    (%r14,%rax,1),%rdi
+  4c9ed9:	mov    %ebx,%esi
+  4c9edb:	shr    $0x14,%esi
+  4c9ede:	and    $0xfffffff0,%esi
+  4c9ee1:	add    %r14,%rsi
+  4c9ee4:	movzbl (%r14,%rax,1),%eax
+  4c9ee9:	cmp    $0x2,%eax
+  4c9eec:	je     4ca934 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1534>
+  4c9ef2:	cmp    $0x3,%eax
+  4c9ef5:	jne    4ca939 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1539>
+  4c9efb:	cs cs cmpb $0x3,(%rsi)
+  4c9f00:	je     4ca12a <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0xd2a>
+  4c9f06:	jmp    4ca939 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1539>
+  4c9f0b:	mov    %ebx,%edx
+  4c9f0d:	shr    $0xc,%edx
+  4c9f10:	and    $0xff0,%edx
+  4c9f16:	lea    (%r14,%rdx,1),%rax
+  4c9f1a:	mov    %ebx,%edi
+  4c9f1c:	shr    $0x14,%edi
+  4c9f1f:	and    $0xfffffff0,%edi
+  4c9f22:	lea    (%r14,%rdi,1),%rcx
+  4c9f26:	movzbl (%r14,%rdx,1),%esi
+  4c9f2b:	movzbl (%r14,%rdi,1),%edx
+  4c9f30:	cmp    $0x2,%esi
+  4c9f33:	jne    4ca52f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x112f>
+  4c9f39:	nopl   0x0(%rax)
+  4c9f40:	cmp    $0x2,%dl
+  4c9f43:	jne    4ca52f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x112f>
+  4c9f49:	mov    0x8(%rax),%rax
+  4c9f4d:	cmp    0x8(%rcx),%rax
+  4c9f51:	jmp    4cafea <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1bea>
+  4c9f56:	mov    %ebx,%eax
+  4c9f58:	shr    $0x18,%eax
+  4c9f5b:	mov    0x8(%rsp),%rcx
+  4c9f60:	cmp    %rax,0xb8(%rcx)
+  4c9f67:	jbe    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c9f6d:	mov    %ebx,%edx
+  4c9f6f:	shr    $0xc,%edx
+  4c9f72:	and    $0xff0,%edx
+  4c9f78:	lea    (%r14,%rdx,1),%rcx
+  4c9f7c:	shl    $0x4,%eax
+  4c9f7f:	mov    0x8(%rsp),%rsi
+  4c9f84:	add    0xb0(%rsi),%rax
+  4c9f8b:	movzbl (%r14,%rdx,1),%edx
+  4c9f90:	cmp    $0x3,%edx
+  4c9f93:	je     4ca81c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x141c>
+  4c9f99:	cmp    $0x2,%edx
+  4c9f9c:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c9fa2:	movzbl (%rax),%edx
+  4c9fa5:	cmp    $0x2,%edx
+  4c9fa8:	je     4cabc5 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x17c5>
+  4c9fae:	cmp    $0x3,%edx
+  4c9fb1:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c9fb7:	xorps  %xmm0,%xmm0
+  4c9fba:	cvtsi2sdq 0x8(%rcx),%xmm0
+  4c9fc0:	movsd  0x8(%rax),%xmm1
+  4c9fc5:	jmp    4cb07c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1c7c>
+  4c9fca:	mov    %ebx,%edx
+  4c9fcc:	shr    $0xc,%edx
+  4c9fcf:	and    $0xff0,%edx
+  4c9fd5:	lea    (%r14,%rdx,1),%rcx
+  4c9fd9:	mov    %ebx,%eax
+  4c9fdb:	shr    $0x14,%eax
+  4c9fde:	and    $0xfffffff0,%eax
+  4c9fe1:	add    %r14,%rax
+  4c9fe4:	movzbl (%r14,%rdx,1),%edx
+  4c9fe9:	cmp    $0x3,%edx
+  4c9fec:	je     4ca089 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0xc89>
+  4c9ff2:	cmp    $0x2,%edx
+  4c9ff5:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4c9ffb:	cs cs movzbl (%rax),%edx
+  4ca000:	cmp    $0x2,%edx
+  4ca003:	je     4ca7eb <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x13eb>
+  4ca009:	cmp    $0x3,%edx
+  4ca00c:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca012:	xorps  %xmm0,%xmm0
+  4ca015:	cvtsi2sdq 0x8(%rcx),%xmm0
+  4ca01b:	addsd  0x8(%rax),%xmm0
+  4ca020:	jmp    4c94f5 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0xf5>
+  4ca025:	xor    %eax,%eax
+  4ca027:	test   $0xff0000,%ebx
+  4ca02d:	setne  %al
+  4ca030:	shr    $0x4,%ebx
+  4ca033:	and    $0xff0,%ebx
+  4ca039:	cs cs cs lea (%r14,%rbx,1),%rcx
+  4ca040:	jmp    4cb238 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1e38>
+  4ca045:	mov    %ebx,%eax
+  4ca047:	shr    $0x18,%eax
+  4ca04a:	mov    0x8(%rsp),%rcx
+  4ca04f:	cmp    %rax,0xb8(%rcx)
+  4ca056:	jbe    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca05c:	mov    %ebx,%edx
+  4ca05e:	shr    $0xc,%edx
+  4ca061:	and    $0xff0,%edx
+  4ca067:	lea    (%r14,%rdx,1),%rcx
+  4ca06b:	shl    $0x4,%eax
+  4ca06e:	mov    0x8(%rsp),%rsi
+  4ca073:	add    0xb0(%rsi),%rax
+  4ca07a:	cs movzbl (%r14,%rdx,1),%edx
+  4ca080:	cmp    $0x3,%edx
+  4ca083:	jne    4c9ff2 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0xbf2>
+  4ca089:	movzbl (%rax),%edx
+  4ca08c:	cmp    $0x2,%edx
+  4ca08f:	je     4ca845 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1445>
+  4ca095:	cmp    $0x3,%edx
+  4ca098:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca09e:	movsd  0x8(%rcx),%xmm0
+  4ca0a3:	addsd  0x8(%rax),%xmm0
+  4ca0a8:	jmp    4c94f5 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0xf5>
+  4ca0ad:	mov    %ebx,%eax
+  4ca0af:	shr    $0x4,%eax
+  4ca0b2:	and    $0xff0,%eax
+  4ca0b7:	lea    (%r14,%rax,1),%rdi
+  4ca0bb:	cmpb   $0x1,(%r14,%rax,1)
+  4ca0c0:	jne    4ca577 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1177>
+  4ca0c6:	cmpb   $0x0,0x8(%rdi)
+  4ca0ca:	mov    %r12,%r15
+  4ca0cd:	jne    4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4ca0d3:	jmp    4ca588 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1188>
+  4ca0d8:	mov    %ebx,%esi
+  4ca0da:	shr    $0x18,%esi
+  4ca0dd:	mov    0x8(%rsp),%rax
+  4ca0e2:	cmp    %rsi,0xb8(%rax)
+  4ca0e9:	jbe    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca0ef:	mov    %ebx,%edi
+  4ca0f1:	shr    $0xc,%edi
+  4ca0f4:	and    $0xff0,%edi
+  4ca0fa:	add    %r14,%rdi
+  4ca0fd:	shl    $0x4,%esi
+  4ca100:	mov    0x8(%rsp),%rax
+  4ca105:	add    0xb0(%rax),%rsi
+  4ca10c:	movzbl (%rdi),%eax
+  4ca10f:	cmp    $0x2,%eax
+  4ca112:	je     4ca960 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1560>
+  4ca118:	cmp    $0x3,%eax
+  4ca11b:	jne    4ca973 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1573>
+  4ca121:	cmpb   $0x3,(%rsi)
+  4ca124:	jne    4ca973 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1573>
+  4ca12a:	movsd  0x8(%rsi),%xmm0
+  4ca12f:	cmpeqsd 0x8(%rdi),%xmm0
+  4ca135:	movq   %xmm0,%r15
+  4ca13a:	and    $0x1,%r15d
+  4ca13e:	xchg   %ax,%ax
+  4ca140:	jmp    4ca9ae <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x15ae>
+  4ca145:	mov    %ebx,%eax
+  4ca147:	shr    $0x10,%eax
+  4ca14a:	mov    0x8(%rsp),%rcx
+  4ca14f:	cmp    %rax,0xb8(%rcx)
+  4ca156:	jbe    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca15c:	mov    0x8(%rsp),%rcx
+  4ca161:	mov    0xb0(%rcx),%rdx
+  4ca168:	shl    $0x4,%eax
+  4ca16b:	lea    (%rdx,%rax,1),%rcx
+  4ca16f:	movzbl (%rdx,%rax,1),%eax
+  4ca173:	lea    0x8c5bce(%rip),%rdx        # d8fd48 <_fini+0x16596>
+  4ca17a:	movslq (%rdx,%rax,4),%rsi
+  4ca17e:	add    %rdx,%rsi
+  4ca181:	jmp    *%rsi
+  4ca183:	xor    %ecx,%ecx
+  4ca185:	jmp    4cb649 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2249>
+  4ca18a:	mov    %ebx,%edx
+  4ca18c:	shr    $0x4,%edx
+  4ca18f:	and    $0xff0,%edx
+  4ca195:	lea    (%r14,%rdx,1),%rcx
+  4ca199:	mov    %ebx,%edi
+  4ca19b:	shr    $0xc,%edi
+  4ca19e:	and    $0xff0,%edi
+  4ca1a4:	lea    (%r14,%rdi,1),%rax
+  4ca1a8:	movzbl (%r14,%rdx,1),%esi
+  4ca1ad:	movzbl (%r14,%rdi,1),%edx
+  4ca1b2:	cmp    $0x2,%esi
+  4ca1b5:	jne    4ca590 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1190>
+  4ca1bb:	nopl   0x0(%rax,%rax,1)
+  4ca1c0:	cmp    $0x2,%dl
+  4ca1c3:	jne    4ca590 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1190>
+  4ca1c9:	mov    0x8(%rcx),%rcx
+  4ca1cd:	mov    %r12,%r15
+  4ca1d0:	cmp    0x8(%rax),%rcx
+  4ca1d4:	jg     4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4ca1da:	jmp    4cb19e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1d9e>
+  4ca1df:	mov    %ebx,%edx
+  4ca1e1:	shr    $0xc,%edx
+  4ca1e4:	and    $0xff0,%edx
+  4ca1ea:	lea    (%r14,%rdx,1),%rax
+  4ca1ee:	mov    %ebx,%ecx
+  4ca1f0:	shr    $0x14,%ecx
+  4ca1f3:	and    $0xfffffff0,%ecx
+  4ca1f6:	add    %r14,%rcx
+  4ca1f9:	cs cs movzbl (%r14,%rdx,1),%edx
+  4ca200:	cmp    $0x3,%edx
+  4ca203:	je     4ca6c5 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x12c5>
+  4ca209:	cmp    $0x2,%edx
+  4ca20c:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca212:	movzbl (%rcx),%edx
+  4ca215:	cmp    $0x2,%edx
+  4ca218:	je     4caad9 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x16d9>
+  4ca21e:	cmp    $0x3,%edx
+  4ca221:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca227:	xorps  %xmm0,%xmm0
+  4ca22a:	cvtsi2sdq 0x8(%rax),%xmm0
+  4ca230:	movsd  0x8(%rcx),%xmm1
+  4ca235:	jmp    4cab34 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1734>
+  4ca23a:	mov    %ebx,%edx
+  4ca23c:	shr    $0xc,%edx
+  4ca23f:	and    $0xff0,%edx
+  4ca245:	lea    (%r14,%rdx,1),%rax
+  4ca249:	mov    %ebx,%edi
+  4ca24b:	shr    $0x14,%edi
+  4ca24e:	and    $0xfffffff0,%edi
+  4ca251:	lea    (%r14,%rdi,1),%rcx
+  4ca255:	movzbl (%r14,%rdx,1),%esi
+  4ca25a:	movzbl (%r14,%rdi,1),%edx
+  4ca25f:	cmp    $0x2,%esi
+  4ca262:	jne    4ca5d0 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11d0>
+  4ca268:	cmp    $0x2,%dl
+  4ca26b:	jne    4ca5d0 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11d0>
+  4ca271:	mov    0x8(%rax),%rax
+  4ca275:	cmp    0x8(%rcx),%rax
+  4ca279:	cs cs cs cs setl %al
+  4ca280:	jmp    4cb228 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1e28>
+  4ca285:	mov    %ebx,%edx
+  4ca287:	shr    $0xc,%edx
+  4ca28a:	and    $0xff0,%edx
+  4ca290:	lea    (%r14,%rdx,1),%rax
+  4ca294:	mov    %ebx,%ecx
+  4ca296:	shr    $0x14,%ecx
+  4ca299:	and    $0xfffffff0,%ecx
+  4ca29c:	add    %r14,%rcx
+  4ca29f:	movzbl (%r14,%rdx,1),%edx
+  4ca2a4:	cmp    $0x3,%edx
+  4ca2a7:	je     4ca6e9 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x12e9>
+  4ca2ad:	cmp    $0x2,%edx
+  4ca2b0:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca2b6:	cs cs cs cs movzbl (%rcx),%edx
+  4ca2bd:	nopl   (%rax)
+  4ca2c0:	cmp    $0x2,%edx
+  4ca2c3:	je     4cab10 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1710>
+  4ca2c9:	cmp    $0x3,%edx
+  4ca2cc:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca2d2:	xorps  %xmm0,%xmm0
+  4ca2d5:	cvtsi2sdq 0x8(%rax),%xmm0
+  4ca2db:	movsd  0x8(%rcx),%xmm1
+  4ca2e0:	jmp    4cb07c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1c7c>
+  4ca2e5:	mov    %ebx,%edx
+  4ca2e7:	shr    $0x4,%edx
+  4ca2ea:	and    $0xff0,%edx
+  4ca2f0:	lea    (%r14,%rdx,1),%rcx
+  4ca2f4:	mov    %ebx,%edi
+  4ca2f6:	shr    $0xc,%edi
+  4ca2f9:	and    $0xff0,%edi
+  4ca2ff:	lea    (%r14,%rdi,1),%rax
+  4ca303:	movzbl (%r14,%rdx,1),%esi
+  4ca308:	movzbl (%r14,%rdi,1),%edx
+  4ca30d:	cmp    $0x2,%esi
+  4ca310:	jne    4ca60b <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x120b>
+  4ca316:	cmp    $0x2,%dl
+  4ca319:	jne    4ca60b <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x120b>
+  4ca31f:	mov    0x8(%rcx),%rcx
+  4ca323:	mov    %r12,%r15
+  4ca326:	cmp    0x8(%rax),%rcx
+  4ca32a:	jge    4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4ca330:	jmp    4cb19e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1d9e>
+  4ca335:	mov    %ebx,%ecx
+  4ca337:	shr    $0x10,%ecx
+  4ca33a:	mov    0x30(%rsp),%rax
+  4ca33f:	mov    0x418(%rax),%rax
+  4ca346:	sub    %rcx,%rax
+  4ca349:	jb     4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca34f:	mov    0x30(%rsp),%rcx
+  4ca354:	mov    %rax,0x418(%rcx)
+  4ca35b:	movzbl %bh,%eax
+  4ca35e:	mov    0x60(%rsp),%rdi
+  4ca363:	mov    -0x18(%rdi),%edx
+  4ca366:	mov    0x490(%rcx),%ecx
+  4ca36c:	cmp    %eax,%edx
+  4ca36e:	jne    4ca378 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0xf78>
+  4ca370:	cmp    %eax,%ecx
+  4ca372:	jae    4c951c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11c>
+  4ca378:	xor    %esi,%esi
+  4ca37a:	sub    %edx,%ecx
+  4ca37c:	cmovb  %esi,%ecx
+  4ca37f:	add    %eax,%ecx
+  4ca381:	mov    $0xffffffff,%edx
+  4ca386:	cmovae %ecx,%edx
+  4ca389:	mov    0x30(%rsp),%rcx
+  4ca38e:	mov    %edx,0x490(%rcx)
+  4ca394:	mov    %eax,-0x18(%rdi)
+  4ca397:	jmp    4c951c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11c>
+  4ca39c:	mov    0x8(%rcx),%rdx
+  4ca3a0:	mov    0x10(%rdx),%rax
+  4ca3a4:	movabs $0x7fffffffffffffff,%rcx
+  4ca3ae:	cmp    %rcx,%rax
+  4ca3b1:	jae    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca3b7:	inc    %rax
+  4ca3ba:	mov    %rax,0x10(%rdx)
+  4ca3be:	movzbl 0x18(%rdx),%ecx
+  4ca3c2:	movzbl %cl,%eax
+  4ca3c5:	lea    0x8c5950(%rip),%rsi        # d8fd1c <_fini+0x1656a>
+  4ca3cc:	movslq (%rsi,%rax,4),%rdi
+  4ca3d0:	add    %rsi,%rdi
+  4ca3d3:	jmp    *%rdi
+  4ca3d5:	mov    0x20(%rdx),%rax
+  4ca3d9:	incq   (%rax)
+  4ca3dc:	jne    4cb36d <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1f6d>
+  4ca3e2:	jmp    4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4ca3e7:	mov    %ebx,%eax
+  4ca3e9:	shr    $0x18,%eax
+  4ca3ec:	mov    0x8(%rsp),%rcx
+  4ca3f1:	cmp    %rax,0xb8(%rcx)
+  4ca3f8:	jbe    4caed3 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1ad3>
+  4ca3fe:	mov    0x8(%rsp),%rcx
+  4ca403:	mov    0xb0(%rcx),%rcx
+  4ca40a:	shl    $0x4,%eax
+  4ca40d:	cmpb   $0x4,(%rcx,%rax,1)
+  4ca411:	jne    4caed3 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1ad3>
+  4ca417:	mov    0x8(%rsp),%rdx
+  4ca41c:	cmp    0x10(%rdx),%r13
+  4ca420:	jae    4caed3 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1ad3>
+  4ca426:	add    %rax,%rcx
+  4ca429:	mov    0x8(%rsp),%rax
+  4ca42e:	mov    0x8(%rax),%rax
+  4ca432:	mov    0x8(%rcx),%rbp
+  4ca436:	mov    0x8(%rbp),%r8
+  4ca43a:	add    $0x10,%rbp
+  4ca43e:	mov    %rax,0x38(%rsp)
+  4ca443:	mov    (%rax,%r13,4),%eax
+  4ca447:	mov    0x28(%r15),%r9
+  4ca44b:	cmp    %rax,%r9
+  4ca44e:	jbe    4ca9d9 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x15d9>
+  4ca454:	lea    (%rax,%rax,2),%rcx
+  4ca458:	shl    $0x3,%rcx
+  4ca45c:	add    0x20(%r15),%rcx
+  4ca460:	mov    (%rcx),%rdi
+  4ca463:	cmp    %r8,0x8(%rdi)
+  4ca467:	je     4caa06 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1606>
+  4ca46d:	jmp    4caa48 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1648>
+  4ca472:	sar    $0x10,%ebx
+  4ca475:	movslq %ebx,%rcx
+  4ca478:	lea    (%rcx,%r13,1),%r15
+  4ca47c:	inc    %r15
+  4ca47f:	mov    %rax,0x0(%rbp)
+  4ca483:	jmp    4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4ca488:	mov    %rdx,0x50(%rsp)
+  4ca48d:	shr    $0x10,%ebx
+  4ca490:	movzbl %bl,%eax
+  4ca493:	mov    0x8(%rsp),%rdx
+  4ca498:	cmp    %rax,0xb8(%rdx)
+  4ca49f:	jbe    4cafbc <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1bbc>
+  4ca4a5:	mov    0xb0(%rdx),%rcx
+  4ca4ac:	shl    $0x4,%eax
+  4ca4af:	cmpb   $0x4,(%rcx,%rax,1)
+  4ca4b3:	jne    4cafbc <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1bbc>
+  4ca4b9:	nopl   0x0(%rax)
+  4ca4c0:	cmp    0x10(%rdx),%r13
+  4ca4c4:	jae    4cafbc <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1bbc>
+  4ca4ca:	add    %rax,%rcx
+  4ca4cd:	mov    0x8(%rdx),%rax
+  4ca4d1:	mov    0x8(%rcx),%r15
+  4ca4d5:	mov    0x8(%r15),%rbx
+  4ca4d9:	add    $0x10,%r15
+  4ca4dd:	mov    %rax,0x58(%rsp)
+  4ca4e2:	mov    (%rax,%r13,4),%eax
+  4ca4e6:	mov    0x28(%rbp),%rsi
+  4ca4ea:	cmp    %rax,%rsi
+  4ca4ed:	jbe    4caa65 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1665>
+  4ca4f3:	lea    (%rax,%rax,2),%rcx
+  4ca4f7:	shl    $0x3,%rcx
+  4ca4fb:	add    0x20(%rbp),%rcx
+  4ca4ff:	mov    (%rcx),%rdi
+  4ca502:	cmp    %rbx,0x8(%rdi)
+  4ca506:	je     4caa8f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x168f>
+  4ca50c:	jmp    4caabb <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x16bb>
+  4ca511:	call   1d8100 <_RNvMs8_NtCsewj9LrkYEa5_9cigscript5valueNtB5_5Value6truthy>
+  4ca516:	mov    %r12,%r15
+  4ca519:	test   %al,%al
+  4ca51b:	je     4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4ca521:	jmp    4ca588 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1188>
+  4ca523:	call   1d8100 <_RNvMs8_NtCsewj9LrkYEa5_9cigscript5valueNtB5_5Value6truthy>
+  4ca528:	xor    $0x1,%al
+  4ca52a:	jmp    4cb228 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1e28>
+  4ca52f:	cmp    $0x4,%esi
+  4ca532:	je     4cacd6 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x18d6>
+  4ca538:	nopl   0x0(%rax,%rax,1)
+  4ca540:	cmp    $0x3,%esi
+  4ca543:	je     4cacec <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x18ec>
+  4ca549:	cmp    $0x2,%esi
+  4ca54c:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca552:	cmp    $0x2,%dl
+  4ca555:	je     4c9f49 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0xb49>
+  4ca55b:	cmp    $0x3,%dl
+  4ca55e:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca564:	xorps  %xmm0,%xmm0
+  4ca567:	cvtsi2sdq 0x8(%rax),%xmm0
+  4ca56d:	movsd  0x8(%rcx),%xmm1
+  4ca572:	jmp    4cb1dc <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1ddc>
+  4ca577:	call   1d8100 <_RNvMs8_NtCsewj9LrkYEa5_9cigscript5valueNtB5_5Value6truthy>
+  4ca57c:	cs mov %r12,%r15
+  4ca580:	test   %al,%al
+  4ca582:	jne    4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4ca588:	sar    $0x10,%ebx
+  4ca58b:	jmp    4cb1a1 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1da1>
+  4ca590:	cmp    $0x4,%esi
+  4ca593:	je     4cad10 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1910>
+  4ca599:	cmp    $0x3,%esi
+  4ca59c:	je     4cad36 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1936>
+  4ca5a2:	cmp    $0x2,%esi
+  4ca5a5:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca5ab:	cmp    $0x2,%dl
+  4ca5ae:	je     4ca1c9 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0xdc9>
+  4ca5b4:	cmp    $0x3,%dl
+  4ca5b7:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca5bd:	xorps  %xmm0,%xmm0
+  4ca5c0:	cvtsi2sdq 0x8(%rcx),%xmm0
+  4ca5c6:	movsd  0x8(%rax),%xmm1
+  4ca5cb:	jmp    4cb117 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1d17>
+  4ca5d0:	cmp    $0x4,%esi
+  4ca5d3:	je     4cad4e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x194e>
+  4ca5d9:	cmp    $0x3,%esi
+  4ca5dc:	je     4cad64 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1964>
+  4ca5e2:	cmp    $0x2,%esi
+  4ca5e5:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca5eb:	cmp    $0x2,%dl
+  4ca5ee:	je     4ca271 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0xe71>
+  4ca5f4:	cmp    $0x3,%dl
+  4ca5f7:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca5fd:	xorps  %xmm0,%xmm0
+  4ca600:	cvtsi2sdq 0x8(%rax),%xmm0
+  4ca606:	jmp    4cad72 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1972>
+  4ca60b:	cmp    $0x4,%esi
+  4ca60e:	je     4cad7c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x197c>
+  4ca614:	cmp    $0x3,%esi
+  4ca617:	je     4cad9b <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x199b>
+  4ca61d:	cmp    $0x2,%esi
+  4ca620:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca626:	cmp    $0x2,%dl
+  4ca629:	jne    4cb13b <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1d3b>
+  4ca62f:	mov    0x8(%rcx),%rcx
+  4ca633:	cmp    0x8(%rax),%rcx
+  4ca637:	setl   %cl
+  4ca63a:	setg   %al
+  4ca63d:	sub    %cl,%al
+  4ca63f:	nop
+  4ca640:	jmp    4cb193 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1d93>
+  4ca645:	cmpb   $0x2,(%rax)
+  4ca648:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca64e:	mov    0x8(%rax),%rax
+  4ca652:	test   %rax,%rax
+  4ca655:	js     4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca65b:	mov    0x8(%rcx),%rdx
+  4ca65f:	mov    0x10(%rdx),%rcx
+  4ca663:	movabs $0x7fffffffffffffff,%rsi
+  4ca66d:	cmp    %rsi,%rcx
+  4ca670:	jae    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca676:	lea    0x1(%rcx),%rsi
+  4ca67a:	cs cs mov %rsi,0x10(%rdx)
+  4ca680:	cmp    0x28(%rdx),%rax
+  4ca684:	jae    4cb55e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x215e>
+  4ca68a:	mov    0x20(%rdx),%rcx
+  4ca68e:	shl    $0x4,%rax
+  4ca692:	lea    (%rcx,%rax,1),%rsi
+  4ca696:	movzbl (%rcx,%rax,1),%eax
+  4ca69a:	movzbl %al,%ecx
+  4ca69d:	lea    0x8c5620(%rip),%rdi        # d8fcc4 <_fini+0x16512>
+  4ca6a4:	movslq (%rdi,%rcx,4),%r8
+  4ca6a8:	add    %rdi,%r8
+  4ca6ab:	jmp    *%r8
+  4ca6ae:	mov    0x8(%rsi),%rcx
+  4ca6b2:	incq   (%rcx)
+  4ca6b5:	jne    4cb49d <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x209d>
+  4ca6bb:	nopl   0x0(%rax,%rax,1)
+  4ca6c0:	jmp    4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4ca6c5:	movzbl (%rcx),%edx
+  4ca6c8:	cmp    $0x2,%edx
+  4ca6cb:	je     4cab26 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1726>
+  4ca6d1:	cmp    $0x3,%edx
+  4ca6d4:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca6da:	movsd  0x8(%rax),%xmm0
+  4ca6df:	movsd  0x8(%rcx),%xmm1
+  4ca6e4:	jmp    4cab34 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1734>
+  4ca6e9:	movzbl (%rcx),%edx
+  4ca6ec:	cmp    $0x2,%edx
+  4ca6ef:	je     4cab51 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1751>
+  4ca6f5:	cmp    $0x3,%edx
+  4ca6f8:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca6fe:	movsd  0x8(%rax),%xmm0
+  4ca703:	movsd  0x8(%rcx),%xmm1
+  4ca708:	jmp    4cb07c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1c7c>
+  4ca70d:	cmp    $0x4,%esi
+  4ca710:	je     4cafd2 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1bd2>
+  4ca716:	cmp    $0x3,%esi
+  4ca719:	je     4cb005 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1c05>
+  4ca71f:	cmp    $0x2,%esi
+  4ca722:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca728:	cmp    $0x2,%dl
+  4ca72b:	je     4c992c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x52c>
+  4ca731:	cmp    $0x3,%dl
+  4ca734:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca73a:	xorps  %xmm0,%xmm0
+  4ca73d:	cvtsi2sdq 0x8(%rcx),%xmm0
+  4ca743:	movsd  0x8(%rax),%xmm1
+  4ca748:	jmp    4cb1dc <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1ddc>
+  4ca74d:	cmp    $0x4,%esi
+  4ca750:	je     4cb026 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1c26>
+  4ca756:	cmp    $0x3,%esi
+  4ca759:	je     4cb045 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1c45>
+  4ca75f:	cmp    $0x2,%esi
+  4ca762:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca768:	cmp    $0x2,%dl
+  4ca76b:	je     4c9c19 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x819>
+  4ca771:	cmp    $0x3,%dl
+  4ca774:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca77a:	xorps  %xmm0,%xmm0
+  4ca77d:	cvtsi2sdq 0x8(%rcx),%xmm0
+  4ca783:	movsd  0x8(%rax),%xmm1
+  4ca788:	jmp    4cb217 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1e17>
+  4ca78d:	mov    0x8(%rcx),%rcx
+  4ca791:	imul   0x8(%rax),%rcx
+  4ca796:	jno    4ca7f9 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x13f9>
+  4ca798:	jmp    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca79d:	movzbl (%rax),%edx
+  4ca7a0:	cmp    $0x2,%edx
+  4ca7a3:	je     4cab99 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1799>
+  4ca7a9:	cmp    $0x3,%edx
+  4ca7ac:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca7b2:	cs movsd 0x8(%rcx),%xmm0
+  4ca7b8:	cs cs cs movsd 0x8(%rax),%xmm1
+  4ca7c0:	jmp    4caba7 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x17a7>
+  4ca7c5:	mov    0x8(%rcx),%rcx
+  4ca7c9:	sub    0x8(%rax),%rcx
+  4ca7cd:	jno    4ca7f9 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x13f9>
+  4ca7cf:	jmp    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca7d4:	movsd  0x8(%rcx),%xmm0
+  4ca7d9:	xorps  %xmm1,%xmm1
+  4ca7dc:	cvtsi2sdq 0x8(%rax),%xmm1
+  4ca7e2:	subsd  %xmm1,%xmm0
+  4ca7e6:	jmp    4c94f5 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0xf5>
+  4ca7eb:	mov    0x8(%rcx),%rcx
+  4ca7ef:	add    0x8(%rax),%rcx
+  4ca7f3:	jo     4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca7f9:	shr    $0x4,%ebx
+  4ca7fc:	and    $0xff0,%ebx
+  4ca802:	lea    (%r14,%rbx,1),%rax
+  4ca806:	movzbl (%r14,%rbx,1),%edx
+  4ca80b:	cmp    $0x4,%dl
+  4ca80e:	jae    4cb1b0 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1db0>
+  4ca814:	movb   $0x2,(%rax)
+  4ca817:	jmp    4ca9d0 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x15d0>
+  4ca81c:	movzbl (%rax),%edx
+  4ca81f:	cmp    $0x2,%edx
+  4ca822:	je     4cac13 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1813>
+  4ca828:	cmp    $0x3,%edx
+  4ca82b:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4ca831:	cs cs movsd 0x8(%rcx),%xmm0
+  4ca838:	cs cs cs movsd 0x8(%rax),%xmm1
+  4ca840:	jmp    4cb07c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1c7c>
+  4ca845:	xorps  %xmm0,%xmm0
+  4ca848:	cvtsi2sdq 0x8(%rax),%xmm0
+  4ca84e:	addsd  0x8(%rcx),%xmm0
+  4ca853:	jmp    4c94f5 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0xf5>
+  4ca858:	mov    0x8(%rcx),%rsi
+  4ca85c:	movb   $0x3,(%rcx)
+  4ca85f:	jmp    4cb254 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1e54>
+  4ca864:	cmpb   $0x2,(%rsi)
+  4ca867:	jne    4ca87f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x147f>
+  4ca869:	mov    0x8(%rdi),%rax
+  4ca86d:	mov    %r12,%r15
+  4ca870:	cmp    0x8(%rsi),%rax
+  4ca874:	jne    4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4ca87a:	jmp    4cb19e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1d9e>
+  4ca87f:	movq   $0x0,0x18(%rsp)
+  4ca888:	movq   $0x8,0x20(%rsp)
+  4ca891:	movq   $0x0,0x28(%rsp)
+  4ca89a:	lea    0x18(%rsp),%rdx
+  4ca89f:	call   275140 <_RNvMs8_NtCsewj9LrkYEa5_9cigscript5valueNtB5_5Value9equals_in>
+  4ca8a4:	mov    %eax,%ebp
+  4ca8a6:	cmpq   $0x0,0x18(%rsp)
+  4ca8ac:	je     4ca8b9 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x14b9>
+  4ca8ae:	mov    0x20(%rsp),%rdi
+  4ca8b3:	call   *0xb4d527(%rip)        # 1017de0 <_GLOBAL_OFFSET_TABLE_+0x500>
+  4ca8b9:	cs cs cs cs mov %r12,%r15
+  4ca8c0:	test   %bpl,%bpl
+  4ca8c3:	je     4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4ca8c9:	jmp    4cb19e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1d9e>
+  4ca8ce:	cmpb   $0x2,(%rsi)
+  4ca8d1:	jne    4ca8e9 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x14e9>
+  4ca8d3:	mov    0x8(%rdi),%rax
+  4ca8d7:	mov    %r12,%r15
+  4ca8da:	cmp    0x8(%rsi),%rax
+  4ca8de:	je     4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4ca8e4:	jmp    4cb19e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1d9e>
+  4ca8e9:	movq   $0x0,0x18(%rsp)
+  4ca8f2:	movq   $0x8,0x20(%rsp)
+  4ca8fb:	movq   $0x0,0x28(%rsp)
+  4ca904:	lea    0x18(%rsp),%rdx
+  4ca909:	call   275140 <_RNvMs8_NtCsewj9LrkYEa5_9cigscript5valueNtB5_5Value9equals_in>
+  4ca90e:	mov    %eax,%ebp
+  4ca910:	cmpq   $0x0,0x18(%rsp)
+  4ca916:	je     4ca923 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1523>
+  4ca918:	mov    0x20(%rsp),%rdi
+  4ca91d:	call   *0xb4d4bd(%rip)        # 1017de0 <_GLOBAL_OFFSET_TABLE_+0x500>
+  4ca923:	mov    %r12,%r15
+  4ca926:	test   %bpl,%bpl
+  4ca929:	jne    4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4ca92f:	jmp    4cb19e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1d9e>
+  4ca934:	cmpb   $0x2,(%rsi)
+  4ca937:	je     4ca965 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1565>
+  4ca939:	movq   $0x0,0x18(%rsp)
+  4ca942:	movq   $0x8,0x20(%rsp)
+  4ca94b:	movq   $0x0,0x28(%rsp)
+  4ca954:	lea    0x18(%rsp),%rdx
+  4ca959:	call   275140 <_RNvMs8_NtCsewj9LrkYEa5_9cigscript5valueNtB5_5Value9equals_in>
+  4ca95e:	jmp    4ca998 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1598>
+  4ca960:	cmpb   $0x2,(%rsi)
+  4ca963:	jne    4ca973 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1573>
+  4ca965:	mov    0x8(%rdi),%rax
+  4ca969:	cmp    0x8(%rsi),%rax
+  4ca96d:	sete   %r15b
+  4ca971:	jmp    4ca9ae <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x15ae>
+  4ca973:	movq   $0x0,0x18(%rsp)
+  4ca97c:	movq   $0x8,0x20(%rsp)
+  4ca985:	movq   $0x0,0x28(%rsp)
+  4ca98e:	lea    0x18(%rsp),%rdx
+  4ca993:	call   275140 <_RNvMs8_NtCsewj9LrkYEa5_9cigscript5valueNtB5_5Value9equals_in>
+  4ca998:	mov    %eax,%r15d
+  4ca99b:	cmpq   $0x0,0x18(%rsp)
+  4ca9a1:	je     4ca9ae <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x15ae>
+  4ca9a3:	mov    0x20(%rsp),%rdi
+  4ca9a8:	call   *0xb4d432(%rip)        # 1017de0 <_GLOBAL_OFFSET_TABLE_+0x500>
+  4ca9ae:	shr    $0x4,%ebx
+  4ca9b1:	and    $0xff0,%ebx
+  4ca9b7:	lea    (%r14,%rbx,1),%rax
+  4ca9bb:	movzbl %r15b,%ecx
+  4ca9bf:	movzbl (%r14,%rbx,1),%edx
+  4ca9c4:	cmp    $0x4,%dl
+  4ca9c7:	jae    4cb09e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1c9e>
+  4ca9cd:	movb   $0x1,(%rax)
+  4ca9d0:	mov    %rcx,0x8(%rax)
+  4ca9d4:	jmp    4c951c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11c>
+  4ca9d9:	mov    0x30(%r15),%rcx
+  4ca9dd:	test   %rcx,%rcx
+  4ca9e0:	je     4caa48 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1648>
+  4ca9e2:	cmp    %rax,0x10(%rcx)
+  4ca9e6:	jbe    4caa48 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1648>
+  4ca9e8:	mov    0x8(%rcx),%rcx
+  4ca9ec:	mov    %rax,%rdx
+  4ca9ef:	shl    $0x5,%rdx
+  4ca9f3:	add    %rdx,%rcx
+  4ca9f6:	add    $0x10,%rcx
+  4ca9fa:	cs cs cs mov (%rcx),%rdi
+  4caa00:	cmp    %r8,0x8(%rdi)
+  4caa04:	jne    4caa48 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1648>
+  4caa06:	add    $0x10,%rdi
+  4caa0a:	mov    %rsi,0x50(%rsp)
+  4caa0f:	mov    %rbp,%rsi
+  4caa12:	mov    %rax,0x58(%rsp)
+  4caa17:	mov    %r8,%rdx
+  4caa1a:	mov    %r8,0x48(%rsp)
+  4caa1f:	mov    %r9,0x40(%rsp)
+  4caa24:	call   *0xb4cefe(%rip)        # 1017928 <_GLOBAL_OFFSET_TABLE_+0x48>
+  4caa2a:	mov    0x40(%rsp),%r9
+  4caa2f:	mov    0x48(%rsp),%r8
+  4caa34:	mov    0x50(%rsp),%rcx
+  4caa39:	cs cs mov 0x58(%rsp),%rdx
+  4caa40:	test   %eax,%eax
+  4caa42:	je     4cae30 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1a30>
+  4caa48:	mov    0x30(%r15),%rdi
+  4caa4c:	test   %rdi,%rdi
+  4caa4f:	je     4cadf4 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x19f4>
+  4caa55:	mov    %rbp,%rsi
+  4caa58:	mov    %r8,%rdx
+  4caa5b:	call   25db40 <_RINvMs3_NtCs3epjnnkKB7E_8indexmap3mapINtB6_8IndexMapNtNtCs9IfRvRH42at_10cig_native4text4TextNtNtCsewj9LrkYEa5_9cigscript5value5ValueE12get_index_ofeEB1w_>
+  4caa60:	jmp    4cae06 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1a06>
+  4caa65:	mov    0x30(%rbp),%rcx
+  4caa69:	test   %rcx,%rcx
+  4caa6c:	je     4caabb <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x16bb>
+  4caa6e:	cmp    %rax,0x10(%rcx)
+  4caa72:	jbe    4caabb <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x16bb>
+  4caa74:	mov    0x8(%rcx),%rcx
+  4caa78:	mov    %rax,%rdx
+  4caa7b:	shl    $0x5,%rdx
+  4caa7f:	add    %rdx,%rcx
+  4caa82:	add    $0x10,%rcx
+  4caa86:	mov    (%rcx),%rdi
+  4caa89:	cmp    %rbx,0x8(%rdi)
+  4caa8d:	jne    4caabb <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x16bb>
+  4caa8f:	add    $0x10,%rdi
+  4caa93:	mov    %rsi,0x40(%rsp)
+  4caa98:	mov    %r15,%rsi
+  4caa9b:	mov    %rax,0x48(%rsp)
+  4caaa0:	mov    %rbx,%rdx
+  4caaa3:	call   *0xb4ce7f(%rip)        # 1017928 <_GLOBAL_OFFSET_TABLE_+0x48>
+  4caaa9:	mov    0x40(%rsp),%rsi
+  4caaae:	mov    0x48(%rsp),%rdx
+  4caab3:	test   %eax,%eax
+  4caab5:	je     4caf10 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1b10>
+  4caabb:	cs mov 0x30(%rbp),%rdi
+  4caac0:	test   %rdi,%rdi
+  4caac3:	je     4caee0 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1ae0>
+  4caac9:	mov    %r15,%rsi
+  4caacc:	mov    %rbx,%rdx
+  4caacf:	call   25db40 <_RINvMs3_NtCs3epjnnkKB7E_8indexmap3mapINtB6_8IndexMapNtNtCs9IfRvRH42at_10cig_native4text4TextNtNtCsewj9LrkYEa5_9cigscript5value5ValueE12get_index_ofeEB1w_>
+  4caad4:	jmp    4caeef <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1aef>
+  4caad9:	mov    0x8(%rcx),%rcx
+  4caadd:	test   %rcx,%rcx
+  4caae0:	je     4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4caae6:	cmp    $0xffffffffffffffff,%rcx
+  4caaea:	je     4cb6cf <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x22cf>
+  4caaf0:	mov    0x8(%rax),%rax
+  4caaf4:	mov    %rax,%rdx
+  4caaf7:	or     %rcx,%rdx
+  4caafa:	cs cs shr $0x20,%rdx
+  4cab00:	je     4cb3be <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1fbe>
+  4cab06:	cqto
+  4cab08:	idiv   %rcx
+  4cab0b:	jmp    4cb3c8 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1fc8>
+  4cab10:	mov    0x8(%rcx),%rsi
+  4cab14:	test   %rsi,%rsi
+  4cab17:	je     4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cab1d:	mov    0x8(%rax),%rcx
+  4cab21:	jmp    4cabd6 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x17d6>
+  4cab26:	movsd  0x8(%rax),%xmm0
+  4cab2b:	xorps  %xmm1,%xmm1
+  4cab2e:	cvtsi2sdq 0x8(%rcx),%xmm1
+  4cab34:	xorpd  %xmm2,%xmm2
+  4cab38:	ucomisd %xmm2,%xmm1
+  4cab3c:	jne    4cab46 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1746>
+  4cab3e:	xchg   %ax,%ax
+  4cab40:	jnp    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cab46:	call   *0xb4d0ec(%rip)        # 1017c38 <_GLOBAL_OFFSET_TABLE_+0x358>
+  4cab4c:	jmp    4c94f5 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0xf5>
+  4cab51:	movsd  0x8(%rax),%xmm0
+  4cab56:	xorps  %xmm1,%xmm1
+  4cab59:	cvtsi2sdq 0x8(%rcx),%xmm1
+  4cab5f:	jmp    4cb07c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1c7c>
+  4cab64:	mov    0x8(%rax),%rsi
+  4cab68:	test   %rsi,%rsi
+  4cab6b:	je     4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cab71:	cmp    $0xffffffffffffffff,%rsi
+  4cab75:	je     4cb6cf <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x22cf>
+  4cab7b:	mov    0x8(%rcx),%rax
+  4cab7f:	mov    %rax,%rcx
+  4cab82:	or     %rsi,%rcx
+  4cab85:	shr    $0x20,%rcx
+  4cab89:	je     4cb3c4 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1fc4>
+  4cab8f:	cqto
+  4cab91:	idiv   %rsi
+  4cab94:	jmp    4cb3c8 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1fc8>
+  4cab99:	movsd  0x8(%rcx),%xmm0
+  4cab9e:	xorps  %xmm1,%xmm1
+  4caba1:	cvtsi2sdq 0x8(%rax),%xmm1
+  4caba7:	xorpd  %xmm2,%xmm2
+  4cabab:	ucomisd %xmm2,%xmm1
+  4cabaf:	jne    4cabb7 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x17b7>
+  4cabb1:	jnp    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cabb7:	call   *0xb4d07b(%rip)        # 1017c38 <_GLOBAL_OFFSET_TABLE_+0x358>
+  4cabbd:	nopl   (%rax)
+  4cabc0:	jmp    4c94f5 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0xf5>
+  4cabc5:	mov    0x8(%rax),%rsi
+  4cabc9:	test   %rsi,%rsi
+  4cabcc:	je     4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cabd2:	mov    0x8(%rcx),%rcx
+  4cabd6:	cmp    $0xffffffffffffffff,%rsi
+  4cabda:	jne    4cabf2 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x17f2>
+  4cabdc:	movabs $0x7fffffffffffffff,%rax
+  4cabe6:	inc    %rax
+  4cabe9:	cmp    %rax,%rcx
+  4cabec:	je     4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cabf2:	mov    %rcx,%rax
+  4cabf5:	or     %rsi,%rax
+  4cabf8:	cs cs cs cs shr $0x20,%rax
+  4cac00:	je     4cb05d <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1c5d>
+  4cac06:	mov    %rcx,%rax
+  4cac09:	cqto
+  4cac0b:	idiv   %rsi
+  4cac0e:	jmp    4cb063 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1c63>
+  4cac13:	movsd  0x8(%rcx),%xmm0
+  4cac18:	xorps  %xmm1,%xmm1
+  4cac1b:	cvtsi2sdq 0x8(%rax),%xmm1
+  4cac21:	jmp    4cb07c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1c7c>
+  4cac26:	mov    0x8(%rbx),%r8
+  4cac2a:	jmp    4cb286 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1e86>
+  4cac2f:	mov    0x8(%rcx),%rax
+  4cac33:	incq   (%rax)
+  4cac36:	je     4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4cac3c:	cs cs mov $0x9,%cl
+  4cac40:	jmp    4cb649 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2249>
+  4cac45:	mov    0x8(%rcx),%rax
+  4cac49:	mov    $0x3,%cl
+  4cac4b:	jmp    4cb649 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2249>
+  4cac50:	mov    0x8(%rcx),%rax
+  4cac54:	mov    $0x2,%cl
+  4cac56:	jmp    4cb649 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2249>
+  4cac5b:	mov    0x8(%rcx),%rax
+  4cac5f:	incq   (%rax)
+  4cac62:	je     4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4cac68:	mov    $0x7,%cl
+  4cac6a:	jmp    4cb649 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2249>
+  4cac6f:	mov    0x8(%rcx),%rax
+  4cac73:	mov    $0x1,%cl
+  4cac75:	jmp    4cb649 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2249>
+  4cac7a:	mov    0x8(%rcx),%rax
+  4cac7e:	incq   (%rax)
+  4cac81:	je     4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4cac87:	mov    $0x5,%cl
+  4cac89:	jmp    4cb649 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2249>
+  4cac8e:	mov    0x8(%rcx),%rax
+  4cac92:	incq   (%rax)
+  4cac95:	je     4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4cac9b:	mov    $0x6,%cl
+  4cac9d:	jmp    4cb649 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2249>
+  4caca2:	mov    0x8(%rcx),%rax
+  4caca6:	incq   (%rax)
+  4caca9:	je     4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4cacaf:	mov    $0xa,%cl
+  4cacb1:	jmp    4cb649 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2249>
+  4cacb6:	mov    0x8(%rcx),%rax
+  4cacba:	cs cs cs incq (%rax)
+  4cacc0:	je     4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4cacc6:	mov    $0x8,%cl
+  4cacc8:	jmp    4cb649 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2249>
+  4caccd:	mov    0x20(%rdx),%rax
+  4cacd1:	jmp    4cb36d <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1f6d>
+  4cacd6:	cmp    $0x4,%dl
+  4cacd9:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cacdf:	mov    0x8(%rax),%rdi
+  4cace3:	mov    0x8(%rcx),%rsi
+  4cace7:	jmp    4cafe3 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1be3>
+  4cacec:	cmp    $0x3,%dl
+  4cacef:	jne    4cb0e2 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1ce2>
+  4cacf5:	movsd  0x8(%rax),%xmm0
+  4cacfa:	movsd  0x8(%rcx),%xmm1
+  4cacff:	mov    $0x1,%al
+  4cad01:	ucomisd %xmm0,%xmm1
+  4cad05:	jae    4cafed <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1bed>
+  4cad0b:	jmp    4cb1e8 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1de8>
+  4cad10:	cmp    $0x4,%dl
+  4cad13:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cad19:	mov    0x8(%rcx),%rdi
+  4cad1d:	mov    0x8(%rax),%rsi
+  4cad21:	call   47e9b0 <_RNvXsc_NtCs9IfRvRH42at_10cig_native4textNtB5_4TextNtNtCs1gUZZmupoa8_4core3cmp3Ord3cmp>
+  4cad26:	mov    %r12,%r15
+  4cad29:	test   %al,%al
+  4cad2b:	jg     4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4cad31:	jmp    4cb19e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1d9e>
+  4cad36:	cmp    $0x3,%dl
+  4cad39:	jne    4cb0fe <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1cfe>
+  4cad3f:	movsd  0x8(%rcx),%xmm0
+  4cad44:	movsd  0x8(%rax),%xmm1
+  4cad49:	jmp    4cb117 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1d17>
+  4cad4e:	cmp    $0x4,%dl
+  4cad51:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cad57:	mov    0x8(%rax),%rdi
+  4cad5b:	mov    0x8(%rcx),%rsi
+  4cad5f:	jmp    4cb037 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1c37>
+  4cad64:	cmp    $0x3,%dl
+  4cad67:	jne    4cb11f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1d1f>
+  4cad6d:	movsd  0x8(%rax),%xmm0
+  4cad72:	movsd  0x8(%rcx),%xmm1
+  4cad77:	jmp    4cb217 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1e17>
+  4cad7c:	nopl   0x0(%rax)
+  4cad80:	cmp    $0x4,%dl
+  4cad83:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cad89:	mov    0x8(%rcx),%rdi
+  4cad8d:	mov    0x8(%rax),%rsi
+  4cad91:	call   47e9b0 <_RNvXsc_NtCs9IfRvRH42at_10cig_native4textNtB5_4TextNtNtCs1gUZZmupoa8_4core3cmp3Ord3cmp>
+  4cad96:	jmp    4cb193 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1d93>
+  4cad9b:	cmp    $0x3,%dl
+  4cad9e:	jne    4cb159 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1d59>
+  4cada4:	movsd  0x8(%rcx),%xmm0
+  4cada9:	jmp    4cb152 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1d52>
+  4cadae:	mov    0x20(%rsi),%rdi
+  4cadb2:	mov    0x28(%rsi),%rsi
+  4cadb6:	call   25e680 <_RNvNtCsewj9LrkYEa5_9cigscript5shape12value_in_row>
+  4cadbb:	test   %rax,%rax
+  4cadbe:	mov    0x10(%rsp),%r8
+  4cadc3:	je     4cb68a <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x228a>
+  4cadc9:	mov    %rax,%rdx
+  4cadcc:	movzbl (%rax),%eax
+  4cadcf:	movzbl %al,%ecx
+  4cadd2:	lea    0x8c4ebf(%rip),%rsi        # d8fc98 <_fini+0x164e6>
+  4cadd9:	movslq (%rsi,%rcx,4),%rdi
+  4caddd:	add    %rsi,%rdi
+  4cade0:	jmp    *%rdi
+  4cade2:	mov    0x8(%rdx),%rcx
+  4cade6:	incq   (%rcx)
+  4cade9:	jne    4cb3fc <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1ffc>
+  4cadef:	jmp    4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4cadf4:	mov    0x20(%r15),%rdi
+  4cadf8:	mov    %r9,%rsi
+  4cadfb:	mov    %rbp,%rdx
+  4cadfe:	mov    %r8,%rcx
+  4cae01:	call   256e40 <_RNvNtCsewj9LrkYEa5_9cigscript5shape12place_in_row>
+  4cae06:	cmp    $0x1,%rax
+  4cae0a:	jne    4caed3 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1ad3>
+  4cae10:	xor    %eax,%eax
+  4cae12:	mov    %rdx,%rcx
+  4cae15:	shr    $0x20,%rcx
+  4cae19:	mov    %edx,%ecx
+  4cae1b:	cmovne %eax,%ecx
+  4cae1e:	mov    0x38(%rsp),%rax
+  4cae23:	mov    %ecx,(%rax,%r13,4)
+  4cae27:	mov    0x8(%rsp),%rax
+  4cae2c:	mov    0x28(%rax),%rcx
+  4cae30:	cmp    %rcx,%r13
+  4cae33:	jae    4caed3 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1ad3>
+  4cae39:	nopl   0x0(%rax)
+  4cae40:	cmp    $0xffff,%rdx
+  4cae47:	ja     4cae71 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1a71>
+  4cae49:	mov    0x38(%r15),%eax
+  4cae4d:	test   %rax,%rax
+  4cae50:	je     4cae71 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1a71>
+  4cae52:	mov    0x8(%rsp),%rcx
+  4cae57:	mov    0x20(%rcx),%rcx
+  4cae5b:	shl    $0x20,%rax
+  4cae5f:	mov    %edx,%esi
+  4cae61:	shl    $0x13,%esi
+  4cae64:	lea    (%rsi,%rsi,2),%esi
+  4cae67:	or     %rax,%rsi
+  4cae6a:	or     %rdx,%rsi
+  4cae6d:	mov    %rsi,(%rcx,%r13,8)
+  4cae71:	cmp    0x28(%r15),%rdx
+  4cae75:	jae    4cae9c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1a9c>
+  4cae77:	mov    0x20(%r15),%rax
+  4cae7b:	lea    (%rdx,%rdx,2),%rcx
+  4cae7f:	lea    (%rax,%rcx,8),%rdx
+  4cae83:	add    $0x8,%rdx
+  4cae87:	movzbl (%rdx),%eax
+  4cae8a:	xor    %ecx,%ecx
+  4cae8c:	lea    0x8c4dd9(%rip),%rsi        # d8fc6c <_fini+0x164ba>
+  4cae93:	movslq (%rsi,%rax,4),%rdi
+  4cae97:	add    %rsi,%rdi
+  4cae9a:	jmp    *%rdi
+  4cae9c:	mov    0x30(%r15),%rax
+  4caea0:	test   %rax,%rax
+  4caea3:	je     4caed3 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1ad3>
+  4caea5:	cmp    0x10(%rax),%rdx
+  4caea9:	jae    4caed3 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1ad3>
+  4caeab:	shl    $0x5,%rdx
+  4caeaf:	add    0x8(%rax),%rdx
+  4caeb3:	movzbl (%rdx),%eax
+  4caeb6:	xor    %ecx,%ecx
+  4caeb8:	lea    0x8c4dad(%rip),%rsi        # d8fc6c <_fini+0x164ba>
+  4caebf:	movslq (%rsi,%rax,4),%rdi
+  4caec3:	add    %rsi,%rdi
+  4caec6:	jmp    *%rdi
+  4caec8:	mov    0x8(%rdx),%rax
+  4caecc:	mov    $0x1,%cl
+  4caece:	jmp    4cb641 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2241>
+  4caed3:	mov    0x10(%rsp),%rax
+  4caed8:	decq   (%rax)
+  4caedb:	jmp    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4caee0:	mov    0x20(%rbp),%rdi
+  4caee4:	mov    %r15,%rdx
+  4caee7:	mov    %rbx,%rcx
+  4caeea:	call   256e40 <_RNvNtCsewj9LrkYEa5_9cigscript5shape12place_in_row>
+  4caeef:	cmp    $0x1,%rax
+  4caef3:	jne    4cafbc <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1bbc>
+  4caef9:	xor    %eax,%eax
+  4caefb:	mov    %rdx,%rcx
+  4caefe:	shr    $0x20,%rcx
+  4caf02:	mov    %edx,%ecx
+  4caf04:	cmovne %eax,%ecx
+  4caf07:	mov    0x58(%rsp),%rax
+  4caf0c:	mov    %ecx,(%rax,%r13,4)
+  4caf10:	cmp    $0xffff,%rdx
+  4caf17:	ja     4caf3c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1b3c>
+  4caf19:	mov    0x38(%rbp),%eax
+  4caf1c:	test   %rax,%rax
+  4caf1f:	je     4caf3c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1b3c>
+  4caf21:	shl    $0x20,%rax
+  4caf25:	mov    %edx,%ecx
+  4caf27:	shl    $0x13,%ecx
+  4caf2a:	lea    (%rcx,%rcx,2),%ecx
+  4caf2d:	or     %rax,%rcx
+  4caf30:	or     %rdx,%rcx
+  4caf33:	mov    0x50(%rsp),%rax
+  4caf38:	mov    %rcx,(%rax,%r13,8)
+  4caf3c:	nopl   0x0(%rax)
+  4caf40:	cmp    0x28(%rbp),%rdx
+  4caf44:	jae    4caf72 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1b72>
+  4caf46:	mov    0x20(%rbp),%rax
+  4caf4a:	lea    (%rdx,%rdx,2),%rcx
+  4caf4e:	lea    (%rax,%rcx,8),%rdx
+  4caf52:	add    $0x8,%rdx
+  4caf56:	mov    0x38(%rsp),%r8
+  4caf5b:	movzbl (%r8),%eax
+  4caf5f:	movzbl %al,%ecx
+  4caf62:	lea    0x8c4cab(%rip),%rsi        # d8fc14 <_fini+0x16462>
+  4caf69:	movslq (%rsi,%rcx,4),%rdi
+  4caf6d:	add    %rsi,%rdi
+  4caf70:	jmp    *%rdi
+  4caf72:	mov    0x30(%rbp),%rax
+  4caf76:	test   %rax,%rax
+  4caf79:	je     4cafbc <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1bbc>
+  4caf7b:	nopl   0x0(%rax,%rax,1)
+  4caf80:	cmp    0x10(%rax),%rdx
+  4caf84:	jae    4cafbc <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1bbc>
+  4caf86:	shl    $0x5,%rdx
+  4caf8a:	add    0x8(%rax),%rdx
+  4caf8e:	mov    0x38(%rsp),%r8
+  4caf93:	movzbl (%r8),%eax
+  4caf97:	movzbl %al,%ecx
+  4caf9a:	lea    0x8c4c73(%rip),%rsi        # d8fc14 <_fini+0x16462>
+  4cafa1:	movslq (%rsi,%rcx,4),%rdi
+  4cafa5:	add    %rsi,%rdi
+  4cafa8:	jmp    *%rdi
+  4cafaa:	mov    0x8(%r8),%rcx
+  4cafae:	incq   (%rcx)
+  4cafb1:	jne    4cb338 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1f38>
+  4cafb7:	jmp    4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4cafbc:	mov    0x10(%rsp),%rax
+  4cafc1:	incq   (%rax)
+  4cafc4:	jmp    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cafc9:	mov    0x8(%r8),%rcx
+  4cafcd:	jmp    4cb338 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1f38>
+  4cafd2:	cmp    $0x4,%dl
+  4cafd5:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cafdb:	mov    0x8(%rcx),%rdi
+  4cafdf:	mov    0x8(%rax),%rsi
+  4cafe3:	call   47e9b0 <_RNvXsc_NtCs9IfRvRH42at_10cig_native4textNtB5_4TextNtNtCs1gUZZmupoa8_4core3cmp3Ord3cmp>
+  4cafe8:	test   %al,%al
+  4cafea:	setle  %al
+  4cafed:	shr    $0x4,%ebx
+  4caff0:	and    $0xff0,%ebx
+  4caff6:	lea    (%r14,%rbx,1),%rcx
+  4caffa:	cs cs cs movzbl %al,%eax
+  4cb000:	jmp    4cb238 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1e38>
+  4cb005:	cmp    $0x3,%dl
+  4cb008:	jne    4cb1c5 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1dc5>
+  4cb00e:	movsd  0x8(%rcx),%xmm0
+  4cb013:	movsd  0x8(%rax),%xmm1
+  4cb018:	mov    $0x1,%al
+  4cb01a:	ucomisd %xmm0,%xmm1
+  4cb01e:	jb     4cb1e8 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1de8>
+  4cb024:	jmp    4cafed <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1bed>
+  4cb026:	cmp    $0x4,%dl
+  4cb029:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cb02f:	mov    0x8(%rcx),%rdi
+  4cb033:	mov    0x8(%rax),%rsi
+  4cb037:	call   47e9b0 <_RNvXsc_NtCs9IfRvRH42at_10cig_native4textNtB5_4TextNtNtCs1gUZZmupoa8_4core3cmp3Ord3cmp>
+  4cb03c:	cs shr $0x7,%al
+  4cb040:	jmp    4cb228 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1e28>
+  4cb045:	cmp    $0x3,%dl
+  4cb048:	jne    4cb1f9 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1df9>
+  4cb04e:	movsd  0x8(%rcx),%xmm0
+  4cb053:	movsd  0x8(%rax),%xmm1
+  4cb058:	jmp    4cb217 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1e17>
+  4cb05d:	mov    %ecx,%eax
+  4cb05f:	xor    %edx,%edx
+  4cb061:	div    %esi
+  4cb063:	test   %rdx,%rdx
+  4cb066:	je     4c9b26 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x726>
+  4cb06c:	xorps  %xmm0,%xmm0
+  4cb06f:	cvtsi2sd %rcx,%xmm0
+  4cb074:	xorps  %xmm1,%xmm1
+  4cb077:	cvtsi2sd %rsi,%xmm1
+  4cb07c:	xorpd  %xmm2,%xmm2
+  4cb080:	ucomisd %xmm2,%xmm1
+  4cb084:	jne    4cb08c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1c8c>
+  4cb086:	jnp    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cb08c:	divsd  %xmm1,%xmm0
+  4cb090:	jmp    4c94f5 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0xf5>
+  4cb095:	mov    0x8(%rsi),%rdx
+  4cb099:	jmp    4cb3a7 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1fa7>
+  4cb09e:	mov    0x8(%rax),%rsi
+  4cb0a2:	movb   $0x1,(%rax)
+  4cb0a5:	jmp    4cb1b7 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1db7>
+  4cb0aa:	mov    0x8(%rdx),%rcx
+  4cb0ae:	jmp    4cb3fc <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1ffc>
+  4cb0b3:	mov    0x8(%rcx),%rax
+  4cb0b7:	incq   (%rax)
+  4cb0ba:	jne    4cb0db <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1cdb>
+  4cb0bc:	nopl   0x0(%rax)
+  4cb0c0:	jmp    4cb7e5 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x23e5>
+  4cb0c5:	mov    0x8(%rsi),%rcx
+  4cb0c9:	jmp    4cb49d <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x209d>
+  4cb0ce:	mov    0x8(%rcx),%rax
+  4cb0d2:	incq   (%rax)
+  4cb0d5:	je     4cb7ea <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x23ea>
+  4cb0db:	mov    $0x4,%cl
+  4cb0dd:	jmp    4cb649 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2249>
+  4cb0e2:	cmp    $0x2,%dl
+  4cb0e5:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cb0eb:	movsd  0x8(%rax),%xmm0
+  4cb0f0:	xorps  %xmm1,%xmm1
+  4cb0f3:	cvtsi2sdq 0x8(%rcx),%xmm1
+  4cb0f9:	jmp    4cb1dc <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1ddc>
+  4cb0fe:	xchg   %ax,%ax
+  4cb100:	cmp    $0x2,%dl
+  4cb103:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cb109:	movsd  0x8(%rcx),%xmm0
+  4cb10e:	xorps  %xmm1,%xmm1
+  4cb111:	cvtsi2sdq 0x8(%rax),%xmm1
+  4cb117:	ucomisd %xmm0,%xmm1
+  4cb11b:	jb     4cb176 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1d76>
+  4cb11d:	jmp    4cb19e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1d9e>
+  4cb11f:	cmp    $0x2,%dl
+  4cb122:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cb128:	movsd  0x8(%rax),%xmm0
+  4cb12d:	xorps  %xmm1,%xmm1
+  4cb130:	cvtsi2sdq 0x8(%rcx),%xmm1
+  4cb136:	jmp    4cb217 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1e17>
+  4cb13b:	nopl   0x0(%rax,%rax,1)
+  4cb140:	cmp    $0x3,%dl
+  4cb143:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cb149:	xorps  %xmm0,%xmm0
+  4cb14c:	cvtsi2sdq 0x8(%rcx),%xmm0
+  4cb152:	movsd  0x8(%rax),%xmm1
+  4cb157:	jmp    4cb170 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1d70>
+  4cb159:	cmp    $0x2,%dl
+  4cb15c:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cb162:	movsd  0x8(%rcx),%xmm0
+  4cb167:	xorps  %xmm1,%xmm1
+  4cb16a:	cvtsi2sdq 0x8(%rax),%xmm1
+  4cb170:	ucomisd %xmm0,%xmm1
+  4cb174:	jae    4cb18b <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1d8b>
+  4cb176:	ucomisd %xmm1,%xmm0
+  4cb17a:	cs cs cs mov %r12,%r15
+  4cb180:	jae    4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4cb186:	jmp    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cb18b:	xor    %eax,%eax
+  4cb18d:	ucomisd %xmm1,%xmm0
+  4cb191:	sbb    %eax,%eax
+  4cb193:	mov    %r12,%r15
+  4cb196:	test   %al,%al
+  4cb198:	jns    4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4cb19e:	sar    $0x18,%ebx
+  4cb1a1:	movslq %ebx,%rax
+  4cb1a4:	lea    (%rax,%r13,1),%r15
+  4cb1a8:	inc    %r15
+  4cb1ab:	jmp    4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4cb1b0:	mov    0x8(%rax),%rsi
+  4cb1b4:	movb   $0x2,(%rax)
+  4cb1b7:	mov    %rcx,0x8(%rax)
+  4cb1bb:	nopl   0x0(%rax,%rax,1)
+  4cb1c0:	jmp    4cb258 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1e58>
+  4cb1c5:	cmp    $0x2,%dl
+  4cb1c8:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cb1ce:	movsd  0x8(%rcx),%xmm0
+  4cb1d3:	xorps  %xmm1,%xmm1
+  4cb1d6:	cvtsi2sdq 0x8(%rax),%xmm1
+  4cb1dc:	mov    $0x1,%al
+  4cb1de:	ucomisd %xmm0,%xmm1
+  4cb1e2:	jae    4cafed <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1bed>
+  4cb1e8:	ucomisd %xmm1,%xmm0
+  4cb1ec:	jb     4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cb1f2:	xor    %eax,%eax
+  4cb1f4:	jmp    4cafed <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1bed>
+  4cb1f9:	nopl   0x0(%rax)
+  4cb200:	cmp    $0x2,%dl
+  4cb203:	jne    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cb209:	movsd  0x8(%rcx),%xmm0
+  4cb20e:	xorps  %xmm1,%xmm1
+  4cb211:	cvtsi2sdq 0x8(%rax),%xmm1
+  4cb217:	ucomisd %xmm0,%xmm1
+  4cb21b:	seta   %al
+  4cb21e:	ucomisd %xmm1,%xmm0
+  4cb222:	jp     4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cb228:	shr    $0x4,%ebx
+  4cb22b:	and    $0xff0,%ebx
+  4cb231:	lea    (%r14,%rbx,1),%rcx
+  4cb235:	movzbl %al,%eax
+  4cb238:	cs cs cs movzbl (%r14,%rbx,1),%edx
+  4cb240:	cmp    $0x4,%dl
+  4cb243:	jae    4cb24d <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1e4d>
+  4cb245:	movb   $0x1,(%rcx)
+  4cb248:	jmp    4c9518 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x118>
+  4cb24d:	mov    0x8(%rcx),%rsi
+  4cb251:	movb   $0x1,(%rcx)
+  4cb254:	mov    %rax,0x8(%rcx)
+  4cb258:	movzbl %dl,%edi
+  4cb25b:	call   6a860 <_RNvNtCsewj9LrkYEa5_9cigscript2vm6let_go>
+  4cb260:	jmp    4c951c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11c>
+  4cb265:	mov    0x8(%rdx),%rcx
+  4cb269:	jmp    4cb574 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2174>
+  4cb26e:	mov    0x8(%rcx),%rsi
+  4cb272:	movb   $0x2,(%rcx)
+  4cb275:	jmp    4cb254 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1e54>
+  4cb277:	mov    0x8(%rbx),%r8
+  4cb27b:	cs cs incq (%r8)
+  4cb280:	je     4cb7ef <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x23ef>
+  4cb286:	shl    $0x4,%rax
+  4cb28a:	movzbl (%rdx,%rax,1),%r9d
+  4cb28f:	mov    0x8(%rdx,%rax,1),%rsi
+  4cb294:	mov    %dil,(%rdx,%rax,1)
+  4cb298:	mov    %r8,0x8(%rdx,%rax,1)
+  4cb29d:	incq   0x10(%rcx)
+  4cb2a1:	cmp    $0x4,%r9b
+  4cb2a5:	jae    4cb6d6 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x22d6>
+  4cb2ab:	lea    0x3(%r13),%rax
+  4cb2af:	cmp    %rax,%r12
+  4cb2b2:	jae    4c951c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11c>
+  4cb2b8:	mov    0x8(%rsp),%rcx
+  4cb2bd:	mov    0x40(%rcx),%rdx
+  4cb2c1:	cmp    %r12,%rdx
+  4cb2c4:	mov    %r12,%rsi
+  4cb2c7:	cmova  %rdx,%rsi
+  4cb2cb:	jbe    4cb323 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1f23>
+  4cb2cd:	mov    0x38(%rcx),%rcx
+  4cb2d1:	mov    %r12,%rdi
+  4cb2d4:	shl    $0x5,%rdi
+  4cb2d8:	cmpb   $0x2,0x1e(%rcx,%rdi,1)
+  4cb2dd:	je     4c951c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11c>
+  4cb2e3:	add    %rcx,%rdi
+  4cb2e6:	cmpb   $0x0,0x1c(%rdi)
+  4cb2ea:	mov    %r12,%r15
+  4cb2ed:	jne    4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4cb2f3:	add    $0x2,%r13
+  4cb2f7:	cs cs cs cs mov %rsi,%r15
+  4cb2fe:	xchg   %ax,%ax
+  4cb300:	cmp    %rdx,%r13
+  4cb303:	jae    4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4cb309:	mov    %r13,%rdx
+  4cb30c:	shl    $0x5,%rdx
+  4cb310:	cmpb   $0x2,0x1e(%rcx,%rdx,1)
+  4cb315:	jne    4cb6a2 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x22a2>
+  4cb31b:	mov    %r13,%r15
+  4cb31e:	jmp    4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4cb323:	mov    %rsi,%r15
+  4cb326:	jmp    4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4cb32b:	mov    0x8(%r8),%rcx
+  4cb32f:	incq   (%rcx)
+  4cb332:	je     4cb7f4 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x23f4>
+  4cb338:	movzbl (%rdx),%edi
+  4cb33b:	mov    0x8(%rdx),%rsi
+  4cb33f:	mov    %al,(%rdx)
+  4cb341:	mov    %rcx,0x8(%rdx)
+  4cb345:	mov    0x10(%rsp),%rax
+  4cb34a:	incq   (%rax)
+  4cb34d:	cmp    $0x4,%dil
+  4cb351:	jb     4c951c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11c>
+  4cb357:	movzbl %dil,%edi
+  4cb35b:	jmp    4cb25b <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1e5b>
+  4cb360:	mov    0x20(%rdx),%rax
+  4cb364:	incq   (%rax)
+  4cb367:	je     4cb7f9 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x23f9>
+  4cb36d:	decq   0x10(%rdx)
+  4cb371:	jmp    4cb649 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2249>
+  4cb376:	mov    0x8(%rax),%rsi
+  4cb37a:	movb   $0x0,(%rax)
+  4cb37d:	movq   $0x0,0x8(%rax)
+  4cb385:	movzbl %cl,%edi
+  4cb388:	jmp    4cb25b <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1e5b>
+  4cb38d:	movq   $0x0,0x10(%rcx)
+  4cb395:	jmp    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cb39a:	mov    0x8(%rsi),%rdx
+  4cb39e:	incq   (%rdx)
+  4cb3a1:	je     4cb7fe <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x23fe>
+  4cb3a7:	shl    $0x4,%eax
+  4cb3aa:	add    %r14,%rax
+  4cb3ad:	movzbl (%rax),%edi
+  4cb3b0:	cmp    $0x4,%dil
+  4cb3b4:	jae    4cb52f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x212f>
+  4cb3ba:	mov    %cl,(%rax)
+  4cb3bc:	jmp    4cb3e6 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1fe6>
+  4cb3be:	xor    %edx,%edx
+  4cb3c0:	div    %ecx
+  4cb3c2:	jmp    4cb3c8 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1fc8>
+  4cb3c4:	xor    %edx,%edx
+  4cb3c6:	div    %esi
+  4cb3c8:	shr    $0x4,%ebx
+  4cb3cb:	and    $0xff0,%ebx
+  4cb3d1:	lea    (%r14,%rbx,1),%rax
+  4cb3d5:	movzbl (%r14,%rbx,1),%ecx
+  4cb3da:	cmp    $0x4,%cl
+  4cb3dd:	jae    4cb692 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2292>
+  4cb3e3:	movb   $0x2,(%rax)
+  4cb3e6:	mov    %rdx,0x8(%rax)
+  4cb3ea:	jmp    4c951c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11c>
+  4cb3ef:	mov    0x8(%rdx),%rcx
+  4cb3f3:	incq   (%rcx)
+  4cb3f6:	je     4cb803 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2403>
+  4cb3fc:	cs decq (%r8)
+  4cb400:	jmp    4cb4a1 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x20a1>
+  4cb405:	mov    0x8(%rdx),%rax
+  4cb409:	incq   (%rax)
+  4cb40c:	jne    4cb5bd <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x21bd>
+  4cb412:	jmp    4cb808 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2408>
+  4cb417:	mov    0x8(%rdx),%rax
+  4cb41b:	incq   (%rax)
+  4cb41e:	jne    4cb5d2 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x21d2>
+  4cb424:	jmp    4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4cb429:	mov    0x8(%rdx),%rax
+  4cb42d:	mov    $0x2,%cl
+  4cb42f:	jmp    4cb641 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2241>
+  4cb434:	mov    0x8(%rdx),%rax
+  4cb438:	mov    $0x3,%cl
+  4cb43a:	jmp    4cb641 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2241>
+  4cb43f:	mov    0x8(%rdx),%rax
+  4cb443:	incq   (%rax)
+  4cb446:	jne    4cb5f3 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x21f3>
+  4cb44c:	jmp    4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4cb451:	mov    0x8(%rdx),%rax
+  4cb455:	incq   (%rax)
+  4cb458:	jne    4cb60c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x220c>
+  4cb45e:	jmp    4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4cb463:	mov    0x8(%rdx),%rax
+  4cb467:	incq   (%rax)
+  4cb46a:	jne    4cb61d <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x221d>
+  4cb470:	jmp    4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4cb475:	mov    0x8(%rdx),%rax
+  4cb479:	jmp    4cb625 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2225>
+  4cb47e:	mov    0x8(%rdx),%rax
+  4cb482:	incq   (%rax)
+  4cb485:	jne    4cb63f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x223f>
+  4cb48b:	jmp    4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4cb490:	mov    0x8(%rsi),%rcx
+  4cb494:	incq   (%rcx)
+  4cb497:	je     4cb80d <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x240d>
+  4cb49d:	decq   0x10(%rdx)
+  4cb4a1:	shr    $0x4,%ebx
+  4cb4a4:	and    $0xff0,%ebx
+  4cb4aa:	lea    (%r14,%rbx,1),%rdx
+  4cb4ae:	movzbl (%r14,%rbx,1),%edi
+  4cb4b3:	cmp    $0x4,%dil
+  4cb4b7:	jae    4cb50d <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x210d>
+  4cb4b9:	mov    %al,(%rdx)
+  4cb4bb:	mov    %rcx,0x8(%rdx)
+  4cb4bf:	add    $0x2,%r13
+  4cb4c3:	cmp    %r13,%r12
+  4cb4c6:	jae    4c951c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11c>
+  4cb4cc:	mov    0x8(%rsp),%rax
+  4cb4d1:	mov    0x40(%rax),%r15
+  4cb4d5:	cmp    %r12,%r15
+  4cb4d8:	cmovbe %r12,%r15
+  4cb4dc:	jbe    4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4cb4e2:	mov    0x8(%rsp),%rax
+  4cb4e7:	mov    0x38(%rax),%rax
+  4cb4eb:	mov    %r12,%rcx
+  4cb4ee:	shl    $0x5,%rcx
+  4cb4f2:	cmpb   $0x2,0x1e(%rax,%rcx,1)
+  4cb4f7:	je     4c951c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11c>
+  4cb4fd:	add    %rcx,%rax
+  4cb500:	cmpb   $0x0,0x1c(%rax)
+  4cb504:	cmove  %r13,%r12
+  4cb508:	jmp    4c951c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11c>
+  4cb50d:	mov    0x8(%rdx),%rsi
+  4cb511:	mov    %al,(%rdx)
+  4cb513:	mov    %rcx,0x8(%rdx)
+  4cb517:	movzbl %dil,%edi
+  4cb51b:	call   6a860 <_RNvNtCsewj9LrkYEa5_9cigscript2vm6let_go>
+  4cb520:	add    $0x2,%r13
+  4cb524:	cmp    %r13,%r12
+  4cb527:	jae    4c951c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11c>
+  4cb52d:	jmp    4cb4cc <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x20cc>
+  4cb52f:	mov    0x8(%rax),%rsi
+  4cb533:	mov    %cl,(%rax)
+  4cb535:	mov    %rdx,0x8(%rax)
+  4cb539:	cs cs cs movzbl %dil,%edi
+  4cb540:	jmp    4cb25b <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1e5b>
+  4cb545:	mov    0x38(%rax),%rsi
+  4cb549:	movb   $0x2,0x30(%rax)
+  4cb54d:	mov    %rcx,0x38(%rax)
+  4cb551:	movzbl %dl,%edi
+  4cb554:	call   6a860 <_RNvNtCsewj9LrkYEa5_9cigscript2vm6let_go>
+  4cb559:	jmp    4ca588 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1188>
+  4cb55e:	mov    %rcx,0x10(%rdx)
+  4cb562:	jmp    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cb567:	mov    0x8(%rdx),%rcx
+  4cb56b:	incq   (%rcx)
+  4cb56e:	je     4cb812 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2412>
+  4cb574:	movzbl 0x30(%r15),%edx
+  4cb579:	cmp    $0x4,%dl
+  4cb57c:	jae    4cb588 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2188>
+  4cb57e:	mov    %al,0x30(%r15)
+  4cb582:	mov    %rcx,0x38(%r15)
+  4cb586:	jmp    4cb59c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x219c>
+  4cb588:	mov    0x38(%r15),%rsi
+  4cb58c:	mov    %al,0x30(%r15)
+  4cb590:	mov    %rcx,0x38(%r15)
+  4cb594:	movzbl %dl,%edi
+  4cb597:	call   6a860 <_RNvNtCsewj9LrkYEa5_9cigscript2vm6let_go>
+  4cb59c:	incq   0x28(%r15)
+  4cb5a0:	mov    0x0(%rbp),%rax
+  4cb5a4:	dec    %rax
+  4cb5a7:	mov    %rax,0x0(%rbp)
+  4cb5ab:	jmp    4c951c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11c>
+  4cb5b0:	mov    0x10(%rcx),%rax
+  4cb5b4:	incq   (%rax)
+  4cb5b7:	je     4cb817 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2417>
+  4cb5bd:	cs mov $0x4,%cl
+  4cb5c0:	jmp    4cb641 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2241>
+  4cb5c5:	mov    0x10(%rcx),%rax
+  4cb5c9:	incq   (%rax)
+  4cb5cc:	je     4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4cb5d2:	mov    $0x9,%cl
+  4cb5d4:	jmp    4cb641 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2241>
+  4cb5d6:	mov    0x10(%rcx),%rax
+  4cb5da:	mov    $0x2,%cl
+  4cb5dc:	jmp    4cb641 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2241>
+  4cb5de:	mov    0x10(%rcx),%rax
+  4cb5e2:	mov    $0x3,%cl
+  4cb5e4:	jmp    4cb641 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2241>
+  4cb5e6:	mov    0x10(%rcx),%rax
+  4cb5ea:	incq   (%rax)
+  4cb5ed:	je     4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4cb5f3:	mov    $0x7,%cl
+  4cb5f5:	jmp    4cb641 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2241>
+  4cb5f7:	mov    0x10(%rcx),%rax
+  4cb5fb:	mov    $0x1,%cl
+  4cb5fd:	jmp    4cb641 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2241>
+  4cb5ff:	mov    0x10(%rcx),%rax
+  4cb603:	incq   (%rax)
+  4cb606:	je     4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4cb60c:	mov    $0x5,%cl
+  4cb60e:	jmp    4cb641 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2241>
+  4cb610:	mov    0x10(%rcx),%rax
+  4cb614:	incq   (%rax)
+  4cb617:	je     4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4cb61d:	mov    $0x6,%cl
+  4cb61f:	jmp    4cb641 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2241>
+  4cb621:	mov    0x10(%rcx),%rax
+  4cb625:	incq   (%rax)
+  4cb628:	je     4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4cb62e:	mov    $0xa,%cl
+  4cb630:	jmp    4cb641 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2241>
+  4cb632:	mov    0x10(%rcx),%rax
+  4cb636:	incq   (%rax)
+  4cb639:	je     4cb82e <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x242e>
+  4cb63f:	mov    $0x8,%cl
+  4cb641:	mov    0x10(%rsp),%rdx
+  4cb646:	decq   (%rdx)
+  4cb649:	shr    $0x4,%ebx
+  4cb64c:	and    $0xff0,%ebx
+  4cb652:	lea    (%r14,%rbx,1),%rdx
+  4cb656:	movzbl (%r14,%rbx,1),%edi
+  4cb65b:	cmp    $0x4,%dil
+  4cb65f:	jae    4cb66c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x226c>
+  4cb661:	mov    %cl,(%rdx)
+  4cb663:	mov    %rax,0x8(%rdx)
+  4cb667:	jmp    4c951c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11c>
+  4cb66c:	mov    0x8(%rdx),%rsi
+  4cb670:	mov    %cl,(%rdx)
+  4cb672:	mov    %rax,0x8(%rdx)
+  4cb676:	movzbl %dil,%edi
+  4cb67a:	jmp    4cb25b <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1e5b>
+  4cb67f:	mov    0x10(%rsp),%r8
+  4cb684:	mov    (%r8),%rbp
+  4cb687:	dec    %rbp
+  4cb68a:	mov    %rbp,(%r8)
+  4cb68d:	jmp    4c9553 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x153>
+  4cb692:	mov    0x8(%rax),%rsi
+  4cb696:	movb   $0x2,(%rax)
+  4cb699:	mov    %rdx,0x8(%rax)
+  4cb69d:	jmp    4cb385 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1f85>
+  4cb6a2:	add    %rdx,%rcx
+  4cb6a5:	cmpb   $0x0,0x1c(%rcx)
+  4cb6a9:	cmove  %rax,%r13
+  4cb6ad:	mov    %r13,%r15
+  4cb6b0:	jmp    4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4cb6b5:	cs cs xor %edx,%edx
+  4cb6b9:	cs cs cs cs mov %r12,%r15
+  4cb6c0:	cmp    $0x1,%rdx
+  4cb6c4:	jne    4c951f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11f>
+  4cb6ca:	jmp    4c97a3 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x3a3>
+  4cb6cf:	xor    %edx,%edx
+  4cb6d1:	jmp    4cb3c8 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1fc8>
+  4cb6d6:	movzbl %r9b,%edi
+  4cb6da:	call   6a860 <_RNvNtCsewj9LrkYEa5_9cigscript2vm6let_go>
+  4cb6df:	lea    0x3(%r13),%rax
+  4cb6e3:	cmp    %rax,%r12
+  4cb6e6:	jae    4c951c <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x11c>
+  4cb6ec:	jmp    4cb2b8 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x1eb8>
+  4cb6f1:	cmp    $0x2,%rax
+  4cb6f5:	jne    4cb6fe <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x22fe>
+  4cb6f7:	xor    %eax,%eax
+  4cb6f9:	mov    %r13,%r15
+  4cb6fc:	jmp    4cb713 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2313>
+  4cb6fe:	mov    0x60(%rsp),%rax
+  4cb703:	mov    %r13,-0x38(%rax)
+  4cb707:	mov    $0x2,%eax
+  4cb70c:	jmp    4cb713 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2313>
+  4cb70e:	mov    %r13,%r15
+  4cb711:	xor    %eax,%eax
+  4cb713:	mov    %r15,%rdx
+  4cb716:	add    $0x98,%rsp
+  4cb71d:	pop    %rbx
+  4cb71e:	pop    %r12
+  4cb720:	pop    %r13
+  4cb722:	pop    %r14
+  4cb724:	pop    %r15
+  4cb726:	pop    %rbp
+  4cb727:	ret
+  4cb728:	cmp    0x80(%rsp),%r13
+  4cb730:	jae    4cb6f7 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x22f7>
+  4cb732:	mov    %r13,%rcx
+  4cb735:	shl    $0x5,%rcx
+  4cb739:	xor    %eax,%eax
+  4cb73b:	mov    0x78(%rsp),%rdx
+  4cb740:	cmpb   $0x2,0x1e(%rdx,%rcx,1)
+  4cb745:	setne  %al
+  4cb748:	mov    %r13,%r15
+  4cb74b:	jmp    4cb713 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2313>
+  4cb74d:	mov    %rdi,%rbx
+  4cb750:	call   85100 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE11grow_windowB7_>
+  4cb755:	mov    %rbx,%rdi
+  4cb758:	mov    0x40(%rdi),%rbx
+  4cb75c:	test   %rbx,%rbx
+  4cb75f:	jne    4c9449 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x49>
+  4cb765:	data16 data16 data16 data16 data16 cs nopw 0x0(%rax,%rax,1)
+  4cb774:	data16 data16 cs nopw 0x0(%rax,%rax,1)
+  4cb780:	jmp    4cb711 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2311>
+  4cb785:	mov    0x80(%rdi),%rax
+  4cb78c:	mov    0x88(%rdi),%rsi
+  4cb793:	mov    %r12,%r13
+  4cb796:	mov    %rdi,%r12
+  4cb799:	mov    %rax,%rdi
+  4cb79c:	call   6cf80 <_RNvNtCsewj9LrkYEa5_9cigscript2vm11captured_by>
+  4cb7a1:	mov    %r12,%rdi
+  4cb7a4:	mov    %r13,%r12
+  4cb7a7:	mov    %rdx,%r10
+  4cb7aa:	mov    0x10(%rdi),%rsi
+  4cb7ae:	sub    %r14,%rsi
+  4cb7b1:	jb     4cb711 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2311>
+  4cb7b7:	jmp    4c947f <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x7f>
+  4cb7bc:	add    $0xffffffffffffffc0,%rbp
+  4cb7c0:	mov    %r14,%rdi
+  4cb7c3:	mov    0x30(%rsp),%rdx
+  4cb7c8:	mov    %rbp,%rcx
+  4cb7cb:	mov    %r12,%r8
+  4cb7ce:	mov    %r15,%r9
+  4cb7d1:	push   %r10
+  4cb7d3:	push   %rax
+  4cb7d4:	call   77540 <_RNvNtCsewj9LrkYEa5_9cigscript2vm16fast_run_checked>
+  4cb7d9:	add    $0x10,%rsp
+  4cb7dd:	mov    %rdx,%r15
+  4cb7e0:	jmp    4cb713 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2313>
+  4cb7e5:	call   d88a0 <_RNvNtCsbCahC7CM8El_3std7process5abort>
+  4cb7ea:	call   d88a0 <_RNvNtCsbCahC7CM8El_3std7process5abort>
+  4cb7ef:	call   d88a0 <_RNvNtCsbCahC7CM8El_3std7process5abort>
+  4cb7f4:	call   d88a0 <_RNvNtCsbCahC7CM8El_3std7process5abort>
+  4cb7f9:	call   d88a0 <_RNvNtCsbCahC7CM8El_3std7process5abort>
+  4cb7fe:	call   d88a0 <_RNvNtCsbCahC7CM8El_3std7process5abort>
+  4cb803:	call   d88a0 <_RNvNtCsbCahC7CM8El_3std7process5abort>
+  4cb808:	call   d88a0 <_RNvNtCsbCahC7CM8El_3std7process5abort>
+  4cb80d:	call   d88a0 <_RNvNtCsbCahC7CM8El_3std7process5abort>
+  4cb812:	call   d88a0 <_RNvNtCsbCahC7CM8El_3std7process5abort>
+  4cb817:	call   d88a0 <_RNvNtCsbCahC7CM8El_3std7process5abort>
+  4cb81c:	lea    0xb44ced(%rip),%rax        # 1010510 <_RNvNtNtNtCs1gUZZmupoa8_4core7unicode12unicode_data11conversions13UPPERCASE_LUT+0x23288>
+  4cb823:	mov    %rdx,%rdi
+  4cb826:	mov    %rax,%rdx
+  4cb829:	call   c9b21 <_RNvNtCs1gUZZmupoa8_4core9panicking18panic_bounds_check>
+  4cb82e:	ud2
+  4cb830:	mov    %rax,%rbx
+  4cb833:	mov    $0xffffffffffffffff,%rax
+  4cb83a:	add    %rax,0x0(%rbp)
+  4cb83e:	mov    %rbx,%rdi
+  4cb841:	call   d5b5a0 <_Unwind_Resume>
+  4cb846:	jmp    4cb862 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2462>
+  4cb848:	jmp    4cb862 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2462>
+  4cb84a:	mov    %rax,%rbx
+  4cb84d:	mov    $0x1,%eax
+  4cb852:	mov    0x10(%rsp),%rcx
+  4cb857:	add    %rax,(%rcx)
+  4cb85a:	mov    %rbx,%rdi
+  4cb85d:	call   d5b5a0 <_Unwind_Resume>
+  4cb862:	mov    %rax,%rbx
+  4cb865:	mov    $0xffffffffffffffff,%rax
+  4cb86c:	mov    0x10(%rsp),%rcx
+  4cb871:	add    %rax,(%rcx)
+  4cb874:	mov    %rbx,%rdi
+  4cb877:	call   d5b5a0 <_Unwind_Resume>
+  4cb87c:	jmp    4cb884 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2484>
+  4cb87e:	xchg   %ax,%ax
+  4cb880:	jmp    4cb884 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2484>
+  4cb882:	jmp    4cb884 <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x2484>
+  4cb884:	mov    %rax,%rbx
+  4cb887:	cmpq   $0x0,0x18(%rsp)
+  4cb88d:	je     4cb89a <_RNvMsi_NtCsewj9LrkYEa5_9cigscript2vmINtB5_7MachineNtB5_5PlainE10run_windowB7_+0x249a>
+  4cb88f:	mov    0x20(%rsp),%rdi
+  4cb894:	call   *0xb4c546(%rip)        # 1017de0 <_GLOBAL_OFFSET_TABLE_+0x500>
+  4cb89a:	mov    %rbx,%rdi
+  4cb89d:	call   d5b5a0 <_Unwind_Resume>

@@ -1,0 +1,1186 @@
+program	where	arm	kind	misses_a_run
+closures	other		COND	4874
+closures	other		not taken	3861
+closures	arm	mov	IND	1226
+closures	dispatch	steps	IND	933
+closures	vm	>::run_fast_frames	not taken	726
+closures	dispatch	mov	IND	695
+closures	dispatch	call+ret+tailcall+callf	IND	616
+closures	dispatch	getup+cellget	IND	421
+closures	dispatch	forloop	IND	244
+closures	vm	>::run_fast_frames	COND	238
+closures	other		IND_CALL	189
+closures	dispatch	addk	IND	183
+closures	vm	cigscript::vm::quick_callf	not taken	171
+closures	arm	steps	not taken	171
+closures	dispatch	add	IND	159
+closures	other		RET	152
+closures	vm	cigscript::vm::build	not taken	116
+closures	dispatch	nop	IND	110
+closures	dispatch	shared	IND	104
+closures	vm	cigscript::vm::feedback::sample	not taken	73
+closures	arm	outside	not taken	61
+closures	vm	cigscript::vm::open	not taken	49
+closures	arm	outside	COND	49
+closures	arm	mov	COND	37
+closures	vm	cigscript::vm::quick_closure	not taken	30
+closures	arm	steps	COND	30
+closures	arm	nop	COND	30
+closures	vm	::table	COND	24
+closures	vm	core::ptr::drop_glue	not taken	24
+closures	arm	nop	not taken	18
+closures	vm	::table	not taken	18
+closures	arm	dispatch	not taken	12
+closures	vm	cigscript::vm::feedback::warm	not taken	12
+closures	vm	cigscript::vm::run_script	not taken	12
+closures	other		IND	12
+closures	arm	addk	COND	12
+closures	vm	>::run_frame_code	COND	12
+closures	arm	mov	not taken	12
+closures	vm	cigscript::vm::feedback::read_once	not taken	12
+closures	vm	cigscript::vm::feedback::found	not taken	12
+closures	vm	::native_from_source	COND	6
+closures	arm	shared	COND	6
+closures	vm	cigscript::vm::run_frame_on	not taken	6
+closures	arm	shared	not taken	6
+closures	vm	cigscript::vm::feedback::recorded	not taken	6
+closures	arm	addk	not taken	6
+closures	vm	cigscript::vm::feedback::at_the_stop	not taken	6
+closures	vm	::first_entry	IND_CALL	6
+closures	arm	shared	IND	6
+closures	arm	forloop	not taken	6
+closures	vm	cigscript::vm::captured_by	not taken	6
+closures	vm	>::steps_at_the_stop	COND	6
+closures	vm	>::run_frame_code	IND_CALL	6
+closures	vm	>::release	COND	6
+csv	other		not taken	30177
+csv	other		COND	20520
+csv	other		IND_CALL	872
+csv	other		RET	299
+csv	other		IND	232
+csv	vm	cigscript::vm::build	not taken	159
+csv	dispatch	add	IND	110
+csv	dispatch	nop	IND	92
+csv	dispatch	shared	IND	85
+csv	dispatch	iternext	IND	79
+csv	dispatch	mov	IND	67
+csv	dispatch	forloop	IND	67
+csv	vm	cigscript::vm::open	not taken	61
+csv	dispatch	getfield	IND	43
+csv	vm	>::run_frame_code	COND	37
+csv	dispatch	mulk	IND	24
+csv	vm	cigscript::vm::feedback::sample	not taken	24
+csv	vm	::table	COND	24
+csv	arm	shared	COND	18
+csv	arm	getfield	not taken	18
+csv	vm	core::ptr::drop_glue	not taken	18
+csv	vm	cigscript::vm::run_frame_on	not taken	18
+csv	arm	shared	not taken	18
+csv	vm	::table	not taken	18
+csv	arm	nop	COND	18
+csv	arm	nop	not taken	18
+csv	dispatch	modk	IND	12
+csv	vm	>::run_fast_frames	COND	12
+csv	dispatch	loadk	IND	12
+csv	vm	cigscript::vm::feedback::read_once	not taken	12
+csv	arm	add	COND	12
+csv	arm	getfield	COND	12
+csv	arm	modk	COND	12
+csv	vm	>::steps_at_the_stop	COND	12
+csv	vm	cigscript::vm::list_form	not taken	12
+csv	arm	getfield	IND	6
+csv	vm	>::get_abs	COND	6
+csv	vm	::first_entry	IND_CALL	6
+csv	vm	::has_now	COND	6
+csv	arm	mulk	COND	6
+csv	vm	cigscript::vm::feedback::at_the_stop	not taken	6
+csv	arm	forloop	COND	6
+csv	vm	>::set_abs	COND	6
+csv	arm	mov	IND	6
+csv	dispatch	call+ret+tailcall+callf	IND	6
+csv	vm	cigscript::vm::burn_op_kind	not taken	6
+csv	vm	::ready	RET	6
+csv	arm	modk	not taken	6
+csv	arm	outside	COND	6
+csv	dispatch	steps	IND	6
+csv	arm	mov	not taken	6
+csv	arm	steps	COND	6
+csv	vm	>::run_frame_code	IND	6
+csv	vm	::ready	COND	6
+csv	vm	>::run_frame_code	IND_CALL	6
+deltablue	other		not taken	3257
+deltablue	other		COND	2507
+deltablue	arm	forloop	COND	458
+deltablue	other		IND_CALL	207
+deltablue	vm	cigscript::vm::build	not taken	171
+deltablue	other		RET	110
+deltablue	dispatch	steps	IND	61
+deltablue	vm	::table	COND	49
+deltablue	dispatch	nop	IND	49
+deltablue	vm	cigscript::vm::open	not taken	37
+deltablue	vm	>::run_frame_code	COND	37
+deltablue	dispatch	forloop	IND	30
+deltablue	dispatch	eqj	IND	30
+deltablue	vm	::table	not taken	30
+deltablue	dispatch	loadint	IND	30
+deltablue	dispatch	setindex	IND	30
+deltablue	vm	::first_entry	COND	18
+deltablue	dispatch	mulk	IND	18
+deltablue	dispatch	addk	IND	18
+deltablue	dispatch	mov	IND	18
+deltablue	arm	steps	COND	12
+deltablue	vm	>::steps_at_the_stop	COND	12
+deltablue	dispatch	shared	IND	12
+deltablue	dispatch	iternext	IND	12
+deltablue	arm	nop	not taken	12
+deltablue	dispatch	subk	IND	12
+deltablue	arm	addk	not taken	12
+deltablue	vm	>::get_abs	COND	12
+deltablue	vm	::ready	RET	6
+deltablue	dispatch	add	IND	6
+deltablue	vm	cigscript::vm::feedback::found	not taken	6
+deltablue	vm	core::ptr::drop_glue	not taken	6
+deltablue	arm	mov	not taken	6
+deltablue	dispatch	modk	IND	6
+deltablue	arm	mov	IND	6
+deltablue	arm	setindex	COND	6
+deltablue	arm	forloop	not taken	6
+deltablue	arm	modk	not taken	6
+deltablue	vm	::look	COND	6
+deltablue	other		IND	6
+deltablue	vm	cigscript::vm::feedback::sample	not taken	6
+deltablue	arm	getindex	COND	6
+deltablue	vm	>::exec	COND	6
+deltablue	arm	nop	COND	6
+deltablue	arm	mulk	COND	6
+deltablue	vm	>::window	COND	6
+deltablue	vm	cigscript::vm::run_frame_on	not taken	6
+deltablue	vm	>::run_frame_code	IND	6
+deltablue	vm	::ready	IND_CALL	6
+deltablue	arm	loadk	IND	6
+deltablue	dispatch	loadk	IND	6
+deltablue	dispatch	getindex	IND	6
+dispatch	arm	modk	not taken	4526
+dispatch	arm	modk	COND	4355
+dispatch	other		not taken	4075
+dispatch	other		COND	2940
+dispatch	dispatch	getindex	IND	952
+dispatch	dispatch	mov	IND	824
+dispatch	dispatch	modk	IND	769
+dispatch	dispatch	addk	IND	604
+dispatch	dispatch	call+ret+tailcall+callf	IND	488
+dispatch	arm	mov	IND	336
+dispatch	other		IND_CALL	329
+dispatch	dispatch	forloop	IND	281
+dispatch	dispatch	steps	IND	268
+dispatch	vm	>::run_fast_frames	COND	195
+dispatch	vm	>::run_fast_frames	not taken	134
+dispatch	dispatch	nop	IND	128
+dispatch	dispatch	sub	IND	128
+dispatch	other		RET	122
+dispatch	vm	cigscript::vm::build	not taken	122
+dispatch	dispatch	mul	IND	104
+dispatch	arm	shared	COND	73
+dispatch	dispatch	add	IND	67
+dispatch	arm	getindex	not taken	61
+dispatch	vm	>::run_frame_code	COND	49
+dispatch	vm	cigscript::vm::feedback::sample	not taken	49
+dispatch	vm	cigscript::vm::open	not taken	43
+dispatch	arm	nop	not taken	43
+dispatch	vm	::table	COND	37
+dispatch	arm	mov	not taken	37
+dispatch	vm	cigscript::vm::feedback::found	not taken	37
+dispatch	vm	cigscript::vm::feedback::warm	not taken	37
+dispatch	arm	getindex	COND	30
+dispatch	arm	nop	COND	24
+dispatch	arm	shared	not taken	18
+dispatch	arm	steps	COND	18
+dispatch	arm	steps	not taken	18
+dispatch	vm	>::steps_at_the_stop	COND	12
+dispatch	arm	forloop	COND	12
+dispatch	vm	::first_entry	COND	12
+dispatch	vm	::table	not taken	12
+dispatch	vm	core::ptr::drop_glue	not taken	12
+dispatch	vm	cigscript::vm::run_frame_on	not taken	6
+dispatch	dispatch	loadk	IND	6
+dispatch	arm	getindex	IND	6
+dispatch	vm	>::call_here	COND	6
+dispatch	arm	dispatch	not taken	6
+dispatch	arm	addk	COND	6
+dispatch	arm	addk	not taken	6
+dispatch	arm	shared	RET	6
+dispatch	arm	mov	COND	6
+dispatch	vm	>::window	COND	6
+dispatch	vm	::first_entry	IND_CALL	6
+dispatch	arm	outside	not taken	6
+dispatch	vm	>::release	COND	6
+dispatch	vm	::has_now	IND_CALL	6
+fannkuch	arm	ltj	COND	69070
+fannkuch	arm	ltj	not taken	43859
+fannkuch	arm	eqj	not taken	25413
+fannkuch	other		COND	9858
+fannkuch	arm	nej	COND	8936
+fannkuch	arm	nej	not taken	8876
+fannkuch	arm	eqj	COND	8784
+fannkuch	arm	lej	not taken	8381
+fannkuch	other		not taken	4734
+fannkuch	dispatch	steps	IND	4118
+fannkuch	dispatch	shared	IND	1726
+fannkuch	dispatch	setindex	IND	1312
+fannkuch	dispatch	getindex	IND	1312
+fannkuch	dispatch	nop	IND	866
+fannkuch	dispatch	addk	IND	793
+fannkuch	dispatch	ltj	IND	714
+fannkuch	dispatch	nej	IND	555
+fannkuch	dispatch	loadbool	IND	537
+fannkuch	dispatch	loadint	IND	531
+fannkuch	dispatch	subk	IND	488
+fannkuch	dispatch	testn	IND	445
+fannkuch	arm	lej	COND	445
+fannkuch	arm	steps	not taken	342
+fannkuch	arm	steps	COND	323
+fannkuch	other		IND_CALL	299
+fannkuch	dispatch	mov	IND	293
+fannkuch	vm	cigscript::vm::build	not taken	268
+fannkuch	dispatch	eqj	IND	262
+fannkuch	vm	cigscript::vm::feedback::sample	not taken	250
+fannkuch	dispatch	lej	IND	189
+fannkuch	arm	mov	IND	134
+fannkuch	vm	::table	not taken	116
+fannkuch	arm	nop	COND	116
+fannkuch	arm	nop	not taken	110
+fannkuch	dispatch	add	IND	104
+fannkuch	dispatch	sub	IND	104
+fannkuch	other		RET	92
+fannkuch	dispatch	test	IND	73
+fannkuch	vm	cigscript::vm::feedback::warm	not taken	67
+fannkuch	vm	>::run_frame_code	COND	67
+fannkuch	vm	::table	COND	61
+fannkuch	arm	getindex	IND	55
+fannkuch	arm	shared	not taken	55
+fannkuch	dispatch	modk	IND	43
+fannkuch	vm	cigscript::vm::feedback::found	not taken	43
+fannkuch	arm	setindex	IND	37
+fannkuch	vm	>::run_frame_code	not taken	37
+fannkuch	arm	getindex	COND	37
+fannkuch	arm	getindex	not taken	37
+fannkuch	vm	cigscript::vm::open	not taken	37
+fannkuch	arm	shared	COND	37
+fannkuch	arm	?	not taken	30
+fannkuch	arm	dispatch	not taken	30
+fannkuch	arm	subk	COND	24
+fannkuch	other		IND	24
+fannkuch	arm	modk	COND	24
+fannkuch	arm	setindex	COND	18
+fannkuch	arm	addk	COND	18
+fannkuch	arm	setindex	not taken	18
+fannkuch	arm	addk	not taken	18
+fannkuch	arm	testn	COND	12
+fannkuch	vm	>::steps_at_the_stop	COND	12
+fannkuch	vm	::ready	COND	12
+fannkuch	arm	mov	not taken	12
+fannkuch	arm	subk	not taken	12
+fannkuch	vm	cigscript::vm::run_frame_on	not taken	12
+fannkuch	arm	modk	not taken	12
+fannkuch	arm	testn	not taken	12
+fannkuch	vm	core::ptr::drop_glue	not taken	12
+fannkuch	vm	::has_now	COND	6
+fannkuch	vm	cigscript::vm::asking::ask	not taken	6
+fannkuch	vm	cigscript::vm::let_go	not taken	6
+fannkuch	vm	>::grow_window	COND	6
+fannkuch	vm	>>>::resize	COND	6
+fannkuch	vm	::first_entry	COND	6
+fannkuch	vm	>::run_fast_frames	not taken	6
+fannkuch	vm	>::exec	RET	6
+fannkuch	vm	::first_entry	IND_CALL	6
+fannkuch	vm	>::window	COND	6
+fib	dispatch	add	IND	26059
+fib	arm	ltj	not taken	10419
+fib	arm	ltj	COND	6344
+fib	other		not taken	3013
+fib	other		COND	2721
+fib	dispatch	call+ret+tailcall+callf	IND	848
+fib	dispatch	steps	IND	695
+fib	dispatch	loadint	IND	598
+fib	dispatch	subk	IND	390
+fib	other		IND_CALL	287
+fib	dispatch	shared	IND	214
+fib	other		RET	177
+fib	arm	subk	not taken	146
+fib	vm	cigscript::vm::build	not taken	79
+fib	vm	>::run_fast_frames	COND	55
+fib	vm	cigscript::vm::open	not taken	43
+fib	vm	cigscript::vm::quick_callf	not taken	43
+fib	arm	steps	COND	37
+fib	vm	cigscript::vm::feedback::warm	not taken	30
+fib	vm	>::run_fast_frames	not taken	30
+fib	vm	cigscript::vm::feedback::sample	not taken	30
+fib	vm	>::run_frame_code	COND	24
+fib	arm	steps	not taken	24
+fib	other		IND	24
+fib	vm	cigscript::vm::run_script	not taken	18
+fib	vm	core::ptr::drop_glue	not taken	18
+fib	vm	::table	not taken	18
+fib	vm	::has_now	COND	18
+fib	arm	shared	not taken	12
+fib	vm	::table	COND	12
+fib	vm	>::run_frame_code	IND	12
+fib	vm	cigscript::vm::run_frame_on	not taken	12
+fib	vm	::first_entry	RET	6
+fib	vm	cigscript::vm::feedback::read_once	not taken	6
+fib	vm	::has_now	IND_CALL	6
+fib	arm	outside	not taken	6
+fib	vm	::table	IND_CALL	6
+fib	vm	::first_entry	IND_CALL	6
+fib	arm	dispatch	not taken	6
+fib	vm	>::run_fast_frames	RET	6
+fib	vm	>::run_frame_code	not taken	6
+fib	arm	subk	COND	6
+fib	vm	>::steps_at_the_stop	COND	6
+json	other		not taken	11706
+json	other		COND	11505
+json	other		RET	342
+json	other		IND_CALL	336
+json	dispatch	shared	IND	110
+json	vm	cigscript::vm::build	not taken	85
+json	dispatch	eqk	IND	79
+json	dispatch	modk	IND	49
+json	dispatch	mov	IND	43
+json	dispatch	forloop	IND	43
+json	vm	cigscript::vm::open	not taken	43
+json	vm	cigscript::vm::feedback::sample	not taken	24
+json	dispatch	nop	IND	18
+json	arm	nop	not taken	18
+json	vm	::table	COND	18
+json	vm	::first_entry	COND	12
+json	vm	::table	not taken	12
+json	arm	modk	COND	12
+json	vm	>::run_frame_code	COND	12
+json	vm	cigscript::vm::run_script	not taken	12
+json	arm	shared	COND	12
+json	other		IND	12
+json	vm	>::run_frame_code	RET	6
+json	vm	cigscript::vm::list_form	not taken	6
+json	vm	>::run_frame_code	not taken	6
+json	vm	>::get_abs	COND	6
+json	vm	cigscript::vm::feedback::found	not taken	6
+json	arm	eqk	not taken	6
+json	vm	::ready	IND_CALL	6
+json	arm	mov	IND	6
+json	vm	::has_now	COND	6
+json	arm	nop	COND	6
+json	vm	>::steps_at_the_stop	COND	6
+json	arm	steps	not taken	6
+json	vm	>::run_frame_code	IND_CALL	6
+json	vm	>::window	COND	6
+json	arm	forloop	COND	6
+json-deep	other		not taken	4630
+json-deep	other		COND	2818
+json-deep	vm	cigscript::vm::build	not taken	226
+json-deep	other		IND_CALL	220
+json-deep	other		RET	214
+json-deep	vm	cigscript::vm::quick_callf	not taken	201
+json-deep	arm	iternext	not taken	189
+json-deep	arm	iternext	COND	152
+json-deep	arm	forloop	not taken	104
+json-deep	arm	forloop	COND	85
+json-deep	dispatch	loadint	IND	67
+json-deep	vm	cigscript::vm::open	not taken	55
+json-deep	vm	::table	COND	49
+json-deep	vm	::table	not taken	43
+json-deep	dispatch	shared	IND	43
+json-deep	vm	>::run_fast_frames	COND	30
+json-deep	dispatch	mov	IND	30
+json-deep	dispatch	steps	IND	30
+json-deep	vm	>::run_fast_frames	not taken	30
+json-deep	dispatch	nop	IND	24
+json-deep	dispatch	call+ret+tailcall+callf	IND	24
+json-deep	arm	steps	not taken	18
+json-deep	arm	nej	COND	12
+json-deep	arm	mov	IND	12
+json-deep	vm	::ready	IND_CALL	12
+json-deep	arm	mov	not taken	12
+json-deep	dispatch	subk	IND	12
+json-deep	other		IND	12
+json-deep	vm	>::callf_here	COND	12
+json-deep	vm	cigscript::vm::run_script	not taken	12
+json-deep	arm	shared	RET	6
+json-deep	dispatch	iternext	IND	6
+json-deep	vm	>::window	COND	6
+json-deep	vm	::first_entry	COND	6
+json-deep	arm	getfield	IND	6
+json-deep	arm	getfield	not taken	6
+json-deep	vm	::native_from_source	IND_CALL	6
+json-deep	dispatch	getfield	IND	6
+json-deep	vm	::table	IND_CALL	6
+json-deep	vm	::ready	not taken	6
+json-deep	vm	>::grow_window	COND	6
+json-deep	dispatch	add	IND	6
+json-deep	vm	::first_entry	IND_CALL	6
+json-deep	dispatch	testn	IND	6
+json-deep	vm	>::list_op	COND	6
+json-deep	arm	nej	not taken	6
+json-deep	arm	shared	not taken	6
+json-deep	arm	outside	not taken	6
+json-deep	dispatch	forloop	IND	6
+json-deep	arm	getfield	COND	6
+json-deep	dispatch	loadk	IND	6
+lists	other		not taken	13871
+lists	other		COND	3867
+lists	dispatch	call+ret+tailcall+callf	IND	586
+lists	dispatch	eqk	IND	470
+lists	other		IND_CALL	293
+lists	other		RET	134
+lists	arm	shared	COND	134
+lists	vm	cigscript::vm::build	not taken	128
+lists	dispatch	forloop	IND	116
+lists	vm	>::run_frame_code	not taken	116
+lists	dispatch	nop	IND	110
+lists	dispatch	modk	IND	104
+lists	dispatch	mov	IND	92
+lists	dispatch	shared	IND	85
+lists	vm	cigscript::vm::feedback::sample	not taken	49
+lists	vm	::table	COND	43
+lists	vm	cigscript::vm::open	not taken	37
+lists	vm	>::run_frame_code	COND	37
+lists	arm	modk	COND	37
+lists	arm	mulk	not taken	37
+lists	vm	::first_entry	COND	30
+lists	arm	nop	not taken	24
+lists	arm	outside	not taken	24
+lists	vm	cigscript::vm::feedback::read_once	not taken	24
+lists	dispatch	mulk	IND	18
+lists	vm	>::release	COND	18
+lists	vm	>::run_fast_frames	not taken	18
+lists	vm	>::again	COND	12
+lists	vm	::has_now	COND	12
+lists	vm	cigscript::vm::run_frame_on	not taken	12
+lists	vm	core::ptr::drop_glue	not taken	12
+lists	arm	eqk	COND	12
+lists	vm	::table	not taken	12
+lists	vm	cigscript::vm::run_script	not taken	12
+lists	other		IND	6
+lists	vm	::first_entry	IND_CALL	6
+lists	vm	cigscript::vm::list_form	not taken	6
+lists	vm	>>>::resize	IND_CALL	6
+lists	arm	mov	IND	6
+lists	vm	::look	COND	6
+lists	arm	shared	not taken	6
+lists	vm	cigscript::vm::feedback::found	not taken	6
+lists	vm	>::run_fast_frames	RET	6
+lists	arm	nop	COND	6
+lists	vm	>::exec	COND	6
+lists	vm	::table	IND_CALL	6
+lists	arm	steps	not taken	6
+lists	vm	>::run_fast_frames	COND	6
+lists	vm	>::list_op	COND	6
+lists	arm	mulk	COND	6
+lists	arm	?	not taken	6
+lists	vm	cigscript::vm::feedback::warm	not taken	6
+lists	vm	>::window	COND	6
+lists	vm	>::run_frame_code	IND	6
+lists	vm	>::list_op	not taken	6
+lists	dispatch	getindex	IND	6
+loop	other		not taken	2958
+loop	other		COND	2532
+loop	dispatch	add	IND	372
+loop	other		IND_CALL	287
+loop	dispatch	forloop	IND	268
+loop	dispatch	modk	IND	238
+loop	dispatch	mul	IND	183
+loop	dispatch	nop	IND	159
+loop	other		RET	134
+loop	arm	modk	not taken	73
+loop	vm	cigscript::vm::build	not taken	55
+loop	arm	nop	COND	55
+loop	vm	cigscript::vm::feedback::sample	not taken	49
+loop	dispatch	steps	IND	49
+loop	vm	>::run_frame_code	COND	43
+loop	vm	cigscript::vm::open	not taken	37
+loop	vm	>::run_frame_code	not taken	30
+loop	vm	::table	COND	30
+loop	vm	cigscript::vm::asking::ask	not taken	30
+loop	other		IND	24
+loop	arm	nop	not taken	24
+loop	vm	cigscript::vm::feedback::found	not taken	24
+loop	arm	shared	COND	18
+loop	arm	steps	not taken	18
+loop	vm	cigscript::vm::feedback::warm	not taken	18
+loop	arm	steps	COND	12
+loop	vm	>::run_fast_frames	COND	12
+loop	vm	cigscript::vm::run_frame_on	not taken	12
+loop	vm	cigscript::vm::feedback::read_once	not taken	12
+loop	vm	::has_now	COND	6
+loop	arm	shared	RET	6
+loop	arm	modk	COND	6
+loop	vm	cigscript::vm::asking::go_on	not taken	6
+loop	vm	::in_slices	COND	6
+loop	vm	core::ptr::drop_glue	not taken	6
+loop	vm	>::exec	RET	6
+loop	arm	?	not taken	6
+loop	vm	::table	not taken	6
+loop	arm	mov	IND	6
+mandel	arm	ltj	COND	10193
+mandel	arm	lej	COND	8705
+mandel	other		not taken	3501
+mandel	other		COND	2727
+mandel	arm	lej	not taken	2410
+mandel	dispatch	steps	IND	2251
+mandel	dispatch	loadint	IND	2104
+mandel	dispatch	mul	IND	1934
+mandel	dispatch	forloop	IND	1556
+mandel	dispatch	test	IND	1238
+mandel	dispatch	add	IND	1220
+mandel	dispatch	addk	IND	1061
+mandel	dispatch	shared	IND	915
+mandel	dispatch	nop	IND	653
+mandel	dispatch	ltj	IND	488
+mandel	dispatch	sub	IND	415
+mandel	dispatch	mov	IND	311
+mandel	dispatch	subk	IND	293
+mandel	dispatch	lej	IND	268
+mandel	other		IND_CALL	262
+mandel	arm	steps	COND	262
+mandel	other		RET	122
+mandel	vm	cigscript::vm::build	not taken	116
+mandel	dispatch	loadbool	IND	116
+mandel	dispatch	loadk	IND	116
+mandel	arm	steps	not taken	110
+mandel	arm	nop	COND	104
+mandel	arm	forloop	COND	98
+mandel	arm	ltj	not taken	98
+mandel	arm	shared	COND	67
+mandel	vm	cigscript::vm::feedback::sample	not taken	67
+mandel	arm	test	not taken	55
+mandel	vm	>::run_frame_code	COND	49
+mandel	vm	>::run_frame_code	not taken	43
+mandel	vm	cigscript::vm::feedback::found	not taken	43
+mandel	vm	::table	not taken	43
+mandel	arm	subk	not taken	37
+mandel	arm	shared	not taken	37
+mandel	vm	cigscript::vm::open	not taken	37
+mandel	vm	::table	COND	30
+mandel	vm	cigscript::vm::asking::ask	not taken	24
+mandel	vm	>::run_frame_code	IND	24
+mandel	arm	sub	COND	18
+mandel	vm	cigscript::vm::feedback::read_once	not taken	18
+mandel	arm	addk	COND	18
+mandel	arm	add	COND	18
+mandel	arm	mov	IND	18
+mandel	vm	cigscript::vm::feedback::warm	not taken	18
+mandel	arm	nop	not taken	18
+mandel	arm	mul	COND	18
+mandel	arm	divk	not taken	12
+mandel	vm	>::retain	COND	12
+mandel	arm	forloop	not taken	12
+mandel	vm	::in_slices	COND	6
+mandel	vm	core::ptr::drop_glue	not taken	6
+mandel	vm	cigscript::vm::feedback::steps_from_env	not taken	6
+mandel	arm	test	COND	6
+mandel	vm	cigscript::vm::asking::go_on	not taken	6
+mandel	vm	>::run_fast_frames	not taken	6
+mandel	vm	cigscript::vm::run_script	not taken	6
+mandel	arm	addk	not taken	6
+mandel	vm	cigscript::vm::run_frame_on	not taken	6
+mandel	arm	loadk	not taken	6
+mandel	vm	::first_entry	IND_CALL	6
+mandel	vm	>::run_frame_code	IND_CALL	6
+mandel	arm	dispatch	not taken	6
+mandel	vm	>::steps_at_the_stop	COND	6
+mandel	vm	::first_entry	COND	6
+mandel	arm	loadk	IND	6
+maps	other		COND	8924
+maps	other		not taken	4740
+maps	dispatch	forloop	IND	555
+maps	dispatch	testn	IND	476
+maps	dispatch	nop	IND	445
+maps	other		IND_CALL	250
+maps	dispatch	shared	IND	250
+maps	dispatch	mov	IND	165
+maps	dispatch	setindex	IND	146
+maps	dispatch	mulk	IND	134
+maps	dispatch	steps	IND	116
+maps	other		RET	110
+maps	vm	cigscript::vm::build	not taken	110
+maps	dispatch	addk	IND	67
+maps	other		IND	43
+maps	vm	cigscript::vm::feedback::sample	not taken	30
+maps	arm	nop	COND	24
+maps	vm	>::run_frame_code	COND	24
+maps	vm	cigscript::vm::open	not taken	24
+maps	vm	::table	not taken	18
+maps	vm	::table	COND	18
+maps	arm	forloop	not taken	18
+maps	vm	cigscript::vm::run_frame_on	not taken	18
+maps	arm	steps	COND	12
+maps	vm	cigscript::vm::feedback::warm	not taken	12
+maps	arm	?	not taken	12
+maps	arm	steps	not taken	12
+maps	vm	>::release	COND	12
+maps	arm	addk	not taken	12
+maps	vm	cigscript::vm::run_script	not taken	12
+maps	vm	>::steps_at_the_stop	COND	12
+maps	vm	core::ptr::drop_glue	not taken	12
+maps	vm	::first_entry	COND	12
+maps	dispatch	loadk	IND	6
+maps	arm	mulk	COND	6
+maps	arm	testn	COND	6
+maps	arm	forloop	COND	6
+maps	vm	cigscript::vm::feedback::read_once	not taken	6
+maps	vm	>::run_frame_code	not taken	6
+maps	arm	outside	COND	6
+maps	vm	>::run_fast_frames	COND	6
+maps	arm	mulk	not taken	6
+maps	vm	>::window	IND_CALL	6
+maps	vm	::ready	IND_CALL	6
+maps	vm	>::run_frame_code	IND	6
+maps	arm	addk	COND	6
+maps	vm	::first_entry	IND_CALL	6
+maps	vm	cigscript::vm::feedback::steps_from_env	not taken	6
+maps	arm	loadk	IND	6
+maps	vm	cigscript::vm::feedback::found	not taken	6
+nbody	arm	forloop	COND	73218
+nbody	arm	iternext	COND	18776
+nbody	other		not taken	9193
+nbody	dispatch	getfield	IND	6161
+nbody	dispatch	mul	IND	4703
+nbody	dispatch	steps	IND	3776
+nbody	other		COND	3703
+nbody	dispatch	add	IND	1940
+nbody	dispatch	sub	IND	1885
+nbody	dispatch	setfield	IND	1708
+nbody	dispatch	shared	IND	1177
+nbody	dispatch	nop	IND	1098
+nbody	dispatch	forloop	IND	830
+nbody	dispatch	mov	IND	738
+nbody	dispatch	getindex	IND	610
+nbody	dispatch	loadint	IND	561
+nbody	arm	mov	IND	360
+nbody	vm	cigscript::vm::build	not taken	317
+nbody	dispatch	getup+cellget	IND	274
+nbody	other		IND_CALL	268
+nbody	dispatch	iternext	IND	238
+nbody	arm	steps	COND	226
+nbody	dispatch	loadnull	IND	226
+nbody	arm	forloop	not taken	201
+nbody	vm	cigscript::vm::feedback::sample	not taken	165
+nbody	arm	steps	not taken	152
+nbody	dispatch	addk	IND	146
+nbody	other		RET	140
+nbody	dispatch	call+ret+tailcall+callf	IND	140
+nbody	dispatch	div	IND	140
+nbody	arm	getfield	IND	128
+nbody	vm	>::run_fast_frames	COND	104
+nbody	arm	shared	not taken	92
+nbody	vm	>::run_fast_frames	not taken	92
+nbody	vm	::table	not taken	85
+nbody	vm	::table	COND	79
+nbody	dispatch	loadk	IND	79
+nbody	other		IND	79
+nbody	arm	iternext	not taken	79
+nbody	arm	getindex	COND	73
+nbody	arm	shared	COND	73
+nbody	arm	nop	not taken	67
+nbody	arm	nop	COND	67
+nbody	vm	cigscript::vm::feedback::warm	not taken	61
+nbody	arm	getfield	not taken	55
+nbody	vm	cigscript::vm::open	not taken	49
+nbody	vm	>::run_frame_code	not taken	43
+nbody	vm	>::run_frame_code	COND	37
+nbody	arm	mul	COND	37
+nbody	arm	getindex	not taken	30
+nbody	vm	cigscript::vm::feedback::found	not taken	30
+nbody	vm	core::ptr::drop_glue	not taken	30
+nbody	arm	setfield	not taken	18
+nbody	arm	getup+cellget	not taken	18
+nbody	arm	?	not taken	18
+nbody	arm	iternext	IND	18
+nbody	arm	loadk	IND	18
+nbody	arm	getfield	COND	18
+nbody	arm	dispatch	not taken	18
+nbody	vm	cigscript::vm::run_frame_on	not taken	12
+nbody	arm	add	COND	12
+nbody	vm	cigscript::vm::captured_by	not taken	12
+nbody	vm	cigscript::vm::run_script	not taken	12
+nbody	vm	cigscript::vm::feedback::recorded	not taken	12
+nbody	vm	>::run_frame_code	IND	12
+nbody	vm	cigscript::vm::feedback::read_once	not taken	12
+nbody	vm	>::steps_at_the_stop	COND	12
+nbody	arm	loadk	not taken	12
+nbody	arm	addk	not taken	12
+nbody	vm	>::release	COND	12
+nbody	arm	outside	not taken	12
+nbody	vm	>::call_here	COND	12
+nbody	vm	::has_now	COND	12
+nbody	vm	>::target	COND	6
+nbody	vm	cigscript::vm::feedback::at_the_stop	not taken	6
+nbody	vm	cigscript::vm::asking::ask	not taken	6
+nbody	arm	outside	COND	6
+nbody	arm	sub	COND	6
+nbody	arm	shared	IND	6
+nbody	arm	mov	not taken	6
+nbody	vm	>::call_here	not taken	6
+nbody	vm	>::retain	COND	6
+nbody	dispatch	mulk	IND	6
+nbody	vm	>::call_here	RET	6
+nbody	vm	>::window	COND	6
+nbody	vm	::look	COND	6
+nbody	arm	setfield	COND	6
+nbody	vm	cigscript::vm::feedback::end	not taken	6
+nbody	vm	::native_from_source	IND_CALL	6
+nbody	vm	>>>::resize	not taken	6
+nbody	vm	::ready	RET	6
+nbody	arm	div	COND	6
+nbody	vm	::first_entry	IND_CALL	6
+nbody	vm	::table	IND_CALL	6
+nbody	arm	setfield	IND	6
+regex-ish	other		not taken	5874
+regex-ish	other		COND	5039
+regex-ish	other		IND_CALL	323
+regex-ish	dispatch	forloop	IND	214
+regex-ish	dispatch	mov	IND	207
+regex-ish	dispatch	nop	IND	201
+regex-ish	vm	cigscript::vm::build	not taken	116
+regex-ish	other		RET	98
+regex-ish	vm	cigscript::vm::open	not taken	43
+regex-ish	vm	::table	COND	43
+regex-ish	dispatch	shared	IND	43
+regex-ish	vm	cigscript::vm::feedback::found	not taken	30
+regex-ish	arm	nop	COND	24
+regex-ish	other		IND	18
+regex-ish	vm	>::steps_at_the_stop	COND	18
+regex-ish	dispatch	steps	IND	18
+regex-ish	arm	nop	not taken	12
+regex-ish	vm	cigscript::vm::feedback::warm	not taken	12
+regex-ish	vm	cigscript::vm::run_script	not taken	12
+regex-ish	vm	cigscript::vm::feedback::read_once	not taken	12
+regex-ish	vm	::has_now	COND	6
+regex-ish	vm	>::run_frame_code	not taken	6
+regex-ish	vm	::first_entry	IND_CALL	6
+regex-ish	vm	::table	not taken	6
+regex-ish	vm	>>>::resize	COND	6
+regex-ish	arm	mov	COND	6
+regex-ish	vm	cigscript::vm::feedback::sample	not taken	6
+regex-ish	vm	cigscript::value::build_str	not taken	6
+regex-ish	arm	?	not taken	6
+regex-ish	arm	shared	COND	6
+regex-ish	vm	core::ptr::drop_glue	not taken	6
+regex-ish	arm	mov	IND	6
+regex-ish	vm	>::run_fast_frames	COND	6
+regex-ish	vm	>::run_frame_code	COND	6
+regex-ish	vm	::look	COND	6
+regex-ish	arm	shared	not taken	6
+richards	other		not taken	3581
+richards	other		COND	2464
+richards	dispatch	getfield	IND	311
+richards	other		IND_CALL	268
+richards	dispatch	getindex	IND	262
+richards	dispatch	addk	IND	214
+richards	dispatch	shared	IND	201
+richards	vm	cigscript::vm::build	not taken	189
+richards	dispatch	mov	IND	165
+richards	arm	shared	not taken	140
+richards	dispatch	steps	IND	140
+richards	other		RET	128
+richards	arm	getindex	COND	116
+richards	arm	getindex	not taken	110
+richards	dispatch	modk	IND	104
+richards	dispatch	forloop	IND	92
+richards	vm	::table	COND	85
+richards	arm	getfield	not taken	85
+richards	dispatch	nop	IND	79
+richards	arm	shared	COND	79
+richards	arm	mov	not taken	67
+richards	arm	lej	not taken	61
+richards	dispatch	lej	IND	55
+richards	dispatch	loadint	IND	43
+richards	arm	getfield	IND	37
+richards	vm	cigscript::vm::open	not taken	37
+richards	arm	forloop	COND	37
+richards	dispatch	setfield	IND	30
+richards	vm	cigscript::vm::feedback::warm	not taken	30
+richards	arm	steps	COND	24
+richards	arm	nop	COND	24
+richards	arm	forloop	not taken	24
+richards	vm	cigscript::vm::feedback::read_once	not taken	18
+richards	vm	core::ptr::drop_glue	not taken	18
+richards	vm	cigscript::vm::feedback::sample	not taken	18
+richards	vm	>::run_frame_code	COND	18
+richards	other		IND	18
+richards	arm	lej	COND	18
+richards	dispatch	subk	IND	12
+richards	vm	>::window	IND_CALL	12
+richards	vm	cigscript::vm::feedback::found	not taken	12
+richards	vm	cigscript::vm::run_frame_on	not taken	12
+richards	arm	?	not taken	12
+richards	vm	::first_entry	COND	12
+richards	arm	steps	not taken	12
+richards	arm	setfield	not taken	12
+richards	vm	::table	IND_CALL	6
+richards	vm	>::run_fast_frames	COND	6
+richards	arm	setfield	IND_CALL	6
+richards	arm	addk	not taken	6
+richards	vm	::table	not taken	6
+richards	dispatch	loadk	IND	6
+richards	arm	modk	COND	6
+richards	vm	>::exec	RET	6
+richards	vm	::ready	IND_CALL	6
+richards	vm	>::run_frame_code	IND	6
+richards	vm	>::run_frame_code	not taken	6
+richards	vm	::ready	RET	6
+richards	vm	>::grow_window	RET	6
+richards	arm	mov	COND	6
+richards	vm	>::run_frame_code	RET	6
+richards	vm	cigscript::vm::let_go	not taken	6
+sieve	arm	testn	COND	20941
+sieve	other		not taken	3800
+sieve	other		COND	3129
+sieve	dispatch	steps	IND	2111
+sieve	dispatch	nop	IND	1720
+sieve	arm	testn	not taken	830
+sieve	dispatch	shared	IND	781
+sieve	dispatch	lej	IND	708
+sieve	arm	shared	COND	549
+sieve	dispatch	setindex	IND	506
+sieve	dispatch	add	IND	488
+sieve	dispatch	forloop	IND	451
+sieve	arm	forloop	not taken	396
+sieve	other		IND_CALL	287
+sieve	arm	nop	not taken	214
+sieve	arm	nop	COND	207
+sieve	arm	setindex	not taken	177
+sieve	dispatch	testn	IND	159
+sieve	vm	cigscript::vm::build	not taken	152
+sieve	dispatch	loadbool	IND	152
+sieve	other		RET	140
+sieve	dispatch	addk	IND	122
+sieve	dispatch	iternext	IND	122
+sieve	arm	lej	COND	98
+sieve	arm	steps	not taken	79
+sieve	vm	>::run_frame_code	COND	67
+sieve	vm	cigscript::vm::feedback::sample	not taken	55
+sieve	vm	::table	not taken	55
+sieve	arm	lej	not taken	55
+sieve	arm	shared	not taken	49
+sieve	arm	iternext	IND	49
+sieve	vm	>::run_frame_code	not taken	37
+sieve	arm	steps	COND	37
+sieve	vm	cigscript::vm::open	not taken	30
+sieve	vm	::table	COND	30
+sieve	arm	dispatch	not taken	30
+sieve	vm	cigscript::vm::feedback::warm	not taken	24
+sieve	vm	cigscript::vm::asking::ask	not taken	24
+sieve	other		IND	24
+sieve	arm	mov	COND	18
+sieve	vm	>::steps_at_the_stop	COND	18
+sieve	vm	cigscript::vm::feedback::found	not taken	18
+sieve	vm	cigscript::vm::run_frame_on	not taken	18
+sieve	vm	core::ptr::drop_glue	not taken	18
+sieve	vm	::first_entry	IND_CALL	12
+sieve	vm	cigscript::vm::feedback::read_once	not taken	12
+sieve	dispatch	loadint	IND	12
+sieve	vm	>::steps_at_the_stop	not taken	12
+sieve	arm	mov	IND	12
+sieve	vm	>::release	COND	12
+sieve	dispatch	mov	IND	6
+sieve	vm	>::retain	COND	6
+sieve	vm	cigscript::vm::feedback::steps_from_env	not taken	6
+sieve	vm	>>>::resize	COND	6
+sieve	vm	::has_now	COND	6
+sieve	arm	shared	RET	6
+sieve	vm	::ready	IND_CALL	6
+sieve	arm	setindex	IND	6
+sieve	dispatch	getindex	IND	6
+sieve	arm	?	not taken	6
+sieve	arm	outside	not taken	6
+sieve	arm	iternext	not taken	6
+sieve	vm	cigscript::vm::run_script	not taken	6
+sieve	dispatch	mul	IND	6
+sieve	arm	addk	COND	6
+spectral	other		not taken	5600
+spectral	arm	forloop	COND	4697
+spectral	dispatch	add	IND	3276
+spectral	other		COND	3117
+spectral	dispatch	addk	IND	1769
+spectral	arm	mul	COND	1159
+spectral	dispatch	mul	IND	860
+spectral	dispatch	mov	IND	708
+spectral	dispatch	getindex	IND	573
+spectral	dispatch	call+ret+tailcall+callf	IND	549
+spectral	dispatch	steps	IND	531
+spectral	arm	loadk	not taken	427
+spectral	dispatch	loadk	IND	415
+spectral	dispatch	divk	IND	384
+spectral	dispatch	div	IND	360
+spectral	dispatch	forloop	IND	323
+spectral	vm	>::run_fast_frames	COND	305
+spectral	vm	cigscript::vm::build	not taken	287
+spectral	vm	cigscript::vm::quick_callf	not taken	281
+spectral	vm	>::run_fast_frames	not taken	244
+spectral	dispatch	nop	IND	238
+spectral	arm	add	COND	207
+spectral	arm	mov	IND	201
+spectral	arm	shared	not taken	195
+spectral	other		IND_CALL	171
+spectral	other		RET	122
+spectral	arm	steps	COND	92
+spectral	arm	mul	not taken	92
+spectral	vm	cigscript::vm::feedback::sample	not taken	79
+spectral	arm	forloop	not taken	61
+spectral	vm	cigscript::vm::feedback::warm	not taken	61
+spectral	vm	::table	COND	55
+spectral	vm	::table	not taken	55
+spectral	arm	div	COND	55
+spectral	arm	steps	not taken	55
+spectral	arm	nop	COND	55
+spectral	arm	shared	COND	49
+spectral	arm	outside	not taken	49
+spectral	vm	cigscript::vm::feedback::found	not taken	43
+spectral	dispatch	loadint	IND	43
+spectral	dispatch	shared	IND	43
+spectral	vm	core::ptr::drop_glue	not taken	30
+spectral	vm	cigscript::vm::open	not taken	30
+spectral	arm	dispatch	not taken	30
+spectral	vm	>::run_frame_code	not taken	30
+spectral	vm	>::run_frame_code	COND	30
+spectral	arm	mov	not taken	24
+spectral	vm	cigscript::vm::asking::ask	not taken	24
+spectral	other		IND	24
+spectral	vm	cigscript::vm::run_script	not taken	24
+spectral	arm	getindex	not taken	18
+spectral	arm	getindex	COND	18
+spectral	arm	nop	not taken	12
+spectral	vm	>::callf_here	not taken	12
+spectral	arm	addk	not taken	12
+spectral	arm	getindex	IND	12
+spectral	vm	::has_now	COND	12
+spectral	arm	divk	not taken	12
+spectral	vm	>::callf_here	COND	12
+spectral	arm	loadk	IND	12
+spectral	arm	outside	COND	6
+spectral	arm	addk	COND	6
+spectral	vm	cigscript::vm::feedback::read_once	not taken	6
+spectral	vm	>::run_frame_code	IND	6
+spectral	vm	>::retain	COND	6
+spectral	vm	>::window	COND	6
+spectral	vm	::first_entry	COND	6
+spectral	vm	cigscript::vm::run_frame_on	not taken	6
+spectral	vm	::first_native	COND	6
+spectral	arm	?	not taken	6
+spectral	vm	::first_entry	IND_CALL	6
+spectral	vm	::has_now	not taken	6
+spectral	vm	>>>::resize	IND_CALL	6
+spectral	arm	divk	COND	6
+spectral	arm	add	not taken	6
+spectral	vm	::first_entry	RET	6
+strbuild	other		not taken	3239
+strbuild	other		COND	2617
+strbuild	other		IND_CALL	214
+strbuild	vm	cigscript::vm::build	not taken	98
+strbuild	other		RET	92
+strbuild	dispatch	forloop	IND	55
+strbuild	vm	cigscript::vm::open	not taken	49
+strbuild	dispatch	nop	IND	37
+strbuild	vm	::table	COND	30
+strbuild	arm	nop	not taken	24
+strbuild	vm	::table	not taken	12
+strbuild	dispatch	addk	IND	12
+strbuild	vm	>::release	COND	12
+strbuild	vm	::has_now	IND_CALL	12
+strbuild	arm	steps	COND	12
+strbuild	arm	shared	COND	12
+strbuild	vm	core::ptr::drop_glue	not taken	12
+strbuild	vm	>::run_frame_code	COND	12
+strbuild	vm	>::grow_window	RET	12
+strbuild	arm	nop	COND	12
+strbuild	dispatch	loadk	IND	6
+strbuild	vm	cigscript::vm::run_frame_on	not taken	6
+strbuild	vm	::first_entry	RET	6
+strbuild	vm	::look	COND	6
+strbuild	vm	>::steps_at_the_stop	COND	6
+strbuild	vm	>::window	COND	6
+strbuild	other		IND	6
+strbuild	vm	::has_now	COND	6
+strbuild	vm	>::run_frame_code	IND	6
+strbuild	vm	>::run_frame_code	not taken	6
+strbuild	dispatch	loadint	IND	6
+strbuild	dispatch	shared	IND	6
+strbuild	vm	>::release	not taken	6
+strbuild	vm	cigscript::vm::run_script	not taken	6
+strbuild	vm	>::run_fast_frames	RET	6
+strbuild	vm	>::exec	RET	6
+strbuild	vm	cigscript::vm::feedback::sample	not taken	6
+strbuild	vm	>::list_op	COND	6
+strbuild	dispatch	call+ret+tailcall+callf	IND	6
+strings	other		not taken	4508
+strings	other		COND	3928
+strings	other		IND_CALL	317
+strings	dispatch	mov	IND	195
+strings	dispatch	forloop	IND	171
+strings	dispatch	nop	IND	152
+strings	other		RET	116
+strings	vm	cigscript::vm::build	not taken	92
+strings	dispatch	shared	IND	85
+strings	vm	>::run_frame_code	COND	30
+strings	vm	::table	COND	30
+strings	vm	cigscript::vm::feedback::sample	not taken	24
+strings	other		IND	18
+strings	vm	cigscript::vm::open	not taken	18
+strings	arm	nop	not taken	12
+strings	dispatch	steps	IND	12
+strings	vm	cigscript::vm::feedback::found	not taken	12
+strings	arm	mov	COND	12
+strings	vm	cigscript::vm::run_script	not taken	12
+strings	vm	>::run_frame_code	not taken	12
+strings	vm	::has_now	COND	12
+strings	arm	?	not taken	6
+strings	arm	shared	COND	6
+strings	vm	>::run_frame_code	IND	6
+strings	arm	nop	COND	6
+strings	vm	::first_entry	IND_CALL	6
+strings	vm	::table	not taken	6
+strings	vm	cigscript::vm::feedback::warm	not taken	6
+trees	vm	cigscript::vm::quick_callf	not taken	126105
+trees	dispatch	call+ret+tailcall+callf	IND	124111
+trees	dispatch	loadint	IND	101425
+trees	dispatch	shared	IND	88493
+trees	dispatch	subk	IND	77696
+trees	other		COND	33727
+trees	other		not taken	32452
+trees	arm	nej	not taken	3880
+trees	dispatch	steps	IND	3483
+trees	arm	dispatch	not taken	3038
+trees	dispatch	loadnull	IND	2989
+trees	dispatch	getindex	IND	1903
+trees	arm	nej	COND	1860
+trees	dispatch	nej	IND	1537
+trees	arm	getindex	IND	1220
+trees	dispatch	add	IND	1086
+trees	arm	shared	not taken	872
+trees	other		IND	726
+trees	vm	>::run_fast_frames	COND	592
+trees	dispatch	nop	IND	366
+trees	other		IND_CALL	329
+trees	dispatch	forloop	IND	311
+trees	vm	cigscript::vm::build	not taken	250
+trees	arm	steps	COND	250
+trees	other		RET	238
+trees	arm	shared	COND	214
+trees	dispatch	mov	IND	177
+trees	arm	steps	not taken	171
+trees	arm	getindex	not taken	152
+trees	vm	>::run_fast_frames	not taken	134
+trees	arm	mov	IND	110
+trees	arm	outside	not taken	98
+trees	arm	getindex	COND	92
+trees	vm	cigscript::vm::feedback::found	not taken	85
+trees	vm	cigscript::vm::feedback::sample	not taken	79
+trees	vm	::table	COND	73
+trees	vm	cigscript::vm::feedback::warm	not taken	49
+trees	vm	::table	not taken	49
+trees	vm	>::run_frame_code	COND	49
+trees	vm	cigscript::vm::open	not taken	43
+trees	vm	>::run_frame_code	IND	43
+trees	vm	>::run_frame_code	not taken	30
+trees	vm	::first_entry	COND	30
+trees	vm	cigscript::vm::asking::ask	not taken	30
+trees	arm	outside	COND	24
+trees	vm	>::steps_at_the_stop	COND	24
+trees	arm	nop	not taken	24
+trees	vm	core::ptr::drop_glue	not taken	18
+trees	vm	cigscript::vm::run_frame_on	not taken	18
+trees	vm	cigscript::vm::feedback::at_the_stop	not taken	18
+trees	arm	subk	not taken	18
+trees	arm	mov	not taken	12
+trees	vm	cigscript::vm::feedback::read_once	not taken	12
+trees	arm	subk	COND	12
+trees	arm	loadnull	not taken	12
+trees	vm	cigscript::vm::quick_closure	not taken	12
+trees	vm	cigscript::vm::let_go	not taken	12
+trees	arm	nop	COND	12
+trees	arm	mov	COND	6
+trees	vm	>::retain	COND	6
+trees	vm	::first_entry	IND_CALL	6
+trees	vm	::native_from_source	COND	6
+trees	arm	?	not taken	6
+trees	vm	>::window	not taken	6
+trees	dispatch	addk	IND	6
+trees	arm	add	not taken	6
+trees	vm	::table	IND_CALL	6
+trees	arm	shared	RET	6
+trees	vm	>::steps_at_the_stop	not taken	6
+trees	vm	>::grow_window	RET	6
+trees	vm	>::callf_here	RET	6
+trees	vm	::ready	COND	6
+trees	dispatch	sub	IND	6
+trees	vm	cigscript::vm::feedback::recorded	not taken	6
+trees	dispatch	loadk	IND	6
+trees	vm	::ready	IND_CALL	6
+trees	vm	>::callf_here	COND	6
+trees	arm	forloop	COND	6
+trees	vm	>::window	IND_CALL	6
+words	other		not taken	10882
+words	other		COND	5142
+words	dispatch	shared	IND	329
+words	dispatch	nop	IND	293
+words	other		IND_CALL	262
+words	dispatch	addk	IND	250
+words	dispatch	mov	IND	214
+words	dispatch	testn	IND	183
+words	dispatch	setindex	IND	165
+words	other		RET	152
+words	vm	cigscript::vm::build	not taken	152
+words	dispatch	modk	IND	116
+words	dispatch	forloop	IND	116
+words	arm	mov	IND	67
+words	dispatch	steps	IND	67
+words	vm	cigscript::vm::feedback::sample	not taken	61
+words	dispatch	getindex	IND	61
+words	vm	::table	not taken	49
+words	vm	::table	COND	49
+words	dispatch	mulk	IND	49
+words	other		IND	43
+words	vm	cigscript::vm::open	not taken	37
+words	arm	shared	COND	37
+words	vm	>::run_frame_code	COND	30
+words	dispatch	iternext	IND	30
+words	vm	cigscript::vm::feedback::found	not taken	24
+words	arm	nop	COND	24
+words	vm	>::run_frame_code	IND	18
+words	arm	shared	not taken	18
+words	dispatch	nej	IND	18
+words	arm	getindex	not taken	18
+words	vm	core::ptr::drop_glue	not taken	18
+words	vm	::ready	IND_CALL	12
+words	vm	cigscript::vm::run_frame_on	not taken	12
+words	arm	iternext	not taken	12
+words	dispatch	loadk	IND	12
+words	arm	dispatch	not taken	12
+words	vm	>::release	COND	12
+words	arm	nop	not taken	12
+words	arm	iternext	IND	12
+words	arm	testn	not taken	12
+words	arm	steps	not taken	12
+words	vm	cigscript::vm::feedback::read_once	not taken	6
+words	dispatch	lej	IND	6
+words	vm	>::run_frame_code	not taken	6
+words	arm	mov	COND	6
+words	arm	forloop	not taken	6
+words	arm	ltj	COND	6
+words	vm	::look	COND	6
+words	arm	?	not taken	6
+words	vm	cigscript::vm::let_go	not taken	6
+words	vm	>::exec	RET	6
+words	vm	>::retain	COND	6
+words	arm	modk	COND	6
+words	vm	cigscript::vm::feedback::warm	not taken	6
+words	arm	iternext	COND	6
+words	vm	::ready	COND	6
+words	arm	setindex	COND	6
+words	arm	lej	not taken	6
+words	arm	addk	COND	6
+words	vm	>::set_abs	RET	6
+words	arm	nej	not taken	6
+words	vm	::first_entry	RET	6
+words	arm	mov	not taken	6
+words	arm	lej	COND	6

@@ -1,0 +1,23 @@
+10192
+feedback: recordings=1 steps=all
+fn0 - started
+  26 mul operands {float} {int}
+  27 divk operands {float} {int}
+  28 subk operands {float} {float}
+  30 mul operands {float} {int}
+  31 divk operands {float} {int}
+  32 subk operands {float} {float}
+  43 ltj operands {int} {int}
+  48 mul operands {float} {float}
+  49 mul operands {float} {float}
+  50 sub operands {float} {float}
+  51 add operands {float} {float}
+  53 mul operands {float} {float}
+  54 mul operands {float} {float}
+  55 add operands {float} {float}
+  59 mul operands {float} {float}
+  60 mul operands {float} {float}
+  61 add operands {float} {float}
+  62 lej operands {float} {float}
+  66 addk operands {int} {int}
+  71 addk operands {int} {int}

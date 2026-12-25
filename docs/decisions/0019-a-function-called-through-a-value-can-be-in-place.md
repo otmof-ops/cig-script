@@ -2,6 +2,8 @@
 
 **Status:** accepted and built, 2026-12-25 (#339, step 4b; #279, S5). It adds to [0018](0018-a-call-in-place-has-a-frame-when-somebody-looks.md). The compiler's half is cig-compile's.
 
+**Research:** [calls.md](../research/calls.md) (what finding the callee costs) and [closures.md](../research/closures.md) (most captured variables are copied into the closure and never written: their address stands for as long as the closure does).
+
 ## Context
 
 Native code can have a function in the place of its call when the bytecode names it (`callf`, [0018](0018-a-call-in-place-has-a-frame-when-somebody-looks.md)). Many calls name none. `f(x)`, where `f` is an argument, an element of a table, a field of a record or a variable that holds a closure, is a `call`: of whatever function the register has at that moment. Every function that takes a function is made of them, and so is everything written with closures.

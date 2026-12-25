@@ -1481,8 +1481,12 @@ impl Native {
                                     // Steps a body's machine code
                                     // would have counted by now.
                                     ctx.steps_left -= ASK_STEPS.with(Cell::get);
+                                    let ways = ctx.ways;
                                     let answer = host.quick(ctx, here);
                                     QUICK.with(|q| q.set(Some(answer)));
+                                    if ctx.ways != ways {
+                                        NEW_WAYS.with(|n| n.set(n.get() + 1));
+                                    }
                                     match answer {
                                         1 => true,
                                         2 => return Stop::Raised(here),
@@ -1919,6 +1923,9 @@ thread_local! {
     /// What the host last answered a test's body that asked for
     /// `quick`.
     pub(crate) static QUICK: Cell<Option<u32>> = const { Cell::new(None) };
+    /// How often that `quick` gave the body another table of the fields'
+    /// places ([`Context::ways`]) than it was entered with.
+    pub(crate) static NEW_WAYS: Cell<u64> = const { Cell::new(0) };
     /// What the host last answered a test's body that asked for a
     /// map's `fields`: `None` inside when it gave no view, else
     /// `ctx.left`, `ctx.right` and the address in `ctx.sites`.

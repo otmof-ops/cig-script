@@ -1,0 +1,6 @@
+800001
+feedback: recordings=1 steps=all
+fn0 - started
+  12 mul operands {int} {int}
+  13 modk operands {int} {int}
+  14 add operands {int} {int}

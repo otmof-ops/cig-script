@@ -33,12 +33,53 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A name for a constant costs nothing** (#279, #339; decision 0022). `stick
+  MOD = 1000003` at the top of a script was captured by every function that read
+  it. It is the constant there now, as if it were written out, and a function
+  that read nothing else from outside is called by its number. A loop that calls
+  a function with two such names in it takes 0.21 of the cycles once it is
+  warmed, and 0.81 on the bytecode.
+- **Fields of maps of several shapes are found without their names** (#279, #339;
+  decision 0020). A field instruction remembered the shape of the last map it
+  read, so a loop over records of two kinds looked for the name in every turn.
+  What it knew before is kept now, in a table that native code reads by itself.
+- **Native code adds to a list in one question** (#279, #339; decision 0020):
+  the value moves out of its register, or is shared, or is a constant, and the
+  list stays where the script has it. A loop of pushes takes 0.75 of the cycles,
+  and one over records of two to four shapes a fifth.
 - **Native code can have a function in place that is called through a value**
   (#279, #339; decision 0019): one a function was given, one read from a table, a
   closure. It asks the VM which function a register holds, once for as long as
   the register keeps it, and reads what a closure captured where that lies. A
   recording remembers up to four functions for each such call, where it
   remembered one. Kept profiles and native code are made again once.
+- **A program lowered from another file shows a run-time error where that
+  file was written** (#339, step C1; decision 0021). A program of a medium or
+  full CigarScript file runs the CigScript the file was lowered to, and showed
+  an error's place there: the file's line number, with the lowered line's
+  column, text and caret. `cigar run` put the place back by reading its
+  program's error output; a compiled program had nobody to do that. Now such a
+  program carries one more section, `written`: the file as written, and rows
+  that say where each stretch of the lowered text was written in it (copied
+  from the file, made in place of something in it, or appended after it).
+  - The runtime shows the error from them: in copied text at its place, with
+    a caret from its start to its end as written; in made text as the whole
+    line it was made for; in appended text as before. `--json` gives `line`
+    and `col` as written, and the run's record keeps the diagnostic as shown.
+  - No start reads the section: it adds one entry of 64 bytes to the table a
+    start reads, and an error about to be shown is its only reader. A program
+    without it behaves as it did, byte for byte.
+  - It is not required. A cig that does not know it skips it and shows the
+    places as lowered. A section that does not read (its bytes, its rules, a
+    newer version) never hides the program's error: the error is shown as
+    lowered, with `= note: the place is shown as lowered: this program's
+    written section is damaged (E1050): ...`; `CIG_VALIDATE=1` refuses such a
+    program at its start.
+  - For the family's compilers: `cigscript::written` (`Row`, `Kind`,
+    `encode`, `section`, `section_of`, `Written`), `program::Loaded::written`
+    and `program::sha256_hex`. `program::append2` refuses a `written` body a
+    reader would refuse.
+  - Format: `docs/PROGRAMS.md`, "A script lowered from another file".
 - **Native code can have a function in place that works on lists and maps**
   (#256, #279, #339; decision 0018). It is what cig-compile needs to write such
   a function where a loop calls it. The call makes no frame: the VM makes one

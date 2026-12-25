@@ -51,6 +51,7 @@ pub mod tripwire;
 pub mod update;
 pub mod value;
 pub mod vm;
+pub mod written;
 
 /// The bytecode crate the VM runs, under this crate's name: a compiler
 /// that lowers to bytecode builds its modules with the same copy of the

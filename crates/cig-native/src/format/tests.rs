@@ -219,7 +219,7 @@ fn the_layout_is_the_documents_byte_for_byte() {
         b"CIGNATV1",
         &[4, 0, 0, 0],
         &[1, 0, 0, 0],
-        &[8, 0, 0, 0],
+        &[9, 0, 0, 0],
         &[3, 0, 0, 0],
         &[1, 0, 0, 0],
         &[1, 0, 0, 0],
@@ -241,7 +241,7 @@ fn the_layout_is_the_documents_byte_for_byte() {
 #[test]
 fn the_constants_are_the_layouts() {
     assert_eq!(&MAGIC, b"CIGNATV1");
-    assert_eq!((VERSION, INTERFACE), (4, 8));
+    assert_eq!((VERSION, INTERFACE), (4, 9));
     let rows = (ENTRY_LEN, SITE_LEN, BODY_LEN, PLACED_LEN);
     assert_eq!(rows, (24, 24, 24, 16));
     assert_eq!((RESUME_LEN, FOOTER_LEN), (4, 80));
@@ -406,7 +406,7 @@ fn the_reader_refuses_a_wrong_footer() {
             FormatError::BadArch { found },
         );
     }
-    for found in [0, 1, 2, 3, 4, 5, 6, 7, 9, u32::MAX] {
+    for found in (0..INTERFACE).chain([INTERFACE + 1, u32::MAX]) {
         reader_refuses(
             |b| put_u32(b, FOOTER_AT + 16, found),
             FormatError::BadInterface { found },

@@ -1,0 +1,21 @@
+2730 15662
+feedback: recordings=1 steps=all
+fn0 - started
+  8 callm method {list} 2:8
+  13 callf call fn1
+  31 callf call fn2
+  32 add operands {int} {int}
+  36 callm.l method {string} 1:0
+fn1 mkdoc reached
+  2 nej operands {int} {int}
+  17 subk operands {int} {int}
+  19 callf call fn1
+  22 callm method {list} 2:2
+fn2 walk reached
+  3 callm method {map} 3:5
+  6 getfield field more
+  11 getfield field more
+  19 callf call fn2
+  20 add operands {int} {int}
+  23 getfield field more
+  24 add operands {int} {int}

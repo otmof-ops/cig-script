@@ -1,0 +1,555 @@
+program	function	instructions
+strbuild	__wrap_memcpy	48619271
+strbuild	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_window	1171244
+strbuild	cigscript::vm::second_tier::<[cigscript::value::Value; 512]>	990741
+strbuild	_mi_malloc_generic	648233
+strbuild	mi_free	233051
+strbuild	_start_c	188331
+strbuild	mi_bin	132447
+strbuild	_mi_page_malloc_zero	120571
+strbuild	core::ptr::drop_glue::<cigscript::value::Value>	120126
+strbuild	_mi_theap_malloc_zero	76052
+strbuild	mi_malloc	74606
+strbuild	cigscript::vm::let_go	70028
+strbuild	strncmp	64344
+strbuild	cig_native::text::give_back	39996
+strbuild	sha2::sha256::compress256	38811
+strbuild	TOTAL	53163779
+json-deep	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_window	1491889
+json-deep	<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_any::<cigscript::stdlib::json::Reading>'2	447350
+json-deep	cigscript::stdlib::json::from_value_in'2	446028
+json-deep	cigscript::vm::second_tier::<[cigscript::value::Value; 512]>	435967
+json-deep	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_fast_frames	380873
+json-deep	cigscript::vm::quick_callf::<cigscript::vm::Plain>	371533
+json-deep	_mi_theap_malloc_zero	225775
+json-deep	<alloc::raw_vec::RawVecInner>::finish_grow	204796
+json-deep	_start_c	188331
+json-deep	cigscript::vm::fast_mapof::<[cigscript::value::Value; 512]>	182812
+json-deep	<serde_json::value::Value as serde_core::ser::Serialize>::serialize::<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>>>'2	157396
+json-deep	<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&alloc::string::String>	152194
+json-deep	<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>> as serde_core::ser::Serializer>::serialize_str	147787
+json-deep	core::ptr::drop_glue::<cigscript::value::Value>	145311
+json-deep	<indexmap::map::IndexMap<alloc::string::String, serde_json::value::Value>>::insert_full	135946
+json-deep	memcmp	130740
+json-deep	__wrap_memcpy	126441
+json-deep	mi_free	119797
+json-deep	<serde_json::read::SliceRead>::skip_to_escape	103647
+json-deep	<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write	98189
+json-deep	cigscript::shape::place_in_row	92215
+json-deep	core::ptr::drop_glue::<serde_json::value::Value>'2	88447
+json-deep	<cigscript::shape::Entries>::make_room	85195
+json-deep	cigscript::stdlib::methods::l_push	85176
+json-deep	mi_malloc	79583
+json-deep	<alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>	77129
+json-deep	<indexmap::inner::Core<alloc::string::String, serde_json::value::Value>>::push_entry	74520
+json-deep	<serde_json::read::StrRead as serde_json::read::Read>::parse_str	69983
+json-deep	<serde_json::de::MapAccess<_> as serde_core::de::MapAccess>::next_key_seed::has_next_key::<serde_json::read::StrRead>	68182
+json-deep	cigscript::vm::let_go	66185
+json-deep	cigscript::stdlib::methods::m_has	65580
+json-deep	strncmp	64344
+json-deep	<hashbrown::raw::RawTable<usize>>::with_capacity_in	64161
+json-deep	<cigscript::shape::Entries>::put_new	62665
+json-deep	<cigscript::shape::Entries>::put	61194
+json-deep	mi_page_free_list_extend	59928
+json-deep	sha2::sha256::compress256	56306
+json-deep	<cigscript::stdlib::json::KeyAt as serde_core::de::Visitor>::visit_str::<serde_json::error::Error>	53883
+json-deep	<alloc::string::String as core::fmt::Write>::write_str	52253
+json-deep	<serde_json::de::SeqAccess<_> as serde_core::de::SeqAccess>::next_element_seed::has_next_element::<serde_json::read::StrRead>	46979
+json-deep	core::ptr::drop_glue::<alloc::vec::Vec<indexmap::Bucket<alloc::string::String, serde_json::value::Value>>>'2	45489
+json-deep	cigscript::shape::value_in_row	37160
+json-deep	<serde_json::de::Deserializer<serde_json::read::StrRead>>::parse_integer	36273
+json-deep	<core::fmt::Formatter>::pad	35304
+json-deep	<serde_json::de::Deserializer<serde_json::read::StrRead>>::parse_number	34007
+json-deep	<alloc::vec::Vec<cigscript::value::Value>>::extend_trusted::<core::iter::adapters::map::Map<core::slice::iter::Iter<cigscript::value::Value>, <cigscript::value::Value>::copy>>	30940
+json-deep	0x0000000000d72aff	30847
+json-deep	cigscript::vm::fast_iterprep::<[cigscript::value::Value; 512]>	28028
+json-deep	<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>> as serde_core::ser::Serializer>::collect_seq::<&alloc::vec::Vec<serde_json::value::Value>>'2	25424
+json-deep	_mi_strlcpy	24918
+json-deep	cig_bytecode::verify::verify_charged_cycles	21954
+json-deep	<cigscript::value::Value as core::clone::Clone>::clone	21934
+json-deep	cigscript::vm::fast_forprep::<[cigscript::value::Value; 512]>	20805
+json-deep	<alloc::rc::Rc<core::cell::RefCell<cigscript::value::Items>>>::drop_slow	20764
+json-deep	<u64 as itoa::Unsigned>::fmt	18924
+json-deep	<serde_json::de::Deserializer<serde_json::read::StrRead>>::end_map	18615
+json-deep	_mi_malloc_generic	18423
+json-deep	cigscript::vm::far_tier::<[cigscript::value::Value; 512]>	17548
+json-deep	<cigscript::value::Value>::list	17496
+json-deep	mi_page_queue_find_free_ex	15715
+json-deep	cig_bytecode::verify::verify_reads_after_calls	14066
+json-deep	blake3::sse41::compress_in_place	13581
+json-deep	getenv	13450
+json-deep	core::ptr::drop_glue::<cigscript::value::Value>'2	12888
+json-deep	_mi_theap_realloc_zero	12803
+json-deep	<alloc::string::String as core::iter::traits::collect::FromIterator<char>>::from_iter::<hex::BytesToHexChars>	11211
+json-deep	mi_bbitmap_try_find_and_clear	11131
+json-deep	_mi_strnlen	10760
+json-deep	core::str::count::do_count_chars	10756
+json-deep	cigscript::burn::runs_index::look	10710
+json-deep	<indexmap::map::IndexMap<&str, cigscript::value::Value>>::insert_full	10585
+json-deep	__rustc::__rust_alloc	10444
+json-deep	mi_option_get	9126
+json-deep	cig_bytecode::verify::verify_burn_rows	9109
+json-deep	cig_bytecode::parse::read_lines	8894
+json-deep	cigscript::vm::build	8781
+json-deep	<alloc::raw_vec::RawVec<core::option::Option<f64>>>::grow_one	8736
+json-deep	mi_bitmap_setN	8323
+json-deep	_mi_theap_collect_retired	7871
+json-deep	mi_arenas_page_alloc_fresh	7794
+json-deep	<cigscript::vm::Word>::table	7780
+json-deep	core::slice::memchr::memrchr_aligned	7712
+json-deep	cig_bytecode::verify::verify_instructions	7477
+json-deep	<std::path::Path>::_join	7251
+json-deep	strchrnul	6613
+json-deep	<core::str::iter::SplitInternal<char>>::next_back	6461
+json-deep	cigscript::stdlib::prelude::{closure#1}	6317
+json-deep	<serde_json::de::Deserializer<serde_json::read::StrRead>>::end_seq	6205
+json-deep	cig_bytecode::instr::decode	6099
+json-deep	mi_bin	6066
+json-deep	_mi_strnicmp	5984
+json-deep	core::str::converts::from_utf8	5952
+json-deep	mi_page_extend_free.isra.0	5908
+json-deep	<std::path::Components>::parse_next_component_back	5534
+json-deep	cigscript::vm::run_second_tier::<[cigscript::value::Value; 512]>::{closure#0}	5460
+json-deep	<std::path::Components as core::iter::traits::iterator::Iterator>::next	5438
+json-deep	_mi_strlcat	4992
+json-deep	_mi_prim_getenv	4842
+json-deep	<alloc::rc::Rc<core::cell::RefCell<cigscript::value::Items>> as core::default::Default>::default	4732
+json-deep	__popcountdi2	4725
+json-deep	_mi_page_free_collect	4284
+json-deep	cig_bytecode::instr::decode_table	4265
+json-deep	cig_bytecode::parse::read_function	4244
+json-deep	mi_arena_try_alloc_at	4204
+json-deep	strlen	4196
+json-deep	TOTAL	8176088
+deltablue	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_window	7594171
+deltablue	_start_c	188331
+deltablue	strncmp	64344
+deltablue	sha2::sha256::compress256	56351
+deltablue	cigscript::vm::second_tier::<[cigscript::value::Value; 512]>	29025
+deltablue	cigscript::vm::fast_forprep::<[cigscript::value::Value; 512]>	28614
+deltablue	__wrap_memcpy	24739
+deltablue	_mi_strlcpy	24095
+deltablue	<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>> as serde_core::ser::Serializer>::serialize_str	23903
+deltablue	cig_bytecode::verify::verify_charged_cycles	21065
+deltablue	getenv	13450
+deltablue	mi_free	13351
+deltablue	_mi_theap_malloc_zero	13320
+deltablue	mi_page_free_list_extend	13265
+deltablue	_mi_theap_realloc_zero	11763
+deltablue	<alloc::string::String as core::iter::traits::collect::FromIterator<char>>::from_iter::<hex::BytesToHexChars>	11211
+deltablue	cigscript::burn::runs_index::look	10710
+deltablue	<indexmap::map::IndexMap<&str, cigscript::value::Value>>::insert_full	10590
+deltablue	blake3::sse41::compress_in_place	10563
+deltablue	_mi_strnlen	10414
+deltablue	<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&alloc::string::String>	9408
+deltablue	<alloc::raw_vec::RawVecInner>::finish_grow	9242
+deltablue	mi_bbitmap_try_find_and_clear	9162
+deltablue	cig_bytecode::verify::verify_burn_rows	8838
+deltablue	cig_bytecode::parse::read_lines	8103
+deltablue	<cigscript::vm::Word>::table	7796
+deltablue	core::slice::memchr::memrchr_aligned	7712
+deltablue	cigscript::vm::build	7573
+deltablue	mi_option_get	7462
+deltablue	<std::path::Path>::_join	7251
+deltablue	cig_bytecode::verify::verify_instructions	7167
+deltablue	<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write	7128
+deltablue	<alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>	6825
+deltablue	strchrnul	6613
+deltablue	<core::str::iter::SplitInternal<char>>::next_back	6461
+deltablue	cigscript::stdlib::prelude::{closure#1}	6317
+deltablue	mi_bitmap_setN	6315
+deltablue	mi_arenas_page_alloc_fresh	6225
+deltablue	cig_bytecode::instr::decode	6099
+deltablue	<serde_json::read::SliceRead>::skip_to_escape	6028
+deltablue	_mi_theap_collect_retired	5851
+deltablue	memcmp	5748
+deltablue	<std::path::Components>::parse_next_component_back	5534
+deltablue	<std::path::Components as core::iter::traits::iterator::Iterator>::next	5438
+deltablue	core::str::converts::from_utf8	5154
+deltablue	_mi_strlcat	4800
+deltablue	mi_malloc	4739
+deltablue	_mi_strnicmp	4352
+deltablue	TOTAL	8613096
+richards	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_window	38444917
+richards	core::ptr::drop_glue::<cigscript::value::Value>	2040327
+richards	cigscript::vm::let_go	1190126
+richards	cigscript::vm::fast_forprep::<[cigscript::value::Value; 512]>	570175
+richards	cigscript::vm::second_tier::<[cigscript::value::Value; 512]>	502272
+richards	_start_c	188331
+richards	strncmp	70676
+richards	sha2::sha256::compress256	66803
+richards	cig_bytecode::verify::verify_charged_cycles	28185
+richards	__wrap_memcpy	28076
+richards	_mi_strlcpy	24095
+richards	<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>> as serde_core::ser::Serializer>::serialize_str	23863
+richards	TOTAL	43847383
+strings	cigscript::value::push_int	10852529
+strings	cigscript::vm::second_tier::<[cigscript::value::Value; 512]>	9960782
+strings	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_window	9541814
+strings	cigscript::vm::fast_interp_l::<[cigscript::value::Value; 512]>	7920008
+strings	__wrap_memcpy	5816812
+strings	cigscript::value::build_str::<cigscript::vm::interpolate_list<[cigscript::value::Value; 512]>::{closure#0}>::{closure#0}	5460006
+strings	cigscript::stdlib::methods::l_push	4560090
+strings	cigscript::value::build_str::<cigscript::stdlib::methods::l_join::{closure#0}>::{closure#0}	2460105
+strings	core::ptr::drop_glue::<cigscript::value::Value>	2160066
+strings	cigscript::vm::let_go	1260000
+strings	_mi_theap_malloc_zero	1209593
+strings	<cigscript::value::Value as core::clone::Clone>::clone	1200028
+strings	cigscript::vm::far_tier::<[cigscript::value::Value; 512]>	960015
+strings	core::str::count::do_count_chars	440709
+strings	mi_malloc	424893
+strings	mi_page_free_list_extend	321476
+strings	_start_c	188331
+strings	strncmp	70676
+strings	mi_page_queue_find_free_ex	55937
+strings	_mi_malloc_generic	38541
+strings	sha2::sha256::compress256	35312
+strings	TOTAL	65706528
+loop	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_window	87140694
+loop	_start_c	188331
+loop	strncmp	71838
+loop	TOTAL	88061163
+regex-ish	<core::str::pattern::StrSearcher as core::str::pattern::Searcher>::next_match	28221076
+regex-ish	__wrap_memcpy	16828090
+regex-ish	cigscript::value::push_int	14592797
+regex-ish	cigscript::vm::second_tier::<[cigscript::value::Value; 512]>	13281907
+regex-ish	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_window	12723608
+regex-ish	cigscript::vm::fast_interp_l::<[cigscript::value::Value; 512]>	12320008
+regex-ish	cigscript::value::build_str::<cigscript::vm::interpolate_list<[cigscript::value::Value; 512]>::{closure#0}>::{closure#0}	10320006
+regex-ish	cigscript::stdlib::methods::l_push	6080096
+regex-ish	cigscript::stdlib::methods::s_split	3520201
+regex-ish	cigscript::value::build_str::<cigscript::stdlib::methods::l_join::{closure#0}>::{closure#0}	3280111
+regex-ish	_mi_theap_malloc_zero	3203427
+regex-ish	<str>::replace::<&str>	2960087
+regex-ish	core::ptr::drop_glue::<cigscript::value::Value>	2880345
+regex-ish	cigscript::vm::let_go	1680077
+regex-ish	<cigscript::value::Value as core::clone::Clone>::clone	1600104
+regex-ish	cigscript::vm::far_tier::<[cigscript::value::Value; 512]>	1280045
+regex-ish	mi_malloc	1125222
+regex-ish	mi_page_free_list_extend	833772
+regex-ish	core::str::count::do_count_chars	753039
+regex-ish	_start_c	188331
+regex-ish	mi_page_queue_find_free_ex	146693
+regex-ish	_mi_malloc_generic	95670
+regex-ish	strncmp	70676
+regex-ish	TOTAL	139134320
+words	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_window	27823378
+words	cigscript::vm::second_tier::<[cigscript::value::Value; 512]>	18119651
+words	<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&str>	11851434
+words	<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write	10389814
+words	<indexmap::map::IndexMap<cig_native::text::Text, cigscript::value::Value>>::get_index_of::<str>	8481335
+words	<indexmap::map::IndexMap<cig_native::text::Text, cigscript::value::Value>>::insert_full	7621966
+words	__wrap_memcpy	5665541
+words	cigscript::vm::fast_interp_l::<[cigscript::value::Value; 512]>	5280008
+words	cigscript::value::push_int	4651844
+words	<core::str::pattern::StrSearcher as core::str::pattern::Searcher>::next_match	4395864
+words	memcmp	3863731
+words	cigscript::value::build_str::<cigscript::vm::interpolate_list<[cigscript::value::Value; 512]>::{closure#0}>::{closure#0}	3640006
+words	core::ptr::drop_glue::<cigscript::value::Value>	3243285
+words	cigscript::stdlib::methods::l_push	3040090
+words	cigscript::stdlib::methods::m_has	2519901
+words	cigscript::stdlib::methods::s_split	1760193
+words	cigscript::vm::let_go	1687056
+words	cigscript::value::build_str::<cigscript::stdlib::methods::l_join::{closure#0}>::{closure#0}	1640099
+words	_mi_theap_malloc_zero	1608747
+words	<cigscript::shape::Entries>::set	1166426
+words	core::ptr::drop_glue::<cigscript::value::Value>'2	983928
+words	mi_free	874343
+words	<cigscript::value::Value as core::clone::Clone>::clone	800076
+words	cigscript::vm::far_tier::<[cigscript::value::Value; 512]>	640030
+words	<alloc::rc::Rc<core::cell::RefCell<cigscript::value::Items>>>::drop_slow	574106
+words	<alloc::vec::Vec<cigscript::value::Value>>::extend_trusted::<core::iter::adapters::map::Map<core::slice::iter::Iter<cigscript::value::Value>, <cigscript::value::Value>::copy>>	574044
+words	mi_malloc	565173
+words	mi_page_free_list_extend	424211
+words	<indexmap::map::IndexMap<cig_native::text::Text, cigscript::value::Value>>::get::<str>	359703
+words	_start_c	188331
+words	cig_native::text::give_back	156012
+words	bcmp	120182
+words	mi_page_queue_find_free_ex	75211
+words	strncmp	70676
+words	<hashbrown::raw::RawTable<usize>>::reserve_rehash::<indexmap::inner::get_hash<cig_native::text::Text, cigscript::value::Value>::{closure#0}>	69152
+words	TOTAL	136014281
+maps	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_window	19302473
+maps	cigscript::vm::second_tier::<[cigscript::value::Value; 512]>	18150935
+maps	cigscript::value::push_int	18148645
+maps	cigscript::vm::fast_interp_l::<[cigscript::value::Value; 512]>	13200004
+maps	<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write	10214688
+maps	<indexmap::map::IndexMap<cig_native::text::Text, cigscript::value::Value>>::insert_full	10021461
+maps	<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&str>	9800000
+maps	cigscript::value::build_str::<cigscript::vm::interpolate_list<[cigscript::value::Value; 512]>::{closure#0}>::{closure#0}	9100006
+maps	<indexmap::map::IndexMap<cig_native::text::Text, cigscript::value::Value>>::get_index_of::<str>	6222418
+maps	__wrap_memcpy	4758083
+maps	cigscript::stdlib::methods::m_has	3150000
+maps	<hashbrown::raw::RawTable<usize>>::reserve_rehash::<indexmap::inner::get_hash<cig_native::text::Text, cigscript::value::Value>::{closure#0}>	2264036
+maps	_mi_theap_malloc_zero	1972709
+maps	core::ptr::drop_glue::<cigscript::value::Value>	1800030
+maps	cigscript::vm::far_tier::<[cigscript::value::Value; 512]>	1600000
+maps	<cigscript::shape::Entries>::set	1455523
+maps	memcmp	1249128
+maps	mi_free	1114760
+maps	cigscript::vm::let_go	1049993
+maps	mi_malloc	704935
+maps	<indexmap::map::IndexMap<cig_native::text::Text, cigscript::value::Value>>::get::<str>	449991
+maps	_mi_malloc_generic	324945
+maps	mi_page_free_list_extend	270121
+maps	cig_native::text::give_back	199996
+maps	_start_c	188331
+maps	strncmp	70676
+maps	TOTAL	137726838
+csv	sha2::sha256::compress256	35229435
+csv	core::fmt::float::float_to_decimal_common_exact::<f64>	14012103
+csv	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_window	11302144
+csv	cigscript::stdlib::csv::parse_rows	9489541
+csv	__wrap_memcpy	8005966
+csv	_mi_theap_malloc_zero	7600075
+csv	cigscript::stdlib::csv::quote	5704767
+csv	cigscript::stdlib::csv::rows_to_text	5620397
+csv	<alloc::raw_vec::RawVecInner>::finish_grow	5591022
+csv	mi_free	5318752
+csv	cigscript::vm::second_tier::<[cigscript::value::Value; 512]>	4881074
+csv	cigscript::vm::fast_mapof::<[cigscript::value::Value; 512]>	4280084
+csv	cigscript::stdlib::csv::rows_to_value	3600251
+csv	<alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>	3177794
+csv	<core::num::imp::bignum::Big32x40>::mul_pow2	3139686
+csv	core::num::imp::flt2dec::strategy::grisu::format_shortest_opt	2994419
+csv	<f64 as core::str::traits::FromStr>::from_str	2985920
+csv	ZSTD_decompressSequences_bmi2.constprop.0	2734064
+csv	mi_malloc	2671221
+csv	cigscript::vm::fast_interp_l::<[cigscript::value::Value; 512]>	2640008
+csv	alloc::str::join_generic_copy::<str, u8, alloc::string::String>	2340117
+csv	cigscript::vm::fast_callb_l::<[cigscript::value::Value; 512]>	1960004
+csv	cigscript::value::build_str::<cigscript::vm::interpolate_list<[cigscript::value::Value; 512]>::{closure#0}>::{closure#0}	1820006
+csv	<alloc::string::String as core::fmt::Write>::write_str	1802703
+csv	alloc::fmt::format::format_inner	1623267
+csv	<core::fmt::Formatter>::write_formatted_parts	1540069
+csv	cigscript::stdlib::methods::l_push	1520084
+csv	<cigscript::value::Value>::display	1480000
+csv	core::ptr::drop_glue::<cigscript::value::Value>	1440189
+csv	core::fmt::write	1433461
+csv	cigscript::shape::value_in_row	1360000
+csv	<cigscript::value::Value>::write_repr	1200060
+csv	cigscript::value::push_int	1120187
+csv	core::fmt::float::float_to_decimal_common_shortest::<f64>	1050000
+csv	mi_page_free_list_extend	1048833
+csv	<str>::trim_matches::<<char>::is_whitespace>	1021591
+csv	cigscript::vm::far_tier::<[cigscript::value::Value; 512]>	940031
+csv	cigscript::vm::let_go	840035
+csv	cigscript::stdlib::core::to_float	820000
+csv	memcmp	817827
+csv	<cigscript::shape::Entries>::make_room	780117
+csv	cigscript::value::format_float	740038
+csv	core::num::imp::flt2dec::digits_to_dec_str	580000
+csv	core::num::imp::flt2dec::strategy::dragon::mul_pow10	559944
+csv	<alloc::raw_vec::RawVec<alloc::string::String>>::grow_one	540108
+csv	<core::fmt::Formatter>::pad_formatted_parts	460023
+csv	<cigscript::value::Value as core::clone::Clone>::clone	400066
+csv	trunc	350015
+csv	0x0000000000d72aff	306343
+csv	__rustc::__rust_alloc	280735
+csv	<alloc::vec::Vec<cigscript::value::Value>>::extend_trusted::<core::iter::adapters::map::Map<core::slice::iter::Iter<cigscript::value::Value>, <cigscript::value::Value>::copy>>	280043
+csv	_mi_malloc_generic	258588
+csv	mi_page_queue_find_free_ex	248893
+csv	core::ptr::drop_glue::<cigscript::value::Value>'2	240009
+csv	<f64 as core::fmt::Display>::fmt	200010
+csv	_start_c	188331
+csv	<alloc::rc::Rc<core::cell::RefCell<cigscript::value::Items>>>::drop_slow	140037
+csv	<aho_corasick::dfa::Builder>::build_from_noncontiguous	121359
+csv	strncmp	112266
+csv	_mi_page_free_collect	110528
+csv	core::str::converts::from_utf8	102573
+csv	0x0000000000d456fd	100854
+csv	TOTAL	177102896
+lists	cigscript::stdlib::methods::compare	32245487
+lists	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_window	27873024
+lists	core::slice::sort::stable::quicksort::quicksort::<cigscript::value::Value, <[cigscript::value::Value]>::sort_by<cigscript::stdlib::methods::compare>::{closure#0}>'2	15763867
+lists	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_frame_code'2	14040312
+lists	<cigscript::vm::Machine<cigscript::vm::Plain>>::again::<1>	12360307
+lists	cigscript::vm::second_tier::<[cigscript::value::Value; 512]>	7621374
+lists	__wrap_memcpy	6149087
+lists	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_fast_frames	5131191
+lists	cigscript::stdlib::methods::l_push	4560090
+lists	<cigscript::vm::Machine<cigscript::vm::Late>>::release	3510117
+lists	cigscript::stdlib::methods::l_filter	3210213
+lists	<cigscript::vm::Machine<cigscript::vm::Plain>>::exec'2	3150070
+lists	<cigscript::interp::eval::Calls>::call::<1>	2430164
+lists	<cigscript::vm::Again>::call::<1>	2430054
+lists	<cigscript::value::Value as core::clone::Clone>::clone	2280104
+lists	core::ptr::drop_glue::<cigscript::value::Value>	2259453
+lists	core::slice::sort::stable::quicksort::quicksort::<cigscript::value::Value, <[cigscript::value::Value]>::sort_by<cigscript::stdlib::methods::compare>::{closure#0}>	1869149
+lists	cigscript::stdlib::methods::l_map	1110226
+lists	core::slice::sort::shared::smallsort::sort8_stable::<cigscript::value::Value, <[cigscript::value::Value]>::sort_by<cigscript::stdlib::methods::compare>::{closure#0}>	974130
+lists	cigscript::vm::let_go	840035
+lists	cigscript::stdlib::methods::l_sort	540075
+lists	core::slice::sort::shared::pivot::median3_rec::<cigscript::value::Value, <[cigscript::value::Value]>::sort_by<cigscript::stdlib::methods::compare>::{closure#0}>'2	278550
+lists	_start_c	188331
+lists	core::slice::sort::shared::pivot::median3_rec::<cigscript::value::Value, <[cigscript::value::Value]>::sort_by<cigscript::stdlib::methods::compare>::{closure#0}>	92514
+lists	TOTAL	151764122
+fib	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_window	80121272
+fib	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_fast_frames	42246556
+fib	cigscript::vm::quick_callf::<cigscript::vm::Plain>	28648568
+fib	core::ptr::drop_glue::<cigscript::value::Value>	2185098
+fib	_start_c	188331
+fib	TOTAL	154128747
+dispatch	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_window	119351007
+dispatch	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_fast_frames	44052211
+dispatch	cigscript::shape::value_in_row	6450000
+dispatch	core::ptr::drop_glue::<cigscript::value::Value>	5400090
+dispatch	cigscript::vm::let_go	2100028
+dispatch	_start_c	188331
+dispatch	TOTAL	178344309
+closures	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_window	81503288
+closures	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_fast_frames	54502285
+closures	cigscript::vm::quick_closure::<cigscript::vm::Plain>	11000098
+closures	cigscript::vm::quick_callf::<cigscript::vm::Plain>	10999913
+closures	<cigscript::vm::Captures>::of::<<cigscript::vm::Machine<cigscript::vm::Late>>::closure::{closure#0}>	3700021
+closures	core::ptr::drop_glue::<cigscript::value::Value>	3600039
+closures	<cigscript::vm::Machine<cigscript::vm::Late>>::closure::{closure#0}	3400000
+closures	cigscript::vm::second_tier::<[cigscript::value::Value; 512]>	2801449
+closures	core::ptr::drop_glue::<cigscript::vm::Captures>	2699973
+closures	mi_free	2215033
+closures	_mi_theap_malloc_zero	1994389
+closures	<alloc::rc::Rc<cigscript::value::Function>>::drop_slow	1799982
+closures	cigscript::vm::captured_by	1600000
+closures	core::ptr::drop_glue::<cigscript::value::FnBody>	1499985
+closures	core::ptr::drop_glue::<cigscript::value::Value>'2	899991
+closures	mi_malloc	705145
+closures	cigscript::vm::let_go	700007
+closures	_start_c	188331
+closures	_mi_malloc_generic	162722
+closures	TOTAL	186765923
+json	<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_any::<cigscript::stdlib::json::Reading>'2	20273246
+json	cigscript::stdlib::json::from_value_in'2	18140000
+json	<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>> as serde_core::ser::Serializer>::serialize_str	10274961
+json	__wrap_memcpy	10179689
+json	<serde_json::read::SliceRead>::skip_to_escape	9386028
+json	<alloc::raw_vec::RawVecInner>::finish_grow	9030642
+json	_mi_theap_malloc_zero	8749348
+json	<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&alloc::string::String>	7849408
+json	<indexmap::map::IndexMap<alloc::string::String, serde_json::value::Value>>::insert_full	7481423
+json	<serde_json::value::Value as serde_core::ser::Serialize>::serialize::<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>>>'2	7253456
+json	cigscript::vm::fast_mapof::<[cigscript::value::Value; 512]>	6799910
+json	<serde_json::read::StrRead as serde_json::read::Read>::parse_str	6581504
+json	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_window	5861316
+json	<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write	5087128
+json	<alloc::string::String as core::fmt::Write>::write_str	4901258
+json	cigscript::vm::second_tier::<[cigscript::value::Value; 512]>	4880843
+json	<alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>	4487497
+json	mi_free	4417304
+json	core::ptr::drop_glue::<serde_json::value::Value>'2	4400336
+json	<indexmap::inner::Core<alloc::string::String, serde_json::value::Value>>::push_entry	4080213
+json	cigscript::shape::place_in_row	3500000
+json	<cigscript::shape::Entries>::put_new	3440002
+json	cigscript::value::push_int	3372749
+json	<core::fmt::Formatter>::pad	3360336
+json	<cigscript::shape::Entries>::put	3360000
+json	<serde_json::de::MapAccess<_> as serde_core::de::MapAccess>::next_key_seed::has_next_key::<serde_json::read::StrRead>	3301522
+json	mi_malloc	3084851
+json	<cigscript::stdlib::json::KeyAt as serde_core::de::Visitor>::visit_str::<serde_json::error::Error>	2959992
+json	cigscript::vm::fast_interp_l::<[cigscript::value::Value; 512]>	2640008
+json	<serde_json::de::SeqAccess<_> as serde_core::de::SeqAccess>::next_element_seed::has_next_element::<serde_json::read::StrRead>	2580032
+json	cigscript::vm::fast_listof::<[cigscript::value::Value; 512]>	2559996
+json	mi_page_free_list_extend	2323718
+json	memcmp	2088927
+json	cigscript::value::build_str::<cigscript::vm::interpolate_list<[cigscript::value::Value; 512]>::{closure#0}>::{closure#0}	1820006
+json	<serde_json::de::Deserializer<serde_json::read::StrRead>>::parse_integer	1693545
+json	<cigscript::shape::Entries>::make_room	1560025
+json	cigscript::stdlib::methods::l_push	1520084
+json	core::ptr::drop_glue::<alloc::vec::Vec<indexmap::Bucket<alloc::string::String, serde_json::value::Value>>>	1420294
+json	core::ptr::drop_glue::<cigscript::value::Value>	1380075
+json	<hashbrown::raw::RawTable<usize>>::with_capacity_in	1160767
+json	<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>> as serde_core::ser::Serializer>::collect_seq::<&alloc::vec::Vec<serde_json::value::Value>>'2	1100000
+json	cigscript::vm::far_tier::<[cigscript::value::Value; 512]>	960060
+json	mi_page_queue_find_free_ex	816110
+json	cigscript::stdlib::json::from_value_in	760128
+json	core::str::count::do_count_chars	754579
+json	<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_any::<cigscript::stdlib::json::Reading>	740158
+json	cigscript::vm::let_go	699993
+json	<u64 as itoa::Unsigned>::fmt	645894
+json	<serde_json::de::Deserializer<serde_json::read::StrRead>>::parse_number	620124
+json	_mi_malloc_generic	513757
+json	0x0000000000d72aff	502590
+json	<alloc::raw_vec::RawVec<core::option::Option<f64>>>::grow_one	480336
+json	<cigscript::value::Value>::list	480048
+json	<cigscript::value::Value as core::clone::Clone>::clone	400048
+json	_mi_page_free_collect	375918
+json	<serde_json::de::Deserializer<serde_json::read::StrRead>>::end_seq	340034
+json	<serde_json::de::Deserializer<serde_json::read::StrRead>>::end_map	340034
+json	<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>> as serde_core::ser::Serializer>::collect_seq::<&alloc::vec::Vec<serde_json::value::Value>>	300025
+json	__rustc::__rust_alloc	280196
+json	mi_page_extend_free.isra.0	268548
+json	_start_c	188331
+json	core::ptr::drop_glue::<serde_json::value::Value>	140289
+json	mi_bin	129713
+json	mi_bbitmap_try_find_and_clear	122522
+json	mi_option_get	117228
+json	TOTAL	223054105
+sieve	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_window	235983986
+sieve	cigscript::vm::second_tier::<[cigscript::value::Value; 512]>	38108101
+sieve	cigscript::stdlib::methods::l_push	22800184
+sieve	__wrap_memcpy	8413536
+sieve	core::ptr::drop_glue::<cigscript::value::Value>	7200120
+sieve	<cigscript::value::Value as core::clone::Clone>::clone	5400060
+sieve	cigscript::vm::let_go	4200035
+sieve	<alloc::vec::Vec<cigscript::value::Value>>::extend_trusted::<core::iter::adapters::map::Map<core::slice::iter::Iter<cigscript::value::Value>, <cigscript::value::Value>::copy>>	3600055
+sieve	_start_c	188331
+sieve	TOTAL	326807267
+spectral	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_window	351374927
+spectral	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_fast_frames	69613064
+spectral	cigscript::vm::quick_callf::<cigscript::vm::Plain>	50408341
+spectral	core::ptr::drop_glue::<cigscript::value::Value>	3699813
+spectral	cigscript::vm::second_tier::<[cigscript::value::Value; 512]>	729162
+spectral	cigscript::stdlib::methods::l_push	313076
+spectral	TOTAL	477855693
+mandel	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_window	488084897
+mandel	TOTAL	489240934
+fannkuch	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_window	475242434
+fannkuch	cigscript::stdlib::methods::l_slice	7056000
+fannkuch	cigscript::vm::second_tier::<[cigscript::value::Value; 512]>	5133898
+fannkuch	<alloc::rc::Rc<core::cell::RefCell<cigscript::value::Items>>>::drop_slow	3749667
+fannkuch	core::ptr::drop_glue::<cigscript::value::Value>'2	2902968
+fannkuch	<cigscript::value::Value as core::clone::Clone>::clone	2580854
+fannkuch	mi_free	1789953
+fannkuch	_mi_theap_malloc_zero	1610223
+fannkuch	core::ptr::drop_glue::<cigscript::value::Value>	1452087
+fannkuch	cigscript::value::expect_int	1169280
+fannkuch	<cigscript::value::Value>::list	967704
+fannkuch	cigscript::vm::let_go	846972
+fannkuch	mi_malloc	569828
+fannkuch	TOTAL	506597777
+nbody	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_window	818509986
+nbody	cigscript::vm::fast_callb_l::<[cigscript::value::Value; 512]>	19601960
+nbody	cigscript::vm::second_tier::<[cigscript::value::Value; 512]>	14729940
+nbody	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_fast_frames	10754933
+nbody	core::ptr::drop_glue::<cigscript::value::Value>	9361128
+nbody	cigscript::vm::fast_forprep::<[cigscript::value::Value; 512]>	6440701
+nbody	cigscript::stdlib::math::sqrt	5400540
+nbody	cigscript::vm::let_go	5320581
+nbody	cigscript::vm::far_tier::<[cigscript::value::Value; 512]>	3000396
+nbody	<alloc::vec::Vec<cigscript::value::Value>>::extend_trusted::<core::iter::adapters::map::Map<core::slice::iter::Iter<cigscript::value::Value>, <cigscript::value::Value>::copy>>	2260113
+nbody	cigscript::vm::fast_iterprep::<[cigscript::value::Value; 512]>	1540077
+nbody	<alloc::rc::Rc<core::cell::RefCell<cigscript::value::Items>>>::drop_slow	1440072
+nbody	core::ptr::drop_glue::<cigscript::value::Value>'2	1200060
+nbody	mi_free	932131
+nbody	_mi_theap_malloc_zero	842244
+nbody	<alloc::raw_vec::RawVecInner>::finish_grow	832588
+nbody	<alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>	648068
+nbody	<cigscript::value::Value>::list	480048
+nbody	TOTAL	905745922
+trees	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_window	587233289
+trees	<cigscript::vm::Machine<cigscript::vm::Plain>>::run_fast_frames	234729225
+trees	cigscript::vm::quick_callf::<cigscript::vm::Plain>	175841146
+trees	cigscript::vm::fast_listof::<[cigscript::value::Value; 512]>	80246508
+trees	<alloc::rc::Rc<core::cell::RefCell<cigscript::value::Items>>>::drop_slow'2	33403878
+trees	core::ptr::drop_glue::<cigscript::value::Value>	32293563
+trees	mi_free	29339474
+trees	<alloc::raw_vec::RawVecInner>::finish_grow	27664880
+trees	_mi_theap_malloc_zero	26890444
+trees	cigscript::vm::second_tier::<[cigscript::value::Value; 512]>	26311596
+trees	core::ptr::drop_glue::<cigscript::value::Value>'2	13975638
+trees	<cigscript::value::Value>::equals_in	12140604
+trees	cigscript::vm::let_go	11746196
+trees	cigscript::vm::far_tier::<[cigscript::value::Value; 512]>	10791648
+trees	mi_malloc	9448929
+trees	mi_page_free_list_extend	1196780
+trees	_mi_malloc_generic	836520
+trees	TOTAL	1317326219

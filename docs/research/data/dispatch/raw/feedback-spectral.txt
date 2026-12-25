@@ -1,0 +1,38 @@
+1.274219991
+feedback: recordings=1 steps=all
+fn0 - started
+  21 callm method {list} 2:2
+  37 callf call fn2
+  40 callf call fn3
+  45 callf call fn2
+  48 callf call fn3
+  64 getindex operands {list} {int}
+  66 getindex operands {list} {int}
+  68 mul operands {float} {float}
+  69 add operands {float} {float}
+  71 getindex operands {list} {int}
+  73 getindex operands {list} {int}
+  75 mul operands {float} {float}
+  76 add operands {float} {float}
+  79 div operands {float} {float}
+fn1 a reached
+  2 add operands {int} {int}
+  3 add operands {int} {int}
+  4 addk operands {int} {int}
+  5 mul operands {int} {int}
+  6 divk operands {int} {int}
+  7 add operands {int} {int}
+  8 addk operands {int} {int}
+  9 div operands {float} {int}
+fn2 mulav reached
+  23 callf call fn1
+  24 getindex operands {list} {int}
+  26 mul operands {float} {float}
+  27 add operands {float} {float}
+  32 callm method {list} 2:2
+fn3 mulatv reached
+  23 callf call fn1
+  24 getindex operands {list} {int}
+  26 mul operands {float} {float}
+  27 add operands {float} {float}
+  32 callm method {list} 2:2

@@ -1,0 +1,1276 @@
+program	where	arm	kind	misses_a_run
+closures	other		COND	7759
+closures	arm	mov	IND	1208
+closures	vm	>::run_fast_frames	COND	1098
+closures	dispatch	getup+cellget	IND	1049
+closures	other		IND_CALL	903
+closures	other		RET	653
+closures	dispatch	call+ret+tailcall+callf	IND	634
+closures	dispatch	mov	IND	580
+closures	other		IND	518
+closures	dispatch	steps	IND	470
+closures	other		UNCOND	366
+closures	dispatch	add	IND	262
+closures	arm	outside	COND	232
+closures	dispatch	addk	IND	201
+closures	other		CALL	189
+closures	dispatch	forloop	IND	165
+closures	dispatch	nop	IND	122
+closures	vm	>::run_fast_frames	CALL	85
+closures	vm	cigscript::vm::quick_callf	COND	79
+closures	arm	mov	COND	79
+closures	vm	cigscript::vm::build	COND	67
+closures	dispatch	shared	IND	61
+closures	vm	cigscript::vm::open	COND	43
+closures	vm	cigscript::vm::feedback::sample	COND	43
+closures	other	no record		43
+closures	vm	::table	COND	30
+closures	vm	cigscript::vm::feedback::warm	COND	30
+closures	arm	nop	COND	24
+closures	vm	cigscript::vm::build	IND_CALL	24
+closures	arm	outside	CALL	18
+closures	vm	cigscript::vm::run_frame_on	COND	18
+closures	vm	::table	UNCOND	18
+closures	vm	>::run_frame_code	COND	12
+closures	vm	cigscript::vm::run_script	COND	12
+closures	vm	cigscript::vm::feedback::read_once	IND_CALL	12
+closures	vm	>::closure::{closure#0}	IND	12
+closures	arm	steps	COND	12
+closures	vm	cigscript::vm::quick_closure	RET	12
+closures	vm	>::retain	COND	12
+closures	arm	shared	RET	6
+closures	vm	cigscript::vm::feedback::at_the_stop	COND	6
+closures	vm	cigscript::vm::quick_closure	COND	6
+closures	arm	shared	COND	6
+closures	vm	cigscript::vm::feedback::found	IND_CALL	6
+closures	vm	::ready	COND	6
+closures	vm	::has_now	COND	6
+closures	vm	>::run_frame_code	IND	6
+closures	vm	::first_entry	RET	6
+closures	vm	>::steps_at_the_stop	COND	6
+closures	vm	core::ptr::drop_glue	IND_CALL	6
+closures	vm	cigscript::vm::open	IND_CALL	6
+closures	arm	shared	UNCOND	6
+closures	vm	>::get_abs	COND	6
+closures	vm	cigscript::vm::feedback::found	COND	6
+closures	vm	>::callf_here	COND	6
+closures	vm	>::target	COND	6
+closures	vm	>::call_here	COND	6
+closures	vm	::first_entry	IND_CALL	6
+closures	vm	::has_now	IND_CALL	6
+closures	arm	mov	UNCOND	6
+closures	vm	cigscript::vm::feedback::read_once	COND	6
+closures	vm	cigscript::vm::run_frame_on	RET	6
+closures	vm	cigscript::vm::feedback::sample	UNCOND	6
+csv	other		COND	42194
+csv	other		UNCOND	8308
+csv	other		IND_CALL	2751
+csv	other		RET	1842
+csv	other		IND	793
+csv	other		CALL	592
+csv	other	no record		354
+csv	dispatch	shared	IND	256
+csv	dispatch	add	IND	140
+csv	dispatch	nop	IND	128
+csv	dispatch	iternext	IND	128
+csv	vm	cigscript::vm::build	COND	98
+csv	dispatch	mulk	IND	61
+csv	dispatch	forloop	IND	49
+csv	dispatch	mov	IND	43
+csv	vm	>::run_frame_code	COND	37
+csv	arm	shared	COND	37
+csv	dispatch	modk	IND	37
+csv	dispatch	getfield	IND	37
+csv	vm	::table	COND	37
+csv	arm	modk	COND	30
+csv	vm	cigscript::vm::feedback::sample	COND	30
+csv	arm	nop	COND	24
+csv	vm	cigscript::vm::open	COND	24
+csv	vm	cigscript::vm::build	IND_CALL	24
+csv	arm	getfield	COND	18
+csv	arm	mulk	COND	18
+csv	vm	>::run_fast_frames	COND	18
+csv	vm	::first_entry	IND_CALL	12
+csv	vm	::table	UNCOND	12
+csv	vm	cigscript::vm::let_go	CALL	12
+csv	arm	loadk	IND	12
+csv	vm	cigscript::vm::feedback::found	COND	12
+csv	vm	::has_now	COND	12
+csv	vm	>::run_frame_code	UNCOND	12
+csv	arm	add	COND	12
+csv	vm	cigscript::vm::burn_op_kind	IND_CALL	12
+csv	arm	mov	COND	12
+csv	vm	cigscript::value::build_str	COND	12
+csv	vm	cigscript::vm::open	IND_CALL	6
+csv	vm	cigscript::vm::build	UNCOND	6
+csv	vm	>::grow_window	COND	6
+csv	vm	cigscript::vm::feedback::at_the_stop	COND	6
+csv	vm	cigscript::vm::feedback::sample	IND_CALL	6
+csv	arm	iternext	COND	6
+csv	vm	cigscript::vm::feedback::recorded	COND	6
+csv	arm	steps	COND	6
+csv	vm	cigscript::vm::feedback::warm	COND	6
+csv	vm	cigscript::vm::open	RET	6
+csv	arm	getfield	IND	6
+csv	vm	cigscript::vm::feedback::read_once	COND	6
+csv	vm	>::window	COND	6
+csv	vm	cigscript::vm::run_frame_on	COND	6
+csv	vm	::look	COND	6
+csv	vm	core::ptr::drop_glue	COND	6
+csv	vm	::table	IND_CALL	6
+csv	vm	cigscript::vm::build	IND	6
+csv	vm	>::run_frame_code	IND	6
+csv	vm	>::set_abs	COND	6
+csv	arm	getfield	IND_CALL	6
+csv	arm	shared	UNCOND	6
+csv	vm	>::steps_at_the_stop	COND	6
+deltablue	other		COND	4898
+deltablue	other		IND_CALL	824
+deltablue	other		RET	647
+deltablue	arm	forloop	COND	488
+deltablue	other		UNCOND	317
+deltablue	other		CALL	201
+deltablue	other		IND	189
+deltablue	vm	cigscript::vm::build	COND	140
+deltablue	vm	::table	COND	55
+deltablue	vm	cigscript::vm::open	COND	49
+deltablue	dispatch	steps	IND	49
+deltablue	other	no record		43
+deltablue	dispatch	nop	IND	43
+deltablue	dispatch	forloop	IND	37
+deltablue	dispatch	shared	IND	37
+deltablue	dispatch	getindex	IND	24
+deltablue	dispatch	modk	IND	24
+deltablue	vm	::table	UNCOND	18
+deltablue	vm	cigscript::vm::build	IND_CALL	18
+deltablue	dispatch	setindex	IND	18
+deltablue	vm	cigscript::vm::feedback::sample	COND	18
+deltablue	vm	>::run_frame_code	COND	18
+deltablue	dispatch	add	IND	18
+deltablue	dispatch	mulk	IND	18
+deltablue	vm	>::get_abs	COND	18
+deltablue	dispatch	mov	IND	12
+deltablue	arm	shared	COND	12
+deltablue	vm	::ready	IND_CALL	12
+deltablue	arm	nop	COND	12
+deltablue	vm	cigscript::vm::open	IND_CALL	12
+deltablue	vm	cigscript::value::build_str	COND	6
+deltablue	vm	>::run_frame_code	RET	6
+deltablue	vm	::has_now	IND_CALL	6
+deltablue	dispatch	eqj	IND	6
+deltablue	vm	cigscript::vm::build	UNCOND	6
+deltablue	dispatch	subk	IND	6
+deltablue	vm	cigscript::vm::run_script	COND	6
+deltablue	vm	cigscript::vm::run_frame_on	COND	6
+deltablue	dispatch	loadint	IND	6
+deltablue	vm	cigscript::vm::build	IND	6
+deltablue	arm	mov	UNCOND	6
+deltablue	vm	cigscript::vm::feedback::found	COND	6
+deltablue	vm	core::ptr::drop_glue	COND	6
+deltablue	arm	mulk	COND	6
+deltablue	dispatch	addk	IND	6
+dispatch	arm	modk	COND	8601
+dispatch	other		COND	5606
+dispatch	other		IND_CALL	1116
+dispatch	dispatch	getindex	IND	1080
+dispatch	dispatch	call+ret+tailcall+callf	IND	647
+dispatch	other		RET	634
+dispatch	dispatch	modk	IND	628
+dispatch	other		IND	580
+dispatch	dispatch	mov	IND	537
+dispatch	dispatch	forloop	IND	525
+dispatch	dispatch	addk	IND	433
+dispatch	other		UNCOND	421
+dispatch	dispatch	steps	IND	403
+dispatch	arm	mov	IND	317
+dispatch	vm	>::run_fast_frames	COND	274
+dispatch	other		CALL	195
+dispatch	dispatch	sub	IND	122
+dispatch	vm	cigscript::vm::build	COND	110
+dispatch	dispatch	nop	IND	110
+dispatch	dispatch	mul	IND	85
+dispatch	dispatch	add	IND	85
+dispatch	arm	getindex	COND	79
+dispatch	arm	shared	COND	61
+dispatch	vm	>::run_frame_code	COND	49
+dispatch	vm	cigscript::vm::open	COND	43
+dispatch	vm	::table	COND	43
+dispatch	vm	cigscript::vm::feedback::sample	COND	43
+dispatch	other	no record		43
+dispatch	arm	steps	COND	37
+dispatch	arm	nop	COND	37
+dispatch	arm	mov	COND	24
+dispatch	vm	cigscript::vm::feedback::found	COND	18
+dispatch	vm	core::ptr::drop_glue	COND	12
+dispatch	vm	::ready	COND	12
+dispatch	vm	>::steps_at_the_stop	COND	12
+dispatch	vm	cigscript::vm::feedback::warm	COND	12
+dispatch	vm	::table	UNCOND	12
+dispatch	vm	::first_entry	COND	12
+dispatch	vm	cigscript::vm::feedback::at_the_stop	COND	12
+dispatch	arm	getindex	IND	12
+dispatch	arm	mov	UNCOND	12
+dispatch	vm	>::run_fast_frames	CALL	12
+dispatch	vm	>::run_fast_frames	UNCOND	12
+dispatch	vm	cigscript::vm::open	IND_CALL	6
+dispatch	vm	>::grow_window	RET	6
+dispatch	vm	cigscript::vm::build	IND_CALL	6
+dispatch	arm	shared	UNCOND	6
+dispatch	arm	loadk	IND	6
+dispatch	vm	::look	COND	6
+dispatch	vm	>::grow_to	CALL	6
+dispatch	dispatch	loadint	IND	6
+dispatch	vm	>::target	COND	6
+dispatch	arm	getindex	UNCOND	6
+dispatch	vm	>::release	COND	6
+dispatch	vm	>::run_frame_code	RET	6
+dispatch	vm	>::run_frame_code	IND_CALL	6
+dispatch	vm	core::ptr::drop_glue	IND_CALL	6
+dispatch	vm	>::get_abs	COND	6
+dispatch	vm	cigscript::vm::feedback::found	IND_CALL	6
+dispatch	vm	cigscript::vm::run_frame_on	COND	6
+dispatch	dispatch	shared	IND	6
+dispatch	vm	::has_now	COND	6
+dispatch	vm	cigscript::vm::feedback::sample	IND_CALL	6
+dispatch	vm	>::retain	COND	6
+fannkuch	arm	ltj	COND	67326
+fannkuch	dispatch	ltj	IND	44323
+fannkuch	arm	eqj	COND	33471
+fannkuch	arm	nej	COND	17470
+fannkuch	other		COND	12725
+fannkuch	dispatch	lej	IND	7875
+fannkuch	dispatch	steps	IND	4795
+fannkuch	dispatch	shared	IND	2001
+fannkuch	dispatch	getindex	IND	1379
+fannkuch	dispatch	nop	IND	1208
+fannkuch	dispatch	setindex	IND	1128
+fannkuch	other		IND_CALL	1031
+fannkuch	other		IND	872
+fannkuch	other		RET	854
+fannkuch	dispatch	addk	IND	708
+fannkuch	dispatch	subk	IND	573
+fannkuch	dispatch	nej	IND	567
+fannkuch	other		UNCOND	531
+fannkuch	dispatch	testn	IND	415
+fannkuch	other	no record		403
+fannkuch	arm	lej	COND	396
+fannkuch	dispatch	loadint	IND	390
+fannkuch	dispatch	eqj	IND	336
+fannkuch	dispatch	mov	IND	329
+fannkuch	arm	steps	COND	305
+fannkuch	other		CALL	274
+fannkuch	vm	cigscript::vm::build	COND	268
+fannkuch	dispatch	loadbool	IND	238
+fannkuch	dispatch	sub	IND	201
+fannkuch	arm	mov	IND	171
+fannkuch	arm	nop	COND	159
+fannkuch	dispatch	add	IND	146
+fannkuch	vm	cigscript::vm::feedback::sample	COND	146
+fannkuch	vm	>::run_frame_code	COND	122
+fannkuch	vm	::table	COND	104
+fannkuch	arm	shared	COND	98
+fannkuch	arm	getindex	COND	92
+fannkuch	vm	cigscript::vm::feedback::warm	COND	73
+fannkuch	vm	::table	UNCOND	67
+fannkuch	arm	setindex	IND	61
+fannkuch	arm	subk	COND	43
+fannkuch	arm	getindex	IND	37
+fannkuch	vm	cigscript::vm::open	COND	37
+fannkuch	arm	setindex	COND	30
+fannkuch	arm	setindex	UNCOND	30
+fannkuch	dispatch	modk	IND	30
+fannkuch	arm	shared	UNCOND	24
+fannkuch	arm	getindex	UNCOND	24
+fannkuch	dispatch	test	IND	24
+fannkuch	vm	cigscript::vm::feedback::read_once	COND	12
+fannkuch	vm	cigscript::vm::feedback::found	UNCOND	12
+fannkuch	vm	cigscript::vm::feedback::found	COND	12
+fannkuch	vm	cigscript::vm::asking::ask	UNCOND	12
+fannkuch	vm	>::run_frame_code	IND	12
+fannkuch	vm	>::release	COND	12
+fannkuch	vm	cigscript::vm::feedback::read_once	IND_CALL	12
+fannkuch	vm	>::run_fast_frames	CALL	6
+fannkuch	vm	::ready	COND	6
+fannkuch	arm	loadbool	UNCOND	6
+fannkuch	arm	loadk	IND	6
+fannkuch	vm	::first_entry	COND	6
+fannkuch	arm	mov	UNCOND	6
+fannkuch	vm	cigscript::vm::run_frame_on	COND	6
+fannkuch	vm	cigscript::vm::run_script	IND_CALL	6
+fannkuch	vm	::first_entry	IND_CALL	6
+fannkuch	vm	cigscript::vm::build	IND	6
+fannkuch	vm	>::get_abs	COND	6
+fannkuch	vm	cigscript::vm::feedback::sample	IND_CALL	6
+fannkuch	vm	>::run_frame_code	UNCOND	6
+fannkuch	vm	cigscript::vm::feedback::recorded	COND	6
+fannkuch	vm	cigscript::vm::build	IND_CALL	6
+fannkuch	vm	>::steps_at_the_stop	COND	6
+fannkuch	vm	cigscript::vm::asking::ask	COND	6
+fannkuch	dispatch	forloop	IND	6
+fannkuch	arm	mov	COND	6
+fannkuch	vm	>::run_fast_frames	COND	6
+fannkuch	vm	cigscript::vm::let_go	RET	6
+fannkuch	arm	testn	COND	6
+fannkuch	vm	>::exec	RET	6
+fib	dispatch	add	IND	26419
+fib	dispatch	ltj	IND	9601
+fib	arm	ltj	COND	6924
+fib	other		COND	4965
+fib	other		IND_CALL	1104
+fib	other		RET	762
+fib	dispatch	call+ret+tailcall+callf	IND	738
+fib	dispatch	steps	IND	665
+fib	dispatch	subk	IND	604
+fib	dispatch	loadint	IND	451
+fib	other		UNCOND	336
+fib	dispatch	shared	IND	232
+fib	other		CALL	214
+fib	vm	>::run_fast_frames	COND	140
+fib	other		IND	110
+fib	vm	cigscript::vm::build	COND	104
+fib	vm	cigscript::vm::quick_callf	COND	49
+fib	vm	cigscript::vm::open	COND	43
+fib	other	no record		43
+fib	arm	steps	COND	30
+fib	vm	cigscript::vm::feedback::sample	COND	24
+fib	vm	cigscript::vm::open	IND_CALL	18
+fib	vm	cigscript::vm::feedback::found	COND	18
+fib	vm	cigscript::vm::feedback::sample	UNCOND	18
+fib	vm	>::run_fast_frames	CALL	18
+fib	arm	shared	COND	12
+fib	vm	::has_now	COND	12
+fib	vm	>::run_frame_code	COND	12
+fib	vm	cigscript::vm::feedback::warm	COND	12
+fib	vm	::table	COND	12
+fib	vm	>::callf_here	COND	6
+fib	vm	cigscript::vm::feedback::at_the_stop	COND	6
+fib	vm	core::ptr::drop_glue	IND_CALL	6
+fib	vm	>::grow_window	COND	6
+fib	vm	>::window	IND_CALL	6
+fib	vm	::ready	IND_CALL	6
+fib	vm	cigscript::vm::run_frame_on	COND	6
+fib	vm	::ready	COND	6
+fib	arm	subk	COND	6
+fib	dispatch	mov	IND	6
+fib	vm	cigscript::vm::run_script	RET	6
+fib	vm	core::ptr::drop_glue	COND	6
+fib	vm	::table	UNCOND	6
+fib	vm	cigscript::vm::quick_callf	RET	6
+fib	vm	>::release	COND	6
+fib	vm	::first_entry	IND_CALL	6
+fib	vm	cigscript::vm::open	RET	6
+fib	vm	cigscript::vm::build	IND_CALL	6
+fib	arm	shared	UNCOND	6
+fib	vm	>::steps_at_the_stop	COND	6
+fib	vm	>::get_abs	COND	6
+fib	vm	cigscript::vm::feedback::found	IND_CALL	6
+json	other		COND	35960
+json	other		RET	3471
+json	other		IND	1848
+json	other		UNCOND	1525
+json	other		IND_CALL	946
+json	other		CALL	543
+json	dispatch	shared	IND	433
+json	vm	cigscript::vm::build	COND	92
+json	dispatch	eqk	IND	67
+json	dispatch	forloop	IND	61
+json	dispatch	modk	IND	61
+json	other	no record		43
+json	dispatch	mov	IND	43
+json	vm	cigscript::vm::open	COND	37
+json	dispatch	nop	IND	37
+json	vm	cigscript::vm::feedback::sample	COND	24
+json	vm	cigscript::vm::build	IND_CALL	24
+json	vm	cigscript::vm::let_go	CALL	18
+json	arm	mov	COND	12
+json	vm	>::set_abs	COND	12
+json	arm	shared	COND	12
+json	vm	::table	COND	12
+json	vm	::first_entry	IND_CALL	6
+json	vm	::first_entry	RET	6
+json	vm	cigscript::vm::run_frame_on	COND	6
+json	dispatch	steps	IND	6
+json	vm	cigscript::vm::list_form	COND	6
+json	vm	::look	COND	6
+json	vm	::table	UNCOND	6
+json	vm	::in_slices	COND	6
+json	arm	eqk	COND	6
+json	vm	>::run_frame_code	COND	6
+json	vm	>::window	UNCOND	6
+json	vm	cigscript::vm::build	IND	6
+json	vm	::ready	RET	6
+json	vm	cigscript::vm::run_script	IND_CALL	6
+json	vm	>::window	COND	6
+json	vm	cigscript::vm::open	IND_CALL	6
+json	vm	::first_entry	COND	6
+json	vm	cigscript::value::build_str	COND	6
+json	vm	>::run_frame_code	CALL	6
+json	vm	>::release	COND	6
+json	vm	>::run_fast_frames	COND	6
+json	vm	cigscript::vm::feedback::found	COND	6
+json	arm	mov	IND	6
+json	arm	nop	COND	6
+json	vm	>::window	IND_CALL	6
+json	vm	cigscript::vm::run_script	COND	6
+json	vm	::has_now	COND	6
+json-deep	other		COND	7503
+json-deep	other		RET	976
+json-deep	other		IND_CALL	964
+json-deep	other		UNCOND	622
+json-deep	other		IND	506
+json-deep	vm	cigscript::vm::quick_callf	COND	317
+json-deep	other		CALL	287
+json-deep	dispatch	iternext	IND	256
+json-deep	vm	cigscript::vm::build	COND	201
+json-deep	arm	iternext	COND	140
+json-deep	dispatch	shared	IND	104
+json-deep	arm	forloop	COND	85
+json-deep	dispatch	forloop	IND	67
+json-deep	vm	::table	UNCOND	61
+json-deep	vm	::table	COND	43
+json-deep	vm	>::callf_here	COND	43
+json-deep	dispatch	mov	IND	43
+json-deep	arm	mov	IND	43
+json-deep	dispatch	steps	IND	43
+json-deep	vm	>::run_fast_frames	COND	37
+json-deep	vm	cigscript::vm::build	IND_CALL	30
+json-deep	arm	getfield	COND	24
+json-deep	vm	>::run_frame_code	COND	24
+json-deep	vm	>::run_fast_frames	CALL	18
+json-deep	dispatch	call+ret+tailcall+callf	IND	18
+json-deep	other	no record		18
+json-deep	arm	shared	COND	18
+json-deep	dispatch	getfield	IND	18
+json-deep	vm	cigscript::vm::open	COND	18
+json-deep	dispatch	loadk	IND	12
+json-deep	vm	>::window	COND	12
+json-deep	vm	cigscript::vm::quick_closure	COND	12
+json-deep	vm	cigscript::vm::quick_callf	UNCOND	12
+json-deep	dispatch	loadint	IND	12
+json-deep	vm	cigscript::vm::open	IND_CALL	12
+json-deep	vm	>>>::resize	IND_CALL	12
+json-deep	vm	::first_entry	CALL	6
+json-deep	arm	nej	COND	6
+json-deep	vm	cigscript::vm::feedback::end	COND	6
+json-deep	vm	cigscript::vm::run_frame_on	COND	6
+json-deep	arm	getfield	CALL	6
+json-deep	vm	cigscript::vm::let_go	RET	6
+json-deep	vm	>::run_frame_code	IND	6
+json-deep	vm	cigscript::vm::run_script	COND	6
+json-deep	dispatch	testn	IND	6
+json-deep	arm	getfield	IND	6
+json-deep	arm	steps	COND	6
+json-deep	vm	::table	IND_CALL	6
+json-deep	vm	cigscript::vm::build	UNCOND	6
+json-deep	arm	mov	COND	6
+json-deep	vm	::ready	COND	6
+json-deep	vm	cigscript::vm::build	IND	6
+json-deep	vm	::has_now	COND	6
+json-deep	dispatch	nej	IND	6
+json-deep	vm	>::list_op	COND	6
+json-deep	vm	::first_entry	COND	6
+json-deep	vm	>::exec	COND	6
+json-deep	dispatch	nop	IND	6
+lists	other		UNCOND	15030
+lists	other		COND	12066
+lists	other		IND	5051
+lists	other	no record		1427
+lists	other		IND_CALL	1183
+lists	other		RET	769
+lists	dispatch	call+ret+tailcall+callf	IND	549
+lists	dispatch	eqk	IND	525
+lists	other		CALL	293
+lists	dispatch	shared	IND	214
+lists	dispatch	nop	IND	201
+lists	dispatch	mov	IND	98
+lists	vm	cigscript::vm::build	COND	85
+lists	arm	shared	COND	79
+lists	dispatch	forloop	IND	73
+lists	dispatch	modk	IND	73
+lists	dispatch	mulk	IND	67
+lists	arm	modk	COND	67
+lists	vm	>::run_fast_frames	CALL	61
+lists	vm	>::run_frame_code	UNCOND	55
+lists	vm	>::run_fast_frames	COND	55
+lists	vm	cigscript::vm::build	IND_CALL	49
+lists	vm	cigscript::vm::feedback::sample	COND	43
+lists	vm	::table	UNCOND	37
+lists	arm	nop	COND	37
+lists	vm	::table	COND	24
+lists	vm	>::run_frame_code	COND	24
+lists	vm	cigscript::vm::open	COND	24
+lists	arm	eqk	COND	18
+lists	vm	>::run_frame_code	IND	18
+lists	vm	>::give_back	COND	18
+lists	arm	outside	COND	18
+lists	vm	::first_entry	COND	18
+lists	vm	>::again	COND	18
+lists	vm	::ready	COND	12
+lists	vm	cigscript::vm::run_frame_on	COND	12
+lists	vm	core::ptr::drop_glue	IND_CALL	12
+lists	vm	cigscript::vm::feedback::found	COND	12
+lists	vm	core::ptr::drop_glue	COND	12
+lists	vm	cigscript::vm::feedback::warm	COND	6
+lists	dispatch	steps	IND	6
+lists	vm	>::window	IND_CALL	6
+lists	vm	::look	COND	6
+lists	arm	steps	COND	6
+lists	dispatch	loadk	IND	6
+lists	vm	cigscript::vm::run_frame_on	RET	6
+lists	vm	cigscript::vm::feedback::recorded	COND	6
+lists	vm	cigscript::vm::open	IND_CALL	6
+lists	vm	cigscript::vm::feedback::at_the_stop	COND	6
+lists	vm	cigscript::vm::list_form	COND	6
+lists	vm	>::grow_to	CALL	6
+lists	vm	>::give_back	UNCOND	6
+lists	dispatch	subk	IND	6
+lists	vm	::has_now	COND	6
+lists	arm	mov	COND	6
+lists	dispatch	loadint	IND	6
+lists	vm	>::window	COND	6
+lists	arm	shared	UNCOND	6
+lists	vm	::call	COND	6
+lists	vm	cigscript::value::build_str	COND	6
+lists	vm	core::ptr::drop_glue	IND	6
+lists	vm	::first_entry	IND_CALL	6
+lists	vm	cigscript::vm::build	IND	6
+lists	vm	::ready	IND_CALL	6
+lists	arm	mov	IND	6
+lists	vm	>::retain	COND	6
+lists	vm	core::ptr::drop_glue	CALL	6
+lists	vm	cigscript::vm::feedback::read_once	COND	6
+lists	arm	getindex	UNCOND	6
+loop	other		COND	5167
+loop	other		IND_CALL	1013
+loop	other		RET	702
+loop	other		UNCOND	415
+loop	dispatch	modk	IND	415
+loop	dispatch	add	IND	360
+loop	dispatch	forloop	IND	311
+loop	other		CALL	195
+loop	dispatch	nop	IND	183
+loop	dispatch	mul	IND	177
+loop	other		IND	92
+loop	arm	nop	COND	67
+loop	vm	>::run_frame_code	COND	61
+loop	vm	cigscript::vm::build	COND	55
+loop	other	no record		37
+loop	vm	cigscript::vm::feedback::sample	COND	37
+loop	vm	cigscript::vm::asking::ask	COND	30
+loop	vm	cigscript::vm::open	COND	30
+loop	vm	cigscript::vm::feedback::found	COND	24
+loop	vm	::first_entry	COND	18
+loop	arm	steps	COND	18
+loop	dispatch	steps	IND	18
+loop	arm	shared	COND	18
+loop	vm	cigscript::vm::run_script	COND	12
+loop	vm	::table	COND	12
+loop	vm	cigscript::vm::feedback::read_once	IND_CALL	12
+loop	arm	modk	COND	12
+loop	vm	>::run_fast_frames	RET	12
+loop	vm	cigscript::vm::build	IND_CALL	12
+loop	vm	core::ptr::drop_glue	COND	12
+loop	vm	>::run_frame_code	IND	12
+loop	vm	cigscript::vm::feedback::recorded	COND	12
+loop	vm	::table	UNCOND	12
+loop	vm	::first_entry	IND_CALL	6
+loop	vm	cigscript::vm::build	IND	6
+loop	vm	>::grow_window	COND	6
+loop	vm	cigscript::vm::feedback::sample	IND_CALL	6
+loop	vm	cigscript::vm::feedback::found	IND_CALL	6
+loop	dispatch	mov	IND	6
+loop	vm	cigscript::vm::feedback::sample	UNCOND	6
+loop	vm	cigscript::vm::feedback::read_once	COND	6
+loop	vm	cigscript::vm::run_frame_on	COND	6
+loop	vm	>::run_frame_code	RET	6
+loop	vm	::ready	IND_CALL	6
+loop	vm	cigscript::vm::feedback::at_the_stop	COND	6
+loop	vm	>::retain	COND	6
+loop	vm	::ready	RET	6
+loop	vm	core::ptr::drop_glue	IND	6
+mandel	arm	ltj	COND	10675
+mandel	arm	lej	COND	8717
+mandel	other		COND	5642
+mandel	dispatch	steps	IND	2873
+mandel	arm	lej	UNCOND	2483
+mandel	dispatch	mul	IND	2062
+mandel	dispatch	add	IND	1812
+mandel	dispatch	test	IND	1641
+mandel	dispatch	forloop	IND	1556
+mandel	dispatch	loadint	IND	1494
+mandel	other		IND_CALL	1068
+mandel	dispatch	nop	IND	872
+mandel	dispatch	ltj	IND	738
+mandel	dispatch	addk	IND	671
+mandel	other		RET	561
+mandel	dispatch	shared	IND	531
+mandel	dispatch	sub	IND	409
+mandel	dispatch	mov	IND	360
+mandel	other		UNCOND	329
+mandel	dispatch	lej	IND	317
+mandel	dispatch	subk	IND	256
+mandel	other		CALL	244
+mandel	other		IND	238
+mandel	arm	steps	COND	220
+mandel	arm	forloop	COND	214
+mandel	other	no record		183
+mandel	dispatch	loadbool	IND	122
+mandel	arm	nop	COND	116
+mandel	vm	cigscript::vm::build	COND	110
+mandel	arm	shared	COND	92
+mandel	arm	loadk	IND	92
+mandel	vm	>::run_frame_code	COND	85
+mandel	dispatch	loadk	IND	61
+mandel	vm	cigscript::vm::feedback::warm	COND	55
+mandel	vm	cigscript::vm::feedback::sample	COND	55
+mandel	arm	mul	COND	55
+mandel	vm	::table	COND	43
+mandel	arm	add	COND	37
+mandel	vm	>::run_frame_code	IND	37
+mandel	arm	sub	COND	30
+mandel	dispatch	divk	IND	24
+mandel	vm	cigscript::vm::asking::ask	IND_CALL	18
+mandel	arm	mov	IND	18
+mandel	arm	test	COND	18
+mandel	vm	>::steps_at_the_stop	COND	18
+mandel	vm	::table	UNCOND	18
+mandel	vm	cigscript::vm::build	IND	18
+mandel	vm	cigscript::vm::asking::ask	COND	12
+mandel	arm	shared	UNCOND	12
+mandel	vm	cigscript::vm::open	COND	12
+mandel	vm	>::run_fast_frames	COND	12
+mandel	vm	cigscript::vm::feedback::sample	UNCOND	6
+mandel	arm	addk	COND	6
+mandel	vm	>::release	COND	6
+mandel	vm	cigscript::vm::open	IND_CALL	6
+mandel	vm	cigscript::vm::feedback::at_the_stop	COND	6
+mandel	vm	>::window	IND_CALL	6
+mandel	vm	cigscript::vm::build	IND_CALL	6
+mandel	vm	::ready	IND_CALL	6
+mandel	vm	>::get_abs	COND	6
+mandel	vm	cigscript::vm::feedback::found	COND	6
+mandel	vm	core::ptr::drop_glue	IND_CALL	6
+mandel	arm	divk	COND	6
+mandel	vm	cigscript::vm::run_script	COND	6
+mandel	vm	::first_entry	COND	6
+mandel	arm	outside	COND	6
+mandel	vm	>::run_frame_code	UNCOND	6
+mandel	vm	>::exec	COND	6
+mandel	vm	cigscript::vm::feedback::recorded	COND	6
+maps	other		COND	22491
+maps	other		CALL	11322
+maps	other	no record		2678
+maps	other		IND_CALL	1068
+maps	other		RET	775
+maps	dispatch	shared	IND	695
+maps	other		IND	634
+maps	dispatch	forloop	IND	586
+maps	dispatch	nop	IND	518
+maps	other		UNCOND	470
+maps	dispatch	testn	IND	427
+maps	dispatch	mov	IND	165
+maps	dispatch	mulk	IND	128
+maps	dispatch	setindex	IND	98
+maps	vm	cigscript::vm::build	COND	92
+maps	dispatch	steps	IND	92
+maps	arm	setindex	COND	85
+maps	dispatch	addk	IND	61
+maps	vm	cigscript::vm::open	COND	43
+maps	vm	>::run_frame_code	COND	24
+maps	vm	::table	COND	24
+maps	vm	::table	UNCOND	24
+maps	vm	cigscript::vm::run_script	COND	18
+maps	vm	cigscript::vm::build	IND_CALL	18
+maps	arm	shared	UNCOND	18
+maps	arm	nop	COND	18
+maps	arm	steps	COND	12
+maps	vm	cigscript::vm::feedback::warm	COND	12
+maps	arm	mov	COND	12
+maps	vm	cigscript::vm::feedback::found	COND	12
+maps	vm	core::ptr::drop_glue	IND_CALL	12
+maps	vm	cigscript::vm::feedback::sample	UNCOND	12
+maps	arm	shared	COND	12
+maps	vm	::has_now	COND	6
+maps	vm	>::grow_window	COND	6
+maps	vm	::look	COND	6
+maps	vm	cigscript::vm::open	RET	6
+maps	vm	cigscript::vm::feedback::sample	IND_CALL	6
+maps	vm	>::run_frame_code	CALL	6
+maps	vm	>::run_frame_code	UNCOND	6
+maps	vm	cigscript::vm::feedback::at_the_stop	COND	6
+maps	vm	cigscript::vm::open	IND_CALL	6
+maps	vm	::first_entry	IND_CALL	6
+maps	vm	>::run_frame_code	IND	6
+maps	vm	>::release	COND	6
+maps	vm	cigscript::vm::build	IND	6
+maps	arm	testn	COND	6
+maps	vm	>::window	IND_CALL	6
+maps	vm	cigscript::vm::let_go	CALL	6
+maps	vm	core::ptr::drop_glue	COND	6
+maps	vm	cigscript::vm::feedback::sample	COND	6
+maps	vm	cigscript::vm::feedback::read_once	COND	6
+maps	vm	>::steps_at_the_stop	COND	6
+maps	vm	>::retain	COND	6
+maps	dispatch	loadk	IND	6
+maps	vm	cigscript::vm::run_frame_on	RET	6
+nbody	arm	forloop	COND	73316
+nbody	dispatch	shared	IND	20252
+nbody	arm	iternext	COND	18605
+nbody	other		COND	7698
+nbody	dispatch	getfield	IND	4862
+nbody	other		IND	4734
+nbody	dispatch	mul	IND	4636
+nbody	dispatch	steps	IND	4240
+nbody	dispatch	forloop	IND	2629
+nbody	dispatch	setfield	IND	1989
+nbody	dispatch	sub	IND	1976
+nbody	dispatch	add	IND	1970
+nbody	other		IND_CALL	1318
+nbody	dispatch	nop	IND	1220
+nbody	dispatch	mov	IND	1122
+nbody	dispatch	iternext	IND	1013
+nbody	other		RET	915
+nbody	dispatch	loadint	IND	689
+nbody	dispatch	getindex	IND	665
+nbody	other		UNCOND	634
+nbody	other	no record		512
+nbody	dispatch	addk	IND	342
+nbody	dispatch	getup+cellget	IND	336
+nbody	other		CALL	329
+nbody	arm	steps	COND	323
+nbody	vm	cigscript::vm::build	COND	287
+nbody	arm	mov	IND	268
+nbody	vm	>::run_fast_frames	COND	250
+nbody	dispatch	div	IND	226
+nbody	dispatch	call+ret+tailcall+callf	IND	207
+nbody	vm	cigscript::vm::feedback::sample	COND	146
+nbody	arm	getfield	IND	146
+nbody	dispatch	loadnull	IND	146
+nbody	arm	shared	COND	122
+nbody	arm	nop	COND	110
+nbody	vm	>::run_frame_code	COND	104
+nbody	vm	::table	COND	98
+nbody	arm	mul	COND	92
+nbody	arm	getindex	COND	79
+nbody	dispatch	loadk	IND	79
+nbody	vm	cigscript::vm::feedback::warm	COND	67
+nbody	vm	>::run_fast_frames	CALL	67
+nbody	vm	::table	UNCOND	61
+nbody	vm	cigscript::vm::feedback::found	COND	49
+nbody	arm	sub	COND	43
+nbody	vm	cigscript::vm::open	COND	37
+nbody	arm	shared	IND	30
+nbody	arm	add	COND	24
+nbody	arm	addk	COND	24
+nbody	vm	cigscript::vm::feedback::sample	UNCOND	24
+nbody	arm	shared	UNCOND	24
+nbody	arm	loadk	IND	24
+nbody	vm	>::steps_at_the_stop	COND	24
+nbody	vm	::has_now	COND	18
+nbody	vm	cigscript::vm::let_go	CALL	18
+nbody	vm	cigscript::vm::run_script	COND	18
+nbody	arm	mov	COND	18
+nbody	vm	cigscript::vm::open	IND_CALL	18
+nbody	vm	cigscript::vm::build	IND	18
+nbody	arm	outside	COND	18
+nbody	vm	::ready	COND	18
+nbody	vm	cigscript::vm::feedback::sample	IND_CALL	12
+nbody	arm	iternext	IND	12
+nbody	arm	getfield	UNCOND	12
+nbody	vm	cigscript::vm::asking::ask	IND_CALL	12
+nbody	vm	>::target	COND	12
+nbody	vm	>::retain	COND	12
+nbody	arm	nop	UNCOND	12
+nbody	vm	core::ptr::drop_glue	COND	12
+nbody	arm	getfield	COND	12
+nbody	vm	>::grow_to	CALL	6
+nbody	vm	cigscript::vm::asking::ask	UNCOND	6
+nbody	arm	mov	UNCOND	6
+nbody	vm	::first_entry	RET	6
+nbody	vm	cigscript::vm::asking::ask	COND	6
+nbody	vm	>::run_frame_code	IND	6
+nbody	vm	core::ptr::drop_glue	IND	6
+nbody	arm	loadnull	COND	6
+nbody	vm	::ready	RET	6
+nbody	vm	cigscript::vm::let_go	RET	6
+nbody	vm	cigscript::vm::run_script	RET	6
+nbody	vm	cigscript::vm::build	IND_CALL	6
+nbody	vm	>::run_frame_code	UNCOND	6
+nbody	vm	>::run_fast_frames	RET	6
+nbody	vm	core::ptr::drop_glue	IND_CALL	6
+nbody	vm	::first_entry	IND_CALL	6
+nbody	vm	cigscript::vm::open	RET	6
+nbody	vm	cigscript::vm::asking::go_on	COND	6
+nbody	vm	cigscript::vm::quick_closure	COND	6
+nbody	vm	cigscript::vm::build	UNCOND	6
+nbody	arm	getindex	IND	6
+nbody	vm	>::get_abs	COND	6
+nbody	vm	cigscript::vm::feedback::read_once	COND	6
+nbody	vm	cigscript::vm::asking::ask	RET	6
+regex-ish	other		COND	9687
+regex-ish	other		IND_CALL	1354
+regex-ish	other		RET	1135
+regex-ish	other		IND	915
+regex-ish	other		UNCOND	488
+regex-ish	dispatch	shared	IND	323
+regex-ish	dispatch	nop	IND	256
+regex-ish	other		CALL	250
+regex-ish	dispatch	mov	IND	214
+regex-ish	dispatch	forloop	IND	207
+regex-ish	vm	cigscript::vm::build	COND	104
+regex-ish	other	no record		49
+regex-ish	vm	::table	COND	30
+regex-ish	vm	cigscript::vm::open	COND	30
+regex-ish	vm	cigscript::vm::build	IND_CALL	30
+regex-ish	vm	cigscript::vm::feedback::sample	COND	30
+regex-ish	arm	nop	COND	24
+regex-ish	vm	cigscript::vm::run_frame_on	COND	24
+regex-ish	vm	>::run_frame_code	COND	24
+regex-ish	vm	>::steps_at_the_stop	COND	18
+regex-ish	vm	cigscript::vm::run_script	COND	18
+regex-ish	vm	::table	UNCOND	18
+regex-ish	arm	mov	IND	12
+regex-ish	arm	shared	COND	12
+regex-ish	vm	cigscript::vm::feedback::warm	COND	12
+regex-ish	vm	>::run_frame_code	IND	12
+regex-ish	vm	::ready	COND	6
+regex-ish	vm	cigscript::vm::feedback::sample	IND_CALL	6
+regex-ish	vm	cigscript::vm::feedback::read_once	RET	6
+regex-ish	vm	>::run_fast_frames	COND	6
+regex-ish	arm	mov	COND	6
+regex-ish	vm	>::run_frame_code	UNCOND	6
+regex-ish	vm	core::ptr::drop_glue	COND	6
+regex-ish	vm	>::list_op	COND	6
+regex-ish	vm	cigscript::vm::run_script	RET	6
+regex-ish	vm	>::exec	COND	6
+richards	other		COND	5533
+richards	other		IND_CALL	775
+richards	other		RET	738
+richards	dispatch	getindex	IND	537
+richards	other		UNCOND	415
+richards	dispatch	getfield	IND	342
+richards	other		IND	268
+richards	dispatch	steps	IND	232
+richards	dispatch	addk	IND	207
+richards	other		CALL	189
+richards	arm	getindex	COND	189
+richards	vm	cigscript::vm::build	COND	146
+richards	dispatch	lej	IND	140
+richards	other	no record		116
+richards	dispatch	modk	IND	110
+richards	dispatch	forloop	IND	110
+richards	arm	shared	COND	98
+richards	dispatch	nop	IND	92
+richards	arm	getfield	UNCOND	85
+richards	dispatch	setfield	IND	79
+richards	dispatch	shared	IND	73
+richards	vm	::table	COND	67
+richards	arm	mov	UNCOND	61
+richards	vm	::table	UNCOND	49
+richards	arm	steps	COND	49
+richards	dispatch	mov	IND	43
+richards	arm	forloop	COND	30
+richards	vm	cigscript::vm::build	IND_CALL	24
+richards	dispatch	loadint	IND	24
+richards	vm	cigscript::vm::open	COND	18
+richards	vm	cigscript::vm::feedback::sample	COND	18
+richards	vm	core::ptr::drop_glue	COND	18
+richards	arm	nop	COND	18
+richards	vm	cigscript::vm::feedback::read_once	IND_CALL	18
+richards	vm	cigscript::vm::feedback::found	COND	18
+richards	vm	cigscript::vm::build	IND	12
+richards	vm	>::run_frame_code	COND	12
+richards	arm	lej	COND	12
+richards	vm	cigscript::vm::run_frame_on	RET	12
+richards	arm	addk	COND	12
+richards	vm	::first_entry	IND_CALL	12
+richards	vm	::first_entry	COND	12
+richards	arm	getfield	COND	12
+richards	dispatch	subk	IND	12
+richards	arm	getfield	IND	12
+richards	vm	cigscript::vm::feedback::warm	COND	12
+richards	arm	mov	IND	6
+richards	arm	getfield	IND_CALL	6
+richards	arm	modk	COND	6
+richards	vm	::first_entry	RET	6
+richards	arm	mov	COND	6
+richards	dispatch	loadk	IND	6
+richards	arm	setfield	COND	6
+richards	vm	::has_now	IND_CALL	6
+richards	vm	>::get_abs	COND	6
+richards	vm	cigscript::vm::build	UNCOND	6
+richards	vm	cigscript::vm::feedback::read_once	COND	6
+richards	vm	cigscript::vm::build	RET	6
+richards	vm	::ready	COND	6
+richards	vm	>::release	COND	6
+sieve	arm	testn	COND	21612
+sieve	other		COND	6362
+sieve	other		IND_CALL	2074
+sieve	dispatch	nop	IND	1848
+sieve	dispatch	steps	IND	1800
+sieve	other		RET	1549
+sieve	dispatch	lej	IND	1409
+sieve	dispatch	shared	IND	1135
+sieve	dispatch	testn	IND	1061
+sieve	dispatch	setindex	IND	750
+sieve	dispatch	forloop	IND	732
+sieve	other		UNCOND	482
+sieve	arm	shared	COND	372
+sieve	dispatch	add	IND	372
+sieve	arm	nop	COND	336
+sieve	dispatch	iternext	IND	256
+sieve	other		IND	201
+sieve	other		CALL	171
+sieve	vm	cigscript::vm::build	COND	140
+sieve	dispatch	loadbool	IND	140
+sieve	vm	>::run_frame_code	COND	140
+sieve	dispatch	addk	IND	122
+sieve	arm	lej	COND	110
+sieve	arm	steps	COND	73
+sieve	vm	cigscript::vm::feedback::sample	COND	67
+sieve	other	no record		61
+sieve	vm	::table	COND	49
+sieve	vm	cigscript::vm::feedback::warm	COND	37
+sieve	vm	cigscript::vm::asking::ask	COND	24
+sieve	arm	iternext	IND	24
+sieve	vm	cigscript::vm::feedback::sample	UNCOND	18
+sieve	arm	setindex	IND	18
+sieve	vm	>::steps_at_the_stop	COND	18
+sieve	vm	::table	UNCOND	18
+sieve	vm	cigscript::vm::feedback::found	COND	18
+sieve	arm	loadk	IND	12
+sieve	vm	cigscript::vm::run_frame_on	COND	12
+sieve	arm	mov	COND	12
+sieve	vm	cigscript::vm::let_go	CALL	12
+sieve	vm	cigscript::vm::open	COND	12
+sieve	vm	>::grow_window	RET	6
+sieve	vm	cigscript::vm::build	UNCOND	6
+sieve	vm	cigscript::vm::feedback::at_the_stop	COND	6
+sieve	vm	>::window	UNCOND	6
+sieve	dispatch	mul	IND	6
+sieve	vm	>::run_frame_code	UNCOND	6
+sieve	dispatch	loadint	IND	6
+sieve	arm	getindex	COND	6
+sieve	vm	>::retain	COND	6
+sieve	dispatch	getindex	IND	6
+sieve	vm	::has_now	IND_CALL	6
+sieve	vm	>::run_fast_frames	COND	6
+sieve	vm	cigscript::vm::feedback::read_once	COND	6
+sieve	vm	cigscript::vm::build	IND	6
+sieve	arm	shared	UNCOND	6
+sieve	vm	cigscript::vm::asking::ask	IND_CALL	6
+sieve	vm	cigscript::vm::feedback::sample	IND_CALL	6
+sieve	vm	cigscript::vm::run_script	COND	6
+sieve	vm	cigscript::vm::open	IND_CALL	6
+sieve	vm	cigscript::vm::build	RET	6
+sieve	vm	cigscript::vm::feedback::recorded	COND	6
+sieve	arm	setindex	COND	6
+sieve	vm	>::release	COND	6
+sieve	arm	outside	COND	6
+sieve	arm	shared	RET	6
+spectral	other		COND	7106
+spectral	arm	forloop	COND	4288
+spectral	dispatch	add	IND	3190
+spectral	dispatch	addk	IND	1586
+spectral	other		IND	1330
+spectral	other		IND_CALL	1141
+spectral	dispatch	mul	IND	1037
+spectral	other		RET	976
+spectral	dispatch	mov	IND	738
+spectral	dispatch	loadk	IND	689
+spectral	vm	>::run_fast_frames	COND	653
+spectral	dispatch	call+ret+tailcall+callf	IND	622
+spectral	vm	cigscript::vm::quick_callf	COND	586
+spectral	dispatch	steps	IND	549
+spectral	dispatch	getindex	IND	543
+spectral	other		UNCOND	439
+spectral	dispatch	div	IND	360
+spectral	dispatch	forloop	IND	348
+spectral	dispatch	divk	IND	336
+spectral	arm	mul	COND	311
+spectral	dispatch	nop	IND	299
+spectral	vm	cigscript::vm::build	COND	262
+spectral	other		CALL	256
+spectral	arm	getindex	COND	226
+spectral	dispatch	shared	IND	171
+spectral	arm	add	COND	159
+spectral	arm	mov	IND	146
+spectral	arm	getindex	UNCOND	134
+spectral	vm	cigscript::vm::feedback::sample	COND	92
+spectral	arm	steps	COND	85
+spectral	arm	div	COND	79
+spectral	arm	shared	COND	73
+spectral	arm	nop	COND	73
+spectral	vm	>::run_frame_code	COND	73
+spectral	vm	>::run_fast_frames	CALL	67
+spectral	other	no record		55
+spectral	vm	::table	COND	55
+spectral	vm	cigscript::vm::feedback::found	COND	49
+spectral	vm	::table	UNCOND	43
+spectral	dispatch	loadint	IND	43
+spectral	vm	cigscript::vm::feedback::warm	COND	30
+spectral	vm	cigscript::vm::open	COND	24
+spectral	arm	mov	UNCOND	24
+spectral	arm	loadk	IND	24
+spectral	vm	::first_entry	COND	18
+spectral	vm	cigscript::vm::run_script	COND	18
+spectral	vm	>::run_frame_code	UNCOND	18
+spectral	vm	>::callf_here	COND	18
+spectral	vm	core::ptr::drop_glue	IND	18
+spectral	arm	divk	COND	18
+spectral	vm	>>>::resize	COND	12
+spectral	vm	cigscript::vm::quick_callf	RET	12
+spectral	vm	cigscript::vm::asking::ask	COND	12
+spectral	arm	mov	COND	12
+spectral	arm	getindex	IND	12
+spectral	vm	::look	COND	12
+spectral	arm	addk	COND	12
+spectral	arm	shared	UNCOND	12
+spectral	vm	cigscript::vm::feedback::read_once	COND	12
+spectral	vm	cigscript::vm::open	IND_CALL	12
+spectral	vm	cigscript::vm::quick_callf	UNCOND	6
+spectral	vm	cigscript::vm::feedback::sample	UNCOND	6
+spectral	vm	core::ptr::drop_glue	CALL	6
+spectral	vm	::ready	COND	6
+spectral	vm	cigscript::vm::quick_closure	IND_CALL	6
+spectral	vm	cigscript::vm::feedback::read_once	IND_CALL	6
+spectral	vm	cigscript::vm::feedback::found	IND_CALL	6
+spectral	vm	cigscript::vm::build	IND_CALL	6
+spectral	vm	cigscript::vm::run_frame_on	CALL	6
+spectral	vm	cigscript::vm::asking::ask	UNCOND	6
+spectral	arm	outside	COND	6
+spectral	vm	::has_now	COND	6
+spectral	vm	cigscript::vm::feedback::sample	IND_CALL	6
+spectral	vm	cigscript::vm::asking::ask	RET	6
+spectral	vm	>::run_frame_code	IND	6
+spectral	vm	core::ptr::drop_glue	COND	6
+spectral	vm	>::run_frame_code	IND_CALL	6
+spectral	vm	cigscript::vm::feedback::steps_from_env	COND	6
+spectral	vm	>::window	COND	6
+spectral	vm	cigscript::vm::run_frame_on	COND	6
+spectral	vm	::first_entry	RET	6
+spectral	vm	>::grow_to	CALL	6
+spectral	vm	>::retain	COND	6
+spectral	vm	>::release	COND	6
+spectral	vm	::first_entry	IND_CALL	6
+spectral	vm	cigscript::vm::build	IND	6
+strbuild	other		COND	5331
+strbuild	other		IND_CALL	854
+strbuild	other		RET	677
+strbuild	other		UNCOND	293
+strbuild	other		CALL	201
+strbuild	other		IND	104
+strbuild	vm	cigscript::vm::build	COND	98
+strbuild	dispatch	nop	IND	79
+strbuild	dispatch	shared	IND	49
+strbuild	dispatch	forloop	IND	37
+strbuild	vm	::table	COND	30
+strbuild	arm	shared	COND	30
+strbuild	dispatch	addk	IND	30
+strbuild	other	no record		24
+strbuild	arm	steps	COND	18
+strbuild	vm	cigscript::vm::open	IND_CALL	18
+strbuild	vm	cigscript::vm::open	COND	18
+strbuild	vm	cigscript::vm::run_frame_on	COND	12
+strbuild	arm	nop	COND	12
+strbuild	vm	cigscript::vm::run_script	COND	12
+strbuild	vm	>::run_frame_code	COND	12
+strbuild	vm	>::run_fast_frames	COND	12
+strbuild	vm	cigscript::vm::feedback::found	COND	12
+strbuild	vm	cigscript::vm::build	IND_CALL	12
+strbuild	vm	>::exec	RET	12
+strbuild	vm	core::ptr::drop_glue	IND_CALL	12
+strbuild	vm	>::grow_to	CALL	6
+strbuild	vm	>::list_op	COND	6
+strbuild	vm	>::run_frame_code	UNCOND	6
+strbuild	arm	loadk	IND	6
+strbuild	dispatch	mov	IND	6
+strbuild	vm	>::run_frame_code	IND	6
+strbuild	vm	::ready	COND	6
+strbuild	vm	cigscript::vm::list_form	COND	6
+strbuild	vm	>::run_frame_code	CALL	6
+strbuild	vm	core::ptr::drop_glue	COND	6
+strbuild	vm	>::grow_window	RET	6
+strbuild	vm	cigscript::vm::feedback::sample	COND	6
+strbuild	vm	>::steps_at_the_stop	COND	6
+strbuild	vm	>::get_abs	COND	6
+strbuild	vm	::table	UNCOND	6
+strbuild	vm	::has_now	COND	6
+strings	other		COND	6716
+strings	other		IND_CALL	1177
+strings	other		RET	756
+strings	other		IND	665
+strings	other		UNCOND	348
+strings	other		CALL	268
+strings	dispatch	shared	IND	256
+strings	dispatch	forloop	IND	195
+strings	dispatch	mov	IND	189
+strings	dispatch	nop	IND	122
+strings	vm	cigscript::vm::build	COND	79
+strings	vm	cigscript::vm::open	COND	49
+strings	other	no record		49
+strings	vm	>::run_frame_code	COND	24
+strings	vm	>::run_frame_code	IND	24
+strings	vm	::table	UNCOND	24
+strings	vm	cigscript::vm::let_go	CALL	18
+strings	vm	cigscript::vm::feedback::warm	COND	18
+strings	arm	nop	COND	18
+strings	vm	::table	COND	12
+strings	vm	cigscript::vm::feedback::sample	IND_CALL	12
+strings	vm	cigscript::vm::build	IND_CALL	12
+strings	vm	cigscript::vm::feedback::read_once	COND	12
+strings	vm	cigscript::vm::feedback::sample	COND	12
+strings	arm	shared	COND	12
+strings	vm	cigscript::vm::open	IND_CALL	12
+strings	arm	mov	IND	12
+strings	vm	>::run_fast_frames	COND	12
+strings	vm	>::release	COND	6
+strings	vm	::has_now	COND	6
+strings	vm	>::grow_to	RET	6
+strings	dispatch	steps	IND	6
+strings	vm	::first_entry	COND	6
+strings	vm	::ready	RET	6
+strings	vm	>::run_frame_code	CALL	6
+strings	vm	core::ptr::drop_glue	COND	6
+strings	vm	cigscript::vm::open	RET	6
+strings	dispatch	loadk	IND	6
+strings	vm	::ready	COND	6
+strings	vm	::look	COND	6
+strings	vm	>::steps_at_the_stop	COND	6
+strings	vm	cigscript::vm::run_frame_on	RET	6
+strings	vm	cigscript::vm::feedback::sample	UNCOND	6
+trees	dispatch	call+ret+tailcall+callf	IND	122921
+trees	vm	cigscript::vm::quick_callf	COND	118499
+trees	dispatch	loadint	IND	98527
+trees	dispatch	shared	IND	89646
+trees	dispatch	subk	IND	75847
+trees	other		COND	39876
+trees	other		UNCOND	13816
+trees	other		IND	11346
+trees	arm	nej	COND	5588
+trees	dispatch	steps	IND	3184
+trees	arm	shared	UNCOND	2782
+trees	dispatch	loadnull	IND	2702
+trees	dispatch	getindex	IND	1940
+trees	arm	getindex	IND	1464
+trees	dispatch	nej	IND	1372
+trees	other		IND_CALL	1336
+trees	other		RET	1068
+trees	dispatch	add	IND	903
+trees	vm	>::run_fast_frames	COND	622
+trees	arm	subk	COND	506
+trees	other		CALL	488
+trees	dispatch	forloop	IND	384
+trees	arm	getindex	COND	281
+trees	dispatch	nop	IND	281
+trees	arm	shared	COND	232
+trees	dispatch	mov	IND	220
+trees	vm	cigscript::vm::build	COND	195
+trees	arm	steps	COND	195
+trees	vm	>::run_fast_frames	CALL	152
+trees	vm	cigscript::vm::let_go	RET	104
+trees	vm	cigscript::vm::feedback::sample	COND	92
+trees	arm	mov	IND	85
+trees	vm	::table	COND	73
+trees	other	no record		61
+trees	vm	cigscript::vm::open	COND	49
+trees	vm	cigscript::vm::feedback::warm	COND	49
+trees	vm	>::run_frame_code	COND	43
+trees	arm	getindex	UNCOND	43
+trees	vm	cigscript::vm::quick_callf	UNCOND	37
+trees	vm	cigscript::vm::feedback::found	COND	37
+trees	vm	::table	UNCOND	30
+trees	vm	>::run_frame_code	IND	30
+trees	vm	cigscript::vm::let_go	CALL	24
+trees	vm	core::ptr::drop_glue	COND	18
+trees	arm	mov	COND	18
+trees	vm	cigscript::vm::asking::ask	COND	12
+trees	vm	cigscript::vm::asking::ask	UNCOND	12
+trees	vm	>::run_frame_code	CALL	12
+trees	dispatch	lej	IND	12
+trees	vm	>::run_fast_frames	RET	12
+trees	vm	>::run_frame_code	UNCOND	12
+trees	vm	cigscript::vm::open	IND_CALL	12
+trees	vm	::ready	RET	12
+trees	vm	cigscript::vm::asking::ask	IND_CALL	12
+trees	dispatch	sub	IND	6
+trees	vm	>::get_abs	COND	6
+trees	vm	cigscript::vm::feedback::sample	UNCOND	6
+trees	arm	loadk	IND	6
+trees	vm	cigscript::vm::feedback::found	UNCOND	6
+trees	vm	cigscript::vm::build	IND_CALL	6
+trees	arm	outside	COND	6
+trees	arm	mov	UNCOND	6
+trees	dispatch	addk	IND	6
+trees	vm	>::steps_at_the_stop	COND	6
+trees	arm	nop	COND	6
+trees	vm	core::ptr::drop_glue	CALL	6
+trees	arm	shared	RET	6
+trees	vm	core::ptr::drop_glue	IND_CALL	6
+trees	vm	>::callf_here	COND	6
+trees	vm	::first_native	COND	6
+trees	vm	>::window	COND	6
+trees	vm	cigscript::vm::run_script	COND	6
+trees	vm	::first_entry	COND	6
+words	other		COND	20526
+words	other		IND	1482
+words	other		IND_CALL	1025
+words	other		RET	897
+words	other		CALL	744
+words	dispatch	shared	IND	598
+words	other		UNCOND	458
+words	dispatch	getindex	IND	268
+words	dispatch	nop	IND	226
+words	dispatch	addk	IND	226
+words	dispatch	mov	IND	189
+words	dispatch	modk	IND	152
+words	vm	cigscript::vm::build	COND	140
+words	other	no record		134
+words	dispatch	setindex	IND	134
+words	dispatch	forloop	IND	98
+words	dispatch	testn	IND	92
+words	arm	setindex	COND	73
+words	dispatch	steps	IND	73
+words	vm	cigscript::vm::feedback::sample	COND	67
+words	dispatch	iternext	IND	61
+words	vm	::table	COND	61
+words	arm	mov	IND	55
+words	vm	cigscript::vm::open	COND	37
+words	vm	::table	UNCOND	37
+words	dispatch	mulk	IND	37
+words	arm	shared	COND	30
+words	arm	nop	COND	24
+words	vm	>::run_frame_code	IND	18
+words	vm	>::run_frame_code	COND	18
+words	vm	cigscript::vm::feedback::warm	COND	18
+words	vm	cigscript::value::build_str	UNCOND	12
+words	vm	>::release	COND	12
+words	arm	modk	COND	12
+words	vm	>::run_frame_code	UNCOND	12
+words	vm	core::ptr::drop_glue	IND_CALL	12
+words	arm	mov	COND	12
+words	arm	steps	COND	12
+words	arm	forloop	COND	6
+words	vm	cigscript::vm::feedback::read_once	IND_CALL	6
+words	vm	::first_entry	COND	6
+words	vm	cigscript::vm::build	IND_CALL	6
+words	dispatch	loadint	IND	6
+words	vm	::has_now	COND	6
+words	vm	cigscript::vm::feedback::sample	UNCOND	6
+words	arm	addk	COND	6
+words	vm	cigscript::vm::list_form	IND	6
+words	vm	cigscript::value::build_str	COND	6
+words	vm	cigscript::vm::feedback::found	IND_CALL	6
+words	vm	cigscript::vm::run_frame_on	COND	6
+words	arm	iternext	IND	6
+words	arm	iternext	COND	6
+words	dispatch	nej	IND	6
+words	vm	>::get_abs	COND	6
+words	vm	core::ptr::drop_glue	COND	6
+words	vm	>::grow_window	COND	6
+words	vm	core::ptr::drop_glue	CALL	6
+words	vm	cigscript::vm::list_form	COND	6
+words	vm	cigscript::vm::let_go	RET	6
+words	arm	shared	UNCOND	6
+words	vm	::look	COND	6
+words	vm	>::run_frame_code	CALL	6

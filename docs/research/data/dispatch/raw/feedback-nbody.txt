@@ -1,0 +1,158 @@
+-0.169075164
+-0.169089263
+feedback: recordings=1 steps=all
+fn0 - started
+  4 mulk operands {float} {float}
+  5 mulk operands {float} {float}
+  11 mulk operands {float} {float}
+  13 mulk operands {float} {float}
+  15 mulk operands {float} {float}
+  17 mul operands {float} {float}
+  20 mulk operands {float} {float}
+  22 mulk operands {float} {float}
+  24 mulk operands {float} {float}
+  26 mul operands {float} {float}
+  29 mulk operands {float} {float}
+  31 mulk operands {float} {float}
+  33 mulk operands {float} {float}
+  35 mul operands {float} {float}
+  38 mulk operands {float} {float}
+  40 mulk operands {float} {float}
+  42 mulk operands {float} {float}
+  44 mul operands {float} {float}
+  64 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  65 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  66 mul operands {float} {float}
+  67 add operands {float} {float}
+  69 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  70 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  71 mul operands {float} {float}
+  72 add operands {float} {float}
+  74 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  75 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  76 mul operands {float} {float}
+  77 add operands {float} {float}
+  80 neg operands {float} {}
+  81 div operands {float} {float}
+  83 getindex operands {list} {int}
+  85 setfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  87 neg operands {float} {}
+  88 div operands {float} {float}
+  90 getindex operands {list} {int}
+  92 setfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  94 neg operands {float} {}
+  95 div operands {float} {float}
+  97 getindex operands {list} {int}
+  99 setfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  102 call call fn1
+  120 call call fn2
+  124 call call fn1
+fn1 energy reached
+  15 getindex operands {list} {int}
+  18 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  19 mul operands {float} {float}
+  20 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  21 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  22 mul operands {float} {float}
+  23 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  24 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  25 mul operands {float} {float}
+  26 add operands {float} {float}
+  27 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  28 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  29 mul operands {float} {float}
+  30 add operands {float} {float}
+  31 mul operands {float} {float}
+  32 add operands {float} {float}
+  34 addk operands {int} {int}
+  43 getindex operands {list} {int}
+  46 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  47 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  48 sub operands {float} {float}
+  50 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  51 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  52 sub operands {float} {float}
+  54 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  55 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  56 sub operands {float} {float}
+  58 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  59 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  60 mul operands {float} {float}
+  61 mul operands {float} {float}
+  62 mul operands {float} {float}
+  63 add operands {float} {float}
+  64 mul operands {float} {float}
+  65 add operands {float} {float}
+  67 div operands {float} {float}
+  68 sub operands {float} {float}
+fn2 advance reached
+  12 getindex operands {list} {int}
+  15 addk operands {int} {int}
+  24 getindex operands {list} {int}
+  27 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  28 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  29 sub operands {float} {float}
+  31 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  32 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  33 sub operands {float} {float}
+  35 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  36 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  37 sub operands {float} {float}
+  39 mul operands {float} {float}
+  40 mul operands {float} {float}
+  41 add operands {float} {float}
+  42 mul operands {float} {float}
+  43 add operands {float} {float}
+  46 mul operands {float} {float}
+  47 div operands {float} {float}
+  49 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  50 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  51 mul operands {float} {float}
+  52 mul operands {float} {float}
+  53 sub operands {float} {float}
+  54 setfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  56 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  57 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  58 mul operands {float} {float}
+  59 mul operands {float} {float}
+  60 sub operands {float} {float}
+  61 setfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  63 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  64 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  65 mul operands {float} {float}
+  66 mul operands {float} {float}
+  67 sub operands {float} {float}
+  68 setfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  70 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  71 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  72 mul operands {float} {float}
+  73 mul operands {float} {float}
+  74 add operands {float} {float}
+  75 setfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  77 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  78 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  79 mul operands {float} {float}
+  80 mul operands {float} {float}
+  81 add operands {float} {float}
+  82 setfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  84 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  85 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  86 mul operands {float} {float}
+  87 mul operands {float} {float}
+  88 add operands {float} {float}
+  89 setfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  101 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  102 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  103 mul operands {float} {float}
+  104 add operands {float} {float}
+  105 setfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  107 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  108 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  109 mul operands {float} {float}
+  110 add operands {float} {float}
+  111 setfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  113 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  114 getfield field {"x", "y", "z", "vx", "vy", "vz", "m"}
+  115 mul operands {float} {float}
+  116 add operands {float} {float}
+  117 setfield field {"x", "y", "z", "vx", "vy", "vz", "m"}

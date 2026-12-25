@@ -1,0 +1,15 @@
+25997
+feedback: recordings=1 steps=all
+fn0 - started
+  16 callm method {list} 2:2
+  21 setindex operands {list} {int}
+  27 setindex operands {list} {int}
+  35 mul operands {int} {int}
+  36 lej operands {int} {int}
+  40 getindex operands {list} {int}
+  44 mul operands {int} {int}
+  47 lej operands {int} {int}
+  51 setindex operands {list} {int}
+  55 add operands {int} {int}
+  59 addk operands {int} {int}
+  72 addk operands {int} {int}

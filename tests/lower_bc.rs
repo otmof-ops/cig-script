@@ -3354,7 +3354,7 @@ fn free_set_corpus() -> Vec<(
         ),
         (
             "a pull that captures data is out, and so is the pull that calls it",
-            "stick k = 3\npull data(a) {\n  snuff a + k\n}\npull via(a) {\n  snuff data(a) * 2\n}\npull far(a) {\n  snuff via(a) + 1\n}\npull plain(a) {\n  snuff a - 1\n}\nexhale via(1), data(2), far(3), plain(3)\n",
+            "stick k = len([1, 2, 3])\npull data(a) {\n  snuff a + k\n}\npull via(a) {\n  snuff data(a) * 2\n}\npull far(a) {\n  snuff via(a) + 1\n}\npull plain(a) {\n  snuff a - 1\n}\nexhale via(1), data(2), far(3), plain(3)\n",
             vec![
                 ("main", 0, vec!["call", "call", "call", "callf plain"]),
                 ("via", 1, vec!["call"]),

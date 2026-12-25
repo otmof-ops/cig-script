@@ -1884,6 +1884,56 @@ fn a_field_is_written_right_whatever_shape_its_map_has() {
 }
 
 #[test]
+fn a_field_is_looked_for_by_its_name_once_for_each_shape() {
+    // A loop reads `.x` and writes `.y` of records of three shapes, by turns.
+    let src = "pull turns(all, n) {\n  roll t = 0\n  for i in 0..n {\n    stick m = all[i % 3]\n    t = t * 3 % 1000003 + m.x\n    m.y = t\n  }\n  snuff t\n}\nstick all = [{x: 1, y: 0}, {z: 0, x: 2, y: 0}, {y: 0, x: 3}]\nexhale turns(all, 90), all\n";
+    script_agrees_under_bodies(src, 0);
+    let looked = || super::BY_NAME.with(std::cell::Cell::get);
+    let p = script_program(src);
+    let before = looked();
+    assert!(run_script(&mut interp(), &p).is_ok());
+    assert_eq!(looked() - before, 6, "three shapes at two places");
+    // One shape is a site's own business: no table is made for it.
+    assert_ne!(p.ways.start(), script_program(src).ways.start());
+    let one = script_program(&src.replace("i % 3", "0"));
+    assert!(run_script(&mut interp(), &one).is_ok());
+    assert_eq!(one.ways.start(), script_program(src).ways.start());
+}
+
+/// A program's table is made when a field is looked for in a second shape.
+/// Machine code that asked for that field was entered before there was one, and
+/// reads the program's own from there on: after a read, and after a write.
+#[test]
+fn native_code_has_the_table_from_the_field_on_that_made_it() {
+    use super::native::{Ask, ASK_AT, ASK_IN, NEW_WAYS};
+    for (line, op) in [("snuff m.x", Op::GETFIELD), ("m.x = 5", Op::SETFIELD)] {
+        let src = format!(
+            "pull at(m) {{\n  {line}\n}}\nat({{x: 1}})\nat({{y: 0, x: 2}})\nat({{x: 3}})\n"
+        );
+        let bare = script_program(&src);
+        assert!(run_script(&mut interp(), &bare).is_ok(), "{line}");
+        let at = func_named(&bare, "at");
+        let field = (bare.funcs.get(at).expect("it ran").code.iter().flatten())
+            .find(|d| d.op == op)
+            .map(|d| d.pc)
+            .expect("the field's instruction");
+        let p = script_program(&src);
+        p.attach_test_bodies_for_every_pc();
+        super::stack_starts_here(2 << 20);
+        let (none, before) = (p.ways.start(), NEW_WAYS.with(std::cell::Cell::get));
+        ASK_AT.with(|c| c.set(Some((field, Ask::Quick, field + 1))));
+        ASK_IN.with(|c| c.set(Some(at)));
+        let ran = run_script(&mut interp(), &p);
+        ASK_AT.with(|c| c.set(None));
+        ASK_IN.with(|c| c.set(None));
+        assert!(ran.is_ok(), "{line}");
+        assert_ne!(p.ways.start(), none, "{line}: two shapes make a table");
+        let came = NEW_WAYS.with(std::cell::Cell::get) - before;
+        assert_eq!(came, 1, "{line}: once, with the second shape");
+    }
+}
+
+#[test]
 fn a_site_learns_the_place_of_its_field_in_a_shape() {
     use crate::shape::NONE;
     // `getfield` in `get` runs on maps of one shape: after the run the
@@ -2899,6 +2949,96 @@ fn the_hosts_push_is_the_lists_own_push() {
         .expect("the interpreter's error");
     assert_eq!(said(&e), said(&bare));
     assert_eq!(e.code, "E404");
+}
+
+/// What the host adds to a list is moved out of its register, shared with it, or
+/// a constant; and the list stays where it is when nobody reads what the call
+/// gives. Where it cannot, nothing is changed.
+#[test]
+fn the_host_pushes_from_where_the_value_is() {
+    use super::native::Ask;
+    use cig_native::layout::{PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED};
+    // `xs = []; s = "a"; n = 5; <the host>; return [xs, s, n]`.
+    let mut f = main_fn(
+        4,
+        vec![
+            abc(Op::NEWLIST, 0, 0, 0),
+            Instr::abx(Op::LOADK, 1, 0),
+            Instr::asbx(Op::LOADINT, 2, 5),
+            abc(Op::NOP, 0, 0, 0),
+            abc(Op::NEWLIST, 3, 0, 0),
+            abc(Op::APPENDLIST, 3, 0, 0),
+            abc(Op::APPENDLIST, 3, 1, 0),
+            abc(Op::APPENDLIST, 3, 2, 0),
+            ret(3),
+        ],
+    );
+    f.constants = ["a", "b"].map(|s| Constant::Str(s.to_string())).to_vec();
+    let m = module(f);
+    let (shared, constant) = (1 | PUSH_SHARED, 1 | PUSH_CONSTANT);
+    // Past every frame there is room for.
+    const FAR: u32 = 1 << 24;
+    for (list, value, dst, want) in [
+        (0, 1, 2, r#"[["a"], null, ["a"]]"#),
+        (0, 1, 0, r#"[["a"], null, 5]"#),
+        (0, 1, PUSH_NOWHERE, r#"[["a"], null, 5]"#),
+        (0, shared, PUSH_NOWHERE, r#"[["a"], "a", 5]"#),
+        (0, constant, PUSH_NOWHERE, r#"[["b"], "a", 5]"#),
+        (0, constant, 1, r#"[["b"], ["b"], 5]"#),
+        // No list, no such register, no such constant.
+        (2, 1, PUSH_NOWHERE, r#"[[], "a", 5]"#),
+        (0, 1, FAR, r#"[[], "a", 5]"#),
+        (0, FAR, PUSH_NOWHERE, r#"[[], "a", 5]"#),
+        (0, FAR | PUSH_SHARED, PUSH_NOWHERE, r#"[[], "a", 5]"#),
+        (0, 2 | PUSH_CONSTANT, PUSH_NOWHERE, r#"[[], "a", 5]"#),
+        // A list into itself: its register is not there to move from.
+        (0, 0, PUSH_NOWHERE, r#"[[], "a", 5]"#),
+    ] {
+        let got = asked(&m, 3, Ask::Push(list, value, dst), 4).expect("ran");
+        assert_eq!(got.repr(), want, "{list} {value:#x} {dst}");
+    }
+}
+
+/// A register that carries a cell is read and written through it, so a push
+/// that names one is the interpreter's: the list's, the value's, or the one the
+/// list goes to. A constant's number names no register.
+#[test]
+fn the_host_makes_no_push_through_a_cell() {
+    use super::native::Ask;
+    use cig_native::layout::{PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED};
+    let refused = r#"[[], "a", 5]"#;
+    for (boxed, value, dst, want) in [
+        (0, 1, PUSH_NOWHERE, refused),
+        (0, 1 | PUSH_CONSTANT, PUSH_NOWHERE, refused),
+        (1, 1, PUSH_NOWHERE, refused),
+        (1, 1 | PUSH_SHARED, PUSH_NOWHERE, refused),
+        (1, 1 | PUSH_CONSTANT, PUSH_NOWHERE, r#"[["b"], "a", 5]"#),
+        (2, 1, 2, refused),
+        (2, 1, PUSH_NOWHERE, r#"[["a"], null, 5]"#),
+    ] {
+        // `xs = []; s = "a"; n = 5`, one of them in a cell; <the host>;
+        // `return [xs, s, n]`.
+        let mut f = main_fn(
+            4,
+            vec![
+                abc(Op::NEWLIST, 0, 0, 0),
+                Instr::abx(Op::LOADK, 1, 0),
+                Instr::asbx(Op::LOADINT, 2, 5),
+                abc(Op::CELLNEW, boxed, 0, 0),
+                abc(Op::NOP, 0, 0, 0),
+                abc(Op::NEWLIST, 3, 0, 0),
+                abc(Op::APPENDLIST, 3, 0, 0),
+                abc(Op::APPENDLIST, 3, 1, 0),
+                abc(Op::APPENDLIST, 3, 2, 0),
+                ret(3),
+            ],
+        );
+        f.constants = ["a", "b"].map(|s| Constant::Str(s.to_string())).to_vec();
+        let m = module(f);
+        assert_eq!(exec(&m).expect("ran").repr(), refused, "{boxed}");
+        let got = asked(&m, 4, Ask::Push(0, value, dst), 5).expect("ran");
+        assert_eq!(got.repr(), want, "{boxed} {value:#x} {dst}");
+    }
 }
 
 #[test]

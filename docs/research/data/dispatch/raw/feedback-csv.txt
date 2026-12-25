@@ -1,0 +1,10 @@
+20000 299985000.0
+feedback: recordings=1 steps=all
+fn0 - started
+  12 modk operands {int} {int}
+  14 mulk operands {int} {float}
+  17 callm method {list} 2:2
+  40 getfield field more
+  42 add operands {float} {float}
+  45 callm.l method {list} 2:0
+burned 1 op (0 irreversible), run 20261225T133518-965e6f
