@@ -1451,9 +1451,14 @@ fn let_go() {
 /// CPU a run started right after another waited behind that one's
 /// lowering). On Unix the niceness goes to 19; on Linux the scheduling
 /// class is the idle one besides, which runs only when nothing else
-/// wants the CPU. Each is a hint: where the system refuses one, the
-/// process goes on as it was. Whatever this process starts afterwards
-/// (`cig-cherry`, for `cig cherry __warm`) inherits both.
+/// wants the CPU. macOS has no idle class: there the process puts itself
+/// in the background state (`PRIO_DARWIN_BG`), in which the system gives
+/// it the lowest priority and throttles what it reads and writes on the
+/// disk, which a thread's quality-of-service class would do for one
+/// thread and for no process it starts. Each is a hint: where the system
+/// refuses one, the process goes on as it was. Whatever this process
+/// starts afterwards (`cig-cherry`, for `cig cherry __warm`) inherits
+/// them.
 ///
 /// It is the process's own act, on itself: the run that started it set
 /// nothing, in itself or between `fork` and `exec`: it says only that
@@ -1495,6 +1500,12 @@ fn give_way() {
         // this process's niceness, and says so or fails.
         let _ = unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 19) };
     }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: the same call with the system's own `which`, for this
+        // process: it changes its background state and nothing else.
+        let _ = unsafe { libc::setpriority(libc::PRIO_DARWIN_PROCESS, 0, libc::PRIO_DARWIN_BG) };
+    }
 }
 
 /// Have the process `child`, just started in the background, give way to
@@ -1528,10 +1539,87 @@ fn have_it_give_way(child: u32) {
         // that process's niceness, and says so or fails.
         let _ = unsafe { libc::setpriority(libc::PRIO_PROCESS, child as _, 19) };
     }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: the same call with the system's own `which`, for a
+        // process this one started: it changes that process's background
+        // state and nothing else.
+        let _ = unsafe {
+            libc::setpriority(libc::PRIO_DARWIN_PROCESS, child as _, libc::PRIO_DARWIN_BG)
+        };
+    }
     #[cfg(not(unix))]
     {
         let _ = child;
     }
+}
+
+/// Hold whatever this process starts next to `seconds` of its own CPU
+/// time, on macOS, where a limit cannot be set on another process by its
+/// id ([`limit_cpu`] is Linux's): the process sets its own soft limit
+/// (`RLIMIT_CPU`) to what it has used so far and `seconds` more, and a
+/// process it starts inherits the limit and begins at nothing. So the
+/// compiler has `seconds` and what its starter had used, which for a
+/// process that asks a compiler is milliseconds.
+///
+/// It is the kernel's limit, as on Linux: it holds when the starter is
+/// gone, and a compiler that is given no CPU does not run out of it. At
+/// the limit the kernel sends `SIGXCPU`.
+///
+/// Called again, for the next start, it moves the limit on: a soft limit
+/// may be raised as far as the hard one, which is not touched. A limit
+/// that was there before the first call is never passed: what somebody
+/// set for this process (`ulimit -t`) stays the most it gets.
+///
+/// The starter is under the limit too, for its own time. It does not
+/// compile: it reads a profile, starts the compiler, and keeps and proves
+/// what comes back.
+#[cfg(target_os = "macos")]
+pub(crate) fn limit_own_cpu(seconds: u64) {
+    use std::sync::OnceLock;
+    /// The soft limit as it was before this process moved it.
+    static WAS: OnceLock<libc::rlim_t> = OnceLock::new();
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes the two words of the structure, which
+    // lives on this stack through the call, or says that it did not.
+    if unsafe { libc::getrlimit(libc::RLIMIT_CPU, &mut limit) } != 0 {
+        return;
+    }
+    let was = *WAS.get_or_init(|| limit.rlim_cur);
+    // SAFETY: zeroes are a value of the structure, which holds integers.
+    let mut used: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: `getrusage` writes the structure, which lives on this
+    // stack through the call, or says that it did not.
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut used) } != 0 {
+        return;
+    }
+    limit.rlim_cur = own_limit(
+        (used.ru_utime.tv_sec, used.ru_stime.tv_sec),
+        seconds,
+        (was, limit.rlim_max),
+    );
+    // SAFETY: `setrlimit` reads the two words of the structure, which
+    // lives on this stack through the call, and changes this process's
+    // limit or says that it did not.
+    let _ = unsafe { libc::setrlimit(libc::RLIMIT_CPU, &limit) };
+}
+
+/// The soft limit [`limit_own_cpu`] sets: the whole seconds the process
+/// has `used` as the system counts them (its own and the system's for
+/// it), two more for the parts of a second that were cut off, and
+/// `seconds`; never more than the limit that was there before or than
+/// the hard one (`most`).
+#[cfg(any(test, target_os = "macos"))]
+fn own_limit(used: (i64, i64), seconds: u64, most: (u64, u64)) -> u64 {
+    let whole = |t: i64| u64::try_from(t).unwrap_or(0);
+    let wanted = whole(used.0)
+        .saturating_add(whole(used.1))
+        .saturating_add(2)
+        .saturating_add(seconds);
+    wanted.min(most.0).min(most.1)
 }
 
 /// Hold the process `child`, just started, to `seconds` of its own CPU
@@ -1957,7 +2045,9 @@ fn tries_while_it_runs(
     rule: Option<crate::vm::trying::Rule>,
     expects: bool,
 ) -> Option<crate::vm::trying::Trying> {
-    if path == Some(crate::pace::Path::Bytecode) || !crate::native::WARMS_ITSELF {
+    // No trial where the thread's clock is not read: a trial is a
+    // comparison of two times.
+    if path == Some(crate::pace::Path::Bytecode) || !crate::native::TIMES {
         return None;
     }
     let may = || Config::load().warm().asks();
@@ -2756,8 +2846,11 @@ fn run_source_inner(
     // what came of it when this function returns, wherever it returns.
     let may_attach = may_attach_native(compiled.is_some(), args.feedback.is_some());
     let mut attached: Option<Attached> = None;
+    // Nothing is timed where the clocks it goes by are not read: a run
+    // that found native code there runs it, and no path is drawn.
     let mut timing = Timing {
-        on: goes_by_its_runs(compiled.is_some(), args.feedback.is_some(), args.dry_run),
+        on: crate::native::TIMES
+            && goes_by_its_runs(compiled.is_some(), args.feedback.is_some(), args.dry_run),
         choice: None,
         took: None,
     };
@@ -4562,6 +4655,108 @@ mod engine_tests {
         assert_eq!(absent, None);
     }
 
+    /// What says which half of the test below a process is.
+    #[cfg(target_os = "macos")]
+    const GIVES_WAY_VAR: &str = "CIG_TEST_GIVES_WAY";
+
+    /// Not a test of its own: the test below runs it twice, as a child
+    /// and as that child's child. The first is the process nobody waits
+    /// for: it gives way and takes a compiler's limit, as
+    /// `cig cherry __warm` does, and starts the second, which stands for
+    /// the compiler and says what it was handed.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "a helper the test beside it runs as a child"]
+    fn helper_gives_way() {
+        let this = || {
+            let mut this = std::process::Command::new(std::env::current_exe().expect("this"));
+            this.args(["--ignored", "--exact", "cli::run::engine_tests::helper_gives_way"]);
+            this
+        };
+        match std::env::var(GIVES_WAY_VAR).as_deref() {
+            Ok("starter") => {
+                give_way();
+                limit_own_cpu(60);
+                let started = this()
+                    .env(GIVES_WAY_VAR, "started")
+                    .output()
+                    .expect("starts");
+                let said = String::from_utf8_lossy(&started.stdout).to_string();
+                assert!(
+                    started.status.success() && said.contains("1 passed"),
+                    "what was started:\n{said}\n{}",
+                    String::from_utf8_lossy(&started.stderr)
+                );
+            }
+            Ok("started") => {
+                // SAFETY: each call reads one number of this process's.
+                let (background, nice) = unsafe {
+                    (
+                        libc::getpriority(libc::PRIO_DARWIN_PROCESS, 0),
+                        libc::getpriority(libc::PRIO_PROCESS, 0),
+                    )
+                };
+                assert_eq!(
+                    (background, nice),
+                    (1, 19),
+                    "the background state, and niceness"
+                );
+                let mut limit = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                // SAFETY: `getrlimit` writes the structure, which lives on
+                // this stack through the call.
+                let read = unsafe { libc::getrlimit(libc::RLIMIT_CPU, &mut limit) };
+                assert_eq!(read, 0);
+                // Sixty seconds, two for what the count cuts off, and the
+                // whole seconds a test process had used: none or one.
+                assert!((62..=64).contains(&limit.rlim_cur), "{}", limit.rlim_cur);
+            }
+            _ => {}
+        }
+    }
+
+    /// What a process nobody waits for does to itself is what the compiler
+    /// it starts has too, on macOS: the background state, the niceness,
+    /// and the limit on its processor time, which there is the starter's
+    /// own and inherited. (Linux reads the same of a real compiler in
+    /// `/proc`, `tests/warm.rs`.)
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn what_gives_way_and_its_limit_are_inherited_by_what_it_starts() {
+        let starter = std::process::Command::new(std::env::current_exe().expect("this"))
+            .args(["--ignored", "--exact", "cli::run::engine_tests::helper_gives_way"])
+            .env(GIVES_WAY_VAR, "starter")
+            .output()
+            .expect("starts");
+        let said = String::from_utf8_lossy(&starter.stdout).to_string();
+        assert!(
+            starter.status.success() && said.contains("1 passed"),
+            "the starter:\n{said}\n{}",
+            String::from_utf8_lossy(&starter.stderr)
+        );
+    }
+
+    /// The limit a process takes for what it starts next: what it has
+    /// used, two seconds for the parts that were cut off, and the
+    /// compiler's seconds; never past the limit that was there before it,
+    /// or the hard one; and a time the system gives as less than nothing
+    /// counts as none.
+    #[test]
+    fn the_limit_a_starter_takes_is_what_it_used_and_the_compilers_seconds() {
+        const NONE: u64 = u64::MAX;
+        assert_eq!(own_limit((0, 0), 60, (NONE, NONE)), 62);
+        assert_eq!(own_limit((3, 1), 60, (NONE, NONE)), 66);
+        // Somebody's own limit stays the most.
+        assert_eq!(own_limit((3, 1), 60, (30, NONE)), 30);
+        assert_eq!(own_limit((3, 1), 60, (NONE, 45)), 45);
+        // The next start moves it on from what was used by then.
+        assert_eq!(own_limit((70, 2), 60, (NONE, NONE)), 134);
+        assert_eq!(own_limit((-1, -1), 5, (NONE, NONE)), 7);
+        assert_eq!(own_limit((i64::MAX, i64::MAX), u64::MAX, (NONE, 9)), 9);
+    }
+
     /// A program that was given nothing kept no reason, and the run that
     /// asks takes whatever reason there is, so that the next has none of
     /// it.
@@ -4866,7 +5061,7 @@ mod engine_tests {
         assert!(tries_while_it_runs(Some(Path::Bytecode), None, true).is_none());
         for path in [None, Some(Path::Native)] {
             let tries = tries_while_it_runs(path, None, false).is_some();
-            assert_eq!(tries, crate::native::WARMS_ITSELF, "{path:?}");
+            assert_eq!(tries, crate::native::TIMES, "{path:?}");
         }
     }
 

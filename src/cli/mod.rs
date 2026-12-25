@@ -750,6 +750,14 @@ pub(crate) fn limit_cpu(child: u32, seconds: u64) {
     run::limit_cpu(child, seconds);
 }
 
+/// Hold what this process starts next to `seconds` of its own CPU time
+/// ([`run::limit_own_cpu`]), where a limit cannot be set on a process by
+/// its id: asked before the compiler is started, and inherited by it.
+#[cfg(target_os = "macos")]
+pub(crate) fn limit_own_cpu(seconds: u64) {
+    run::limit_own_cpu(seconds);
+}
+
 /// `cig`, from its start to its end: `src/main.rs` is only this.
 ///
 /// The process ends on the interpreter's thread, where the work does

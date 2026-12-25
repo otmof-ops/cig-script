@@ -56,13 +56,32 @@ use sha2::{Digest, Sha256};
 pub(crate) const KEEPS: bool = cig_native::loader::LOADS;
 
 /// Whether a run starts a compiler by itself here (decision 0009): after
-/// it, beside it, and for the functions it tries. Linux on x86-64 and
-/// aarch64. On Windows and macOS native code is kept and loaded
-/// ([`KEEPS`]) and made when somebody asks (`cig cherry warm`); no run
-/// starts a compiler there until what Linux holds such a start to has
-/// its like on each: the mark of the compiler's file and who may write
-/// it and its folder, and a process that is as quiet as Linux's.
+/// it, and beside it. Linux and macOS, on x86-64 and aarch64. On Windows
+/// native code is kept and loaded ([`KEEPS`]) and made when somebody asks
+/// (`cig cherry warm`); no run starts a compiler there until what the
+/// other two hold such a start to has its like: the mark of the
+/// compiler's file and who may write it and its folder, a process that
+/// gives way to everything else, and a limit on the compiler that holds
+/// when its starter is gone.
+///
+/// What that is on each: on Linux the idle scheduling class and a limit
+/// on the compiler's processor time set on it by its id; on macOS the
+/// background state (`PRIO_DARWIN_BG`, which lowers its use of the
+/// processor and of the disk) and a limit the asking process sets on
+/// itself before it starts the compiler, which the compiler inherits.
 pub(crate) const WARMS_ITSELF: bool = cfg!(all(
+    any(target_os = "linux", target_os = "macos"),
+    any(target_arch = "x86_64", target_arch = "aarch64")
+));
+
+/// Whether this cig times a script's runs with and without its native
+/// code (decision 0012) and has a run that lasts try its functions
+/// (decisions 0017 and 0023): where it reads the two clocks those go by,
+/// a process's and a thread's processor time
+/// ([`crate::burn::paces::sample`], [`crate::burn::paces::worked`]).
+/// Linux on x86-64 and aarch64. Elsewhere a warmed script runs its native
+/// code and nothing is timed, tried or asked for a try.
+pub(crate) const TIMES: bool = cfg!(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ));
