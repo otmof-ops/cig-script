@@ -279,6 +279,125 @@ mod probe {
         }
     }
 
+    /// The fixture's adding entry and its asking body after it, mapped by
+    /// cig-native's own way for code that lies in no file
+    /// (`Mapped::of_bytes`) and armed: what a run does with an entry of
+    /// the tin's cache. A refusal is said with the loader's own words.
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(windows, target_arch = "x86_64"),
+        all(
+            target_os = "macos",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    ))]
+    pub(crate) fn by_the_loader(said: &Said) -> Result<cig_native::Code, String> {
+        use cig_native::{Body, Entry, Mapped, Rule, Section, Tables, Ty};
+        let (entry, asking) = (adding(), fixture::asking_body(arch()));
+        let section = Section {
+            arch: arch(),
+            module: [7; 32],
+            code: [&entry[..], &asking].concat(),
+            entries: vec![Entry {
+                func: 1,
+                offset: 0,
+                args: vec![Ty::Int],
+                ret: Ty::Int,
+            }],
+            sites: Vec::new(),
+            bodies: vec![Body {
+                func: 1,
+                offset: entry.len() as u32,
+                resumes: vec![0, 1],
+                calls: Vec::new(),
+            }],
+            rule: Rule::Loops,
+        };
+        let bytes = section.to_bytes().map_err(|e| format!("no section: {e}"))?;
+        let tables = Tables::parse(&bytes).map_err(|e| format!("no tables: {e}"))?;
+        let code = &bytes[..tables.code_len as usize];
+        said.at("Mapped::of_bytes");
+        let mapped = Mapped::of_bytes(code).map_err(|e| e.to_string())?;
+        said.at("Mapped::arm");
+        // SAFETY: the mapping is of memory nothing can write; the code
+        // is the fixture's: an entry of the entry convention that reads
+        // one slot, and a body of the body signature that has every
+        // resume index.
+        unsafe { mapped.arm(code, &tables) }.map_err(|e| format!("not armed: {e}"))
+    }
+
+    /// The loader's mapping, and its entry called.
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(windows, target_arch = "x86_64"),
+        all(
+            target_os = "macos",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    ))]
+    pub(crate) fn loader_called(said: &Said) {
+        let code = match by_the_loader(said) {
+            Ok(code) => code,
+            Err(why) => return said.answer(why),
+        };
+        said.at("Code::call");
+        let mut ctx = Context::new(100, 10);
+        match code.call(0, &mut ctx, &[1]) {
+            Some((status, value)) => said.answer(sum(status, value)),
+            None => said.answer("nothing was run"),
+        }
+    }
+
+    /// The loader's mapping, and its body entered with a host whose
+    /// `run` does `does`.
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(windows, target_arch = "x86_64"),
+        all(
+            target_os = "macos",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    ))]
+    fn loader_asked(said: &Said, does: Does) {
+        let code = match by_the_loader(said) {
+            Ok(code) => code,
+            Err(why) => return said.answer(why),
+        };
+        let value: Box<u64> = Box::new(5);
+        let mut host = Asker {
+            does,
+            asked: 0,
+            trace: None,
+        };
+        let mut ctx = Context::new(100, 10);
+        ctx.left = &*value as *const u64 as u64;
+        said.at("Code::enter; the body asks push, take and run");
+        let came = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            code.enter(0, 1, &mut ctx, &mut host)
+        }));
+        match (does, came) {
+            (Does::Panics, Err(_)) => said.answer(format!(
+                "caught at the glue, and resumed once the body had returned (run was asked {} time)",
+                host.asked
+            )),
+            (Does::Traces, Ok(Some(stop))) if stop == RUN_GAVE => said.answer(format!(
+                "the trace taken in the helper: {}; the body then returned what run gave",
+                host.trace.as_deref().unwrap_or("none")
+            )),
+            (_, Ok(stop)) => said.answer(format!("the body returned {stop:?}")),
+            (Does::Traces, Err(_)) => said.answer("a panic came back where none was raised"),
+        }
+    }
+
     fn panic_without(said: &Said) {
         ask(said, Does::Panics, false)
     }
@@ -327,21 +446,56 @@ mod probe {
         }
     }
 
+    /// The questions about cig-native's own way for code that lies in no
+    /// file, on the systems that have one.
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(windows, target_arch = "x86_64"),
+        all(
+            target_os = "macos",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    ))]
+    fn of_the_loader() -> Vec<Question> {
+        const EXPECTED: &str = if cfg!(target_os = "linux") {
+            "as `linux-sealed`: it is the same two calls"
+        } else if cfg!(windows) {
+            "as `win-closed-call` and `panic-record`: it is step 2 as corrected, with the record"
+        } else {
+            "as `mac-anon-region` and `mac-anon-call-after`, if those stand: it is step 4"
+        };
+        vec![
+            Question {
+                id: "loader-bytes-call",
+                asked: "cig-native's own loader for code that lies in no file (Mapped::of_bytes), armed, and its entry called",
+                expected: EXPECTED,
+                run: loader_called,
+            },
+            Question {
+                id: "loader-bytes-panic",
+                asked: "the same mapping, a body of it entered, and a panic in a helper under its frame",
+                expected: "caught at the glue and resumed once the body returned",
+                run: |said| loader_asked(said, Does::Panics),
+            },
+            Question {
+                id: "loader-bytes-trace",
+                asked: "the same mapping, a body of it entered, and a backtrace taken in a helper under its frame",
+                expected: if cfg!(windows) {
+                    "whole: the loader tells the system of the code's frames"
+                } else {
+                    "cut at the body's frame, as `trace`"
+                },
+                run: |said| loader_asked(said, Does::Traces),
+            },
+        ]
+    }
+
     /// The questions every system is asked.
     fn everywhere() -> Vec<Question> {
         vec![
-            Question {
-                id: "own-file-write",
-                asked: "the running program's own file, opened for writing",
-                expected: if cfg!(target_os = "linux") {
-                    "refused, text file busy (26): what `Mapped::arm` leans on today"
-                } else if cfg!(windows) {
-                    "refused (section 8, point 5: reasoned, not cited)"
-                } else {
-                    "the study says nothing for this system"
-                },
-                run: own_file,
-            },
             Question {
                 id: "panic",
                 asked: "a panic in a helper, a body's frame above it, the system not told of that frame",
@@ -363,6 +517,37 @@ mod probe {
                     "the process ends by a signal for a bad address"
                 },
                 run: fault_without,
+            },
+        ]
+    }
+
+    /// The two questions asked last, since the first of them may change
+    /// what the system does with every later start of this program: on
+    /// macOS a program that has a signature was ended at its start, three
+    /// times, after its file had been opened for writing.
+    fn last() -> Vec<Question> {
+        vec![
+            Question {
+                id: "own-file-write",
+                asked: "the running program's own file, opened for writing",
+                expected: if cfg!(target_os = "linux") {
+                    "refused, text file busy (26): what `Mapped::arm` leans on today"
+                } else if cfg!(windows) {
+                    "refused (section 8, point 5: reasoned, not cited)"
+                } else {
+                    "opened (measured 2026-12-26 on macos-15-intel)"
+                },
+                run: own_file,
+            },
+            Question {
+                id: "started-after",
+                asked: "this program started once more, after its own file was opened for writing",
+                expected: if cfg!(target_os = "macos") {
+                    "started where the program has no signature; where it has one, ended at its start (what followed `own-file-write` on macos-15-intel, 2026-12-26)"
+                } else {
+                    "started: the open was refused"
+                },
+                run: |said| said.answer("started, and ran"),
             },
         ]
     }
@@ -518,6 +703,19 @@ mod probe {
         let args: Vec<String> = std::env::args().collect();
         let mut questions = sys::questions();
         questions.extend(everywhere());
+        #[cfg(any(
+            all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ),
+            all(windows, target_arch = "x86_64"),
+            all(
+                target_os = "macos",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
+        ))]
+        questions.extend(of_the_loader());
+        questions.extend(last());
         if let [_, flag, id] = args.as_slice() {
             if flag == "--child" {
                 sys::quiet();
@@ -719,8 +917,80 @@ mod probe {
             }
         }
 
+        /// What a process can do to its own private mapping of a file:
+        /// make it writable, and write it. The file is to keep its
+        /// bytes.
+        fn private_mprotect(said: &Said) {
+            use std::io::Write;
+            use std::os::unix::io::AsRawFd;
+            let code = adding();
+            let mut keep = match tempfile::NamedTempFile::new() {
+                Ok(keep) => keep,
+                Err(e) => return said.answer(format!("no temporary file: {e}")),
+            };
+            let written = keep
+                .write_all(&[0u8; 65_536])
+                .and_then(|()| keep.write_all(&code))
+                .and_then(|()| keep.flush());
+            if let Err(e) = written {
+                return said.answer(format!("the file was not written: {e}"));
+            }
+            let file = match std::fs::File::open(keep.path()) {
+                Ok(file) => file,
+                Err(e) => return said.answer(format!("the file was not opened: {e}")),
+            };
+            said.at("mmap(read+execute, private) of a page of the file");
+            // SAFETY: a new mapping at an address the system picks, of an
+            // open file from an offset inside it. Failure is
+            // `MAP_FAILED`, tested before use.
+            let at = unsafe {
+                libc::mmap(
+                    core::ptr::null_mut(),
+                    code.len(),
+                    libc::PROT_READ | libc::PROT_EXEC,
+                    libc::MAP_PRIVATE,
+                    file.as_raw_fd(),
+                    65_536,
+                )
+            };
+            if at == libc::MAP_FAILED {
+                return said.answer(format!("mmap refused: {}", std::io::Error::last_os_error()));
+            }
+            said.at("mprotect(read+write)");
+            // SAFETY: the mapping made above, from its first page.
+            if unsafe { libc::mprotect(at, code.len(), libc::PROT_READ | libc::PROT_WRITE) } != 0 {
+                return said.answer(format!("refused: {}", std::io::Error::last_os_error()));
+            }
+            said.at("a byte of the mapping written");
+            let first = at.cast::<u8>();
+            // SAFETY: the mapping's first byte, which the system just
+            // said may be written.
+            let (was, is) = unsafe {
+                let was = first.read_volatile();
+                first.write_volatile(was ^ 0xFF);
+                (was, first.read_volatile())
+            };
+            said.at("the file read again");
+            match std::fs::read(keep.path()) {
+                Ok(bytes) if bytes.get(65_536) == Some(&was) => said.answer(format!(
+                    "done: the mapping's byte was {was:#04x} and is {is:#04x}; the file's is {was:#04x} still: the copy is the process's own"
+                )),
+                Ok(bytes) => said.answer(format!(
+                    "done: the mapping's byte was {was:#04x} and is {is:#04x}; the file's is {:?} now",
+                    bytes.get(65_536)
+                )),
+                Err(e) => said.answer(format!("done; the file was not read again: {e}")),
+            }
+        }
+
         pub(crate) fn questions() -> Vec<Question> {
             vec![
+                Question {
+                    id: "linux-private-mprotect",
+                    asked: "a private read+execute mapping of a file made read+write (mprotect), a byte of it written, and the file read again",
+                    expected: "done, and the file keeps its byte: what the loader never asks for, and what no system here refuses a process",
+                    run: private_mprotect,
+                },
                 Question {
                     id: "linux-file",
                     asked: "a page of a file mapped read and execute, private, armed, and its code called",
@@ -781,6 +1051,7 @@ mod probe {
                 object_name: *mut u32,
             ) -> i32;
             fn getpagesize() -> i32;
+            fn dlsym(handle: *mut c_void, symbol: *const core::ffi::c_char) -> *mut c_void;
             #[link_name = "mach_task_self_"]
             static MACH_TASK_SELF: u32;
         }
@@ -1036,6 +1307,132 @@ mod probe {
             }
         }
 
+        /// What the kernel says of this process's code signature: the
+        /// word `csops` gives for its status, and the names of the bits
+        /// that say whether there is a signature and what is enforced.
+        fn signature(said: &Said) {
+            // `csops` is the kernel's call for it, and in no header an
+            // application is given: it is looked up by its name, so that a
+            // system without it is an answer and not a program that does
+            // not link.
+            /// `RTLD_DEFAULT`: every library the process has.
+            const EVERY_LIBRARY: *mut c_void = -2isize as *mut c_void;
+            said.at("dlsym(csops)");
+            // SAFETY: a lookup by a name that is a C string.
+            let found = unsafe { dlsym(EVERY_LIBRARY, c"csops".as_ptr()) };
+            if found.is_null() {
+                return said.answer("this system's libraries have no `csops` to ask");
+            }
+            // SAFETY: the address of the C library's `csops`, whose
+            // arguments are a process, an operation, a buffer and its
+            // length.
+            let csops = unsafe {
+                core::mem::transmute::<
+                    *mut c_void,
+                    unsafe extern "system" fn(i32, u32, *mut c_void, usize) -> i32,
+                >(found)
+            };
+            said.at("csops(this process, CS_OPS_STATUS)");
+            let mut flags = 0u32;
+            // SAFETY: a pointer to a local of the four bytes given.
+            let asked = unsafe {
+                csops(
+                    std::process::id() as i32,
+                    0,
+                    (&mut flags as *mut u32).cast(),
+                    4,
+                )
+            };
+            if asked != 0 {
+                return said.answer(refused());
+            }
+            let names: Vec<&str> = [
+                (0x0000_0001, "valid"),
+                (0x0000_0002, "ad hoc"),
+                (0x0000_0100, "hard"),
+                (0x0000_0200, "kill"),
+                (0x0000_1000, "enforcement"),
+                (0x0001_0000, "runtime"),
+                (0x0002_0000, "signed by the linker"),
+                (0x2000_0000, "signed"),
+            ]
+            .iter()
+            .filter(|(bit, _)| flags & bit != 0)
+            .map(|(_, name)| *name)
+            .collect();
+            said.answer(format!(
+                "status {flags:#010x}: {}",
+                if names.is_empty() {
+                    "none of the bits this names".to_string()
+                } else {
+                    names.join(", ")
+                }
+            ));
+        }
+
+        /// A file written through another descriptor while a page of it
+        /// is mapped read and execute, private: does the mapping read the
+        /// new byte?
+        fn written_under(said: &Said) {
+            use std::os::unix::fs::FileExt;
+            use std::os::unix::io::AsRawFd;
+            let code = adding();
+            let dir = match tempfile::tempdir() {
+                Ok(dir) => dir,
+                Err(e) => return said.answer(format!("no temporary folder: {e}")),
+            };
+            let path = dir.path().join("code");
+            let mut bytes = vec![0u8; 65_536];
+            bytes.extend_from_slice(&code);
+            if let Err(e) = std::fs::write(&path, &bytes) {
+                return said.answer(format!("the file was not written: {e}"));
+            }
+            let file = match std::fs::File::open(&path) {
+                Ok(file) => file,
+                Err(e) => return said.answer(format!("the file was not opened: {e}")),
+            };
+            said.at("mmap(read+execute, private) of a page of the file");
+            // SAFETY: a new mapping at an address the system picks, of an
+            // open file from an offset inside it. Failure is
+            // `MAP_FAILED`, tested before use.
+            let at = unsafe {
+                mmap(
+                    core::ptr::null_mut(),
+                    code.len(),
+                    PROT_READ | PROT_EXEC,
+                    MAP_PRIVATE,
+                    file.as_raw_fd(),
+                    65_536,
+                )
+            };
+            if at == MAP_FAILED {
+                return said.answer(format!("mmap {}", refused()));
+            }
+            // SAFETY: the mapping's first byte, which is readable.
+            let was = unsafe { at.cast::<u8>().read_volatile() };
+            said.at("the file's byte under the mapping written through another descriptor");
+            let other = match std::fs::OpenOptions::new().write(true).open(&path) {
+                Ok(other) => other,
+                Err(e) => {
+                    return said.answer(format!("refused: the file is not opened for writing: {e}"))
+                }
+            };
+            if let Err(e) = other.write_at(&[was ^ 0xFF], 65_536) {
+                return said.answer(format!("refused: the write: {e}"));
+            }
+            // SAFETY: as above.
+            let is = unsafe { at.cast::<u8>().read_volatile() };
+            if is == was {
+                said.answer(format!(
+                    "the file was written, and the mapping's byte is {was:#04x} still"
+                ));
+            } else {
+                said.answer(format!(
+                    "the file was written, and the mapping's byte was {was:#04x} and is {is:#04x}: a private mapping follows its file"
+                ));
+            }
+        }
+
         fn file_page(said: &Said, call: bool) {
             use std::os::unix::io::AsRawFd;
             let code = adding();
@@ -1082,6 +1479,18 @@ mod probe {
 
         pub(crate) fn questions() -> Vec<Question> {
             let mut questions = vec![
+                Question {
+                    id: "mac-signature",
+                    asked: "what the kernel says of this process's code signature (csops)",
+                    expected: "no signature on Intel as cargo builds it, one by the linker on Apple silicon; ad hoc and runtime in the run the workflow signs",
+                    run: signature,
+                },
+                Question {
+                    id: "mac-file-written-under",
+                    asked: "a file written through another descriptor while a page of it is mapped read+execute, private",
+                    expected: "the study does not say; the mapping reading the new byte is why a file that can be written is no place to run code from",
+                    run: written_under,
+                },
                 Question {
                     id: "mac-file-map",
                     asked: "a page of a file that has no signature, mapped read+execute, private",
@@ -1365,6 +1774,7 @@ mod probe {
         const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
         const INVALID_HANDLE_VALUE: Handle = usize::MAX as Handle;
         const PAGE_READWRITE: u32 = 0x04;
+        const PAGE_WRITECOPY: u32 = 0x08;
         const PAGE_EXECUTE_READ: u32 = 0x20;
         const PAGE_EXECUTE_READWRITE: u32 = 0x40;
         const PAGE_EXECUTE_WRITECOPY: u32 = 0x80;
@@ -1375,6 +1785,11 @@ mod probe {
         const SECTION_MAP_READ: u32 = 0x04;
         const SECTION_MAP_EXECUTE: u32 = 0x08;
         const DUPLICATE_CLOSE_SOURCE: u32 = 1;
+        /// `SEC_NO_CHANGE`, as the kernel's headers have it for a section
+        /// whose views keep their protection. The page of
+        /// `CreateFileMappingW` does not list it: whether the call takes
+        /// it is part of what is asked.
+        const SEC_NO_CHANGE: u32 = 0x0040_0000;
         const MEM_MAPPED: u32 = 0x4_0000;
         const MEM_PRIVATE: u32 = 0x2_0000;
         const MEM_IMAGE: u32 = 0x100_0000;
@@ -1399,7 +1814,7 @@ mod probe {
                 0x01 => "PAGE_NOACCESS",
                 0x02 => "PAGE_READONLY",
                 PAGE_READWRITE => "PAGE_READWRITE",
-                0x08 => "PAGE_WRITECOPY",
+                PAGE_WRITECOPY => "PAGE_WRITECOPY",
                 0x10 => "PAGE_EXECUTE",
                 PAGE_EXECUTE_READ => "PAGE_EXECUTE_READ",
                 PAGE_EXECUTE_READWRITE => "PAGE_EXECUTE_READWRITE",
@@ -1443,7 +1858,9 @@ mod probe {
             }
         }
 
-        fn file_view(said: &Said, code: &[u8]) -> Result<FileView, String> {
+        /// `more` is added to the section's protection: 0, or a flag
+        /// that is asked about.
+        fn file_view(said: &Said, code: &[u8], more: u32) -> Result<FileView, String> {
             let folder = tempfile::tempdir().map_err(|e| format!("no temporary folder: {e}"))?;
             let path = folder.path().join("code.bin");
             // The code where a program keeps its section: at a multiple
@@ -1469,10 +1886,14 @@ mod probe {
             if file == INVALID_HANDLE_VALUE {
                 return Err(format!("CreateFileW {}", refused()));
             }
-            said.at("CreateFileMappingW(PAGE_EXECUTE_READ)");
+            said.at(if more == 0 {
+                "CreateFileMappingW(PAGE_EXECUTE_READ)"
+            } else {
+                "CreateFileMappingW(PAGE_EXECUTE_READ | SEC_NO_CHANGE)"
+            });
             // SAFETY: a handle this process just opened; no name.
             let mapping =
-                unsafe { CreateFileMappingW(file, null(), PAGE_EXECUTE_READ, 0, 0, null()) };
+                unsafe { CreateFileMappingW(file, null(), PAGE_EXECUTE_READ | more, 0, 0, null()) };
             if mapping.is_null() {
                 let why = format!("CreateFileMappingW(PAGE_EXECUTE_READ) {}", refused());
                 // SAFETY: the handle opened above.
@@ -1608,6 +2029,92 @@ mod probe {
             Ok(SectionView { kept, at, len })
         }
 
+        /// Step 2 as the first answers corrected it: a view, read and
+        /// execute, of a page-file section that was written through
+        /// another view before, and no handle of the section left.
+        struct ClosedView {
+            at: *mut c_void,
+            len: usize,
+        }
+
+        impl Drop for ClosedView {
+            fn drop(&mut self) {
+                // SAFETY: the view is this value's own, and nothing
+                // points into it any more.
+                unsafe { UnmapViewOfFile(self.at) };
+            }
+        }
+
+        /// `more` is added to the section's protection: 0, or a flag
+        /// that is asked about.
+        fn closed_view(said: &Said, image: &[u8], more: u32) -> Result<ClosedView, String> {
+            let len = image.len();
+            said.at(if more == 0 {
+                "CreateFileMappingW(no file, PAGE_EXECUTE_READWRITE)"
+            } else {
+                "CreateFileMappingW(no file, PAGE_EXECUTE_READWRITE | SEC_NO_CHANGE)"
+            });
+            // SAFETY: no file, no name; numbers.
+            let section = unsafe {
+                CreateFileMappingW(
+                    INVALID_HANDLE_VALUE,
+                    null(),
+                    PAGE_EXECUTE_READWRITE | more,
+                    0,
+                    len as u32,
+                    null(),
+                )
+            };
+            if section.is_null() {
+                return Err(format!("CreateFileMappingW {}", refused()));
+            }
+            said.at("MapViewOfFile(FILE_MAP_WRITE), the code copied in, UnmapViewOfFile");
+            // SAFETY: the section made above, whole.
+            let writable = unsafe { MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, len) };
+            if writable.is_null() {
+                let why = format!("MapViewOfFile(FILE_MAP_WRITE) {}", refused());
+                // SAFETY: the handle made above.
+                unsafe { CloseHandle(section) };
+                return Err(why);
+            }
+            // SAFETY: `writable` is `len` bytes this process just mapped
+            // read and write, as long as `image`, and the two do not
+            // overlap; the view is unmapped before another is mapped.
+            unsafe {
+                core::ptr::copy_nonoverlapping(image.as_ptr(), writable.cast::<u8>(), len);
+                UnmapViewOfFile(writable);
+            }
+            said.at("MapViewOfFile(FILE_MAP_READ | FILE_MAP_EXECUTE)");
+            // SAFETY: the same section, whole.
+            let at = unsafe { MapViewOfFile(section, FILE_MAP_READ | FILE_MAP_EXECUTE, 0, 0, len) };
+            if at.is_null() {
+                let why = format!(
+                    "MapViewOfFile(FILE_MAP_READ | FILE_MAP_EXECUTE) {}",
+                    refused()
+                );
+                // SAFETY: the handle made above.
+                unsafe { CloseHandle(section) };
+                return Err(why);
+            }
+            let view = ClosedView { at, len };
+            said.at("CloseHandle of the section's one handle");
+            // SAFETY: the handle made above, which nothing else holds.
+            if unsafe { CloseHandle(section) } == 0 {
+                return Err(format!("CloseHandle {}", refused()));
+            }
+            said.at("FlushInstructionCache");
+            // SAFETY: the view mapped above.
+            unsafe { FlushInstructionCache(this_process(), at, len) };
+            Ok(view)
+        }
+
+        fn on_a_closed(said: &Said, more: u32, then: Then) {
+            match closed_view(said, &adding(), more) {
+                Ok(view) => of_a_view(said, view.at, view.len, then),
+                Err(why) => said.answer(why),
+            }
+        }
+
         /// What is asked of a view once it is there.
         #[derive(Clone, Copy)]
         enum Then {
@@ -1626,6 +2133,9 @@ mod probe {
             /// The kept handle is duplicated with write access asked for
             /// (the section's view only).
             GivenMoreAccess,
+            /// The view is made write-copy, a byte of it is written, and
+            /// the file is read again (a file's view only).
+            CopiedAndWritten,
         }
 
         /// The first three, which are asked of either view alike.
@@ -1678,7 +2188,10 @@ mod probe {
                         said.answer(refused());
                     }
                 }
-                Then::MappedWritable | Then::OpenedForWriting | Then::GivenMoreAccess => {}
+                Then::MappedWritable
+                | Then::OpenedForWriting
+                | Then::GivenMoreAccess
+                | Then::CopiedAndWritten => {}
             }
         }
 
@@ -1696,8 +2209,8 @@ mod probe {
             said.answer("mapped: the handle gives a view that can be written");
         }
 
-        fn on_a_file(said: &Said, then: Then) {
-            let view = match file_view(said, &adding()) {
+        fn on_a_file(said: &Said, more: u32, then: Then) {
+            let view = match file_view(said, &adding(), more) {
                 Ok(view) => view,
                 Err(why) => return said.answer(why),
             };
@@ -1724,6 +2237,41 @@ mod probe {
                     // SAFETY: the handle just opened.
                     unsafe { CloseHandle(again) };
                     said.answer("opened: the mapped file can be written");
+                }
+                Then::CopiedAndWritten => {
+                    said.at("VirtualProtect to PAGE_EXECUTE_WRITECOPY");
+                    let mut old = 0u32;
+                    // SAFETY: the view, whole; `old` is a local the call
+                    // writes.
+                    let done = unsafe {
+                        VirtualProtect(view.at, view.len, PAGE_EXECUTE_WRITECOPY, &mut old)
+                    };
+                    if done == 0 {
+                        return said.answer(refused());
+                    }
+                    said.at("a byte of the view written");
+                    let first = view.at.cast::<u8>();
+                    // SAFETY: the view's first byte, which the system
+                    // just said may be written, to a copy of this
+                    // process's own.
+                    let (was, is) = unsafe {
+                        let was = first.read_volatile();
+                        first.write_volatile(was ^ 0xFF);
+                        (was, first.read_volatile())
+                    };
+                    said.at("the file read again");
+                    match std::fs::read(&view.path) {
+                        Ok(bytes) if bytes.get(65_536) == Some(&was) => said.answer(format!(
+                            "the view's byte was {was:#04x} and is {is:#04x}; the file's is {was:#04x} still: the copy is the process's own"
+                        )),
+                        Ok(bytes) => said.answer(format!(
+                            "the view's byte was {was:#04x} and is {is:#04x}; the file's is {:?} now",
+                            bytes.get(65_536)
+                        )),
+                        Err(e) => said.answer(format!(
+                            "the view's byte was {was:#04x} and is {is:#04x}; the file was not read again: {e}"
+                        )),
+                    }
                 }
                 other => of_a_view(said, view.at, view.len, other),
             }
@@ -1781,7 +2329,7 @@ mod probe {
 
         /// Arbitrary Code Guard, set by this process on itself and read
         /// back.
-        fn guarded(said: &Said) -> Result<(), String> {
+        pub(crate) fn guarded(said: &Said) -> Result<(), String> {
             said.at("SetProcessMitigationPolicy(ProcessDynamicCodePolicy, ProhibitDynamicCode)");
             let policy: u32 = PROHIBIT_DYNAMIC_CODE;
             // SAFETY: a pointer to a local of the four bytes given.
@@ -1824,7 +2372,7 @@ mod probe {
             }
             said.at("the policy is on, and reads back as on");
             if file {
-                on_a_file(said, Then::Called)
+                on_a_file(said, 0, Then::Called)
             } else {
                 on_a_section(said, Then::Called)
             }
@@ -2159,47 +2707,47 @@ mod probe {
                     id: "win-file-call",
                     asked: "step 1: a file opened GENERIC_READ | GENERIC_EXECUTE and FILE_SHARE_READ, a PAGE_EXECUTE_READ section of it, a read+execute view at offset 65536, and its code called",
                     expected: "called: it returned 42 (section 7, step 1)",
-                    run: |said| on_a_file(said, Then::Called),
+                    run: |said| on_a_file(said, 0, Then::Called),
                 },
                 Question {
                     id: "win-file-query",
                     asked: "step 1's view: what VirtualQuery says of it",
                     expected: "PAGE_EXECUTE_READ and MEM_MAPPED (section 7, step 1)",
-                    run: |said| on_a_file(said, Then::Queried),
+                    run: |said| on_a_file(said, 0, Then::Queried),
                 },
                 Question {
                     id: "win-file-protect-rw",
                     asked: "step 1's view: VirtualProtect to PAGE_READWRITE",
                     expected: "refused (point 4: reasoned, not measured)",
-                    run: |said| on_a_file(said, Then::Protected(PAGE_READWRITE)),
+                    run: |said| on_a_file(said, 0, Then::Protected(PAGE_READWRITE)),
                 },
                 Question {
                     id: "win-file-protect-rwx",
                     asked: "step 1's view: VirtualProtect to PAGE_EXECUTE_READWRITE",
                     expected: "refused (point 4)",
-                    run: |said| on_a_file(said, Then::Protected(PAGE_EXECUTE_READWRITE)),
+                    run: |said| on_a_file(said, 0, Then::Protected(PAGE_EXECUTE_READWRITE)),
                 },
                 Question {
                     id: "win-file-protect-copy",
                     asked: "step 1's view: VirtualProtect to PAGE_EXECUTE_WRITECOPY",
-                    expected: "refused (point 4: any writable protection)",
-                    run: |said| on_a_file(said, Then::Protected(PAGE_EXECUTE_WRITECOPY)),
+                    expected: "done (measured 2026-12-26): a copy of the process's own, see `win-file-copy-write`",
+                    run: |said| on_a_file(said, 0, Then::Protected(PAGE_EXECUTE_WRITECOPY)),
                 },
                 Question {
                     id: "win-file-open-write",
                     asked: "step 1's file, opened for writing while it is mapped (GENERIC_WRITE, every sharing)",
                     expected: "refused, sharing violation (32) (section 7, step 1)",
-                    run: |said| on_a_file(said, Then::OpenedForWriting),
+                    run: |said| on_a_file(said, 0, Then::OpenedForWriting),
                 },
                 Question {
                     id: "win-file-map-write",
                     asked: "step 1's section: a second view of it with FILE_MAP_WRITE",
                     expected: "refused: the section is PAGE_EXECUTE_READ (section 5)",
-                    run: |said| on_a_file(said, Then::MappedWritable),
+                    run: |said| on_a_file(said, 0, Then::MappedWritable),
                 },
                 Question {
                     id: "win-section-call",
-                    asked: "step 2: a page-file section made PAGE_EXECUTE_READWRITE, written through a FILE_MAP_WRITE view that is unmapped again, its handle exchanged for one with SECTION_MAP_READ | SECTION_MAP_EXECUTE only, a read+execute view of that, and its code called",
+                    asked: "step 2 as first written: a page-file section made PAGE_EXECUTE_READWRITE, written through a FILE_MAP_WRITE view that is unmapped again, its handle exchanged for one with SECTION_MAP_READ | SECTION_MAP_EXECUTE only, a read+execute view of that, and its code called",
                     expected: "called: it returned 42 (section 7, step 2)",
                     run: |said| on_a_section(said, Then::Called),
                 },
@@ -2218,7 +2766,7 @@ mod probe {
                 Question {
                     id: "win-section-more-access",
                     asked: "step 2's kept handle: duplicated with SECTION_MAP_WRITE asked for, and a view with FILE_MAP_WRITE of what that gives",
-                    expected: "the study does not say; step 2's guarantee rests on a refusal here",
+                    expected: "a handle is given, and its view can be written (measured 2026-12-26): why no handle is kept",
                     run: |said| on_a_section(said, Then::GivenMoreAccess),
                 },
                 Question {
@@ -2234,15 +2782,101 @@ mod probe {
                     run: |said| on_a_section(said, Then::Protected(PAGE_EXECUTE_READWRITE)),
                 },
                 Question {
+                    id: "win-closed-call",
+                    asked: "step 2 as corrected: the same section, written the same way, a read+execute view of it, and then its one handle closed; its code called",
+                    expected: "called: it returned 42: a view keeps its section without a handle",
+                    run: |said| on_a_closed(said, 0, Then::Called),
+                },
+                Question {
+                    id: "win-closed-query",
+                    asked: "corrected step 2's view: what VirtualQuery says of it",
+                    expected: "PAGE_EXECUTE_READ and MEM_MAPPED",
+                    run: |said| on_a_closed(said, 0, Then::Queried),
+                },
+                Question {
+                    id: "win-closed-protect-rw",
+                    asked: "corrected step 2's view: VirtualProtect to PAGE_READWRITE",
+                    expected: "refused (87), as `win-section-protect-rw` was",
+                    run: |said| on_a_closed(said, 0, Then::Protected(PAGE_READWRITE)),
+                },
+                Question {
+                    id: "win-closed-protect-rwx",
+                    asked: "corrected step 2's view: VirtualProtect to PAGE_EXECUTE_READWRITE",
+                    expected: "refused (87), as `win-section-protect-rwx` was",
+                    run: |said| on_a_closed(said, 0, Then::Protected(PAGE_EXECUTE_READWRITE)),
+                },
+                Question {
+                    id: "win-closed-protect-copy",
+                    asked: "corrected step 2's view: VirtualProtect to PAGE_EXECUTE_WRITECOPY",
+                    expected: "not known: it was done on step 1's view of a file (`win-file-protect-copy`)",
+                    run: |said| on_a_closed(said, 0, Then::Protected(PAGE_EXECUTE_WRITECOPY)),
+                },
+                Question {
+                    id: "win-closed-protect-wcopy",
+                    asked: "corrected step 2's view: VirtualProtect to PAGE_WRITECOPY",
+                    expected: "not known",
+                    run: |said| on_a_closed(said, 0, Then::Protected(PAGE_WRITECOPY)),
+                },
+                Question {
+                    id: "win-file-protect-wcopy",
+                    asked: "step 1's view: VirtualProtect to PAGE_WRITECOPY",
+                    expected: "not known: PAGE_EXECUTE_WRITECOPY was done",
+                    run: |said| on_a_file(said, 0, Then::Protected(PAGE_WRITECOPY)),
+                },
+                Question {
+                    id: "win-file-copy-write",
+                    asked: "step 1's view made PAGE_EXECUTE_WRITECOPY, a byte of it written, and the file read again",
+                    expected: "the view's byte changes and the file's does not: the copy is the process's own",
+                    run: |said| on_a_file(said, 0, Then::CopiedAndWritten),
+                },
+                Question {
+                    id: "win-file-nochange-call",
+                    asked: "step 1 with SEC_NO_CHANGE (0x400000) added to the section's protection, and its code called",
+                    expected: "not known: whether CreateFileMappingW takes the flag at all",
+                    run: |said| on_a_file(said, SEC_NO_CHANGE, Then::Called),
+                },
+                Question {
+                    id: "win-file-nochange-protect-copy",
+                    asked: "step 1 with SEC_NO_CHANGE, and its view: VirtualProtect to PAGE_EXECUTE_WRITECOPY",
+                    expected: "not known; refused is what would make the flag worth taking",
+                    run: |said| {
+                        on_a_file(said, SEC_NO_CHANGE, Then::Protected(PAGE_EXECUTE_WRITECOPY))
+                    },
+                },
+                Question {
+                    id: "win-closed-nochange-call",
+                    asked: "corrected step 2 with SEC_NO_CHANGE (0x400000) added to the section's protection, and its code called",
+                    expected: "not known: whether the call takes the flag, and whether a second view of another protection is given then",
+                    run: |said| on_a_closed(said, SEC_NO_CHANGE, Then::Called),
+                },
+                Question {
+                    id: "win-closed-nochange-protect-copy",
+                    asked: "corrected step 2 with SEC_NO_CHANGE, and its view: VirtualProtect to PAGE_EXECUTE_WRITECOPY",
+                    expected: "not known; refused is what would make the flag worth taking",
+                    run: |said| {
+                        on_a_closed(said, SEC_NO_CHANGE, Then::Protected(PAGE_EXECUTE_WRITECOPY))
+                    },
+                },
+                #[cfg(target_arch = "x86_64")]
+                Question {
+                    id: "loader-bytes-acg",
+                    asked: "Arbitrary Code Guard set by the process on itself, then cig-native's own loader for code that lies in no file",
+                    expected: "refused before anything is tried, with the policy's name and error 1655",
+                    run: |said| match guarded(said) {
+                        Ok(()) => loader_called(said),
+                        Err(why) => said.answer(why),
+                    },
+                },
+                Question {
                     id: "win-acg-file-call",
                     asked: "Arbitrary Code Guard set by the process on itself, then step 1 and its code called",
-                    expected: "called: it returned 42: only a view asked for as both executable and writable is refused (Chromium's comment; point 3)",
+                    expected: "refused at MapViewOfFile with error 1655, the process alive (measured 2026-12-26; Chromium's comment said 42)",
                     run: |said| guarded_then(said, true),
                 },
                 Question {
                     id: "win-acg-section-call",
                     asked: "Arbitrary Code Guard set by the process on itself, then step 2 and its code called",
-                    expected: "the study does not say which call, if any, is refused; where one is, with ERROR_DYNAMIC_CODE_BLOCKED (1655) and the process alive (section 5; point 3)",
+                    expected: "refused at MapViewOfFile with error 1655, the process alive (measured 2026-12-26)",
                     run: |said| guarded_then(said, false),
                 },
                 Question {

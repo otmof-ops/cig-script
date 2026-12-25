@@ -511,7 +511,10 @@ pub enum MapError {
         /// The file's length.
         file_len: u64,
     },
-    /// This target has no loader: Linux on x86-64 and aarch64 have one.
+    /// This target has no loader for what was asked. Linux on x86-64
+    /// and aarch64 has one for a file's code and for code that lies in
+    /// no file. Windows on x86-64 and macOS have one for code that lies
+    /// in no file ([`Mapped::of_bytes`]) and none yet for a file's.
     Unsupported,
     /// The system refused: the file's length could not be read, or
     /// `mmap` failed (a file system mounted `noexec` gives `EPERM`), or
@@ -579,6 +582,72 @@ impl Mapped {
     /// them.
     pub fn map(file: &std::fs::File, offset: u64, len: usize) -> Result<Mapped, MapError> {
         sys::Inner::map(file, offset, len).map(|inner| Mapped { inner })
+    }
+
+    /// Map `bytes`, code that lies in no file of its own (an entry of
+    /// the tin's native cache, which can be written after it was read):
+    /// the very bytes the caller checked, read and execute, in memory
+    /// nothing outside this process can write. Each system has its own
+    /// way to that, and what comes of it is armed and called as any
+    /// mapping is: [`Mapped::arm`] compares it with the bytes that were
+    /// checked.
+    ///
+    /// - **Linux:** [`sealed`] and then [`Mapped::map`] from the memory
+    ///   file's first byte: the two calls as one.
+    /// - **Windows on x86-64:** a section of the page file with no name.
+    ///   Arbitrary Code Guard is asked for first, and where the process
+    ///   prohibits dynamic code nothing is tried. The section is made,
+    ///   the bytes and one unwind record are written through a view
+    ///   that is unmapped again, a view that is read and execute is
+    ///   mapped, and the section's handle is closed: the view keeps the
+    ///   section, and with no handle and no name nobody can ask for
+    ///   another view of it. What the system says of the view is read
+    ///   back (`PAGE_EXECUTE_READ`, a mapped view) before it is given
+    ///   out. [`Mapped::arm`] tells the system of the record once the
+    ///   comparison has passed.
+    /// - **macOS:** anonymous memory, private, read and write; the bytes
+    ///   copied in; `mprotect` to read and execute, once; the
+    ///   instruction cache told; the maximum protection lowered to read
+    ///   and execute (`vm_protect`); and both protections read back
+    ///   (`mach_vm_region`), the mapping given out only when both are
+    ///   read and execute.
+    /// - Every other target: [`MapError::Unsupported`].
+    ///
+    /// On none of them is a page of the code ever both writable and
+    /// executable, and on each it is written before it can be run. A
+    /// call the system refuses is [`MapError::Refused`] with the call's
+    /// name and the system's error, and the caller runs the bytecode.
+    /// `docs/research/loaders.md`, section 7, says what each of the two
+    /// gives less than Linux's seals.
+    ///
+    /// Zero bytes are [`MapError::Empty`]. This is safe for the reason
+    /// `map` is: it gives back nothing but the mapping's length.
+    //
+    // `#[inline]`, and on Linux made of the crate's two public calls and
+    // of nothing in `sys`: so no code of it is made in this crate where
+    // nothing here calls it, and `map`'s own code is what it was. With a
+    // second caller of `sys::Inner::map` in the crate, twelve bytes of
+    // `Mapped::map` were laid out another way in `cig` (measured).
+    #[inline]
+    pub fn of_bytes(bytes: &[u8]) -> Result<Mapped, MapError> {
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        {
+            if bytes.is_empty() {
+                return Err(MapError::Empty);
+            }
+            let file = sealed(bytes)?;
+            Mapped::map(&file, 0, bytes.len())
+        }
+        #[cfg(not(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        {
+            sys::Inner::of_bytes(bytes).map(|inner| Mapped { inner })
+        }
     }
 
     /// The mapping's length in bytes.
@@ -691,12 +760,70 @@ impl Mapped {
                 resumes: u32::try_from(b.resumes.len()).unwrap_or(u32::MAX),
             });
         }
+        // Windows is told where the frames of the code are once the code
+        // is known to be the code that was checked.
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        self.inner.tell()?;
         Ok(Code {
             inner: self.inner,
             entries,
             bodies,
         })
     }
+}
+
+/// A call of the system's that was refused, with the system's error:
+/// what [`MapError::Refused`] holds on Windows and macOS, so that what
+/// is said names the call.
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
+#[derive(Debug)]
+struct Call {
+    name: &'static str,
+    error: std::io::Error,
+}
+
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
+impl core::fmt::Display for Call {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{}: {}", self.name, self.error)
+    }
+}
+
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
+impl std::error::Error for Call {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+/// The refusal of the call `name` with `error`.
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
+fn refused_at(name: &'static str, error: std::io::Error) -> MapError {
+    MapError::Refused(std::io::Error::new(error.kind(), Call { name, error }))
 }
 
 /// `a` and `b` hold the same bytes, compared eight at a time.
@@ -717,9 +844,16 @@ impl Mapped {
 /// slower).
 // Where there is no loader nothing is mapped, and only the tests call it.
 #[cfg_attr(
-    not(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    not(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(windows, target_arch = "x86_64"),
+        all(
+            target_os = "macos",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
     )),
     allow(dead_code)
 )]
@@ -1656,9 +1790,740 @@ mod sys {
     }
 }
 
-#[cfg(not(all(
-    target_os = "linux",
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod sys {
+    //! Windows on x86-64: code that lies in no file, in a section of the
+    //! page file (`docs/research/loaders.md`, section 7, step 2). A
+    //! file's code is not mapped here yet (step 1): `map` is
+    //! `Unsupported`, and so is `sealed`, since there is no file to
+    //! give.
+    //!
+    //! What holds: no view is ever both writable and executable; the
+    //! pages are written through a view that is gone before a view that
+    //! can be run exists; and once that view exists the section has no
+    //! handle and no name, so nothing can ask for another view of it. A
+    //! handle with less access would not do: one with read and execute
+    //! access gives, duplicated, one that writes (measured, the probe's
+    //! `win-section-more-access`).
+
+    const _: () = assert!(core::mem::size_of::<usize>() == 8);
+
+    use super::{refused_at, BodyFn, MapError};
+    use crate::Context;
+    use core::cell::Cell;
+    use core::ffi::c_void;
+    use core::ptr::null;
+
+    type Handle = *mut c_void;
+
+    /// `MEMORY_BASIC_INFORMATION` of a 64-bit process. Every field is
+    /// there for its place, read or not.
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct MemoryBasicInformation {
+        base_address: *mut c_void,
+        allocation_base: *mut c_void,
+        allocation_protect: u32,
+        partition_id: u16,
+        region_size: usize,
+        state: u32,
+        protect: u32,
+        kind: u32,
+    }
+
+    // kernel32's own, as the system's headers have them for a 64-bit
+    // process.
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateFileMappingW(
+            file: Handle,
+            security: *const c_void,
+            protect: u32,
+            size_high: u32,
+            size_low: u32,
+            name: *const u16,
+        ) -> Handle;
+        fn MapViewOfFile(
+            mapping: Handle,
+            access: u32,
+            offset_high: u32,
+            offset_low: u32,
+            bytes: usize,
+        ) -> *mut c_void;
+        fn UnmapViewOfFile(base: *const c_void) -> i32;
+        fn VirtualQuery(
+            address: *const c_void,
+            info: *mut MemoryBasicInformation,
+            len: usize,
+        ) -> usize;
+        #[cfg(test)]
+        fn VirtualProtect(address: *mut c_void, size: usize, protect: u32, old: *mut u32) -> i32;
+        fn GetCurrentProcess() -> Handle;
+        fn CloseHandle(handle: Handle) -> i32;
+        fn FlushInstructionCache(process: Handle, base: *const c_void, size: usize) -> i32;
+        fn GetProcessMitigationPolicy(
+            process: Handle,
+            policy: i32,
+            buffer: *mut c_void,
+            len: usize,
+        ) -> i32;
+        fn RtlAddFunctionTable(table: *const c_void, count: u32, base: u64) -> u8;
+        fn RtlDeleteFunctionTable(table: *const c_void) -> u8;
+    }
+
+    const INVALID_HANDLE_VALUE: Handle = usize::MAX as Handle;
+    #[cfg(test)]
+    const PAGE_READWRITE: u32 = 0x04;
+    const PAGE_EXECUTE_READ: u32 = 0x20;
+    const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+    const FILE_MAP_WRITE: u32 = 0x02;
+    const FILE_MAP_READ: u32 = 0x04;
+    const FILE_MAP_EXECUTE: u32 = 0x20;
+    const MEM_MAPPED: u32 = 0x4_0000;
+    /// `ProcessDynamicCodePolicy`, and the bit of its one word that is
+    /// `ProhibitDynamicCode`.
+    const PROCESS_DYNAMIC_CODE_POLICY: i32 = 2;
+    const PROHIBIT_DYNAMIC_CODE: u32 = 1;
+    /// `ERROR_DYNAMIC_CODE_BLOCKED`: what the system answers a view that
+    /// can be run where the process prohibits dynamic code.
+    const ERROR_DYNAMIC_CODE_BLOCKED: i32 = 1655;
+
+    /// How long the unwind record is that follows the code in the
+    /// section: a `RUNTIME_FUNCTION` of 12 bytes and an `UNWIND_INFO` of
+    /// 8.
+    const RECORD_LEN: usize = 20;
+
+    /// The record the system is told the code's frames by: one
+    /// `RUNTIME_FUNCTION` for all `code_len` bytes of the code, and the
+    /// one `UNWIND_INFO` that says a function begins `push rbp; mov rbp,
+    /// rsp`, which every function of cig's that has a frame does. It
+    /// lies `at` bytes from the view's start, and every place in it is
+    /// counted from there.
+    fn record(code_len: u32, at: u32) -> [u8; RECORD_LEN] {
+        let mut record = [0u8; RECORD_LEN];
+        // RUNTIME_FUNCTION: the function begins at 0, ends at
+        // `code_len`, and its unwind information follows these twelve
+        // bytes.
+        record[4..8].copy_from_slice(&code_len.to_le_bytes());
+        record[8..12].copy_from_slice(&(at + 12).to_le_bytes());
+        // UNWIND_INFO: version 1, no flags; a prolog of 4 bytes; two
+        // codes; the frame register is rbp (5), at offset 0. The codes,
+        // the later first: at offset 4, UWOP_SET_FPREG (3); at offset 1,
+        // UWOP_PUSH_NONVOL (0) of rbp (5).
+        record[12..20].copy_from_slice(&[0x01, 0x04, 0x02, 0x05, 0x04, 0x03, 0x01, 0x50]);
+        record
+    }
+
+    /// This process.
+    fn this_process() -> Handle {
+        // SAFETY: a call that gives a constant.
+        unsafe { GetCurrentProcess() }
+    }
+
+    /// Whether this process prohibits dynamic code (Arbitrary Code
+    /// Guard). A system that does not answer is taken not to: the calls
+    /// that follow are refused where it does.
+    fn prohibits_dynamic_code() -> bool {
+        let mut policy = 0u32;
+        // SAFETY: a pointer to a local of the four bytes given.
+        let read = unsafe {
+            GetProcessMitigationPolicy(
+                this_process(),
+                PROCESS_DYNAMIC_CODE_POLICY,
+                (&mut policy as *mut u32).cast(),
+                4,
+            )
+        };
+        read != 0 && policy & PROHIBIT_DYNAMIC_CODE != 0
+    }
+
+    /// There is no file to seal: the section of [`Inner::of_bytes`] has
+    /// none.
+    pub(super) fn sealed(_bytes: &[u8]) -> Result<std::fs::File, MapError> {
+        Err(MapError::Unsupported)
+    }
+
+    /// A view of a section, read and execute, until it is dropped: the
+    /// code's `len` bytes at `at`, and the unwind record after them.
+    pub(super) struct Inner {
+        at: *mut c_void,
+        len: usize,
+        /// How far from `at` the record lies.
+        record_at: usize,
+        /// Whether the system was told of the record.
+        told: Cell<bool>,
+    }
+
+    impl Inner {
+        /// [`super::Mapped::of_bytes`].
+        pub(super) fn of_bytes(bytes: &[u8]) -> Result<Inner, MapError> {
+            if bytes.is_empty() {
+                return Err(MapError::Empty);
+            }
+            // The record's places are 32 bits, counted from the view's
+            // start.
+            let record_at = bytes.len().div_ceil(16) * 16;
+            let whole = record_at + RECORD_LEN;
+            let (Ok(code_len), Ok(record_from), Ok(size)) = (
+                u32::try_from(bytes.len()),
+                u32::try_from(record_at),
+                u32::try_from(whole),
+            ) else {
+                return Err(MapError::Mismatch(
+                    "the code is longer than a section holds",
+                ));
+            };
+
+            // Asked first, and named: under Arbitrary Code Guard the
+            // system refuses the view that can be run, whatever was done
+            // before it (measured: the probe's `win-acg-section-call`).
+            if prohibits_dynamic_code() {
+                return Err(refused_at(
+                    "the process prohibits dynamic code (Arbitrary Code Guard)",
+                    std::io::Error::from_raw_os_error(ERROR_DYNAMIC_CODE_BLOCKED),
+                ));
+            }
+
+            // SAFETY: no file and no name; numbers. A null answer is
+            // tested before the handle is used.
+            let section = unsafe {
+                CreateFileMappingW(
+                    INVALID_HANDLE_VALUE,
+                    null(),
+                    PAGE_EXECUTE_READWRITE,
+                    0,
+                    size,
+                    null(),
+                )
+            };
+            if section.is_null() {
+                return Err(refused_at(
+                    "CreateFileMappingW",
+                    std::io::Error::last_os_error(),
+                ));
+            }
+            // From here the handle is closed on every way out.
+            let closed = |error: MapError| {
+                // SAFETY: the handle made above, which nothing else
+                // holds.
+                unsafe { CloseHandle(section) };
+                error
+            };
+
+            // The pages are written through a view that cannot be run,
+            // and that view is gone before any other exists.
+            // SAFETY: the section made above, whole.
+            let writable = unsafe { MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, whole) };
+            if writable.is_null() {
+                return Err(closed(refused_at(
+                    "MapViewOfFile(FILE_MAP_WRITE)",
+                    std::io::Error::last_os_error(),
+                )));
+            }
+            // SAFETY: `writable` is `whole` bytes this process just
+            // mapped read and write; the code and the record fit in them
+            // and overlap neither each other nor their sources.
+            let unmapped = unsafe {
+                core::ptr::copy_nonoverlapping(bytes.as_ptr(), writable.cast::<u8>(), bytes.len());
+                core::ptr::copy_nonoverlapping(
+                    record(code_len, record_from).as_ptr(),
+                    writable.cast::<u8>().add(record_at),
+                    RECORD_LEN,
+                );
+                UnmapViewOfFile(writable)
+            };
+            if unmapped == 0 {
+                return Err(closed(refused_at(
+                    "UnmapViewOfFile",
+                    std::io::Error::last_os_error(),
+                )));
+            }
+
+            // SAFETY: the same section, whole, read and execute.
+            let at =
+                unsafe { MapViewOfFile(section, FILE_MAP_READ | FILE_MAP_EXECUTE, 0, 0, whole) };
+            if at.is_null() {
+                return Err(closed(refused_at(
+                    "MapViewOfFile(FILE_MAP_READ | FILE_MAP_EXECUTE)",
+                    std::io::Error::last_os_error(),
+                )));
+            }
+            // The view is `inner`'s from here: dropped, it is unmapped.
+            let inner = Inner {
+                at,
+                len: bytes.len(),
+                record_at,
+                told: Cell::new(false),
+            };
+            // The one handle goes. The view keeps the section; with no
+            // handle and no name there is no way left to a second view.
+            // SAFETY: the handle made above, which nothing else holds.
+            if unsafe { CloseHandle(section) } == 0 {
+                return Err(refused_at("CloseHandle", std::io::Error::last_os_error()));
+            }
+
+            // What the system says of the view, read back before it is
+            // given out.
+            // SAFETY: every bit pattern is a value of the structure.
+            let mut info: MemoryBasicInformation = unsafe { core::mem::zeroed() };
+            let size = core::mem::size_of::<MemoryBasicInformation>();
+            // SAFETY: `info` is a local of the size given.
+            if unsafe { VirtualQuery(at, &mut info, size) } == 0 {
+                return Err(refused_at("VirtualQuery", std::io::Error::last_os_error()));
+            }
+            if info.protect != PAGE_EXECUTE_READ || info.kind != MEM_MAPPED {
+                return Err(MapError::Refused(std::io::Error::other(
+                    "the view does not read back as a mapped view that is read and execute",
+                )));
+            }
+            // SAFETY: the view mapped above.
+            if unsafe { FlushInstructionCache(this_process(), at, whole) } == 0 {
+                return Err(refused_at(
+                    "FlushInstructionCache",
+                    std::io::Error::last_os_error(),
+                ));
+            }
+            Ok(inner)
+        }
+
+        /// A file's code is not mapped on Windows yet.
+        pub(super) fn map(
+            _file: &std::fs::File,
+            _offset: u64,
+            _len: usize,
+        ) -> Result<Inner, MapError> {
+            Err(MapError::Unsupported)
+        }
+
+        pub(super) fn len(&self) -> usize {
+            self.len
+        }
+
+        /// Tell the system of the unwind record, once: a walk of the
+        /// stack then goes through a frame of the code as through any
+        /// other. [`super::Mapped::arm`] asks for it when the code has
+        /// compared equal.
+        pub(super) fn tell(&self) -> Result<(), MapError> {
+            if self.told.get() {
+                return Ok(());
+            }
+            // SAFETY: the record lies in the view, which stays mapped
+            // until `self` is dropped, and the system is told to forget
+            // it before that; it says one function, inside the view.
+            let told = unsafe {
+                RtlAddFunctionTable(
+                    self.at.cast::<u8>().add(self.record_at).cast(),
+                    1,
+                    self.at as u64,
+                )
+            };
+            if told == 0 {
+                return Err(MapError::Refused(std::io::Error::other(
+                    "RtlAddFunctionTable did not take the code's unwind record",
+                )));
+            }
+            self.told.set(true);
+            Ok(())
+        }
+
+        /// The mapping holds exactly `bytes`.
+        ///
+        /// # Safety
+        ///
+        /// Nothing: the view cannot change. It is `unsafe` as the other
+        /// systems' is, whose file can.
+        pub(super) unsafe fn holds(&self, bytes: &[u8]) -> bool {
+            // SAFETY: `at` is the start of at least `len` mapped,
+            // readable bytes, alive as long as `self`.
+            let mapped = unsafe { core::slice::from_raw_parts(self.at.cast::<u8>(), self.len) };
+            super::same(mapped, bytes)
+        }
+
+        /// Call the function at `offset`.
+        ///
+        /// # Safety
+        ///
+        /// `offset` is inside the code and is the first instruction of
+        /// a function of the entry convention that reads `args.len()`
+        /// argument slots, as [`super::Mapped::arm`]'s caller vouched.
+        pub(super) unsafe fn call(
+            &self,
+            offset: u32,
+            ctx: &mut Context,
+            args: &[u64],
+        ) -> (u32, u64) {
+            // SAFETY: the caller's word, and `offset` is inside the
+            // view.
+            unsafe { super::call_at(self.at.cast::<u8>().add(offset as usize), ctx, args) }
+        }
+
+        /// Enter the body at `offset` at resume index `at`.
+        ///
+        /// # Safety
+        ///
+        /// `offset` is inside the code and is the first instruction of
+        /// a body of signature `BodyFn`, as [`super::Mapped::arm`]'s
+        /// caller vouched; `ctx` is borrowed exclusively for the call
+        /// and has `helpers` and `host` set.
+        pub(super) unsafe fn enter_at(&self, offset: u32, ctx: &mut Context, at: u32) -> u64 {
+            // SAFETY: `offset` is inside the view, and a function of the
+            // body signature starts there, as above.
+            let body: BodyFn = unsafe {
+                core::mem::transmute::<*mut u8, BodyFn>(self.at.cast::<u8>().add(offset as usize))
+            };
+            // SAFETY: the body signature's own terms.
+            unsafe { body(ctx, at) }
+        }
+
+        /// What the system let be done to the view that it has to
+        /// refuse: each protection that can be written which
+        /// `VirtualProtect` gave it. Empty when it refused both.
+        #[cfg(test)]
+        pub(super) fn changed(&self) -> Vec<&'static str> {
+            let mut done = Vec::new();
+            for (protect, name) in [
+                (PAGE_READWRITE, "PAGE_READWRITE"),
+                (PAGE_EXECUTE_READWRITE, "PAGE_EXECUTE_READWRITE"),
+            ] {
+                let mut old = 0u32;
+                // SAFETY: the view's code, whole; `old` is a local the
+                // call writes. Where the system does change it, nothing
+                // writes through it.
+                if unsafe { VirtualProtect(self.at, self.len, protect, &mut old) } != 0 {
+                    done.push(name);
+                }
+            }
+            done
+        }
+    }
+
+    impl Drop for Inner {
+        fn drop(&mut self) {
+            // SAFETY: the record the system was told of lies in this
+            // view, and the view is this value's own; nothing points
+            // into it any more. A failure leaves it in place, which
+            // harms nothing.
+            unsafe {
+                if self.told.get() {
+                    RtlDeleteFunctionTable(self.at.cast::<u8>().add(self.record_at).cast());
+                }
+                UnmapViewOfFile(self.at);
+            }
+        }
+    }
+}
+
+#[cfg(all(
+    target_os = "macos",
     any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod sys {
+    //! macOS on x86-64 and aarch64: code that lies in no file, in
+    //! anonymous memory (`docs/research/loaders.md`, section 7, step 4).
+    //! A file's code is not mapped here yet (step 5): `map` is
+    //! `Unsupported`, and so is `sealed`, since there is no file to
+    //! give.
+    //!
+    //! What holds: the memory is never both writable and executable; it
+    //! is written while it cannot be run, made read and execute with
+    //! one `mprotect`, and then its maximum protection is lowered to
+    //! read and execute, which the system only ever lowers; both are
+    //! read back before the mapping is given out. Unlike Linux's it is
+    //! anonymous memory, and it was changed with `mprotect`, once.
+
+    const _: () = assert!(core::mem::size_of::<usize>() == 8);
+
+    use super::{refused_at, BodyFn, MapError};
+    use crate::Context;
+    use core::ffi::c_void;
+
+    // The C library's and the kernel's own, as their headers have them
+    // for a 64-bit process.
+    unsafe extern "C" {
+        fn mmap(
+            addr: *mut c_void,
+            len: usize,
+            prot: i32,
+            flags: i32,
+            fd: i32,
+            offset: i64,
+        ) -> *mut c_void;
+        fn mprotect(addr: *mut c_void, len: usize, prot: i32) -> i32;
+        fn munmap(addr: *mut c_void, len: usize) -> i32;
+        fn sys_icache_invalidate(start: *mut c_void, len: usize);
+        fn vm_protect(
+            task: u32,
+            address: usize,
+            size: usize,
+            set_maximum: u32,
+            new_protection: i32,
+        ) -> i32;
+        fn mach_vm_region(
+            task: u32,
+            address: *mut u64,
+            size: *mut u64,
+            flavor: i32,
+            info: *mut i32,
+            count: *mut u32,
+            object_name: *mut u32,
+        ) -> i32;
+        fn getpagesize() -> i32;
+        #[link_name = "mach_task_self_"]
+        static MACH_TASK_SELF: u32;
+    }
+
+    const PROT_READ: i32 = 1;
+    const PROT_WRITE: i32 = 2;
+    const PROT_EXEC: i32 = 4;
+    const MAP_PRIVATE: i32 = 0x0002;
+    const MAP_ANON: i32 = 0x1000;
+    const MAP_FAILED: *mut c_void = usize::MAX as *mut c_void;
+    /// `VM_REGION_BASIC_INFO_64`, and how many 32-bit words its answer
+    /// has. The first two are the protection and the maximum
+    /// protection.
+    const VM_REGION_BASIC_INFO_64: i32 = 9;
+    const VM_REGION_BASIC_INFO_COUNT_64: u32 = 9;
+
+    /// The task this process is.
+    fn task() -> u32 {
+        // SAFETY: a word of the C library's, set before `main` and never
+        // written again.
+        unsafe { MACH_TASK_SELF }
+    }
+
+    /// A `kern_return_t` that is not success, as an error.
+    fn kern(answer: i32) -> std::io::Error {
+        std::io::Error::other(format!("kern_return_t {answer}"))
+    }
+
+    /// There is no file to seal: the memory of [`Inner::of_bytes`] is
+    /// anonymous.
+    pub(super) fn sealed(_bytes: &[u8]) -> Result<std::fs::File, MapError> {
+        Err(MapError::Unsupported)
+    }
+
+    /// A mapping: the code's `len` bytes at `at`, in `whole` bytes of
+    /// pages that are read and execute, until it is dropped.
+    pub(super) struct Inner {
+        at: *mut c_void,
+        len: usize,
+        whole: usize,
+    }
+
+    impl Inner {
+        /// [`super::Mapped::of_bytes`].
+        pub(super) fn of_bytes(bytes: &[u8]) -> Result<Inner, MapError> {
+            if bytes.is_empty() {
+                return Err(MapError::Empty);
+            }
+            // SAFETY: a call that reads a constant of the system.
+            let page = usize::try_from(unsafe { getpagesize() })
+                .ok()
+                .filter(|p| *p > 0)
+                .unwrap_or(16_384);
+            let Some(whole) = bytes.len().checked_next_multiple_of(page) else {
+                return Err(MapError::Mismatch("the code is longer than memory holds"));
+            };
+
+            // SAFETY: a new mapping at an address the system picks, of
+            // no file; read and write, private. Failure is `MAP_FAILED`,
+            // tested before the pointer is used.
+            let at = unsafe {
+                mmap(
+                    core::ptr::null_mut(),
+                    whole,
+                    PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANON,
+                    -1,
+                    0,
+                )
+            };
+            if at == MAP_FAILED {
+                return Err(refused_at("mmap", std::io::Error::last_os_error()));
+            }
+            // The mapping is `inner`'s from here: dropped, it is
+            // unmapped.
+            let inner = Inner {
+                at,
+                len: bytes.len(),
+                whole,
+            };
+            // SAFETY: `at` is `whole` bytes this process just mapped
+            // read and write, `bytes` is no longer, and the two do not
+            // overlap.
+            unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), at.cast::<u8>(), bytes.len()) };
+
+            // Read and execute, once: from here no byte of it is
+            // written.
+            // SAFETY: the whole mapping, and nothing points into it.
+            if unsafe { mprotect(at, whole, PROT_READ | PROT_EXEC) } != 0 {
+                return Err(refused_at(
+                    "mprotect(read and execute)",
+                    std::io::Error::last_os_error(),
+                ));
+            }
+            // SAFETY: the mapping made above.
+            unsafe { sys_icache_invalidate(at, whole) };
+
+            // The most it may ever be made is read and execute, too: the
+            // system lowers a maximum and never raises one.
+            // SAFETY: the whole mapping; the call changes what it may be
+            // made, and no byte of it.
+            let lowered =
+                unsafe { vm_protect(task(), at as usize, whole, 1, PROT_READ | PROT_EXEC) };
+            if lowered != 0 {
+                return Err(refused_at(
+                    "vm_protect(maximum, read and execute)",
+                    kern(lowered),
+                ));
+            }
+
+            // Both read back, as the seals of Linux's memory file are:
+            // the mapping is given out only when both are read and
+            // execute for all of it.
+            let (mut address, mut size) = (at as u64, 0u64);
+            let mut info = [0i32; VM_REGION_BASIC_INFO_COUNT_64 as usize];
+            let mut count = VM_REGION_BASIC_INFO_COUNT_64;
+            let mut object = 0u32;
+            // SAFETY: every pointer is to a local of the size the call
+            // writes: `count` says how many words `info` has.
+            let read = unsafe {
+                mach_vm_region(
+                    task(),
+                    &mut address,
+                    &mut size,
+                    VM_REGION_BASIC_INFO_64,
+                    info.as_mut_ptr(),
+                    &mut count,
+                    &mut object,
+                )
+            };
+            if read != 0 {
+                return Err(refused_at("mach_vm_region", kern(read)));
+            }
+            let covers = address <= at as u64
+                && address.saturating_add(size) >= (at as u64).saturating_add(whole as u64);
+            let (now, most) = (info[0], info[1]);
+            if !covers || now != PROT_READ | PROT_EXEC || most != PROT_READ | PROT_EXEC {
+                return Err(MapError::Refused(std::io::Error::other(
+                    "the memory does not read back as read and execute, now and at most",
+                )));
+            }
+            Ok(inner)
+        }
+
+        /// A file's code is not mapped on macOS yet.
+        pub(super) fn map(
+            _file: &std::fs::File,
+            _offset: u64,
+            _len: usize,
+        ) -> Result<Inner, MapError> {
+            Err(MapError::Unsupported)
+        }
+
+        pub(super) fn len(&self) -> usize {
+            self.len
+        }
+
+        /// The mapping holds exactly `bytes`.
+        ///
+        /// # Safety
+        ///
+        /// Nothing: the memory cannot change. It is `unsafe` as Linux's
+        /// is, whose file can.
+        pub(super) unsafe fn holds(&self, bytes: &[u8]) -> bool {
+            // SAFETY: `at` is the start of at least `len` mapped,
+            // readable bytes, alive as long as `self`.
+            let mapped = unsafe { core::slice::from_raw_parts(self.at.cast::<u8>(), self.len) };
+            super::same(mapped, bytes)
+        }
+
+        /// Call the function at `offset`.
+        ///
+        /// # Safety
+        ///
+        /// `offset` is inside the code and is the first instruction of
+        /// a function of the entry convention that reads `args.len()`
+        /// argument slots, as [`super::Mapped::arm`]'s caller vouched.
+        pub(super) unsafe fn call(
+            &self,
+            offset: u32,
+            ctx: &mut Context,
+            args: &[u64],
+        ) -> (u32, u64) {
+            // SAFETY: the caller's word, and `offset` is inside the
+            // mapping.
+            unsafe { super::call_at(self.at.cast::<u8>().add(offset as usize), ctx, args) }
+        }
+
+        /// Enter the body at `offset` at resume index `at`.
+        ///
+        /// # Safety
+        ///
+        /// `offset` is inside the code and is the first instruction of
+        /// a body of signature `BodyFn`, as [`super::Mapped::arm`]'s
+        /// caller vouched; `ctx` is borrowed exclusively for the call
+        /// and has `helpers` and `host` set.
+        pub(super) unsafe fn enter_at(&self, offset: u32, ctx: &mut Context, at: u32) -> u64 {
+            // SAFETY: `offset` is inside the mapping, and a function of
+            // the body signature starts there, as above.
+            let body: BodyFn = unsafe {
+                core::mem::transmute::<*mut u8, BodyFn>(self.at.cast::<u8>().add(offset as usize))
+            };
+            // SAFETY: the body signature's own terms.
+            unsafe { body(ctx, at) }
+        }
+
+        /// What the system let be done to the memory that it has to
+        /// refuse: each of the two calls that asked for read and write
+        /// again and got it. Empty when it refused both.
+        #[cfg(test)]
+        pub(super) fn changed(&self) -> Vec<&'static str> {
+            let mut done = Vec::new();
+            // SAFETY: the whole mapping. Where the system does change
+            // it, nothing writes through it.
+            if unsafe { mprotect(self.at, self.whole, PROT_READ | PROT_WRITE) } == 0 {
+                done.push("mprotect(read and write)");
+            }
+            // SAFETY: as above.
+            let again = unsafe {
+                vm_protect(
+                    task(),
+                    self.at as usize,
+                    self.whole,
+                    0,
+                    PROT_READ | PROT_WRITE,
+                )
+            };
+            if again == 0 {
+                done.push("vm_protect(read and write)");
+            }
+            done
+        }
+    }
+
+    impl Drop for Inner {
+        fn drop(&mut self) {
+            // SAFETY: `at` and `whole` are one mapping `mmap` made,
+            // owned by `self` alone, and nothing borrows from it. A
+            // failure leaves the mapping in place, which harms nothing.
+            unsafe {
+                munmap(self.at, self.whole);
+            }
+        }
+    }
+}
+
+#[cfg(not(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(windows, target_arch = "x86_64"),
+    all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
 )))]
 mod sys {
     //! Every other target: there is no mapping, so there is nothing to
@@ -1676,6 +2541,10 @@ mod sys {
     pub(super) enum Inner {}
 
     impl Inner {
+        pub(super) fn of_bytes(_bytes: &[u8]) -> Result<Inner, MapError> {
+            Err(MapError::Unsupported)
+        }
+
         pub(super) fn map(
             _file: &std::fs::File,
             _offset: u64,
