@@ -7,6 +7,7 @@
 - Date: 2026-12-24
 - Amends: 0009 (section 2: a run may ask before its profile has settled), 0012 (section 1: a run that was on both paths is no sample, and a build with no run on the bytecode to be held to gets one)
 - Issues: otmof-ops/cig-script#256 ("In-process JIT"), otmof-ops/cig-script#279 (S4), otmof-ops/cig-script#339 (step 4b)
+- Research: [cost-model.md](../research/cost-model.md) (what a compile costs beside what it saves, and when it pays to ask), [exits-and-demotion.md](../research/exits-and-demotion.md) (what a guess that fails costs), and the measurements named in the text: both designs built, the time to native code, and where a warmed run still spends its cycles
 
 ## Context
 
@@ -106,7 +107,7 @@ First runs, in homes that never saw the script, on the build with the change aga
 | `sieve` | 15.8 | 14.7 | 0.93 |
 | `loop`, which ends just after it asked | 3.8 | 4.0 | 1.05 |
 
-`server`, `spectral`, `words`, `fib`, `strbuild` and four of cig-compile's programs are the same: they end before a question pays, or the compiler has nothing for them.
+`server`, `spectral`, `words`, `fib`, `strbuild` and four of cig-compile's programs are the same: they end before a question pays, or the compiler has nothing for them. (Since decisions 0018 and 0019 it has something for `spectral`.)
 
 **No frame suffers.** Of the game loop at its own pace, 7,188 frames each: the 99th percentile of a run goes from 456 to 390 µs (p = 0.006), and its longest frame is as long as before (570 and 648 µs, p = 0.49). With everything on one processor it is 460 to 391, and 714 and 694. That is #256's budget: the 99th percentile may not be slower with the JIT than without.
 

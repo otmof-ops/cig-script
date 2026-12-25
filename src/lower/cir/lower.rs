@@ -186,6 +186,9 @@ pub fn lower(program: &ast::Program, file: &str) -> Result<Module, Fail> {
         next_instr: l.next_instr,
         next_region: l.next_region,
     };
+    // A function that reads a constant's slot has the constant, and does not
+    // capture the slot for it ([`super::constants`]).
+    super::constants::put_where_read(&mut m);
     // A pull that needs no closure is called by its index: the captures
     // that only handed such a pull's slot down are gone before anything
     // reads them ([`super::free`]).

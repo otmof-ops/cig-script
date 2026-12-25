@@ -54,7 +54,7 @@ footer         80 bytes, at the body's end
 | 0 | 8 | magic, ASCII `CIGNATV1` |
 | 8 | 4 | format version: `4` |
 | 12 | 4 | architecture: `1` x86-64, `2` aarch64 |
-| 16 | 4 | interface version: `8` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
+| 16 | 4 | interface version: `9` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
 | 20 | 4 | code length |
 | 24 | 4 | entry count |
 | 28 | 4 | site count |
@@ -248,7 +248,7 @@ bits are a pc and whose bits 32 and up say what happened.
 | 1 | `Raised` | a helper raised while the frame's pc was this one. The host holds the error        |
 | 2 | `Defect` | a register was not of its proven type: a defect in the compiler                     |
 
-`Context` is 88 bytes:
+`Context` is 96 bytes:
 
 | offset | size | field |
 |---:|---:|---|
@@ -265,6 +265,7 @@ bits are a pc and whose bits 32 and up say what happened.
 | 68 | 4 | `within`: for a body, the call in place it is in when it asks a helper that ends in `_in`, or returns: the call's place among the body's calls counted from 1, and 0 in the body's own function |
 | 72 | 8 | `sites`: for a body, the address of the function's site cells, eight bytes for each pc of its code: what a field instruction at that pc last found in a map that has a shape: the shape in the last four bytes (`layout::FIELD_SHAPE`), how many bytes the field's value lies from the map's first in the two before them (`layout::FIELD_OFFSET`), and in the first two the field's place, which is the runtime's own. Zero until the runtime found one there. Native code reads them; only the runtime writes them |
 | 80 | 8 | `placed`: for a body with calls in place, the address of a table with the site cells of the function of each |
+| 88 | 8 | `ways`: for a body, the address of a table of 1,024 rows (`layout::WAYS`) with what site cells held before they were written over. A row is 16 bytes: the address of the cell it is of (`layout::WAY_SITE`), and what that cell would hold for the shape in it (`layout::WAY_CELL`). `layout::way_at` chooses one for a cell and a shape. Never null in a body. Only the runtime writes the rows, and it may put another table here when a helper runs |
 
 These offsets, the helper table's below and the two sizes are constants
 in `cig_native::layout`: the layout of the 64-bit targets, the same in
@@ -287,7 +288,7 @@ There are sixteen helper functions a body calls, through its
 | 0 | `run(ctx, from, to) -> u64` | runs the frame's bytecode from pc `from` while the pc stays in `from..to`, a call in it to its return when the runtime can carry it; returns a stop's bits |
 | 8 | `list(ctx, reg) -> u32`      | 1 when register `reg` holds a list whose elements native code may read and write where they lie, with `ctx.left` and `ctx.right` set; 0 otherwise |
 | 16 | `again(ctx, pc) -> u64`     | runs the one instruction at `pc`, whose machine code in the body did not cover the operands it met; returns a stop's bits |
-| 24 | `push(ctx, list, value, dst) -> u32` | `list.push(value)` for the list in register `list` and the value in register `value`, with the list put in register `dst`; 1 when done, 0 with nothing changed |
+| 24 | `push(ctx, list, value, dst) -> u32` | `list.push(value)` for the list in register `list` and the value in register `value`, which moves, with the list put in register `dst`; 1 when done, 0 with nothing changed |
 | 32 | `copy(ctx, dst, src) -> u32` | register `dst` takes register `src`'s value, whatever either holds, as `mov` gives it; 1 when done, 0 with nothing changed |
 | 40 | `clear(ctx, reg) -> u32`    | register `reg` holds null, and what it held is freed; 1 when done, 0 with nothing changed |
 | 48 | `fields(ctx, reg) -> u32`   | 1 when register `reg` holds a map that has a shape, whose values native code may read and write where they lie, with `ctx.left` set to the address of the first and `ctx.right` to the shape; 0 otherwise |
@@ -332,6 +333,15 @@ stand after them, and so does every list in view after `copy` and
 is in view. Each returns 0, having changed nothing, where the runtime
 cannot (a register that carries a cell, a list something is walking),
 and the body then has the interpreter run the instruction.
+
+**`push` moves its value,** as a call moves an argument that nobody
+reads after it: nothing is counted, and the register holds null. A body
+can ask for less than the call does. `value` with bit 30 set
+(`PUSH_SHARED`) is a register that keeps its value, one the script goes
+on with; with bit 31 set (`PUSH_CONSTANT`) it is the number of a
+constant of the function the body is of. `dst` with every bit set
+(`PUSH_NOWHERE`) is no register: nobody reads what the call gives, and
+the list stays where it is.
 
 **`fields` and the site cells make a field one compare and a load.** A
 map a script writes as a record has a **shape**: a number shared by

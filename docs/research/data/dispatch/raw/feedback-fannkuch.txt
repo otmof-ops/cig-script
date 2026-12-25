@@ -1,0 +1,41 @@
+1616 22
+feedback: recordings=1 steps=all
+fn0 - started
+  15 callm method {list} 2:2
+  30 callm method {list} 2:2
+  50 eqj operands {int} {int}
+  53 subk operands {int} {int}
+  54 setindex operands {list} {int}
+  58 subk operands {int} {int}
+  63 callm method {list} 2:9
+  68 getindex operands {list} {int}
+  72 eqj operands {int} {int}
+  80 ltj operands {int} {int}
+  84 getindex operands {list} {int}
+  87 getindex operands {list} {int}
+  89 setindex operands {list} {int}
+  93 setindex operands {list} {int}
+  97 addk operands {int} {int}
+  99 subk operands {int} {int}
+  102 addk operands {int} {int}
+  104 getindex operands {list} {int}
+  108 lej operands {int} {int}
+  112 modk operands {int} {int}
+  113 nej operands {int} {int}
+  115 add operands {int} {int}
+  118 sub operands {int} {int}
+  126 nej operands {int} {int}
+  133 getindex operands {list} {int}
+  139 ltj operands {int} {int}
+  143 addk operands {int} {int}
+  144 getindex operands {list} {int}
+  146 setindex operands {list} {int}
+  150 addk operands {int} {int}
+  153 setindex operands {list} {int}
+  157 getindex operands {list} {int}
+  159 subk operands {int} {int}
+  160 setindex operands {list} {int}
+  164 getindex operands {list} {int}
+  166 lej operands {int} {int}
+  171 addk operands {int} {int}
+  174 addk operands {int} {int}

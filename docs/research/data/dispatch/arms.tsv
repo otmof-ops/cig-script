@@ -1,0 +1,337 @@
+program	arm	entries	own	under_calls	own_per_entry	all_per_entry
+closures	outside	0	26301998	1621561		
+closures	shared	0	14100991	4702673		
+closures	dispatch	0	17700285	0		
+closures	mov	400004	9300086	0	23.25	23.25
+closures	steps	300016	4800032	0	16.00	16.00
+closures	forloop	100000	3199993	0	32.00	32.00
+closures	nop	100000	2099844	0	21.00	21.00
+closures	addk	100000	1500000	0	15.00	15.00
+closures	add	100000	1100000	0	11.00	11.00
+closures	call+ret+tailcall+callf	400001	800002	0	2.00	2.00
+closures	getup+cellget	100000	600000	0	6.00	6.00
+closures	loadk	3	48	0	16.00	16.00
+closures	loadint	3	9	0	3.00	3.00
+csv	shared	0	2240506	57352628		
+csv	dispatch	0	3080491	0		
+csv	getfield	20000	1860006	820054	93.00	134.00
+csv	iternext	20001	960027	379981	48.00	67.00
+csv	nop	40000	839948	0	21.00	21.00
+csv	modk	20000	640000	0	32.00	32.00
+csv	forloop	20000	639993	0	32.00	32.00
+csv	mov	20007	520161	0	26.00	26.00
+csv	mulk	20000	300000	0	15.00	15.00
+csv	add	20000	220000	0	11.00	11.00
+csv	outside	0	666	6129		
+csv	steps	14	236	0	16.86	16.86
+csv	loadk	6	99	0	16.50	16.50
+csv	loadint	3	9	0	3.00	3.00
+csv	call+ret+tailcall+callf	1	2	0	2.00	2.00
+deltablue	dispatch	0	1834375	0		
+deltablue	shared	0	1336386	67306		
+deltablue	getindex	19000	1216000	0	64.00	64.00
+deltablue	setindex	10000	730000	0	73.00	73.00
+deltablue	steps	39516	640284	0	16.20	16.20
+deltablue	forloop	10020	317126	0	31.65	31.65
+deltablue	modk	9520	304640	0	32.00	32.00
+deltablue	mulk	19000	285000	0	15.00	15.00
+deltablue	addk	19000	285000	0	15.00	15.00
+deltablue	nop	10040	210814	0	21.00	21.00
+deltablue	eqj	9500	161500	0	17.00	17.00
+deltablue	subk	9500	142500	0	15.00	15.00
+deltablue	add	9520	104720	0	11.00	11.00
+deltablue	mov	1027	22679	0	22.08	22.08
+deltablue	outside	0	462	5979		
+deltablue	loadint	531	1593	0	3.00	3.00
+deltablue	iternext	21	929	0	44.24	44.24
+deltablue	loadk	9	150	0	16.67	16.67
+deltablue	mul	1	11	0	11.00	11.00
+deltablue	call+ret+tailcall+callf	1	2	0	2.00	2.00
+dispatch	getindex	300000	21000000	6450000	70.00	91.50
+dispatch	dispatch	0	24700424	0		
+dispatch	shared	0	16951087	5705023		
+dispatch	modk	500000	16047278	0	32.09	32.09
+dispatch	outside	0	15302097	21157		
+dispatch	mov	450003	10500066	0	23.33	23.33
+dispatch	forloop	150000	4799993	0	32.00	32.00
+dispatch	nop	150000	3149766	0	21.00	21.00
+dispatch	steps	150024	2400220	0	16.00	16.00
+dispatch	addk	150000	2250000	0	15.00	15.00
+dispatch	call+ret+tailcall+callf	300001	600002	0	2.00	2.00
+dispatch	mul	50000	550000	0	11.00	11.00
+dispatch	sub	50000	550000	0	11.00	11.00
+dispatch	add	50000	550000	0	11.00	11.00
+dispatch	loadk	4	65	0	16.25	16.25
+dispatch	loadint	3	9	0	3.00	3.00
+fannkuch	dispatch	0	127566784	0		
+fannkuch	getindex	1321062	84547968	0	64.00	64.00
+fannkuch	shared	0	49271358	29992428		
+fannkuch	setindex	1060163	77391899	0	73.00	73.00
+fannkuch	steps	3684486	64877104	0	17.61	17.61
+fannkuch	nop	819955	17217755	0	21.00	21.00
+fannkuch	ltj	750657	14012943	0	18.67	18.67
+fannkuch	addk	860250	12903750	0	15.00	15.00
+fannkuch	subk	518727	7780905	0	15.00	15.00
+fannkuch	mov	260947	5821533	0	22.31	22.31
+fannkuch	eqj	289861	5008277	0	17.28	17.28
+fannkuch	lej	109600	2151665	0	19.63	19.63
+fannkuch	nej	109601	1952657	0	17.82	17.82
+fannkuch	modk	40320	1290240	0	32.00	32.00
+fannkuch	testn	109601	1026729	0	9.37	9.37
+fannkuch	loadint	330198	990594	0	3.00	3.00
+fannkuch	loadbool	80642	564494	0	7.00	7.00
+fannkuch	test	40321	403209	0	10.00	10.00
+fannkuch	sub	20160	221760	0	11.00	11.00
+fannkuch	add	20160	221760	0	11.00	11.00
+fannkuch	outside	0	18414	11391		
+fannkuch	forloop	16	498	0	31.12	31.12
+fannkuch	loadk	8	136	0	17.00	17.00
+fannkuch	call+ret+tailcall+callf	1	2	0	2.00	2.00
+fib	outside	0	24765783	25522		
+fib	dispatch	0	20393964	0		
+fib	shared	0	16024519	1934		
+fib	steps	485571	7768846	0	16.00	16.00
+fib	ltj	242785	4491523	0	18.50	18.50
+fib	subk	242784	3641760	0	15.00	15.00
+fib	add	121392	1335312	0	11.00	11.00
+fib	call+ret+tailcall+callf	485571	971142	0	2.00	2.00
+fib	loadint	242786	728358	0	3.00	3.00
+fib	mov	2	48	0	24.00	24.00
+fib	loadk	1	17	0	17.00	17.00
+json	shared	0	1320328	215555848		
+json	dispatch	0	1980325	0		
+json	modk	20000	640000	0	32.00	32.00
+json	forloop	20000	639993	0	32.00	32.00
+json	mov	20004	520089	0	26.00	26.00
+json	nop	20000	419974	0	21.00	21.00
+json	eqk	20000	340000	0	17.00	17.00
+json	outside	0	411	6051		
+json	steps	8	134	0	16.75	16.75
+json	loadk	3	51	0	17.00	17.00
+json	loadint	3	9	0	3.00	3.00
+json	call+ret+tailcall+callf	1	2	0	2.00	2.00
+json-deep	shared	0	228466	4719588		
+json-deep	dispatch	0	400383	0		
+json-deep	outside	0	223458	22670		
+json-deep	getfield	1457	133321	52140	91.50	127.29
+json-deep	mov	6561	153451	0	23.39	23.39
+json-deep	steps	6564	116688	0	17.78	17.78
+json-deep	iternext	1456	62244	13832	42.75	52.25
+json-deep	nop	2185	45885	0	21.00	21.00
+json-deep	forloop	1093	32421	0	29.66	29.66
+json-deep	nej	1093	18945	0	17.33	17.33
+json-deep	loadk	1100	18700	0	17.00	17.00
+json-deep	subk	1092	16380	0	15.00	15.00
+json-deep	add	1457	16027	0	11.00	11.00
+json-deep	testn	1093	10201	0	9.33	9.33
+json-deep	call+ret+tailcall+callf	4373	8746	0	2.00	2.00
+json-deep	loadint	2191	6573	0	3.00	3.00
+lists	shared	0	5730728	16621508		
+lists	dispatch	0	6420572	0		
+lists	outside	0	4591131	10340		
+lists	modk	120000	3840000	0	32.00	32.00
+lists	forloop	60000	1919993	0	32.00	32.00
+lists	mov	60009	1560207	0	26.00	26.00
+lists	mulk	90002	1350030	0	15.00	15.00
+lists	nop	60000	1259909	0	21.00	21.00
+lists	eqk	60000	1020000	0	17.00	17.00
+lists	call+ret+tailcall+callf	90003	180006	0	2.00	2.00
+lists	steps	14	210	0	15.00	15.00
+lists	getindex	2	132	19	66.00	75.50
+lists	loadk	5	82	0	16.40	16.40
+lists	subk	1	15	0	15.00	15.00
+lists	loadint	3	9	0	3.00	3.00
+loop	shared	0	22001801	3284		
+loop	dispatch	0	22000567	0		
+loop	modk	400000	13134464	0	32.84	32.84
+loop	forloop	400000	12799993	0	32.00	32.00
+loop	nop	400000	8399376	0	21.00	21.00
+loop	mul	400000	4400000	0	11.00	11.00
+loop	add	400000	4400000	0	11.00	11.00
+loop	outside	0	3777	6028		
+loop	steps	52	608	0	11.69	11.69
+loop	mov	3	66	0	22.00	22.00
+loop	loadk	2	31	0	15.50	15.50
+loop	loadint	3	9	0	3.00	3.00
+loop	call+ret+tailcall+callf	1	2	0	2.00	2.00
+mandel	dispatch	0	151634138	0		
+mandel	shared	0	148053973	27459		
+mandel	steps	2734347	44159662	0	16.15	16.15
+mandel	mul	3806510	41871610	0	11.00	11.00
+mandel	add	1877655	20654205	0	11.00	11.00
+mandel	lej	625885	15005832	0	23.98	23.98
+mandel	mov	626208	13776576	0	22.00	22.00
+mandel	nop	651645	13683492	0	21.00	21.00
+mandel	ltj	651485	12368009	0	18.98	18.98
+mandel	addk	636077	9541155	0	15.00	15.00
+mandel	sub	625885	6884735	0	11.00	11.00
+mandel	test	666879	6637988	0	9.95	9.95
+mandel	divk	51200	1126400	0	22.00	22.00
+mandel	forloop	25760	823193	0	31.96	31.96
+mandel	subk	51200	768000	0	15.00	15.00
+mandel	loadk	51205	716879	0	14.00	14.00
+mandel	loadbool	41008	287056	0	7.00	7.00
+mandel	loadint	25767	77301	0	3.00	3.00
+mandel	outside	0	14691	6149		
+mandel	call+ret+tailcall+callf	1	2	0	2.00	2.00
+maps	shared	0	4000656	117502212		
+maps	dispatch	0	6600407	0		
+maps	forloop	100000	3199986	0	32.00	32.00
+maps	nop	100000	2099844	0	21.00	21.00
+maps	mov	50005	1150110	0	23.00	23.00
+maps	mulk	50000	750000	0	15.00	15.00
+maps	testn	50000	475000	0	9.50	9.50
+maps	steps	25019	400266	0	16.00	16.00
+maps	addk	25000	375000	0	15.00	15.00
+maps	setindex	50000	250000	0	5.00	5.00
+maps	outside	0	1125	6025		
+maps	loadk	4	62	0	15.50	15.50
+maps	loadint	5	15	0	3.00	3.00
+maps	call+ret+tailcall+callf	1	2	0	2.00	2.00
+nbody	shared	0	189197149	62153539		
+nbody	dispatch	0	189791906	0		
+nbody	getfield	4200260	189015016	4223	45.00	45.00
+nbody	setfield	1500003	76500860	1015	51.00	51.00
+nbody	steps	2800203	47041644	0	16.80	16.80
+nbody	mul	3500149	38501639	0	11.00	11.00
+nbody	getindex	300033	20542257	4940532	68.47	84.93
+nbody	add	1300085	14300935	0	11.00	11.00
+nbody	sub	1200080	13200880	0	11.00	11.00
+nbody	forloop	320030	9540883	0	29.81	29.81
+nbody	nop	420035	8820098	0	21.00	21.00
+nbody	iternext	120006	5340267	1520076	44.50	57.17
+nbody	mov	280035	6200781	0	22.14	22.14
+nbody	div	200023	3800437	0	19.00	19.00
+nbody	outside	0	2214089	346302		
+nbody	getup+cellget	320030	1920180	0	6.00	6.00
+nbody	addk	100010	1500150	0	15.00	15.00
+nbody	loadint	180026	540078	0	3.00	3.00
+nbody	loadk	20035	280517	0	14.00	14.00
+nbody	loadnull	20000	180000	0	9.00	9.00
+nbody	call+ret+tailcall+callf	40005	80010	0	2.00	2.00
+nbody	mulk	14	210	0	15.00	15.00
+regex-ish	shared	0	2000933	72261404		
+regex-ish	dispatch	0	4400720	0		
+regex-ish	forloop	80000	2559993	0	32.00	32.00
+regex-ish	mov	80013	2080307	0	26.00	26.00
+regex-ish	nop	80000	1679883	0	21.00	21.00
+regex-ish	outside	0	1278	6007		
+regex-ish	steps	18	254	0	14.11	14.11
+regex-ish	loadk	13	218	0	16.77	16.77
+regex-ish	mul	1	11	0	11.00	11.00
+regex-ish	loadint	3	9	0	3.00	3.00
+regex-ish	call+ret+tailcall+callf	1	2	0	2.00	2.00
+richards	getindex	169998	11409894	1710114	67.12	77.18
+richards	dispatch	0	7811099	0		
+richards	shared	0	4031087	2600801		
+richards	getfield	130004	5850768	367	45.00	45.01
+richards	setfield	39994	2039919	185	51.01	51.01
+richards	steps	90015	1600200	0	17.78	17.78
+richards	forloop	50010	1530299	0	30.60	30.60
+richards	nop	50010	1050158	0	21.00	21.00
+richards	lej	50000	980003	0	19.60	19.60
+richards	mov	30013	690301	0	23.00	23.00
+richards	modk	20002	640064	0	32.00	32.00
+richards	addk	40002	600030	0	15.00	15.00
+richards	subk	9997	149955	0	15.00	15.00
+richards	loadint	20015	60045	0	3.00	3.00
+richards	outside	0	870	6204		
+richards	add	10	110	0	11.00	11.00
+richards	loadk	6	102	0	17.00	17.00
+richards	mul	1	11	0	11.00	11.00
+richards	call+ret+tailcall+callf	1	2	0	2.00	2.00
+sieve	shared	0	30346793	89754005		
+sieve	dispatch	0	70444862	0		
+sieve	setindex	607827	44371371	0	73.00	73.00
+sieve	nop	1208474	25376698	0	21.00	21.00
+sieve	iternext	300002	13500074	0	45.00	45.00
+sieve	lej	608473	12169358	0	20.00	20.00
+sieve	steps	634734	10155520	0	16.00	16.00
+sieve	forloop	300001	9600025	0	32.00	32.00
+sieve	mov	300005	7800112	0	26.00	26.00
+sieve	add	607825	6686075	0	11.00	11.00
+sieve	testn	300547	2979372	0	9.91	9.91
+sieve	loadbool	300004	2100028	0	7.00	7.00
+sieve	addk	26543	398145	0	15.00	15.00
+sieve	getindex	546	34944	0	64.00	64.00
+sieve	outside	0	13365	6094		
+sieve	mul	648	7128	0	11.00	11.00
+sieve	loadk	6	96	0	16.00	16.00
+sieve	loadint	6	18	0	3.00	3.00
+sieve	call+ret+tailcall+callf	1	2	0	2.00	2.00
+spectral	shared	0	93837414	1609521		
+spectral	dispatch	0	82597565	0		
+spectral	outside	0	40809243	21708		
+spectral	getindex	400400	25625608	1719	64.00	64.00
+spectral	mov	816290	17974894	0	22.02	22.02
+spectral	add	1600200	17602200	0	11.00	11.00
+spectral	forloop	404210	12906419	0	31.93	31.93
+spectral	addk	800000	12000000	0	15.00	15.00
+spectral	divk	400000	9600000	0	24.00	24.00
+spectral	mul	800200	8802200	0	11.00	11.00
+spectral	nop	404210	8487838	0	21.00	21.00
+spectral	div	400001	7200019	0	18.00	18.00
+spectral	steps	412326	6661414	0	16.16	16.16
+spectral	loadk	404110	5657564	0	14.00	14.00
+spectral	call+ret+tailcall+callf	800081	1600162	0	2.00	2.00
+spectral	loadint	4129	12387	0	3.00	3.00
+strbuild	shared	0	160322	51113075		
+strbuild	dispatch	0	330329	0		
+strbuild	forloop	10000	319993	0	32.00	32.00
+strbuild	nop	10000	209987	0	21.00	21.00
+strbuild	addk	10000	150000	0	15.00	15.00
+strbuild	outside	0	309	6041		
+strbuild	steps	7	128	0	18.29	18.29
+strbuild	loadk	5	85	0	17.00	17.00
+strbuild	mov	3	66	0	22.00	22.00
+strbuild	loadint	4	12	0	3.00	3.00
+strbuild	mul	1	11	0	11.00	11.00
+strbuild	call+ret+tailcall+callf	1	2	0	2.00	2.00
+strings	shared	0	1500456	49109041		
+strings	dispatch	0	3300322	0		
+strings	forloop	60000	1919993	0	32.00	32.00
+strings	mov	60005	1560115	0	26.00	26.00
+strings	nop	60000	1259909	0	21.00	21.00
+strings	outside	0	768	6104		
+strings	steps	12	178	0	14.83	14.83
+strings	loadk	4	65	0	16.25	16.25
+strings	loadint	2	6	0	3.00	3.00
+strings	call+ret+tailcall+callf	1	2	0	2.00	2.00
+trees	shared	0	96296932	195226480		
+trees	dispatch	0	150530056	0		
+trees	outside	0	137602590	26556		
+trees	getindex	1343498	87645506	6355690	65.24	69.97
+trees	steps	2697946	43165592	0	16.00	16.00
+trees	nej	1348956	28322618	12140604	21.00	30.00
+trees	loadnull	1354414	12189726	0	9.00	9.00
+trees	subk	669020	10035300	0	15.00	15.00
+trees	loadint	2692473	8077419	0	3.00	3.00
+trees	add	674476	7419236	0	11.00	11.00
+trees	call+ret+tailcall+callf	2697913	5395826	0	2.00	2.00
+trees	mov	10952	262833	0	24.00	24.00
+trees	forloop	5456	174557	0	31.99	31.99
+trees	nop	5461	114655	0	21.00	21.00
+trees	addk	10	150	0	15.00	15.00
+trees	loadk	7	119	0	17.00	17.00
+trees	lej	6	119	0	19.83	19.83
+trees	sub	5	55	0	11.00	11.00
+words	shared	0	4439992	81060015		
+words	getindex	40997	3435772	11876732	83.81	373.50
+words	dispatch	0	8407195	0		
+words	mov	120011	2883259	0	24.02	24.02
+words	iternext	40999	1967910	778905	48.00	67.00
+words	nop	80997	1700807	0	21.00	21.00
+words	modk	40000	1280000	0	32.00	32.00
+words	forloop	40000	1279993	0	32.00	32.00
+words	steps	40024	640362	0	16.00	16.00
+words	mulk	40000	600000	0	15.00	15.00
+words	addk	39003	585045	0	15.00	15.00
+words	testn	40000	360997	0	9.02	9.02
+words	setindex	40000	200000	0	5.00	5.00
+words	lej	997	19939	0	20.00	20.00
+words	nej	996	17809	0	17.88	17.88
+words	outside	0	1278	6019		
+words	ltj	119	2856	4284	24.00	60.00
+words	loadk	9	150	0	16.67	16.67
+words	loadint	4	12	0	3.00	3.00
+words	call+ret+tailcall+callf	1	2	0	2.00	2.00

@@ -5,7 +5,7 @@
 
 use crate::loader::Helpers;
 
-/// The 88 bytes native code and its caller share for one call from the
+/// The 96 bytes native code and its caller share for one call from the
 /// caller: the two counts native code spends, where it writes why it
 /// left, and (for a body) the frame, the helper table and the host the
 /// helpers find their host by.
@@ -90,6 +90,15 @@ pub struct Context {
     /// function are, as `sites` is where the body's own are. Null for a body
     /// that has none, and for an entry.
     pub placed: *const *const u64,
+    /// Bodies: where a field instruction may find the shapes it met before the
+    /// one its cell has: [`layout::WAYS`](crate::layout::WAYS) rows, of which
+    /// the cell's address and a map's shape choose one
+    /// ([`layout::way_at`](crate::layout::way_at)). A row is of the cell whose
+    /// address it has, and holds what that cell would hold for the shape in it.
+    /// Never null in a body; null for an entry. Native code reads the rows, and
+    /// only the runtime writes them. It may put another table here when a
+    /// helper runs.
+    pub ways: *const u64,
 }
 
 impl Context {
@@ -138,6 +147,7 @@ impl Context {
             within: 0,
             sites: core::ptr::null(),
             placed: core::ptr::null(),
+            ways: core::ptr::null(),
         }
     }
 }
@@ -171,6 +181,7 @@ const _: () = {
     assert!(core::mem::offset_of!(Context, within) == layout::CONTEXT_WITHIN);
     assert!(core::mem::offset_of!(Context, sites) == layout::CONTEXT_SITES);
     assert!(core::mem::offset_of!(Context, placed) == layout::CONTEXT_PLACED);
+    assert!(core::mem::offset_of!(Context, ways) == layout::CONTEXT_WAYS);
 
     // Every field by name, with no `..`: a field added to `Context` does
     // not compile until it is named here, with its constant and its
@@ -190,6 +201,7 @@ const _: () = {
             within: _,
             sites: _,
             placed: _,
+            ways: _,
         } = it;
     };
 };

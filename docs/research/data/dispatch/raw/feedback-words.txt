@@ -1,0 +1,21 @@
+997 w0 41
+feedback: recordings=1 steps=all
+fn0 - started
+  12 mulk operands {int} {int}
+  13 modk operands {int} {int}
+  16 callm method {list} 2:2
+  21 callm method {list} 2:22
+  28 callm method {string} 1:6
+  38 callm method {map} 3:5
+  41 getindex operands {map} {string}
+  43 addk operands {int} {int}
+  44 setindex operands {map} {string}
+  49 setindex operands {map} {string}
+  58 callm.l method {map} 3:2
+  65 getindex operands {map} {string}
+  67 lej operands {int} {int}
+  69 getindex operands {map} {string}
+  71 nej operands {int} {int}
+  72 ltj operands {string} {string}
+  77 getindex operands {map} {string}
+  81 callm.l method {map} 3:0

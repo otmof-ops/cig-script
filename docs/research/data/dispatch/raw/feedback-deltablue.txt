@@ -1,0 +1,20 @@
+964306 9500
+feedback: recordings=1 steps=all
+fn0 - started
+  4 callm method {list} 2:8
+  8 mul operands {int} {int}
+  26 callm method {list} 2:2
+  41 setindex operands {list} {int}
+  52 subk operands {int} {int}
+  53 getindex operands {list} {int}
+  56 mulk operands {int} {int}
+  57 mulk operands {int} {int}
+  58 add operands {int} {int}
+  59 addk operands {int} {int}
+  60 modk operands {int} {int}
+  62 getindex operands {list} {int}
+  64 eqj operands {int} {int}
+  66 setindex operands {list} {int}
+  70 addk operands {int} {int}
+  83 add operands {int} {int}
+  84 modk operands {int} {int}

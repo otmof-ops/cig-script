@@ -2,6 +2,8 @@
 
 **Status:** accepted and built, 2026-12-24 (#256, "In-process JIT", steps 5 and 6; #279, S4; #339, step 4b). It adds to [0008](0008-exits-for-guesses.md), [0012](0012-a-scripts-runs-decide-its-path.md) and [0015](0015-native-code-comes-while-the-script-runs.md).
 
+**Research:** [learning.md](../research/learning.md) has the rule for telling two paths apart by noisy times, and [exits-and-demotion.md](../research/exits-and-demotion.md) what a function that is given up leaves behind.
+
 ## Context
 
 What to compile is a model's guess. Two things check it. A guess that keeps failing in a body is counted where it fails, and the way in is given up (decision 0008). And a script's runs are timed with the native code and without it, one whole run at a time, until one path has won (decision 0012).

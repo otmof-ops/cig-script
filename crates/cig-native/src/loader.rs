@@ -344,7 +344,12 @@ pub trait Host {
     fn again(&mut self, ctx: &mut Context, pc: u32) -> Stop;
     /// `list.push(value)`, for the list in register `list` and the
     /// value in register `value`, with the list put in register `dst`
-    /// (the call's result): `true` when it is done. `false`, with
+    /// (the call's result), or nowhere
+    /// ([`PUSH_NOWHERE`](crate::layout::PUSH_NOWHERE)): `true` when it is
+    /// done. The value moves, as an argument does: its register holds null
+    /// after it. `value` may say that it is shared instead, or is a constant
+    /// ([`PUSH_SHARED`](crate::layout::PUSH_SHARED),
+    /// [`PUSH_CONSTANT`](crate::layout::PUSH_CONSTANT)). `false`, with
     /// nothing changed, when register `list` holds no list the host can
     /// add to now; the body then has the interpreter run the
     /// instructions. After it, no list is where native code last saw

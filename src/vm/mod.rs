@@ -104,12 +104,13 @@ mod native;
 #[cfg(test)]
 mod tests;
 pub(crate) mod trying;
+mod ways;
 
 pub(crate) use native::SLICE;
 use native::{has_body_room, BodyEntry, Has};
 pub use native::{stack_starts_here, Native, Unit, Worked};
 
-use cig_native::layout::field_cell;
+use cig_native::layout::{field_cell, PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED};
 use cig_native::{Context as NativeCtx, Host, Item as NativeItem, Stop as NativeStop};
 
 /// `CIG_VM_STATS=1`: instructions executed and time by opcode, written to
@@ -289,6 +290,9 @@ pub struct Program {
     /// The steps a body is given at a time that can be left at any of them, in
     /// each build the run has ([`Program::in_slices`]).
     slice: std::cell::Cell<u32>,
+    /// Where the fields of maps of several shapes lie, for every site of the
+    /// program's functions.
+    ways: Rc<ways::Ways>,
 }
 
 /// The loaded functions, by pre-order index.
@@ -346,6 +350,8 @@ struct Proto {
     /// cells where they lie, as `cig_native::layout` places what is in
     /// them.
     sites: Vec<std::cell::Cell<u64>>,
+    /// What the sites of every function of the program held before.
+    ways: Rc<ways::Ways>,
     /// What a recording saw at each pc (decision 0003, section 5): made when a
     /// recording first reaches the function, and never written into the bytecode.
     record: OnceCell<feedback::Record>,
@@ -749,9 +755,10 @@ pub fn load_hashed(v: Verified<'_>, hash: [u8; 32]) -> Result<Rc<Program>, Diagn
 
 fn load_as(v: Verified<'_>, hash: Option<[u8; 32]>) -> Result<Rc<Program>, Diagnostic> {
     let known = Known::new();
+    let ways = Rc::default();
     let mut funcs = Vec::new();
     let mut heads = Vec::new();
-    flatten(&v.module().main, &mut funcs, &mut heads, &known)?;
+    flatten(&v.module().main, &mut funcs, &mut heads, &known, &ways)?;
     Ok(Rc::new(Program {
         funcs: Funcs(funcs.into_iter().map(OnceCell::from).collect()),
         heads,
@@ -766,6 +773,7 @@ fn load_as(v: Verified<'_>, hash: Option<[u8; 32]>) -> Result<Rc<Program>, Diagn
         has_bodies: std::cell::Cell::new(false),
         late: std::cell::Cell::new(false),
         slice: std::cell::Cell::new(native::WHOLE),
+        ways,
     }))
 }
 
@@ -811,6 +819,7 @@ pub fn open(bytes: Vec<u8>) -> Result<Rc<Program>, Diagnostic> {
         has_bodies: std::cell::Cell::new(false),
         late: std::cell::Cell::new(false),
         slice: std::cell::Cell::new(native::WHOLE),
+        ways: Rc::default(),
     });
     program.ready(0, Span::default())?;
     Ok(program)
@@ -1313,7 +1322,7 @@ impl Program {
         let v = verify_function(&f, place, &head).map_err(|e| refusal(&e))?;
         let children = reader.children(i).iter().map(|&c| c as usize).collect();
         let f = v.function();
-        build(f, index, v.into_code(), children, &self.known)
+        build(f, index, v.into_code(), children, &self.known, &self.ways)
     }
 }
 
@@ -1638,7 +1647,7 @@ impl<'p> $Host<'_, '_, 'p> {
 
     /// `getfield A, B, K`, as the fast path runs it.
     #[inline(always)]
-    fn quick_getfield(&mut self, at: usize, w: Word) -> Option<()> {
+    fn quick_getfield(&mut self, ctx: &mut NativeCtx, at: usize, w: Word) -> Option<()> {
         let proto = self.proto;
         let (slot, object) = self.two(w.a(), w.b())?;
         let Value::Map(map) = object else {
@@ -1650,11 +1659,8 @@ impl<'p> $Host<'_, '_, 'p> {
         let found = match shaped(&map, site) {
             Some(i) => map.field(i)?,
             None => {
-                let Value::Str(name) = proto.consts.get(w.c() as usize)? else {
-                    return None;
-                };
-                let i = field_index(&map, name, proto.hints.get(at)?)?;
-                learn(&map, site, i);
+                let i = field_elsewhere(proto, at, &map, w.c())?;
+                ctx.ways = proto.ways.start();
                 map.get_index(i)?.1
             }
         };
@@ -1665,7 +1671,7 @@ impl<'p> $Host<'_, '_, 'p> {
     /// `setfield A, K, C` for a field the map has, as the fast path
     /// runs it.
     #[inline(always)]
-    fn quick_setfield(&mut self, at: usize, w: Word) -> Option<()> {
+    fn quick_setfield(&mut self, ctx: &mut NativeCtx, at: usize, w: Word) -> Option<()> {
         let proto = self.proto;
         let regs = self.m.stack.get(self.base..)?;
         let Value::Map(map) = regs.get(w.a() as usize)? else {
@@ -1677,11 +1683,8 @@ impl<'p> $Host<'_, '_, 'p> {
         let slot = match shaped(&map, site) {
             Some(i) => map.field_mut(i)?,
             None => {
-                let Value::Str(name) = proto.consts.get(w.b() as usize)? else {
-                    return None;
-                };
-                let i = field_index(&map, name, proto.hints.get(at)?)?;
-                learn(&map, site, i);
+                let i = field_elsewhere(proto, at, &map, w.b())?;
+                ctx.ways = proto.ways.start();
                 map.get_index_mut(i)?.1
             }
         };
@@ -1757,7 +1760,7 @@ impl<'p> $Host<'_, '_, 'p> {
     /// its callers, with the small parts it asks: it is what machine code asks
     /// for most, and one function each.
     #[inline(always)]
-    fn quick_here(&mut self, pc: u32) -> u32 {
+    fn quick_here(&mut self, ctx: &mut NativeCtx, pc: u32) -> u32 {
         let at = pc as usize;
         // The fast path's own code, on registers that carry no cell: an
         // instruction that names one that does is not run here.
@@ -1772,8 +1775,8 @@ impl<'p> $Host<'_, '_, 'p> {
         // around it (whose frame is the price of every arm it holds).
         let done = match w.op() {
             byte::GETUP | byte::CELLGET => self.quick_upvalue(w),
-            byte::GETFIELD => self.quick_getfield(at, w),
-            byte::SETFIELD => self.quick_setfield(at, w),
+            byte::GETFIELD => self.quick_getfield(ctx, at, w),
+            byte::SETFIELD => self.quick_setfield(ctx, at, w),
             byte::GETINDEX => self.quick_getindex(w),
             byte::SETINDEX => self.quick_setindex(w),
             byte::LOADK => self.quick_constant(w),
@@ -2075,36 +2078,61 @@ impl Host for $Host<'_, '_, '_> {
     }
 
     fn push(&mut self, _ctx: &mut NativeCtx, list: u32, value: u32, dst: u32) -> bool {
-        let at = |r: u32| self.base.saturating_add(r as usize);
-        let (list, value, dst) = (at(list), at(value), at(dst));
+        let (list, to) = (list as usize, dst as usize);
+        let is_constant = value & PUSH_CONSTANT != 0;
+        let value_moves = value & (PUSH_CONSTANT | PUSH_SHARED) == 0;
+        let from = (value & !(PUSH_CONSTANT | PUSH_SHARED)) as usize;
         // A register that carries a cell is read and written through
-        // it: the interpreter's.
-        if !self.proto.plain
-            && [list, value, dst]
-                .iter()
-                .any(|i| matches!(self.m.cells.get(*i), Some(Some(_))))
-        {
-            return false;
+        // it: the interpreter's. A constant's number is none.
+        if !self.proto.plain {
+            let cell = |r: usize| matches!(self.m.cells.get(self.base + r), Some(Some(_)));
+            let written = dst != PUSH_NOWHERE && cell(to);
+            if cell(list) || written || (!is_constant && cell(from)) {
+                return false;
+            }
         }
-        let Some(Value::List(items)) = self.m.stack.get(list) else {
+        let proto = self.proto;
+        let Some(regs) = self.m.stack.get_mut(self.base..) else {
             return false;
         };
-        let items = Rc::clone(items);
-        let Some(v) = self.m.stack.get(value).cloned() else {
-            return false;
-        };
-        if dst >= self.m.stack.len() {
+        if dst != PUSH_NOWHERE && to >= regs.len() {
             return false;
         }
+        let v = match value_moves {
+            true => (regs.get_mut(from)).map(|slot| std::mem::replace(slot, Value::Null)),
+            false if is_constant => proto.consts.get(from).cloned(),
+            false => regs.get(from).cloned(),
+        };
+        let Some(v) = v else {
+            return false;
+        };
         // What the list's own `push` does with one value. A list
         // something is walking is the interpreter's to answer for.
-        match items.try_borrow_mut() {
-            Ok(mut elements) => elements.push(v),
-            Err(_) => return false,
+        let list_of = |held: Option<&Value>, v: Value| match held {
+            Some(Value::List(items)) => match items.try_borrow_mut() {
+                Ok(mut elements) => {
+                    elements.push(v);
+                    Ok(())
+                }
+                Err(_) => Err(v),
+            },
+            _ => Err(v),
+        };
+        if let Err(v) = list_of(regs.get(list), v) {
+            // Nothing is changed: a value that moved is where it was.
+            match regs.get_mut(from).filter(|_| value_moves) {
+                Some(slot) => std::mem::forget(std::mem::replace(slot, v)),
+                None => release(v),
+            }
+            return false;
         }
         // `list.push(v)` is the list: the call's register holds it.
-        if let Some(slot) = self.m.stack.get_mut(dst) {
-            *slot = Value::List(items);
+        if dst != PUSH_NOWHERE && to != list {
+            if let Some(held) = regs.get(list).cloned() {
+                if let Some(slot) = regs.get_mut(to) {
+                    overwrite(slot, held);
+                }
+            }
         }
         true
     }
@@ -2171,8 +2199,8 @@ impl Host for $Host<'_, '_, '_> {
         true
     }
 
-    fn quick(&mut self, _ctx: &mut NativeCtx, pc: u32) -> u32 {
-        self.quick_here(pc)
+    fn quick(&mut self, ctx: &mut NativeCtx, pc: u32) -> u32 {
+        self.quick_here(ctx, pc)
     }
 
     #[cold]
@@ -2212,7 +2240,7 @@ impl Host for $Host<'_, '_, '_> {
         };
         let own = (self.proto, self.base);
         (self.proto, self.base) = (target, base);
-        let done = self.quick_here(pc);
+        let done = self.quick_here(ctx, pc);
         (self.proto, self.base) = own;
         done
     }
@@ -2386,6 +2414,7 @@ fn flatten(
     out: &mut Vec<Proto>,
     heads: &mut Vec<Head>,
     known: &Known,
+    ways: &Rc<ways::Ways>,
 ) -> Result<usize, Diagnostic> {
     let index = out.len();
     let code = match decode_table(&f.instrs) {
@@ -2402,11 +2431,11 @@ fn flatten(
         arity: f.arity as usize,
         upvalues: f.upvalues.clone(),
     });
-    let proto = build(f, index, code, Vec::new(), known)?;
+    let proto = build(f, index, code, Vec::new(), known, ways)?;
     out.push(proto);
     let mut children = Vec::with_capacity(f.children.len());
     for c in &f.children {
-        children.push(flatten(c, out, heads, known)?);
+        children.push(flatten(c, out, heads, known, ways)?);
     }
     if let Some(p) = out.get_mut(index) {
         p.children = children;
@@ -2430,6 +2459,7 @@ fn build(
     mut code: Vec<Option<DecodedInstr>>,
     children: Vec<usize>,
     known: &Known,
+    ways: &Rc<ways::Ways>,
 ) -> Result<Proto, Diagnostic> {
     let mut effects: Vec<Option<&'static Builtin>> = vec![None; f.constants.len()];
     let mut regions = Vec::with_capacity(f.regions.len());
@@ -2501,6 +2531,7 @@ fn build(
         sites: (0..f.instrs.len())
             .map(|_| std::cell::Cell::new(0))
             .collect(),
+        ways: Rc::clone(ways),
         record: OnceCell::new(),
         reg_count: f.reg_count as usize,
         arity: f.arity as usize,
@@ -3714,6 +3745,7 @@ impl Machine<'_, $Tier> {
         // where they lie, and they stay where they are for the run.
         ctx.sites = proto.sites.as_ptr().cast::<u64>();
         ctx.placed = calls.map_or(std::ptr::null(), |calls| calls.cells().as_ptr());
+        ctx.ways = program.ways.start();
         ctx.nest = nest;
         let native = program.native().ok_or_else(|| {
             broken(
@@ -7890,16 +7922,10 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
             let v = match shaped(&map, site) {
                 // A map of the site's shape is a row.
                 Some(i) => map.field(i)?.copy(),
-                None => {
-                    let Value::Str(name) = proto.consts.get(d.c() as usize)? else {
-                        return None;
-                    };
-                    let i = field_index(&map, name, proto.hints.get(pc)?)?;
-                    // The site is found again here, so the read by
-                    // shape above keeps nothing at hand for this one.
-                    learn(&map, proto.sites.get(pc)?, i);
-                    map.get_index(i)?.1.copy()
-                }
+                None => map
+                    .get_index(field_elsewhere(proto, pc, &map, d.c())?)?
+                    .1
+                    .copy(),
             };
             v
         }
@@ -7913,11 +7939,7 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
             let slot = match shaped(&map, site) {
                 Some(i) => map.field_mut(i)?,
                 None => {
-                    let Value::Str(name) = proto.consts.get(d.b() as usize)? else {
-                        return None;
-                    };
-                    let i = field_index(&map, name, proto.hints.get(pc)?)?;
-                    learn(&map, site, i);
+                    let i = field_elsewhere(proto, pc, &map, d.b())?;
                     map.get_index_mut(i)?.1
                 }
             };
@@ -9154,12 +9176,42 @@ fn learn(map: &Entries, site: &std::cell::Cell<u64>, index: usize) {
 /// registers carry cells is read here at first, and by native code after,
 /// which looks at the site alone.
 fn field_at(proto: &Proto, at: usize, map: &Entries, name: &str) -> Option<usize> {
+    shaped(map, proto.sites.get(at)?).or_else(|| field_of_another(proto, at, map, name))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread's sites looked for a field by its name.
+    static BY_NAME: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Where `map`, whose shape is not the one the site at `at` last met, has the
+/// field that constant `name` of the function names.
+#[inline(never)]
+fn field_elsewhere(proto: &Proto, at: usize, map: &Entries, name: u32) -> Option<usize> {
+    let Value::Str(name) = proto.consts.get(name as usize)? else {
+        return None;
+    };
+    field_of_another(proto, at, map, name)
+}
+
+/// The same for a name at hand. A shape the site met before is found by that
+/// ([`ways`]), and leaves the site as it is; any other by the name, and then the
+/// site has this one, and the table what the site had.
+#[inline(always)]
+fn field_of_another(proto: &Proto, at: usize, map: &Entries, name: &str) -> Option<usize> {
     let site = proto.sites.get(at)?;
-    shaped(map, site).or_else(|| {
-        let i = field_index(map, name, proto.hints.get(at)?)?;
+    if let Some(i) = proto.ways.place(site, map.shape()) {
+        return Some(i);
+    }
+    #[cfg(test)]
+    BY_NAME.with(|n| n.set(n.get() + 1));
+    let i = field_index(map, name, proto.hints.get(at)?)?;
+    if map.shape() != shape::NONE {
+        proto.ways.keep(site);
         learn(map, site, i);
-        Some(i)
-    })
+    }
+    Some(i)
 }
 
 /// Whether the key an `insertmap` reads from its register is one the

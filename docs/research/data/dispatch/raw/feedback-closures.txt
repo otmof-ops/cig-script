@@ -1,0 +1,9 @@
+5000050000
+feedback: recordings=1 steps=all
+fn0 - started
+  15 callf call fn1
+  19 call call fn2
+  20 add operands {int} {int}
+fn1 counter reached
+fn2 - reached
+  1 addk operands {int} {int}

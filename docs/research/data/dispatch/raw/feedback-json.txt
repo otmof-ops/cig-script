@@ -1,0 +1,8 @@
+20000 1111114
+feedback: recordings=1 steps=all
+fn0 - started
+  14 modk operands {int} {int}
+  15 eqk operands {int} {int}
+  18 callm method {list} 2:2
+  25 callm.l method {list} 2:0
+  27 callm.l method {string} 1:0

@@ -645,13 +645,13 @@ pub fn append2(runtime: &[u8], b: &Build) -> Result<Vec<u8>, String> {
         format: FORMAT2,
         name: b.name.clone(),
         file: b.file.clone(),
-        sha256: hex::encode(Sha256::digest(b.source.as_bytes())),
+        sha256: sha256_hex(b.source.as_bytes()),
         cig: b.cig.clone(),
         compiler: b.compiler.clone(),
         stage: b.stage,
         opt: b.opt.clone(),
         target: b.target.clone(),
-        runtime_sha256: hex::encode(Sha256::digest(runtime)),
+        runtime_sha256: sha256_hex(runtime),
         own_flags: b.own_flags,
         backend: b.backend.clone(),
     };
@@ -673,6 +673,10 @@ pub fn append2(runtime: &[u8], b: &Build) -> Result<Vec<u8>, String> {
             return Err(
                 "section `native` is stored as it is: a program maps it from its file".to_string(),
             );
+        }
+        if s.id == crate::written::SECTION && s.version == crate::written::VERSION {
+            // What a reader would refuse of it is refused here.
+            crate::written::Written::parse(&s.bytes)?;
         }
         bodies.push(place(&s.id, s.version, s.encoding, s.required, &s.bytes)?);
     }
@@ -752,6 +756,13 @@ fn trailer2(
     t[20..22].copy_from_slice(&count.to_le_bytes());
     t[24..].copy_from_slice(&head_sha256(record, table));
     t
+}
+
+/// The sha256 of `bytes`, hex: how a record names its script
+/// (`sha256`, of the script's text) and its runtime, and what a tool
+/// that keeps programs by their content names them by.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
 }
 
 fn head_sha256(record: &[u8], table: &[u8]) -> [u8; 32] {
@@ -1230,6 +1241,30 @@ impl Loaded {
         }
     }
 
+    /// Section `written`: the file the program was lowered from and
+    /// where each place of its script was written in it (decision 0021).
+    /// `None` when the program has none, which is every program made from
+    /// a script as it is. `Err` when its body does not match the table,
+    /// breaks one of its rules, or has a version this cig does not read:
+    /// the program's places are then shown in its script.
+    pub fn written<F: Read + Seek>(
+        &self,
+        f: &mut F,
+    ) -> Option<Result<crate::written::Written, String>> {
+        let e = self.entry(crate::written::SECTION)?;
+        if e.version != crate::written::VERSION {
+            return Some(Err(format!(
+                "section `written` is version {}; this cig reads version {}",
+                e.version,
+                crate::written::VERSION
+            )));
+        }
+        Some(
+            self.body(f, crate::written::SECTION)
+                .and_then(|body| crate::written::Written::parse(&body)),
+        )
+    }
+
     /// Every section read, hashed and decoded, and the script checked
     /// against the record (`CIG_VALIDATE=1`, and `cigcompile verify`).
     pub fn validate<F: Read + Seek>(&self, f: &mut F) -> Result<(), String> {
@@ -1239,6 +1274,9 @@ impl Loaded {
                 cig_native::Tables::parse(&body)
                     .map_err(|e| format!("section `native` does not read: {e}"))?;
             }
+        }
+        if let Some(written) = self.written(f) {
+            written?;
         }
         if self.entry("source").is_some() {
             self.source(f)?;
@@ -1336,6 +1374,7 @@ pub struct Opened {
     program: Loaded,
     file: std::fs::File,
     source: std::cell::OnceCell<Result<String, String>>,
+    written: std::cell::OnceCell<Option<Result<crate::written::Written, String>>>,
 }
 
 impl std::ops::Deref for Opened {
@@ -1358,6 +1397,16 @@ impl Opened {
             .get_or_init(|| self.program.source(&mut &self.file))
             .as_deref()
             .map_err(Clone::clone)
+    }
+
+    /// Section `written` ([`Loaded::written`]), read and checked the
+    /// first time it is asked for, which is when an error is about to be
+    /// shown: no start reads it.
+    pub fn written(&self) -> Option<Result<&crate::written::Written, String>> {
+        self.written
+            .get_or_init(|| self.program.written(&mut &self.file))
+            .as_ref()
+            .map(|w| w.as_ref().map_err(Clone::clone))
     }
 
     /// Section `id`'s body ([`Loaded::body`]).
@@ -1972,6 +2021,7 @@ pub fn own() -> Option<Result<Opened, Unrunnable>> {
         program: p,
         file: f,
         source: std::cell::OnceCell::new(),
+        written: std::cell::OnceCell::new(),
     }))
 }
 
@@ -3841,6 +3891,7 @@ mod tests {
                 .open(&path)
                 .unwrap(),
             source: std::cell::OnceCell::new(),
+            written: std::cell::OnceCell::new(),
         };
         let footer = cig_native::FOOTER_LEN as u64;
         let o = opened();

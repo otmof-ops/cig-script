@@ -1,0 +1,14 @@
+30002 0 20012
+feedback: recordings=1 steps=all
+fn0 - started
+  12 mulk operands {int} {int}
+  13 modk operands {int} {int}
+  15 callm method {list} 2:2
+  18 callm.l method {list} 2:19
+  22 callm method {list} 2:13
+  27 callm method {list} 2:12
+  30 callm.l method {list} 2:0
+  33 getindex operands {list} {int}
+  36 callm.l method {list} 2:0
+  37 subk operands {int} {int}
+  38 getindex operands {list} {int}

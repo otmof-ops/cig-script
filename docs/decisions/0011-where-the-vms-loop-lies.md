@@ -46,7 +46,7 @@ Cycles against the build before the closure work, on an Intel Core Ultra 7 255H,
 - **What it buys is the cliff, not the mean.** The first row is as fast, until some change puts a jump across a line.
 - **32 bytes** is the boundary Intel names for its processors from Skylake to Comet Lake (the "jump conditional code" erratum), which this was not measured on. It covers the 64-byte case, and costs 1.3% here.
 - **Aligned targets** bring `mandel` back by half and make the binary 17% larger.
-- **`mandel` is still 1.09 of a build that happened to suit it.** Nothing misses the decoded cache there: the code comes in poorer portions. The loop goes through one shared block for every instruction, two jumps where a threaded interpreter makes one, and that is the question of research R4 in otmof-ops/cig-script#339. A script like it runs as machine code from its third run on.
+- **`mandel` is still 1.09 of a build that happened to suit it.** Nothing misses the decoded cache there: the code comes in poorer portions. The loop goes through one shared block for every instruction, two jumps where a threaded interpreter makes one, and that is the question of research R4 in otmof-ops/cig-script#339. (Answered since: [dispatch.md](../research/dispatch.md). The jump is predicted, 0.1% to 2.1% of them are not, and threaded code would save 2 of the 13 machine instructions a dispatch costs.) A script like it runs as machine code from its third run on.
 
 ## Consequences
 

@@ -7,6 +7,7 @@
 - Date: 2026-12-24
 - Amends: 0002 (the addendum: under `auto` a script longer than 4 KiB takes the tree-walker in its first two runs)
 - Issues: otmof-ops/cig-script#256 ("hot loops never seen before: this run benefits"), otmof-ops/cig-script#339 (step 4b)
+- Research: [released-runtimes.md](../research/released-runtimes.md) and [cost-model.md](../research/cost-model.md) (what the lowering costs a first run), and the first runs measured in the text
 
 ## Context
 

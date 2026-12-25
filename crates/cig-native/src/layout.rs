@@ -32,8 +32,8 @@
 //! size of the runtime's own value type is no substitute: with narrower
 //! pointers it has another size.
 
-/// The context's size: 88 bytes, aligned to 8.
-pub const CONTEXT_SIZE: usize = 88;
+/// The context's size: 96 bytes, aligned to 8.
+pub const CONTEXT_SIZE: usize = 96;
 
 /// Where [`Context::steps_left`](crate::Context::steps_left) is: an
 /// `i64`.
@@ -81,6 +81,42 @@ pub const CONTEXT_SITES: usize = 72;
 /// Where [`Context::placed`](crate::Context::placed) is: a pointer of
 /// eight bytes, to a table of such pointers.
 pub const CONTEXT_PLACED: usize = 80;
+
+/// Where [`Context::ways`](crate::Context::ways) is: a pointer of eight
+/// bytes, to [`WAYS`] rows of [`WAY_SIZE`] bytes.
+pub const CONTEXT_WAYS: usize = 88;
+
+/// How many rows the table at `ways` has.
+pub const WAYS: usize = 1024;
+
+/// The size of a row.
+pub const WAY_SIZE: usize = 16;
+
+/// Where, in a row, the address of the cell is that the row is of: a `u64`.
+pub const WAY_SITE: usize = 0;
+
+/// Where, in a row, that cell's content for the row's shape is: eight bytes
+/// laid out as the cell itself, by the `FIELD_` constants.
+pub const WAY_CELL: usize = 8;
+
+/// What a shape is multiplied by to choose a row ([`way_at`]): the rows of a
+/// stretch of 64 instructions are apart for every shape.
+pub const WAY_SPREAD: u32 = 8 * 67;
+
+/// The bits of the sum of a cell's address and a multiplied shape that choose a
+/// row.
+pub const WAY_BITS: u64 = 8 * (WAYS as u64 - 1);
+
+/// How far from the start of the table the row lies that the cell at `site`
+/// shares with a map of `shape`, in bytes. A cell has eight bytes, so the
+/// lowest bits of its address that differ from another's are the ones above
+/// those three: instructions one after the other have rows one after the other,
+/// and each shape a stretch of them.
+#[inline(always)]
+pub const fn way_at(shape: u32, site: u64) -> usize {
+    let spread = shape.wrapping_mul(WAY_SPREAD) as u64;
+    (site.wrapping_add(spread) & WAY_BITS) as usize * (WAY_SIZE / 8)
+}
 
 /// Where, in a field instruction's cell of
 /// [`Context::sites`](crate::Context::sites), the shape is: a `u32`.
@@ -156,6 +192,19 @@ pub const HELPERS_WHICH: usize = 112;
 /// Where [`Helpers::captured_in`](crate::Helpers::captured_in) is.
 pub const HELPERS_CAPTURED_IN: usize = 120;
 
+/// `push`'s `dst` where nobody reads the call's result: the list stays where it
+/// is, and no register is written.
+pub const PUSH_NOWHERE: u32 = u32::MAX;
+
+/// In `push`'s `value`, beside the register's number: the register keeps its
+/// value, and the list shares it. Without it the value moves, and the register
+/// holds null.
+pub const PUSH_SHARED: u32 = 1 << 30;
+
+/// In `push`'s `value`: the number is a constant's, of the function the body is
+/// of, and not a register's.
+pub const PUSH_CONSTANT: u32 = 1 << 31;
+
 // What holds these numbers in every build, whatever its pointer width:
 // the 64-bit layout written out field by field, each field after the one
 // before it at that one's width (eight bytes for an `i64`, a `u64` or a
@@ -179,7 +228,8 @@ const _: () = {
     assert!(CONTEXT_WITHIN == CONTEXT_NEST + 4);
     assert!(CONTEXT_SITES == CONTEXT_WITHIN + 4);
     assert!(CONTEXT_PLACED == CONTEXT_SITES + 8);
-    assert!(CONTEXT_SIZE == CONTEXT_PLACED + 8);
+    assert!(CONTEXT_WAYS == CONTEXT_PLACED + 8);
+    assert!(CONTEXT_SIZE == CONTEXT_WAYS + 8);
 
     // A field's cell: eight bytes, the shape in the last four.
     assert!(FIELD_PLACE == 0);

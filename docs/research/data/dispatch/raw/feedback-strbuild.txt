@@ -1,0 +1,7 @@
+10000
+feedback: recordings=1 steps=all
+fn0 - started
+  4 callm method {list} 2:8
+  8 mul operands {int} {int}
+  20 addk operands {string} {string}
+  23 callm.l method {string} 1:0

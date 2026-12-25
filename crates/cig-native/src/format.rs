@@ -57,7 +57,7 @@ pub const VERSION: u32 = 4;
 /// Interface 8 has them of calls through a value too:
 /// [`Helpers::which`](crate::Helpers::which) and
 /// [`Helpers::captured_in`](crate::Helpers::captured_in).
-pub const INTERFACE: u32 = 8;
+pub const INTERFACE: u32 = 9;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64

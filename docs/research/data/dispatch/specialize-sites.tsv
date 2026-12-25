@@ -1,0 +1,439 @@
+program	function	pc	instruction	kind	saw	one	dispatches
+closures	0	19	call	call	fn2	1	100000
+closures	0	20	add	operands	{int} {int}	1	100000
+closures	2	1	addk	operands	{int} {int}	1	100000
+closures	0	15	callf	call	fn1	1	100000
+csv	0	40	getfield	field	more	0	20000
+csv	0	14	mulk	operands	{int} {float}	1	20000
+csv	0	17	callm	method	{list} 2:2	1	20000
+csv	0	12	modk	operands	{int} {int}	1	20000
+csv	0	42	add	operands	{float} {float}	1	20000
+csv	0	45	callm_l	method	{list} 2:0	1	1
+deltablue	0	58	add	operands	{int} {int}	1	9500
+deltablue	0	59	addk	operands	{int} {int}	1	9500
+deltablue	0	53	getindex	operands	{list} {int}	1	9500
+deltablue	0	52	subk	operands	{int} {int}	1	9500
+deltablue	0	60	modk	operands	{int} {int}	1	9500
+deltablue	0	62	getindex	operands	{list} {int}	1	9500
+deltablue	0	57	mulk	operands	{int} {int}	1	9500
+deltablue	0	64	eqj	operands	{int} {int}	1	9500
+deltablue	0	66	setindex	operands	{list} {int}	1	9500
+deltablue	0	70	addk	operands	{int} {int}	1	9500
+deltablue	0	56	mulk	operands	{int} {int}	1	9500
+deltablue	0	41	setindex	operands	{list} {int}	1	500
+deltablue	0	26	callm	method	{list} 2:2	1	20
+deltablue	0	83	add	operands	{int} {int}	1	20
+deltablue	0	84	modk	operands	{int} {int}	1	20
+deltablue	0	8	mul	operands	{int} {int}	1	1
+deltablue	0	4	callm	method	{list} 2:8	1	1
+dispatch	0	19	modk	operands	{int} {int}	1	150000
+dispatch	0	22	getindex	operands	{map} {string}	1	150000
+dispatch	0	20	getindex	operands	{list} {int}	1	150000
+dispatch	0	28	call	call	fn1 fn2 fn3	0	150000
+dispatch	0	29	modk	operands	{int} {int}	1	150000
+dispatch	0	30	addk	operands	{int} {int}	1	150000
+dispatch	0	31	modk	operands	{int} {int}	1	150000
+dispatch	2	0	sub	operands	{int} {int}	1	50000
+dispatch	1	0	add	operands	{int} {int}	1	50000
+dispatch	3	1	modk	operands	{int} {int}	1	50000
+dispatch	3	0	mul	operands	{int} {int}	1	50000
+fannkuch	0	80	ltj	operands	{int} {int}	1	571785
+fannkuch	0	89	setindex	operands	{list} {int}	1	391525
+fannkuch	0	93	setindex	operands	{list} {int}	1	391525
+fannkuch	0	87	getindex	operands	{list} {int}	1	391525
+fannkuch	0	97	addk	operands	{int} {int}	1	391525
+fannkuch	0	84	getindex	operands	{list} {int}	1	391525
+fannkuch	0	99	subk	operands	{int} {int}	1	391525
+fannkuch	0	72	eqj	operands	{int} {int}	1	220580
+fannkuch	0	102	addk	operands	{int} {int}	1	180260
+fannkuch	0	104	getindex	operands	{list} {int}	1	180260
+fannkuch	0	139	ltj	operands	{int} {int}	1	178872
+fannkuch	0	143	addk	operands	{int} {int}	1	109592
+fannkuch	0	144	getindex	operands	{list} {int}	1	109592
+fannkuch	0	146	setindex	operands	{list} {int}	1	109592
+fannkuch	0	150	addk	operands	{int} {int}	1	109592
+fannkuch	0	126	nej	operands	{int} {int}	1	69281
+fannkuch	0	50	eqj	operands	{int} {int}	1	69281
+fannkuch	0	160	setindex	operands	{list} {int}	1	69280
+fannkuch	0	166	lej	operands	{int} {int}	1	69280
+fannkuch	0	133	getindex	operands	{list} {int}	1	69280
+fannkuch	0	159	subk	operands	{int} {int}	1	69280
+fannkuch	0	153	setindex	operands	{list} {int}	1	69280
+fannkuch	0	157	getindex	operands	{list} {int}	1	69280
+fannkuch	0	164	getindex	operands	{list} {int}	1	69280
+fannkuch	0	113	nej	operands	{int} {int}	1	40320
+fannkuch	0	112	modk	operands	{int} {int}	1	40320
+fannkuch	0	63	callm	method	{list} 2:9	1	40320
+fannkuch	0	174	addk	operands	{int} {int}	1	40320
+fannkuch	0	108	lej	operands	{int} {int}	1	40320
+fannkuch	0	68	getindex	operands	{list} {int}	1	40320
+fannkuch	0	54	setindex	operands	{list} {int}	1	28961
+fannkuch	0	53	subk	operands	{int} {int}	1	28961
+fannkuch	0	171	addk	operands	{int} {int}	1	28961
+fannkuch	0	58	subk	operands	{int} {int}	1	28961
+fannkuch	0	118	sub	operands	{int} {int}	1	20160
+fannkuch	0	115	add	operands	{int} {int}	1	20160
+fannkuch	0	15	callm	method	{list} 2:2	1	8
+fannkuch	0	30	callm	method	{list} 2:2	1	8
+fib	1	2	ltj	operands	{int} {int}	1	242785
+fib	1	8	callf	call	fn1	1	121392
+fib	1	11	add	operands	{int} {int}	1	121392
+fib	1	10	callf	call	fn1	1	121392
+fib	1	9	subk	operands	{int} {int}	1	121392
+fib	1	7	subk	operands	{int} {int}	1	121392
+fib	0	4	callf	call	fn1	1	1
+json	0	18	callm	method	{list} 2:2	1	20000
+json	0	14	modk	operands	{int} {int}	1	20000
+json	0	15	eqk	operands	{int} {int}	1	20000
+json	0	25	callm_l	method	{list} 2:0	1	1
+json	0	27	callm_l	method	{string} 1:0	1	1
+json-deep	2	3	callm	method	{map} 3:5	1	1093
+json-deep	1	2	nej	operands	{int} {int}	1	1093
+json-deep	2	20	add	operands	{int} {int}	1	1092
+json-deep	1	22	callm	method	{list} 2:2	1	1092
+json-deep	1	19	callf	call	fn1	1	1092
+json-deep	2	19	callf	call	fn2	1	1092
+json-deep	1	17	subk	operands	{int} {int}	1	1092
+json-deep	2	6	getfield	field	more	0	729
+json-deep	2	23	getfield	field	more	0	364
+json-deep	2	11	getfield	field	more	0	364
+json-deep	2	24	add	operands	{int} {int}	1	364
+json-deep	0	13	callf	call	fn1	1	1
+json-deep	0	32	add	operands	{int} {int}	1	1
+json-deep	0	36	callm_l	method	{string} 1:0	1	1
+json-deep	0	31	callf	call	fn2	1	1
+json-deep	0	8	callm	method	{list} 2:8	1	1
+lists	0	12	mulk	operands	{int} {int}	1	60000
+lists	0	13	modk	operands	{int} {int}	1	60000
+lists	0	15	callm	method	{list} 2:2	1	60000
+lists	0	22	callm	method	{list} 2:13	1	1
+lists	0	18	callm_l	method	{list} 2:19	1	1
+lists	0	27	callm	method	{list} 2:12	1	1
+lists	0	38	getindex	operands	{list} {int}	1	1
+lists	0	36	callm_l	method	{list} 2:0	1	1
+lists	0	37	subk	operands	{int} {int}	1	1
+lists	0	33	getindex	operands	{list} {int}	1	1
+lists	0	30	callm_l	method	{list} 2:0	1	1
+loop	0	13	modk	operands	{int} {int}	1	400000
+loop	0	12	mul	operands	{int} {int}	1	400000
+loop	0	14	add	operands	{int} {int}	1	400000
+mandel	0	43	ltj	operands	{int} {int}	1	651485
+mandel	0	54	mul	operands	{float} {float}	1	625885
+mandel	0	60	mul	operands	{float} {float}	1	625885
+mandel	0	59	mul	operands	{float} {float}	1	625885
+mandel	0	66	addk	operands	{int} {int}	1	625885
+mandel	0	49	mul	operands	{float} {float}	1	625885
+mandel	0	55	add	operands	{float} {float}	1	625885
+mandel	0	50	sub	operands	{float} {float}	1	625885
+mandel	0	48	mul	operands	{float} {float}	1	625885
+mandel	0	61	add	operands	{float} {float}	1	625885
+mandel	0	53	mul	operands	{float} {float}	1	625885
+mandel	0	51	add	operands	{float} {float}	1	625885
+mandel	0	62	lej	operands	{float} {float}	1	625885
+mandel	0	30	mul	operands	{float} {int}	1	25600
+mandel	0	32	subk	operands	{float} {float}	1	25600
+mandel	0	28	subk	operands	{float} {float}	1	25600
+mandel	0	26	mul	operands	{float} {int}	1	25600
+mandel	0	27	divk	operands	{float} {int}	1	25600
+mandel	0	31	divk	operands	{float} {int}	1	25600
+mandel	0	71	addk	operands	{int} {int}	1	10192
+maps	0	13	setindex	operands	{map} {string}	1	50000
+maps	0	32	callm	method	{map} 3:5	1	50000
+maps	0	29	mulk	operands	{int} {int}	1	50000
+maps	0	35	addk	operands	{int} {int}	1	25000
+nbody	2	64	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	84	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	33	sub	operands	{float} {float}	1	200000
+nbody	2	85	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	58	mul	operands	{float} {float}	1	200000
+nbody	2	53	sub	operands	{float} {float}	1	200000
+nbody	2	75	setfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	70	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	79	mul	operands	{float} {float}	1	200000
+nbody	2	59	mul	operands	{float} {float}	1	200000
+nbody	2	42	mul	operands	{float} {float}	1	200000
+nbody	2	60	sub	operands	{float} {float}	1	200000
+nbody	2	47	div	operands	{float} {float}	1	200000
+nbody	2	66	mul	operands	{float} {float}	1	200000
+nbody	2	74	add	operands	{float} {float}	1	200000
+nbody	2	54	setfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	37	sub	operands	{float} {float}	1	200000
+nbody	2	24	getindex	operands	{list} {int}	1	200000
+nbody	2	87	mul	operands	{float} {float}	1	200000
+nbody	2	80	mul	operands	{float} {float}	1	200000
+nbody	2	49	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	68	setfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	35	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	46	mul	operands	{float} {float}	1	200000
+nbody	2	31	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	41	add	operands	{float} {float}	1	200000
+nbody	2	29	sub	operands	{float} {float}	1	200000
+nbody	2	86	mul	operands	{float} {float}	1	200000
+nbody	2	51	mul	operands	{float} {float}	1	200000
+nbody	2	36	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	89	setfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	77	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	57	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	39	mul	operands	{float} {float}	1	200000
+nbody	2	52	mul	operands	{float} {float}	1	200000
+nbody	2	50	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	67	sub	operands	{float} {float}	1	200000
+nbody	2	71	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	40	mul	operands	{float} {float}	1	200000
+nbody	2	65	mul	operands	{float} {float}	1	200000
+nbody	2	28	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	81	add	operands	{float} {float}	1	200000
+nbody	2	27	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	73	mul	operands	{float} {float}	1	200000
+nbody	2	63	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	61	setfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	88	add	operands	{float} {float}	1	200000
+nbody	2	82	setfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	32	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	43	add	operands	{float} {float}	1	200000
+nbody	2	72	mul	operands	{float} {float}	1	200000
+nbody	2	56	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	78	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	200000
+nbody	2	101	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	100000
+nbody	2	105	setfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	100000
+nbody	2	110	add	operands	{float} {float}	1	100000
+nbody	2	103	mul	operands	{float} {float}	1	100000
+nbody	2	113	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	100000
+nbody	2	104	add	operands	{float} {float}	1	100000
+nbody	2	111	setfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	100000
+nbody	2	12	getindex	operands	{list} {int}	1	100000
+nbody	2	116	add	operands	{float} {float}	1	100000
+nbody	2	15	addk	operands	{int} {int}	1	100000
+nbody	2	102	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	100000
+nbody	2	114	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	100000
+nbody	2	109	mul	operands	{float} {float}	1	100000
+nbody	2	115	mul	operands	{float} {float}	1	100000
+nbody	2	117	setfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	100000
+nbody	2	107	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	100000
+nbody	2	108	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	100000
+nbody	0	120	call	call	fn2	1	20000
+nbody	1	50	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	20
+nbody	1	55	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	20
+nbody	1	46	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	20
+nbody	1	64	mul	operands	{float} {float}	1	20
+nbody	1	48	sub	operands	{float} {float}	1	20
+nbody	1	56	sub	operands	{float} {float}	1	20
+nbody	1	43	getindex	operands	{list} {int}	1	20
+nbody	1	68	sub	operands	{float} {float}	1	20
+nbody	1	67	div	operands	{float} {float}	1	20
+nbody	1	60	mul	operands	{float} {float}	1	20
+nbody	1	54	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	20
+nbody	1	51	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	20
+nbody	1	59	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	20
+nbody	1	63	add	operands	{float} {float}	1	20
+nbody	1	65	add	operands	{float} {float}	1	20
+nbody	1	58	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	20
+nbody	1	47	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	20
+nbody	1	61	mul	operands	{float} {float}	1	20
+nbody	1	62	mul	operands	{float} {float}	1	20
+nbody	1	52	sub	operands	{float} {float}	1	20
+nbody	1	22	mul	operands	{float} {float}	1	10
+nbody	1	29	mul	operands	{float} {float}	1	10
+nbody	1	19	mul	operands	{float} {float}	1	10
+nbody	1	20	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	10
+nbody	1	24	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	10
+nbody	1	26	add	operands	{float} {float}	1	10
+nbody	1	32	add	operands	{float} {float}	1	10
+nbody	1	30	add	operands	{float} {float}	1	10
+nbody	1	15	getindex	operands	{list} {int}	1	10
+nbody	1	28	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	10
+nbody	1	25	mul	operands	{float} {float}	1	10
+nbody	1	21	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	10
+nbody	1	23	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	10
+nbody	1	27	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	10
+nbody	1	31	mul	operands	{float} {float}	1	10
+nbody	1	18	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	10
+nbody	1	34	addk	operands	{int} {int}	1	10
+nbody	0	64	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	5
+nbody	0	77	add	operands	{float} {float}	1	5
+nbody	0	72	add	operands	{float} {float}	1	5
+nbody	0	69	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	5
+nbody	0	71	mul	operands	{float} {float}	1	5
+nbody	0	74	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	5
+nbody	0	70	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	5
+nbody	0	65	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	5
+nbody	0	67	add	operands	{float} {float}	1	5
+nbody	0	75	getfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	5
+nbody	0	76	mul	operands	{float} {float}	1	5
+nbody	0	66	mul	operands	{float} {float}	1	5
+nbody	0	88	div	operands	{float} {float}	1	1
+nbody	0	87	neg	operands	{float} {}	1	1
+nbody	0	92	setfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	1
+nbody	0	5	mulk	operands	{float} {float}	1	1
+nbody	0	4	mulk	operands	{float} {float}	1	1
+nbody	0	24	mulk	operands	{float} {float}	1	1
+nbody	0	81	div	operands	{float} {float}	1	1
+nbody	0	31	mulk	operands	{float} {float}	1	1
+nbody	0	11	mulk	operands	{float} {float}	1	1
+nbody	0	80	neg	operands	{float} {}	1	1
+nbody	0	97	getindex	operands	{list} {int}	1	1
+nbody	0	94	neg	operands	{float} {}	1	1
+nbody	0	15	mulk	operands	{float} {float}	1	1
+nbody	0	17	mul	operands	{float} {float}	1	1
+nbody	0	90	getindex	operands	{list} {int}	1	1
+nbody	0	40	mulk	operands	{float} {float}	1	1
+nbody	0	99	setfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	1
+nbody	0	85	setfield	field	{"x", "y", "z", "vx", "vy", "vz", "m"}	1	1
+nbody	0	102	call	call	fn1	1	1
+nbody	0	35	mul	operands	{float} {float}	1	1
+nbody	0	33	mulk	operands	{float} {float}	1	1
+nbody	0	22	mulk	operands	{float} {float}	1	1
+nbody	0	13	mulk	operands	{float} {float}	1	1
+nbody	0	95	div	operands	{float} {float}	1	1
+nbody	0	83	getindex	operands	{list} {int}	1	1
+nbody	0	26	mul	operands	{float} {float}	1	1
+nbody	0	29	mulk	operands	{float} {float}	1	1
+nbody	0	38	mulk	operands	{float} {float}	1	1
+nbody	0	42	mulk	operands	{float} {float}	1	1
+nbody	0	44	mul	operands	{float} {float}	1	1
+nbody	0	124	call	call	fn1	1	1
+nbody	0	20	mulk	operands	{float} {float}	1	1
+regex-ish	0	21	callm	method	{list} 2:2	1	80000
+regex-ish	0	32	callm	method	{string} 1:12	1	1
+regex-ish	0	37	callm	method	{string} 1:13	1	1
+regex-ish	0	26	callm	method	{list} 2:22	1	1
+regex-ish	0	11	mul	operands	{int} {int}	1	1
+regex-ish	0	48	callm_l	method	{list} 2:0	1	1
+regex-ish	0	42	callm	method	{string} 1:6	1	1
+regex-ish	0	4	callm	method	{list} 2:8	1	1
+regex-ish	0	45	callm_l	method	{string} 1:0	1	1
+richards	0	48	getindex	operands	{list} {int}	1	40000
+richards	0	51	getindex	operands	{list} {int}	1	40000
+richards	0	53	getfield	field	{"pri", "work", "qlen"}	1	40000
+richards	0	54	lej	operands	{int} {int}	1	40000
+richards	0	50	getfield	field	{"pri", "work", "qlen"}	1	40000
+richards	0	63	getindex	operands	{list} {int}	1	10000
+richards	0	61	getfield	field	{"pri", "work", "qlen"}	1	10000
+richards	0	78	getindex	operands	{list} {int}	1	10000
+richards	0	81	lej	operands	{int} {int}	1	10000
+richards	0	62	addk	operands	{int} {int}	1	10000
+richards	0	71	getindex	operands	{list} {int}	1	10000
+richards	0	59	getindex	operands	{list} {int}	1	10000
+richards	0	73	setfield	field	{"pri", "work", "qlen"}	1	10000
+richards	0	70	addk	operands	{int} {int}	1	10000
+richards	0	67	getindex	operands	{list} {int}	1	10000
+richards	0	80	getfield	field	{"pri", "work", "qlen"}	1	10000
+richards	0	65	setfield	field	{"pri", "work", "qlen"}	1	10000
+richards	0	75	addk	operands	{int} {int}	1	10000
+richards	0	76	modk	operands	{int} {int}	1	10000
+richards	0	69	getfield	field	{"pri", "work", "qlen"}	1	10000
+richards	0	91	getindex	operands	{list} {int}	1	9997
+richards	0	87	getindex	operands	{list} {int}	1	9997
+richards	0	89	setfield	field	{"pri", "work", "qlen"}	1	9997
+richards	0	86	subk	operands	{int} {int}	1	9997
+richards	0	98	setfield	field	{"pri", "work", "qlen"}	1	9997
+richards	0	94	addk	operands	{int} {int}	1	9997
+richards	0	96	getindex	operands	{list} {int}	1	9997
+richards	0	85	getfield	field	{"pri", "work", "qlen"}	1	9997
+richards	0	95	modk	operands	{int} {int}	1	9997
+richards	0	93	getfield	field	{"pri", "work", "qlen"}	1	9997
+richards	0	83	getindex	operands	{list} {int}	1	9997
+richards	0	19	modk	operands	{int} {int}	1	5
+richards	0	121	getfield	field	{"pri", "work", "qlen"}	1	5
+richards	0	18	addk	operands	{int} {int}	1	5
+richards	0	114	getindex	operands	{list} {int}	1	5
+richards	0	119	getindex	operands	{list} {int}	1	5
+richards	0	122	add	operands	{int} {int}	1	5
+richards	0	22	callm	method	{list} 2:2	1	5
+richards	0	116	getfield	field	{"pri", "work", "qlen"}	1	5
+richards	0	117	add	operands	{int} {int}	1	5
+richards	0	4	callm	method	{list} 2:8	1	1
+richards	0	26	mul	operands	{int} {int}	1	1
+sieve	0	47	lej	operands	{int} {int}	1	607926
+sieve	0	55	add	operands	{int} {int}	1	607825
+sieve	0	51	setindex	operands	{list} {int}	1	607825
+sieve	0	16	callm	method	{list} 2:2	1	300001
+sieve	0	72	addk	operands	{int} {int}	1	25997
+sieve	0	35	mul	operands	{int} {int}	1	547
+sieve	0	36	lej	operands	{int} {int}	1	547
+sieve	0	59	addk	operands	{int} {int}	1	546
+sieve	0	40	getindex	operands	{list} {int}	1	546
+sieve	0	44	mul	operands	{int} {int}	1	101
+sieve	0	21	setindex	operands	{list} {int}	1	1
+sieve	0	27	setindex	operands	{list} {int}	1	1
+spectral	1	5	mul	operands	{int} {int}	1	400000
+spectral	1	8	addk	operands	{int} {int}	1	400000
+spectral	1	7	add	operands	{int} {int}	1	400000
+spectral	1	2	add	operands	{int} {int}	1	400000
+spectral	1	3	add	operands	{int} {int}	1	400000
+spectral	1	6	divk	operands	{int} {int}	1	400000
+spectral	1	4	addk	operands	{int} {int}	1	400000
+spectral	1	9	div	operands	{float} {int}	1	400000
+spectral	2	27	add	operands	{float} {float}	1	200000
+spectral	3	23	callf	call	fn1	1	200000
+spectral	2	23	callf	call	fn1	1	200000
+spectral	3	27	add	operands	{float} {float}	1	200000
+spectral	3	26	mul	operands	{float} {float}	1	200000
+spectral	3	24	getindex	operands	{list} {int}	1	200000
+spectral	2	26	mul	operands	{float} {float}	1	200000
+spectral	2	24	getindex	operands	{list} {int}	1	200000
+spectral	2	32	callm	method	{list} 2:2	1	2000
+spectral	3	32	callm	method	{list} 2:2	1	2000
+spectral	0	21	callm	method	{list} 2:2	1	100
+spectral	0	73	getindex	operands	{list} {int}	1	100
+spectral	0	66	getindex	operands	{list} {int}	1	100
+spectral	0	75	mul	operands	{float} {float}	1	100
+spectral	0	69	add	operands	{float} {float}	1	100
+spectral	0	64	getindex	operands	{list} {int}	1	100
+spectral	0	71	getindex	operands	{list} {int}	1	100
+spectral	0	68	mul	operands	{float} {float}	1	100
+spectral	0	76	add	operands	{float} {float}	1	100
+spectral	0	45	callf	call	fn2	1	10
+spectral	0	37	callf	call	fn2	1	10
+spectral	0	48	callf	call	fn3	1	10
+spectral	0	40	callf	call	fn3	1	10
+spectral	0	79	div	operands	{float} {float}	1	1
+strbuild	0	20	addk	operands	{string} {string}	1	10000
+strbuild	0	4	callm	method	{list} 2:8	1	1
+strbuild	0	23	callm_l	method	{string} 1:0	1	1
+strbuild	0	8	mul	operands	{int} {int}	1	1
+strings	0	14	callm	method	{list} 2:2	1	60000
+strings	0	19	callm	method	{list} 2:22	1	1
+strings	0	22	callm_l	method	{string} 1:0	1	1
+trees	2	2	getindex	operands	{list} {int}	1	674478
+trees	1	2	nej	operands	{int} {int}	1	674478
+trees	2	5	nej	operands	{null, list} {null}	0	674478
+trees	2	20	add	operands	{int} {int}	1	334510
+trees	1	11	subk	operands	{int} {int}	1	334510
+trees	2	17	getindex	operands	{list} {int}	1	334510
+trees	1	12	callf	call	fn1	1	334510
+trees	2	19	callf	call	fn2	1	334510
+trees	2	15	add	operands	{int} {int}	1	334510
+trees	1	10	callf	call	fn1	1	334510
+trees	2	12	getindex	operands	{list} {int}	1	334510
+trees	2	14	callf	call	fn2	1	334510
+trees	1	9	subk	operands	{int} {int}	1	334510
+trees	0	47	add	operands	{int} {int}	1	5456
+trees	0	44	callf	call	fn1	1	5456
+trees	0	46	callf	call	fn2	1	5456
+trees	0	24	lej	operands	{int} {int}	1	6
+trees	0	57	addk	operands	{int} {int}	1	5
+trees	0	29	sub	operands	{int} {int}	1	5
+trees	0	30	addk	operands	{int} {int}	1	5
+trees	0	17	callf	call	fn1	1	1
+trees	0	62	callf	call	fn2	1	1
+trees	0	9	callf	call	fn1	1	1
+trees	0	11	callf	call	fn2	1	1
+words	0	38	callm	method	{map} 3:5	1	40000
+words	0	13	modk	operands	{int} {int}	1	40000
+words	0	16	callm	method	{list} 2:2	1	40000
+words	0	12	mulk	operands	{int} {int}	1	40000
+words	0	44	setindex	operands	{map} {string}	1	39003
+words	0	43	addk	operands	{int} {int}	1	39003
+words	0	41	getindex	operands	{map} {string}	1	39003
+words	0	65	getindex	operands	{map} {string}	1	997
+words	0	49	setindex	operands	{map} {string}	1	997
+words	0	67	lej	operands	{int} {int}	1	997
+words	0	69	getindex	operands	{map} {string}	1	996
+words	0	71	nej	operands	{int} {int}	1	996
+words	0	72	ltj	operands	{string} {string}	1	119
+words	0	58	callm_l	method	{map} 3:2	1	1
+words	0	21	callm	method	{list} 2:22	1	1
+words	0	28	callm	method	{string} 1:6	1	1
+words	0	81	callm_l	method	{map} 3:0	1	1
+words	0	77	getindex	operands	{map} {string}	1	1

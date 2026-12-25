@@ -514,7 +514,7 @@ pub fn run_program(
             Err(e) => return super::compiled::damaged(ctx, &e),
         },
     };
-    run_script(ctx, args, chain, script, Some(program.loaded()))
+    run_script(ctx, args, chain, script, Some(program))
 }
 
 /// A stage `b` program's module: section `bytecode` read (not hashed with
@@ -988,7 +988,7 @@ fn run_script(
     args: super::RunArgs,
     chain: Option<String>,
     script: Script<'_>,
-    compiled: Option<&crate::program::Loaded>,
+    compiled: Option<&crate::program::Opened>,
 ) -> i32 {
     let dry_run = args.dry_run;
     // Phases and counters, when asked for by flag or by CIG_TIMINGS_FD /
@@ -2429,7 +2429,7 @@ fn run_source_inner(
     args: super::RunArgs,
     chain: Option<String>,
     script: &Script<'_>,
-    compiled: Option<&crate::program::Loaded>,
+    compiled: Option<&crate::program::Opened>,
     t: &crate::timings::Timings,
 ) -> i32 {
     let name = args.file.to_string_lossy().to_string();
@@ -3099,20 +3099,44 @@ fn run_source_inner(
         Err(_) => exit::SCRIPT_ERROR,
     };
     let mut rolled_back = None;
+    // The error as it was shown, where that is not as the run raised it:
+    // a program lowered from another file shows the place in that file
+    // (section `written`, decision 0021), and the run's record keeps it so.
+    let mut as_written: Option<Diagnostic> = None;
     if let Err(d) = &result {
-        // The quoted line comes from the script's text; a stage `b`
-        // program whose `source` section does not match still reports its
-        // own error, without the line, and says why.
-        match script.text() {
-            Ok(text) => report(ctx, d, Some(&name), Some(text)),
-            Err(e) => report_noted(
-                ctx,
-                d,
-                Some(&name),
-                &format!(
-                    "the line is not shown: this program's source section is damaged (E1050): {e}"
+        // Only an error reads the section. A program without one, and a
+        // script, go the way they always went.
+        let written = compiled.and_then(|p| p.written());
+        let placed = match &written {
+            Some(Ok(w)) => w.shown(d).map(|shown| (*w, shown)),
+            _ => None,
+        };
+        if let Some((w, shown)) = placed {
+            report(ctx, &shown, Some(&name), Some(w.text()));
+            as_written = Some(shown);
+        } else {
+            // A section that does not read never hides the program's own
+            // error: it is shown in the script, and the reason is said.
+            let note = match &written {
+                Some(Err(e)) => Some(format!(
+                    "the place is shown as lowered: this program's written section is damaged (E1050): {e}"
+                )),
+                _ => None,
+            };
+            // The quoted line comes from the script's text; a stage `b`
+            // program whose `source` section does not match still reports
+            // its own error, without the line, and says why.
+            match script.text() {
+                Ok(text) => report_inner(ctx, d, Some(&name), Some(text), note.as_deref()),
+                Err(e) => report_noted(
+                    ctx,
+                    d,
+                    Some(&name),
+                    &format!(
+                        "the line is not shown: this program's source section is damaged (E1050): {e}"
+                    ),
                 ),
-            ),
+            }
         }
         if !args.dry_run && !args.no_rollback && !interp.kernel.journal().is_empty() {
             // Compensations run in place, newest first, in this interpreter
@@ -3179,7 +3203,7 @@ fn run_source_inner(
             ),
         };
         if let Err(d) = &result {
-            let mut v = serde_json::to_value(d).unwrap_or_default();
+            let mut v = serde_json::to_value(as_written.as_ref().unwrap_or(d)).unwrap_or_default();
             v["file"] = serde_json::Value::String(name.clone());
             record.diagnostic = Some(v);
         }

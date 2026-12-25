@@ -1,0 +1,45 @@
+10000 12
+feedback: recordings=1 steps=all
+fn0 - started
+  4 callm method {list} 2:8
+  18 addk operands {int} {int}
+  19 modk operands {int} {int}
+  22 callm method {list} 2:2
+  26 mul operands {int} {int}
+  48 getindex operands {list} {int}
+  50 getfield field {"pri", "work", "qlen"}
+  51 getindex operands {list} {int}
+  53 getfield field {"pri", "work", "qlen"}
+  54 lej operands {int} {int}
+  59 getindex operands {list} {int}
+  61 getfield field {"pri", "work", "qlen"}
+  62 addk operands {int} {int}
+  63 getindex operands {list} {int}
+  65 setfield field {"pri", "work", "qlen"}
+  67 getindex operands {list} {int}
+  69 getfield field {"pri", "work", "qlen"}
+  70 addk operands {int} {int}
+  71 getindex operands {list} {int}
+  73 setfield field {"pri", "work", "qlen"}
+  75 addk operands {int} {int}
+  76 modk operands {int} {int}
+  78 getindex operands {list} {int}
+  80 getfield field {"pri", "work", "qlen"}
+  81 lej operands {int} {int}
+  83 getindex operands {list} {int}
+  85 getfield field {"pri", "work", "qlen"}
+  86 subk operands {int} {int}
+  87 getindex operands {list} {int}
+  89 setfield field {"pri", "work", "qlen"}
+  91 getindex operands {list} {int}
+  93 getfield field {"pri", "work", "qlen"}
+  94 addk operands {int} {int}
+  95 modk operands {int} {int}
+  96 getindex operands {list} {int}
+  98 setfield field {"pri", "work", "qlen"}
+  114 getindex operands {list} {int}
+  116 getfield field {"pri", "work", "qlen"}
+  117 add operands {int} {int}
+  119 getindex operands {list} {int}
+  121 getfield field {"pri", "work", "qlen"}
+  122 add operands {int} {int}

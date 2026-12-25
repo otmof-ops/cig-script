@@ -82,7 +82,7 @@ before this one.
   on cig's VM, 58.8M on Lua 5.4, 30.0M on `luajit -joff`; `loop` 149.2M,
   60.4M, 38.5M. For each bytecode executed that is 140 machine instructions
   on cig's VM in `fib` and 62 in `loop`, 44 and 38 on Lua 5.4, 19 and 24 on
-  LuaJIT.
+  LuaJIT. (On 2026-12-25 cig's are 79 and 44: [dispatch.md](dispatch.md).)
 - **How to read the entries.** Part 1A is the interpreter, for cig-script's
   VM and the lowering in cig-compile. Part 1B is the trace compiler, read as
   decisions for stage C, which compiles ahead of time: nothing in it is a

@@ -25,7 +25,7 @@
 //!   [`cache::Header`], [`cache::Row`], [`cache::Versions`]). The layout,
 //!   and nothing that needs a key. An entry is hostile data to the
 //!   reader. No `unsafe`.
-//! - [`Context`]: the 88 bytes native code and the VM share for one
+//! - [`Context`]: the 96 bytes native code and the VM share for one
 //!   call (interface 2: with the frame, the helpers and the host added
 //!   for bodies; interface 7: with where a body is in its calls in place).
 //! - [`mod@layout`]: where the context's fields and the helpers' lie

@@ -1,0 +1,247 @@
+## D1. A dispatch, a program (bytecode only; perf stat medians of 7; dispatches exact)
+
+| program | instructions | dispatches | instructions a dispatch | in the dispatch block | second tier | misses | a 1,000 dispatches | sampled at the dispatch jump, a 1,000 (a floor) | E core, a 1,000 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `closures` | 186.7 M | 1,700,033 | 109.8 | 9.5% | 5.9% | 18,226 | 10.72 | 2.04 | 7.16 |
+| `csv` | 141.8 M | 280,047 | 506.2 | 2.2% | 28.6% | 68,210 | 243.57 | 2.15 | 222.11 |
+| `deltablue` | 8.5 M | 166,763 | 51.3 | 21.5% | 0.3% | 9,297 | 55.75 | 2.06 | 57.42 |
+| `dispatch` | 178.3 M | 2,300,046 | 77.5 | 13.9% | 0.0% | 23,656 | 10.29 | 2.01 | 29.86 |
+| `fannkuch` | 506.5 M | 11,597,046 | 43.7 | 25.2% | 0.4% | 236,898 | 20.43 | 1.25 | 19.54 |
+| `fib` | 154.1 M | 1,942,288 | 79.3 | 13.2% | 0.0% | 59,253 | 30.51 | 14.83 | 79.90 |
+| `json` | 218.8 M | 180,031 | 1215.2 | 0.9% | 44.4% | 48,762 | 270.85 | 1.90 | 316.95 |
+| `json-deep` | 8.1 M | 37,195 | 216.9 | 5.0% | 11.8% | 14,118 | 379.57 | 7.15 | 376.50 |
+| `lists` | 145.9 M | 600,056 | 243.2 | 4.4% | 10.0% | 43,765 | 72.93 | 2.64 | 65.71 |
+| `loop` | 88.0 M | 2,000,065 | 44.0 | 25.0% | 0.0% | 9,980 | 4.99 | 0.63 | 4.38 |
+| `mandel` | 489.2 M | 13,784,974 | 35.5 | 31.0% | 0.0% | 50,211 | 3.64 | 1.08 | 2.44 |
+| `maps` | 135.9 M | 600,041 | 226.4 | 4.9% | 33.3% | 47,075 | 78.45 | 3.93 | 69.34 |
+| `nbody` | 905.6 M | 17,261,126 | 52.5 | 21.0% | 2.0% | 175,091 | 10.14 | 1.53 | 38.73 |
+| `regex-ish` | 130.8 M | 400,070 | 326.9 | 3.4% | 40.0% | 15,639 | 39.09 | 1.71 | 32.51 |
+| `richards` | 43.8 M | 710,103 | 61.6 | 17.8% | 1.4% | 12,177 | 17.15 | 2.41 | 29.47 |
+| `sieve` | 318.4 M | 6,404,126 | 49.7 | 22.1% | 4.7% | 49,126 | 7.67 | 1.15 | 5.86 |
+| `spectral` | 477.8 M | 7,654,357 | 62.4 | 17.3% | 0.1% | 33,654 | 4.40 | 1.32 | 2.36 |
+| `strbuild` | 5.2 M | 30,031 | 173.7 | 6.3% | 33.3% | 8,571 | 285.41 | 4.26 | 295.46 |
+| `strings` | 63.0 M | 300,032 | 210.1 | 5.2% | 40.0% | 12,109 | 40.36 | 2.05 | 35.12 |
+| `trees` | 1317.3 M | 14,175,112 | 92.9 | 11.4% | 4.8% | 817,480 | 57.67 | 28.47 | 67.04 |
+| `words` | 133.2 M | 764,295 | 174.2 | 6.3% | 20.9% | 31,199 | 40.82 | 2.50 | 36.60 |
+| geometric mean | | | 118.2 | 9.2% | | | 32.65 | 2.48 | 35.33 |
+
+## D1b. Counted, not sampled: indirect jumps and their misses (all of a program's; the dispatch jump is one of them)
+
+| program | indirect jumps a dispatch | of them mispredicted | indirect misses a 1,000 dispatches | at 20 cycles each, of cycles | taken branches a dispatch | sampled misses over counted |
+|---|---:|---:|---:|---:|---:|---:|
+| `closures` | 1.71 | 0.22% | 3.75 | 0.37% | 9.9 | 0.87 |
+| `csv` | 6.96 | 0.20% | 13.93 | 0.23% | 57.1 | 0.78 |
+| `deltablue` | 1.21 | 0.70% | 8.39 | 1.11% | 4.6 | 0.80 |
+| `dispatch` | 1.52 | 0.19% | 2.91 | 0.43% | 7.0 | 0.95 |
+| `fannkuch` | 1.32 | 0.14% | 1.82 | 0.44% | 3.9 | 0.87 |
+| `fib` | 1.13 | 1.48% | 16.73 | 2.75% | 6.5 | 0.89 |
+| `json` | 12.58 | 0.51% | 64.38 | 0.40% | 128.5 | 0.50 |
+| `json-deep` | 2.96 | 1.73% | 51.03 | 1.16% | 23.0 | 0.67 |
+| `lists` | 4.20 | 0.13% | 5.25 | 0.24% | 24.4 | 0.47 |
+| `loop` | 1.00 | 0.13% | 1.35 | 0.41% | 4.0 | 0.78 |
+| `mandel` | 1.05 | 0.12% | 1.30 | 0.45% | 3.1 | 0.89 |
+| `maps` | 2.64 | 0.29% | 7.53 | 0.27% | 21.9 | 0.36 |
+| `nbody` | 1.49 | 0.14% | 2.11 | 0.46% | 4.2 | 0.77 |
+| `regex-ish` | 5.01 | 0.17% | 8.28 | 0.25% | 35.8 | 0.80 |
+| `richards` | 1.78 | 0.23% | 4.08 | 0.63% | 6.1 | 0.79 |
+| `sieve` | 1.52 | 0.10% | 1.48 | 0.34% | 5.0 | 0.80 |
+| `spectral` | 1.27 | 0.13% | 1.66 | 0.37% | 5.7 | 0.84 |
+| `strbuild` | 3.11 | 1.19% | 37.13 | 0.72% | 20.6 | 0.78 |
+| `strings` | 4.01 | 0.25% | 9.86 | 0.43% | 23.6 | 0.81 |
+| `trees` | 1.83 | 2.10% | 38.49 | 4.45% | 9.1 | 0.75 |
+| `words` | 2.89 | 0.22% | 6.41 | 0.35% | 18.7 | 0.62 |
+| geometric mean | | | 6.55 | 0.52% | 11.5 | |
+indirect misses at 20 cycles, of cycles: most 4.45%; programs under 1%: 17 of 21
+
+share of a program's sampled misses that are at the dispatch jump: min 1%, median 14%, max 66%
+misses over branches: closures 0.051%, csv 0.225%, deltablue 0.538%, dispatch 0.066%, fannkuch 0.237%, fib 0.214%, json 0.126%, json-deep 0.921%, lists 0.177%, loop 0.052%, mandel 0.054%, maps 0.202%, nbody 0.105%, regex-ish 0.058%, richards 0.137%, sieve 0.074%, spectral 0.036%, strbuild 0.787%, strings 0.095%, trees 0.328%, words 0.126%
+
+## D2. Where the dispatch jump misses, by the arm jumped to (share of the program's misses at the jump; top 3)
+
+- `closures`: steps 27%, mov 20%, call+ret+tailcall+callf 18%
+- `csv`: add 18%, nop 15%, shared 14%
+- `deltablue`: steps 18%, nop 14%, forloop 9%
+- `dispatch`: getindex 21%, mov 18%, modk 17%
+- `fannkuch`: steps 28%, shared 12%, setindex 9%
+- `fib`: add 90%, call+ret+tailcall+callf 3%, steps 2%
+- `json`: shared 32%, eqk 23%, modk 14%
+- `json-deep`: loadint 25%, shared 16%, mov 11%
+- `lists`: call+ret+tailcall+callf 37%, eqk 30%, forloop 7%
+- `loop`: add 29%, forloop 21%, modk 19%
+- `mandel`: steps 15%, loadint 14%, mul 13%
+- `maps`: forloop 24%, testn 20%, nop 19%
+- `nbody`: getfield 23%, mul 18%, steps 14%
+- `regex-ish`: forloop 31%, mov 30%, nop 29%
+- `richards`: getfield 18%, getindex 15%, addk 12%
+- `sieve`: steps 29%, nop 23%, shared 11%
+- `spectral`: add 33%, addk 18%, mul 9%
+- `strbuild`: forloop 43%, nop 29%, addk 9%
+- `strings`: mov 32%, forloop 28%, nop 25%
+- `trees`: call+ret+tailcall+callf 31%, loadint 25%, shared 22%
+- `words`: shared 17%, nop 15%, addk 13%
+
+traced: closures, csv, deltablue, dispatch, fannkuch, fib, json, json-deep, lists, loop, mandel, maps, nbody, regex-ish, richards, sieve, spectral, strbuild, strings, trees, words; not traced: none
+
+## D3. The instructions dispatched (share of dispatches; top 6 a program)
+
+- `closures`: mov 24%, steps 18%, ret 12%, closure 6%, call 6%, add 6%
+- `csv`: steps+steps 14%, mov 7%, iternext 7%, mapof 7%, forloop 7%, getfield 7%
+- `deltablue`: steps 24%, addk 11%, getindex 11%, mulk 11%, steps+steps 6%, forloop 6%
+- `dispatch`: modk 22%, mov 20%, getindex 13%, steps 7%, ret 7%, steps+steps 7%
+- `fannkuch`: steps 32%, getindex 11%, setindex 9%, addk 7%, steps+steps 7%, loop 7%
+- `fib`: steps 25%, ret 12%, loadint 12%, callf 12%, ltj 12%, subk 12%
+- `json`: mov 11%, callm 11%, mapof 11%, modk 11%, steps+steps 11%, eqk 11%
+- `json-deep`: steps 18%, mov 18%, loadint 6%, ret 6%, callf 6%, callm 6%
+- `lists`: modk 20%, ret 15%, mulk 15%, mov 10%, callm 10%, steps+steps 10%
+- `loop`: steps+steps 20%, modk 20%, forloop 20%, mul 20%, add 20%, steps 0%
+- `mandel`: mul 28%, steps 20%, add 14%, test 5%, steps+steps 5%, ltj 5%
+- `maps`: steps+steps 17%, interp_l 17%, forloop 17%, mov 8%, testn 8%, setindex 8%
+- `nbody`: getfield 24%, mul 20%, steps 16%, setfield 9%, add 8%, sub 7%
+- `regex-ish`: mov 20%, callm 20%, interp_l 20%, steps+steps 20%, forloop 20%, steps 0%
+- `richards`: getindex 24%, getfield 18%, steps 13%, steps+steps 7%, forloop 7%, lej 7%
+- `sieve`: steps+steps 19%, loop 14%, steps 10%, lej 10%, setindex 9%, add 9%
+- `spectral`: add 21%, mov 11%, mul 10%, addk 10%, steps 5%, steps+steps 5%
+- `strbuild`: forloop 33%, addk 33%, steps+steps 33%, steps 0%, loadk 0%, loadint 0%
+- `strings`: mov 20%, callm 20%, forloop 20%, interp_l 20%, steps+steps 20%, steps 0%
+- `trees`: steps 19%, loadint 19%, loadnull 10%, ret 10%, callf 10%, nej 10%
+- `words`: mov 16%, steps+steps 11%, callm 10%, iternext 5%, getindex 5%, loop 5%
+
+mean share over programs: steps+steps 10.7%, steps 10.2%, forloop 8.8%, mov 8.7%, add 5.1%, callm 4.7%, addk 4.5%, modk 4.5%, getindex 3.9%, mul 3.8%, interp_l 3.8%, ret 3.2%, getfield 2.6%, mulk 2.2%, loadint 2.1%, loop 2.0%
+steps and steps+steps, of dispatches: min 10%, median 20%, max 39%
+steps+steps (already one dispatch for two instructions) saved dispatches: closures 6%, csv 12%, deltablue 6%, dispatch 6%, fannkuch 7%, fib 0%, json 10%, json-deep 6%, lists 9%, loop 17%, mandel 5%, maps 14%, nbody 2%, regex-ish 17%, richards 7%, sieve 16%, spectral 5%, strbuild 25%, strings 17%, trees 0%, words 10%
+
+## D4. Pairs at neighboring pcs (a pair fused saves one dispatch: at most 13 machine instructions each time it runs)
+
+- `closures`: steps then mov 11.8% (1.39% of instructions), mov then steps 11.8% (1.39% of instructions), mov then call 5.9% (0.70% of instructions)
+- `csv`: callm then forloop 7.1% (0.18% of instructions), iternext then steps+steps 7.1% (0.18% of instructions), add then loop 7.1% (0.18% of instructions)
+- `deltablue`: addk then forloop 5.7% (1.44% of instructions), eqj then steps 5.7% (1.44% of instructions), mulk then add 5.7% (1.44% of instructions)
+- `dispatch`: mov then mov 13.0% (2.19% of instructions), steps then mov 6.5% (1.09% of instructions), modk then getindex 6.5% (1.09% of instructions)
+- `fannkuch`: steps then getindex 7.1% (2.10% of instructions), steps then addk 6.5% (1.93% of instructions), addk then steps 4.9% (1.47% of instructions)
+- `fib`: steps then loadint 12.5% (2.05% of instructions), loadint then ltj 12.5% (2.05% of instructions), subk then callf 12.5% (2.05% of instructions)
+- `json`: mov then callm 11.1% (0.12% of instructions), eqk then mapof 11.1% (0.12% of instructions), listof then modk 11.1% (0.12% of instructions)
+- `json-deep`: mov then callm 5.9% (0.35% of instructions), mov then callf 5.9% (0.35% of instructions), steps then loadint 4.9% (0.29% of instructions)
+- `lists`: mov then callm 10.0% (0.53% of instructions), modk then mov 10.0% (0.53% of instructions), mulk then modk 10.0% (0.53% of instructions)
+- `loop`: mul then modk 20.0% (5.91% of instructions), add then forloop 20.0% (5.91% of instructions), modk then add 20.0% (5.91% of instructions)
+- `mandel`: mul then mul 13.6% (4.99% of instructions), steps then mul 9.3% (3.39% of instructions), add then steps 9.1% (3.33% of instructions)
+- `maps`: callm then testn 8.3% (0.48% of instructions), interp_l then setindex 8.3% (0.48% of instructions), mov then callm 8.3% (0.48% of instructions)
+- `nbody`: getfield then getfield 12.2% (3.01% of instructions), steps then getfield 11.6% (2.87% of instructions), getfield then mul 8.7% (2.15% of instructions)
+- `regex-ish`: mov then callm 20.0% (0.80% of instructions), interp_l then mov 20.0% (0.80% of instructions), callm then forloop 20.0% (0.80% of instructions)
+- `richards`: steps then getindex 7.0% (1.49% of instructions), getfield then lej 7.0% (1.48% of instructions), steps+steps then getindex 5.6% (1.19% of instructions)
+- `sieve`: add then loop 9.5% (2.48% of instructions), steps then add 9.5% (2.48% of instructions), steps+steps then setindex 9.5% (2.48% of instructions)
+- `spectral`: add then addk 10.5% (2.18% of instructions), mov then mov 5.3% (1.11% of instructions), mul then add 5.2% (1.09% of instructions)
+- `strbuild`: addk then forloop 33.3% (2.49% of instructions), steps+steps then addk 33.3% (2.49% of instructions), loadk then insertmap 0.0% (0.00% of instructions)
+- `strings`: mov then callm 20.0% (1.24% of instructions), callm then forloop 20.0% (1.24% of instructions), interp_l then mov 20.0% (1.24% of instructions)
+- `trees`: steps then loadint 14.3% (2.00% of instructions), loadint then getindex 9.5% (1.33% of instructions), nej then steps 4.8% (0.67% of instructions)
+- `words`: mov then callm 10.5% (0.78% of instructions), iternext then steps+steps 5.4% (0.40% of instructions), mov then mov 5.2% (0.39% of instructions)
+
+mean over programs of the instructions a pair could save, top 12:
+| add then forloop | 0.37% | 3 | loop 5.9%, spectral 1.1%, closures 0.7%, trees 0.0% |
+| steps+steps then mul | 0.36% | 2 | loop 5.9%, mandel 1.7%, closures 0.0%, csv 0.0% |
+| mul then mul | 0.33% | 2 | mandel 5.0%, nbody 2.0%, closures 0.0%, csv 0.0% |
+| mul then add | 0.30% | 3 | mandel 3.3%, nbody 1.9%, spectral 1.1%, closures 0.0% |
+| mul then modk | 0.30% | 2 | loop 5.9%, dispatch 0.4%, closures 0.0%, csv 0.0% |
+| modk then add | 0.28% | 1 | loop 5.9%, closures 0.0%, csv 0.0%, deltablue 0.0% |
+| steps then addk | 0.28% | 5 | fannkuch 1.9%, mandel 1.7%, deltablue 1.4%, richards 0.3% |
+| mov then callm | 0.28% | 9 | strings 1.2%, sieve 1.2%, regex-ish 0.8%, words 0.8% |
+| steps then getindex | 0.26% | 4 | fannkuch 2.1%, richards 1.5%, deltablue 1.4%, words 0.4% |
+| steps then mov | 0.25% | 5 | mandel 1.7%, closures 1.4%, dispatch 1.1%, richards 0.6% |
+| steps then loadint | 0.23% | 4 | fib 2.0%, trees 2.0%, fannkuch 0.4%, json-deep 0.3% |
+| callm then forloop | 0.22% | 8 | strings 1.2%, sieve 1.2%, regex-ish 0.8%, lists 0.5% |
+
+the best three together (add then forloop; steps+steps then mul; mul then mul), upper bound a program:
+closures 0.70%, csv 0.00%, deltablue 0.00%, dispatch 0.00%, fannkuch 0.00%, fib 0.00%, json 0.00%, json-deep 0.00%, lists 0.00%, loop 11.81%, mandel 6.72%, maps 0.00%, nbody 2.01%, regex-ish 0.00%, richards 0.00%, sieve 0.00%, spectral 1.09%, strbuild 0.00%, strings 0.00%, trees 0.01%, words 0.00%
+geometric mean of instructions left: 0.9889; most 11.81%; programs under 1%: 17 of 21
+a program's own best three pairs, upper bound: closures 3.48%, csv 0.55%, deltablue 4.33%, dispatch 4.38%, fannkuch 5.50%, fib 6.15%, json 0.36%, json-deep 1.00%, lists 1.60%, loop 17.72%, mandel 11.71%, maps 1.44%, nbody 8.04%, regex-ish 2.39%, richards 4.16%, sieve 7.45%, spectral 4.38%, strbuild 4.98%, strings 3.71%, trees 3.99%, words 1.57%
+every `steps` (single or pair) folded into the instruction after it, upper bound: closures 2.79%, csv 0.37%, deltablue 7.54%, dispatch 2.19%, fannkuch 11.56%, fib 4.10%, json 0.12%, json-deep 1.41%, lists 0.53%, loop 5.91%, mandel 9.00%, maps 1.20%, nbody 4.62%, regex-ish 0.80%, richards 4.16%, sieve 7.53%, spectral 2.22%, strbuild 2.49%, strings 1.24%, trees 2.67%, words 1.18%
+  geometric mean of instructions left 0.9644; most 11.56%
+every dispatch that follows its neighbor (the bound of all superinstructions together): closures 8.4%, csv 2.2%, deltablue 19.5%, dispatch 11.3%, fannkuch 18.7%, fib 10.2%, json 1.0%, json-deep 4.8%, lists 4.0%, loop 23.6%, mandel 31.5%, maps 4.1%, nbody 23.8%, regex-ish 3.2%, richards 14.0%, sieve 15.1%, spectral 16.5%, strbuild 5.0%, strings 5.0%, trees 9.3%, words 5.5%
+the whole dispatch block, of instructions (the bound of any change of dispatch): geometric mean 9.2%, most 31.0%
+
+## D5. The way into the second tier (callgrind: the second tier's own instructions an entry, and the list forms' second call)
+
+| program | first-tier dispatches handed on | second tier's own, an entry | of them on to the list forms | that function's own | list forms' way in at 55 each, of instructions |
+|---|---:|---:|---:|---:|---:|
+| `closures` | 100,042 | 28.0 | 0% | 0.0 | 0.00% |
+| `csv` | 80,021 | 61.0 | 75% | 15.7 | 2.33% |
+| `fannkuch` | 40,707 | 126.1 | 0% | 0.0 | 0.00% |
+| `json` | 80,015 | 61.0 | 75% | 16.0 | 1.51% |
+| `json-deep` | 4,388 | 100.6 | 25% | 16.0 | 0.75% |
+| `lists` | 60,027 | 127.0 | 0% | 15.0 | 0.00% |
+| `maps` | 200,026 | 90.7 | 50% | 16.0 | 4.05% |
+| `nbody` | 340,290 | 43.3 | 59% | 15.0 | 1.21% |
+| `regex-ish` | 160,035 | 83.0 | 50% | 16.0 | 3.36% |
+| `richards` | 10,037 | 50.0 | 0% | 15.8 | 0.00% |
+| `sieve` | 300,269 | 126.9 | 0% | 0.0 | 0.00% |
+| `spectral` | 8,293 | 88.0 | 0% | 15.0 | 0.00% |
+| `strbuild` | 10,011 | 99.0 | 0% | 15.0 | 0.00% |
+| `strings` | 120,018 | 83.0 | 50% | 16.0 | 5.24% |
+| `trees` | 674,679 | 39.0 | 100% | 16.0 | 2.82% |
+| `words` | 160,035 | 113.2 | 25% | 16.0 | 1.65% |
+most 5.24%; programs over 1%: 8
+
+## S1. Sites that look at a type or a shape (specialize.tsv)
+
+| program | dispatches at a recorded site | of those, at a site that saw one | sites | arithmetic and comparisons, of dispatches | saved at most with guards kept (2 each) | with no test at all (8 each) |
+|---|---:|---:|---:|---:|---:|---:|
+| `closures` | 23.5% | 100.0% | 4 of 4 | 11.8% | 0.21% | 0.86% |
+| `csv` | 35.7% | 80.0% | 5 of 6 | 21.4% | 0.08% | 0.34% |
+| `deltablue` | 63.0% | 100.0% | 17 of 17 | 45.6% | 1.78% | 7.12% |
+| `dispatch` | 54.3% | 88.0% | 10 of 11 | 34.8% | 0.90% | 3.59% |
+| `fannkuch` | 44.3% | 100.0% | 38 of 38 | 23.4% | 1.07% | 4.30% |
+| `fib` | 43.7% | 100.0% | 7 of 7 | 31.2% | 0.79% | 3.15% |
+| `json` | 33.3% | 100.0% | 5 of 5 | 22.2% | 0.04% | 0.15% |
+| `json-deep` | 25.5% | 84.6% | 13 of 16 | 9.8% | 0.09% | 0.36% |
+| `lists` | 30.0% | 100.0% | 11 of 11 | 45.0% | 0.37% | 1.48% |
+| `loop` | 60.0% | 100.0% | 3 of 3 | 60.0% | 2.73% | 10.91% |
+| `mandel` | 60.4% | 100.0% | 20 of 20 | 60.4% | 3.40% | 13.62% |
+| `maps` | 29.2% | 100.0% | 4 of 4 | 12.5% | 0.11% | 0.44% |
+| `nbody` | 71.4% | 100.0% | 152 of 152 | 36.5% | 1.39% | 5.57% |
+| `regex-ish` | 20.0% | 100.0% | 9 of 9 | 0.0% | 0.00% | 0.00% |
+| `richards` | 64.8% | 100.0% | 42 of 42 | 16.9% | 0.55% | 2.19% |
+| `sieve` | 33.6% | 100.0% | 12 of 12 | 19.4% | 0.78% | 3.12% |
+| `spectral` | 62.8% | 100.0% | 32 of 32 | 52.3% | 1.67% | 6.70% |
+| `strbuild` | 33.3% | 100.0% | 4 of 4 | 33.3% | 0.38% | 1.53% |
+| `strings` | 20.0% | 100.0% | 3 of 3 | 0.0% | 0.00% | 0.00% |
+| `trees` | 38.0% | 87.5% | 23 of 24 | 19.0% | 0.41% | 1.64% |
+| `words` | 36.9% | 100.0% | 18 of 18 | 15.8% | 0.18% | 0.73% |
+| all | | 98.05% of 43,350,621 | 432 of 438 | | geometric mean of instructions left 0.9919, most 3.40% | 0.9670, most 13.62% |
+- operands: 33,703,782 of 34,378,260 dispatches at a site that saw one (98.04%)
+- field: 5,870,261 of 5,891,718 dispatches at a site that saw one (99.64%)
+- call: 2,213,969 of 2,363,969 dispatches at a site that saw one (93.65%)
+- method: 716,674 of 716,674 dispatches at a site that saw one (100.00%)
+sites that saw more than one:
+  - `csv` fn0 pc 40 getfield more: 20,000 dispatches
+  - `dispatch` fn0 pc 28 call fn1 fn2 fn3: 150,000 dispatches
+  - `json-deep` fn2 pc 6 getfield more: 729 dispatches
+  - `json-deep` fn2 pc 23 getfield more: 364 dispatches
+  - `json-deep` fn2 pc 11 getfield more: 364 dispatches
+  - `trees` fn2 pc 5 nej {null, list} {null}: 674,478 dispatches
+
+## S2. A warmed run's cycles (warmed.tsv), percent
+
+| program | native | edge | bytecode | making | memory | tables | library | kernel | start | bytecode, of user cycles |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `closures` | 8 | 9 | 68 | 0 | 6 | 0 | 0 | 8 | 2 | 74 |
+| `csv` | 0 | 1 | 10 | 4 | 20 | 1 | 29 | 29 | 8 | 14 |
+| `deltablue` | 0 | 0 | 29 | 0 | 4 | 0 | 2 | 57 | 7 | 69 |
+| `dispatch` | 17 | 40 | 2 | 0 | 10 | 10 | 1 | 19 | 2 | 2 |
+| `fannkuch` | 50 | 10 | 11 | 0 | 14 | 0 | 3 | 11 | 2 | 12 |
+| `fib` | 42 | 0 | 1 | 0 | 4 | 0 | 2 | 44 | 6 | 1 |
+| `json` | 0 | 0 | 5 | 4 | 17 | 11 | 41 | 22 | 1 | 6 |
+| `json-deep` | 0 | 0 | 10 | 1 | 10 | 5 | 11 | 56 | 7 | 23 |
+| `lists` | 1 | 3 | 52 | 0 | 7 | 0 | 18 | 16 | 3 | 62 |
+| `loop` | 33 | 0 | 1 | 0 | 4 | 0 | 2 | 53 | 7 | 1 |
+| `mandel` | 64 | 0 | 0 | 0 | 3 | 0 | 1 | 27 | 5 | 1 |
+| `maps` | 0 | 0 | 59 | 0 | 10 | 0 | 2 | 21 | 8 | 74 |
+| `nbody` | 72 | 9 | 8 | 0 | 4 | 0 | 0 | 5 | 1 | 9 |
+| `regex-ish` | 1 | 5 | 25 | 0 | 24 | 0 | 11 | 32 | 2 | 36 |
+| `richards` | 21 | 3 | 1 | 0 | 7 | 0 | 2 | 56 | 9 | 3 |
+| `sieve` | 23 | 12 | 24 | 0 | 9 | 0 | 1 | 29 | 1 | 34 |
+| `spectral` | 56 | 1 | 2 | 0 | 4 | 0 | 1 | 28 | 7 | 3 |
+| `strbuild` | 0 | 0 | 6 | 0 | 34 | 0 | 3 | 51 | 7 | 12 |
+| `strings` | 2 | 7 | 28 | 0 | 16 | 0 | 1 | 42 | 3 | 49 |
+| `trees` | 0 | 0 | 76 | 3 | 20 | 0 | 0 | 1 | 0 | 77 |
+| `words` | 1 | 2 | 43 | 0 | 13 | 1 | 4 | 26 | 10 | 58 |
+bytecode over a quarter of all cycles: trees 76%, closures 68%, maps 59%, lists 52%, words 43%, deltablue 29%, strings 28%
+arithmetic's share of dispatches in those: trees 19%, closures 12%, maps 12%, lists 45%, words 16%, deltablue 46%, strings 0%
+native and edge together: closures 16%, csv 1%, deltablue 0%, dispatch 56%, fannkuch 60%, fib 43%, json 0%, json-deep 0%, lists 4%, loop 33%, mandel 64%, maps 0%, nbody 81%, regex-ish 6%, richards 24%, sieve 35%, spectral 57%, strbuild 0%, strings 9%, trees 0%, words 3%

@@ -1,0 +1,35 @@
+stretch 16383
+4096 4 126976
+1024 6 130048
+256 8 130816
+64 10 131008
+16 12 131056
+long 8191
+feedback: recordings=1 steps=all
+fn0 - started
+  9 callf call fn1
+  11 callf call fn2
+  17 callf call fn1
+  24 lej operands {int} {int}
+  29 sub operands {int} {int}
+  30 addk operands {int} {int}
+  44 callf call fn1
+  46 callf call fn2
+  47 add operands {int} {int}
+  57 addk operands {int} {int}
+  62 callf call fn2
+fn1 make reached
+  2 nej operands {int} {int}
+  9 subk operands {int} {int}
+  10 callf call fn1
+  11 subk operands {int} {int}
+  12 callf call fn1
+fn2 check reached
+  2 getindex operands {list} {int}
+  5 nej operands {null, list} {null}
+  12 getindex operands {list} {int}
+  14 callf call fn2
+  15 add operands {int} {int}
+  17 getindex operands {list} {int}
+  19 callf call fn2
+  20 add operands {int} {int}

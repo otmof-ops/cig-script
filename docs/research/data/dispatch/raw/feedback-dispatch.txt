@@ -1,0 +1,17 @@
+923921
+feedback: recordings=1 steps=all
+fn0 - started
+  19 modk operands {int} {int}
+  20 getindex operands {list} {int}
+  22 getindex operands {map} {string}
+  28 call call fn1 fn2 fn3
+  29 modk operands {int} {int}
+  30 addk operands {int} {int}
+  31 modk operands {int} {int}
+fn1 - reached
+  0 add operands {int} {int}
+fn2 - reached
+  0 sub operands {int} {int}
+fn3 - reached
+  0 mul operands {int} {int}
+  1 modk operands {int} {int}
