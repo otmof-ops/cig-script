@@ -85,4 +85,4 @@ jobs:
         run: cargo test --release --locked --no-fail-fast --test native_programs
       - name: the library's tests of loading and running it
         if: ${{ !cancelled() }}
-        run: cargo test --release --locked --no-fail-fast --lib -- native program::
+        run: cargo test --release --locked --no-fail-fast --lib -- native 'program::tests'
