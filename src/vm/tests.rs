@@ -2810,6 +2810,7 @@ fn coming_with<T>(with: &[usize], at: &[u64], every: u64, f: impl FnOnce() -> T)
     let comes = Comes {
         at: at.to_vec(),
         with: with.to_vec(),
+        tries: None,
     };
     COMES.with(|c| *c.borrow_mut() = comes);
     let (out, _) = sampled(TestSampling::every(every, 3), f);
@@ -14572,6 +14573,7 @@ fn asking(start: fn(&Interp, Question) -> Option<Asked>) -> (Vec<u64>, bool) {
     let mut i = interp();
     i.asks = Some(Asks {
         first: 4,
+        a_try: 0,
         built: None,
         whom: Whom::ACompiler(start),
     });
@@ -14621,6 +14623,7 @@ fn a_run_says_which_functions_it_has_a_frame_of_when_it_asks() {
     let mut i = interp();
     i.asks = Some(Asks {
         first: 1,
+        a_try: 0,
         built: None,
         whom: Whom::ACompiler(|_, question| {
             note(&question);
@@ -14952,4 +14955,457 @@ fn a_body_is_left_at_any_step_only_where_each_of_its_loops_has_a_way_back() {
     assert!(!comes_back(&two, &[0]) && !comes_back(&two, &[2]));
     // No loop: a frame is on its way out in any case.
     assert!(comes_back(&code(&[abc(Op::MOV, 1, 0, 0), ret(1)]), &[]));
+}
+
+// ----- a function the compiler's rule refused is tried (decision 0023) -----
+
+/// What a run of `src` with native code that holds `work`'s body to be tried
+/// came to.
+struct Refusal {
+    /// How the trial stands at the run's end.
+    stands: Option<super::trying::Stands>,
+    /// The mark the run leaves for `work`, where it leaves one.
+    mark: Option<profile::Tried>,
+    /// The maker the news names.
+    maker: [u8; 32],
+    /// The marks its bodies left beside that.
+    closed: usize,
+    /// How many bodies were entered.
+    entered: u64,
+    /// How often the kept profile was read before the run's end.
+    reads: u32,
+    /// What the ordinary trials came to.
+    told: Vec<super::trying::Tried>,
+}
+
+/// The compiler the tests' entries are of.
+const TRY_MAKER: [u8; 32] = [7; 32];
+
+/// `src` run with native code `attach` gives the program, by a clock with
+/// these `paces`, in turns of 50 steps with the try after 100: `kept` is said
+/// of `work` in the profile the entry was built from.
+fn refused_in(
+    src: &str,
+    paces: (u64, u64),
+    kept: profile::Tried,
+    attach: impl FnOnce(&Program, usize),
+) -> Refusal {
+    refused_marked_by(TRY_MAKER, src, paces, kept, attach)
+}
+
+/// [`refused_in`], with the kept profile's marks those of the compiler
+/// `marks_of`.
+fn refused_marked_by(
+    marks_of: [u8; 32],
+    src: &str,
+    paces: (u64, u64),
+    kept: profile::Tried,
+    attach: impl FnOnce(&Program, usize),
+) -> Refusal {
+    super::stack_starts_here(2 << 20);
+    let p = script_program(src);
+    let work = func_named(&p, "work");
+    attach(&p, work);
+    // The entry was built from the profile as it was before any trial.
+    let mut was = kept_of(&p, 7, 3, &[work]);
+    let handed = crate::burn::profiles::handed(&was, &TRY_MAKER).expect("handed");
+    if kept != profile::Tried::Never {
+        was.functions[0].tried = kept;
+        was.maker = marks_of;
+    }
+    let built = feedback::Built {
+        profile: handed.hash,
+        maker: TRY_MAKER,
+    };
+    let before = entered();
+    let mut plan = TestSampling::every(7, 3);
+    plan.kept = Some(was);
+    let index = u32::try_from(work).expect("an index");
+    let (refusal, _) = super::trying::tests::trying(50, paces, || {
+        sampled(plan, || {
+            let mut i = interp();
+            i.asks = Some(Asks {
+                first: u64::MAX,
+                a_try: 0,
+                built: Some(built),
+                whom: Whom::TheTin(|_| None),
+            });
+            run_script(&mut i, &p).expect("ran");
+            let reads = SAMPLING.with(|s| s.borrow().as_ref().map_or(0, |plan| plan.reads));
+            let told = super::trying::told(&i).to_vec();
+            super::trying::ends(&mut i);
+            let stands = super::trying::refused(&i).map(|refused| {
+                assert_eq!(refused.func, work);
+                refused.stands
+            });
+            let closed = p.native_marks().iter().map(|m| m.closed.len()).sum();
+            let entered = entered() - before;
+            let news = news(&mut i, &p, Some(&built));
+            let mark = news
+                .as_ref()
+                .and_then(|news| news.functions.iter().find(|f| f.index == index))
+                .map(|f| f.tried)
+                .filter(|tried| *tried != profile::Tried::Never);
+            Refusal {
+                stands,
+                mark,
+                maker: news.map_or(profile::NO_MAKER, |news| news.maker),
+                closed,
+                entered,
+                reads,
+                told,
+            }
+        })
+    });
+    refusal
+}
+
+/// [`refused_in`] for [`TRIED`], with a body for `work` alone.
+fn refused(paces: (u64, u64), kept: profile::Tried) -> Refusal {
+    refused_in(TRIED, paces, kept, |p, work| {
+        p.attach_test_bodies_trying(&[work], work)
+    })
+}
+
+#[test]
+fn a_refused_function_that_is_faster_with_its_native_code_has_it_from_then_on() {
+    use super::trying::Stands;
+    use profile::Tried;
+    let faster = refused((10, 12), Tried::Never);
+    let Some(Stands::Came {
+        faster: true,
+        ratio,
+        at,
+    }) = faster.stands
+    else {
+        panic!("{:?}", faster.stands);
+    };
+    assert!((800..=870).contains(&ratio), "{ratio}");
+    // It was tried soon: after 100 steps, and not after the 500 the others
+    // wait. Four turns each way are 500 steps and some.
+    assert!(at < 900, "known at step {at}");
+    // The mark says yes, under the compiler that made the body, and nothing
+    // of the body's ways in is closed.
+    assert_eq!((faster.mark, faster.maker), (Some(Tried::Yes), TRY_MAKER));
+    assert_eq!(faster.closed, 0);
+    // From then on it runs natively: most of the run's calls enter its body.
+    assert!(faster.entered > 3_000, "{} entered", faster.entered);
+    // It is not tried a second time by the trials every function is under.
+    assert!(faster.told.is_empty(), "{:?}", faster.told);
+}
+
+#[test]
+fn a_refused_function_that_is_no_faster_stays_on_its_bytecode() {
+    use super::trying::Stands;
+    use profile::Tried;
+    // Slower: no, as soon as that shows.
+    let slower = refused((12, 10), Tried::Never);
+    let Some(Stands::Came {
+        faster: false,
+        ratio,
+        ..
+    }) = slower.stands
+    else {
+        panic!("{:?}", slower.stands);
+    };
+    assert!((1_150..=1_250).contains(&ratio), "{ratio}");
+    assert_eq!((slower.mark, slower.maker), (Some(Tried::No), TRY_MAKER));
+    // Its body's ways in are not closed: no guess of it failed, and the
+    // profile gets no mark that says one did.
+    assert_eq!(slower.closed, 0);
+    // The same: no gain that shows, so no, after the last look. A function
+    // that had its code would have kept it there.
+    let same = refused((10, 10), Tried::Never);
+    let Some(Stands::Came {
+        faster: false,
+        ratio,
+        ..
+    }) = same.stands
+    else {
+        panic!("{:?}", same.stands);
+    };
+    assert!((950..=1_050).contains(&ratio), "{ratio}");
+    assert_eq!(same.mark, Some(Tried::No));
+    // Either way it is on its bytecode for the rest of the run: its body is
+    // entered in the trial's turns and never after.
+    let faster = refused((10, 12), Tried::Never);
+    assert!(
+        slower.entered * 4 < faster.entered,
+        "{} and {}",
+        slower.entered,
+        faster.entered
+    );
+    assert!(
+        same.entered * 2 < faster.entered,
+        "{} and {}",
+        same.entered,
+        faster.entered
+    );
+}
+
+#[test]
+fn a_refused_function_is_on_its_bytecode_until_it_is_tried() {
+    // A run that ends before the try is due never enters the body and
+    // leaves no mark: it ran as the model said.
+    let short = TRIED.replace("0..4000", "0..3");
+    let run = refused_in(&short, (10, 12), profile::Tried::Never, |p, work| {
+        p.attach_test_bodies_trying(&[work], work)
+    });
+    assert_eq!((run.stands, run.mark), (None, None));
+    assert_eq!(run.entered, 0);
+    // The one read of the kept profile is the one a warm function has
+    // any run make.
+    assert!(run.reads <= 1, "{} reads", run.reads);
+    // The same run with the body there for good enters it at every call.
+    super::stack_starts_here(2 << 20);
+    let p = script_program(&short);
+    p.attach_test_bodies_to(&[func_named(&p, "work")]);
+    let before = entered();
+    run_script(&mut interp(), &p).expect("ran");
+    assert!(entered() - before >= 3);
+}
+
+#[test]
+fn a_run_goes_by_the_answer_the_kept_profile_has() {
+    use super::trying::Stands;
+    use profile::Tried;
+    // Yes: it has its native code from the moment the trial would have
+    // begun, nothing is tried, and the run has nothing to add.
+    let yes = refused((12, 10), Tried::Yes);
+    assert_eq!((yes.stands, yes.mark), (Some(Stands::Held(true)), None));
+    assert!(yes.entered > 3_000, "{} entered", yes.entered);
+    // No, and three runs that had no answer: it stays where it is.
+    for no in [Tried::No, Tried::Unanswered(3)] {
+        let run = refused((10, 12), no);
+        assert_eq!(
+            (run.stands, run.mark),
+            (Some(Stands::Held(false)), None),
+            "{no:?}"
+        );
+        assert_eq!(run.entered, 0, "{no:?}");
+    }
+}
+
+#[test]
+fn the_mark_of_another_compiler_is_not_believed() {
+    use super::trying::Stands;
+    use profile::Tried;
+    // The kept profile says no, and yes, under another compiler than the
+    // one that made the entry. That compiler's code is not this one's: the
+    // function is tried as one never tried, and the answer is this run's.
+    let other = [9; 32];
+    let run = |paces: (u64, u64), said: Tried| {
+        refused_marked_by(other, TRIED, paces, said, |p, work| {
+            p.attach_test_bodies_trying(&[work], work)
+        })
+    };
+    let faster = run((10, 12), Tried::No);
+    assert!(
+        matches!(faster.stands, Some(Stands::Came { faster: true, .. })),
+        "{:?}",
+        faster.stands
+    );
+    assert_eq!((faster.mark, faster.maker), (Some(Tried::Yes), TRY_MAKER));
+    let slower = run((12, 10), Tried::Yes);
+    assert!(
+        matches!(slower.stands, Some(Stands::Came { faster: false, .. })),
+        "{:?}",
+        slower.stands
+    );
+    assert_eq!((slower.mark, slower.maker), (Some(Tried::No), TRY_MAKER));
+}
+
+#[test]
+fn a_run_that_ends_in_its_trial_counts_one_try_without_an_answer() {
+    use super::trying::Stands;
+    use profile::Tried;
+    // Long enough to begin (the try is due after 100 steps) and too short to
+    // end: four turns each side are 400 steps and more.
+    let short = TRIED.replace("0..4000", "0..12");
+    let run = |kept: Tried| {
+        refused_in(&short, (10, 12), kept, |p, work| {
+            p.attach_test_bodies_trying(&[work], work)
+        })
+    };
+    let first = run(Tried::Never);
+    assert_eq!(first.stands, Some(Stands::Unanswered));
+    assert_eq!(
+        (first.mark, first.maker),
+        (Some(Tried::Unanswered(1)), TRY_MAKER)
+    );
+    assert_eq!(run(Tried::Unanswered(1)).mark, Some(Tried::Unanswered(2)));
+    // The third is the answer, and it is no.
+    let third = run(Tried::Unanswered(2));
+    assert_eq!(third.mark, Some(Tried::Unanswered(3)));
+    assert_eq!(third.mark.and_then(Tried::answer), Some(false));
+    // And a count is no change to what a compiler is handed, until it is.
+    let p = script_program(&short);
+    let hash = |tried: Tried| {
+        let mut kept = kept_of(&p, 7, 3, &[func_named(&p, "work")]);
+        kept.functions[0].tried = tried;
+        kept.maker = TRY_MAKER;
+        crate::burn::profiles::handed(&kept, &TRY_MAKER)
+            .expect("handed")
+            .hash
+    };
+    assert_eq!(hash(Tried::Unanswered(1)), hash(Tried::Unanswered(2)));
+    assert_ne!(hash(Tried::Unanswered(2)), hash(Tried::Unanswered(3)));
+}
+
+#[test]
+fn a_function_that_cannot_be_tried_is_marked_no_and_never_entered() {
+    use super::trying::Stands;
+    // A body with one way in, at its first instruction: a frame that left it
+    // inside its loop would not get back, so it cannot be off for a turn.
+    let run = refused_in(TRIED, (10, 12), profile::Tried::Never, |p, work| {
+        p.attach_test_body_to_try_resuming_at(work, &[0])
+    });
+    assert_eq!(run.stands, Some(Stands::CannotBe));
+    assert_eq!(run.mark, Some(profile::Tried::No));
+    assert_eq!(run.entered, 0);
+}
+
+#[test]
+fn the_refused_function_is_tried_before_any_other() {
+    use super::trying::Stands;
+    let run = refused_in(TRIED, (10, 12), profile::Tried::Never, |p, work| {
+        let rest = func_named(p, "rest");
+        p.attach_test_bodies_trying(&[work, rest], work)
+    });
+    let Some(Stands::Came {
+        faster: true, at, ..
+    }) = run.stands
+    else {
+        panic!("{:?}", run.stands);
+    };
+    // `rest` is tried after it, by the trials every function is under, and
+    // `work` is not tried by those again.
+    assert!(!run.told.is_empty(), "nothing else was tried");
+    assert!(
+        run.told.iter().all(|t| t.at > at),
+        "{:?} before {at}",
+        run.told
+    );
+    let p = script_program(TRIED);
+    let work = func_named(&p, "work");
+    assert!(run.told.iter().all(|t| t.func != work), "{:?}", run.told);
+}
+
+#[test]
+fn a_build_that_comes_while_the_script_runs_has_its_function_tried() {
+    use super::asking::{Comes, COMES};
+    use super::trying::Stands;
+    use profile::Tried;
+    // The run starts with no native code. At its 40th sample a build comes
+    // that holds `work`'s body to be tried: the function stays on its
+    // bytecode, is tried soon after, and has its code from the answer on.
+    let run = |paces: (u64, u64)| {
+        refused_in(TRIED, paces, Tried::Never, |p, work| {
+            let comes = Comes {
+                at: vec![40],
+                with: vec![work],
+                tries: Some(work),
+            };
+            COMES.with(|c| *c.borrow_mut() = comes);
+            let _ = p;
+        })
+    };
+    let faster = run((10, 12));
+    let slower = run((12, 10));
+    COMES.with(|c| *c.borrow_mut() = Comes::default());
+    let Some(Stands::Came {
+        faster: true, at, ..
+    }) = faster.stands
+    else {
+        panic!("{:?}", faster.stands);
+    };
+    assert!(at > 40 * 7, "known at step {at}, before the build came");
+    assert_eq!(faster.mark, Some(Tried::Yes));
+    assert!(faster.entered > 2_000, "{} entered", faster.entered);
+    assert!(matches!(
+        slower.stands,
+        Some(Stands::Came { faster: false, .. })
+    ));
+    assert_eq!(slower.mark, Some(Tried::No));
+    assert!(slower.entered * 4 < faster.entered);
+}
+
+#[test]
+fn the_function_a_try_is_asked_for_is_the_hottest_one_the_rule_refused() {
+    use profile::Tried;
+    super::stack_starts_here(2 << 20);
+    thread_local! {
+        /// The compiler whose marks the next question believes.
+        static BELIEVED: std::cell::Cell<Option<[u8; 32]>> =
+            const { std::cell::Cell::new(Some(TRY_MAKER)) };
+    }
+    let hot = |attach: &dyn Fn(&Program, usize, usize), said: &dyn Fn(&mut Profile, usize)| {
+        let p = script_program(TRIED);
+        let (work, rest) = (func_named(&p, "work"), func_named(&p, "rest"));
+        attach(&p, work, rest);
+        let mut stands = kept_of(&p, 7, 3, &[work, rest]);
+        said(&mut stands, work);
+        let (found, _) = sampled(TestSampling::every(7, 3), || {
+            let mut i = interp();
+            run_script(&mut i, &p).expect("ran");
+            let believed = BELIEVED.with(std::cell::Cell::get);
+            feedback::refused_and_hot(&i, &p, &stands, believed)
+                .map(|(func, on)| (func as usize, on))
+        });
+        (found, work)
+    };
+    // With no native code at all, it is `work`, which does most of the run.
+    let (found, work) = hot(&|_, _, _| {}, &|_, _| {});
+    let (func, on) = found.expect("a function is hot");
+    assert_eq!(func, work);
+    assert!(on > 50_000, "{on} steps on its bytecode");
+    // Not one that has native code, and not one whose mark has an answer:
+    // then nothing else here did a fiftieth of the run but the top level.
+    let (found, work) = hot(&|p, work, _| p.attach_test_bodies_to(&[work]), &|_, _| {});
+    assert!(found.is_some_and(|(func, _)| func != work), "{found:?}");
+    for answer in [Tried::No, Tried::Yes, Tried::Unanswered(3)] {
+        let (found, work) = hot(&|_, _, _| {}, &|stands, work| {
+            let index = u32::try_from(work).expect("an index");
+            let record = stands.functions.iter_mut().find(|f| f.index == index);
+            record.expect("its record").tried = answer;
+            stands.maker = TRY_MAKER;
+        });
+        assert!(
+            found.is_some_and(|(func, _)| func != work),
+            "{answer:?}: {found:?}"
+        );
+    }
+    // One or two runs without an answer are no answer.
+    let (found, work) = hot(&|_, _, _| {}, &|stands, work| {
+        let index = u32::try_from(work).expect("an index");
+        let record = stands.functions.iter_mut().find(|f| f.index == index);
+        record.expect("its record").tried = Tried::Unanswered(2);
+        stands.maker = TRY_MAKER;
+    });
+    assert_eq!(found.map(|(func, _)| func), Some(work));
+    // An answer under another compiler than the one that would be asked,
+    // or with nobody known to ask, is no answer: that compiler's code is
+    // not this one's, and the function is asked about as one never tried.
+    // (A compiler that an update replaced leaves its yes in a settled
+    // profile, where no run has anything to write over it.)
+    for believed in [Some([9; 32]), None] {
+        BELIEVED.with(|b| b.set(believed));
+        for answer in [Tried::No, Tried::Yes] {
+            let (found, work) = hot(&|_, _, _| {}, &|stands, work| {
+                let index = u32::try_from(work).expect("an index");
+                let record = stands.functions.iter_mut().find(|f| f.index == index);
+                record.expect("its record").tried = answer;
+                stands.maker = TRY_MAKER;
+            });
+            let asked = found.map(|(func, _)| func);
+            assert_eq!(asked, Some(work), "{believed:?} {answer:?}");
+        }
+    }
+    BELIEVED.with(|b| b.set(Some(TRY_MAKER)));
+    // A run that took no sample names none.
+    let p = script_program(TRIED);
+    let mut i = interp();
+    run_script(&mut i, &p).expect("ran");
+    let none = kept_of(&p, 7, 3, &[]);
+    assert_eq!(feedback::refused_and_hot(&i, &p, &none, None), None);
 }

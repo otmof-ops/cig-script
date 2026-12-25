@@ -5,7 +5,7 @@
 //! written by hand, the one encoding, each thing the reader refuses
 //! and each thing the writer refuses, with its offset, the merge and
 //! its three properties, the marks and what a compiler is handed, and
-//! bytes that are not a profile (format 1, every prefix, every other
+//! bytes that are not a profile (formats 1 and 3, every prefix, every other
 //! value of every byte, counts past the end, bytes made and changed at
 //! random).
 
@@ -39,7 +39,7 @@ fn maker() -> [u8; 32] {
 /// `maker`.
 fn header_by(functions: u32, maker: [u8; 32]) -> Vec<u8> {
     let mut b = b"cigprof\0".to_vec();
-    b.extend([3, 0]);
+    b.extend([4, 0]);
     b.extend([0, 0]);
     b.extend(module());
     b.extend(QUANTUM.to_le_bytes());
@@ -217,6 +217,7 @@ fn small() -> Profile {
             bucket: Bucket::Samples(5),
             settled: true,
             lost: 3,
+            tried: Tried::Yes,
             sites: vec![
                 Site {
                     pc: 0x0102_0304,
@@ -260,7 +261,7 @@ fn small_table() -> Vec<(usize, usize, Vec<u8>)> {
     let table: [(usize, usize, &[u8]); 59] = [
         // The header.
         (0, 8, b"cigprof\0"),
-        (8, 2, &[3, 0]),
+        (8, 2, &[4, 0]),
         (10, 2, &[0, 0]),
         (12, 32, &module()),
         (44, 4, &[0x14, 0x13, 0x12, 0x11]),
@@ -269,11 +270,12 @@ fn small_table() -> Vec<(usize, usize, Vec<u8>)> {
         (60, 4, &[2, 0, 0, 0]),
         (64, 32, &judged()),
         (96, 32, &maker()),
-        // The first function: 32 samples or more; settled, and three
-        // builds lost (bit 0, and 3 in bits 1 and 2); nine records.
+        // The first function: 32 samples or more; settled, three builds
+        // lost, and tried with the answer yes (bit 0, 3 in bits 1 and 2,
+        // and 5 in bits 3 to 5); nine records.
         (128, 4, &[0x0D, 0x0C, 0x0B, 0x0A]),
         (132, 1, &[5]),
-        (133, 1, &[7]),
+        (133, 1, &[0b10_1111]),
         (134, 4, &[9, 0, 0, 0]),
         // Operands: {int} is bit 2, {float, string} bits 3 and 4.
         (138, 4, &[0x04, 0x03, 0x02, 0x01]),
@@ -381,6 +383,7 @@ fn edge() -> Profile {
                 bucket: Bucket::Reached,
                 settled: true,
                 lost: LOST_MOST,
+                tried: Tried::Unanswered(TRIES_MOST),
                 sites: vec![
                     Site {
                         pc: 0,
@@ -528,7 +531,7 @@ fn taken(bytes: &[u8]) -> bool {
 }
 
 /// Everything a reader can refuse bytes for.
-const READER_REFUSES: [&str; 33] = [
+const READER_REFUSES: [&str; 34] = [
     NOT_A_PROFILE,
     OTHER_FORMAT,
     FLAG_SET,
@@ -544,6 +547,7 @@ const READER_REFUSES: [&str; 33] = [
     TWO_SITES,
     BAD_BUCKET,
     BAD_STATE,
+    BAD_TRIED,
     BAD_KIND,
     RESERVED_BIT,
     BAD_MARK,
@@ -688,6 +692,12 @@ impl Rng {
                     true => self.below(4) as u8,
                     false => 0,
                 },
+                tried: match (marks, self.below(6)) {
+                    (false, _) | (true, 0) => Tried::Never,
+                    (true, 4) => Tried::No,
+                    (true, 5) => Tried::Yes,
+                    (true, runs) => Tried::Unanswered(runs as u8),
+                },
                 ..blank()
             };
             for pc in 0..8u32 {
@@ -745,13 +755,16 @@ impl Rng {
 #[test]
 fn the_constants_are_the_layout() {
     assert_eq!(&MAGIC, b"cigprof\0");
-    assert_eq!(FORMAT, 3);
+    assert_eq!(FORMAT, 4);
     assert_eq!((HEADER_LEN, MAX_KEY, MAX_SHAPES), (128, 4096, 2));
     assert_eq!((Bucket::MOST, LOST_MOST, LEFT_WINDOW), (31, 3, 64));
+    assert_eq!(TRIES_MOST, 3);
     assert_eq!((NO_MAKER, NOT_JUDGED), ([0; 32], [0; 32]));
     assert_eq!(header(0).len(), HEADER_LEN);
-    // A state's three bits: settled, and a count of up to three.
-    assert_eq!((STATE_SETTLED, STATE_LOST_SHIFT, STATE_KNOWN), (1, 1, 7));
+    // A state's six bits: settled, a count of up to three, and a trial's
+    // stage in three bits.
+    assert_eq!((STATE_SETTLED, STATE_LOST_SHIFT, STATE_KNOWN), (1, 1, 63));
+    assert_eq!((STATE_TRIED_SHIFT, STATE_TRIED_BITS), (3, 7));
     // The least a record takes: what a count is held to.
     assert_eq!(function(0, 0, 0, 0).len(), FUNCTION_LEAST);
     assert_eq!(closed_at(0).len(), RECORD_LEAST);
@@ -791,7 +804,7 @@ fn the_parts_written_by_hand_are_the_writers() {
     // says, for a profile both can make.
     let by_hand = [
         header_by(2, maker()),
-        function(0x0A0B_0C0D, 5, 7, 9),
+        function(0x0A0B_0C0D, 5, 0b10_1111, 9),
         operands(0x0102_0304, 0x0004, 0x0018),
         loop_at(0x0102_0304, 9),
         field(0x0102_0305, 1, &[&["x"], &["x", "é"]]),
@@ -866,22 +879,32 @@ fn a_function_with_no_site_is_ten_bytes() {
 
 #[test]
 fn every_kind_every_bucket_and_every_state_read_back() {
-    // Reached and each of the 32 counts, each with each of the eight
-    // states (settled or not, and 0 to 3 builds lost), and a record of
-    // every kind in each: the seven sites a kind can be, and a loop, a
-    // left and a closed point beside a site and alone.
+    // Reached and each of the 32 counts, each with each of the 48
+    // states (settled or not, 0 to 3 builds lost, and each of a trial's
+    // six stages), and a record of every kind in each: the seven sites a
+    // kind can be, and a loop, a left and a closed point beside a site
+    // and alone.
     let mut buckets = vec![Bucket::Reached];
     buckets.extend((0..=Bucket::MOST).map(Bucket::Samples));
+    let stages = [
+        Tried::Never,
+        Tried::Unanswered(1),
+        Tried::Unanswered(2),
+        Tried::Unanswered(3),
+        Tried::No,
+        Tried::Yes,
+    ];
     let mut functions = Vec::new();
     for (i, bucket) in buckets.iter().enumerate() {
-        for state in 0..8u8 {
+        for state in 0..48u8 {
             let settled = state & 1 == 1;
-            let index = i as u32 * 8 + u32::from(state);
+            let index = i as u32 * 48 + u32::from(state);
             functions.push(Function {
                 index,
                 bucket: *bucket,
                 settled,
-                lost: state >> 1,
+                lost: (state >> 1) & 3,
+                tried: stages[usize::from(state >> 3)],
                 sites: vec![
                     Site {
                         pc: 0,
@@ -921,7 +944,7 @@ fn every_kind_every_bucket_and_every_state_read_back() {
         }
     }
     let whole = marked(functions);
-    assert_eq!(whole.functions.len(), 264);
+    assert_eq!(whole.functions.len(), 33 * 48);
     let bytes = round_trip(&whole);
     assert_eq!(Profile::from_bytes(&bytes), Ok(whole));
     // The bucket's byte is its exponent, and 0xFF for reached; the
@@ -1290,6 +1313,7 @@ fn the_fuzz_seeds_are_what_the_writer_writes() {
         (Bucket::Samples(7), true)
     );
     assert_eq!(both.functions[1].lost, 3);
+    assert_eq!(both.functions[1].tried, Tried::Yes);
     assert_eq!(
         both.functions[1].loops,
         [
@@ -1453,7 +1477,7 @@ fn another_start_is_refused() {
 
 #[test]
 fn another_format_is_refused() {
-    for format in [0u16, 1, 2, 4, 0x0200, 0x0303, u16::MAX] {
+    for format in [0u16, 1, 2, 3, 5, 0x0200, 0x0400, 0x0404, u16::MAX] {
         let mut bytes = small_bytes();
         bytes[8..10].copy_from_slice(&format.to_le_bytes());
         assert_eq!(refused(&bytes), refusal(8, OTHER_FORMAT));
@@ -1588,13 +1612,184 @@ fn a_bucket_that_is_no_bucket_is_refused() {
 fn a_state_that_is_no_state_is_refused() {
     for state in 0..=u8::MAX {
         let bytes = changed(133, state);
-        // Bit 0 and the two bits of the lost builds: any of the eight.
-        if state <= 7 {
-            assert!(taken(&bytes), "{state}");
-        } else {
+        // Bit 0, the two bits of the lost builds, and a trial's stage in
+        // the three above them, 0 to 5: any of the 48. The two stages
+        // that are none are refused as that, and a bit above them as a
+        // reserved one, which is looked at first.
+        let stage = (state >> 3) & 7;
+        if state >= 64 {
             assert_eq!(refused(&bytes), refusal(133, BAD_STATE), "{state}");
+        } else if stage > 5 {
+            assert_eq!(refused(&bytes), refusal(133, BAD_TRIED), "{state}");
+        } else {
+            assert!(taken(&bytes), "{state}");
+            // And it is the state the reader gives back: a function
+            // that was tried reads as tried at that stage.
+            let read = Profile::from_bytes(&bytes).unwrap();
+            let function = &read.functions[0];
+            assert_eq!(
+                (function.settled, function.lost, function.tried.bits()),
+                (state & 1 == 1, (state >> 1) & 3, Some(stage)),
+                "{state}"
+            );
         }
     }
+}
+
+#[test]
+fn a_trial_has_six_stages_in_the_order_a_merge_takes() {
+    let stages = [
+        Tried::Never,
+        Tried::Unanswered(1),
+        Tried::Unanswered(2),
+        Tried::Unanswered(3),
+        Tried::No,
+        Tried::Yes,
+    ];
+    // Each has its own three bits, 0 to 5, and reads back from them.
+    for (bits, stage) in stages.iter().enumerate() {
+        assert_eq!(stage.bits(), Some(bits as u8), "{stage:?}");
+        assert_eq!(Tried::of_bits(bits as u8), Some(*stage));
+    }
+    assert_eq!((Tried::of_bits(6), Tried::of_bits(7)), (None, None));
+    // A count of no runs, or of more than three, has no bits.
+    assert_eq!(Tried::Unanswered(0).bits(), None);
+    assert_eq!(Tried::Unanswered(TRIES_MOST + 1).bits(), None);
+    // Later is greater, and nothing is tried before it is.
+    assert!(stages.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(Tried::default(), Tried::Never);
+    // The answer: yes, no, and no after three runs that had none.
+    let answers: Vec<Option<bool>> = stages.iter().map(|stage| stage.answer()).collect();
+    assert_eq!(
+        answers,
+        [None, None, None, Some(false), Some(false), Some(true)]
+    );
+    // One more run without an answer counts to three and no further,
+    // and changes no answer.
+    let next: Vec<Tried> = stages
+        .iter()
+        .map(|stage| stage.unanswered_once_more())
+        .collect();
+    assert_eq!(
+        next,
+        [
+            Tried::Unanswered(1),
+            Tried::Unanswered(2),
+            Tried::Unanswered(3),
+            Tried::Unanswered(3),
+            Tried::No,
+            Tried::Yes
+        ]
+    );
+}
+
+#[test]
+fn a_trial_is_a_mark_of_one_maker() {
+    for stage in [Tried::Unanswered(1), Tried::No, Tried::Yes] {
+        let function = Function {
+            index: 7,
+            tried: stage,
+            ..blank()
+        };
+        assert!(function.marked(), "{stage:?}");
+        // So it is written under a maker, and a maker may be named
+        // over it alone.
+        let kept = marked(vec![function.clone()]);
+        let bytes = round_trip(&kept);
+        assert_eq!(Profile::from_bytes(&bytes), Ok(kept.clone()));
+        assert_eq!(bytes[133], stage.bits().unwrap() << 3);
+        // And whoever trusts another compiler starts from nothing.
+        let mut dropped = kept;
+        assert!(dropped.drop_marks());
+        assert_eq!(dropped.functions[0].tried, Tried::Never);
+        assert_eq!(dropped.maker, NO_MAKER);
+        assert!(!dropped.marked());
+    }
+    // A count the format has no bits for is refused by the writer, at
+    // the state's byte.
+    for runs in [0, TRIES_MOST + 1, u8::MAX] {
+        let wrong = marked(vec![Function {
+            index: 7,
+            tried: Tried::Unanswered(runs),
+            ..blank()
+        }]);
+        assert_eq!(wrong.check(), Err(refusal(133, BAD_TRIED)), "{runs}");
+    }
+}
+
+#[test]
+fn a_merge_takes_the_later_stage_of_a_trial() {
+    let stages = [
+        Tried::Never,
+        Tried::Unanswered(1),
+        Tried::Unanswered(2),
+        Tried::Unanswered(3),
+        Tried::No,
+        Tried::Yes,
+    ];
+    let function = |tried: Tried| {
+        marked(vec![Function {
+            index: 7,
+            tried,
+            // A closed point, so that a function never tried holds a
+            // mark too and may name the maker.
+            closed: vec![1],
+            ..blank()
+        }])
+    };
+    for (at, early) in stages.iter().enumerate() {
+        for late in &stages[at..] {
+            assert_eq!(merged(&function(*early), &function(*late)), function(*late));
+            assert_eq!(merged(&function(*late), &function(*early)), function(*late));
+        }
+    }
+}
+
+#[test]
+fn a_compiler_is_handed_an_answer_and_no_count_of_runs_without_one() {
+    let tried = |stage: Tried| {
+        marked(vec![Function {
+            index: 7,
+            bucket: Bucket::Samples(3),
+            tried: stage,
+            ..blank()
+        }])
+    };
+    let never = tried(Tried::Never);
+    let never = Profile {
+        maker: NO_MAKER,
+        ..never
+    };
+    let plain = never.for_compiler().to_bytes().unwrap();
+    // One run or two that ended too soon: the bytes a compiler is
+    // handed, and so the hash a judging and an entry are of, are those
+    // of a function never tried.
+    for runs in 1..TRIES_MOST {
+        let handed = tried(Tried::Unanswered(runs)).for_compiler();
+        assert_eq!(handed.functions[0].tried, Tried::Never, "{runs}");
+        assert_eq!(handed.to_bytes().unwrap(), plain, "{runs}");
+    }
+    // An answer is handed on as it is, each as other bytes: the third
+    // run without one, a no and a yes.
+    let mut seen = vec![plain];
+    for stage in [Tried::Unanswered(TRIES_MOST), Tried::No, Tried::Yes] {
+        let handed = tried(stage).for_compiler();
+        assert_eq!(handed.functions[0].tried, stage);
+        let bytes = handed.to_bytes().unwrap();
+        assert!(!seen.contains(&bytes), "{stage:?}");
+        seen.push(bytes);
+    }
+}
+
+#[test]
+fn format_3_is_refused_by_its_number() {
+    // Format 3 is this one with a function's state in three bits. Its
+    // bytes with the new number would read, so only the number tells
+    // them apart: a state of 8 or more was a reserved bit there.
+    let mut three = small_bytes();
+    three[8] = 3;
+    assert_eq!(refused(&three), refusal(8, OTHER_FORMAT));
+    assert_eq!(refused(&three[..10]), refusal(8, OTHER_FORMAT));
 }
 
 #[test]
@@ -2236,6 +2431,21 @@ fn unwritable() -> Vec<(Profile, Refused)> {
             })]),
             refusal(96, MAKER_OF_NOTHING),
         ),
+        // A fourth run of a trial without an answer, and a count of none.
+        (
+            marked(vec![seven(Function {
+                tried: Tried::Unanswered(TRIES_MOST + 1),
+                ..blank()
+            })]),
+            refusal(133, BAD_TRIED),
+        ),
+        (
+            marked(vec![seven(Function {
+                tried: Tried::Unanswered(0),
+                ..blank()
+            })]),
+            refusal(133, BAD_TRIED),
+        ),
         // A fourth lost build.
         (
             marked(vec![seven(Function { lost: 4, ..blank() })]),
@@ -2371,12 +2581,12 @@ fn each_thing_the_format_has_no_bytes_for_is_refused_by_the_writer() {
     for (profile, why) in &cases {
         assert_eq!(profile.to_bytes(), Err(*why), "{profile:?}");
     }
-    // Twenty-five cases and sixteen reasons: a bucket of 32 and one of
+    // Twenty-seven cases and seventeen reasons: a bucket of 32 and one of
     // 0xFF are both no bucket, a site of each of the four kinds that
     // saw nothing is refused for that, a record of any kind twice at a
     // pc is out of order, and so on.
     let reasons: BTreeSet<&str> = cases.iter().map(|(_, why)| why.why).collect();
-    assert_eq!((cases.len(), reasons.len()), (25, 16));
+    assert_eq!((cases.len(), reasons.len()), (27, 17));
     // A shape of more keys than its count holds.
     let many: Vec<String> = (0..=u16::MAX as u32).map(|i| format!("k{i}")).collect();
     let over = profile(vec![reached(
@@ -2400,10 +2610,14 @@ fn the_writer_and_the_reader_refuse_the_same_things_at_the_same_bytes() {
     // Where the reader can meet what the writer refuses, its bytes
     // written by hand are refused for the same thing at the same byte.
     let long = "k".repeat(MAX_KEY + 1);
-    let by_hand: [(Vec<u8>, &str); 20] = [
+    let by_hand: [(Vec<u8>, &str); 21] = [
         (header_by(0, maker()), MAKER_OF_NOTHING),
         (
-            [header_by(1, maker()), function(7, 0xFF, 4 << 1, 0)].concat(),
+            [header_by(1, maker()), function(7, 0xFF, 6 << 3, 0)].concat(),
+            BAD_TRIED,
+        ),
+        (
+            [header_by(1, maker()), function(7, 0xFF, 1 << 6, 0)].concat(),
             BAD_STATE,
         ),
         (
@@ -2729,6 +2943,7 @@ fn dropping_the_marks_leaves_what_is_of_the_bytecode() {
     let was = small();
     let (now, before) = (&dropped.functions[0], &was.functions[0]);
     assert_eq!((now.lost, &now.left, &now.closed), (0, &vec![], &vec![]));
+    assert_eq!((before.tried, now.tried), (Tried::Yes, Tried::Never));
     assert_eq!(
         (now.index, now.bucket, now.settled, &now.sites, &now.loops),
         (
@@ -2749,6 +2964,14 @@ fn dropping_the_marks_leaves_what_is_of_the_bytecode() {
     // too, which is how a profile the writer refuses is mended.
     for mark in [
         Function { lost: 1, ..blank() },
+        Function {
+            tried: Tried::Unanswered(1),
+            ..blank()
+        },
+        Function {
+            tried: Tried::No,
+            ..blank()
+        },
         Function {
             left: vec![Left { pc: 1, count: 1 }],
             ..blank()
@@ -3262,6 +3485,7 @@ fn every_refusal_says_what_and_where() {
         (TWO_SITES, "a pc holds two sites"),
         (BAD_BUCKET, "a bucket is neither 0 to 31 nor 0xFF"),
         (BAD_STATE, "a reserved bit of a state is on"),
+        (BAD_TRIED, "a state's trial is at no stage"),
         (BAD_KIND, "a record's kind is none of 1 to 7"),
         (RESERVED_BIT, "a reserved bit of a set is on"),
         (BAD_MARK, "a mark is neither 0 nor 1"),

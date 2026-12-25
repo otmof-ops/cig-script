@@ -895,7 +895,7 @@ impl Program {
     }
 
     /// The native code the program has holds some for function `index`.
-    fn has_code_for(&self, index: usize) -> bool {
+    pub(crate) fn has_code_for(&self, index: usize) -> bool {
         self.held()
             .is_some_and(|native| native.has(index) != Has::NEITHER)
     }
@@ -951,6 +951,41 @@ impl Program {
     /// program has.
     fn to_try(&self) -> Vec<(usize, u64)> {
         self.held().map(Native::to_try).unwrap_or_default()
+    }
+
+    /// The function the native code holds a body of that no rule asked for,
+    /// while it waits for its trial on its bytecode (decision 0023).
+    fn to_be_tried(&self) -> Option<usize> {
+        self.held().and_then(Native::held_back)
+    }
+
+    /// The function the native code holds a body of that no rule asked for,
+    /// whatever came of it.
+    pub(crate) fn tries(&self) -> Option<usize> {
+        self.held().and_then(Native::tries)
+    }
+
+    /// The function that waited for its trial is given its native code as
+    /// whoever calls says from here on ([`Program::runs_native`]).
+    fn lets_go(&self, func: usize) {
+        if let Some(native) = self.held().filter(|n| n.held_back() == Some(func)) {
+            native.lets_go();
+        }
+    }
+
+    /// Function `func` can be tried: it is loaded, its body loads and fits
+    /// it, and a frame that leaves the body is back within a turn. The body
+    /// is loaded here where no frame asked for it yet, which none did while
+    /// the function waited.
+    fn can_be_tried(&self, func: usize) -> bool {
+        let Some(native) = self.held() else {
+            return false;
+        };
+        let held = self.funcs.get(func).and_then(|proto| {
+            let place = |rows: &[_]| self.calls_in_place(func, rows);
+            native.body_of(func, proto.paired_lines(), place)
+        });
+        held.is_some() && native.comes_back(func)
     }
 
     /// The steps the machine code of function `func`'s body has counted.
@@ -1022,8 +1057,18 @@ impl Program {
     /// ([`Proto::native`]): when code is offered, and when it is
     /// loaded. A function loaded later is told as it is loaded
     /// ([`Program::ready`]).
+    ///
+    /// The function whose body is there to be tried is told that it has
+    /// none while it waits ([`Program::to_be_tried`]): it is on its bytecode
+    /// until a trial says otherwise.
     fn stamp(&self) {
-        (0..self.funcs.0.len()).for_each(|index| self.stamp_one(index, |has| has));
+        let waits = self.to_be_tried();
+        (0..self.funcs.0.len()).for_each(|index| {
+            self.stamp_one(index, |has| match waits == Some(index) {
+                true => Has::NEITHER,
+                false => has,
+            })
+        });
     }
 
     /// Tell function `index`, where it is loaded, what `of` makes of what the
@@ -1150,12 +1195,36 @@ impl Program {
     /// for each function `with` names, or for every one where it names
     /// none, as [`Program::attach_test_bodies_to`] gives them.
     #[cfg(test)]
-    pub(crate) fn come_for_tests(&self, with: &[usize]) {
+    pub(crate) fn come_for_tests(&self, with: &[usize], tries: Option<usize>) {
         let native = match with {
             [] => Native::for_tests_every_pc(self.heads.len()),
             with => Native::for_tests_every_pc_of(self.heads.len(), with),
         };
+        let native = match tries {
+            Some(func) => native.with_a_try_for_tests(func),
+            None => native,
+        };
         assert!(self.go_on_with(native, true, true), "room for a build");
+    }
+
+    /// For tests only: a body for function `func` alone that is there to be
+    /// tried, with `pcs` as its resume points and no other.
+    #[cfg(test)]
+    pub(crate) fn attach_test_body_to_try_resuming_at(&self, func: usize, pcs: &[u32]) {
+        let native = Native::for_tests_resuming_at(self.heads.len(), func, pcs);
+        let _ = self.native.set(Some(native.with_a_try_for_tests(func)));
+        self.has_bodies.set(true);
+        self.stamp();
+    }
+
+    /// For tests only: [`Program::attach_test_bodies_to`], with the body of
+    /// `tries` there to be tried, as an entry's row says it.
+    #[cfg(test)]
+    pub(crate) fn attach_test_bodies_trying(&self, with: &[usize], tries: usize) {
+        let native = Native::for_tests_every_pc_of(self.heads.len(), with);
+        let _ = self.native.set(Some(native.with_a_try_for_tests(tries)));
+        self.has_bodies.set(true);
+        self.stamp();
     }
 
     /// For tests only: give every function a body in plain Rust that
@@ -1289,8 +1358,12 @@ impl Program {
                 })?;
                 // `first_entry` enters no function, so the slot is still
                 // empty here.
-                let has = self.has_now(index).with_cells(!proto.plain);
-                proto.native.set(has);
+                // A function that waits for its trial is on its bytecode.
+                let has = match self.to_be_tried() == Some(index) {
+                    true => Has::NEITHER,
+                    false => self.has_now(index),
+                };
+                proto.native.set(has.with_cells(!proto.plain));
                 let _ = slot.set(proto);
                 Ok(())
             }

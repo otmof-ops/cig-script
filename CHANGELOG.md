@@ -33,6 +33,27 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A function the compiler's rule refused is tried** (#339; decision 0023). What
+  pays is a model's guess. Native code the model wrongly took was found by a
+  script's runs. A hot function it wrongly refused was never tried, since there
+  was no native code of it to time. Now cig has one such function at a time
+  built all the same, keeps it on its bytecode, and times it both ways inside a
+  run. Faster, and it has native code from then on whatever the rule says. No
+  faster, and it stays where it was and is not asked about again.
+  - It is asked only when the compiler has given its answer on a settled
+    profile, of a run of 11.3 million steps or more, and within a budget: when a
+    try is asked, the script has spent a hundred times a question's cost on the
+    bytecode in doubt, in the mean. A short script, one run once, and one with
+    `warm` off or raised rights pay nothing.
+  - `cig run --explain-tiers` and `cig cherry why` say of such a function what
+    the trial measured and what holds now, and `--json` has it as `refused`.
+  - Kept profiles are format 4 and entries of the native cache are format 4:
+    both are made again once.
+- **A pull request asks whether the default is still the fastest way** (#339). A
+  job builds cig-compile's main on the pull request's cig and runs `cigcompile
+  bench --auto` over five programs: what a user gets without asking beside the
+  best of the VM, warmed and compiled. A report, until its rows come from the
+  runners.
 - **A name for a constant costs nothing** (#279, #339; decision 0022). `stick
   MOD = 1000003` at the top of a script was captured by every function that read
   it. It is the constant there now, as if it were written out, and a function

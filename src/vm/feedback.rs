@@ -1286,6 +1286,99 @@ pub(super) fn steps_on_bytecode(interp: &Interp, func: usize) -> u64 {
     quantum.saturating_mul(taken.copied().unwrap_or(0).into())
 }
 
+/// How the kept profile says the trial of function `func` stands, for a run
+/// whose entry holds that function's body to be tried (decision 0023). The
+/// kept profile is read here where the run has not read it.
+///
+/// `None` where an answer of this run could not be kept, and the function
+/// then stays on its bytecode untried: no profile is kept for this run, or
+/// the native code the run has was not built from the kept profile as it
+/// stands (another run changed the profile since, and the next question
+/// replaces the entry). A mark of another compiler than the one that made
+/// the entry says nothing of this entry's code: never tried.
+///
+/// **The trial's own answer is no change.** The run after the one that
+/// tried finds the entry that was tried and a profile that says yes or no,
+/// which is not what the entry was built from. So the profile is held to
+/// the entry with this function's trial taken out, and what the trial said
+/// is the word that is given.
+pub(super) fn kept_tried(interp: &mut Interp, func: usize) -> Option<profile::Tried> {
+    let built = super::asking::built(interp)?;
+    if !read_once(interp) {
+        return None;
+    }
+    let table = interp.samples.as_deref()?;
+    let Kept::Read(kept) = &table.kept else {
+        return None;
+    };
+    let from = table.asking.about.as_ref().or(kept.as_ref())?;
+    let index = u32::try_from(func).ok()?;
+    let mut before = from.clone();
+    let mut said = profile::Tried::Never;
+    if let Some(record) = before.functions.iter_mut().find(|f| f.index == index) {
+        said = std::mem::take(&mut record.tried);
+    }
+    let handed = crate::burn::profiles::handed(&before, &built.maker)?;
+    if handed.hash != built.profile {
+        return None;
+    }
+    match from.maker == built.maker {
+        true => Some(said),
+        false => Some(profile::Tried::Never),
+    }
+}
+
+/// The function a try would be of (decision 0023), with the steps it did on
+/// its bytecode in this run: the one that did the most, of those that did a
+/// fiftieth of the run's steps or more, have no native code in what the run
+/// holds, and have no answer in their mark in `stands`, the kept profile as
+/// it stands after the run. `None` for a run that took no sample.
+///
+/// **A mark is believed only where it is of the compiler that would be
+/// asked** (`believed`, its maker; `None` where that is not known). A mark
+/// of another compiler says what that one's code did. Nothing drops it
+/// until a run has something to write, so a yes or a no of a compiler that
+/// was replaced would keep the function from ever being asked about again.
+/// Where the maker is not known no mark is believed, and the process that
+/// keeps the answer looks again ([`crate::cherry::try_unasked_as`]).
+pub(crate) fn refused_and_hot(
+    interp: &Interp,
+    program: &Program,
+    stands: &Profile,
+    believed: Option<[u8; 32]>,
+) -> Option<(u32, u64)> {
+    let table = interp.samples.as_deref()?;
+    let (quantum, _, _) = interp.sampling()?;
+    let least = (interp.steps() / 50).max(1);
+    let answered = |func: usize| {
+        let record = stands.functions.iter().find(|f| f.index as usize == func);
+        believed == Some(stands.maker) && record.is_some_and(|f| f.tried.answer().is_some())
+    };
+    let each = table.by_function.iter().enumerate();
+    each.map(|(func, samples)| (func, quantum.saturating_mul(u64::from(*samples))))
+        .filter(|(func, on)| *on >= least && !program.has_code_for(*func) && !answered(*func))
+        // The most steps, and of two that did as many the first.
+        .max_by_key(|(func, on)| (*on, std::cmp::Reverse(*func)))
+        .and_then(|(func, on)| Some((u32::try_from(func).ok()?, on)))
+}
+
+/// What a run's trial of the function its entry held to be tried leaves in
+/// the kept profile, over what the profile said before (`was`): its answer,
+/// or one run more that began a trial and had none. `None` where the run
+/// has nothing to add: it went by the profile's own answer, the trial is
+/// still on, or the run never came to it.
+fn tried_mark(stands: super::trying::Stands, was: profile::Tried) -> Option<profile::Tried> {
+    use super::trying::Stands;
+    let now = match stands {
+        Stands::Came { faster: true, .. } => profile::Tried::Yes,
+        // A function that cannot be tried is not asked about again.
+        Stands::Came { faster: false, .. } | Stands::CannotBe => profile::Tried::No,
+        Stands::Unanswered => was.unanswered_once_more(),
+        Stands::Began | Stands::Held(_) => return None,
+    };
+    (now > was).then_some(now)
+}
+
 /// A sample fell in `func`, which is warm, at the `steps` at `pc`: is it to
 /// be recorded now?
 ///
@@ -1481,6 +1574,10 @@ pub(crate) struct Built {
 ///   count for a function a point of which closed. An entry built from
 ///   another profile, or from none, says nothing of a build from this
 ///   one. `maker` is named only where there is a mark.
+/// - **The trial of a function the compiler's rule refused,** where the
+///   entry held its body to be tried and the run came to it
+///   ([`super::trying::refused`]): yes or no, or one run more that began a
+///   trial and had no answer, under the same condition as the other marks.
 /// - **`judged` is not set:** it is the chooser's.
 ///
 /// New is: a site or a wider set, a higher bucket of a warm function or
@@ -1507,7 +1604,10 @@ pub(crate) fn found(
     let leaves = |m: &super::native::Marks| m.left.iter().any(|(_, n)| *n >= profile::LEFT_WINDOW);
     let marked = marks.iter().any(|m| !m.closed.is_empty() || leaves(m));
     let warm = interp.samples.as_deref().is_some_and(Samples::any_warm);
-    if !(warm || marked) || !read_once(interp) {
+    // What became of the function the entry held to be tried.
+    let refused = built.and(super::trying::refused(interp));
+    let tried = refused.is_some_and(|r| tried_mark(r.stands, profile::Tried::Never).is_some());
+    if !(warm || marked || tried) || !read_once(interp) {
         return None;
     }
     let window = recording_steps();
@@ -1573,6 +1673,23 @@ pub(crate) fn found(
                 f.lost = lost.saturating_add(1).min(profile::LOST_MOST);
             }
         }
+        // The trial of a function the compiler's rule refused: its answer,
+        // or one run more that had none (decision 0023). The marks of
+        // another compiler say nothing of this entry's code.
+        if let Some(refused) = refused {
+            let index = u32::try_from(refused.func).ok()?;
+            let was = from.functions.iter().find(|k| k.index == index);
+            let was = match from.maker == built.maker {
+                true => was.map_or(profile::Tried::Never, |k| k.tried),
+                false => profile::Tried::Never,
+            };
+            if let Some(now) = tried_mark(refused.stands, was) {
+                let at = place(&mut found.functions, index);
+                if let Some(f) = found.functions.get_mut(at) {
+                    f.tried = now;
+                }
+            }
+        }
         if found.marked() {
             found.maker = built.maker;
         }
@@ -1621,7 +1738,12 @@ pub(super) fn is_worth_another_build(interp: &Interp, program: &Program, stands:
         let Some(was) = known.functions.iter().find(|f| f.index == now.index) else {
             return !program.has_code_for(now.index as usize);
         };
-        let learned = now.sites != was.sites || !crate::burn::profiles::same_marks(was, now);
+        // A trial's answer is something learned: the build that is there
+        // holds a body to be tried, and the next one holds the function for
+        // good or not at all (decision 0023).
+        let answered = now.tried.answer() != was.tried.answer();
+        let learned =
+            now.sites != was.sites || !crate::burn::profiles::same_marks(was, now) || answered;
         let hotter = now.bucket != was.bucket || now.loops != was.loops;
         learned || (hotter && !program.has_code_for(now.index as usize))
     })
@@ -1702,6 +1824,15 @@ pub(crate) struct Ran {
     /// code and on its bytecode in turns: the last, where a new build had it
     /// tried again.
     pub(crate) tried: Option<super::trying::Tried>,
+    /// The native code the run has holds this function's body to be tried:
+    /// the compiler's rule refused it, and a run times it all the same
+    /// (decision 0023).
+    pub(crate) to_try: bool,
+    /// How that trial stands in this run, where the run came to it.
+    pub(crate) refused: Option<super::trying::Stands>,
+    /// How the kept profile, as the run read it, says a trial of the
+    /// function stands.
+    pub(crate) kept_tried: profile::Tried,
 }
 
 /// What the run that has ended in `interp` on `program` says of itself:
@@ -1739,6 +1870,8 @@ pub(crate) fn told(interp: &Interp, program: &Program, found: Option<&Found>) ->
     };
     let did = program.held().map(super::Native::did).unwrap_or_default();
     let tried = super::trying::told(interp);
+    let refused = super::trying::refused(interp);
+    let to_try = program.tries();
     let mut indexes: Vec<usize> = (0..program.heads.len())
         .filter(|func| samples(*func) >= WARM)
         .chain(did.iter().map(|did| did.func))
@@ -1750,9 +1883,11 @@ pub(crate) fn told(interp: &Interp, program: &Program, found: Option<&Found>) ->
         .map(|index| {
             let head = program.heads.get(index);
             let proto = program.funcs.get(index);
-            let against = kept
-                .and_then(|kept| kept.functions.iter().find(|f| f.index as usize == index))
-                .filter(|f| f.marked())
+            let record =
+                kept.and_then(|kept| kept.functions.iter().find(|f| f.index as usize == index));
+            // A trial's mark alone is said in its own words, below.
+            let against = record
+                .filter(|f| f.lost != 0 || !f.closed.is_empty() || !f.left.is_empty())
                 .map(|f| (f.lost, f.closed.len(), f.left.len()));
             Ran {
                 index,
@@ -1765,6 +1900,9 @@ pub(crate) fn told(interp: &Interp, program: &Program, found: Option<&Found>) ->
                 native: did.iter().find(|did| did.func == index).cloned(),
                 held: against,
                 tried: tried.iter().rev().find(|t| t.func == index).copied(),
+                to_try: to_try == Some(index),
+                refused: refused.filter(|r| r.func == index).map(|r| r.stands),
+                kept_tried: record.map_or(profile::Tried::Never, |f| f.tried),
             }
         })
         .collect();

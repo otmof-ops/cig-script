@@ -1,0 +1,96 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# With this pull request's cig, is the way a user gets without asking still the fastest way
+# there is? (#339, phase 1.) cig-compile's `cigcompile bench --auto` answers that, and its
+# auto-gate.yml asks it on every pull request there and nightly on both Linux systems. Here
+# the main branch of cig-compile is built on this pull request's cig in its pin's place, and
+# asked about the same five programs.
+#
+# A change to what the compiler builds against comes here first, and the compiler's half
+# takes it with the next pin. Then its main does not build on this cig, and there is nothing
+# to ask: the job says so and is done. The pull request with the new pin is held to it.
+#
+# A report, as it is in cig-compile, until the rows it is held to come from the runners (the
+# head of that file says what is left).
+name: auto-gate
+
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/auto-gate.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_NET_RETRY: "10"
+  TARGET: x86_64-unknown-linux-musl
+  CC_x86_64_unknown_linux_musl: musl-gcc
+  # cig-compile's own subset for a pull request.
+  FAST: "loop,fib,lists,maps,strings"
+
+jobs:
+  report:
+    name: auto (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    continue-on-error: true
+    defaults:
+      run:
+        shell: bash
+        working-directory: cig-compile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: cig-script
+      - uses: actions/checkout@v4
+        with:
+          repository: otmof-ops/cig-compile
+          path: cig-compile
+      - name: Install Rust (pinned by rust-toolchain.toml), and the musl C toolchain
+        run: |
+          set -euo pipefail
+          rustup show active-toolchain || rustup toolchain install
+          bash ci/musl-tools.sh
+          rustup target add "$TARGET"
+      - name: the compiler, on this cig
+        id: compiler
+        run: |
+          set -euo pipefail
+          # The crates it takes from cig-script, from the checkout beside it.
+          sed -i -E \
+            -e 's|^cigscript = \{ git = "https://github.com/otmof-ops/cig-script", (rev\|tag) = "[^"]+"|cigscript = { path = "../cig-script"|' \
+            -e 's|^(cig-[a-z]+) = \{ git = "https://github.com/otmof-ops/cig-script", (rev\|tag) = "[^"]+"|\1 = { path = "../cig-script/crates/\1"|' Cargo.toml
+          grep -n 'path = "\.\./cig-script' Cargo.toml
+          [ "$(grep -c '"https://github.com/otmof-ops/cig-script"' Cargo.toml)" = 0 ] || { echo "::error::a crate of cig-script is still taken from its pin"; exit 1; }
+          if cargo build --release --bins --target "$TARGET"; then
+            echo "built=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "built=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::cig-compile's main does not build on this pull request's cig, so there is nothing to ask here. Its half comes with the new pin, and is held to the report there."
+          fi
+      - name: this cig, built as its release is, in the runtime's place
+        if: steps.compiler.outputs.built == 'true'
+        run: |
+          set -euo pipefail
+          (cd ../cig-script && rustup target add "$TARGET" && cargo build --release --locked --target "$TARGET" --bin cig)
+          cp "../cig-script/target/$TARGET/release/cig" "target/$TARGET/release/cig-runtime"
+      - name: the report
+        if: steps.compiler.outputs.built == 'true'
+        run: |
+          # The table is printed whatever the answer was.
+          set +e -uo pipefail
+          "target/$TARGET/release/cigcompile" bench --auto --runs 10 --markdown --json --only "$FAST" > auto.json 2> auto.md
+          status=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < auto.md
+          [ "$status" = 0 ] || echo "::warning::the report on this pull request's cig ended $status: see the table in the job's summary"
+          exit "$status"

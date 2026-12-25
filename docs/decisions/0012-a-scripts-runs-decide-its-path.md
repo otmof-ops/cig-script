@@ -99,7 +99,7 @@ The rule was played over 4,976 recorded runs of 40 cases: idle and busy, pinned 
 - **Timing inside one run.** The VM stops each 16,381 steps to take a sample, so a run could turn its loops' machine code off and on between two samples and compare the two on one core within milliseconds. It was built and measured. Where native code wins big it is far more precise than whole runs. But machine code can only be entered again where it has a way in, and giving every loop one costs `mandel` 36% more instructions; and in most scripts where the answer is open a run has 4 to 8 such windows with different work in each, the middle half of them 70% of their median apart or more, where whole runs differ by 5%.
 - **Dividing by the time the start took,** as a yardstick for the core's speed. The start varies more than the script does (13% against 4%).
 - **A verdict a function.** It would need a clock at every entry, or trials that leave one function out at a time. A script's losing function goes with the rest of its native code for now. The marks of decision 0008 already take single loops out of the next build where their guesses fail.
-- **Building what the model refused, to see.** Only a build could find that the model leaves loops that pay. Nothing is counted yet.
+- **Building what the model refused, to see.** Only a build could find that the model leaves loops that pay. Nothing was counted when this was decided. It was counted since, and it is built: [decision 0023](0023-a-function-the-rule-refused-is-tried.md) has one such function at a time built and timed inside a run.
 - **Simulating three million runs.** The rule is short enough to be played over real ones.
 
 ## What would change it

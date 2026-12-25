@@ -605,6 +605,9 @@ struct Attached {
     slice: Option<u32>,
     /// What its trials go by ([`tries_by_env`]), where a suite says so.
     tries: Option<crate::vm::trying::Rule>,
+    /// The function whose body the entry holds to be tried, where it holds
+    /// one (decision 0023): the run's trials begin soon.
+    to_try: Option<u32>,
 }
 
 /// The variable [`slice_by_env`] reads.
@@ -868,6 +871,7 @@ fn attach_native(
             late: Some(late),
             slice: slice_by_env(),
             tries: tries_by_env(),
+            to_try: None,
         });
     }
     // The script's runs decide whether it is used (decision 0012): this
@@ -883,9 +887,11 @@ fn attach_native(
     }
     let (profile, maker) = found.built();
     let generator = found.generator().to_string();
+    let mut to_try = None;
     let (bodies, entries, made_by) = match found.head() {
         Some(head) => {
             let held = (head.bodies(), head.entries());
+            to_try = head.tries();
             module.offer_native(crate::native::Source::cached(head));
             if validates {
                 let _ = module.load_native();
@@ -910,6 +916,7 @@ fn attach_native(
         late: None,
         slice: slice_by_env(),
         tries: tries_by_env(),
+        to_try,
     })
 }
 
@@ -1518,7 +1525,12 @@ pub(crate) fn limit_cpu(child: u32, seconds: u64) {
 /// nothing, and its exit status is always 0: nothing reads it, and what
 /// it could not do is in the tin (a profile judged or not, one line for
 /// `cig doctor`).
-pub fn internal_warm(file: &std::path::Path, background: bool, running: &[u32]) -> i32 {
+pub fn internal_warm(
+    file: &std::path::Path,
+    background: bool,
+    running: &[u32],
+    tries: Option<u32>,
+) -> i32 {
     if background {
         let_go();
         give_way();
@@ -1530,7 +1542,10 @@ pub fn internal_warm(file: &std::path::Path, background: bool, running: &[u32]) 
     if let Some(log) = &log {
         append_line(log, "started\n");
     }
-    let looked = crate::cherry::warm_unasked(file, running);
+    let looked = match tries {
+        None => crate::cherry::warm_unasked(file, running),
+        Some(func) => crate::cherry::try_unasked(file, running, func),
+    };
     if let Some(log) = &log {
         append_line(log, &format!("ended {looked:?}\n"));
     }
@@ -1548,11 +1563,13 @@ const WARM_LOG_ENV: &str = "CIG_INTERNAL_WARM_LOG";
 /// whose name starts with a dash is a script. Unless the run waits for
 /// it (`waited`), the child is told that nobody does (`--background`).
 /// A run that is not over names the functions it has a frame of
-/// (`running`).
+/// (`running`), and one that asks for a function to be tried names it
+/// (`tries`, decision 0023).
 pub(crate) fn warm_command(
     script: &std::path::Path,
     waited: bool,
     running: &[u32],
+    tries: Option<u32>,
 ) -> Option<std::process::Command> {
     let mut cmd = crate::program::self_command().ok()?;
     cmd.arg("cherry").arg("__warm");
@@ -1561,6 +1578,9 @@ pub(crate) fn warm_command(
     }
     if !running.is_empty() {
         cmd.arg("--running").arg(crate::cherry::listed(running));
+    }
+    if let Some(func) = tries {
+        cmd.arg("--try").arg(func.to_string());
     }
     cmd.arg("--").arg(script);
     prepare_detached(&mut cmd);
@@ -1661,8 +1681,13 @@ fn keep_and_ask<W: Watch>(
         }
         if let (true, Some(stands)) = (kept, &found.agreed) {
             watch.settled(stands, script);
-            let came = warm_after(script, stands, config);
-            left |= matches!(came, Asked::Started | Asked::Waited);
+            let mut came = warm_after(script, stands, config);
+            // The model has said all it can. What it refused is tried, one
+            // function at a time and within a budget (decision 0023).
+            if came == Asked::Stands {
+                came = try_after(interp, module, script, stands, config, bytes).unwrap_or(came);
+            }
+            left |= matches!(came, Asked::Started | Asked::Waited | Asked::Trying(..));
             watch.asked(came);
         }
         return left;
@@ -1734,7 +1759,7 @@ fn warm_after(
         }
     }
     let waited = setting == crate::config::Warm::Wait;
-    let Some(mut cmd) = warm_command(script, waited, &[]) else {
+    let Some(mut cmd) = warm_command(script, waited, &[], None) else {
         return Asked::NotStarted;
     };
     // A start that fails changes nothing about the run.
@@ -1750,6 +1775,80 @@ fn warm_after(
             }
             Err(_) => Asked::NotStarted,
         },
+    }
+}
+
+/// The try at the end of an ordinary run (decision 0023): a compiler's rule
+/// gave a function no native code, and the function is hot on its bytecode
+/// all the same. Only a build can say whether the rule was right, so one is
+/// asked for, with that function's body beside what pays, and a later run
+/// times it.
+///
+/// It comes after [`warm_after`] found that the compiler's verdict on the
+/// profile stands, so the setting allows it, native code is on, and a
+/// compiler is there. Every test here, each cheaper than what follows it:
+///
+/// 1. The run's trials are armed, and its native code holds no body to be
+///    tried: a run on its bytecode alone, one with raised rights, a
+///    recording and a compiled program never try, and one function is tried
+///    at a time.
+/// 2. The run was long enough to hold a whole trial twice
+///    ([`crate::vm::trying::holds_a_trial_twice`]).
+/// 3. A function has no native code, no answer in its mark, and did a
+///    fiftieth of the run's steps on its bytecode: the one that did the
+///    most ([`crate::vm::feedback::refused_and_hot`]). A mark counts only
+///    where it is of the compiler that would be asked, which is the one
+///    [`warm_after`] has just looked at.
+/// 4. **The budget.** A try costs a question. It is started with the chance
+///    that the steps this run did on that function's bytecode are of a
+///    hundred times the steps a question costs
+///    ([`crate::vm::trying::draws`]). So when a try is asked the script has
+///    spent, in the mean, a hundred times its cost on the bytecode in
+///    doubt, and nothing is written to know that.
+/// 5. The verdict that stands is a verdict, and not three tries with none.
+///
+/// A run that fails one does nothing more: no draw is made before 4, and
+/// nothing is read before 5.
+fn try_after(
+    interp: &Interp,
+    module: &crate::vm::Program,
+    script: &std::path::Path,
+    stands: &cig_native::profile::Profile,
+    config: &Config,
+    bytes: usize,
+) -> Option<Asked> {
+    use crate::burn::profiles::{self, Verdict};
+    use crate::vm::{feedback, trying};
+    if interp.trying.is_none() || module.tries().is_some() {
+        return None;
+    }
+    if !trying::holds_a_trial_twice(interp.steps()) {
+        return None;
+    }
+    // Whose marks are believed: the compiler's that would be asked.
+    let compiler = crate::cherry::unasked()?;
+    let believed = match compiler.by() {
+        profiles::By::Maker(maker) => Some(*maker),
+        profiles::By::Mark(_) => None,
+    };
+    let (func, on_bytecode) = feedback::refused_and_hot(interp, module, stands, believed)?;
+    let costs = profiles::asks_after(bytes).saturating_mul(feedback::QUANTUM);
+    if !trying::draws(on_bytecode, costs) {
+        return None;
+    }
+    let judging = profiles::Judging::of(stands, &compiler.path, compiler.by())?;
+    if judging.read(&stands.judged) != Some(Verdict::Final) {
+        return None;
+    }
+    let waited = config.warm() == crate::config::Warm::Wait;
+    let mut cmd = warm_command(script, waited, &[], Some(func))?;
+    match waited {
+        true => cmd.status().ok().map(|_| Asked::Trying(func, true)),
+        false => {
+            let child = cmd.spawn().ok()?;
+            have_it_give_way(child.id());
+            Some(Asked::Trying(func, false))
+        }
     }
 }
 
@@ -1777,6 +1876,7 @@ fn asks_while_it_runs(
             None => first,
             Some(_) => first.saturating_mul(HAS_SOME),
         },
+        a_try: first.saturating_mul(crate::vm::trying::BUDGET),
         built,
         whom: crate::vm::asking::Whom::ACompiler(ask_beside),
     })
@@ -1786,15 +1886,19 @@ fn asks_while_it_runs(
 /// (decision 0017): not one that is on its bytecode alone (`path`), and not with
 /// the `warm` setting off, which is read when the first trial is due: most runs
 /// are over long before.
+///
+/// `expects` says that the entry the run has holds a body to be tried
+/// (decision 0023): its first look comes soon.
 fn tries_while_it_runs(
     path: Option<crate::pace::Path>,
     rule: Option<crate::vm::trying::Rule>,
+    expects: bool,
 ) -> Option<crate::vm::trying::Trying> {
     if path == Some(crate::pace::Path::Bytecode) || !crate::native::LOADS {
         return None;
     }
     let may = || Config::load().warm().asks();
-    Some(crate::vm::trying::Trying::new(may, rule))
+    Some(crate::vm::trying::Trying::new(may, rule).expecting(expects))
 }
 
 /// Ask a compiler about what a run has seen so far, beside the run: on a
@@ -1860,16 +1964,29 @@ fn asked_of(
     let stands = &question.stands;
     // That compiler judged this very profile, or was started three times for
     // it and never finished.
-    if stands.judged != cig_native::profile::NOT_JUDGED
-        && profiles::Judging::of(stands, &compiler.path, compiler.by())?.stands(&stands.judged)
-    {
-        return None;
+    // The compiler's verdict on it stands: then the one thing left to ask
+    // for is a function to be tried, where the run named one (decision
+    // 0023), and nothing where it named none.
+    let mut tries = None;
+    if stands.judged != cig_native::profile::NOT_JUDGED {
+        let judging = profiles::Judging::of(stands, &compiler.path, compiler.by())?;
+        if judging.stands(&stands.judged) {
+            let verdict = judging.read(&stands.judged) == Some(profiles::Verdict::Final);
+            tries = Some(question.tries.filter(|_| verdict)?);
+        }
+    }
+    // A function that compiler's trial has answered is not asked about.
+    if let (Some(func), profiles::By::Maker(maker)) = (tries, compiler.by()) {
+        let said = stands.functions.iter().find(|f| f.index == func);
+        if stands.maker == *maker && said.is_some_and(|f| f.tried.answer().is_some()) {
+            return None;
+        }
     }
     // Kept first: the process reads the profile where it is kept.
     if let Some(news) = &question.news {
         profiles::keep(news).ok()?;
     }
-    let mut child = warm_command(script, waits, &question.running)?
+    let mut child = warm_command(script, waits, &question.running, tries)?
         .spawn()
         .ok()?;
     if !waits {
@@ -1921,6 +2038,7 @@ fn took_while_it_ran(
         late: None,
         slice: None,
         tries: None,
+        to_try: None,
     });
     has.bodies = took.bodies;
     has.entries = took.entries;
@@ -1949,6 +2067,10 @@ enum Asked {
     Waited,
     /// The run asked while it ran, and ended before there was an answer.
     Before,
+    /// The verdict stands, and the process was started for one function to
+    /// be tried all the same (decision 0023): the function, and whether the
+    /// run waited.
+    Trying(u32, bool),
 }
 
 /// `--explain-tiers`: who chose the engine the run asked for
@@ -2100,6 +2222,7 @@ fn asked_seen(
             _ => tiers::Asked::Judged(failed),
         }),
         Asked::NotStarted => Some(tiers::Asked::NotStarted),
+        Asked::Trying(func, waited) => Some(tiers::Asked::Trying { func, waited }),
         Asked::Started | Asked::Waited => Some(tiers::Asked::Started {
             before: match verdict {
                 Some(Verdict::Tried(tries)) => tries,
@@ -2962,6 +3085,7 @@ fn run_source_inner(
                 interp.arm_samples(every, program, hash);
                 interp.asks = Some(crate::vm::asking::Asks {
                     first: at,
+                    a_try: 0,
                     built: None,
                     whom: crate::vm::asking::Whom::TheTin(|module| {
                         entry_of(crate::burn::nativecache::find(module)?)
@@ -2971,7 +3095,7 @@ fn run_source_inner(
                     module.in_slices(slice);
                 }
                 if tries.is_some() {
-                    interp.trying = tries_while_it_runs(None, tries);
+                    interp.trying = tries_while_it_runs(None, tries, false);
                 }
             } else if let Some(hash) = kept_module {
                 if may_sample(
@@ -2989,8 +3113,9 @@ fn run_source_inner(
                         source.as_ref().map_or(0, |s| s.len()),
                     );
                     if goes_by_its_runs(compiled.is_some(), args.feedback.is_some(), args.dry_run) {
-                        interp.trying =
-                            tries_while_it_runs(timing.choice.map(|choice| choice.path), tries);
+                        let expects = attached.as_ref().is_some_and(|a| a.to_try.is_some());
+                        let path = timing.choice.map(|choice| choice.path);
+                        interp.trying = tries_while_it_runs(path, tries, expects);
                     }
                     module.in_slices(slice.unwrap_or(crate::vm::SLICE));
                 }
@@ -3001,6 +3126,17 @@ fn run_source_inner(
             // It was on its native code for a while and then on less of it: its
             // time is no sample of either path.
             if crate::vm::trying::told(&interp).iter().any(|t| t.given_up) {
+                timing.on = false;
+                timing.choice = None;
+            }
+            // And so is one that tried a function the compiler's rule had
+            // refused, or took the kept profile's yes for it on its way: it
+            // was on less of its native code and then on more.
+            crate::vm::trying::ends(&mut interp);
+            if crate::vm::trying::refused(&interp).is_some_and(|refused| {
+                use crate::vm::trying::Stands;
+                !matches!(refused.stands, Stands::Held(false) | Stands::CannotBe)
+            }) {
                 timing.on = false;
                 timing.choice = None;
             }
@@ -4568,9 +4704,12 @@ mod engine_tests {
     #[test]
     fn a_run_on_its_bytecode_alone_tries_nothing() {
         use crate::pace::Path;
-        assert!(tries_while_it_runs(Some(Path::Bytecode), None).is_none());
+        assert!(tries_while_it_runs(Some(Path::Bytecode), None, false).is_none());
+        // Not for a body that is there to be tried either: a run that is on
+        // its bytecode alone leaves every function where the model put it.
+        assert!(tries_while_it_runs(Some(Path::Bytecode), None, true).is_none());
         for path in [None, Some(Path::Native)] {
-            let tries = tries_while_it_runs(path, None).is_some();
+            let tries = tries_while_it_runs(path, None, false).is_some();
             assert_eq!(tries, crate::native::LOADS, "{path:?}");
         }
     }
@@ -4581,7 +4720,7 @@ mod engine_tests {
     #[test]
     fn warm_command_runs_cig_warm_with_the_script_after_two_dashes() {
         let args_in = |script: &str, waited: bool, running: &[u32]| -> Vec<String> {
-            let cmd = warm_command(std::path::Path::new(script), waited, running)
+            let cmd = warm_command(std::path::Path::new(script), waited, running, None)
                 .expect("self_command is ok under tests");
             assert!(!cmd.get_program().is_empty(), "program path is set");
             cmd.get_args()
@@ -4599,6 +4738,57 @@ mod engine_tests {
             ["cherry", "__warm", "--running", "0,3", "--", "s.cig"]
         );
         assert_eq!(args("s.cig", true), ["cherry", "__warm", "--", "s.cig"]);
+        // A function to be tried is named after the frames, and clap reads
+        // it back as that function.
+        let tried = |running: &[u32]| -> Vec<String> {
+            let cmd = warm_command(std::path::Path::new("s.cig"), false, running, Some(7));
+            let cmd = cmd.expect("self_command is ok under tests");
+            cmd.get_args()
+                .map(|a| a.to_string_lossy().to_string())
+                .collect()
+        };
+        assert_eq!(
+            tried(&[]),
+            [
+                "cherry",
+                "__warm",
+                "--background",
+                "--try",
+                "7",
+                "--",
+                "s.cig"
+            ]
+        );
+        assert_eq!(
+            tried(&[2]),
+            [
+                "cherry",
+                "__warm",
+                "--background",
+                "--running",
+                "2",
+                "--try",
+                "7",
+                "--",
+                "s.cig"
+            ]
+        );
+        {
+            use crate::cli::{cherry::CherryCommand, Command};
+            use clap::Parser;
+            let line = std::iter::once("cig".to_string()).chain(tried(&[2]));
+            let parsed = crate::cli::Cli::try_parse_from(line).map(|cli| cli.command);
+            assert!(matches!(
+                parsed,
+                Ok(Command::Cherry {
+                    command: CherryCommand::InternalWarm {
+                        tries: Some(7),
+                        background: true,
+                        ..
+                    }
+                })
+            ));
+        }
         assert_eq!(
             args("--background", true),
             ["cherry", "__warm", "--", "--background"]
@@ -4617,6 +4807,7 @@ mod engine_tests {
                             file,
                             background,
                             running,
+                            tries: None,
                         },
                 }) => (file.to_string_lossy().to_string(), background, running),
                 _ => panic!("{script} does not parse as cig cherry __warm"),

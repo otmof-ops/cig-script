@@ -42,6 +42,10 @@ const FRAMES: usize = 1_000;
 pub(crate) struct Asks {
     /// The samples of its bytecode it takes before it asks the first time.
     pub(crate) first: u64,
+    /// The samples one function takes on its bytecode before the run asks
+    /// for it to be tried, where the compiler's rule gave it no native code
+    /// (decision 0023): a hundred times what a question costs. 0: never.
+    pub(crate) a_try: u64,
     /// The native code it started with, as the entry's header has it.
     pub(crate) built: Option<Built>,
     pub(crate) whom: Whom,
@@ -70,6 +74,11 @@ pub(crate) struct Question {
     /// frame, in the middle of a loop, makes no call any more: it needs a way
     /// into that loop.
     pub(crate) running: Vec<u32>,
+    /// The function to be tried, where the run has nothing else to ask: the
+    /// compiler's rule gave it no native code, and the run has spent a
+    /// hundred times a question's cost on its bytecode (decision 0023).
+    /// Asked for only where that compiler's verdict on the profile stands.
+    pub(crate) tries: Option<u32>,
 }
 
 /// A question that was asked.
@@ -212,7 +221,20 @@ fn ask(
     let Some(stands) = feedback::stands(interp, found.news.as_ref()) else {
         return;
     };
-    if built.is_some() && !feedback::is_worth_another_build(interp, program, &stands) {
+    // A function the compiler's rule refused, on whose bytecode this run
+    // has spent a hundred times what a question costs: the one thing left
+    // to ask for where the model has said all it can. One at a time.
+    let asks = interp.asks.map_or(0, |asks| asks.a_try);
+    let quantum = interp.sampling().map_or(0, |(quantum, _, _)| quantum);
+    let spent = asks.saturating_mul(quantum);
+    let tries = match asks != 0 && interp.trying.is_some() && program.tries().is_none() {
+        true => feedback::refused_and_hot(interp, program, &stands, built.map(|b| b.maker))
+            .filter(|(_, on_bytecode)| *on_bytecode >= spent)
+            .map(|(func, _)| func),
+        false => None,
+    };
+    let news = built.is_none() || feedback::is_worth_another_build(interp, program, &stands);
+    if !news && tries.is_none() {
         return;
     }
     let on_top = frames.iter().rev().take(FRAMES);
@@ -221,6 +243,7 @@ fn ask(
         news: found.news,
         stands: stands.clone(),
         running: running.into_iter().collect(),
+        tries,
     };
     let Some(asked) = start(interp, question) else {
         return;
@@ -246,7 +269,13 @@ fn take(interp: &mut Interp, program: &Rc<Program>, entry: Entry) {
     let Some((_, _, module)) = interp.sampling() else {
         return;
     };
-    if built(interp) == Some(entry.built) {
+    // The same build is not taken twice. One that holds a body to be tried
+    // is another than the one without it, though both are of one profile.
+    let to_try = entry
+        .head
+        .tries()
+        .and_then(|func| usize::try_from(func).ok());
+    if built(interp) == Some(entry.built) && to_try == program.tries() {
         return;
     }
     let Entry {
@@ -274,7 +303,7 @@ fn take(interp: &mut Interp, program: &Rc<Program>, entry: Entry) {
 }
 
 /// What the native code the run has now was built from and by.
-fn built(interp: &Interp) -> Option<Built> {
+pub(super) fn built(interp: &Interp) -> Option<Built> {
     let took = took(interp).map(|took| took.built);
     took.or_else(|| interp.asks.and_then(|asks| asks.built))
 }
@@ -309,6 +338,8 @@ pub(crate) struct Comes {
     pub(crate) at: Vec<u64>,
     /// The functions it has a body for: every one where this is empty.
     pub(crate) with: Vec<usize>,
+    /// The function whose body is there to be tried, where one is.
+    pub(crate) tries: Option<usize>,
 }
 
 #[cfg(test)]
@@ -322,7 +353,7 @@ pub(super) fn comes_in_tests(program: &Program, taken: u64) {
     COMES.with(|comes| {
         let comes = comes.borrow();
         if comes.at.contains(&taken) {
-            program.come_for_tests(&comes.with);
+            program.come_for_tests(&comes.with, comes.tries);
         }
     });
 }

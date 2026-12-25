@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
 //! The profile's reader never panics on any bytes the fuzzer makes up,
-//! and bytes it takes are the one encoding of their profile (format 2:
-//! `src/profile.rs`): written back, they are the same bytes, as long as
+//! and bytes it takes are the one encoding of their profile
+//! (`src/profile.rs`): written back, they are the same bytes, as long as
 //! the profile says it is. Merged with itself, or with a profile that
 //! holds nothing, a profile is still those bytes. What a compiler is
 //! handed of it is a profile too, the same for a profile handed twice,
@@ -17,7 +17,7 @@
 
 #![no_main]
 
-use cig_native::profile::Profile;
+use cig_native::profile::{Profile, Tried};
 use libfuzzer_sys::fuzz_target;
 
 /// `a` with `b` merged in, when they merge.
@@ -54,7 +54,16 @@ fn one(profile: &Profile, data: &[u8]) {
     assert_eq!(handed.maker, cig_native::profile::NO_MAKER);
     assert_eq!(handed.check(), Ok(()));
     assert_eq!(handed.for_compiler(), handed);
-    assert_eq!(handed.marked(), profile.marked());
+    // All of its marks are handed on but one: a count of runs that began a
+    // trial and had no answer, in which a compiler has nothing to read.
+    let mut answered = profile.clone();
+    for function in &mut answered.functions {
+        if function.tried.answer().is_none() {
+            function.tried = Tried::Never;
+        }
+    }
+    assert_eq!(handed.functions, answered.functions);
+    assert_eq!(handed.marked(), answered.marked());
     // Without its marks it names no maker, is still a profile, and
     // merges with any profile of the module, this one among them.
     let mut dropped = profile.clone();
