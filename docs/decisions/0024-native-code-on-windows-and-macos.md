@@ -43,7 +43,7 @@ The run's record has `engine.loader` and, with the loader's own reason, `engine.
 
 ### 4. What stays off, and why
 
-- **A run that starts a compiler by itself on Windows** (decision 0009). It needs an answer to who may write the compiler's file, a process that gives way to everything else, and a limit on the compiler that holds when its starter is gone. Until then native code is made there when `cig cherry warm` is typed, and every run after it loads it.
+- **A run that starts a compiler by itself on Windows** (decision 0009). Of what such a start is held to, two things are there. Who may write the compiler's file and its folder is read from their owner and their access list: this user, the administrators, the system and the installer's service, and nobody else; a list that cannot be read whole is no answer, and no answer starts nothing. And the mark of the compiler's file has a changed time, so a copy under the old modified time is another file. Two are not there: a process that gives way to everything else, and a limit on the compiler that holds when its starter is gone. Until then native code is made there when `cig cherry warm` is typed, and every run after it loads it.
 - **The timing of a script's runs (0012), a run's trials (0017) and a try of what the rule refused (0023),** on Windows and on macOS. They go by a process's and a thread's processor time, which only Linux's build reads. So there an entry is used as it was warmed and is not timed, and no path is drawn. The three switches are apart for that: the tin keeps and loads (`KEEPS`), a run asks by itself (`WARMS_ITSELF`), runs are timed (`TIMES`).
 
 ### 5. On macOS a run starts a compiler by itself, as on Linux

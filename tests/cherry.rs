@@ -3018,11 +3018,6 @@ mod with_a_stand_in {
     /// and the same modified time, as a copy that keeps times makes it:
     /// its changed time is another, and the entries the one before made
     /// are not run.
-    ///
-    /// Unix's, until a mark has a changed time on Windows too: there it is
-    /// a file's length and modified time today (`Mark::of_meta`), and such
-    /// a copy passes for the file it replaced.
-    #[cfg(unix)]
     #[test]
     fn a_compiler_of_the_same_length_under_the_same_modified_time_is_another_file() {
         let sb = Sandbox::new();
