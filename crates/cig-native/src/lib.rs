@@ -50,9 +50,11 @@
 //! - [`loader`]: [`Mapped`], a section's code mapped read and execute
 //!   from a file, [`Code`], a mapping whose entries and bodies can be
 //!   called, the helpers' table ([`Helpers`], [`Host`]) that stands
-//!   between native code and the runtime, and [`loader::sealed`], a
-//!   memory file sealed against every change, for code that lies in no
-//!   file of its own.
+//!   between native code and the runtime, the one calling convention
+//!   all of that is declared with on a processor ([`loader::EntryFn`],
+//!   [`loader::BodyFn`], [`loader::CONVENTION`]), and
+//!   [`loader::sealed`], a memory file sealed against every change, for
+//!   code that lies in no file of its own.
 //! - [`mod@text`]: [`text::Text`], a counted string of one word. The
 //!   runtime's string: with it a value is two words.
 //!
@@ -95,7 +97,10 @@
 //! The loader is built for Linux on x86-64 and aarch64, with 64-bit
 //! pointers. On every other target the crate compiles, the formats are
 //! whole, and [`Mapped::map`] and [`loader::sealed`] return
-//! [`MapError::Unsupported`]. The context's and the helpers' layout is
+//! [`MapError::Unsupported`]. The calling convention is the processor's
+//! and not the system's (System V's on x86-64, AAPCS64 on aarch64), and
+//! the functions between native code and a [`Host`] are compiled with it
+//! on every target. The context's and the helpers' layout is
 //! held to the one native code is compiled against only where pointers
 //! are 64 bits: a 32-bit target compiles the types and never hands them
 //! to native code. [`mod@layout`] states that layout on every target:
