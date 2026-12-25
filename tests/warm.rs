@@ -2604,9 +2604,9 @@ fn a_run_does_not_wait_for_an_answer_and_the_next_run_has_it() {
     // One process, and the end of the run started no other.
     assert_eq!((place.processes(), place.ended().len()), (1, 0));
     // The run was on the bytecode to its end: its time is what the native
-    // code to come is held to.
+    // code to come is held to, where runs are timed.
     let paces = place.tin.home().join("tin").join("paces");
-    assert!(paces.exists(), "the run left no time");
+    assert_eq!(paces.exists(), cfg!(target_os = "linux"), "the run's time");
     fs::write(&go, "").expect("lets it go");
     let began = Instant::now();
     while place.ended().is_empty() {
@@ -3199,14 +3199,18 @@ fn explain_tiers_says_what_a_compiler_made_of_the_script() {
         sum.lost = 1;
         sum.closed = vec![sum.loops.first().map_or(0, |l| l.pc)];
     });
-    let lost = place.explained(&[]);
-    assert_eq!(lost.len(), 7, "{lost:?}");
+    let mut lost = place.explained(&[]);
+    if cfg!(target_os = "linux") {
+        // Where runs are timed there is a line for that.
+        assert!(lost.remove(3).starts_with("  its timing: "), "{lost:?}");
+    }
+    assert_eq!(lost.len(), 6, "{lost:?}");
     assert!(
         lost[2].contains(" by cig-cherry 0.0.0, from another profile than the one kept now (a file somebody named, or the kept one before it changed). In this run "),
         "{lost:?}"
     );
-    assert_eq!(lost[5], "  sum (line 1): about 490,000 steps on the bytecode; its native code was loaded and counted no step; from earlier runs the profile holds against it 1 build of it that lost, 1 way in that closed.");
-    assert_eq!(lost[6], "  next: two runs agree now, so cig-cherry was asked and this run waited for it (warm = wait): where something pays, the next run finds it compiled.");
+    assert_eq!(lost[4], "  sum (line 1): about 490,000 steps on the bytecode; its native code was loaded and counted no step; from earlier runs the profile holds against it 1 build of it that lost, 1 way in that closed.");
+    assert_eq!(lost[5], "  next: two runs agree now, so cig-cherry was asked and this run waited for it (warm = wait): where something pays, the next run finds it compiled.");
     assert_eq!(place.processes(), 2, "{:?}", place.ended());
 }
 
