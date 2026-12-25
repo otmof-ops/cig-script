@@ -1288,6 +1288,12 @@ impl Found {
         Some(head)
     }
 
+    /// [`Found::head`] with the file's time left as it is: for a command
+    /// that says what is kept and does not use it (`cig cherry why`).
+    pub fn looked_at(self) -> Option<Head> {
+        self.checked().map(|(head, ..)| head)
+    }
+
     /// What [`Found::head`] checks, and beside the head three things: the
     /// bytes the tables were parsed from, which are what the section has
     /// after its code and passed the header's MAC (the tests' whole read

@@ -4194,7 +4194,7 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
         own.map_or(cig_native::profile::Tried::Never, |f| f.tried)
     };
     let trying = nativecache::find(&hash)
-        .and_then(nativecache::Found::head)
+        .and_then(nativecache::Found::looked_at)
         .and_then(|head| head.tries());
     let mut indexes: Vec<u32> = kept
         .functions

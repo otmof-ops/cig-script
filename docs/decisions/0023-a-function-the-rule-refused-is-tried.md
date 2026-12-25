@@ -69,7 +69,7 @@ It is decision 0017's trial, with three things changed.
 
 - **The function is on its bytecode until it is tried.** A run that loads such an entry, or takes one while it runs, tells that function that it has no native code.
 - **It is tried first, and soon:** after 1,048,576 steps, eight turns' worth, where the others wait 537 million. By then the start of a run is over. A try is asked only of runs of 11.3 million steps or more, and a whole trial is 5.6 million at the most (the wait, and 28 turns of 131,072 steps with two samples' slack each), so a run as long as the one that asked has its answer by its middle.
-- **The answer goes the other way round.** A function that has its native code keeps it unless the run is slower with it. A refused one gets it only where the run is faster with it, at p < 0.05, at one of the looks. Slower at p < 0.005, or nobody can tell after the last look: it stays on its bytecode.
+- **The answer goes the other way round.** A function that has its native code keeps it unless the run is slower with it. A refused one gets it only where the run is faster with it, at p < 0.05, at one of the looks, with every turn on the native code taken as 1% longer than it was: two sides that are the same differ by a little in any four looks, and a gain that small is not worth a body. Slower at p < 0.005, or nobody can tell after the last look: it stays on its bytecode.
 
 **Faster:** it is on from then on, and the mark says yes. **Not faster:** it is off, and the mark says no. Its body's ways in are not closed, as decision 0017 closes them: no guess of it failed, and the profile gets no mark that says one did. **A run that began a trial and ended before an answer** counts one. Three of them are a no.
 
