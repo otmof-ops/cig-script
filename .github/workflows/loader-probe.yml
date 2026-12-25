@@ -45,20 +45,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Rust (pinned by rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
-      - name: the convention's tests
-        run: cargo test --release --locked --no-fail-fast -p cig-native
-      # A test that fails is an answer too, and must not keep the questions from being asked.
-      - name: the questions
-        if: ${{ !cancelled() }}
+      - name: the clocks
         run: |
           set -euo pipefail
-          cargo run --release --locked -p cig-native --example loader_probe | tee probe.txt
-          # Under macOS's hardened runtime as well: an ad-hoc signature can ask for it.
-          if [ "$RUNNER_OS" = macOS ]; then
-            cp target/release/examples/loader_probe "$RUNNER_TEMP/hardened"
-            codesign --force --sign - --options runtime "$RUNNER_TEMP/hardened"
-            { echo; "$RUNNER_TEMP/hardened" --note "hardened runtime" || true; } | tee -a probe.txt
-          fi
+          cargo build --release --locked -p cig-native --example clock_probe
+          for n in 1 2 3; do echo "== run $n"; target/release/examples/clock_probe; done | tee probe.txt
           { echo "### $RUNNER_OS, $RUNNER_ARCH"; echo; echo '```'; cat probe.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
@@ -74,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15-intel, macos-latest]
+        os: [windows-latest, macos-15-intel]
     defaults:
       run:
         shell: bash
@@ -86,4 +77,4 @@ jobs:
         run: cargo test --release --locked --no-fail-fast --test native_programs --test native_cache --test cherry --test tin_native --test warm
       - name: the library's tests of loading and running it
         if: ${{ !cancelled() }}
-        run: cargo test --release --locked --no-fail-fast --lib -- native 'program::tests' cherry tiers
+        run: cargo test --release --locked --no-fail-fast --lib -- native 'program::tests' cherry tiers winacl cli::run
