@@ -4670,7 +4670,11 @@ mod engine_tests {
     fn helper_gives_way() {
         let this = || {
             let mut this = std::process::Command::new(std::env::current_exe().expect("this"));
-            this.args(["--ignored", "--exact", "cli::run::engine_tests::helper_gives_way"]);
+            this.args([
+                "--ignored",
+                "--exact",
+                "cli::run::engine_tests::helper_gives_way",
+            ]);
             this
         };
         match std::env::var(GIVES_WAY_VAR).as_deref() {
@@ -4726,7 +4730,11 @@ mod engine_tests {
     #[test]
     fn what_gives_way_and_its_limit_are_inherited_by_what_it_starts() {
         let starter = std::process::Command::new(std::env::current_exe().expect("this"))
-            .args(["--ignored", "--exact", "cli::run::engine_tests::helper_gives_way"])
+            .args([
+                "--ignored",
+                "--exact",
+                "cli::run::engine_tests::helper_gives_way",
+            ])
             .env(GIVES_WAY_VAR, "starter")
             .output()
             .expect("starts");
