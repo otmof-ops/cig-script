@@ -1353,6 +1353,25 @@ exhale \"ninth\"
                 said.contains("section `native`'s bytes do not match the sha256"),
                 "byte {at}: {said}"
             );
+            // A run that is asked says why it ran its bytecode alone: the
+            // loader's own reason, and the same answer on standard output.
+            let asked = s.prog(&exe, &["--explain-tiers"]);
+            let said = text(&asked.stderr);
+            assert_eq!(
+                (text(&asked.stdout).as_str(), asked.status.code()),
+                ("-1\n", Some(0)),
+                "byte {at}: {said}"
+            );
+            let native = said
+                .lines()
+                .find(|line| line.starts_with("  native code: "));
+            let native = native.unwrap_or_else(|| panic!("byte {at}: {said}"));
+            assert!(
+                native.starts_with("  native code: none loaded, and the program ran on its bytecode: section `native` is damaged: ")
+                    && native.contains("do not match the sha256")
+                    && native.ends_with(". A compiled program takes no samples, and its runs do not warm it."),
+                "byte {at}: {native}"
+            );
         }
         // And the program as built is not damaged.
         let checked = output(s.command(&exe).env(program::VALIDATE_ENV, "1")).unwrap();

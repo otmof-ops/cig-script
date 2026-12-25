@@ -537,10 +537,19 @@ mod with_a_stand_in {
             .and_then(|engine| engine.remove("native"));
         let attached = stats.exists();
         assert_eq!(made_by, attached.then(|| serde_json::json!("stand-in-1")));
+        // And the loader its native code went through, by this system's
+        // word for it.
+        let loader = engines[0]
+            .as_object_mut()
+            .and_then(|engine| engine.remove("loader"));
+        let way = cig_native::loader::WAY;
+        assert_eq!(loader, attached.then(|| serde_json::json!(way)));
         if attached {
             let shown = text(&sb.cig(&["runs", &run_with_native(&sb)]).stdout);
             let line = "  native    kept native code, made by stand-in-1\n";
             assert!(shown.contains(line), "{shown}");
+            let line = format!("  loader    {way}\n");
+            assert!(shown.contains(&line), "{shown}");
         }
         assert_eq!(
             engines,

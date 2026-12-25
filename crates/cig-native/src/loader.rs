@@ -141,6 +141,19 @@ pub const LOADS: bool = cfg!(any(
 )) || (APPLE_SILICON
     && cfg!(all(target_os = "macos", target_arch = "aarch64")));
 
+/// The way [`Mapped::of_bytes`] takes on this system, as one word a reader
+/// can compare: what a run writes of its loader. `none` where [`LOADS`] is
+/// off.
+pub const WAY: &str = if !LOADS {
+    "none"
+} else if cfg!(windows) {
+    "page-file-section"
+} else if cfg!(target_os = "macos") {
+    "anonymous-mapping"
+} else {
+    "sealed-memory-file"
+};
+
 /// The targets [`LOADS`] is true for, as a sentence names them.
 pub const LOADS_ON: &str = if APPLE_SILICON {
     "Linux (x86-64, aarch64), Windows (x86-64) and macOS"

@@ -411,22 +411,53 @@ fn text(b: &[u8]) -> String {
 
 /// Take out of a run's record what differs between any two runs: the
 /// id, the folder, the times and the process, and between one with native
-/// code and one without: what made it. The journal's head is a
+/// code and one without: what made it, the loader it went through, and
+/// why a part of it did not load. The journal's head is a
 /// hash over lines that carry a time: what is kept of it is whether the
 /// run has one.
 fn steady(run: &mut serde_json::Value) {
-    for key in ["id", "cwd", "started", "finished", "pid", "pid_started"] {
+    for key in ["id", "cwd", "started", "finished", "pid"] {
         let had = run.as_object_mut().and_then(|o| o.remove(key));
         assert!(had.is_some(), "the record has no `{key}`: {run}");
     }
+    // When the process started: Linux writes it, and a system that does
+    // not give it leaves it out.
+    let had = run.as_object_mut().and_then(|o| o.remove("pid_started"));
+    assert!(
+        had.is_some() || !cfg!(target_os = "linux"),
+        "the record has no `pid_started`: {run}"
+    );
     if let Some(head) = run.get_mut("journal_head").filter(|h| h.is_string()) {
         *head = serde_json::json!("<head>");
     }
     // What made its native code, which only a run that was given some says.
     let engine = run.get_mut("engine").and_then(|e| e.as_object_mut());
-    if let Some(made_by) = engine.and_then(|engine| engine.remove("native")) {
+    let Some(engine) = engine else { return };
+    if let Some(made_by) = engine.remove("native") {
         assert_eq!(made_by, "a-test", "the generator these entries name");
     }
+    // The loader is this system's way for a kept entry, by its word.
+    if let Some(loader) = engine.remove("loader") {
+        assert_eq!(loader, cigscript::cig_native::loader::WAY);
+    }
+    // And a reason is the loader's own sentence, of one of its two kinds.
+    if let Some(why) = engine.remove("unloaded") {
+        let why = why.as_str().unwrap_or_default().to_string();
+        let kinds = [
+            "section `native` is damaged: ",
+            "the system did not map section `native`: ",
+        ];
+        assert!(kinds.iter().any(|kind| why.starts_with(kind)), "{why}");
+    }
+}
+
+/// The `engine` of the last run recorded in `s`, as it was written: with
+/// its loader and its reason, which [`steady`] takes out.
+fn engine_as_written(s: &Sandbox) -> serde_json::Value {
+    let id = s.runs().pop().expect("a run");
+    let out = s.cig(&["runs", &id, "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("the run as JSON");
+    v["run"]["engine"].clone()
 }
 
 /// What a run printed, with the record `--json` ends it with made
@@ -1768,6 +1799,25 @@ fn a_damaged_body_is_one_function_on_its_bytecode() {
     let got = warm.seen(&["run", "s.cig"], &[]);
     assert_eq!(got, want, "the run with a damaged body");
     assert_eq!(warm.take_lines(), one_refused, "two bodies of three");
+    // The run's record names the loader and says why a body did not load,
+    // and `cig runs` shows both in a line.
+    assert_eq!(
+        engine_as_written(&warm),
+        serde_json::json!({
+            "engine": "vm",
+            "module": "cached",
+            "native": "a-test",
+            "loader": cigscript::cig_native::loader::WAY,
+            "unloaded": "section `native` is damaged: body 1 did not read back with the MAC of its row",
+        })
+    );
+    let id = warm.runs().pop().expect("a run");
+    let shown = text(&warm.cig(&["runs", &id]).stdout);
+    let line = format!(
+        "  loader    {}; native code did not load: section `native` is damaged: body 1 did not read back with the MAC of its row\n",
+        cigscript::cig_native::loader::WAY
+    );
+    assert!(shown.contains(&line), "{shown}");
     assert_eq!(
         fs::read(&entry).expect("read the entry"),
         bytes,
@@ -1961,16 +2011,53 @@ fn a_run_at_its_descriptor_limit_is_the_same_with_an_entry_as_without() {
 }
 
 /// The script whose entry the helper below loads, as the helper reads it.
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
 const REFUSED_VAR: &str = "CIG_TEST_NATIVE_CACHE_REFUSED";
 
-/// Not a test of its own: the test below runs it as a child whose limit
-/// on a file's size is zero, with the signal a write past that limit
-/// raises ignored. In such a process every read succeeds and a memory
-/// file is made, and the write that fills it is refused by the system.
-/// It loads the entry of the script named, which the parent installed
-/// under no limit, through the loader a run uses and through a
-/// validating load, and holds every answer to a refusal with the
-/// system's own reason.
+/// The system's answer the helper below holds every refusal to. On Linux
+/// "File too large", the answer to a write past the limit; on Windows the
+/// answer to executable memory under Arbitrary Code Guard.
+#[cfg(target_os = "linux")]
+const REFUSED_WITH: &str = "os error 27";
+#[cfg(all(windows, target_arch = "x86_64"))]
+const REFUSED_WITH: &str = "os error 1655";
+
+/// The helper's own process may make no code from now on: Arbitrary Code
+/// Guard, which a process can turn on for itself and never off.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn forbid_dynamic_code() {
+    use windows_sys::Win32::System::Threading::{
+        ProcessDynamicCodePolicy, SetProcessMitigationPolicy,
+    };
+    // The policy's flags: bit 0 is `ProhibitDynamicCode`.
+    let flags: u32 = 1;
+    // SAFETY: the policy's buffer is four bytes of flags, which live for
+    // the call.
+    let set = unsafe {
+        SetProcessMitigationPolicy(
+            ProcessDynamicCodePolicy,
+            (&flags as *const u32).cast(),
+            std::mem::size_of::<u32>(),
+        )
+    };
+    assert_ne!(
+        set,
+        0,
+        "the policy was not set: {}",
+        std::io::Error::last_os_error()
+    );
+}
+
+/// Not a test of its own: the test below runs it as a child in which the
+/// system refuses the loader. On Linux the child's limit on a file's size
+/// is zero, with the signal a write past that limit raises ignored: every
+/// read succeeds and a memory file is made, and the write that fills it is
+/// refused. On Windows the child forbids itself dynamic code, and the
+/// loader's section is refused. It loads the entry of the script named,
+/// which the parent installed under no limit, through the loader a run
+/// uses and through a validating load, and holds every answer to a
+/// refusal with the system's own reason.
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
 #[test]
 #[ignore = "a helper the test beside it runs as a child, under a limit"]
 fn helper_refused() {
@@ -1978,6 +2065,8 @@ fn helper_refused() {
     let Some(script) = std::env::var_os(REFUSED_VAR) else {
         return;
     };
+    #[cfg(windows)]
+    forbid_dynamic_code();
     let source = fs::read_to_string(script).expect("the script");
     let (module, hash) = lowered(&source);
     let head = || {
@@ -1998,8 +2087,7 @@ fn helper_refused() {
         Ok(Loaded::Section(..)) => panic!("an entry loaded as a program's section"),
         Err(e) => panic!("the entry's tables are taken: {e}"),
     };
-    // "File too large", the answer to a write past the limit.
-    let too_large = "os error 27";
+    let too_large = REFUSED_WITH;
     let refused = |what: &str, loaded: Result<native::Code, Unused>| match loaded {
         Err(Unused::Refused(why)) => {
             assert!(why.contains(too_large), "{what}: refused with `{why}`")
@@ -2029,8 +2117,9 @@ fn helper_refused() {
 }
 
 /// A refusal by the system, for real, stays a refusal: with the write to
-/// a memory file refused (a limit of zero on a file's size, which stops
-/// nothing a load reads), the loader's answer for the entries' unit and
+/// a memory file refused on Linux (a limit of zero on a file's size, which
+/// stops nothing a load reads), and with dynamic code forbidden on Windows
+/// (Arbitrary Code Guard, error 1655), the loader's answer for the entries' unit and
 /// for every body is `Unused::Refused` with the system's reason, and so
 /// is a validating load's, for an entry with typed entries and for one
 /// of bodies alone. That is the answer `cig cherry warm` names `E2381`
@@ -2040,7 +2129,13 @@ fn helper_refused() {
 /// entry and refuses the memory file, which is no larger; and a limit on
 /// descriptors does not tell the memory file from the entry's own file,
 /// each of which needs one.
-#[cfg(unix)]
+///
+/// macOS has no such test: nothing a process can set for itself there
+/// refuses it anonymous memory and leaves the rest of a load alone. What
+/// holds the sentence there is that the kind of a refusal is decided in
+/// one place for every system (`native::refused`, with its own test) and
+/// the loader's tests in `cig-native`.
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
 #[test]
 fn the_systems_refusal_of_a_memory_file_is_a_refusal_and_not_damage() {
     if skipped() {
@@ -2054,10 +2149,18 @@ fn the_systems_refusal_of_a_memory_file_is_a_refusal_and_not_damage() {
         ("bodies alone", Sandbox::warmed(CALLS_EACH, THREE)),
     ];
     for (what, s) in entries {
-        let helper = s
-            .command(Path::new("sh"))
+        let this = std::env::current_exe().expect("this test binary");
+        // Linux: under the limit, set by a shell before the helper starts.
+        // Windows: the helper sets its own policy.
+        #[cfg(target_os = "linux")]
+        let mut helper = s.command(Path::new("sh"));
+        #[cfg(target_os = "linux")]
+        helper
             .args(["-c", "trap '' XFSZ; ulimit -f 0 && exec \"$@\"", "sh"])
-            .arg(std::env::current_exe().expect("this test binary"))
+            .arg(&this);
+        #[cfg(windows)]
+        let mut helper = s.command(&this);
+        let helper = helper
             .args(["--ignored", "--exact", "helper_refused"])
             .env(REFUSED_VAR, s.path().join("s.cig"))
             .output()

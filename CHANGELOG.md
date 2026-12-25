@@ -73,6 +73,18 @@ the release does not publish without one (`tests/release_corpus.rs`,
   code is made there when `cig cherry warm` is typed. `cig cherry why PROGRAM`
   says that a compiled program has nothing to weigh on every system (it said
   "cherry is not on this system" where the tin kept no native code).
+- **A run says which loader its native code went through, and why some did not
+  load** (#349). The run's record has `engine.loader` (`program-file`,
+  `sealed-memory-file`, `page-file-section`, `anonymous-mapping`) and, where the
+  system refused or the code is damaged, `engine.unloaded` with the loader's own
+  reason; `cig runs <id>` shows both as a `loader` line. `cig run --stats`
+  writes a counter's line for it, `native_loaded` (`docs/BENCH.md`).
+  `--explain-tiers` says the reason in its `native code` sentence and as
+  `tiers.native.unloaded`: a compiled program whose section the system would
+  not map said "the program carries none, or none for this machine, or
+  CIG_NATIVE=0 turned it off", which was none of the three. With `--verbose`,
+  a `cig cherry warm` the system refused (`E2381`) names the loader before its
+  error. A run that asked for no native code says nothing new.
 - **A function the compiler's rule refused is tried** (#339; decision 0023). What
   pays is a model's guess. Native code the model wrongly took was found by a
   script's runs. A hot function it wrongly refused was never tried, since there

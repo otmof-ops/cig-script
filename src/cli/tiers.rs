@@ -216,6 +216,9 @@ pub(crate) struct Seen {
     pub(crate) agreed: bool,
     /// The run came to the ask: what came of it.
     pub(crate) asked: Option<Asked>,
+    /// Why native code the run was given did not load, where some did not:
+    /// the loader's own reason, the first of the run.
+    pub(crate) unloaded: Option<String>,
 }
 
 /// One thing said: a word a program can test, and the sentence.
@@ -239,6 +242,8 @@ pub(crate) struct Explained {
     pub(crate) native: Said,
     /// The entry the run was given, and what it did.
     pub(crate) loaded: Option<(Made, Option<Worked>)>,
+    /// Why native code the run was given did not load, where some did not.
+    pub(crate) unloaded: Option<String>,
     /// What the run asked while it ran.
     pub(crate) during: Vec<During>,
     /// What the script's runs were timed at.
@@ -446,7 +451,7 @@ fn grouped(n: u64) -> String {
 }
 
 /// What a loaded entry is, and what it did in this run.
-fn loaded(made: &Made, worked: Option<Worked>) -> String {
+fn loaded(made: &Made, worked: Option<Worked>, unloaded: Option<&str>) -> String {
     let holds = match (made.bodies, made.entries) {
         (bodies, 0) => counted(bodies as u64, "loop body", "loop bodies"),
         (0, entries) => counted(entries as u64, "typed entry", "typed entries"),
@@ -474,9 +479,14 @@ fn loaded(made: &Made, worked: Option<Worked>) -> String {
         ),
     };
     let did = match worked {
-        None => {
-            " This run never came to load it: it called none of the script's functions.".to_string()
-        }
+        None => match unloaded {
+            Some(why) => format!(
+                " This run did not load it, and ran on the bytecode: {}.",
+                why.trim_end_matches('.')
+            ),
+            None => " This run never came to load it: it called none of the script's functions."
+                .to_string(),
+        },
         Some(worked) => {
             let mut parts = Vec::new();
             if made.bodies > 0 {
@@ -525,6 +535,12 @@ fn loaded(made: &Made, worked: Option<Worked>) -> String {
                     counted(worked.given_up as u64, "function", "functions")
                 ));
             }
+            if let Some(why) = unloaded {
+                did.push_str(&format!(
+                    " What did not load, and first why: {}.",
+                    why.trim_end_matches('.')
+                ));
+            }
             did
         }
     };
@@ -564,7 +580,13 @@ fn kind_sentence(seen: &Seen) -> Option<Said> {
                         ),
                     }
                 ),
-                None => "none loaded: the program carries none, or none for this machine, or CIG_NATIVE=0 turned it off. A compiled program takes no samples, and its runs do not warm it.".to_string(),
+                None => match &seen.unloaded {
+                    Some(why) => format!(
+                        "none loaded, and the program ran on its bytecode: {}. A compiled program takes no samples, and its runs do not warm it.",
+                        why.trim_end_matches('.')
+                    ),
+                    None => "none loaded: the program carries none, or none for this machine, or CIG_NATIVE=0 turned it off. A compiled program takes no samples, and its runs do not warm it.".to_string(),
+                },
             },
         )),
     }
@@ -574,7 +596,7 @@ fn kind_sentence(seen: &Seen) -> Option<Said> {
 fn native(seen: &Seen) -> Said {
     let script = &seen.script;
     if let Entry::Used(made) = &seen.entry {
-        let has = loaded(made, seen.worked);
+        let has = loaded(made, seen.worked, seen.unloaded.as_deref());
         return match seen.during.iter().rev().find_map(|d| d.took_at.map(|at| (d.asked_at, at))) {
             Some((asked, took)) => said(
                 "came",
@@ -1080,6 +1102,7 @@ pub(crate) fn explain(seen: &Seen) -> Explained {
         engine: engine(seen),
         native: native(seen),
         loaded: used,
+        unloaded: seen.unloaded.clone(),
         during: seen.during.clone(),
         timing: seen
             .paced
@@ -1173,6 +1196,9 @@ pub(crate) fn json(explained: &Explained) -> serde_json::Value {
             native.push(("steps", Value::from(worked.steps)));
             native.push(("closed", Value::from(worked.closed)));
         }
+    }
+    if let Some(why) = &explained.unloaded {
+        native.push(("unloaded", text(why)));
     }
     let timing = explained
         .timing
@@ -1424,6 +1450,7 @@ mod tests {
             ask_bucket: 2,
             agreed: false,
             asked: None,
+            unloaded: None,
         }
     }
 
@@ -2011,6 +2038,23 @@ mod tests {
         let (why, text) = one(What::Compiled, None);
         assert_eq!(why, "compiled");
         assert_eq!(text, "none loaded: the program carries none, or none for this machine, or CIG_NATIVE=0 turned it off. A compiled program takes no samples, and its runs do not warm it.");
+        // One whose section the loader would not take says the loader's
+        // reason, and not the three it could have been.
+        let refused = explain(&Seen {
+            what: What::Compiled,
+            unloaded: Some("the system did not map section `native`: MapViewOfFile: the policy named Arbitrary Code Guard forbids it (os error 1655)".to_string()),
+            ..seen()
+        });
+        assert_eq!(refused.native.why, "compiled");
+        assert_eq!(
+            json(&refused)["tiers"]["native"]["unloaded"],
+            "the system did not map section `native`: MapViewOfFile: the policy named Arbitrary Code Guard forbids it (os error 1655)"
+        );
+        assert_eq!(
+            json(&explain(&seen()))["tiers"]["native"].get("unloaded"),
+            None
+        );
+        assert_eq!(refused.native.text, "none loaded, and the program ran on its bytecode: the system did not map section `native`: MapViewOfFile: the policy named Arbitrary Code Guard forbids it (os error 1655). A compiled program takes no samples, and its runs do not warm it.");
         let (why, text) = one(
             What::Compiled,
             Some(Worked {
@@ -2174,6 +2218,31 @@ mod tests {
                 "It gave 2 ways in back to the bytecode, where its guesses failed too often."
             ),
             "{both}"
+        );
+        // Why what did not load did not, in the loader's words, where the
+        // run kept them: of a part, and of an entry the run loaded none of.
+        let said = |worked: Option<Worked>| {
+            explain(&Seen {
+                entry: Entry::Used(made(1, 3, From::Another)),
+                worked,
+                unloaded: Some("the system did not map section `native`: mprotect: Permission denied (os error 13)".to_string()),
+                ..seen()
+            })
+            .native
+            .text
+        };
+        let partly = said(Some(Worked {
+            refused: 1,
+            ..worked(0, 0)
+        }));
+        assert!(
+            partly.ends_with("The loop bodies of 1 function did not load, and those ran on the bytecode. What did not load, and first why: the system did not map section `native`: mprotect: Permission denied (os error 13)."),
+            "{partly}"
+        );
+        let wholly = said(None);
+        assert!(
+            wholly.ends_with("from another profile than the one kept now (a file somebody named, or the kept one before it changed). This run did not load it, and ran on the bytecode: the system did not map section `native`: mprotect: Permission denied (os error 13)."),
+            "{wholly}"
         );
         let idle = with(made(1, 1, From::OwnRuns), Some(worked(1, 0)));
         assert!(idle.ends_with("In this run the loop bodies of 1 function were loaded and counted no step, and no call came to one of its typed entries."), "{idle}");

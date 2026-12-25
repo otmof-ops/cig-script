@@ -732,6 +732,16 @@ fn show(ctx: &Ctx, id: &str, all: &[RunRecord], verify: bool) -> i32 {
         if let Some(made_by) = e["native"].as_str() {
             outln!("  native    kept native code, made by {made_by}");
         }
+        // The loader the run's native code went through, and why some of
+        // it, or all, did not load: a compiled program's too.
+        match (e["loader"].as_str(), e["unloaded"].as_str()) {
+            (Some(loader), None) => outln!("  loader    {loader}"),
+            (loader, Some(why)) => outln!(
+                "  loader    {}; native code did not load: {why}",
+                loader.unwrap_or("none")
+            ),
+            (None, None) => {}
+        }
     }
     if !rec.args.is_empty() {
         outln!("  args      {}", rec.args.join(" "));

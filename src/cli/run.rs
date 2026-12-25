@@ -699,6 +699,69 @@ fn unit_word(held: Option<crate::vm::Worked>) -> &'static str {
     }
 }
 
+/// What a run says of its loader when the script's work is done: in its
+/// record, with its counters (`--stats`) and to `--explain-tiers`. Read
+/// once, by [`LoaderSaid::of`]. A run that asked for no native code says
+/// nothing: it was given none, or it called none of the script's
+/// functions.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct LoaderSaid {
+    /// The run holds native code it loaded.
+    loaded: bool,
+    /// The loader that code went through, or that would not take it: its
+    /// word ([`crate::native::Loader`]). `None` where the run asked for
+    /// none, and where this cig has no loader.
+    loader: Option<&'static str>,
+    /// Why native code the run was given did not load, where some did
+    /// not: the loader's own reason, the first of the run.
+    unloaded: Option<String>,
+}
+
+impl LoaderSaid {
+    /// Of the program the run was on (`module`), which is a compiled
+    /// program's or a script's kept module with an entry of the tin.
+    fn of(module: Option<&crate::vm::Program>, compiled: bool) -> LoaderSaid {
+        // Taken whether or not it is said, so that it is this run's alone.
+        let whole = crate::native::take_unloaded();
+        let Some(module) = module else {
+            return LoaderSaid::default();
+        };
+        let loaded = module.native_loaded();
+        // A program that holds native code says what part of it did not
+        // load; one that holds none, why it holds none.
+        let unloaded = match loaded {
+            true => module.native_unloaded(),
+            false => whole,
+        };
+        LoaderSaid::from(loaded, unloaded, crate::native::loader(compiled))
+    }
+
+    fn from(
+        loaded: bool,
+        unloaded: Option<crate::native::Unused>,
+        loader: Option<crate::native::Loader>,
+    ) -> LoaderSaid {
+        let asked = loaded || unloaded.is_some();
+        LoaderSaid {
+            loaded,
+            loader: loader.filter(|_| asked).map(|loader| loader.word),
+            unloaded: unloaded.map(|why| why.to_string()),
+        }
+    }
+
+    /// Into the record's `engine`: `loader`, and `unloaded` with the
+    /// reason where some native code did not load.
+    fn note(&self, engine: &mut Option<serde_json::Value>) {
+        let Some(v) = engine else { return };
+        if let Some(loader) = self.loader {
+            v["loader"] = serde_json::json!(loader);
+        }
+        if let Some(why) = &self.unloaded {
+            v["unloaded"] = serde_json::json!(why);
+        }
+    }
+}
+
 /// The line a run that found an entry leaves: the bodies in the tables
 /// that were offered, what [`native_worked_line`] gives, the typed
 /// entries' rows in those tables, what came of their unit
@@ -3223,6 +3286,16 @@ fn run_source_inner(
     }
     let _ = interp.out.flush();
     t.end("run", run_t);
+    // What the run says of its loader: read once, here, for the record,
+    // the counters and `--explain-tiers`.
+    let loader_said = LoaderSaid::of(module.as_deref(), compiled.is_some());
+    if loader_said.loaded || loader_said.unloaded.is_some() {
+        t.native(
+            loader_said.loaded,
+            loader_said.loader,
+            loader_said.unloaded.as_deref(),
+        );
+    }
     // The burn phase: what the run leaves behind once the program has ended
     // (a rollback, the record, the journal's head, the ledger, the report).
     let burn_t = t.start();
@@ -3353,6 +3426,7 @@ fn run_source_inner(
             let made_by = took.map(|took| took.made_by.as_str());
             record.engine = chosen.note(module.is_some(), false, made_by);
         }
+        loader_said.note(&mut record.engine);
         record.finish(status, error);
         // The ledger: where this run's record ended, under this machine's
         // key, so a journal cut short or swapped is caught later.
@@ -3613,6 +3687,7 @@ fn run_source_inner(
                 ask_bucket: crate::burn::profiles::ask_bucket(bytes),
                 agreed: false,
                 asked: None,
+                unloaded: loader_said.unloaded.clone(),
             },
         };
         if let Some(module) = &module {
@@ -4431,6 +4506,87 @@ mod engine_tests {
             native_worked_line(module.native_worked()),
             (false, 0, 0, 0, 0)
         );
+    }
+
+    /// What a run says of its loader: nothing where it asked for no native
+    /// code; the loader's word where it loaded some; and the reason beside
+    /// it where some, or all, did not load. The record's `engine` takes the
+    /// two as `loader` and `unloaded` and is otherwise as it was.
+    #[test]
+    fn a_run_names_its_loader_and_why_native_code_did_not_load() {
+        use crate::native::{Loader, Unused};
+        let loader = Some(Loader {
+            word: "page-file-section",
+            said: "a section of the page file",
+        });
+        let engine = |said: &LoaderSaid| {
+            let mut engine = Some(serde_json::json!({ "engine": "vm" }));
+            said.note(&mut engine);
+            engine.map(|engine| engine.to_string()).unwrap_or_default()
+        };
+        let none = LoaderSaid::from(false, None, loader);
+        assert_eq!(none, LoaderSaid::default());
+        assert_eq!(engine(&none), r#"{"engine":"vm"}"#);
+        let loaded = LoaderSaid::from(true, None, loader);
+        assert_eq!(
+            (loaded.loaded, loaded.loader, loaded.unloaded.as_deref()),
+            (true, Some("page-file-section"), None)
+        );
+        assert_eq!(
+            engine(&loaded),
+            r#"{"engine":"vm","loader":"page-file-section"}"#
+        );
+        let why = Unused::Refused("MapViewOfFile: error 1655".to_string());
+        let refused = LoaderSaid::from(false, Some(why.clone()), loader);
+        assert_eq!(refused.loader, Some("page-file-section"));
+        assert_eq!(
+            refused.unloaded.as_deref(),
+            Some("the system did not map section `native`: MapViewOfFile: error 1655")
+        );
+        assert_eq!(
+            engine(&refused),
+            r#"{"engine":"vm","loader":"page-file-section","unloaded":"the system did not map section `native`: MapViewOfFile: error 1655"}"#
+        );
+        // Some of it loaded and a part did not: both are said.
+        let partly = LoaderSaid::from(true, Some(why), loader);
+        assert!(partly.loaded && partly.loader.is_some() && partly.unloaded.is_some());
+        // A cig with no loader names none, and still says why.
+        let nowhere = LoaderSaid::from(false, Some(Unused::Unsupported), None);
+        assert_eq!(nowhere.loader, None);
+        assert!(nowhere
+            .unloaded
+            .is_some_and(|why| why.contains("loads no native code")));
+        // A record with no engine note gets none.
+        let mut absent = None;
+        loaded.note(&mut absent);
+        assert_eq!(absent, None);
+    }
+
+    /// A program that was given nothing kept no reason, and the run that
+    /// asks takes whatever reason there is, so that the next has none of
+    /// it.
+    #[test]
+    fn a_run_takes_the_kept_reason_and_leaves_none() {
+        let Ok(ast) = parse("exhale 1\n") else {
+            panic!("the script parses");
+        };
+        let Ok((_, module)) = crate::lower::module_loaded(&ast, "") else {
+            panic!("the script lowers");
+        };
+        let _ = crate::native::take_unloaded();
+        assert!(module.load_native().is_ok());
+        assert_eq!(LoaderSaid::of(Some(&module), false), LoaderSaid::default());
+        // A reason that was kept is the one a run without native code says.
+        let why = crate::native::Unused::Refused("no".to_string());
+        crate::native::unloaded(&why);
+        let said = LoaderSaid::of(Some(&module), false);
+        assert_eq!(said.unloaded, Some(why.to_string()));
+        assert_eq!(said.loader.is_some(), crate::native::KEEPS);
+        assert_eq!(crate::native::take_unloaded(), None, "it was taken");
+        // And a run with no program at all still takes it.
+        crate::native::unloaded(&why);
+        assert_eq!(LoaderSaid::of(None, true), LoaderSaid::default());
+        assert_eq!(crate::native::take_unloaded(), None);
     }
 
     #[test]

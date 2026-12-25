@@ -1763,7 +1763,11 @@ pub(crate) fn unproved(why: &Unproved, compiler: &Path, script: &Path) -> Stoppe
                 ),
                 script,
             ),
-            String::new(),
+            // For `--verbose`: which way in the system refused.
+            match crate::native::loader(false) {
+                Some(loader) => format!("this cig's loader on this system is {}", loader.said),
+                None => String::new(),
+            },
         ),
         Why::Unused(Unused::Damaged(what)) => failed_with(
             compiler,
@@ -5183,7 +5187,20 @@ mod tests {
                     d.hint.as_deref(),
                     Some("nothing is kept for it; dir/s.cig runs on the VM as before")
                 );
-                assert_eq!(said, "");
+                // What `--verbose` adds: the loader that was refused.
+                let loader = crate::native::loader(false).map(|loader| loader.said);
+                assert_eq!(
+                    said,
+                    loader.map_or(String::new(), |said| format!(
+                        "this cig's loader on this system is {said}"
+                    ))
+                );
+                if cfg!(target_os = "linux") && crate::native::KEEPS {
+                    assert_eq!(
+                        said,
+                        "this cig's loader on this system is a sealed memory file"
+                    );
+                }
             }
             other => panic!("a refusal by the system is the code: {other:?}"),
         }

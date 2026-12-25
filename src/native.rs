@@ -510,6 +510,68 @@ fn code_of<'a>(section: &'a [u8], tables: &Tables) -> Result<&'a [u8], Unused> {
         .ok_or_else(|| Unused::Damaged("its code is longer than it is".to_string()))
 }
 
+/// The loader a run's native code goes through on this system, in the two
+/// forms a run says it in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Loader {
+    /// One word, for a run's record and its counters.
+    pub(crate) word: &'static str,
+    /// The same in a sentence.
+    pub(crate) said: &'static str,
+}
+
+/// The loader of this system: of a compiled program's own section
+/// (`compiled`), or of an entry the tin keeps. `None` where this cig loads
+/// no native code.
+///
+/// On Linux a compiled program's code is mapped from the program's file and
+/// a kept entry's from a sealed memory file; Windows and macOS have one way
+/// for both ([`cig_native::loader::Mapped::of_bytes`]).
+pub(crate) fn loader(compiled: bool) -> Option<Loader> {
+    if !KEEPS {
+        return None;
+    }
+    Some(if cfg!(target_os = "linux") && compiled {
+        Loader {
+            word: "program-file",
+            said: "a private mapping of the program's own file",
+        }
+    } else {
+        Loader {
+            word: cig_native::loader::WAY,
+            said: if cfg!(windows) {
+                "a section of the page file"
+            } else if cfg!(target_os = "macos") {
+                "an anonymous mapping"
+            } else {
+                "a sealed memory file"
+            },
+        }
+    })
+}
+
+thread_local! {
+    /// Why the native code a program was given did not load, where it was
+    /// asked for and the program then held none: the first such reason on
+    /// this thread since the last [`take_unloaded`]. The program itself
+    /// keeps only that it holds none.
+    static UNLOADED: std::cell::RefCell<Option<Unused>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A program was given native code and holds none of it: `why`. Kept for
+/// the run to say ([`take_unloaded`]), the first reason alone.
+pub(crate) fn unloaded(why: &Unused) {
+    UNLOADED.with(|kept| {
+        kept.borrow_mut().get_or_insert_with(|| why.clone());
+    });
+}
+
+/// The reason [`unloaded`] kept, taken: a run takes it when it begins, so
+/// that it says nothing of another's, and when it ends.
+pub(crate) fn take_unloaded() -> Option<Unused> {
+    UNLOADED.with(|kept| kept.borrow_mut().take())
+}
+
 fn refused(e: MapError) -> Unused {
     match e {
         MapError::Unsupported => Unused::Unsupported,
@@ -2443,7 +2505,7 @@ pub(crate) mod tests {
     /// wrong with what it was given is damage, in the loader's words.
     #[test]
     fn what_the_loader_refuses_keeps_its_kind() {
-        use super::{refused, Unused};
+        use super::{loader, refused, take_unloaded, unloaded, Unused, KEEPS};
         use cig_native::MapError;
         let system = || std::io::Error::other("no descriptor is left");
         assert_eq!(
@@ -2451,6 +2513,33 @@ pub(crate) mod tests {
             Unused::Refused(system().to_string())
         );
         assert_eq!(refused(MapError::Unsupported), Unused::Unsupported);
+        // The first reason of a run is the one that is kept, and taking
+        // it leaves none.
+        let _ = take_unloaded();
+        unloaded(&Unused::Refused("first".to_string()));
+        unloaded(&Unused::Damaged("second".to_string()));
+        assert_eq!(take_unloaded(), Some(Unused::Refused("first".to_string())));
+        assert_eq!(take_unloaded(), None);
+        // The loader has a name where there is one: one word and the same
+        // in a sentence. Only Linux has another way for a compiled program.
+        let named = (loader(false), loader(true));
+        assert_eq!(named.0.is_some(), KEEPS);
+        match named {
+            (Some(kept), Some(compiled)) => {
+                assert_eq!(kept.word, cig_native::loader::WAY);
+                assert_ne!(kept.word, "none");
+                assert!(!kept.word.contains(' ') && kept.said.contains(' '));
+                assert_eq!(kept != compiled, cfg!(target_os = "linux"));
+                if cfg!(target_os = "linux") {
+                    assert_eq!(
+                        (kept.word, compiled.word),
+                        ("sealed-memory-file", "program-file")
+                    );
+                }
+            }
+            (None, None) => assert_eq!(cig_native::loader::WAY, "none"),
+            other => panic!("one loader and not the other: {other:?}"),
+        }
         let damage = [
             MapError::Empty,
             MapError::NotPageAligned {
