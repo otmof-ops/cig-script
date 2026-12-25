@@ -5,7 +5,7 @@
 
 - Status: accepted
 - Date: 2026-12-26
-- Amends: 0007 (the native cache: an entry's name, and how its code gets into memory), 0009 (a script is warmed by its own runs: on which systems)
+- Amends: 0007 (the native cache: an entry's name, and how its code gets into memory), 0009 (a script is warmed by its own runs: on which systems, and what gives way and holds the compiler on macOS)
 - Issue: otmof-ops/cig-script#349
 - Related: the study, [`docs/research/loaders.md`](../research/loaders.md), which has every source and every measurement this stands on; cig-compile#144 (O6)
 
@@ -43,7 +43,24 @@ The run's record has `engine.loader` and, with the loader's own reason, `engine.
 
 ### 4. What stays off, and why
 
-- **A run that starts a compiler by itself** (decision 0009) is Linux's still. It needs a process as quiet as Linux's idle class, a limit on the compiler's time that outlives the run that started it, and on Windows an answer to who may write the compiler's file. Until then native code is made there when `cig cherry warm` is typed, and every run after it loads it. The timing of a script's runs (0012) and a run's trials (0017) read clocks only Linux's build asks, so on the other two an entry is used as it was warmed and is not timed.
+- **A run that starts a compiler by itself on Windows** (decision 0009). It needs an answer to who may write the compiler's file, a process that gives way to everything else, and a limit on the compiler that holds when its starter is gone. Until then native code is made there when `cig cherry warm` is typed, and every run after it loads it.
+- **The timing of a script's runs (0012), a run's trials (0017) and a try of what the rule refused (0023),** on Windows and on macOS. They go by a process's and a thread's processor time, which only Linux's build reads. So there an entry is used as it was warmed and is not timed, and no path is drawn. The three switches are apart for that: the tin keeps and loads (`KEEPS`), a run asks by itself (`WARMS_ITSELF`), runs are timed (`TIMES`).
+
+### 5. On macOS a run starts a compiler by itself, as on Linux
+
+Decision 0009 holds such a start to three things, and macOS has its own for two of them.
+
+| what 0009 asks | Linux | macOS |
+|---|---|---|
+| the compiler's file and its folder can be written by this user and root alone | owner and mode | the same |
+| the process gives way to everything else, before it reads anything | `nice` 19 and the idle scheduling class | `nice` 19 and the background state (`setpriority` with `PRIO_DARWIN_BG`): the lowest priority, and its reads and writes on the disk throttled |
+| the compiler's processor time has a limit that holds when its starter is gone | `RLIMIT_CPU`, set on the compiler by its process id | `RLIMIT_CPU`, set by the asking process on itself before the start and inherited: what it has used, two seconds, and the compiler's limit |
+
+**The background state and not a quality-of-service class.** A class is a thread's: the compiler the process starts would not have it. The background state is a process's, a process sets it on itself with a call `cig` already links, and what it starts is in it too. It also lowers the process's priority for the disk, which `nice` does not.
+
+**The limit is the starter's too,** for its own time: it reads a profile, starts the compiler and keeps what comes back. A limit somebody set before (`ulimit -t`) is never passed.
+
+What a run asks beside itself while it goes on (decision 0015) counts steps and no clock, so it holds on macOS as it is.
 - **A file's code.** No file is mapped to be run on Windows or macOS, a program's own included (below).
 - **Windows on ARM.** The probe ran there and its unwind record works. cig-compile makes no code for it, so nothing loads.
 
@@ -65,5 +82,6 @@ The run's record has `engine.loader` and, with the loader's own reason, `engine.
 ## What would change it
 
 - **A start-up cost on Windows that the copy explains:** then the view of a program's own file is built for compiled programs.
-- **A quiet background process, a lasting limit and a rule for the compiler's file** on Windows and macOS: then a run starts a compiler by itself there, and decision 0009 holds on three systems.
+- **A process that gives way, a lasting limit and a rule for the compiler's file on Windows:** then a run starts a compiler by itself there, and decision 0009 holds on three systems.
+- **The two clocks read on Windows and macOS,** and an answer to what a small core's time is worth beside a large one's: then runs are timed there.
 - **A policy that becomes a default and refuses the way in for everybody:** then that system gets an entitlement or another way, and this record says which.

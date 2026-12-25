@@ -73,7 +73,7 @@ It never moves the trust from one path to another. And a compiler whose `--versi
 
 ### 5. The process gives way
 
-It takes the lowest priority a user's process can have before it reads anything (`nice` 19, and on Linux the idle class), and `cig-cherry` inherits it. (One that somebody waits for, under `warm = wait`, keeps its own.) One runs at a time in a home, by a lock that is tried and not waited for. On a machine with one free CPU the script's next run goes first. The lowering's child does the same (#290).
+It takes the lowest priority a user's process can have before it reads anything (`nice` 19, and on Linux the idle class; on macOS the background state, [decision 0024](0024-native-code-on-windows-and-macos.md), section 5), and `cig-cherry` inherits it. (One that somebody waits for, under `warm = wait`, keeps its own.) One runs at a time in a home, by a lock that is tried and not waited for. On a machine with one free CPU the script's next run goes first. The lowering's child does the same (#290).
 
 The run that started it gives it the idle class too, by its process id, as soon as it has started it. A process is loaded and started before it can give way itself, and the exit of the run waited for that: a 500-line script's second run took 1.24 of the tree-walker's time with a CPU free, and 1.05 with this call (1.37 and 1.29 with one CPU for both; medians of 101 rounds). It is not set between `fork` and `exec`, where it would hold from the first instruction: that needs a closure handed to the starter, which every start of every `cig` pays for ([`limit_cpu`](../../src/cli/run.rs) has the count). What is left on one CPU is 0.6 ms, once for each text of a script over 4 KiB.
 
