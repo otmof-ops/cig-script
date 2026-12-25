@@ -38,12 +38,11 @@ the release does not publish without one (`tests/release_corpus.rs`,
   the functions between native code and the VM are declared with System V's
   convention on x86-64 and AAPCS64 on aarch64, in one macro of `cig-native`, so
   what `cig-cherry` and `cigcompile` make for a processor is the same bytes on
-  Linux, macOS and Windows. Native code still loads on Linux only, and no
-  instruction of cig changes there. A Windows build for x86-64 has no red zone.
+  Linux, macOS and Windows. No instruction of cig changes on Linux. A Windows
+  build for x86-64 has no red zone.
   `cig-native`'s tests hold the convention on every system with code linked
   into the test program, and its example `loader_probe` asks macOS and Windows
-  what they let a process do with machine code, a question a child process: no
-  loader for either is written before it has answered.
+  what they let a process do with machine code, a question a child process.
 - **Native code can have a function in place that makes functions** (#339;
   decision 0018). What a function value captures is a copy of what its maker's
   registers hold, so the VM makes it from the registers of a call in place, with
