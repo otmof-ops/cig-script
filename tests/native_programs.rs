@@ -478,6 +478,7 @@ fn program_with_body_under(
         func,
         offset,
         resumes: resumes.to_vec(),
+        calls: vec![],
     });
     section.rule = rule;
     s.compile(

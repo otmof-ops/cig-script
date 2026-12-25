@@ -1536,6 +1536,7 @@ impl Head {
                     func: said.func,
                     offset: 0,
                     resumes: said.resumes.clone(),
+                    calls: said.calls.clone(),
                 }],
                 rule: self.tables.rule,
             },
@@ -1546,8 +1547,8 @@ impl Head {
 /// One body's code, every byte of which passed its row's MAC under this
 /// machine's native key, and tables that hold that body alone: the head's
 /// machine, module and rule, the body's length for the code's, no entry,
-/// no site, and the one body at offset 0 with the function and the resume
-/// points the head's tables give it.
+/// no site, and the one body at offset 0 with the function, the resume
+/// points and the calls in place the head's tables give it.
 ///
 /// Only [`Head::body`] makes one, and nothing else can: its fields are
 /// private and it has no other constructor, no `Clone` and no `Debug`.
@@ -1978,6 +1979,7 @@ mod tests {
                     } else {
                         vec![0, 8 + i as u32]
                     },
+                    calls: vec![],
                 })
                 .collect(),
             rule: Rule::Loops,
@@ -3172,6 +3174,7 @@ mod tests {
                 func: said.func,
                 offset: 0,
                 resumes: said.resumes.clone(),
+                calls: vec![],
             }],
             rule: Rule::Loops,
         };
@@ -3179,6 +3182,7 @@ mod tests {
             func: 2,
             offset: 16,
             resumes: vec![0, 9],
+            calls: vec![],
         };
         assert_eq!(tables.bodies[1], second, "what the section says of it");
         for (index, said) in tables.bodies.iter().enumerate() {
@@ -4308,11 +4312,13 @@ mod tests {
                     func: 0,
                     offset: 24,
                     resumes: vec![0],
+                    calls: vec![],
                 },
                 Body {
                     func: 3,
                     offset: 40,
                     resumes: vec![0, 7],
+                    calls: vec![],
                 },
             ],
             rule: Rule::Loops,
@@ -4347,6 +4353,7 @@ mod tests {
                 func,
                 offset: 0,
                 resumes: resumes.to_vec(),
+                calls: vec![],
             }],
             rule: Rule::Loops,
         }
@@ -4753,6 +4760,7 @@ mod tests {
                     func: i as u32,
                     offset: 4 + i as u32 * 4,
                     resumes: vec![0],
+                    calls: vec![],
                 })
                 .collect(),
             rule: Rule::Loops,

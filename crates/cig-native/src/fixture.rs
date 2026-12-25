@@ -307,6 +307,7 @@ fn typed_section(
             func: *func,
             offset: at(&code),
             resumes: vec![0],
+            calls: vec![],
         });
         code.extend_from_slice(stop);
     }
@@ -443,6 +444,7 @@ pub fn resuming_section(arch: Arch, module: [u8; 32], bodies: &[(u32, &[u32])]) 
             // refuses.
             offset: u32::try_from(code.len()).unwrap_or(u32::MAX),
             resumes: pcs.to_vec(),
+            calls: vec![],
         });
         code.extend_from_slice(resume);
         for pc in *pcs {
@@ -830,6 +832,13 @@ mod tests {
             }
             fn captured(&mut self, _up: u32) -> *const u64 {
                 core::ptr::null()
+            }
+            fn step_in(&mut self, _ctx: &mut Context) -> bool {
+                false
+            }
+            fn step_out(&mut self, _ctx: &mut Context) {}
+            fn quick_in(&mut self, _ctx: &mut Context, _pc: u32) -> u32 {
+                0
             }
         }
     }

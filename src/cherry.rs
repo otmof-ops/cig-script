@@ -4167,6 +4167,7 @@ mod tests {
                     func: *func,
                     offset: *offset,
                     resumes: vec![0],
+                    calls: vec![],
                 })
                 .collect(),
             rule: Rule::Loops,
@@ -4488,6 +4489,7 @@ mod tests {
                 func: i,
                 offset: i * align,
                 resumes: vec![0],
+                calls: vec![],
             })
             .collect();
         let said =

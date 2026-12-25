@@ -869,11 +869,13 @@ pub(crate) mod on_linux {
                 func: 1,
                 offset: run_through_offset,
                 resumes: vec![0, 1, 5],
+                calls: vec![],
             },
             Body {
                 func: 2,
                 offset: const_stop_offset,
                 resumes: vec![0],
+                calls: vec![],
             },
         ];
         s.rule = Rule::Every;
@@ -935,12 +937,16 @@ pub(crate) mod on_linux {
     }
 
     /// What [`Recording`] keeps in `push_calls` first for a call of
-    /// `fields`, `quick`, `take`, `look` and `captured`: no register number.
+    /// `fields`, `quick`, `quick_in`, `take`, `look` and `captured`, and of the steps
+    /// around a `run_in` and an `again_in`: no register number.
     const FIELDS: u32 = u32::MAX - 1;
     const QUICK: u32 = u32::MAX - 2;
     const TAKE: u32 = u32::MAX - 3;
     const LOOK: u32 = u32::MAX - 4;
     const CAPTURED: u32 = u32::MAX - 5;
+    const STEP_IN: u32 = u32::MAX - 6;
+    const STEP_OUT: u32 = u32::MAX - 7;
+    const QUICK_IN: u32 = u32::MAX - 8;
 
     impl Host for Recording {
         type Value = u32;
@@ -1013,6 +1019,17 @@ pub(crate) mod on_linux {
                 false => core::ptr::null(),
             }
         }
+        fn step_in(&mut self, ctx: &mut Context) -> bool {
+            self.push_calls.push((STEP_IN, ctx.within, 0));
+            ctx.within != 0
+        }
+        fn step_out(&mut self, _ctx: &mut Context) {
+            self.push_calls.push((STEP_OUT, 0, 0));
+        }
+        fn quick_in(&mut self, ctx: &mut Context, pc: u32) -> u32 {
+            self.push_calls.push((QUICK_IN, ctx.within, pc));
+            u32::from(ctx.within != 0)
+        }
     }
 
     #[test]
@@ -1046,6 +1063,7 @@ pub(crate) mod on_linux {
             func: 1,
             offset,
             resumes: vec![0],
+            calls: vec![],
         }];
         section.rule = Rule::Loops;
         let body = section.to_bytes().expect("a section");
@@ -1082,6 +1100,7 @@ pub(crate) mod on_linux {
             func: 1,
             offset,
             resumes: vec![0],
+            calls: vec![],
         }];
         section.rule = Rule::Loops;
         let body = section.to_bytes().expect("a section");
@@ -1130,6 +1149,26 @@ pub(crate) mod on_linux {
             assert_eq!(code[12..16], [0x08, 0x0D, 0x40, 0xF9]);
             let word = 0xF940_0108u32 | (u32::from(offset) / 8) << 10;
             code[12..16].copy_from_slice(&word.to_le_bytes());
+        }
+        code
+    }
+
+    /// [`through`] for a helper that gives back a stop: its result is
+    /// returned unchanged, where [`through`] cuts it to 32 bits.
+    fn through_whole(offset: u8) -> Vec<u8> {
+        let mut code = through(offset);
+        let end = code.len();
+        #[cfg(target_arch = "x86_64")]
+        {
+            // `mov eax, eax` before `pop rbp` and `ret` becomes two `nop`.
+            assert_eq!(code[end - 4..], [0x89, 0xC0, 0x5D, 0xC3]);
+            code[end - 4..end - 2].fill(0x90);
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            // `mov w0, w0` before the `ldp` and `ret` becomes a `nop`.
+            assert_eq!(code[end - 12..end - 8], [0xE0, 0x03, 0x00, 0x2A]);
+            code[end - 12..end - 8].copy_from_slice(&[0x1F, 0x20, 0x03, 0xD5]);
         }
         code
     }
@@ -1195,6 +1234,7 @@ pub(crate) mod on_linux {
                 func: 1,
                 offset: at,
                 resumes: vec![0],
+                calls: vec![],
             }];
             section.rule = Rule::Loops;
             let body = section.to_bytes().expect("a section");
@@ -1240,6 +1280,62 @@ pub(crate) mod on_linux {
                     _ => (0, 0),
                 };
                 assert_eq!((ctx.left, ctx.right), view, "the helper at {offset}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_helpers_for_a_call_in_place_are_asked_in_the_call_the_context_names() {
+        // For each a body after the entries that calls the helper at that
+        // offset with 3, 5 and 2 and returns what that returns.
+        for offset in [88u8, 96, 104] {
+            let mut section = section();
+            let at = (code::ADD.len() + code::MARK.len() + code::TICK.len()) as u32;
+            section.code.extend_from_slice(&through_whole(offset));
+            section.bodies = vec![Body {
+                func: 1,
+                offset: at,
+                resumes: vec![0],
+                calls: vec![],
+            }];
+            section.rule = Rule::Loops;
+            let body = section.to_bytes().expect("a section");
+            let (keep, file) = file_with(65_536, &body);
+            let tables = Tables::parse(&body).expect("its tables");
+            let mapped = Mapped::map(&file, 65_536, tables.code_len as usize).expect("mapped");
+            let bytes = &body[..tables.code_len as usize];
+            // SAFETY: as in `armed`.
+            let code = unsafe { mapped.arm(bytes, &tables) }.expect("armed");
+            drop(keep);
+            // Where the host has the call, and where it has not (0 here):
+            // nothing is asked of it then.
+            for within in [4, 0] {
+                let mut host = Recording {
+                    run_returns: vec![Stop::At(9)],
+                    ..Recording::unscripted()
+                };
+                let mut ctx = Context::new(100, 10);
+                ctx.within = within;
+                let stop = code.enter(0, 0, &mut ctx, &mut host).expect("a stop");
+                let (gives, none, runs, agains) = match offset {
+                    88 => (Stop::At(9), Stop::Defect(3), vec![(3, 5)], vec![]),
+                    96 => (Stop::At(4), Stop::Defect(3), vec![], vec![3]),
+                    _ => (Stop::At(1), Stop::At(0), vec![], vec![]),
+                };
+                let steps = match offset {
+                    104 => vec![(QUICK_IN, within, 3)],
+                    _ => vec![(STEP_IN, within, 0), (STEP_OUT, 0, 0)],
+                };
+                if within != 0 {
+                    assert_eq!(stop, gives, "{offset}");
+                    assert_eq!(host.push_calls, steps, "{offset}");
+                    assert_eq!((host.run_calls, host.again_calls), (runs, agains));
+                } else {
+                    assert_eq!(stop, none, "{offset}");
+                    assert_eq!(host.push_calls, steps[..1], "{offset}");
+                    assert!(host.run_calls.is_empty() && host.again_calls.is_empty());
+                }
+                assert_eq!(ctx.within, within, "the body's to say");
             }
         }
     }
@@ -1357,6 +1453,15 @@ pub(crate) mod on_linux {
             }
             fn captured(&mut self, _up: u32) -> *const u32 {
                 unreachable!("captured is not called in this test");
+            }
+            fn step_in(&mut self, _ctx: &mut Context) -> bool {
+                unreachable!("step_in is not called in this test")
+            }
+            fn step_out(&mut self, _ctx: &mut Context) {
+                unreachable!("step_out is not called in this test")
+            }
+            fn quick_in(&mut self, _ctx: &mut Context, _pc: u32) -> u32 {
+                unreachable!("quick_in is not called in this test")
             }
         }
         let code = armed_with_bodies();

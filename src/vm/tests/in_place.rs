@@ -1,0 +1,479 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! Calls a body has in place ([`cig_native::Placed`]): the frame its host
+//! makes for one where somebody has to see it, and what is left when the frame
+//! is gone. Every comparison of these tests runs so too ([`PLACED`]); here it
+//! is said which calls were in place and where a body stopped inside one, and
+//! that the tables say which can be.
+
+use super::super::native;
+use super::*;
+use cig_native::Placed;
+
+/// What `src` prints with the tests' bodies in `style`, how many calls they
+/// had in place, and in how many of those they stopped inside.
+fn placed(src: &str, style: Style) -> (String, (u64, u64)) {
+    placed_by(&script_program(src), style)
+}
+
+fn placed_by(p: &Rc<Program>, style: Style) -> (String, (u64, u64)) {
+    super::super::stack_starts_here(2 << 20);
+    p.attach_test_bodies_for_every_pc();
+    let buf = Buf::default();
+    let mut i = interp();
+    i.out = Box::new(buf.clone());
+    let before = native::PLACED.get();
+    let end = in_style(style, || run_script(&mut i, p));
+    assert!(end.is_ok(), "{:?}", end.err().map(|e| e.message));
+    let after = native::PLACED.get();
+    (buf.text(), (after.0 - before.0, after.1 - before.1))
+}
+
+/// Two calls a turn, one of a function that makes a call itself: three in
+/// place.
+const TWICE: &str = "pull add(x, y) {\n  snuff x + y\n}\npull twice(x) {\n  snuff add(x, x)\n}\nroll t = 0\nfor i in 0..5 {\n  t = twice(t) + add(i, 1)\n}\nexhale t\n";
+
+#[test]
+fn a_body_has_its_calls_in_place_and_stops_inside_them_where_it_does() {
+    let printed = script_agrees_under_bodies(TWICE, 0);
+    assert_eq!(printed, "57\n");
+    for style in STYLES {
+        assert_eq!(
+            placed(TWICE, style),
+            (printed.clone(), (0, 0)),
+            "{}",
+            style.0
+        );
+    }
+    for style in PLACED {
+        let (said, (placed, stopped)) = placed(TWICE, style);
+        assert_eq!(said, printed, "{}", style.0);
+        if style.3.is_some() {
+            // A recording is carried on the bytecode while it is open.
+            assert!(placed > 0, "{}", style.0);
+            continue;
+        }
+        // Three calls a turn, whoever has the frame around one: where a body
+        // stops inside `twice`, the function's own body has `add` in place.
+        // What `run` runs as a whole carries the calls that are in it, and a
+        // call a body stops at is the bytecode's.
+        let calls = match (style.1, style.4) {
+            (Turn::Whole, Place::Every) | (_, Place::Stops(3)) => 10,
+            _ => 15,
+        };
+        assert_eq!(placed, calls, "{}", style.0);
+        // `add` is a step, the sum and a return, and `twice` a step, two
+        // copies, the call and a return.
+        let stops = match style.4 {
+            Place::Stops(0 | 2) => 15,
+            Place::Stops(3) => 5,
+            _ => 0,
+        };
+        assert_eq!(stopped, stops, "{}", style.0);
+    }
+}
+
+#[test]
+fn an_error_inside_a_call_in_place_is_the_frames_it_was_raised_in() {
+    // Two calls deep, caught by the function around them, further out, and by
+    // nobody; with the budget that ends the run wherever it does.
+    let functions = "pull at(xs, i) {\n  snuff xs[i]\n}\npull pair(xs, i) {\n  snuff at(xs, i) + at(xs, i + 1)\n}\npull sum(xs, n) {\n  roll t = 0\n  for i in 0..n {\n    t += pair(xs, i)\n  }\n  snuff t\n}\npull tried(xs, n) {\n  try {\n    snuff pair(xs, n) + sum(xs, n)\n  } ashtray e {\n    exhale e.message\n    snuff -1\n  }\n}\n";
+    let caught = format!(
+        "{functions}exhale tried([1, 2, 3], 1)\nexhale tried([1, 2, 3], 2)\nfor k in 0..3 {{\n  try {{\n    exhale sum([4, 5], k)\n  }} ashtray e {{\n    exhale \"at ${{k}}: ${{e.message}}\"\n  }}\n}}\n"
+    );
+    let whole = script_agrees_under_bodies(&caught, 0);
+    assert_eq!(whole.lines().count(), 6, "{whole}");
+    let uncaught = format!("{functions}exhale sum([1, 2], 1)\nexhale sum([1, 2], 2)\n");
+    script_agrees_under_bodies(&uncaught, 0);
+    for budget in (1..64).step_by(3) {
+        script_agrees_under_bodies(&caught, budget);
+    }
+    let every = PLACED[0];
+    assert_eq!(every.4, Place::Every);
+    // `pair` and its two calls of `at` are three. `tried` and `sum` are calls:
+    // one has a try and one a loop. Three and three under the first `tried`;
+    // three that end in the error under the second; and in the loop none,
+    // three, and three and three that end in it.
+    let (_, counts) = placed(&caught, every);
+    assert_eq!(counts, (18, 2));
+}
+
+#[test]
+fn an_instruction_of_a_call_in_place_runs_without_its_frame_or_raises_with_it() {
+    // `float` of a text is a builtin's, which `quick` runs, and raises.
+    let functions = "pull num(s) {\n  snuff float(s)\n}\npull half(s) {\n  snuff num(s) / 2\n}\n";
+    let src = format!(
+        "{functions}for s in [\"1\", \"x\", \"3\"] {{\n  try {{\n    exhale half(s)\n  }} ashtray e {{\n    exhale \"${{e.message}} at ${{e.line}}\"\n  }}\n}}\nexhale half(\"4\")\nexhale half(\"y\")\n"
+    );
+    let printed = script_agrees_under_bodies(&src, 0);
+    assert_eq!(printed.lines().count(), 4, "{printed}");
+    let of = |style: Style| {
+        let (ran, placed) = (native::QUICK_RAN.get(), native::PLACED.get());
+        let p = script_program(&src);
+        super::super::stack_starts_here(2 << 20);
+        p.attach_test_bodies_for_every_pc();
+        let end = in_style(style, || run_script(&mut interp(), &p));
+        assert!(end.is_err(), "the last line raises");
+        let after = native::PLACED.get();
+        let placed = (after.0 - placed.0, after.1 - placed.1);
+        (native::QUICK_RAN.get() - ran, placed)
+    };
+    // `half` and `num` five times each. Two of them raise.
+    let quick = PLACED[3];
+    assert_eq!((quick.1, quick.4), (Turn::Quick, Place::Every));
+    let (ran, placed) = of(quick);
+    assert_eq!(placed, (10, 2));
+    assert!(ran >= 3, "{ran} instructions with no frame");
+    assert_eq!(of(PLACED[0]), (0, (10, 2)));
+}
+
+#[test]
+fn calls_in_place_nest_as_deep_as_calls_do_and_no_deeper() {
+    // `down` has itself in place three deep, and what is below them is
+    // carried: every frame is counted, in place or not.
+    let every = PLACED[0];
+    let m = down_module(30);
+    let before = native::PLACED.get().0;
+    let p = program(&m);
+    super::super::stack_starts_here(2 << 20);
+    p.attach_test_bodies_for_every_pc();
+    let r = in_style(every, || run(&mut interp(), &p));
+    assert_eq!(r.expect("ran").repr(), "30");
+    let in_place = native::PLACED.get().0 - before;
+    assert_eq!(in_place, 24, "three of every four of the 31 calls");
+    // One too many: the error is the one a call raises, where it raises it.
+    let m = down_module(5000);
+    let deepest = |i: &mut Interp, p: &Rc<Program>| left_by(i, p, 0);
+    let want = deepest(&mut interp(), &program(&m));
+    assert!(want.0.starts_with("E506"), "{want:?}");
+    for style in PLACED {
+        let got = std::thread::scope(|s| {
+            let deep = std::thread::Builder::new().stack_size(256 << 20);
+            let run = deep.spawn_scoped(s, || {
+                super::super::stack_starts_here(256 << 20);
+                let p = program(&m);
+                p.attach_test_bodies_for_every_pc();
+                in_style(style, || deepest(&mut interp(), &p))
+            });
+            run.expect("a thread").join().expect("it ends")
+        });
+        assert_eq!(got, want, "{}", style.0);
+    }
+}
+
+#[test]
+fn a_function_that_is_not_loaded_is_for_its_first_call_in_place() {
+    // A lazy start loads the top level alone.
+    let p = opened(&down_module(3));
+    assert!(p.funcs.get(1).is_none(), "not loaded yet");
+    super::super::stack_starts_here(2 << 20);
+    p.attach_test_bodies_for_every_pc();
+    let before = native::PLACED.get().0;
+    let r = in_style(PLACED[0], || run(&mut interp(), &p));
+    assert_eq!(r.expect("ran").repr(), "3");
+    assert_eq!(native::PLACED.get().0 - before, 3, "and the fourth a call");
+}
+
+#[test]
+fn a_frame_that_holds_more_than_registers_is_never_in_place() {
+    let loops = "roll t = 0\nfor i in 0..5 {\n  t = t + f(i)\n}\nexhale t\n";
+    let of = |f: &str| format!("pull f(x) {{\n{f}}}\n{loops}");
+    // The control: a call in each turn.
+    let plain = of("  snuff x\n");
+    assert_eq!(placed(&plain, PLACED[0]).1 .0, 5);
+    // A try, a register a closure shares, an open burn, and a loop's nesting.
+    let a_try = of("  try {\n    snuff x\n  } ashtray e {\n    snuff 0\n  }\n");
+    let shared = of("  roll n = x\n  stick g = pack() => n\n  n = n + 1\n  snuff g()\n");
+    let a_burn = of("  burn {\n    snuff x\n  }\n");
+    let a_loop = of("  roll s = 0\n  for k in 0..x {\n    s += k\n  }\n  snuff s\n");
+    // And a caller with a shared register, whose calls take cells away.
+    let caller = "pull f(x) {\n  snuff x\n}\npull g(n) {\n  roll t = 0\n  stick see = pack() => t\n  for i in 0..n {\n    t = t + f(i)\n  }\n  snuff see()\n}\nroll had = []\nhad.push(1)\nexhale 0\nif had.len() == 1 {\n  exhale g(5)\n}\n";
+    for (what, src, others) in [
+        ("a try", &a_try, 0),
+        ("a shared register", &shared, 0),
+        ("a burn", &a_burn, 0),
+        ("a loop", &a_loop, 0),
+        // `g` itself has a shared register too.
+        ("a caller with one", &caller.to_string(), 0),
+    ] {
+        script_agrees_under_bodies(src, 0);
+        let (_, (made, _)) = placed(src, PLACED[0]);
+        assert_eq!(made, others, "{what}: {src}");
+    }
+}
+
+/// The pcs of the calls by index of function `f`.
+fn callfs(p: &Rc<Program>, f: usize) -> Vec<u32> {
+    p.ready(f, Span::default()).expect("loads");
+    let code = &p.funcs.get(f).expect("loaded").code;
+    let calls = code.iter().flatten().filter(|d| d.op == Op::CALLF);
+    calls.map(|d| d.pc).collect()
+}
+
+/// Whether the top level of `p` gets a body whose tables say it has `rows` in
+/// place.
+fn has_body_with(p: &Rc<Program>, rows: &[(u32, u32)]) -> bool {
+    let rows: Vec<Placed> = rows
+        .iter()
+        .map(|&(within, pc)| Placed { within, pc })
+        .collect();
+    p.attach_test_body_with_calls(0, &rows);
+    let top = p.funcs.get(0).expect("the top level");
+    let place = |rows: &[Placed]| p.calls_in_place(0, rows);
+    let native = p.native().expect("native code");
+    native.body_of(0, top.lines(), place).is_some()
+}
+
+#[test]
+fn the_rows_of_the_calls_in_place_say_where_their_registers_are() {
+    let p = script_program(TWICE);
+    let (add, twice) = (func_named(&p, "add"), func_named(&p, "twice"));
+    let (of_top, of_twice) = (callfs(&p, 0), callfs(&p, twice));
+    let (&[in_top, other], &[in_twice]) = (&of_top[..], &of_twice[..]) else {
+        panic!("{of_top:?} {of_twice:?}");
+    };
+    // `twice(t)`, the `add` in it, and `add(i, 1)`.
+    assert!(has_body_with(&p, &[(0, in_top), (1, in_twice), (0, other)]));
+    let top = p.funcs.get(0).expect("the top level");
+    let native = p.native().expect("native code");
+    let body = native.body_of(0, top.lines(), |_| None);
+    let calls = body.and_then(|body| body.calls()).expect("calls in place");
+    let function = |f: usize| p.funcs.get(f).expect("loaded");
+    let a = |f: usize, pc: u32| function(f).code[pc as usize].expect("a call").a as usize;
+    let twice_at = a(0, in_top) + 1;
+    let nested_at = twice_at + a(twice, in_twice) + 1;
+    let want = [
+        (twice, twice_at, 0, in_top),
+        (add, nested_at, 1, in_twice),
+        (add, a(0, other) + 1, 0, other),
+    ];
+    let mut reach = 0;
+    for (at, (func, first, within, pc)) in (1..).zip(want) {
+        let call = calls.call(at).expect("the call");
+        assert_eq!((call.func, call.first), (func, first), "call {at}");
+        assert_eq!((call.within, call.pc), (within, pc), "call {at}");
+        assert_eq!(call.after, pc as usize + 1, "call {at}");
+        // What native code reads: a pointer for each, in their order.
+        let cells = calls.cells()[at as usize - 1];
+        assert_eq!(cells, function(func).sites.as_ptr().cast(), "call {at}");
+        reach = reach.max(first + function(func).reg_count);
+    }
+    assert!(calls.call(0).is_none() && calls.call(4).is_none());
+    assert_eq!((calls.regs, calls.deep), (reach, 2));
+}
+
+#[test]
+fn a_body_with_a_call_in_place_that_cannot_be_is_not_used() {
+    let p = || script_program(TWICE);
+    let (of_top, of_twice) = (callfs(&p(), 0), callfs(&p(), func_named(&p(), "twice")));
+    let good = [(0, of_top[0]), (1, of_twice[0])];
+    assert!(has_body_with(&p(), &good), "the control");
+    let end = p().funcs.get(0).expect("the top level").code.len() as u32;
+    let wrong: [&[(u32, u32)]; 5] = [
+        // No call by index is there, and no instruction.
+        &[(0, of_top[0] - 1)],
+        &[(0, end)],
+        // The pc is one of another function.
+        &[(0, of_top[0]), (1, end + 1)],
+        // Inside of itself, and of none: the format has neither.
+        &[(1, of_top[0])],
+        &[(0, of_top[0]), (7, of_twice[0])],
+    ];
+    for rows in wrong {
+        let p = p();
+        assert!(!has_body_with(&p, rows), "{rows:?}");
+        let native = p.native().expect("native code");
+        let why = p.check_bodies(native).expect_err("the body is not used");
+        let why = why.to_string();
+        assert!(why.contains("a call it has in place"), "{rows:?}: {why}");
+        // The run is the bytecode's.
+        let buf = Buf::default();
+        let mut i = interp();
+        i.out = Box::new(buf.clone());
+        assert!(run_script(&mut i, &p).is_ok(), "{rows:?}");
+        assert_eq!(buf.text(), "57\n");
+    }
+    // An instruction whose operand happens to be the number of a function
+    // that can be in place.
+    let mut f = main_fn(3, vec![abc(Op::ADD, 2, 0, 1), ret(2)]);
+    f.children = vec![child_fn("f", 1, 2, vec![ret(0)])];
+    let p = program(&module(f));
+    assert!(p.can_be_in_place(1));
+    assert!(!has_body_with(&p, &[(0, 0)]));
+    // And a call of a function whose frame holds more than registers.
+    for body in [
+        "  try {\n    snuff x\n  } ashtray e {\n    snuff 0\n  }\n",
+        "  roll n = x\n  stick g = pack() => n\n  n = n + 1\n  snuff g()\n",
+        "  burn {\n    snuff x\n  }\n",
+        "  roll t = 0\n  for i in 0..x {\n    t += i\n  }\n  snuff t\n",
+    ] {
+        let p = script_program(&format!("pull f(x) {{\n{body}}}\nexhale f(3)\n"));
+        let call = callfs(&p, 0)[0];
+        assert!(!has_body_with(&p, &[(0, call)]), "{body}");
+    }
+}
+
+#[test]
+fn a_body_is_entered_where_its_calls_in_place_may_nest_and_not_one_deeper() {
+    // `down` has itself in place three deep, and the fourth is a call: so a
+    // body is entered every four calls, and `around` calls in front of the
+    // first have the last of them entered with one call left, two, three or
+    // four. Where three more may not nest the bytecode has the function, and
+    // the run ends at the limit as it does with no body.
+    let limit = crate::interp::MAX_CALL_DEPTH;
+    for around in 0..4 {
+        for n in [limit - around - 1, limit - around] {
+            let m = down_module(n as i16);
+            let deepest = |p: &Rc<Program>| {
+                let mut i = interp();
+                for _ in 0..around {
+                    assert!(i.try_enter_call());
+                }
+                let out = match run(&mut i, p) {
+                    Ok(v) => format!("ok {}", v.repr()),
+                    Err(e) => format!("{} at {:?}:{:?}", e.code, e.line, e.col),
+                };
+                (out, i.steps(), i.call_depth_for_tests())
+            };
+            let want = deepest(&program(&m));
+            assert_eq!(want.0.starts_with("E506"), n == limit - around);
+            assert_eq!(want.2, around);
+            let (got, placed) = std::thread::scope(|s| {
+                let deep = std::thread::Builder::new().stack_size(256 << 20);
+                let run = deep.spawn_scoped(s, || {
+                    super::super::stack_starts_here(256 << 20);
+                    let p = program(&m);
+                    p.attach_test_bodies_for_every_pc();
+                    let before = native::PLACED.get().0;
+                    let left = in_style(PLACED[0], || deepest(&p));
+                    (left, native::PLACED.get().0 - before)
+                });
+                run.expect("a thread").join().expect("it ends")
+            });
+            assert_eq!(got, want, "{n} deep, {around} around it");
+            assert!(placed > 2900, "{placed} calls in place");
+        }
+    }
+}
+
+#[test]
+fn the_registers_of_a_call_in_place_are_there_however_many_they_are() {
+    // `wide(x)` writes its last register, and gives what it finds there: past
+    // the registers a machine keeps ready in front of a frame.
+    let last = 900u32;
+    let wide = |op: Op, a: u32, b: u32| {
+        let high = |v: u32| (v >> 8) as u8;
+        let low = |v: u32| v as u8;
+        [
+            wide_prefix(high(a), u16::from(high(b))),
+            abc(op, low(a), low(b), 0),
+        ]
+    };
+    let mut code = wide(Op::MOV, last, 0).to_vec();
+    code.extend(wide(Op::MOV, 1, last));
+    code.push(ret(1));
+    let mut f = main_fn(
+        3,
+        vec![
+            Instr::asbx(Op::LOADINT, 1, 7),
+            abc(Op::CALLF, 0, 1, 0),
+            ret(0),
+        ],
+    );
+    f.callees = vec![1];
+    f.children = vec![child_fn("wide", 1, last + 1, code)];
+    let m = module(f);
+    for style in PLACED
+        .iter()
+        .filter(|style| style.4 == Place::Every && style.3.is_none())
+    {
+        let p = program_with_test_bodies(&m);
+        let before = native::PLACED.get().0;
+        // A machine made for one call has no registers ready beside its own.
+        let r = in_style(*style, || {
+            super::super::run_frame(&mut interp(), &p, 0, None, vec![], false)
+        });
+        assert_eq!(r.expect("ran").repr(), "7", "{}", style.0);
+        assert_eq!(native::PLACED.get().0 - before, 1, "{}", style.0);
+    }
+}
+
+#[test]
+fn a_leave_inside_a_call_in_place_is_kept_as_the_functions_it_was_in() {
+    // The top level alone has a body, and leaves on a guess at the second
+    // instruction of each call it has in place: `add`'s return.
+    let src = "pull add(x, y) {\n  snuff x + y\n}\nroll t = 0\nfor i in 0..100 {\n  t = add(t, i)\n}\nexhale t\n";
+    let p = script_program(src);
+    super::super::stack_starts_here(2 << 20);
+    p.attach_test_bodies_to(&[0]);
+    native::ONE_AT_A_TIME.set(true);
+    native::PLACING.set(Some(Placing {
+        stops_after: Some(1),
+        on_a_guess: true,
+        program: None,
+    }));
+    let end = run_script(&mut interp(), &p);
+    native::PLACING.set(None);
+    native::ONE_AT_A_TIME.set(false);
+    assert!(end.is_ok());
+    let add = func_named(&p, "add");
+    assert_eq!(
+        marks(&p),
+        [(0, vec![], vec![]), (add, vec![], vec![(1, 100)])]
+    );
+}
+
+#[test]
+fn a_guess_missed_inside_a_call_in_place_is_in_the_functions_record() {
+    // `add(a, b)` at pc 2 of the top level, which is its body's one resume
+    // point: the body has the call in place and runs each instruction of
+    // `add` as a guess that failed.
+    let add = vec![abc(Op::ADD, 2, 0, 1), ret(2)];
+    let mut f = main_fn(
+        5,
+        vec![
+            abc(Op::MOV, 3, 0, 0),
+            abc(Op::MOV, 4, 1, 0),
+            abc(Op::CALLF, 2, 2, 0),
+            ret(2),
+        ],
+    );
+    f.arity = 2;
+    f.callees = vec![1];
+    f.children = vec![child_fn("add", 2, 3, add)];
+    let p = program_resuming_at(&module(f), 0, &[2]);
+    let again = PLACED[2];
+    assert_eq!((again.1, again.4), (Turn::Again, Place::Every));
+    let mut i = interp();
+    let call = |i: &mut Interp, a: Value| {
+        let before = native::PLACED.get();
+        let args = vec![a, Value::Int(2)];
+        let r = in_style(again, || {
+            super::super::run_frame(i, &p, 0, None, args, true)
+        });
+        let after = native::PLACED.get();
+        assert_eq!((after.0 - before.0, after.1 - before.1), (1, 0));
+        r.expect("ran").repr()
+    };
+    let seen = |f: usize, pc: usize| {
+        let of = p.funcs.get(f).expect("loaded");
+        of.recorded().map(|record| record.at(pc))
+    };
+    feedback::record_from_start(&mut i, feedback::WHOLE);
+    assert!(feedback::open(&mut i, p.funcs.get(0).expect("the top level"), 0).is_some());
+    assert_eq!(call(&mut i, Value::Int(1)), "3");
+    let operands = |left| Seen::Operands {
+        left,
+        right: TagSet::INT,
+    };
+    assert_eq!(seen(1, 0), Some(operands(TagSet::INT)));
+    assert_eq!(call(&mut i, Value::float(0.5)), "2.5");
+    let both = TagSet::INT.join(TagSet::FLOAT);
+    assert_eq!(seen(1, 0), Some(operands(both)));
+    assert_eq!(
+        seen(0, 2),
+        Some(Seen::Nothing),
+        "no guess at the call failed"
+    );
+}
