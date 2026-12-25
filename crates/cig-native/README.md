@@ -229,21 +229,61 @@ by.
 
 ## The context, the entry convention and the body signature
 
-An entry has one signature on every target, in the target's C
-convention:
+**One calling convention on a processor, whatever the system.** Every
+function native code is called by, and every function it calls, is of
+it:
+
+| processor | the convention | in Rust |
+|---|---|---|
+| x86-64 | System V AMD64 | `extern "sysv64"` |
+| aarch64 | AAPCS64 | `extern "C"` |
+
+So a section's code is the same bytes on Linux, macOS and Windows, and
+only the loader differs by system. Native code loads on Linux only
+today; `docs/research/loaders.md` in the repository says what the other
+two take.
+
+- **x86-64.** System V's convention is the system's own on Linux and
+  macOS, and not on Windows. There too the arguments are in `rdi`,
+  `rsi`, `rdx` and `rcx`, no shadow space is given or expected, and
+  native code may lose `rsi`, `rdi` and `xmm6` to `xmm15`, which Windows
+  has a function keep: the Rust function that calls native code saves
+  them. cig is built with no red zone for Windows (`-C no-redzone=yes`,
+  `.cargo/config.toml`): Windows promises nothing below the stack
+  pointer, and the compiler grants a function those 128 bytes by its
+  convention, not by the system.
+- **aarch64.** The three systems differ from AAPCS64 in what the
+  boundary never uses: native code never names `x18`, which is the
+  system's on macOS and Windows, and nothing is passed on the stack,
+  where Apple packs arguments.
+
+The crate writes the convention in one place, the macro `native!` in
+`src/loader.rs`: `loader::EntryFn` and `loader::BodyFn` are the two
+signatures in it, each field of the helpers' table is declared with it,
+and `loader::CONVENTION` is its name on the processor of the build. A
+function of the boundary written out with another convention does not
+build for both processors, and a test reads the sources for one.
+
+An entry has one signature on every target (`loader::EntryFn`):
 
 ```rust
-extern "C" fn(ctx: *mut Context, args: *const u64, ret: *mut u64) -> u32
+// x86-64
+unsafe extern "sysv64" fn(ctx: *mut Context, args: *const u64, ret: *mut u64) -> u32
+// aarch64
+unsafe extern "C" fn(ctx: *mut Context, args: *const u64, ret: *mut u64) -> u32
 ```
 
 `args` is one 64-bit slot an argument (an int, a float's bits, a bool as
 0 or 1, zero for null), `ret` one slot for the result, and the status is
 0 or the kind of exit.
 
-A **body** has one signature too:
+A **body** has one signature too (`loader::BodyFn`):
 
 ```rust
-extern "C" fn(ctx: *mut Context, at: u32) -> u64
+// x86-64
+unsafe extern "sysv64" fn(ctx: *mut Context, at: u32) -> u64
+// aarch64
+unsafe extern "C" fn(ctx: *mut Context, at: u32) -> u64
 ```
 
 It is entered at resume point `at` of its function (the index of a pc
@@ -403,8 +443,8 @@ it lies. A value that owns no memory it copies itself; one that does it asks
 value is only looked into on the way to another (`rows[i].x`), `look` gives the
 view on it, with no register taken and nothing counted.
 
-A panic in a helper is caught in the crate's `extern "C"` glue, the
-body is told `Stop::Raised(from)` (from `run`), `Stop::Raised(pc)` (from
+A panic in a helper is caught in the crate's glue (a function of the
+convention for each helper, the same on every system), the body is told `Stop::Raised(from)` (from `run`), `Stop::Raised(pc)` (from
 `again`) or `0` (from the others), and `Code::enter` resumes the panic
 once the body has returned.
 
@@ -467,8 +507,10 @@ running it, and is allowed. A kernel that does not know the flag
 
 Every `unsafe` block is in `src/loader.rs` but one. There: the `mmap`,
 the comparison with what was read, the call of an entry and of a body,
-the glue between a body and the runtime's helpers, the `munmap`, and
-the memory file's (`memfd_create`, taking its descriptor into a
+the glue between a body and the runtime's helpers, the `munmap`, the
+two calls of code at an address that the tests of the convention and
+the probe make (`call_at`, `enter_at`, hidden from the documentation),
+and the memory file's (`memfd_create`, taking its descriptor into a
 `File`, and the two `fcntl` calls that add the seals and read them
 back). The one outside is in `src/value.rs`: `value::agrees` reads the
 tag and payload bytes of four values to hold a runtime's value type to
@@ -477,7 +519,9 @@ the crate's constants. The crate denies `unsafe` everywhere else, and
 
 **Targets.** Linux on x86-64 and aarch64. On every other target the
 crate compiles, the formats and the context are whole, and
-`Mapped::map` and `loader::sealed` return `MapError::Unsupported`.
+`Mapped::map` and `loader::sealed` return `MapError::Unsupported`. The
+convention and the glue are the same code on every target; what a
+target lacks is the mapping.
 
 **When the system refuses.** A `noexec` mount or a policy that reports
 an error gives `MapError::Refused`, and a program runs its bytecode. A
@@ -506,6 +550,21 @@ to being refused. `fuzz/` holds two `cargo fuzz` targets: `parse` for
 the section's reader, and `profile` for the reader of a profile's bytes
 (`src/profile.rs`, whose own comment states that layout), with its
 seeds in `fuzz/corpus/profile/`, which a test holds to the writer.
+
+The convention is held on every system that has a processor native
+code is made for, loader or none. The fixture's code is linked into the
+test program by the target's assembler, held to the fixture's bytes,
+and called where it lies: a body that writes every register the
+convention lets a function lose, integer and float, entered from Rust
+with a value of its own in each register the system has a function
+keep; an entry that takes all eight argument slots; a body that asks
+the helpers with four arguments, with 64 bits in and with 64 bits back;
+and a panic in a helper under a body's frame.
+
+`examples/loader_probe.rs` is no test: it asks the system it runs on
+what it lets a process do with machine code, a question a child
+process, and prints a line for each (`docs/research/loaders.md`,
+section 8).
 
 `fixture::stopping_section` (hidden from the documentation) is a
 section for tests that have no compiler: bodies that each return

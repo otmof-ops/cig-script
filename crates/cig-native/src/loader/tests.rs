@@ -8,6 +8,10 @@
 //! memory files, try every change of one, and run the fixture's code
 //! from one. On every other target they hold `map` and `sealed` to
 //! `Unsupported`.
+//!
+//! The calling convention is held on every system that has a processor
+//! native code is made for, loader or none (`convention`): the fixture's
+//! code alone is linked into the test program and called there.
 
 use super::*;
 use std::io::Write;
@@ -424,6 +428,927 @@ fn there_is_no_loader_on_this_target() {
     ));
 }
 
+// ----- the convention, on every system ----------------------------------
+
+/// No source of the crate, and no example of it, names a calling
+/// convention for a function: the convention is written in `native!`
+/// and nowhere else (`loader.rs`). What may be written out is a block of
+/// the C library's own functions, and `"system"`, the system's own,
+/// whatever that is, for what a system calls back and for what a test
+/// calls from assembly.
+#[test]
+fn the_convention_is_written_in_one_place() {
+    fn rust_files(dir: &std::path::Path, into: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("a folder of the crate") {
+            let path = entry.expect("an entry of it").path();
+            if path.is_dir() {
+                rust_files(&path, into);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                into.push(path);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    rust_files(&root.join("src"), &mut files);
+    rust_files(&root.join("examples"), &mut files);
+    for one in [
+        "src/loader.rs",
+        "src/loader/tests.rs",
+        "examples/loader_probe.rs",
+    ] {
+        assert!(files.iter().any(|f| f.ends_with(one)), "{one} was not read");
+    }
+
+    let mut written = Vec::new();
+    for file in &files {
+        let text = std::fs::read_to_string(file).expect("a source of the crate");
+        for (number, line) in text.lines().enumerate() {
+            let mut rest = line;
+            // The word, a space and a quote: in a string of this file a
+            // backslash stands between the last two.
+            while let Some(at) = rest.find("extern \"") {
+                let named = &rest[at + 8..];
+                let Some(end) = named.find('"') else { break };
+                let (name, after) = (&named[..end], named[end + 1..].trim_start());
+                let allowed = match name {
+                    "system" => true,
+                    "C" => !after.starts_with("fn"),
+                    _ => false,
+                };
+                if !allowed {
+                    written.push(format!(
+                        "{}:{}: {}",
+                        file.display(),
+                        number + 1,
+                        line.trim()
+                    ));
+                }
+                rest = &named[end + 1..];
+            }
+        }
+    }
+    assert!(
+        written.is_empty(),
+        "a calling convention is written out, where `native!` gives it:\n{}",
+        written.join("\n")
+    );
+    // And the one place has both names.
+    assert!(matches!(CONVENTION, "sysv64" | "C"));
+    assert_eq!(CONVENTION == "sysv64", cfg!(target_arch = "x86_64"));
+}
+
+// The tests of this module run machine code on every system that has a
+// processor native code is made for, loader or none: the fixture's code
+// alone, which this test program is linked with. The target's own
+// assembler makes it from the instructions written out here, the first
+// test holds what it made to the fixture's bytes, and the others call it
+// where the linker put it, as the loader calls code where it mapped it.
+#[cfg(all(
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub(crate) mod convention {
+    use super::*;
+    use crate::fixture;
+    use crate::{Host, Stop};
+    use std::cell::Cell;
+
+    /// The instructions `$line`, assembled into this program's code
+    /// between the names `$start` and `$end`.
+    macro_rules! hand {
+        ($start:ident, $end:ident: $($line:literal)+) => {
+            // In Apple's object files a name of C has an underscore
+            // before it.
+            #[cfg(target_vendor = "apple")]
+            core::arch::global_asm!(
+                ".text",
+                ".p2align 4",
+                concat!(".globl _", stringify!($start)),
+                concat!("_", stringify!($start), ":"),
+                $($line,)+
+                concat!(".globl _", stringify!($end)),
+                concat!("_", stringify!($end), ":"),
+            );
+            #[cfg(not(target_vendor = "apple"))]
+            core::arch::global_asm!(
+                ".text",
+                ".p2align 4",
+                concat!(".globl ", stringify!($start)),
+                concat!(stringify!($start), ":"),
+                $($line,)+
+                concat!(".globl ", stringify!($end)),
+                concat!(stringify!($end), ":"),
+            );
+            unsafe extern "C" {
+                safe static $start: [u8; 0];
+                safe static $end: [u8; 0];
+            }
+        };
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    hand! {
+        CIG_NATIVE_TEST_LOSING, CIG_NATIVE_TEST_LOSING_END:
+        "movabs rax, 0xC10BBE5ED0C0FFEE"
+        "mov rcx, rax"
+        "mov rdx, rax"
+        "mov rdi, rax"
+        "mov r8, rax"
+        "mov r9, rax"
+        "mov r10, rax"
+        "mov r11, rax"
+        "movq xmm0, rax"
+        "movq xmm1, rax"
+        "movq xmm2, rax"
+        "movq xmm3, rax"
+        "movq xmm4, rax"
+        "movq xmm5, rax"
+        "movq xmm6, rax"
+        "movq xmm7, rax"
+        "movq xmm8, rax"
+        "movq xmm9, rax"
+        "movq xmm10, rax"
+        "movq xmm11, rax"
+        "movq xmm12, rax"
+        "movq xmm13, rax"
+        "movq xmm14, rax"
+        "movq xmm15, rax"
+        "lea eax, [rsi+7]"
+        "mov rsi, rcx"
+        "ret"
+    }
+    #[cfg(target_arch = "aarch64")]
+    hand! {
+        CIG_NATIVE_TEST_LOSING, CIG_NATIVE_TEST_LOSING_END:
+        "add w9, w1, #7"
+        "movz x0, #0xFFEE"
+        "movk x0, #0xD0C0, lsl #16"
+        "movk x0, #0xBE5E, lsl #32"
+        "movk x0, #0xC10B, lsl #48"
+        "mov x1, x0"
+        "mov x2, x0"
+        "mov x3, x0"
+        "mov x4, x0"
+        "mov x5, x0"
+        "mov x6, x0"
+        "mov x7, x0"
+        "mov x8, x0"
+        "mov x10, x0"
+        "mov x11, x0"
+        "mov x12, x0"
+        "mov x13, x0"
+        "mov x14, x0"
+        "mov x15, x0"
+        "mov x16, x0"
+        "mov x17, x0"
+        "dup v0.2d, x0"
+        "dup v1.2d, x0"
+        "dup v2.2d, x0"
+        "dup v3.2d, x0"
+        "dup v4.2d, x0"
+        "dup v5.2d, x0"
+        "dup v6.2d, x0"
+        "dup v7.2d, x0"
+        "dup v16.2d, x0"
+        "dup v17.2d, x0"
+        "dup v18.2d, x0"
+        "dup v19.2d, x0"
+        "dup v20.2d, x0"
+        "dup v21.2d, x0"
+        "dup v22.2d, x0"
+        "dup v23.2d, x0"
+        "dup v24.2d, x0"
+        "dup v25.2d, x0"
+        "dup v26.2d, x0"
+        "dup v27.2d, x0"
+        "dup v28.2d, x0"
+        "dup v29.2d, x0"
+        "dup v30.2d, x0"
+        "dup v31.2d, x0"
+        "mov v8.d[1], x0"
+        "mov v9.d[1], x0"
+        "mov v10.d[1], x0"
+        "mov v11.d[1], x0"
+        "mov v12.d[1], x0"
+        "mov v13.d[1], x0"
+        "mov v14.d[1], x0"
+        "mov v15.d[1], x0"
+        "mov x0, x9"
+        "ret"
+    }
+    #[cfg(target_arch = "x86_64")]
+    hand! {
+        CIG_NATIVE_TEST_WIDEST, CIG_NATIVE_TEST_WIDEST_END:
+        "mov rax, [rsi]"
+        "lea rax, [rax+rax*2]"
+        "add rax, [rsi+8]"
+        "lea rax, [rax+rax*2]"
+        "add rax, [rsi+16]"
+        "lea rax, [rax+rax*2]"
+        "add rax, [rsi+24]"
+        "lea rax, [rax+rax*2]"
+        "add rax, [rsi+32]"
+        "lea rax, [rax+rax*2]"
+        "add rax, [rsi+40]"
+        "lea rax, [rax+rax*2]"
+        "add rax, [rsi+48]"
+        "lea rax, [rax+rax*2]"
+        "add rax, [rsi+56]"
+        "add rax, [rdi]"
+        "mov [rdx], rax"
+        "mov [rdi+24], rax"
+        "mov dword ptr [rdi+16], 8"
+        "mov eax, 0x89ABCDEF"
+        "ret"
+    }
+    #[cfg(target_arch = "aarch64")]
+    hand! {
+        CIG_NATIVE_TEST_WIDEST, CIG_NATIVE_TEST_WIDEST_END:
+        "ldr x8, [x1]"
+        "add x8, x8, x8, lsl #1"
+        "ldr x9, [x1, #8]"
+        "add x8, x8, x9"
+        "add x8, x8, x8, lsl #1"
+        "ldr x9, [x1, #16]"
+        "add x8, x8, x9"
+        "add x8, x8, x8, lsl #1"
+        "ldr x9, [x1, #24]"
+        "add x8, x8, x9"
+        "add x8, x8, x8, lsl #1"
+        "ldr x9, [x1, #32]"
+        "add x8, x8, x9"
+        "add x8, x8, x8, lsl #1"
+        "ldr x9, [x1, #40]"
+        "add x8, x8, x9"
+        "add x8, x8, x8, lsl #1"
+        "ldr x9, [x1, #48]"
+        "add x8, x8, x9"
+        "add x8, x8, x8, lsl #1"
+        "ldr x9, [x1, #56]"
+        "add x8, x8, x9"
+        "ldr x9, [x0]"
+        "add x8, x8, x9"
+        "str x8, [x2]"
+        "str x8, [x0, #24]"
+        "movz w9, #8"
+        "str w9, [x0, #16]"
+        "movz w0, #0xCDEF"
+        "movk w0, #0x89AB, lsl #16"
+        "ret"
+    }
+    #[cfg(target_arch = "x86_64")]
+    hand! {
+        CIG_NATIVE_TEST_ASKING, CIG_NATIVE_TEST_ASKING_END:
+        "push rbp"
+        "mov rbp, rsp"
+        "sub rsp, 16"
+        "mov [rbp-8], rdi"
+        "mov [rbp-12], esi"
+        "mov rax, [rdi+48]"
+        "lea edx, [rsi+1]"
+        "lea ecx, [rsi+2]"
+        "call qword ptr [rax+24]"
+        "mov rdi, [rbp-8]"
+        "mov esi, eax"
+        "mov rdx, [rdi+24]"
+        "mov rax, [rdi+48]"
+        "call qword ptr [rax+64]"
+        "mov rdi, [rbp-8]"
+        "mov esi, eax"
+        "mov edx, [rbp-12]"
+        "mov rax, [rdi+48]"
+        "call qword ptr [rax]"
+        "mov rsp, rbp"
+        "pop rbp"
+        "ret"
+    }
+    #[cfg(target_arch = "aarch64")]
+    hand! {
+        CIG_NATIVE_TEST_ASKING, CIG_NATIVE_TEST_ASKING_END:
+        "stp x29, x30, [sp, #-32]!"
+        "mov x29, sp"
+        "str x0, [sp, #16]"
+        "str w1, [sp, #24]"
+        "ldr x8, [x0, #48]"
+        "ldr x8, [x8, #24]"
+        "add w2, w1, #1"
+        "add w3, w1, #2"
+        "blr x8"
+        "mov w1, w0"
+        "ldr x0, [sp, #16]"
+        "ldr x2, [x0, #24]"
+        "ldr x8, [x0, #48]"
+        "ldr x8, [x8, #64]"
+        "blr x8"
+        "mov w1, w0"
+        "ldr x0, [sp, #16]"
+        "ldr w2, [sp, #24]"
+        "ldr x8, [x0, #48]"
+        "ldr x8, [x8]"
+        "blr x8"
+        "ldp x29, x30, [sp], #32"
+        "ret"
+    }
+    #[cfg(target_arch = "x86_64")]
+    hand! {
+        CIG_NATIVE_TEST_FAULTING, CIG_NATIVE_TEST_FAULTING_END:
+        "push rbp"
+        "mov rbp, rsp"
+        "xor eax, eax"
+        "mov eax, [rax]"
+        "pop rbp"
+        "ret"
+    }
+    #[cfg(target_arch = "aarch64")]
+    hand! {
+        CIG_NATIVE_TEST_FAULTING, CIG_NATIVE_TEST_FAULTING_END:
+        "stp x29, x30, [sp, #-16]!"
+        "mov x29, sp"
+        "movz x8, #0"
+        "ldr w0, [x8]"
+        "ldp x29, x30, [sp], #16"
+        "ret"
+    }
+
+    /// The code between two names of [`hand!`], where the linker put it.
+    fn linked(start: &'static [u8; 0], end: &'static [u8; 0]) -> &'static [u8] {
+        let (from, to) = (start.as_ptr(), end.as_ptr());
+        // SAFETY: the two names stand before and after one run of
+        // instructions the assembler put into this program's code. A
+        // program's code is mapped readable for as long as the program
+        // runs, and nothing writes it.
+        unsafe { core::slice::from_raw_parts(from, to as usize - from as usize) }
+    }
+
+    /// The fixture's losing body, as this program was linked with it.
+    fn losing() -> &'static [u8] {
+        linked(&CIG_NATIVE_TEST_LOSING, &CIG_NATIVE_TEST_LOSING_END)
+    }
+
+    /// The fixture's widest entry, as this program was linked with it.
+    fn widest() -> &'static [u8] {
+        linked(&CIG_NATIVE_TEST_WIDEST, &CIG_NATIVE_TEST_WIDEST_END)
+    }
+
+    /// The fixture's asking body, as this program was linked with it.
+    fn asking() -> &'static [u8] {
+        linked(&CIG_NATIVE_TEST_ASKING, &CIG_NATIVE_TEST_ASKING_END)
+    }
+
+    /// The fixture's bytes are the ones this target's assembler gives
+    /// for the instructions written out above: the processor the tests
+    /// run on reads its own, and the build for the other processor
+    /// holds the other's.
+    #[test]
+    fn the_fixtures_code_is_what_the_assembler_gives_for_it() {
+        let arch = Arch::host().expect("x86-64 or aarch64");
+        assert_eq!(losing(), fixture::losing_body(arch), "the losing body");
+        assert_eq!(widest(), fixture::widest_entry(arch), "the widest entry");
+        assert_eq!(asking(), fixture::asking_body(arch), "the asking body");
+        assert_eq!(
+            linked(&CIG_NATIVE_TEST_FAULTING, &CIG_NATIVE_TEST_FAULTING_END),
+            fixture::faulting_body(arch),
+            "the faulting body"
+        );
+    }
+
+    /// What a helper was asked, as [`Told`] writes it down.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Asked {
+        /// `push`, with its three registers.
+        Push(u32, u32, u32),
+        /// `take`, with its register and the value that lay at the
+        /// address it was given.
+        Take(u32, u64),
+        /// `run`, with its two pcs.
+        Run(u32, u32),
+    }
+
+    /// A host that writes down what it is asked. `push` and `take`
+    /// answer that they did it; `run` answers the stop it was told to,
+    /// or panics; nothing else is to be asked of it.
+    pub(crate) struct Told {
+        pub(crate) asked: Vec<Asked>,
+        run: Stop,
+        panics: bool,
+    }
+
+    impl Told {
+        /// A host whose `run` answers `run`.
+        pub(crate) fn answering(run: Stop) -> Told {
+            Told {
+                asked: Vec::new(),
+                run,
+                panics: false,
+            }
+        }
+
+        /// A host whose `run` panics.
+        pub(crate) fn panicking() -> Told {
+            Told {
+                panics: true,
+                ..Told::answering(Stop::At(0))
+            }
+        }
+    }
+
+    impl Host for Told {
+        type Value = u64;
+        fn run(&mut self, _ctx: &mut Context, from: u32, to: u32) -> Stop {
+            self.asked.push(Asked::Run(from, to));
+            if self.panics {
+                panic!("the host's run gave way");
+            }
+            self.run
+        }
+        fn list(&mut self, _ctx: &mut Context, _reg: u32) -> bool {
+            unreachable!("list is not asked for")
+        }
+        fn again(&mut self, _ctx: &mut Context, _pc: u32) -> Stop {
+            unreachable!("again is not asked for")
+        }
+        fn push(&mut self, _ctx: &mut Context, list: u32, value: u32, dst: u32) -> bool {
+            self.asked.push(Asked::Push(list, value, dst));
+            true
+        }
+        fn copy(&mut self, _ctx: &mut Context, _dst: u32, _src: u32) -> bool {
+            unreachable!("copy is not asked for")
+        }
+        fn clear(&mut self, _ctx: &mut Context, _reg: u32) -> bool {
+            unreachable!("clear is not asked for")
+        }
+        fn fields(&mut self, _ctx: &mut Context, _reg: u32) -> bool {
+            unreachable!("fields is not asked for")
+        }
+        fn quick(&mut self, _ctx: &mut Context, _pc: u32) -> u32 {
+            unreachable!("quick is not asked for")
+        }
+        fn take(&mut self, _ctx: &mut Context, dst: u32, value: u64) -> bool {
+            self.asked.push(Asked::Take(dst, value));
+            true
+        }
+        fn look(&mut self, _ctx: &mut Context, _value: &u64) -> Item {
+            unreachable!("look is not asked for")
+        }
+        fn captured(&mut self, _up: u32) -> *const u64 {
+            unreachable!("captured is not asked for")
+        }
+        fn step_in(&mut self, _ctx: &mut Context) -> bool {
+            unreachable!("step_in is not asked for")
+        }
+        fn step_out(&mut self, _ctx: &mut Context) {
+            unreachable!("step_out is not asked for")
+        }
+        fn quick_in(&mut self, _ctx: &mut Context, _pc: u32) -> u32 {
+            unreachable!("quick_in is not asked for")
+        }
+        fn which(&mut self, _reg: u32) -> u32 {
+            unreachable!("which is not asked for")
+        }
+        fn captured_in(&mut self, _reg: u32, _up: u32) -> *const u64 {
+            unreachable!("captured_in is not asked for")
+        }
+    }
+
+    /// The losing body writes what it says it writes, and nothing a
+    /// function has to keep: it is called from assembly, with its two
+    /// arguments where System V has them, and every register is read
+    /// back after it.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn a_losing_body_writes_every_register_the_convention_lets_it_lose() {
+        let mut ctx = Context::new(100, 10);
+        let kept: [u64; 4] = core::array::from_fn(|i| 0x0101_0101_0101_0101 * (i as u64 + 1));
+        let mut held = [0u64; 4];
+        let (rax, rcx, rdx, rsi, rdi, r8, r9, r10, r11): (
+            u64,
+            u64,
+            u64,
+            u64,
+            u64,
+            u64,
+            u64,
+            u64,
+            u64,
+        );
+        let mut float = [0u64; 16];
+        // SAFETY: the code is the fixture's losing body (the test above
+        // holds it to that): a function of the body signature, here
+        // called as System V calls one, on an aligned stack. It reads
+        // its second argument, writes the registers named below as
+        // outputs and no memory, and returns.
+        unsafe {
+            core::arch::asm!(
+                "call rax",
+                inout("rax") losing().as_ptr() => rax,
+                inout("rdi") &mut ctx as *mut Context => rdi,
+                inout("rsi") 35u64 => rsi,
+                out("rcx") rcx,
+                out("rdx") rdx,
+                out("r8") r8,
+                out("r9") r9,
+                out("r10") r10,
+                out("r11") r11,
+                out("xmm0") float[0],
+                out("xmm1") float[1],
+                out("xmm2") float[2],
+                out("xmm3") float[3],
+                out("xmm4") float[4],
+                out("xmm5") float[5],
+                out("xmm6") float[6],
+                out("xmm7") float[7],
+                out("xmm8") float[8],
+                out("xmm9") float[9],
+                out("xmm10") float[10],
+                out("xmm11") float[11],
+                out("xmm12") float[12],
+                out("xmm13") float[13],
+                out("xmm14") float[14],
+                out("xmm15") float[15],
+                inout("r12") kept[0] => held[0],
+                inout("r13") kept[1] => held[1],
+                inout("r14") kept[2] => held[2],
+                inout("r15") kept[3] => held[3],
+            );
+        }
+        assert_eq!(rax, u64::from(35 + fixture::LOSING_ADDS), "the stop's bits");
+        for (name, value) in [
+            ("rcx", rcx),
+            ("rdx", rdx),
+            ("rsi", rsi),
+            ("rdi", rdi),
+            ("r8", r8),
+            ("r9", r9),
+            ("r10", r10),
+            ("r11", r11),
+        ] {
+            assert_eq!(value, fixture::LOST, "{name}");
+        }
+        for (i, low) in float.iter().enumerate() {
+            assert_eq!(*low, fixture::LOST, "xmm{i}");
+        }
+        assert_eq!(held, kept, "r12 to r15");
+        assert_eq!(ctx, Context::new(100, 10), "it reads and writes no memory");
+    }
+
+    /// The same on aarch64: x0 to x17 and the float registers, of which
+    /// v8 to v15 keep their low half.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn a_losing_body_writes_every_register_the_convention_lets_it_lose() {
+        use core::arch::aarch64::uint64x2_t;
+        // SAFETY: two 64-bit words and one register of 128 bits are the
+        // same sixteen bytes, and every bit pattern is a value of each.
+        let whole = |low: u64, high: u64| unsafe {
+            core::mem::transmute::<[u64; 2], uint64x2_t>([low, high])
+        };
+        // SAFETY: as above, the other way.
+        let halves = |v: uint64x2_t| unsafe { core::mem::transmute::<uint64x2_t, [u64; 2]>(v) };
+        let mut ctx = Context::new(100, 10);
+        let kept: [u64; 9] = core::array::from_fn(|i| 0x0101_0101_0101_0101 * (i as u64 + 1));
+        let mut held = [0u64; 9];
+        let low: [u64; 8] = core::array::from_fn(|i| 0x1010_1010_1010_1010 * (i as u64 + 1));
+        let mut x = [0u64; 18];
+        let mut v = [whole(0, 0); 32];
+        // SAFETY: the code is the fixture's losing body (the test above
+        // holds it to that): a function of the body signature, called
+        // as AAPCS64 calls one. It reads its second argument, writes the
+        // registers named below as outputs and no memory, and returns.
+        unsafe {
+            core::arch::asm!(
+                "blr x8",
+                inout("x8") losing().as_ptr() => x[8],
+                inout("x0") &mut ctx as *mut Context => x[0],
+                inout("x1") 35u64 => x[1],
+                out("x2") x[2],
+                out("x3") x[3],
+                out("x4") x[4],
+                out("x5") x[5],
+                out("x6") x[6],
+                out("x7") x[7],
+                out("x9") x[9],
+                out("x10") x[10],
+                out("x11") x[11],
+                out("x12") x[12],
+                out("x13") x[13],
+                out("x14") x[14],
+                out("x15") x[15],
+                out("x16") x[16],
+                out("x17") x[17],
+                out("v0") v[0],
+                out("v1") v[1],
+                out("v2") v[2],
+                out("v3") v[3],
+                out("v4") v[4],
+                out("v5") v[5],
+                out("v6") v[6],
+                out("v7") v[7],
+                out("v16") v[16],
+                out("v17") v[17],
+                out("v18") v[18],
+                out("v19") v[19],
+                out("v20") v[20],
+                out("v21") v[21],
+                out("v22") v[22],
+                out("v23") v[23],
+                out("v24") v[24],
+                out("v25") v[25],
+                out("v26") v[26],
+                out("v27") v[27],
+                out("v28") v[28],
+                out("v29") v[29],
+                out("v30") v[30],
+                out("v31") v[31],
+                inout("v8") whole(low[0], !low[0]) => v[8],
+                inout("v9") whole(low[1], !low[1]) => v[9],
+                inout("v10") whole(low[2], !low[2]) => v[10],
+                inout("v11") whole(low[3], !low[3]) => v[11],
+                inout("v12") whole(low[4], !low[4]) => v[12],
+                inout("v13") whole(low[5], !low[5]) => v[13],
+                inout("v14") whole(low[6], !low[6]) => v[14],
+                inout("v15") whole(low[7], !low[7]) => v[15],
+                inout("x20") kept[0] => held[0],
+                inout("x21") kept[1] => held[1],
+                inout("x22") kept[2] => held[2],
+                inout("x23") kept[3] => held[3],
+                inout("x24") kept[4] => held[4],
+                inout("x25") kept[5] => held[5],
+                inout("x26") kept[6] => held[6],
+                inout("x27") kept[7] => held[7],
+                inout("x28") kept[8] => held[8],
+                out("lr") _,
+            );
+        }
+        let stop = u64::from(35 + fixture::LOSING_ADDS);
+        assert_eq!(
+            (x[0], x[9]),
+            (stop, stop),
+            "the stop's bits, and where they waited"
+        );
+        for (i, value) in x.iter().enumerate() {
+            if i != 0 && i != 9 {
+                assert_eq!(*value, fixture::LOST, "x{i}");
+            }
+        }
+        for (i, value) in v.iter().enumerate() {
+            let want = match i {
+                8..=15 => [low[i - 8], fixture::LOST],
+                _ => [fixture::LOST; 2],
+            };
+            assert_eq!(halves(*value), want, "v{i}");
+        }
+        assert_eq!(held, kept, "x20 to x28");
+        assert_eq!(ctx, Context::new(100, 10), "it reads and writes no memory");
+    }
+
+    thread_local! {
+        /// The resume index [`enters`] enters the losing body at.
+        static AT: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// Enter the losing body as the loader enters a body, and give its
+    /// stop's bits back: a function of the system's own convention that
+    /// takes nothing, which is what assembly can call on every system.
+    extern "system" fn enters() -> u64 {
+        let mut ctx = Context::new(100, 10);
+        let mut host = Told::answering(Stop::At(0));
+        // SAFETY: the code is the fixture's losing body, a function of
+        // the body signature that has every resume index, in this
+        // program's own code.
+        let stop = unsafe { enter_at(losing().as_ptr(), AT.get(), &mut ctx, &mut host) };
+        stop.bits()
+    }
+
+    /// Rust enters a body that loses every register the convention lets
+    /// it, and what the system's own convention says a function keeps is
+    /// kept all the same: on Windows that is `rsi`, `rdi` and `xmm6` to
+    /// `xmm15` besides what System V keeps, and the Rust function that
+    /// calls the body is who saves them. Each holds a value of its own
+    /// before the call, and the call is made from assembly so that it is
+    /// these registers that hold them.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn what_the_system_keeps_is_kept_over_a_body_that_loses_all_it_may() {
+        const NAMES: [&str; 16] = [
+            "rsi", "rdi", "r12", "r13", "r14", "r15", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10",
+            "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
+        ];
+        let live: [u64; 16] = core::array::from_fn(|i| 0x0101_0101_0101_0101 * (i as u64 + 1));
+        let mut after = [0u64; 16];
+        let bits: u64;
+        AT.set(35);
+        // SAFETY: a call of `enters`, which takes nothing, as the system
+        // calls a function: on an aligned stack, with the 32 bytes
+        // Windows has a caller leave free above the return address. What
+        // the system's convention lets a function lose is given as lost,
+        // and the registers read back are named.
+        unsafe {
+            core::arch::asm!(
+                "sub rsp, 32",
+                "call {enters}",
+                "add rsp, 32",
+                enters = sym enters,
+                inout("rsi") live[0] => after[0],
+                inout("rdi") live[1] => after[1],
+                inout("r12") live[2] => after[2],
+                inout("r13") live[3] => after[3],
+                inout("r14") live[4] => after[4],
+                inout("r15") live[5] => after[5],
+                inout("xmm6") live[6] => after[6],
+                inout("xmm7") live[7] => after[7],
+                inout("xmm8") live[8] => after[8],
+                inout("xmm9") live[9] => after[9],
+                inout("xmm10") live[10] => after[10],
+                inout("xmm11") live[11] => after[11],
+                inout("xmm12") live[12] => after[12],
+                inout("xmm13") live[13] => after[13],
+                inout("xmm14") live[14] => after[14],
+                inout("xmm15") live[15] => after[15],
+                out("rax") bits,
+                clobber_abi("system"),
+            );
+        }
+        assert_eq!(
+            Stop::from_bits(bits),
+            Some(Stop::At(35 + fixture::LOSING_ADDS)),
+            "the body ran"
+        );
+        // Windows keeps all sixteen; System V the four of them it does
+        // not let a function lose.
+        let kept = if cfg!(windows) { 0..16 } else { 2..6 };
+        for i in kept {
+            assert_eq!(after[i], live[i], "{}", NAMES[i]);
+        }
+    }
+
+    /// The same on aarch64, where the three systems keep the same: x20
+    /// to x28 here (x19 is the compiler's, x29 the frame's) and the low
+    /// half of v8 to v15, whose high half the body writes.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn what_the_system_keeps_is_kept_over_a_body_that_loses_all_it_may() {
+        let live: [u64; 17] = core::array::from_fn(|i| 0x0101_0101_0101_0101 * (i as u64 + 1));
+        let mut after = [0u64; 17];
+        let bits: u64;
+        AT.set(35);
+        // SAFETY: a call of `enters`, which takes nothing, as the system
+        // calls a function. What its convention lets a function lose is
+        // given as lost, and the registers read back are named.
+        unsafe {
+            core::arch::asm!(
+                "bl {enters}",
+                enters = sym enters,
+                inout("x20") live[0] => after[0],
+                inout("x21") live[1] => after[1],
+                inout("x22") live[2] => after[2],
+                inout("x23") live[3] => after[3],
+                inout("x24") live[4] => after[4],
+                inout("x25") live[5] => after[5],
+                inout("x26") live[6] => after[6],
+                inout("x27") live[7] => after[7],
+                inout("x28") live[8] => after[8],
+                inout("v8") live[9] => after[9],
+                inout("v9") live[10] => after[10],
+                inout("v10") live[11] => after[11],
+                inout("v11") live[12] => after[12],
+                inout("v12") live[13] => after[13],
+                inout("v13") live[14] => after[14],
+                inout("v14") live[15] => after[15],
+                inout("v15") live[16] => after[16],
+                out("x0") bits,
+                clobber_abi("system"),
+            );
+        }
+        assert_eq!(
+            Stop::from_bits(bits),
+            Some(Stop::At(35 + fixture::LOSING_ADDS)),
+            "the body ran"
+        );
+        assert_eq!(after, live, "x20 to x28, and d8 to d15");
+    }
+
+    /// An entry takes the most the boundary has into it: the context,
+    /// eight argument slots and a result slot, each used, and 32 bits of
+    /// status back with a bit set in every byte.
+    #[test]
+    fn the_widest_entry_takes_eight_slots_and_gives_all_its_bits_back() {
+        let args: [u64; fixture::WIDEST_SLOTS] = [
+            0x8000_0000_0000_0001,
+            0xFFFF_FFFF_FFFF_FFFF,
+            3,
+            0x0123_4567_89AB_CDEF,
+            0,
+            0xFEDC_BA98_7654_3210,
+            7,
+            0x7FFF_FFFF_FFFF_FFFF,
+        ];
+        let mut ctx = Context::new(1_000_000_007, 10);
+        ctx.site = 99;
+        let sum = fixture::widest_result(&args, 1_000_000_007);
+        // SAFETY: the code is the fixture's widest entry: a function of
+        // the entry convention that reads eight slots and the context,
+        // writes the result slot and the context, and returns.
+        let answer = unsafe { call_at(widest().as_ptr(), &mut ctx, &args) };
+        assert_eq!(answer, (fixture::WIDEST_STATUS, sum));
+        let mut want = Context::new(1_000_000_007, 10);
+        want.site = 8;
+        want.left = sum;
+        assert_eq!(ctx, want, "the slots it read, and the sum again");
+        // A slot counts by its place: two exchanged give another sum.
+        let mut exchanged = args;
+        exchanged.swap(2, 6);
+        // SAFETY: as above.
+        let other = unsafe { call_at(widest().as_ptr(), &mut ctx, &exchanged) };
+        assert_eq!(other.1, fixture::widest_result(&exchanged, 1_000_000_007));
+        assert_ne!(other.1, sum);
+    }
+
+    /// A body asks the helpers with the most the boundary has out of
+    /// native code: four arguments (`push`), an address of 64 bits
+    /// (`take`), and 64 bits back (`run`), which it returns. The Rust
+    /// function that enters it holds floats and integers over the call.
+    #[test]
+    fn a_body_asks_the_helpers_with_the_most_they_take_and_give() {
+        use std::hint::black_box;
+        let value: Box<u64> = Box::new(0x1122_3344_5566_7788);
+        let mut host = Told::answering(Stop::Raised(0x89AB_CDEF));
+        let mut ctx = Context::new(100, 10);
+        ctx.left = &*value as *const u64 as u64;
+        let at = black_box(0x7654_3210u32);
+        let (a, b, c, d) = (
+            black_box(1.5f64),
+            black_box(2.25f64),
+            black_box(-3.5f64),
+            black_box(4.75f64),
+        );
+        let (e, f, g, h) = (
+            black_box(5.5f64),
+            black_box(-6.25f64),
+            black_box(7.5f64),
+            black_box(8.125f64),
+        );
+        let (i, j, k, l) = (
+            black_box(11u64),
+            black_box(13u64),
+            black_box(17u64),
+            black_box(19u64),
+        );
+        // SAFETY: the code is the fixture's asking body: a function of
+        // the body signature that has every resume index, calls three
+        // helpers through the context's table and returns what the last
+        // gave. The context's `left` is the address of a value of this
+        // host's, which lives until the end of the test.
+        let stop = unsafe { enter_at(asking().as_ptr(), at, &mut ctx, &mut host) };
+        assert_eq!(
+            stop,
+            Stop::Raised(0x89AB_CDEF),
+            "all 64 bits of `run`'s answer"
+        );
+        assert_eq!(
+            host.asked,
+            [
+                Asked::Push(at, at + 1, at + 2),
+                Asked::Take(1, 0x1122_3344_5566_7788),
+                Asked::Run(1, at),
+            ]
+        );
+        assert_eq!(
+            black_box(a + 2.0 * b + 4.0 * c + 8.0 * d + 16.0 * e + 32.0 * f + 64.0 * g + 128.0 * h),
+            1.5 + 4.5 - 14.0 + 38.0 + 88.0 - 200.0 + 480.0 + 1040.0
+        );
+        assert_eq!(black_box(i + 3 * j + 9 * k + 27 * l), 11 + 39 + 153 + 513);
+        assert!(ctx.helpers.is_null() && ctx.host.is_null());
+    }
+
+    /// A panic in a helper is caught in the glue, with the body's frame
+    /// between it and the function that entered the body; the body is
+    /// told that the helper raised and returns, and the panic goes on
+    /// from there. No frame of native code is walked for it.
+    #[test]
+    fn a_panic_in_a_helper_is_resumed_once_the_body_has_returned() {
+        let value: Box<u64> = Box::new(5);
+        let mut host = Told::panicking();
+        let mut ctx = Context::new(100, 10);
+        ctx.left = &*value as *const u64 as u64;
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: as in the test above.
+            unsafe { enter_at(asking().as_ptr(), 4, &mut ctx, &mut host) }
+        }));
+        let payload = caught.expect_err("the panic was resumed");
+        assert_eq!(
+            payload.downcast_ref::<&'static str>().copied(),
+            Some("the host's run gave way")
+        );
+        assert_eq!(
+            host.asked,
+            [Asked::Push(4, 5, 6), Asked::Take(1, 5), Asked::Run(1, 4)],
+            "the body ran to its last helper"
+        );
+        assert!(ctx.helpers.is_null() && ctx.host.is_null());
+    }
+}
+
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -434,8 +1359,8 @@ pub(crate) mod on_linux {
     use crate::format::{op, Body, Entry, Exit, Rule, Section, Site, Ty};
     use crate::{Host, Stop};
 
-    // Three entries of the entry convention,
-    // `extern "C" fn(ctx: *mut Context, args: *const u64, ret: *mut u64) -> u32`:
+    // Three entries of the entry convention, `EntryFn`
+    // (`fn(ctx: *mut Context, args: *const u64, ret: *mut u64) -> u32`):
     //
     //   add:  *ret = args[0] + args[1]; return 0
     //   mark: ctx.site = 7; ctx.left = args[0]; return 1
@@ -758,8 +1683,8 @@ pub(crate) mod on_linux {
 
     // ----- bodies, entered on both architectures ----------------------
 
-    // Two bodies of the body signature,
-    // `extern "C" fn(ctx: *mut Context, at: u32) -> u64`:
+    // Two bodies of the body signature, `BodyFn`
+    // (`fn(ctx: *mut Context, at: u32) -> u64`):
     //
     //   run_through: calls ctx.helpers->run(ctx, 10, 20) and returns
     //                its result unchanged. Context offsets: helpers at
@@ -1538,6 +2463,92 @@ pub(crate) mod on_linux {
             Err(e) => panic!("another error: {e}"),
             Ok(_) => panic!("armed"),
         }
+    }
+
+    /// The code the convention's tests call where it was linked, called
+    /// and entered through the loader: in a section, in a file, mapped
+    /// and armed. The widest entry takes its eight slots, the losing
+    /// body stops at each of its resume points, and the asking body
+    /// asks the helpers through the table `enter` made.
+    #[test]
+    fn the_conventions_code_is_called_and_entered_through_the_loader() {
+        use super::convention::{Asked, Told};
+        use crate::fixture::{
+            asking_body, losing_body, widest_entry, widest_result, LOSING_ADDS, WIDEST_SLOTS,
+            WIDEST_STATUS,
+        };
+        let arch = Arch::host().expect("a target with a loader");
+        let (entry, losing, asking) = (widest_entry(arch), losing_body(arch), asking_body(arch));
+        let mut section = section();
+        section.code = [&entry[..], &losing, &asking].concat();
+        section.entries = vec![Entry {
+            func: 1,
+            offset: 0,
+            args: vec![Ty::Int; WIDEST_SLOTS],
+            ret: Ty::Int,
+        }];
+        section.bodies = vec![
+            Body {
+                func: 1,
+                offset: entry.len() as u32,
+                resumes: vec![0, 1, 5],
+                calls: vec![],
+            },
+            Body {
+                func: 2,
+                offset: (entry.len() + losing.len()) as u32,
+                resumes: vec![0, 3],
+                calls: vec![],
+            },
+        ];
+        section.rule = Rule::Every;
+        let body = section.to_bytes().expect("a section");
+        let (keep, file) = file_with(65_536, &body);
+        let tables = Tables::parse(&body).expect("its tables");
+        let mapped = Mapped::map(&file, 65_536, tables.code_len as usize).expect("mapped");
+        // SAFETY: the file is this test's own and nothing writes it
+        // after `file_with`; the code is the fixture's: an entry of the
+        // entry convention that reads eight slots, and two bodies of the
+        // body signature that have every resume index, of which the
+        // second calls three helpers through the context's table.
+        let code =
+            unsafe { mapped.arm(&body[..tables.code_len as usize], &tables) }.expect("armed");
+        drop(keep);
+
+        let args: [u64; WIDEST_SLOTS] = [9, 8, 7, u64::MAX, 5, 1 << 63, 3, 2];
+        let mut ctx = Context::new(1000, 10);
+        let sum = widest_result(&args, 1000);
+        assert_eq!(code.call(0, &mut ctx, &args), Some((WIDEST_STATUS, sum)));
+        assert_eq!((ctx.site, ctx.left), (8, sum));
+        assert_eq!(code.call(0, &mut ctx, &args[..7]), None, "eight slots");
+
+        let mut host = Told::answering(Stop::Raised(0x89AB_CDEF));
+        for at in 0..3 {
+            let mut ctx = Context::new(100, 10);
+            assert_eq!(
+                code.enter(0, at, &mut ctx, &mut host),
+                Some(Stop::At(at + LOSING_ADDS)),
+                "{at}"
+            );
+        }
+        assert!(host.asked.is_empty(), "the losing body calls no helper");
+
+        let value: Box<u64> = Box::new(0xFEDC_BA98_7654_3210);
+        let mut ctx = Context::new(100, 10);
+        ctx.left = &*value as *const u64 as u64;
+        assert_eq!(
+            code.enter(1, 1, &mut ctx, &mut host),
+            Some(Stop::Raised(0x89AB_CDEF)),
+            "all 64 bits of what `run` answered"
+        );
+        assert_eq!(
+            host.asked,
+            [
+                Asked::Push(1, 2, 3),
+                Asked::Take(1, 0xFEDC_BA98_7654_3210),
+                Asked::Run(1, 1),
+            ]
+        );
     }
 
     // ----- end bodies tests -------------------------------------------

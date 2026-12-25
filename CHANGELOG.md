@@ -33,6 +33,23 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **One calling convention for native code on a processor, on every system**
+  (#349; `docs/research/loaders.md`). Entries, bodies, the helpers' table and
+  the functions between native code and the VM are declared with System V's
+  convention on x86-64 and AAPCS64 on aarch64, in one macro of `cig-native`, so
+  what `cig-cherry` and `cigcompile` make for a processor is the same bytes on
+  Linux, macOS and Windows. Native code still loads on Linux only, and no
+  instruction of cig changes there. A Windows build for x86-64 has no red zone.
+  `cig-native`'s tests hold the convention on every system with code linked
+  into the test program, and its example `loader_probe` asks macOS and Windows
+  what they let a process do with machine code, a question a child process: no
+  loader for either is written before it has answered.
+- **Native code can have a function in place that makes functions** (#339;
+  decision 0018). What a function value captures is a copy of what its maker's
+  registers hold, so the VM makes it from the registers of a call in place, with
+  no frame. A loop that makes a function in each turn and calls it takes 0.535 of
+  the cycles, warmed. One that captures what its maker captured itself is made
+  with a frame, as before.
 - **A function the compiler's rule refused is tried** (#339; decision 0023). What
   pays is a model's guess. Native code the model wrongly took was found by a
   script's runs. A hot function it wrongly refused was never tried, since there
@@ -54,6 +71,17 @@ the release does not publish without one (`tests/release_corpus.rs`,
   bench --auto` over five programs: what a user gets without asking beside the
   best of the VM, warmed and compiled. A report, until its rows come from the
   runners.
+- **A program may carry what its native code was guessed from** (#339, step
+  C3; cig-compile's decision 0022). Section `guesses` of a stage `c` program
+  holds a profile's bytes: the types a `.cigar` file declares, as the compiler
+  turned them into guesses. It is the compiler's and its `verify`'s. Nothing
+  that runs a program reads it: a program with the section, whole, damaged or
+  of another version, runs as the program without it (test
+  `a_program_with_guesses_runs_as_without_them`). The record's `guessed` says
+  how many functions have such a guess, written where any has. For the
+  family's compilers: `program::GUESSES_SECTION`, `Record::guessed`,
+  `Build::guessed`. Format: `docs/PROGRAMS.md`.
+
 - **A name for a constant costs nothing** (#279, #339; decision 0022). `stick
   MOD = 1000003` at the top of a script was captured by every function that read
   it. It is the constant there now, as if it were written out, and a function

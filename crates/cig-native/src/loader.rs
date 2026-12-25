@@ -37,6 +37,84 @@
 use crate::format::{Arch, Tables, MAX_ARGS};
 use crate::Context;
 
+// ----- the convention ---------------------------------------------------
+
+/// The convention with its name given: [`native!`] gives it, and nothing
+/// else calls this.
+macro_rules! of_convention {
+    ($abi:literal; fn($($arg:tt)*) $(-> $ret:ty)?) => {
+        unsafe extern $abi fn($($arg)*) $(-> $ret)?
+    };
+    ($abi:literal; $(#[$meta:meta])* $vis:vis unsafe fn $($rest:tt)*) => {
+        $(#[$meta])* $vis unsafe extern $abi fn $($rest)*
+    };
+}
+
+/// A function of **the convention**: the one calling convention a
+/// processor's native code is made for, whatever the system. Every
+/// function native code is called by, and every one it calls, is of it,
+/// so a section's code is the same bytes on Linux, macOS and Windows and
+/// only the loader differs by system.
+///
+/// | processor | the convention | Rust's name for it |
+/// |---|---|---|
+/// | x86-64 | System V AMD64 | `"sysv64"` |
+/// | aarch64 | AAPCS64 | `"C"` |
+///
+/// On x86-64 that is the system's own on Linux and macOS, and not on
+/// Windows: there the Rust function that calls native code saves what
+/// its own callers expect kept and System V lets a callee lose (`rsi`,
+/// `rdi`, `xmm6` to `xmm15`), and no shadow space is given or expected.
+/// On aarch64 the three systems differ from AAPCS64 only in what the
+/// boundary never uses: arguments on the stack, and `x18`, which native
+/// code never names.
+///
+/// **This macro is the one place the convention is written.** It has two
+/// forms:
+///
+/// - `native!(fn(a: A, b: B) -> R)` is the type of a pointer to such a
+///   function: an entry's ([`EntryFn`]), a body's ([`BodyFn`]) and each
+///   field of the helpers' table ([`Helpers`]).
+/// - `native! { unsafe fn name(a: A) -> R { .. } }` defines one: the
+///   crate's glue between a body and a [`Host`].
+///
+/// Written out by hand it does not build for both processors: `"sysv64"`
+/// is no convention of aarch64, and a function declared `extern "C"` is
+/// not, on x86-64, of the type the helpers' table takes, on Linux as on
+/// Windows. What no type holds is an address made into a function: it is
+/// made into an [`EntryFn`] or a [`BodyFn`] and into nothing else, and a
+/// test reads the crate's sources for a convention written out anywhere
+/// but here (`loader/tests.rs`, `the_convention_is_written_in_one_place`).
+#[cfg(target_arch = "x86_64")]
+macro_rules! native {
+    ($($it:tt)*) => { of_convention! { "sysv64"; $($it)* } };
+}
+
+/// [`native!`] for every other processor: `"C"`, which is AAPCS64 on
+/// aarch64. No native code is made for any but these two
+/// ([`Arch`]), and on the rest the types only have to compile.
+#[cfg(not(target_arch = "x86_64"))]
+macro_rules! native {
+    ($($it:tt)*) => { of_convention! { "C"; $($it)* } };
+}
+
+/// The convention's name on this processor, as Rust has it: what
+/// [`EntryFn`], [`BodyFn`] and the helpers are declared with.
+pub const CONVENTION: &str = if cfg!(target_arch = "x86_64") {
+    "sysv64"
+} else {
+    "C"
+};
+
+/// An entry, in the convention: `args` is one 64-bit slot an argument,
+/// `ret` one slot for the result, and what it returns is its status, 0
+/// or the kind of exit.
+pub type EntryFn = native!(fn(ctx: *mut Context, args: *const u64, ret: *mut u64) -> u32);
+
+/// A body, in the convention: entered at resume index `at` of its
+/// function, it returns a stop's bits ([`Stop::bits`]).
+pub type BodyFn = native!(fn(ctx: *mut Context, at: u32) -> u64);
+
 /// How a body, or [`Host::run`], came back: the low 32 bits are a pc,
 /// and the bits from 32 up say what happened there.
 ///
@@ -92,8 +170,8 @@ impl Stop {
 ///
 /// Each field's offset in this table is part of the interface: a body
 /// loads a function pointer by its offset here and calls through it in
-/// the target's C convention. [`mod@layout`](crate::layout) states the
-/// offsets as constants.
+/// the convention ([`BodyFn`] says which that is on a processor).
+/// [`mod@layout`](crate::layout) states the offsets as constants.
 #[repr(C)]
 pub struct Helpers {
     /// Offset 0. `run(ctx, from, to)`: run the frame's bytecode from
@@ -104,13 +182,13 @@ pub struct Helpers {
     /// carry is made and its callee run to its return before `run`
     /// goes on; at one it cannot carry, and at what ends the frame (a
     /// return, a tail call), `run` stands at the instruction.
-    pub run: unsafe extern "C" fn(ctx: *mut Context, from: u32, to: u32) -> u64,
+    pub run: native!(fn(ctx: *mut Context, from: u32, to: u32) -> u64),
     /// Offset 8. `list(ctx, reg)`: 1 when register `reg` holds a list
     /// whose elements native code may read and write where they lie
     /// until its next call of a helper, with `ctx.left` set to the
     /// address of the first and `ctx.right` to how many there are; 0
     /// otherwise, with nothing written.
-    pub list: unsafe extern "C" fn(ctx: *mut Context, reg: u32) -> u32,
+    pub list: native!(fn(ctx: *mut Context, reg: u32) -> u32),
     /// Offset 16. `again(ctx, pc)`: the instruction at `pc` has machine
     /// code in the body for some operands, and these are not among
     /// them: run that one instruction. Returns a stop's bits:
@@ -119,7 +197,7 @@ pub struct Helpers {
     /// runtime ran nothing and takes the frame back: the body returns
     /// that stop as it is. The runtime counts these calls, which is how
     /// it finds a body whose guesses keep failing.
-    pub again: unsafe extern "C" fn(ctx: *mut Context, pc: u32) -> u64,
+    pub again: native!(fn(ctx: *mut Context, pc: u32) -> u64),
     /// Offset 24. `push(ctx, list, value, dst)`: `list.push(value)` for
     /// the list in register `list` and the value in register `value`,
     /// its result (the list) put in register `dst`. 1 when the runtime
@@ -127,7 +205,7 @@ pub struct Helpers {
     /// list it can add to now. Native code cannot do this where the
     /// list lies: adding an element may move them all, and a value that
     /// owns memory is shared by a count only the runtime keeps.
-    pub push: unsafe extern "C" fn(ctx: *mut Context, list: u32, value: u32, dst: u32) -> u32,
+    pub push: native!(fn(ctx: *mut Context, list: u32, value: u32, dst: u32) -> u32),
     /// Offset 32. `copy(ctx, dst, src)`: register `dst` takes register
     /// `src`'s value, whatever either holds: what `mov` does. 1 when
     /// the runtime did it; 0, with nothing changed, when it cannot (a
@@ -137,14 +215,14 @@ pub struct Helpers {
     /// shared and freed by a count only the runtime keeps. It runs no
     /// instruction: the frame's address, the steps left and every list
     /// in view stand, but for a view of register `dst`.
-    pub copy: unsafe extern "C" fn(ctx: *mut Context, dst: u32, src: u32) -> u32,
+    pub copy: native!(fn(ctx: *mut Context, dst: u32, src: u32) -> u32),
     /// Offset 40. `clear(ctx, reg)`: register `reg` holds null, and
     /// what it held is freed. 1 when the runtime did it; 0, with
     /// nothing changed, when it cannot (the register carries a cell).
     /// Native code asks for this before it writes a number over a
     /// register that holds a value that owns memory. It runs no
     /// instruction, as `copy` runs none.
-    pub clear: unsafe extern "C" fn(ctx: *mut Context, reg: u32) -> u32,
+    pub clear: native!(fn(ctx: *mut Context, reg: u32) -> u32),
     /// Offset 48. `fields(ctx, reg)`: 1 when register `reg` holds a map
     /// that has a shape, whose values native code may read and write
     /// where they lie until its next call of a helper. `ctx.left` is
@@ -154,7 +232,7 @@ pub struct Helpers {
     /// A map of a given shape has the same keys in the same places as
     /// every other of it, so how far a field's value lies from the first,
     /// found once ([`Context::sites`]), is how far it lies in each.
-    pub fields: unsafe extern "C" fn(ctx: *mut Context, reg: u32) -> u32,
+    pub fields: native!(fn(ctx: *mut Context, reg: u32) -> u32),
     /// Offset 56. `quick(ctx, pc)`: run the one instruction at `pc`
     /// where the frame stands, without the interpreter's loop, when it
     /// is one the runtime can run that way with the operands it has: a
@@ -174,7 +252,7 @@ pub struct Helpers {
     /// the instruction only reads, or writes a value where one was, and
     /// is no longer where machine code saw it when the instruction may
     /// add to a list or a map or take from one.
-    pub quick: unsafe extern "C" fn(ctx: *mut Context, pc: u32) -> u32,
+    pub quick: native!(fn(ctx: *mut Context, pc: u32) -> u32),
     /// Offset 64. `take(ctx, dst, at)`: register `dst` takes the value that
     /// lies at `at`, shared, as `copy` takes a register's: 1. 0, with
     /// nothing changed, when the host cannot (the register carries a
@@ -188,7 +266,7 @@ pub struct Helpers {
     /// the view holds. It runs no instruction and changes nothing but
     /// register `dst`, so what is in view stays in view, `dst`'s own and
     /// what it led to apart.
-    pub take: unsafe extern "C" fn(ctx: *mut Context, dst: u32, at: u64) -> u32,
+    pub take: native!(fn(ctx: *mut Context, dst: u32, at: u64) -> u32),
     /// Offset 72. `look(ctx, at)`: a view on what the value at `at` holds,
     /// where it lies. [`Item::MAP`] for a map that has a shape and a value:
     /// `ctx.left` is then the address of its first value and `ctx.right`
@@ -202,7 +280,7 @@ pub struct Helpers {
     /// and `grid[y][x]` need of the row: no register takes it, so no count
     /// is kept and nothing is freed. The new view holds as long as the one
     /// it was reached from. It runs no instruction and changes nothing.
-    pub look: unsafe extern "C" fn(ctx: *mut Context, at: u64) -> u32,
+    pub look: native!(fn(ctx: *mut Context, at: u64) -> u32),
     /// Offset 80. `captured(ctx, up)`: the address of the value that the
     /// variable captured as upvalue `up` holds, in the closure whose body
     /// this is, or 0 when there is no such capture. It is an address `take`
@@ -216,29 +294,29 @@ pub struct Helpers {
     /// other while the interpreter runs; a view reached from it ends with
     /// that, as one reached from a register does when the register is
     /// written.
-    pub captured: unsafe extern "C" fn(ctx: *mut Context, up: u32) -> u64,
+    pub captured: native!(fn(ctx: *mut Context, up: u32) -> u64),
     /// Offset 88. `run_in(ctx, from, to)`: [`run`](Helpers::run) in the
     /// function of the call in place the context names ([`Context::within`]).
     /// The frames of that call and of the ones around it are there while it
     /// runs, and gone again when it returns.
-    pub run_in: unsafe extern "C" fn(ctx: *mut Context, from: u32, to: u32) -> u64,
+    pub run_in: native!(fn(ctx: *mut Context, from: u32, to: u32) -> u64),
     /// Offset 96. `again_in(ctx, pc)`: [`again`](Helpers::again) there, with
     /// the frames as `run_in` has them.
-    pub again_in: unsafe extern "C" fn(ctx: *mut Context, pc: u32) -> u64,
+    pub again_in: native!(fn(ctx: *mut Context, pc: u32) -> u64),
     /// Offset 104. `quick_in(ctx, pc)`: [`quick`](Helpers::quick) there, on the
     /// function's registers. No frame is made for it.
-    pub quick_in: unsafe extern "C" fn(ctx: *mut Context, pc: u32) -> u32,
+    pub quick_in: native!(fn(ctx: *mut Context, pc: u32) -> u32),
     /// Offset 112. `which(ctx, reg)`: which function of the program register
     /// `reg` holds: one more than its index in the module, and 0 for any other
     /// value. It runs no instruction and changes nothing, so the answer stands
     /// until the register is written: a body can ask once ahead of a loop that
     /// calls the function in it.
-    pub which: unsafe extern "C" fn(ctx: *mut Context, reg: u32) -> u32,
+    pub which: native!(fn(ctx: *mut Context, reg: u32) -> u32),
     /// Offset 120. `captured_in(ctx, reg, up)`: [`captured`](Helpers::captured)
     /// of the closure in register `reg`: where the value of its captured
     /// variable `up` lies, for as long as the register holds the closure. 0 when
     /// it holds none, or one with no such capture.
-    pub captured_in: unsafe extern "C" fn(ctx: *mut Context, reg: u32, up: u32) -> u64,
+    pub captured_in: native!(fn(ctx: *mut Context, reg: u32, up: u32) -> u64),
 }
 
 /// What [`Helpers::look`] found, as it answers.
@@ -314,7 +392,7 @@ const _: () = {
 };
 
 /// What the helpers are on the runtime's side: safe code the crate's
-/// `extern "C"` glue calls through [`Code::enter`]. A panic in any
+/// glue, functions of the convention, calls through [`Code::enter`]. A panic in any
 /// method is caught there, the body is told [`Stop::Raised`] and
 /// [`Code::enter`] resumes the panic once the body has returned.
 pub trait Host {
@@ -540,13 +618,16 @@ impl Mapped {
     /// **The bytes are the code generator's.** `code` and `tables` are
     /// the code and the tables of one native section made by cig's code
     /// generator for this machine. So each entry's offset is the first
-    /// instruction of a function that follows the entry convention,
-    /// `extern "C" fn(*mut Context, *const u64, *mut u64) -> u32`; reads
+    /// instruction of a function that follows the entry convention
+    /// ([`EntryFn`]); reads
     /// exactly as many argument slots as the entry has arguments; writes
     /// at most the one result slot; touches no other memory than the
     /// context, those slots and its own stack, of which one call uses at
     /// most [`MAX_FRAME`](crate::MAX_FRAME) bytes and calls nest no
-    /// deeper than the context's `depth_left`; and returns. `code` and
+    /// deeper than the context's `depth_left`; and returns. Each body's
+    /// offset is the first instruction of a function of the body
+    /// signature ([`BodyFn`]) that calls nothing but the helpers, through
+    /// the context's table, in the same convention. `code` and
     /// `tables` may be one body of such a section, with tables that hold
     /// that body alone at offset 0.
     ///
@@ -709,6 +790,31 @@ pub fn sealed(bytes: &[u8]) -> Result<std::fs::File, MapError> {
     sys::sealed(bytes)
 }
 
+/// The helpers' table for the host `$host`: the crate's glue, a function
+/// of the convention for each helper.
+macro_rules! helpers_of {
+    ($host:ty) => {
+        Helpers {
+            run: glue::host_run_c::<$host>,
+            list: glue::host_list_c::<$host>,
+            again: glue::host_again_c::<$host>,
+            push: glue::host_push_c::<$host>,
+            copy: glue::host_copy_c::<$host>,
+            clear: glue::host_clear_c::<$host>,
+            fields: glue::host_fields_c::<$host>,
+            quick: glue::host_quick_c::<$host>,
+            take: glue::host_take_c::<$host>,
+            look: glue::host_look_c::<$host>,
+            captured: glue::host_captured_c::<$host>,
+            run_in: glue::host_run_in_c::<$host>,
+            again_in: glue::host_again_in_c::<$host>,
+            quick_in: glue::host_quick_in_c::<$host>,
+            which: glue::host_which_c::<$host>,
+            captured_in: glue::host_captured_in_c::<$host>,
+        }
+    };
+}
+
 /// What a call needs of an entry.
 #[derive(Clone, Copy)]
 struct Armed {
@@ -791,24 +897,7 @@ impl Code {
         if at >= b.resumes {
             return None;
         }
-        let helpers = Helpers {
-            run: sys::host_run_c::<H>,
-            list: sys::host_list_c::<H>,
-            again: sys::host_again_c::<H>,
-            push: sys::host_push_c::<H>,
-            copy: sys::host_copy_c::<H>,
-            clear: sys::host_clear_c::<H>,
-            fields: sys::host_fields_c::<H>,
-            quick: sys::host_quick_c::<H>,
-            take: sys::host_take_c::<H>,
-            look: sys::host_look_c::<H>,
-            captured: sys::host_captured_c::<H>,
-            run_in: sys::host_run_in_c::<H>,
-            again_in: sys::host_again_in_c::<H>,
-            quick_in: sys::host_quick_in_c::<H>,
-            which: sys::host_which_c::<H>,
-            captured_in: sys::host_captured_in_c::<H>,
-        };
+        let helpers = helpers_of!(H);
         ctx.helpers = &helpers as *const Helpers;
         ctx.host = host as *mut H as *mut core::ffi::c_void;
         // SAFETY: `b.offset` is a body of the tables this mapping was
@@ -823,44 +912,98 @@ impl Code {
         ctx.helpers = core::ptr::null();
         ctx.host = core::ptr::null_mut();
         // Resume the panic a helper caught, if any.
-        if let Some(payload) = sys::take_panic() {
+        if let Some(payload) = glue::take_panic() {
             std::panic::resume_unwind(payload);
         }
         Some(Stop::from_bits(bits).unwrap_or(Stop::Defect(0)))
     }
 }
 
+/// Call the entry whose first instruction lies at `entry` with `args`,
+/// one 64-bit slot an argument: the status it returned and its result
+/// slot. What [`Code::call`] does once it has found the entry in its
+/// mapping, for code that no [`Mapped`] holds.
+///
+/// It is for this crate's tests of the convention and for its probe
+/// (`examples/loader_probe.rs`), which run code on systems that have no
+/// loader yet: code the test program was linked with, or code the probe
+/// mapped by a system's own calls. A program reaches native code through
+/// [`Mapped::arm`] and no other way.
+///
+/// # Safety
+///
+/// `entry` is the first instruction of a function of the entry
+/// convention ([`EntryFn`]) that reads `args.len()` argument slots, in
+/// memory that can be run and does not change while it runs; and the
+/// function keeps what [`Mapped::arm`] asks of an entry.
+#[doc(hidden)]
 #[cfg(all(
-    target_os = "linux",
+    target_pointer_width = "64",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-mod sys {
-    //! Linux on x86-64 and aarch64: `mmap`, the comparison, the call,
-    //! `munmap`, the sealed memory file, and the two `extern "C"` glue
-    //! functions between a body and a [`super::Host`]. Every `unsafe`
-    //! block of the crate but one (the `value::agrees` helper) is here.
+pub unsafe fn call_at(entry: *const u8, ctx: &mut Context, args: &[u64]) -> (u32, u64) {
+    let mut result = 0u64;
+    // SAFETY: a function pointer is an address, and the caller vouched
+    // that a function of this signature starts at this one.
+    let entry: EntryFn = unsafe { core::mem::transmute::<*const u8, EntryFn>(entry) };
+    // SAFETY: the entry convention's own terms. `ctx` is one context,
+    // exclusively borrowed for the call; `args` points to as many slots
+    // as the function reads; `result` is one slot.
+    let status = unsafe { entry(ctx, args.as_ptr(), &mut result) };
+    (status, result)
+}
 
-    // Native code is compiled against the 64-bit layout of the context
-    // and the helpers. x86-64 and aarch64 also have targets with 32-bit
-    // pointers (`x86_64-unknown-linux-gnux32`, `aarch64-unknown-linux-gnu_ilp32`):
-    // the loader is not built for them.
-    const _: () = assert!(core::mem::size_of::<usize>() == 8);
+/// Enter the body whose first instruction lies at `body` at its resume
+/// index `at`, with `host` behind the helpers: what [`Code::enter`] does
+/// once it has found the body in its mapping, for code that no
+/// [`Mapped`] holds. The helpers are the crate's own glue, a panic in a
+/// method of `host` is caught there and resumed once the body has
+/// returned, and a stop that is none of the three kinds comes back as
+/// [`Stop::Defect`]`(0)`, all as [`Code::enter`] has it.
+///
+/// It is for what [`call_at`] is for, and for nothing else.
+///
+/// # Safety
+///
+/// `body` is the first instruction of a function of the body signature
+/// ([`BodyFn`]) that has a resume index `at`, in memory that can be run
+/// and does not change while it runs; and the function keeps what
+/// [`Mapped::arm`] asks of a body.
+#[doc(hidden)]
+#[cfg(all(
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub unsafe fn enter_at<H: Host>(body: *const u8, at: u32, ctx: &mut Context, host: &mut H) -> Stop {
+    let helpers = helpers_of!(H);
+    ctx.helpers = &helpers as *const Helpers;
+    ctx.host = host as *mut H as *mut core::ffi::c_void;
+    // SAFETY: a function pointer is an address, and the caller vouched
+    // that a function of the body signature starts at this one.
+    let entered: BodyFn = unsafe { core::mem::transmute::<*const u8, BodyFn>(body) };
+    // SAFETY: the body signature's own terms. The helpers' table lives
+    // on this stack frame until the body has returned, and `ctx.host`
+    // points to `host`, borrowed exclusively for the length of the call.
+    let bits = unsafe { entered(ctx, at) };
+    ctx.helpers = core::ptr::null();
+    ctx.host = core::ptr::null_mut();
+    if let Some(payload) = glue::take_panic() {
+        std::panic::resume_unwind(payload);
+    }
+    Stop::from_bits(bits).unwrap_or(Stop::Defect(0))
+}
 
-    use super::MapError;
+mod glue {
+    //! The glue between a body and a [`super::Host`]: a function of the
+    //! convention for each helper, the same on every system. Each finds
+    //! its host by the context, asks it, and catches a panic: none
+    //! crosses a frame of native code.
+
     use super::{Host, Item, Stop};
     use crate::Context;
     use std::any::Any;
     use std::cell::RefCell;
-    use std::io::Write;
-    use std::os::unix::io::{AsRawFd, FromRawFd};
     use std::panic::{catch_unwind, AssertUnwindSafe};
-
-    /// An entry, in the target's C convention.
-    type Entry = unsafe extern "C" fn(*mut Context, *const u64, *mut u64) -> u32;
-
-    /// A body, in the target's C convention: entered at resume index
-    /// `at` of its function, returns a stop's bits.
-    type BodyFn = unsafe extern "C" fn(*mut Context, u32) -> u64;
 
     thread_local! {
         /// Where a helper's panic is kept for [`super::Code::enter`] to
@@ -889,173 +1032,187 @@ mod sys {
         CAUGHT.with(|cell| cell.borrow_mut().take())
     }
 
-    /// `extern "C"` glue for `Host::run`. Reads `ctx.host` as `&mut H`,
-    /// catches a panic and returns [`Stop::Raised`]`(from)` with the
-    /// panic stashed for [`super::Code::enter`] to resume.
-    pub(super) unsafe extern "C" fn host_run_c<H: Host>(
-        ctx: *mut Context,
-        from: u32,
-        to: u32,
-    ) -> u64 {
-        // SAFETY: `enter`'s caller borrows `host` exclusively for the
-        // length of the body's run, and the body has not returned yet,
-        // so `ctx.host` is a valid `*mut H` to a live `H` (set by
-        // `enter` before the body was entered). `ctx` itself is the
-        // same exclusive borrow.
-        let host_ptr = unsafe { (*ctx).host as *mut H };
-        let ctx_ptr = ctx;
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            // SAFETY: `host_ptr` is a valid `&mut H` for the length of
-            // the call, as above; `ctx_ptr` is `&mut Context`.
-            let host = unsafe { &mut *host_ptr };
-            let cx = unsafe { &mut *ctx_ptr };
-            host.run(cx, from, to)
-        }));
-        match result {
-            Ok(stop) => match stop {
-                Stop::Defect(_) => Stop::Defect(0).bits(),
-                other => other.bits(),
-            },
-            Err(payload) => {
-                store_panic(payload);
-                Stop::Raised(from).bits()
+    native! {
+        /// The glue for `Host::run`. Reads `ctx.host` as `&mut H`,
+        /// catches a panic and returns [`Stop::Raised`]`(from)` with the
+        /// panic stashed for [`super::Code::enter`] to resume.
+        pub(super) unsafe fn host_run_c<H: Host>(
+            ctx: *mut Context,
+            from: u32,
+            to: u32,
+        ) -> u64 {
+            // SAFETY: `enter`'s caller borrows `host` exclusively for the
+            // length of the body's run, and the body has not returned yet,
+            // so `ctx.host` is a valid `*mut H` to a live `H` (set by
+            // `enter` before the body was entered). `ctx` itself is the
+            // same exclusive borrow.
+            let host_ptr = unsafe { (*ctx).host as *mut H };
+            let ctx_ptr = ctx;
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                // SAFETY: `host_ptr` is a valid `&mut H` for the length of
+                // the call, as above; `ctx_ptr` is `&mut Context`.
+                let host = unsafe { &mut *host_ptr };
+                let cx = unsafe { &mut *ctx_ptr };
+                host.run(cx, from, to)
+            }));
+            match result {
+                Ok(stop) => match stop {
+                    Stop::Defect(_) => Stop::Defect(0).bits(),
+                    other => other.bits(),
+                },
+                Err(payload) => {
+                    store_panic(payload);
+                    Stop::Raised(from).bits()
+                }
             }
         }
     }
 
-    /// `extern "C"` glue for `Host::list`. On panic, `0` with the
-    /// panic stashed.
-    pub(super) unsafe extern "C" fn host_list_c<H: Host>(ctx: *mut Context, reg: u32) -> u32 {
-        // SAFETY: as in `host_run_c`.
-        let host_ptr = unsafe { (*ctx).host as *mut H };
-        let ctx_ptr = ctx;
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            let host = unsafe { &mut *host_ptr };
-            let cx = unsafe { &mut *ctx_ptr };
-            host.list(cx, reg)
-        }));
-        match result {
-            Ok(true) => 1,
-            Ok(false) => 0,
-            Err(payload) => {
-                store_panic(payload);
-                0
+    native! {
+        /// The glue for `Host::list`. On panic, `0` with the
+        /// panic stashed.
+        pub(super) unsafe fn host_list_c<H: Host>(ctx: *mut Context, reg: u32) -> u32 {
+            // SAFETY: as in `host_run_c`.
+            let host_ptr = unsafe { (*ctx).host as *mut H };
+            let ctx_ptr = ctx;
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let host = unsafe { &mut *host_ptr };
+                let cx = unsafe { &mut *ctx_ptr };
+                host.list(cx, reg)
+            }));
+            match result {
+                Ok(true) => 1,
+                Ok(false) => 0,
+                Err(payload) => {
+                    store_panic(payload);
+                    0
+                }
             }
         }
     }
 
-    /// `extern "C"` glue for `Host::again`: as [`host_run_c`], and a
-    /// panic comes back as [`Stop::Raised`]`(pc)`.
-    pub(super) unsafe extern "C" fn host_again_c<H: Host>(ctx: *mut Context, pc: u32) -> u64 {
-        // SAFETY: as in `host_run_c`.
-        let host_ptr = unsafe { (*ctx).host as *mut H };
-        let ctx_ptr = ctx;
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            let host = unsafe { &mut *host_ptr };
-            let cx = unsafe { &mut *ctx_ptr };
-            host.again(cx, pc)
-        }));
-        match result {
-            Ok(stop) => match stop {
-                Stop::Defect(_) => Stop::Defect(0).bits(),
-                other => other.bits(),
-            },
-            Err(payload) => {
-                store_panic(payload);
-                Stop::Raised(pc).bits()
+    native! {
+        /// The glue for `Host::again`: as [`host_run_c`], and a
+        /// panic comes back as [`Stop::Raised`]`(pc)`.
+        pub(super) unsafe fn host_again_c<H: Host>(ctx: *mut Context, pc: u32) -> u64 {
+            // SAFETY: as in `host_run_c`.
+            let host_ptr = unsafe { (*ctx).host as *mut H };
+            let ctx_ptr = ctx;
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let host = unsafe { &mut *host_ptr };
+                let cx = unsafe { &mut *ctx_ptr };
+                host.again(cx, pc)
+            }));
+            match result {
+                Ok(stop) => match stop {
+                    Stop::Defect(_) => Stop::Defect(0).bits(),
+                    other => other.bits(),
+                },
+                Err(payload) => {
+                    store_panic(payload);
+                    Stop::Raised(pc).bits()
+                }
             }
         }
     }
 
-    /// `extern "C"` glue for `Host::push`. On panic, `0` with the
-    /// panic stashed.
-    pub(super) unsafe extern "C" fn host_push_c<H: Host>(
-        ctx: *mut Context,
-        list: u32,
-        value: u32,
-        dst: u32,
-    ) -> u32 {
-        // SAFETY: as in `host_run_c`.
-        let host_ptr = unsafe { (*ctx).host as *mut H };
-        let ctx_ptr = ctx;
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            let host = unsafe { &mut *host_ptr };
-            let cx = unsafe { &mut *ctx_ptr };
-            host.push(cx, list, value, dst)
-        }));
-        match result {
-            Ok(true) => 1,
-            Ok(false) => 0,
-            Err(payload) => {
-                store_panic(payload);
-                0
+    native! {
+        /// The glue for `Host::push`. On panic, `0` with the
+        /// panic stashed.
+        pub(super) unsafe fn host_push_c<H: Host>(
+            ctx: *mut Context,
+            list: u32,
+            value: u32,
+            dst: u32,
+        ) -> u32 {
+            // SAFETY: as in `host_run_c`.
+            let host_ptr = unsafe { (*ctx).host as *mut H };
+            let ctx_ptr = ctx;
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let host = unsafe { &mut *host_ptr };
+                let cx = unsafe { &mut *ctx_ptr };
+                host.push(cx, list, value, dst)
+            }));
+            match result {
+                Ok(true) => 1,
+                Ok(false) => 0,
+                Err(payload) => {
+                    store_panic(payload);
+                    0
+                }
             }
         }
     }
 
-    /// `extern "C"` glue for `Host::copy`. On panic, `0` with the
-    /// panic stashed.
-    pub(super) unsafe extern "C" fn host_copy_c<H: Host>(
-        ctx: *mut Context,
-        dst: u32,
-        src: u32,
-    ) -> u32 {
-        // SAFETY: as in `host_run_c`.
-        let host_ptr = unsafe { (*ctx).host as *mut H };
-        let ctx_ptr = ctx;
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            let host = unsafe { &mut *host_ptr };
-            let cx = unsafe { &mut *ctx_ptr };
-            host.copy(cx, dst, src)
-        }));
-        match result {
-            Ok(true) => 1,
-            Ok(false) => 0,
-            Err(payload) => {
-                store_panic(payload);
-                0
+    native! {
+        /// The glue for `Host::copy`. On panic, `0` with the
+        /// panic stashed.
+        pub(super) unsafe fn host_copy_c<H: Host>(
+            ctx: *mut Context,
+            dst: u32,
+            src: u32,
+        ) -> u32 {
+            // SAFETY: as in `host_run_c`.
+            let host_ptr = unsafe { (*ctx).host as *mut H };
+            let ctx_ptr = ctx;
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let host = unsafe { &mut *host_ptr };
+                let cx = unsafe { &mut *ctx_ptr };
+                host.copy(cx, dst, src)
+            }));
+            match result {
+                Ok(true) => 1,
+                Ok(false) => 0,
+                Err(payload) => {
+                    store_panic(payload);
+                    0
+                }
             }
         }
     }
 
-    /// `extern "C"` glue for `Host::clear`. On panic, `0` with the
-    /// panic stashed.
-    pub(super) unsafe extern "C" fn host_clear_c<H: Host>(ctx: *mut Context, reg: u32) -> u32 {
-        // SAFETY: as in `host_run_c`.
-        let host_ptr = unsafe { (*ctx).host as *mut H };
-        let ctx_ptr = ctx;
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            let host = unsafe { &mut *host_ptr };
-            let cx = unsafe { &mut *ctx_ptr };
-            host.clear(cx, reg)
-        }));
-        match result {
-            Ok(true) => 1,
-            Ok(false) => 0,
-            Err(payload) => {
-                store_panic(payload);
-                0
+    native! {
+        /// The glue for `Host::clear`. On panic, `0` with the
+        /// panic stashed.
+        pub(super) unsafe fn host_clear_c<H: Host>(ctx: *mut Context, reg: u32) -> u32 {
+            // SAFETY: as in `host_run_c`.
+            let host_ptr = unsafe { (*ctx).host as *mut H };
+            let ctx_ptr = ctx;
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let host = unsafe { &mut *host_ptr };
+                let cx = unsafe { &mut *ctx_ptr };
+                host.clear(cx, reg)
+            }));
+            match result {
+                Ok(true) => 1,
+                Ok(false) => 0,
+                Err(payload) => {
+                    store_panic(payload);
+                    0
+                }
             }
         }
     }
 
-    /// `extern "C"` glue for `Host::fields`. On panic, `0` with the
-    /// panic stashed.
-    pub(super) unsafe extern "C" fn host_fields_c<H: Host>(ctx: *mut Context, reg: u32) -> u32 {
-        // SAFETY: as in `host_run_c`.
-        let host_ptr = unsafe { (*ctx).host as *mut H };
-        let ctx_ptr = ctx;
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            let host = unsafe { &mut *host_ptr };
-            let cx = unsafe { &mut *ctx_ptr };
-            host.fields(cx, reg)
-        }));
-        match result {
-            Ok(true) => 1,
-            Ok(false) => 0,
-            Err(payload) => {
-                store_panic(payload);
-                0
+    native! {
+        /// The glue for `Host::fields`. On panic, `0` with the
+        /// panic stashed.
+        pub(super) unsafe fn host_fields_c<H: Host>(ctx: *mut Context, reg: u32) -> u32 {
+            // SAFETY: as in `host_run_c`.
+            let host_ptr = unsafe { (*ctx).host as *mut H };
+            let ctx_ptr = ctx;
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let host = unsafe { &mut *host_ptr };
+                let cx = unsafe { &mut *ctx_ptr };
+                host.fields(cx, reg)
+            }));
+            match result {
+                Ok(true) => 1,
+                Ok(false) => 0,
+                Err(payload) => {
+                    store_panic(payload);
+                    0
+                }
             }
         }
     }
@@ -1090,69 +1247,77 @@ mod sys {
         }
     }
 
-    /// `extern "C"` glue for `Host::quick`.
-    pub(super) unsafe extern "C" fn host_quick_c<H: Host>(ctx: *mut Context, pc: u32) -> u32 {
-        // SAFETY: the context is a body's.
-        unsafe { answer::<H>(ctx, |host, cx| host.quick(cx, pc)) }
+    native! {
+        /// The glue for `Host::quick`.
+        pub(super) unsafe fn host_quick_c<H: Host>(ctx: *mut Context, pc: u32) -> u32 {
+            // SAFETY: the context is a body's.
+            unsafe { answer::<H>(ctx, |host, cx| host.quick(cx, pc)) }
+        }
     }
 
-    /// `extern "C"` glue for `Host::quick_in`.
-    pub(super) unsafe extern "C" fn host_quick_in_c<H: Host>(ctx: *mut Context, pc: u32) -> u32 {
-        // SAFETY: the context is a body's.
-        unsafe { answer::<H>(ctx, |host, cx| host.quick_in(cx, pc)) }
+    native! {
+        /// The glue for `Host::quick_in`.
+        pub(super) unsafe fn host_quick_in_c<H: Host>(ctx: *mut Context, pc: u32) -> u32 {
+            // SAFETY: the context is a body's.
+            unsafe { answer::<H>(ctx, |host, cx| host.quick_in(cx, pc)) }
+        }
     }
 
-    /// `extern "C"` glue for `Host::take`. On panic, `0` with the
-    /// panic stashed.
-    pub(super) unsafe extern "C" fn host_take_c<H: Host>(
-        ctx: *mut Context,
-        dst: u32,
-        at: u64,
-    ) -> u32 {
-        // SAFETY: as in `host_run_c`.
-        let host_ptr = unsafe { (*ctx).host as *mut H };
-        let ctx_ptr = ctx;
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            // SAFETY: native code hands an address in view
-            // ([`Helpers::take`]): one the host gave it for a value of its
-            // own type, or counted from that inside the same list or map,
-            // which has not moved or been freed since. It is shared here,
-            // before the host writes the register: what the register held
-            // may be the last to hold what the value lies in.
-            let value = unsafe { (*(at as *const H::Value)).clone() };
-            let host = unsafe { &mut *host_ptr };
-            let cx = unsafe { &mut *ctx_ptr };
-            host.take(cx, dst, value)
-        }));
-        match result {
-            Ok(true) => 1,
-            Ok(false) => 0,
-            Err(payload) => {
-                store_panic(payload);
-                0
+    native! {
+        /// The glue for `Host::take`. On panic, `0` with the
+        /// panic stashed.
+        pub(super) unsafe fn host_take_c<H: Host>(
+            ctx: *mut Context,
+            dst: u32,
+            at: u64,
+        ) -> u32 {
+            // SAFETY: as in `host_run_c`.
+            let host_ptr = unsafe { (*ctx).host as *mut H };
+            let ctx_ptr = ctx;
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                // SAFETY: native code hands an address in view
+                // ([`Helpers::take`]): one the host gave it for a value of its
+                // own type, or counted from that inside the same list or map,
+                // which has not moved or been freed since. It is shared here,
+                // before the host writes the register: what the register held
+                // may be the last to hold what the value lies in.
+                let value = unsafe { (*(at as *const H::Value)).clone() };
+                let host = unsafe { &mut *host_ptr };
+                let cx = unsafe { &mut *ctx_ptr };
+                host.take(cx, dst, value)
+            }));
+            match result {
+                Ok(true) => 1,
+                Ok(false) => 0,
+                Err(payload) => {
+                    store_panic(payload);
+                    0
+                }
             }
         }
     }
 
-    /// `extern "C"` glue for `Host::look`. On panic, "neither" with the
-    /// panic stashed.
-    pub(super) unsafe extern "C" fn host_look_c<H: Host>(ctx: *mut Context, at: u64) -> u32 {
-        // SAFETY: as in `host_run_c`.
-        let host_ptr = unsafe { (*ctx).host as *mut H };
-        let ctx_ptr = ctx;
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            // SAFETY: an address in view, as in `host_take_c`; nothing is
-            // written or freed while the host looks at the value.
-            let value = unsafe { &*(at as *const H::Value) };
-            let host = unsafe { &mut *host_ptr };
-            let cx = unsafe { &mut *ctx_ptr };
-            host.look(cx, value)
-        }));
-        match result {
-            Ok(item) => item as u32,
-            Err(payload) => {
-                store_panic(payload);
-                Item::NEITHER
+    native! {
+        /// The glue for `Host::look`. On panic, "neither" with the
+        /// panic stashed.
+        pub(super) unsafe fn host_look_c<H: Host>(ctx: *mut Context, at: u64) -> u32 {
+            // SAFETY: as in `host_run_c`.
+            let host_ptr = unsafe { (*ctx).host as *mut H };
+            let ctx_ptr = ctx;
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                // SAFETY: an address in view, as in `host_take_c`; nothing is
+                // written or freed while the host looks at the value.
+                let value = unsafe { &*(at as *const H::Value) };
+                let host = unsafe { &mut *host_ptr };
+                let cx = unsafe { &mut *ctx_ptr };
+                host.look(cx, value)
+            }));
+            match result {
+                Ok(item) => item as u32,
+                Err(payload) => {
+                    store_panic(payload);
+                    Item::NEITHER
+                }
             }
         }
     }
@@ -1173,26 +1338,32 @@ mod sys {
         })
     }
 
-    /// `extern "C"` glue for `Host::captured`.
-    pub(super) unsafe extern "C" fn host_captured_c<H: Host>(ctx: *mut Context, up: u32) -> u64 {
-        // SAFETY: the context is a body's.
-        unsafe { told::<H>(ctx, |host| host.captured(up) as u64) }
+    native! {
+        /// The glue for `Host::captured`.
+        pub(super) unsafe fn host_captured_c<H: Host>(ctx: *mut Context, up: u32) -> u64 {
+            // SAFETY: the context is a body's.
+            unsafe { told::<H>(ctx, |host| host.captured(up) as u64) }
+        }
     }
 
-    /// `extern "C"` glue for `Host::which`.
-    pub(super) unsafe extern "C" fn host_which_c<H: Host>(ctx: *mut Context, reg: u32) -> u32 {
-        // SAFETY: the context is a body's.
-        unsafe { told::<H>(ctx, |host| u64::from(host.which(reg))) as u32 }
+    native! {
+        /// The glue for `Host::which`.
+        pub(super) unsafe fn host_which_c<H: Host>(ctx: *mut Context, reg: u32) -> u32 {
+            // SAFETY: the context is a body's.
+            unsafe { told::<H>(ctx, |host| u64::from(host.which(reg))) as u32 }
+        }
     }
 
-    /// `extern "C"` glue for `Host::captured_in`.
-    pub(super) unsafe extern "C" fn host_captured_in_c<H: Host>(
-        ctx: *mut Context,
-        reg: u32,
-        up: u32,
-    ) -> u64 {
-        // SAFETY: the context is a body's.
-        unsafe { told::<H>(ctx, |host| host.captured_in(reg, up) as u64) }
+    native! {
+        /// The glue for `Host::captured_in`.
+        pub(super) unsafe fn host_captured_in_c<H: Host>(
+            ctx: *mut Context,
+            reg: u32,
+            up: u32,
+        ) -> u64 {
+            // SAFETY: the context is a body's.
+            unsafe { told::<H>(ctx, |host| host.captured_in(reg, up) as u64) }
+        }
     }
 
     /// What `ask` gives with the host standing in the call in place the context
@@ -1230,21 +1401,46 @@ mod sys {
         given
     }
 
-    /// `extern "C"` glue for `run` in a call in place ([`within`]).
-    pub(super) unsafe extern "C" fn host_run_in_c<H: Host>(
-        ctx: *mut Context,
-        from: u32,
-        to: u32,
-    ) -> u64 {
-        // SAFETY: the context is a body's, and so is the helper asked for.
-        unsafe { within::<H>(ctx, from, |it| (it.run)(ctx, from, to)) }
+    native! {
+        /// The glue for `run` in a call in place ([`within`]).
+        pub(super) unsafe fn host_run_in_c<H: Host>(
+            ctx: *mut Context,
+            from: u32,
+            to: u32,
+        ) -> u64 {
+            // SAFETY: the context is a body's, and so is the helper asked for.
+            unsafe { within::<H>(ctx, from, |it| (it.run)(ctx, from, to)) }
+        }
     }
 
-    /// `extern "C"` glue for `again` in a call in place ([`within`]).
-    pub(super) unsafe extern "C" fn host_again_in_c<H: Host>(ctx: *mut Context, pc: u32) -> u64 {
-        // SAFETY: as in `host_run_in_c`.
-        unsafe { within::<H>(ctx, pc, |it| (it.again)(ctx, pc)) }
+    native! {
+        /// The glue for `again` in a call in place ([`within`]).
+        pub(super) unsafe fn host_again_in_c<H: Host>(ctx: *mut Context, pc: u32) -> u64 {
+            // SAFETY: as in `host_run_in_c`.
+            unsafe { within::<H>(ctx, pc, |it| (it.again)(ctx, pc)) }
+        }
     }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod sys {
+    //! Linux on x86-64 and aarch64: `mmap`, the comparison, the call,
+    //! `munmap` and the sealed memory file.
+
+    // Native code is compiled against the 64-bit layout of the context
+    // and the helpers. x86-64 and aarch64 also have targets with 32-bit
+    // pointers (`x86_64-unknown-linux-gnux32`, `aarch64-unknown-linux-gnu_ilp32`):
+    // the loader is not built for them.
+    const _: () = assert!(core::mem::size_of::<usize>() == 8);
+
+    use super::MapError;
+    use super::{BodyFn, EntryFn};
+    use crate::Context;
+    use std::io::Write;
+    use std::os::unix::io::{AsRawFd, FromRawFd};
 
     /// The seals a memory file holds before [`sealed`] gives it out: no
     /// write and no writable shared mapping, no change of its length
@@ -1416,8 +1612,8 @@ mod sys {
             // SAFETY: `offset` is inside the mapping, so the address
             // is; a function pointer is an address, and the caller
             // vouched that a function of this signature starts there.
-            let entry: Entry = unsafe {
-                core::mem::transmute::<*mut u8, Entry>(self.ptr.cast::<u8>().add(offset as usize))
+            let entry: EntryFn = unsafe {
+                core::mem::transmute::<*mut u8, EntryFn>(self.ptr.cast::<u8>().add(offset as usize))
             };
             // SAFETY: the entry convention's own terms. `ctx` is one
             // context, exclusively borrowed for the call; `args` points
@@ -1468,9 +1664,8 @@ mod sys {
     //! Every other target: there is no mapping, so there is nothing to
     //! compare or call.
 
-    use super::{Host, MapError};
+    use super::MapError;
     use crate::Context;
-    use std::any::Any;
 
     /// There is no memory file to seal where nothing could map it.
     pub(super) fn sealed(_bytes: &[u8]) -> Result<std::fs::File, MapError> {
@@ -1509,118 +1704,6 @@ mod sys {
         pub(super) unsafe fn enter_at(&self, _offset: u32, _ctx: &mut Context, _at: u32) -> u64 {
             match *self {}
         }
-    }
-
-    pub(super) fn take_panic() -> Option<Box<dyn Any + Send + 'static>> {
-        None
-    }
-
-    /// Only ever read as a function pointer on a target that has a
-    /// loader; its address stays, so this one is never called. The
-    /// type parameter is kept so the signature matches the real glue's.
-    #[allow(clippy::extra_unused_type_parameters)]
-    pub(super) unsafe extern "C" fn host_run_c<H: Host>(
-        _ctx: *mut Context,
-        _from: u32,
-        _to: u32,
-    ) -> u64 {
-        0
-    }
-
-    #[allow(clippy::extra_unused_type_parameters)]
-    pub(super) unsafe extern "C" fn host_list_c<H: Host>(_ctx: *mut Context, _reg: u32) -> u32 {
-        0
-    }
-
-    #[allow(clippy::extra_unused_type_parameters)]
-    pub(super) unsafe extern "C" fn host_again_c<H: Host>(_ctx: *mut Context, _pc: u32) -> u64 {
-        0
-    }
-
-    #[allow(clippy::extra_unused_type_parameters)]
-    pub(super) unsafe extern "C" fn host_push_c<H: Host>(
-        _ctx: *mut Context,
-        _list: u32,
-        _value: u32,
-        _dst: u32,
-    ) -> u32 {
-        0
-    }
-
-    #[allow(clippy::extra_unused_type_parameters)]
-    pub(super) unsafe extern "C" fn host_copy_c<H: Host>(
-        _ctx: *mut Context,
-        _dst: u32,
-        _src: u32,
-    ) -> u32 {
-        0
-    }
-
-    #[allow(clippy::extra_unused_type_parameters)]
-    pub(super) unsafe extern "C" fn host_clear_c<H: Host>(_ctx: *mut Context, _reg: u32) -> u32 {
-        0
-    }
-
-    #[allow(clippy::extra_unused_type_parameters)]
-    pub(super) unsafe extern "C" fn host_fields_c<H: Host>(_ctx: *mut Context, _reg: u32) -> u32 {
-        0
-    }
-
-    #[allow(clippy::extra_unused_type_parameters)]
-    pub(super) unsafe extern "C" fn host_quick_c<H: Host>(_ctx: *mut Context, _pc: u32) -> u32 {
-        0
-    }
-
-    #[allow(clippy::extra_unused_type_parameters)]
-    pub(super) unsafe extern "C" fn host_take_c<H: Host>(
-        _ctx: *mut Context,
-        _dst: u32,
-        _at: u64,
-    ) -> u32 {
-        0
-    }
-
-    #[allow(clippy::extra_unused_type_parameters)]
-    pub(super) unsafe extern "C" fn host_look_c<H: Host>(_ctx: *mut Context, _at: u64) -> u32 {
-        0
-    }
-
-    #[allow(clippy::extra_unused_type_parameters)]
-    pub(super) unsafe extern "C" fn host_captured_c<H: Host>(_ctx: *mut Context, _up: u32) -> u64 {
-        0
-    }
-
-    #[allow(clippy::extra_unused_type_parameters)]
-    pub(super) unsafe extern "C" fn host_run_in_c<H: Host>(
-        _ctx: *mut Context,
-        _from: u32,
-        _to: u32,
-    ) -> u64 {
-        0
-    }
-
-    #[allow(clippy::extra_unused_type_parameters)]
-    pub(super) unsafe extern "C" fn host_again_in_c<H: Host>(_ctx: *mut Context, _pc: u32) -> u64 {
-        0
-    }
-
-    #[allow(clippy::extra_unused_type_parameters)]
-    pub(super) unsafe extern "C" fn host_quick_in_c<H: Host>(_ctx: *mut Context, _pc: u32) -> u32 {
-        0
-    }
-
-    #[allow(clippy::extra_unused_type_parameters)]
-    pub(super) unsafe extern "C" fn host_which_c<H: Host>(_ctx: *mut Context, _reg: u32) -> u32 {
-        0
-    }
-
-    #[allow(clippy::extra_unused_type_parameters)]
-    pub(super) unsafe extern "C" fn host_captured_in_c<H: Host>(
-        _ctx: *mut Context,
-        _reg: u32,
-        _up: u32,
-    ) -> u64 {
-        0
     }
 }
 

@@ -1913,6 +1913,22 @@ impl<'p> $Host<'_, '_, 'p> {
         }
     }
 
+    /// [`Host::quick`] for `closure` ([`quick_closure`]). In a call in place
+    /// the frame on top is the body's and not the function's that makes it
+    /// ([`Host::quick_in`]): what that function captured cannot be handed on
+    /// from there, and a closure that captures it is not made here.
+    fn quick_function(&mut self, d: &DecodedInstr) -> Option<()> {
+        let is_own = (self.m.frames.last()).is_some_and(|frame| frame.base == self.base);
+        if !is_own {
+            let child = *self.proto.children.get(d.b_u as usize)?;
+            let ups = &self.program.heads.get(child)?.upvalues;
+            if ups.iter().any(|up| up.kind != UpvalKind::ParentLocal) {
+                return None;
+            }
+        }
+        quick_closure(self.m, self.program, self.proto, self.base, d)
+    }
+
     /// [`Host::quick`] for every other instruction, and for the
     /// uncommon cases of those above: the fast path's own function,
     /// both its tiers. Out of line: its frame is large, and the arms
@@ -1924,6 +1940,9 @@ impl<'p> $Host<'_, '_, 'p> {
         };
         if !quick_runs(d.op) {
             return 0;
+        }
+        if d.op == Op::CLOSURE {
+            return u32::from(self.quick_function(d).is_some());
         }
         let Machine {
             interp,

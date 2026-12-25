@@ -128,6 +128,41 @@ fn an_instruction_of_a_call_in_place_runs_without_its_frame_or_raises_with_it() 
     assert_eq!(of(PLACED[0]), (0, (10, 2)));
 }
 
+/// How many function values a run of `src` made that no frame was made for, and
+/// what it printed, with every call in place that can be.
+fn made_by_quick(src: &str) -> (String, u64) {
+    let quick = PLACED[3];
+    assert_eq!((quick.1, quick.4), (Turn::Quick, Place::Every));
+    let before = quick_closures();
+    let (said, (in_place, _)) = placed(src, quick);
+    assert!(in_place >= 5, "{in_place} calls in place");
+    (said, quick_closures() - before)
+}
+
+#[test]
+fn a_function_value_is_made_in_a_call_in_place_from_the_calls_registers() {
+    // What it captures is an argument and a value made just before it.
+    let makes = "pull adds(by) {\n  stick twice = by * 2\n  snuff pack(x) => x + twice + by\n}\nroll t = 0\nfor i in 0..5 {\n  stick f = adds(i)\n  t = t * 3 + f(1)\n}\nexhale t\n";
+    let printed = script_agrees_under_bodies(makes, 0);
+    assert_eq!(printed, "295\n");
+    // `adds` itself, and one a turn.
+    assert_eq!(made_by_quick(makes), (printed, 6));
+    for budget in (1..80).step_by(7) {
+        script_agrees_under_bodies(makes, budget);
+    }
+    // What the maker captured itself is its own closure's. The frame on top is
+    // the body's, which captured something else at the same number: the frame
+    // is made, and the value with it.
+    let hands_on = "pull within(z) {\n  pull around(a) {\n    pull more(b) {\n      snuff pack(c) => [a, b, c]\n    }\n    roll all = []\n    for i in 0..5 {\n      stick f = more(i)\n      all.push([z, f(1)])\n    }\n    snuff all\n  }\n  snuff around(7)\n}\nexhale within(9)\n";
+    let printed = script_agrees_under_bodies(hands_on, 0);
+    assert!(
+        printed.starts_with("[[9, [7, 0, 1]], [9, [7, 1, 1]]"),
+        "{printed}"
+    );
+    // `within`, `around` and `more`, and none of `more`'s.
+    assert_eq!(made_by_quick(hands_on), (printed, 3));
+}
+
 #[test]
 fn calls_in_place_nest_as_deep_as_calls_do_and_no_deeper() {
     // `down` has itself in place three deep, and what is below them is

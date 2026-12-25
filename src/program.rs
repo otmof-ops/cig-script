@@ -280,6 +280,12 @@ pub const MAX_PAYLOAD2: u64 = 64 * 1024 * 1024;
 pub const ALIGN: u64 = 16;
 /// The section that holds a stage `c` program's native code.
 pub const NATIVE_SECTION: &str = "native";
+/// The section that holds what a compiler guessed a stage `c` program's
+/// native code from, beside what it proved: a profile's bytes, as
+/// `cig_native::profile` writes them. It is the compiler's and its
+/// `verify`'s, which compiles the program again from it; it is never
+/// required, and nothing that runs a program reads it.
+pub const GUESSES_SECTION: &str = "guesses";
 /// Section `native`'s body starts at a file offset that is a multiple of
 /// this instead: the largest unit any target maps a file in, so the
 /// program maps its code where it lies in its own file.
@@ -414,6 +420,10 @@ pub struct Record {
     /// takes: written where there is machine code and its maker says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<String>,
+    /// How many of its functions have machine code with a guess from a
+    /// declared type (section `guesses`): written where there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guessed: Option<u32>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -560,6 +570,9 @@ pub struct Build {
     pub own_flags: bool,
     /// What made its machine code, where it has some.
     pub backend: Option<String>,
+    /// How many functions have machine code with a guess from a declared
+    /// type, where any has.
+    pub guessed: Option<u32>,
     /// The sections after `source`, in table order.
     pub sections: Vec<Section>,
 }
@@ -578,6 +591,7 @@ impl Build {
             target: target.to_string(),
             own_flags: false,
             backend: None,
+            guessed: None,
             sections: Vec::new(),
         }
     }
@@ -654,6 +668,7 @@ pub fn append2(runtime: &[u8], b: &Build) -> Result<Vec<u8>, String> {
         runtime_sha256: sha256_hex(runtime),
         own_flags: b.own_flags,
         backend: b.backend.clone(),
+        guessed: b.guessed,
     };
     check_record(&record)?;
     let source_encoding = if b.source.len() >= DEFLATE_FROM {
