@@ -12,8 +12,8 @@ Three trees of the library are partial. `llvm-project-llvmorg-23.1.6` has no `ll
 |---|---|---|
 | 1 | One convention per processor, same bytes on three systems? | Yes for cig's code as it is made today. One hazard is on the Rust side on Windows x86-64 (the red zone), and it has a one-flag fix. No engine in the library ships the same bytes across systems. |
 | 2 | macOS, Apple silicon | Mapping the program's own file as on Linux is not confirmed and is expected to be refused. Build the cache route first for both uses: anonymous memory, writable, then executable once, then the maximum protection lowered and read back. |
-| 3 | macOS, Intel | Same cache route. The Linux file mapping may work unchanged; that is a measurement. No per-thread protection exists there. |
-| 4 | Windows | A read and execute view of a file section for a program; a page-file section written through one view, then held only by a handle without write access, for the cache. One fixed unwind record covers every x86-64 function. |
+| 3 | macOS, Intel | Same cache route, measured to work as written. The Linux file mapping works too, but macOS lets a running program's file be written, so it is no route for code. No per-thread protection exists there. |
+| 4 | Windows | A read and execute view of a file section for a program; a page-file section written through one view, then mapped read and execute and left with no handle at all, for the cache. One fixed unwind record covers every x86-64 function. Under Arbitrary Code Guard neither loads. |
 | 5 | Keys | The system can stay out of the code's key. Wasmtime, .NET and Julia put it in because their code differs by system; cig's would not. |
 | 6 | What cig builds | The convention first, then Windows x86-64, Windows on ARM, macOS Intel, macOS Apple silicon. Section 7. |
 
@@ -37,6 +37,8 @@ Three trees of the library are partial. `llvm-project-llvmorg-23.1.6` has no `ll
 | Debugger, crash report | The frame chain serves on macOS. Windows needs a table, section 5. |
 
 **Fix for the red zone:** build the crates that hold the glue with `-C no-redzone=yes` for Windows x86-64 (`rust-1.100.0/compiler/rustc_session/src/options.rs:2283`). cig-script says it in `.cargo/config.toml`, for `cfg(all(target_arch = "x86_64", target_os = "windows"))`. The glue is generic over the runtime's host, so its code is made in the crate that names the host, and cargo reads the configuration of the workspace that is built, not of a dependency: cig-compile, whose runtime links the same glue, has to say the same in its own.
+
+**What the compiler does without the flag, read here (rustc 1.99.1).** A `sysv64` function that calls nothing and keeps two words on the stack was compiled for three targets. For `x86_64-unknown-linux-gnu` it keeps them below the stack pointer (`movq %rdi, -16(%rsp)`). For `x86_64-pc-windows-gnu` and `x86_64-pc-windows-msvc` it lowers the stack pointer first (`subq $24, %rsp`), with the flag and without it. So this compiler did not give that function a red zone on Windows; the rule quoted above is not all that decides it, and what else does was not read. The flag stays: with it every function carries LLVM's `noredzone` (seen in the IR of `cig-native` built for Windows), so that nothing below the stack pointer is used no longer rests on what one function showed.
 
 **Who does this already.** Nobody in the library, at the boundary. Wasmtime is nearest: its code calls itself in one convention on every system (`wasmtime-v50.0.1/crates/cranelift/src/lib.rs:201-222`), but what the host calls uses the system's own (`lib.rs:188-189`), and an artifact is refused on another system (`crates/wasmtime/src/engine/serialization.rs:225-230`). Rust's EFI target is the mirror case, the Windows convention on a host that is not Windows (`rust-1.100.0/compiler/rustc_target/src/spec/targets/x86_64_unknown_uefi.rs:5`).
 
@@ -65,6 +67,8 @@ Three trees of the library are partial. `llvm-project-llvmorg-23.1.6` has no `ll
 
 **Which cig follows.** The engines that use `MAP_JIT` patch code for the life of the process. cig writes once, so Wasmtime's sequence fits. JavaScriptCore's `vm_protect(..., true, VM_PROT_READ | VM_PROT_EXECUTE)` (`ExecutableAllocator.cpp:336`) is the stand-in for a seal: the maximum protection only goes down. `mach_vm_region` reports it, which stands in for reading the seals back.
 
+**Measured on Intel, where the same route is taken (section 4).** Every step is as proposed: the code runs after one `mprotect`; `vm_protect` lowers the maximum (`KERN_SUCCESS`); `mach_vm_region` reads back read and execute for both; after that `mprotect` to read and write is refused (error 13), `vm_protect` is refused (`KERN_PROTECTION_FAILURE`), a write ends the process (`SIGBUS`), and the code still runs. With `MAP_JIT` the answers are the same there. Apple silicon has not answered yet.
+
 **What it asks of the binary.** Without the hardened runtime: no entitlement. With it: `allow-jit` plus `MAP_JIT`, or `allow-unsigned-executable-memory` (developer.apple.com/documentation/security/hardened-runtime). .NET's probe shows the refusal is an error, `EACCES`, and not a kill (`doublemapping.cpp:174-184`).
 
 **A stronger later step.** Put the code in a segment of the program's Mach-O that an ad-hoc signature covers, so the system maps it at start. Go's linker writes that signature itself, with no Apple tool (`go-go1.27.4/src/cmd/internal/codesign/codesign.go:5-10`, `:207`, `:227`).
@@ -72,7 +76,9 @@ Three trees of the library are partial. `llvm-project-llvmorg-23.1.6` has no `ll
 ## 4. macOS on Intel
 
 - There is no per-thread protection: "The pthread_jit_write_protect_np API is not available on Intel" (`ProcessExecutableMemory.cpp:490-493`), and OTP says `MAP_JIT` there gives "unprotected RWX pages" (`beam_jit_main.cpp:193-194`).
-- Memory protection applies "only for apps that adopt the Hardened Runtime" (Apple's page on just-in-time compilers). The Linux file mapping may therefore work as it is. Measure it.
+- Memory protection applies "only for apps that adopt the Hardened Runtime" (Apple's page on just-in-time compilers). The Linux file mapping may therefore work as it is. Measure it. **Measured 2026-12-26 on `macos-15-intel`:** a page of a file that has no signature maps read and execute and runs.
+- **A running program's file can be opened for writing there** (same run: the open is given, where Linux answers "text file busy" and Windows a sharing violation). So what `Mapped::arm` asks of its caller, that the file does not change under the mapping, has nothing of the system's behind it on macOS, and a private mapping is not a copy. A compiled program's code therefore takes the cache's route on Intel too: read, checked, copied into anonymous memory (section 7, step 5).
+- **A program that has a signature must not have its own file opened for writing.** In the run under an ad-hoc signature with the runtime option, the three questions asked after the probe had opened its own file for writing were each ended at their start (`SIGKILL`, before the program's first line), and every question before it ran. That order is the evidence; the probe now asks it by itself (`started-after`) and says what the kernel holds of the signature (`mac-signature`). For cig it means: nothing replaces a signed cig by writing into its file. A new file is renamed over it.
 - .NET refuses its two mappings under Rosetta (`doublemapping.cpp:58-62`). An x86-64 cig on Apple silicon is a case of its own.
 
 ## 5. Windows
@@ -95,7 +101,7 @@ None keeps the second property by the system's own refusal. cig takes .NET's obj
 **Arbitrary Code Guard.**
 - Found out before: `GetProcessMitigationPolicy` with `ProcessDynamicCodePolicy`, field `ProhibitDynamicCode` (learn.microsoft.com/windows/win32/api/winnt/ns-winnt-process_mitigation_dynamic_code_policy).
 - What happens: the call fails with `ERROR_DYNAMIC_CODE_BLOCKED` and the process lives (`chromium-158.0.8127.88/sandbox/win/src/process_mitigations_dyncode_unittest.cc:307-308`).
-- Chromium's test notes that only a view asked for as both executable and writable is refused: "Any other access request will succeed even with the mitigation enabled" (`:97-98`, `:137-138`). If that holds, the file view loads under it. It is a comment in a test, so measure it.
+- Chromium's test notes that only a view asked for as both executable and writable is refused: "Any other access request will succeed even with the mitigation enabled" (`:97-98`, `:137-138`). **It does not hold for a view asked for as executable.** Measured 2026-12-26 on `windows-latest` and `windows-11-arm`: with the policy set by the process on itself, `MapViewOfFile(FILE_MAP_READ | FILE_MAP_EXECUTE)` is refused with error 1655 for a file's section and for a page-file section alike, and the process lives. So under the guard no native code loads by either route: cig asks the policy first, names it, and runs the bytecode.
 
 **Control Flow Guard.** No registration is needed. "The default behavior for executable pages allocated is to be marked valid call targets for CFG"; `FILE_MAP_TARGETS_INVALID` is the opt-out (MapViewOfFile page). Rust adds the checks only under `-C control-flow-guard` (`rust-1.100.0/compiler/rustc_codegen_llvm/src/context.rs:386-402`).
 
@@ -104,11 +110,15 @@ None keeps the second property by the system's own refusal. cig takes .NET's obj
 | Case | Without a table |
 |---|---|
 | A leaf that never throws | Nothing breaks. cig's functions are not leaves by that definition. |
-| A panic in a helper, caught at the glue | Nothing breaks: the search goes up from the helper through Rust frames, which have tables, and stops at the glue. Reasoned, section 8. |
-| A stack trace | Wrong or cut from the first cig frame on. |
-| A hardware fault in cig's code | The search goes wrong at the faulting frame; the process ends with a poor crash record. |
+| A panic in a helper, caught at the glue | Nothing breaks: the search goes up from the helper through Rust frames, which have tables, and stops at the glue. Measured, section 8, point 8. |
+| A stack trace | Cut at the first cig frame. Measured: the standard library's backtrace, taken in a helper under a body's frame, has 6 frames where the whole stack has 15. |
+| A hardware fault in cig's code | The search goes wrong at the faulting frame; the process ends with a poor crash record. Measured on x86-64: a walk from the fault takes the saved `rbp` for a return address. |
+
+With a record the trace is whole (15 frames) and the walk from a fault goes body, program, system, on both processors (measured 2026-12-26 on `windows-latest` and `windows-11-arm`). So the record is registered from the first loader on, not added later.
 
 **The fix is small on x86-64.** Every function of cig's begins `push rbp; mov rbp, rsp`, so one record with two codes covers the whole mapping. SpiderMonkey does exactly this (`ProcessExecutableMemory.cpp:135-166`, registered at `:284`). Wasmtime and Julia use `RtlAddFunctionTable` (`wasmtime-v50.0.1/crates/wasmtime/src/runtime/vm/sys/windows/unwind64.rs:29-33`, `julia-v1.13.4/src/debuginfo.cpp:224-226`); .NET uses the growable form (`dotnet-runtime-v11.0.0/src/coreclr/vm/codeman.cpp:237`). The record's offsets are 32 bits from one base, so it must lie in the mapping; SpiderMonkey keeps a page inside the region for it (`:204-207`). On ARM a record covers at most 1 MiB (`:210-215`), so cig needs one per function, from the body table.
+
+**What a process can still do to its own view.** `VirtualProtect` refuses `PAGE_READWRITE` and `PAGE_EXECUTE_READWRITE` for a read and execute view, of a file's section and of a page-file section (error 87). It does not refuse `PAGE_EXECUTE_WRITECOPY` for the view of a file: the process then has pages it can write, which are a copy of its own (measured 2026-12-26 on `windows-latest` and `windows-11-arm`; that the file keeps its bytes is the probe's `win-file-copy-write`). Linux is the same: `mprotect` makes a private mapping of a file writable, and the file is not written (measured 2026-12-26 on Linux 7.0, x86-64, this study's own machine: the probe's `linux-private-mprotect`). So the guarantee is not that a process cannot get a writable copy of its code. It is this: cig never asks for one, no page is ever both writable and executable by what cig does, and nothing outside the process can change what is mapped, since the file is held against writers and the section has no handle and no name. Whether the view of a page-file section takes write-copy too, and whether a section made with `SEC_NO_CHANGE` refuses it, is asked (section 8, points 14 and 15).
 
 **`FlushInstructionCache`.** "Applications should call FlushInstructionCache if they generate or modify code in memory" (learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-flushinstructioncache). Call it for the cache's section on both processors, as LuaJIT, Wasmtime and OTP do (`lj_mcode.c:50`, `wasmtime-v50.0.1/crates/jit-icache-coherence/src/win.rs:39`, `beam_jit_main.cpp:457`). A file view the process never wrote is not that case; calling it costs nothing.
 
@@ -139,19 +149,23 @@ The three that name the system emit different code for each. If cig's bytes are 
 
 - Guarantee: the view is of a file, read and execute from the start, never changed.
 - Weaker than Linux: nothing. Writers are refused while the handle is open, which Linux does not give.
-- Test: `VirtualQuery` reports `PAGE_EXECUTE_READ` and `MEM_MAPPED`; `VirtualProtect` to any writable protection fails; opening the file for writing fails while it is mapped.
+- Test: `VirtualQuery` reports `PAGE_EXECUTE_READ` and `MEM_MAPPED`; `VirtualProtect` to `PAGE_READWRITE` and to `PAGE_EXECUTE_READWRITE` fails; opening the file for writing fails while it is mapped. All measured (section 8, points 4 and 5). `VirtualProtect` to `PAGE_EXECUTE_WRITECOPY` is done, which is section 5's "What a process can still do to its own view".
 
-**Step 2, Windows x86-64, the cache.**
-1. `CreateFileMappingW(INVALID_HANDLE_VALUE, PAGE_EXECUTE_READWRITE)`, no name.
-2. `MapViewOfFile(FILE_MAP_WRITE)`, copy the checked bytes and the record, `UnmapViewOfFile`.
-3. `DuplicateHandle` asking for read and execute map access only, closing the source.
-4. `MapViewOfFile(FILE_MAP_READ | FILE_MAP_EXECUTE)` on the new handle, `FlushInstructionCache`, compare, register the table.
+**Step 2, Windows x86-64, the cache.** Corrected by what was measured: no handle is kept.
+1. `GetProcessMitigationPolicy(ProcessDynamicCodePolicy)`: where the process prohibits dynamic code, stop here and say so.
+2. `CreateFileMappingW(INVALID_HANDLE_VALUE, PAGE_EXECUTE_READWRITE)`, no name.
+3. `MapViewOfFile(FILE_MAP_WRITE)`, copy the checked bytes and the record, `UnmapViewOfFile`.
+4. `MapViewOfFile(FILE_MAP_READ | FILE_MAP_EXECUTE)` on the same handle.
+5. `CloseHandle`. The view keeps the section alive; with no handle and no name, nobody can ask for another view of it.
+6. `VirtualQuery` read back (`PAGE_EXECUTE_READ`, `MEM_MAPPED`), `FlushInstructionCache`, compare, register the table.
 
-- Guarantee: no view is both writable and executable; the pages are written before any executable view exists.
-- Weaker than Linux: the refusal of a later writable view rests on a handle's access, not on a seal the object carries.
-- Test, the stand-in for reading seals back: `MapViewOfFile(FILE_MAP_WRITE)` on the kept handle fails with access denied, and `VirtualProtect` fails.
+- Guarantee: no view is both writable and executable; the pages are written before any executable view exists; after step 5 there is no way to a second view.
+- Why not a handle with less access, as first written here: a handle with read and execute access, duplicated with `SECTION_MAP_WRITE` asked for, gives a handle whose view can be written (measured 2026-12-26 on `windows-latest` and `windows-11-arm`, the probe's `win-section-more-access`). A handle's access is no guarantee inside the process.
+- Weaker than Linux: there is no seal to read back. What stands in for it is that the section cannot be reached. Between steps 2 and 5 a process that may duplicate this one's handles could take one, and keep a way to write the pages; such a process may write this one's memory anyway. What `VirtualProtect` does with `PAGE_EXECUTE_WRITECOPY` on this view is not measured yet (section 8, point 15).
+- Test: `VirtualQuery` as read back; `VirtualProtect` to `PAGE_READWRITE` and `PAGE_EXECUTE_READWRITE` fails; the code runs with every handle closed (the probe's `win-closed-*`).
+- Written, and not used by cig yet: `Mapped::of_bytes` in `crates/cig-native/src/loader.rs`.
 
-**Step 3, Windows on ARM, both.** The same calls. `FlushInstructionCache` always. One unwind record per function. Probe frames of exactly 4,096 bytes.
+**Step 3, Windows on ARM, both.** The same calls. `FlushInstructionCache` always. One unwind record per function. Probe frames of exactly 4,096 bytes. The record's packed form (flag 1, a frame pair and no other register, the frame in units of sixteen bytes) is taken by the system and walks right for `stp x29, x30, [sp, #-N]!; mov x29, sp` (measured 2026-12-26 on `windows-11-arm`).
 
 **Step 4, macOS, the cache, both processors.**
 1. `mmap`, anonymous, private, read and write.
@@ -164,10 +178,11 @@ The three that name the system emit different code for each. If cig's bytes are 
 
 - Weaker than Linux: the memory is anonymous, and it is changed with `mprotect` once. No page is ever both writable and executable.
 - Test: `mprotect` to writable fails afterward, and so does `vm_protect`.
+- Written, and not used by cig yet: `Mapped::of_bytes` in `crates/cig-native/src/loader.rs`. Its seven steps are measured one by one on Intel (`mac-anon-*`, 2026-12-26, `macos-15-intel`), under no signature and under an ad-hoc one with the runtime option, with no entitlement in either. The function itself has not run on a Mac yet: `loader-bytes-*` is its first run. Apple silicon has not answered.
 
-**Step 5, macOS, a compiled program.** Intel: try the Linux call and keep it if it is measured to work. Apple silicon: use step 4's route on bytes read from the program's file, and say so. The signed segment (section 3) is the follow-up.
+**Step 5, macOS, a compiled program.** Step 4's route on bytes read from the program's file, on both processors, and say so. On Intel the Linux call is measured to work, and is not taken: the system lets the program's file be written while it runs (section 4). The signed segment (section 3) is the follow-up.
 
-**Falling back.** Every refusal is `MapError::Refused` with the system's error, and the script runs its bytecode, as on Linux today ([the format](../../crates/cig-native/README.md), "When the system refuses"). One line under the existing verbose output: `native code not loaded: <call>: <error>; running bytecode`. Under Arbitrary Code Guard, ask the policy first and name it.
+**Falling back.** Every refusal is `MapError::Refused` with the system's error, and the script runs its bytecode, as on Linux today ([the format](../../crates/cig-native/README.md), "When the system refuses"). One line under the existing verbose output: `native code not loaded: <call>: <error>; running bytecode`. Under Arbitrary Code Guard, ask the policy first and name it: the system refuses the executable view there whatever came before (measured, section 5).
 
 **What CI can and cannot show:**
 
@@ -175,23 +190,47 @@ The three that name the system emit different code for each. If cig's bytes are 
 |---|---|---|
 | `windows-latest` | Steps 0 to 2; Arbitrary Code Guard, by a child that sets the policy on itself as Chromium's sandbox does (`chromium-158.0.8127.88/sandbox/win/src/process_mitigations.cc:231-233`) | Policies an administrator sets; a crash report's quality |
 | `windows-11-arm` | Step 3 | The same |
-| `macos-15-intel` | Steps 4 and 5; whether the file mapping works | The hardened runtime with a real identity; notarization |
+| `macos-15-intel` | Steps 4 and 5; whether the file mapping works; the same under an ad-hoc signature with the runtime option | The hardened runtime with a real identity; notarization |
 | `macos-latest` | Steps 4 and 5; whether an unsigned file page runs | The same; Rosetta, unless the image has it |
 
 ## 8. What has to be measured first
 
 None of these is confirmed here. Each is a question to a system, and gets an experiment on that system before anything rests on the answer.
 
-1. **Apple silicon, an unsigned file page mapped executable.** Expected to be refused or killed. No Apple document was found. Measure on `macos-latest`, in a child process.
-2. **Lowering the maximum protection after `mprotect`, and reading it back, on anonymous memory without `MAP_JIT`,** on both processors. JavaScriptCore does it on a remapped region; SpiderMonkey's note on macOS 11.2 concerns `MAP_JIT` pages. Measure.
-3. **Arbitrary Code Guard and a read-and-execute view.** Chromium's comment says it passes; Microsoft's page does not say. The same question for step 2's section, which was writable once. Measure both.
-4. **`VirtualProtect` cannot make a read-and-execute view writable.** Reasoned from "All mapped views of the object must be compatible with this protection". Measure.
-5. **A running program's own file cannot be opened for writing.** Not cited. Measure.
-6. **`CSR_64` holds no `xmm` register, nor `RSI` or `RDI`.** The lists are generated and were not read. Step 0's test settles it.
-7. **LLVM emits Windows unwind data for a `sysv64` function on a Windows target,** and whether any glue function is in fact a leaf that uses the red zone. Read the disassembly once.
-8. **The panic search never reaches a cig frame.** Reasoned from Microsoft's unwind procedure. Run step 0's test once without a registered table.
-9. **ARM unwind codes for cig's prologue.** Not worked out.
+1. **Apple silicon, an unsigned file page mapped executable.** Expected to be refused or killed. No Apple document was found. Measure on `macos-latest`, in a child process. Not answered yet. On Intel (measured 2026-12-26 on `macos-15-intel`) it maps and runs.
+2. **Lowering the maximum protection after `mprotect`, and reading it back, on anonymous memory without `MAP_JIT`,** on both processors. JavaScriptCore does it on a remapped region; SpiderMonkey's note on macOS 11.2 concerns `MAP_JIT` pages. Measure. **Measured 2026-12-26 on `macos-15-intel`:** it is lowered (`KERN_SUCCESS`) and reads back read and execute, now and at most; `mprotect` (error 13) and `vm_protect` (`KERN_PROTECTION_FAILURE`) to read and write are refused after it, a write ends the process with `SIGBUS`, and the code runs before and after. The same with `MAP_JIT`, and the same under an ad-hoc signature with the runtime option. Apple silicon: not answered yet.
+3. **Arbitrary Code Guard and a read-and-execute view.** Chromium's comment says it passes; Microsoft's page does not say. The same question for step 2's section, which was writable once. Measure both. **Measured 2026-12-26 on `windows-latest` and `windows-11-arm`:** neither passes. `MapViewOfFile(FILE_MAP_READ | FILE_MAP_EXECUTE)` is refused with error 1655 on both routes, and the process lives.
+4. **`VirtualProtect` cannot make a read-and-execute view writable.** Reasoned from "All mapped views of the object must be compatible with this protection". Measure. **Measured 2026-12-26 on `windows-latest` and `windows-11-arm`:** `PAGE_READWRITE` and `PAGE_EXECUTE_READWRITE` are refused (error 87) for the view of a file's section and of a page-file section. `PAGE_EXECUTE_WRITECOPY` is done for the view of a file's section. A second view with `FILE_MAP_WRITE` is refused (error 5) for the file's section, and for a section's handle that has read and execute access only; but that handle, duplicated with write access asked for, gives one that maps a writable view.
+5. **A running program's own file cannot be opened for writing.** Not cited. Measure. **Measured 2026-12-26 on `windows-latest` and `windows-11-arm`:** refused, sharing violation (error 32), for the program's own file and for a file mapped as step 1 maps it. On Linux 7.0 (x86-64, this study's own machine) the program's own file: refused, text file busy (26). **On `macos-15-intel`, the same day: it is opened.** macOS does not refuse it (section 4).
+6. **`CSR_64` holds no `xmm` register, nor `RSI` or `RDI`.** The lists are generated and were not read. Step 0's test settles it. Read here in the meantime, in cig-native's test program built for `x86_64-pc-windows-gnu`: the Rust function that calls a body (`loader::enter_at`) pushes `rsi` and `rdi` and stores `xmm6` to `xmm15` before the call, and restores them after. **Measured 2026-12-26 on `windows-latest` and `windows-11-arm`:** the test passes there, built for the Microsoft targets.
+7. **LLVM emits Windows unwind data for a `sysv64` function on a Windows target,** and whether any glue function is in fact a leaf that uses the red zone. Read the disassembly once. Read, for `x86_64-pc-windows-gnu`: the function table of the test program has an entry for the glue (`host_run_c`, a `sysv64` function), and none for the bodies the tests link in, which is as meant. For the red zone, see section 2: the one function tried used none on Windows.
+8. **The panic search never reaches a cig frame.** Reasoned from Microsoft's unwind procedure. Run step 0's test once without a registered table. **Measured 2026-12-26 on `windows-latest` and `windows-11-arm`:** the panic is caught at the glue and resumed once the body has returned, without a record (the test, and the probe's `panic`) and with one (`panic-record`).
+9. **ARM unwind codes for cig's prologue.** Not worked out. **Measured 2026-12-26 on `windows-11-arm`, for the fixture's prologue only:** the packed form for `stp x29, x30, [sp, #-N]!; mov x29, sp` is taken and walks right. Whether every function cig makes begins so is still to be read in cig-compile.
 10. **V8 on Windows, and its unwind registration.** The tree is partial.
-11. **Rust's own backtrace and stack-overflow handling on Windows.** `library/` is not in the tree.
+11. **Rust's own backtrace and stack-overflow handling on Windows.** `library/` is not in the tree. **Measured 2026-12-26 on `windows-latest` and `windows-11-arm`, the backtrace:** taken in a helper under a body's frame it has 6 frames without a record and 15 with one; nothing ends the process either way. A stack overflow in native code was not asked.
 12. **`be_memory_inline_jit_restrict_*`.** V8 and JavaScriptCore call it (`v8-15.8.62.31/src/common/code-memory-access-inl.h:338-348`, `ExecutableAllocator.cpp:73`); no Apple page was read for it.
 13. **The page-hash check behind the signed segment,** and whether the hardened runtime's library validation refuses a file mapping. Not cited.
+
+14. **`SEC_NO_CHANGE`.** The kernel's headers have a flag of that name (0x400000) for a section whose views keep their protection. `CreateFileMappingW`'s page does not list it, and the number is from memory. Whether the call takes it, and whether `VirtualProtect` to write-copy is refused then, is asked by the probe (`win-file-nochange-*`, `win-closed-nochange-*`). Nothing is built on it.
+15. **Write-copy for the view of a page-file section.** Done for a file's (point 4). Asked for step 2's view: `win-closed-protect-copy`, `win-closed-protect-wcopy`.
+16. **The hardened runtime without an identity.** An ad-hoc signature with the runtime option (`codesign --force --sign - --options runtime`) is expected to turn it on, so that the probe can be run under it on the runner. Not cited. Run 2026-12-26 on `macos-15-intel`: the anonymous route answered as without a signature, with no entitlement. What that run does not show is that the option was in force: nothing in it reads the signature back. The probe's `mac-signature` does from now on. Until it has, "no entitlement is needed on Intel" is what one run suggests, and Apple's page says an app under the hardened runtime needs one for executable memory (section 3).
+17. **What ended the three questions at their start in that run.** Taken to be the probe's own opening of its file for writing just before them (section 4). Asked directly by `started-after`.
+
+**Where each is asked.** The probe is `crates/cig-native/examples/loader_probe.rs`; a name below is one of its questions, each run in a child process of its own.
+
+| Point | Asked by |
+|---|---|
+| 1 | `mac-file-map`, `mac-file-call` |
+| 2 | `mac-anon-call`, `-max`, `-region`, `-mprotect-write`, `-vm-protect-write`, `-write`, `-call-after`; the same seven with `MAP_JIT` as `mac-jit-*` |
+| 3 | `win-acg-file-call`, `win-acg-section-call`; for the loader itself `loader-bytes-acg` |
+| 4 | `win-file-protect-rw`, `-rwx`, `-copy`; `win-section-protect-rw`, `-rwx`; and what else could write: `win-file-map-write`, `win-section-map-write`, `win-section-more-access` |
+| 5 | `own-file-write` on every system (asked last now, with `started-after` behind it); `win-file-open-write` for a mapped file; `mac-file-written-under` for what a private mapping reads once its file is written |
+| 6 | cig-native's test `what_the_system_keeps_is_kept_over_a_body_that_loses_all_it_may`, on every runner |
+| 7 | read here, see the point |
+| 8 | the test `a_panic_in_a_helper_is_resumed_once_the_body_has_returned` (its body has no unwind record), and `panic`, `panic-record` |
+| 9 | not answered. The probe registers the packed form for `stp x29, x30, [sp, #-N]!; mov x29, sp`, the fixture's prologue, on `windows-11-arm` (`panic-record`, `trace-record`, `fault-record`); whether that is every prologue of cig's is still to be read in `own/a64/emit.rs` |
+| 11 | `trace`, `trace-record` (a backtrace taken under a body's frame), `fault`, `fault-record` (a walk from a fault in a body). A stack overflow is not asked |
+| 14, 15 | see the points |
+| 16, 17 | `mac-signature`, `started-after` |
+| the loader as written | `loader-bytes-call`, `loader-bytes-panic`, `loader-bytes-trace`: `Mapped::of_bytes` on Linux, Windows x86-64 and macOS; and `win-closed-call`, `-query`, `-protect-rw`, `-protect-rwx` for step 2 as corrected |
+| 10, 12, 13 | not asked: 10 is reading, 12 and 13 need a page of Apple's or a signature |

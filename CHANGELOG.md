@@ -44,6 +44,14 @@ the release does not publish without one (`tests/release_corpus.rs`,
   into the test program, and its example `loader_probe` asks macOS and Windows
   what they let a process do with machine code, a question a child process: no
   loader for either is written before it has answered.
+- **The cache's code can be mapped on Windows for x86-64 and on macOS** (#349;
+  `docs/research/loaders.md`, section 7, steps 2 and 4). `cig-native`'s
+  `Mapped::of_bytes` maps code that lies in no file by each system's own way:
+  on Windows a section of the page file that is left with no handle and no
+  name, with an unwind record, and nothing at all under Arbitrary Code Guard;
+  on macOS anonymous memory made read and execute once, its maximum protection
+  lowered and read back. No cig uses it yet: native code still loads on Linux
+  only.
 - **A function the compiler's rule refused is tried** (#339; decision 0023). What
   pays is a model's guess. Native code the model wrongly took was found by a
   script's runs. A hot function it wrongly refused was never tried, since there
