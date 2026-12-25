@@ -122,6 +122,18 @@ impl Timings {
         );
     }
 
+    /// What a run says of its loader, with its counters: whether it holds
+    /// native code it loaded (`native_loaded`, 1 or 0), the loader's word
+    /// in `loader`, and in `why` the reason some of it did not load. A run
+    /// that asked for no native code writes no such line.
+    ///
+    /// It is a counter's line with two keys more, which a reader of the
+    /// format passes over.
+    pub fn native(&self, loaded: bool, loader: Option<&str>, why: Option<&str>) {
+        let Some(sink) = self.stats else { return };
+        write_line(sink, &native_line(loaded, loader, why));
+    }
+
     /// Write the counters, once, at the end of the run.
     pub fn finish(&self) {
         let Some(sink) = self.stats else { return };
@@ -154,6 +166,20 @@ impl Timings {
             }
         }
     }
+}
+
+/// The line [`Timings::native`] writes.
+fn native_line(loaded: bool, loader: Option<&str>, why: Option<&str>) -> serde_json::Value {
+    let mut v = serde_json::json!({
+        "v": VERSION, "product": PRODUCT, "counter": "native_loaded", "value": u8::from(loaded),
+    });
+    if let Some(loader) = loader {
+        v["loader"] = serde_json::json!(loader);
+    }
+    if let Some(why) = why {
+        v["why"] = serde_json::json!(why);
+    }
+    v
 }
 
 fn resolve(flag: Option<&str>, var: &str) -> Result<Option<Sink>, String> {
@@ -295,6 +321,31 @@ mod tests {
         assert!(
             matches!(&ok[3], Reading::Phase { product, ms, .. } if product == "cigo" && *ms == 2.0)
         );
+    }
+
+    /// What a run says of its loader is a counter's line: a reader of
+    /// the format takes its value and passes over the loader's word and
+    /// the reason.
+    #[test]
+    fn the_loaders_line_reads_as_a_counter() {
+        let loaded = native_line(true, Some("page-file-section"), None);
+        assert_eq!(
+            loaded.to_string(),
+            r#"{"v":1,"product":"cig","counter":"native_loaded","value":1,"loader":"page-file-section"}"#
+        );
+        let refused = native_line(false, Some("page-file-section"), Some("no: error 1655"));
+        assert_eq!(refused["why"], "no: error 1655");
+        let text = format!("{loaded}\n{refused}\n");
+        let (ok, bad) = parse(&text);
+        assert_eq!(bad, Vec::<String>::new());
+        let values: Vec<f64> = ok
+            .iter()
+            .map(|reading| match reading {
+                Reading::Counter { counter, value, .. } if counter == "native_loaded" => *value,
+                other => panic!("not the loader's counter: {other:?}"),
+            })
+            .collect();
+        assert_eq!(values, [1.0, 0.0]);
     }
 
     #[test]

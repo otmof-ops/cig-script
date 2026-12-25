@@ -207,9 +207,25 @@ fn root() -> PathBuf {
     SHELF.root()
 }
 
+/// The number of Windows in an entry's name there ([`name_of`]).
+#[cfg(any(test, windows, target_os = "macos"))]
+const WINDOWS: u32 = 1;
+/// The number of macOS in an entry's name there ([`name_of`]).
+#[cfg(any(test, windows, target_os = "macos"))]
+const MACOS: u32 = 2;
+
 /// The name of the entry for `module` (the BLAKE3 in the bytecode module's
 /// header) on `arch`: `blake3("cig native cache 1\0" ‖ module ‖ INTERFACE ‖
 /// arch)`, the two integers little-endian.
+///
+/// On Windows and on macOS the system's number follows the machine's
+/// (1 for Windows, 2 for macOS), so an entry made on one system has another
+/// name on every other: it is not found there, and one put under the
+/// right name by hand says another name inside and is refused
+/// ([`find`]). The code would be the same bytes; the key keeps the
+/// systems apart all the same (cig-script#349). Linux's names have no
+/// such number and are what they were, so no entry there is made again.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn name_of(module: &[u8; 32], arch: Arch) -> [u8; 32] {
     // One buffer and one call: this is on the path of every run that
     // opens a kept module.
@@ -221,6 +237,33 @@ pub fn name_of(module: &[u8; 32], arch: Arch) -> [u8; 32] {
     let (interface, machine) = rest.split_at_mut(4);
     interface.copy_from_slice(&cig_native::INTERFACE.to_le_bytes());
     machine.copy_from_slice(&arch.as_u32().to_le_bytes());
+    *blake3::hash(&said).as_bytes()
+}
+
+/// [`name_of`] on Windows and on macOS: with the system's number in it.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn name_of(module: &[u8; 32], arch: Arch) -> [u8; 32] {
+    name_on(
+        module,
+        arch,
+        Some(if cfg!(windows) { WINDOWS } else { MACOS }),
+    )
+}
+
+/// The name of the entry for `module` on `arch` on a system: Linux's,
+/// which names none (`None`), or one with the system's number after the
+/// machine's. [`name_of`] is this for the system cig was built for; the
+/// tests ask it for the others.
+#[cfg(any(test, windows, target_os = "macos"))]
+fn name_on(module: &[u8; 32], arch: Arch, system: Option<u32>) -> [u8; 32] {
+    let mut said = Vec::with_capacity(NAME_PREFIX.len() + 32 + 4 + 4 + 4);
+    said.extend_from_slice(NAME_PREFIX);
+    said.extend_from_slice(module);
+    said.extend_from_slice(&cig_native::INTERFACE.to_le_bytes());
+    said.extend_from_slice(&arch.as_u32().to_le_bytes());
+    if let Some(system) = system {
+        said.extend_from_slice(&system.to_le_bytes());
+    }
     *blake3::hash(&said).as_bytes()
 }
 
@@ -2244,8 +2287,26 @@ mod tests {
         said.extend_from_slice(&module);
         said.extend_from_slice(&cig_native::INTERFACE.to_le_bytes());
         said.extend_from_slice(&Arch::X86_64.as_u32().to_le_bytes());
+        // And the system's number, where a name has one.
+        if cfg!(windows) {
+            said.extend_from_slice(&WINDOWS.to_le_bytes());
+        } else if cfg!(target_os = "macos") {
+            said.extend_from_slice(&MACOS.to_le_bytes());
+        }
         let name = name_of(&module, Arch::X86_64);
         assert_eq!(name, *blake3::hash(&said).as_bytes());
+        // Linux's name is the one without a system, as it always was;
+        // each of the other two has its own.
+        let here = if cfg!(windows) {
+            Some(WINDOWS)
+        } else if cfg!(target_os = "macos") {
+            Some(MACOS)
+        } else {
+            None
+        };
+        assert_eq!(name, name_on(&module, Arch::X86_64, here));
+        let names = [None, Some(WINDOWS), Some(MACOS)].map(|s| name_on(&module, Arch::X86_64, s));
+        assert!(names[0] != names[1] && names[1] != names[2] && names[0] != names[2]);
         assert_ne!(
             name,
             name_of(&module, Arch::Aarch64),
@@ -2443,6 +2504,50 @@ mod tests {
         unsigned[144] ^= 1;
         fs::write(&path, &unsigned).unwrap();
         assert!(find(&module).is_some_and(|found| found.read().is_none()));
+    }
+
+    /// An entry of another system is never loaded here (cig-script#349):
+    /// installed under the name another system gives the module, it is
+    /// not found; put under this system's name with the other's name
+    /// inside, its MAC made again, it is refused.
+    #[test]
+    fn an_entry_of_another_system_is_not_found_and_is_refused() {
+        let _home = Home::new();
+        let mine = [3u8; 32];
+        installed(mine, 1);
+        let path = entry_path(&mine);
+        let good = fs::read(&path).unwrap();
+        assert!(find(&mine).is_some(), "this system's own is found");
+        let here = name_of(&mine, host());
+        let others: Vec<[u8; 32]> = [None, Some(WINDOWS), Some(MACOS)]
+            .into_iter()
+            .map(|system| name_on(&mine, host(), system))
+            .filter(|name| *name != here)
+            .collect();
+        assert_eq!(
+            others.len(),
+            2,
+            "two other systems, each with a name of its own"
+        );
+        for other in others {
+            // As another system installs it: under its name, with its
+            // name inside. Nothing lies under this system's name.
+            fs::remove_file(&path).unwrap();
+            let theirs = path_of(&other);
+            fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+            fs::write(&theirs, with_header(&good, |h| h.name = other)).unwrap();
+            assert!(find(&mine).is_none(), "another system's entry was found");
+            // The same file under this system's name: its header names
+            // another system.
+            fs::copy(&theirs, &path).unwrap();
+            assert!(
+                find(&mine).is_none(),
+                "an entry whose header names another system was taken"
+            );
+            fs::remove_file(&theirs).unwrap();
+            fs::write(&path, &good).unwrap();
+            assert!(find(&mine).is_some());
+        }
     }
 
     #[test]

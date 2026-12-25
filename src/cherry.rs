@@ -153,7 +153,7 @@ const EXE: &str = "cig-cherry";
 
 /// Whether this cig has a loader for the machine it runs on: without
 /// one no run would load an entry, so none is made.
-const HERE: bool = crate::native::LOADS;
+const HERE: bool = crate::native::KEEPS;
 
 /// How long the compiler has to say what it was built for.
 const VERSIONS_LIMIT: Duration = Duration::from_secs(10);
@@ -1763,7 +1763,11 @@ pub(crate) fn unproved(why: &Unproved, compiler: &Path, script: &Path) -> Stoppe
                 ),
                 script,
             ),
-            String::new(),
+            // For `--verbose`: which way in the system refused.
+            match crate::native::loader(false) {
+                Some(loader) => format!("this cig's loader on this system is {}", loader.said),
+                None => String::new(),
+            },
         ),
         Why::Unused(Unused::Damaged(what)) => failed_with(
             compiler,
@@ -2813,10 +2817,10 @@ pub(crate) fn warm_as(
         );
     }
     if !HERE {
-        return nothing(
-            "cherry is not on this system (this cig loads native code on Linux, on x86-64 and aarch64)"
-                .to_string(),
-        );
+        return nothing(format!(
+            "cherry is not on this system (this cig loads native code on {})",
+            cig_native::loader::LOADS_ON
+        ));
     }
     let (held, source) = match checked(script)? {
         Checked::Script { held, source } => (held, source),
@@ -4048,12 +4052,6 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
                 .to_string(),
         );
     }
-    if !HERE {
-        return nothing(
-            "cherry is not on this system (this cig loads native code on Linux, on x86-64 and aarch64)"
-                .to_string(),
-        );
-    }
     let stream = "it comes from a stream (a pipe, a process substitution, standard input), and nothing is kept for a stream: no profile, so there is nothing to weigh, and no native code";
     // Asked of the path before any open, as `warm` asks: a named pipe
     // nobody writes to would never open.
@@ -4073,6 +4071,14 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
             "it is a compiled program and not a script: what native code it has was made when it was compiled, it takes no samples and keeps no profile, so its runs do not change it and there is nothing to weigh"
                 .to_string(),
         );
+    }
+    // What it is comes before where this cig keeps native code: a
+    // compiled program has nothing to weigh on any system, and says so.
+    if !HERE {
+        return nothing(format!(
+            "cherry is not on this system (this cig loads native code on {})",
+            cig_native::loader::LOADS_ON
+        ));
     }
     let source = match checked(script)? {
         Checked::Script { source, .. } => source,
@@ -5181,7 +5187,20 @@ mod tests {
                     d.hint.as_deref(),
                     Some("nothing is kept for it; dir/s.cig runs on the VM as before")
                 );
-                assert_eq!(said, "");
+                // What `--verbose` adds: the loader that was refused.
+                let loader = crate::native::loader(false).map(|loader| loader.said);
+                assert_eq!(
+                    said,
+                    loader.map_or(String::new(), |said| format!(
+                        "this cig's loader on this system is {said}"
+                    ))
+                );
+                if cfg!(target_os = "linux") && crate::native::KEEPS {
+                    assert_eq!(
+                        said,
+                        "this cig's loader on this system is a sealed memory file"
+                    );
+                }
             }
             other => panic!("a refusal by the system is the code: {other:?}"),
         }
