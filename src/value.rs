@@ -964,6 +964,17 @@ pub fn expect_str<'a>(
     fname: &str,
     span: Span,
 ) -> Result<&'a str, Diagnostic> {
+    Ok(expect_text(args, i, fname, span)?)
+}
+
+/// [`expect_str`], as the text itself: what is asked for its characters by
+/// their places, which a text remembers something about ([`Text::is_one_byte`]).
+pub fn expect_text<'a>(
+    args: &'a [Value],
+    i: usize,
+    fname: &str,
+    span: Span,
+) -> Result<&'a Text, Diagnostic> {
     match args.get(i) {
         Some(Value::Str(s)) => Ok(s),
         Some(other) => Err(arg_type(fname, i, "a string", other, span)),
