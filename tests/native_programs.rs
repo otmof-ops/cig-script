@@ -7,9 +7,10 @@
 //!
 //! Each test builds its program the way cigcompile does, from the `cig`
 //! this test run built, with a native section assembled here by hand: no
-//! code generator is needed to hold the runtime to its side. On Linux
-//! x86-64 the section's code runs; everywhere else the same programs run
-//! their bytecode, which is what the tests then expect.
+//! code generator is needed to hold the runtime to its side. On x86-64
+//! the section's code runs where cig has a loader (Linux, Windows,
+//! macOS); everywhere else the same programs run their bytecode, which is
+//! what the tests then expect.
 
 use cigscript::cig_bytecode as bc;
 use cigscript::cig_native::{self as native, op, Arch, Entry, Exit, Site, Ty};
@@ -19,8 +20,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// This machine runs the tests' native code.
-const NATIVE: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+/// This machine runs the tests' native code: it is x86-64, which the
+/// code is for, and a system cig loads native code on.
+const NATIVE: bool = cfg!(target_arch = "x86_64") && native::loader::LOADS;
 
 struct Sandbox {
     dir: tempfile::TempDir,
@@ -428,7 +430,7 @@ fn the_program_says_what_its_native_section_holds() {
             .unwrap_or_else(|| panic!("no native line:\n{said}"));
         let want = if NATIVE {
             format!("6 entries for x86-64{by}, this machine's")
-        } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        } else if native::loader::LOADS {
             format!("6 entries for x86-64{by}, not this machine's: the bytecode runs")
         } else {
             "not loaded on this system: the bytecode runs".to_string()
@@ -1032,7 +1034,10 @@ exhale down(3999)
 
 // ----- every way native code comes back --------------------------------
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "linux", windows, target_os = "macos")
+))]
 mod exits {
     use super::*;
 

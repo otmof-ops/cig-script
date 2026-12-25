@@ -564,12 +564,10 @@ pub fn adding_entry(arch: Arch, add: i64) -> Vec<u8> {
     }
 }
 
-/// Whether this target has a loader ([`crate::loader`]): Linux on
-/// x86-64 and aarch64.
-const HAS_LOADER: bool = cfg!(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-));
+/// Whether cig loads native code on this target
+/// ([`crate::loader::LOADS`]): Linux on x86-64 and aarch64, Windows and
+/// macOS on x86-64.
+const HAS_LOADER: bool = crate::loader::LOADS;
 
 /// A section of bodies that each stop at once: body `i` is for function
 /// `funcs[i]`, has one resume point, pc 0, and returns
@@ -833,6 +831,11 @@ mod tests {
     )))]
     #[test]
     fn there_is_no_stopping_section_where_there_is_no_loader() {
+        // Not Linux, and still a target with a loader: Windows and
+        // macOS on x86-64.
+        if crate::loader::LOADS {
+            return;
+        }
         for arch in [Arch::X86_64, Arch::Aarch64] {
             assert_eq!(stopping_section(arch, [1; 32], &[0, 2]), None);
         }
@@ -844,6 +847,11 @@ mod tests {
     )))]
     #[test]
     fn there_is_no_entry_section_where_there_is_no_loader() {
+        // Not Linux, and still a target with a loader: Windows and
+        // macOS on x86-64.
+        if crate::loader::LOADS {
+            return;
+        }
         for arch in [Arch::X86_64, Arch::Aarch64] {
             assert_eq!(entry_section(arch, [1; 32], &[1], 1, &[0, 2]), None);
             assert_eq!(entry_section(arch, [1; 32], &[1], 0, &[]), None);
@@ -857,6 +865,11 @@ mod tests {
     )))]
     #[test]
     fn there_is_no_resuming_section_where_there_is_no_loader() {
+        // Not Linux, and still a target with a loader: Windows and
+        // macOS on x86-64.
+        if crate::loader::LOADS {
+            return;
+        }
         for arch in [Arch::X86_64, Arch::Aarch64] {
             assert_eq!(resuming_section(arch, [1; 32], &[(1, &[0, 4])]), None);
             assert_eq!(resuming_section(arch, [1; 32], &[]), None);
@@ -1062,6 +1075,11 @@ mod tests {
     )))]
     #[test]
     fn there_is_no_leaving_or_counting_section_where_there_is_no_loader() {
+        // Not Linux, and still a target with a loader: Windows and
+        // macOS on x86-64.
+        if crate::loader::LOADS {
+            return;
+        }
         for arch in [Arch::X86_64, Arch::Aarch64] {
             assert_eq!(
                 leaving_section(arch, [1; 32], &[1], a_site(Exit::Depth), &[]),

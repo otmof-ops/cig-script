@@ -605,7 +605,10 @@ fn native(seen: &Seen) -> Said {
     if !seen.loads {
         return said(
             "not-this-machine",
-            "none: not for this machine. This cig loads native code on Linux, on x86-64 and aarch64.".to_string(),
+            format!(
+                "none: not for this machine. This cig loads native code on {}.",
+                cig_native::loader::LOADS_ON
+            ),
         );
     }
     if seen.raised {
@@ -1851,7 +1854,10 @@ mod tests {
                 ..hot.clone()
             },
             "not-this-machine",
-            "not for this machine. This cig loads native code on Linux, on x86-64 and aarch64.",
+            &format!(
+                "not for this machine. This cig loads native code on {}.",
+                cig_native::loader::LOADS_ON
+            ),
         );
         has(
             &Seen {

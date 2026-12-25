@@ -9,10 +9,14 @@
 //! machine code for some of its functions. This module finds the
 //! section ([`Source::of`]) and, when a run first calls one of the
 //! script's functions, loads it ([`Source::load`]): reads it, checks it,
-//! maps its code from the program's own file and makes the mapping
-//! callable. Whatever stops that is an [`Unused`], and the program runs
-//! its bytecode: nothing a program does depends on its native code
-//! being used.
+//! maps its code and makes the mapping callable. On Linux the code is
+//! mapped from the program's own file, where it lies. On Windows and
+//! macOS the bytes that were read and checked are copied into memory
+//! nothing outside the process can write
+//! ([`cig_native::Mapped::of_bytes`]), and the file is not mapped at
+//! all. Whatever stops that is an [`Unused`], and the program runs its
+//! bytecode: nothing a program does depends on its native code being
+//! used.
 //!
 //! A script under `cig run` has no file of its own to carry a section.
 //! `cig cherry warm` keeps its native code in the tin's native cache
@@ -44,10 +48,21 @@ use crate::program::{Opened, Stage, NATIVE_SECTION};
 use cig_native::{Arch, Code, MapError, Mapped, Tables};
 use sha2::{Digest, Sha256};
 
-/// Whether this cig has a loader for the system and machine it was built
-/// for: Linux on x86-64 and aarch64. Where it has none, no run looks for
-/// native code in the tin and `cig cherry warm` keeps none.
-pub(crate) const LOADS: bool = cfg!(all(
+/// Whether this cig keeps native code for scripts in the tin on the
+/// system and machine it was built for, which is wherever it loads
+/// native code at all ([`cig_native::loader::LOADS`]): Linux on x86-64
+/// and aarch64, Windows and macOS on x86-64. Where it does not, no run
+/// looks for native code in the tin and `cig cherry warm` keeps none.
+pub(crate) const KEEPS: bool = cig_native::loader::LOADS;
+
+/// Whether a run starts a compiler by itself here (decision 0009): after
+/// it, beside it, and for the functions it tries. Linux on x86-64 and
+/// aarch64. On Windows and macOS native code is kept and loaded
+/// ([`KEEPS`]) and made when somebody asks (`cig cherry warm`); no run
+/// starts a compiler there until what Linux holds such a start to has
+/// its like on each: the mark of the compiler's file and who may write
+/// it and its folder, and a process that is as quiet as Linux's.
+pub(crate) const WARMS_ITSELF: bool = cfg!(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ));
@@ -67,7 +82,11 @@ pub enum Unused {
 impl std::fmt::Display for Unused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Unused::Unsupported => f.write_str("this cig loads native code on Linux only"),
+            Unused::Unsupported => write!(
+                f,
+                "this cig loads no native code on this system (it does on {})",
+                cig_native::loader::LOADS_ON
+            ),
             Unused::Damaged(what) => write!(f, "section `native` is damaged: {what}"),
             Unused::Refused(why) => write!(f, "the system did not map section `native`: {why}"),
         }
@@ -163,10 +182,24 @@ impl Lazy {
         }
         // The very bytes the cache checked, and no copy of them.
         let code = body.code();
+        #[cfg(target_os = "linux")]
         let file = cig_native::loader::sealed(code).map_err(refused)?;
+        #[cfg(target_os = "linux")]
         let mapped = Mapped::map(&file, 0, code.len()).map_err(refused)?;
+        // Windows and macOS have no memory file to seal: the same bytes
+        // go into memory that is written once (`Mapped::of_bytes`).
+        #[cfg(not(target_os = "linux"))]
+        let mapped = Mapped::of_bytes(code).map_err(refused)?;
         // SAFETY: `arm` asks its caller for two things, and for one body
         // of an entry neither stands on what the image's stands on.
+        //
+        // On Windows and macOS there is no file under the mapping: it is
+        // a copy of `code`, in a section with no handle and no name or in
+        // anonymous memory whose maximum protection was lowered and read
+        // back, written before it could be run and not after. `arm`
+        // compares it with `code`, the buffer whose MAC was checked. The
+        // rest of this text is Linux's for its file, and the chain of
+        // checks below is every system's.
         //
         // The file does not change under the mapping. `file` is a memory
         // file `sealed` made a moment ago from `code`: it has no name in
@@ -279,8 +312,13 @@ impl Lazy {
         };
         // The very bytes the cache checked, and no copy of them.
         let code = unit.code();
+        #[cfg(target_os = "linux")]
         let file = cig_native::loader::sealed(code).map_err(refused)?;
+        #[cfg(target_os = "linux")]
         let mapped = Mapped::map(&file, 0, code.len()).map_err(refused)?;
+        // Windows and macOS: as a body's (`Lazy::load`).
+        #[cfg(not(target_os = "linux"))]
+        let mapped = Mapped::of_bytes(code).map_err(refused)?;
         // SAFETY: `arm` asks its caller for two things. For the entries'
         // unit the first stands as it does for a body (`Lazy::load`),
         // and the second on the same chain of checks, with the unit's
@@ -482,9 +520,10 @@ fn refused(e: MapError) -> Unused {
 
 impl Source {
     /// A stage `c` program's native section. `None` for any other
-    /// program; when `CIG_NATIVE=0` says to run the bytecode alone; and
-    /// when the program's file cannot be shown to be the image this
-    /// process runs: only that file is ever mapped.
+    /// program; when `CIG_NATIVE=0` says to run the bytecode alone; on a
+    /// system cig loads no native code on; and when the program's file
+    /// cannot be shown to be the image this process runs: only that
+    /// file's code is ever run.
     pub fn of(program: &Opened) -> Option<Source> {
         if program.stage() != Stage::C || !crate::program::native_by_env() {
             return None;
@@ -577,8 +616,10 @@ impl Source {
     /// function the module does not have, or with another argument count
     /// than its function's.
     ///
-    /// A program's section is read, checked, mapped from the program's
-    /// own file, where it lies, and made callable, whole. An entry of
+    /// A program's section is read, checked, mapped and made callable,
+    /// whole: on Linux from the program's own file, where it lies; on
+    /// Windows and macOS as a copy of the bytes that were checked
+    /// ([`Mapped::of_bytes`]). An entry of
     /// the cache has its tables held to the module and no code read:
     /// each body is loaded when it is asked for ([`Lazy::load`]), and
     /// never mapped from the tin's file.
@@ -600,9 +641,24 @@ impl Source {
                 let (body, tables) = read_image(&file, offset, len, &sha256)?;
                 fits(&tables, host, module, &arity)?;
                 let code = code_of(&body, &tables)?;
+                #[cfg(target_os = "linux")]
                 let mapped = Mapped::map(&file, offset, code.len()).map_err(refused)?;
+                // Windows and macOS: no view of the file. The bytes just
+                // read and held to their sha256 are copied into memory
+                // that is written once and then cannot be (`of_bytes`).
+                #[cfg(not(target_os = "linux"))]
+                let mapped = Mapped::of_bytes(code).map_err(refused)?;
                 // SAFETY: `arm` asks its caller for two things.
                 //
+                // On Windows and macOS the first is not asked of the file:
+                // the mapping is no view of it. It is a copy, in a section
+                // with no handle and no name (Windows) or in anonymous
+                // memory whose maximum protection was lowered and read back
+                // (macOS), of the very slice `arm` is given, which is the
+                // slice whose sha256 was checked. What the file holds after
+                // the read does not reach it.
+                //
+                // On Linux:
                 // The file does not change under the mapping. `file` is the
                 // image this process is running ([`running_image`] made sure of
                 // it): the system maps this process's own code from that same
@@ -649,6 +705,12 @@ impl Source {
 /// A new handle on the image this process runs, when `file` is that
 /// image: the one file whose bytes are as stable as this process's own
 /// code. `None` when it is not, or when the system gives no way to tell.
+///
+/// Linux has the image itself (`/proc/self/exe`), whatever its path
+/// holds by now. Windows and macOS have the path the process was
+/// started from and no more: there the image is the file that path
+/// names, and a section's bytes are never mapped from it, only read,
+/// checked against their sha256 and copied ([`Source::load`]).
 #[cfg(target_os = "linux")]
 fn running_image(file: &std::fs::File) -> Option<std::fs::File> {
     use std::os::unix::fs::MetadataExt;
@@ -657,8 +719,55 @@ fn running_image(file: &std::fs::File) -> Option<std::fs::File> {
     (a.dev() == b.dev() && a.ino() == b.ino()).then_some(image)
 }
 
-/// No target but Linux has a loader: there is nothing to map.
-#[cfg(not(target_os = "linux"))]
+/// Every other Unix: the file the program's own path names, when it is
+/// `file` (the same device and inode). `None` where cig loads no native
+/// code ([`cig_native::loader::LOADS`]): macOS on x86-64 is the one such
+/// system where it does.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn running_image(file: &std::fs::File) -> Option<std::fs::File> {
+    use std::os::unix::fs::MetadataExt;
+    if !cig_native::loader::LOADS {
+        return None;
+    }
+    let image = std::fs::File::open(std::env::current_exe().ok()?).ok()?;
+    let (a, b) = (image.metadata().ok()?, file.metadata().ok()?);
+    (a.dev() == b.dev() && a.ino() == b.ino()).then_some(image)
+}
+
+/// Windows: the file the program's own path names, when it is `file`
+/// (the same volume and file index). `None` where cig loads no native
+/// code, which is Windows on ARM.
+#[cfg(windows)]
+fn running_image(file: &std::fs::File) -> Option<std::fs::File> {
+    if !cig_native::loader::LOADS {
+        return None;
+    }
+    let image = std::fs::File::open(std::env::current_exe().ok()?).ok()?;
+    (file_id(&image)? == file_id(file)?).then_some(image)
+}
+
+/// What Windows tells two handles on one file by: the volume's serial
+/// number and the file's index on it.
+#[cfg(windows)]
+fn file_id(file: &std::fs::File) -> Option<(u32, u32, u32)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    // SAFETY: every bit pattern is a value of the structure.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: a handle `file` keeps open for the length of the call, and
+    // a pointer to a local the call writes.
+    let read = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) };
+    (read != 0).then_some((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
+}
+
+/// No other target has a loader: there is nothing to map.
+#[cfg(not(any(unix, windows)))]
 fn running_image(_file: &std::fs::File) -> Option<std::fs::File> {
     None
 }

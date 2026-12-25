@@ -29,10 +29,7 @@ use wait_timeout::ChildExt;
 const LIMIT: Duration = Duration::from_secs(90);
 
 /// Does this cig load native code, so that `cig cherry warm` has work to do?
-const LOADS_NATIVE_CODE: bool = cfg!(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-));
+const LOADS_NATIVE_CODE: bool = cigscript::cig_native::loader::LOADS;
 
 /// A run that prints, burns and ends with a status of its own.
 const SCRIPT: &str =

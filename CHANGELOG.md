@@ -50,6 +50,29 @@ the release does not publish without one (`tests/release_corpus.rs`,
   no frame. A loop that makes a function in each turn and calls it takes 0.535 of
   the cycles, warmed. One that captures what its maker captured itself is made
   with a frame, as before.
+- **The cache's code can be mapped on Windows for x86-64 and on macOS** (#349;
+  `docs/research/loaders.md`, section 7, steps 2 and 4). `cig-native`'s
+  `Mapped::of_bytes` maps code that lies in no file by each system's own way:
+  on Windows a section of the page file that is left with no handle and no
+  name, with an unwind record, and nothing at all under Arbitrary Code Guard;
+  on macOS anonymous memory made read and execute once, its maximum protection
+  lowered and read back.
+- **A compiled program runs its native code on Windows and on macOS, on x86-64**
+  (#349). A stage c program for `x86_64-pc-windows-*` or `x86_64-apple-darwin`
+  read its `native` section and ran its bytecode; now the section's code is
+  read once, held to its sha256, copied into memory that is written once
+  (`Mapped::of_bytes`) and called, as on Linux it is mapped from the program's
+  file. Where the system refuses (Arbitrary Code Guard, a policy), the program
+  runs its bytecode as before. Apple silicon and Windows on ARM load none yet.
+- **`cig cherry warm` and a script's kept native code on Windows and on macOS, on
+  x86-64** (#349). The tin keeps native code there as on Linux, a run that finds
+  an entry loads it, and each body's code goes into memory that is written once.
+  An entry's name has the system in it on those two, so an entry is never taken
+  from another system; Linux's names are what they were, and no entry there is
+  made again. No run starts a compiler by itself on Windows or macOS yet: native
+  code is made there when `cig cherry warm` is typed. `cig cherry why PROGRAM`
+  says that a compiled program has nothing to weigh on every system (it said
+  "cherry is not on this system" where the tin kept no native code).
 - **A function the compiler's rule refused is tried** (#339; decision 0023). What
   pays is a model's guess. Native code the model wrongly took was found by a
   script's runs. A hot function it wrongly refused was never tried, since there

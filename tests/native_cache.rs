@@ -36,10 +36,7 @@ use std::time::{Duration, SystemTime};
 
 /// This target has a loader: the fixture's section is made, and its code
 /// runs. Elsewhere there is nothing to install and the tests say so.
-const LOADS: bool = cfg!(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-));
+const LOADS: bool = cigscript::cig_native::loader::LOADS;
 
 /// The script whose module the entry is for, as the helper reads it.
 const SCRIPT_VAR: &str = "CIG_TEST_NATIVE_CACHE_SCRIPT";
