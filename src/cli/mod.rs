@@ -648,6 +648,7 @@ pub(crate) const WORDS: &str = "\
 --timings
 --to
 --trial
+--try
 --unpin
 --unsealed
 --unset
@@ -1446,6 +1447,7 @@ mod tests {
             "__warm",
             "--background",
             "--running",
+            "--try",
             "__feedback",
             "--steps",
             "--function",
@@ -1532,7 +1534,10 @@ mod tests {
         assert!(own("run").contains(&"max_steps".to_string()));
         assert_eq!(own("check"), ["file", "deny_warnings"]);
         assert_eq!(own("__lower"), ["file", "background"]);
-        assert_eq!(own("cherry __warm"), ["file", "background", "running"]);
+        assert_eq!(
+            own("cherry __warm"),
+            ["file", "background", "running", "tries"]
+        );
         let feedback = own("__feedback");
         assert_eq!(feedback.len(), 4 + own("run").len(), "{feedback:?}");
         assert_eq!(

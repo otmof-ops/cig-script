@@ -157,6 +157,10 @@ pub(crate) enum Asked {
     /// The run asked while it ran (decision 0015), and ended before there
     /// was an answer.
     Before,
+    /// The compiler's verdict stands, and the process was started all the
+    /// same, for one function to be tried (decision 0023): its index, and
+    /// whether the run waited.
+    Trying { func: u32, waited: bool },
 }
 
 /// What a run holds when its work is done ([`explain`] reads it).
@@ -750,6 +754,10 @@ fn native(seen: &Seen) -> Said {
             "judged-nothing",
             format!("none: cig-cherry judged this profile and nothing was kept. By its count nothing of the script pays, or it could not do the work; cig cherry why {script} says which, and no run asks again until the profile or the compiler changes."),
         ),
+        Asked::Trying { func, .. } => said(
+            "trying",
+            format!("none: cig-cherry judged this profile and nothing was kept. By its count nothing of the script pays. fn{func} is hot on its bytecode all the same, so its native code is being built to be tried."),
+        ),
         Asked::TriedOut => said(
             "tried-out",
             format!("none: a compiler was started for this profile three times and was stopped each time before it was done, so no run starts it again. cig cherry warm {script} does it while you wait."),
@@ -910,6 +918,9 @@ fn function(ran: &Ran, any_native: bool) -> String {
             ),
         });
     }
+    if let Some(said) = refused_said(ran) {
+        parts.push(said);
+    }
     if let Some((lost, closed, left)) = ran.held {
         let mut against = Vec::new();
         if lost > 0 {
@@ -1005,6 +1016,16 @@ fn next(seen: &Seen) -> Vec<Said> {
         out.push(said(
             "asked-during",
             "this run asked cig-cherry while it ran and ended before there was an answer: where something pays, the next run finds it compiled.".to_string(),
+        ));
+    }
+    if let Some(Asked::Trying { func, waited }) = &seen.asked {
+        let started = match waited {
+            false => "cig-cherry was started in the background",
+            true => "cig-cherry was asked and this run waited for it (warm = wait)",
+        };
+        out.push(said(
+            "trying",
+            format!("by the compiler's count fn{func} does not pay, and it is hot on its bytecode all the same, so {started} to build its native code beside what pays: a later run that is long enough times it both ways, and it is kept only if it is faster."),
         ));
     }
     if let Some(Asked::Started { before, waited }) = &seen.asked {
@@ -1221,6 +1242,13 @@ pub(crate) fn json(explained: &Explained) -> serde_json::Value {
                     ("given_up", Value::from(tried.given_up)),
                 ])
             });
+            let refused = refused_word(ran).map(|(word, ratio, at)| {
+                object(vec![
+                    ("stands", text(word)),
+                    ("ratio", Value::from(ratio.map(|r| f64::from(r) / 1_000.0))),
+                    ("at", Value::from(at)),
+                ])
+            });
             object(vec![
                 ("index", Value::from(ran.index)),
                 ("name", Value::from(ran.name.clone())),
@@ -1234,6 +1262,7 @@ pub(crate) fn json(explained: &Explained) -> serde_json::Value {
                 ("leaves", Value::from(leaves)),
                 ("held", held.unwrap_or(Value::Null)),
                 ("tried", tried.unwrap_or(Value::Null)),
+                ("refused", refused.unwrap_or(Value::Null)),
                 ("text", text(said)),
             ])
         })
@@ -1262,6 +1291,69 @@ pub(crate) fn json(explained: &Explained) -> serde_json::Value {
     )])
 }
 
+/// How the trial of a function the compiler's rule refused stands, in one
+/// word for `--json`, with what the trial measured (the run's time a step
+/// with its native code over its time without, in thousandths) and the step
+/// it was known at. `None` for a function nothing of that kind is known of.
+///
+/// - `faster`, `not-faster`: this run tried it, and that is its answer;
+/// - `unanswered`: this run began to, and ended before there was one;
+/// - `cannot`: its native code cannot be tried;
+/// - `kept-faster`, `kept-not-faster`: an earlier run's answer, which this
+///   run went by;
+/// - `waits`: its native code is there to be tried, and this run did not
+///   come to it.
+fn refused_word(ran: &Ran) -> Option<(&'static str, Option<u32>, Option<u64>)> {
+    use crate::vm::trying::Stands;
+    use cig_native::profile::Tried;
+    Some(match (ran.refused, ran.kept_tried) {
+        (Some(Stands::Came { faster, ratio, at }), _) => {
+            let word = if faster { "faster" } else { "not-faster" };
+            (word, Some(ratio), Some(at))
+        }
+        (Some(Stands::Unanswered | Stands::Began), _) => ("unanswered", None, None),
+        (Some(Stands::CannotBe), _) => ("cannot", None, None),
+        (Some(Stands::Held(true)), _) | (None, Tried::Yes) => ("kept-faster", None, None),
+        (Some(Stands::Held(false)), _) => ("kept-not-faster", None, None),
+        (None, kept) if kept.answer() == Some(false) => ("kept-not-faster", None, None),
+        (None, _) if ran.to_try => ("waits", None, None),
+        (None, _) => return None,
+    })
+}
+
+/// The same, as a clause of the function's line: that the compiler's rule
+/// refused it, what the trial measured, and what holds now.
+fn refused_said(ran: &Ran) -> Option<String> {
+    use cig_native::profile::Tried;
+    let (word, ratio, at) = refused_word(ran)?;
+    let ratio = ratio.map_or(0.0, |ratio| f64::from(ratio) / 1_000.0);
+    let at = at.map(about).unwrap_or_default();
+    let refused =
+        "the compiler's rule gave it no native code, and it was built all the same to be tried";
+    Some(match word {
+        "faster" => format!(
+            "{refused}: this run took {ratio:.2} of the time with it, so from step {at} on it has it, and the next build keeps it"
+        ),
+        "not-faster" => format!(
+            "{refused}: this run took {ratio:.2} times as long with it, which is no gain that shows, so it stays on its bytecode, and the next build leaves it out"
+        ),
+        "unanswered" => format!(
+            "{refused}: this run began to and ended before there was an answer, so it stays on its bytecode and a later run tries again, three at the most"
+        ),
+        "cannot" => format!(
+            "{refused}, and cannot be: its native code did not load, or a frame that left it would not get back. It stays on its bytecode and is not asked about again"
+        ),
+        "kept-faster" => "the compiler's rule gave it no native code, and a run that tried it all the same was faster with it: it has native code whatever the rule says".to_string(),
+        "kept-not-faster" => match ran.kept_tried {
+            Tried::Unanswered(_) => "the compiler's rule gave it no native code, and three runs that set out to try it ended before they had an answer: it stays on its bytecode".to_string(),
+            _ => "the compiler's rule gave it no native code, and a run that tried it all the same was no faster with it: it stays on its bytecode".to_string(),
+        },
+        _ => format!(
+            "{refused}: this run did not come to it, so it is on its bytecode still"
+        ),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1277,6 +1369,9 @@ mod tests {
             native: None,
             held: None,
             tried: None,
+            to_try: false,
+            refused: None,
+            kept_tried: cig_native::profile::Tried::Never,
         }
     }
 
@@ -1666,6 +1761,25 @@ mod tests {
             "judged-failed",
             "was asked about this profile and failed (its generator failed on the script (exit status 4)). No run asks again",
         );
+        has(
+            &asked(Asked::Trying { func: 3, waited: false }),
+            "trying",
+            "fn3 is hot on its bytecode all the same, so its native code is being built to be tried.",
+        );
+        {
+            let explained = explain(&asked(Asked::Trying {
+                func: 3,
+                waited: true,
+            }));
+            let next: Vec<&str> = explained.next.iter().map(|next| next.why).collect();
+            assert!(next.contains(&"trying"), "{next:?}");
+            let said = explained.next.iter().find(|next| next.why == "trying");
+            let text = said.map(|next| next.text.clone()).unwrap_or_default();
+            assert!(
+                text.contains("fn3 does not pay") && text.contains("this run waited for it"),
+                "{text}"
+            );
+        }
         has(&asked(Asked::TriedOut), "tried-out", "started for this profile three times and was stopped each time before it was done, so no run starts it again. cig cherry warm s.cig does it while you wait.");
         has(
             &asked(Asked::NotStarted),
@@ -2085,6 +2199,84 @@ mod tests {
     }
 
     #[test]
+    fn a_functions_line_says_what_became_of_a_function_the_rule_refused() {
+        use crate::vm::trying::Stands;
+        use cig_native::profile::Tried;
+        let refused =
+            "the compiler's rule gave it no native code, and it was built all the same to be tried";
+        let line = |ran: &Ran| function(ran, true);
+        let word = |ran: &Ran| refused_word(ran).map(|(word, _, _)| word);
+        // This run's own answer, with what it measured and from where on.
+        let came = |faster: bool, ratio: u32| Ran {
+            to_try: true,
+            refused: Some(Stands::Came {
+                faster,
+                ratio,
+                at: 2_400_000,
+            }),
+            ..sum(30)
+        };
+        assert_eq!(word(&came(true, 240)), Some("faster"));
+        assert!(
+            line(&came(true, 240)).ends_with(&format!(
+                "{refused}: this run took 0.24 of the time with it, so from step 2.4 million on it has it, and the next build keeps it."
+            )),
+            "{}",
+            line(&came(true, 240))
+        );
+        assert_eq!(word(&came(false, 1_012)), Some("not-faster"));
+        assert!(
+            line(&came(false, 1_012)).ends_with(&format!(
+                "{refused}: this run took 1.01 times as long with it, which is no gain that shows, so it stays on its bytecode, and the next build leaves it out."
+            )),
+            "{}",
+            line(&came(false, 1_012))
+        );
+        // A run that did not get that far, one that ended in the trial, and
+        // a function that cannot be tried.
+        let stands = |stands: Option<Stands>| Ran {
+            to_try: true,
+            refused: stands,
+            ..sum(30)
+        };
+        assert_eq!(word(&stands(None)), Some("waits"));
+        assert!(line(&stands(None)).contains("this run did not come to it"));
+        assert_eq!(word(&stands(Some(Stands::Unanswered))), Some("unanswered"));
+        assert!(line(&stands(Some(Stands::Unanswered))).contains("three at the most"));
+        assert_eq!(word(&stands(Some(Stands::CannotBe))), Some("cannot"));
+        assert!(line(&stands(Some(Stands::CannotBe))).contains("is not asked about again"));
+        // An earlier run's answer, which this run went by or only read.
+        let kept = |kept_tried: Tried, refused: Option<Stands>| Ran {
+            kept_tried,
+            refused,
+            ..sum(30)
+        };
+        for ran in [
+            kept(Tried::Yes, Some(Stands::Held(true))),
+            kept(Tried::Yes, None),
+        ] {
+            assert_eq!(word(&ran), Some("kept-faster"));
+            assert!(line(&ran).contains("it has native code whatever the rule says"));
+        }
+        for ran in [
+            kept(Tried::No, Some(Stands::Held(false))),
+            kept(Tried::No, None),
+        ] {
+            assert_eq!(word(&ran), Some("kept-not-faster"));
+            assert!(line(&ran).contains("was no faster with it: it stays on its bytecode"));
+        }
+        let thrice = kept(Tried::Unanswered(3), None);
+        assert_eq!(word(&thrice), Some("kept-not-faster"));
+        assert!(line(&thrice).contains("three runs that set out to try it"));
+        // One or two runs without an answer are said by the entry that
+        // still holds the body, and a function nothing is known of says
+        // nothing.
+        assert_eq!(word(&kept(Tried::Unanswered(2), None)), None);
+        assert_eq!(word(&sum(30)), None);
+        assert!(!line(&sum(30)).contains("rule"));
+    }
+
+    #[test]
     fn a_functions_line_says_how_hot_it_was_where_it_ran_and_what_was_given_up() {
         let body = |body: Body, entries: usize| {
             Some(Did {
@@ -2413,6 +2605,7 @@ mod tests {
                 "leaves": 64,
                 "held": { "lost": 1, "closed": 2, "left": 3 },
                 "tried": { "at": 540_000_000, "ratio": 0.84, "given_up": false },
+                "refused": null,
                 "text": explained.functions[0].1,
             })
         );

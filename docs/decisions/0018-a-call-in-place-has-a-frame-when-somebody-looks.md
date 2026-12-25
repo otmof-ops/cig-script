@@ -2,6 +2,8 @@
 
 **Status:** accepted and built, 2026-12-25 (#339, step 4b; #279, S5; #256, "The JIT is cig's adaptive optimising tier"). It adds to [0008](0008-exits-for-guesses.md) and [0013](0013-native-code-looks-at-a-value-where-it-lies.md). The compiler's half is cig-compile's.
 
+**Measured:** [adaptive-tier.md](../research/adaptive-tier.md), all of S5 together.
+
 **Research:** [calls.md](../research/calls.md). A call and its return are 568 to 737 machine instructions, nearly half of which is not the call, and moving code did not take it off. What is left is what the call does, so native code has to do without the call.
 
 ## Context

@@ -20,6 +20,18 @@
 //! given up as one is whose guesses fail too often: it has its bytecode back
 //! for good, and the kept profile's marks have the next build leave it out.
 //!
+//! **A function the compiler's rule refused is tried too** (decision 0023).
+//! The rule that says what pays is a model's, and its "no" is never checked by
+//! anything above: there is no native code to time. So an entry may hold one
+//! body that no rule asked for ([`crate::burn::nativecache::Head::tries`]). A
+//! run that has it keeps that function on its bytecode, tries it before any
+//! other, and soon: after [`Rule::soon`] steps, where the others wait half a
+//! billion. The answer goes the other way round. A function that has its code
+//! keeps it unless the run is slower with it; a refused one gets it only where
+//! the run is faster with it, and otherwise stays where the model put it. What
+//! came of it is the run's to say at its end ([`refused`]), and the kept
+//! profile's mark is made of that.
+//!
 //! **Nothing is held up and no frame is lost.** A function is only tried whose
 //! frame meets a way back into its body in every turn of every loop
 //! ([`super::native::BodyEntry::share`]), so whichever way it goes, it is there
@@ -39,6 +51,9 @@ pub(crate) struct Rule {
     turn: u32,
     /// The steps a run goes on for with native code before it tries any.
     first: u64,
+    /// The steps it goes on for before it tries a function the compiler's
+    /// rule refused, whose body the entry holds to be tried.
+    soon: u64,
     /// How many times what a trial took the run goes on for before the next.
     rests: u64,
     /// A function is tried where one step in so many of the run's was its own:
@@ -63,9 +78,11 @@ impl Rule {
             (Some("give-up"), None) => true,
             _ => return None,
         };
+        let first = first.parse().ok()?;
         Some(Rule {
             turn: turn.parse().ok()?,
-            first: first.parse().ok()?,
+            first,
+            soon: first,
             rests: 0,
             worth: u64::MAX,
             gives_up,
@@ -78,9 +95,17 @@ impl Rule {
 /// second or more, and after each the run has two hundred times as long for
 /// itself. So trials are a two-hundredth of what a run does, and one frame of a
 /// game in two hundred is in one: no 99th percentile can tell.
+///
+/// A function the rule refused is tried after eight turns' worth of steps, a
+/// million: the start of a run is over by then (its modules read, its tables
+/// built), and what follows is the work the function is hot in. It is not
+/// later because a try is asked only of a run that holds a whole trial twice
+/// ([`holds_a_trial_twice`]): a run that is as long as the one that asked has
+/// its answer in its first half.
 const RULE: Rule = Rule {
     turn: 1 << 17,
     first: 1 << 29,
+    soon: 1 << 20,
     rests: 200,
     worth: 50,
     gives_up: false,
@@ -88,7 +113,24 @@ const RULE: Rule = Rule {
 
 /// The turns each side has when they are compared, and at the last of these the
 /// trial is over.
-const LOOKS: [usize; 4] = [4, 6, 9, 14];
+const LOOKS: [usize; 4] = [4, 6, 9, LAST_LOOK];
+
+/// The turns each side has at the last look.
+const LAST_LOOK: usize = 14;
+
+/// The steps a trial of a refused function takes at the most, from the run's
+/// first: the wait, and the turns of the last look, each a turn's steps and two
+/// stops more (the one that ends it comes up to a sample late, and one more
+/// passes before the other side's code is all that runs).
+pub(crate) const A_WHOLE_TRIAL: u64 =
+    RULE.soon + 2 * (LAST_LOOK as u64) * (RULE.turn as u64 + 2 * super::feedback::QUANTUM);
+
+/// A run of `steps` steps holds a whole trial twice: one as long has a trial's
+/// answer by its middle, and is on the faster path for the rest. A try is asked
+/// only of such a run (decision 0023).
+pub(crate) const fn holds_a_trial_twice(steps: u64) -> bool {
+    steps >= 2 * A_WHOLE_TRIAL
+}
 
 /// The native code is slower where the run is slower with it than without, every
 /// turn made this much longer.
@@ -107,6 +149,9 @@ pub(crate) struct Trying {
     may: fn() -> bool,
     /// The count at which something is due.
     due: u64,
+    /// The entry the run started with holds a body to be tried: the first look
+    /// comes soon.
+    expects: bool,
     state: Option<Box<State>>,
 }
 
@@ -118,6 +163,36 @@ struct State {
     on: Option<Trial>,
     /// What each trial came to.
     told: Vec<Tried>,
+    /// The function the compiler's rule refused, and how its trial stands.
+    refused: Option<Refused>,
+}
+
+/// A function the compiler's rule refused native code, whose body an entry
+/// holds to be tried, in one run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Refused {
+    pub(crate) func: usize,
+    pub(crate) stands: Stands,
+}
+
+/// How the trial of a refused function stands in a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stands {
+    /// The kept profile had its answer, and the run went by it: on its native
+    /// code (`true`) or on its bytecode. Nothing was tried.
+    Held(bool),
+    /// It cannot be tried: its body did not load, or a frame that left it
+    /// would not get back within a turn. It stays on its bytecode.
+    CannotBe,
+    /// The trial is on.
+    Began,
+    /// The run ended, or the trial could say nothing, before there was an
+    /// answer. It stays on its bytecode.
+    Unanswered,
+    /// The answer: the run was faster with its native code, or not. `ratio`
+    /// is the run's time a step with it over its time without, in
+    /// thousandths, and `at` the steps the run had counted.
+    Came { faster: bool, ratio: u32, at: u64 },
 }
 
 /// A trial that is on.
@@ -138,6 +213,9 @@ struct Trial {
     /// The pace of each turn, in nanoseconds a step.
     with: Vec<f64>,
     without: Vec<f64>,
+    /// The function is one the compiler's rule refused: it has its native code
+    /// from here on only where the run is faster with it.
+    refused: bool,
 }
 
 /// What a trial came to.
@@ -161,8 +239,29 @@ impl Trying {
             rule: rule.unwrap_or(RULE),
             may,
             due: 0,
+            expects: false,
             state: None,
         }
+    }
+
+    /// [`Trying::new`], for a run whose entry holds a body to be tried
+    /// (`expects`): it looks soon.
+    pub(crate) fn expecting(mut self, expects: bool) -> Trying {
+        self.expects = expects;
+        self
+    }
+
+    /// The function this look would begin the trial of, where it is the one
+    /// the entry holds to be tried: whoever looks reads the kept profile's
+    /// word on it first. `None` before the run's trials have begun, so that a
+    /// run that ends early reads nothing.
+    fn would_try(&self, program: &Program) -> Option<usize> {
+        let state = self.state.as_deref()?;
+        if state.build != program.builds.get() || state.on.is_some() {
+            return None;
+        }
+        let func = program.to_be_tried()?;
+        (!state.tried.contains(&func)).then_some(func)
     }
 }
 
@@ -179,8 +278,13 @@ pub(super) fn at_a_stop(interp: &mut Interp, program: &Rc<Program>) -> bool {
     let Some(mut trying) = interp.trying.take() else {
         return false;
     };
+    // How the kept profile says the trial of a refused function stands: read
+    // once, when its trial is due.
+    let kept = trying
+        .would_try(program)
+        .map(|func| super::feedback::kept_tried(interp, func));
     let sampled = |func: usize| super::feedback::steps_on_bytecode(interp, func);
-    let (goes_on, changed) = trying.look(interp.steps(), program, &sampled);
+    let (goes_on, changed) = trying.look(interp.steps(), program, &sampled, kept);
     if goes_on {
         interp.trying = Some(trying);
     }
@@ -190,7 +294,10 @@ pub(super) fn at_a_stop(interp: &mut Interp, program: &Rc<Program>) -> bool {
 impl Trying {
     /// What is due at the count `steps`: whether the run may still try
     /// something later, and whether a function has other code than before.
-    /// `sampled` is what a function did on its bytecode.
+    /// `sampled` is what a function did on its bytecode. `kept` is the kept
+    /// profile's word on the function the entry holds to be tried, where
+    /// whoever looks has read it ([`Trying::would_try`]): `Some(None)` where no
+    /// word can be had, and no answer could be kept.
     #[cold]
     #[inline(never)]
     fn look(
@@ -198,9 +305,16 @@ impl Trying {
         steps: u64,
         program: &Program,
         sampled: &dyn Fn(usize) -> u64,
+        kept: Option<Option<cig_native::profile::Tried>>,
     ) -> (bool, bool) {
         let rule = self.rule;
         let build = program.builds.get();
+        // A body that is there to be tried is tried soon.
+        let pending = program.to_be_tried();
+        let wait = match self.expects || pending.is_some() {
+            true => rule.soon,
+            false => rule.first,
+        };
         let state = match &mut self.state {
             Some(state) if state.build == build => state,
             Some(state) => {
@@ -208,11 +322,11 @@ impl Trying {
                 state.build = build;
                 state.tried.clear();
                 state.on = None;
-                self.due = steps.saturating_add(rule.first);
+                self.due = steps.saturating_add(wait);
                 return (true, false);
             }
             None if self.due == 0 || !program.native_loaded() => {
-                self.due = steps.saturating_add(rule.first);
+                self.due = steps.saturating_add(wait);
                 return (true, false);
             }
             None => {
@@ -229,6 +343,51 @@ impl Trying {
         let Some(now) = clock(steps, state.on.as_ref().is_none_or(|on| on.open)) else {
             return (false, false);
         };
+        self.expects = false;
+        if let (None, Some(func)) = (&state.on, pending) {
+            if !state.tried.contains(&func) {
+                let Some(kept) = kept else {
+                    // The kept profile's word first: at the next stop.
+                    self.due = steps;
+                    return (true, false);
+                };
+                state.tried.push(func);
+                let answer = kept.map(cig_native::profile::Tried::answer);
+                let stands = match answer {
+                    // No word can be had, so no answer could be kept: it
+                    // stays where the model put it, and nothing is said.
+                    None => None,
+                    Some(Some(true)) => {
+                        program.lets_go(func);
+                        program.runs_native(func, Some(SLICE));
+                        Some(Stands::Held(true))
+                    }
+                    Some(Some(false)) => Some(Stands::Held(false)),
+                    Some(None) if !program.can_be_tried(func) => Some(Stands::CannotBe),
+                    Some(None) => Some(Stands::Began),
+                };
+                state.refused = stands.map(|stands| Refused { func, stands });
+                if stands != Some(Stands::Began) {
+                    self.due = steps.saturating_add(rule.first);
+                    return (true, stands == Some(Stands::Held(true)));
+                }
+                program.lets_go(func);
+                let trial = state.on.insert(Trial {
+                    func,
+                    open: draw(),
+                    second: false,
+                    since: None,
+                    counted: 0,
+                    began: (steps, now),
+                    with: Vec::new(),
+                    without: Vec::new(),
+                    refused: true,
+                });
+                program.runs_native(func, trial.open.then_some(rule.turn));
+                self.due = steps;
+                return (true, true);
+            }
+        }
         let Some(trial) = &mut state.on else {
             let worth = steps / rule.worth;
             let next = program
@@ -251,6 +410,7 @@ impl Trying {
                 began: (steps, now),
                 with: Vec::new(),
                 without: Vec::new(),
+                refused: false,
             });
             program.runs_native(func, trial.open.then_some(rule.turn));
             self.due = steps;
@@ -274,7 +434,9 @@ impl Trying {
         let counted = program.counted_by(func).saturating_sub(trial.counted);
         let void = !trial.open && counted > ran / 10;
         let known = match void {
-            true => Some(false),
+            // A function that has its code keeps it, and a refused one has
+            // none: either is where it was.
+            true => Some(trial.refused),
             false if rule.gives_up => {
                 (!trial.with.is_empty() && !trial.without.is_empty()).then_some(true)
             }
@@ -292,18 +454,33 @@ impl Trying {
             self.due = steps;
             return (true, true);
         };
-        match slower {
-            true => program.gives_up(func),
-            false => program.runs_native(func, Some(SLICE)),
+        match (slower, trial.refused) {
+            // It is where the model put it, and its body's ways in are not
+            // closed: nothing of its guesses failed, and the kept profile
+            // is to hold no such mark of it.
+            (true, true) => program.runs_native(func, None),
+            (true, false) => program.gives_up(func),
+            (false, _) => program.runs_native(func, Some(SLICE)),
         }
         let (with, without) = (ranks::median(&trial.with), ranks::median(&trial.without));
-        if !void {
-            state.told.push(Tried {
+        let ratio = (with / without * 1000.0).round() as u32;
+        match (trial.refused, void) {
+            (true, true) => {
+                let stands = Stands::Unanswered;
+                state.refused = Some(Refused { func, stands });
+            }
+            (true, false) => {
+                let (faster, at) = (!slower, steps);
+                let stands = Stands::Came { faster, ratio, at };
+                state.refused = Some(Refused { func, stands });
+            }
+            (false, true) => {}
+            (false, false) => state.told.push(Tried {
                 func,
                 given_up: slower,
-                ratio: (with / without * 1000.0).round() as u32,
+                ratio,
                 at: steps,
-            });
+            }),
         }
         // As long as it took, `rests` times over, at the pace it goes on at.
         let took = now.saturating_sub(trial.began.1) as f64;
@@ -332,7 +509,14 @@ impl Trial {
             return Some(true);
         }
         let faster = chance(&self.with, &self.without, 1.0) < FASTER_AT;
-        (faster || Some(&turns) == LOOKS.last()).then_some(false)
+        let last = Some(&turns) == LOOKS.last();
+        match (faster, last) {
+            (true, _) => Some(false),
+            // Nobody could tell. A function that has its native code keeps
+            // it; one the rule refused gets it only for a gain that shows.
+            (false, true) => Some(self.refused),
+            (false, false) => None,
+        }
     }
 }
 
@@ -340,6 +524,67 @@ impl Trial {
 pub(crate) fn told(interp: &Interp) -> &[Tried] {
     let state = interp.trying.as_ref().and_then(|t| t.state.as_deref());
     state.map_or(&[], |state| &state.told)
+}
+
+/// How the trial of the function the compiler's rule refused stands in this
+/// run, where its entry holds one to be tried and the run came to it.
+pub(crate) fn refused(interp: &Interp) -> Option<Refused> {
+    let state = interp.trying.as_ref().and_then(|t| t.state.as_deref());
+    state.and_then(|state| state.refused)
+}
+
+/// The run has ended: a trial of a refused function that is still on has no
+/// answer, and counts as one that had none.
+pub(crate) fn ends(interp: &mut Interp) {
+    let state = interp.trying.as_mut().and_then(|t| t.state.as_deref_mut());
+    if let Some(refused) = state.and_then(|state| state.refused.as_mut()) {
+        if refused.stands == Stands::Began {
+            refused.stands = Stands::Unanswered;
+        }
+    }
+}
+
+/// A try costs a question, and the bytecode a script has run in the function
+/// in doubt is what says a question is worth it. A try is asked once that is
+/// this many times what a question costs, in the mean (decision 0023).
+pub(crate) const BUDGET: u64 = 100;
+
+/// Whether a try is asked of a run that did `on_bytecode` steps on the
+/// bytecode of the function in doubt, where a question costs `costs` steps:
+/// with the chance `on_bytecode / (BUDGET x costs)`, and always where that
+/// is one or more.
+///
+/// So a script's runs spend [`BUDGET`] times a question's cost on that
+/// bytecode, in the mean, before one asks, however that is spread over
+/// short runs and long ones, and no run writes a count to know it.
+pub(crate) fn draws(on_bytecode: u64, costs: u64) -> bool {
+    let of = costs.saturating_mul(BUDGET).max(1);
+    on_bytecode >= of || drawn_below(of) < on_bytecode
+}
+
+/// The variable [`drawn_below`] reads.
+const DRAW_ENV: &str = "CIG_INTERNAL_TRY_DRAW";
+
+/// A number drawn evenly from those below `of`: the one draw behind a try.
+/// A test says what is drawn: its own thread's value, or for a process
+/// `CIG_INTERNAL_TRY_DRAW=<thousandths>`, which is that part of `of`. Unset
+/// outside tests. Where the system gives no random number nothing is drawn
+/// that asks.
+fn drawn_below(of: u64) -> u64 {
+    #[cfg(test)]
+    if let Some(drawn) = tests::DRAWN.with(std::cell::Cell::get) {
+        return drawn;
+    }
+    let part =
+        |thousandths: u64| (u128::from(of) * u128::from(thousandths.min(1000)) / 1000) as u64;
+    if let Some(said) = std::env::var_os(DRAW_ENV) {
+        return said.to_str().and_then(|s| s.parse().ok()).map_or(of, part);
+    }
+    let mut bytes = [0u8; 8];
+    match getrandom::getrandom(&mut bytes) {
+        Ok(()) => u64::from_le_bytes(bytes) % of.max(1),
+        Err(_) => of,
+    }
 }
 
 /// One draw out of two.
@@ -376,6 +621,8 @@ pub(crate) mod tests {
     }
 
     thread_local! {
+        /// What [`drawn_below`] draws on this thread, where a test says.
+        pub(crate) static DRAWN: Cell<Option<u64>> = const { Cell::new(None) };
         static CLOCK: Cell<Option<Clock>> = const { Cell::new(None) };
         static RULE_NOW: Cell<Option<Rule>> = const { Cell::new(None) };
     }
@@ -416,6 +663,7 @@ pub(crate) mod tests {
         let rule = Rule {
             turn,
             first: u64::from(turn) * 10,
+            soon: u64::from(turn) * 2,
             rests: 0,
             worth,
             gives_up: false,
@@ -444,7 +692,43 @@ pub(crate) mod tests {
             began: (0, 0),
             with: with.to_vec(),
             without: without.to_vec(),
+            refused: false,
         }
+    }
+
+    #[test]
+    fn a_refused_function_gets_its_native_code_only_for_a_gain_that_shows() {
+        let fast = [10.0, 10.2, 9.9, 10.1, 10.3, 10.0];
+        let slow = [12.0, 12.4, 11.9, 12.1, 12.2, 12.0];
+        let refused = |with: &[f64], without: &[f64]| Trial {
+            refused: true,
+            ..trial(with, without)
+        };
+        // Faster is yes as soon as it shows, and slower is no as soon.
+        assert_eq!(refused(&fast, &slow).look(), Some(false));
+        assert_eq!(refused(&fast[..4], &slow[..4]).look(), Some(false));
+        assert_eq!(refused(&slow, &fast).look(), Some(true));
+        // Where nobody can tell, the last look says no: what was there
+        // before the trial stays, and that was the bytecode.
+        assert_eq!(refused(&fast, &fast).look(), None);
+        assert_eq!(refused(&[10.0; 14], &[10.0; 14]).look(), Some(true));
+        assert_eq!(trial(&[10.0; 14], &[10.0; 14]).look(), Some(false));
+        // Between two looks nobody looks.
+        assert_eq!(refused(&fast[..5], &slow[..5]).look(), None);
+    }
+
+    #[test]
+    fn the_shortest_run_a_try_is_asked_of_holds_a_whole_trial_twice() {
+        // The wait and 28 turns, with two stops' slack each.
+        let turn = u64::from(RULE.turn) + 2 * crate::vm::feedback::QUANTUM;
+        assert_eq!(A_WHOLE_TRIAL, RULE.soon + 28 * turn);
+        assert_eq!(A_WHOLE_TRIAL, 5_635_928);
+        let twice = |steps: u64| holds_a_trial_twice(steps);
+        assert!(!twice(2 * A_WHOLE_TRIAL - 1) && twice(2 * A_WHOLE_TRIAL));
+        // The trial begins in the first half of such a run, and soon enough
+        // that all of it fits there.
+        const { assert!(RULE.soon < A_WHOLE_TRIAL && RULE.soon < RULE.first) };
+        assert_eq!(RULE.soon, 8 * u64::from(RULE.turn));
     }
 
     #[test]
@@ -485,6 +769,32 @@ pub(crate) mod tests {
         ] {
             assert_eq!(read(wrong), None, "{wrong:?}");
         }
+    }
+
+    #[test]
+    fn a_try_is_asked_with_the_chance_its_bytecode_is_of_a_hundred_questions() {
+        let costs = 655_240;
+        let of = costs * BUDGET;
+        let with = |drawn: u64, on: u64| {
+            DRAWN.with(|d| d.set(Some(drawn)));
+            let asked = draws(on, costs);
+            DRAWN.with(|d| d.set(None));
+            asked
+        };
+        // It is asked where the draw falls below the steps on the bytecode
+        // in doubt, and at no other draw.
+        assert!(with(0, 1) && !with(1, 1) && !with(0, 0));
+        assert!(with(of / 4 - 1, of / 4) && !with(of / 4, of / 4));
+        // At a hundred questions' worth and beyond there is nothing to draw.
+        assert!(with(of - 1, of) && with(u64::MAX, of) && with(u64::MAX, of + 1));
+        // The machine's own draws: a quarter of the budget asks a quarter of
+        // the time, give or take, and no bytecode never asks.
+        let asked = (0..4000).filter(|_| draws(of / 4, costs)).count();
+        assert!((800..1200).contains(&asked), "{asked}");
+        assert!((0..200).all(|_| !draws(0, costs)));
+        // Costs that would overflow are no chance at all but for a run as
+        // long.
+        assert!(!with(5, 4) || draws(4, u64::MAX / 2) == with(5, 4));
     }
 
     #[test]

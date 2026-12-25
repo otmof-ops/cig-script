@@ -29,7 +29,7 @@
 //!    208      32  profile        the BLAKE3 of the profile the code was compiled from
 //!    240      32  maker          which compiler made the code
 //!    272      32  mac            the header's MAC
-//!    304  48 x rows              a row: func, offset, len, zero, then its MAC
+//!    304  48 x rows              a row: func, offset, len, tried, then its MAC
 //!      .     section_len         the section
 //! ```
 //!
@@ -75,6 +75,20 @@
 //! row and the first body starts the code. Either way the rows cover
 //! the code in order, with no gap and no overlap, and none is empty.
 //!
+//! **A row says whether its body is there to be tried.** A compiler's
+//! rule may refuse a function native code that would be faster, and
+//! only a run can tell. So an entry may hold one body that no rule
+//! asked for: a run keeps that function on its bytecode, times it both
+//! ways, and says what it found (`cig`'s decision 0023). The row's
+//! fourth word is 1 for that body and 0 for every other; any other
+//! value is refused. At most one row of an entry has it, and never the
+//! unit's: one function is tried at a time, and typed entries cannot be
+//! left for a turn. The word is under the header's MAC with the rest of
+//! the row, so it is part of which build an entry is.
+//!
+//! **Format 4 is format 3 with that word in use.** In format 3 it was
+//! reserved and zero. Every field lies where it lay.
+//!
 //! **Format 3 is format 2 with `maker` in the header.** Format 2's
 //! header has no such field and no free byte: its fields run to its
 //! MAC at byte 240, and its rows begin at 272. The field takes the 32
@@ -82,11 +96,11 @@
 //! bytes later, and every field before it is where it is in format 2.
 //! A row, a row's MAC, the rows' order and the section are the same in
 //! both, for an entry with a unit and for one without. Format 1 is
-//! format 2 without `profile`. An entry of format 2 or of format 1 is
+//! format 2 without `profile`. An entry of an earlier format is
 //! refused by its format number ([`CacheError::BadFormat`]), before
-//! anything else of it is read, as a format 3 entry is by a reader of
-//! either: none reads another's bytes as its own. An entry of an
-//! earlier format names no maker, so there is nothing to hold it to.
+//! anything else of it is read, as a format 4 entry is by a reader of
+//! any of them: none reads another's bytes as its own. An entry of
+//! format 2 or 1 names no maker, so there is nothing to hold it to.
 //!
 //! **What the MACs cover is stated here; the key is not here.** A row's
 //! MAC covers the entry's name, [`row_cover`] and that extent's code.
@@ -118,10 +132,10 @@ use core::fmt;
 /// An entry's first eight bytes.
 pub const MAGIC: [u8; 8] = *b"CIGNCAC1";
 
-/// The format of the entry this module writes and reads. 3 since the
-/// header says which compiler made the code; an entry of format 2 or of
-/// format 1 is refused.
-pub const FORMAT: u32 = 3;
+/// The format of the entry this module writes and reads. 4 since a row
+/// says whether its body is there to be tried; an entry of an earlier
+/// format is refused.
+pub const FORMAT: u32 = 4;
 
 /// The header's length, its MAC included.
 pub const HEADER_LEN: usize = 304;
@@ -258,6 +272,10 @@ pub struct Row {
     pub offset: u32,
     /// The extent's length in bytes.
     pub len: u32,
+    /// The body is there to be tried: no rule asked for it, and a run
+    /// keeps its function on the bytecode until it has timed both. At
+    /// most one row of an entry, and never the unit's.
+    pub tried: bool,
     /// The extent's MAC.
     pub mac: [u8; MAC_LEN],
 }
@@ -295,7 +313,8 @@ pub enum CacheError {
     /// The header, the rows and the section do not add up to the
     /// entry, or a count is not what it counts.
     BadLength,
-    /// A reserved byte is not zero: `"row"`.
+    /// A reserved byte is not zero: `"row"`. A row's fourth word is 0
+    /// or 1, and this is any other value there.
     Nonzero(&'static str),
     /// A text field is empty, too long, not UTF-8, holds a control
     /// character, or is not padded with zeros: `"built_for"` or
@@ -510,6 +529,7 @@ impl Row {
         put32(&mut out, 0, self.func);
         put32(&mut out, 4, self.offset);
         put32(&mut out, 8, self.len);
+        put32(&mut out, 12, u32::from(self.tried));
         for (d, s) in out.iter_mut().skip(16).zip(self.mac) {
             *d = s;
         }
@@ -517,23 +537,45 @@ impl Row {
     }
 
     /// A row, from the [`ROW_LEN`] bytes it lies in. Refused: bytes of
-    /// another length, and a reserved word that is not zero. What the
-    /// row says is held to nothing here, a `func` of [`UNIT`] included:
-    /// a reader holds it to the section ([`extents`]) and to its MAC.
+    /// another length, and a fourth word that is neither 0 nor 1. What
+    /// the row says is held to nothing here, a `func` of [`UNIT`]
+    /// included: a reader holds it to the section ([`extents`]), to the
+    /// other rows ([`tried_of`]) and to its MAC.
     pub fn parse(row: &[u8]) -> Result<Row, CacheError> {
         if row.len() != ROW_LEN {
             return Err(CacheError::BadLength);
         }
-        if u32_at(row, 12) != 0 {
-            return Err(CacheError::Nonzero("row"));
-        }
+        let tried = match u32_at(row, 12) {
+            0 => false,
+            1 => true,
+            _ => return Err(CacheError::Nonzero("row")),
+        };
         Ok(Row {
             func: u32_at(row, 0),
             offset: u32_at(row, 4),
             len: u32_at(row, 8),
+            tried,
             mac: bytes32_at(row, 16),
         })
     }
+}
+
+/// The function whose body is there to be tried, by `rows`: `None`
+/// where no row says so. Refused: two rows that say so, and the unit's
+/// row saying so. One function is tried at a time, and the typed
+/// entries call one another, so they cannot be left for a turn.
+pub fn tried_of(rows: &[Row]) -> Result<Option<u32>, CacheError> {
+    let mut tried = rows.iter().filter(|row| row.tried);
+    let Some(first) = tried.next() else {
+        return Ok(None);
+    };
+    if first.func == UNIT {
+        return Err(CacheError::Rows("the entries' unit is there to be tried"));
+    }
+    if tried.next().is_some() {
+        return Err(CacheError::Rows("two bodies are there to be tried"));
+    }
+    Ok(Some(first.func))
 }
 
 /// The `func` of the row that is the entries' unit. No body has it.
@@ -654,6 +696,7 @@ fn agree(header: &Header, rows: &[Row], section: &[u8]) -> Result<Tables, CacheE
     if !same {
         return Err(CacheError::Rows("they are not the section's bodies"));
     }
+    tried_of(rows)?;
     Ok(tables)
 }
 
@@ -678,11 +721,12 @@ impl Entry {
     /// them. Refuses bytes that are not exactly what
     /// [`Entry::to_bytes`] writes for some entry: a wrong magic or
     /// format; a count past what an entry holds; lengths that do not
-    /// add up to the bytes; a reserved byte that is not zero; a text
-    /// field that is not text; a section [`Tables::parse`] refuses;
-    /// a header that names another machine, module, interface or
-    /// section version than its section; and rows that are not the
-    /// [`extents`] of the section's code.
+    /// add up to the bytes; a row's fourth word that is neither 0 nor
+    /// 1; a text field that is not text; a section [`Tables::parse`]
+    /// refuses; a header that names another machine, module, interface
+    /// or section version than its section; rows that are not the
+    /// [`extents`] of the section's code; and rows that have more than
+    /// one body there to be tried, or the unit ([`tried_of`]).
     ///
     /// What it cannot check is what needs a key (the MACs) and what
     /// only a reader knows (its own versions, and the name it looked

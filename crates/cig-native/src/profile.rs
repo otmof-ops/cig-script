@@ -26,7 +26,7 @@
 //! the header: 128 bytes
 //! offset  length  field
 //!      0       8  MAGIC      "cigprof\0"
-//!      8       2  FORMAT     3
+//!      8       2  FORMAT     4
 //!     10       2  flags      0: every bit is reserved
 //!     12      32  module     the module's own hash
 //!     44       4  quantum    the steps between two samples
@@ -40,7 +40,8 @@
 //! a function record: 10 bytes, then its records
 //!      0       4  index      the function's index in the module
 //!      4       1  bucket     0 to 31, or 0xFF
-//!      5       1  state      bit 0 settled, bits 1 and 2 lost (0 to 3)
+//!      5       1  state      bit 0 settled, bits 1 and 2 lost (0 to 3),
+//!                            bits 3 to 5 tried (0 to 5)
 //!      6       4  records    how many records follow
 //!
 //! a record: 5 bytes, then what its kind holds
@@ -95,13 +96,18 @@
 //! build numbers otherwise, and the method's name is the site's own
 //! constant in the module.
 //!
-//! **A function's state is two things.** Bit 0, *settled*: a recording
+//! **A function's state is three things.** Bit 0, *settled*: a recording
 //! of the function added nothing to what the profile held, so a later
 //! run records it no more. Bits 1 and 2, *lost*: how many builds of
 //! the function lost, 0 to 3, each a build that was made from the
 //! profile as it stood and still had a resume point closed under it
-//! (decision 0008, section 7). Either goes with either bucket. The
-//! other five bits are reserved.
+//! (decision 0008, section 7). Bits 3 to 5, *tried* ([`Tried`]): how a
+//! trial of native code the compiler's rule had refused the function
+//! stands (decision 0023). 0 is never; 1, 2 and 3 count the runs that
+//! began a trial and ended before it had an answer; 4 is no, its native
+//! code was no faster; 5 is yes, it was. 6 and 7 are no stage and are
+//! refused. Each goes with either bucket. The other two bits are
+//! reserved.
 //!
 //! **A pc holds one site at the most, and one of each other kind.** A
 //! pc is one instruction, so it has one of the four kinds of site or
@@ -117,9 +123,9 @@
 //! - a **closed**: the runtime closed the resume point at this pc in a
 //!   run. It holds nothing but its pc.
 //!
-//! **The marks are a compiler's.** `lost`, a left and a closed say
-//! what the native code of one compiler did, and another compiler may
-//! compile what that one could not. So the header names the compiler
+//! **The marks are a compiler's.** `lost`, `tried`, a left and a closed
+//! say what the native code of one compiler did, and another compiler
+//! may compile what that one could not. So the header names the compiler
 //! they are of (`maker`, as decision 0007's point 12 names a
 //! compiler), and whoever trusts another drops them
 //! ([`Profile::drop_marks`]). Sets, shapes, callees, both kinds of
@@ -156,8 +162,9 @@
 //! which byte ([`Refused`]).
 //!
 //! **The writer refuses what the reader would.** These types can hold
-//! what format 3 has no bytes for (a third shape, a fifth callee, an empty
-//! key, two sites of one pc, a fourth lost build, a maker over no mark), so
+//! what format 4 has no bytes for (a third shape, a fifth callee, an empty
+//! key, two sites of one pc, a fourth lost build, a fourth try with no
+//! answer, a maker over no mark), so
 //! [`Profile::to_bytes`] gives back a `Result`, and says of a profile
 //! it does not write what the reader would say of its bytes. No
 //! profile is written as something else, or as nothing.
@@ -167,7 +174,8 @@
 //! merges first (decision 0004, section 8), so [`Profile::merge`] is
 //! commutative, associative and idempotent on the bytes. Every count
 //! joins by its maximum (a bucket, a loop's bucket, a count of leaves,
-//! `lost`), every set by union (the closed points among them),
+//! `lost`), `tried` by its later stage (the order [`Tried`] has), every
+//! set by union (the closed points among them),
 //! `settled` stays set, and `judged` stays where both say the same and
 //! is zeros where they differ: two profiles judged otherwise are, as
 //! one, a profile nobody has judged. (`settled` is a claim about the
@@ -187,9 +195,10 @@
 //!
 //! The first two set the mark, where a run would have set it.
 //!
-//! **Formats 1 and 2 are refused by their numbers.** Format 1 had a header
-//! of 64 bytes, a state that was 0 or 1 and the four kinds of site. In
-//! format 2 a call kept one callee. Their bytes are
+//! **Formats 1, 2 and 3 are refused by their numbers.** Format 1 had a
+//! header of 64 bytes, a state that was 0 or 1 and the four kinds of site.
+//! In format 2 a call kept one callee. In format 3 a function's state had
+//! no `tried`, and its bits 3 to 5 were reserved. Their bytes are
 //! not read as this one's with the new fields left empty: a reader
 //! refuses them at the format's two bytes, as it refuses any number
 //! but its own, and the flags are not a way around that. What the
@@ -206,7 +215,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAGIC: [u8; 8] = *b"cigprof\0";
 
 /// The format of the profile this module writes and reads.
-pub const FORMAT: u16 = 3;
+pub const FORMAT: u16 = 4;
 
 /// The header's length.
 pub const HEADER_LEN: usize = 128;
@@ -232,6 +241,11 @@ pub const NOT_JUDGED: [u8; 32] = [0; 32];
 
 /// The most builds of one function a profile counts as lost.
 pub const LOST_MOST: u8 = 3;
+
+/// The most runs a profile counts that began a trial of one function and
+/// ended before it had an answer: at this many the function has its
+/// answer, which is no ([`Tried::answer`]).
+pub const TRIES_MOST: u8 = 3;
 
 /// The leaves one count of a [`Left`] stands for: fewer at a pc in a
 /// run are no record.
@@ -259,8 +273,13 @@ const REACHED: u8 = 0xFF;
 const STATE_SETTLED: u8 = 1;
 /// Where `lost` lies in a function's state: bits 1 and 2.
 const STATE_LOST_SHIFT: u8 = 1;
+/// Where `tried` lies in a function's state: bits 3 to 5.
+const STATE_TRIED_SHIFT: u8 = 3;
+/// The bits `tried` takes there.
+const STATE_TRIED_BITS: u8 = 0b111;
 /// Every bit of a function's state that says something.
-const STATE_KNOWN: u8 = STATE_SETTLED | (LOST_MOST << STATE_LOST_SHIFT);
+const STATE_KNOWN: u8 =
+    STATE_SETTLED | (LOST_MOST << STATE_LOST_SHIFT) | (STATE_TRIED_BITS << STATE_TRIED_SHIFT);
 
 const KIND_OPERANDS: u8 = 1;
 const KIND_FIELD: u8 = 2;
@@ -288,6 +307,7 @@ const RECORD_ORDER: &str = "a record is not above the one before it, by pc and t
 const TWO_SITES: &str = "a pc holds two sites";
 const BAD_BUCKET: &str = "a bucket is neither 0 to 31 nor 0xFF";
 const BAD_STATE: &str = "a reserved bit of a state is on";
+const BAD_TRIED: &str = "a state's trial is at no stage";
 const BAD_KIND: &str = "a record's kind is none of 1 to 7";
 const RESERVED_BIT: &str = "a reserved bit of a set is on";
 const BAD_MARK: &str = "a mark is neither 0 nor 1";
@@ -363,6 +383,9 @@ pub struct Function {
     /// profile as it stood, and a resume point of the function was
     /// still closed under it. At most [`LOST_MOST`]. A mark.
     pub lost: u8,
+    /// How a trial of native code the compiler's rule had refused this
+    /// function stands. A mark.
+    pub tried: Tried,
     /// What its recorded sites saw. [`Profile::to_bytes`] writes them
     /// by ascending pc, whatever their order here; no two may have one
     /// pc.
@@ -377,6 +400,82 @@ pub struct Function {
     /// The pcs of the resume points the runtime closed in a run.
     /// Written ascending; none may be there twice. Marks.
     pub closed: Vec<u32>,
+}
+
+/// How a trial of one function stands: of native code that the
+/// compiler's rule had refused it, built all the same and timed against
+/// the function's bytecode inside a run (cig-script's decision 0023).
+///
+/// It is a mark, so it is one compiler's ([`Profile::maker`]): another
+/// compiler, and another cig, start from [`Tried::Never`].
+///
+/// The order is the one a merge takes the later stage in: never, then
+/// each count of runs with no answer, then no, then yes. Two runs that
+/// tried one build at once and came to two answers leave yes: the
+/// function is then compiled, and the checks every compiled function is
+/// under hold it (decisions 0012 and 0017).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub enum Tried {
+    /// No trial began.
+    #[default]
+    Never,
+    /// So many runs began a trial and ended before it had an answer: 1
+    /// to [`TRIES_MOST`], and at [`TRIES_MOST`] that is the answer.
+    Unanswered(u8),
+    /// Its native code was no faster than its bytecode.
+    No,
+    /// Its native code was faster.
+    Yes,
+}
+
+impl Tried {
+    /// What the trials came to, where they came to something: `true`
+    /// for [`Tried::Yes`], `false` for [`Tried::No`] and for
+    /// [`TRIES_MOST`] runs with no answer. `None` while a run may still
+    /// try.
+    pub const fn answer(self) -> Option<bool> {
+        match self {
+            Tried::Yes => Some(true),
+            Tried::No => Some(false),
+            Tried::Unanswered(runs) if runs >= TRIES_MOST => Some(false),
+            Tried::Never | Tried::Unanswered(_) => None,
+        }
+    }
+
+    /// The stage after one more run that began a trial and ended before
+    /// it had an answer. An answer stays what it is.
+    pub const fn unanswered_once_more(self) -> Tried {
+        match self {
+            Tried::Never => Tried::Unanswered(1),
+            Tried::Unanswered(runs) if runs < TRIES_MOST => Tried::Unanswered(runs + 1),
+            other => other,
+        }
+    }
+
+    /// The three bits of a function's state it is kept in; `None` for a
+    /// count of runs the format has no bits for (none, or more than
+    /// [`TRIES_MOST`]).
+    const fn bits(self) -> Option<u8> {
+        match self {
+            Tried::Never => Some(0),
+            Tried::Unanswered(runs) if runs >= 1 && runs <= TRIES_MOST => Some(runs),
+            Tried::Unanswered(_) => None,
+            Tried::No => Some(TRIES_MOST + 1),
+            Tried::Yes => Some(TRIES_MOST + 2),
+        }
+    }
+
+    /// The stage three bits of a state stand for; `None` for the two
+    /// values that are none.
+    const fn of_bits(bits: u8) -> Option<Tried> {
+        match bits {
+            0 => Some(Tried::Never),
+            runs if runs <= TRIES_MOST => Some(Tried::Unanswered(runs)),
+            no if no == TRIES_MOST + 1 => Some(Tried::No),
+            yes if yes == TRIES_MOST + 2 => Some(Tried::Yes),
+            _ => None,
+        }
+    }
 }
 
 /// The most samples one run took in a function, to a power of two.
@@ -875,12 +974,16 @@ impl<'a> Reader<'a> {
         if state & !STATE_KNOWN != 0 {
             return Err(Refused { at, why: BAD_STATE });
         }
+        let Some(tried) = Tried::of_bits((state >> STATE_TRIED_SHIFT) & STATE_TRIED_BITS) else {
+            return Err(Refused { at, why: BAD_TRIED });
+        };
         let at = self.at;
         let count = self.u32(ENDS_IN_FUNCTION)?;
         let count = self.held(count, RECORD_LEAST, at, TOO_MANY_RECORDS)?;
         let mut function = Function {
             settled: state & STATE_SETTLED != 0,
             lost: (state >> STATE_LOST_SHIFT) & LOST_MOST,
+            tried,
             ..Function::new(index, bucket)
         };
         let mut after = None;
@@ -1034,13 +1137,14 @@ impl Site {
 
 impl Function {
     /// A function's record with nothing in it but its bucket: not
-    /// settled, no lost build, no site, no loop and no mark.
+    /// settled, no lost build, never tried, no site, no loop and no mark.
     pub const fn new(index: u32, bucket: Bucket) -> Function {
         Function {
             index,
             bucket,
             settled: false,
             lost: 0,
+            tried: Tried::Never,
             sites: Vec::new(),
             loops: Vec::new(),
             left: Vec::new(),
@@ -1048,11 +1152,14 @@ impl Function {
         }
     }
 
-    /// Whether the function holds a mark: a lost build, a pc that
-    /// left, or a closed point. Marks are one compiler's
-    /// ([`Profile::maker`]).
+    /// Whether the function holds a mark: a lost build, a trial at any
+    /// stage, a pc that left, or a closed point. Marks are one
+    /// compiler's ([`Profile::maker`]).
     pub fn marked(&self) -> bool {
-        self.lost != 0 || !self.left.is_empty() || !self.closed.is_empty()
+        self.lost != 0
+            || self.tried != Tried::Never
+            || !self.left.is_empty()
+            || !self.closed.is_empty()
     }
 
     /// The bytes the function's record takes with every record of its
@@ -1072,6 +1179,7 @@ impl Function {
         self.bucket = self.bucket.max(other.bucket);
         self.settled |= other.settled;
         self.lost = self.lost.max(other.lost);
+        self.tried = self.tried.max(other.tried);
         self.sites = joined(
             core::mem::take(&mut self.sites),
             &other.sites,
@@ -1312,7 +1420,7 @@ impl Profile {
     /// have here. Nothing in `self` is changed, and what is written
     /// [`Profile::from_bytes`] reads back.
     ///
-    /// Refused, with nothing written, is a profile format 3 has no
+    /// Refused, with nothing written, is a profile format 4 has no
     /// bytes for. These types can hold what the format cannot:
     ///
     /// - two functions of one index, two sites of one pc, two loops,
@@ -1326,8 +1434,9 @@ impl Profile {
     /// - a key that is empty or longer than [`MAX_KEY`], and a key
     ///   twice in a shape;
     /// - a bucket above [`Bucket::MOST`], a function's or a loop's;
-    /// - more lost builds than [`LOST_MOST`], and a count of leaves of
-    ///   zero;
+    /// - more lost builds than [`LOST_MOST`], a count of leaves of
+    ///   zero, and a count of tries with no answer that is zero or more
+    ///   than [`TRIES_MOST`];
     /// - more functions or records than a 32-bit count holds, and more
     ///   keys in a shape than a 16-bit one;
     /// - a maker and no mark of its.
@@ -1389,7 +1498,17 @@ impl Profile {
                     why: BAD_STATE,
                 });
             }
-            out.push(u8::from(function.settled) | (function.lost << STATE_LOST_SHIFT));
+            let Some(tried) = function.tried.bits() else {
+                return Err(Refused {
+                    at: out.len(),
+                    why: BAD_TRIED,
+                });
+            };
+            out.push(
+                u8::from(function.settled)
+                    | (function.lost << STATE_LOST_SHIFT)
+                    | (tried << STATE_TRIED_SHIFT),
+            );
             put_records(&mut out, function)?;
         }
         if self.maker != NO_MAKER && !self.marked() {
@@ -1401,7 +1520,7 @@ impl Profile {
         Ok(out)
     }
 
-    /// Whether format 2 has bytes for this profile:
+    /// Whether the format has bytes for this profile:
     /// [`Profile::to_bytes`]'s answer without its bytes, for a caller
     /// that wants to know before it has anywhere to put them.
     pub fn check(&self) -> Result<(), Refused> {
@@ -1424,8 +1543,8 @@ impl Profile {
     /// A profile, from its bytes, all of them. Refuses bytes that are
     /// not exactly what [`Profile::to_bytes`] writes for some profile:
     ///
-    /// - another start, another format (formats 1 and 2 among them), a flag
-    ///   set: nothing after them means what this reader would take it
+    /// - another start, another format (formats 1, 2 and 3 among them), a
+    ///   flag set: nothing after them means what this reader would take it
     ///   to mean;
     /// - a count that the bytes left could not hold, and bytes that
     ///   end inside a record: nothing is allocated, and nothing read,
@@ -1435,8 +1554,9 @@ impl Profile {
     ///   several encodings, and a merge would have two records to
     ///   choose between;
     /// - a bucket, kind or mark that is no value of its field, a
-    ///   state or a set with a reserved bit on: a later format may
-    ///   give them a meaning, and this reader has none for them;
+    ///   state or a set with a reserved bit on, a state whose trial is
+    ///   at no stage: a later format may give them a meaning, and this
+    ///   reader has none for them;
     /// - a field site with more than [`MAX_SHAPES`] shapes, and a call's
     ///   with more than [`MAX_CALLEES`] callees;
     /// - a record that holds nothing (operands with both sets empty,
@@ -1526,13 +1646,14 @@ impl Profile {
     }
 
     /// Whether any function holds a mark ([`Function::marked`]): a
-    /// lost build, a pc that left, a closed point.
+    /// lost build, a trial, a pc that left, a closed point.
     pub fn marked(&self) -> bool {
         self.functions.iter().any(Function::marked)
     }
 
     /// Drop every mark, and the maker with them: each function's
-    /// `lost` is 0 and it holds no left and no closed. What is of the
+    /// `lost` is 0, it was never tried, and it holds no left and no
+    /// closed. What is of the
     /// bytecode stays: the sites, both kinds of bucket, `settled`.
     /// Returns whether anything went.
     ///
@@ -1545,6 +1666,7 @@ impl Profile {
         for function in &mut self.functions {
             dropped |= function.marked();
             function.lost = 0;
+            function.tried = Tried::Never;
             function.left.clear();
             function.closed.clear();
         }
@@ -1560,14 +1682,28 @@ impl Profile {
     /// That hash is part of what `judged` is made of, so it cannot be
     /// of bytes that hold it.
     ///
-    /// The marks stay, under no name. What [`Profile::to_bytes`]
-    /// takes of a profile it takes of this one.
+    /// The marks stay, under no name, but one: a count of runs that
+    /// began a trial and had no answer, below [`TRIES_MOST`], is handed
+    /// on as never tried. Such a count says nothing a compiler could
+    /// compile from, and the build that is being tried is still the
+    /// build of this profile: with the count in these bytes, the first
+    /// run that ended too soon would have the profile judged again and
+    /// the trial's build replaced before any run could finish it. An
+    /// answer is handed on, since an answer is what another build is
+    /// due for. What [`Profile::to_bytes`] takes of a profile it takes
+    /// of this one.
     pub fn for_compiler(&self) -> Profile {
-        Profile {
+        let mut handed = Profile {
             judged: NOT_JUDGED,
             maker: NO_MAKER,
             ..self.clone()
+        };
+        for function in &mut handed.functions {
+            if function.tried.answer().is_none() {
+                function.tried = Tried::Never;
+            }
         }
+        handed
     }
 
     /// Take in what `other` holds, so that this profile holds what
@@ -1597,7 +1733,8 @@ impl Profile {
     /// A function only one of the two holds is kept as it is. For a
     /// function both hold, the bucket is the higher of the two
     /// ([`Bucket::Reached`] below every count), `settled` is set when
-    /// either's is, `lost` is the higher of the two, and a record only
+    /// either's is, `lost` is the higher of the two, `tried` is the
+    /// later stage of the two ([`Tried`]'s order), and a record only
     /// one holds is kept. For a record both hold:
     ///
     /// - **operands** and a **method**'s receiver join by set;

@@ -66,5 +66,6 @@ to the source and the comparator it was measured against.
 | [cost-model.md](cost-model.md) | one cost model for the engine, the plan and warming: cig against Jalapeño, JavaScriptCore, V8, LuaJIT and the ideas of HotSpot and Graal | #339, R9 |
 | [exits-and-demotion.md](exits-and-demotion.md) | when a guess fails: what a miss costs, when a point or a body is given up, and what the next build hears of it | #339, R10 |
 | [learning.md](learning.md) | whether a chooser that learns from its own timed runs is worth building: what it could gain on the counted cases, how many runs a verdict takes, and what bandits and auditing compilers did | #339, R11 |
+| [adaptive-tier.md](adaptive-tier.md) | what compiling during a run, calls in place and the rest of the adaptive tier give together, on 25 programs and in the long runs, and where they give nothing | #279, S5 |
 | [specializing.md](specializing.md) | whether the VM should rewrite an instruction for the one type its site has seen: cig against CPython 3.15, SpiderMonkey, Lua, LuaJIT and Brunthaler's quickening | #339, R3 |
 | [dispatch.md](dispatch.md) | what is left between a `match` and threaded code, what a mispredicted dispatch costs, and what superinstructions could save: cig against CPython 3.15, Lua, LuaJIT and Ertl and Gregg | #339, R4 |

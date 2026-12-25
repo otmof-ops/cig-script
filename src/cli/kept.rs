@@ -10,13 +10,16 @@
 //!
 //! ```text
 //! kept: module=<64 hex> judged=<64 hex or -> maker=<64 hex or -> quantum=<n> window=<n> warm=<n> bytes=<n>
-//! fn<index> <label> <reached | samples=2^k>[ settled][ lost=<n>]
+//! fn<index> <label> <reached | samples=2^k>[ settled][ lost=<n>][ tried=<yes | no | n>]
 //!   <pc> <mnemonic> <what the record holds>
 //! ```
 //!
 //! A function's line is its index, its label as the record's line has it
 //! (`-` for the top level and a lambda), the most samples a run took in
-//! it, and its state. Under it comes a line for each of its records, by
+//! it, and its state: `tried` is how a trial of native code the compiler's
+//! rule refused it stands (decision 0023), `yes`, `no`, or the count of
+//! runs that began one and ended before it had an answer. Under it comes a
+//! line for each of its records, by
 //! pc and then by kind: a site as a record prints one (`operands`,
 //! `field`, `call`, `method`, the last without a slot, which a profile
 //! does not keep), then `loop 2^k` for the samples that fell at a `steps`
@@ -34,7 +37,7 @@
 
 use super::{exit, run, Ctx};
 use cig_bytecode::{FuncKind, Reader};
-use cig_native::profile::{Bucket, Function, Profile, Seen, NOT_JUDGED, NO_MAKER};
+use cig_native::profile::{Bucket, Function, Profile, Seen, Tried, NOT_JUDGED, NO_MAKER};
 use std::io::Write;
 use std::path::Path;
 
@@ -162,6 +165,12 @@ fn print_function(
     if function.lost != 0 {
         write!(out, " lost={}", function.lost)?;
     }
+    match function.tried {
+        Tried::Never => {}
+        Tried::Unanswered(runs) => write!(out, " tried={runs}")?,
+        Tried::No => write!(out, " tried=no")?,
+        Tried::Yes => write!(out, " tried=yes")?,
+    }
     writeln!(out)?;
     // The instruction at each pc, for its mnemonic: `-` where the module
     // has none there, as for a pc no function of it has.
@@ -223,5 +232,66 @@ fn seen(seen: &Seen) -> String {
             text
         }
         Seen::Method { receiver } => format!("method {receiver}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The module of a script with one function beside its top level.
+    fn module() -> Reader {
+        let program = crate::syntax::parse("pull twice(n) {\n  snuff n + n\n}\nexhale twice(2)\n")
+            .expect("the script parses");
+        let bytes = crate::lower::module_bytes(&program, "").unwrap_or_default();
+        Reader::open(bytes).expect("a module")
+    }
+
+    fn printed(functions: Vec<Function>, module: &Reader) -> Vec<String> {
+        let kept = Profile {
+            maker: [7; 32],
+            functions,
+            ..Profile::new(module.hash(), 16_381, 256, 4)
+        };
+        let mut out = Vec::new();
+        print(Some(&kept), module, None, &mut out).expect("a vector takes it");
+        let text = String::from_utf8(out).expect("text");
+        text.lines().skip(1).map(str::to_string).collect()
+    }
+
+    #[test]
+    fn a_functions_line_says_how_its_trial_stands() {
+        let module = module();
+        let tried = |index: u32, tried: Tried| Function {
+            tried,
+            ..Function::new(index, Bucket::Samples(3))
+        };
+        // Each stage has its own word, after what the line said before
+        // there were trials, and a function never tried says nothing.
+        for (stage, said) in [
+            (Tried::Unanswered(1), "fn1 twice samples=2^3 tried=1"),
+            (Tried::Unanswered(3), "fn1 twice samples=2^3 tried=3"),
+            (Tried::No, "fn1 twice samples=2^3 tried=no"),
+            (Tried::Yes, "fn1 twice samples=2^3 tried=yes"),
+        ] {
+            assert_eq!(printed(vec![tried(1, stage)], &module), [said]);
+        }
+        let all = Function {
+            settled: true,
+            lost: 2,
+            ..tried(1, Tried::Yes)
+        };
+        assert_eq!(
+            printed(vec![all], &module),
+            ["fn1 twice samples=2^3 settled lost=2 tried=yes"]
+        );
+        let never = Function {
+            lost: 1,
+            ..tried(1, Tried::Never)
+        };
+        assert_eq!(
+            printed(vec![never], &module),
+            ["fn1 twice samples=2^3 lost=1"]
+        );
     }
 }

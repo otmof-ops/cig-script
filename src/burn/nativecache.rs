@@ -1358,7 +1358,7 @@ impl Found {
         let mut rows = Vec::with_capacity(header.rows as usize);
         let mut code_len: u32 = 0;
         for row in row_bytes.chunks_exact(ROW_LEN) {
-            // The format's own reader of a row: its reserved word is zero.
+            // The format's own reader of a row: its fourth word is 0 or 1.
             let row = Row::parse(row).ok()?;
             if row.offset != code_len || row.len == 0 {
                 return None;
@@ -1400,6 +1400,8 @@ impl Found {
         {
             return None;
         }
+        // At most one body is there to be tried, and never the unit.
+        cache::tried_of(&rows).ok()?;
         let head = Head {
             path,
             key,
@@ -1426,6 +1428,14 @@ impl Head {
     /// How many typed entries the tables hold.
     pub fn entries(&self) -> usize {
         self.tables.entries.len()
+    }
+
+    /// The function whose body is there to be tried, where the entry holds
+    /// one (decision 0023): no rule asked for that body, and a run keeps the
+    /// function on its bytecode until it has timed both. The head was made
+    /// only of rows of which at most one says so, and never the unit's.
+    pub fn tries(&self) -> Option<u32> {
+        self.rows.iter().find(|row| row.tried).map(|row| row.func)
     }
 
     /// How many of the head's rows lie before the bodies': the unit's
@@ -1639,7 +1649,10 @@ fn refused(e: cache::CacheError) -> io::Error {
 /// entry holds; tables that are not the section's; a header that names
 /// another module or machine than the section; and a version or generator
 /// that is not text of the field's length. `profile` and `maker` are the
-/// header's own fields, written as they are given.
+/// header's own fields, written as they are given. `tries` is the function
+/// whose body is there to be tried: its row says so, and a function the
+/// section has no body for is refused.
+#[allow(clippy::too_many_arguments)]
 fn entry_bytes(
     key: &[u8; 32],
     module: &[u8; 32],
@@ -1648,6 +1661,7 @@ fn entry_bytes(
     made_by: &Versions,
     profile: &[u8; cache::PROFILE_LEN],
     maker: &[u8; cache::MAKER_LEN],
+    tries: Option<u32>,
 ) -> io::Result<Vec<u8>> {
     let short = || {
         io::Error::new(
@@ -1657,6 +1671,15 @@ fn entry_bytes(
     };
     let name = &name_of(module, tables.arch);
     let places = cache::extents(tables).map_err(refused)?;
+    if let Some(func) = tries {
+        let bodied = func != cache::UNIT && places.iter().any(|(of, _, _)| *of == func);
+        if !bodied {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the section has no body for the function that is to be tried",
+            ));
+        }
+    }
     let header = Header {
         versions: made_by.clone(),
         arch: tables.arch,
@@ -1683,6 +1706,7 @@ fn entry_bytes(
             func,
             offset,
             len,
+            tried: tries == Some(func),
             mac: *row_mac(key, name, place, extent).as_bytes(),
         };
         row_bytes.extend_from_slice(&row.to_bytes());
@@ -1745,9 +1769,30 @@ pub fn install_from(
     profile: &[u8; cache::PROFILE_LEN],
     maker: &[u8; cache::MAKER_LEN],
 ) -> io::Result<u64> {
+    install_trying(module, section, tables, made_by, profile, maker, None)
+}
+
+/// [`install_from`], for a section that holds a body no rule asked for
+/// (decision 0023): `tries` is the function it is of, and the entry's row
+/// for that body says that it is there to be tried. A run that loads the
+/// entry keeps the function on its bytecode until it has timed both. The
+/// word is under the header's MAC, so this entry is another build than the
+/// same section installed with nothing to try. Refused: a function the
+/// section has no body for.
+pub fn install_trying(
+    module: &[u8; 32],
+    section: &[u8],
+    tables: &Tables,
+    made_by: &Versions,
+    profile: &[u8; cache::PROFILE_LEN],
+    maker: &[u8; cache::MAKER_LEN],
+    tries: Option<u32>,
+) -> io::Result<u64> {
     let name = name_of(module, tables.arch);
     let key = record_or_new()?.key;
-    let bytes = entry_bytes(&key, module, section, tables, made_by, profile, maker)?;
+    let bytes = entry_bytes(
+        &key, module, section, tables, made_by, profile, maker, tries,
+    )?;
     SHELF.place(&name, &bytes)?;
     Ok(bytes.len() as u64)
 }
@@ -2517,6 +2562,53 @@ mod tests {
             modules,
             "the module key was written"
         );
+    }
+
+    #[test]
+    fn an_entry_says_which_function_is_there_to_be_tried() {
+        let _home = Home::new();
+        let module = [0x54u8; 32];
+        let (bytes, tables) = written(&section_of(module, &[0, 2, 5], 1));
+        trusting();
+        let install = |tries: Option<u32>| {
+            let profile = &cache::NO_PROFILE;
+            super::install_trying(&module, &bytes, &tables, &made_by(), profile, &MAKER, tries)
+        };
+        // An entry as it always was has nothing to try.
+        install(None).unwrap();
+        let plain = find(&module).expect("the entry");
+        let plain_build = plain.build();
+        assert_eq!(plain.head().expect("its head").tries(), None);
+        // With one named, the head says which, every body still reads and
+        // passes its own MAC, and the entry is another build: a script
+        // is timed anew with it.
+        for func in [0u32, 2, 5] {
+            install(Some(func)).unwrap();
+            let found = find(&module).expect("the entry");
+            assert_ne!(found.build(), plain_build, "{func}");
+            let head = found.head().expect("its head");
+            assert_eq!(head.tries(), Some(func));
+            assert_eq!(head.tables(), &tables);
+            assert!((0..3).all(|index| head.body(index).is_some()), "{func}");
+            assert_eq!(read_back(&module), Some((bytes.clone(), tables.clone())));
+        }
+        // A function the section has no body for is refused, and so is the
+        // number that names the entries' unit: the entry that is there
+        // stays.
+        for func in [1u32, 3, 6, cache::UNIT] {
+            let refused = install(Some(func)).unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{func}");
+            let head = find(&module).and_then(Found::head).expect("its head");
+            assert_eq!(head.tries(), Some(5), "{func}");
+        }
+        // A row changed in place to say so is not what the header's MAC is
+        // over: no head.
+        install(None).unwrap();
+        let path = entry_path(&module);
+        let mut file = fs::read(&path).unwrap();
+        file[HEADER_LEN + 12] = 1;
+        fs::write(&path, &file).unwrap();
+        assert!(find(&module).and_then(Found::head).is_none());
     }
 
     #[test]
@@ -3473,7 +3565,7 @@ mod tests {
         let name = name_of(module, host());
         let mut file = b"CIGNCAC1".to_vec();
         for word in [
-            if maker.is_some() { 3 } else { 2 },
+            if maker.is_some() { 4 } else { 2 },
             made_by.interface,
             host().as_u32(),
             places.len() as u32,
@@ -3718,7 +3810,7 @@ mod tests {
                 by_hand(&module, &made_by(), &places, &bytes, 48),
                 "the file is not the one the format's table gives"
             );
-            assert_eq!(&file[8..12], &[3, 0, 0, 0], "format 3");
+            assert_eq!(&file[8..12], &[4, 0, 0, 0], "format 4");
             assert_eq!(&file[20..24], &[3, 0, 0, 0], "a row a body");
         }
         // One body is one row, all of the code.
@@ -4375,10 +4467,10 @@ mod tests {
             HEADER_LEN + 3 * ROW_LEN + bytes.len(),
             "a header, the unit's row, a row a body, and the section"
         );
-        // Format 3, and the file the format's table gives: the unit's row
+        // Format 4, and the file the format's table gives: the unit's row
         // is a row as a body's is, with its MAC over the entry's name,
         // its place and its bytes.
-        assert_eq!(&file[8..12], &[3, 0, 0, 0]);
+        assert_eq!(&file[8..12], &[4, 0, 0, 0]);
         assert_eq!(
             &file[HEADER_LEN..HEADER_LEN + 16],
             &[0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 24, 0, 0, 0, 0, 0, 0, 0],

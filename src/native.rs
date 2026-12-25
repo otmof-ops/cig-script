@@ -119,6 +119,12 @@ impl Lazy {
         self.head.tables()
     }
 
+    /// The function whose body the entry holds to be tried, where it holds
+    /// one ([`Head::tries`]).
+    pub fn tries(&self) -> Option<u32> {
+        self.head.tries()
+    }
+
     /// Body `index` of the tables as code of its own, for function
     /// `func`, which is the function that asks: its bytes read from the
     /// entry's file, which is opened for the read and closed after it,

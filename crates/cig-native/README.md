@@ -150,7 +150,7 @@ another format around it, with its own magic and its own number.
 | offset | size | field |
 |---:|---:|---|
 | 0 | 8 | magic, ASCII `CIGNCAC1` |
-| 8 | 4 | format: `3` |
+| 8 | 4 | format: `4` |
 | 12 | 4 | `interface`: the code's interface version |
 | 16 | 4 | `arch`: `1` x86-64, `2` aarch64 |
 | 20 | 4 | `rows`: how many bodies, from 1 to 16,384 (each one a run uses is a mapping of its own, and this is a quarter of what a process may hold where Linux's `vm.max_map_count` was never raised) |
@@ -176,7 +176,7 @@ another format around it, with its own magic and its own number.
 | 0 | 4 | `func`: the function's index in the module |
 | 4 | 4 | `offset`: where the body's code starts in the section's code |
 | 8 | 4 | `len`: how long it is |
-| 12 | 4 | zero |
+| 12 | 4 | `tried`: `1` for the one body that is there to be tried, `0` for every other row |
 | 16 | 32 | `mac`: the body's MAC |
 
 `built_for` and `generator` are UTF-8 text of at least one byte, with
@@ -189,6 +189,14 @@ held to nothing: any 32 bytes are a header's, and a reader compares
 them with nothing. `maker` came with format 3, and `profile` with format 2.
 An entry of an earlier format is refused by its format number, before
 anything else of it is read.
+
+`tried` came with format 4. A compiler's rule may refuse a function
+native code that would be faster, and only a run can tell. An entry may
+then hold one body no rule asked for, and its row says so: a run keeps
+that function on its bytecode, times it both ways, and leaves its
+answer in the kept profile (`cig`'s decision 0023). At most one row has
+it, and never the row of the typed entries' code. Any value but `0` and
+`1` is refused.
 
 The rows are the section's code end to end (`cache::extents`): the
 typed entries first, which call one another and are one unit, then the
