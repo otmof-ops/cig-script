@@ -840,6 +840,12 @@ mod tests {
             fn quick_in(&mut self, _ctx: &mut Context, _pc: u32) -> u32 {
                 0
             }
+            fn which(&mut self, _reg: u32) -> u32 {
+                0
+            }
+            fn captured_in(&mut self, _reg: u32, _up: u32) -> *const u64 {
+                core::ptr::null()
+            }
         }
     }
 

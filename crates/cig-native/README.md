@@ -30,7 +30,7 @@ and the sealed memory file its code is mapped from
 ([the loader](#the-loader-and-who-answers-for-what)). The keys and the
 MACs are `cig`'s.
 
-## The layout (version 2)
+## The layout (version 4)
 
 A section's body, every integer little-endian:
 
@@ -39,7 +39,9 @@ code           the machine code, from the body's first byte
 zero padding   to a multiple of 8
 entry table    count x 24 bytes
 site table     count x 24 bytes
-body table     count x 16 bytes:  func u32, offset u32, first u32, count u32
+body table     count x 24 bytes:  func u32, offset u32, and the first and the
+               count, u32 each, of its resume points and of its calls
+call table     count x 16 bytes:  within u32, pc u32, func u32, zero u32
 resume table   count x 4 bytes:   pc u32
 zero padding   to a multiple of 8
 footer         80 bytes, at the body's end
@@ -50,9 +52,9 @@ footer         80 bytes, at the body's end
 | offset | size | field |
 |---:|---:|---|
 | 0 | 8 | magic, ASCII `CIGNATV1` |
-| 8 | 4 | format version: `2` |
+| 8 | 4 | format version: `4` |
 | 12 | 4 | architecture: `1` x86-64, `2` aarch64 |
-| 16 | 4 | interface version: `4` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
+| 16 | 4 | interface version: `8` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
 | 20 | 4 | code length |
 | 24 | 4 | entry count |
 | 28 | 4 | site count |
@@ -60,7 +62,7 @@ footer         80 bytes, at the body's end
 | 64 | 4 | body count |
 | 68 | 4 | resume count |
 | 72 | 4 | rule: `0` none, `1` loops, `2` every |
-| 76 | 4 | zero |
+| 76 | 4 | call count |
 
 **An entry:** one function compiled for one row of argument types.
 
@@ -114,6 +116,22 @@ pairs of all bodies run back-to-back over the resume table, covering
 it exactly. A body for the top level (`func` 0) is taken; an entry for
 the top level is not. A section may have no entry, no site and no body.
 
+**A call in place** is a row of the body that has it: machine code of the
+function it calls is where the call was, and no frame is made for it.
+
+| offset | size | field |
+|---:|---:|---|
+| 0 | 4 | `within`: the call it is inside of, by its place among the body's calls counted from 1; 0 in the body's own function |
+| 4 | 4 | `pc`: the `callf` or the `call` in that function |
+| 8 | 4 | `func`: the function it calls, by its index in the module |
+| 12 | 4 | zero |
+
+A row is inside of a call that comes before it or of none, and the
+`first`/`count` pairs of all bodies cover the table as those of the resume
+points do. That there is such a call at that pc, and that a frame of the
+function is its registers and nothing beside them, is `cig`'s to check: only
+the module knows.
+
 **There is one encoding of a section.** The writer and the reader apply
 the same rules. What `Section::to_bytes` writes, `Section::parse` reads
 back equal; what `parse` takes, `to_bytes` writes back as the same
@@ -132,7 +150,7 @@ another format around it, with its own magic and its own number.
 | offset | size | field |
 |---:|---:|---|
 | 0 | 8 | magic, ASCII `CIGNCAC1` |
-| 8 | 4 | format: `2` |
+| 8 | 4 | format: `3` |
 | 12 | 4 | `interface`: the code's interface version |
 | 16 | 4 | `arch`: `1` x86-64, `2` aarch64 |
 | 20 | 4 | `rows`: how many bodies, from 1 to 16,384 (each one a run uses is a mapping of its own, and this is a quarter of what a process may hold where Linux's `vm.max_map_count` was never raised) |
@@ -146,9 +164,10 @@ another format around it, with its own magic and its own number.
 | 112 | 32 | `built_for`: the version of cig the code was made for |
 | 144 | 64 | `generator`: what made the code |
 | 208 | 32 | `profile`: the BLAKE3 of the profile the code was compiled from; 32 zeros for none |
-| 240 | 32 | `mac`: the header's MAC |
-| 272 | 48 x `rows` | a row a body |
-| 272 + 48 x `rows` | `section_len` | the section |
+| 240 | 32 | `maker`: a BLAKE3 that says which compiler made the code, computed by `cig` |
+| 272 | 32 | `mac`: the header's MAC |
+| 304 | 48 x `rows` | a row for the typed entries' code, where there is any, and one a body |
+| 304 + 48 x `rows` | `section_len` | the section |
 
 **A row:**
 
@@ -167,20 +186,21 @@ zeros to their field. A text that does not fit is refused, never cut.
 `profile` is the hash of the profile's bytes as `cig` handed them to
 the compiler (`src/profile.rs`'s canonical bytes). It is recorded and
 held to nothing: any 32 bytes are a header's, and a reader compares
-them with nothing. Format 1 had no such field: its header's MAC was at
-208 and its rows began at 240. An entry of format 1 is refused by its
-format number, before anything else of it is read.
+them with nothing. `maker` came with format 3, and `profile` with format 2.
+An entry of an earlier format is refused by its format number, before
+anything else of it is read.
 
-The rows are the section's bodies end to end (`cache::extents`): in
-function order, the first at the code's first byte, each running to
-the next one's offset and the last to the end of the code. So they
+The rows are the section's code end to end (`cache::extents`): the
+typed entries first, which call one another and are one unit, then the
+bodies in function order, each running to the next one's offset and the
+last to the end of the code. So they
 cover the code with no gap and no overlap, and each body's bytes can
 be checked by themselves.
 
 **What the MACs cover is the layout's; the key is not here.** A row's
 MAC covers the entry's name, the row's first twelve bytes
 (`cache::row_cover`) and that body's code. The header's MAC covers the
-header's first 240 bytes, every row, and the part of the section that
+header's first 272 bytes, every row, and the part of the section that
 is not code (`cache::tables_part`). So every byte of the file is under
 a MAC. `cig` computes and checks them with a key of its own.
 
@@ -228,7 +248,7 @@ bits are a pc and whose bits 32 and up say what happened.
 | 1 | `Raised` | a helper raised while the frame's pc was this one. The host holds the error        |
 | 2 | `Defect` | a register was not of its proven type: a defect in the compiler                     |
 
-`Context` is 80 bytes:
+`Context` is 88 bytes:
 
 | offset | size | field |
 |---:|---:|---|
@@ -242,8 +262,9 @@ bits are a pc and whose bits 32 and up say what happened.
 | 48 | 8 | `helpers`: for a body, a pointer to the runtime's helper table |
 | 56 | 8 | `host`: what the helpers find their host by; native code never reads it |
 | 64 | 4 | `nest`: for a body, the frame's loop nesting, as the last `steps` instruction set it |
-| 68 | 4 | zero |
+| 68 | 4 | `within`: for a body, the call in place it is in when it asks a helper that ends in `_in`, or returns: the call's place among the body's calls counted from 1, and 0 in the body's own function |
 | 72 | 8 | `sites`: for a body, the address of the function's site cells, eight bytes for each pc of its code: what a field instruction at that pc last found in a map that has a shape: the shape in the last four bytes (`layout::FIELD_SHAPE`), how many bytes the field's value lies from the map's first in the two before them (`layout::FIELD_OFFSET`), and in the first two the field's place, which is the runtime's own. Zero until the runtime found one there. Native code reads them; only the runtime writes them |
+| 80 | 8 | `placed`: for a body with calls in place, the address of a table with the site cells of the function of each |
 
 These offsets, the helper table's below and the two sizes are constants
 in `cig_native::layout`: the layout of the 64-bit targets, the same in
@@ -258,7 +279,7 @@ where the stack has room for it.
 
 ## The helpers
 
-Interface 2 has nine helper functions a body calls, through its
+There are sixteen helper functions a body calls, through its
 `ctx.helpers`:
 
 | offset | signature | what |
@@ -271,7 +292,14 @@ Interface 2 has nine helper functions a body calls, through its
 | 40 | `clear(ctx, reg) -> u32`    | register `reg` holds null, and what it held is freed; 1 when done, 0 with nothing changed |
 | 48 | `fields(ctx, reg) -> u32`   | 1 when register `reg` holds a map that has a shape, whose values native code may read and write where they lie, with `ctx.left` set to the address of the first and `ctx.right` to the shape; 0 otherwise |
 | 56 | `quick(ctx, pc) -> u32`     | runs the one instruction at `pc` where the frame stands, without the interpreter's loop, when it is one the runtime can run that way with the operands it has; 1 when it ran, 0 with nothing changed, 2 when it raised |
-| 64 | `elem(ctx, dst, list, index) -> u32` | register `dst` takes the element of the list in register `list` at the int in register `index`, whatever it holds; 1 when done, 0 with nothing changed |
+| 64 | `take(ctx, dst, at) -> u32` | register `dst` takes the value that lies at the address `at`, which is in view; 1 when done, 0 with nothing changed |
+| 72 | `look(ctx, at) -> u32`      | a view on what the value at the address `at` holds: 1 for a map that has a shape and 2 for a list, with `ctx.left` and `ctx.right` set as `fields` and `list` set them; 0 for anything else |
+| 80 | `captured(ctx, up) -> u64`  | the address of what the captured variable `up` of the body's closure holds, for as long as the body runs; 0 when there is none |
+| 88 | `run_in(ctx, from, to) -> u64` | `run`, in the call in place that `ctx.within` names |
+| 96 | `again_in(ctx, pc) -> u64`  | `again`, in there |
+| 104 | `quick_in(ctx, pc) -> u32` | `quick`, in there |
+| 112 | `which(ctx, reg) -> u32`   | one more than the number of the function that register `reg` holds, and 0 for any other value |
+| 120 | `captured_in(ctx, reg, up) -> u64` | `captured`, of the closure in register `reg`, for as long as the register holds it |
 
 **`run` may carry a call.** Where the range holds a `call`, the runtime
 makes it and runs the callee to its return under the body (on frames
@@ -321,6 +349,16 @@ it out with each map). A map without a shape
 (its keys were computed, or one was taken out) gets no view, and a cell
 that names another shape does not match: both are `quick`'s.
 
+**Three helpers stand in a call in place.** Machine code of a function that
+is where its call was works on the registers the call would have given it, and
+there is no frame. `run_in` and `again_in` make the frames while an instruction
+runs that may look at one, and `quick_in` needs none. A body that returns a stop
+with `ctx.within` set leaves in the middle of such a call: the runtime makes the
+frames then, and the bytecode goes on in there.
+
+**`which` is how a call through a value has a function in place.** It is asked
+once, and the answer stands until the register is written.
+
 **`quick` is the runtime, for one instruction.** What has no machine
 code in the body, or met operands its machine code does not cover, is
 most often something the runtime can still run without its loop: a
@@ -340,12 +378,12 @@ was, but for a view of a register it wrote; after an instruction that
 may add to a list or a map or take from one (a call, an element or a
 key added, a store by an index) nothing is in view.
 
-**`elem` is for a loop's item.** `for x in xs` keeps its place in the
-loop's own registers, so `iternext` is the body's instruction, never
-`quick`'s. The body reads an item that owns no memory where it lies,
-and asks `elem` to put one that does in its register: it reads the
-list and the int from the frame and shares the element, as `copy`
-shares a value.
+**`take` and `look` are for a value inside a value.** What machine code reads
+out of a list or a map in view, or out of a captured variable, it reads where
+it lies. A value that owns no memory it copies itself; one that does it asks
+`take` to share into a register, as `copy` shares a register's. And where the
+value is only looked into on the way to another (`rows[i].x`), `look` gives the
+view on it, with no register taken and nothing counted.
 
 A panic in a helper is caught in the crate's `extern "C"` glue, the
 body is told `Stop::Raised(from)` (from `run`), `Stop::Raised(pc)` (from

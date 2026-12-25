@@ -1598,19 +1598,32 @@ fn the_hosts_look_is_a_view_of_a_record_or_a_list_where_it_lies() {
 fn the_host_says_where_what_a_closure_captured_lies() {
     use super::native::Ask;
     // What `captured(up)` answers inside `f`, whose body is the program's
-    // second, and the script's names after the run.
-    let ask = |src: &str, up: u32| {
+    // second, or `captured_in` of the register `f` is called in, ahead of the
+    // script's last call; and the script's names after the run.
+    let ask_where = |src: &str, up: u32, inside: bool| {
         let program = crate::syntax::parse(src).expect("parses");
         let level = crate::lower::DEFAULT_LEVEL;
         let lowered = crate::lower::lowered_with_cir(&program, "", level).expect("lowers");
         let m = cig_bytecode::parse_module(&lowered.bytes).expect("a module");
         super::native::CAPTURED.with(|c| c.set(None));
-        super::native::ASK_IN.with(|c| c.set(Some(1)));
-        let names = asked(&m, 0, Ask::Captured(up), 0).expect("ran");
-        super::native::ASK_IN.with(|c| c.set(None));
+        let names = match inside {
+            true => {
+                super::native::ASK_IN.with(|c| c.set(Some(1)));
+                let names = asked(&m, 0, Ask::Captured(up), 0);
+                super::native::ASK_IN.with(|c| c.set(None));
+                names
+            }
+            false => {
+                let (_, code) = decode_table(&m.main.instrs).expect("decodes");
+                let mut calls = code.iter().flatten().filter(|d| d.op == Op::CALL);
+                let last = calls.next_back().expect("a call of a value");
+                asked(&m, last.pc, Ask::CapturedIn(last.a, up), 0)
+            }
+        };
         let at = super::native::CAPTURED.with(std::cell::Cell::take);
-        (at.expect("asked"), names)
+        (at.expect("asked"), names.expect("ran"))
     };
+    let ask = |src: &str, up: u32| ask_where(src, up, true);
     let closure = |names: &Value| {
         let Value::Map(names) = names else {
             panic!("the names");
@@ -1622,8 +1635,13 @@ fn the_host_says_where_what_a_closure_captured_lies() {
     };
     // Never written after: the closure has the value itself.
     let two = "roll xs = [7]\nroll n = 3\npull f() {\n  snuff xs.len() + n\n}\nexhale f()\n";
-    for (up, want) in [(0, "[7]"), (1, "3")] {
-        let (at, names) = ask(two, up);
+    for (up, want, inside) in [
+        (0, "[7]", true),
+        (1, "3", true),
+        (0, "[7]", false),
+        (1, "3", false),
+    ] {
+        let (at, names) = ask_where(two, up, inside);
         let f = closure(&names);
         match &captures_of(&f)[up as usize] {
             Capture::Value(v) => {
@@ -1633,19 +1651,20 @@ fn the_host_says_where_what_a_closure_captured_lies() {
         }
     }
     // Written by the function: what its cell holds, there and after.
-    let (at, names) = ask(
-        "roll n = 3\npull f() {\n  n += 1\n}\nf()\nf()\nexhale n\n",
-        0,
-    );
-    match &captures_of(&closure(&names))[0] {
-        Capture::Cell(cell) => {
-            assert_eq!(at, cell.as_ptr() as usize);
-            assert_eq!(cell.borrow().repr(), "5");
+    for inside in [true, false] {
+        let source = "roll n = 3\npull f() {\n  n += 1\n}\nf()\nf()\nexhale n\n";
+        let (at, names) = ask_where(source, 0, inside);
+        match &captures_of(&closure(&names))[0] {
+            Capture::Cell(cell) => {
+                assert_eq!(at, cell.as_ptr() as usize);
+                assert_eq!(cell.borrow().repr(), "5");
+            }
+            Capture::Value(_) => panic!("f writes it"),
         }
-        Capture::Value(_) => panic!("f writes it"),
     }
     // No such capture: one past the last, and a function with none.
     assert_eq!(ask(two, 2).0, 0);
+    assert_eq!(ask_where(two, 2, false).0, 0);
     assert_eq!(ask("pull f() {\n  snuff 1\n}\nexhale f()\n", 0).0, 0);
 }
 
@@ -11541,9 +11560,9 @@ fn a_recording_writes_what_each_kind_of_site_saw() {
         .iter()
         .map(|seen| match seen {
             Seen::Call {
-                callee,
+                callees: [callee, feedback::NO_CALLEE, ..],
                 more: false,
-            } => *callee,
+            } => u32::from(*callee),
             other => panic!("a call site holds {other:?}"),
         })
         .collect();
@@ -12558,14 +12577,10 @@ fn a_recording_holds_the_callee_of_a_call_by_index_as_it_holds_a_calls() {
     recorded(TestPlan::WHOLE, || run(&mut i, &p)).expect("ran");
     let f = func_named(&p, "f") as u32;
     let top = p.funcs.get(0).expect("the top level ran");
-    let want = vec![Seen::Call {
-        callee: f,
-        more: false,
-    }];
+    let want = vec![Seen::Nothing.call(Some(f))];
     assert_eq!(seen_at(top, &[Op::CALLF]), want, "by index");
     assert_eq!(seen_at(top, &[Op::CALL]), want, "through the value");
-    // A site that saw two callees is marked; a `callf`'s never is: its
-    // callee is one function.
+    // A `callf`'s site never holds two: its callee is one function.
     let src = "pull f(a) {\n  snuff a + 1\n}\npull h(a) {\n  snuff a\n}\nroll t = 0\nfor i in 0..6 {\n  t = f(t) + h(i)\n}\n";
     let p = script_program(src);
     let mut i = interp();
@@ -12575,13 +12590,7 @@ fn a_recording_holds_the_callee_of_a_call_by_index_as_it_holds_a_calls() {
     let sites = seen_at(top, &[Op::CALLF]);
     assert_eq!(sites.len(), 2);
     for (site, callee) in sites.into_iter().zip([f, h]) {
-        assert_eq!(
-            site,
-            Seen::Call {
-                callee,
-                more: false
-            }
-        );
+        assert_eq!(site, Seen::Nothing.call(Some(callee)));
     }
 }
 

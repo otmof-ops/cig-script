@@ -764,6 +764,16 @@ pub fn entry() -> i32 {
     enter(|code| code)
 }
 
+/// How many lists, maps and scopes nobody took apart, into the file that
+/// `CIG_INTERNAL_LIVE` names: for a test that holds native code to the VM, whose
+/// counts are the same unless one of them loses a value.
+#[cfg(feature = "bench-stats")]
+pub fn write_what_is_alive() {
+    if let Some(path) = std::env::var_os("CIG_INTERNAL_LIVE") {
+        let _ = std::fs::write(path, format!("{}\n", crate::drops::alive()));
+    }
+}
+
 /// End the process with `code`.
 ///
 /// Where cig has its own allocator (its musl builds) the process ends at
@@ -777,6 +787,8 @@ pub fn entry() -> i32 {
 fn leave(code: i32) -> ! {
     #[cfg(cig_counts_itself)]
     write_counts();
+    #[cfg(feature = "bench-stats")]
+    write_what_is_alive();
     let own_allocator = cfg!(all(target_os = "linux", target_env = "musl"));
     if own_allocator && !crate::stdlib::proc::a_child_is_shown() {
         use std::io::Write as _;

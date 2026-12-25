@@ -12,7 +12,7 @@
 //! site table     count x 24 bytes
 //! body table     count x 24 bytes: func u32, offset u32, and the first and
 //!                the count, u32 each, of its resume points and of its calls
-//! call table     count x 8 bytes:  within u32, pc u32
+//! call table     count x 16 bytes: within u32, pc u32, func u32, 4 reserved
 //! resume table   count x 4 bytes:  pc u32
 //! zero padding   to a multiple of 8
 //! footer         80 bytes, at the body's end
@@ -38,8 +38,8 @@ use core::fmt;
 pub const MAGIC: [u8; 8] = *b"CIGNATV1";
 
 /// The format version this crate writes and reads. Version 3 has the calls a
-/// body has in place ([`Placed`]).
-pub const VERSION: u32 = 3;
+/// body has in place ([`Placed`]), and version 4 the function each is of.
+pub const VERSION: u32 = 4;
 
 /// The interface version this crate writes and reads: the context's
 /// layout, the entry convention, [`MAX_FRAME`], and the body's
@@ -54,7 +54,10 @@ pub const VERSION: u32 = 3;
 /// has calls in place ([`Placed`]): [`Context::within`](crate::Context::within),
 /// [`Context::placed`](crate::Context::placed),
 /// [`Helpers::run_in`](crate::Helpers::run_in) and the two after it.
-pub const INTERFACE: u32 = 7;
+/// Interface 8 has them of calls through a value too:
+/// [`Helpers::which`](crate::Helpers::which) and
+/// [`Helpers::captured_in`](crate::Helpers::captured_in).
+pub const INTERFACE: u32 = 8;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64
@@ -99,7 +102,7 @@ pub const SITE_LEN: usize = 24;
 pub const BODY_LEN: usize = 24;
 
 /// A call in place's length in the table.
-pub const PLACED_LEN: usize = 8;
+pub const PLACED_LEN: usize = 16;
 
 /// A resume point's length in the table.
 pub const RESUME_LEN: usize = 4;
@@ -284,11 +287,16 @@ impl Rule {
     }
 }
 
-/// A call a body has in place: machine code of the function a `callf` names
+/// A call a body has in place: machine code of the function it calls
 /// is where the call was, and no frame is made for it.
 ///
+/// **Which function.** A `callf` names it. A `call` calls the function in
+/// `R(A)`, so machine code of one is behind a question
+/// ([`Helpers::which`](crate::Helpers::which)), and one place can have a row
+/// for each function it is made for.
+///
 /// **On which registers.** The ones the call would give it: the function's
-/// `R(0)` is `R(A + 1)` of the function the `callf` is in, so its arguments are
+/// `R(0)` is `R(A + 1)` of the function the call is in, so its arguments are
 /// where the bytecode puts them, and every register of it is at a place in the
 /// body's frame that both sides reckon from the bytecode alone.
 ///
@@ -302,8 +310,10 @@ pub struct Placed {
     /// [`calls`](Body::calls) counted from 1; 0 where it is a call of the
     /// body's own function.
     pub within: u32,
-    /// The pc of the `callf` in that function.
+    /// The pc of the `callf` or the `call` in that function.
     pub pc: u32,
+    /// The function it calls, by its index in the module.
+    pub func: u32,
 }
 
 /// One function's body: the function's index in the module (0 is the
@@ -1151,8 +1161,9 @@ impl Section {
             calls += b.calls.len() as u32;
         }
         for call in self.bodies.iter().flat_map(|b| &b.calls) {
-            out.extend_from_slice(&call.within.to_le_bytes());
-            out.extend_from_slice(&call.pc.to_le_bytes());
+            for v in [call.within, call.pc, call.func, 0] {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
         }
         for b in &self.bodies {
             for pc in &b.resumes {
@@ -1340,6 +1351,15 @@ impl Tables {
             };
             sites.push(get_site(b, at)?);
         }
+        for (at, row) in call_bytes.chunks_exact(PLACED_LEN).enumerate() {
+            if let Some(i) = row[12..].iter().position(|b| *b != 0) {
+                return Err(FormatError::NonzeroReserved {
+                    region: "call",
+                    at,
+                    offset: 12 + i,
+                });
+            }
+        }
         // Read the body heads, check that the runs cover their tables, then
         // slice out each body's calls and pcs.
         let mut heads = Vec::with_capacity(bodies_n as usize);
@@ -1402,6 +1422,7 @@ impl Tables {
                     .map(|row| Placed {
                         within: u32_at(row, 0),
                         pc: u32_at(row, 4),
+                        func: u32_at(row, 8),
                     })
                     .collect(),
             });

@@ -655,9 +655,13 @@ fn printed(profile: &Profile) -> Vec<String> {
                     }
                     text
                 }
-                profile::Seen::Call { callee, more } => {
-                    let callee = callee.map_or("-".to_string(), |index| format!("fn{index}"));
-                    format!("call {callee}{}", if *more { " more" } else { "" })
+                profile::Seen::Call { callees, more } => {
+                    let named: Vec<String> = callees.iter().map(|i| format!("fn{i}")).collect();
+                    let callees = match named.is_empty() {
+                        true => "-".to_string(),
+                        false => named.join(" "),
+                    };
+                    format!("call {callees}{}", if *more { " more" } else { "" })
                 }
                 profile::Seen::Method { receiver } => format!("method {receiver}"),
             };
@@ -796,14 +800,14 @@ fn the_feedback_command_writes_the_record_it_prints_as_a_profile() {
     assert_eq!(
         seen(4),
         [&profile::Seen::Call {
-            callee: None,
+            callees: Vec::new(),
             more: true
         }]
     );
     let top = seen(0);
     let calls = |of: usize| {
         let want = profile::Seen::Call {
-            callee: Some(index(of)),
+            callees: vec![index(of)],
             more: false,
         };
         top.iter().filter(|s| ***s == want).count()

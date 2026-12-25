@@ -997,6 +997,14 @@ pub(crate) mod tests {
                 self.calls += 1;
                 0
             }
+            fn which(&mut self, _reg: u32) -> u32 {
+                self.calls += 1;
+                0
+            }
+            fn captured_in(&mut self, _reg: u32, _up: u32) -> *const u64 {
+                self.calls += 1;
+                std::ptr::null()
+            }
         }
     }
 

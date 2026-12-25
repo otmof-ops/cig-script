@@ -235,7 +235,14 @@ impl Interp {
     /// twentieth of its time. No value has a drop that does anything but
     /// free memory; what has (the journal, a lock, a key) is no value, and
     /// ends as it always did.
+    ///
+    /// Not in a build that counts what is alive at the end
+    /// (`CIG_INTERNAL_LIVE`): there it all is taken apart, and what is left is
+    /// what was lost.
     pub fn ends_with_the_process(&mut self) {
+        if cfg!(feature = "bench-stats") {
+            return;
+        }
         self.last = true;
         // One count more, and the scopes are never without one.
         std::mem::forget(Env::clone(&self.globals));

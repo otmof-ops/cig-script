@@ -39,7 +39,7 @@ fn maker() -> [u8; 32] {
 /// `maker`.
 fn header_by(functions: u32, maker: [u8; 32]) -> Vec<u8> {
     let mut b = b"cigprof\0".to_vec();
-    b.extend([2, 0]);
+    b.extend([3, 0]);
     b.extend([0, 0]);
     b.extend(module());
     b.extend(QUANTUM.to_le_bytes());
@@ -97,10 +97,10 @@ fn field(pc: u32, more: u8, shapes: &[&[&str]]) -> Vec<u8> {
     b
 }
 
-fn call(pc: u32, callee: u32, more: u8) -> Vec<u8> {
+fn call(pc: u32, callees: &[u32], more: u8) -> Vec<u8> {
     let mut b = site(pc, 3);
-    b.extend(callee.to_le_bytes());
-    b.push(more);
+    b.extend([callees.len() as u8, more]);
+    b.extend(callees.iter().flat_map(|callee| callee.to_le_bytes()));
     b
 }
 
@@ -192,11 +192,16 @@ fn field_site(pc: u32, shapes: &[&[&str]], more: bool) -> Site {
     }
 }
 
-fn call_site(pc: u32, callee: Option<u32>, more: bool) -> Site {
-    Site {
-        pc,
-        seen: Seen::Call { callee, more },
+fn called(callees: &[u32], more: bool) -> Seen {
+    Seen::Call {
+        callees: callees.to_vec(),
+        more,
     }
+}
+
+fn call_site(pc: u32, callee: Option<u32>, more: bool) -> Site {
+    let seen = called(callee.as_slice(), more);
+    Site { pc, seen }
 }
 
 /// A profile with a record of every kind, two functions, both buckets,
@@ -252,10 +257,10 @@ fn small() -> Profile {
 /// [`small`]'s bytes, a line a field: its offset, its length, and the
 /// bytes that lie there. Written by hand from the module's comment.
 fn small_table() -> Vec<(usize, usize, Vec<u8>)> {
-    let table: [(usize, usize, &[u8]); 58] = [
+    let table: [(usize, usize, &[u8]); 59] = [
         // The header.
         (0, 8, b"cigprof\0"),
-        (8, 2, &[2, 0]),
+        (8, 2, &[3, 0]),
         (10, 2, &[0, 0]),
         (12, 32, &module()),
         (44, 4, &[0x14, 0x13, 0x12, 0x11]),
@@ -293,39 +298,40 @@ fn small_table() -> Vec<(usize, usize, Vec<u8>)> {
         (169, 1, b"x"),
         (170, 2, &[2, 0]),
         (172, 2, &[0xC3, 0xA9]),
-        // A call: its callee, no mark.
+        // A call: one callee, no mark.
         (174, 4, &[0x06, 0x03, 0x02, 0x01]),
         (178, 1, &[3]),
-        (179, 4, &[0x44, 0x43, 0x42, 0x41]),
-        (183, 1, &[0]),
+        (179, 1, &[1]),
+        (180, 1, &[0]),
+        (181, 4, &[0x44, 0x43, 0x42, 0x41]),
         // The leaves at the same pc: 254 windows of them.
-        (184, 4, &[0x06, 0x03, 0x02, 0x01]),
-        (188, 1, &[6]),
-        (189, 1, &[0xFE]),
+        (185, 4, &[0x06, 0x03, 0x02, 0x01]),
+        (189, 1, &[6]),
+        (190, 1, &[0xFE]),
         // A method call: {list, chain} is bits 5 and 10.
-        (190, 4, &[0x07, 0x03, 0x02, 0x01]),
-        (194, 1, &[4]),
-        (195, 2, &[0x20, 0x04]),
+        (191, 4, &[0x07, 0x03, 0x02, 0x01]),
+        (195, 1, &[4]),
+        (196, 2, &[0x20, 0x04]),
         // A closed point at the same pc: its pc and its kind.
-        (197, 4, &[0x07, 0x03, 0x02, 0x01]),
-        (201, 1, &[7]),
+        (198, 4, &[0x07, 0x03, 0x02, 0x01]),
+        (202, 1, &[7]),
         // A loop at a pc with no site: the highest bucket.
-        (202, 4, &[0x08, 0x03, 0x02, 0x01]),
-        (206, 1, &[5]),
-        (207, 1, &[31]),
+        (203, 4, &[0x08, 0x03, 0x02, 0x01]),
+        (207, 1, &[5]),
+        (208, 1, &[31]),
         // A closed point at a pc with no site.
-        (208, 4, &[0x09, 0x03, 0x02, 0x01]),
-        (212, 1, &[7]),
+        (209, 4, &[0x09, 0x03, 0x02, 0x01]),
+        (213, 1, &[7]),
         // The second function: reached, no state, one record.
-        (213, 4, &[0x0E, 0x0C, 0x0B, 0x0A]),
-        (217, 1, &[0xFF]),
-        (218, 1, &[0]),
-        (219, 4, &[1, 0, 0, 0]),
+        (214, 4, &[0x0E, 0x0C, 0x0B, 0x0A]),
+        (218, 1, &[0xFF]),
+        (219, 1, &[0]),
+        (220, 4, &[1, 0, 0, 0]),
         // A call that saw no function of the program, and the mark.
-        (223, 4, &[0, 0, 0, 0]),
-        (227, 1, &[3]),
-        (228, 4, &[0xFF, 0xFF, 0xFF, 0xFF]),
-        (232, 1, &[1]),
+        (224, 4, &[0, 0, 0, 0]),
+        (228, 1, &[3]),
+        (229, 1, &[0]),
+        (230, 1, &[1]),
     ];
     table
         .into_iter()
@@ -333,7 +339,7 @@ fn small_table() -> Vec<(usize, usize, Vec<u8>)> {
         .collect()
 }
 
-/// [`small`]'s 233 bytes, from the table.
+/// [`small`]'s 231 bytes, from the table.
 fn small_bytes() -> Vec<u8> {
     small_table()
         .into_iter()
@@ -451,7 +457,10 @@ fn small_again() -> Profile {
                         },
                     },
                     field_site(0x0102_0305, &[&["y"]], false),
-                    call_site(0x0102_0306, Some(1), false),
+                    Site {
+                        pc: 0x0102_0306,
+                        seen: called(&[1, 2, 3, 4], false),
+                    },
                     Site {
                         pc: 0x0102_0307,
                         seen: Seen::Method {
@@ -519,7 +528,7 @@ fn taken(bytes: &[u8]) -> bool {
 }
 
 /// Everything a reader can refuse bytes for.
-const READER_REFUSES: [&str; 30] = [
+const READER_REFUSES: [&str; 33] = [
     NOT_A_PROFILE,
     OTHER_FORMAT,
     FLAG_SET,
@@ -539,9 +548,12 @@ const READER_REFUSES: [&str; 30] = [
     RESERVED_BIT,
     BAD_MARK,
     THIRD_SHAPE,
+    FIFTH_CALLEE,
     SAW_NOTHING,
     SHAPE_TWICE,
     SHAPE_ORDER,
+    CALLEE_TWICE,
+    CALLEE_ORDER,
     KEY_EMPTY,
     KEY_LONG,
     KEY_NOT_UTF8,
@@ -633,9 +645,15 @@ impl Rng {
             3 => {
                 // No callee is a site that saw only what it does not
                 // keep: its mark is set.
-                let callee = (self.below(4) != 0).then(|| self.below(3) as u32);
-                let more = callee.is_none() || self.flip();
-                Seen::Call { callee, more }
+                let mut callees: Vec<u32> = Vec::new();
+                for _ in 0..self.below(MAX_CALLEES as u64 + 1) {
+                    let callee = self.below(6) as u32;
+                    if !callees.contains(&callee) {
+                        callees.push(callee);
+                    }
+                }
+                let more = callees.is_empty() || self.flip();
+                Seen::Call { callees, more }
             }
             _ => Seen::Method {
                 receiver: self.seen_set(),
@@ -727,7 +745,7 @@ impl Rng {
 #[test]
 fn the_constants_are_the_layout() {
     assert_eq!(&MAGIC, b"cigprof\0");
-    assert_eq!(FORMAT, 2);
+    assert_eq!(FORMAT, 3);
     assert_eq!((HEADER_LEN, MAX_KEY, MAX_SHAPES), (128, 4096, 2));
     assert_eq!((Bucket::MOST, LOST_MOST, LEFT_WINDOW), (31, 3, 64));
     assert_eq!((NO_MAKER, NOT_JUDGED), ([0; 32], [0; 32]));
@@ -741,7 +759,7 @@ fn the_constants_are_the_layout() {
         method(0, 0),
         field(0, 1, &[]),
         operands(0, 0, 0),
-        call(0, 0, 0),
+        call(0, &[], 0),
         loop_at(0, 0),
         left_at(0, 1),
     ] {
@@ -760,9 +778,9 @@ fn a_small_profile_is_the_bytes_of_the_table() {
         assert_eq!(&bytes[at..at + len], want, "the field at {at}");
         next = at + len;
     }
-    assert_eq!(next, 233);
-    assert_eq!(bytes.len(), 233);
-    assert_eq!(small().encoded_len(), 233);
+    assert_eq!(next, 231);
+    assert_eq!(bytes.len(), 231);
+    assert_eq!(small().encoded_len(), 231);
     assert_eq!(Profile::from_bytes(&bytes), Ok(small()));
     assert_eq!(Profile::from_bytes(&small_bytes()), Ok(small()));
 }
@@ -777,14 +795,14 @@ fn the_parts_written_by_hand_are_the_writers() {
         operands(0x0102_0304, 0x0004, 0x0018),
         loop_at(0x0102_0304, 9),
         field(0x0102_0305, 1, &[&["x"], &["x", "é"]]),
-        call(0x0102_0306, 0x4142_4344, 0),
+        call(0x0102_0306, &[0x4142_4344], 0),
         left_at(0x0102_0306, 0xFE),
         method(0x0102_0307, 0x0420),
         closed_at(0x0102_0307),
         loop_at(0x0102_0308, 31),
         closed_at(0x0102_0309),
         function(0x0A0B_0C0E, 0xFF, 0, 1),
-        call(0, u32::MAX, 1),
+        call(0, &[], 1),
     ]
     .concat();
     assert_eq!(by_hand, small_bytes());
@@ -1006,13 +1024,7 @@ fn a_pcs_records_lie_by_kind_and_stand_beside_its_site_or_alone() {
             },
         ),
         (field(9, 1, &[]), field_seen(&[], true)),
-        (
-            call(9, 3, 0),
-            Seen::Call {
-                callee: Some(3),
-                more: false,
-            },
-        ),
+        (call(9, &[3], 0), called(&[3], false)),
         (
             method(9, 4),
             Seen::Method {
@@ -1254,13 +1266,13 @@ fn the_fuzz_seeds_are_what_the_writer_writes() {
         assert_eq!(file, bytes, "{name}");
     }
     let [small_seed, edge_seed, two] = seeds().map(|(_, bytes)| bytes);
-    assert_eq!(small_seed.len(), 233);
+    assert_eq!(small_seed.len(), 231);
     assert!(taken(&small_seed) && taken(&edge_seed));
     assert_eq!(Profile::from_bytes(&edge_seed), Ok(edge()));
     // Two end to end are refused where the second starts, which is
     // how the target finds it; each half is a profile, and they merge.
-    assert_eq!(refused(&two), refusal(233, TRAILING));
-    let (first, second) = two.split_at(233);
+    assert_eq!(refused(&two), refusal(231, TRAILING));
+    let (first, second) = two.split_at(231);
     let first = Profile::from_bytes(first).unwrap();
     let second = Profile::from_bytes(second).unwrap();
     assert_eq!(second, small_again());
@@ -1303,13 +1315,7 @@ fn the_fuzz_seeds_are_what_the_writer_writes() {
         [0x0102_0306, 0x0102_0307, 0x0102_0309]
     );
     assert_eq!(sites[1].seen, field_seen(&[&["x"], &["x", "é"]], true));
-    assert_eq!(
-        sites[2].seen,
-        Seen::Call {
-            callee: Some(1),
-            more: true
-        }
-    );
+    assert_eq!(sites[2].seen, called(&[1, 2, 3, 4], true),);
 }
 
 // ----- the order ------------------------------------------------------------
@@ -1447,7 +1453,7 @@ fn another_start_is_refused() {
 
 #[test]
 fn another_format_is_refused() {
-    for format in [0u16, 1, 3, 0x0200, 0x0202, u16::MAX] {
+    for format in [0u16, 1, 2, 4, 0x0200, 0x0303, u16::MAX] {
         let mut bytes = small_bytes();
         bytes[8..10].copy_from_slice(&format.to_le_bytes());
         assert_eq!(refused(&bytes), refusal(8, OTHER_FORMAT));
@@ -1477,7 +1483,7 @@ fn format_1_is_refused_by_its_number() {
     assert_eq!(refused(&one[..10]), refusal(8, OTHER_FORMAT));
     // Under this format's number the same bytes are no profile either:
     // what follows byte 63 is then the header's, not a function's.
-    one[8] = 2;
+    one[8] = 3;
     assert!(!taken(&one));
     assert!(!taken(&one[..64]));
 }
@@ -1653,7 +1659,7 @@ fn a_pcs_records_out_of_their_kinds_order_are_refused() {
     let records: [Vec<u8>; 7] = [
         operands(5, 4, 4),
         field(5, 1, &[]),
-        call(5, 3, 0),
+        call(5, &[3], 0),
         method(5, 4),
         loop_at(5, 3),
         left_at(5, 2),
@@ -1694,7 +1700,7 @@ fn two_sites_at_one_pc_are_refused() {
     let sites: [Vec<u8>; 4] = [
         operands(5, 4, 4),
         field(5, 1, &[]),
-        call(5, 3, 0),
+        call(5, &[3], 0),
         method(5, 4),
     ];
     for (low, first) in sites.iter().enumerate() {
@@ -1810,12 +1816,12 @@ fn an_operands_site_that_saw_nothing_is_refused() {
 #[test]
 fn a_call_site_that_saw_nothing_is_refused() {
     // No callee and no mark.
-    let bytes = [one_function(1), call(9, u32::MAX, 0)].concat();
+    let bytes = [one_function(1), call(9, &[], 0)].concat();
     assert_eq!(refused(&bytes), refusal(143, SAW_NOTHING));
     // No callee and the mark: it saw callees it does not keep. And
     // function 0 is a callee.
-    assert!(taken(&[one_function(1), call(9, u32::MAX, 1)].concat()));
-    assert!(taken(&[one_function(1), call(9, 0, 0)].concat()));
+    assert!(taken(&[one_function(1), call(9, &[], 1)].concat()));
+    assert!(taken(&[one_function(1), call(9, &[0], 0)].concat()));
 }
 
 #[test]
@@ -1932,8 +1938,8 @@ fn shapes_out_of_order_are_refused() {
 #[test]
 fn a_call_mark_that_is_neither_is_refused() {
     for more in 2..=u8::MAX {
-        let bytes = [one_function(1), call(9, 3, more)].concat();
-        assert_eq!(refused(&bytes), refusal(147, BAD_MARK), "{more}");
+        let bytes = [one_function(1), call(9, &[3], more)].concat();
+        assert_eq!(refused(&bytes), refusal(144, BAD_MARK), "{more}");
     }
 }
 
@@ -2009,10 +2015,10 @@ fn a_profile_cut_short_says_which_record_it_ends_in() {
         (field(10, 0, &[&["k"]]), 6, 175),
         (field(10, 0, &[&["k"]]), 8, 176),
         (field(10, 0, &[&["k", "m"]]), 13, 181),
-        // A call: its callee, its mark.
-        (call(10, 3, 1), 5, 174),
-        (call(10, 3, 1), 8, 174),
-        (call(10, 3, 1), 9, 178),
+        // A call: its count of callees, its mark, and the second callee.
+        (call(10, &[3, 4], 1), 5, 174),
+        (call(10, &[3, 4], 1), 6, 175),
+        (call(10, &[3, 4], 1), 13, 180),
         // A method call: its receiver.
         (method(10, 1), 6, 174),
         // A loop: its bucket. A left: its count.
@@ -2170,7 +2176,7 @@ fn numbers_at_their_edges_never_panic_the_reader() {
     // product or a sum would overflow at: nothing is allocated for a
     // count the bytes left cannot hold.
     let edges32 = [0u32, 1, 0x7FFF_FFFF, 0x8000_0000, u32::MAX - 1, u32::MAX];
-    for at in [60, 134, 219] {
+    for at in [60, 134, 220] {
         for value in edges32 {
             let mut bytes = small_bytes();
             bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
@@ -2197,7 +2203,7 @@ fn numbers_at_their_edges_never_panic_the_reader() {
 
 // ----- what the writer has no bytes for -------------------------------------
 
-/// Profiles these types hold and format 2 does not, each with what
+/// Profiles these types hold and format 3 does not, each with what
 /// [`Profile::check`] says of it.
 fn unwritable() -> Vec<(Profile, Refused)> {
     let one = |site: Site| profile(vec![reached(7, vec![site])]);
@@ -2248,7 +2254,7 @@ fn unwritable() -> Vec<(Profile, Refused)> {
                 7,
                 vec![call_site(9, Some(1), false), int.clone()],
             )]),
-            refusal(152, TWO_SITES),
+            refusal(153, TWO_SITES),
         ),
         // Two loops, two lefts and two closed points of one pc.
         (
@@ -2297,7 +2303,7 @@ fn unwritable() -> Vec<(Profile, Refused)> {
                 7,
                 vec![call_site(5, Some(1), false), call_site(5, Some(1), false)],
             )]),
-            refusal(148, RECORD_ORDER),
+            refusal(149, RECORD_ORDER),
         ),
         (profile(vec![bucket(32)]), refusal(132, BAD_BUCKET)),
         (profile(vec![bucket(0xFF)]), refusal(132, BAD_BUCKET)),
@@ -2343,8 +2349,18 @@ fn unwritable() -> Vec<(Profile, Refused)> {
             refusal(153, KEY_TWICE),
         ),
         (
-            one(call_site(9, Some(u32::MAX), false)),
-            refusal(143, CALLEE_IS_NONE),
+            one(Site {
+                pc: 9,
+                seen: called(&[5, 4, 3, 2, 1], false),
+            }),
+            refusal(143, FIFTH_CALLEE),
+        ),
+        (
+            one(Site {
+                pc: 9,
+                seen: called(&[2, 1, 2], false),
+            }),
+            refusal(153, CALLEE_TWICE),
         ),
     ]
 }
@@ -2355,12 +2371,12 @@ fn each_thing_the_format_has_no_bytes_for_is_refused_by_the_writer() {
     for (profile, why) in &cases {
         assert_eq!(profile.to_bytes(), Err(*why), "{profile:?}");
     }
-    // Twenty-four cases and fifteen reasons: a bucket of 32 and one of
+    // Twenty-five cases and sixteen reasons: a bucket of 32 and one of
     // 0xFF are both no bucket, a site of each of the four kinds that
     // saw nothing is refused for that, a record of any kind twice at a
     // pc is out of order, and so on.
     let reasons: BTreeSet<&str> = cases.iter().map(|(_, why)| why.why).collect();
-    assert_eq!((cases.len(), reasons.len()), (24, 15));
+    assert_eq!((cases.len(), reasons.len()), (25, 16));
     // A shape of more keys than its count holds.
     let many: Vec<String> = (0..=u16::MAX as u32).map(|i| format!("k{i}")).collect();
     let over = profile(vec![reached(
@@ -2391,7 +2407,7 @@ fn the_writer_and_the_reader_refuse_the_same_things_at_the_same_bytes() {
             BAD_STATE,
         ),
         (
-            [one_function(2), call(9, 1, 0), method(9, 4)].concat(),
+            [one_function(2), call(9, &[1], 0), method(9, 4)].concat(),
             TWO_SITES,
         ),
         (
@@ -2416,7 +2432,7 @@ fn the_writer_and_the_reader_refuse_the_same_things_at_the_same_bytes() {
             FUNCTION_ORDER,
         ),
         (
-            [one_function(2), call(5, 1, 0), call(5, 1, 0)].concat(),
+            [one_function(2), call(5, &[1], 0), call(5, &[1], 0)].concat(),
             RECORD_ORDER,
         ),
         ([header(1), function(7, 32, 0, 0)].concat(), BAD_BUCKET),
@@ -2426,10 +2442,7 @@ fn the_writer_and_the_reader_refuse_the_same_things_at_the_same_bytes() {
         ),
         ([one_function(1), field(9, 0, &[])].concat(), SAW_NOTHING),
         ([one_function(1), operands(9, 0, 0)].concat(), SAW_NOTHING),
-        (
-            [one_function(1), call(9, u32::MAX, 0)].concat(),
-            SAW_NOTHING,
-        ),
+        ([one_function(1), call(9, &[], 0)].concat(), SAW_NOTHING),
         ([one_function(1), method(9, 0)].concat(), SAW_NOTHING),
         (
             [one_function(1), field(9, 0, &[&["a", "b"], &["a", "b"]])].concat(),
@@ -2475,8 +2488,8 @@ fn the_writer_refuses_what_it_has_no_bytes_for_and_writes_nothing() {
         .push(call_site(0x0102_0306, None, true));
     assert_eq!(
         whole.to_bytes(),
-        Err(refusal(184, RECORD_ORDER)),
-        "the second site of that pc would start at byte 184"
+        Err(refusal(185, RECORD_ORDER)),
+        "the second site of that pc would start at byte 185"
     );
     whole.functions[0].sites.pop();
     assert_eq!(whole.to_bytes().as_deref(), Ok(small_bytes().as_slice()));
@@ -2803,8 +2816,8 @@ fn a_profile_and_a_function_say_how_long_their_bytes_are() {
     assert_eq!(Profile::new(module(), 1, 2, 3).encoded_len(), HEADER_LEN);
     assert_eq!(blank().encoded_len(), FUNCTION_LEAST);
     let whole = small();
-    assert_eq!(whole.functions[0].encoded_len(), 213 - 128);
-    assert_eq!(whole.functions[1].encoded_len(), 233 - 213);
+    assert_eq!(whole.functions[0].encoded_len(), 214 - 128);
+    assert_eq!(whole.functions[1].encoded_len(), 231 - 214);
     let mut rng = Rng(0x5DEE_CE66_D1CE_4E5B);
     for _ in 0..300 {
         let made = rng.profile(false);
@@ -2832,14 +2845,20 @@ fn a_merge_joins_two_functions_of_one_index_in_this_profile() {
         },
         reached(3, Vec::new()),
     ]);
-    assert_eq!(twice.check(), Err(refusal(158, FUNCTION_ORDER)));
+    assert_eq!(twice.check(), Err(refusal(159, FUNCTION_ORDER)));
     let want = profile(vec![
         reached(3, Vec::new()),
         Function {
             index: 7,
             bucket: Bucket::Samples(3),
             settled: true,
-            sites: vec![call_site(5, Some(1), true), call_site(6, None, true)],
+            sites: vec![
+                Site {
+                    pc: 5,
+                    seen: called(&[1, 2], false),
+                },
+                call_site(6, None, true),
+            ],
             // Two loops of one pc in one record are joined as well.
             loops: vec![Loop { pc: 5, bucket: 6 }],
             ..blank()
@@ -2994,38 +3013,61 @@ fn a_third_shape_sets_the_mark() {
 }
 
 #[test]
-fn another_callee_sets_the_mark() {
-    let call = |callee: Option<u32>, more: bool| Seen::Call { callee, more };
-    // The callee both saw: kept, no mark.
+fn a_call_keeps_the_callees_of_both_and_a_fifth_sets_the_mark() {
+    // What both saw: kept, no mark.
     assert_eq!(
-        joined_sites(call(Some(4), false), call(Some(4), false)),
-        call(Some(4), false)
+        joined_sites(called(&[4], false), called(&[4], false)),
+        called(&[4], false)
     );
-    // Another: the lower index stays and the mark is set, whichever
-    // side had which.
+    // Another: both stay, in ascending order whichever side had which.
+    for (mine, theirs) in [([4], [2]), ([2], [4])] {
+        assert_eq!(
+            joined_sites(called(&mine, false), called(&theirs, false)),
+            called(&[2, 4], false)
+        );
+    }
+    // Four are what a site holds. The ones of the lowest index stay, and the
+    // mark says there were more.
     assert_eq!(
-        joined_sites(call(Some(4), false), call(Some(2), false)),
-        call(Some(2), true)
+        joined_sites(called(&[1, 7], false), called(&[3, 5], false)),
+        called(&[1, 3, 5, 7], false)
     );
-    assert_eq!(
-        joined_sites(call(Some(2), false), call(Some(4), false)),
-        call(Some(2), true)
-    );
+    for (mine, theirs) in [(&[1, 7, 9][..], &[3, 5][..]), (&[9, 5], &[7, 3, 1])] {
+        assert_eq!(
+            joined_sites(called(mine, false), called(theirs, false)),
+            called(&[1, 3, 5, 7], true)
+        );
+    }
     // A side that saw no function of the program takes the other's,
     // and its mark stays.
     assert_eq!(
-        joined_sites(call(None, true), call(Some(4), false)),
-        call(Some(4), true)
+        joined_sites(called(&[], true), called(&[4], false)),
+        called(&[4], true)
     );
     assert_eq!(
-        joined_sites(call(None, true), call(None, true)),
-        call(None, true)
+        joined_sites(called(&[], true), called(&[], true)),
+        called(&[], true)
     );
     // A mark either side had stays.
     assert_eq!(
-        joined_sites(call(Some(4), true), call(Some(4), false)),
-        call(Some(4), true)
+        joined_sites(called(&[4], true), called(&[4], false)),
+        called(&[4], true)
     );
+}
+
+#[test]
+fn a_calls_callees_are_ascending_and_four_at_the_most() {
+    let refused_at = |callees: &[u32]| {
+        let bytes = [one_function(1), call(9, callees, 0)].concat();
+        refused(&bytes)
+    };
+    // Byte 143 is the count, 145 the first callee and 149 the second.
+    assert_eq!(refused_at(&[1, 2, 3, 4, 5]), refusal(143, FIFTH_CALLEE));
+    assert_eq!(refused_at(&[2, 1]), refusal(149, CALLEE_ORDER));
+    assert_eq!(refused_at(&[2, 2]), refusal(149, CALLEE_TWICE));
+    assert!(taken(
+        &[one_function(1), call(9, &[1, 2, 3, u32::MAX], 0)].concat()
+    ));
 }
 
 #[test]
@@ -3039,10 +3081,7 @@ fn two_kinds_at_one_pc_are_not_one_modules_and_the_lower_kind_stays() {
             right: TagSet::INT,
         },
         field_seen(&[&["a"]], false),
-        Seen::Call {
-            callee: Some(1),
-            more: false,
-        },
+        called(&[1], false),
         Seen::Method {
             receiver: TagSet::MAP,
         },
@@ -3238,14 +3277,13 @@ fn every_refusal_says_what_and_where() {
         (LEFT_NOTHING, "a count of leaves is zero"),
         (TRAILING, "bytes follow its last record"),
         (MAKER_OF_NOTHING, "it names a maker and holds no mark"),
-        (
-            CALLEE_IS_NONE,
-            "a callee is the number that says there is none",
-        ),
+        (FIFTH_CALLEE, "a call site holds more than four callees"),
+        (CALLEE_TWICE, "a site lists a callee twice"),
+        (CALLEE_ORDER, "a site's callees are not in ascending order"),
         (COUNT_TOO_LARGE, "more records than a count holds"),
     ];
-    // Every refusal a reader has, and the two only a writer meets.
-    assert_eq!(said.len(), READER_REFUSES.len() + 2);
+    // Every refusal a reader has, and the one only a writer meets.
+    assert_eq!(said.len(), READER_REFUSES.len() + 1);
     for why in READER_REFUSES {
         assert!(said.iter().any(|(said, _)| *said == why), "{why}");
     }

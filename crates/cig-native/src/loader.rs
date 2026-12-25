@@ -228,6 +228,17 @@ pub struct Helpers {
     /// Offset 104. `quick_in(ctx, pc)`: [`quick`](Helpers::quick) there, on the
     /// function's registers. No frame is made for it.
     pub quick_in: unsafe extern "C" fn(ctx: *mut Context, pc: u32) -> u32,
+    /// Offset 112. `which(ctx, reg)`: which function of the program register
+    /// `reg` holds: one more than its index in the module, and 0 for any other
+    /// value. It runs no instruction and changes nothing, so the answer stands
+    /// until the register is written: a body can ask once ahead of a loop that
+    /// calls the function in it.
+    pub which: unsafe extern "C" fn(ctx: *mut Context, reg: u32) -> u32,
+    /// Offset 120. `captured_in(ctx, reg, up)`: [`captured`](Helpers::captured)
+    /// of the closure in register `reg`: where the value of its captured
+    /// variable `up` lies, for as long as the register holds the closure. 0 when
+    /// it holds none, or one with no such capture.
+    pub captured_in: unsafe extern "C" fn(ctx: *mut Context, reg: u32, up: u32) -> u64,
 }
 
 /// What [`Helpers::look`] found, as it answers.
@@ -251,7 +262,7 @@ impl Item {
     pub const LIST: u32 = Item::List as u32;
 }
 
-// The layout the body is compiled against: fourteen pointers of eight bytes,
+// The layout the body is compiled against: sixteen pointers of eight bytes,
 // which `layout` states as constants. Each constant is held to its field
 // on every target with 64-bit pointers, as the context's are and for the
 // same reason (`context.rs`); with narrower pointers each slot is four
@@ -276,6 +287,8 @@ const _: () = {
     assert!(core::mem::offset_of!(Helpers, run_in) == layout::HELPERS_RUN_IN);
     assert!(core::mem::offset_of!(Helpers, again_in) == layout::HELPERS_AGAIN_IN);
     assert!(core::mem::offset_of!(Helpers, quick_in) == layout::HELPERS_QUICK_IN);
+    assert!(core::mem::offset_of!(Helpers, which) == layout::HELPERS_WHICH);
+    assert!(core::mem::offset_of!(Helpers, captured_in) == layout::HELPERS_CAPTURED_IN);
 
     // Every helper by name, with no `..`, as the context's fields are.
     const _: fn(&Helpers) = |it| {
@@ -294,6 +307,8 @@ const _: () = {
             run_in: _,
             again_in: _,
             quick_in: _,
+            which: _,
+            captured_in: _,
         } = it;
     };
 };
@@ -384,6 +399,12 @@ pub trait Host {
     /// in place the context names, on its registers ([`Helpers::quick_in`]).
     /// `0` when the body has no such call.
     fn quick_in(&mut self, ctx: &mut Context, pc: u32) -> u32;
+    /// Which function of the program register `reg` of the body's frame holds:
+    /// one more than its index, or 0 ([`Helpers::which`]).
+    fn which(&mut self, reg: u32) -> u32;
+    /// [`Host::captured`] of the closure register `reg` of the body's frame
+    /// holds ([`Helpers::captured_in`]). Null when it holds none.
+    fn captured_in(&mut self, reg: u32, up: u32) -> *const Self::Value;
 }
 
 /// Why there is no mapping, or no [`Code`].
@@ -780,6 +801,8 @@ impl Code {
             run_in: sys::host_run_in_c::<H>,
             again_in: sys::host_again_in_c::<H>,
             quick_in: sys::host_quick_in_c::<H>,
+            which: sys::host_which_c::<H>,
+            captured_in: sys::host_captured_in_c::<H>,
         };
         ctx.helpers = &helpers as *const Helpers;
         ctx.host = host as *mut H as *mut core::ffi::c_void;
@@ -1129,22 +1152,42 @@ mod sys {
         }
     }
 
-    /// `extern "C"` glue for `Host::captured`. On panic, "none" with the
-    /// panic stashed.
-    pub(super) unsafe extern "C" fn host_captured_c<H: Host>(ctx: *mut Context, up: u32) -> u64 {
+    /// What a question that changes nothing answers: `captured`, `which` and
+    /// `captured_in`. On panic, "none" with the panic stashed.
+    ///
+    /// # Safety
+    ///
+    /// `ctx` is what a body gives a helper ([`Code::enter`]).
+    unsafe fn told<H: Host>(ctx: *mut Context, ask: impl FnOnce(&mut H) -> u64) -> u64 {
         // SAFETY: as in `host_run_c`.
         let host_ptr = unsafe { (*ctx).host as *mut H };
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            let host = unsafe { &mut *host_ptr };
-            host.captured(up)
-        }));
-        match result {
-            Ok(at) => at as u64,
-            Err(payload) => {
-                store_panic(payload);
-                0
-            }
-        }
+        let result = catch_unwind(AssertUnwindSafe(|| ask(unsafe { &mut *host_ptr })));
+        result.unwrap_or_else(|payload| {
+            store_panic(payload);
+            0
+        })
+    }
+
+    /// `extern "C"` glue for `Host::captured`.
+    pub(super) unsafe extern "C" fn host_captured_c<H: Host>(ctx: *mut Context, up: u32) -> u64 {
+        // SAFETY: the context is a body's.
+        unsafe { told::<H>(ctx, |host| host.captured(up) as u64) }
+    }
+
+    /// `extern "C"` glue for `Host::which`.
+    pub(super) unsafe extern "C" fn host_which_c<H: Host>(ctx: *mut Context, reg: u32) -> u32 {
+        // SAFETY: the context is a body's.
+        unsafe { told::<H>(ctx, |host| u64::from(host.which(reg))) as u32 }
+    }
+
+    /// `extern "C"` glue for `Host::captured_in`.
+    pub(super) unsafe extern "C" fn host_captured_in_c<H: Host>(
+        ctx: *mut Context,
+        reg: u32,
+        up: u32,
+    ) -> u64 {
+        // SAFETY: the context is a body's.
+        unsafe { told::<H>(ctx, |host| host.captured_in(reg, up) as u64) }
     }
 
     /// What `ask` gives with the host standing in the call in place the context
@@ -1558,6 +1601,20 @@ mod sys {
 
     #[allow(clippy::extra_unused_type_parameters)]
     pub(super) unsafe extern "C" fn host_quick_in_c<H: Host>(_ctx: *mut Context, _pc: u32) -> u32 {
+        0
+    }
+
+    #[allow(clippy::extra_unused_type_parameters)]
+    pub(super) unsafe extern "C" fn host_which_c<H: Host>(_ctx: *mut Context, _reg: u32) -> u32 {
+        0
+    }
+
+    #[allow(clippy::extra_unused_type_parameters)]
+    pub(super) unsafe extern "C" fn host_captured_in_c<H: Host>(
+        _ctx: *mut Context,
+        _reg: u32,
+        _up: u32,
+    ) -> u64 {
         0
     }
 }

@@ -209,9 +209,18 @@ fn seen(seen: &Seen) -> String {
             }
             text
         }
-        Seen::Call { callee, more } => {
-            let callee = callee.map_or("-".to_string(), |index| format!("fn{index}"));
-            format!("call {callee}{}", if *more { " more" } else { "" })
+        Seen::Call { callees, more } => {
+            let mut text = String::from("call");
+            if callees.is_empty() {
+                text.push_str(" -");
+            }
+            for callee in callees {
+                text.push_str(&format!(" fn{callee}"));
+            }
+            if *more {
+                text.push_str(" more");
+            }
+            text
         }
         Seen::Method { receiver } => format!("method {receiver}"),
     }

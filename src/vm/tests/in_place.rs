@@ -212,12 +212,14 @@ fn callfs(p: &Rc<Program>, f: usize) -> Vec<u32> {
 }
 
 /// Whether the top level of `p` gets a body whose tables say it has `rows` in
-/// place.
-fn has_body_with(p: &Rc<Program>, rows: &[(u32, u32)]) -> bool {
-    let rows: Vec<Placed> = rows
-        .iter()
-        .map(|&(within, pc)| Placed { within, pc })
-        .collect();
+/// place: the call each is inside of, its pc, and its function.
+fn has_body_with(p: &Rc<Program>, rows: &[(u32, u32, usize)]) -> bool {
+    let row = |&(within, pc, func): &(u32, u32, usize)| Placed {
+        within,
+        pc,
+        func: func as u32,
+    };
+    let rows: Vec<Placed> = rows.iter().map(row).collect();
     p.attach_test_body_with_calls(0, &rows);
     let top = p.funcs.get(0).expect("the top level");
     let place = |rows: &[Placed]| p.calls_in_place(0, rows);
@@ -234,7 +236,8 @@ fn the_rows_of_the_calls_in_place_say_where_their_registers_are() {
         panic!("{of_top:?} {of_twice:?}");
     };
     // `twice(t)`, the `add` in it, and `add(i, 1)`.
-    assert!(has_body_with(&p, &[(0, in_top), (1, in_twice), (0, other)]));
+    let rows = [(0, in_top, twice), (1, in_twice, add), (0, other, add)];
+    assert!(has_body_with(&p, &rows));
     let top = p.funcs.get(0).expect("the top level");
     let native = p.native().expect("native code");
     let body = native.body_of(0, top.lines(), |_| None);
@@ -266,19 +269,23 @@ fn the_rows_of_the_calls_in_place_say_where_their_registers_are() {
 #[test]
 fn a_body_with_a_call_in_place_that_cannot_be_is_not_used() {
     let p = || script_program(TWICE);
-    let (of_top, of_twice) = (callfs(&p(), 0), callfs(&p(), func_named(&p(), "twice")));
-    let good = [(0, of_top[0]), (1, of_twice[0])];
+    let (add, twice) = (func_named(&p(), "add"), func_named(&p(), "twice"));
+    let (of_top, of_twice) = (callfs(&p(), 0), callfs(&p(), twice));
+    let good = [(0, of_top[0], twice), (1, of_twice[0], add)];
     assert!(has_body_with(&p(), &good), "the control");
     let end = p().funcs.get(0).expect("the top level").code.len() as u32;
-    let wrong: [&[(u32, u32)]; 5] = [
-        // No call by index is there, and no instruction.
-        &[(0, of_top[0] - 1)],
-        &[(0, end)],
+    let wrong: [&[(u32, u32, usize)]; 7] = [
+        // No call is there, and no instruction.
+        &[(0, of_top[0] - 1, twice)],
+        &[(0, end, twice)],
         // The pc is one of another function.
-        &[(0, of_top[0]), (1, end + 1)],
+        &[(0, of_top[0], twice), (1, end + 1, add)],
         // Inside of itself, and of none: the format has neither.
-        &[(1, of_top[0])],
-        &[(0, of_top[0]), (7, of_twice[0])],
+        &[(1, of_top[0], twice)],
+        &[(0, of_top[0], twice), (7, of_twice[0], add)],
+        // Another function than the instruction names, and none at all.
+        &[(0, of_top[0], add)],
+        &[(0, of_top[0], 99)],
     ];
     for rows in wrong {
         let p = p();
@@ -294,13 +301,21 @@ fn a_body_with_a_call_in_place_that_cannot_be_is_not_used() {
         assert!(run_script(&mut i, &p).is_ok(), "{rows:?}");
         assert_eq!(buf.text(), "57\n");
     }
+    // Another function than the instruction names, which would take the same
+    // arguments.
+    let src = "pull f(x) {\n  snuff x\n}\npull g(x) {\n  snuff -x\n}\nexhale f(3), g(3)\n";
+    for (name, is_used) in [("f", true), ("g", false)] {
+        let p = script_program(src);
+        let row = (0, callfs(&p, 0)[0], func_named(&p, name));
+        assert_eq!(has_body_with(&p, &[row]), is_used, "{name}");
+    }
     // An instruction whose operand happens to be the number of a function
     // that can be in place.
     let mut f = main_fn(3, vec![abc(Op::ADD, 2, 0, 1), ret(2)]);
     f.children = vec![child_fn("f", 1, 2, vec![ret(0)])];
     let p = program(&module(f));
     assert!(p.can_be_in_place(1));
-    assert!(!has_body_with(&p, &[(0, 0)]));
+    assert!(!has_body_with(&p, &[(0, 0, 1)]));
     // And a call of a function whose frame holds more than registers.
     for body in [
         "  try {\n    snuff x\n  } ashtray e {\n    snuff 0\n  }\n",
@@ -310,7 +325,68 @@ fn a_body_with_a_call_in_place_that_cannot_be_is_not_used() {
     ] {
         let p = script_program(&format!("pull f(x) {{\n{body}}}\nexhale f(3)\n"));
         let call = callfs(&p, 0)[0];
-        assert!(!has_body_with(&p, &[(0, call)]), "{body}");
+        assert!(
+            !has_body_with(&p, &[(0, call, func_named(&p, "f"))]),
+            "{body}"
+        );
+    }
+}
+
+/// Four functions called in turn at one place: one that captured nothing, one
+/// with a value it captured, and two that share a variable.
+const IN_TURN: &str = "pull made(k) {\n  roll n = 0\n  snuff [pack(x) => x + 1, pack(x) => x * k, pack(x) {\n    n = n + x\n    snuff n\n  }, pack(x) => n - x]\n}\nstick fs = made(3)\nroll t = 1\nfor i in 0..12 {\n  t = fs[i % 4](t) % 1000\n}\nexhale t, fs[3](0)\n";
+
+#[test]
+fn a_call_through_a_value_is_in_place_for_the_function_it_finds() {
+    let printed = script_agrees_under_bodies(IN_TURN, 0);
+    for style in PLACED {
+        let (said, (placed, stopped)) = placed(IN_TURN, style);
+        assert_eq!(said, printed, "{}", style.0);
+        if style.4 == Place::Every && style.3.is_none() {
+            // Three of the four have a row at each call, and thirteen calls
+            // are made.
+            assert!(placed >= 9, "{}: {placed}", style.0);
+        }
+        assert!(stopped <= placed, "{}", style.0);
+    }
+}
+
+#[test]
+fn a_row_of_a_call_through_a_value_is_of_a_function_that_takes_its_arguments() {
+    let src = "pull one(x) {\n  snuff x + 1\n}\npull two(x, y) {\n  snuff x + y\n}\npull turns(x) {\n  roll t = 0\n  for i in 0..x {\n    t += i\n  }\n  snuff t\n}\nroll f = one\nexhale f(1)\nf = two\n";
+    let p = || script_program(src);
+    let call = {
+        let p = p();
+        let code = &p.funcs.get(0).expect("the top level").code;
+        let call = code.iter().flatten().find(|d| d.op == Op::CALL);
+        call.expect("a call through a value").pc
+    };
+    let named = |name: &str| func_named(&p(), name);
+    assert!(has_body_with(&p(), &[(0, call, named("one"))]));
+    // One place can have a row for each of several.
+    assert!(has_body_with(
+        &p(),
+        &[(0, call, named("one")), (0, call, named("one"))]
+    ));
+    assert!(
+        !has_body_with(&p(), &[(0, call, named("two"))]),
+        "two arguments"
+    );
+    assert!(!has_body_with(&p(), &[(0, call, named("turns"))]), "a loop");
+    assert!(!has_body_with(&p(), &[(0, call, 0)]), "the top level");
+    // A call that gives more registers back than the one. The lowering writes
+    // none, and a module may have it.
+    for (more, is_used) in [(0, true), (1, false)] {
+        let code = vec![
+            Instr::abx(Op::CLOSURE, 0, 0),
+            Instr::asbx(Op::LOADINT, 1, 5),
+            abc(Op::CALL, 0, 1, more),
+            ret(0),
+        ];
+        let mut f = main_fn(3, code);
+        f.children = vec![child_fn("f", 1, 1, vec![ret(0)])];
+        let p = program(&module(f));
+        assert_eq!(has_body_with(&p, &[(0, 2, 1)]), is_used, "{more} more");
     }
 }
 

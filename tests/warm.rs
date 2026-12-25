@@ -2527,17 +2527,27 @@ fn a_run_that_lasts_gives_a_function_up_that_is_slower_with_its_native_code() {
         ("CIG_INTERNAL_TRYING", "60000:60000"),
         ("CIG_INTERNAL_NATIVE_STATS", stats.to_str().expect("a path")),
     ];
-    let out = place.cig(&["run", "--explain-tiers", "--json", "s.cig"], &vars);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert!(text(&out.stdout).starts_with("2000000\n"));
-    let said = tiers_object(&out);
+    // A run decides by what it measures of itself, and on a machine that is
+    // busy with something else one may not see enough. It then changes nothing
+    // and leaves nothing, so the next run is asked the same.
+    let mut asked = 0;
+    let said = loop {
+        asked += 1;
+        let _ = std::fs::remove_file(&stats);
+        let out = place.cig(&["run", "--explain-tiers", "--json", "s.cig"], &vars);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert!(text(&out.stdout).starts_with("2000000\n"));
+        let said = tiers_object(&out);
+        if place.lines("stats")[0].ends_with(" given_up=1") {
+            break said;
+        }
+        assert!(asked < 8, "no run of {asked} gave it up: {said}");
+    };
     let functions = said["functions"].as_array().expect("its functions");
     let one = functions.iter().find(|f| f["name"] == "one").expect("one");
     assert_eq!(one["tried"]["given_up"], true, "{said}");
     assert!(one["tried"]["ratio"].as_f64().expect("a ratio") > 1.01);
     assert_eq!(one["closed"], 1, "{said}");
-    let line = place.lines("stats");
-    assert!(line[0].ends_with(" given_up=1"), "{line:?}");
     // It was on both paths, so its time is no sample of either, and the marks
     // it leaves are for the next build.
     let paces = place.tin.home().join("tin").join("paces");

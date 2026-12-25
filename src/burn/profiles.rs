@@ -2159,7 +2159,7 @@ pub(crate) mod tests {
         let mut other_start = said.to_vec();
         other_start[0] = b'C';
         let mut other_format = said.to_vec();
-        other_format[8] = 3;
+        other_format[8] = profile::FORMAT as u8 + 1;
         let over = sized(MOST_PROFILE + 1).to_bytes().unwrap();
         let plain: [(&str, Vec<u8>, [u8; 32]); 6] = [
             ("another start", signed(&other_start), MODULE),
