@@ -1031,6 +1031,14 @@ impl Program {
         self.held().is_some()
     }
 
+    /// Why a part of the native code the program holds did not load, where
+    /// a call came to one that did not: the first function's reason, or
+    /// that of the entries' unit ([`Native::first_unloaded`]). Read when a
+    /// run has ended; nothing is loaded to answer.
+    pub fn native_unloaded(&self) -> Option<crate::native::Unused> {
+        self.held()?.first_unloaded()
+    }
+
     /// What the native code has for function `index`, as far as it is
     /// known now: the loaded code's answer; neither, with no code to
     /// load; not known, with code offered and not loaded yet.
@@ -1105,6 +1113,9 @@ impl Program {
             Ok(()) => loaded,
             Err(e) => Err(e.clone()),
         };
+        if let Err(why) = &loaded {
+            crate::native::unloaded(why);
+        }
         // A second load finds it loaded, or finds no source.
         let _ = self.native.set(loaded.ok().flatten());
         self.stamp();
@@ -1281,9 +1292,15 @@ impl Program {
     #[cold]
     #[inline(never)]
     fn first_native(&self) -> Option<&Native> {
-        let native = self
-            .native
-            .get_or_init(|| self.native_from_source().ok().flatten());
+        // The program keeps that it holds none; why is kept beside the
+        // loader for the run to say ([`crate::native::take_unloaded`]).
+        let native = self.native.get_or_init(|| match self.native_from_source() {
+            Ok(native) => native,
+            Err(why) => {
+                crate::native::unloaded(&why);
+                None
+            }
+        });
         self.stamp();
         native.as_ref()
     }

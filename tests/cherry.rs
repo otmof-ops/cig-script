@@ -192,6 +192,11 @@ fn the_three_codes_explain_themselves() {
 )))]
 #[test]
 fn warm_says_cherry_is_not_on_this_system() {
+    // Windows on x86-64 and macOS have cherry; what is left without is
+    // every other system and machine.
+    if cigscript::cig_native::loader::LOADS {
+        return;
+    }
     let sb = Sandbox::new();
     sb.write("s.cig", "exhale 1\n");
     let out = sb.cig(&["cherry", "warm", "s.cig"]);
@@ -204,9 +209,19 @@ fn warm_says_cherry_is_not_on_this_system() {
     assert!(!sb.home().join("tin").join("native").exists());
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+// The stand-in compiler is a shell script, so these run where there is a
+// shell and cig keeps native code: Linux and macOS. Windows keeps native
+// code too and has no test here until the stand-in is a program of the
+// workspace.
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
 ))]
 mod with_a_stand_in {
     use super::*;
@@ -525,10 +540,19 @@ mod with_a_stand_in {
             .and_then(|engine| engine.remove("native"));
         let attached = stats.exists();
         assert_eq!(made_by, attached.then(|| serde_json::json!("stand-in-1")));
+        // And the loader its native code went through, by this system's
+        // word for it.
+        let loader = engines[0]
+            .as_object_mut()
+            .and_then(|engine| engine.remove("loader"));
+        let way = cig_native::loader::WAY;
+        assert_eq!(loader, attached.then(|| serde_json::json!(way)));
         if attached {
             let shown = text(&sb.cig(&["runs", &run_with_native(&sb)]).stdout);
             let line = "  native    kept native code, made by stand-in-1\n";
             assert!(shown.contains(line), "{shown}");
+            let line = format!("  loader    {way}\n");
+            assert!(shown.contains(&line), "{shown}");
         }
         assert_eq!(
             engines,

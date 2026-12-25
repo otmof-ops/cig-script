@@ -9,6 +9,10 @@
 //! from one. On every other target they hold `map` and `sealed` to
 //! `Unsupported`.
 //!
+//! Code that lies in no file (`Mapped::of_bytes`) is mapped, armed and run
+//! on the three systems that have a way to it (`in_no_file`): Linux,
+//! Windows on x86-64 and macOS.
+//!
 //! The calling convention is held on every system that has a processor
 //! native code is made for, loader or none (`convention`): the fixture's
 //! code alone is linked into the test program and called there.
@@ -1346,6 +1350,241 @@ pub(crate) mod convention {
             "the body ran to its last helper"
         );
         assert!(ctx.helpers.is_null() && ctx.host.is_null());
+    }
+}
+
+// ----- code that lies in no file -----------------------------------------
+
+/// Where no system's way to it is written, there is no mapping of
+/// checked bytes either.
+#[cfg(not(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(windows, target_arch = "x86_64"),
+    all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+)))]
+#[test]
+fn checked_bytes_are_not_mapped_where_no_way_to_it_is_written() {
+    assert!(matches!(
+        Mapped::of_bytes(&[0xC3; 64]),
+        Err(MapError::Unsupported)
+    ));
+    assert!(matches!(Mapped::of_bytes(&[]), Err(MapError::Unsupported)));
+}
+
+// `Mapped::of_bytes` on each system that has a way to it: Linux's sealed
+// memory file, Windows' section of the page file, macOS's anonymous
+// memory. The same tests for all three, of the fixture's code.
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(windows, target_arch = "x86_64"),
+    all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
+mod in_no_file {
+    use super::convention::{Asked, Told};
+    use super::*;
+    use crate::fixture;
+    use crate::format::{Body, Entry, Rule, Section, Ty};
+    use crate::Stop;
+
+    /// A section of the fixture's code for this processor, as bytes,
+    /// with its tables: an entry that adds 41 to its argument, and the
+    /// asking body after it.
+    fn section() -> (Vec<u8>, Tables) {
+        let arch = Arch::host().expect("x86-64 or aarch64");
+        let (entry, asking) = (fixture::adding_entry(arch, 41), fixture::asking_body(arch));
+        let section = Section {
+            arch,
+            module: [9; 32],
+            code: [&entry[..], &asking].concat(),
+            entries: vec![Entry {
+                func: 1,
+                offset: 0,
+                args: vec![Ty::Int],
+                ret: Ty::Int,
+            }],
+            sites: vec![],
+            bodies: vec![Body {
+                func: 1,
+                offset: entry.len() as u32,
+                resumes: vec![0, 1, 5],
+                calls: vec![],
+            }],
+            rule: Rule::Loops,
+        };
+        let body = section.to_bytes().expect("a section");
+        let tables = Tables::parse(&body).expect("its tables");
+        (body, tables)
+    }
+
+    /// The code mapped, or `None` where this system refused it: then
+    /// what it said is the system's error, and a run would go on with
+    /// its bytecode. Linux's way is measured, and a refusal there fails.
+    fn mapped(code: &[u8]) -> Option<Mapped> {
+        match Mapped::of_bytes(code) {
+            Ok(mapped) => Some(mapped),
+            Err(e @ MapError::Refused(_)) if !cfg!(target_os = "linux") => {
+                assert!(std::error::Error::source(&e).is_some());
+                assert!(e
+                    .to_string()
+                    .starts_with("the system refused the mapping: "));
+                eprintln!("this system refused: {e}");
+                None
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    #[test]
+    fn checked_bytes_are_mapped_armed_and_run() {
+        let (body, tables) = section();
+        let code = &body[..tables.code_len as usize];
+        let Some(mapped) = mapped(code) else {
+            return;
+        };
+        assert_eq!((mapped.len(), mapped.is_empty()), (code.len(), false));
+        // What Windows and macOS are to refuse of the mapping from now
+        // on: every way of making it writable again.
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(mapped.inner.changed(), Vec::<&str>::new());
+        // SAFETY: the mapping is of memory nothing can write; the code
+        // is the fixture's: an entry of the entry convention that reads
+        // one slot, and a body of the body signature that has every
+        // resume index and calls three helpers through the context's
+        // table.
+        let armed = unsafe { mapped.arm(code, &tables) }.expect("armed");
+        assert_eq!((armed.len(), armed.bodies()), (1, 1));
+        let mut ctx = Context::new(100, 10);
+        assert_eq!(armed.call(0, &mut ctx, &[1]), Some((0, 42)));
+        assert_eq!(armed.call(0, &mut ctx, &[u64::MAX]), Some((0, 40)));
+        assert_eq!(armed.call(0, &mut ctx, &[]), None);
+
+        let value: Box<u64> = Box::new(0x1122_3344_5566_7788);
+        let mut host = Told::answering(Stop::Raised(0x89AB_CDEF));
+        ctx.left = &*value as *const u64 as u64;
+        assert_eq!(
+            armed.enter(0, 2, &mut ctx, &mut host),
+            Some(Stop::Raised(0x89AB_CDEF))
+        );
+        assert_eq!(
+            host.asked,
+            [
+                Asked::Push(2, 3, 4),
+                Asked::Take(1, 0x1122_3344_5566_7788),
+                Asked::Run(1, 2),
+            ]
+        );
+        assert_eq!(armed.enter(0, 3, &mut ctx, &mut host), None);
+
+        // A panic in a helper under the body's frame, of which Windows
+        // was told by the record `arm` registered.
+        let mut host = Told::panicking();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            armed.enter(0, 0, &mut ctx, &mut host)
+        }));
+        let payload = caught.expect_err("the panic was resumed");
+        assert_eq!(
+            payload.downcast_ref::<&'static str>().copied(),
+            Some("the host's run gave way")
+        );
+        assert!(ctx.helpers.is_null() && ctx.host.is_null());
+    }
+
+    #[test]
+    fn checked_bytes_are_compared_with_what_was_mapped() {
+        let (body, tables) = section();
+        let code = &body[..tables.code_len as usize];
+        for at in [0, code.len() / 2, code.len() - 1] {
+            let Some(mapped) = mapped(code) else {
+                return;
+            };
+            let mut other = code.to_vec();
+            other[at] ^= 0x40;
+            // SAFETY: as above; and it is refused before anything could
+            // be called.
+            match unsafe { mapped.arm(&other, &tables) } {
+                Err(MapError::Mismatch(what)) => {
+                    assert_eq!(what, "the mapping does not hold the code that was read")
+                }
+                Err(e) => panic!("refused with `{e}`"),
+                Ok(_) => panic!("armed with a byte that is not the mapping's"),
+            }
+        }
+        // Two mappings of the same bytes are two, and each runs.
+        let (Some(one), Some(two)) = (mapped(code), mapped(code)) else {
+            return;
+        };
+        for mapped in [one, two] {
+            // SAFETY: as above.
+            let armed = unsafe { mapped.arm(code, &tables) }.expect("armed");
+            let mut ctx = Context::new(100, 10);
+            assert_eq!(armed.call(0, &mut ctx, &[1]), Some((0, 42)));
+        }
+    }
+
+    #[test]
+    fn no_bytes_are_nothing_to_map() {
+        assert!(matches!(Mapped::of_bytes(&[]), Err(MapError::Empty)));
+    }
+
+    /// More than a page, and more than the 64 KiB Windows gives a view
+    /// in: the fixture's stopping body 40,000 times over.
+    #[test]
+    fn code_of_many_pages_is_mapped_whole() {
+        let arch = Arch::host().expect("x86-64 or aarch64");
+        let stop = match arch {
+            Arch::X86_64 => vec![0xB8, 0, 0, 0, 0, 0xC3],
+            Arch::Aarch64 => vec![0x00, 0x00, 0x80, 0xD2, 0xC0, 0x03, 0x5F, 0xD6],
+        };
+        let each = stop.len() as u32;
+        let funcs = 40_000u32;
+        let section = Section {
+            arch,
+            module: [9; 32],
+            code: stop.repeat(funcs as usize),
+            entries: vec![],
+            sites: vec![],
+            bodies: (0..funcs)
+                .map(|func| Body {
+                    func,
+                    offset: func * each,
+                    resumes: vec![0],
+                    calls: vec![],
+                })
+                .collect(),
+            rule: Rule::Loops,
+        };
+        let body = section.to_bytes().expect("a section");
+        let tables = Tables::parse(&body).expect("its tables");
+        let code = &body[..tables.code_len as usize];
+        assert!(code.len() > 3 * 65_536);
+        let Some(mapped) = mapped(code) else {
+            return;
+        };
+        // SAFETY: memory nothing can write; each body is a function of
+        // the body signature that returns a stop's bits at once.
+        let armed = unsafe { mapped.arm(code, &tables) }.expect("armed");
+        let mut host = Told::answering(Stop::At(0));
+        let mut ctx = Context::new(100, 10);
+        for body in [0usize, 1, 20_000, 39_999] {
+            assert_eq!(
+                armed.enter(body, 0, &mut ctx, &mut host),
+                Some(Stop::At(0)),
+                "body {body}"
+            );
+        }
+        assert!(host.asked.is_empty());
     }
 }
 

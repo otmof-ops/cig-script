@@ -6,14 +6,18 @@
 # be that the system ends it: crates/cig-native/examples/loader_probe.rs. The tests of the crate
 # that hold the calling convention run beside it, on every processor and system it has code for.
 #
-# By hand, or by a push to probe/loader. It gates nothing: what it prints closes the study's open
-# points, and no loader is written on one that is still open.
+# By hand, or by a push to a branch whose name starts with probe/load. It gates nothing: what it
+# prints closes the study's open points, and no loader is written on one that is still open.
+#
+# `programs` asks the next question where a loader stands: does a compiled program run its native
+# code there, and a script the code the tin kept for it. The test files make the programs and the
+# entries, with cig as the test run built it.
 name: loader-probe
 
 on:
   workflow_dispatch:
   push:
-    branches: [probe/loader]
+    branches: ["probe/load*"]
 
 permissions:
   contents: read
@@ -62,3 +66,24 @@ jobs:
           name: loader-probe-${{ matrix.os }}
           path: probe.txt
           if-no-files-found: ignore
+
+  programs:
+    name: compiled programs (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15-intel, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (pinned by rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: programs with native code, and scripts with kept code
+        run: cargo test --release --locked --no-fail-fast --test native_programs --test native_cache --test cherry --test tin_native --test warm
+      - name: the library's tests of loading and running it
+        if: ${{ !cancelled() }}
+        run: cargo test --release --locked --no-fail-fast --lib -- native 'program::tests' cherry tiers

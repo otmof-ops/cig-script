@@ -239,9 +239,12 @@ it:
 | aarch64 | AAPCS64 | `extern "C"` |
 
 So a section's code is the same bytes on Linux, macOS and Windows, and
-only the loader differs by system. Native code loads on Linux only
-today; `docs/research/loaders.md` in the repository says what the other
-two take.
+only the loader differs by system. cig loads native code on Linux and
+macOS (x86-64 and aarch64) and on Windows on x86-64 (`loader::LOADS`),
+a compiled program's and an entry's the tin keeps;
+`docs/research/loaders.md` in the repository says what each system
+takes and what was measured on it, and decision 0024 what was decided
+from that.
 
 - **x86-64.** System V's convention is the system's own on Linux and
   macOS, and not on Windows. There too the arguments are in `rdi`,
@@ -500,6 +503,40 @@ What is new with it is that a file is made. What stands:
   written once, through its descriptor, before it is sealed and before
   any of it is mapped.
 
+**The same on Windows and macOS: `Mapped::of_bytes`.** One call maps
+bytes that lie in no file, by the system's own way, and what it gives
+is armed and called as any mapping is. On Linux it is `sealed` and
+`Mapped::map`, the two calls as one. On the other two it is the one way
+in, for a compiled program's section and for a kept entry's code alike:
+the bytes are read from their file, held to their hash and copied. What
+each rests on is `docs/research/loaders.md`, section 7, in the
+repository. `loader::WAY` is the way's name on the system at hand
+(`sealed-memory-file`, `page-file-section`, `anonymous-mapping`), which
+a run writes into its record.
+
+- **Windows on x86-64.** A section of the page file with no name. The
+  process's dynamic code policy is asked first, and under Arbitrary
+  Code Guard nothing is tried: the system refuses a view that can be run
+  there. Otherwise the bytes and one unwind record are written through
+  a view that is unmapped again, a view that is read and execute is
+  mapped, and the section's handle is closed. The view keeps the
+  section; with no handle and no name nobody can ask for another view.
+  What the system says of the view is read back before it is given
+  out, and `arm` tells the system of the record once the comparison
+  has passed, so that a walk of the stack goes through a frame of the
+  code. No handle with less access is kept instead: duplicated, such a
+  handle gives one that writes.
+- **macOS.** Anonymous memory, read and write; the bytes copied in;
+  one `mprotect` to read and execute; the maximum protection lowered to
+  read and execute; both protections read back, and the mapping given
+  out only when both are read and execute.
+
+On neither is a page ever both writable and executable. Unlike Linux's
+mapping, macOS's is anonymous and changed with `mprotect` once, and
+Windows' has no seal to read back: what stands in for it is that the
+section cannot be reached. A call the system refuses is
+`MapError::Refused` with the call's name and the system's error.
+
 The file is asked for with `MFD_NOEXEC_SEAL`, so it cannot be run as a
 program and that cannot be changed; mapping it read and execute is not
 running it, and is allowed. A kernel that does not know the flag
@@ -517,9 +554,11 @@ tag and payload bytes of four values to hold a runtime's value type to
 the crate's constants. The crate denies `unsafe` everywhere else, and
 `format`, `cache` and the tests' fixture forbid it.
 
-**Targets.** Linux on x86-64 and aarch64. On every other target the
-crate compiles, the formats and the context are whole, and
-`Mapped::map` and `loader::sealed` return `MapError::Unsupported`. The
+**Targets.** Linux and macOS on x86-64 and aarch64, and Windows on
+x86-64 (`loader::LOADS`). On every other target the crate compiles, the
+formats and the context are whole, and `Mapped::of_bytes` is
+`MapError::Unsupported`. `Mapped::map` and `loader::sealed` are Linux's
+alone and `Unsupported` elsewhere. The
 convention and the glue are the same code on every target; what a
 target lacks is the mapping.
 

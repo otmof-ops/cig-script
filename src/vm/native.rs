@@ -1284,6 +1284,18 @@ impl Native {
         why.map(|(_, why)| why.clone())
     }
 
+    /// The first reason a part of this code did not load, where a call came
+    /// to one that did not: a function's body, or else the entries' unit.
+    pub(crate) fn first_unloaded(&self) -> Option<crate::native::Unused> {
+        if let Some((_, why)) = self.unloaded.borrow().first() {
+            return Some(why.clone());
+        }
+        match self.typed()?.unit.get() {
+            Some(Err(why)) => Some(why.clone()),
+            _ => None,
+        }
+    }
+
     /// The body of function `func`, when it has one that can be
     /// entered: `lines` is the function's instructions, one place a
     /// word, with an instruction where one starts. The body is held

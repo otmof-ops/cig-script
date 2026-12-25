@@ -483,6 +483,16 @@ Rules, so that `cig`, `cigo` (cig-orchestrator#112) and `cigcompile`
 - **Counters** go to `CIG_STATS_FD` (the same descriptor may be named by
   both): `{"v":1,"product":"cig","counter":"allocs","value":3934}`; a counter
   the product cannot give is `{"v":1,"product":"cig","counter":"allocs","unavailable":"built without the bench-stats feature"}`.
+- **What a run says of its loader** is a counter's line with two keys more:
+  `{"v":1,"product":"cig","counter":"native_loaded","value":1,"loader":"sealed-memory-file"}`.
+  The value is 1 where the run holds native code it loaded and 0 where the
+  code it was given did not load. `loader` is the way the code went through:
+  `program-file` (a compiled program on Linux, mapped from its own file),
+  `sealed-memory-file` (a kept entry on Linux), `page-file-section` (Windows),
+  `anonymous-mapping` (macOS). `why` is the loader's own reason where some of
+  the code, or all of it, did not load. A run that asked for no native code
+  writes no such line, and a reader that knows counters alone reads this one
+  as a counter.
 - **Unix only.** A descriptor cannot be handed over the same way on Windows,
   so `--timings` and `--stats` say `not measured` there. The harness hands
   descriptor 9 (3 is the seal key's, `--seal-key-fd 3`).
