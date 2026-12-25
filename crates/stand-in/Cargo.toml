@@ -1,0 +1,19 @@
+# The stand-in for `cig-cherry` that `tests/cherry.rs` starts. A crate of its
+# own, with nothing it depends on, so that it is no program of `cigscript`:
+# `cargo install` of cig never sees it, and no release ships it.
+[package]
+name = "cig-cherry-stand-in"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.82"
+description = "A stand-in for cig-cherry, for cig's own tests"
+license = "FSL-1.1-ALv2"
+repository = "https://github.com/otmof-ops/cig-script"
+publish = false
+
+[[bin]]
+name = "cig-cherry-stand-in"
+path = "src/main.rs"
+test = false
+doc = false
+bench = false
