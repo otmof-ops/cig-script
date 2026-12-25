@@ -124,6 +124,9 @@ pub enum CherryCommand {
         /// The functions the run that asks has a frame of, by their index in the script's module, with a comma between two: it is not over, and they need a way into their loops.
         #[arg(long, value_name = "I,J,...", value_delimiter = ',')]
         running: Vec<u32>,
+        /// The function to try, by its index in the script's module: the compiler's rule gave it no native code, and it is hot on its bytecode all the same. Its body is kept beside what pays, for a run to time it (decision 0023).
+        #[arg(long = "try", value_name = "I")]
+        tries: Option<u32>,
     },
 }
 
@@ -149,7 +152,8 @@ pub fn cherry_cmd(ctx: &Ctx, command: CherryCommand) -> i32 {
             file,
             background,
             running,
-        } => run::internal_warm(&file, background, &running),
+            tries,
+        } => run::internal_warm(&file, background, &running, tries),
     }
 }
 
@@ -194,6 +198,24 @@ fn reset(ctx: &Ctx, file: Option<&Path>) -> i32 {
 /// function warm, as `cig cherry why` says them.
 const QUANTUM: u64 = crate::vm::feedback::QUANTUM;
 const WARM: u32 = crate::vm::feedback::WARM;
+
+/// What `cig cherry why` adds to a function's line where a run tried native
+/// code the compiler's rule had given it none of, or is to (decision 0023):
+/// what the trial came to, and what holds now.
+fn tried_said(tried: cig_native::profile::Tried, trying: bool) -> Option<String> {
+    use cig_native::profile::{Tried, TRIES_MOST};
+    Some(match tried {
+        Tried::Yes => "a run that tried it all the same was faster with it, so it is compiled whatever the rule says".to_string(),
+        Tried::No => "a run that tried it all the same was no faster with it, so it stays on its bytecode".to_string(),
+        Tried::Unanswered(runs) if runs >= TRIES_MOST => "three runs set out to try it all the same and ended before they had an answer, so it stays on its bytecode".to_string(),
+        Tried::Unanswered(runs) => format!(
+            "its native code was built all the same to be tried, and {} set out to and ended before there was an answer; a run that is long enough tries again",
+            counted(u64::from(runs), "run")
+        ),
+        Tried::Never if trying => "its native code was built all the same, and a run that is long enough tries it against its bytecode".to_string(),
+        Tried::Never => return None,
+    })
+}
 
 /// What `cig cherry why` says of `name`, a line each.
 fn why_lines(name: &str, why: &WhyCame) -> Vec<String> {
@@ -273,6 +295,10 @@ fn why_lines(name: &str, why: &WhyCame) -> Vec<String> {
                 format!("not weighed, the plan gives it no native code: {why}")
             }
             Verdict::Unsaid => "the compiler said nothing of it".to_string(),
+        };
+        let came = match tried_said(function.tried, function.trying) {
+            Some(tried) => format!("{came}; {tried}"),
+            None => came,
         };
         lines.push(format!("  {named}: {hot}; {came}."));
     }
@@ -541,6 +567,8 @@ mod tests {
             line: Some(1),
             bucket: Some(4),
             weighed,
+            tried: cig_native::profile::Tried::Never,
+            trying: false,
         }
     }
 
@@ -568,6 +596,8 @@ mod tests {
                 carries: 0,
                 left_out: Some("by the profile it would lose".to_string()),
             },
+            tried: cig_native::profile::Tried::Never,
+            trying: false,
         };
         let lambda = WeighedFunction {
             index: 2,
@@ -575,6 +605,8 @@ mod tests {
             line: None,
             bucket: Some(2),
             weighed: Verdict::NotPlanned("it has no loop".to_string()),
+            tried: cig_native::profile::Tried::Never,
+            trying: false,
         };
         let came = WhyCame::Weighed(Weighed {
             compiler: "cig-cherry 0.6.0".to_string(),

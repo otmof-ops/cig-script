@@ -93,6 +93,7 @@ fn entry() -> Entry {
             func,
             offset,
             len,
+            tried: false,
             mac: [mac; MAC_LEN],
         })
         .collect::<Vec<_>>();
@@ -136,7 +137,7 @@ fn read_head(bytes: &[u8]) -> Result<(), CacheError> {
 #[test]
 fn the_constants_are_the_layouts() {
     assert_eq!(&MAGIC, b"CIGNCAC1");
-    assert_eq!(FORMAT, 3);
+    assert_eq!(FORMAT, 4);
     assert_eq!((HEADER_LEN, HEAD_LEN, MAC_LEN, ROW_LEN), (304, 272, 32, 48));
     assert_eq!((BUILT_FOR_LEN, GENERATOR_LEN, PROFILE_LEN), (32, 64, 32));
     assert_eq!(MAKER_LEN, 32);
@@ -185,7 +186,7 @@ fn the_header_is_three_hundred_and_four_bytes_laid_out_as_written() {
     generator[..17].copy_from_slice(b"cig-codegen-0.5.1");
     let table: [(usize, usize, &[u8]); 13] = [
         (0, 8, b"CIGNCAC1"),
-        (8, 4, &[3, 0, 0, 0]),
+        (8, 4, &[4, 0, 0, 0]),
         (12, 4, &[0x14, 0x13, 0x12, 0x11]),
         (16, 4, &[2, 0, 0, 0]),
         (20, 4, &[0x3E, 0x3D, 0, 0]),
@@ -233,7 +234,7 @@ fn a_row_is_forty_eight_bytes_and_the_section_follows_the_last() {
     assert_eq!(&bytes[272..304], &[0xAB; 32], "the header's MAC");
     #[rustfmt::skip]
     let rows: [[u8; 16]; 3] = [
-        // func        offset         len            zero
+        // func        offset         len            tried
         [0, 0, 0, 0,   0, 0, 0, 0,    16, 0, 0, 0,   0, 0, 0, 0],
         [3, 0, 0, 0,   16, 0, 0, 0,   8, 0, 0, 0,    0, 0, 0, 0],
         [4, 0, 0, 0,   24, 0, 0, 0,   24, 0, 0, 0,   0, 0, 0, 0],
@@ -369,7 +370,7 @@ fn an_entry_of_format_one_is_refused_by_its_format() {
         assert_eq!(read(&old), Err(CacheError::BadFormat(1)));
         assert_eq!(
             CacheError::BadFormat(1).to_string(),
-            "its format is 1, and this reads 3"
+            "its format is 1, and this reads 4"
         );
         // The same bytes with this format's number are no entry either:
         // nothing of format 1's layout reads as this format's.
@@ -451,7 +452,7 @@ fn an_entry_of_format_two_is_refused_by_its_format() {
         assert_eq!(read(&old), Err(CacheError::BadFormat(2)));
         assert_eq!(
             CacheError::BadFormat(2).to_string(),
-            "its format is 2, and this reads 3"
+            "its format is 2, and this reads 4"
         );
         // The same bytes with this format's number are no entry either:
         // the reader takes a row's first bytes for the maker and the
@@ -600,9 +601,10 @@ fn a_row_that_is_not_its_bodys_extent_is_refused_both_ways() {
 }
 
 #[test]
-fn a_reserved_byte_of_a_row_is_zero() {
+fn a_rows_fourth_word_is_zero_or_one() {
     for row in 0..3 {
-        for byte in 12..16 {
+        // Its three high bytes are reserved, and its low one says 0 or 1.
+        for byte in 13..16 {
             let mut bytes = entry().to_bytes().unwrap();
             bytes[HEADER_LEN + row * ROW_LEN + byte] = 1;
             assert_eq!(
@@ -611,6 +613,97 @@ fn a_reserved_byte_of_a_row_is_zero() {
                 "{row} {byte}"
             );
         }
+        for value in 2..=u8::MAX {
+            let mut bytes = entry().to_bytes().unwrap();
+            bytes[HEADER_LEN + row * ROW_LEN + 12] = value;
+            assert_eq!(
+                read(&bytes),
+                Err(CacheError::Nonzero("row")),
+                "{row} {value}"
+            );
+        }
+    }
+}
+
+#[test]
+fn one_body_of_an_entry_may_be_there_to_be_tried() {
+    // No row says so in an entry as it was: nothing is tried.
+    let plain = entry();
+    assert_eq!(tried_of(&plain.rows), Ok(None));
+    assert!(plain.rows.iter().all(|row| !row.tried));
+    for which in 0..3 {
+        // The word is the row's thirteenth byte, and the entry reads back
+        // with it: that row's function is the one to try.
+        let mut entry = entry();
+        entry.rows[which].tried = true;
+        let bytes = entry.to_bytes().unwrap();
+        let at = HEADER_LEN + which * ROW_LEN + 12;
+        assert_eq!(bytes[at..at + 4], [1, 0, 0, 0], "{which}");
+        let differ: Vec<usize> = (0..bytes.len())
+            .filter(|at| bytes[*at] != plain.to_bytes().unwrap()[*at])
+            .collect();
+        assert_eq!(differ, [at], "nothing else of the entry is another byte");
+        let (back, _) = Entry::parse(&bytes).unwrap();
+        assert_eq!(back, entry);
+        assert_eq!(tried_of(&back.rows), Ok(Some(entry.rows[which].func)));
+        // A row's MAC covers its place and its code, and not the word:
+        // the header's MAC covers the row whole.
+        assert_eq!(
+            row_cover(
+                entry.rows[which].func,
+                entry.rows[which].offset,
+                entry.rows[which].len
+            ),
+            bytes[at - 12..at]
+        );
+    }
+    // Two are refused, by the writer and by the reader: one function is
+    // tried at a time.
+    let two = CacheError::Rows("two bodies are there to be tried");
+    let mut entry = self::entry();
+    entry.rows[0].tried = true;
+    entry.rows[2].tried = true;
+    assert_eq!(entry.to_bytes(), Err(two.clone()));
+    let mut bytes = self::entry().to_bytes().unwrap();
+    bytes[HEADER_LEN + 12] = 1;
+    bytes[HEADER_LEN + 2 * ROW_LEN + 12] = 1;
+    assert_eq!(read(&bytes), Err(two.clone()));
+    assert_eq!(
+        two.to_string(),
+        "its rows: two bodies are there to be tried"
+    );
+    // And so is the unit's row: typed entries call one another, and
+    // cannot be left for a turn.
+    let unit = CacheError::Rows("the entries' unit is there to be tried");
+    let mut entry = entry_of(&with_entries());
+    assert_eq!(entry.rows[0].func, UNIT);
+    entry.rows[0].tried = true;
+    assert_eq!(entry.to_bytes(), Err(unit.clone()));
+    let mut bytes = entry_of(&with_entries()).to_bytes().unwrap();
+    bytes[HEADER_LEN + 12] = 1;
+    assert_eq!(read(&bytes), Err(unit));
+    // A body beside a unit may be.
+    let mut entry = entry_of(&with_entries());
+    entry.rows[1].tried = true;
+    let bytes = entry.to_bytes().unwrap();
+    assert_eq!(Entry::parse(&bytes).unwrap().0, entry);
+    assert_eq!(tried_of(&entry.rows), Ok(Some(entry.rows[1].func)));
+}
+
+#[test]
+fn an_entry_of_format_three_is_refused_by_its_format() {
+    // Format 3 is this one with a row's fourth word reserved: its bytes
+    // with this format's number would read, so only the number tells
+    // the two apart.
+    for entry in [entry(), entry_of(&with_entries())] {
+        let mut old = entry.to_bytes().unwrap();
+        put_u32(&mut old, 8, 3);
+        assert_eq!(read_head(&old), Err(CacheError::BadFormat(3)));
+        assert_eq!(read(&old), Err(CacheError::BadFormat(3)));
+        assert_eq!(
+            CacheError::BadFormat(3).to_string(),
+            "its format is 3, and this reads 4"
+        );
     }
 }
 
@@ -671,7 +764,7 @@ fn a_wrong_start_is_refused() {
     let mut bytes = good.clone();
     bytes[..8].copy_from_slice(&crate::format::MAGIC);
     assert_eq!(read(&bytes), Err(CacheError::BadMagic));
-    for format in [0, 1, 2, 4, u32::MAX] {
+    for format in [0, 1, 2, 3, 5, u32::MAX] {
         let mut bytes = good.clone();
         put_u32(&mut bytes, 8, format);
         assert_eq!(read(&bytes), Err(CacheError::BadFormat(format)));
@@ -894,7 +987,11 @@ fn a_changed_byte_of_the_head_is_refused_or_changes_what_is_read() {
                 taken += 1;
             }
         }
+        // A body's row may say that it is there to be tried: the low byte
+        // of its fourth word is 0 or 1, and nothing else.
+        let tried_at = at >= HEADER_LEN && (at - HEADER_LEN) % ROW_LEN == 12;
         match held(at) {
+            Held::Fixed if tried_at => assert_eq!(taken, 1, "byte {at} says 0 or 1"),
             Held::Fixed => assert_eq!(taken, 0, "byte {at} is held to its value"),
             Held::Free => assert_eq!(taken, 255, "byte {at} is the reader's to check"),
             Held::Text => assert!(taken < 255, "byte {at} is text"),
@@ -1119,7 +1216,7 @@ fn every_error_says_what_is_wrong() {
         (CacheError::BadMagic, "it does not start as an entry does"),
         (
             CacheError::BadFormat(9),
-            "its format is 9, and this reads 3",
+            "its format is 9, and this reads 4",
         ),
         (CacheError::BadArch(7), "its architecture code 7 names none"),
         (
@@ -1229,6 +1326,7 @@ fn entry_of(section: &Section) -> Entry {
             func,
             offset,
             len,
+            tried: false,
             mac: [0xA0u8.wrapping_add(i as u8); MAC_LEN],
         })
         .collect::<Vec<_>>();
@@ -1410,7 +1508,7 @@ fn an_entry_with_a_unit_has_one_encoding_and_its_first_row_is_the_units() {
     assert_eq!(entry.header.rows, 3, "the unit's row and two bodies'");
     let bytes = entry.to_bytes().unwrap();
     assert_eq!(bytes.len(), HEADER_LEN + 3 * ROW_LEN + entry.section.len());
-    assert_eq!(&bytes[8..12], &[3, 0, 0, 0], "format 3");
+    assert_eq!(&bytes[8..12], &[4, 0, 0, 0], "format 4");
     assert_eq!(&bytes[20..24], &[3, 0, 0, 0]);
     #[rustfmt::skip]
     let rows: [[u8; 16]; 3] = [
@@ -1511,6 +1609,7 @@ fn rows_that_leave_the_unit_out_or_put_one_in_are_refused_both_ways() {
             func: UNIT,
             offset: 0,
             len: 16,
+            tried: false,
             mac: [0; MAC_LEN],
         },
     );
@@ -1609,7 +1708,8 @@ fn a_changed_bit_of_an_entry_with_a_unit_is_refused_or_is_another_entry() {
                 continue;
             }
             // A row's place is held to the section, the unit's as a
-            // body's: no bit of its twelve bytes or its zero is free.
+            // body's: no bit of its twelve bytes is free, and of its
+            // fourth word only a body's lowest.
             let in_rows = (HEADER_LEN..rows_end).contains(&at);
             assert!(
                 !in_rows || (at - HEADER_LEN) % ROW_LEN < 16,
@@ -1617,13 +1717,20 @@ fn a_changed_bit_of_an_entry_with_a_unit_is_refused_or_is_another_entry() {
             );
         }
     }
-    // No bit of a row's place was taken.
+    // No bit of a row's place was taken, and of its fourth word the one
+    // bit that says a body is there to be tried: never the unit's, which
+    // is the first row here.
     for row in 0..3 {
         for byte in 0..16 {
             for bit in 0..8 {
                 let mut bytes = good.clone();
                 bytes[HEADER_LEN + row * ROW_LEN + byte] ^= 1 << bit;
-                assert!(read(&bytes).is_err(), "row {row}, byte {byte}, bit {bit}");
+                let tried = (row, byte, bit) == (1, 12, 0) || (row, byte, bit) == (2, 12, 0);
+                assert_eq!(
+                    read(&bytes).is_ok(),
+                    tried,
+                    "row {row}, byte {byte}, bit {bit}"
+                );
             }
         }
     }

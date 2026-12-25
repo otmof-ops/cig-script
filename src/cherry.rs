@@ -1216,6 +1216,11 @@ struct How<'a> {
     /// alone, and only to a compiler whose `--versions` has the line
     /// `running 1`.
     running: &'a [u32],
+    /// The function whose body is to be in the answer whatever pays, for a
+    /// run to time it against its bytecode (decision 0023). Named with
+    /// `auto` alone, and only to a compiler whose `--versions` has the line
+    /// `try 1`.
+    tries: Option<u32>,
     /// Nobody waits for the answer: the compiler is held to its own CPU
     /// time ([`within`]). `cig cherry why` asks with `--auto` while a person
     /// waits, and is held to the clock as `cig cherry warm` is.
@@ -1235,10 +1240,12 @@ fn ask_as(
     let How {
         auto,
         running,
+        tries,
         unasked,
         by,
     } = how;
     let running = (auto && !running.is_empty()).then(|| listed(running));
+    let tries = tries.filter(|_| auto).map(|func| func.to_string());
     let Some(host) = Arch::host() else {
         return Err(Unanswered::Failed {
             what: "it has no machine to compile for here".to_string(),
@@ -1273,6 +1280,9 @@ fn ask_as(
     }
     if let Some(running) = &running {
         args.extend(["--running", running]);
+    }
+    if let Some(func) = &tries {
+        args.extend(["--try", func]);
     }
     if let Some(by) = by {
         args.extend(["--backend", by]);
@@ -2273,6 +2283,8 @@ struct Known {
     auto: bool,
     /// And the line `running 1`: it takes `--running`.
     running: bool,
+    /// And the line `try 1`: it takes `--try`.
+    tries: bool,
     /// The back end that was chosen ([`by_name`]); `None` is the one the
     /// compiler takes by itself.
     by: Option<String>,
@@ -2464,6 +2476,7 @@ fn known_as(
         maker: maker_of(&blake3::Hash::from_bytes(exe), &said),
         auto: says(&said, "auto"),
         running: says(&said, "running"),
+        tries: says(&said, "try"),
         by: None,
         theirs,
         stored: nativecache::Stored { exe, said },
@@ -2601,6 +2614,10 @@ struct Question<'a> {
     auto: bool,
     /// [`How::running`].
     running: &'a [u32],
+    /// [`How::tries`]. Where the answer has that function's body, and no
+    /// typed entry of it, the entry that is kept says that the body is
+    /// there to be tried.
+    tries: Option<u32>,
     earlier: Earlier,
 }
 
@@ -2651,11 +2668,13 @@ fn answered(question: &Question<'_>) -> Result<Answered, Stopped> {
         built_from,
         auto,
         running,
+        tries,
         earlier,
     } = *question;
     let how = How {
         auto,
         running,
+        tries,
         unasked: auto,
         by: known.by.as_deref(),
     };
@@ -2722,14 +2741,22 @@ fn answered(question: &Question<'_>) -> Result<Answered, Stopped> {
             }
         };
     // The entry says which profile the compiler was handed: the hash of
-    // those bytes, and zeros for none.
-    nativecache::install_from(
+    // those bytes, and zeros for none. And which function's body is there
+    // to be tried, where the answer has that body and no typed entry of
+    // the function: a run can have a body off for a turn, and an entry it
+    // cannot leave.
+    let tried = tries.filter(|func| {
+        tables.bodies.iter().any(|body| body.func == *func)
+            && !tables.entries.iter().any(|entry| entry.func == *func)
+    });
+    nativecache::install_trying(
         hash,
         &section,
         &tables,
         &known.theirs,
         &built_from,
         &known.maker,
+        tried,
     )
     .map_err(|e| {
         Stopped::Tin(format!(
@@ -2907,6 +2934,7 @@ pub(crate) fn warm_as(
         built_from,
         auto: false,
         running: &[],
+        tries: None,
         earlier: Earlier::Goes,
     });
     // A person had this compiler look at the script, whatever came of
@@ -3175,6 +3203,157 @@ pub(crate) fn warm_unasked_as(script: &Path, raised: bool, running: &[u32]) -> L
     }
 }
 
+/// `cig cherry __warm --try <I> <script>`: what a run starts when the model
+/// has said all it can of a script and one of its functions is hot on its
+/// bytecode all the same (decision 0023). The compiler is asked for the
+/// answer it gave, with that function's body beside it, and the entry that
+/// is kept says that the body is there to be tried. It prints nothing.
+pub(crate) fn try_unasked(script: &Path, running: &[u32], func: u32) -> Looked {
+    try_unasked_as(script, crate::program::privileged(), running, func)
+}
+
+/// [`try_unasked`], told whether the process runs with more than its
+/// caller's rights. In order:
+///
+/// 1. What stops [`warm_unasked_as`] stops this: raised rights, a system
+///    with no native code, the `warm` or the `profile` setting off, native
+///    code turned off, another process at work, no kept module, no kept
+///    profile, no compiler a run may start.
+/// 2. **The model has said all it can.** The compiler is the one this cig
+///    trusts, it takes `--try`, and the kept profile's header holds that
+///    compiler's verdict on the profile as it stands. Anything less, and
+///    nothing is asked: the ordinary question comes first.
+/// 3. **One function at a time, each once.** The entry that is there holds
+///    no body to be tried, and the kept profile has no answer for this
+///    function.
+/// 4. The question, with `--auto` and `--try`, and its answer kept by the
+///    code that keeps any ([`answered`]). The profile's judging stays as it
+///    is: nothing of the profile changed.
+/// 5. **A function that cannot be built is not asked about again.** Where
+///    the answer has no body for it, or the compiler fails on it for good,
+///    its mark says no, as one says whose trial found it no faster.
+pub(crate) fn try_unasked_as(script: &Path, raised: bool, running: &[u32], func: u32) -> Looked {
+    use crate::burn::profiles::{self, By, Judging, Verdict};
+    use cig_native::profile::{Bucket, Function, Profile, Tried};
+    if raised {
+        return Looked::NotAsked("raised rights");
+    }
+    if !HERE {
+        return Looked::NotAsked("no native code on this system");
+    }
+    let config = crate::config::Config::load();
+    if !config.warm().asks() || !config.profile_on() {
+        return Looked::NotAsked("the setting is off");
+    }
+    if !crate::program::native_by_env() {
+        return Looked::NotAsked("native code is turned off");
+    }
+    // One at a time in a home. A lock that cannot be taken is no reason to
+    // start a compiler for something nobody waits for.
+    let Ok(Some(_lock)) = nativecache::warming() else {
+        return Looked::NotAsked("another is at work");
+    };
+    let Ok(Checked::Script { held, source }) = checked(script) else {
+        return Looked::NotAsked("the script is not one to warm");
+    };
+    let key = {
+        use sha2::{Digest, Sha256};
+        modcache::key_for(&hex::encode(Sha256::digest(held.text().as_bytes())))
+    };
+    let Some(modcache::Hit::Module { module, .. }) = modcache::lookup(&key) else {
+        return Looked::NotAsked("no module is kept");
+    };
+    let Ok(hash) = cig_bytecode::Reader::open(module.clone()).map(|reader| reader.hash()) else {
+        return Looked::NotAsked("the kept module does not read");
+    };
+    let Some(kept) = profiles::read(&hash) else {
+        return Looked::NotAsked("no profile is kept");
+    };
+    let Some(compiler) = unasked() else {
+        return Looked::NotAsked("no compiler");
+    };
+    let set = config.backend();
+    let known = known_unasked(&compiler, script)
+        .and_then(|known| by_name(known, set.as_deref(), &compiler.path, script));
+    let Ok(known) = known else {
+        return Looked::NotAsked("the compiler is not one to ask");
+    };
+    if !known.auto || !known.tries {
+        return Looked::NotAsked("the compiler takes no try");
+    }
+    if !nativecache::trusted().is_some_and(|trusted| trusted.maker == known.maker) {
+        return Looked::NotAsked("the compiler is not the trusted one");
+    }
+    let judged = Judging::of(&kept, &compiler.path, By::Maker(&known.maker))
+        .and_then(|judging| judging.read(&kept.judged));
+    if judged != Some(Verdict::Final) {
+        return Looked::NotAsked("the profile is not judged");
+    }
+    let was = match kept.maker == known.maker {
+        true => kept.functions.iter().find(|f| f.index == func),
+        false => None,
+    };
+    if was.is_some_and(|f| f.tried.answer().is_some()) {
+        return Looked::NotAsked("it has its answer");
+    }
+    let trying = |hash: &[u8; 32]| {
+        let head = nativecache::find(hash).and_then(nativecache::Found::head);
+        head.and_then(|head| head.tries())
+    };
+    if trying(&hash).is_some() {
+        return Looked::NotAsked("a function is being tried");
+    }
+    let Some(handed) = profiles::handed(&kept, &known.maker) else {
+        return Looked::NotAsked("the profile cannot be handed over");
+    };
+    PASSES.with(|passes| passes.set(false));
+    let came = answered(&Question {
+        compiler: &compiler.start,
+        script,
+        source: &source,
+        module: &module,
+        hash: &hash,
+        known: &known,
+        handed: Some(&handed.bytes),
+        built_from: handed.hash,
+        auto: true,
+        running: match known.running {
+            true => running,
+            false => &[],
+        },
+        tries: Some(func),
+        earlier: Earlier::Stays,
+    });
+    let passed = PASSES.with(std::cell::Cell::get);
+    // Its mark says no: it is not asked about again.
+    let cannot = || {
+        let no = Function {
+            tried: Tried::No,
+            ..Function::new(func, Bucket::Reached)
+        };
+        let _ = profiles::keep(&Profile {
+            maker: known.maker,
+            functions: vec![no],
+            ..Profile::new(kept.module, kept.quantum, kept.window, kept.warm)
+        });
+    };
+    match came {
+        Ok(_) if trying(&hash) == Some(func) => Looked::Kept,
+        Ok(_) => {
+            cannot();
+            Looked::Nothing
+        }
+        Err(stopped) => match (failure_of(&stopped), passed) {
+            (Some(what), true) => Looked::Passed(0, what),
+            (Some(what), false) => {
+                cannot();
+                Looked::Failed(what)
+            }
+            (None, _) => Looked::NotAsked("the script is not one to warm"),
+        },
+    }
+}
+
 thread_local! {
     /// The last start of a compiler on this thread stopped on something
     /// that may pass ([`may_pass`], and a compiler that ran out of
@@ -3386,6 +3565,7 @@ fn look(
             true => running,
             false => &[],
         },
+        tries: None,
         earlier: match lost {
             true => Earlier::Goes,
             false => Earlier::Stays,
@@ -3646,6 +3826,12 @@ pub struct WeighedFunction {
     pub bucket: Option<u8>,
     /// What the compiler made of it.
     pub weighed: Verdict,
+    /// How a trial of its native code stands, where the compiler's rule
+    /// gave it none and a run tried it all the same (decision 0023): the
+    /// kept profile's mark, where it is this compiler's.
+    pub tried: cig_native::profile::Tried,
+    /// The native code that is kept holds its body to be tried.
+    pub trying: bool,
 }
 
 /// What the compiler made of one function.
@@ -3972,6 +4158,7 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
     let how = How {
         auto: true,
         running: &[],
+        tries: None,
         unasked: false,
         by: known.by.as_deref(),
     };
@@ -3999,12 +4186,23 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
             Bucket::Reached => None,
         }
     };
+    // A trial's mark is one compiler's, and so is the body an entry holds
+    // to be tried.
+    let tried = |index: u32| {
+        let function = kept.functions.iter().find(|f| f.index == index);
+        let own = function.filter(|_| kept.maker == known.maker);
+        own.map_or(cig_native::profile::Tried::Never, |f| f.tried)
+    };
+    let trying = nativecache::find(&hash)
+        .and_then(nativecache::Found::head)
+        .and_then(|head| head.tries());
     let mut indexes: Vec<u32> = kept
         .functions
         .iter()
         .filter(|f| f.bucket != Bucket::Reached)
         .map(|f| f.index)
         .chain(report.weighed.iter().map(|w| w.0))
+        .chain(trying)
         .collect();
     indexes.sort_unstable();
     indexes.dedup();
@@ -4028,6 +4226,8 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
                     (None, Some((_, why))) => Verdict::NotPlanned(why.clone()),
                     (None, None) => Verdict::Unsaid,
                 },
+                tried: tried(index),
+                trying: trying == Some(index),
             }
         })
         .collect();
@@ -6151,6 +6351,7 @@ mod tests {
             maker: [7; cache::MAKER_LEN],
             auto: true,
             running: false,
+            tries: false,
             by: None,
             stored: nativecache::Stored {
                 exe: [0; 32],
@@ -6253,6 +6454,7 @@ mod tests {
             let how = How {
                 auto,
                 running,
+                tries: None,
                 unasked: auto,
                 by: None,
             };

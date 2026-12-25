@@ -1,0 +1,8 @@
+shifts    bytecode   1586 ms; 689* 613 428 861 2057 8041 3014 1884 2212 2960 845 1261; 1 compiles in 12 runs
+game      bytecode   2469 ms; 2530 2206* 1221 1392 1379* 1536 1254 1987 3688 3867 3487 3070; 2 compiles in 12 runs
+server    bytecode    299 ms; 373 416 384 367 355 329 394 289 397* 374 351 366; 1 compiles in 12 runs
+unseen    bytecode    421 ms; 513 591 856 698* 1724 166 110 103 144 162 180 119; 1 compiles in 12 runs
+dispatch  bytecode     42 ms; 69 73 62 75 74 55 62 79 44 66 43 59; 0 compiles in 12 runs
+poly3     bytecode    122 ms; 120 136 130 117** 81 30 56 32 49 119 103 34; 2 compiles in 12 runs
+turns     bytecode    540 ms; 498 364 1398 363* 336 193 219 695 643 649 344 993; 1 compiles in 12 runs
+

@@ -825,6 +825,12 @@ pub struct Native {
     /// first finds a row for its arguments ([`Native::late_unit`]);
     /// written once, and never elsewhere.
     unit: OnceCell<Result<Box<Native>, crate::native::Unused>>,
+    /// The function whose body is there to be tried, where the entry holds
+    /// one (decision 0023): no rule asked for that body.
+    tries: Option<usize>,
+    /// That function waits for its trial, on its bytecode: `true` until a
+    /// run's trial of it begins or the kept profile's yes is taken.
+    waits: Cell<bool>,
     /// The tests' native code: every function has a body, in plain
     /// Rust, and every instruction of it is a resume point.
     #[cfg(test)]
@@ -880,6 +886,8 @@ impl Native {
         let mut native = Native::build(None, Vec::new(), Vec::new(), funcs, raw, bodies);
         native.patient = patient;
         native.own = own;
+        native.tries = lazy.tries().and_then(|func| usize::try_from(func).ok());
+        native.waits.set(native.tries.is_some());
         if !tables.entries.is_empty() {
             let entries = tables.entries.clone();
             let mut typed = Native::build(None, Vec::new(), entries, funcs, Vec::new(), Vec::new());
@@ -938,9 +946,43 @@ impl Native {
             leaves: RefCell::new(Vec::new()),
             typed: None,
             unit: OnceCell::new(),
+            tries: None,
+            waits: Cell::new(false),
             #[cfg(test)]
             every_pc: false,
         }
+    }
+
+    /// For tests: this native code, with the body of `func` there to be
+    /// tried, as an entry's row says it.
+    #[cfg(test)]
+    pub(crate) fn with_a_try_for_tests(mut self, func: usize) -> Native {
+        self.tries = Some(func);
+        self.waits.set(true);
+        self
+    }
+
+    /// The function whose body is there to be tried, whatever came of it.
+    pub(crate) fn tries(&self) -> Option<usize> {
+        self.tries
+    }
+
+    /// The function that is kept on its bytecode until its trial: the one
+    /// whose body is there to be tried, while it waits.
+    pub(super) fn held_back(&self) -> Option<usize> {
+        self.tries.filter(|_| self.waits.get())
+    }
+
+    /// The function that waited has its native code as a trial, or the kept
+    /// profile, gives it from here on.
+    pub(super) fn lets_go(&self) {
+        self.waits.set(false);
+    }
+
+    /// The body of function `func` is held and a frame that leaves it is
+    /// back within a turn of any loop: it can be off for a while.
+    pub(super) fn comes_back(&self, func: usize) -> bool {
+        self.held_body(func).is_some_and(|body| body.comes_back)
     }
 
     /// The tests' [`Native`], for a module of `funcs` functions: no
