@@ -41,8 +41,20 @@
 //! was one the budget did not have. They are after the loader tests'
 //! `mark` and `tick`.
 //!
-//! None of them is for a program: nothing but tests calls them, and the
-//! module is left out of the crate's documentation.
+//! **Code alone, for the convention.** Four more pieces are for the
+//! tests of the calling convention and for the probe that asks a system
+//! what it lets a process do with machine code
+//! (`examples/loader_probe.rs`): [`losing_body`], which writes every
+//! register the convention lets a function lose; [`widest_entry`],
+//! which reads all the slots an entry may have; [`asking_body`], which
+//! has a frame and calls three helpers with the most a helper takes and
+//! gives; and [`faulting_body`], which has a frame and reads address 0.
+//! With [`adding_entry`] they are given as code and not as a section, on
+//! every target, loader or none: whoever takes them has a way of its own
+//! to run them.
+//!
+//! None of them is for a program: nothing but tests and the probe calls
+//! them, and the module is left out of the crate's documentation.
 //!
 //! [`Stop::At`]: crate::Stop::At
 
@@ -92,9 +104,8 @@ const RESUME_AARCH64: [u8; 12] = [
 ];
 
 /// A typed entry for x86-64, System V, of the entry convention
-/// (`extern "C" fn(ctx: *mut Context, args: *const u64, ret: *mut u64)
-/// -> u32`): `ctx` in rdi, `args` in rsi, `ret` in rdx, the status in
-/// eax. `*ret = args[0] + add; return 0`, the sum wrapping. 22 bytes,
+/// ([`EntryFn`](crate::loader::EntryFn)): `ctx` in rdi, `args` in rsi,
+/// `ret` in rdx, the status in eax. `*ret = args[0] + add; return 0`, the sum wrapping. 22 bytes,
 /// whatever `add` is.
 #[rustfmt::skip]
 fn entry_x86_64(add: i64) -> Vec<u8> {
@@ -201,6 +212,358 @@ const COUNTING_AARCH64: [u8; 44] = [
     0xC0, 0x03, 0x5F, 0xD6, // ret
 ];
 
+// ----- code alone, for the convention -----------------------------------
+
+/// What [`losing_body`] leaves in every register it may lose.
+pub const LOST: u64 = 0xC10B_BE5E_D0C0_FFEE;
+
+/// What [`losing_body`] adds to the resume index it was entered at: the
+/// pc it stops at.
+pub const LOSING_ADDS: u32 = 7;
+
+/// The status [`widest_entry`] returns: a number with a bit set in each
+/// of its four bytes, the highest among them.
+pub const WIDEST_STATUS: u32 = 0x89AB_CDEF;
+
+/// How many argument slots [`widest_entry`] reads: all an entry may have.
+pub const WIDEST_SLOTS: usize = crate::format::MAX_ARGS;
+
+/// A body for x86-64, System V, that writes every register the
+/// convention lets a function lose: `ctx` in rdi, the resume index in
+/// esi, the result in rax. [`LOST`] goes into rax, rcx, rdx, rsi, rdi,
+/// r8 to r11 and the low half of xmm0 to xmm15 (whose high half the
+/// move clears), and then the body returns the index plus
+/// [`LOSING_ADDS`] as [`Stop::At`](crate::Stop::At)'s bits. It uses no
+/// stack and calls nothing. System V keeps rbx, rbp, rsp and r12 to r15
+/// over a call, and no float register: the body leaves those alone.
+#[rustfmt::skip]
+const LOSING_X86_64: [u8; 118] = [
+    0x48, 0xB8, 0xEE, 0xFF, 0xC0, 0xD0, 0x5E, 0xBE, 0x0B, 0xC1, // movabs rax, LOST
+    0x48, 0x89, 0xC1,                                          // mov rcx, rax
+    0x48, 0x89, 0xC2,                                          // mov rdx, rax
+    0x48, 0x89, 0xC7,                                          // mov rdi, rax
+    0x49, 0x89, 0xC0,                                          // mov r8, rax
+    0x49, 0x89, 0xC1,                                          // mov r9, rax
+    0x49, 0x89, 0xC2,                                          // mov r10, rax
+    0x49, 0x89, 0xC3,                                          // mov r11, rax
+    0x66, 0x48, 0x0F, 0x6E, 0xC0,                              // movq xmm0, rax
+    0x66, 0x48, 0x0F, 0x6E, 0xC8,                              // movq xmm1, rax
+    0x66, 0x48, 0x0F, 0x6E, 0xD0,                              // movq xmm2, rax
+    0x66, 0x48, 0x0F, 0x6E, 0xD8,                              // movq xmm3, rax
+    0x66, 0x48, 0x0F, 0x6E, 0xE0,                              // movq xmm4, rax
+    0x66, 0x48, 0x0F, 0x6E, 0xE8,                              // movq xmm5, rax
+    0x66, 0x48, 0x0F, 0x6E, 0xF0,                              // movq xmm6, rax
+    0x66, 0x48, 0x0F, 0x6E, 0xF8,                              // movq xmm7, rax
+    0x66, 0x4C, 0x0F, 0x6E, 0xC0,                              // movq xmm8, rax
+    0x66, 0x4C, 0x0F, 0x6E, 0xC8,                              // movq xmm9, rax
+    0x66, 0x4C, 0x0F, 0x6E, 0xD0,                              // movq xmm10, rax
+    0x66, 0x4C, 0x0F, 0x6E, 0xD8,                              // movq xmm11, rax
+    0x66, 0x4C, 0x0F, 0x6E, 0xE0,                              // movq xmm12, rax
+    0x66, 0x4C, 0x0F, 0x6E, 0xE8,                              // movq xmm13, rax
+    0x66, 0x4C, 0x0F, 0x6E, 0xF0,                              // movq xmm14, rax
+    0x66, 0x4C, 0x0F, 0x6E, 0xF8,                              // movq xmm15, rax
+    0x8D, 0x46, 0x07,                                          // lea eax, [rsi+7]
+    0x48, 0x89, 0xCE,                                          // mov rsi, rcx
+    0xC3,                                                      // ret
+];
+
+/// The same body for aarch64, AAPCS64: `ctx` in x0, the resume index in
+/// w1, the result in x0. [`LOST`] goes into x0 to x17, both halves of v0
+/// to v7 and of v16 to v31, and the high half of v8 to v15, whose low
+/// half a function keeps; x9 carries the result meanwhile. x18 is the
+/// system's on macOS and Windows and is not named, and x19 to x30 are
+/// kept.
+#[rustfmt::skip]
+const LOSING_AARCH64: [u32; 55] = [
+    0x1100_1C29, // add w9, w1, #7
+    0xD29F_FDC0, // mov x0, #0xFFEE
+    0xF2BA_1800, // movk x0, #0xD0C0, lsl #16
+    0xF2D7_CBC0, // movk x0, #0xBE5E, lsl #32
+    0xF2F8_2160, // movk x0, #0xC10B, lsl #48
+    0xAA00_03E1, // mov x1, x0
+    0xAA00_03E2, // mov x2, x0
+    0xAA00_03E3, // mov x3, x0
+    0xAA00_03E4, // mov x4, x0
+    0xAA00_03E5, // mov x5, x0
+    0xAA00_03E6, // mov x6, x0
+    0xAA00_03E7, // mov x7, x0
+    0xAA00_03E8, // mov x8, x0
+    0xAA00_03EA, // mov x10, x0
+    0xAA00_03EB, // mov x11, x0
+    0xAA00_03EC, // mov x12, x0
+    0xAA00_03ED, // mov x13, x0
+    0xAA00_03EE, // mov x14, x0
+    0xAA00_03EF, // mov x15, x0
+    0xAA00_03F0, // mov x16, x0
+    0xAA00_03F1, // mov x17, x0
+    0x4E08_0C00, // dup v0.2d, x0
+    0x4E08_0C01, // dup v1.2d, x0
+    0x4E08_0C02, // dup v2.2d, x0
+    0x4E08_0C03, // dup v3.2d, x0
+    0x4E08_0C04, // dup v4.2d, x0
+    0x4E08_0C05, // dup v5.2d, x0
+    0x4E08_0C06, // dup v6.2d, x0
+    0x4E08_0C07, // dup v7.2d, x0
+    0x4E08_0C10, // dup v16.2d, x0
+    0x4E08_0C11, // dup v17.2d, x0
+    0x4E08_0C12, // dup v18.2d, x0
+    0x4E08_0C13, // dup v19.2d, x0
+    0x4E08_0C14, // dup v20.2d, x0
+    0x4E08_0C15, // dup v21.2d, x0
+    0x4E08_0C16, // dup v22.2d, x0
+    0x4E08_0C17, // dup v23.2d, x0
+    0x4E08_0C18, // dup v24.2d, x0
+    0x4E08_0C19, // dup v25.2d, x0
+    0x4E08_0C1A, // dup v26.2d, x0
+    0x4E08_0C1B, // dup v27.2d, x0
+    0x4E08_0C1C, // dup v28.2d, x0
+    0x4E08_0C1D, // dup v29.2d, x0
+    0x4E08_0C1E, // dup v30.2d, x0
+    0x4E08_0C1F, // dup v31.2d, x0
+    0x4E18_1C08, // mov v8.d[1], x0
+    0x4E18_1C09, // mov v9.d[1], x0
+    0x4E18_1C0A, // mov v10.d[1], x0
+    0x4E18_1C0B, // mov v11.d[1], x0
+    0x4E18_1C0C, // mov v12.d[1], x0
+    0x4E18_1C0D, // mov v13.d[1], x0
+    0x4E18_1C0E, // mov v14.d[1], x0
+    0x4E18_1C0F, // mov v15.d[1], x0
+    0xAA09_03E0, // mov x0, x9
+    0xD65F_03C0, // ret
+];
+
+/// A typed entry for x86-64, System V, that takes the most an entry
+/// has: `ctx` in rdi, `args` in rsi, `ret` in rdx, the status in eax. It
+/// reads all eight argument slots and the context's `steps_left`, writes
+/// [`widest_result`] of them to the result slot and to the context's
+/// `left`, writes 8 to the context's `site`, and returns
+/// [`WIDEST_STATUS`].
+#[rustfmt::skip]
+const WIDEST_X86_64: [u8; 82] = [
+    0x48, 0x8B, 0x06,                        // mov rax, [rsi]
+    0x48, 0x8D, 0x04, 0x40,                  // lea rax, [rax+rax*2]
+    0x48, 0x03, 0x46, 0x08,                  // add rax, [rsi+8]
+    0x48, 0x8D, 0x04, 0x40,                  // lea rax, [rax+rax*2]
+    0x48, 0x03, 0x46, 0x10,                  // add rax, [rsi+16]
+    0x48, 0x8D, 0x04, 0x40,                  // lea rax, [rax+rax*2]
+    0x48, 0x03, 0x46, 0x18,                  // add rax, [rsi+24]
+    0x48, 0x8D, 0x04, 0x40,                  // lea rax, [rax+rax*2]
+    0x48, 0x03, 0x46, 0x20,                  // add rax, [rsi+32]
+    0x48, 0x8D, 0x04, 0x40,                  // lea rax, [rax+rax*2]
+    0x48, 0x03, 0x46, 0x28,                  // add rax, [rsi+40]
+    0x48, 0x8D, 0x04, 0x40,                  // lea rax, [rax+rax*2]
+    0x48, 0x03, 0x46, 0x30,                  // add rax, [rsi+48]
+    0x48, 0x8D, 0x04, 0x40,                  // lea rax, [rax+rax*2]
+    0x48, 0x03, 0x46, 0x38,                  // add rax, [rsi+56]
+    0x48, 0x03, 0x07,                        // add rax, [rdi]
+    0x48, 0x89, 0x02,                        // mov [rdx], rax
+    0x48, 0x89, 0x47, 0x18,                  // mov [rdi+24], rax
+    0xC7, 0x47, 0x10, 0x08, 0x00, 0x00, 0x00, // mov dword [rdi+16], 8
+    0xB8, 0xEF, 0xCD, 0xAB, 0x89,            // mov eax, WIDEST_STATUS
+    0xC3,                                    // ret
+];
+
+/// The same entry for aarch64, AAPCS64: `ctx` in x0, `args` in x1, `ret`
+/// in x2, the status in w0.
+#[rustfmt::skip]
+const WIDEST_AARCH64: [u32; 31] = [
+    0xF940_0028, // ldr x8, [x1]
+    0x8B08_0508, // add x8, x8, x8, lsl #1
+    0xF940_0429, // ldr x9, [x1, #8]
+    0x8B09_0108, // add x8, x8, x9
+    0x8B08_0508, // add x8, x8, x8, lsl #1
+    0xF940_0829, // ldr x9, [x1, #16]
+    0x8B09_0108, // add x8, x8, x9
+    0x8B08_0508, // add x8, x8, x8, lsl #1
+    0xF940_0C29, // ldr x9, [x1, #24]
+    0x8B09_0108, // add x8, x8, x9
+    0x8B08_0508, // add x8, x8, x8, lsl #1
+    0xF940_1029, // ldr x9, [x1, #32]
+    0x8B09_0108, // add x8, x8, x9
+    0x8B08_0508, // add x8, x8, x8, lsl #1
+    0xF940_1429, // ldr x9, [x1, #40]
+    0x8B09_0108, // add x8, x8, x9
+    0x8B08_0508, // add x8, x8, x8, lsl #1
+    0xF940_1829, // ldr x9, [x1, #48]
+    0x8B09_0108, // add x8, x8, x9
+    0x8B08_0508, // add x8, x8, x8, lsl #1
+    0xF940_1C29, // ldr x9, [x1, #56]
+    0x8B09_0108, // add x8, x8, x9
+    0xF940_0009, // ldr x9, [x0]
+    0x8B09_0108, // add x8, x8, x9
+    0xF900_0048, // str x8, [x2]
+    0xF900_0C08, // str x8, [x0, #24]
+    0x5280_0109, // mov w9, #8
+    0xB900_1009, // str w9, [x0, #16]
+    0x5299_BDE0, // mov w0, #0xCDEF
+    0x72B1_3560, // movk w0, #0x89AB, lsl #16
+    0xD65F_03C0, // ret
+];
+
+/// A body for x86-64, System V, with a frame, that asks three helpers
+/// with the most a helper takes and gives: `ctx` in rdi, the resume
+/// index `at` in esi, the result in rax. It opens a frame as cig's code
+/// does (`push rbp; mov rbp, rsp`), keeps `ctx` and `at` in it, and
+/// calls, through the context's table:
+///
+/// 1. `push(ctx, at, at + 1, at + 2)`: four arguments;
+/// 2. `take(ctx, what push answered, ctx.left)`: an address of 64 bits;
+/// 3. `run(ctx, what take answered, at)`: 64 bits back, which the body
+///    returns as they are.
+///
+/// It keeps no register over a call but rbp.
+#[rustfmt::skip]
+const ASKING_X86_64: [u8; 65] = [
+    0x55,                  // push rbp
+    0x48, 0x89, 0xE5,      // mov rbp, rsp
+    0x48, 0x83, 0xEC, 0x10, // sub rsp, 16
+    0x48, 0x89, 0x7D, 0xF8, // mov [rbp-8], rdi
+    0x89, 0x75, 0xF4,      // mov dword [rbp-12], esi
+    0x48, 0x8B, 0x47, 0x30, // mov rax, [rdi+48]
+    0x8D, 0x56, 0x01,      // lea edx, [rsi+1]
+    0x8D, 0x4E, 0x02,      // lea ecx, [rsi+2]
+    0xFF, 0x50, 0x18,      // call [rax+24]
+    0x48, 0x8B, 0x7D, 0xF8, // mov rdi, [rbp-8]
+    0x89, 0xC6,            // mov esi, eax
+    0x48, 0x8B, 0x57, 0x18, // mov rdx, [rdi+24]
+    0x48, 0x8B, 0x47, 0x30, // mov rax, [rdi+48]
+    0xFF, 0x50, 0x40,      // call [rax+64]
+    0x48, 0x8B, 0x7D, 0xF8, // mov rdi, [rbp-8]
+    0x89, 0xC6,            // mov esi, eax
+    0x8B, 0x55, 0xF4,      // mov edx, dword [rbp-12]
+    0x48, 0x8B, 0x47, 0x30, // mov rax, [rdi+48]
+    0xFF, 0x10,            // call [rax]
+    0x48, 0x89, 0xEC,      // mov rsp, rbp
+    0x5D,                  // pop rbp
+    0xC3,                  // ret
+];
+
+/// The same body for aarch64, AAPCS64: `ctx` in x0, `at` in w1, the
+/// result in x0. Its frame is `stp x29, x30, [sp, #-32]!; mov x29, sp`.
+#[rustfmt::skip]
+const ASKING_AARCH64: [u32; 23] = [
+    0xA9BE_7BFD, // stp x29, x30, [sp, #-32]!
+    0x9100_03FD, // mov x29, sp
+    0xF900_0BE0, // str x0, [sp, #16]
+    0xB900_1BE1, // str w1, [sp, #24]
+    0xF940_1808, // ldr x8, [x0, #48]
+    0xF940_0D08, // ldr x8, [x8, #24]
+    0x1100_0422, // add w2, w1, #1
+    0x1100_0823, // add w3, w1, #2
+    0xD63F_0100, // blr x8
+    0x2A00_03E1, // mov w1, w0
+    0xF940_0BE0, // ldr x0, [sp, #16]
+    0xF940_0C02, // ldr x2, [x0, #24]
+    0xF940_1808, // ldr x8, [x0, #48]
+    0xF940_2108, // ldr x8, [x8, #64]
+    0xD63F_0100, // blr x8
+    0x2A00_03E1, // mov w1, w0
+    0xF940_0BE0, // ldr x0, [sp, #16]
+    0xB940_1BE2, // ldr w2, [sp, #24]
+    0xF940_1808, // ldr x8, [x0, #48]
+    0xF940_0108, // ldr x8, [x8]
+    0xD63F_0100, // blr x8
+    0xA8C2_7BFD, // ldp x29, x30, [sp], #32
+    0xD65F_03C0, // ret
+];
+
+/// A body for x86-64 that opens a frame and reads the four bytes at
+/// address 0, which no system maps: the processor faults there, inside
+/// native code, with the body's frame on the stack.
+#[rustfmt::skip]
+const FAULTING_X86_64: [u8; 10] = [
+    0x55,            // push rbp
+    0x48, 0x89, 0xE5, // mov rbp, rsp
+    0x31, 0xC0,      // xor eax, eax
+    0x8B, 0x00,      // mov eax, dword [rax]
+    0x5D,            // pop rbp
+    0xC3,            // ret
+];
+
+/// The same body for aarch64.
+#[rustfmt::skip]
+const FAULTING_AARCH64: [u32; 6] = [
+    0xA9BF_7BFD, // stp x29, x30, [sp, #-16]!
+    0x9100_03FD, // mov x29, sp
+    0xD280_0008, // mov x8, #0
+    0xB940_0100, // ldr w0, [x8]
+    0xA8C1_7BFD, // ldp x29, x30, [sp], #16
+    0xD65F_03C0, // ret
+];
+
+/// A code's words as its bytes: each instruction of aarch64 is one
+/// 32-bit word, little-endian.
+fn words(code: &[u32]) -> Vec<u8> {
+    code.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+/// The code of a body, for `arch`, that writes [`LOST`] into every
+/// register the convention lets a function lose, integer and float, and
+/// stops at the pc that is its resume index plus [`LOSING_ADDS`]. It
+/// uses no stack, reads no memory and calls nothing: whatever index it
+/// is entered at is one it has.
+pub fn losing_body(arch: Arch) -> Vec<u8> {
+    match arch {
+        Arch::X86_64 => LOSING_X86_64.to_vec(),
+        Arch::Aarch64 => words(&LOSING_AARCH64),
+    }
+}
+
+/// The code of a typed entry, for `arch`, that reads
+/// [`WIDEST_SLOTS`] argument slots and the context's `steps_left`,
+/// writes [`widest_result`] of them to its result slot and to the
+/// context's `left`, writes [`WIDEST_SLOTS`] to the context's `site`,
+/// and returns [`WIDEST_STATUS`].
+pub fn widest_entry(arch: Arch) -> Vec<u8> {
+    match arch {
+        Arch::X86_64 => WIDEST_X86_64.to_vec(),
+        Arch::Aarch64 => words(&WIDEST_AARCH64),
+    }
+}
+
+/// What [`widest_entry`] writes for the slots `args` and a context with
+/// `steps_left` steps: the slots as the digits of a number in base 3,
+/// the first the highest, plus the steps, all wrapping. Every slot
+/// counts, and so does its place.
+pub fn widest_result(args: &[u64; WIDEST_SLOTS], steps_left: i64) -> u64 {
+    args.iter()
+        .fold(0u64, |sum, slot| sum.wrapping_mul(3).wrapping_add(*slot))
+        .wrapping_add(steps_left as u64)
+}
+
+/// The code of a body, for `arch`, that has a frame and calls three
+/// helpers through the context's table: `push(ctx, at, at + 1, at + 2)`,
+/// then `take(ctx, what push answered, ctx.left)`, then `run(ctx, what
+/// take answered, at)`, whose 64 bits it returns as they are. `at` is the
+/// resume index it was entered at, whatever that is. The context's
+/// `left` is an address `take` may read a value of the host's at.
+pub fn asking_body(arch: Arch) -> Vec<u8> {
+    match arch {
+        Arch::X86_64 => ASKING_X86_64.to_vec(),
+        Arch::Aarch64 => words(&ASKING_AARCH64),
+    }
+}
+
+/// The code of a body, for `arch`, that opens a frame and reads address
+/// 0: it never returns. It is for the probe's question of what a system
+/// does with a fault inside native code.
+pub fn faulting_body(arch: Arch) -> Vec<u8> {
+    match arch {
+        Arch::X86_64 => FAULTING_X86_64.to_vec(),
+        Arch::Aarch64 => words(&FAULTING_AARCH64),
+    }
+}
+
+/// The code of [`entry_section`]'s typed entry, for `arch`: it takes one
+/// `int`, writes its argument plus `add` to the result slot, the sum
+/// wrapping, and returns status 0.
+pub fn adding_entry(arch: Arch, add: i64) -> Vec<u8> {
+    match arch {
+        Arch::X86_64 => entry_x86_64(add),
+        Arch::Aarch64 => entry_aarch64(add),
+    }
+}
+
 /// Whether this target has a loader ([`crate::loader`]): Linux on
 /// x86-64 and aarch64.
 const HAS_LOADER: bool = cfg!(all(
@@ -260,10 +623,7 @@ pub fn entry_section(
     add: i64,
     bodies: &[u32],
 ) -> Option<Section> {
-    let entry = match arch {
-        Arch::X86_64 => entry_x86_64(add),
-        Arch::Aarch64 => entry_aarch64(add),
-    };
+    let entry = adding_entry(arch, add);
     typed_section(arch, module, entries, &entry, Vec::new(), bodies)
 }
 
@@ -501,6 +861,112 @@ mod tests {
             assert_eq!(resuming_section(arch, [1; 32], &[(1, &[0, 4])]), None);
             assert_eq!(resuming_section(arch, [1; 32], &[]), None);
         }
+    }
+
+    /// The code alone is given on every target, for both machines, and
+    /// is what its documentation says of it where that can be read off
+    /// the bytes: whole instructions, the numbers the constants name,
+    /// and no register of aarch64 that a function may not write.
+    #[test]
+    fn the_code_alone_is_given_on_every_target() {
+        for arch in [Arch::X86_64, Arch::Aarch64] {
+            let align = arch.code_align() as usize;
+            for code in [
+                losing_body(arch),
+                widest_entry(arch),
+                asking_body(arch),
+                faulting_body(arch),
+                adding_entry(arch, 5),
+            ] {
+                assert!(!code.is_empty() && code.len() % align == 0, "{arch:?}");
+            }
+        }
+        assert_eq!(adding_entry(Arch::X86_64, -3), entry_x86_64(-3));
+        assert_eq!(adding_entry(Arch::Aarch64, -3), entry_aarch64(-3));
+        // What is lost and what is answered are in the code as the
+        // constants have them.
+        assert_eq!(LOSING_X86_64[..2], [0x48, 0xB8], "movabs rax");
+        assert_eq!(LOSING_X86_64[2..10], LOST.to_le_bytes());
+        assert_eq!(
+            LOSING_X86_64[LOSING_X86_64.len() - 7..][..3],
+            [0x8D, 0x46, LOSING_ADDS as u8],
+            "lea eax, [rsi + LOSING_ADDS]"
+        );
+        let moved = |word: u32| (word >> 5) & 0xFFFF;
+        let lost: Vec<u64> = LOSING_AARCH64[1..5]
+            .iter()
+            .map(|w| u64::from(moved(*w)))
+            .collect();
+        assert_eq!(
+            lost[0] | lost[1] << 16 | lost[2] << 32 | lost[3] << 48,
+            LOST,
+            "movz and three movk into x0"
+        );
+        assert_eq!(
+            LOSING_AARCH64[0],
+            0x1100_0029 | LOSING_ADDS << 10,
+            "add w9, w1, #LOSING_ADDS"
+        );
+        assert_eq!(WIDEST_X86_64[WIDEST_X86_64.len() - 6], 0xB8, "mov eax");
+        assert_eq!(
+            WIDEST_X86_64[WIDEST_X86_64.len() - 5..][..4],
+            WIDEST_STATUS.to_le_bytes()
+        );
+        let status = &WIDEST_AARCH64[WIDEST_AARCH64.len() - 3..][..2];
+        assert_eq!(moved(status[0]) | moved(status[1]) << 16, WIDEST_STATUS);
+        assert_eq!(WIDEST_SLOTS, 8, "the code reads eight slots");
+
+        // aarch64: the registers the losing body writes, read off its
+        // words. `mov xN, x0` is 0xAA0003E0 with N in the low five bits,
+        // `dup vN.2d, x0` 0x4E080C00 and `mov vN.d[1], x0` 0x4E181C00.
+        let written = |op: u32| -> Vec<u32> {
+            LOSING_AARCH64
+                .iter()
+                .filter(|w| **w & !0x1F == op)
+                .map(|w| w & 0x1F)
+                .collect()
+        };
+        let mut whole: Vec<u32> = written(0xAA00_03E0);
+        whole.retain(|r| *r != 0);
+        assert_eq!(
+            whole,
+            [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17]
+        );
+        let both: Vec<u32> = (0..8).chain(16..32).collect();
+        assert_eq!(
+            written(0x4E08_0C00),
+            both,
+            "both halves of v0 to v7, v16 to v31"
+        );
+        let high: Vec<u32> = (8..16).collect();
+        assert_eq!(written(0x4E18_1C00), high, "the high half of v8 to v15");
+        // No word of any of the four names x18 as the register it
+        // writes. A word that writes an integer register has it in its
+        // low five bits; the float moves (0x4E in the top byte) have a
+        // float register there, v18 among them.
+        for code in [
+            &LOSING_AARCH64[..],
+            &WIDEST_AARCH64,
+            &ASKING_AARCH64,
+            &FAULTING_AARCH64,
+        ] {
+            for word in code.iter().filter(|w| **w >> 24 != 0x4E) {
+                assert_ne!(word & 0x1F, 18, "{word:#010x}");
+            }
+        }
+    }
+
+    /// What the widest entry answers, by hand for small numbers and at
+    /// the wrap.
+    #[test]
+    fn the_widest_result_is_the_slots_in_base_three_and_the_steps() {
+        assert_eq!(widest_result(&[0; 8], 0), 0);
+        assert_eq!(widest_result(&[0, 0, 0, 0, 0, 0, 0, 1], 0), 1);
+        assert_eq!(widest_result(&[0, 0, 0, 0, 0, 0, 1, 0], 0), 3);
+        assert_eq!(widest_result(&[1, 0, 0, 0, 0, 0, 0, 0], 0), 2187);
+        assert_eq!(widest_result(&[1, 2, 3, 4, 5, 6, 7, 8], 100), 5016);
+        assert_eq!(widest_result(&[0; 8], -1), u64::MAX);
+        assert_eq!(widest_result(&[u64::MAX, 0, 0, 0, 0, 0, 0, 0], 2187), 0);
     }
 
     /// The resuming body's bytes are the ones an assembler gives for the

@@ -14,3 +14,12 @@ rustflags = [
     "-C",
     "llvm-args=-x86-align-branch-boundary=64 -x86-align-branch=fused+jcc+jmp -x86-pad-max-prefix-size=5",
 ]
+
+# No red zone on Windows for x86-64. Native code and the functions between it and the VM use
+# System V's calling convention on every system (crates/cig-native/README.md), and the compiler
+# grants a function the 128 bytes below the stack pointer by its convention, not by the system: a
+# function of System V's that calls nothing may keep values there. Windows promises nothing below
+# the stack pointer. With this no function of the build uses those bytes. The flags of every
+# table that matches a target are joined, so the one above stands on Windows too.
+[target.'cfg(all(target_arch = "x86_64", target_os = "windows"))']
+rustflags = ["-C", "no-redzone=yes"]

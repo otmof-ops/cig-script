@@ -69,3 +69,4 @@ to the source and the comparator it was measured against.
 | [adaptive-tier.md](adaptive-tier.md) | what compiling during a run, calls in place and the rest of the adaptive tier give together, on 25 programs and in the long runs, and where they give nothing | #279, S5 |
 | [specializing.md](specializing.md) | whether the VM should rewrite an instruction for the one type its site has seen: cig against CPython 3.15, SpiderMonkey, Lua, LuaJIT and Brunthaler's quickening | #339, R3 |
 | [dispatch.md](dispatch.md) | what is left between a `match` and threaded code, what a mispredicted dispatch costs, and what superinstructions could save: cig against CPython 3.15, Lua, LuaJIT and Ertl and Gregg | #339, R4 |
+| [loaders.md](loaders.md) | machine code on macOS and Windows: what each system lets a process do, how eight engines load theirs, and one calling convention for all of them | #339, step 4c; #349 |
