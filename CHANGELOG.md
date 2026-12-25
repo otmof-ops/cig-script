@@ -44,6 +44,12 @@ the release does not publish without one (`tests/release_corpus.rs`,
   into the test program, and its example `loader_probe` asks macOS and Windows
   what they let a process do with machine code, a question a child process: no
   loader for either is written before it has answered.
+- **Native code can have a function in place that makes functions** (#339;
+  decision 0018). What a function value captures is a copy of what its maker's
+  registers hold, so the VM makes it from the registers of a call in place, with
+  no frame. A loop that makes a function in each turn and calls it takes 0.535 of
+  the cycles, warmed. One that captures what its maker captured itself is made
+  with a frame, as before.
 - **A function the compiler's rule refused is tried** (#339; decision 0023). What
   pays is a model's guess. Native code the model wrongly took was found by a
   script's runs. A hot function it wrongly refused was never tried, since there

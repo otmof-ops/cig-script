@@ -31,7 +31,7 @@ When a body is entered, the VM sees to it once that the frames could be made: th
 The context has a field for it, `within`: the row of the call the body is in, 0 in its own function. A body sets it before it has the runtime run an instruction in there, and before it stops in there.
 
 - **The runtime runs an instruction** (`run_in`, `again_in`): it makes the frames, outermost first, runs it, and takes them away again.
-- **The runtime's quick way** (`quick_in`): it needs the function's instructions and registers, and no frame. None is made.
+- **The runtime's quick way** (`quick_in`): it needs the function's instructions and registers, and no frame. None is made. A function value is made there as well, from the call's registers (2026-12-26). One that captures what its maker captured itself isn't: that is in the maker's closure, and only a frame says which one runs.
 - **The body stops inside:** the frames are made and stay. The bytecode goes on in the innermost, returns to the ones around it as from any call, and comes back to machine code at the caller's next way in.
 - **An error:** the same, and it is offered to the frames from the innermost out.
 
