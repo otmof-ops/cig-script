@@ -153,7 +153,7 @@ const EXE: &str = "cig-cherry";
 
 /// Whether this cig has a loader for the machine it runs on: without
 /// one no run would load an entry, so none is made.
-const HERE: bool = crate::native::LOADS;
+const HERE: bool = crate::native::KEEPS;
 
 /// How long the compiler has to say what it was built for.
 const VERSIONS_LIMIT: Duration = Duration::from_secs(10);

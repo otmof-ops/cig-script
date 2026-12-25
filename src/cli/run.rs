@@ -796,7 +796,7 @@ fn append_line(path: &std::ffi::OsStr, line: &str) {
 ///
 /// A module with no entry costs the one `stat` that asks for it
 /// ([`crate::burn::nativecache::find`]), and on a system cig has no
-/// loader for ([`crate::native::LOADS`]) not even that. Nothing else is
+/// loader for ([`crate::native::KEEPS`]) not even that. Nothing else is
 /// done before that answer: `CIG_NATIVE`, `CIG_INTERNAL_FEEDBACK` and
 /// `CIG_VALIDATE` are read only by a run that found an entry.
 ///
@@ -851,7 +851,7 @@ fn attach_native(
 ) -> Option<Attached> {
     // Where cig has no loader there is no entry to find, and a run asks
     // the file system nothing.
-    if !crate::native::LOADS {
+    if !crate::native::KEEPS {
         return None;
     }
     let hash = hash?;
@@ -1741,7 +1741,7 @@ fn warm_after(
     if !setting.asks() {
         return Asked::Off;
     }
-    if !crate::native::LOADS || !crate::program::native_by_env() {
+    if !crate::native::KEEPS || !crate::program::native_by_env() {
         return Asked::NoNative;
     }
     let Some(compiler) = crate::cherry::unasked() else {
@@ -1894,7 +1894,7 @@ fn tries_while_it_runs(
     rule: Option<crate::vm::trying::Rule>,
     expects: bool,
 ) -> Option<crate::vm::trying::Trying> {
-    if path == Some(crate::pace::Path::Bytecode) || !crate::native::LOADS {
+    if path == Some(crate::pace::Path::Bytecode) || !crate::native::KEEPS {
         return None;
     }
     let may = || Config::load().warm().asks();
@@ -1941,7 +1941,7 @@ fn asked_beside(
     waits: bool,
 ) -> crate::vm::asking::Came {
     use crate::vm::asking::Came;
-    if !crate::native::LOADS || !crate::program::native_by_env() {
+    if !crate::native::KEEPS || !crate::program::native_by_env() {
         return Came::Never;
     }
     let Some(compiler) = crate::cherry::unasked() else {
@@ -2099,7 +2099,7 @@ fn chosen_by(flag: Option<EngineArg>, config: &Config) -> super::tiers::ChosenBy
 fn entry_seen(attached: Option<&Attached>, module: Option<[u8; 32]>) -> super::tiers::Entry {
     use super::tiers::{Entry, From, Made, MadeFile};
     use crate::burn::{nativecache, profiles};
-    let Some(hash) = module.filter(|_| crate::native::LOADS) else {
+    let Some(hash) = module.filter(|_| crate::native::KEEPS) else {
         return Entry::None;
     };
     let found = nativecache::find(&hash);
@@ -3591,7 +3591,7 @@ fn run_source_inner(
                 bytes,
                 long: bytes > LOWERED_AT_ONCE,
                 module_kept: kept_module.is_some(),
-                loads: crate::native::LOADS,
+                loads: crate::native::KEEPS,
                 raised: crate::program::privileged(),
                 native_off: !crate::program::native_by_env(),
                 recorded: args.feedback.is_some()
@@ -4710,7 +4710,7 @@ mod engine_tests {
         assert!(tries_while_it_runs(Some(Path::Bytecode), None, true).is_none());
         for path in [None, Some(Path::Native)] {
             let tries = tries_while_it_runs(path, None, false).is_some();
-            assert_eq!(tries, crate::native::LOADS, "{path:?}");
+            assert_eq!(tries, crate::native::KEEPS, "{path:?}");
         }
     }
 

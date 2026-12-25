@@ -239,9 +239,10 @@ it:
 | aarch64 | AAPCS64 | `extern "C"` |
 
 So a section's code is the same bytes on Linux, macOS and Windows, and
-only the loader differs by system. Native code loads on Linux only
-today; `docs/research/loaders.md` in the repository says what the other
-two take.
+only the loader differs by system. cig loads native code on Linux
+(x86-64 and aarch64) and, for a compiled program, on Windows and macOS
+on x86-64 (`loader::LOADS`); `docs/research/loaders.md` in the
+repository says what each system takes and what was measured on it.
 
 - **x86-64.** System V's convention is the system's own on Linux and
   macOS, and not on Windows. There too the arguments are in `rdi`,

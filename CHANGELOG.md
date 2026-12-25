@@ -56,8 +56,15 @@ the release does not publish without one (`tests/release_corpus.rs`,
   on Windows a section of the page file that is left with no handle and no
   name, with an unwind record, and nothing at all under Arbitrary Code Guard;
   on macOS anonymous memory made read and execute once, its maximum protection
-  lowered and read back. No cig uses it yet: native code still loads on Linux
-  only.
+  lowered and read back.
+- **A compiled program runs its native code on Windows and on macOS, on x86-64**
+  (#349). A stage c program for `x86_64-pc-windows-*` or `x86_64-apple-darwin`
+  read its `native` section and ran its bytecode; now the section's code is
+  read once, held to its sha256, copied into memory that is written once
+  (`Mapped::of_bytes`) and called, as on Linux it is mapped from the program's
+  file. Where the system refuses (Arbitrary Code Guard, a policy), the program
+  runs its bytecode as before. A script's kept native code (`cig cherry warm`)
+  is still Linux's. Apple silicon and Windows on ARM load none yet.
 - **A function the compiler's rule refused is tried** (#339; decision 0023). What
   pays is a model's guess. Native code the model wrongly took was found by a
   script's runs. A hot function it wrongly refused was never tried, since there

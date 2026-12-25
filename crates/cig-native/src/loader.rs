@@ -115,6 +115,39 @@ pub type EntryFn = native!(fn(ctx: *mut Context, args: *const u64, ret: *mut u64
 /// function, it returns a stop's bits ([`Stop::bits`]).
 pub type BodyFn = native!(fn(ctx: *mut Context, at: u32) -> u64);
 
+// ----- where native code loads ------------------------------------------
+
+/// Apple silicon. Its way is written ([`Mapped::of_bytes`]) and stays off
+/// until a Mac of that kind has answered the probe
+/// (`examples/loader_probe.rs`): `true` here turns it on, and this is the
+/// one line that does.
+const APPLE_SILICON: bool = false;
+
+/// Whether cig loads native code on the target this crate is built for:
+/// Linux on x86-64 and aarch64, Windows on x86-64 and macOS on x86-64.
+/// Where it is false a program runs its bytecode and nothing is asked of
+/// the system.
+///
+/// It says more than "there is a way to map code here":
+/// [`Mapped::of_bytes`] has one on Apple silicon too, which is measured
+/// by nobody yet.
+pub const LOADS: bool = cfg!(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "x86_64")
+)) || (APPLE_SILICON
+    && cfg!(all(target_os = "macos", target_arch = "aarch64")));
+
+/// The targets [`LOADS`] is true for, as a sentence names them.
+pub const LOADS_ON: &str = if APPLE_SILICON {
+    "Linux (x86-64, aarch64), Windows (x86-64) and macOS"
+} else {
+    "Linux (x86-64, aarch64), Windows (x86-64) and macOS (x86-64)"
+};
+
 /// How a body, or [`Host::run`], came back: the low 32 bits are a pc,
 /// and the bits from 32 up say what happened there.
 ///
