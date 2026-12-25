@@ -26,7 +26,7 @@
 //! the header: 128 bytes
 //! offset  length  field
 //!      0       8  MAGIC      "cigprof\0"
-//!      8       2  FORMAT     2
+//!      8       2  FORMAT     3
 //!     10       2  flags      0: every bit is reserved
 //!     12      32  module     the module's own hash
 //!     44       4  quantum    the steps between two samples
@@ -50,7 +50,7 @@
 //!
 //! operands   left u16, right u16    a set's bits each
 //! field      count u8 (0, 1 or 2), more u8 (0 or 1), then `count` shapes
-//! call       callee u32 (u32::MAX: none), more u8 (0 or 1)
+//! call       count u8 (0 to 4), more u8 (0 or 1), then `count` callees u32
 //! method     receiver u16           a set's bits
 //! loop       bucket u8 (0 to 31)
 //! left       count u8 (1 to 255)
@@ -139,8 +139,9 @@
 //!
 //! **A profile has exactly one encoding.** The records lie in
 //! ascending order (functions by index, a function's records by pc and
-//! then by kind, a site's shapes key by key), no two of one index, of
-//! one pc and kind, or of one shape, and no two sites of one pc; every
+//! then by kind, a site's shapes key by key, its callees by index), no two
+//! of one index, of one pc and kind, or of one shape, no callee of a site
+//! twice, and no two sites of one pc; every
 //! byte that says one of two things is 0 or 1; every reserved bit is
 //! zero; and nothing follows the last record. The writer sorts, and
 //! the reader refuses whatever is not exactly so. So `from_bytes` of
@@ -155,8 +156,8 @@
 //! which byte ([`Refused`]).
 //!
 //! **The writer refuses what the reader would.** These types can hold
-//! what format 2 has no bytes for (a third shape, an empty key, two
-//! sites of one pc, a fourth lost build, a maker over no mark), so
+//! what format 3 has no bytes for (a third shape, a fifth callee, an empty
+//! key, two sites of one pc, a fourth lost build, a maker over no mark), so
 //! [`Profile::to_bytes`] gives back a `Result`, and says of a profile
 //! it does not write what the reader would say of its bytes. No
 //! profile is written as something else, or as nothing.
@@ -173,11 +174,12 @@
 //! record it was made of. A merge carries the claim; whoever keeps the
 //! merged record decides whether it still holds, as `cig`'s kept file
 //! does.) A run's own record keeps the
-//! first callee it saw and the first two shapes; a merge has no
+//! first four callees it saw and the first two shapes; a merge has no
 //! "first" that both orders agree on, so where two profiles differ it
 //! chooses by order and not by side:
 //!
-//! - of two callees, the lower index stays;
+//! - of the callees the two hold between them, when those are more than
+//!   [`MAX_CALLEES`], the ones of the lowest index stay;
 //! - of the shapes the two hold between them, when those are more than
 //!   [`MAX_SHAPES`], the two smallest in ascending order stay;
 //! - of two kinds of site at one pc (which no two profiles of one
@@ -185,9 +187,10 @@
 //!
 //! The first two set the mark, where a run would have set it.
 //!
-//! **Format 1 is refused by its number.** It had a header of 64 bytes,
-//! a state that was 0 or 1 and the four kinds of site. Its bytes are
-//! not read as format 2's with the new fields left empty: a reader
+//! **Formats 1 and 2 are refused by their numbers.** Format 1 had a header
+//! of 64 bytes, a state that was 0 or 1 and the four kinds of site. In
+//! format 2 a call kept one callee. Their bytes are
+//! not read as this one's with the new fields left empty: a reader
 //! refuses them at the format's two bytes, as it refuses any number
 //! but its own, and the flags are not a way around that. What the
 //! format gains next, it gains under a new [`FORMAT`].
@@ -203,7 +206,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAGIC: [u8; 8] = *b"cigprof\0";
 
 /// The format of the profile this module writes and reads.
-pub const FORMAT: u16 = 2;
+pub const FORMAT: u16 = 3;
 
 /// The header's length.
 pub const HEADER_LEN: usize = 128;
@@ -214,6 +217,10 @@ pub const MAX_KEY: usize = 4096;
 /// The most shapes a field site holds. One more is the site's mark, as
 /// it is in a run's own record (decision 0003, section 5).
 pub const MAX_SHAPES: usize = 2;
+
+/// The most callees a call site holds. One more is the site's mark, and so is
+/// a callee that is no function of the program.
+pub const MAX_CALLEES: usize = 4;
 
 /// The `maker` of a profile that names no compiler: one with no mark,
 /// and one handed to a compiler ([`Profile::for_compiler`]).
@@ -248,9 +255,6 @@ const KEY_LEAST: usize = 2;
 
 /// The `bucket` byte of a function no run sampled warm.
 const REACHED: u8 = 0xFF;
-/// The `callee` of a call site that saw no function of the program.
-const NO_CALLEE: u32 = u32::MAX;
-
 /// The bit of a function's state that says it is settled.
 const STATE_SETTLED: u8 = 1;
 /// Where `lost` lies in a function's state: bits 1 and 2.
@@ -299,8 +303,10 @@ const BAD_LOOP: &str = "a loop's bucket is not 0 to 31";
 const LEFT_NOTHING: &str = "a count of leaves is zero";
 const TRAILING: &str = "bytes follow its last record";
 const MAKER_OF_NOTHING: &str = "it names a maker and holds no mark";
-// The two only a writer meets: a reader's bytes cannot say them.
-const CALLEE_IS_NONE: &str = "a callee is the number that says there is none";
+const FIFTH_CALLEE: &str = "a call site holds more than four callees";
+const CALLEE_TWICE: &str = "a site lists a callee twice";
+const CALLEE_ORDER: &str = "a site's callees are not in ascending order";
+// The one only a writer meets: a reader's bytes cannot say it.
 const COUNT_TOO_LARGE: &str = "more records than a count holds";
 
 /// A module's profile, whole.
@@ -494,12 +500,13 @@ pub enum Seen {
     },
     /// A call.
     Call {
-        /// The function of the program that was called, by its index
-        /// in the module; `None` when the site saw none, and then the
-        /// mark is set. Never `u32::MAX`, which is the number the
-        /// bytes say `None` with.
-        callee: Option<u32>,
-        /// The site saw more than it keeps: a second callee, or one
+        /// The functions of the program that were called, each by its
+        /// index in the module, at most [`MAX_CALLEES`]. None when the
+        /// site saw none, and then the mark is set.
+        /// [`Profile::to_bytes`] writes them in ascending order, whatever
+        /// their order here; no two may be the same.
+        callees: Vec<u32>,
+        /// The site saw more than it keeps: a fifth callee, or one
         /// that is no function of the program.
         more: bool,
     },
@@ -743,11 +750,29 @@ impl<'a> Reader<'a> {
                 Ok(Seen::Field { shapes, more })
             }
             KIND_CALL => {
-                let callee = self.u32(ENDS_IN_RECORD)?;
-                Ok(Seen::Call {
-                    callee: (callee != NO_CALLEE).then_some(callee),
-                    more: self.mark(ENDS_IN_RECORD)?,
-                })
+                let at = self.at;
+                let count = usize::from(self.u8(ENDS_IN_RECORD)?);
+                if count > MAX_CALLEES {
+                    return Err(Refused {
+                        at,
+                        why: FIFTH_CALLEE,
+                    });
+                }
+                let more = self.mark(ENDS_IN_RECORD)?;
+                let mut callees: Vec<u32> = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let at = self.at;
+                    let callee = self.u32(ENDS_IN_RECORD)?;
+                    if let Some(before) = callees.last().filter(|before| **before >= callee) {
+                        let why = match *before == callee {
+                            true => CALLEE_TWICE,
+                            false => CALLEE_ORDER,
+                        };
+                        return Err(Refused { at, why });
+                    }
+                    callees.push(callee);
+                }
+                Ok(Seen::Call { callees, more })
             }
             _ => Ok(Seen::Method {
                 receiver: self.set(ENDS_IN_RECORD)?,
@@ -891,7 +916,7 @@ impl Seen {
         match self {
             Seen::Operands { left, right } => left.is_empty() && right.is_empty(),
             Seen::Field { shapes, more } => shapes.is_empty() && !*more,
-            Seen::Call { callee, more } => callee.is_none() && !*more,
+            Seen::Call { callees, more } => callees.is_empty() && !*more,
             Seen::Method { receiver } => receiver.is_empty(),
         }
     }
@@ -906,7 +931,7 @@ impl Seen {
                 };
                 2 + shapes.iter().map(|shape| 2 + keys(shape)).sum::<usize>()
             }
-            Seen::Call { .. } => 5,
+            Seen::Call { callees, .. } => 2 + 4 * callees.len(),
             Seen::Method { .. } => 2,
         }
     }
@@ -946,19 +971,18 @@ impl Seen {
                 *more |= *m;
             }
             (
-                Seen::Call { callee, more },
+                Seen::Call { callees, more },
                 Seen::Call {
-                    callee: theirs,
+                    callees: theirs,
                     more: m,
                 },
             ) => {
-                match (*callee, *theirs) {
-                    (Some(mine), Some(other)) if mine != other => {
-                        *callee = Some(mine.min(other));
-                        *more = true;
-                    }
-                    (None, Some(_)) => *callee = *theirs,
-                    _ => {}
+                callees.extend(theirs);
+                callees.sort_unstable();
+                callees.dedup();
+                if callees.len() > MAX_CALLEES {
+                    callees.truncate(MAX_CALLEES);
+                    *more = true;
                 }
                 *more |= *m;
             }
@@ -1151,15 +1175,26 @@ fn put_seen(out: &mut Vec<u8>, seen: &Seen) -> Result<(), Refused> {
                 put_shape(out, shape)?;
             }
         }
-        Seen::Call { callee, more } => {
-            if *callee == Some(NO_CALLEE) {
+        Seen::Call { callees, more } => {
+            let mut callees = callees.clone();
+            callees.sort_unstable();
+            if callees.len() > MAX_CALLEES {
                 return Err(Refused {
                     at,
-                    why: CALLEE_IS_NONE,
+                    why: FIFTH_CALLEE,
                 });
             }
-            out.extend_from_slice(&callee.unwrap_or(NO_CALLEE).to_le_bytes());
+            out.push(callees.len() as u8);
             out.push(u8::from(*more));
+            for (n, callee) in callees.iter().enumerate() {
+                if n > 0 && callees.get(n - 1) == Some(callee) {
+                    return Err(Refused {
+                        at: out.len(),
+                        why: CALLEE_TWICE,
+                    });
+                }
+                out.extend_from_slice(&callee.to_le_bytes());
+            }
         }
         Seen::Method { receiver } => out.extend_from_slice(&receiver.to_le_bytes()),
     }
@@ -1277,13 +1312,14 @@ impl Profile {
     /// have here. Nothing in `self` is changed, and what is written
     /// [`Profile::from_bytes`] reads back.
     ///
-    /// Refused, with nothing written, is a profile format 2 has no
+    /// Refused, with nothing written, is a profile format 3 has no
     /// bytes for. These types can hold what the format cannot:
     ///
     /// - two functions of one index, two sites of one pc, two loops,
     ///   two counts of leaves or two closed points of one pc, a shape
-    ///   twice in a site;
-    /// - more than [`MAX_SHAPES`] shapes in a field site;
+    ///   or a callee twice in a site;
+    /// - more than [`MAX_SHAPES`] shapes in a field site, and more than
+    ///   [`MAX_CALLEES`] callees in a call's;
     /// - a site that holds nothing it saw: operands with both sets
     ///   empty, a field with no shape and no mark, a call with no
     ///   callee and no mark, a method call with an empty receiver;
@@ -1292,8 +1328,6 @@ impl Profile {
     /// - a bucket above [`Bucket::MOST`], a function's or a loop's;
     /// - more lost builds than [`LOST_MOST`], and a count of leaves of
     ///   zero;
-    /// - a callee of `Some(u32::MAX)`, the number the bytes say
-    ///   `None` with;
     /// - more functions or records than a 32-bit count holds, and more
     ///   keys in a shape than a 16-bit one;
     /// - a maker and no mark of its.
@@ -1390,20 +1424,21 @@ impl Profile {
     /// A profile, from its bytes, all of them. Refuses bytes that are
     /// not exactly what [`Profile::to_bytes`] writes for some profile:
     ///
-    /// - another start, another format (format 1 among them), a flag
+    /// - another start, another format (formats 1 and 2 among them), a flag
     ///   set: nothing after them means what this reader would take it
     ///   to mean;
     /// - a count that the bytes left could not hold, and bytes that
     ///   end inside a record: nothing is allocated, and nothing read,
     ///   past the input;
-    /// - functions, records or shapes that are out of order or listed
-    ///   twice, and two sites at one pc: one profile would have
+    /// - functions, records, shapes or callees that are out of order or
+    ///   listed twice, and two sites at one pc: one profile would have
     ///   several encodings, and a merge would have two records to
     ///   choose between;
     /// - a bucket, kind or mark that is no value of its field, a
     ///   state or a set with a reserved bit on: a later format may
     ///   give them a meaning, and this reader has none for them;
-    /// - a field site with more than [`MAX_SHAPES`] shapes;
+    /// - a field site with more than [`MAX_SHAPES`] shapes, and a call's
+    ///   with more than [`MAX_CALLEES`] callees;
     /// - a record that holds nothing (operands with both sets empty,
     ///   a field with no shape and no mark, a call with no callee and
     ///   no mark, a method call with an empty receiver, a count of
@@ -1570,10 +1605,10 @@ impl Profile {
     ///   [`MAX_SHAPES`]: when the two hold more between them, the
     ///   first in ascending order stay and the mark is set, as a third
     ///   shape sets it in a run;
-    /// - a **call** keeps the callee both saw; two different callees
-    ///   keep the one of the lower index and set the mark, as a second
-    ///   callee sets it in a run; a side that saw no function of the
-    ///   program takes the other's;
+    /// - a **call** keeps the callees of both, at most [`MAX_CALLEES`]:
+    ///   when the two hold more between them, the ones of the lowest
+    ///   index stay and the mark is set, as a fifth callee sets it in a
+    ///   run;
     /// - a mark that either has set stays set;
     /// - **two kinds of site at one pc** cannot come from one module,
     ///   where a pc is one instruction. The site of the lower kind
@@ -1583,7 +1618,7 @@ impl Profile {
     ///   count;
     /// - a **closed** point is closed.
     ///
-    /// Which shapes and which callee stay is decided by their order
+    /// Which shapes and which callees stay is decided by their order
     /// and not by which profile was merged into which, and every other
     /// join is a maximum or a union, so merging is commutative,
     /// associative and idempotent on the bytes [`Profile::to_bytes`]

@@ -53,16 +53,22 @@ pub(crate) enum Seen {
     Operands { left: TagSet, right: TagSet },
     /// A field read or write: the shapes seen, up to two (0 is no shape), and a mark.
     Field { shapes: [u32; 2], more: bool },
-    /// A call: the callee, a function of the program by its index, and a mark.
-    Call { callee: u32, more: bool },
+    /// A call: the callees, each a function of the program by its index, up to
+    /// four ([`NO_CALLEE`] is none), and a mark.
+    Call { callees: [u16; 4], more: bool },
     /// A method call: the receiver's set, and the method's slot (0 is none).
     Method { receiver: TagSet, slot: u32 },
 }
 
-/// `Seen::Call::callee` before a function of the program was the callee.
-pub(crate) const NO_CALLEE: u32 = u32::MAX;
+/// No callee, in [`Seen::Call`]. A function whose index is this or above is
+/// none a site keeps: it sets the mark.
+pub(crate) const NO_CALLEE: u16 = u16::MAX;
 
 const _: () = assert!(std::mem::size_of::<Seen>() <= 12);
+const _: () = assert!(NO_CALLEES.len() == profile::MAX_CALLEES);
+
+/// A call's site before a function of the program was called there.
+const NO_CALLEES: [u16; 4] = [NO_CALLEE; 4];
 
 impl Seen {
     /// One more pair of operands: each side joins its own set, so a site
@@ -100,22 +106,23 @@ impl Seen {
     }
 
     /// One more callee: `Some` for a function of the program. The site
-    /// keeps the first, and the mark is set by any other and by a callee
+    /// keeps the first four, and the mark is set by any other and by a callee
     /// that is not a function of the program.
     pub(crate) fn call(self, callee: Option<u32>) -> Seen {
-        let (mut first, mut more) = match self {
-            Seen::Call { callee, more } => (callee, more),
-            _ => (NO_CALLEE, false),
+        let (mut callees, mut more) = match self {
+            Seen::Call { callees, more } => (callees, more),
+            _ => (NO_CALLEES, false),
         };
-        match callee {
-            Some(i) if first == NO_CALLEE => first = i,
-            Some(i) if first == i => {}
-            _ => more = true,
+        let callee = callee.and_then(|index| u16::try_from(index).ok());
+        match callee.filter(|index| *index != NO_CALLEE) {
+            None => more = true,
+            Some(index) if callees.contains(&index) => {}
+            Some(index) => match callees.iter_mut().find(|c| **c == NO_CALLEE) {
+                Some(free) => *free = index,
+                None => more = true,
+            },
         }
-        Seen::Call {
-            callee: first,
-            more,
-        }
+        Seen::Call { callees, more }
     }
 
     /// One more receiver of a method call: its set joins, and the slot
@@ -140,8 +147,8 @@ impl std::fmt::Display for Seen {
     /// - `field`, then ` <shape>` for each shape seen, then ` more` when the
     ///   mark is set. A shape is its keys, first to last, each as a string
     ///   literal, between braces: its number is this run's own;
-    /// - `call fn<callee>`, or `call -` before a function of the program was
-    ///   the callee, then ` more` when the mark is set;
+    /// - `call`, then ` fn<callee>` for each callee, or ` -` before a function
+    ///   of the program was one, then ` more` when the mark is set;
     /// - `method <receiver> <kind>:<row>`, the two halves of the method's
     ///   slot, or `method <receiver> -` when no method was found.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -165,11 +172,13 @@ impl std::fmt::Display for Seen {
                 }
                 Ok(())
             }
-            Seen::Call { callee, more } => {
-                if callee == NO_CALLEE {
-                    f.write_str("call -")?;
-                } else {
-                    write!(f, "call fn{callee}")?;
+            Seen::Call { callees, more } => {
+                f.write_str("call")?;
+                if callees == NO_CALLEES {
+                    f.write_str(" -")?;
+                }
+                for callee in callees.into_iter().filter(|c| *c != NO_CALLEE) {
+                    write!(f, " fn{callee}")?;
                 }
                 if more {
                     f.write_str(" more")?;
@@ -968,7 +977,7 @@ fn recorded(program: &Program) -> Result<Vec<profile::Function>, NoProfile> {
 ///   them). A shape the format has no bytes for is left out and the mark
 ///   set ([`keys_of`]), and so is one past [`profile::MAX_SHAPES`] and one
 ///   whose keys a shape before it has. The mark the run set stays set.
-/// - **A call** keeps its callee, and [`NO_CALLEE`] is `None`; its mark is
+/// - **A call** keeps its callees, and [`NO_CALLEE`] is none; its mark is
 ///   the run's.
 /// - **A method call** keeps the receiver's set alone: the slot is a row of
 ///   this build's tables.
@@ -996,14 +1005,14 @@ fn site(seen: Seen) -> Option<profile::Seen> {
             }
             profile::Seen::Field { shapes: kept, more }
         }
-        Seen::Call { callee, more } => {
-            if callee == NO_CALLEE && !more {
+        Seen::Call { callees, more } => {
+            if callees == NO_CALLEES && !more {
                 return None;
             }
-            profile::Seen::Call {
-                callee: (callee != NO_CALLEE).then_some(callee),
-                more,
-            }
+            let kept = callees.into_iter().filter(|c| *c != NO_CALLEE);
+            let mut callees: Vec<u32> = kept.map(u32::from).collect();
+            callees.sort_unstable();
+            profile::Seen::Call { callees, more }
         }
         Seen::Method { receiver, .. } => {
             if receiver.is_empty() {
@@ -1980,38 +1989,33 @@ mod tests {
         );
     }
 
+    /// A call's record: `callees`, and the mark.
+    fn called(callees: &[u16], more: bool) -> Seen {
+        let mut held = NO_CALLEES;
+        held[..callees.len()].copy_from_slice(callees);
+        Seen::Call {
+            callees: held,
+            more,
+        }
+    }
+
     #[test]
-    fn a_call_site_keeps_its_first_callee_and_marks_any_other() {
+    fn a_call_site_keeps_its_first_four_callees_and_marks_any_other() {
         let one = Seen::Nothing.call(Some(3)).call(Some(3));
-        assert_eq!(
-            one,
-            Seen::Call {
-                callee: 3,
-                more: false
-            }
-        );
-        assert_eq!(
-            one.call(Some(4)),
-            Seen::Call {
-                callee: 3,
-                more: true
-            }
-        );
+        assert_eq!(one, called(&[3], false));
+        let four = one.call(Some(4)).call(Some(0)).call(Some(7));
+        assert_eq!(four, called(&[3, 4, 0, 7], false));
+        assert_eq!(four.call(Some(0)), four, "one it holds changes nothing");
+        assert_eq!(four.call(Some(9)), called(&[3, 4, 0, 7], true));
+        // One that is no function of the program, and one whose index is past
+        // what a record holds.
         let other = Seen::Nothing.call(None);
-        assert_eq!(
-            other,
-            Seen::Call {
-                callee: NO_CALLEE,
-                more: true
-            }
-        );
-        assert_eq!(
-            other.call(Some(3)),
-            Seen::Call {
-                callee: 3,
-                more: true
-            }
-        );
+        assert_eq!(other, called(&[], true));
+        assert_eq!(other.call(Some(3)), called(&[3], true));
+        for past in [u32::from(NO_CALLEE), 70_000] {
+            assert_eq!(one.call(Some(past)), called(&[3], true));
+        }
+        assert_eq!(Seen::Nothing.call(Some(0xFFFE)), called(&[0xFFFE], false));
     }
 
     #[test]
@@ -2078,7 +2082,8 @@ mod tests {
             (no_shape, "field more"),
             (no_shape.field(y), "field {\"y\"} more"),
             (callee, "call fn3"),
-            (callee.call(Some(4)), "call fn3 more"),
+            (callee.call(Some(4)), "call fn3 fn4"),
+            (callee.call(Some(4)).call(None), "call fn3 fn4 more"),
             (Seen::Nothing.call(None), "call - more"),
             (list, "method {list} 2:1"),
             (
@@ -2361,21 +2366,22 @@ mod tests {
         assert_eq!(
             site(callee),
             Some(profile::Seen::Call {
-                callee: Some(3),
+                callees: vec![3],
                 more: false
             })
         );
         assert_eq!(
-            site(callee.call(Some(4))),
+            site(callee.call(Some(1)).call(None)),
             Some(profile::Seen::Call {
-                callee: Some(3),
+                callees: vec![1, 3],
                 more: true
-            })
+            }),
+            "ascending, whichever came first"
         );
         assert_eq!(
             site(Seen::Nothing.call(None)),
             Some(profile::Seen::Call {
-                callee: None,
+                callees: Vec::new(),
                 more: true
             })
         );
@@ -2393,10 +2399,7 @@ mod tests {
         let nothing = [
             Seen::Nothing,
             Seen::Nothing.operands(TagSet::NONE, TagSet::NONE),
-            Seen::Call {
-                callee: NO_CALLEE,
-                more: false,
-            },
+            called(&[], false),
             Seen::Nothing.method(TagSet::NONE, None),
             Seen::Nothing.method(TagSet::NONE, Some(0x2_0001)),
             Seen::Field {
@@ -2672,22 +2675,22 @@ mod tests {
             let top_sites = &made.functions.first().expect("the top level").sites;
             let mut by_op = Vec::new();
             for site in top_sites {
-                if let profile::Seen::Call { callee, more } = site.seen {
+                if let profile::Seen::Call { callees, more } = &site.seen {
                     let op = top
                         .code
                         .get(site.pc as usize)
                         .copied()
                         .flatten()
                         .map(|d| d.op);
-                    by_op.push((op, callee, more));
+                    by_op.push((op, callees.clone(), *more));
                 }
             }
             by_op.sort_by_key(|s| s.0.map(Op::as_byte));
             assert_eq!(
                 by_op,
                 [
-                    (Some(Op::CALL), Some(f), false),
-                    (Some(Op::CALLF), Some(f), false)
+                    (Some(Op::CALL), vec![f], false),
+                    (Some(Op::CALLF), vec![f], false)
                 ],
                 "opened {opened}"
             );
@@ -2767,10 +2770,7 @@ mod tests {
         assert_eq!(
             kinds(|s| matches!(
                 s,
-                profile::Seen::Call {
-                    callee: Some(_),
-                    more: false
-                }
+                profile::Seen::Call { callees, more: false } if callees.len() == 1
             )),
             5
         );

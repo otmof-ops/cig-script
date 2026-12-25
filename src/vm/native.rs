@@ -188,6 +188,8 @@ pub(crate) struct Call {
     /// The function it calls, and that one's `R(0)`, counted from the body's.
     pub(super) func: usize,
     pub(super) first: usize,
+    /// It is a `call`: of the function the register below that one holds.
+    pub(super) through: bool,
 }
 
 impl Calls {
@@ -202,14 +204,14 @@ impl Calls {
         &self.cells
     }
 
-    /// The call `placed` is one of these, after the ones that are there: with
-    /// its function `func`, that has `regs` registers and its site cells at
-    /// `cells`, and the `callf`'s `a` and width.
+    /// The call `placed` is one of these, after the ones that are there: its
+    /// function has `regs` registers and its site cells at `cells`, and the
+    /// instruction its `a` and its width, and calls `through` a value or not.
     pub(super) fn add(
         &mut self,
         placed: Placed,
-        (a, width): (u32, u32),
-        (func, regs, cells): (usize, usize, *const u64),
+        (a, width, through): (u32, u32, bool),
+        (regs, cells): (usize, *const u64),
     ) -> Option<()> {
         let around = match placed.within {
             0 => 0,
@@ -220,8 +222,9 @@ impl Calls {
             within: placed.within,
             pc: placed.pc,
             after: placed.pc.checked_add(width)? as usize,
-            func,
+            func: placed.func as usize,
             first,
+            through,
         });
         self.cells.push(cells);
         self.regs = self.regs.max(first.checked_add(regs)?);
@@ -238,13 +241,14 @@ impl Calls {
             .count()
     }
 
-    /// The call at `pc` of the function the body is in, `within`.
+    /// The call of `func` at `pc` of the function the body is in, `within`.
     #[cfg(test)]
-    fn at(&self, within: u32, pc: u32) -> Option<u32> {
+    fn at(&self, within: u32, pc: u32, func: usize) -> Option<u32> {
+        let it = (within, pc, func);
         let at = self
             .each
             .iter()
-            .position(|c| (c.within, c.pc) == (within, pc));
+            .position(|c| (c.within, c.pc, c.func) == it);
         at.map(|at| at as u32 + 1)
     }
 }
@@ -1503,6 +1507,11 @@ impl Native {
                                     CAPTURED.with(|c| c.set(Some(at as usize)));
                                     false
                                 }
+                                Ask::CapturedIn(reg, up) => {
+                                    let at = host.captured_in(reg, up);
+                                    CAPTURED.with(|c| c.set(Some(at as usize)));
+                                    false
+                                }
                                 Ask::Fields(reg) => {
                                     let given = host.fields(ctx, reg).then_some((
                                         ctx.left,
@@ -1948,6 +1957,9 @@ pub(crate) struct Placing {
 const DEEPEST: usize = 3;
 #[cfg(test)]
 const MOST: usize = 200;
+/// The functions one call through a value has a row for.
+#[cfg(test)]
+const EACH: usize = 3;
 
 #[cfg(test)]
 impl Placing {
@@ -1957,15 +1969,33 @@ impl Placing {
     }
 
     /// What the tables of the body of `func` say of its calls in place: every
-    /// `callf` whose function can be, [`DEEPEST`] deep.
+    /// `callf` whose function can be, and every `call` for each of the first
+    /// [`EACH`] functions that can be and take its arguments, [`DEEPEST`] deep.
     pub(super) fn rows(program: &super::Program, func: usize) -> Vec<Placed> {
+        let takes = |d: &DecodedInstr, func: usize| {
+            let of = program.funcs.get(func);
+            of.is_some_and(|of| of.arity == d.b_u as usize)
+        };
+        let of_a_value = |d: &DecodedInstr| {
+            let every = 1..program.heads.len();
+            let can = every.filter(|func| program.can_be_in_place(*func) && takes(d, *func));
+            can.take(EACH).collect::<Vec<_>>()
+        };
         let calls = |func: usize| {
             let _ = program.ready(func, Span::default());
-            let of = program.funcs.get(func);
+            let of = program.funcs.get(func).filter(|of| of.plain);
             let code = of.into_iter().flat_map(|of| of.code.iter().flatten());
-            let calls = code.filter(|d| d.op == Op::CALLF);
-            let calls = calls.filter(|d| program.can_be_in_place(d.c as usize));
-            calls.map(|d| (d.pc, d.c as usize)).collect::<Vec<_>>()
+            let mut calls = Vec::new();
+            for d in code {
+                let named = d.c as usize;
+                let funcs = match d.op {
+                    Op::CALLF if program.can_be_in_place(named) => vec![named],
+                    Op::CALL if d.c == 0 => of_a_value(d),
+                    _ => continue,
+                };
+                calls.extend(funcs.into_iter().map(|func| (d.pc, func)));
+            }
+            calls
         };
         let mut rows = Vec::new();
         let mut around = vec![(0, func)];
@@ -1973,7 +2003,9 @@ impl Placing {
             for (within, func) in std::mem::take(&mut around) {
                 for (pc, func) in calls(func) {
                     if rows.len() < MOST {
-                        rows.push(Placed { within, pc });
+                        let func = func as u32;
+                        rows.push(Placed { within, pc, func });
+                        let func = func as usize;
                         around.push((rows.len() as u32, func));
                     }
                 }
@@ -2080,8 +2112,15 @@ impl Placing {
         ctx: &mut Context,
         host: &mut H,
     ) -> Option<u32> {
-        let id = calls.at(within, pc)?;
         let d = self.instr(caller, pc)?;
+        let first = calls.call(within).map_or(0, |call| call.first as u32);
+        let func = match d.op {
+            Op::CALLF => d.c as usize,
+            // Whatever the register holds is what is called.
+            Op::CALL => host.which(first + d.a).checked_sub(1)? as usize,
+            _ => return None,
+        };
+        let id = calls.at(within, pc, func)?;
         let call = calls.call(id)?;
         let of = self.program.as_deref()?.funcs.get(call.func)?;
         for reg in d.b_u..of.reg_count as u32 {
@@ -2159,6 +2198,8 @@ pub(crate) enum Ask {
     /// `captured(up)`: the address is kept in [`CAPTURED`], and the bytecode
     /// goes on as if the host had done nothing.
     Captured(u32),
+    /// `captured_in(reg, up)`, the same of the closure a register holds.
+    CapturedIn(u32, u32),
     /// `look(at)`, at the value of [`HANDED`]: what it gave is kept in
     /// [`VIEW`], with which of the two it found in the last place, and the
     /// bytecode goes on as if the host had done nothing.

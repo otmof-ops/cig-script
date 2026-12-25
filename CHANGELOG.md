@@ -33,6 +33,12 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **Native code can have a function in place that is called through a value**
+  (#279, #339; decision 0019): one a function was given, one read from a table, a
+  closure. It asks the VM which function a register holds, once for as long as
+  the register keeps it, and reads what a closure captured where that lies. A
+  recording remembers up to four functions for each such call, where it
+  remembered one. Kept profiles and native code are made again once.
 - **Native code can have a function in place that works on lists and maps**
   (#256, #279, #339; decision 0018). It is what cig-compile needs to write such
   a function where a loop calls it. The call makes no frame: the VM makes one

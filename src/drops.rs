@@ -106,19 +106,48 @@ fn entered_slow() -> bool {
 /// the outermost drop it then drops what was handed over. It is the
 /// last field of a guarded kind of storage (or a local, declared before
 /// [`enter`] is called), one for each call of [`enter`].
-#[derive(Default)]
 pub(crate) struct Leave(());
 
+impl Default for Leave {
+    #[inline(always)]
+    fn default() -> Leave {
+        Leave::new()
+    }
+}
+
 impl Leave {
+    #[cfg(not(feature = "bench-stats"))]
     #[inline(always)]
     pub(crate) const fn new() -> Leave {
         Leave(())
     }
+
+    /// In a build that counts, every one there is ([`alive`]).
+    #[cfg(feature = "bench-stats")]
+    pub(crate) fn new() -> Leave {
+        ALIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Leave(())
+    }
+}
+
+#[cfg(feature = "bench-stats")]
+static ALIVE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// How many lists, maps and scopes there are now, in a build that counts them
+/// (the `bench-stats` feature): every guarded kind of storage has one
+/// [`Leave`]. A value nobody has any more and nobody freed is one of them, so
+/// two ways of running a script that leave the same behind have lost nothing
+/// the other did not.
+#[cfg(feature = "bench-stats")]
+pub(crate) fn alive() -> i64 {
+    ALIVE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Drop for Leave {
     #[inline(always)]
     fn drop(&mut self) {
+        #[cfg(feature = "bench-stats")]
+        ALIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         let now = state().wrapping_sub(1);
         set_state(now);
         if now >= 0 {

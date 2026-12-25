@@ -26,9 +26,11 @@ fn site(kind: Exit, op: Op, left: Ty, right: Ty) -> Site {
     }
 }
 
-/// A call in place inside of call `within`, at `pc` of its function.
+/// A call in place inside of call `within`, at `pc` of its function, of
+/// function 0xF0 and some.
 fn placed(within: u32, pc: u32) -> Placed {
-    Placed { within, pc }
+    let func = 0xF0 + within;
+    Placed { within, pc, func }
 }
 
 /// Four entries (two rows of one function among them) and a site of
@@ -193,13 +195,20 @@ fn the_layout_is_the_documents_byte_for_byte() {
         &[2, 0, 0, 0],
         &[0, 0, 0, 0],
         &[3, 0, 0, 0],
-        // The call table: what each is within, and its pc there.
+        // The call table: what each is within, its pc there, its
+        // function, four zero bytes.
         &[0, 0, 0, 0],
         &[0x04, 0x03, 0, 0],
+        &[0xF0, 0, 0, 0],
+        &[0, 0, 0, 0],
         &[1, 0, 0, 0],
         &[9, 0, 0, 0],
+        &[0xF1, 0, 0, 0],
+        &[0, 0, 0, 0],
         &[0, 0, 0, 0],
         &[0x04, 0x03, 0, 0],
+        &[0xF0, 0, 0, 0],
+        &[0, 0, 0, 0],
         // The resume table: two pcs, then zero padding to a multiple
         // of 8.
         &[0, 0, 0, 0],
@@ -208,9 +217,9 @@ fn the_layout_is_the_documents_byte_for_byte() {
         // code length, entry count, site count, module hash, body
         // count, resume count, rule, call count.
         b"CIGNATV1",
-        &[3, 0, 0, 0],
+        &[4, 0, 0, 0],
         &[1, 0, 0, 0],
-        &[7, 0, 0, 0],
+        &[8, 0, 0, 0],
         &[3, 0, 0, 0],
         &[1, 0, 0, 0],
         &[1, 0, 0, 0],
@@ -232,8 +241,9 @@ fn the_layout_is_the_documents_byte_for_byte() {
 #[test]
 fn the_constants_are_the_layouts() {
     assert_eq!(&MAGIC, b"CIGNATV1");
-    assert_eq!((VERSION, INTERFACE), (3, 7));
-    assert_eq!((ENTRY_LEN, SITE_LEN, BODY_LEN, PLACED_LEN), (24, 24, 24, 8));
+    assert_eq!((VERSION, INTERFACE), (4, 8));
+    let rows = (ENTRY_LEN, SITE_LEN, BODY_LEN, PLACED_LEN);
+    assert_eq!(rows, (24, 24, 24, 16));
     assert_eq!((RESUME_LEN, FOOTER_LEN), (4, 80));
     assert_eq!(
         (ALIGN, MAX_ARGS, MAX_ROWS, MAX_FRAME, MAX_BODY_FRAME),
@@ -384,7 +394,7 @@ fn the_reader_refuses_a_wrong_footer() {
             found: *b"cIGNATV1",
         },
     );
-    for found in [0, 1, 2, 4, u32::MAX] {
+    for found in [0, 1, 2, 3, 5, u32::MAX] {
         reader_refuses(
             |b| put_u32(b, FOOTER_AT + 8, found),
             FormatError::BadVersion { found },
@@ -396,7 +406,7 @@ fn the_reader_refuses_a_wrong_footer() {
             FormatError::BadArch { found },
         );
     }
-    for found in [0, 1, 2, 3, 4, 5, 6, 8, u32::MAX] {
+    for found in [0, 1, 2, 3, 4, 5, 6, 7, 9, u32::MAX] {
         reader_refuses(
             |b| put_u32(b, FOOTER_AT + 16, found),
             FormatError::BadInterface { found },
@@ -437,7 +447,7 @@ fn the_reader_refuses_counts_that_do_not_add_up_to_the_body() {
     );
     // A body, a pc to enter one at (and four bytes of padding) and a call:
     // none of them is there.
-    for (count_at, bytes) in [(64, 24), (68, 8), (76, 8)] {
+    for (count_at, bytes) in [(64, 24), (68, 8), (76, 16)] {
         reader_refuses(
             |b| put_u32(b, FOOTER_AT + count_at, 1),
             FormatError::BadLength {
@@ -455,7 +465,7 @@ fn the_reader_refuses_counts_that_do_not_add_up_to_the_body() {
         },
         FormatError::BadLength {
             body: len,
-            declared: u64::from(u32::MAX) + 1 + (3 * 24 + 8 + 4) * u64::from(u32::MAX) + 4 + 80,
+            declared: u64::from(u32::MAX) + 1 + (3 * 24 + 16 + 4) * u64::from(u32::MAX) + 4 + 80,
         },
     );
     // A byte after the footer: what ends the body is no footer.
@@ -1034,6 +1044,7 @@ impl Rng {
                 .map(|call| Placed {
                     within: self.below(u64::from(call) + 1) as u32,
                     pc: self.next() as u32,
+                    func: self.next() as u32,
                 })
                 .collect();
             bodies.push(Body {
@@ -1403,6 +1414,20 @@ fn a_call_in_place_is_inside_of_none_or_of_one_before_it() {
 }
 
 #[test]
+fn a_reader_refuses_a_call_whose_reserved_bytes_are_not_zero() {
+    for (at, offset) in [(0, 12), (1, 13), (2, 15), (3, 14)] {
+        let mut b = sample_with_bodies().to_bytes().expect("written");
+        b[16 + 2 * BODY_LEN + at * PLACED_LEN + offset] = 1;
+        let refused = FormatError::NonzeroReserved {
+            region: "call",
+            at,
+            offset,
+        };
+        assert_eq!(Tables::parse(&b), Err(refused));
+    }
+}
+
+#[test]
 fn a_reader_refuses_a_rule_that_names_none() {
     for found in [3, 4, 100, u32::MAX] {
         reader_refuses(
@@ -1442,9 +1467,9 @@ fn a_body_with_an_odd_number_of_resume_points_gets_four_padding_bytes() {
     let total_resumes = s.bodies.iter().map(|b| b.resumes.len()).sum::<usize>();
     assert_eq!(total_resumes, 5);
     let b = s.to_bytes().expect("written");
-    // 12 code + 4 code_pad + 0 entries + 0 sites + 2*24 bodies + 4*8 calls
-    // + 20 resumes + 4 resume_pad + 80 footer = 200.
-    assert_eq!(b.len(), 200);
+    // 12 code + 4 code_pad + 0 entries + 0 sites + 2*24 bodies + 4*16 calls
+    // + 20 resumes + 4 resume_pad + 80 footer = 232.
+    assert_eq!(b.len(), 232);
     assert_eq!(Section::parse(&b).as_ref(), Ok(&s));
     // Flip a byte in the resume padding (the four bytes just before
     // the footer).

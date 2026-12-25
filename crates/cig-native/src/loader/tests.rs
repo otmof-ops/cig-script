@@ -947,6 +947,8 @@ pub(crate) mod on_linux {
     const STEP_IN: u32 = u32::MAX - 6;
     const STEP_OUT: u32 = u32::MAX - 7;
     const QUICK_IN: u32 = u32::MAX - 8;
+    const WHICH: u32 = u32::MAX - 9;
+    const CAPTURED_IN: u32 = u32::MAX - 10;
 
     impl Host for Recording {
         type Value = u32;
@@ -1029,6 +1031,14 @@ pub(crate) mod on_linux {
         fn quick_in(&mut self, ctx: &mut Context, pc: u32) -> u32 {
             self.push_calls.push((QUICK_IN, ctx.within, pc));
             u32::from(ctx.within != 0)
+        }
+        fn which(&mut self, reg: u32) -> u32 {
+            self.push_calls.push((WHICH, reg, 0));
+            reg + 1
+        }
+        fn captured_in(&mut self, reg: u32, up: u32) -> *const u32 {
+            self.push_calls.push((CAPTURED_IN, reg, up));
+            core::ptr::without_provenance(reg as usize * 8 + up as usize)
         }
     }
 
@@ -1212,7 +1222,7 @@ pub(crate) mod on_linux {
     }
 
     #[test]
-    fn enter_calls_the_last_five_helpers_through_their_places_in_the_table() {
+    fn enter_calls_the_helpers_that_read_through_their_places_in_the_table() {
         // A value of the runtime, where it lies: what `take` shares and
         // `look` looks at.
         let laid: Box<u32> = Box::new(41);
@@ -1226,6 +1236,8 @@ pub(crate) mod on_linux {
             (64, through_with_an_address(64, true, at), (TAKE, 3, 41)),
             (72, through_with_an_address(72, false, at), (LOOK, 41, 0)),
             (80, through(80), (CAPTURED, 3, 0)),
+            (112, through(112), (WHICH, 3, 0)),
+            (120, through(120), (CAPTURED_IN, 3, 5)),
         ] {
             let mut section = section();
             let at = (code::ADD.len() + code::MARK.len() + code::TICK.len()) as u32;
@@ -1256,9 +1268,13 @@ pub(crate) mod on_linux {
                 };
                 let mut ctx = Context::new(100, 10);
                 // `fields` and `take` answer 1 or 0; `quick` 1, or 2
-                // when the instruction raised; `look` which it found; and
-                // `captured` an address, or none.
+                // when the instruction raised; `look` which it found;
+                // `captured` an address, or none; `which` one more than an
+                // index; and `captured_in` an address, which `Recording`
+                // makes of what it is asked.
                 let answer = match (offset, done) {
+                    (112, _) => 4,
+                    (120, _) => 29,
                     (72, true) => Item::LIST,
                     (80, true) => 8,
                     (_, true) => 1,
@@ -1462,6 +1478,12 @@ pub(crate) mod on_linux {
             }
             fn quick_in(&mut self, _ctx: &mut Context, _pc: u32) -> u32 {
                 unreachable!("quick_in is not called in this test")
+            }
+            fn which(&mut self, _reg: u32) -> u32 {
+                unreachable!("which is not called in this test")
+            }
+            fn captured_in(&mut self, _reg: u32, _up: u32) -> *const u32 {
+                unreachable!("captured_in is not called in this test")
             }
         }
         let code = armed_with_bodies();

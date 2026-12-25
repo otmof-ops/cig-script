@@ -1211,9 +1211,9 @@ impl Program {
     }
 
     /// The calls the body of function `func` has in place, as its tables say
-    /// it ([`native::Calls`]): each is a `callf` of the function it says it is
-    /// in, of one that can be in place, which is loaded here. `None` where one
-    /// is not, and the body is not used.
+    /// it ([`native::Calls`]): each is a `callf` or a `call` of the function it
+    /// says it is in, of one that can be in place, which is loaded here. `None`
+    /// where one is not, and the body is not used.
     fn calls_in_place(&self, func: usize, rows: &[cig_native::Placed]) -> Option<native::Calls> {
         #[cfg(test)]
         let all = match rows {
@@ -1230,14 +1230,25 @@ impl Program {
             };
             let of = self.funcs.get(caller)?;
             let d = of.code.get(placed.pc as usize)?.as_ref()?;
-            let callee = d.c as usize;
-            if d.op != Op::CALLF || !of.plain || !self.can_be_in_place(callee) {
+            let callee = placed.func as usize;
+            // A `callf` names its function. A `call` calls whatever `R(A)`
+            // holds, and gives one register back here (`C` is how many more).
+            let names_it = match d.op {
+                Op::CALLF => d.c == placed.func,
+                Op::CALL => d.c == 0,
+                _ => false,
+            };
+            if !names_it || !of.plain || !self.can_be_in_place(callee) {
                 return None;
             }
             let target = self.funcs.get(callee)?;
+            if target.arity != d.b_u as usize {
+                return None;
+            }
             // The cells of a function are where they are for the run.
             let cells = target.sites.as_ptr().cast::<u64>();
-            calls.add(*placed, (d.a, d.width), (callee, target.reg_count, cells))?;
+            let through = d.op == Op::CALL;
+            calls.add(*placed, (d.a, d.width, through), (target.reg_count, cells))?;
         }
         Some(calls)
     }
@@ -1454,9 +1465,22 @@ impl $Host<'_, '_, '_> {
             caller.site = call.pc as usize;
         }
         let first = own.saturating_add(call.first);
+        // A closure is held for as long as a frame runs it, as a call holds it
+        // ([`quick_call`]): where the call finds it, below its registers.
+        let closure = (self.m.stack.get(first.wrapping_sub(1)))
+            .filter(|_| call.through)
+            .and_then(|value| compiled_parts(value, self.program))
+            .and_then(|(_, closure)| closure);
+        let up = match closure {
+            None => NO_UPVALS,
+            Some(f) => {
+                self.m.closures.push(f);
+                (self.m.closures.len() - 1) as u32
+            }
+        };
         self.m
             .frames
-            .push(Frame::new(call.func, first, 0, NO_UPVALS, tries, burns));
+            .push(Frame::new(call.func, first, 0, up, tries, burns));
         (self.proto, self.base) = (target, first);
         *made += 1;
     }
@@ -1593,11 +1617,14 @@ impl<'p> $Host<'_, '_, 'p> {
         }
     }
 
-    /// `getup A, B` and `cellget A, B`, as the fast path runs them.
+    /// `getup A, B` and `cellget A, B`, as the fast path runs them. A call in
+    /// place has no frame here to say what its closure is
+    /// ([`Host::quick_in`]).
     #[inline(always)]
     fn quick_upvalue(&mut self, w: Word) -> Option<()> {
-        let up = self.m.frames.last()?.up;
-        if up == NO_UPVALS {
+        let frame = self.m.frames.last()?;
+        let up = frame.up;
+        if up == NO_UPVALS || frame.base != self.base {
             return None;
         }
         let slot = self
@@ -1835,7 +1862,12 @@ impl<'p> $Host<'_, '_, 'p> {
         let Some(frame) = frames.last_mut() else {
             return 0;
         };
-        let ups = captured(closures, frame);
+        // In a call in place it is not its function's, which captured what
+        // nobody can name here ([`Host::quick_in`]).
+        let ups = match frame.base == self.base {
+            true => captured(closures, frame),
+            false => &[],
+        };
         let Some(regs) = stack.get_mut(self.base..) else {
             return 0;
         };
@@ -2170,9 +2202,10 @@ impl Host for $Host<'_, '_, '_> {
     }
 
     /// The function and its registers stand as if a frame of it were on top.
-    /// None is made: what `quick` runs asks nothing else of one, since such a
-    /// function captured nothing, and an error is placed when the body returns
-    /// it.
+    /// None is made: what `quick` runs asks one for nothing but what its closure
+    /// captured, and an error is placed when the body returns it. The frame on
+    /// top is the body's own, so an instruction that names a captured variable
+    /// is not run here.
     fn quick_in(&mut self, ctx: &mut NativeCtx, pc: u32) -> u32 {
         let Some((target, base)) = self.inside(ctx.within) else {
             return 0;
@@ -2232,6 +2265,19 @@ impl Host for $Host<'_, '_, '_> {
             .and_then(|frame| self.m.closures.get(frame.up as usize));
         closure
             .and_then(|closure| captures_of(closure).get(up as usize))
+            .map_or(std::ptr::null(), Capture::at)
+    }
+
+    fn which(&mut self, reg: u32) -> u32 {
+        let held = self.m.stack.get(self.base.saturating_add(reg as usize));
+        held.and_then(|value| compiled(value, self.program))
+            .map_or(0, |(_, cf)| cf.index.saturating_add(1))
+    }
+
+    fn captured_in(&mut self, reg: u32, up: u32) -> *const Value {
+        let held = self.m.stack.get(self.base.saturating_add(reg as usize));
+        held.and_then(|value| compiled(value, self.program))
+            .and_then(|(f, _)| captures_of(f).get(up as usize))
             .map_or(std::ptr::null(), Capture::at)
     }
 }
