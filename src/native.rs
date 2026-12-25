@@ -49,16 +49,20 @@ use cig_native::{Arch, Code, MapError, Mapped, Tables};
 use sha2::{Digest, Sha256};
 
 /// Whether this cig keeps native code for scripts in the tin on the
-/// system and machine it was built for: Linux on x86-64 and aarch64.
-/// Where it does not, no run looks for native code in the tin and `cig
-/// cherry warm` keeps none.
-///
-/// A compiled program's native code runs on more systems than that
-/// ([`cig_native::loader::LOADS`]: Windows and macOS on x86-64 besides):
-/// it needs the loader alone, and this needs the tin's cache and the
-/// compiler a run starts as well, which are Linux's until they are
-/// carried over.
-pub(crate) const KEEPS: bool = cfg!(all(
+/// system and machine it was built for, which is wherever it loads
+/// native code at all ([`cig_native::loader::LOADS`]): Linux on x86-64
+/// and aarch64, Windows and macOS on x86-64. Where it does not, no run
+/// looks for native code in the tin and `cig cherry warm` keeps none.
+pub(crate) const KEEPS: bool = cig_native::loader::LOADS;
+
+/// Whether a run starts a compiler by itself here (decision 0009): after
+/// it, beside it, and for the functions it tries. Linux on x86-64 and
+/// aarch64. On Windows and macOS native code is kept and loaded
+/// ([`KEEPS`]) and made when somebody asks (`cig cherry warm`); no run
+/// starts a compiler there until what Linux holds such a start to has
+/// its like on each: the mark of the compiler's file and who may write
+/// it and its folder, and a process that is as quiet as Linux's.
+pub(crate) const WARMS_ITSELF: bool = cfg!(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ));
@@ -178,10 +182,24 @@ impl Lazy {
         }
         // The very bytes the cache checked, and no copy of them.
         let code = body.code();
+        #[cfg(target_os = "linux")]
         let file = cig_native::loader::sealed(code).map_err(refused)?;
+        #[cfg(target_os = "linux")]
         let mapped = Mapped::map(&file, 0, code.len()).map_err(refused)?;
+        // Windows and macOS have no memory file to seal: the same bytes
+        // go into memory that is written once (`Mapped::of_bytes`).
+        #[cfg(not(target_os = "linux"))]
+        let mapped = Mapped::of_bytes(code).map_err(refused)?;
         // SAFETY: `arm` asks its caller for two things, and for one body
         // of an entry neither stands on what the image's stands on.
+        //
+        // On Windows and macOS there is no file under the mapping: it is
+        // a copy of `code`, in a section with no handle and no name or in
+        // anonymous memory whose maximum protection was lowered and read
+        // back, written before it could be run and not after. `arm`
+        // compares it with `code`, the buffer whose MAC was checked. The
+        // rest of this text is Linux's for its file, and the chain of
+        // checks below is every system's.
         //
         // The file does not change under the mapping. `file` is a memory
         // file `sealed` made a moment ago from `code`: it has no name in
@@ -294,8 +312,13 @@ impl Lazy {
         };
         // The very bytes the cache checked, and no copy of them.
         let code = unit.code();
+        #[cfg(target_os = "linux")]
         let file = cig_native::loader::sealed(code).map_err(refused)?;
+        #[cfg(target_os = "linux")]
         let mapped = Mapped::map(&file, 0, code.len()).map_err(refused)?;
+        // Windows and macOS: as a body's (`Lazy::load`).
+        #[cfg(not(target_os = "linux"))]
+        let mapped = Mapped::of_bytes(code).map_err(refused)?;
         // SAFETY: `arm` asks its caller for two things. For the entries'
         // unit the first stands as it does for a body (`Lazy::load`),
         // and the second on the same chain of checks, with the unit's

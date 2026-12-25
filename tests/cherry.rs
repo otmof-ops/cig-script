@@ -192,6 +192,11 @@ fn the_three_codes_explain_themselves() {
 )))]
 #[test]
 fn warm_says_cherry_is_not_on_this_system() {
+    // Windows and macOS on x86-64 have cherry; what is left without is
+    // every other system and machine.
+    if cigscript::cig_native::loader::LOADS {
+        return;
+    }
     let sb = Sandbox::new();
     sb.write("s.cig", "exhale 1\n");
     let out = sb.cig(&["cherry", "warm", "s.cig"]);
@@ -204,9 +209,16 @@ fn warm_says_cherry_is_not_on_this_system() {
     assert!(!sb.home().join("tin").join("native").exists());
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+// The stand-in compiler is a shell script, so these run where there is a
+// shell and cig keeps native code: Linux, and macOS on x86-64. Windows
+// keeps native code too and has no test here until the stand-in is a
+// program of the workspace.
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "macos", target_arch = "x86_64")
 ))]
 mod with_a_stand_in {
     use super::*;

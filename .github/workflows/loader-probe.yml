@@ -10,7 +10,8 @@
 # prints closes the study's open points, and no loader is written on one that is still open.
 #
 # `programs` asks the next question where a loader stands: does a compiled program run its native
-# code there. tests/native_programs.rs makes the programs, with cig as the test run built it.
+# code there, and a script the code the tin kept for it. The test files make the programs and the
+# entries, with cig as the test run built it.
 name: loader-probe
 
 on:
@@ -69,7 +70,7 @@ jobs:
   programs:
     name: compiled programs (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -81,8 +82,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Rust (pinned by rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
-      - name: programs with native code, run
-        run: cargo test --release --locked --no-fail-fast --test native_programs
+      - name: programs with native code, and scripts with kept code
+        run: cargo test --release --locked --no-fail-fast --test native_programs --test native_cache --test cherry --test tin_native --test warm
       - name: the library's tests of loading and running it
         if: ${{ !cancelled() }}
-        run: cargo test --release --locked --no-fail-fast --lib -- native 'program::tests'
+        run: cargo test --release --locked --no-fail-fast --lib -- native 'program::tests' cherry tiers

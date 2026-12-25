@@ -1741,7 +1741,7 @@ fn warm_after(
     if !setting.asks() {
         return Asked::Off;
     }
-    if !crate::native::KEEPS || !crate::program::native_by_env() {
+    if !crate::native::WARMS_ITSELF || !crate::program::native_by_env() {
         return Asked::NoNative;
     }
     let Some(compiler) = crate::cherry::unasked() else {
@@ -1894,7 +1894,7 @@ fn tries_while_it_runs(
     rule: Option<crate::vm::trying::Rule>,
     expects: bool,
 ) -> Option<crate::vm::trying::Trying> {
-    if path == Some(crate::pace::Path::Bytecode) || !crate::native::KEEPS {
+    if path == Some(crate::pace::Path::Bytecode) || !crate::native::WARMS_ITSELF {
         return None;
     }
     let may = || Config::load().warm().asks();
@@ -1941,7 +1941,7 @@ fn asked_beside(
     waits: bool,
 ) -> crate::vm::asking::Came {
     use crate::vm::asking::Came;
-    if !crate::native::KEEPS || !crate::program::native_by_env() {
+    if !crate::native::WARMS_ITSELF || !crate::program::native_by_env() {
         return Came::Never;
     }
     let Some(compiler) = crate::cherry::unasked() else {
@@ -4710,7 +4710,7 @@ mod engine_tests {
         assert!(tries_while_it_runs(Some(Path::Bytecode), None, true).is_none());
         for path in [None, Some(Path::Native)] {
             let tries = tries_while_it_runs(path, None, false).is_some();
-            assert_eq!(tries, crate::native::KEEPS, "{path:?}");
+            assert_eq!(tries, crate::native::WARMS_ITSELF, "{path:?}");
         }
     }
 
