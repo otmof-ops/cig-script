@@ -133,7 +133,8 @@ pub(crate) const fn holds_a_trial_twice(steps: u64) -> bool {
 }
 
 /// The native code is slower where the run is slower with it than without, every
-/// turn made this much longer.
+/// turn made this much longer; and a refused function's is faster where the run
+/// is faster with it, the turns with it made so much longer.
 const MARGIN: f64 = 1.01;
 
 /// How seldom two sides that are the same may look as far apart: for giving the
@@ -508,7 +509,11 @@ impl Trial {
         if chance(&self.without, &self.with, MARGIN) < SLOWER_AT {
             return Some(true);
         }
-        let faster = chance(&self.with, &self.without, 1.0) < FASTER_AT;
+        // One the rule refused has to be faster by as much as one that has its
+        // code may be slower: two sides that are the same differ by a little
+        // in any four looks, and a gain that small is not worth a body.
+        let margin = if self.refused { MARGIN } else { 1.0 };
+        let faster = chance(&self.with, &self.without, margin) < FASTER_AT;
         let last = Some(&turns) == LOOKS.last();
         match (faster, last) {
             (true, _) => Some(false),
@@ -713,6 +718,10 @@ pub(crate) mod tests {
         assert_eq!(refused(&fast, &fast).look(), None);
         assert_eq!(refused(&[10.0; 14], &[10.0; 14]).look(), Some(true));
         assert_eq!(trial(&[10.0; 14], &[10.0; 14]).look(), Some(false));
+        // Half a hundredth is no gain, whatever the ranks say, and two are.
+        assert_eq!(refused(&[9.95; 14], &[10.0; 14]).look(), Some(true));
+        assert_eq!(refused(&[9.95; 4], &[10.0; 4]).look(), None);
+        assert_eq!(refused(&[9.8; 14], &[10.0; 14]).look(), Some(false));
         // Between two looks nobody looks.
         assert_eq!(refused(&fast[..5], &slow[..5]).look(), None);
     }
