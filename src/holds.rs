@@ -193,8 +193,8 @@ struct Search {
     /// And lists and maps: whether a hold on it was not come across yet, and
     /// how many values each has.
     data: Vec<(bool, usize, usize)>,
-    /// Whether a list or a map no closure captured is gone into before every
-    /// hold on it was come across.
+    /// Whether a list or a map is gone into before every hold on it was come
+    /// across.
     any: bool,
     /// How many nodes have a hold that was not come across.
     open: usize,
@@ -235,12 +235,10 @@ impl Search {
 
     /// One more hold on `thing`, by the node that is gone into now.
     ///
-    /// A list or a map is gone into when every hold on it was come across. One
-    /// that can be an object whose methods hold it is gone into before that, if
-    /// nothing else is left to go into: a hold on it may lie in itself. When a
-    /// call ends that is one a closure `captured`, and later any. Not a long
-    /// one: that is a table many read.
-    fn hold(&mut self, thing: Thing, captured: bool) {
+    /// A list or a map is gone into when every hold on it was come across. A
+    /// later look goes into others too, last of all: one can be an object whose
+    /// methods hold it. Not into a long one: that is a table many read.
+    fn hold(&mut self, thing: Thing) {
         let node = self.node(&thing);
         self.to.push(node);
         let n = &mut self.nodes[node];
@@ -253,7 +251,7 @@ impl Search {
         match thing.values() {
             None if all || thing.may_hold_itself() => self.todo.push(node),
             Some(values) if all => self.data.push((false, values, node)),
-            Some(values) if (captured || self.any) && values <= self.most / 2 => {
+            Some(values) if self.any && values <= self.most / 2 => {
                 self.data.push((true, values, node));
             }
             _ => return,
@@ -262,13 +260,13 @@ impl Search {
     }
 
     /// `false` when no more values may be looked at.
-    fn value(&mut self, v: &Value, captured: bool) -> bool {
+    fn value(&mut self, v: &Value) -> bool {
         let Some(left) = self.left.checked_sub(1) else {
             return false;
         };
         self.left = left;
         if let Some(thing) = Thing::of(v) {
-            self.hold(thing, captured);
+            self.hold(thing);
         }
         true
     }
@@ -276,37 +274,37 @@ impl Search {
     fn go_into(&mut self, thing: &Thing) {
         match thing {
             Thing::Scope(scope) => {
-                scope.each_value(|v| self.value(v, false));
+                scope.each_value(|v| self.value(v));
                 if let Some(parent) = scope.parent() {
-                    self.hold(Thing::Scope(Env::clone(parent)), false);
+                    self.hold(Thing::Scope(Env::clone(parent)));
                 }
             }
             Thing::Cell(cell) => {
                 if let Ok(v) = cell.try_borrow() {
-                    self.value(&v, false);
+                    self.value(&v);
                 }
             }
             Thing::Func(f) => {
                 if let Some(walked) = f.as_walked() {
-                    self.hold(Thing::Scope(Env::clone(&walked.closure)), true);
+                    self.hold(Thing::Scope(Env::clone(&walked.closure)));
                 }
                 for capture in captures_of(f) {
                     match capture {
                         Capture::Value(v) => {
-                            self.value(v, true);
+                            self.value(v);
                         }
-                        Capture::Cell(cell) => self.hold(Thing::Cell(Cell::clone(cell)), true),
+                        Capture::Cell(cell) => self.hold(Thing::Cell(Cell::clone(cell))),
                     }
                 }
             }
             Thing::List(items) => {
                 if let Ok(items) = items.try_borrow() {
-                    let _ = items.iter().all(|v| self.value(v, false));
+                    let _ = items.iter().all(|v| self.value(v));
                 }
             }
             Thing::Map(entries) => {
                 if let Ok(entries) = entries.try_borrow() {
-                    let _ = entries.iter().all(|(_, v)| self.value(v, false));
+                    let _ = entries.iter().all(|(_, v)| self.value(v));
                 }
             }
         }

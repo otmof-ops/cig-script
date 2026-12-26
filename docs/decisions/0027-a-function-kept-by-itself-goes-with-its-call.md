@@ -28,7 +28,7 @@ It goes from the ended thing into what it holds, through functions, cells, scope
 
 One search looks at 128 values at most when a call ends. Functions, scopes and cells come first, lists and maps after them with the shortest first, and it stops as soon as it has come across every hold there is on what it has seen. So a function that keeps ten thousand rows beside a helper of its own costs no walk over the rows.
 
-It goes into a list or a map only when it has come across every hold on it, or when a closure captured it and it has 64 values or fewer: an object with its methods, and not a table that others read. It doesn't go into a scope that is somebody's still.
+It goes into a list or a map only when it has come across every hold on it: a table that others read is none of its business. It doesn't go into a scope that is somebody's still.
 
 ### 3. Most of it is seen at a glance
 
@@ -36,7 +36,9 @@ A scope that names nothing that could hold it, and one held by functions that on
 
 ### 4. What got out is looked at again
 
-A function that was handed out is held from somewhere else when its call ends, and dropped later, where nobody looks. So it is remembered, by a hold that doesn't keep it, and looked at again before others are remembered. Most of what gets out is dropped soon, so what is remembered has an age: every look it outlives makes it one older. Each age is looked at half as often as the one before it, and with twice as long a look, from 64 values to 1,024.
+A function that was handed out is held from somewhere else when its call ends, and dropped later, where nobody looks. So it is remembered, by a hold that doesn't keep it, and looked at again when something else ends or is remembered. Most of what gets out is dropped soon, so what is remembered has an age: every look it outlives makes it one older. Each age is looked at half as often as the one before it, and with twice as long a look, from 64 values to 1,024.
+
+A later look also goes into a list or a map with holds it hasn't come across, last of all, if that has at most half as many values as the look may go through: an object, whose methods hold it, or a map of its methods.
 
 What is remembered, so that nothing which holds itself through a function is missed:
 
@@ -73,6 +75,6 @@ The rule is deterministic cleanup by counting references, with no tracing collec
 ## What else there was
 
 - **A hold that doesn't count, from a function to itself.** Then a function that gets out loses its own name when its scope goes. It would have to be told apart from every other hold, in every place that reads a name.
-- **Make a function that only needs itself without a closure.** It helps the VM alone and one shape of the fourteen, and is worth doing for its speed.
+- **Make a function that only needs itself without a closure.** It helps the VM alone, and one shape of the twenty-one in the tests. It is worth doing for its speed.
 - **A cycle collector as CPython and PHP have.** Theirs finds everything, at a price in each object, or at each count that goes down. cig's lists and maps are what its programs are made of.
 
