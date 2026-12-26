@@ -79,16 +79,25 @@ pub(crate) const WARMS_ITSELF: bool = cfg!(all(
 /// (decisions 0017 and 0023): where it reads the two clocks those go by,
 /// a process's and a thread's processor time
 /// ([`crate::burn::paces::sample`], [`crate::burn::paces::worked`]).
-/// Linux and macOS, on x86-64 and aarch64. Elsewhere a warmed script runs
-/// its native code and nothing is timed, tried or asked for a try.
+/// Linux and macOS, on x86-64 and aarch64, and Windows on x86-64.
+/// Elsewhere a warmed script runs its native code and nothing is timed,
+/// tried or asked for a try.
 ///
 /// A Mac with Apple's own processor has cores of two kinds. A run's
 /// sample says which kind it ended on, samples of two kinds are not held
 /// to each other, and where the kind cannot be told a run is no sample
 /// (`crate::burn::paces`, `kinds`).
-pub(crate) const TIMES: bool = cfg!(all(
-    any(target_os = "linux", target_os = "macos"),
-    any(target_arch = "x86_64", target_arch = "aarch64")
+///
+/// On Windows the two clocks count cycles and not nanoseconds: its
+/// processor times move once in 15.6 ms. A time is only ever held to
+/// another of the same record or the same trial, so nothing else differs
+/// (`crate::pace`).
+pub(crate) const TIMES: bool = cfg!(any(
+    all(
+        any(target_os = "linux", target_os = "macos"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(windows, target_arch = "x86_64")
 ));
 
 /// Why a program runs without its native code.

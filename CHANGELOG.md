@@ -115,8 +115,12 @@ the release does not publish without one (`tests/release_corpus.rs`,
     0017 and 0023). A Mac with Apple's own processor has cores of two kinds:
     a run's time is held only against runs that ended on the same kind, and a
     run whose kind cannot be told is not counted.
-  - **On Windows a script's runs are not timed yet.** A warmed script runs its
-    native code, and `cig cherry why` says that its runs are not timed there.
+  - **On Windows they are timed too, in cycles.** Windows' processor times
+    move once in 15.6 ms, so a run's time there is the cycles the system
+    charges its process, and a turn of a trial its thread's. A script's runs
+    are only ever held to each other, so nothing else differs. A record of
+    timed runs has its system in its name on Windows and macOS, as an entry
+    has: a home that two systems share keeps one for each.
   - **Windows on ARM loads none yet.**
   - **How:** the code is read from its file once, held to its hash and copied
     into memory that is written once and can then only be read and run

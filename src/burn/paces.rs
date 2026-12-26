@@ -17,15 +17,19 @@
 //! share, or two versions of cig in turn, keeps a record for each. What the
 //! record itself holds to is the build ([`crate::pace::Record`]).
 //!
-//! **On macOS the system's number is in the name too,** the number an
-//! entry of native code has in its own name there
+//! **On Windows and macOS the system's number is in the name too,** the
+//! number an entry of native code has in its own name there
 //! ([`nativecache::name_of`]). A sample is not the same thing on every
-//! system: what stands for its core is a core's number on Linux and the
-//! kind of the core on macOS (`kinds`, below). A home on a share that a Linux
-//! machine and a Mac with a like processor both use would otherwise hold
-//! one record for the two, and a run on the bytecode from the one would be
-//! held against a run on native code from the other. Linux's names are
-//! what they were, so no record there starts over.
+//! system. Its time is nanoseconds on Linux and macOS and cycles on
+//! Windows ([`sample`]). What stands for its core is a core's number on
+//! Linux and Windows and the kind of the core on macOS (`kinds`, below).
+//! A home on a share that two such machines with a like processor both
+//! use would otherwise hold one record for the two, and a run on the
+//! bytecode from the one would be held against a run on native code from
+//! the other: cycles against nanoseconds. A record carries no unit of its
+//! own, and needs none: its name is its system's, so a record that is
+//! read was written with this system's unit. Linux's names are what they
+//! were, so no record there starts over.
 //!
 //! **A write** is the profiles': the whole file under a temporary name,
 //! renamed into its place. Two runs that end at once each read the file
@@ -58,7 +62,7 @@ const MODULE_AT: usize = 32;
 
 /// The name of the record of `module` for this cig on this machine:
 /// `blake3("cig paces 1\0" ‖ module ‖ processor ‖ version)`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn name_of(module: &[u8; 32]) -> [u8; 32] {
     // One buffer and one call: this is on the path of every run that has
     // native code.
@@ -76,17 +80,22 @@ fn name_of(module: &[u8; 32]) -> [u8; 32] {
     *blake3::hash(&said).as_bytes()
 }
 
-/// [`name_of`] on macOS: with the system's number after the version.
-#[cfg(target_os = "macos")]
+/// [`name_of`] on Windows and on macOS: with the system's number after
+/// the version.
+#[cfg(any(windows, target_os = "macos"))]
 fn name_of(module: &[u8; 32]) -> [u8; 32] {
-    name_on(module, Some(nativecache::MACOS))
+    let system = match cfg!(windows) {
+        true => nativecache::WINDOWS,
+        false => nativecache::MACOS,
+    };
+    name_on(module, Some(system))
 }
 
 /// The name of the record of `module` for this cig and this processor on
 /// a system: Linux's, which names none (`None`), or one with the system's
 /// number, little-endian, after the version's 32 bytes. [`name_of`] is
 /// this for the system cig was built for; the tests ask it for the others.
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, windows, target_os = "macos"))]
 fn name_on(module: &[u8; 32], system: Option<u32>) -> [u8; 32] {
     let mut version = [0u8; 32];
     for (to, from) in version.iter_mut().zip(crate::VERSION.as_bytes()) {
@@ -234,6 +243,16 @@ fn draw() -> bool {
 ///
 /// On macOS what stands for the core is its kind (`kinds`, below), and a
 /// run on a core whose kind cannot be told leaves no sample.
+///
+/// On Windows the time is the cycles the kernel has charged this process
+/// (`QueryProcessCycleTime`), and no nanoseconds. Its processor times
+/// (`GetProcessTimes`) move once in 15.625 ms, which is longer than most
+/// runs; the cycles moved at every reading on the machine that was asked,
+/// grew with the work and stood still through a sleep. Summing them over
+/// the process's threads took 14 to 17 microseconds there, once for a run
+/// that is timed. Cycles are no time where a processor changes its
+/// frequency, and need not be: a pace is held only to paces of the same
+/// record.
 pub(crate) fn sample(steps: u64) -> Option<Sample> {
     if steps == 0 {
         return None;
@@ -284,13 +303,46 @@ pub(crate) fn sample(steps: u64) -> Option<Sample> {
             core: kinds::here()?,
         })
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        use windows_sys::Win32::System::Kernel::PROCESSOR_NUMBER;
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, GetCurrentProcessorNumberEx,
+        };
+        use windows_sys::Win32::System::WindowsProgramming::QueryProcessCycleTime;
+        let mut cycles = 0u64;
+        let mut at = PROCESSOR_NUMBER::default();
+        // SAFETY: each call writes one value, which lives on this stack
+        // through it; the second says where it did not. The handle is the
+        // one that always stands for this process and is never closed.
+        let counted = unsafe {
+            GetCurrentProcessorNumberEx(&mut at);
+            QueryProcessCycleTime(GetCurrentProcess(), &mut cycles)
+        };
+        if counted == 0 {
+            return None;
+        }
+        Some(Sample {
+            steps,
+            nanos: cycles,
+            core: classes::core_of(at.Group, at.Number)?,
+        })
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        all(windows, target_arch = "x86_64")
+    )))]
     None
 }
 
 /// The nanoseconds a processor has worked on this thread since it began,
 /// where the system says them. A run that sleeps, as a game does between two
 /// frames, has the same clock before and after.
+///
+/// On Windows it is the thread's cycles (`QueryThreadCycleTime`), for the
+/// reason [`sample`] has: one reading took 274 ns on the machine that was
+/// asked, and its smallest step was 489 cycles.
 pub(crate) fn worked() -> Option<u64> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
@@ -305,14 +357,29 @@ pub(crate) fn worked() -> Option<u64> {
         let nanos = u64::try_from(time.tv_nsec).ok()?;
         seconds.checked_mul(1_000_000_000)?.checked_add(nanos)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        use windows_sys::Win32::System::Threading::GetCurrentThread;
+        use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
+        let mut cycles = 0u64;
+        // SAFETY: the call writes one value, which lives on this stack
+        // through it, or says that it did not. The handle is the one that
+        // always stands for this thread and is never closed.
+        let counted = unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) };
+        (counted != 0).then_some(cycles)
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        all(windows, target_arch = "x86_64")
+    )))]
     None
 }
 
 /// How much `core` gets done beside the machine's strongest, which has
 /// 1024, as the kernel's scheduler has it; 1024 where it does not say,
 /// which is a machine whose cores are all one kind.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", all(windows, target_arch = "x86_64"))))]
 fn capacity(core: u16) -> u32 {
     let file = format!("/sys/devices/system/cpu/cpu{core}/cpu_capacity");
     fs::read_to_string(file)
@@ -326,6 +393,148 @@ fn capacity(core: u16) -> u32 {
 #[cfg(target_os = "macos")]
 fn capacity(kind: u16) -> u32 {
     kinds::number_of(kind)
+}
+
+/// On Windows what the system says of a core is its efficiency class
+/// ([`classes`]), asked once a process: the machine's cores do not change
+/// under it.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn capacity(core: u16) -> u32 {
+    static CORES: std::sync::OnceLock<Vec<classes::Core>> = std::sync::OnceLock::new();
+    classes::capacity_of(core, CORES.get_or_init(classes::here))
+}
+
+/// The classes of core a Windows machine has.
+///
+/// Windows gives each core an efficiency class
+/// (`GetLogicalProcessorInformationEx`, `RelationProcessorCore`): a core
+/// of a higher class does more and takes more power than one of a lower.
+/// That is an order and no figure, and an order is all a record uses of a
+/// capacity ([`Kinds::Ordered`]): the highest class there is stands as
+/// 1024 and each class below it as half of the one above, so that no two
+/// classes are within an eighth of each other, which is what a record
+/// takes for one kind. A machine whose cores are all one class, and a
+/// Windows that says no class, has 1024 for every core.
+///
+/// A sample's core is its number among all the machine's: its processor
+/// group times 64, and its number in the group.
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+mod classes {
+    /// The logical processors of one core: their group, a bit for each of
+    /// them in it, and the core's efficiency class.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) struct Core {
+        pub(super) group: u16,
+        pub(super) mask: u64,
+        pub(super) class: u8,
+    }
+
+    /// What stands for the processor `number` of `group` in a sample.
+    pub(super) fn core_of(group: u16, number: u8) -> Option<u16> {
+        group.checked_mul(64)?.checked_add(u16::from(number))
+    }
+
+    /// The cores in what `GetLogicalProcessorInformationEx` wrote for
+    /// `RelationProcessorCore` on a 64-bit Windows: records one after
+    /// another, each with its kind (0 for a core) and its own length in its
+    /// first eight bytes, then the flags, the class, twenty bytes kept
+    /// free, the count of groups, and sixteen bytes a group: the mask and
+    /// the group's number. A record that is no core's is passed over, and
+    /// one that is cut short ends the reading.
+    pub(super) fn read(mut bytes: &[u8]) -> Vec<Core> {
+        const HEAD: usize = 32;
+        const GROUP: usize = 16;
+        let word = |bytes: &[u8], at: usize| -> Option<u32> {
+            Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+        };
+        let mut cores = Vec::new();
+        while let (Some(kind), Some(size)) = (word(bytes, 0), word(bytes, 4)) {
+            let Some(record) = usize::try_from(size)
+                .ok()
+                .and_then(|size| bytes.get(..size))
+            else {
+                break;
+            };
+            if record.len() < 8 {
+                break;
+            }
+            bytes = bytes.get(record.len()..).unwrap_or_default();
+            let (Some(class), Some(groups)) = (record.get(9), record.get(30..HEAD)) else {
+                continue;
+            };
+            if kind != 0 {
+                continue;
+            }
+            let groups = usize::from(u16::from_le_bytes([groups[0], groups[1]]));
+            let masks = record.get(HEAD..).unwrap_or_default().chunks_exact(GROUP);
+            for group in masks.take(groups) {
+                let (mask, rest) = group.split_at(8);
+                let (Ok(mask), Some(number)) = (mask.try_into(), rest.get(..2)) else {
+                    continue;
+                };
+                cores.push(Core {
+                    group: u16::from_le_bytes([number[0], number[1]]),
+                    mask: u64::from_le_bytes(mask),
+                    class: *class,
+                });
+            }
+        }
+        cores
+    }
+
+    /// What stands for `core` ([`core_of`]) among `cores`: 1024 for the
+    /// highest class there is, half for each class below it, and 1024 for a
+    /// core nothing is said of.
+    pub(super) fn capacity_of(core: u16, cores: &[Core]) -> u32 {
+        let (group, number) = (core / 64, core % 64);
+        let own = cores
+            .iter()
+            .find(|of| of.group == group && of.mask >> number & 1 == 1);
+        let highest = cores.iter().map(|of| of.class).max();
+        match (own, highest) {
+            (Some(own), Some(highest)) => 1024 >> (highest - own.class).min(10),
+            _ => 1024,
+        }
+    }
+
+    /// This machine's cores, as the system says them; none where it does
+    /// not.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(super) fn here() -> Vec<Core> {
+        use windows_sys::Win32::System::SystemInformation::{
+            GetLogicalProcessorInformationEx, RelationProcessorCore,
+        };
+        let mut len = 0u32;
+        // SAFETY: with no buffer and a length of nothing the call writes
+        // the length it needs, which lives on this stack, and no more.
+        unsafe {
+            GetLogicalProcessorInformationEx(RelationProcessorCore, std::ptr::null_mut(), &mut len)
+        };
+        let Ok(bytes) = usize::try_from(len) else {
+            return Vec::new();
+        };
+        // Words of eight bytes, so that the records lie as the system
+        // aligns them.
+        let mut held = vec![0u64; bytes.div_ceil(8)];
+        // SAFETY: the buffer is `len` bytes or more, aligned for the
+        // records, and lives through the call, which writes at most `len`
+        // bytes and says how many.
+        let said = unsafe {
+            GetLogicalProcessorInformationEx(
+                RelationProcessorCore,
+                held.as_mut_ptr().cast(),
+                &mut len,
+            )
+        };
+        if said == 0 {
+            return Vec::new();
+        }
+        let all: Vec<u8> = held.iter().flat_map(|word| word.to_ne_bytes()).collect();
+        read(
+            all.get(..usize::try_from(len).unwrap_or(0))
+                .unwrap_or_default(),
+        )
+    }
 }
 
 /// The kinds of core a Mac has: its performance levels.
@@ -709,23 +918,32 @@ mod tests {
         said.extend_from_slice(&version);
         let linux = *blake3::hash(&said).as_bytes();
         assert_eq!(name_on(&MODULE, None), linux);
-        // macOS's has its number after that, so one home holds a record
-        // for each and neither reads the other's.
-        said.extend_from_slice(&nativecache::MACOS.to_le_bytes());
-        let macos = *blake3::hash(&said).as_bytes();
+        // Windows' and macOS's have their number after that, so one home
+        // holds a record for each and none reads another's: Windows'
+        // samples are cycles, and a Mac's cores are kinds.
+        let with = |system: u32| {
+            let mut said = said.clone();
+            said.extend_from_slice(&system.to_le_bytes());
+            *blake3::hash(&said).as_bytes()
+        };
+        let (windows, macos) = (with(nativecache::WINDOWS), with(nativecache::MACOS));
+        assert_eq!(name_on(&MODULE, Some(nativecache::WINDOWS)), windows);
         assert_eq!(name_on(&MODULE, Some(nativecache::MACOS)), macos);
-        assert_ne!(linux, macos);
-        let here = match cfg!(target_os = "macos") {
-            true => macos,
-            false => linux,
+        assert!(linux != macos && linux != windows && windows != macos);
+        let here = if cfg!(windows) {
+            windows
+        } else if cfg!(target_os = "macos") {
+            macos
+        } else {
+            linux
         };
         assert_eq!(name_of(&MODULE), here);
         // And a record under another system's name is not this one's: it
         // is not found, and a run starts its own.
         let _home = Home::new();
-        let other = match cfg!(target_os = "macos") {
+        let other = match cfg!(windows) {
             true => linux,
-            false => macos,
+            false => windows,
         };
         let elsewhere = SHELF.path_of(&other);
         fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
@@ -739,7 +957,11 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        all(windows, target_arch = "x86_64")
+    ))]
     fn a_sample_is_this_processs_own_time() {
         assert!(
             sample(0).is_none(),
@@ -763,6 +985,16 @@ mod tests {
         assert_eq!(capacity(u16::MAX), 1024, "a core there is not");
         #[cfg(target_os = "macos")]
         assert!(second.core < 2, "kind {}", second.core);
+        // Windows' cores have numbers too, and the one a sample names is
+        // one the system lists with a class.
+        #[cfg(windows)]
+        {
+            let cores = classes::here();
+            let (group, number) = (second.core / 64, second.core % 64);
+            let listed = |of: &classes::Core| of.group == group && of.mask >> number & 1 == 1;
+            assert!(cores.iter().any(listed), "core {}: {cores:?}", second.core);
+            assert_eq!(capacity(u16::MAX), 1024, "a core there is not");
+        }
         // Waiting takes none.
         let before = sample(1).expect("a clock").nanos;
         std::thread::sleep(Duration::from_millis(30));
@@ -806,6 +1038,103 @@ mod tests {
         for pair in numbers.windows(2) {
             assert!(pair[1] > 0 && pair[1] * 8 < pair[0] * 7, "{numbers:?}");
         }
+    }
+
+    /// What Windows writes of one core: its class, and a mask and a number
+    /// for each group it has processors in. `kind` 0 is a core's record.
+    fn windows_says(kind: u32, class: u8, groups: &[(u64, u16)]) -> Vec<u8> {
+        let size = 32 + 16 * groups.len();
+        let mut said = Vec::with_capacity(size);
+        said.extend_from_slice(&kind.to_le_bytes());
+        said.extend_from_slice(&(size as u32).to_le_bytes());
+        // The flags, the class, twenty bytes kept free, the count.
+        said.extend_from_slice(&[1, class]);
+        said.extend_from_slice(&[0; 20]);
+        said.extend_from_slice(&(groups.len() as u16).to_le_bytes());
+        for (mask, group) in groups {
+            said.extend_from_slice(&mask.to_le_bytes());
+            said.extend_from_slice(&group.to_le_bytes());
+            said.extend_from_slice(&[0; 6]);
+        }
+        said
+    }
+
+    #[test]
+    fn a_windows_core_has_the_class_the_system_gives_it() {
+        use classes::{capacity_of, core_of, read, Core};
+        // A machine made up: two cores of class 1 with two processors
+        // each, four of class 0 with one each, and one core of class 1 in
+        // a second group. A record of another kind lies between them.
+        let mut said = Vec::new();
+        said.extend(windows_says(0, 1, &[(0b0011, 0)]));
+        said.extend(windows_says(0, 1, &[(0b1100, 0)]));
+        said.extend(windows_says(2, 9, &[(u64::MAX, 0)]));
+        for n in 4..8 {
+            said.extend(windows_says(0, 0, &[(1 << n, 0)]));
+        }
+        said.extend(windows_says(0, 1, &[(0b1, 1)]));
+        let cores = read(&said);
+        assert_eq!(cores.len(), 7, "{cores:?}");
+        let first = Core {
+            group: 0,
+            mask: 0b0011,
+            class: 1,
+        };
+        assert_eq!(cores[0], first);
+        // The higher class is the stronger: 1024, and the lower half of it.
+        for (group, number, capacity) in [
+            (0, 0, 1024),
+            (0, 3, 1024),
+            (0, 4, 512),
+            (0, 7, 512),
+            (1, 0, 1024),
+            // A processor nothing is said of.
+            (0, 8, 1024),
+            (1, 1, 1024),
+            (2, 0, 1024),
+        ] {
+            let core = core_of(group, number).expect("a number");
+            assert_eq!(capacity_of(core, &cores), capacity, "{group}:{number}");
+        }
+        assert_eq!(
+            (core_of(1, 63), core_of(1023, 63)),
+            (Some(127), Some(65_535))
+        );
+        assert_eq!(core_of(1024, 0), None, "no such group");
+        // Two classes are never one kind to a record, and the order is the
+        // system's: a core of the lower class is the weaker.
+        let (weak, strong) = (capacity_of(4, &cores), capacity_of(0, &cores));
+        assert!(u64::from(weak) * 8 < u64::from(strong) * 7);
+        // Cores of one class, and a Windows that says none: all 1024.
+        let alike: Vec<u8> = (0..4)
+            .flat_map(|n| windows_says(0, 0, &[(1 << n, 0)]))
+            .collect();
+        assert_eq!(capacity_of(2, &read(&alike)), 1024);
+        assert_eq!(capacity_of(2, &read(&[])), 1024);
+        // Three classes: each half of the one above.
+        let three: Vec<u8> = (0..3u8)
+            .flat_map(|n| windows_says(0, n, &[(1 << n, 0)]))
+            .collect();
+        let three = read(&three);
+        let stand: Vec<u32> = (0..3).map(|core| capacity_of(core, &three)).collect();
+        assert_eq!(stand, [256, 512, 1024]);
+        // What is cut short is read as far as it is whole, and never past
+        // its end: a record that says it is longer than what is there, and
+        // one that says it is shorter than its own start.
+        let whole = windows_says(0, 3, &[(0b1, 0)]);
+        for cut in 0..whole.len() {
+            assert_eq!(read(&whole[..cut]), [], "{cut} bytes");
+        }
+        let mut two = whole.clone();
+        two.extend_from_slice(&whole[..20]);
+        assert_eq!(read(&two).len(), 1);
+        let mut short = whole.clone();
+        short[4..8].copy_from_slice(&4u32.to_le_bytes());
+        assert_eq!(read(&short), []);
+        // A core that says more groups than it holds gives those it holds.
+        let mut more = whole;
+        more[30..32].copy_from_slice(&7u16.to_le_bytes());
+        assert_eq!(read(&more).len(), 1);
     }
 
     #[test]
