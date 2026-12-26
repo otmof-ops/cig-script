@@ -209,10 +209,11 @@ fn root() -> PathBuf {
 
 /// The number of Windows in an entry's name there ([`name_of`]).
 #[cfg(any(test, windows, target_os = "macos"))]
-const WINDOWS: u32 = 1;
-/// The number of macOS in an entry's name there ([`name_of`]).
+pub(super) const WINDOWS: u32 = 1;
+/// The number of macOS in an entry's name there ([`name_of`]), and in the
+/// name of a record of timed runs ([`super::paces`]).
 #[cfg(any(test, windows, target_os = "macos"))]
-const MACOS: u32 = 2;
+pub(super) const MACOS: u32 = 2;
 
 /// The name of the entry for `module` (the BLAKE3 in the bytecode module's
 /// header) on `arch`: `blake3("cig native cache 1\0" ‖ module ‖ INTERFACE ‖

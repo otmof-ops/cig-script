@@ -17,6 +17,16 @@
 //! share, or two versions of cig in turn, keeps a record for each. What the
 //! record itself holds to is the build ([`crate::pace::Record`]).
 //!
+//! **On macOS the system's number is in the name too,** the number an
+//! entry of native code has in its own name there
+//! ([`nativecache::name_of`]). A sample is not the same thing on every
+//! system: what stands for its core is a core's number on Linux and the
+//! kind of the core on macOS (`kinds`, below). A home on a share that a Linux
+//! machine and a Mac with a like processor both use would otherwise hold
+//! one record for the two, and a run on the bytecode from the one would be
+//! held against a run on native code from the other. Linux's names are
+//! what they were, so no record there starts over.
+//!
 //! **A write** is the profiles': the whole file under a temporary name,
 //! renamed into its place. Two runs that end at once each read the file
 //! again before they write, and where the second read is too early the
@@ -30,7 +40,7 @@
 use super::modcache;
 use super::nativecache;
 use super::shelf::{Shelf, Stats};
-use crate::pace::{Build, Choice, Record, Sample, Stage, Verdict, MOST_BYTES};
+use crate::pace::{Build, Choice, Kinds, Record, Sample, Stage, Verdict, MOST_BYTES};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
@@ -48,6 +58,7 @@ const MODULE_AT: usize = 32;
 
 /// The name of the record of `module` for this cig on this machine:
 /// `blake3("cig paces 1\0" ‖ module ‖ processor ‖ version)`.
+#[cfg(not(target_os = "macos"))]
 fn name_of(module: &[u8; 32]) -> [u8; 32] {
     // One buffer and one call: this is on the path of every run that has
     // native code.
@@ -61,6 +72,33 @@ fn name_of(module: &[u8; 32]) -> [u8; 32] {
     machine.copy_from_slice(&processor().to_le_bytes());
     for (to, from) in rest.iter_mut().zip(version) {
         *to = *from;
+    }
+    *blake3::hash(&said).as_bytes()
+}
+
+/// [`name_of`] on macOS: with the system's number after the version.
+#[cfg(target_os = "macos")]
+fn name_of(module: &[u8; 32]) -> [u8; 32] {
+    name_on(module, Some(nativecache::MACOS))
+}
+
+/// The name of the record of `module` for this cig and this processor on
+/// a system: Linux's, which names none (`None`), or one with the system's
+/// number, little-endian, after the version's 32 bytes. [`name_of`] is
+/// this for the system cig was built for; the tests ask it for the others.
+#[cfg(any(test, target_os = "macos"))]
+fn name_on(module: &[u8; 32], system: Option<u32>) -> [u8; 32] {
+    let mut version = [0u8; 32];
+    for (to, from) in version.iter_mut().zip(crate::VERSION.as_bytes()) {
+        *to = *from;
+    }
+    let mut said = Vec::with_capacity(NAME_PREFIX.len() + 32 + 4 + 32 + 4);
+    said.extend_from_slice(NAME_PREFIX);
+    said.extend_from_slice(module);
+    said.extend_from_slice(&processor().to_le_bytes());
+    said.extend_from_slice(&version);
+    if let Some(system) = system {
+        said.extend_from_slice(&system.to_le_bytes());
     }
     *blake3::hash(&said).as_bytes()
 }
@@ -153,9 +191,18 @@ pub(crate) fn add(module: &[u8; 32], choice: &Choice, sample: Sample) -> io::Res
             .or_insert_with(|| capacity(core))
     };
     keep(module, |record| {
-        record.add(choice, sample, now(), &capacity)
+        record.add_among(choice, sample, now(), &capacity, KINDS)
     })
 }
+
+/// What two capacities that differ say of their cores here
+/// ([`capacity`]): which is the stronger, or on macOS only that they are
+/// two kinds.
+const KINDS: Kinds = if cfg!(target_os = "macos") {
+    Kinds::Apart
+} else {
+    Kinds::Ordered
+};
 
 /// A run of a script with no native code has ended, and left something
 /// for a build to come.
@@ -184,6 +231,9 @@ fn draw() -> bool {
 /// The sample a run leaves whose script has just ended after `steps`: the
 /// CPU time of this process since it began, and the core it is on. `None`
 /// where the system has no such clock or the script took no step.
+///
+/// On macOS what stands for the core is its kind (`kinds`, below), and a
+/// run on a core whose kind cannot be told leaves no sample.
 pub(crate) fn sample(steps: u64) -> Option<Sample> {
     if steps == 0 {
         return None;
@@ -217,7 +267,24 @@ pub(crate) fn sample(steps: u64) -> Option<Sample> {
             core: u16::try_from(core).ok()?,
         })
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        let mut time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: the call writes one value, which lives on this stack
+        // through it, or says that it did not.
+        let clock = unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut time) };
+        let seconds = u64::try_from(time.tv_sec).ok().filter(|_| clock == 0)?;
+        let nanos = u64::try_from(time.tv_nsec).ok()?;
+        Some(Sample {
+            steps,
+            nanos: seconds.checked_mul(1_000_000_000)?.checked_add(nanos)?,
+            core: kinds::here()?,
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     None
 }
 
@@ -225,7 +292,7 @@ pub(crate) fn sample(steps: u64) -> Option<Sample> {
 /// where the system says them. A run that sleeps, as a game does between two
 /// frames, has the same clock before and after.
 pub(crate) fn worked() -> Option<u64> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let mut time = libc::timespec {
             tv_sec: 0,
@@ -238,19 +305,124 @@ pub(crate) fn worked() -> Option<u64> {
         let nanos = u64::try_from(time.tv_nsec).ok()?;
         seconds.checked_mul(1_000_000_000)?.checked_add(nanos)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     None
 }
 
 /// How much `core` gets done beside the machine's strongest, which has
 /// 1024, as the kernel's scheduler has it; 1024 where it does not say,
 /// which is a machine whose cores are all one kind.
+#[cfg(not(target_os = "macos"))]
 fn capacity(core: u16) -> u32 {
     let file = format!("/sys/devices/system/cpu/cpu{core}/cpu_capacity");
     fs::read_to_string(file)
         .ok()
         .and_then(|said| said.trim().parse().ok())
         .unwrap_or(1024)
+}
+
+/// On macOS a sample's core is its kind, and a kind's number stands for
+/// it ([`kinds::number_of`]): no figure for what it gets done.
+#[cfg(target_os = "macos")]
+fn capacity(kind: u16) -> u32 {
+    kinds::number_of(kind)
+}
+
+/// The kinds of core a Mac has: its performance levels.
+///
+/// A Mac with Apple's own processor has cores of two kinds, and the system
+/// moves a thread between them as it sees fit: the same work takes a
+/// different time on each. The system says how many kinds there are
+/// (`hw.nperflevels`), how many cores each has (`hw.perflevelN.logicalcpu`,
+/// level 0 the one that does the most) and the number of the core a thread
+/// is on (`pthread_cpu_number_np`). It publishes no figure for how much
+/// one kind does beside the other, and none is used: a sample says which
+/// kind its run ended on, and samples of two kinds are never held to each
+/// other ([`Kinds::Apart`]).
+///
+/// **Which numbers are which level's is not published either.** What is
+/// taken here: the cores of the last level have the first numbers, and
+/// level 0's follow. That is how the machines known to us are numbered,
+/// and no Mac with two levels was asked when this was written: GitHub's
+/// runners are virtual machines that say one level. Where it is not so,
+/// some samples stand under the other kind's name and like is held to
+/// unlike; the order of the two is used nowhere. A number outside all
+/// levels, more levels than two, or a system that does not say its levels
+/// (macOS 11) is no kind, and the run is no sample.
+///
+/// An Intel Mac has one kind and is asked nothing.
+#[cfg(any(test, target_os = "macos"))]
+mod kinds {
+    /// The kind of the core numbered `core` (`None`: the system gave no
+    /// number) on a machine whose performance levels have so many cores
+    /// each, level 0 first: the level's number.
+    pub(super) fn kind_of(core: Option<usize>, levels: &[usize]) -> Option<u16> {
+        match *levels {
+            // One kind: whichever core it is.
+            [_] => Some(0),
+            [first, last] => match core? {
+                core if core < last => Some(1),
+                core if core - last < first => Some(0),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// What stands for a kind where a core's capacity is asked: 1024 for
+    /// level 0, and for each level after it half of the one before, so
+    /// that no two are within an eighth of each other, which is what the
+    /// record takes for one kind. The halves say nothing of the cores.
+    pub(super) fn number_of(kind: u16) -> u32 {
+        1024 >> kind.min(10)
+    }
+
+    /// The kind of the core this thread is on.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(super) fn here() -> Option<u16> {
+        let levels = usize::try_from(asked(c"hw.nperflevels")?).ok()?;
+        match levels {
+            1 => kind_of(None, &[0]),
+            2 => {
+                let first = usize::try_from(asked(c"hw.perflevel0.logicalcpu")?).ok()?;
+                let last = usize::try_from(asked(c"hw.perflevel1.logicalcpu")?).ok()?;
+                let mut core: libc::size_t = 0;
+                // SAFETY: the call writes one value, which lives on this
+                // stack through it, or says that it did not. The function
+                // is in every macOS this target runs on (11 and later).
+                let said = unsafe { libc::pthread_cpu_number_np(&mut core) };
+                kind_of((said == 0).then_some(core), &[first, last])
+            }
+            _ => None,
+        }
+    }
+
+    /// An Intel Mac's cores are one kind.
+    #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+    pub(super) fn here() -> Option<u16> {
+        kind_of(None, &[0])
+    }
+
+    /// One whole number the system keeps under `name`.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn asked(name: &std::ffi::CStr) -> Option<i32> {
+        let mut value: libc::c_int = 0;
+        let mut len = std::mem::size_of::<libc::c_int>();
+        let nothing = std::ptr::null_mut();
+        // SAFETY: the name ends in a zero byte, the value and its length
+        // live on this stack through the call, and the call writes at most
+        // the length it is given.
+        let said = unsafe {
+            libc::sysctlbyname(
+                name.as_ptr(),
+                (&mut value as *mut libc::c_int).cast(),
+                &mut len,
+                nothing,
+                0,
+            )
+        };
+        (said == 0 && len == std::mem::size_of::<libc::c_int>()).then_some(value)
+    }
 }
 
 /// Forget what the runs of `module` were timed at on this machine: `true`
@@ -526,7 +698,48 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    fn a_name_has_its_system_in_it_where_a_sample_is_another_thing() {
+        // Linux's name is the one without a system, as it always was.
+        let mut said = NAME_PREFIX.to_vec();
+        said.extend_from_slice(&MODULE);
+        said.extend_from_slice(&processor().to_le_bytes());
+        let mut version = [0u8; 32];
+        let own = crate::VERSION.as_bytes();
+        version[..own.len()].copy_from_slice(own);
+        said.extend_from_slice(&version);
+        let linux = *blake3::hash(&said).as_bytes();
+        assert_eq!(name_on(&MODULE, None), linux);
+        // macOS's has its number after that, so one home holds a record
+        // for each and neither reads the other's.
+        said.extend_from_slice(&nativecache::MACOS.to_le_bytes());
+        let macos = *blake3::hash(&said).as_bytes();
+        assert_eq!(name_on(&MODULE, Some(nativecache::MACOS)), macos);
+        assert_ne!(linux, macos);
+        let here = match cfg!(target_os = "macos") {
+            true => macos,
+            false => linux,
+        };
+        assert_eq!(name_of(&MODULE), here);
+        // And a record under another system's name is not this one's: it
+        // is not found, and a run starts its own.
+        let _home = Home::new();
+        let other = match cfg!(target_os = "macos") {
+            true => linux,
+            false => macos,
+        };
+        let elsewhere = SHELF.path_of(&other);
+        fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+        let mut theirs = Record::new();
+        theirs.add_before(took(3000));
+        fs::write(&elsewhere, theirs.to_bytes(&MODULE)).unwrap();
+        assert!(read(&MODULE).is_none());
+        add_before(&MODULE, took(1000)).unwrap();
+        assert_eq!(fs::read(&elsewhere).unwrap(), theirs.to_bytes(&MODULE));
+        assert_eq!(SHELF.files().len(), 2, "one for each system");
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn a_sample_is_this_processs_own_time() {
         assert!(
             sample(0).is_none(),
@@ -544,11 +757,114 @@ mod tests {
             "core {}",
             second.core
         );
+        // Linux's cores have numbers, and one there is not is as strong as
+        // any. A Mac's sample has the kind of its core: the level's number.
+        #[cfg(target_os = "linux")]
         assert_eq!(capacity(u16::MAX), 1024, "a core there is not");
+        #[cfg(target_os = "macos")]
+        assert!(second.core < 2, "kind {}", second.core);
         // Waiting takes none.
         let before = sample(1).expect("a clock").nanos;
         std::thread::sleep(Duration::from_millis(30));
         let _ = before;
+    }
+
+    #[test]
+    fn a_macs_core_is_of_the_level_its_number_lies_in() {
+        use kinds::{kind_of, number_of};
+        // One level, as an Intel Mac and a virtual machine have: whichever
+        // core it is, and where the system gives no number too.
+        for core in [None, Some(0), Some(7), Some(usize::MAX)] {
+            assert_eq!(kind_of(core, &[8]), Some(0), "{core:?}");
+        }
+        // Two levels, made up: eight cores of level 0 and four of level 1.
+        // The last level's cores have the first numbers.
+        let levels = [8, 4];
+        for (core, kind) in [
+            (0, Some(1)),
+            (3, Some(1)),
+            (4, Some(0)),
+            (11, Some(0)),
+            (12, None),
+            (usize::MAX, None),
+        ] {
+            assert_eq!(kind_of(Some(core), &levels), kind, "core {core}");
+        }
+        // Two cores of the first and ten of the last.
+        assert_eq!(kind_of(Some(9), &[2, 10]), Some(1));
+        assert_eq!(kind_of(Some(10), &[2, 10]), Some(0));
+        assert_eq!(kind_of(Some(12), &[2, 10]), None);
+        // No number, no levels, or more levels than two: no kind, and the
+        // run is no sample.
+        assert_eq!(kind_of(None, &levels), None);
+        assert_eq!(kind_of(Some(0), &[]), None);
+        assert_eq!(kind_of(Some(0), &[4, 4, 4]), None);
+        // What stands for a kind keeps every two apart: none is within an
+        // eighth of another, which is what a record takes for one kind.
+        let numbers: Vec<u64> = (0..4).map(|kind| u64::from(number_of(kind))).collect();
+        assert_eq!(numbers.first(), Some(&1024));
+        for pair in numbers.windows(2) {
+            assert!(pair[1] > 0 && pair[1] * 8 < pair[0] * 7, "{numbers:?}");
+        }
+    }
+
+    #[test]
+    fn runs_on_two_kinds_of_a_macs_cores_are_never_held_to_each_other() {
+        use kinds::number_of;
+        let _home = Home::new();
+        let on = |kind: u16, micros: u64| Sample {
+            core: kind,
+            ..took(micros)
+        };
+        // The bytecode's runs ended on one kind and the native code's on
+        // the other, in a fifth of the time: on Linux, where a capacity
+        // says which core does more, that is plainly faster one way
+        // round. Here nobody knows which kind does more, so neither way
+        // round says anything, and the runs go on to a trial.
+        for (bytecode, native) in [(0, 1), (1, 0)] {
+            let mut record = Record::new();
+            let mut apart = Record::new();
+            for record in [&mut record, &mut apart] {
+                record.add_before(on(bytecode, 1000));
+                record.add_before(on(bytecode, 1010));
+            }
+            for _ in 0..=crate::pace::CHECKS {
+                for (record, kinds) in [(&mut record, Kinds::Ordered), (&mut apart, Kinds::Apart)] {
+                    let choice = record.choose(&BUILD, 1000, || true, || true);
+                    if choice.timed {
+                        let run = on(native, 200);
+                        assert_eq!(choice.path, Runs::Native);
+                        record.add_among(&choice, run, 1000, &|kind| number_of(kind), kinds);
+                    }
+                }
+            }
+            let plain = Stage::Decided(Verdict::Faster);
+            let weaker = number_of(native) < number_of(bytecode);
+            assert_eq!(record.standing().stage == plain, weaker, "{native}");
+            assert_eq!(apart.standing().stage, Stage::Trial, "{native}");
+        }
+        // Of one kind they are held to each other as on any machine.
+        for kind in [0, 1] {
+            let mut record = Record::new();
+            record.add_before(on(kind, 1000));
+            for _ in 0..=crate::pace::CHECKS {
+                let choice = record.choose(&BUILD, 1000, || true, || true);
+                record.add_among(
+                    &choice,
+                    on(kind, 200),
+                    1000,
+                    &|k| number_of(k),
+                    Kinds::Apart,
+                );
+            }
+            assert_eq!(
+                record.standing().stage,
+                Stage::Decided(Verdict::Faster),
+                "{kind}"
+            );
+        }
+        // And this build's own rule is the one its system has.
+        assert_eq!(KINDS == Kinds::Apart, cfg!(target_os = "macos"));
     }
 
     #[test]

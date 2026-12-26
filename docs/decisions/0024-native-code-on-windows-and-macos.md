@@ -44,7 +44,7 @@ The run's record has `engine.loader` and, with the loader's own reason, `engine.
 ### 4. What stays off, and why
 
 - **A run that starts a compiler by itself on Windows** (decision 0009). Of what such a start is held to, two things are there. Who may write the compiler's file and its folder is read from their owner and their access list: this user, the administrators, the system and the installer's service, and nobody else; a list that cannot be read whole is no answer, and no answer starts nothing. And the mark of the compiler's file has a changed time, so a copy under the old modified time is another file. Two are not there: a process that gives way to everything else, and a limit on the compiler that holds when its starter is gone. Until then native code is made there when `cig cherry warm` is typed, and every run after it loads it.
-- **The timing of a script's runs (0012), a run's trials (0017) and a try of what the rule refused (0023),** on Windows and on macOS. They go by a process's and a thread's processor time, which only Linux's build reads. So there an entry is used as it was warmed and is not timed, and no path is drawn. The three switches are apart for that: the tin keeps and loads (`KEEPS`), a run asks by itself (`WARMS_ITSELF`), runs are timed (`TIMES`).
+- **The timing of a script's runs (0012), a run's trials (0017) and a try of what the rule refused (0023),** on Windows. They go by a process's and a thread's processor time, which Linux's build and macOS's read (section 6). So on Windows an entry is used as it was warmed and is not timed, and no path is drawn. The three switches are apart for that: the tin keeps and loads (`KEEPS`), a run asks by itself (`WARMS_ITSELF`), runs are timed (`TIMES`).
 
 ### 5. On macOS a run starts a compiler by itself, as on Linux
 
@@ -61,6 +61,28 @@ Decision 0009 holds such a start to three things, and macOS has its own for two 
 **The limit is the starter's too,** for its own time: it reads a profile, starts the compiler and keeps what comes back. A limit somebody set before (`ulimit -t`) is never passed.
 
 What a run asks beside itself while it goes on (decision 0015) counts steps and no clock, so it holds on macOS as it is.
+
+### 6. On macOS a script's runs are timed, as on Linux
+
+Decisions 0012, 0017 and 0023 go by two clocks: a process's processor time for a whole run, and a thread's for a turn of a trial. A probe asked both Macs for them (`crates/cig-native/examples/clock_probe.rs`; GitHub's `macos-15-intel` and `macos-latest`, 2026-12-26, three runs each).
+
+| | Intel | Apple silicon |
+|---|---|---|
+| a thread's processor time: its smallest step, and what a reading costs | 481 to 518 ns; 596 to 788 ns | 125 to 333 ns; 186 to 383 ns |
+| the same over 5 ms and over 50 ms of work, beside the monotonic clock read at the same moments | within 0.1% | within 0.12% over 5 ms; over 50 ms within 0.07% twice, and once 0.6% under it |
+| through 20 ms of sleep | 1.6 to 5.3 ms of work counted, where 29 to 95 ms passed | 4.4 to 5.5 ms, where 29 to 89 ms passed |
+| the core's number, before and after 100 ms of work | read; it changed in one run of three | read; it changed in two of three |
+| kinds of core (`hw.nperflevels`) | 1 | 1: the runner is a virtual machine with three cores |
+
+So both clocks are read there with Linux's two calls and macOS's clock numbers, and a record and a trial hold nanoseconds as on Linux.
+
+**A sample's core is its kind.** A record compares runs that ended on one kind of core (decision 0012). On Linux a sample holds the core's number and the kernel says what each core gets done. macOS publishes no such figure, and none is needed: the system says how many performance levels there are and how many cores each has (`hw.perflevel0.logicalcpu`, the level that does the most, and `hw.perflevel1.logicalcpu`), and the number of the core a thread is on (`pthread_cpu_number_np`). A sample on macOS holds the level. **Samples of two levels are never held to each other,** also not where Linux would: there a run on a weaker core that took less time is plainly faster, and here nobody says which level's time is worth more. An Intel Mac has one level and is asked nothing.
+
+**No kind, no sample.** Where the system does not say its levels (macOS 11), says more than two, or gives a core's number that lies in none, the run is not counted, and the script's runs stay untimed on that machine.
+
+**No Mac with two levels has been asked.** The runner says one, and a thread of the user-interactive class and one of the background class took the same time there, within noise either way. What is taken for such a machine and not seen: that the cores of the last level have the first numbers (cores 0 to 3 of an eight-core machine with four of each are level 1's). The levels' order is used nowhere, so a wrong guess there cannot make a slower path look faster by itself; cores numbered another way would put samples of two kinds into one group, and a verdict would then be as good as on a machine whose kinds are not told apart. The probe's lines `core` and `mac-kinds-of-core` on such a Mac show it: the background thread's core number is below `hw.perflevel1.logicalcpu`, and its thread time is the longer.
+
+**A record's name has its system in it on macOS,** as an entry's has (section 2): a sample is not the same thing on two systems, and a home can lie on a share. Linux's names are what they were.
 - **A file's code.** No file is mapped to be run on Windows or macOS, a program's own included (below).
 - **Windows on ARM.** The probe ran there and its unwind record works. cig-compile makes no code for it, so nothing loads.
 
@@ -78,10 +100,12 @@ What a run asks beside itself while it goes on (decision 0015) counts steps and 
 - The probe (`crates/cig-native/examples/loader_probe.rs`), so that "the system ended the process" is an answer and not a red job.
 - `tests/native_programs.rs`, `tests/native_cache.rs` and `tests/tin_native.rs` on Linux, Windows and macOS: a compiled program's machine code, a kept entry's, an entry under another system's name that is not found, and a refusal under Arbitrary Code Guard that stays a refusal.
 - Linux's `cig`, compared before and after function by function: nothing a loop runs through changed.
+- For the timing on macOS: `tests/warm.rs` there, whose runs decide between a script's two paths by the machine's clock, and the library's tests of the two clocks. The levels are made up in tests that run on every system (`burn::paces::tests`, `pace::tests`): which level a core's number lies in, that no number means no sample, and that runs of two kinds are held to each other in neither direction.
 
 ## What would change it
 
 - **A start-up cost on Windows that the copy explains:** then the view of a program's own file is built for compiled programs.
 - **A process that gives way, a lasting limit and a rule for the compiler's file on Windows:** then a run starts a compiler by itself there, and decision 0009 holds on three systems.
-- **The two clocks read on Windows and macOS,** and an answer to what a small core's time is worth beside a large one's: then runs are timed there.
+- **The cycle counters read on Windows,** whose processor times move once in 15.6 ms: then runs are timed there.
+- **A Mac with two kinds of core that numbers them another way,** or says a third: then a sample's kind is told another way, and until then such a run is not counted.
 - **A policy that becomes a default and refuses the way in for everybody:** then that system gets an entitlement or another way, and this record says which.

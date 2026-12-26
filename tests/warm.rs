@@ -24,9 +24,9 @@
 //! counts processes and not only compilers.
 
 // Where a run starts a compiler by itself: Linux and macOS (`WARMS_ITSELF`
-// in `src/native.rs`). A test that reads what only Linux has says so and
-// is Linux's: `/proc`, `strace`, the idle scheduling class, and the two
-// clocks a script's runs are timed by (`TIMES`).
+// in `src/native.rs`), and on both a script's runs are timed (`TIMES`). A
+// test that reads what only Linux has says so and is Linux's: `/proc`,
+// `strace` and the idle scheduling class.
 #![cfg(all(
     any(target_os = "linux", target_os = "macos"),
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -2501,11 +2501,8 @@ fn a_run_that_goes_on_has_its_native_code_before_it_ends() {
     let out = place.cig(&args, &vars);
     let said = tiers_object(&out);
     assert_eq!(said["native"]["why"], "loaded", "{said}");
-    // Its runs are timed where the clocks for it are read, which is Linux.
-    match cfg!(target_os = "linux") {
-        true => assert_eq!(said["timing"]["state"], "checking", "{said}"),
-        false => assert!(said["timing"].is_null(), "{said}"),
-    }
+    // And its runs are timed from here on.
+    assert_eq!(said["timing"]["state"], "checking", "{said}");
 }
 
 #[test]
@@ -2534,12 +2531,9 @@ fn a_run_that_goes_on_says_what_it_is_in_to_a_compiler_that_asks() {
 }
 
 /// Two million calls of a function that does next to nothing.
-#[cfg(target_os = "linux")]
 const CALLS: &str =
     "pull one(n) { snuff n + 1 }\nroll t = 0\nwhile t < 2000000 { t = one(t) }\nexhale t\n";
 
-// Linux's: a trial goes by a thread's clock, which is read there alone.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_run_that_lasts_gives_a_function_up_that_is_slower_with_its_native_code() {
     // The stand-in's bodies stop where they are entered: a call of `one` goes
@@ -2604,9 +2598,9 @@ fn a_run_does_not_wait_for_an_answer_and_the_next_run_has_it() {
     // One process, and the end of the run started no other.
     assert_eq!((place.processes(), place.ended().len()), (1, 0));
     // The run was on the bytecode to its end: its time is what the native
-    // code to come is held to, where runs are timed.
+    // code to come is held to.
     let paces = place.tin.home().join("tin").join("paces");
-    assert_eq!(paces.exists(), cfg!(target_os = "linux"), "the run's time");
+    assert!(paces.exists(), "the run's time");
     fs::write(&go, "").expect("lets it go");
     let began = Instant::now();
     while place.ended().is_empty() {
@@ -2794,7 +2788,6 @@ fn tiers_object(out: &Output) -> serde_json::Value {
 
 /// One file of a tin as it lies: its path, its bytes, and its modified
 /// and changed times, each in seconds and nanoseconds.
-#[cfg(target_os = "linux")]
 type Lies = (PathBuf, Vec<u8>, i64, i64, i64, i64);
 
 /// [`COLD`] after 5 kB of comments: longer than a first run lowers.
@@ -2832,7 +2825,6 @@ impl Place {
     /// Every file under the tin's folder (the home, with the tin, the
     /// runs and the config, and the keys beside it): its bytes, its
     /// length, and its modified and changed times to the nanosecond.
-    #[cfg(target_os = "linux")]
     fn tin_as_it_lies(&self) -> Vec<Lies> {
         use std::os::unix::fs::MetadataExt;
         fn walk(dir: &Path, out: &mut Vec<Lies>) {
@@ -2866,7 +2858,6 @@ impl Place {
     /// Make every file of the tin three days old, as a tin that was not
     /// used since is: a read that marks a file as in use moves the time
     /// of one that old.
-    #[cfg(target_os = "linux")]
     fn age_the_tin(&self) {
         fn walk(dir: &Path) {
             for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -2885,8 +2876,6 @@ impl Place {
     }
 }
 
-// Linux's: its lines hold how the script's timing stands, and runs are timed there alone.
-#[cfg(target_os = "linux")]
 #[test]
 fn explain_tiers_says_of_each_run_what_that_run_was() {
     let place = Place::new(HOT);
@@ -3200,10 +3189,8 @@ fn explain_tiers_says_what_a_compiler_made_of_the_script() {
         sum.closed = vec![sum.loops.first().map_or(0, |l| l.pc)];
     });
     let mut lost = place.explained(&[]);
-    if cfg!(target_os = "linux") {
-        // Where runs are timed there is a line for that.
-        assert!(lost.remove(3).starts_with("  its timing: "), "{lost:?}");
-    }
+    // Its runs are timed, and there is a line for that.
+    assert!(lost.remove(3).starts_with("  its timing: "), "{lost:?}");
     assert_eq!(lost.len(), 6, "{lost:?}");
     assert!(
         lost[2].contains(" by cig-cherry 0.0.0, from another profile than the one kept now (a file somebody named, or the kept one before it changed). In this run "),
@@ -3461,8 +3448,6 @@ fn explain_tiers_has_a_sentence_for_a_stream_and_for_a_dry_run() {
     );
 }
 
-// Linux's: its lines hold how the script's timing stands, and runs are timed there alone.
-#[cfg(target_os = "linux")]
 #[test]
 fn why_says_what_the_compiler_makes_of_the_kept_profile_and_changes_no_file() {
     // A warmed script: a line a function, and where it stands.
@@ -3637,7 +3622,6 @@ fn run_help_lists_explain_tiers_and_a_line_with_it_is_read() {
 }
 
 /// Where the bytes of a record of timed runs say what (`src/pace.rs`).
-#[cfg(target_os = "linux")]
 mod pace {
     pub const STAGE: usize = 10;
     pub const LOOKS: usize = 11;
@@ -3654,13 +3638,11 @@ mod pace {
     pub const SLOWER: u8 = 6;
 }
 
-#[cfg(target_os = "linux")]
 fn now() -> u64 {
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     since.expect("a clock").as_secs()
 }
 
-#[cfg(target_os = "linux")]
 impl Place {
     /// The records of timed runs in this place's tin, by path.
     fn records(&self) -> Vec<PathBuf> {
@@ -3749,8 +3731,6 @@ impl Place {
     }
 }
 
-// Linux's: runs are timed there alone.
-#[cfg(target_os = "linux")]
 #[test]
 fn the_runs_of_a_script_decide_between_its_two_paths_and_then_leave_nothing() {
     let place = Place::new(HOT);
@@ -3834,8 +3814,6 @@ fn the_runs_of_a_script_decide_between_its_two_paths_and_then_leave_nothing() {
     assert_eq!(place.processes(), 1, "and no compiler was asked again");
 }
 
-// Linux's: runs are timed there alone.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_script_that_was_slower_with_its_native_code_runs_without_until_something_changes() {
     let place = Place::warmed();
@@ -3913,8 +3891,6 @@ fn a_script_that_was_slower_with_its_native_code_runs_without_until_something_ch
     assert_eq!(timing["native_runs"], 0);
 }
 
-// Linux's: runs are timed there alone.
-#[cfg(target_os = "linux")]
 #[test]
 fn what_the_runs_were_timed_at_can_be_forgotten() {
     let place = Place::warmed();
@@ -3981,8 +3957,6 @@ fn what_the_runs_were_timed_at_can_be_forgotten() {
     assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
 }
 
-// Linux's: runs are timed there alone.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_run_that_is_not_the_scripts_own_is_not_timed() {
     // Before there is native code: a script with no warm function, and one

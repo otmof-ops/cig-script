@@ -76,6 +76,12 @@
 //! script with several commands is several kinds of work. And on a machine
 //! with fast and slow cores the core decides more than the path does: the
 //! same program took 27 ms on one and 58 ms on another.
+//!
+//! **What a sample's core is, is its system's:** the core's number on
+//! Linux, and on macOS the kind of the core, its performance level
+//! ([`Kinds`]). Nothing here asks which. What keeps the two out of one
+//! record is the record's name ([`crate::burn::paces`]), which has its
+//! system in it on macOS.
 
 use crate::ranks::{self, Group};
 
@@ -130,6 +136,20 @@ pub(crate) const MOST_BYTES: usize =
 
 /// The most nanoseconds a sample holds: three days and six hours.
 const MOST_NANOS: u64 = (1 << 48) - 1;
+
+/// What the capacities a record is told say of two cores that differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kinds {
+    /// Which of them is the stronger: Linux's `cpu_capacity`. A run on a
+    /// weaker core that took less time is the faster whatever the cores
+    /// are.
+    Ordered,
+    /// That they are two kinds, and no more: the performance levels of a
+    /// Mac, where the level of a core is told by its number and no machine
+    /// with two levels has been asked yet. Samples of two kinds are never
+    /// held to each other, in either direction.
+    Apart,
+}
 
 /// One run of a script, as far as its time goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -452,16 +472,31 @@ impl Record {
         self.before.drain(..more);
     }
 
-    /// A run that was timed has ended. `capacity` is how much a core gets
-    /// done beside the machine's strongest, which has 1024. `false` where
-    /// the run changes nothing: what it was chosen for is no longer what
-    /// the record is about.
+    /// [`Record::add_among`] on a machine whose capacities say which core
+    /// is the stronger, as the tests' machine does.
+    #[cfg(test)]
     pub(crate) fn add(
         &mut self,
         choice: &Choice,
         sample: Sample,
         now: u64,
         capacity: &dyn Fn(u16) -> u32,
+    ) -> bool {
+        self.add_among(choice, sample, now, capacity, Kinds::Ordered)
+    }
+
+    /// A run that was timed has ended. `capacity` is how much a core gets
+    /// done beside the machine's strongest, which has 1024, and `kinds`
+    /// what two capacities that differ tell of their cores. `false` where
+    /// the run changes nothing: what it was chosen for is no longer what
+    /// the record is about.
+    pub(crate) fn add_among(
+        &mut self,
+        choice: &Choice,
+        sample: Sample,
+        now: u64,
+        capacity: &dyn Fn(u16) -> u32,
+        kinds: Kinds,
     ) -> bool {
         if self.build != choice.build {
             // The first run of another build starts over. Where the record
@@ -486,12 +521,12 @@ impl Record {
                 // next run is one.
                 let done = self.native.len() >= CHECKS;
                 if done && self.before.iter().any(|other| other.as_much_as(&sample)) {
-                    self.end_the_checks(now, capacity);
+                    self.end_the_checks(now, capacity, kinds);
                 }
             }
             (Stage::Checking, Path::Bytecode) => {
                 self.add_before(sample);
-                self.end_the_checks(now, capacity);
+                self.end_the_checks(now, capacity, kinds);
             }
             (Stage::Trial, path) => {
                 let side = match path {
@@ -502,7 +537,7 @@ impl Record {
                 if side.len() < MOST_DRAWN {
                     side.push(sample);
                 }
-                self.look(now, capacity);
+                self.look(now, capacity, kinds);
             }
             _ => return false,
         }
@@ -510,8 +545,8 @@ impl Record {
     }
 
     /// The checks are over: plainly faster, or a trial says.
-    fn end_the_checks(&mut self, now: u64, capacity: &dyn Fn(u16) -> u32) {
-        match self.plainly_faster(capacity) {
+    fn end_the_checks(&mut self, now: u64, capacity: &dyn Fn(u16) -> u32, kinds: Kinds) {
+        match self.plainly_faster(capacity, kinds) {
             Some(came) => self.decide(Verdict::Faster, came, now),
             // These came one after another and nobody drew them, so they say
             // nothing in a trial.
@@ -546,16 +581,23 @@ impl Record {
     /// The last three runs on the native code each took less than nine
     /// tenths of the least any run on the bytecode took for as much work,
     /// on a core at least as strong: with a weaker core and less time, the
-    /// native code is the faster whatever the cores are.
-    fn plainly_faster(&self, capacity: &dyn Fn(u16) -> u32) -> Option<Came> {
+    /// native code is the faster whatever the cores are. Where the
+    /// capacities only tell kinds apart ([`Kinds::Apart`]) nobody knows
+    /// which core is the weaker, and the two are of one kind or not held
+    /// to each other.
+    fn plainly_faster(&self, capacity: &dyn Fn(u16) -> u32, kinds: Kinds) -> Option<Came> {
         let last = self.native.get(self.native.len().checked_sub(CHECKS)?..)?;
         let bytecode = || self.before.iter().chain(&self.bytecode);
         let mut shares = Vec::with_capacity(CHECKS);
         for run in last {
-            let strong = u64::from(capacity(run.core)) * 7;
+            let own = u64::from(capacity(run.core));
+            let strong = own * 7;
             let least = bytecode()
                 .filter(|other| other.as_much_as(run))
-                .filter(|other| u64::from(capacity(other.core)) * 8 >= strong)
+                .filter(|other| {
+                    let theirs = u64::from(capacity(other.core));
+                    theirs * 8 >= strong && (kinds == Kinds::Ordered || own * 8 >= theirs * 7)
+                })
                 .map(Sample::pace)
                 .min_by(f64::total_cmp)?;
             let share = run.pace() / least;
@@ -572,8 +614,8 @@ impl Record {
     }
 
     /// Compare the two paths, where the trial has come to its next look.
-    fn look(&mut self, now: u64, capacity: &dyn Fn(u16) -> u32) {
-        if let Some(came) = self.plainly_faster(capacity) {
+    fn look(&mut self, now: u64, capacity: &dyn Fn(u16) -> u32, kinds: Kinds) {
+        if let Some(came) = self.plainly_faster(capacity, kinds) {
             return self.decide(Verdict::Faster, came, now);
         }
         let (native, bytecode) = self.timed();
@@ -1109,6 +1151,57 @@ mod tests {
             Path::Bytecode => on(15, 1000.0),
         });
         assert_eq!(came, Some(Verdict::Same));
+    }
+
+    #[test]
+    fn kinds_that_are_only_told_apart_are_held_to_their_own_alone() {
+        // Two kinds of core of which nobody says which does more: 1024 and
+        // 512 stand for them. The native code on the one took a fifth of
+        // what the bytecode took on the other.
+        let stands_for = |kind: u16| 1024 >> kind;
+        let on = |kind: u16, micros: f64| Sample {
+            core: kind,
+            ..run(180_000, micros)
+        };
+        let came = |bytecode: u16, native: u16, kinds: Kinds| {
+            let mut draws = Draws(11);
+            let mut record = Record::new();
+            record.add_before(on(bytecode, 1000.0));
+            for _ in 0..200 {
+                let draw = draws.next() >> 40 & 1 == 1;
+                let choice = record.choose(&BUILD, 1000, || true, || draw);
+                if !choice.timed {
+                    break;
+                }
+                let sample = match choice.path {
+                    Path::Native => on(native, 200.0),
+                    Path::Bytecode => on(bytecode, 1000.0),
+                };
+                record.add_among(&choice, sample, 1000, &stands_for, kinds);
+            }
+            (record.stage, record.came)
+        };
+        // With an order, the code on the weaker core is plainly faster
+        // after its checks, and the other way round nothing is said.
+        let plain = Stage::Decided(Verdict::Faster);
+        let (stage, read) = came(0, 1, Kinds::Ordered);
+        assert_eq!((stage, read.native), (plain, CHECKS as u16));
+        assert_eq!(came(1, 0, Kinds::Ordered).0, Stage::Decided(Verdict::Same));
+        // Without one neither way round says anything: every run of the
+        // trial is on a kind of its own path alone, no two are compared,
+        // and after the last look the native code stays as a model's pick.
+        for (bytecode, native) in [(0, 1), (1, 0)] {
+            let (stage, read) = came(bytecode, native, Kinds::Apart);
+            assert_eq!(stage, Stage::Decided(Verdict::Same), "{native}");
+            assert_eq!(read.ratio, 10_000, "nothing was compared");
+            assert!(usize::from(read.native) >= MOST, "to the last look");
+        }
+        // Runs of one kind are held to each other whichever kind it is.
+        for kind in [0, 1] {
+            let (stage, read) = came(kind, kind, Kinds::Apart);
+            assert_eq!((stage, read.native), (plain, CHECKS as u16), "{kind}");
+            assert_eq!(read.ratio, 2000);
+        }
     }
 
     /// Records at every stage.
