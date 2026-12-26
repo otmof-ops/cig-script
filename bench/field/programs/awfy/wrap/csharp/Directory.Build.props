@@ -1,0 +1,11 @@
+<Project>
+  <!-- The suite's own C# files, from the folder the suite was fetched into (AWFY_SRC, read from the
+       environment). Its Harness.cs holds an entry point of its own and its Run.cs the loop that prints the
+       suite's lines: Main.cs stands in for both. -->
+  <PropertyGroup>
+    <AwfyCSharp>$(AWFY_SRC)/benchmarks/CSharp</AwfyCSharp>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(AwfyCSharp)/*.cs" Exclude="$(AwfyCSharp)/Harness.cs;$(AwfyCSharp)/Run.cs" />
+  </ItemGroup>
+</Project>

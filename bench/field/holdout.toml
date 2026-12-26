@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# The hold-out set of issue #388: a quarter of all programs, never used to tune anything.
+# Drawn before anything was measured, by `field.py holdout --draw` (SPEC.md B7):
+#   rng = random.Random(f"{seed}:{number}"); each name of the draw, in sorted order, gets rng.random();
+#   the (every name drawn so far + 2) // 4 - (names held out before) smallest are held out.
+# A program added later is drawn by the same rule and seed, in a new draw over the new names
+# alone, so adding one never moves another. `field.py holdout` makes every draw again and
+# refuses a file that does not agree. Nothing here is edited by hand.
+
+seed = 20261226
+
+[[draw]]
+number = 1
+date = 2026-12-26
+names = ["awfy/bounce", "awfy/cd", "awfy/deltablue", "awfy/havlak", "awfy/json", "awfy/list", "awfy/mandelbrot", "awfy/nbody", "awfy/permute", "awfy/queens", "awfy/richards", "awfy/sieve", "awfy/storage", "awfy/towers"]
+held = ["awfy/cd", "awfy/mandelbrot", "awfy/nbody", "awfy/sieve"]

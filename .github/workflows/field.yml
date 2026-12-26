@@ -1,0 +1,238 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# The field's board (#388) on GitHub's x86-64 and aarch64 machines, by hand.
+#
+# `plan`     the programs of this run, from the suites themselves.
+# `tools`    one job a machine builds cig's own tools and installs the field, once: the only jobs
+#            that download anything.
+# `measure`  a job for each program on each machine. SPEC.md takes a program whole from one session, so
+#            one job measures every side of it, on one runner, with no network. After three passes only
+#            the sides that could be the best of their tier go on.
+# `board`    one board from every row, every machine by its class.
+#
+# Nothing is committed: the board, the gaps and the rows are artifacts. Nothing measured leaves the
+# runner any other way. bench/field/README.md and SPEC.md say the rest.
+name: field
+
+on:
+  workflow_dispatch:
+    inputs:
+      languages:
+        description: "Tables of versions.toml and ours.toml, with spaces (empty: all)."
+        type: string
+        default: "cig cigar luajit lua node cpp-gcc"
+      programs:
+        description: "Programs, with commas (empty: all)."
+        type: string
+        default: ""
+      size:
+        description: "The programs' size."
+        type: choice
+        options: [full, small]
+        default: full
+      passes:
+        description: "Passes: at least 11 for a board that counts."
+        type: string
+        default: "11"
+      rounds:
+        description: "Rounds inside one process."
+        type: string
+        default: "30"
+      dry:
+        description: "A dry run: fewer passes allowed, every row and the board marked."
+        type: boolean
+        default: false
+      cig-compile:
+        description: "The branch, tag or commit of cig-compile that is measured, with the cig and the cigar it pins."
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: field-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: the programs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      programs: ${{ steps.programs.outputs.programs }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: programs
+        env:
+          PROGRAMS: ${{ inputs.programs }}
+        run: |
+          set -euo pipefail
+          programs=$(python3 bench/field/field.py --field "$RUNNER_TEMP/field" programs --json --only "$PROGRAMS")
+          echo "programs=$programs" | tee -a "$GITHUB_OUTPUT"
+      - run: python3 bench/field/test_field.py
+
+  tools:
+    name: tools (${{ matrix.arch }})
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runs-on: ubuntu-latest }
+          - { arch: aarch64, runs-on: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 180
+    env:
+      CIG_FIELD: ${{ github.workspace }}/../field
+      CIG_FIELD_OURS: ${{ github.workspace }}/../ours
+      LANGUAGES: ${{ inputs.languages }}
+      CIG_COMPILE: ${{ inputs.cig-compile }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # The field is 7 GB, its archives 4, and what builds it as much again.
+      - name: room on the runner's disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      # cigcompile, cig-cherry, cig and cigar have to be of one build: a cig starts no compiler that was
+      # made for another. cig-compile pins the other two. cig is built as its release is, from a profile
+      # (decision 0014), and everything is static with musl, as it ships.
+      - name: cig's own tools, one build of all four
+        run: |
+          set -euo pipefail
+          target="$ARCH-unknown-linux-musl"
+          git clone -q https://github.com/otmof-ops/cig-compile ../cig-compile
+          git -C ../cig-compile checkout -q "$CIG_COMPILE"
+          bash ../cig-compile/ci/musl-tools.sh
+          export "CC_${target//-/_}=musl-gcc"
+          pinned() {  # pinned CRATE REPOSITORY FOLDER SIDE: the commit cig-compile pins, checked out
+            rev=$(sed -n "s/^$1 = .*rev = \"\([0-9a-f]\{40\}\)\".*/\1/p" ../cig-compile/Cargo.toml)
+            git clone -q "https://github.com/otmof-ops/$2" "$3" && git -C "$3" checkout -q "$rev"
+            echo "$2 at $rev"
+            echo "$4 $rev" >> "$CIG_FIELD_OURS/commits"
+          }
+          mkdir -p "$CIG_FIELD_OURS"
+          pinned cigscript cig-script ../cig-src cig
+          pinned cigarscript cigar-script ../cigar-src cigar
+          built() { (cd "$1" && rustup target add "$target" && shift && cargo build --release --locked --target "$target" "$@"); }
+          (cd ../cig-src && rustup target add "$target" && python3 scripts/build-release.py "$target")
+          built ../cig-compile --bin cigcompile --bin cig-cherry
+          built ../cigar-src --bin cigar
+          install -m 755 "../cig-src/target/$target/release/cig" "$CIG_FIELD_OURS/cig"
+          install -m 755 "$CIG_FIELD_OURS/cig" "$CIG_FIELD_OURS/cig-runtime"
+          install -m 755 "../cig-compile/target/$target/release/cigcompile" "../cig-compile/target/$target/release/cig-cherry" "$CIG_FIELD_OURS/"
+          install -m 755 "../cigar-src/target/$target/release/cigar" "$CIG_FIELD_OURS/cigar"
+          rm -rf ../cig-src/target ../cig-compile/target ../cigar-src/target
+          "$CIG_FIELD_OURS/cig" --version; "$CIG_FIELD_OURS/cig-cherry" --versions; "$CIG_FIELD_OURS/cigar" --version
+
+      - name: fetch, check and install the field
+        run: |
+          set -euo pipefail
+          python3 bench/field/field.py build cosign   # it checks some of the others' signatures
+          # shellcheck disable=SC2086  # the languages are words
+          python3 bench/field/field.py build $LANGUAGES
+          python3 bench/field/field.py fetch cosign   # and with it, the suites' own sources
+          # shellcheck disable=SC2086
+          python3 bench/field/field.py modes $LANGUAGES
+
+      # CPython and Ruby have their install's path built in: every job has the field at the same one.
+      - name: pack both
+        run: |
+          set -euo pipefail
+          tar -C .. --zstd -cf ../tools.tar.zst field/lang field/src ours
+          ls -l ../tools.tar.zst; df -h /
+          mv ../tools.tar.zst .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: field-tools-${{ matrix.arch }}
+          path: tools.tar.zst
+          compression-level: 0
+          retention-days: 3
+
+  measure:
+    name: ${{ matrix.program }} (${{ matrix.machine }})
+    needs: [plan, tools]
+    strategy:
+      fail-fast: false
+      # The account runs 20 jobs at once: a pull request still finds a runner beside these.
+      max-parallel: 12
+      matrix:
+        machine: ["x86-64 runner", "aarch64 runner"]
+        program: ${{ fromJSON(needs.plan.outputs.programs) }}
+        include:
+          - { machine: "x86-64 runner", arch: x86_64, runs-on: ubuntu-latest }
+          - { machine: "aarch64 runner", arch: aarch64, runs-on: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 355
+    env:
+      CIG_FIELD: ${{ github.workspace }}/../field
+      CIG_FIELD_OURS: ${{ github.workspace }}/../ours
+      CIG_FIELD_MACHINE: ${{ matrix.machine }}
+      LANGUAGES: ${{ inputs.languages }}
+      PROGRAM: ${{ matrix.program }}
+      SIZE: ${{ inputs.size }}
+      PASSES: ${{ inputs.passes }}
+      ROUNDS: ${{ inputs.rounds }}
+      DRY: ${{ inputs.dry && '--dry' || '' }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: field-tools-${{ matrix.arch }}
+      - name: unpack the tools and the field
+        run: tar -C .. --zstd -xf tools.tar.zst && rm tools.tar.zst
+
+      - name: check and measure, with no network
+        run: |
+          set -euo pipefail
+          # One namespace for the whole session needs unprivileged user namespaces, which the
+          # runner's AppArmor forbids by default; counters need the kernel's leave. Both are the
+          # machine's settings: the measuring itself runs as the normal user.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo sysctl -w kernel.perf_event_paranoid=2 || true
+          # shellcheck disable=SC2086
+          python3 bench/field/field.py measure $LANGUAGES --only "$PROGRAM" --size "$SIZE" \
+            --passes "$PASSES" --rounds "$ROUNDS" $DRY --no-network \
+            --session "$ARCH-${PROGRAM//\//-}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+
+      - name: name the rows' file
+        if: always()
+        run: echo "ROWS=rows-$ARCH-${PROGRAM//\//-}" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ env.ROWS }}
+          path: ${{ github.workspace }}/../field/run/rows/
+          if-no-files-found: warn
+
+  board:
+    name: board (every machine)
+    needs: measure
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rows-*
+          path: machines
+      - name: one board from every machine's rows
+        run: |
+          set -euo pipefail
+          mkdir rows
+          find machines -name '*.jsonl' -exec cp {} rows/ \;
+          python3 bench/field/field.py --field "$RUNNER_TEMP/field" board --rows rows --out "$RUNNER_TEMP/board"
+          cat "$RUNNER_TEMP/board/docs/field/BOARD.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: field-board
+          path: |
+            rows/
+            ${{ runner.temp }}/board/
