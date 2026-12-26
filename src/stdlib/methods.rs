@@ -9,8 +9,8 @@ use crate::interp::Interp;
 use crate::shape::Entries;
 use crate::syntax::span::Span;
 use crate::value::{
-    expect_func, expect_int, expect_key, expect_list, expect_map, expect_str, Builtin, Effect,
-    Value,
+    expect_func, expect_int, expect_key, expect_list, expect_map, expect_str, expect_text, Builtin,
+    Effect, Text, Value,
 };
 use std::cmp::Ordering;
 use std::rc::Rc;
@@ -196,9 +196,8 @@ pub(super) fn map_row(name: &str) -> Option<usize> {
 // ----- strings -----------------------------------------------------------------
 
 fn s_len(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::Int(
-        expect_str(a, 0, "len", s)?.chars().count() as i64
-    ))
+    let text = expect_text(a, 0, "len", s)?;
+    Ok(Value::Int(Text::characters(text) as i64))
 }
 fn s_upper(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::str(expect_str(a, 0, "upper", s)?.to_uppercase()))
@@ -265,26 +264,24 @@ fn s_replace(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> 
     )))
 }
 fn s_find(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let text = expect_str(a, 0, "find", s)?;
+    let text = expect_text(a, 0, "find", s)?;
     let needle = expect_str(a, 1, "find", s)?;
     Ok(match text.find(needle) {
+        Some(byte) if Text::is_known_one_byte(text) => Value::Int(byte as i64),
         Some(byte) => Value::Int(text[..byte].chars().count() as i64),
         None => Value::Int(-1),
     })
 }
 /// `s.slice(start[, end])`, by characters. The whole text is the string
 /// itself, shared; one character is [`crate::value::char_str`]'s; a text
-/// of one-byte characters is cut where its bytes lie, and any other is
-/// walked once for its length and once more as far as the slice's end.
-/// No list of the characters is made.
+/// of one-byte characters is cut where its bytes lie, and is read for that
+/// at its first slice alone ([`Text::is_one_byte`]); any other is walked
+/// once for its length and once more as far as the slice's end. No list of
+/// the characters is made.
 fn s_slice(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let text = expect_str(a, 0, "slice", s)?;
-    let one_byte = text.is_ascii();
-    let count = if one_byte {
-        text.len()
-    } else {
-        text.chars().count()
-    };
+    let text = expect_text(a, 0, "slice", s)?;
+    let one_byte = Text::is_one_byte(text);
+    let count = Text::characters(text);
     let (start, end) = slice_bounds(a, count, "slice", s)?;
     if start == 0 && end == count {
         return Ok(a[0].clone());
@@ -301,11 +298,10 @@ fn s_slice(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         };
         (from, to)
     };
-    let part = &text[from..to];
-    let mut chars = part.chars();
+    let mut chars = text[from..to].chars();
     Ok(match (chars.next(), chars.next()) {
         (Some(one), None) => crate::value::char_str(one),
-        _ => Value::str(part),
+        _ => Value::Str(Text::part(text, from, to)),
     })
 }
 fn s_repeat(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
@@ -318,16 +314,16 @@ fn s_repeat(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::str(text.repeat(n as usize)))
 }
 fn pad(a: &[Value], name: &str, s: Span, left: bool) -> Result<Value, Diagnostic> {
-    let text = expect_str(a, 0, name, s)?;
+    let text = expect_text(a, 0, name, s)?;
     let width = expect_int(a, 1, name, s)?.max(0) as usize;
     crate::value::check_alloc(width as u128 * 4, name, s)?;
     let fill = match a.get(2) {
         Some(_) => expect_str(a, 2, name, s)?.chars().next().unwrap_or(' '),
         None => ' ',
     };
-    let n = text.chars().count();
+    let n = Text::characters(text);
     if n >= width {
-        return Ok(Value::str(text));
+        return Ok(a[0].clone());
     }
     let padding: String = std::iter::repeat_n(fill, width - n).collect();
     Ok(Value::str(if left {

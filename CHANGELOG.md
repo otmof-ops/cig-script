@@ -33,6 +33,19 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A text is read for its characters once** (otmof-ops/cigar-script#49).
+  `s[i]`, `s.slice(a, b)`, `s.len()` and `len(s)` find a character by its
+  place, which in a text of one byte a character is where its byte lies. To
+  know that the text was read whole, at every call. A text remembers it now,
+  for everyone who holds it, and so does a part of it. A loop over the 40,000
+  characters of a text by their places takes 29 million instructions where it
+  took 783 million, one that asks `len` at every turn 28 where it took 1,116,
+  and one that takes a slice of eight at every place 80 where it took 404. A
+  text with wider characters is walked as before, and so are the first 64
+  places of a text nobody has read, so that a look at the start of a long one
+  stays a look. Reading a text's length costs one instruction more: 1.2% of a
+  program that only looks words up (`words`), nothing of most.
+
 - **One calling convention for native code on a processor, on every system**
   (#349; `docs/research/loaders.md`). Entries, bodies, the helpers' table and
   the functions between native code and the VM are declared with System V's

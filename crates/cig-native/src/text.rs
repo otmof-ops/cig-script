@@ -11,14 +11,15 @@
 //! ```text
 //! offset  size
 //!      0     8  count  how many `Text`s hold the block
-//!      8     8  len    the text's length in bytes
+//!      8     8  said   twice the text's length in bytes, and one more where
+//!                      the text is known to be one byte a character
 //!     16   len  the text, UTF-8
 //! ```
 //!
-//! (Where a pointer is 32 bits the count and the length are 4 bytes each,
+//! (Where a pointer is 32 bits the two words of the header are 4 bytes each,
 //! and the text begins at 8.) The block is as long as `Rc<str>`'s for the
-//! same text: the length stands where the count of weak pointers stood, and
-//! nothing here is weak.
+//! same text: the second word stands where the count of weak pointers stood,
+//! and nothing here is weak.
 //!
 //! **The count lies where every other kind of value that owns memory has
 //! its own:** a word at the start of the block the value points to, as `Rc`
@@ -31,13 +32,27 @@
 //! that are forgotten could fill it, and the one that would is where the
 //! process ends, as in `Rc`.
 //!
+//! **A text remembers that it is one byte a character.** The character at
+//! `i` is then the byte at `i`, and there are as many as bytes; in any other
+//! text both are found by walking it. To know which it is the whole text has
+//! to be read, and a program that takes a text apart asks at every step. So
+//! the answer yes is kept in the block, for every holder
+//! ([`Text::is_one_byte`]). A block is shorter than half of what an address
+//! can say, so twice a length is a word. Whoever reads the length shifts it
+//! by one, which costs a program that only looks words up 1.2% of its
+//! instructions. Two other places were built and cost more: a bit at the top
+//! of the word (1.4%), and a byte behind the text, which puts every block
+//! whose text filled it into the next size (3.4%, and 6.7% where texts are
+//! made).
+//!
 //! **What the `unsafe` rests on.** Every `Text` holds a pointer that
 //! [`Text::filled`] got from the allocator for a block of [`layout_of`] its
 //! length, with the header written and every byte of the text written as
 //! UTF-8 before the `Text` was made. The text is never written again, so
-//! shared reads of it are sound. The count is only read and written through
-//! a [`Cell`], by one thread: a `Text` is neither `Send` nor `Sync`. The
-//! block is freed by the holder that finds the count at one, once. The
+//! shared reads of it are sound. The two words of the header are only read
+//! and written through a [`Cell`], by one thread: a `Text` is neither `Send`
+//! nor `Sync`. Of the second only the lowest bit is ever changed, and every
+//! reader of the length shifts it out ([`Head::bytes`]). The block is freed by the holder that finds the count at one, once. The
 //! pointer to the text is made from the pointer to the block and not from a
 //! reference to the header, which covers the header alone.
 
@@ -57,7 +72,20 @@ use std::rc::Rc;
 #[repr(C)]
 struct Head {
     count: Cell<usize>,
-    len: usize,
+    /// Twice the length in bytes, and [`ONE_BYTE`].
+    said: Cell<usize>,
+}
+
+/// In [`Head::said`]: the text was read and is one byte a character. Not set,
+/// nothing is known.
+const ONE_BYTE: usize = 1;
+
+impl Head {
+    /// The text's length in bytes.
+    #[inline(always)]
+    fn bytes(&self) -> usize {
+        self.said.get() >> 1
+    }
 }
 
 /// Where the text begins in its block.
@@ -67,7 +95,7 @@ const BYTES: usize = size_of::<Head>();
 // for, and the text needs no room between.
 const _: () = {
     assert!(core::mem::offset_of!(Head, count) == 0);
-    assert!(core::mem::offset_of!(Head, len) == size_of::<usize>());
+    assert!(core::mem::offset_of!(Head, said) == size_of::<usize>());
     assert!(BYTES == 2 * size_of::<usize>());
     assert!(size_of::<Text>() == size_of::<usize>());
     assert!(size_of::<Option<Text>>() == size_of::<usize>());
@@ -147,9 +175,10 @@ impl Text {
         // lengths add up to `len`, so the last ends where the block does,
         // and none of them overlaps a block this moment's allocation made.
         unsafe {
+            // A length whose double is no word has no layout.
             at.as_ptr().write(Head {
                 count: Cell::new(1),
-                len,
+                said: Cell::new(len << 1),
             });
             let mut to = block.add(BYTES);
             for part in parts {
@@ -177,6 +206,61 @@ impl Text {
         a.at == b.at
     }
 
+    /// Whether every character of the text is one byte. The text is read for
+    /// it until the answer is yes, and never after that.
+    #[inline]
+    pub fn is_one_byte(this: &Text) -> bool {
+        Text::is_known_one_byte(this) || Text::find_out(this)
+    }
+
+    /// [`Text::is_one_byte`] where that is known: the text is not read.
+    #[inline]
+    pub fn is_known_one_byte(this: &Text) -> bool {
+        this.head().said.get() & ONE_BYTE != 0
+    }
+
+    /// The text is read, and the answer yes is kept.
+    #[inline(never)]
+    fn find_out(this: &Text) -> bool {
+        let is = this.is_ascii();
+        if is {
+            this.is_known();
+        }
+        is
+    }
+
+    /// Say that the text is one byte a character.
+    #[inline]
+    fn is_known(&self) {
+        let said = &self.head().said;
+        said.set(said.get() | ONE_BYTE);
+    }
+
+    /// How many characters the text has.
+    #[inline]
+    pub fn characters(this: &Text) -> usize {
+        match Text::is_one_byte(this) {
+            true => this.len(),
+            false => this.chars().count(),
+        }
+    }
+
+    /// A text of its own with the bytes `from..to` of this one. A part of a
+    /// text that is known to be one byte a character is known to be too.
+    ///
+    /// # Panics
+    ///
+    /// Where `from` or `to` lies inside a character or past the end, as a
+    /// slice of a `str` does.
+    #[inline]
+    pub fn part(this: &Text, from: usize, to: usize) -> Text {
+        let part = Text::new(&this[from..to]);
+        if Text::is_known_one_byte(this) {
+            part.is_known();
+        }
+        part
+    }
+
     /// How many hold this text's block: what a test asks of a copy that
     /// should have shared it, or let go of it.
     pub fn count(this: &Text) -> usize {
@@ -195,7 +279,7 @@ fn give_back(at: NonNull<Head>) {
     // can still be read. The length is the one it was made with, so this is
     // the layout it was allocated with.
     unsafe {
-        if let Some(layout) = layout_of((*at.as_ptr()).len) {
+        if let Some(layout) = layout_of((*at.as_ptr()).bytes()) {
             dealloc(at.as_ptr().cast::<u8>(), layout);
         }
     }
@@ -242,7 +326,7 @@ impl Deref for Text {
         // made from the block's own, which covers all of it.
         unsafe {
             let bytes = self.at.as_ptr().cast::<u8>().add(BYTES).cast_const();
-            let len = (*self.at.as_ptr()).len;
+            let len = (*self.at.as_ptr()).bytes();
             core::str::from_utf8_unchecked(core::slice::from_raw_parts(bytes, len))
         }
     }
@@ -345,6 +429,7 @@ impl fmt::Debug for Text {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use std::hash::BuildHasher;
 
     thread_local! {
         /// How many blocks this thread has given back.
@@ -379,6 +464,45 @@ mod tests {
                 assert_eq!(format!("{t:?}"), format!("{s:?}"));
                 assert_eq!(Text::count(&t), 1);
             }
+        }
+    }
+
+    /// The answer yes is found by reading the text once, is the same for every
+    /// holder and for a part, and changes nothing else of it.
+    #[test]
+    fn a_text_remembers_that_it_is_one_byte_a_character() {
+        let state = std::hash::RandomState::new();
+        for s in samples() {
+            let is = s.is_ascii();
+            let t = Text::new(&s);
+            let other = t.clone();
+            assert!(!Text::is_known_one_byte(&t), "{s:?} is not read yet");
+            assert_eq!(Text::is_one_byte(&t), is);
+            for t in [&t, &other] {
+                assert_eq!(Text::is_known_one_byte(t), is, "{s:?}");
+                assert_eq!(Text::is_one_byte(t), is);
+                assert_eq!(Text::characters(t), s.chars().count());
+                assert_eq!((t.len(), &**t), (s.len(), s.as_str()));
+                assert_eq!(Text::count(t), 2);
+            }
+            // It is no part of what the text is.
+            let fresh = Text::new(&s);
+            assert_eq!(fresh, t);
+            assert_eq!(fresh.cmp(&t), Ordering::Equal);
+            assert_eq!(state.hash_one(&fresh), state.hash_one(&t));
+            // A part knows it where the whole does, and of any other text a
+            // part is read for itself.
+            for (from, to) in [(0, 0), (0, s.len()), (s.len(), s.len())] {
+                let part = Text::part(&t, from, to);
+                assert_eq!(&*part, &s[from..to]);
+                assert_eq!(Text::is_known_one_byte(&part), is);
+                assert_eq!(Text::is_one_byte(&part), s[from..to].is_ascii());
+                assert!(!Text::is_known_one_byte(&Text::part(&fresh, from, to)));
+            }
+            // And its block goes back whole, whatever is known of it.
+            let back = GIVEN_BACK.with(Cell::get);
+            drop((t, other, fresh));
+            assert_eq!(GIVEN_BACK.with(Cell::get), back + 2);
         }
     }
 

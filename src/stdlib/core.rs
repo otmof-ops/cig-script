@@ -7,7 +7,7 @@ use super::b;
 use crate::diagnostics::{runtime, type_error, Diagnostic, Kind};
 use crate::interp::Interp;
 use crate::syntax::span::Span;
-use crate::value::{expect_int, expect_map, Builtin, Effect, Value};
+use crate::value::{expect_int, expect_map, Builtin, Effect, Text, Value};
 use std::io::Read;
 
 pub static GLOBALS: &[Builtin] = &[
@@ -32,7 +32,7 @@ pub static GLOBALS: &[Builtin] = &[
 
 fn len(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     Ok(Value::Int(match &args[0] {
-        Value::Str(s) => s.chars().count() as i64,
+        Value::Str(s) => Text::characters(s) as i64,
         Value::List(l) => l.borrow().len() as i64,
         Value::Map(m) => m.borrow().len() as i64,
         other => {

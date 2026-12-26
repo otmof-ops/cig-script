@@ -1018,6 +1018,64 @@ mod tests {
         assert_eq!(refused.code, "E402");
     }
 
+    /// A text's length, the character at a place, a part and where something is
+    /// found, held to the text's characters in a list: at every place of texts
+    /// on both sides of where a character is still walked to, whatever the text
+    /// remembers of itself by then.
+    #[test]
+    fn a_text_is_the_same_whether_it_is_known_to_be_one_byte_a_character() {
+        use crate::interp::char_at;
+        use crate::value::Text;
+        let mut i = Interp::new(Kernel::ephemeral(Mode::Run));
+        let mut ask = |text: &Value, name: &str, args: &[Value]| {
+            let argv: Vec<Value> = std::iter::once(text).chain(args).cloned().collect();
+            let got = i.call_method(&argv, name, Span::default());
+            got.unwrap_or_else(|e| panic!("{name}: {}", e.message))
+                .repr()
+        };
+        let plain: String = ('a'..='z').cycle().take(200).collect();
+        for n in [0usize, 1, 2, 63, 64, 65, 66, 129, 200] {
+            // One byte a character, and with a wider one first, in the middle
+            // and last.
+            for wide in [None, Some(0), Some(n / 2), Some(n.saturating_sub(1))] {
+                let mut chars: Vec<char> = plain.chars().take(n).collect();
+                if let Some(c) = wide.and_then(|at| chars.get_mut(at)) {
+                    *c = '\u{1f600}';
+                }
+                let said: String = chars.iter().collect();
+                let one_byte = said.is_ascii();
+                let whole = Value::str(&said);
+                let Value::Str(text) = &whole else {
+                    unreachable!()
+                };
+                // Asked twice: the first time some of it is walked.
+                for _ in 0..2 {
+                    for at in -(n as i64) - 2..n as i64 + 2 {
+                        let place = if at < 0 { at + n as i64 } else { at };
+                        let want = usize::try_from(place).ok().and_then(|p| chars.get(p));
+                        let got = char_at(text, at).map(|c| c.display());
+                        assert_eq!(got, want.map(char::to_string), "{said:?}[{at}]");
+                    }
+                    assert!(char_at(text, i64::MIN).is_none() && char_at(text, i64::MAX).is_none());
+                    assert_eq!(ask(&whole, "len", &[]), n.to_string());
+                    for (from, to) in [(0, 1), (1, 3), (n / 2, n / 2 + 1), (n / 3, n)] {
+                        let bounds = [Value::Int(from as i64), Value::Int(to as i64)];
+                        let end = to.min(n);
+                        let want: String = chars[from.min(end)..end].iter().collect();
+                        assert_eq!(ask(&whole, "slice", &bounds), Value::str(&want).repr());
+                    }
+                    for c in chars.iter().step_by(17) {
+                        let first = chars.iter().position(|x| x == c).expect("it is there");
+                        let needle = [Value::str(c.to_string())];
+                        assert_eq!(ask(&whole, "find", &needle), first.to_string());
+                    }
+                }
+                let known = Text::is_known_one_byte(text);
+                assert_eq!(known, one_byte, "{said:?}: read by now");
+            }
+        }
+    }
+
     #[test]
     fn str_of_a_value_is_what_exhale_shows_and_a_string_is_itself() {
         let mut i = Interp::new(Kernel::ephemeral(Mode::Run));

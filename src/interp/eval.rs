@@ -889,7 +889,7 @@ impl Interp {
                     })
             }
             (Value::Str(s), Value::Int(i)) => char_at(s, *i).ok_or_else(|| {
-                let count = s.chars().count();
+                let count = Text::characters(s);
                 runtime(format!(
                     "index {i} is out of range for a string of {count} characters"
                 ))
@@ -1434,13 +1434,30 @@ pub(crate) fn keys_into(map: &crate::shape::Entries, into: &mut Vec<Value>) {
     into.extend(map.keys().map(|k| Value::Str(Text::clone(k))));
 }
 
+/// How far from its end of a text a character is walked to before the whole
+/// text is read, to know whether it lies at its byte ([`char_at`]): a program
+/// that looks at the start of many long texts reads none of them whole.
+const WALKED: usize = 64;
+
 /// `s[i]`: the character at `i`, from the end where `i` is negative, as a
-/// string; none past either end. The string is walked only as far as it.
-pub(crate) fn char_at(s: &str, i: i64) -> Option<Value> {
-    let c = match usize::try_from(i) {
-        Ok(at) => s.chars().nth(at),
-        Err(_) => s.chars().nth_back(usize::try_from(-(i + 1)).ok()?),
-    }?;
+/// string; none past either end. A text that is one byte a character has it
+/// at that byte, and any other is walked as far as it.
+pub(crate) fn char_at(s: &Text, i: i64) -> Option<Value> {
+    // From the start, or how many lie behind it.
+    let (from_start, away) = match usize::try_from(i) {
+        Ok(at) => (true, at),
+        Err(_) => (false, usize::try_from(-(i + 1)).ok()?),
+    };
+    let one_byte = match away < WALKED {
+        true => Text::is_known_one_byte(s),
+        false => Text::is_one_byte(s),
+    };
+    let c = match (one_byte, from_start) {
+        (true, true) => char::from(*s.as_bytes().get(away)?),
+        (true, false) => char::from(*s.as_bytes().iter().nth_back(away)?),
+        (false, true) => s.chars().nth(away)?,
+        (false, false) => s.chars().nth_back(away)?,
+    };
     Some(crate::value::char_str(c))
 }
 
