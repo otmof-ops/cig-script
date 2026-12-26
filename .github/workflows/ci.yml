@@ -154,33 +154,35 @@ jobs:
       # examples: the first three steps are the unit tests, the doc tests and the examples, and
       # the two patterns after them are each other's complement, so a new test file is in one
       # of them without an edit here. A pattern that matches no test file is an error.
+      # `--no-fail-fast`, here and below: a round names every test that fails, and not only the
+      # first file that has one.
       - if: contains(matrix.legs, 'units')
-        run: cargo test --workspace --lib --bins
+        run: cargo test --no-fail-fast --workspace --lib --bins
       - if: contains(matrix.legs, 'units')
         run: cargo test --workspace --doc
       - if: contains(matrix.legs, 'units')
         run: cargo build --workspace --examples
       - if: contains(matrix.legs, 'tests-l')
-        run: cargo test --workspace --test 'l*'
+        run: cargo test --no-fail-fast --workspace --test 'l*'
       - if: contains(matrix.legs, 'tests-rest')
-        run: cargo test --workspace --test '[!l]*'
+        run: cargo test --no-fail-fast --workspace --test '[!l]*'
       # The suites that run scripts through `cig run`, once more with the VM
       # as its engine (#254): every test that holds the tree-walker to an
       # output holds the VM to it too. (`engines` compares the two on what
       # a run leaves, journals included; this is the rest of the suite.) It
       # shares a job with `tests-rest`, which has just built these eight.
       - if: contains(matrix.legs, 'engine-vm')
-        run: cargo test --test cli --test programs --test walker --test steps --test hops --test wall --test pack --test foreign
+        run: cargo test --no-fail-fast --test cli --test programs --test walker --test steps --test hops --test wall --test pack --test foreign
         env:
           CIG_ENGINE: vm
       # Release inlining changes which frames a backtrace keeps, and the
       # crash tests read them: run the suite once as users run cig.
       - if: contains(matrix.legs, 'release-suite')
-        run: cargo test --release
+        run: cargo test --no-fail-fast --release
       # The heavy tests (half a million and a million files) once, where
       # the disk is fast enough for them to be a measurement.
       - if: contains(matrix.legs, 'release-suite')
-        run: cargo test --release --test cli -- --ignored
+        run: cargo test --no-fail-fast --release --test cli -- --ignored
       # The differential suite skips when its reference binary cannot be had; here it must run, so a
       # reference release that disappears fails the build instead of passing silently.
       - if: contains(matrix.legs, 'release-suite')
