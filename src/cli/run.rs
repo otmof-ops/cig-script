@@ -2734,9 +2734,18 @@ fn asked_seen(
         // Said by what turned it off, before the ask is looked at.
         Asked::Off | Asked::NoNative => None,
         Asked::Before => Some(tiers::Asked::Before),
-        Asked::NoCompiler => Some(tiers::Asked::NoCompiler(
-            crate::cherry::passed_over().map(|(found, _)| found),
-        )),
+        Asked::NoCompiler => {
+            // A back end that is asked for by its old name comes first: no
+            // compiler is looked at then.
+            let renamed = Config::load().back_end_by_its_old_name(None);
+            let renamed = renamed.map(|renamed| {
+                let instead = renamed.hint.unwrap_or_default();
+                format!("{}: {instead}", renamed.message)
+            });
+            Some(tiers::Asked::NoCompiler(renamed.or_else(|| {
+                crate::cherry::passed_over().map(|(found, _)| found)
+            })))
+        }
         Asked::Stands => Some(match verdict {
             Some(Verdict::Tried(tries)) if tries >= MOST_TRIES => tiers::Asked::TriedOut,
             _ => tiers::Asked::Judged(failed),

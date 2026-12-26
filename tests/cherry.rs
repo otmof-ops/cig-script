@@ -2227,6 +2227,72 @@ mod with_a_stand_in {
         assert_eq!(made_by(), ("stand-in-2".to_string(), maker));
     }
 
+    /// cig's own back end was `own` before it had a name, and is `flint`.
+    /// The old name is an error wherever it is given, with the new one and
+    /// what to type, and no compiler is started; also where the compiler
+    /// there still lists it. The flag counts before the environment, and
+    /// that before the setting, as for any other name.
+    #[test]
+    fn a_back_end_asked_for_by_its_old_name_is_refused_with_the_new_one() {
+        let sb = Sandbox::new();
+        sb.write("s.cig", SCRIPT);
+        let section = stopping(SCRIPT);
+        let lists = format!(
+            "{}\nbackend own stand-in-1\nbackend flint stand-in-2",
+            ours()
+        );
+        stand_in(&sb, &print(&lists), &answer(&sb, &section));
+        let asks = |args: &[&str], envs: &[(&str, &str)]| {
+            let _ = fs::remove_file(sb.path().join("started"));
+            let out = sb.cig_with(args, envs);
+            (out.status.code(), text(&out.stderr), started(&sb).len())
+        };
+        let refused = |args: &[&str], envs: &[(&str, &str)], instead: &str| {
+            let (code, said, started) = asks(args, envs);
+            assert_eq!((code, started), (Some(3), 0), "{args:?}: {said}");
+            assert!(
+                said.contains("error[E800 usage]: the back end `own` is called `flint` now")
+                    && said.contains(instead),
+                "{args:?}: {said}"
+            );
+        };
+        let warm = ["cherry", "warm", "s.cig"];
+        let by_flag = ["cherry", "warm", "s.cig", "--backend", "own"];
+        refused(&by_flag, &[], "type --backend flint");
+        refused(&warm, &[("CIG_BACKEND", "own")], "set CIG_BACKEND=flint");
+        refused(
+            &["config", "backend", "own"],
+            &[],
+            "cig config backend flint",
+        );
+        // A setting written before the name was.
+        fs::create_dir_all(sb.home()).expect("a home");
+        fs::write(sb.home().join("config"), "backend = \"own\"\n").expect("the setting");
+        refused(&warm, &[], "cig config backend flint");
+        refused(&["cherry", "why", "s.cig"], &[], "cig config backend flint");
+        // A run goes on, asks nobody, and leaves it to `cig doctor` to say.
+        let (code, said, started) = asks(&["run", "s.cig"], &[]);
+        assert_eq!((code, started), (Some(0), 0), "{said}");
+        let doctor = sb.cig(&["doctor"]);
+        let said = text(&doctor.stdout) + &text(&doctor.stderr);
+        assert!(
+            said.contains("no run has its script compiled")
+                && said.contains("cig config backend flint"),
+            "{said}"
+        );
+        // What is said beside it counts first, and the new name is one.
+        let env = [("CIG_BACKEND", "flint")];
+        assert_eq!(asks(&warm, &env).0, Some(0));
+        assert_eq!(
+            asks(&["cherry", "warm", "s.cig", "--backend", "flint"], &[]).0,
+            Some(0)
+        );
+        let out = sb.cig(&["config", "backend", "flint"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(asks(&warm, &[]).0, Some(0));
+        assert_eq!(kept(&sb).0.header.versions.generator, "stand-in-2");
+    }
+
     /// With no `--profile`, `warm` asks what it asked before there was
     /// one and hands over what it handed over, and the entry's header
     /// says it was built from no profile: 32 zeros. The section is the

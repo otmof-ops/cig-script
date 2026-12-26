@@ -541,9 +541,18 @@ impl Unasked {
 ///
 /// No process is started to learn any of this. The cost is one read of
 /// the native key's file and at most four `stat`s where no name is a
-/// link.
+/// link, and one read of the settings.
+///
+/// A back end that is asked for by the name it had before is made by no
+/// compiler, so there is none to ask, and no script loses its tries over a
+/// setting: `cig doctor` says it.
 pub(crate) fn unasked() -> Option<Unasked> {
-    unasked_from(nativecache::trusted(), own_places()).ok()
+    let compiler = unasked_from(nativecache::trusted(), own_places()).ok()?;
+    let config = crate::config::Config::load();
+    match config.back_end_by_its_old_name(None) {
+        Some(_) => None,
+        None => Some(compiler),
+    }
 }
 
 /// What `cig doctor` says where a compiler is there and no process
@@ -2209,7 +2218,11 @@ fn keep(script: &crate::script::ScriptText) -> Result<Kept, Stopped> {
 /// (`--backend`). Without one the `backend` setting does, and without that
 /// the compiler takes its own.
 pub fn warm(script: &Path, profile: Asked<'_>, by: Option<&str>) -> Result<Warmed, Stopped> {
-    let set = crate::config::Config::load().backend();
+    let config = crate::config::Config::load();
+    if let Some(renamed) = config.back_end_by_its_old_name(by) {
+        return Err(Stopped::Usage(renamed));
+    }
+    let set = config.backend();
     let by = by.or(set.as_deref()).filter(|by| *by != "auto");
     warm_as(script, profile, by, crate::program::privileged())
 }
@@ -4172,6 +4185,9 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
     let hash = cig_bytecode::module_hash(&module)
         .ok_or_else(|| unreadable("it has no header".to_string()))?;
     let config = crate::config::Config::load();
+    if let Some(renamed) = config.back_end_by_its_old_name(None) {
+        return Err(Stopped::Usage(renamed));
+    }
     let Some(kept) = crate::burn::profiles::peek(&hash) else {
         return Ok(WhyCame::NoProfile {
             off: !config.profile_on(),
@@ -6409,20 +6425,20 @@ mod tests {
         let two = |name: &str, generator: &str| (name.to_string(), generator.to_string());
         assert_eq!(
             back_ends(
-                b"cig-cherry 0.7.0\nauto 1\nbackend cranelift g-1+cranelift-0.137.3\nbackend own g-1+own-1\nimage 00\n"
+                b"cig-cherry 0.7.0\nauto 1\nbackend cranelift g-1+cranelift-0.137.3\nbackend flint g-1+flint-1\nimage 00\n"
             ),
-            [two("cranelift", "g-1+cranelift-0.137.3"), two("own", "g-1+own-1")]
+            [two("cranelift", "g-1+cranelift-0.137.3"), two("flint", "g-1+flint-1")]
         );
         // From before there was a choice.
         assert_eq!(back_ends(b"cig-cherry 0.6.0\ngenerator g\nauto 1\n"), []);
         // What no entry could name, and what is no such line.
-        let long = format!("backend own {}\n", "g".repeat(cache::GENERATOR_LEN + 1));
+        let long = format!("backend flint {}\n", "g".repeat(cache::GENERATOR_LEN + 1));
         for said in [
-            "backend own\n",
-            "backend own g more\n",
-            "backend Own g\n",
-            "backend ../own g\n",
-            "backends own g\n",
+            "backend flint\n",
+            "backend flint g more\n",
+            "backend Flint g\n",
+            "backend ../flint g\n",
+            "backends flint g\n",
             long.as_str(),
         ] {
             assert_eq!(back_ends(said.as_bytes()), [], "{said:?}");
@@ -6454,7 +6470,7 @@ mod tests {
             },
         };
         let (at, script) = (Path::new("/opt/cig-cherry"), Path::new("x.cig"));
-        let lists = "backend cranelift g+cranelift\nbackend own g+own\n";
+        let lists = "backend cranelift g+cranelift\nbackend flint g+flint\n";
         let taken = |name: Option<&str>| {
             let known = by_name(known(lists), name, at, script).expect("taken");
             (known.by, known.theirs.generator, known.maker)
@@ -6462,19 +6478,19 @@ mod tests {
         // Its own choice is none of ours, and its maker is its file's.
         let maker = [7; cache::MAKER_LEN];
         assert_eq!(taken(None), (None, "g+cranelift".to_string(), maker));
-        let own = (Some("own".to_string()), "g+own".to_string(), maker);
-        assert_eq!(taken(Some("own")), own);
+        let flint = (Some("flint".to_string()), "g+flint".to_string(), maker);
+        assert_eq!(taken(Some("flint")), flint);
         let refused = |said: &str, name: &str| match by_name(known(said), Some(name), at, script) {
             Err(Stopped::Tin(line)) => line,
             _ => panic!("{name} was taken"),
         };
         assert_eq!(
             refused(lists, "llvm"),
-            "/opt/cig-cherry has no back end `llvm`: it has cranelift and own; nothing was compiled, and x.cig runs as it did before"
+            "/opt/cig-cherry has no back end `llvm`: it has cranelift and flint; nothing was compiled, and x.cig runs as it did before"
         );
         assert_eq!(
-            refused("auto 1\n", "own"),
-            "/opt/cig-cherry has no back end `own`: it lists none, so it is from before there was a choice; nothing was compiled, and x.cig runs as it did before"
+            refused("auto 1\n", "flint"),
+            "/opt/cig-cherry has no back end `flint`: it lists none, so it is from before there was a choice; nothing was compiled, and x.cig runs as it did before"
         );
     }
 

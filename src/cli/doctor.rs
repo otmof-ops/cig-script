@@ -103,6 +103,19 @@ pub fn product_doctor(ctx: &Ctx, fix: bool) -> i32 {
     let cfg = Config::load();
 
     let mut problems: Vec<Problem> = Vec::new();
+    // A run asks no compiler for a back end by a name it had before, and says
+    // nothing of it: it is said here.
+    if let Some(renamed) = cfg.back_end_by_its_old_name(None) {
+        problems.push(problem(
+            "backend",
+            format!(
+                "{}, and the old name is what is asked for, so no run has its script compiled [E800]",
+                renamed.message
+            ),
+            "a back end is asked for by its name, and the old one names none",
+            renamed.hint.as_deref(),
+        ));
+    }
     // The tin key's lock lives in the keys directory (#105): where that
     // path is taken by something that is not a directory, a run refuses
     // before it burns (E802). Looked at, never made: doctor makes no key.
