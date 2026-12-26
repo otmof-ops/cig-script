@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+# How `cross` builds cig for 32-bit ARM, the one release no runner here is a machine for: it may lie
+# at any address, as every other one (decision 0026, scripts/static-pie.sh).
+[target.armv7-unknown-linux-musleabihf.env]
+passthrough = [
+    "CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=scripts/static-pie.sh",
+    "CIG_STATIC_PIE_CC=arm-linux-musleabihf-gcc",
+]

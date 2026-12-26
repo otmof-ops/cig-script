@@ -57,6 +57,11 @@ STARTS = 60
 UNTRAINED = "8BodyHost|8LateHost|11call_native|host_[a-z]+_c|6native6Native|10cig_native6loader|11nativecache"
 
 
+# Targets rustc links at a fixed address, though their code may lie anywhere:
+# scripts/static-pie.sh links these (decision 0026). Try each without it when
+# rust-toolchain.toml moves.
+FIXED = ["aarch64-unknown-linux-musl"]
+
 # Built without a profile, and why. Try each again when rust-toolchain.toml moves.
 PLAIN = {
     "aarch64-pc-windows-msvc": "llvm-profdata refuses what a cig counts there: the linker puts zeros "
@@ -97,6 +102,10 @@ def build(target, folder, flags):
     if "msvc" not in target:
         name = f"CFLAGS_{target.replace('-', '_')}"
         env[name] = f"{env.get(name, '')} -fno-profile-generate -fno-profile-use".strip()
+    if target in FIXED:
+        name = f"CARGO_TARGET_{target.replace('-', '_').upper()}_LINKER"
+        env.setdefault("CIG_STATIC_PIE_CC", env.get(name, "cc"))
+        env[name] = str(ROOT / "scripts" / "static-pie.sh")
     start = time.time()
     subprocess.run(
         ["cargo", "build", "--release", "--locked", "--bin", "cig", "--target", target]
