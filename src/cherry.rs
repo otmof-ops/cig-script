@@ -867,13 +867,16 @@ fn talk_within(
         e
     };
     // The kernel's limit on its CPU time: where it cannot be set on a
-    // process by its id, this process takes it before the start, and the
-    // compiler inherits it.
+    // process by its id, the compiler is started within it.
+    let mut start = || spawn_retry(&mut cmd);
     #[cfg(target_os = "macos")]
-    if let Some(seconds) = within.cpu {
-        crate::cli::limit_own_cpu(seconds);
-    }
-    let mut child = Started(spawn_retry(&mut cmd).map_err(passes)?);
+    let started = match within.cpu {
+        Some(seconds) => crate::cli::start_within(seconds, start),
+        None => start(),
+    };
+    #[cfg(not(target_os = "macos"))]
+    let started = start();
+    let mut child = Started(started.map_err(passes)?);
     // And where it can, on the compiler as soon as it is there.
     if let Some(seconds) = within.cpu {
         crate::cli::limit_cpu(child.0.id(), seconds);

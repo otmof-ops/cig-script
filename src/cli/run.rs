@@ -1554,60 +1554,62 @@ fn have_it_give_way(child: u32) {
     }
 }
 
-/// Hold whatever this process starts next to `seconds` of its own CPU
+/// Start a process by `start` that is held to `seconds` of its own CPU
 /// time, on macOS, where a limit cannot be set on another process by its
-/// id ([`limit_cpu`] is Linux's): the process sets its own soft limit
-/// (`RLIMIT_CPU`) to what it has used so far and `seconds` more, and a
-/// process it starts inherits the limit and begins at nothing. So the
-/// compiler has `seconds` and what its starter had used, which for a
-/// process that asks a compiler is milliseconds.
+/// id ([`limit_cpu`] is Linux's). This process sets its own soft limit
+/// (`RLIMIT_CPU`) to what it has used so far and `seconds` more, starts
+/// the other, and has its old limit back: what is started has a copy of
+/// the limit from its start on, and begins at nothing. So a compiler has
+/// `seconds` and what its starter had used, which for a process that asks
+/// a compiler is milliseconds.
 ///
 /// It is the kernel's limit, as on Linux: it holds when the starter is
 /// gone, and a compiler that is given no CPU does not run out of it. At
 /// the limit the kernel sends `SIGXCPU`.
 ///
-/// Called again, for the next start, it moves the limit on: a soft limit
-/// may be raised as far as the hard one, which is not touched. A limit
-/// that was there before the first call is never passed: what somebody
-/// set for this process (`ulimit -t`) stays the most it gets.
-///
-/// The starter is under the limit too, for its own time. It does not
-/// compile: it reads a profile, starts the compiler, and keeps and proves
-/// what comes back.
+/// The limit this process came with is never passed: what somebody set
+/// for it (`ulimit -t`) stays the most the compiler gets. One start at a
+/// time: a second one would take the first one's limit for the old one.
 #[cfg(target_os = "macos")]
-pub(crate) fn limit_own_cpu(seconds: u64) {
-    use std::sync::OnceLock;
-    /// The soft limit as it was before this process moved it.
-    static WAS: OnceLock<libc::rlim_t> = OnceLock::new();
-    let mut limit = libc::rlimit {
+pub(crate) fn start_within<T>(seconds: u64, start: impl FnOnce() -> T) -> T {
+    use std::sync::Mutex;
+    static ONE: Mutex<()> = Mutex::new(());
+    let _alone = ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut was = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
     };
-    // SAFETY: `getrlimit` writes the two words of the structure, which
-    // lives on this stack through the call, or says that it did not.
-    if unsafe { libc::getrlimit(libc::RLIMIT_CPU, &mut limit) } != 0 {
-        return;
-    }
-    let was = *WAS.get_or_init(|| limit.rlim_cur);
     // SAFETY: zeroes are a value of the structure, which holds integers.
     let mut used: libc::rusage = unsafe { std::mem::zeroed() };
-    // SAFETY: `getrusage` writes the structure, which lives on this
-    // stack through the call, or says that it did not.
-    if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut used) } != 0 {
-        return;
+    // SAFETY: each call writes its structure, which lives on this stack
+    // through it, or says that it did not.
+    let known = unsafe {
+        libc::getrlimit(libc::RLIMIT_CPU, &mut was) == 0
+            && libc::getrusage(libc::RUSAGE_SELF, &mut used) == 0
+    };
+    if !known {
+        return start();
     }
-    limit.rlim_cur = own_limit(
-        (used.ru_utime.tv_sec, used.ru_stime.tv_sec),
-        seconds,
-        (was, limit.rlim_max),
-    );
+    let limit = libc::rlimit {
+        rlim_cur: own_limit(
+            (used.ru_utime.tv_sec, used.ru_stime.tv_sec),
+            seconds,
+            (was.rlim_cur, was.rlim_max),
+        ),
+        rlim_max: was.rlim_max,
+    };
     // SAFETY: `setrlimit` reads the two words of the structure, which
     // lives on this stack through the call, and changes this process's
     // limit or says that it did not.
     let _ = unsafe { libc::setrlimit(libc::RLIMIT_CPU, &limit) };
+    let started = start();
+    // SAFETY: as above. A soft limit may be raised as far as the hard one,
+    // which was not touched.
+    let _ = unsafe { libc::setrlimit(libc::RLIMIT_CPU, &was) };
+    started
 }
 
-/// The soft limit [`limit_own_cpu`] sets: the whole seconds the process
+/// The soft limit [`start_within`] sets: the whole seconds the process
 /// has `used` as the system counts them (its own and the system's for
 /// it), two more for the parts of a second that were cut off, and
 /// `seconds`; never more than the limit that was there before or than
@@ -4659,11 +4661,25 @@ mod engine_tests {
     #[cfg(target_os = "macos")]
     const GIVES_WAY_VAR: &str = "CIG_TEST_GIVES_WAY";
 
+    /// The soft limit on this process's own CPU time.
+    #[cfg(target_os = "macos")]
+    fn soft_limit() -> libc::rlim_t {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `getrlimit` writes the structure, which lives on this
+        // stack through the call.
+        let read = unsafe { libc::getrlimit(libc::RLIMIT_CPU, &mut limit) };
+        assert_eq!(read, 0);
+        limit.rlim_cur
+    }
+
     /// Not a test of its own: the test below runs it twice, as a child
     /// and as that child's child. The first is the process nobody waits
-    /// for: it gives way and takes a compiler's limit, as
-    /// `cig cherry __warm` does, and starts the second, which stands for
-    /// the compiler and says what it was handed.
+    /// for: it gives way and starts the second within a compiler's limit,
+    /// as `cig cherry __warm` does. The second stands for the compiler and
+    /// says what it was handed.
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "a helper the test beside it runs as a child"]
@@ -4680,11 +4696,16 @@ mod engine_tests {
         match std::env::var(GIVES_WAY_VAR).as_deref() {
             Ok("starter") => {
                 give_way();
-                limit_own_cpu(60);
-                let started = this()
-                    .env(GIVES_WAY_VAR, "started")
-                    .output()
-                    .expect("starts");
+                let was = soft_limit();
+                let started = start_within(60, || {
+                    this()
+                        .env(GIVES_WAY_VAR, "started")
+                        .stdout(std::process::Stdio::piped())
+                        .stderr(std::process::Stdio::piped())
+                        .spawn()
+                });
+                assert_eq!(soft_limit(), was, "the starter's own is what it was");
+                let started = started.expect("starts").wait_with_output().expect("ends");
                 let said = String::from_utf8_lossy(&started.stdout).to_string();
                 assert!(
                     started.status.success() && said.contains("1 passed"),
@@ -4705,27 +4726,21 @@ mod engine_tests {
                     (1, 19),
                     "the background state, and niceness"
                 );
-                let mut limit = libc::rlimit {
-                    rlim_cur: 0,
-                    rlim_max: 0,
-                };
-                // SAFETY: `getrlimit` writes the structure, which lives on
-                // this stack through the call.
-                let read = unsafe { libc::getrlimit(libc::RLIMIT_CPU, &mut limit) };
-                assert_eq!(read, 0);
                 // Sixty seconds, two for what the count cuts off, and the
                 // whole seconds a test process had used: none or one.
-                assert!((62..=64).contains(&limit.rlim_cur), "{}", limit.rlim_cur);
+                let limit = soft_limit();
+                assert!((62..=64).contains(&limit), "{limit}");
             }
             _ => {}
         }
     }
 
     /// What a process nobody waits for does to itself is what the compiler
-    /// it starts has too, on macOS: the background state, the niceness,
-    /// and the limit on its processor time, which there is the starter's
-    /// own and inherited. (Linux reads the same of a real compiler in
-    /// `/proc`, `tests/warm.rs`.)
+    /// it starts has too, on macOS: the background state and the niceness;
+    /// and the compiler has the limit on its processor time that its
+    /// starter took for the start, and the starter has its old one back.
+    /// (Linux reads the same of a real compiler in `/proc`,
+    /// `tests/warm.rs`.)
     #[cfg(target_os = "macos")]
     #[test]
     fn what_gives_way_and_its_limit_are_inherited_by_what_it_starts() {

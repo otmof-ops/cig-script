@@ -67,8 +67,8 @@ pub(crate) const KEEPS: bool = cig_native::loader::LOADS;
 /// What that is on each: on Linux the idle scheduling class and a limit
 /// on the compiler's processor time set on it by its id; on macOS the
 /// background state (`PRIO_DARWIN_BG`, which lowers its use of the
-/// processor and of the disk) and a limit the asking process sets on
-/// itself before it starts the compiler, which the compiler inherits.
+/// processor and of the disk) and a limit the asking process has for the
+/// moment of the start, which the compiler inherits.
 pub(crate) const WARMS_ITSELF: bool = cfg!(all(
     any(target_os = "linux", target_os = "macos"),
     any(target_arch = "x86_64", target_arch = "aarch64")

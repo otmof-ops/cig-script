@@ -54,11 +54,11 @@ Decision 0009 holds such a start to three things, and macOS has its own for two 
 |---|---|---|
 | the compiler's file and its folder can be written by this user and root alone | owner and mode | the same |
 | the process gives way to everything else, before it reads anything | `nice` 19 and the idle scheduling class | `nice` 19 and the background state (`setpriority` with `PRIO_DARWIN_BG`): the lowest priority, and its reads and writes on the disk throttled |
-| the compiler's processor time has a limit that holds when its starter is gone | `RLIMIT_CPU`, set on the compiler by its process id | `RLIMIT_CPU`, set by the asking process on itself before the start and inherited: what it has used, two seconds, and the compiler's limit |
+| the compiler's processor time has a limit that holds when its starter is gone | `RLIMIT_CPU`, set on the compiler by its process id | `RLIMIT_CPU`, which the asking process has for the moment of the start and the compiler inherits: what the asker has used, two seconds, and the compiler's limit |
 
 **The background state and not a quality-of-service class.** A class is a thread's: the compiler the process starts would not have it. The background state is a process's, a process sets it on itself with a call `cig` already links, and what it starts is in it too. It also lowers the process's priority for the disk, which `nice` does not.
 
-**The limit is the starter's too,** for its own time: it reads a profile, starts the compiler and keeps what comes back. A limit somebody set before (`ulimit -t`) is never passed.
+**The starter has its own limit back right behind the start,** so what it does after that is not counted. (The first form left the limit on it. That is nothing to a process that starts a compiler and keeps what comes back, and it ended the library's test program, which asks for compilers and works for minutes.) A limit somebody set before (`ulimit -t`) is never passed.
 
 What a run asks beside itself while it goes on (decision 0015) counts steps and no clock, so it holds on macOS as it is.
 
