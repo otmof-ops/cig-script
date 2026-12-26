@@ -214,6 +214,9 @@ jobs:
       - name: build it with no profile (this runner cannot run the target)
         if: matrix.tool == 'cross'
         run: cross build --release --target ${{ matrix.target }}
+      - name: a Linux build is loaded at another address each time (decision 0026)
+        if: contains(matrix.target, 'linux')
+        run: python3 scripts/check-static-pie.py "target/${{ matrix.target }}/release/cig"
       - name: name and checksum the asset (matches update::asset_name)
         shell: bash
         run: |

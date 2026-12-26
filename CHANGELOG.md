@@ -33,6 +33,12 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **The Linux releases for ARM are loaded at another address each time,** as
+  every other release of cig is (#339, decision 0026). Rust links a static
+  program so for x86-64 alone, and cig's `linux-aarch64` and `linux-arm` lay
+  at a fixed address, which makes a program easier to attack. A program that
+  `cigcompile` builds for these machines carries that cig, and is loaded at
+  another address too. The release checks each Linux build for it.
 - **A bug report that is deleted stays deleted, and is not sent.** Whoever
   sends reports reads all that wait and goes through them one by one, for as
   long as the network and the check of a repro take. `cig crash delete` in the
