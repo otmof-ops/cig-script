@@ -116,12 +116,33 @@ fn put(index: &mut [u64], b: u64) {
     }
 }
 
+/// An index of free buckets.
+///
+/// Its memory comes from the system in pages that are made when they are
+/// first touched. A bucket is read before it is written, and a page that is
+/// read first is made twice: as the one page of zeros everybody shares, and
+/// as its own at the first write. So each is written to here. It was a
+/// thousand page faults for the index of a map of 50,000 keys and is half of
+/// that, on a virtual machine a tenth of the time such a map takes to fill.
+#[inline]
+fn free_buckets(buckets: usize) -> Box<[u64]> {
+    /// The buckets of the smallest page there is, 4,096 bytes.
+    const PAGE: usize = 512;
+    let mut index = vec![FREE; buckets].into_boxed_slice();
+    if buckets > PAGE {
+        for first in index.iter_mut().step_by(PAGE) {
+            *first = std::hint::black_box(FREE);
+        }
+    }
+    index
+}
+
 /// An index of `buckets` buckets with every bucket of `old`, each as
 /// `moved` gives it. A bucket is put again by the part of the hash it
 /// keeps: no key is hashed.
 #[inline(always)]
 fn anew(old: &[u64], buckets: usize, moved: impl Fn(u64) -> u64) -> Box<[u64]> {
-    let mut index = vec![FREE; buckets].into_boxed_slice();
+    let mut index = free_buckets(buckets);
     for &b in old {
         if b != FREE {
             put(&mut index, moved(b));
@@ -151,7 +172,7 @@ impl<S: BuildHasher + Default> Table<S> {
     pub(super) fn with_capacity(n: usize) -> Table<S> {
         Table {
             entries: Vec::with_capacity(n),
-            index: vec![FREE; buckets_for(n)].into_boxed_slice(),
+            index: free_buckets(buckets_for(n)),
             live: 0,
             head: 0,
             hasher: S::default(),
@@ -714,6 +735,31 @@ mod tests {
     const SPREAD: u8 = 4;
 
     struct Sum(u8, u64);
+
+    /// How many pages the system has made for this thread.
+    #[cfg(target_os = "linux")]
+    fn pages_made() -> u64 {
+        let stat = std::fs::read_to_string("/proc/thread-self/stat").unwrap();
+        let (_, behind_its_name) = stat.rsplit_once(')').unwrap();
+        let mut words = behind_its_name.split_whitespace();
+        words.nth(7).unwrap().parse().unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_page_of_a_new_index_is_made_once() {
+        const BUCKETS: usize = 1 << 17;
+        let pages = (BUCKETS * size_of::<u64>() / 4096) as u64;
+        let before = pages_made();
+        let mut index = free_buckets(BUCKETS);
+        for n in 0..BUCKETS / 2 {
+            put(&mut index, bucket((n as u32).wrapping_mul(0x9e37_79b9), n));
+        }
+        // Fewer where the system's pages are larger. Read before it is
+        // written, each would be made twice.
+        let made = pages_made() - before;
+        assert!(made < pages + pages / 4, "{made} times for {pages} pages");
+    }
 
     impl BuildHasher for Chosen {
         type Hasher = Sum;
