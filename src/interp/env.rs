@@ -250,7 +250,7 @@ impl Vars {
 /// and come from the script itself, so the default SipHash's resistance to
 /// chosen collisions buys nothing here and costs every lookup.
 #[derive(Default)]
-struct NameHasher(u64);
+pub(crate) struct NameHasher(u64);
 
 impl NameHasher {
     #[inline]
@@ -485,7 +485,10 @@ impl Scope {
         let mut env = self.parent.as_ref();
         while let Some(at) = env {
             if std::ptr::eq(Rc::as_ptr(at), scope) {
-                return crate::holds::later(Thing::Scope(Env::clone(at)));
+                return crate::holds::later(
+                    Thing::Scope(Env::clone(at)),
+                    crate::holds::values_of(at),
+                );
             }
             env = at.parent.as_ref();
         }

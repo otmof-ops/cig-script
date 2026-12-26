@@ -125,8 +125,8 @@ fn look_at_all_of_it() {
     crate::interp::env::drop_the_free_scopes();
 }
 
-/// Seventeen ways a function comes to hold what holds it, `N` times each.
-const SHAPES: [(&str, &str); 17] = [
+/// Eighteen ways a function comes to hold what holds it, `N` times each.
+const SHAPES: [(&str, &str); 18] = [
     (
         "a function that does not call itself",
         "pull f(n) { pull g(x) { snuff x + n }; snuff g(1) }
@@ -214,6 +214,16 @@ pull make(n) {
   snuff pack(k) { last = pack(j) { if j == 0 { snuff n + k }; snuff last(j - 1) }; snuff last(2) }
 }
 for i in 0..N { stick f = make(i); t += f(1) + f(2) }",
+    ),
+    (
+        "an object of more values than a first look takes",
+        "pull make(n) {
+  stick self = {n: n}
+  for i in 0..150 { self[\"k${i}\"] = [i] }
+  self.get = pack() => self.n
+  snuff self
+}
+for i in 0..N { t += make(i).get() }",
     ),
     (
         "given to an object that calls it back",
@@ -469,7 +479,7 @@ fn a_scope_something_else_holds_stays_with_its_names() {
         })
     };
     assert_eq!(behind(AT_A_CALL * 2), Goes::WhenLookedAtAgain);
-    assert_eq!(behind(LATER_ON * 2), Goes::Never);
+    assert_eq!(behind(MUCH_LATER * 2), Goes::Never);
 }
 
 /// A value held by one other and looked at again is not let go of.
@@ -479,15 +489,15 @@ fn what_one_other_still_holds_is_kept_however_often_it_is_looked_at() {
     let scope = Scope::child(&Scope::root());
     let map = Value::map([("n".to_string(), Value::Int(7))].into_iter().collect());
     scope.declare("m", map, false);
-    remember(Thing::Scope(Env::clone(&scope)));
+    remember(Thing::Scope(Env::clone(&scope)), LATER_ON);
     for _ in 0..3 {
         look_at_all_of_it();
         assert!(matches!(scope.get("m"), Some(Value::Map(m)) if m.borrow().len() == 1));
-        assert_eq!(LATER.with_borrow(VecDeque::len), 1);
+        assert_eq!(LATER.with_borrow(|l| l.known.len()), 1);
     }
     drop(scope);
     look_at_all_of_it();
-    assert_eq!(LATER.with_borrow(VecDeque::len), 0);
+    assert_eq!(LATER.with_borrow(|l| l.known.len()), 0);
 }
 
 /// Things that live long are looked at a few times each, not once for every
@@ -504,14 +514,17 @@ exhale all.map(pack(g) => g(1)).sum()\n";
             let ran = run(src, on, How::AsEver);
             assert_eq!((ran.printed.as_str(), ran.left), ("7998000\n", 0), "{on:?}");
             let looked = LOOKED.get();
-            // Two for each that came, one for each when the run was over (the
-            // VM's own frame ends before the interpreter does), and one of this
-            // test's own.
+            // Two or a few more for each that came, one for each when the run was
+            // over (the VM's own frame ends before the interpreter does), and one
+            // of this test's own.
             let each = match on {
                 On::Tree => 4,
                 _ => 5,
             };
-            assert!(looked.abs_diff(4_000 * each) < 100, "{on:?}: {looked}");
+            assert!(
+                (4_000 * each..4_000 * (each + 3)).contains(&looked),
+                "{on:?}: {looked}"
+            );
         }
     });
 }

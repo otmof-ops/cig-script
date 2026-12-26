@@ -26,9 +26,17 @@
 //!
 //! What is held from somewhere else then can be let go of later, where nobody
 //! looks: a function that calls itself and was handed out. So it is remembered
-//! ([`later`]), and each that is remembered pays for a second look at two
-//! others. A list or a map that holds itself with no function between is the
-//! one thing that stays until the run ends.
+//! ([`later`]), and looked at again when others are. A list or a map that
+//! holds itself with no function between is the one thing that stays until the
+//! run ends.
+//!
+//! # What it may cost
+//!
+//! Each thing that ends or is remembered earns credit ([`earn`]), by what it
+//! holds. A search that lets something go is free: what went was made once, and
+//! goes once. One that finds nothing is charged for the values it looked at,
+//! and no search is begun without credit. So a million closures, each of which
+//! holds the one before, cost a few looks each and not a walk along the chain.
 //!
 //! # Why nothing is missed
 //!
@@ -42,11 +50,12 @@
 //! or else through a list or a map that a closure captured, and that closure
 //! is remembered when it is made.
 
-use crate::interp::env::{Env, Scope};
+use crate::interp::env::{Env, NameHasher, Scope};
 use crate::value::{FnBody, Function, List, Map, Value};
 use crate::vm::{captures_of, Capture, Cell, Shared};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
+use std::hash::BuildHasherDefault;
 use std::rc::{Rc, Weak};
 
 /// The most values one search looks at when a call, a block or a turn of a
@@ -54,8 +63,25 @@ use std::rc::{Rc, Weak};
 /// was handed out, and have a few names.
 const AT_A_CALL: usize = 128;
 
-/// When what was handed out is looked at again.
-const LATER_ON: usize = 512;
+/// When what was handed out is looked at again: at first, and at the most. A
+/// thing whose look came to its end before it had seen all it had to gets one
+/// twice as long the next time.
+const LATER_ON: usize = 64;
+const MUCH_LATER: usize = 1024;
+
+/// What a thing that ends earns, and what it earns beside for each value it
+/// holds. As much as two looks at a small thing cost: where half of what is
+/// remembered is gone, one of two looks finds one, for the one that came.
+const EARNED: i32 = 16;
+const EARNED_A_VALUE: i32 = 2;
+
+/// What a search that finds nothing costs beside the values it looked at.
+const A_SEARCH: i32 = 4;
+
+/// The most credit there is: so nothing is ever waited for longer than it takes
+/// to look at so many values, and to let go of what a few searches found.
+const CREDIT: i32 = 2048;
+const LOOKS: usize = 8;
 
 /// And when a whole run ends, where what it looks at is freed next.
 const AT_THE_END: usize = 1 << 20;
@@ -158,7 +184,7 @@ struct Node {
 struct Search {
     nodes: Vec<Node>,
     /// The node at each address, once there are more than a [`FEW`].
-    index: HashMap<usize, usize>,
+    index: HashMap<usize, usize, BuildHasherDefault<NameHasher>>,
     /// The nodes that are held, by one node after the other.
     to: Vec<usize>,
     /// The nodes still to go into: functions, scopes and cells.
@@ -283,8 +309,14 @@ impl Search {
 /// next. Each that nothing but they have the other holds on is emptied, with
 /// everything that is held by them alone. The others are looked at again
 /// [`later`].
-fn end(things: impl Iterator<Item = Thing>) {
-    search(things, AT_A_CALL, remember);
+fn end(things: impl Iterator<Item = Thing>, values: usize) {
+    if earn(values) {
+        search(things, AT_A_CALL, |thing| {
+            remember(thing, a_look_at(values))
+        });
+    } else {
+        things.for_each(|thing| remember(thing, a_look_at(values)));
+    }
     look_again();
 }
 
@@ -294,8 +326,9 @@ fn end(things: impl Iterator<Item = Thing>) {
 /// of a scope that has ended, or of a cell, and a closure over a map.
 #[cold]
 #[inline(never)]
-pub(crate) fn later(thing: Thing) {
-    remember(thing);
+pub(crate) fn later(thing: Thing, values: usize) {
+    earn(values);
+    remember(thing, a_look_at(values));
     look_again();
 }
 
@@ -313,11 +346,31 @@ enum Glance {
 
 /// [`end`] for a scope: whoever it was made for has done with it.
 pub(crate) fn scope_ends(scope: &Env) {
+    let thing = || Thing::Scope(Env::clone(scope));
     match glance_at_scope(scope) {
         Glance::Free => {}
-        Glance::Gone => gone(&Thing::Scope(Env::clone(scope))),
-        Glance::Kept => later(Thing::Scope(Env::clone(scope))),
-        Glance::Unclear => end(std::iter::once(Thing::Scope(Env::clone(scope)))),
+        Glance::Gone => gone(&thing()),
+        Glance::Kept => later(thing(), values_of(scope)),
+        Glance::Unclear => end(std::iter::once(thing()), values_of(scope)),
+    }
+}
+
+/// How many values `scope` names, with those in its lists and maps.
+pub(crate) fn values_of(scope: &Env) -> usize {
+    let mut values = 0;
+    scope.each_value(|v| {
+        values += 1 + values_in(v);
+        true
+    });
+    values
+}
+
+/// How many values `v` holds, if it is a list or a map.
+pub(crate) fn values_in(v: &Value) -> usize {
+    match v {
+        Value::List(items) => items.try_borrow().map_or(0, |l| l.len()),
+        Value::Map(entries) => entries.try_borrow().map_or(0, |m| m.len()),
+        _ => 0,
     }
 }
 
@@ -373,11 +426,21 @@ pub(crate) fn cells_end(cells: &[Option<Cell>]) {
         (Some(cell), None) => match glance_at_cell(cell) {
             Glance::Free => {}
             Glance::Gone => gone(&Thing::Cell(Cell::clone(cell))),
-            Glance::Kept => later(Thing::Cell(Cell::clone(cell))),
-            Glance::Unclear => end(std::iter::once(Thing::Cell(Cell::clone(cell)))),
+            Glance::Kept => later(Thing::Cell(Cell::clone(cell)), values_of_cell(cell)),
+            Glance::Unclear => {
+                let once = std::iter::once(Thing::Cell(Cell::clone(cell)));
+                end(once, values_of_cell(cell));
+            }
         },
-        _ => end(holding().cloned().map(Thing::Cell)),
+        _ => {
+            let values = holding().map(values_of_cell).sum();
+            end(holding().cloned().map(Thing::Cell), values);
+        }
     }
+}
+
+fn values_of_cell(cell: &Cell) -> usize {
+    1 + cell.try_borrow().map_or(0, |v| values_in(&v))
 }
 
 fn glance_at_cell(cell: &Cell) -> Glance {
@@ -399,7 +462,7 @@ fn gone(thing: &Thing) {
     #[cfg(test)]
     if tests::OFF.get() {
         // The test lets go of it, when it has counted what is left.
-        return remember(thing.clone());
+        return remember(thing.clone(), MUCH_LATER);
     }
     #[cfg(test)]
     tests::EMPTIED.set(tests::EMPTIED.get() + 1);
@@ -415,13 +478,13 @@ thread_local! {
 const KEPT: usize = 1024;
 
 /// [`end`], with each of `things` that is held from somewhere else shown to
-/// `kept`.
-fn search(things: impl Iterator<Item = Thing>, most: usize, mut kept: impl FnMut(Thing)) {
-    let _ = ROOM.try_with(|room| {
+/// `kept`. Whether that is sure: `false` where there was more to look at.
+fn search(things: impl Iterator<Item = Thing>, most: usize, mut kept: impl FnMut(Thing)) -> bool {
+    let sure = ROOM.try_with(|room| {
         // No value's end comes by here, and `kept` doesn't, so it is free.
         let Ok(mut s) = room.try_borrow_mut() else {
             debug_assert!(false, "a search inside a search");
-            return;
+            return true;
         };
         (s.most, s.left) = (most, most);
         for thing in things {
@@ -440,9 +503,11 @@ fn search(things: impl Iterator<Item = Thing>, most: usize, mut kept: impl FnMut
         if tests::OFF.get() {
             s.nodes.iter_mut().for_each(|n| n.kept = true);
         }
+        let mut found = false;
         for n in s.nodes.iter().filter(|n| !n.kept) {
             if let Some(thing) = &n.thing {
                 gone(thing);
+                found = true;
             }
         }
         for n in &mut s.nodes[..ended] {
@@ -450,8 +515,14 @@ fn search(things: impl Iterator<Item = Thing>, most: usize, mut kept: impl FnMut
                 kept(thing);
             }
         }
+        if !found {
+            charge(most - s.left);
+        }
+        let sure = s.left > 0;
         s.clear();
+        sure
     });
+    sure.unwrap_or(true)
 }
 
 impl Search {
@@ -520,51 +591,85 @@ enum Known {
     Func(Weak<Function>),
 }
 
-thread_local! {
-    /// What is to be looked at again, the one that waits longest first.
-    static LATER: RefCell<VecDeque<Known>> = const { RefCell::new(VecDeque::new()) };
+struct Later {
+    /// What is to be looked at again, the one that waits longest first, with
+    /// how many values its look may take.
+    known: VecDeque<(Known, usize)>,
+    /// What searches that find nothing may still cost.
+    credit: i32,
 }
 
-/// Put `thing` with what [`look_again`] looks at.
-fn remember(thing: Thing) {
+thread_local! {
+    static LATER: RefCell<Later> = const {
+        RefCell::new(Later {
+            known: VecDeque::new(),
+            credit: 0,
+        })
+    };
+}
+
+fn with_later<T>(or: T, f: impl FnOnce(&mut Later) -> T) -> T {
+    // At a thread's end the list is gone, and nothing is looked at any more.
+    let done = LATER.try_with(|later| later.try_borrow_mut().ok().map(|mut later| f(&mut later)));
+    done.ok().flatten().unwrap_or(or)
+}
+
+/// Something with `values` in it has ended, or is remembered. Whether a search
+/// may be begun.
+fn earn(values: usize) -> bool {
+    let values = i32::try_from(values).unwrap_or(CREDIT).min(CREDIT);
+    with_later(false, |later| {
+        later.credit = (later.credit + EARNED + EARNED_A_VALUE * values).min(CREDIT);
+        later.credit > 0
+    })
+}
+
+/// A search looked at `values` and found nothing.
+fn charge(values: usize) {
+    let values = i32::try_from(values).unwrap_or(CREDIT);
+    with_later((), |later| {
+        later.credit = later.credit.saturating_sub(A_SEARCH + values);
+    });
+}
+
+/// How long the first look is at a thing that holds `values`.
+fn a_look_at(values: usize) -> usize {
+    values.saturating_mul(2).clamp(LATER_ON, MUCH_LATER)
+}
+
+/// Put `thing` with what [`look_again`] looks at, for a look at `most` values.
+fn remember(thing: Thing, most: usize) {
     let known = match &thing {
         Thing::Scope(scope) => Known::Scope(Rc::downgrade(scope)),
         Thing::Cell(cell) => Known::Cell(Rc::downgrade(cell)),
         Thing::Func(f) => Known::Func(Rc::downgrade(f)),
         Thing::List(_) | Thing::Map(_) => return,
     };
-    let _ = LATER.try_with(|later| {
-        if let Ok(mut later) = later.try_borrow_mut() {
-            later.push_back(known);
-        }
-    });
+    with_later((), |later| later.known.push_back((known, most)));
 }
 
-/// Something was remembered: look at two of the others, those that waited
-/// longest. So a script never waits for more than that, however much it keeps.
-/// And there is never much more here that nobody can ask for than what somebody
-/// can: where half of it is gone, one of two looks finds one, for the one that
-/// came.
+/// Something was remembered: look at others, those that waited longest, as long
+/// as there is credit. There is never much more here that nobody can ask for
+/// than what somebody can: only looks at the latter are charged.
 fn look_again() {
-    let others = LATER.try_with(|later| later.try_borrow().map_or(0, |l| l.len()));
-    let others = others.unwrap_or(0).saturating_sub(1);
     #[cfg(test)]
-    let others = match tests::EAGER.get() {
-        true => {
-            look_at_all();
-            return;
+    if tests::EAGER.get() {
+        look_at_all();
+        return;
+    }
+    let others = with_later(0, |later| later.known.len().saturating_sub(1));
+    for _ in 0..others.min(LOOKS) {
+        if with_later(true, |later| later.credit <= 0) {
+            break;
         }
-        false => others,
-    };
-    for _ in 0..others.min(2) {
-        look_at_the_oldest();
+        look_at_the_oldest(0);
     }
 }
 
-/// Look once at all of them. Whether any went.
+/// Look once at all of them, as long as a look may be. Whether any went.
 fn look_at_all() -> bool {
-    let all = LATER.try_with(|later| later.try_borrow().map_or(0, |l| l.len()));
-    (0..all.unwrap_or(0)).fold(false, |any, _| look_at_the_oldest() | any)
+    let all = with_later(0, |later| later.known.len());
+    (0..all).fold(false, |any, _| look_at_the_oldest(MUCH_LATER) | any)
 }
 
 /// A run has ended in a process that goes on, and `things` are what its top
@@ -572,13 +677,15 @@ fn look_at_all() -> bool {
 /// and not looked at yet goes first, for it holds the top level's names too.
 pub(crate) fn end_of_a_run(things: impl Iterator<Item = Thing>) {
     while look_at_all() {}
-    search(things, AT_THE_END, remember);
+    search(things, AT_THE_END, |thing| remember(thing, LATER_ON));
+    // The next run doesn't pay for this one's end.
+    with_later((), |later| later.credit = 0);
 }
 
-/// Look at what waited longest. Whether it went; if not, it waits again.
-fn look_at_the_oldest() -> bool {
-    let oldest = LATER.try_with(|later| later.try_borrow_mut().ok()?.pop_front());
-    let Ok(Some(known)) = oldest else {
+/// Look at what waited longest, and at `most` values or more. Whether it went;
+/// if not, it waits again.
+fn look_at_the_oldest(most: usize) -> bool {
+    let Some((known, its)) = with_later(None, |later| later.known.pop_front()) else {
         return false;
     };
     #[cfg(test)]
@@ -589,18 +696,18 @@ fn look_at_the_oldest() -> bool {
         Known::Func(f) => f.upgrade().map(Thing::Func),
     };
     // Until the search is done `thing` is the one hold who asks has on it.
-    let kept = thing.is_some_and(|thing| {
-        let mut kept = false;
-        let once = std::iter::once(thing.clone());
-        search(once, LATER_ON, |_| kept = true);
-        kept
-    });
+    let Some(thing) = thing else {
+        return true;
+    };
+    let mut kept = false;
+    let once = std::iter::once(thing.clone());
+    let sure = search(once, its.max(most), |_| kept = true);
     if kept {
-        let _ = LATER.try_with(|later| {
-            if let Ok(mut later) = later.try_borrow_mut() {
-                later.push_back(known);
-            }
-        });
+        let next = match sure {
+            true => its,
+            false => (its * 2).min(MUCH_LATER),
+        };
+        with_later((), |later| later.known.push_back((known, next)));
     }
     !kept
 }
