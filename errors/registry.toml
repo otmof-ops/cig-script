@@ -3648,7 +3648,7 @@ remedy = "build with the cigcompile and the cig that were released together, or 
 [[code]]
 code = "E1011"
 title = "native code this target or this runtime does not run"
-meaning = "`cigcompile build --stage c` asks for a program with native code. Such a program needs a target cig loads native code on (Linux, on x86-64 or aarch64) and a runtime that runs it: a cig says in its own bytes which stages of program it runs, and this one does not say `c`. Nothing was written. Without `--stage`, cigcompile makes the fastest program this target and this runtime can run, and says which stage that is."
+meaning = "`cigcompile build --stage c` asks for a program with native code. Such a program needs a target cig loads native code on (Linux and macOS on x86-64 and aarch64, Windows on x86-64) and a runtime that runs it: a cig says in its own bytes which stages of program it runs, and this one does not say `c`. Nothing was written. Without `--stage`, cigcompile makes the fastest program this target and this runtime can run, and says which stage that is."
 fix = "leave out --stage for the fastest program that can be had here, or pass a cig that runs stage c with --runtime"
 no = "none"
 arises = ["compile"]
@@ -3656,11 +3656,11 @@ tags = ["compiler"]
 since = "1.26.0"
 related = ["E1010"]
 [[code.cause]]
-why = "the runtime is a cig from before native code in programs: 1.25.0 and earlier run stages a and b"
+why = "the runtime is a cig from before native code in programs on its system: 1.25.0 and earlier run stages a and b, and 1.26.0 runs stage c on Linux alone"
 probe = "none"
 remedy = "use the cigcompile released with a later cig, or pass such a cig with --runtime"
 [[code.cause]]
-why = "the target is macOS, Windows, FreeBSD or 32-bit Arm, where cig loads no native code"
+why = "the target is Windows on ARM, FreeBSD or 32-bit Arm, where cig loads no native code"
 probe = "none"
 remedy = "leave out --stage: the program runs its bytecode there"
 

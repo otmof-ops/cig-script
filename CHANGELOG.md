@@ -33,6 +33,9 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **`E1011`'s page names the systems cig loads native code on today:** Linux
+  and macOS on x86-64 and aarch64, and Windows on x86-64 (#398). It said Linux
+  alone, and gave macOS and Windows as places where no program has any.
 - **Removing a key from a large map costs what it costs in a small one** (#339,
   cigar-script#49; decision 0025). A map of more than 32 keys kept its entries
   in an `IndexMap`, and `remove` moved every entry behind the removed one up,
