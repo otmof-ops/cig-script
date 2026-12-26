@@ -135,8 +135,7 @@ jobs:
           set -euo pipefail
           python3 bench/field/field.py build cosign   # it checks some of the others' signatures
           # shellcheck disable=SC2086  # the languages are words
-          python3 bench/field/field.py build $LANGUAGES
-          python3 bench/field/field.py fetch cosign   # and with it, the suites' own sources
+          python3 bench/field/field.py build $LANGUAGES   # and with them, the suites' own sources
           # shellcheck disable=SC2086
           python3 bench/field/field.py modes $LANGUAGES
 
@@ -201,14 +200,18 @@ jobs:
             --passes "$PASSES" --rounds "$ROUNDS" $DRY --no-network \
             --session "$ARCH-${PROGRAM//\//-}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
-      - name: name the rows' file
+      # The upload takes no path with `..` in it.
+      - name: the rows
         if: always()
-        run: echo "ROWS=rows-$ARCH-${PROGRAM//\//-}" >> "$GITHUB_ENV"
+        run: |
+          mkdir -p rows
+          cp ../field/run/rows/*.jsonl rows/ || echo "no rows"
+          echo "ROWS=rows-$ARCH-${PROGRAM//\//-}" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ${{ env.ROWS }}
-          path: ${{ github.workspace }}/../field/run/rows/
+          path: rows/
           if-no-files-found: warn
 
   board:
