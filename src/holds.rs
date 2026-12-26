@@ -38,6 +38,13 @@
 //! and no search is begun without credit. So a million closures, each of which
 //! holds the one before, cost a few looks each and not a walk along the chain.
 //!
+//! And nothing is looked at at once. It is left alone for a while
+//! ([`A_WHILE`]), in which most of what was handed to a call is gone, and for
+//! twice as long after each look it outlives. So what lives as long as the run
+//! is looked at a handful of times, however much comes and goes beside it, and
+//! what is gone waits about as long as it lived. The first few looks come one
+//! soon after the other, each twice as long: a short one may see too little.
+//!
 //! # Why nothing is missed
 //!
 //! On the tree-walker, what holds itself through a function goes through a
@@ -54,7 +61,8 @@ use crate::interp::env::{Env, NameHasher, Scope};
 use crate::value::{FnBody, Function, List, Map, Value};
 use crate::vm::{captures_of, Capture, Cell, Shared};
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::hash::BuildHasherDefault;
 use std::rc::{Rc, Weak};
 
@@ -63,9 +71,9 @@ use std::rc::{Rc, Weak};
 /// was handed out, and have a few names.
 const AT_A_CALL: usize = 128;
 
-/// When what was handed out is looked at again. A thing's first look goes
-/// through so many values, and each look it outlives makes it older, by one
-/// age: the next one is twice as long and comes half as often.
+/// How far a look at what was handed out goes. A thing's first one goes
+/// through so many values, and each that it outlives makes it older, by one
+/// age: the next is twice as long, up to the longest there is.
 const LATER_ON: usize = 64;
 const AGES: usize = 5;
 const MUCH_LATER: usize = LATER_ON << (AGES - 1);
@@ -75,6 +83,17 @@ const MUCH_LATER: usize = LATER_ON << (AGES - 1);
 /// remembered is gone, one of two looks finds one, for the one that came.
 const EARNED: i32 = 16;
 const EARNED_A_VALUE: i32 = 2;
+
+/// How long a thing waits for its first look, by what is earned in the
+/// meantime: as much as so many small things bring, or one large one. As long
+/// again for each longer look, and twice as long after each of the longest.
+const A_WHILE: u64 = 16 * EARNED as u64;
+
+/// Where things wait for a look: a row for each length one has, and behind them
+/// a row for each time the wait doubles. A thing begins in its age's own row and
+/// goes to the next with each look it outlives. In the last one it is looked at
+/// once in some billion values that come by.
+const ROWS: usize = AGES + 24;
 
 /// What a search that finds nothing costs beside the values it looked at.
 const A_SEARCH: i32 = 4;
@@ -190,9 +209,9 @@ struct Search {
     to: Vec<usize>,
     /// The nodes still to go into: functions, scopes and cells.
     todo: Vec<usize>,
-    /// And lists and maps: whether a hold on it was not come across yet, and
-    /// how many values each has.
-    data: Vec<(bool, usize, usize)>,
+    /// And lists and maps, the shortest at the top: whether a hold on it was
+    /// not come across yet, and how many values each has.
+    data: BinaryHeap<Reverse<(bool, usize, usize)>>,
     /// Whether a list or a map is gone into before every hold on it was come
     /// across.
     any: bool,
@@ -250,9 +269,9 @@ impl Search {
         }
         match thing.values() {
             None if all || thing.may_hold_itself() => self.todo.push(node),
-            Some(values) if all => self.data.push((false, values, node)),
+            Some(values) if all => self.data.push(Reverse((false, values, node))),
             Some(values) if self.any && values <= self.most / 2 => {
-                self.data.push((true, values, node));
+                self.data.push(Reverse((true, values, node)));
             }
             _ => return,
         }
@@ -332,9 +351,21 @@ fn end(things: impl Iterator<Item = Thing>, values: usize) {
 #[cold]
 #[inline(never)]
 pub(crate) fn later(thing: Thing, values: usize) {
-    earn(values);
-    remember(thing, age_of(values));
-    look_again();
+    let Some(known) = Known::of(&thing) else {
+        return;
+    };
+    let age = age_of(values);
+    // Most often there is nothing to look at, and this is all.
+    let looks = with_later(false, |later| {
+        let looks = later.earn(values) && later.due <= later.clock;
+        later.take_in(known, age);
+        looks
+    });
+    #[cfg(test)]
+    let looks = looks || tests::EAGER.get();
+    if looks {
+        look_again();
+    }
 }
 
 /// What a glance at a thing says, which most of them need no more than.
@@ -552,10 +583,8 @@ impl Search {
         if self.open == 0 || self.left == 0 {
             return None;
         }
-        self.todo.pop().or_else(|| {
-            let shortest = (0..self.data.len()).min_by_key(|i| self.data[*i])?;
-            Some(self.data.swap_remove(shortest).2)
-        })
+        let shortest = |data: &mut BinaryHeap<_>| data.pop().map(|Reverse((_, _, node))| node);
+        self.todo.pop().or_else(|| shortest(&mut self.data))
     }
 
     /// Go into what there is to go into, and mark what is kept.
@@ -609,43 +638,107 @@ enum Known {
     Func(Weak<Function>),
 }
 
+impl Known {
+    /// Nothing of a list or a map: they are found by what holds them.
+    fn of(thing: &Thing) -> Option<Known> {
+        Some(match thing {
+            Thing::Scope(scope) => Known::Scope(Rc::downgrade(scope)),
+            Thing::Cell(cell) => Known::Cell(Rc::downgrade(cell)),
+            Thing::Func(f) => Known::Func(Rc::downgrade(f)),
+            Thing::List(_) | Thing::Map(_) => return None,
+        })
+    }
+
+    /// The thing, if something holds it still.
+    fn still(&self) -> Option<Thing> {
+        match self {
+            Known::Scope(scope) => scope.upgrade().map(Thing::Scope),
+            Known::Cell(cell) => cell.upgrade().map(Thing::Cell),
+            Known::Func(f) => f.upgrade().map(Thing::Func),
+        }
+    }
+}
+
+/// Something that waits to be looked at again.
+struct Waits {
+    known: Known,
+    /// What [`Later::clock`] says when its turn has come.
+    due: u64,
+}
+
+impl Waits {
+    /// `known` in `row` from now on, when the clock says `now`.
+    fn new(known: Known, row: usize, now: u64) -> Waits {
+        let doubled = (row + 1).saturating_sub(AGES);
+        let due = now.saturating_add(A_WHILE << doubled);
+        Waits { known, due }
+    }
+}
+
 struct Later {
-    /// What is to be looked at again, by age, and in each age the one that
-    /// waits longest first.
-    known: [VecDeque<Known>; AGES],
-    /// What was handed out or outlived a look just now, with its age: it waits
-    /// outside until no more looks are made, or the next would be at it.
-    outside: Vec<(usize, Known)>,
-    /// How many looks there were: which age is next.
+    /// What is to be looked at again ([`ROWS`]). All of one row wait equally
+    /// long, so the one that came first is due first.
+    rows: [VecDeque<Waits>; ROWS],
+    /// How many looks there were: which row is next.
     turn: u32,
+    /// All that was earned so far, whatever became of it.
+    clock: u64,
+    /// Nothing in the rows is due before this.
+    due: u64,
     /// What searches that find nothing may still cost.
     credit: i32,
 }
 
 impl Later {
-    /// The age the next look is at: the youngest every other time, the one
-    /// after that every fourth, and so on. One that has nothing to look at
-    /// leaves its turn to a younger one.
-    fn next(&mut self) -> Option<usize> {
-        self.turn = self.turn.wrapping_add(1);
-        let age = (self.turn.trailing_zeros() as usize).min(AGES - 1);
-        let mut ages = (0..=age).rev().chain(age + 1..AGES);
-        ages.find(|age| !self.known[*age].is_empty())
+    /// Something with `values` in it has ended, or is remembered. Whether a
+    /// search may be begun.
+    fn earn(&mut self, values: usize) -> bool {
+        let values = i32::try_from(values).unwrap_or(CREDIT).min(CREDIT);
+        let earned = EARNED + EARNED_A_VALUE * values;
+        self.clock += u64::from(earned.unsigned_abs());
+        self.credit = (self.credit + earned).min(CREDIT);
+        self.credit > 0
     }
 
-    fn let_in(&mut self) {
-        for (age, known) in self.outside.drain(..) {
-            self.known[age].push_back(known);
+    /// What the next look is at, of those whose turn has come: in the first row
+    /// every other time, in the one after that every fourth, and so on. A row
+    /// that has nothing to look at leaves its turn to one before it. What is
+    /// gone by itself is forgotten on the way. With the row it was in.
+    fn next(&mut self) -> Option<(Thing, usize)> {
+        if self.clock < self.due || self.credit <= 0 {
+            return None;
         }
+        self.turn = self.turn.wrapping_add(1);
+        let first = (self.turn.trailing_zeros() as usize).min(ROWS - 1);
+        for n in (0..=first).rev().chain(first + 1..ROWS) {
+            let row = &mut self.rows[n];
+            while row.front().is_some_and(|waits| waits.due <= self.clock) {
+                if let Some(thing) = row.pop_front()?.known.still() {
+                    return Some((thing, n));
+                }
+            }
+        }
+        let fronts = self.rows.iter().filter_map(VecDeque::front);
+        self.due = fronts.map(|waits| waits.due).min().unwrap_or(u64::MAX);
+        None
+    }
+
+    /// `known` waits in `row` from now on. It is due when some time has gone by,
+    /// so whoever looks just now is not at it again.
+    fn take_in(&mut self, known: Known, row: usize) {
+        let waits = Waits::new(known, row, self.clock);
+        self.due = self.due.min(waits.due);
+        self.rows[row].push_back(waits);
     }
 }
 
 thread_local! {
     static LATER: RefCell<Later> = const {
         RefCell::new(Later {
-            known: [const { VecDeque::new() }; AGES],
-            outside: Vec::new(),
+            rows: [const { VecDeque::new() }; ROWS],
             turn: 0,
+            clock: 0,
+            due: u64::MAX,
             credit: 0,
         })
     };
@@ -657,14 +750,9 @@ fn with_later<T>(or: T, f: impl FnOnce(&mut Later) -> T) -> T {
     done.ok().flatten().unwrap_or(or)
 }
 
-/// Something with `values` in it has ended, or is remembered. Whether a search
-/// may be begun.
+/// [`Later::earn`].
 fn earn(values: usize) -> bool {
-    let values = i32::try_from(values).unwrap_or(CREDIT).min(CREDIT);
-    with_later(false, |later| {
-        later.credit = (later.credit + EARNED + EARNED_A_VALUE * values).min(CREDIT);
-        later.credit > 0
-    })
+    with_later(false, |later| later.earn(values))
 }
 
 /// A search looked at `values` and found nothing.
@@ -682,15 +770,11 @@ fn age_of(values: usize) -> usize {
     (0..AGES).find(long).unwrap_or(AGES - 1)
 }
 
-/// Put `thing` with what is looked at again, from the next [`look_again`] on.
+/// Put `thing` with what is looked at again.
 fn remember(thing: Thing, age: usize) {
-    let known = match &thing {
-        Thing::Scope(scope) => Known::Scope(Rc::downgrade(scope)),
-        Thing::Cell(cell) => Known::Cell(Rc::downgrade(cell)),
-        Thing::Func(f) => Known::Func(Rc::downgrade(f)),
-        Thing::List(_) | Thing::Map(_) => return,
-    };
-    with_later((), |later| later.outside.push((age, known)));
+    if let Some(known) = Known::of(&thing) {
+        with_later((), |later| later.take_in(known, age));
+    }
 }
 
 /// Something has ended or was remembered: look at others as long as there is
@@ -703,25 +787,28 @@ fn look_again() {
         return;
     }
     for _ in 0..LOOKS {
-        let next = |later: &mut Later| (later.credit > 0).then(|| later.next()).flatten();
-        let Some(age) = with_later(None, next) else {
+        let Some((thing, row)) = with_later(None, Later::next) else {
             break;
         };
-        look_at_the_oldest(age, LATER_ON << age);
+        let far = LATER_ON << row.min(AGES - 1);
+        look_at(thing, row, far);
     }
-    with_later((), Later::let_in);
 }
 
 /// Look once at all of them, as long as a look may be. Whether any went.
 fn look_at_all() -> bool {
+    let all = with_later(Vec::new(), |later| {
+        let rows = later.rows.iter_mut().enumerate();
+        rows.flat_map(|(n, row)| row.drain(..).map(move |waits| (n, waits)))
+            .collect()
+    });
     let mut any = false;
-    with_later((), Later::let_in);
-    for age in 0..AGES {
-        while with_later(false, |later| !later.known[age].is_empty()) {
-            any |= look_at_the_oldest(age, MUCH_LATER);
-        }
+    for (row, waits) in all {
+        any |= match waits.known.still() {
+            Some(thing) => look_at(thing, row, MUCH_LATER),
+            None => true,
+        };
     }
-    with_later((), Later::let_in);
     any
 }
 
@@ -732,38 +819,24 @@ pub(crate) fn end_of_a_run(things: impl Iterator<Item = Thing>) {
     while look_at_all() {}
     let end = Look::Later(AT_THE_END);
     search(things, end, |thing| remember(thing, 0));
-    with_later((), |later| {
-        later.let_in();
-        // The next run doesn't pay for this one's end.
-        later.credit = 0;
-    });
+    // The next run doesn't pay for this one's end.
+    with_later((), |later| later.credit = 0);
 }
 
-/// Look at what waited longest in an age, through `most` values. Whether it
-/// went; if not, it is one age older.
-fn look_at_the_oldest(age: usize, most: usize) -> bool {
-    let Some(known) = with_later(None, |later| later.known[age].pop_front()) else {
-        return false;
-    };
-    let thing = match &known {
-        Known::Scope(scope) => scope.upgrade().map(Thing::Scope),
-        Known::Cell(cell) => cell.upgrade().map(Thing::Cell),
-        Known::Func(f) => f.upgrade().map(Thing::Func),
-    };
-    // Until the search is done `thing` is the one hold who asks has on it.
-    let Some(thing) = thing else {
-        return true;
-    };
+/// Look at `thing`, whose turn had come in `row`, through as many as `most`
+/// values. Whether it went. If not, it waits in the next row.
+fn look_at(thing: Thing, row: usize, most: usize) -> bool {
     #[cfg(test)]
     tests::LOOKED.set(tests::LOOKED.get() + 1);
     let mut kept = false;
+    // Until the search is done `thing` is the one hold who asks has on it.
     let once = std::iter::once(thing.clone());
     search(once, Look::Later(most), |_| kept = true);
-    if kept {
-        let older = (age + 1).min(AGES - 1);
-        with_later((), |later| later.outside.push((older, known)));
-    }
-    !kept
+    let Some(known) = Known::of(&thing).filter(|_| kept) else {
+        return true;
+    };
+    with_later((), |later| later.take_in(known, (row + 1).min(ROWS - 1)));
+    false
 }
 
 #[cfg(test)]

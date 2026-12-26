@@ -36,7 +36,9 @@ A scope that names nothing that could hold it, and one held by functions that on
 
 ### 4. What got out is looked at again
 
-A function that was handed out is held from somewhere else when its call ends, and dropped later, where nobody looks. So it is remembered, by a hold that doesn't keep it, and looked at again when something else ends or is remembered. Most of what gets out is dropped soon, so what is remembered has an age: every look it outlives makes it one older. Each age is looked at half as often as the one before it, and with twice as long a look, from 64 values to 1,024.
+A function that was handed out is held from somewhere else when its call ends, and dropped later, where nobody looks. So it is remembered, by a hold that doesn't keep it, and looked at again when something else ends or is remembered. Most of what gets out is dropped soon. So its first look waits until some sixteen others have come (fewer, where they hold much), and finds most of them gone.
+
+What outlives a look is one age older, and its next look is twice as long, from 64 values to 1,024. Each length has its own queue, and the shorter one comes up twice as often. After the longest look the wait doubles, and doubles again with every look after it. So a function that lives as long as the run is looked at a handful of times.
 
 A later look also goes into a list or a map with holds it hasn't come across, last of all, if that has at most half as many values as the look may go through: an object, whose methods hold it, or a map of its methods.
 
@@ -52,11 +54,12 @@ A thing that ends or is remembered earns credit: 16, and 2 for each value it hol
 
 So the cost is in proportion to what a script makes, whatever that looks like, and nothing pauses it for longer than some two thousand values take. And what nobody can ask for is never much more than what somebody can: a round through the remembered things is charged for the latter alone.
 
-Three designs before this one fell to a program each:
+Four designs before this one fell to a program each:
 
 - **All at once, when 64 more had come:** a script that keeps a hundred thousand closures would have paused for all of them.
 - **Two looks for each newcomer, whatever they cost:** a chain of closures, each of which holds the one before, cost 128 µs a link on the tree-walker, because every look walked along it to its end. It is one to two now.
 - **Credit without ages:** twenty objects of one dropped call each paid for a look too short to see them all, where one longer look frees the lot.
+- **Ages without a wait** (the first one that was merged, 2026-12-27): `havlak` of Are We Fast Yet hands a closure over a record to its sets a few million times. Each is gone when its call ends. What they earned was spent on the few closures that live as long as the program, up to 1,024 values at a time, and `havlak` took 1.5 times as long. It was not among the 25 programs that were counted. The twelve of that suite are, from now on.
 
 ### 6. An interpreter takes its script's names with it
 

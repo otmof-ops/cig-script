@@ -857,10 +857,24 @@ mod tests {
             fs::copy(sleep, &own).unwrap();
             let mut started = std::process::Command::new(&own);
             std::os::unix::process::CommandExt::arg0(&mut started, "sleep");
-            let mut child = started.arg("60").spawn().unwrap();
+            started.arg("60");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            // The system starts no program somebody has open to write, and a
+            // child that another test starts has this copy open, as this test
+            // had it, until it has started its own.
+            let mut child = loop {
+                match started.spawn() {
+                    Err(e)
+                        if e.raw_os_error() == Some(libc::ETXTBSY)
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    started => break started.unwrap(),
+                }
+            };
             // A child is the test's own image until it has started the
             // program it is for.
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
             let seen = loop {
                 let seen = process_identity(child.id());
                 if seen.as_ref().is_some_and(|(n, _)| n == name.trim())
