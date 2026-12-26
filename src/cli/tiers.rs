@@ -204,6 +204,9 @@ pub(crate) struct Seen {
     pub(crate) worked: Option<Worked>,
     /// The questions the run asked while it ran (decision 0015).
     pub(crate) during: Vec<During>,
+    /// The loop bodies and the typed entries of the native code the run
+    /// began on, where what came while it ran took the place of it.
+    pub(crate) began_on: Option<(usize, usize)>,
     pub(crate) warm: Warm,
     pub(crate) profile_on: bool,
     /// The run's samples and functions, where it was on the VM.
@@ -246,6 +249,8 @@ pub(crate) struct Explained {
     pub(crate) unloaded: Option<String>,
     /// What the run asked while it ran.
     pub(crate) during: Vec<During>,
+    /// What it began on, where what it asked for took the place of it.
+    pub(crate) began_on: Option<(usize, usize)>,
     /// What the script's runs were timed at.
     pub(crate) timing: Option<(Paced, Said)>,
     pub(crate) functions: Vec<(Ran, String)>,
@@ -450,9 +455,9 @@ fn grouped(n: u64) -> String {
     out
 }
 
-/// What a loaded entry is, and what it did in this run.
-fn loaded(made: &Made, worked: Option<Worked>, unloaded: Option<&str>) -> String {
-    let holds = match (made.bodies, made.entries) {
+/// What an entry holds, as its tables count it.
+fn holds(bodies: usize, entries: usize) -> String {
+    match (bodies, entries) {
         (bodies, 0) => counted(bodies as u64, "loop body", "loop bodies"),
         (0, entries) => counted(entries as u64, "typed entry", "typed entries"),
         (bodies, entries) => format!(
@@ -460,7 +465,12 @@ fn loaded(made: &Made, worked: Option<Worked>, unloaded: Option<&str>) -> String
             counted(bodies as u64, "loop body", "loop bodies"),
             counted(entries as u64, "typed entry", "typed entries")
         ),
-    };
+    }
+}
+
+/// What a loaded entry is, and what it did in this run.
+fn loaded(made: &Made, worked: Option<Worked>, unloaded: Option<&str>) -> String {
+    let holds = holds(made.bodies, made.entries);
     let what = match &made.file {
         Some(file) => format!(
             "{} ({holds}), {} bytes, made {} by {}, {}.",
@@ -597,15 +607,32 @@ fn native(seen: &Seen) -> Said {
     let script = &seen.script;
     if let Entry::Used(made) = &seen.entry {
         let has = loaded(made, seen.worked, seen.unloaded.as_deref());
-        return match seen.during.iter().rev().find_map(|d| d.took_at.map(|at| (d.asked_at, at))) {
-            Some((asked, took)) => said(
-                "came",
-                format!(
-                    "came while the script ran: this run asked cig-cherry after {} steps and has had it since step {}. It is {has}",
-                    about(asked),
-                    about(took),
-                ),
-            ),
+        return match seen
+            .during
+            .iter()
+            .rev()
+            .find_map(|d| d.took_at.map(|at| (d.asked_at, at)))
+        {
+            Some((asked, took)) => {
+                let (began, what) = match seen.began_on {
+                    Some((bodies, entries)) => (
+                        format!(
+                            "began on what the tin had for the script ({}), ",
+                            holds(bodies, entries)
+                        ),
+                        "what came",
+                    ),
+                    None => (String::new(), "it"),
+                };
+                said(
+                    "came",
+                    format!(
+                        "came while the script ran: this run {began}asked cig-cherry after {} steps and has had {what} since step {}. It is {has}",
+                        about(asked),
+                        about(took),
+                    ),
+                )
+            }
             None => said("loaded", has),
         };
     }
@@ -1111,6 +1138,7 @@ pub(crate) fn explain(seen: &Seen) -> Explained {
         loaded: used,
         unloaded: seen.unloaded.clone(),
         during: seen.during.clone(),
+        began_on: seen.began_on,
         timing: seen
             .paced
             .map(|run| (run, paced(&run.standing, &seen.script))),
@@ -1177,6 +1205,13 @@ pub(crate) fn json(explained: &Explained) -> serde_json::Value {
             ])
         });
         native.push(("asked", Value::Array(asked.collect())));
+    }
+    if let Some((bodies, entries)) = explained.began_on {
+        let began_on = vec![
+            ("bodies", Value::from(bodies)),
+            ("entries", Value::from(entries)),
+        ];
+        native.push(("began_on", object(began_on)));
     }
     if let Some((made, worked)) = &explained.loaded {
         native.push(("bodies", Value::from(made.bodies)));
@@ -1451,6 +1486,7 @@ mod tests {
             paced: None,
             worked: None,
             during: Vec::new(),
+            began_on: None,
             warm: Warm::On,
             profile_on: true,
             told: Some(told(Profiled::NotRead, 2)),
@@ -2155,6 +2191,25 @@ mod tests {
                 {"at": 900_955, "took": 2_620_960},
             ])
         );
+        // It began on what the tin had, and what came took the place of it:
+        // both are said.
+        let explained = explain(&Seen {
+            entry: Entry::Used(made(2, 0, From::OwnRuns)),
+            worked: Some(worked(2, 4_095_250)),
+            during: vec![during(Some(2_620_960))],
+            began_on: Some((1, 0)),
+            ..seen()
+        });
+        assert_eq!(explained.native.why, "came");
+        assert!(
+            explained.native.text.starts_with("came while the script ran: this run began on what the tin had for the script (1 loop body), asked cig-cherry after 900,000 steps and has had what came since step 2.6 million. It is 2 functions (2 loop bodies)"),
+            "{}",
+            explained.native.text
+        );
+        assert_eq!(
+            json(&explained)["tiers"]["native"]["began_on"],
+            serde_json::json!({"bodies": 1, "entries": 0})
+        );
         // It started with native code, asked for more, and nothing came.
         let explained = explain(&Seen {
             entry: Entry::Used(made(2, 0, From::OwnRuns)),
@@ -2162,6 +2217,9 @@ mod tests {
             ..seen()
         });
         assert_eq!(explained.native.why, "loaded");
+        assert!(json(&explained)["tiers"]["native"]
+            .get("began_on")
+            .is_none());
         // It ended before there was an answer.
         let explained = explain(&Seen {
             during: vec![during(None)],

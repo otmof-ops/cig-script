@@ -11466,6 +11466,23 @@ fn script_program(src: &str) -> Rc<Program> {
     }
 }
 
+/// An error of an expression inside a text says where that expression is in the
+/// file, by its byte offsets too, on either engine: a program that was lowered
+/// from another file looks its places up by them (`crate::written`).
+#[test]
+fn an_error_inside_a_text_has_its_place_in_the_file() {
+    let src = "stick a = [1]\npull f(xs) {\n  stick n = 7\n  snuff \"é ${n} \" + \"${\"in ${xs[n]}\"}\"\n}\nexhale f(a)\n";
+    let walked = walker_run(src, &[]).1.expect("E504");
+    let run = run(&mut interp(), &script_program(src));
+    let run = run.err().expect("E504");
+    for (engine, error) in [("walked", walked), ("run", run)] {
+        assert_eq!(error.code, "E504", "{engine}");
+        let place = error.span.expect("a place");
+        assert_eq!(&src[place.start..place.end], "xs[n]", "{engine}");
+        assert_eq!(place.line, 4, "{engine}");
+    }
+}
+
 /// The index of the function `name` names, found by its label.
 fn func_named(p: &Program, name: &str) -> usize {
     let pull = format!("<pull {name}>");
