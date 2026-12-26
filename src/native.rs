@@ -56,22 +56,26 @@ use sha2::{Digest, Sha256};
 pub(crate) const KEEPS: bool = cig_native::loader::LOADS;
 
 /// Whether a run starts a compiler by itself here (decision 0009): after
-/// it, and beside it. Linux and macOS, on x86-64 and aarch64. On Windows
-/// native code is kept and loaded ([`KEEPS`]) and made when somebody asks
-/// (`cig cherry warm`); no run starts a compiler there until what the
-/// other two hold such a start to has its like: the mark of the
-/// compiler's file and who may write it and its folder, a process that
-/// gives way to everything else, and a limit on the compiler that holds
-/// when its starter is gone.
+/// it, and beside it. Linux and macOS, on x86-64 and aarch64, and
+/// Windows on x86-64: wherever native code is kept and loaded
+/// ([`KEEPS`]).
 ///
-/// What that is on each: on Linux the idle scheduling class and a limit
-/// on the compiler's processor time set on it by its id; on macOS the
-/// background state (`PRIO_DARWIN_BG`, which lowers its use of the
-/// processor and of the disk) and a limit the asking process has for the
-/// moment of the start, which the compiler inherits.
-pub(crate) const WARMS_ITSELF: bool = cfg!(all(
-    any(target_os = "linux", target_os = "macos"),
-    any(target_arch = "x86_64", target_arch = "aarch64")
+/// What such a start is held to on each: on Linux the idle scheduling
+/// class and a limit on the compiler's processor time set on it by its
+/// id; on macOS the background state (`PRIO_DARWIN_BG`, which lowers its
+/// use of the processor and of the disk) and a limit the asking process
+/// has for the moment of the start, which the compiler inherits; on
+/// Windows the idle priority class and a job the asking process makes
+/// before the start and puts the compiler into right after it, which
+/// holds the compiler to that class and to a limit on its processor
+/// time, and is not ended when the asking process is. On all three the
+/// compiler is one whose file and folder nobody else may write.
+pub(crate) const WARMS_ITSELF: bool = cfg!(any(
+    all(
+        any(target_os = "linux", target_os = "macos"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(windows, target_arch = "x86_64")
 ));
 
 /// Whether this cig times a script's runs with and without its native
@@ -79,16 +83,25 @@ pub(crate) const WARMS_ITSELF: bool = cfg!(all(
 /// (decisions 0017 and 0023): where it reads the two clocks those go by,
 /// a process's and a thread's processor time
 /// ([`crate::burn::paces::sample`], [`crate::burn::paces::worked`]).
-/// Linux and macOS, on x86-64 and aarch64. Elsewhere a warmed script runs
-/// its native code and nothing is timed, tried or asked for a try.
+/// Linux and macOS, on x86-64 and aarch64, and Windows on x86-64.
+/// Elsewhere a warmed script runs its native code and nothing is timed,
+/// tried or asked for a try.
 ///
 /// A Mac with Apple's own processor has cores of two kinds. A run's
 /// sample says which kind it ended on, samples of two kinds are not held
 /// to each other, and where the kind cannot be told a run is no sample
 /// (`crate::burn::paces`, `kinds`).
-pub(crate) const TIMES: bool = cfg!(all(
-    any(target_os = "linux", target_os = "macos"),
-    any(target_arch = "x86_64", target_arch = "aarch64")
+///
+/// On Windows the two clocks count cycles and not nanoseconds: its
+/// processor times move once in 15.6 ms. A time is only ever held to
+/// another of the same record or the same trial, so nothing else differs
+/// (`crate::pace`).
+pub(crate) const TIMES: bool = cfg!(any(
+    all(
+        any(target_os = "linux", target_os = "macos"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(windows, target_arch = "x86_64")
 ));
 
 /// Why a program runs without its native code.

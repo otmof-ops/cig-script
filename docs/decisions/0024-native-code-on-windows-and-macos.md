@@ -5,7 +5,7 @@
 
 - Status: accepted
 - Date: 2026-12-26
-- Amends: 0007 (the native cache: an entry's name, and how its code gets into memory), 0009 (a script is warmed by its own runs: on which systems, and what gives way and holds the compiler on macOS)
+- Amends: 0007 (the native cache: an entry's name, and how its code gets into memory), 0009 (a script is warmed by its own runs: on which systems, and what gives way and holds the compiler on macOS and on Windows), 0012 and 0017 (on which systems runs are timed, in what unit, and what a sample's core is)
 - Issue: otmof-ops/cig-script#349
 - Related: the study, [`docs/research/loaders.md`](../research/loaders.md), which has every source and every measurement this stands on; cig-compile#144 (O6)
 
@@ -43,8 +43,10 @@ The run's record has `engine.loader` and, with the loader's own reason, `engine.
 
 ### 4. What stays off, and why
 
-- **A run that starts a compiler by itself on Windows** (decision 0009). Of what such a start is held to, two things are there. Who may write the compiler's file and its folder is read from their owner and their access list: this user, the administrators, the system and the installer's service, and nobody else; a list that cannot be read whole is no answer, and no answer starts nothing. And the mark of the compiler's file has a changed time, so a copy under the old modified time is another file. Two are not there: a process that gives way to everything else, and a limit on the compiler that holds when its starter is gone. Until then native code is made there when `cig cherry warm` is typed, and every run after it loads it.
-- **The timing of a script's runs (0012), a run's trials (0017) and a try of what the rule refused (0023),** on Windows. They go by a process's and a thread's processor time, which Linux's build and macOS's read (section 6). So on Windows an entry is used as it was warmed and is not timed, and no path is drawn. The three switches are apart for that: the tin keeps and loads (`KEEPS`), a run asks by itself (`WARMS_ITSELF`), runs are timed (`TIMES`).
+- **A file's code.** No file is mapped to be run on Windows or macOS, a program's own included (below).
+- **Windows on ARM.** The probe ran there and its unwind record works. cig-compile makes no code for it, so nothing loads.
+
+A run that starts a compiler by itself, and the timing of a script's runs, were off on Windows when this was first decided, and the timing on macOS too. Sections 5 to 8 are how each came on. The three switches stay apart all the same: the tin keeps and loads (`KEEPS`), a run asks by itself (`WARMS_ITSELF`), runs are timed (`TIMES`).
 
 ### 5. On macOS a run starts a compiler by itself, as on Linux
 
@@ -83,8 +85,53 @@ So both clocks are read there with Linux's two calls and macOS's clock numbers, 
 **No Mac with two levels has been asked.** The runner says one, and a thread of the user-interactive class and one of the background class took the same time there, within noise either way. What is taken for such a machine and not seen: that the cores of the last level have the first numbers (cores 0 to 3 of an eight-core machine with four of each are level 1's). The levels' order is used nowhere, so a wrong guess there cannot make a slower path look faster by itself; cores numbered another way would put samples of two kinds into one group, and a verdict would then be as good as on a machine whose kinds are not told apart. The probe's lines `core` and `mac-kinds-of-core` on such a Mac show it: the background thread's core number is below `hw.perflevel1.logicalcpu`, and its thread time is the longer.
 
 **A record's name has its system in it on macOS,** as an entry's has (section 2): a sample is not the same thing on two systems, and a home can lie on a share. Linux's names are what they were.
-- **A file's code.** No file is mapped to be run on Windows or macOS, a program's own included (below).
-- **Windows on ARM.** The probe ran there and its unwind record works. cig-compile makes no code for it, so nothing loads.
+
+### 7. On Windows a script's runs are timed in cycles
+
+The same probe on GitHub's `windows-latest` (x86-64, 2026-12-26, three runs):
+
+| | what it said |
+|---|---|
+| a thread's and a process's processor time (`GetThreadTimes`, `GetProcessTimes`) | they move in steps of 15.625 ms: of 16,000 to 17,700 readings through 20 ms of work, two or three differ |
+| a thread's cycles (`QueryThreadCycleTime`) | every reading differs; the smallest step is 489 cycles; a reading costs 274 to 286 ns |
+| a process's cycles (`QueryProcessCycleTime`) | the same count, summed over its threads: a reading costs 14 to 17 microseconds |
+| a thread's cycles over 5 ms and over 50 ms of work, a nanosecond of the wall clock | 2.449 to 2.452, and 2.431 to 2.438 |
+| through 20 ms of sleep | 0.06 to 0.57 million cycles more, where 50 million passed |
+| the same loop at 1, 4 and 16 times its length: cycles a turn | 4.36 to 4.45 in eight loops of nine; 5.25 in one, whose thread was pushed aside for two fifths of the time that passed |
+| the counter's rate | one rate (the processor says so) |
+
+**So a sample holds cycles on Windows,** and a turn of a trial is measured in them. Neither a record (`src/pace.rs`) nor a trial (`src/vm/trying.rs`) uses a time for anything but a pace, a time a step, that is held to another pace of the same record or trial: the margins are ratios (1.01, nine tenths), and the only seconds in a record are the wall clock's, for a verdict's age. Nothing in the arithmetic changes, and no rate is needed to turn cycles into time. A whole run is its process's cycles, read once at its end; a turn is its thread's.
+
+**Cycles are not turned into time, also where the counter does not run at one rate.** On such a processor cycles count the work a core did and not how long it took, which holds two paths to each other as well.
+
+**The unit is in no record. The record's name keeps the units apart:** it has the system's number in it on Windows, as on macOS and as an entry's has. A record that a Windows machine reads was written by one, in cycles, and a home on a share that a Linux machine uses too holds two records for one script.
+
+**The kinds of core are the system's efficiency classes** (`GetLogicalProcessorInformationEx`): a core of a higher class does more. That is an order and no figure, which is what a record uses of a core's capacity on Linux too: two classes are never one kind, and a run on a core of a lower class that took fewer cycles is plainly faster. A sample holds the processor's number with its group.
+
+Windows on ARM answered the probe the same way. Nothing loads there, so nothing is timed.
+
+### 8. On Windows a run starts a compiler by itself
+
+Decision 0009 holds such a start to what follows, and Windows has its own for each.
+
+| what 0009 asks | on Windows |
+|---|---|
+| only the compiler this cig trusts, by its whole mark, in a file and a folder nobody else can write | the mark has the file's changed time, asked of the open file; who may write is read from the owner and the access list of the file and of its folder: this user, the administrators, the system and the installer's service, and nobody else. A list that cannot be read whole is no answer, and no answer starts nothing |
+| the process gives way to everything else, before it reads anything | the idle priority class, which the process takes itself and the run gives it by its id as soon as it is started. A process started by one of the idle class is of it, and the job below holds the compiler there: it cannot raise itself |
+| it shows nothing | the process has no console (`DETACHED_PROCESS`), and the compiler it starts, which the system would give a console and a window of its own, is told to have none (`CREATE_NO_WINDOW`) |
+| the compiler's processor time has a limit that holds when its starter is gone | a job with a limit on each process's time in user mode. The asking process makes it before the start, starts the compiler and puts it into the job by the handle it holds of it, as Linux sets its limit on the compiler by its id; the job is not one that ends its processes when its last handle closes. At the limit the system ends the compiler with the status 0xC0000044 (quota exceeded), which cig reads as "out of time" |
+| one process at a time, whoever asks | the lock is an open of a file that nobody else may open meanwhile |
+| a run never waits for it, and nothing it holds keeps a stream of the run's open | the process has the null device for its three streams, and closes the handles of the run's own three streams that it was handed |
+
+**On the compiler, right after its start, as on Linux.** A process never leaves a job. So the one that asks is put into none: `cig cherry why` in a person's terminal asks for a compiler and goes on, and a program that asks for many would spend one compiler's seconds on all it does. (The first form had the asker enter the job before the start, as macOS first kept its limit on the asker; macOS's ended the library's test program on Apple silicon, and Windows' was changed before it ran.) The job is made and given its limit before the start, so that where no job can be made nothing is started; the compiler is put into it as soon as it is there, and the asker closes its handle of the job, which lives for as long as the compiler is in it. A compiler that cannot be put into its job is ended again, and the try is one that may pass (decision 0009, section 3). **What this gives up is the moment between the start and the job:** a starter that is killed inside it leaves a compiler under no limit, as on Linux, and decision 0009 accepts that moment there. The limit is the compiler's seconds, with nothing of the asker's added.
+
+**No kill on close.** The limit is to hold when the starter is gone, which a job does by itself: it lives for as long as a process is in it. A job that ends its processes with its last handle would end a compiler whose `cig` was killed at once. That is a tidier end, and another rule than the other two systems have; the compiler works to its limit there, and here.
+
+**The job holds the priority class only where the process gave way.** One that somebody waits for (`warm = wait`) keeps its class, as on Linux and macOS, and so does its compiler.
+
+**The handles are named by the run.** A process on Windows is handed every handle of its starter's that may be inherited; the standard library starts processes no other way. A run's own three streams are such handles where a program reads the run's output through a pipe, and that program would wait for the compiler. So the run says which handles its streams are, and the process it leaves behind closes those of them it was handed, first of all. What whoever started the run left open for inheriting besides is not known to the run and stays open: Linux and macOS close every descriptor above the third, and Windows closes the run's own. The lowering a run leaves behind (`cig __lower`) lets go and gives way in the same manner from now on.
+
+**What a Windows machine said** (GitHub's `windows-latest`, 2026-12-26). Section 8 was built on Linux against the system's interfaces as they are declared, and four things carry it that nobody here had watched. Each is asserted by a test that runs there. Three are as they were taken to be: a process in a job with a priority class cannot raise itself; a compiler started with `CREATE_NO_WINDOW` by a process with no console shows no window (what it would show without was not asked); and a process is handed its starter's streams, which the test of letting go shows first, with nothing let go. One is not: the status of a process that is ended at its job's limit on a process's time was taken to be 1816, which the documents give for a limit on the whole job's time, and it is 0xC0000044. cig reads both as "out of time".
 
 ## Weighed and not taken
 
@@ -101,11 +148,12 @@ So both clocks are read there with Linux's two calls and macOS's clock numbers, 
 - `tests/native_programs.rs`, `tests/native_cache.rs` and `tests/tin_native.rs` on Linux, Windows and macOS: a compiled program's machine code, a kept entry's, an entry under another system's name that is not found, and a refusal under Arbitrary Code Guard that stays a refusal.
 - Linux's `cig`, compared before and after function by function: nothing a loop runs through changed.
 - For the timing on macOS: `tests/warm.rs` there, whose runs decide between a script's two paths by the machine's clock, and the library's tests of the two clocks. The levels are made up in tests that run on every system (`burn::paces::tests`, `pace::tests`): which level a core's number lies in, that no number means no sample, and that runs of two kinds are held to each other in neither direction.
+- For a run that starts a compiler by itself on Windows: the library's tests there in which a compiler reads what it was started as (idle, in a job with the limit and without kill on close, unable to raise itself, no window), a process under a job's limit of a second is ended by the system after its starter is gone, and a run's output ends with the run and not with what it left behind; and `tests/cherry.rs`, where a script is warmed by its own run with the stand-in program, a run does not wait for a compiler that takes six seconds, and two runs at once start one compiler.
+- For the timing on Windows: the library's tests of the two clocks there (a sample grows with work, a thread's count stands through a sleep, the core a sample names is one the system lists), and on every system what Windows writes of its cores, made up, and that a record under another system's name is not read.
 
 ## What would change it
 
 - **A start-up cost on Windows that the copy explains:** then the view of a program's own file is built for compiled programs.
-- **A process that gives way, a lasting limit and a rule for the compiler's file on Windows:** then a run starts a compiler by itself there, and decision 0009 holds on three systems.
-- **The cycle counters read on Windows,** whose processor times move once in 15.6 ms: then runs are timed there.
+- **A standard library that starts a process with a list of the handles it is handed:** then a run hands the process it leaves behind none, and nothing needs to let go on Windows.
 - **A Mac with two kinds of core that numbers them another way,** or says a third: then a sample's kind is told another way, and until then such a run is not counted.
 - **A policy that becomes a default and refuses the way in for everybody:** then that system gets an entitlement or another way, and this record says which.

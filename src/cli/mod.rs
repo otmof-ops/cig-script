@@ -758,6 +758,50 @@ pub(crate) fn start_within<T>(seconds: u64, start: impl FnOnce() -> T) -> T {
     run::start_within(seconds, start)
 }
 
+/// Start a compiler by `start` in a job that holds it to `seconds` of its
+/// own processor time ([`run::start_in_job`]), on Windows.
+#[cfg(windows)]
+pub(crate) fn start_in_job(
+    seconds: u64,
+    start: impl FnOnce() -> std::io::Result<std::process::Child>,
+) -> Result<std::process::Child, NotInJob> {
+    run::start_in_job(seconds, start)
+}
+
+#[cfg(windows)]
+pub(crate) use run::NotInJob;
+
+/// What a process nobody waits for does first ([`run::give_way`]), and how
+/// a run starts one ([`run::prepare_detached`]): for the test of a
+/// compiler's start on Windows, which is `crate::cherry`'s.
+#[cfg(all(test, windows))]
+pub(crate) fn give_way() {
+    run::give_way();
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn prepare_detached(cmd: &mut std::process::Command) {
+    run::prepare_detached(cmd);
+}
+
+/// What this process was started as on Windows ([`run::started_as`]),
+/// the job it is in ([`run::own_job`]), and the wait for it to be in one
+/// ([`run::in_its_job_within`]).
+#[cfg(all(test, windows))]
+pub(crate) fn started_as() -> run::StartedAs {
+    run::started_as()
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn own_job() -> Result<(u32, u32, i64), String> {
+    run::own_job()
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn in_its_job_within(most: std::time::Duration) -> bool {
+    run::in_its_job_within(most)
+}
+
 /// `cig`, from its start to its end: `src/main.rs` is only this.
 ///
 /// The process ends on the interpreter's thread, where the work does
