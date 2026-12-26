@@ -1,0 +1,93 @@
+# A scope goes when its call ends and only its own functions hold it (#408). Here a function gets out in
+# every way there is, and each has to find the names it was made beside.
+
+# Given back, alone, with another it calls, and in a list or a map.
+pull counter(from) {
+  roll n = from
+  pull up() { n += 1; snuff n }
+  snuff up
+}
+stick a = counter(10)
+stick b = counter(20)
+exhale a(), a(), b(), a()
+
+pull pair(word) {
+  pull one(k) { if k == 0 { snuff word }; snuff two(k - 1) }
+  pull two(k) { if k == 0 { snuff word + "!" }; snuff one(k - 1) }
+  snuff [one, two]
+}
+stick both = pair("odd")
+exhale both[0](4), both[0](3), both[1](0)
+
+pull shop(name) {
+  roll sold = 0
+  snuff {sell: pack(n) { sold += n; snuff sold }, says: pack() => "${name} sold ${sold}"}
+}
+stick s = shop("ann")
+s.sell(2)
+s.sell(3)
+exhale s.says()
+
+# Kept outside by the call itself: in a list, a map's field, a variable.
+roll kept = []
+roll box = {}
+roll last = null
+pull keep(i) {
+  roll seen = i * 10
+  pull look() { seen += 1; snuff seen }
+  kept.push(look)
+  box["f${i}"] = look
+  last = look
+}
+for i in 1..4 { keep(i) }
+exhale kept.map(pack(f) => f()), box.f2(), last(), box.f3()
+
+# Out of an inner block and out of a turn of a loop.
+pull inner(flag) {
+  roll out = null
+  if flag {
+    stick near = "near"
+    out = pack() => near + " and far"
+  }
+  snuff out
+}
+exhale inner(true)()
+pull turns() {
+  roll fs = []
+  for i in 0..3 {
+    pull say() { snuff "turn ${i}" }
+    fs.push(say)
+  }
+  snuff fs
+}
+exhale turns().map(pack(f) => f())
+
+# Handed on: what another function captured, a default for later, the payload of a cough.
+pull wrap(f) { snuff pack(x) => f(x) + 1 }
+pull twice_wrapped(n) {
+  pull add(x) { snuff x + n }
+  snuff wrap(wrap(add))
+}
+exhale twice_wrapped(5)(100)
+pull fails(what) {
+  pull why() { snuff "because of ${what}" }
+  cough {message: "no", why: why}
+}
+try { fails("rain") } ashtray e { exhale e.why() }
+roll late = null
+try { fails("snow") } ashtray e {
+  stick when = "then"
+  pull told() { snuff e.why() + ", " + when }
+  late = told
+}
+exhale late()
+
+# And one that doesn't get out: nothing of it is left, however often it is made.
+pull stays(n) {
+  pull down(k) { if k == 0 { snuff n }; snuff down(k - 1) }
+  stick more = [down, {again: down}]
+  snuff more[1].again(2) + more[0](1)
+}
+roll sum = 0
+for i in 0..50 { sum += stays(i) }
+exhale sum

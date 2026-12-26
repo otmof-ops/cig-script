@@ -339,7 +339,7 @@ fn recorded<T>(plan: TestPlan, f: impl FnOnce() -> T) -> T {
 
 /// `f` with every call and return left to the general path: none is
 /// made between two runs of the fast loop.
-fn no_quick<T>(f: impl FnOnce() -> T) -> T {
+pub(crate) fn no_quick<T>(f: impl FnOnce() -> T) -> T {
     super::QUICK_OFF.with(|c| c.set(true));
     let out = f();
     super::QUICK_OFF.with(|c| c.set(false));

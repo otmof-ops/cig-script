@@ -159,6 +159,18 @@ fn stop_from_max(max: u64) -> u64 {
     }
 }
 
+/// What a script named at its top level goes with its interpreter, its own
+/// functions' hold on it too ([`crate::holds`]). Not where a value the host took
+/// out of the run still has it, and not where the process ends with the run.
+impl Drop for Interp {
+    fn drop(&mut self) {
+        if !self.last {
+            let globals = crate::holds::Thing::Scope(Env::clone(&self.globals));
+            crate::holds::end_of_a_run(std::iter::once(globals));
+        }
+    }
+}
+
 impl Interp {
     pub fn new(kernel: Kernel) -> Self {
         let prelude = Scope::root();

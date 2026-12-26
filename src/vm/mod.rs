@@ -102,7 +102,7 @@ pub(crate) mod asking;
 pub(crate) mod feedback;
 mod native;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub(crate) mod trying;
 mod ways;
 
@@ -504,13 +504,31 @@ enum Label {
 type Fault = Box<Diagnostic>;
 
 /// A variable a closure shares with the function that made it.
-type Cell = Rc<Shared>;
+pub(crate) type Cell = Rc<Shared>;
+
+/// `f` has a copy of a map or a list, which can come to hold `f`: an object and
+/// its method.
+#[cold]
+#[inline(never)]
+fn closure_of_a_map(f: &Value) {
+    if let Value::Func(f) = f {
+        crate::holds::later(crate::holds::Thing::Func(Rc::clone(f)));
+    }
+}
+
+/// `cells` go from their registers, and closures hold some of them still.
+#[cold]
+#[inline(never)]
+fn shared_cells_end(cells: &mut [Option<Cell>]) {
+    crate::holds::cells_end(cells);
+    cells.fill(None);
+}
 
 /// The inside of a [`Cell`]. It is borrowed as the `RefCell` it holds
 /// (it derefs to it); what it adds is its drop: the value can be a
 /// closure that holds a cell, and a chain of those is dropped no deeper
 /// on the stack however long it is ([`crate::drops`]).
-struct Shared(RefCell<Value>, crate::drops::Leave);
+pub(crate) struct Shared(RefCell<Value>, crate::drops::Leave);
 
 /// A new cell that holds `v`.
 #[inline]
@@ -538,7 +556,7 @@ impl Drop for Shared {
 
 /// What a closure has of a variable it captured.
 #[derive(Clone)]
-enum Capture {
+pub(crate) enum Capture {
     /// What the variable held when the closure was made. Its register had
     /// no cell, so nobody writes the variable after that: there is nothing
     /// to share.
@@ -567,6 +585,9 @@ impl Capture {
             return None;
         };
         let old = std::mem::replace(&mut *cell.try_borrow_mut().ok()?, v.copy());
+        if crate::holds::may_hold(v) && !crate::holds::may_hold(&old) {
+            crate::holds::later(crate::holds::Thing::Cell(Rc::clone(cell)));
+        }
         release(old);
         Some(())
     }
@@ -667,7 +688,7 @@ impl CompiledFn {
 
 /// What the closure `f` captured.
 #[inline(always)]
-fn captures_of(f: &Function) -> &[Capture] {
+pub(crate) fn captures_of(f: &Function) -> &[Capture] {
     match &f.body {
         FnBody::Compiled(cf) => cf.captures.all(),
         FnBody::Walked(_) => &[],
@@ -2850,6 +2871,9 @@ fn run_frame_on<T: Tier>(
     if window && m.interp.last {
         std::mem::forget(m);
     } else {
+        if index == 0 {
+            m.end_of_the_program();
+        }
         m.give_back();
     }
     result.map_err(|e| *e)
@@ -4049,8 +4073,8 @@ impl<T: Tier> Machine<'_, T> {
         );
         // A frame that returned took its cells with it; one an error left
         // did not, and the next call starts on the same registers.
-        if result.is_err() {
-            self.cells.fill(None);
+        if result.is_err() && index != 0 {
+            self.forget_cells(0, self.cells.len());
         }
         result
     }
@@ -4096,11 +4120,21 @@ impl<T: Tier> Machine<'_, T> {
     /// The registers `from..to` carry no cell from now on. Only a frame
     /// whose function has a `cellnew` makes cells, and only in its own
     /// registers, so this runs for those frames alone: when one ends, and
-    /// for a caller's registers above a call's result when it calls.
+    /// for a caller's registers above a call's result when it calls. A cell
+    /// closures hold still may be held by nothing but them ([`crate::holds`]).
     fn forget_cells(&mut self, from: usize, to: usize) {
         let to = to.min(self.cells.len());
         if let Some(cells) = self.cells.get_mut(from.min(to)..to) {
-            cells.fill(None);
+            let mut shared = false;
+            for slot in cells.iter_mut() {
+                match slot {
+                    Some(cell) if Rc::strong_count(cell) > 1 => shared = true,
+                    _ => *slot = None,
+                }
+            }
+            if shared {
+                shared_cells_end(cells);
+            }
         }
     }
 
@@ -4233,8 +4267,8 @@ impl<T: Tier> Machine<'_, T> {
     /// this way, so each turn starts free of the last turn's cell.
     fn put(&mut self, base: usize, r: u32, v: Value, span: Span) -> Result<(), Fault> {
         let i = base.saturating_add(r as usize);
-        if let Some(cell) = self.cells.get_mut(i) {
-            *cell = None;
+        if self.cells.get(i).is_some_and(Option::is_some) {
+            self.forget_cells(i, i.saturating_add(1));
         }
         let slot = self
             .stack
@@ -4297,15 +4331,27 @@ impl<T: Tier> Machine<'_, T> {
     /// [`Machine::can_capture`] said it can take its upvalues there.
     #[inline(always)]
     fn closure(&self, program: &Rc<Program>, child: usize, of: &Head, base: usize) -> Value {
-        Value::Func(Rc::new(Function {
+        // A list or a map can come to hold the closure that captured it. A
+        // cell can too, and there its frame sees to it when it ends.
+        let mut may_be_held = false;
+        let captures = Captures::of(&of.upvalues, |u| {
+            let c = self.capture(base, u);
+            may_be_held |= matches!(&c, Capture::Value(Value::Map(_) | Value::List(_)));
+            c
+        });
+        let f = Value::Func(Rc::new(Function {
             name: of.label.clone(),
             body: FnBody::Compiled(CompiledFn {
                 program: Rc::clone(program),
                 index: child as u32,
                 arity: of.arity as u32,
-                captures: Captures::of(&of.upvalues, |u| self.capture(base, u)),
+                captures,
             }),
-        }))
+        }));
+        if may_be_held {
+            closure_of_a_map(&f);
+        }
+        f
     }
 
     fn exec(&mut self, program: &Rc<Program>) -> Result<Value, Fault> {
@@ -5191,17 +5237,15 @@ impl<T: Tier> Machine<'_, T> {
             }
             Op::SETUP | Op::CELLSET => {
                 let v = self.get(base, d.b_u, span)?;
-                match self.upval(d.a, span)? {
-                    Capture::Cell(cell) => *cell.borrow_mut() = v,
-                    Capture::Value(_) => {
-                        let what = "writes a variable its closure has a copy of";
-                        return Err(misuse(d.op, what, span).into());
-                    }
+                if self.upval(d.a, span)?.write(&v).is_none() {
+                    let what = "writes a variable its closure has a copy of";
+                    return Err(misuse(d.op, what, span).into());
                 }
             }
             Op::CELLNEW => {
                 let v = self.get(base, d.a, span)?;
                 let i = base.saturating_add(d.a as usize);
+                self.forget_cells(i, i.saturating_add(1));
                 let slot = self
                     .cells
                     .get_mut(i)
@@ -6094,8 +6138,26 @@ impl<T: Tier> Machine<'_, T> {
     /// A frame that ends gives up the cells it made.
     fn end_cells(&mut self, program: &Program, f: &Frame) {
         if let Some(p) = program.funcs.get(f.func).filter(|p| !p.plain) {
-            self.forget_cells(f.base, f.base.saturating_add(p.reg_count));
+            self.end_frame(f, p);
         }
+    }
+
+    /// `f` has ended, a frame of `proto`, which makes cells. The run's own
+    /// frame, function 0's, is its machine's last: what that held is the
+    /// machine's to let go of ([`run_frame_on`]).
+    fn end_frame(&mut self, f: &Frame, proto: &Proto) {
+        if f.func != 0 {
+            self.forget_cells(f.base, f.base.saturating_add(proto.reg_count));
+        }
+    }
+
+    /// The run's own frame has ended in a process that goes on. The program's
+    /// functions hold each other by its cells, every one of them it may be.
+    fn end_of_the_program(&mut self) {
+        self.stack.clear();
+        let cells = self.cells.iter().flatten().cloned();
+        crate::holds::end_of_a_run(cells.map(crate::holds::Thing::Cell));
+        self.cells.clear();
     }
 
     /// `tailcall A, B` when `R(A)` holds a compiled function of this
@@ -6240,7 +6302,7 @@ impl<T: Tier> Machine<'_, T> {
         };
         self.release(&frame);
         if !proto.plain {
-            self.forget_cells(frame.base, frame.base.saturating_add(proto.reg_count));
+            self.end_frame(&frame, proto);
         }
         if self.frames.is_empty() {
             return Ok(Some(v));

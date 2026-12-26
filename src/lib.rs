@@ -28,6 +28,7 @@ pub mod diagnostics;
 pub mod doctor;
 mod drops;
 pub mod errors;
+mod holds;
 pub mod humidor;
 pub mod installer;
 pub mod interp;
