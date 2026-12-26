@@ -866,8 +866,15 @@ fn talk_within(
         }
         e
     };
+    // The kernel's limit on its CPU time: where it cannot be set on a
+    // process by its id, this process takes it before the start, and the
+    // compiler inherits it.
+    #[cfg(target_os = "macos")]
+    if let Some(seconds) = within.cpu {
+        crate::cli::limit_own_cpu(seconds);
+    }
     let mut child = Started(spawn_retry(&mut cmd).map_err(passes)?);
-    // The kernel's limit on its CPU time, as soon as it is there.
+    // And where it can, on the compiler as soon as it is there.
     if let Some(seconds) = within.cpu {
         crate::cli::limit_cpu(child.0.id(), seconds);
     }
@@ -6356,8 +6363,9 @@ mod tests {
 
     #[test]
     fn a_back_end_is_chosen_by_a_name_the_compiler_lists() {
+        let this = std::env::current_exe().expect("this program");
         let known = |said: &str| Known {
-            seen: nativecache::Mark::of(Path::new(".")).expect("a mark"),
+            seen: nativecache::Mark::of(&this).expect("a mark"),
             theirs: Versions {
                 built_for: "1.0.0".to_string(),
                 lower_version: 1,

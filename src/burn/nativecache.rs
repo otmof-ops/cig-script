@@ -317,6 +317,24 @@ fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }
 
+/// A time Windows counts, in units of 100 nanoseconds since 1601, as the
+/// seconds since 1970 and the nanoseconds past that second, the way a
+/// [`Mark`] holds a time (one before 1970 is the same bits, read as
+/// unsigned).
+#[cfg(any(windows, test))]
+fn since_1970(ticks: i64) -> (u64, u32) {
+    /// From 1601 to 1970, in those units.
+    const TO_1970: i64 = 116_444_736_000_000_000;
+    const A_SECOND: i64 = 10_000_000;
+    let since = ticks.saturating_sub(TO_1970);
+    let secs = since.div_euclid(A_SECOND);
+    let nanos = since.rem_euclid(A_SECOND).saturating_mul(100);
+    (
+        u64::from_le_bytes(secs.to_le_bytes()),
+        u32::try_from(nanos).unwrap_or(0),
+    )
+}
+
 /// A file's mark: its length, its modified time and its changed time,
 /// each time to the nanosecond. Two marks of one path that differ say the
 /// file there was written, replaced or put there anew between them; two
@@ -347,8 +365,45 @@ pub struct Mark {
 impl Mark {
     /// The mark of the file `path` leads to, through any link, as
     /// starting a program there would follow it: one `stat`.
+    #[cfg(not(windows))]
     pub fn of(path: &Path) -> io::Result<Mark> {
         Mark::of_meta(&fs::metadata(path)?)
+    }
+
+    /// The mark of the file `path` leads to. On Windows the length and
+    /// the modified time are what the system says of the open file, and
+    /// the changed time is asked of the same handle (`FileBasicInfo`'s
+    /// `ChangeTime`): the three are of one file at one moment. It is the
+    /// system's own record of when the file's bytes, its name or its
+    /// attributes last changed, and a copy that is given the old modified
+    /// time does not have the old changed time.
+    #[cfg(windows)]
+    pub fn of(path: &Path) -> io::Result<Mark> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO,
+        };
+        let file = fs::File::open(path)?;
+        let mut mark = Mark::of_meta(&file.metadata()?)?;
+        // SAFETY: zeroes are a value of the structure, which holds
+        // integers.
+        let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+        // SAFETY: the call writes the structure, which lives on this
+        // stack through it and whose size it is told, for a handle that is
+        // open until `file` is dropped, or says that it did not.
+        let read = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle() as _,
+                FileBasicInfo,
+                (&mut info as *mut FILE_BASIC_INFO).cast(),
+                std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+            )
+        };
+        if read == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        (mark.changed_secs, mark.changed_nanos) = since_1970(info.ChangeTime);
+        Ok(mark)
     }
 
     /// The mark in what the system said of a file: [`Mark::of`], for a
@@ -773,7 +828,7 @@ pub enum Unstarted {
 /// makes (a umask of 002), and one `stat` cannot tell such a group from
 /// one with other members.
 #[cfg(unix)]
-fn others_write(meta: &fs::Metadata, folder: bool) -> Option<&'static str> {
+fn others_write(_path: &Path, meta: &fs::Metadata, folder: bool) -> Option<&'static str> {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: both take nothing and cannot fail.
     let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
@@ -795,8 +850,122 @@ fn others_write(meta: &fs::Metadata, folder: bool) -> Option<&'static str> {
     }
 }
 
-#[cfg(not(unix))]
-fn others_write(_meta: &fs::Metadata, _folder: bool) -> Option<&'static str> {
+/// On Windows the same question is asked of the file's or folder's owner
+/// and its DACL ([`others_by_list`]). A list that cannot be read is no
+/// answer, and a compiler nobody asked for is not started on no answer.
+#[cfg(windows)]
+fn others_write(path: &Path, _meta: &fs::Metadata, folder: bool) -> Option<&'static str> {
+    match super::winacl::list_of(path) {
+        Ok(read) => others_by_list(&read.user, &read.owner, read.list.as_deref(), folder),
+        Err(_) => Some(match folder {
+            false => "has an access list that cannot be read",
+            true => "lies in a folder whose access list cannot be read",
+        }),
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn others_write(_path: &Path, _meta: &fs::Metadata, _folder: bool) -> Option<&'static str> {
+    None
+}
+
+/// One entry of a Windows access list (DACL), as far as the question who
+/// may write reads it.
+#[cfg(any(windows, test))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ace {
+    /// The entry's kind: 0 allows, 1 denies; every other kind is one this
+    /// does not read (an entry for a kind of object, one with a condition).
+    pub kind: u8,
+    /// Its flags. `0x08` is "inherit only": the entry is handed on to what
+    /// is made beneath a folder and says nothing of the folder itself.
+    pub flags: u8,
+    /// The rights it gives or takes.
+    pub mask: u32,
+    /// Whose it is, as a SID's string; empty for a kind that is not read.
+    pub sid: String,
+}
+
+/// What says that somebody other than this user can write a file or a
+/// folder on Windows, by its `owner` and the entries of its DACL (`list`;
+/// `None` where it has none, which lets everyone do everything). `None`
+/// where nothing says so.
+///
+/// **Who is not "somebody other":** this user; the administrators and the
+/// system, as root on Unix; the service that installs Windows' own files;
+/// and the two names that stand for an object's owner in a list.
+///
+/// **What counts as writing:** for a file, writing or appending to it,
+/// deleting it, and changing its list or its owner; for a folder also
+/// adding a file or a folder and deleting what is in it. Reading and
+/// running do not count: a compiler under `Program Files`, which every
+/// user may read and run, passes.
+///
+/// A deny takes rights away and gives none, so it is passed over: the
+/// answer is then stricter than the system's and never looser. An entry
+/// of a kind this does not read is no answer, and that is a refusal.
+#[cfg(any(windows, test))]
+pub fn others_by_list(
+    user: &str,
+    owner: &str,
+    list: Option<&[Ace]>,
+    folder: bool,
+) -> Option<&'static str> {
+    /// The administrators, the system, the installer's service, and the
+    /// owner's two stand-ins (CREATOR OWNER, OWNER RIGHTS).
+    const OURS: [&str; 5] = [
+        "S-1-5-32-544",
+        "S-1-5-18",
+        "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+        "S-1-3-0",
+        "S-1-3-4",
+    ];
+    /// Write data or add a file (0x2), append or add a folder (0x4),
+    /// delete (0x1_0000), change the list (0x4_0000) or the owner
+    /// (0x8_0000), and the two generic rights that hold those
+    /// (GENERIC_ALL, GENERIC_WRITE).
+    const WRITES: u32 = 0x2 | 0x4 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x1000_0000 | 0x4000_0000;
+    /// And for a folder, deleting what is in it.
+    const DELETE_CHILD: u32 = 0x40;
+    const INHERIT_ONLY: u8 = 0x08;
+    let ours = |sid: &str| sid.eq_ignore_ascii_case(user) || OURS.contains(&sid);
+    let say = |file: &'static str, around: &'static str| match folder {
+        false => Some(file),
+        true => Some(around),
+    };
+    if !ours(owner) {
+        return say(
+            "belongs to another user",
+            "lies in a folder that belongs to another user",
+        );
+    }
+    let Some(list) = list else {
+        return say(
+            "can be written by anyone",
+            "lies in a folder anyone can write",
+        );
+    };
+    let writes = match folder {
+        false => WRITES,
+        true => WRITES | DELETE_CHILD,
+    };
+    for ace in list.iter().filter(|ace| ace.flags & INHERIT_ONLY == 0) {
+        match ace.kind {
+            0 if ace.mask & writes != 0 && !ours(&ace.sid) => {
+                return say(
+                    "can be written by others than you, the administrators and the system",
+                    "lies in a folder that others than you, the administrators and the system can write",
+                );
+            }
+            0 | 1 => {}
+            _ => {
+                return say(
+                    "has an access list with an entry cig does not read",
+                    "lies in a folder whose access list has an entry cig does not read",
+                );
+            }
+        }
+    }
     None
 }
 
@@ -832,7 +1001,7 @@ pub fn unasked_mark(path: &Path) -> Result<(Mark, PathBuf), Unstarted> {
     };
     let folder_passes = |folder: &Path| {
         let around = fs::metadata(folder).map_err(|_| Unstarted::NotThere)?;
-        match others_write(&around, true) {
+        match others_write(folder, &around, true) {
             Some(why) => Err(Unstarted::Others(why)),
             None => Ok(()),
         }
@@ -858,11 +1027,16 @@ pub fn unasked_mark(path: &Path) -> Result<(Mark, PathBuf), Unstarted> {
             return Err(Unstarted::NotThere);
         }
     }
-    if let Some(why) = others_write(&meta, false) {
+    if let Some(why) = others_write(&start, &meta, false) {
         return Err(Unstarted::Others(why));
     }
     folder_passes(&folder_of(&start).ok_or(Unstarted::NotThere)?)?;
+    #[cfg(not(windows))]
     let mark = Mark::of_meta(&meta).map_err(|_| Unstarted::NotThere)?;
+    // Windows' mark has a part the answer above does not hold: it is read
+    // from the file itself.
+    #[cfg(windows)]
+    let mark = Mark::of(&start).map_err(|_| Unstarted::NotThere)?;
     Ok((mark, start))
 }
 
@@ -4201,6 +4375,165 @@ mod tests {
     /// Each part of the mark is held alone: the length, the seconds and
     /// the nanoseconds of the modified time, and the seconds and the
     /// nanoseconds of the changed time. A record that differs from the
+    /// Who may write a file or a folder on Windows, from its owner and
+    /// its list: this user, the administrators, the system and the
+    /// installer's service are nobody else; a right to read or run is no
+    /// right to write; an entry that is only handed on says nothing of
+    /// the object itself; a deny gives nothing; no list at all is
+    /// everyone; and an entry of a kind that is not read is no answer.
+    #[test]
+    fn who_may_write_on_windows_is_said_by_the_owner_and_the_list() {
+        const ME: &str = "S-1-5-21-1-2-3-1001";
+        const OTHER: &str = "S-1-5-21-1-2-3-1002";
+        const ADMINS: &str = "S-1-5-32-544";
+        const SYSTEM: &str = "S-1-5-18";
+        const USERS: &str = "S-1-5-32-545";
+        const EVERYONE: &str = "S-1-1-0";
+        const INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+        // Full control, and what the users of a machine have under
+        // `Program Files`: read and run.
+        const ALL: u32 = 0x001F_01FF;
+        const READ_RUN: u32 = 0x0012_00A9;
+        let ace = |kind: u8, flags: u8, mask: u32, sid: &str| Ace {
+            kind,
+            flags,
+            mask,
+            sid: sid.to_string(),
+        };
+        let allow = |mask: u32, sid: &str| ace(0, 0, mask, sid);
+        let mine = [allow(ALL, ME), allow(ALL, SYSTEM), allow(ALL, ADMINS)];
+        let with = |more: &[Ace]| [&mine[..], more].concat();
+        let said = |owner: &str, list: Option<&[Ace]>, folder: bool| {
+            others_by_list(ME, owner, list, folder)
+        };
+        for folder in [false, true] {
+            // A user's own folder, and a compiler the system installed.
+            assert_eq!(said(ME, Some(&mine), folder), None);
+            let installed = [
+                allow(ALL, INSTALLER),
+                allow(ALL, SYSTEM),
+                allow(ALL, ADMINS),
+                allow(READ_RUN, USERS),
+                ace(0, 0x0B, 0x1000_0000, "S-1-3-0"),
+            ];
+            assert_eq!(said(INSTALLER, Some(&installed), folder), None);
+            assert_eq!(said(ADMINS, Some(&mine), folder), None);
+            // A SID is the same in either case of its letters.
+            assert_eq!(said(&ME.to_lowercase(), Some(&mine), folder), None);
+            // Somebody else's.
+            let theirs = said(OTHER, Some(&mine), folder).expect("another's");
+            assert!(theirs.contains("belongs to another user"), "{theirs}");
+            // No list: everyone.
+            let open = said(ME, None, folder).expect("no list");
+            assert!(open.contains("anyone"), "{open}");
+            // Rights to read and run for everyone change nothing.
+            assert_eq!(
+                said(ME, Some(&with(&[allow(READ_RUN, EVERYONE)])), folder),
+                None
+            );
+            // Each right that writes, alone, for somebody else.
+            for right in [
+                0x2,
+                0x4,
+                0x1_0000,
+                0x4_0000,
+                0x8_0000,
+                0x1000_0000,
+                0x4000_0000,
+            ] {
+                let list = with(&[allow(right, USERS)]);
+                let why = said(ME, Some(&list), folder).expect("a right that writes");
+                assert!(why.contains("others than you"), "{right:#x}: {why}");
+            }
+            // Handed on only: it is of what is made beneath.
+            let handed_on = with(&[ace(0, 0x08 | 0x03, ALL, EVERYONE)]);
+            assert_eq!(said(ME, Some(&handed_on), folder), None);
+            // A deny gives nothing, whoever it is for.
+            assert_eq!(
+                said(ME, Some(&with(&[ace(1, 0, ALL, EVERYONE)])), folder),
+                None
+            );
+            // A kind that is not read is no answer.
+            let odd = said(ME, Some(&with(&[ace(9, 0, 0, "")])), folder).expect("no answer");
+            assert!(odd.contains("cig does not read"), "{odd}");
+        }
+        // Deleting what is in a folder is writing the folder, and says
+        // nothing of a file, which has nothing in it.
+        let deletes = with(&[allow(0x40, USERS)]);
+        assert_eq!(said(ME, Some(&deletes), false), None);
+        assert!(said(ME, Some(&deletes), true).is_some());
+        // The two sentences: the file's, and its folder's.
+        assert_eq!(
+            said(OTHER, Some(&mine), false),
+            Some("belongs to another user")
+        );
+        assert_eq!(
+            said(OTHER, Some(&mine), true),
+            Some("lies in a folder that belongs to another user")
+        );
+    }
+
+    /// Windows counts a file's times from 1601 in units of 100
+    /// nanoseconds: a mark holds them as seconds since 1970 and the
+    /// nanoseconds past, as it holds a Unix time.
+    #[test]
+    fn a_windows_time_is_a_marks_time() {
+        const TO_1970: i64 = 116_444_736_000_000_000;
+        assert_eq!(since_1970(TO_1970), (0, 0));
+        assert_eq!(since_1970(TO_1970 + 10_000_000), (1, 0));
+        assert_eq!(since_1970(TO_1970 + 15_000_001), (1, 500_000_100));
+        // 2026-12-26 00:00:00 UTC, and 100 nanoseconds past it.
+        let day = 1_798_243_200i64;
+        assert_eq!(
+            since_1970(TO_1970 + day * 10_000_000 + 1),
+            (1_798_243_200, 100)
+        );
+        // Before 1970: the same bits, read as unsigned, and the part of
+        // a second counted forward.
+        let (secs, nanos) = since_1970(TO_1970 - 1);
+        assert_eq!(
+            (i64::from_le_bytes(secs.to_le_bytes()), nanos),
+            (-1, 999_999_900)
+        );
+        assert_eq!(since_1970(0).1, 0);
+    }
+
+    /// On Windows a mark has a changed time, read from the file itself:
+    /// a file written again with the same length and given its old
+    /// modified time has the old length and the old modified time, and
+    /// another changed time.
+    #[cfg(windows)]
+    #[test]
+    fn a_mark_has_a_changed_time_on_windows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("cig-cherry.exe");
+        fs::write(&file, b"one build").unwrap();
+        let first = Mark::of(&file).unwrap();
+        assert_ne!(
+            (first.changed_secs, first.changed_nanos),
+            (0, 0),
+            "{first:?}"
+        );
+        assert_eq!(Mark::of(&file).unwrap(), first, "a look changes nothing");
+        let modified = fs::metadata(&file).unwrap().modified().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        fs::write(&file, b"two build").unwrap();
+        let written = fs::OpenOptions::new().write(true).open(&file).unwrap();
+        written.set_modified(modified).unwrap();
+        drop(written);
+        let second = Mark::of(&file).unwrap();
+        assert_eq!(
+            (second.len, second.secs, second.nanos),
+            (first.len, first.secs, first.nanos),
+            "the same length under the same modified time"
+        );
+        assert_ne!(
+            (second.changed_secs, second.changed_nanos),
+            (first.changed_secs, first.changed_nanos),
+            "{first:?} {second:?}"
+        );
+    }
+
     /// file in one of them, and in nothing else, loads no entry, and the
     /// record gives each part back as it was written.
     #[test]

@@ -2356,6 +2356,11 @@ mod with_a_stand_in {
             hex(&other_module),
             hex(&hash)
         );
+        // The reason is the system's, in its own words.
+        let missing = format!(
+            "cannot read the profile nope.cigprof: {}",
+            std::io::Error::from_raw_os_error(2)
+        );
         let cases: [(&str, &str, &str); 7] = [
             ("another module's", "other.cigprof", &another),
             (
@@ -2370,11 +2375,7 @@ mod with_a_stand_in {
                 "longer.cigprof",
                 "longer.cigprof is not a profile: ",
             ),
-            (
-                "missing",
-                "nope.cigprof",
-                "cannot read the profile nope.cigprof: No such file or directory",
-            ),
+            ("missing", "nope.cigprof", &missing),
             (
                 "past the bound",
                 "large.cigprof",
