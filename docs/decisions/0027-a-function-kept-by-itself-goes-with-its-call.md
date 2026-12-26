@@ -1,0 +1,80 @@
+<!-- SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script) -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# 0027: A function kept by nothing but itself goes with the call that made it
+
+- Status: accepted
+- Date: 2026-12-26
+- Issue: otmof-ops/cig-script#408, for otmof-ops/cig-script#388 (peak memory, and long runs)
+- Related: [`src/holds.rs`](../../src/holds.rs), which is all of it; [`src/drops.rs`](../../src/drops.rs), how deep a value may be dropped
+
+## Context
+
+cig frees a value when its last holder goes. A function holds what it was made beside: on the tree-walker its scope, on the VM the cells of the variables it shares. Its own name is one of those variables. So a function declared inside another and given to nobody was held by its scope, and the scope by the function, and no count of holders ever came to nothing. Each call left its scope behind until the run ended: 480 bytes on the tree-walker, 170 on the VM where the inner function calls itself.
+
+A script that runs for days and calls such a function a thousand times a second keeps 40 GB. It is everyday code, too: a recursive helper inside a function, two that call each other, an object whose methods read it, a callback made in a loop.
+
+## The decision
+
+### 1. Whoever ends looks at who is left
+
+There are few places where such a thing can come to be kept by itself: a call, a block or a turn of a loop ends (`Scope::release`), or a register of the VM gives up its cell (`Machine::forget_cells`). Where nothing else holds the scope or the cell, it is freed as it always was. Where something does, `holds::end` finds out what.
+
+It goes from the ended thing into what it holds, through functions, cells, scopes, lists and maps, and counts the holds it comes across on each thing on the way. A thing with more holds than were come across is held from somewhere else, and so is all it leads to. What is left over is held by nothing but itself, so no script can ask for it again. It is emptied, and the counts free it.
+
+**What the search doesn't see can only make it keep more.** Every hold is in a thing's count, whoever has it: a variable, a register, a value on its way back, the host of an embedding. One that is not come across counts as one from somewhere else.
+
+### 2. It is bounded, and doesn't walk data
+
+One search looks at 128 values at most when a call ends. Functions, scopes and cells come first, lists and maps after them with the shortest first, and it stops as soon as it has come across every hold there is on what it has seen. So a function that keeps ten thousand rows beside a helper of its own costs no walk over the rows.
+
+It goes into a list or a map only when it has come across every hold on it: a table that others read is none of its business. It doesn't go into a scope that is somebody's still.
+
+### 3. Most of it is seen at a glance
+
+A scope that names nothing that could hold it, and one held by functions that only it names, are told apart in one walk over its names, with no table. The same goes for a frame with one shared cell that holds one function. That covers a local helper, whether it calls itself or not, and a function that hands out a closure over plain values.
+
+### 4. What got out is looked at again
+
+A function that was handed out is held from somewhere else when its call ends, and dropped later, where nobody looks. So it is remembered, by a hold that doesn't keep it, and looked at again when something else ends or is remembered. Most of what gets out is dropped soon, so what is remembered has an age: every look it outlives makes it one older. Each age is looked at half as often as the one before it, and with twice as long a look, from 64 values to 1,024.
+
+A later look also goes into a list or a map with holds it hasn't come across, last of all, if that has at most half as many values as the look may go through: an object, whose methods hold it, or a map of its methods.
+
+What is remembered, so that nothing which holds itself through a function is missed:
+
+- a scope that something holds when it ends, if one of its names holds a function, a list or a map. On the VM, a cell of which that is true;
+- a scope that has ended, or a cell, when a function made inside gives a variable the first such value. A random program found this one: a variable that is empty when its call ends, and gets its function long after;
+- on the VM, a closure that captured a list or a map, when it is made. It has a copy of a variable nobody writes again, so an object's methods hold the object with no cell between.
+
+### 5. Only looks that find nothing cost anything
+
+A thing that ends or is remembered earns credit: 16, and 2 for each value it holds. A search that lets something go is free, for what goes was made once and goes once. One that finds nothing is charged for the values it looked at, and none is begun without credit.
+
+So the cost is in proportion to what a script makes, whatever that looks like, and nothing pauses it for longer than some two thousand values take. And what nobody can ask for is never much more than what somebody can: a round through the remembered things is charged for the latter alone.
+
+Three designs before this one fell to a program each:
+
+- **All at once, when 64 more had come:** a script that keeps a hundred thousand closures would have paused for all of them.
+- **Two looks for each newcomer, whatever they cost:** a chain of closures, each of which holds the one before, cost 128 µs a link on the tree-walker, because every look walked along it to its end. It is one to two now.
+- **Credit without ages:** twenty objects of one dropped call each paid for a look too short to see them all, where one longer look frees the lot.
+
+### 6. An interpreter takes its script's names with it
+
+The functions of a script's top level hold its globals. In a process that ends with the run nobody takes those apart, as before. In one that goes on (an embedding, a test that runs many scripts) they go with the interpreter, unless the host still has a value that leads there.
+
+## Why this is no garbage collector
+
+The rule is deterministic cleanup by counting references, with no tracing collector, and it stands. Nothing walks the heap, nothing runs on a timer or by how much memory there is, and nothing pauses a script for longer than some two thousand values take. The same script looks at the same things at the same places on every run.
+
+## What stays until the run ends
+
+- A list or a map that holds itself with no function between: `a.push(a)`, or a tree whose children name their parent. It takes a look at every map that loses a holder to find those, which every program would pay for.
+- What is held by itself through more than a look goes through: on the VM, an object of more than 512 values whose methods captured it.
+- What got out and was dropped waits for its look, and looks come with the next function that gets out. A script that makes no more of those keeps the last ones.
+
+## What else there was
+
+- **A hold that doesn't count, from a function to itself.** Then a function that gets out loses its own name when its scope goes. It would have to be told apart from every other hold, in every place that reads a name.
+- **Make a function that only needs itself without a closure.** It helps the VM alone, and one shape of the twenty-one in the tests. It is worth doing for its speed.
+- **A cycle collector as CPython and PHP have.** Theirs finds everything, at a price in each object, or at each count that goes down. cig's lists and maps are what its programs are made of.
+

@@ -12841,8 +12841,12 @@ fn a_journal_cut_short_is_reported_as_a_ledger_tripwire() {
         "{r}"
     );
     assert_eq!(r["details"]["check"], "ledger", "{r}");
+    // By now it may have been sent, and then it says where to: the tests' own
+    // tracker, which lies in the sandbox.
+    let tracker = format!("file://{}", sb.path().join("tracker").display());
+    let said = listed.replace(&tracker, "the tracker");
     assert!(
-        !listed.contains(&*sb.path().to_string_lossy()),
+        !said.contains(&*sb.path().to_string_lossy()),
         "a path of the person's is in the report: {listed}"
     );
 }

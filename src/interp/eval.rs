@@ -400,6 +400,7 @@ impl Interp {
                             scope.declare(name, error_value(&diag, payload), false);
                         }
                         result = self.exec_block_in(&handler.stmts, &scope);
+                        Scope::release(scope);
                     }
                 }
                 // A script that is being left to start over has not come to
@@ -460,6 +461,7 @@ impl Interp {
                     self.compensate_open();
                 }
                 let result = self.exec_block_in(&body.stmts, &scope);
+                Scope::release(scope);
                 let mark = if compensating {
                     self.compensate_close()
                 } else {

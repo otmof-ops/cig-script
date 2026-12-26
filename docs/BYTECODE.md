@@ -958,7 +958,12 @@ open. A lowering writes to them.
   each turn of a loop, at the top of the turn, before the turn's item or
   declaration is written, so the closures of earlier turns keep theirs.
   A register that held a variable with a cell takes `cellnew` before it
-  is used for another.
+  is used for another. A closure that captured the cell it lies in (a
+  function that calls itself) and the cell keep each other. So where a
+  register gives up a cell that closures hold still, the VM looks at
+  whether anything but the cell leads to them, and empties it where
+  nothing does (`src/holds.rs`,
+  [decision 0027](decisions/0027-a-function-kept-by-itself-goes-with-its-call.md)).
 - **`forprep A, sBx` / `forloop A, sBx`** run `for i in a..b`. The window
   is `R(A)` start (then the running value), `R(A+1)` limit, `R(A+2)`
   step, `R(A+3)` the item. `forprep` checks the bounds as `a..b` does

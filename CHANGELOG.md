@@ -33,6 +33,17 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A function kept by nothing but itself goes with the call that made it**
+  (#408, decision 0027). A function holds the names it was made beside, and
+  its own name is one of them. So a function declared inside another was never
+  let go of, and each call left its scope behind until the run ended: 480 bytes
+  on the tree-walker, and 170 on the VM where the function calls itself. A
+  script that ran for days grew for days. When a call, a block or a turn of a
+  loop ends now, cig sees whether anything else still leads to what it leaves.
+  That covers functions that call each other, an object whose methods read it,
+  and a function that was handed out and dropped later. What a script prints
+  is the same. In an embedding, an interpreter that is dropped takes its
+  script's functions with it.
 - **`time.mono_ns()`: nanoseconds, on a clock that only goes forward** (#388).
   For how long something takes. `time.now_ms` is the time of day in whole
   milliseconds: too coarse for anything short, and set back whenever somebody

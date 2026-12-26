@@ -1,0 +1,1028 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! What is held by nothing but itself goes, and nothing else does
+//! (cig-script#408). Every guarded kind of storage is counted in a build for
+//! tests ([`crate::drops::alive`]), so a script that left something behind when
+//! its interpreter is gone is found by the count, and a script that lost
+//! something it still had by what it prints.
+
+use super::*;
+use crate::burn::{Kernel, Mode};
+use crate::interp::Interp;
+use std::cell::Cell as Flag;
+use std::io::Write;
+
+thread_local! {
+    /// The search finds nothing: what every script ran on before.
+    pub(super) static OFF: Flag<bool> = const { Flag::new(false) };
+    /// What was held from somewhere else is looked at again at once.
+    pub(super) static EAGER: Flag<bool> = const { Flag::new(false) };
+    /// How many things were emptied.
+    pub(super) static EMPTIED: Flag<u64> = const { Flag::new(0) };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum On {
+    Tree,
+    Vm,
+    /// Without the VM's quick way through an instruction.
+    VmPlainly,
+}
+
+/// How the search goes about it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum How {
+    AsEver,
+    Eager,
+    Off,
+}
+
+#[derive(Clone, Default)]
+struct Printed(Rc<RefCell<Vec<u8>>>);
+
+impl Write for Printed {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What a run printed, with the code of the error it ended in; how many things
+/// it left alive with its interpreter gone; and how many there were when the
+/// script had run and the interpreter was still there.
+struct Ran {
+    printed: String,
+    left: i64,
+    at_its_end: i64,
+}
+
+/// A test on a thread with the stack a run has: a script's call takes some
+/// tens of kilobytes of it in a build that optimizes nothing.
+fn deep(test: impl FnOnce() + Send + 'static) {
+    let thread = std::thread::Builder::new().stack_size(256 << 20);
+    let done = thread.spawn(test).expect("a thread").join();
+    if let Err(why) = done {
+        std::panic::resume_unwind(why);
+    }
+}
+
+fn run(src: &str, on: On, how: How) -> Ran {
+    let tree = crate::syntax::parse(src).unwrap_or_else(|e| panic!("{}\n{src}", e.message));
+    let report = crate::check::check(&tree, &[]);
+    assert!(report.ok(), "{:?}\n{src}", report.errors);
+    // What an earlier run left to look at again is not this one's.
+    look_at_all_of_it();
+    OFF.set(how == How::Off);
+    EAGER.set(how == How::Eager);
+    let before = crate::drops::alive();
+    let printed = Printed::default();
+    let at_its_end;
+    let ended = {
+        let mut interp = Interp::new(Kernel::ephemeral(Mode::Run));
+        interp.out = Box::new(printed.clone());
+        interp.set_max_steps(300_000);
+        let ran = match on {
+            On::Tree => interp.run_program(&tree),
+            On::Vm | On::VmPlainly => {
+                let Ok(bytes) = crate::lower::module_bytes(&tree, "t.cig") else {
+                    panic!("does not lower:\n{src}");
+                };
+                let program = crate::vm::open(bytes).unwrap_or_else(|e| panic!("{}", e.message));
+                match on {
+                    On::VmPlainly => {
+                        crate::vm::tests::no_quick(|| crate::vm::run_script(&mut interp, &program))
+                    }
+                    _ => crate::vm::run_script(&mut interp, &program),
+                }
+            }
+        };
+        at_its_end = crate::drops::alive() - before;
+        ran.err().map(|e| e.code.to_string())
+    };
+    look_at_all_of_it();
+    let left = crate::drops::alive() - before;
+    OFF.set(false);
+    EAGER.set(false);
+    // What a run without the search left was remembered, and goes now.
+    look_at_all_of_it();
+    assert_eq!(crate::drops::alive() - before, 0, "{on:?}, {how:?}\n{src}");
+    let mut out = String::from_utf8(printed.0.borrow().clone()).expect("utf-8");
+    out.extend(ended);
+    Ran {
+        printed: out,
+        left,
+        at_its_end,
+    }
+}
+
+/// Look at everything there is to look at again, until no more goes.
+fn look_at_all_of_it() {
+    while look_at_all() {}
+    crate::interp::env::drop_the_free_scopes();
+}
+
+/// Twenty-one ways a function comes to hold what holds it, `N` times each.
+const SHAPES: [(&str, &str); 21] = [
+    (
+        "a function that does not call itself",
+        "pull f(n) { pull g(x) { snuff x + n }; snuff g(1) }
+for i in 0..N { t += f(i) }",
+    ),
+    (
+        "one that does",
+        "pull f(n) { pull g(k) { if k == 0 { snuff n }; snuff g(k - 1) }; snuff g(2) }
+for i in 0..N { t += f(i) }",
+    ),
+    (
+        "two that call each other",
+        "pull f(n) {
+  pull one(k) { if k == 0 { snuff n }; snuff two(k - 1) }
+  pull two(k) { if k == 0 { snuff n + 1 }; snuff one(k - 1) }
+  snuff one(3)
+}
+for i in 0..N { t += f(i) }",
+    ),
+    (
+        "made anew each turn of a loop",
+        "for i in 0..N { pull g(k) { if k == 0 { snuff i }; snuff g(k - 1) }; t += g(2) }",
+    ),
+    (
+        "and given to a builtin there",
+        "stick xs = [1, 2]
+for i in 0..N { pull g(k) { if k == 0 { snuff i }; snuff g(k - 1) }; t += xs.map(g)[1] }",
+    ),
+    (
+        "kept outside of its block by the call that made it",
+        "pull f(n) {
+  roll out = null
+  if n >= 0 { pull g(k) { if k == 0 { snuff n }; snuff g(k - 1) }; out = g }
+  snuff out(2)
+}
+for i in 0..N { t += f(i) }",
+    ),
+    (
+        "in a list of the call that made it",
+        "pull f(n) {
+  roll fs = []
+  for i in 0..2 { pull say(k) { if k == 0 { snuff n + i }; snuff say(k - 1) }; fs.push(say) }
+  snuff fs[1](1)
+}
+for i in 0..N { t += f(i) }",
+    ),
+    (
+        "in the variable of a loop",
+        "for i in 0..N {
+  for g in [0] { g = pack(k) { if k == 0 { snuff i }; snuff g(k - 1) }; t += g(2) }
+}",
+    ),
+    (
+        "in a burn",
+        "for i in 0..N { burn unlit { pull g(k) { if k == 0 { snuff i }; snuff g(k - 1) }; t += g(2) } }",
+    ),
+    (
+        "handed out, and dropped later",
+        "pull make(n) { pull g(k) { if k == 0 { snuff n }; snuff g(k - 1) }; snuff g }
+for i in 0..N { stick g = make(i); t += g(2) }",
+    ),
+    (
+        "an object and its methods",
+        "pull make(n) {
+  stick self = {n: n}
+  self.get = pack() => self.n
+  self.up = pack(k) => self.get() + k
+  snuff self
+}
+for i in 0..N { t += make(i).up(1) }",
+    ),
+    (
+        "an object a call made for itself",
+        "pull use(n) {
+  stick self = {n: n}
+  self.get = pack() => self.n
+  self.twice = pack() => self.get() * 2
+  snuff self.twice()
+}
+for i in 0..N { t += use(i) }",
+    ),
+    (
+        "given to an empty variable whose call is long over",
+        "pull make(n) {
+  roll last = null
+  snuff pack(k) { last = pack(j) { if j == 0 { snuff n + k }; snuff last(j - 1) }; snuff last(2) }
+}
+for i in 0..N { stick f = make(i); t += f(1) + f(2) }",
+    ),
+    (
+        "in the place of somebody else's function there",
+        "pull top(k) { snuff k }
+pull make(n) {
+  roll last = top
+  snuff pack(k) { last = pack(j) { if j == 0 { snuff n + k }; snuff last(j - 1) }; snuff last(2) }
+}
+for i in 0..N { stick f = make(i); t += f(1) + f(2) }",
+    ),
+    (
+        "an object of more values than a first look takes",
+        "pull make(n) {
+  stick self = {n: n}
+  for i in 0..150 { self[\"k${i}\"] = [i] }
+  self.get = pack() => self.n
+  snuff self
+}
+for i in 0..N { t += make(i).get() }",
+    ),
+    (
+        "an object whose methods lie in a map of their own",
+        "pull make(n) {
+  stick self = {n: n, does: {}}
+  for i in 0..150 { self.does[\"m${i}\"] = pack() => self.n + i }
+  snuff self
+}
+for i in 0..N { stick o = make(i); t += o.does.m7() }",
+    ),
+    (
+        "objects in a list of the call that made them",
+        "pull use(n) {
+  roll all = []
+  pull make(k) { stick self = {k: k}; self.get = pack() => self.k + n; snuff self }
+  for i in 0..20 { all.push(make(i)) }
+  snuff all[3].get()
+}
+for i in 0..N { t += use(i) }",
+    ),
+    (
+        "given to an object that calls it back",
+        "pull make(n) {
+  roll told = null
+  snuff {n: n, on: pack(f) { told = f }, tell: pack() => (told ?? pack() => 0)()}
+}
+pull use(i) { stick o = make(i); o.on(pack() => o.n + 1); snuff o.tell() }
+for i in 0..N { t += use(i) }",
+    ),
+    (
+        "left by an error",
+        "pull f(n) { pull g(k) { if k == 0 { cough \"no\" }; snuff g(k - 1) }; snuff g(2) }
+for i in 0..N { try { f(i) } ashtray e { t += 1 } }",
+    ),
+    (
+        "made in a function a builtin calls",
+        "stick xs = [1, 2]
+pull f(n) { snuff xs.map(pack(x) { pull g(k) { if k == 0 { snuff n }; snuff g(k - 1) }; snuff g(x) })[0] }
+for i in 0..N { t += f(i) }",
+    ),
+    (
+        "given to a tail call",
+        "pull last(f, n) { snuff f(n) }
+pull f(n) { pull g(k) { if k == 0 { snuff n }; snuff g(k - 1) }; snuff last(g, 2) }
+for i in 0..N { t += f(i) }",
+    ),
+];
+
+#[test]
+fn no_shape_leaves_anything_a_call_behind() {
+    deep(|| {
+        for (what, src) in SHAPES {
+            let of = |turns: usize| {
+                let src = src.replace('N', &turns.to_string());
+                format!("roll t = 0\n{src}\nexhale t\n")
+            };
+            // As many turns as it takes for a little left at each to show.
+            let (few, many) = match (src.contains("0..150"), cfg!(debug_assertions)) {
+                (true, true) => (10, 50),
+                (true, false) => (20, 120),
+                (false, true) => (200, 1_000),
+                (false, false) => (1_000, 10_000),
+            };
+            for on in [On::Tree, On::Vm, On::VmPlainly] {
+                let (less, more) = (
+                    run(&of(few), on, How::AsEver),
+                    run(&of(many), on, How::AsEver),
+                );
+                let off = run(&of(many), on, How::Off);
+                assert_eq!(more.printed, off.printed, "{what}, {on:?}");
+                assert_eq!((less.left, more.left), (0, 0), "{what}, {on:?}");
+                // While it runs there's no more than is let go of at once.
+                assert!(
+                    more.at_its_end < less.at_its_end + 16,
+                    "{what}, {on:?}: {} and {}",
+                    less.at_its_end,
+                    more.at_its_end
+                );
+                let (eager, off) = (run(&of(30), on, How::Eager), run(&of(30), on, How::Off));
+                assert_eq!(
+                    (eager.printed, eager.left),
+                    (off.printed, 0),
+                    "{what}, {on:?}"
+                );
+            }
+            // And each did leave something, on the tree-walker at least.
+            assert!(
+                run(&of(few), On::Tree, How::Off).left >= few as i64,
+                "{what}"
+            );
+        }
+    });
+}
+
+/// Eighty functions, each of which calls the next: more than is looked at when a
+/// call ends, and all of it goes with the interpreter.
+#[test]
+fn a_whole_programs_functions_go_with_its_interpreter() {
+    deep(|| {
+        let mut src = String::new();
+        for i in 0..80 {
+            let next = (i + 1) % 80;
+            src += &format!("roll n{i} = [{i}]\npull f{i}(k) {{ n{i} = [k]; if k == 0 {{ snuff {i} }}; snuff f{next}(k - 1) }}\n");
+        }
+        src += "exhale f0(100)\n";
+        for on in [On::Tree, On::Vm] {
+            let ran = run(&src, on, How::AsEver);
+            assert_eq!((ran.printed.as_str(), ran.left), ("20\n", 0), "{on:?}");
+            assert!(run(&src, on, How::Off).left > 80, "{on:?}");
+        }
+    });
+}
+
+#[test]
+fn a_function_that_gets_out_finds_the_names_it_was_made_beside() {
+    deep(|| {
+        let src = include_str!("../../tests/walker/functions-that-get-out.cig");
+        let want = include_str!("../../tests/walker/functions-that-get-out.out");
+        for on in [On::Tree, On::Vm] {
+            for how in [How::AsEver, How::Eager, How::Off] {
+                let ran = run(src, on, how);
+                assert_eq!(ran.printed, want, "{on:?}, {how:?}");
+                assert!(
+                    ran.left == 0 || how == How::Off,
+                    "{on:?}, {how:?}: {}",
+                    ran.left
+                );
+            }
+        }
+    });
+}
+
+/// A function made in `scope`: it holds it.
+fn made_in(scope: &Env) -> Value {
+    let body = crate::syntax::parse_expr_src("n", Default::default()).expect("parses");
+    let code = crate::value::FnCode::Expr(Rc::new(body));
+    let params: Rc<[String]> = Rc::from(Vec::new());
+    Value::Func(Rc::new(Function::walked(None, &params, code, scope)))
+}
+
+#[derive(Debug, PartialEq)]
+enum Goes {
+    AtOnce,
+    WhenLookedAtAgain,
+    Never,
+}
+
+/// When the scope `fill` puts names in goes, once it is released, with what
+/// `fill` hands out still there. As long as it is held it has its names.
+fn goes(fill: impl FnOnce(&Env) -> Value) -> Goes {
+    look_at_all_of_it();
+    let scope = Scope::child(&Scope::root());
+    scope.declare("n", Value::Int(7), false);
+    let out = fill(&scope);
+    let held = Rc::downgrade(&scope);
+    Scope::release(scope);
+    let there = || {
+        let scope = held.upgrade();
+        if let Some(scope) = &scope {
+            assert!(matches!(scope.get("n"), Some(Value::Int(7))));
+        }
+        scope.is_some()
+    };
+    let when = match (there(), look_at_all_of_it(), there()) {
+        (false, (), _) => Goes::AtOnce,
+        (true, (), false) => Goes::WhenLookedAtAgain,
+        (true, (), true) => Goes::Never,
+    };
+    drop(out);
+    when
+}
+
+#[test]
+fn a_scope_only_its_own_functions_hold_goes_when_it_ends() {
+    assert_eq!(goes(|_| Value::Null), Goes::AtOnce);
+    // One by its name, and one in a list in a list.
+    assert_eq!(
+        goes(|s| {
+            s.declare("f", made_in(s), false);
+            Value::Null
+        }),
+        Goes::AtOnce
+    );
+    assert_eq!(
+        goes(|s| {
+            let deep = Value::list(vec![Value::list(vec![made_in(s), made_in(s)])]);
+            s.declare("deep", deep, false);
+            Value::Null
+        }),
+        Goes::AtOnce
+    );
+    // Made in a block inside it and kept in a name of its own.
+    assert_eq!(
+        goes(|s| {
+            let block = Scope::child(s);
+            block.declare("near", Value::Int(1), false);
+            block.declare("f", made_in(&block), false);
+            s.declare("out", block.get("f").expect("f"), true);
+            Scope::release(block);
+            Value::Null
+        }),
+        Goes::AtOnce
+    );
+    // Beside a list longer than any search is, which need not be walked.
+    assert_eq!(
+        goes(|s| {
+            s.declare("rows", Value::list(vec![Value::Int(0); 100_000]), false);
+            s.declare("in_a_list", Value::list(vec![made_in(s)]), false);
+            s.declare("f", made_in(s), false);
+            Value::Null
+        }),
+        Goes::AtOnce
+    );
+    // Under two names of it, which a glance takes for somebody else's.
+    assert_eq!(
+        goes(|s| {
+            let f = made_in(s);
+            s.declare("f", f.clone(), false);
+            s.declare("g", f, false);
+            Value::Null
+        }),
+        Goes::WhenLookedAtAgain
+    );
+    assert_eq!(
+        goes(|s| {
+            let both = Value::list(vec![made_in(s), made_in(s)]);
+            s.declare("both", both.clone(), false);
+            s.declare("again", both, false);
+            Value::Null
+        }),
+        Goes::WhenLookedAtAgain
+    );
+}
+
+#[test]
+fn a_scope_something_else_holds_stays_with_its_names() {
+    // A function handed out, alone and with its name still in the scope.
+    assert_eq!(goes(made_in), Goes::Never);
+    assert_eq!(
+        goes(|s| {
+            let f = made_in(s);
+            s.declare("f", f.clone(), false);
+            f
+        }),
+        Goes::Never
+    );
+    // One of two; a list that has it; one that a function outside holds.
+    assert_eq!(
+        goes(|s| {
+            s.declare("f", made_in(s), false);
+            made_in(s)
+        }),
+        Goes::Never
+    );
+    assert_eq!(
+        goes(|s| {
+            let kept = Value::list(vec![made_in(s)]);
+            s.declare("kept", kept.clone(), false);
+            kept
+        }),
+        Goes::Never
+    );
+    assert_eq!(
+        goes(|s| {
+            let f = made_in(s);
+            s.declare("f", f.clone(), false);
+            let outside = Scope::child(&Scope::root());
+            outside.declare("f", f, false);
+            made_in(&outside)
+        }),
+        Goes::Never
+    );
+    // A block inside it that is still held.
+    assert_eq!(
+        goes(|s| {
+            let block = Scope::child(s);
+            s.declare("out", made_in(&block), true);
+            made_in(&block)
+        }),
+        Goes::Never
+    );
+    // Further inside than the search goes: left as it is, and right.
+    let behind = |others: usize| {
+        goes(|s| {
+            let mut many = vec![Value::Int(0); others];
+            many.push(made_in(s));
+            s.declare("many", Value::list(many), false);
+            Value::Null
+        })
+    };
+    assert_eq!(behind(AT_A_CALL * 2), Goes::WhenLookedAtAgain);
+    assert_eq!(behind(MUCH_LATER * 2), Goes::Never);
+}
+
+/// A value held by one other and looked at again is not let go of.
+#[test]
+fn what_one_other_still_holds_is_kept_however_often_it_is_looked_at() {
+    look_at_all_of_it();
+    let scope = Scope::child(&Scope::root());
+    let map = Value::map([("n".to_string(), Value::Int(7))].into_iter().collect());
+    scope.declare("m", map, false);
+    remember(Thing::Scope(Env::clone(&scope)), 0);
+    for _ in 0..3 {
+        look_at_all_of_it();
+        assert!(matches!(scope.get("m"), Some(Value::Map(m)) if m.borrow().len() == 1));
+        assert_eq!(
+            LATER.with_borrow(|l| l.known.iter().map(VecDeque::len).sum::<usize>()),
+            1
+        );
+    }
+    drop(scope);
+    look_at_all_of_it();
+    assert_eq!(
+        LATER.with_borrow(|l| l.known.iter().map(VecDeque::len).sum::<usize>()),
+        0
+    );
+}
+
+/// Things that live long are looked at a few times each, not once for every
+/// one that comes.
+#[test]
+fn what_lives_long_is_looked_at_a_few_times() {
+    deep(|| {
+        let src = "roll all = []
+pull make(n) { pull g(k) { if k == 0 { snuff n }; snuff g(k - 1) }; snuff g }
+for i in 0..4000 { all.push(make(i)) }
+exhale all.map(pack(g) => g(1)).sum()\n";
+        for on in [On::Tree, On::Vm] {
+            LOOKED.set(0);
+            let ran = run(src, on, How::AsEver);
+            assert_eq!((ran.printed.as_str(), ran.left), ("7998000\n", 0), "{on:?}");
+            let looked = LOOKED.get();
+            // Two or a few more for each that came, one for each when the run was
+            // over (the VM's own frame ends before the interpreter does), and one
+            // of this test's own.
+            let each = match on {
+                On::Tree => 4,
+                _ => 5,
+            };
+            assert!(
+                (4_000 * each..4_000 * (each + 3)).contains(&looked),
+                "{on:?}: {looked}"
+            );
+        }
+    });
+}
+
+/// What nobody but a call has goes when the call ends, without another look; and
+/// what is held a moment longer goes at the first look after that. On the VM
+/// that is so for a call in the tail's place, for the function of a turn before
+/// the next one's is made, and for a closure over a map.
+#[test]
+fn what_ends_is_looked_at_no_more_than_it_takes() {
+    deep(|| {
+        for (what, on_the_tree, on_the_vm) in [
+            ("one that does", 0, 0),
+            ("left by an error", 0, 0),
+            ("two that call each other", 0, 1),
+            ("made anew each turn of a loop", 0, 1),
+            ("an object a call made for itself", 0, 2),
+            ("handed out, and dropped later", 1, 2),
+            ("in a list of the call that made it", 1, 3),
+        ] {
+            let (_, src) = SHAPES.iter().find(|(is, _)| *is == what).expect("a shape");
+            let src = format!("roll t = 0\n{}\nexhale t\n", src.replace('N', "1000"));
+            for (on, looks) in [(On::Tree, on_the_tree), (On::Vm, on_the_vm)] {
+                LOOKED.set(0);
+                assert_eq!(run(&src, on, How::AsEver).left, 0, "{what}, {on:?}");
+                let looked = LOOKED.get();
+                assert!(looked < 1_000 * looks + 10, "{what}, {on:?}: {looked}");
+            }
+        }
+    });
+}
+
+/// While some live on, what is gone is never much more than those.
+#[test]
+fn what_is_gone_is_never_much_more_than_what_lives() {
+    deep(|| {
+        let of = |gone: usize| {
+            format!(
+                "roll all = []
+pull make(n) {{ pull g(k) {{ if k == 0 {{ snuff n }}; snuff g(k - 1) }}; snuff g }}
+for i in 0..300 {{ all.push(make(i)) }}
+roll t = 0
+for i in 0..{gone} {{ stick g = make(i); t += g(1) }}
+exhale t\n"
+            )
+        };
+        // And while some live on that hold much, each of which a look goes
+        // through.
+        let large = |gone: usize| {
+            format!(
+                "roll all = []
+pull make(n) {{
+  stick self = {{n: n}}
+  for i in 0..100 {{ self[\"k${{i}}\"] = [i] }}
+  self.get = pack() => self.n
+  snuff self
+}}
+for i in 0..40 {{ all.push(make(i)) }}
+roll t = 0
+for i in 0..{gone} {{ stick o = make(i); t += o.get() }}
+exhale t\n"
+            )
+        };
+        for on in [On::Tree, On::Vm] {
+            for (of, gone) in [(&of as &dyn Fn(usize) -> String, 6000), (&large, 600)] {
+                let none = run(&of(0), on, How::AsEver).at_its_end;
+                let many = run(&of(gone), on, How::AsEver).at_its_end;
+                assert!(
+                    none > 300 && many < none * 23 / 10,
+                    "{on:?}: {none}, {many}"
+                );
+            }
+        }
+    });
+}
+
+thread_local! {
+    /// How many things were looked at again.
+    pub(super) static LOOKED: Flag<u64> = const { Flag::new(0) };
+}
+
+/// Programs of functions made inside functions, given to each other, kept in
+/// lists, objects and variables, called, handed out and left by errors.
+struct Program {
+    seed: u64,
+    src: String,
+    indent: usize,
+    /// The next name's number, and how many statements may still come.
+    next: usize,
+    left: usize,
+}
+
+/// The names a statement can use.
+#[derive(Clone, Default)]
+struct Names {
+    ints: Vec<String>,
+    /// Those of them that can be assigned to.
+    counts: Vec<String>,
+    funcs: Vec<String>,
+    /// Variables that hold a function, and those that may hold one.
+    holes: Vec<String>,
+    maybe: Vec<String>,
+    lists: Vec<String>,
+    objects: Vec<String>,
+    makers: Vec<String>,
+    /// Inside a function: its argument, which its calls count down.
+    k: Option<String>,
+}
+
+impl Program {
+    fn new(seed: u64) -> Program {
+        let mut p = Program {
+            seed: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
+            src: String::new(),
+            indent: 0,
+            next: 0,
+            left: 45,
+        };
+        let mut names = Names::default();
+        p.statements(&mut names, 9);
+        for _ in 0..3 {
+            let v = p.int(&names, 2);
+            p.line(&format!("exhale {v}"));
+        }
+        p
+    }
+
+    fn pick(&mut self, n: usize) -> usize {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        (self.seed >> 11) as usize % n
+    }
+
+    fn one(&mut self, of: &[String]) -> Option<String> {
+        (!of.is_empty()).then(|| of[self.pick(of.len())].clone())
+    }
+
+    fn name(&mut self, of: &str) -> String {
+        self.next += 1;
+        format!("{of}{}", self.next)
+    }
+
+    fn line(&mut self, text: &str) {
+        self.src.push_str(&"  ".repeat(self.indent));
+        self.src.push_str(text);
+        self.src.push('\n');
+    }
+
+    /// The argument of a call here.
+    fn less(&mut self, names: &Names) -> String {
+        match &names.k {
+            Some(k) => format!("{k} - 1"),
+            None => format!("{}", 1 + self.pick(2)),
+        }
+    }
+
+    fn int(&mut self, names: &Names, deep: usize) -> String {
+        if deep > 0 {
+            match self.pick(7) {
+                0 => {
+                    let (a, b) = (self.int(names, deep - 1), self.int(names, deep - 1));
+                    return format!("({a} + {b})");
+                }
+                1 | 2 => {
+                    let (f, k) = (self.func(names, deep - 1), self.less(names));
+                    // A function written where it is called is not called here.
+                    if !f.starts_with("pack") {
+                        return format!("{f}({k})");
+                    }
+                }
+                3 => {
+                    if let Some(o) = self.one(&names.objects) {
+                        return format!("{o}.n");
+                    }
+                }
+                _ => {}
+            }
+        }
+        match self.one(&names.ints) {
+            Some(v) if self.pick(4) > 0 => v,
+            _ => format!("{}", self.pick(9)),
+        }
+    }
+
+    /// A function of one number that gives one.
+    fn func(&mut self, names: &Names, deep: usize) -> String {
+        for _ in 0..3 {
+            let found = match self.pick(7) {
+                0 => self.one(&names.holes),
+                6 => (self.one(&names.maybe)).map(|m| format!("({m} ?? {})", self.a_pack())),
+                1 => self.one(&names.lists).map(|l| format!("{l}[0]")),
+                2 => self.one(&names.objects).map(|o| format!("{o}.f")),
+                3 if deep > 0 => match self.one(&names.makers) {
+                    Some(m) => {
+                        let k = self.less(names);
+                        Some(format!("{m}({k})"))
+                    }
+                    None => None,
+                },
+                _ => self.one(&names.funcs),
+            };
+            if let Some(f) = found {
+                return f;
+            }
+        }
+        let v = self.int(names, 0);
+        let k = self.name("k");
+        format!("pack({k}) => {k} + {v}")
+    }
+
+    /// A function of nothing around it.
+    fn a_pack(&mut self) -> String {
+        let k = self.name("k");
+        format!("pack({k}) => {k}")
+    }
+
+    fn block(&mut self, names: &Names, most: usize) {
+        self.indent += 1;
+        self.statements(&mut names.clone(), most);
+        self.indent -= 1;
+    }
+
+    /// A function's body: `gives` says what it gives back.
+    fn body(&mut self, names: &Names, itself: Option<&str>, gives_a_function: bool) -> String {
+        let k = self.name("k");
+        let mut own = names.clone();
+        own.k = Some(k.clone());
+        self.indent += 1;
+        let rest = self.src.len();
+        let at_nothing = match gives_a_function {
+            true => {
+                let j = self.name("k");
+                format!("pack({j}) => {j}")
+            }
+            false => self.int(names, 0),
+        };
+        self.line(&format!("if {k} <= 0 {{ snuff {at_nothing} }}"));
+        own.ints.push(k.clone());
+        if let Some(f) = itself {
+            own.funcs.push(f.to_string());
+        }
+        let most = 1 + self.pick(4);
+        self.statements(&mut own, most);
+        let last = match gives_a_function {
+            true => self.func(&own, 1),
+            false => self.int(&own, 2),
+        };
+        self.line(&format!("snuff {last}"));
+        self.indent -= 1;
+        // The parameter's name goes before it.
+        self.src.insert_str(rest, &format!("\u{1}{k}\u{1}"));
+        k
+    }
+
+    fn function(&mut self, head: &str, names: &Names, itself: Option<&str>, gives: bool) {
+        let at = self.src.len();
+        let k = self.body(names, itself, gives);
+        let body = self
+            .src
+            .split_off(at)
+            .replace(&format!("\u{1}{k}\u{1}"), "");
+        self.line(&head.replace('@', &k));
+        self.src.push_str(&body);
+        self.line("}");
+    }
+
+    fn statements(&mut self, names: &mut Names, most: usize) {
+        for _ in 0..most {
+            let Some(left) = self.left.checked_sub(1) else {
+                return;
+            };
+            self.left = left;
+            self.statement(names);
+        }
+    }
+
+    fn statement(&mut self, names: &mut Names) {
+        // Nothing with a body of its own where the program is deep already.
+        const KINDS: [usize; 23] = [
+            0, 2, 7, 8, 9, 12, 1, 12, 17, 18, 18, 19, // and with one
+            3, 4, 5, 6, 10, 11, 13, 14, 15, 16, 16,
+        ];
+        let kinds = match self.indent {
+            0..=3 => KINDS.len(),
+            _ => 12,
+        };
+        match KINDS[self.pick(kinds)] {
+            0 | 1 => {
+                let (v, name) = (self.int(names, 2), self.name("v"));
+                self.line(&format!("roll {name} = {v}"));
+                names.ints.push(name.clone());
+                names.counts.push(name);
+            }
+            2 => {
+                if let Some(name) = self.one(&names.counts) {
+                    let v = self.int(names, 1);
+                    self.line(&format!("{name} += {v}"));
+                }
+            }
+            3..=5 => {
+                let name = self.name("f");
+                self.function(&format!("pull {name}(@) {{"), names, Some(&name), false);
+                names.funcs.push(name);
+            }
+            6 => {
+                let name = self.name("p");
+                self.function(&format!("stick {name} = pack(@) {{"), names, None, false);
+                names.funcs.push(name);
+            }
+            7 => {
+                let (a, b) = (self.func(names, 1), self.func(names, 1));
+                let name = self.name("l");
+                self.line(&format!("stick {name} = [{a}, {b}]"));
+                names.lists.push(name);
+            }
+            8 => {
+                if let Some(l) = self.one(&names.lists) {
+                    let f = self.func(names, 1);
+                    let how = [".push(", "[0] = ("][self.pick(2)];
+                    self.line(&format!("{l}{how}{f})"));
+                }
+            }
+            9 => {
+                let (f, v, name) = (self.func(names, 1), self.int(names, 1), self.name("o"));
+                self.line(&format!("stick {name} = {{f: {f}, n: {v}}}"));
+                names.objects.push(name);
+            }
+            10 | 11 => {
+                if let Some(o) = self.one(&names.objects) {
+                    self.function(&format!("{o}.f = pack(@) {{"), names, None, false);
+                }
+            }
+            12 => {
+                let f = self.func(names, 1);
+                match self.one(&names.holes) {
+                    Some(h) if self.pick(2) == 0 => self.line(&format!("{h} = {f}")),
+                    _ => {
+                        let name = self.name("h");
+                        self.line(&format!("roll {name} = {f}"));
+                        names.holes.push(name);
+                    }
+                }
+            }
+            13 => {
+                let v = self.int(names, 1);
+                self.line(&format!("if {v} > 4 {{"));
+                self.block(names, 3);
+                self.line("} else {");
+                self.block(names, 2);
+                self.line("}");
+            }
+            14 => {
+                let i = self.name("i");
+                self.line(&format!("for {i} in 0..2 {{"));
+                let mut own = names.clone();
+                own.ints.push(i);
+                self.block(&own, 3);
+                self.line("}");
+            }
+            15 => {
+                let e = self.name("e");
+                self.line("try {");
+                self.block(names, 3);
+                if self.pick(2) == 0 {
+                    let f = self.func(names, 1);
+                    self.line(&format!("  cough {{message: \"no\", f: {f}}}"));
+                }
+                self.line(&format!("}} ashtray {e} {{"));
+                let mut own = names.clone();
+                if self.pick(2) == 0 {
+                    self.line(&format!("  stick c{e} = {e}.code ?? \"none\""));
+                }
+                own.k = names.k.clone();
+                self.block(&own, 2);
+                self.line("}");
+            }
+            // A variable that holds nothing yet, and one that is given a
+            // function by whoever sees it: also long after its scope ended.
+            17 => {
+                let name = self.name("e");
+                self.line(&format!("roll {name} = null"));
+                names.maybe.push(name);
+            }
+            18 => {
+                if let Some(m) = self.one(&names.maybe) {
+                    let f = self.func(names, 1);
+                    let what = match self.pick(4) {
+                        0 => "null".to_string(),
+                        _ => f,
+                    };
+                    self.line(&format!("{m} = {what}"));
+                }
+            }
+            // Data beside them: more of it than is looked at.
+            19 => {
+                let (name, many) = (self.name("d"), [3, 40, 200, 900][self.pick(4)]);
+                self.line(&format!("roll {name} = 0..{many}"));
+                self.line(&format!("{name}[0] = {}", self.next));
+                names.ints.push(format!("{name}[1]"));
+            }
+            _ => {
+                let name = self.name("m");
+                self.function(&format!("pull {name}(@) {{"), names, None, true);
+                names.makers.push(name);
+            }
+        }
+    }
+}
+
+/// `CIG_STRESS_RUNS` programs, from `CIG_STRESS_SEED` on.
+fn asked(name: &str, or: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(or)
+}
+
+#[test]
+fn random_programs_lose_nothing_they_have_and_leave_nothing_behind() {
+    deep(|| {
+        let (from, runs) = (asked("CIG_STRESS_SEED", 1), asked("CIG_STRESS_RUNS", 400));
+        let (mut held_itself, mut stopped) = (0, 0);
+        EMPTIED.set(0);
+        for seed in from..from + runs {
+            let src = Program::new(seed).src;
+            if asked("CIG_STRESS_SHOW", 0) == seed {
+                println!("{src}");
+            }
+            let want = run(&src, On::Tree, How::Off);
+            held_itself += u64::from(want.left > 0);
+            stopped += u64::from(want.printed.contains("E5"));
+            for on in [On::Tree, On::Vm] {
+                for how in [How::Eager, How::AsEver] {
+                    let ran = run(&src, on, how);
+                    assert_eq!(
+                        ran.printed, want.printed,
+                        "seed {seed}, {on:?}, {how:?}\n{src}"
+                    );
+                    assert_eq!(ran.left, 0, "seed {seed}, {on:?}, {how:?}\n{src}");
+                }
+            }
+        }
+        // The programs do hold themselves, and most of them run to their end.
+        assert!(held_itself * 2 > runs, "{held_itself} of {runs}");
+        assert!(stopped * 4 < runs, "{stopped} of {runs} stopped");
+        assert!(EMPTIED.get() > 10 * runs, "{} emptied", EMPTIED.get());
+    });
+}

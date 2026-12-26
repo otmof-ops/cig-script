@@ -3,8 +3,9 @@
 
 //! Lexical scopes.
 
+use crate::holds::Thing;
 use crate::value::Value;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
@@ -17,6 +18,9 @@ pub struct Scope {
     /// When the scope was made, in order: a pass's recording refuses a read
     /// of any scope made before its work began (cig-script#186).
     serial: u64,
+    /// Whoever it was made for has done with it, and something holds it
+    /// still ([`Scope::release`]).
+    ended: Cell<bool>,
     /// The end of this scope's drop (`crate::drops`): the last field, so
     /// the names and the parent are dropped before it.
     _leave: crate::drops::Leave,
@@ -109,6 +113,13 @@ thread_local! {
 
 /// The most scopes the free list keeps.
 const FREE_SCOPES: usize = 256;
+
+/// Drop the scopes kept for the next calls: for a test that counts scopes.
+#[cfg(test)]
+pub(crate) fn drop_the_free_scopes() {
+    let free = FREE.with_borrow_mut(std::mem::take);
+    drop(free);
+}
 
 thread_local! {
     /// Slot arrays of scopes that ended, ready for the next call, block or
@@ -239,7 +250,7 @@ impl Vars {
 /// and come from the script itself, so the default SipHash's resistance to
 /// chosen collisions buys nothing here and costs every lookup.
 #[derive(Default)]
-struct NameHasher(u64);
+pub(crate) struct NameHasher(u64);
 
 impl NameHasher {
     #[inline]
@@ -291,6 +302,7 @@ impl Scope {
             vars: RefCell::new(Vars::new()),
             parent: None,
             serial: take_serial(),
+            ended: Cell::new(false),
             _leave: crate::drops::Leave::new(),
         })
     }
@@ -311,6 +323,7 @@ impl Scope {
             vars: RefCell::new(Vars::pooled()),
             parent: Some(parent.clone()),
             serial: take_serial(),
+            ended: Cell::new(false),
             _leave: crate::drops::Leave::new(),
         })
     }
@@ -319,9 +332,12 @@ impl Scope {
     /// holds (no closure took its `Env`) goes to the free list with its
     /// slots emptied; one that something holds is only let go of, and lives
     /// as long as that does.
+    ///
+    /// What holds it can be its own functions and nothing else: then it goes
+    /// too ([`crate::holds`]).
     pub fn release(mut env: Env) {
         let Some(scope) = Rc::get_mut(&mut env) else {
-            return;
+            return Scope::release_held(env);
         };
         let vars = scope.vars.get_mut();
         if vars.index.is_some() || vars.slots.len() > POOL_SLOTS {
@@ -343,13 +359,48 @@ impl Scope {
         drop(parent);
     }
 
+    /// [`Scope::release`] for a scope that something holds.
+    #[cold]
+    #[inline(never)]
+    fn release_held(env: Env) {
+        env.ended.set(true);
+        crate::holds::scope_ends(&env);
+        if Rc::strong_count(&env) == 1 && Rc::weak_count(&env) == 0 {
+            env.ended.set(false);
+            Scope::release(env);
+        }
+    }
+
     /// Let go of what this scope names, whoever holds the scope: a function
     /// of its own does, and one that ends with the process is never without a
     /// holder ([`super::Interp::ends_with_the_process`]).
-    pub(super) fn let_go(&self) {
-        let vars = self.vars.replace(Vars::new());
+    pub(crate) fn let_go(&self) {
+        let mut vars = self.vars.replace(Vars::new());
         // Nothing is borrowed any more: a value's own end may come by here.
-        drop(vars);
+        for slot in &mut vars.slots[..vars.len] {
+            slot.value = Value::Null;
+        }
+        vars.len = 0;
+        if vars.index.is_none() && vars.slots.len() <= POOL_SLOTS {
+            self.vars.replace(vars);
+        }
+    }
+
+    /// Whether whoever it was made for has done with it.
+    pub(crate) fn has_ended(&self) -> bool {
+        self.ended.get()
+    }
+
+    /// The scope this one is inside.
+    pub(crate) fn parent(&self) -> Option<&Env> {
+        self.parent.as_ref()
+    }
+
+    /// Show `each` the values named here, until it says `false`.
+    pub(crate) fn each_value(&self, mut each: impl FnMut(&Value) -> bool) {
+        if let Ok(vars) = self.vars.try_borrow() {
+            let _ = vars.live().iter().all(|slot| each(&slot.value));
+        }
     }
 
     /// When this scope was made (see `next_serial`).
@@ -415,6 +466,34 @@ impl Scope {
         Some(scope)
     }
 
+    /// Put `value` in the variable that holds `was`, and say whether that is
+    /// the first time a variable of a scope that has ended holds a value that
+    /// holds others: whoever wrote it then calls [`Scope::written_later`].
+    #[inline(always)]
+    fn put(&self, was: &mut Value, value: Value) -> bool {
+        let first =
+            self.ended.get() && crate::holds::may_hold(&value) && !crate::holds::may_hold(was);
+        *was = value;
+        first
+    }
+
+    /// A function made in here wrote a variable of `scope`, the scope or one
+    /// around it, which has ended.
+    #[cold]
+    #[inline(never)]
+    fn written_later(&self, scope: *const Scope) {
+        let mut env = self.parent.as_ref();
+        while let Some(at) = env {
+            if std::ptr::eq(Rc::as_ptr(at), scope) {
+                return crate::holds::later(
+                    Thing::Scope(Env::clone(at)),
+                    crate::holds::values_of(at),
+                );
+            }
+            env = at.parent.as_ref();
+        }
+    }
+
     /// A name `cig check` resolved: the `idx`th name declared `depth` scopes
     /// up. `None` when that is not where the name is (the declaration has
     /// not run yet, or the tree was not checked against this chain), and the
@@ -455,7 +534,7 @@ impl Scope {
             note_missed();
             return Err(value);
         };
-        {
+        let first = {
             let mut vars = scope.vars.borrow_mut();
             let len = vars.len;
             match vars.slots[..len].get_mut(usize::from(idx)) {
@@ -463,13 +542,16 @@ impl Scope {
                     if !slot.mutable {
                         return Ok(Err(AssignError::Immutable));
                     }
-                    slot.value = value;
+                    scope.put(&mut slot.value, value)
                 }
                 _ => {
                     note_missed();
                     return Err(value);
                 }
             }
+        };
+        if first {
+            self.written_later(scope);
         }
         #[cfg(debug_assertions)]
         self.cross_check(scope, idx, name);
@@ -512,13 +594,19 @@ impl Scope {
     pub fn assign(&self, name: &str, value: Value) -> Result<(), AssignError> {
         let mut scope = self;
         loop {
-            if let Some(slot) = scope.vars.borrow_mut().get_mut(name) {
+            let mut vars = scope.vars.borrow_mut();
+            if let Some(slot) = vars.get_mut(name) {
                 if !slot.mutable {
                     return Err(AssignError::Immutable);
                 }
-                slot.value = value;
+                let first = scope.put(&mut slot.value, value);
+                drop(vars);
+                if first {
+                    self.written_later(scope);
+                }
                 return Ok(());
             }
+            drop(vars);
             match scope.parent.as_deref() {
                 Some(p) => scope = p,
                 None => return Err(AssignError::NotFound),
