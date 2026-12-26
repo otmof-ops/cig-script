@@ -1403,6 +1403,17 @@ fn lowered_warned(
 /// One call where the kernel has it (`close_range`, Linux 5.9); where it
 /// has not, the open descriptors are read from the system's list of them
 /// and closed one by one.
+///
+/// **On Windows** a process is handed every handle of its starter's that
+/// may be inherited, and a run's own three streams are such handles
+/// where whoever started the run reads them: a pipe that a program holds
+/// until it has read the run's last byte. The standard library starts a
+/// process no other way. So the run says which handles its three streams
+/// are ([`LET_GO_ENV`], set by [`prepare_detached`]), and the process it
+/// left behind closes those of them it was handed, which are the ones
+/// that may be inherited and are not its own three streams. What else a
+/// run's starter left open for inheriting is not known to the run and
+/// stays open.
 fn let_go() {
     #[cfg(target_os = "linux")]
     {
@@ -1443,6 +1454,85 @@ fn let_go() {
             let _ = unsafe { libc::close(fd) };
         }
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT,
+        };
+        let said = std::env::var(LET_GO_ENV).unwrap_or_default();
+        std::env::remove_var(LET_GO_ENV);
+        let own = [
+            std::io::stdin().as_raw_handle(),
+            std::io::stdout().as_raw_handle(),
+            std::io::stderr().as_raw_handle(),
+        ];
+        for handle in handles_said(&said) {
+            let handle = handle as HANDLE;
+            if own.contains(&handle) {
+                continue;
+            }
+            let mut flags = 0u32;
+            // SAFETY: the first call writes one word, which lives on this
+            // stack through it, or says that the value is no handle here.
+            // The second closes a handle this process was handed by its
+            // starter and uses nowhere: one that may be inherited is not
+            // one this process opened, since it opens none that way.
+            unsafe {
+                if GetHandleInformation(handle, &mut flags) != 0 && flags & HANDLE_FLAG_INHERIT != 0
+                {
+                    let _ = CloseHandle(handle);
+                }
+            }
+        }
+    }
+}
+
+/// The variable a run sets for a process it leaves behind on Windows: the
+/// handles of the run's own three streams that may be inherited, in
+/// hexadecimal with commas between ([`let_go`]). Only such a process reads
+/// it, and takes it out of its own environment.
+#[cfg(any(test, windows))]
+const LET_GO_ENV: &str = "CIG_INTERNAL_LET_GO";
+
+/// The handles [`LET_GO_ENV`] names: every part that is a hexadecimal
+/// number and not zero. What is no number names nothing.
+#[cfg(any(test, windows))]
+fn handles_said(said: &str) -> Vec<usize> {
+    said.split(',')
+        .filter_map(|part| usize::from_str_radix(part.trim(), 16).ok())
+        .filter(|handle| *handle != 0)
+        .collect()
+}
+
+/// What a run puts into [`LET_GO_ENV`]: those of its three streams'
+/// handles that a process it starts is handed.
+#[cfg(windows)]
+fn own_streams() -> String {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
+    let streams = [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ];
+    let mut said: Vec<String> = Vec::new();
+    for handle in streams {
+        let mut flags = 0u32;
+        // Neither no handle nor the value that stands for none.
+        if handle.is_null() || handle as isize == -1 {
+            continue;
+        }
+        // SAFETY: the call writes one word, which lives on this stack
+        // through it, or says that the value is no handle.
+        let read = unsafe { GetHandleInformation(handle, &mut flags) };
+        if read != 0 && flags & HANDLE_FLAG_INHERIT != 0 {
+            said.push(format!("{:x}", handle as usize));
+        }
+    }
+    said.sort();
+    said.dedup();
+    said.join(",")
 }
 
 /// Take the lowest priority the system has for a user's process: what a
@@ -1455,10 +1545,14 @@ fn let_go() {
 /// in the background state (`PRIO_DARWIN_BG`), in which the system gives
 /// it the lowest priority and throttles what it reads and writes on the
 /// disk, which a thread's quality-of-service class would do for one
-/// thread and for no process it starts. Each is a hint: where the system
-/// refuses one, the process goes on as it was. Whatever this process
-/// starts afterwards (`cig-cherry`, for `cig cherry __warm`) inherits
-/// them.
+/// thread and for no process it starts. On Windows it takes the idle
+/// priority class, the lowest there is, whose threads run when no thread
+/// of a higher class wants the processor. Each is a hint: where the
+/// system refuses one, the process goes on as it was. Whatever this
+/// process starts afterwards (`cig-cherry`, for `cig cherry __warm`)
+/// inherits them: on Windows a process started by one of the idle class
+/// is of the idle class, and the job the compiler is put into holds it
+/// there ([`start_in_job`]).
 ///
 /// It is the process's own act, on itself: the run that started it set
 /// nothing, in itself or between `fork` and `exec`: it says only that
@@ -1472,7 +1566,7 @@ fn let_go() {
 /// this binary calls already: a C library function it did not call
 /// before is one more address settled at every start of every `cig`,
 /// and no start but this command's has any use for these two.
-fn give_way() {
+pub(crate) fn give_way() {
     #[cfg(target_os = "linux")]
     {
         // SAFETY: `setpriority` takes three integers and changes nothing
@@ -1505,6 +1599,16 @@ fn give_way() {
         // SAFETY: the same call with the system's own `which`, for this
         // process: it changes its background state and nothing else.
         let _ = unsafe { libc::setpriority(libc::PRIO_DARWIN_PROCESS, 0, libc::PRIO_DARWIN_BG) };
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, SetPriorityClass, IDLE_PRIORITY_CLASS,
+        };
+        // SAFETY: the call takes the handle that always stands for this
+        // process and a number, changes this process's priority class and
+        // nothing else, and says so or fails.
+        let _ = unsafe { SetPriorityClass(GetCurrentProcess(), IDLE_PRIORITY_CLASS) };
     }
 }
 
@@ -1548,10 +1652,266 @@ fn have_it_give_way(child: u32) {
             libc::setpriority(libc::PRIO_DARWIN_PROCESS, child as _, libc::PRIO_DARWIN_BG)
         };
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, SetPriorityClass, IDLE_PRIORITY_CLASS, PROCESS_SET_INFORMATION,
+        };
+        // SAFETY: the process is one this one started and still holds its
+        // own handle of, so the id is that process's and no other's. The
+        // handle asked for here may set its priority class and nothing
+        // else, and is closed again before this returns.
+        unsafe {
+            let process = OpenProcess(PROCESS_SET_INFORMATION, 0, child);
+            if !process.is_null() {
+                let _ = SetPriorityClass(process, IDLE_PRIORITY_CLASS);
+                let _ = CloseHandle(process);
+            }
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = child;
     }
+}
+
+/// Start a process by `start` and hold it to `seconds` of its own
+/// processor time, on Windows: a job with that limit is made first, the
+/// process is started, and it is put into the job by the handle its
+/// starter holds of it. It is the kernel's limit, as on Linux and macOS:
+/// at it the system ends the process, with the status
+/// `ERROR_NOT_ENOUGH_QUOTA` (1816).
+///
+/// **It holds when the starter is gone.** A job lives for as long as a
+/// process is in it. This function closes its own handle of the job as
+/// soon as the process is in, and the job is not one that ends its
+/// processes when its last handle closes
+/// (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` is not set): a compiler whose
+/// `cig` was killed goes on to its limit and ends there. The job has no
+/// name and its handle is not inherited, so nothing else can open it.
+///
+/// **The one who asks is in no job.** A process never leaves a job, and
+/// the one that asks for a compiler is not always one that ends right
+/// after: `cig cherry why` in a person's terminal is one, and a test
+/// program that asks for many compilers is another. So the limit is put
+/// on what was started, as Linux puts its limit on the compiler by its
+/// id ([`limit_cpu`]), and is `seconds` with nothing added.
+///
+/// **What that gives up** is the moment between the start and the job, as
+/// on Linux: a starter that is killed inside it leaves a process under no
+/// limit. The job is made before the start, so that where none can be
+/// made nothing is started; and a process that cannot be put into it is
+/// ended again.
+///
+/// **The job holds the priority class as well,** where this process has
+/// given way ([`give_way`]): what is started is of the idle class by its
+/// start, and in the job it cannot raise itself out of it. A process that
+/// somebody waits for has not given way, and its job holds the time alone.
+///
+/// What a job counts is time in user mode, which is where a compiler
+/// works; the system looks at it every few seconds, so a process is ended
+/// a little after its limit and not at it. Where the starter is in a job
+/// already, that job's limits hold as well: the system holds a process to
+/// every job around it.
+#[cfg(windows)]
+pub(crate) fn start_in_job(
+    seconds: u64,
+    start: impl FnOnce() -> std::io::Result<std::process::Child>,
+) -> Result<std::process::Child, NotInJob> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicLimitInformation,
+        SetInformationJobObject, JOBOBJECT_BASIC_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_PRIORITY_CLASS, JOB_OBJECT_LIMIT_PROCESS_TIME,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetPriorityClass, IDLE_PRIORITY_CLASS,
+    };
+    let failed = std::io::Error::last_os_error;
+    // SAFETY: the call takes the handle that always stands for this
+    // process and reads its priority class.
+    let gave_way = unsafe { GetPriorityClass(GetCurrentProcess()) } == IDLE_PRIORITY_CLASS;
+    let mut limit = JOBOBJECT_BASIC_LIMIT_INFORMATION {
+        PerProcessUserTimeLimit: job_limit(seconds),
+        LimitFlags: JOB_OBJECT_LIMIT_PROCESS_TIME,
+        ..Default::default()
+    };
+    if gave_way {
+        limit.LimitFlags |= JOB_OBJECT_LIMIT_PRIORITY_CLASS;
+        limit.PriorityClass = IDLE_PRIORITY_CLASS;
+    }
+    // SAFETY: no attributes and no name: a job nobody else can open, with
+    // a handle that is not inherited.
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if job.is_null() {
+        return Err(NotInJob::Job(failed()));
+    }
+    let len = std::mem::size_of::<JOBOBJECT_BASIC_LIMIT_INFORMATION>() as u32;
+    // SAFETY: the call reads `len` bytes of the structure, which lives on
+    // this stack through it, for the job just made.
+    let set = unsafe {
+        SetInformationJobObject(
+            job,
+            JobObjectBasicLimitInformation,
+            std::ptr::from_ref(&limit).cast(),
+            len,
+        )
+    };
+    // The job is this function's alone, and its handle is closed on each
+    // way out of here.
+    // SAFETY: a handle this function made and nothing else holds; the
+    // closure is called once on each way out.
+    let close = || unsafe { CloseHandle(job) };
+    if set == 0 {
+        let why = failed();
+        let _ = close();
+        return Err(NotInJob::Job(why));
+    }
+    // The limit is there: now the start, and the process into the job.
+    let mut child = match start() {
+        Ok(child) => child,
+        Err(why) => {
+            let _ = close();
+            return Err(NotInJob::Start(why));
+        }
+    };
+    // SAFETY: the job is the one just made, and the process handle is the
+    // one `child` holds, which is open for as long as `child` lives.
+    let put = unsafe { AssignProcessToJobObject(job, child.as_raw_handle() as _) };
+    let why = failed();
+    let _ = close();
+    if put == 0 {
+        // Under no limit: it is ended, where it has not ended by itself.
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(NotInJob::Job(why));
+    }
+    Ok(child)
+}
+
+/// Why [`start_in_job`] has no process to give.
+#[cfg(windows)]
+#[derive(Debug)]
+pub(crate) enum NotInJob {
+    /// The start itself failed, with the system's reason.
+    Start(std::io::Error),
+    /// No job could be made, or what was started could not be put into it
+    /// and was ended: nothing runs. Whoever asked may ask again.
+    Job(std::io::Error),
+}
+
+/// What a process on Windows was started as, read by itself: for the
+/// test in which a compiler says so (`crate::cherry`).
+#[cfg(all(test, windows))]
+#[derive(Debug)]
+pub(crate) struct StartedAs {
+    /// Its priority class.
+    pub(crate) class: u32,
+    /// Its class after it asked for the normal one.
+    pub(crate) raised: u32,
+    /// The limits of the job it is in ([`own_job`]).
+    pub(crate) job: Result<(u32, u32, i64), String>,
+    /// It has a console with a window that is shown.
+    pub(crate) window: bool,
+}
+
+#[cfg(all(test, windows))]
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetConsoleWindow() -> *mut std::ffi::c_void;
+}
+
+#[cfg(all(test, windows))]
+#[link(name = "user32")]
+extern "system" {
+    fn IsWindowVisible(window: *mut std::ffi::c_void) -> i32;
+}
+
+/// The limits of the job this process is in: the flags, the priority
+/// class and the limit on a process's time in user mode, in ten
+/// millionths of a second. `Err` where it is in none. It changes nothing.
+#[cfg(all(test, windows))]
+pub(crate) fn own_job() -> Result<(u32, u32, i64), String> {
+    use windows_sys::Win32::System::JobObjects::{
+        JobObjectExtendedLimitInformation, QueryInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    };
+    // SAFETY: zeroes are a value of the structure, which holds integers.
+    // The call reads the limits of this process's own job (no job named)
+    // into it, and it lives on this stack through the call.
+    let (read, limits) = unsafe {
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        let read = QueryInformationJobObject(
+            std::ptr::null_mut(),
+            JobObjectExtendedLimitInformation,
+            std::ptr::from_mut(&mut limits).cast(),
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            std::ptr::null_mut(),
+        );
+        (read, limits.BasicLimitInformation)
+    };
+    match read {
+        0 => Err(std::io::Error::last_os_error().to_string()),
+        _ => Ok((
+            limits.LimitFlags,
+            limits.PriorityClass,
+            limits.PerProcessUserTimeLimit,
+        )),
+    }
+}
+
+/// Wait until this process is in a job that limits a process's time, for
+/// `most` at the longest: a process is put into its job a moment after it
+/// is started ([`start_in_job`]), and one that looks at once looks too
+/// early.
+#[cfg(all(test, windows))]
+pub(crate) fn in_its_job_within(most: std::time::Duration) -> bool {
+    use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_PROCESS_TIME;
+    let began = std::time::Instant::now();
+    loop {
+        if own_job().is_ok_and(|(flags, ..)| flags & JOB_OBJECT_LIMIT_PROCESS_TIME != 0) {
+            return true;
+        }
+        if began.elapsed() > most {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// [`StartedAs`] of this process. It asks for the normal priority class
+/// on the way, to say whether it got it.
+#[cfg(all(test, windows))]
+pub(crate) fn started_as() -> StartedAs {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetPriorityClass, SetPriorityClass, NORMAL_PRIORITY_CLASS,
+    };
+    let job = own_job();
+    // SAFETY: the calls read this process's own priority class, ask for
+    // another, and read one bit of its console's window, where it has
+    // one; none takes a pointer.
+    unsafe {
+        let own = GetCurrentProcess();
+        let class = GetPriorityClass(own);
+        let _ = SetPriorityClass(own, NORMAL_PRIORITY_CLASS);
+        let raised = GetPriorityClass(own);
+        let window = GetConsoleWindow();
+        StartedAs {
+            class,
+            raised,
+            job,
+            window: !window.is_null() && IsWindowVisible(window) != 0,
+        }
+    }
+}
+
+/// The limit [`start_in_job`] sets, in the system's unit of a ten
+/// millionth of a second.
+#[cfg(any(test, windows))]
+fn job_limit(seconds: u64) -> i64 {
+    i64::try_from(seconds.saturating_mul(10_000_000)).unwrap_or(i64::MAX)
 }
 
 /// Start a process by `start` that is held to `seconds` of its own CPU
@@ -2390,9 +2750,11 @@ fn asked_seen(
 
 /// Configure `cmd` the way a `__lower` child is: three standard
 /// streams on the null device, and (on Unix) a process group of its
-/// own; on Windows the detached-process creation flags. Shared with
-/// a test that spawns a small shell command under the same settings to
-/// read them back.
+/// own; on Windows the detached-process creation flags, which give it no
+/// console and so no window, and the handles of this process's own three
+/// streams by name, for the child to close where nobody waits for it
+/// ([`let_go`]). Shared with a test that spawns a small shell command
+/// under the same settings to read them back.
 pub(crate) fn prepare_detached(cmd: &mut std::process::Command) {
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -2407,6 +2769,10 @@ pub(crate) fn prepare_detached(cmd: &mut std::process::Command) {
         use std::os::windows::process::CommandExt;
         // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, as `ashtray` uses.
         cmd.creation_flags(0x0000_0008 | 0x0000_0200);
+        match own_streams() {
+            said if said.is_empty() => cmd.env_remove(LET_GO_ENV),
+            said => cmd.env(LET_GO_ENV, said),
+        };
     }
 }
 
@@ -4655,6 +5021,243 @@ mod engine_tests {
         let mut absent = None;
         loaded.note(&mut absent);
         assert_eq!(absent, None);
+    }
+
+    #[test]
+    fn the_handles_a_run_names_are_read_as_numbers_and_nothing_else_is() {
+        assert_eq!(handles_said("1a4,1A8, 1ac"), [0x1a4, 0x1a8, 0x1ac]);
+        assert_eq!(handles_said("c"), [0xc]);
+        // No handle, the value that stands for none, and what is no
+        // number: nothing.
+        for nothing in ["", ",", "0", "0,00", "-1", "0x1a4", "stdout", "1a4;1a8"] {
+            assert_eq!(handles_said(nothing), Vec::<usize>::new(), "{nothing:?}");
+        }
+        assert_eq!(handles_said("zz,24,,0"), [0x24]);
+        assert_eq!(LET_GO_ENV, "CIG_INTERNAL_LET_GO");
+    }
+
+    #[test]
+    fn a_jobs_limit_is_the_compilers_seconds_in_the_systems_unit() {
+        // In ten millionths of a second, and nothing of the starter's.
+        assert_eq!(job_limit(60), 600_000_000);
+        assert_eq!(job_limit(1), 10_000_000);
+        assert_eq!(job_limit(0), 0);
+        // Never past what the system's count holds, and never negative.
+        assert_eq!(job_limit(u64::MAX), i64::MAX);
+        assert_eq!(job_limit(i64::MAX as u64 / 10_000_000 + 1), i64::MAX);
+    }
+
+    /// What says which helper of the tests below a process is, and the
+    /// folder they leave their notes in.
+    #[cfg(windows)]
+    const HELPER_VAR: &str = "CIG_TEST_LEFT_BEHIND";
+    #[cfg(windows)]
+    const NOTES_VAR: &str = "CIG_TEST_LEFT_BEHIND_NOTES";
+
+    /// This test program as the helper `which`, with its notes in `notes`.
+    #[cfg(windows)]
+    fn helper(which: &str, notes: &std::path::Path) -> std::process::Command {
+        let mut this = std::process::Command::new(std::env::current_exe().expect("this"));
+        this.args([
+            "--ignored",
+            "--exact",
+            "cli::run::engine_tests::helper_of_what_is_left_behind",
+            "--nocapture",
+        ])
+        .env(HELPER_VAR, which)
+        .env(NOTES_VAR, notes);
+        this
+    }
+
+    /// Wait until `file` is there, for `most` at the longest.
+    #[cfg(windows)]
+    fn there_within(file: &std::path::Path, most: std::time::Duration) -> bool {
+        let began = std::time::Instant::now();
+        while !file.exists() {
+            if began.elapsed() > most {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        true
+    }
+
+    /// Not a test of its own: the tests below run it as their children.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "a helper the tests beside it run as a child"]
+    fn helper_of_what_is_left_behind() {
+        use std::time::{Duration, Instant};
+        let (Ok(which), Some(notes)) = (std::env::var(HELPER_VAR), std::env::var_os(NOTES_VAR))
+        else {
+            return;
+        };
+        let notes = std::path::PathBuf::from(notes);
+        let quiet = |cmd: &mut std::process::Command| {
+            use std::process::Stdio;
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+        };
+        match which.as_str() {
+            // A process that asks a compiler: it starts what stands for
+            // the compiler in a job with a second of processor time, says
+            // which process that is, and is gone. It is in no job of its
+            // own making afterwards: what it was in before, it is in still.
+            "leaver" => {
+                let before = own_job();
+                let mut burner = helper("burner", &notes);
+                quiet(&mut burner);
+                // Never waited for: its starter is gone before it is.
+                let burner = start_in_job(1, || burner.spawn())
+                    .map(|burner| burner.id())
+                    .expect("starts in a job");
+                assert_eq!(own_job(), before, "the starter's own job");
+                std::fs::write(notes.join("burner"), burner.to_string()).expect("notes");
+            }
+            // What stands for a compiler that never ends: it works until
+            // the system ends it, and for two minutes where it does not.
+            "burner" => {
+                let began = Instant::now();
+                let mut n = 1u64;
+                while began.elapsed() < Duration::from_secs(120) {
+                    for _ in 0..1_000_000 {
+                        n = std::hint::black_box(n.wrapping_mul(3) | 1);
+                    }
+                }
+                std::process::exit(3);
+            }
+            // A run: it says its last line, leaves a process behind as it
+            // leaves `cig cherry __warm`, and ends without a look at it.
+            "run" => {
+                println!("the run's last line");
+                let mut left = helper(&which.replace("run", "left"), &notes);
+                prepare_detached(&mut left);
+                left.spawn().map(|left| left.id()).expect("starts");
+            }
+            // What a run left behind, which lets go first, as
+            // `cig cherry __warm --background` does, and then works until
+            // it is told to end.
+            "left" => {
+                let_go();
+                std::fs::write(notes.join("let-go"), "").expect("notes");
+                there_within(&notes.join("go"), Duration::from_secs(60));
+                std::fs::write(notes.join("ended"), "").expect("notes");
+            }
+            _ => {}
+        }
+        // The same run with what it leaves behind keeping all it was
+        // handed, for three seconds: what the system does where nothing
+        // lets go.
+        if which == "run-held" {
+            println!("the run's last line");
+            let mut left = helper("left-held", &notes);
+            prepare_detached(&mut left);
+            left.spawn().map(|left| left.id()).expect("starts");
+        }
+        if which == "left-held" {
+            std::thread::sleep(Duration::from_secs(3));
+            std::fs::write(notes.join("ended"), "").expect("notes");
+        }
+    }
+
+    /// The limit a compiler is started under holds when its starter is
+    /// gone: the system ends a process that works on, at its limit, with
+    /// the status [`crate::cherry`] reads as "out of time".
+    #[cfg(windows)]
+    #[test]
+    fn a_jobs_limit_ends_what_was_started_when_its_starter_is_gone() {
+        use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, GetProcessTimes, OpenProcess, TerminateProcess,
+            WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+            PROCESS_TERMINATE,
+        };
+        let notes = tempfile::tempdir().unwrap();
+        let mut leaver = helper("leaver", notes.path());
+        leaver
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let status = leaver.status().expect("starts");
+        assert!(status.success(), "the starter: {status:?}");
+        // The starter has ended. What it started has not.
+        let burner = std::fs::read_to_string(notes.path().join("burner")).expect("its note");
+        let burner: u32 = burner.trim().parse().expect("a process id");
+        let rights = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE;
+        let none = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut began, mut ended, mut kernel, mut user) = (none, none, none, none);
+        let mut code = 0u32;
+        // SAFETY: the handle is of a process by its id, asked for with
+        // the rights to wait for it, read its times and end it, and
+        // closed again; each call that writes, writes values that live on
+        // this stack through it.
+        let waited = unsafe {
+            let process = OpenProcess(rights, 0, burner);
+            assert!(
+                !process.is_null(),
+                "what was started is there when its starter is gone: {}",
+                std::io::Error::last_os_error()
+            );
+            let waited = WaitForSingleObject(process, 90_000);
+            if waited != WAIT_OBJECT_0 {
+                let _ = TerminateProcess(process, 9);
+            }
+            let _ = GetExitCodeProcess(process, &mut code);
+            let _ = GetProcessTimes(process, &mut began, &mut ended, &mut kernel, &mut user);
+            let _ = CloseHandle(process);
+            waited
+        };
+        assert_eq!(waited, WAIT_OBJECT_0, "the system ended it within 90 s");
+        assert_eq!(code, 1816, "by its limit on processor time");
+        let worked =
+            (u64::from(user.dwHighDateTime) << 32 | u64::from(user.dwLowDateTime)) as f64 / 1e7;
+        // A second, and what the system let it have until it looked.
+        assert!((0.9..60.0).contains(&worked), "{worked} s of its own work");
+    }
+
+    /// A program that reads a run's output to its end is not held up by
+    /// what the run left behind (decision 0009, section 5).
+    #[cfg(windows)]
+    #[test]
+    fn what_a_run_leaves_behind_lets_go_of_the_runs_streams() {
+        use std::io::Read;
+        use std::time::Duration;
+        // First with nothing let go: the process a run leaves behind was
+        // handed the run's standard output, and whoever reads that to its
+        // end waits for the process. This is what the system does; where
+        // it stops doing it, nothing needs to let go any more.
+        // Then as cig does it: the end comes with the run's.
+        for (which, lets_go) in [("run-held", false), ("run", true)] {
+            let notes = tempfile::tempdir().unwrap();
+            let mut run = helper(which, notes.path());
+            run.stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped());
+            let mut run = run.spawn().expect("starts");
+            let mut said = String::new();
+            let mut out = run.stdout.take().expect("a pipe");
+            out.read_to_string(&mut said).expect("reads to its end");
+            let ended_first = notes.path().join("ended").exists();
+            assert!(run.wait().expect("ends").success());
+            assert!(said.contains("the run's last line"), "{said}");
+            assert_eq!(
+                ended_first, !lets_go,
+                "{which}: the run's output ended after what it left behind did"
+            );
+            // Let what was left behind end, so that its notes can go.
+            let _ = std::fs::write(notes.path().join("go"), "");
+            assert!(there_within(
+                &notes.path().join("ended"),
+                Duration::from_secs(90)
+            ));
+            if lets_go {
+                assert!(notes.path().join("let-go").exists());
+            }
+        }
     }
 
     /// What says which half of the test below a process is.

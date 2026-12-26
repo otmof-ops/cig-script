@@ -77,8 +77,13 @@ the release does not publish without one (`tests/release_corpus.rs`,
     run that goes on gets its native code before it ends. That process puts
     itself in the background state, so it gives way on the processor and on
     the disk, and the compiler's processor time has the kernel's limit.
-  - **On Windows no run starts a compiler by itself yet.** Native code is made
-    there when `cig cherry warm` is typed.
+  - **On Windows too.** The process a run leaves behind takes the idle
+    priority class and shows no window, and the compiler it starts is in a
+    job that holds it to that class and to its limit of processor time, also
+    when the process that started it is gone. A program that reads a run's
+    output to its end is not held up by it: the process closes the run's
+    streams first. The lowering a run leaves behind there (`cig __lower`)
+    gives way and lets go in the same manner now.
   - **On macOS a script's runs are timed with and without their native code,
     as on Linux,** and a run that lasts tries its functions (decisions 0012,
     0017 and 0023). A Mac with Apple's own processor has cores of two kinds:

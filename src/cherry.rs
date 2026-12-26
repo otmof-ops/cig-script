@@ -866,6 +866,15 @@ fn talk_within(
         }
         e
     };
+    // A compiler nobody waits for is started by a process with no console
+    // on Windows, and the system would give it one of its own, with a
+    // window: it is told to have none.
+    #[cfg(windows)]
+    if within.cpu.is_some() {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     // The kernel's limit on its CPU time: where it cannot be set on a
     // process by its id, the compiler is started within it.
     let mut start = || spawn_retry(&mut cmd);
@@ -874,7 +883,22 @@ fn talk_within(
         Some(seconds) => crate::cli::start_within(seconds, start),
         None => start(),
     };
-    #[cfg(not(target_os = "macos"))]
+    // On Windows the limit is a job's. The job is made before the start,
+    // so that no job means no compiler, and the compiler is put into it
+    // as soon as it is there. A job that cannot be made, or be put on the
+    // compiler, which is then ended, may pass.
+    #[cfg(windows)]
+    let started = match within.cpu {
+        Some(seconds) => crate::cli::start_in_job(seconds, start).map_err(|why| match why {
+            crate::cli::NotInJob::Start(why) => why,
+            crate::cli::NotInJob::Job(why) => {
+                PASSES.with(|passes| passes.set(true));
+                why
+            }
+        }),
+        None => start(),
+    };
+    #[cfg(not(any(target_os = "macos", windows)))]
     let started = start();
     let mut child = Started(started.map_err(passes)?);
     // And where it can, on the compiler as soon as it is there.
@@ -3382,7 +3406,8 @@ thread_local! {
 /// no room for another process or thread (`EAGAIN`), no memory
 /// (`ENOMEM`), no descriptor left for this process or for the system
 /// (`EMFILE`, `ENFILE`), no room on the disk or in the quota (`ENOSPC`,
-/// `EDQUOT`).
+/// `EDQUOT`). On Windows: no memory, no room in the page file or in a
+/// quota, no handle left, no room on the disk.
 fn may_pass(e: &std::io::Error) -> bool {
     #[cfg(unix)]
     {
@@ -3398,7 +3423,31 @@ fn may_pass(e: &std::io::Error) -> bool {
             )
         )
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{
+            ERROR_COMMITMENT_LIMIT, ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL,
+            ERROR_NOT_ENOUGH_MEMORY, ERROR_NOT_ENOUGH_QUOTA, ERROR_NO_SYSTEM_RESOURCES,
+            ERROR_OUTOFMEMORY, ERROR_PAGEFILE_QUOTA, ERROR_TOO_MANY_OPEN_FILES,
+            ERROR_WORKING_SET_QUOTA,
+        };
+        const PASS: [u32; 10] = [
+            ERROR_NOT_ENOUGH_MEMORY,
+            ERROR_OUTOFMEMORY,
+            ERROR_NO_SYSTEM_RESOURCES,
+            ERROR_COMMITMENT_LIMIT,
+            ERROR_PAGEFILE_QUOTA,
+            ERROR_WORKING_SET_QUOTA,
+            ERROR_NOT_ENOUGH_QUOTA,
+            ERROR_TOO_MANY_OPEN_FILES,
+            ERROR_DISK_FULL,
+            ERROR_HANDLE_DISK_FULL,
+        ];
+        e.raw_os_error()
+            .and_then(|code| u32::try_from(code).ok())
+            .is_some_and(|code| PASS.contains(&code))
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = e;
         false
@@ -3407,19 +3456,30 @@ fn may_pass(e: &std::io::Error) -> bool {
 
 /// A compiler that ended this way ran out of the time it was given: the
 /// kernel stopped it at its CPU limit (`SIGXCPU`, and `SIGKILL` where it
-/// went on past that).
+/// went on past that). On Windows the job it was started in ended it at
+/// its limit, and the status it is given then is the system's word for a
+/// quota that is used up (`ERROR_NOT_ENOUGH_QUOTA`).
 fn out_of_time(status: ExitStatus) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;
         matches!(status.signal(), Some(libc::SIGXCPU | libc::SIGKILL))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        status.code() == Some(OUT_OF_TIME)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = status;
         false
     }
 }
+
+/// The status of a process that a job on Windows ended at its limit on
+/// processor time: `ERROR_NOT_ENOUGH_QUOTA`.
+#[cfg(any(test, windows))]
+const OUT_OF_TIME: i32 = 1816;
 
 /// What a look came to where it did not stop.
 enum Look {
@@ -7038,5 +7098,154 @@ mod tests {
         assert!(!own_place(&beside.join("deeper").join(EXE)));
         assert!(!own_place(Path::new("/opt/checkout/bin/cig-cherry")));
         assert!(!own_place(Path::new("cig-cherry")));
+    }
+
+    #[test]
+    fn the_status_of_a_compiler_out_of_time_on_windows_is_the_systems_word_for_it() {
+        // `ERROR_NOT_ENOUGH_QUOTA`, as the system's headers have it.
+        assert_eq!(OUT_OF_TIME, 0x718);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::ExitStatusExt;
+            use windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_QUOTA;
+            assert_eq!(u32::try_from(OUT_OF_TIME), Ok(ERROR_NOT_ENOUGH_QUOTA));
+            assert!(out_of_time(ExitStatus::from_raw(ERROR_NOT_ENOUGH_QUOTA)));
+            // A crash, a status of the compiler's own and a good end are
+            // none of them out of time.
+            for other in [0xC000_0005, 4, 1, 0] {
+                assert!(!out_of_time(ExitStatus::from_raw(other)), "{other:#x}");
+            }
+            let pass = std::io::Error::from_raw_os_error(ERROR_NOT_ENOUGH_QUOTA as i32);
+            assert!(may_pass(&pass));
+            assert!(!may_pass(&std::io::Error::from_raw_os_error(2)));
+        }
+    }
+
+    /// What says that a process is the starter of the test below.
+    #[cfg(windows)]
+    const UNASKED_VAR: &str = "CIG_TEST_UNASKED_START";
+
+    /// What the starter writes to its compiler's standard input: a
+    /// compiler is started with an empty environment, so nothing else
+    /// tells the helper below that it is one.
+    #[cfg(windows)]
+    const ASKED: &[u8] = b"cig asks what you were started as\n";
+
+    /// This test program, to run the one test `name` of this module that
+    /// is a helper.
+    #[cfg(windows)]
+    fn helper_args(name: &str) -> [String; 4] {
+        [
+            "--ignored".to_string(),
+            "--exact".to_string(),
+            format!("cherry::tests::{name}"),
+            "--nocapture".to_string(),
+        ]
+    }
+
+    /// Not a test of its own: the process nobody waits for, as
+    /// `cig cherry __warm --background` is one. It gives way and starts
+    /// a compiler through the one function that starts compilers, held
+    /// to sixty seconds of processor time.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "a helper the test beside it runs as a child"]
+    fn helper_starts_a_compiler_nobody_waits_for() {
+        if std::env::var(UNASKED_VAR).as_deref() != Ok("starter") {
+            return;
+        }
+        crate::cli::give_way();
+        let before = crate::cli::own_job();
+        let this = std::env::current_exe().expect("this");
+        let args = helper_args("helper_is_a_compiler_nobody_waits_for");
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let within = Within {
+            wall: Duration::from_secs(120),
+            cpu: Some(60),
+        };
+        let answer = talk_within(&this, &args, ASKED, within, 1 << 20).expect("starts");
+        // The one who asks is in no job for it: what it was in, it is in.
+        assert_eq!(crate::cli::own_job(), before, "the starter's own job");
+        let said = String::from_utf8_lossy(&answer.out).to_string();
+        assert!(
+            answer.status.is_some_and(|status| status.success()) && said.contains("1 passed"),
+            "what was started: {:?}\n{said}\n{}",
+            answer.status,
+            answer.err
+        );
+    }
+
+    /// Not a test of its own: the compiler of the helper above, which
+    /// says what it was started as. Run in any other way it reads no such
+    /// question and does nothing.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "a helper the test beside it runs as a child"]
+    fn helper_is_a_compiler_nobody_waits_for() {
+        use std::io::{IsTerminal, Read};
+        use windows_sys::Win32::System::JobObjects::{
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PRIORITY_CLASS,
+            JOB_OBJECT_LIMIT_PROCESS_TIME,
+        };
+        use windows_sys::Win32::System::Threading::IDLE_PRIORITY_CLASS;
+        let stdin = std::io::stdin();
+        if stdin.is_terminal() {
+            return;
+        }
+        let mut asked = Vec::new();
+        let _ = stdin
+            .lock()
+            .take(ASKED.len() as u64)
+            .read_to_end(&mut asked);
+        if asked != ASKED {
+            return;
+        }
+        // A compiler is put into its job a moment after it is started.
+        assert!(
+            crate::cli::in_its_job_within(Duration::from_secs(30)),
+            "in no job with a limit on its time: {:?}",
+            crate::cli::own_job()
+        );
+        let was = crate::cli::started_as();
+        // It gives way: the idle class, from its starter, and the job
+        // holds it there when it asks for more.
+        assert_eq!(was.class, IDLE_PRIORITY_CLASS, "{was:?}");
+        let (flags, class, time) = was.job.clone().expect("it is in a job");
+        let has = |flag: u32| flags & flag != 0;
+        assert!(has(JOB_OBJECT_LIMIT_PRIORITY_CLASS), "{was:?}");
+        assert_eq!(class, IDLE_PRIORITY_CLASS, "{was:?}");
+        assert_eq!(was.raised, IDLE_PRIORITY_CLASS, "it cannot raise itself");
+        // Its processor time has the kernel's limit: sixty seconds, and
+        // nothing of its starter's.
+        assert!(has(JOB_OBJECT_LIMIT_PROCESS_TIME), "{was:?}");
+        assert_eq!(time, 600_000_000, "{was:?}");
+        // And the job is not one that ends with its starter.
+        assert!(!has(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE), "{was:?}");
+        // No window: its starter has no console, and it was given none
+        // with a window of its own.
+        assert!(!was.window, "a console window of its own");
+    }
+
+    /// What decision 0009 asks of a compiler nobody waits for, on
+    /// Windows: read by the compiler itself, started as cig starts one.
+    #[cfg(windows)]
+    #[test]
+    fn a_compiler_nobody_waits_for_is_idle_in_a_job_with_a_limit_and_has_no_window() {
+        let this = std::env::current_exe().expect("this");
+        let mut starter = Command::new(this);
+        starter
+            .args(helper_args("helper_starts_a_compiler_nobody_waits_for"))
+            .env(UNASKED_VAR, "starter");
+        // As a run starts the process: with no console.
+        crate::cli::prepare_detached(&mut starter);
+        starter.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let out = starter.output().expect("starts");
+        let said = String::from_utf8_lossy(&out.stdout).to_string();
+        assert!(
+            out.status.success() && said.contains("1 passed"),
+            "the starter: {:?}\n{said}\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }
