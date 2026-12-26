@@ -388,6 +388,7 @@ fn other_open_world_calls_are_refused() {
         ("run_id", "snuff cig.run_id()"),
         ("modified", "snuff fs.modified_ms(\"in.txt\")"),
         ("time", "snuff time.now_ms()"),
+        ("mono", "snuff time.mono_ns()"),
     ] {
         let sb = Sandbox::new();
         sb.write("in.txt", "x");

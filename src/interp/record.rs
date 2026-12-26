@@ -153,7 +153,7 @@ pub(crate) const PURE: &[&str] = &[
 ];
 
 /// Clock reads: allowed only when the pass carries a time limit.
-pub(crate) const CLOCK: &[&str] = &["time.now_ms", "time.now_iso", "time.stamp"];
+pub(crate) const CLOCK: &[&str] = &["time.now_ms", "time.mono_ns", "time.now_iso", "time.stamp"];
 
 /// How a recording treats a builtin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

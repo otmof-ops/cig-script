@@ -33,6 +33,12 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **`time.mono_ns()`: nanoseconds, on a clock that only goes forward** (#388).
+  For how long something takes. `time.now_ms` is the time of day in whole
+  milliseconds: too coarse for anything short, and set back whenever somebody
+  sets the clock. It counts from the first time a run asks, so the first answer
+  is 0 or near it. Inside a pass it is a clock like the others, and needs
+  `until`.
 - **The Linux releases for ARM are loaded at another address each time,** as
   every other release of cig is (#339, decision 0026). Rust links a static
   program so for x86-64 alone, and cig's `linux-aarch64` and `linux-arm` lay
