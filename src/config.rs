@@ -9,6 +9,8 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
+use crate::diagnostics::{usage, Diagnostic};
+
 /// Every key `cig config` accepts, with its default and meaning.
 pub const KEYS: &[(&str, &str, &str)] = &[
     (
@@ -169,7 +171,7 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     (
         "backend",
         "auto",
-        "which of cig-cherry's back ends makes the machine code of what is warmed: auto (the one cig-cherry takes by itself) or a name `cig-cherry --versions` lists, as cranelift or own; `cig cherry warm --backend` and CIG_BACKEND choose for one run. What is kept already stays as it is until its script is warmed again",
+        "which of cig-cherry's back ends makes the machine code of what is warmed: auto (the one cig-cherry takes by itself) or a name `cig-cherry --versions` lists, as flint (cig's own) or cranelift; `cig cherry warm --backend` and CIG_BACKEND choose for one run. What is kept already stays as it is until its script is warmed again",
     ),
     (
         "warm",
@@ -199,6 +201,14 @@ impl Warm {
         self != Warm::Off
     }
 }
+
+/// What cig Flint was called before it had a name (otmof-ops/cig-script#339,
+/// step 4d). As a back end's name it names none any more: whoever asks for it
+/// is told the name it has.
+const FLINT_BEFORE: &str = "own";
+
+/// What is said of a back end that is asked for by that name.
+const IS_FLINT: &str = "the back end `own` is called `flint` now";
 
 /// Whether a word may name a back end of cig-cherry's.
 pub(crate) fn is_name(word: &str) -> bool {
@@ -297,6 +307,22 @@ impl Config {
         Some(name).filter(|name| name != "auto")
     }
 
+    /// The error for a back end that is asked for by the name it had before
+    /// ([`FLINT_BEFORE`]), with what to type instead. `flag` is what
+    /// `--backend` says. The first of it, `CIG_BACKEND` and the setting that
+    /// says anything is the one that counts, as in [`Self::backend`], and the
+    /// one the hint puts right.
+    pub fn back_end_by_its_old_name(&self, flag: Option<&str>) -> Option<Diagnostic> {
+        let one_run = std::env::var("CIG_BACKEND").ok();
+        let one_run = one_run.filter(|name| !name.is_empty());
+        let (name, instead) = match (flag, one_run) {
+            (Some(flag), _) => (flag.to_string(), "type --backend flint"),
+            (None, Some(one_run)) => (one_run, "set CIG_BACKEND=flint"),
+            (None, None) => (self.get("backend"), "cig config backend flint"),
+        };
+        (name == FLINT_BEFORE).then(|| usage(IS_FLINT).with_hint(instead))
+    }
+
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
         let Some((_, _, _)) = KEYS.iter().find(|(k, _, _)| *k == key) else {
             let known: Vec<&str> = KEYS.iter().map(|(k, _, _)| *k).collect();
@@ -332,6 +358,9 @@ impl Config {
             }
             ("profile", "on" | "off") => {}
             ("profile", other) => return Err(format!("profile must be on or off, not `{other}`")),
+            ("backend", FLINT_BEFORE) => {
+                return Err(format!("{IS_FLINT}: cig config backend flint"))
+            }
             // Which ones there are is cig-cherry's to say.
             ("backend", name) if is_name(name) => {}
             ("backend", other) => {

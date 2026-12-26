@@ -300,12 +300,14 @@ the release does not publish without one (`tests/release_corpus.rs`,
   or that of any other module, to something of its own by `stick`. It took
   what cig calls so for what cannot be assigned to. The same went for a
   burn it asked for (E303) and for what it says of a shell's arguments.
-- **A back end you choose.** `cig-cherry` is about to have two that make
-  machine code: Cranelift's and cig's own (otmof-ops/cig-compile#144). `cig
-  cherry warm --backend NAME` says which one a script's native code is made
-  by, `CIG_BACKEND` says it for one run, and `cig config backend NAME` for
-  every script. `auto`, the default, leaves it to the compiler. A name the
-  compiler does not list compiles nothing and says which ones it has. With a
+- **A back end you choose.** `cig-cherry` has two that make machine code:
+  cig's own, which is called **cig Flint** (otmof-ops/cig-compile#144), and
+  Cranelift. `cig cherry warm --backend flint` or `--backend cranelift` says
+  which one a script's native code is made by, `CIG_BACKEND` says it for one
+  run, and `cig config backend NAME` for every script. `auto`, the default,
+  leaves it to the compiler. A name the compiler does not list compiles
+  nothing and says which ones it has. `own`, what Flint was called before it
+  had a name, is a usage error (`E800`) that says the new one. With a
   compiler that has no choice to offer nothing changes: it is asked what it
   was asked before.
 - **A run's record says what made its native code**, by the generator the

@@ -60,6 +60,8 @@
 //! `--backend <NAME>` says which of the compiler's back ends makes the
 //! machine code, over what the `backend` setting says. A name it does not
 //! list is one line on standard error and exit 1, with nothing compiled.
+//! `own`, what cig Flint was called before it had a name, is a usage error
+//! that says the name, wherever it was given.
 //!
 //! With `--verbose`, standard error also has what the compiler reported
 //! and, where `warm` asked for the script's typed entries and kept its
@@ -99,7 +101,7 @@ pub enum CherryCommand {
         /// Hand the compiler no profile, whatever the script's runs left in the tin. Without this and without `--profile`, the profile kept for the script is handed over where there is one.
         #[arg(long, conflicts_with = "profile")]
         no_profile: bool,
-        /// Which of the compiler's back ends makes the machine code: `auto` (its own choice) or a name `cig-cherry --versions` lists, as `cranelift` or `own`. Without this the `backend` setting says which.
+        /// Which of the compiler's back ends makes the machine code: `auto` (its own choice) or a name `cig-cherry --versions` lists, as `flint` (cig's own) or `cranelift`. Without this the `backend` setting says which.
         #[arg(long, value_name = "NAME")]
         backend: Option<String>,
     },
