@@ -608,6 +608,9 @@ struct Attached {
     /// The function whose body the entry holds to be tried, where it holds
     /// one (decision 0023): the run's trials begin soon.
     to_try: Option<u32>,
+    /// The bodies and the typed entries' rows the run began with, where what
+    /// came while it ran took their place.
+    began_on: Option<(usize, usize)>,
 }
 
 /// The variable [`slice_by_env`] reads.
@@ -935,6 +938,7 @@ fn attach_native(
             slice: slice_by_env(),
             tries: tries_by_env(),
             to_try: None,
+            began_on: None,
         });
     }
     // The script's runs decide whether it is used (decision 0012): this
@@ -980,6 +984,7 @@ fn attach_native(
         slice: slice_by_env(),
         tries: tries_by_env(),
         to_try,
+        began_on: None,
     })
 }
 
@@ -2549,6 +2554,10 @@ fn took_while_it_ran(
     };
     timing.on = false;
     timing.choice = None;
+    let began_on = attached
+        .as_ref()
+        .filter(|has| has.built.is_some())
+        .map(|has| (has.bodies, has.entries));
     let has = attached.get_or_insert_with(|| Attached {
         module: std::rc::Rc::clone(module),
         bodies: 0,
@@ -2559,7 +2568,9 @@ fn took_while_it_ran(
         slice: None,
         tries: None,
         to_try: None,
+        began_on: None,
     });
+    has.began_on = began_on;
     has.bodies = took.bodies;
     has.entries = took.entries;
     has.built = Some(took.built);
@@ -4155,6 +4166,7 @@ fn run_source_inner(
                 paced: None,
                 worked: module.as_ref().and_then(|module| module.native_worked()),
                 during: crate::vm::asking::told(&interp).to_vec(),
+                began_on: attached.as_ref().and_then(|a| a.began_on),
                 over: chosen.over,
                 warm: config.warm(),
                 profile_on: config.profile_on(),

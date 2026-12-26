@@ -2506,6 +2506,39 @@ fn a_run_that_goes_on_has_its_native_code_before_it_ends() {
 }
 
 #[test]
+fn a_run_that_began_on_kept_native_code_says_so_when_newer_code_came() {
+    // A run that has some native code asks after sixteen times as many samples
+    // as one that has none, so this one goes on for longer.
+    let longer = LONG.replace("2000000", "6000000");
+    // The compiler has the top level alone where somebody asks by hand, so
+    // `sum` is on its bytecode and the run asks, and both functions for a run.
+    let place = Place::new(&longer);
+    let (_, hash) = module_of(&longer);
+    let top = cig_native::fixture::stopping_section(host(), hash, &[0]).expect("a loader here");
+    let at_hand = place.answer(&top.to_bytes().expect("a section"));
+    let for_a_run = place.answer(&stopping(&longer));
+    place.stand_in(
+        &print(&versions(true)),
+        &format!("case \"$*\" in\n*--auto*)\n{for_a_run}\n;;\n*)\n{at_hand}\n;;\nesac"),
+    );
+    let warmed = place.cig(&["cherry", "warm", "s.cig"], &[]);
+    assert_eq!(warmed.status.code(), Some(0), "{}", text(&warmed.stderr));
+    let args = ["run", "--explain-tiers", "--json", "s.cig"];
+    let out = place.cig(&args, &[("CIG_WARM", "wait"), ("CIG_MAX_STEPS", "0")]);
+    let said = tiers_object(&out);
+    let native = &said["native"];
+    assert_eq!(native["why"], "came", "{said}");
+    let began_on = serde_json::json!({"bodies": 1, "entries": 0});
+    assert_eq!(native["began_on"], began_on, "{said}");
+    assert_eq!(native["bodies"], 2, "{said}");
+    let words = native["text"].as_str().expect("a sentence");
+    assert!(
+        words.contains("this run began on what the tin had for the script (1 loop body), asked"),
+        "{words}"
+    );
+}
+
+#[test]
 fn a_run_that_goes_on_says_what_it_is_in_to_a_compiler_that_asks() {
     // `sum` is called once, and the run is in its loop when it asks. A
     // compiler that says it takes them is told the functions with a frame:
