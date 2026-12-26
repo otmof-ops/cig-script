@@ -29,11 +29,11 @@
 //! cache: that is `Tampered`. Only a missing file (or an older version
 //! with a good MAC) is `Stale`, and the caller then folds the whole ledger.
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::Path;
 
-use crate::store::{open_private, owner_of, write_atomic, DirGuard};
+use crate::store::{open_private, owner_of, write_atomic, DirGuard, Owner};
 
 const MAGIC: &[u8; 8] = b"CIGMARK2";
 const VERSION: u32 = 1;
@@ -339,9 +339,7 @@ impl Marks {
         let dir = path.parent().unwrap_or_else(|| Path::new("."));
         guard.ensure_dir(dir)?;
         let owner = owner_of(dir)?;
-        let mut o = OpenOptions::new();
-        o.read(true);
-        let f = match open_private(path, o, owner) {
+        let f = match open_to_read(path, owner) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Loaded::Stale),
             Err(e) => return Err(e),
@@ -377,10 +375,57 @@ impl Marks {
     }
 }
 
+/// The marks file, open for reading. Another process may be putting a new one
+/// in its place: Windows opens neither at that moment ("Access is denied") and
+/// the new one right after. So a refusal is asked again there, for a second.
+fn open_to_read(path: &Path, owner: Owner) -> io::Result<File> {
+    const ACCESS_DENIED: i32 = 5;
+    const SHARING_VIOLATION: i32 = 32;
+    let mut tries = 0;
+    loop {
+        let mut o = OpenOptions::new();
+        o.read(true);
+        match open_private(path, o, owner) {
+            Err(e)
+                if cfg!(windows)
+                    && matches!(e.raw_os_error(), Some(ACCESS_DENIED | SHARING_VIOLATION))
+                    && tries < 100 =>
+            {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            opened => return opened,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::store::NoGuard;
+
+    /// Eight processes that revoke at once read this file while each of them
+    /// puts a new one in its place.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_somebody_has_for_a_moment_is_waited_for() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("marks");
+        sample().save(&path, &NoGuard, &mac_under(1)).unwrap();
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(held);
+        });
+        let loaded = Marks::load(&path, &NoGuard, &mac_under(1)).unwrap();
+        other.join().unwrap();
+        assert!(matches!(loaded, Loaded::Ok(_)));
+    }
 
     fn k(n: u8) -> [u8; 32] {
         [n; 32]

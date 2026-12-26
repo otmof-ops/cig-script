@@ -3686,15 +3686,15 @@ E1011 native code this target or this runtime does not run  (usage, build family
 
   kind of no: not one of the four  (a mistake in the text, in the arithmetic, or in CigScript; syntax, type or logic error; an internal error)
 
-  `cigcompile build --stage c` asks for a program with native code. Such a program needs a target cig loads native code on (Linux, on x86-64 or aarch64) and a runtime that runs it: a cig says in its own bytes which stages of program it runs, and this one does not say `c`. Nothing was written. Without `--stage`, cigcompile makes the fastest program this target and this runtime can run, and says which stage that is.
+  `cigcompile build --stage c` asks for a program with native code. Such a program needs a target cig loads native code on (Linux and macOS on x86-64 and aarch64, Windows on x86-64) and a runtime that runs it: a cig says in its own bytes which stages of program it runs, and this one does not say `c`. Nothing was written. Without `--stage`, cigcompile makes the fastest program this target and this runtime can run, and says which stage that is.
 
   what to type next: leave out --stage for the fastest program that can be had here, or pass a cig that runs stage c with --runtime
 
   known causes, ranked; doctor checks them in this order
-  1. the runtime is a cig from before native code in programs: 1.25.0 and earlier run stages a and b
+  1. the runtime is a cig from before native code in programs on its system: 1.25.0 and earlier run stages a and b, and 1.26.0 runs stage c on Linux alone
      probe: none; a suggestion, not a finding
      remedy: use the cigcompile released with a later cig, or pass such a cig with --runtime
-  2. the target is macOS, Windows, FreeBSD or 32-bit Arm, where cig loads no native code
+  2. the target is Windows on ARM, FreeBSD or 32-bit Arm, where cig loads no native code
      probe: none; a suggestion, not a finding
      remedy: leave out --stage: the program runs its bytecode there
 
