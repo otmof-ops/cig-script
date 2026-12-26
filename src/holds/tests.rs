@@ -60,6 +60,16 @@ struct Ran {
     at_its_end: i64,
 }
 
+/// A test on a thread with the stack a run has: a script's call takes some
+/// tens of kilobytes of it in a build that optimizes nothing.
+fn deep(test: impl FnOnce() + Send + 'static) {
+    let thread = std::thread::Builder::new().stack_size(256 << 20);
+    let done = thread.spawn(test).expect("a thread").join();
+    if let Err(why) = done {
+        std::panic::resume_unwind(why);
+    }
+}
+
 fn run(src: &str, on: On, how: How) -> Ran {
     let tree = crate::syntax::parse(src).unwrap_or_else(|e| panic!("{}\n{src}", e.message));
     let report = crate::check::check(&tree, &[]);
@@ -235,63 +245,69 @@ for i in 0..N { t += f(i) }",
 
 #[test]
 fn no_shape_leaves_anything_a_call_behind() {
-    for (what, src) in SHAPES {
-        let of = |turns: usize| {
-            let src = src.replace('N', &turns.to_string());
-            format!("roll t = 0\n{src}\nexhale t\n")
-        };
-        for on in [On::Tree, On::Vm, On::VmPlainly] {
-            for how in [How::AsEver, How::Eager] {
-                let (few, many) = (run(&of(200), on, how), run(&of(800), on, how));
-                let off = run(&of(800), on, How::Off);
-                assert_eq!(many.printed, off.printed, "{what}, {on:?}");
-                assert_eq!((few.left, many.left), (0, 0), "{what}, {on:?}, {how:?}");
-                // While it runs: no more than are let go of at once.
-                assert!(
-                    many.at_its_end < few.at_its_end + 16,
-                    "{what}, {on:?}, {how:?}: {} and {}",
-                    few.at_its_end,
-                    many.at_its_end
-                );
+    deep(|| {
+        for (what, src) in SHAPES {
+            let of = |turns: usize| {
+                let src = src.replace('N', &turns.to_string());
+                format!("roll t = 0\n{src}\nexhale t\n")
+            };
+            for on in [On::Tree, On::Vm, On::VmPlainly] {
+                for how in [How::AsEver, How::Eager] {
+                    let (few, many) = (run(&of(200), on, how), run(&of(800), on, how));
+                    let off = run(&of(800), on, How::Off);
+                    assert_eq!(many.printed, off.printed, "{what}, {on:?}");
+                    assert_eq!((few.left, many.left), (0, 0), "{what}, {on:?}, {how:?}");
+                    // While it runs: no more than are let go of at once.
+                    assert!(
+                        many.at_its_end < few.at_its_end + 16,
+                        "{what}, {on:?}, {how:?}: {} and {}",
+                        few.at_its_end,
+                        many.at_its_end
+                    );
+                }
             }
+            // And each did leave something, on the tree-walker at least.
+            assert!(run(&of(800), On::Tree, How::Off).left >= 800, "{what}");
         }
-        // And each did leave something, on the tree-walker at least.
-        assert!(run(&of(800), On::Tree, How::Off).left >= 800, "{what}");
-    }
+    });
 }
 
 /// Eighty functions, each of which calls the next: more than is looked at when a
 /// call ends, and all of it goes with the interpreter.
 #[test]
 fn a_whole_programs_functions_go_with_its_interpreter() {
-    let mut src = String::new();
-    for i in 0..80 {
-        let next = (i + 1) % 80;
-        src += &format!("roll n{i} = [{i}]\npull f{i}(k) {{ n{i} = [k]; if k == 0 {{ snuff {i} }}; snuff f{next}(k - 1) }}\n");
-    }
-    src += "exhale f0(100)\n";
-    for on in [On::Tree, On::Vm] {
-        let ran = run(&src, on, How::AsEver);
-        assert_eq!((ran.printed.as_str(), ran.left), ("20\n", 0), "{on:?}");
-        assert!(run(&src, on, How::Off).left > 80, "{on:?}");
-    }
+    deep(|| {
+        let mut src = String::new();
+        for i in 0..80 {
+            let next = (i + 1) % 80;
+            src += &format!("roll n{i} = [{i}]\npull f{i}(k) {{ n{i} = [k]; if k == 0 {{ snuff {i} }}; snuff f{next}(k - 1) }}\n");
+        }
+        src += "exhale f0(100)\n";
+        for on in [On::Tree, On::Vm] {
+            let ran = run(&src, on, How::AsEver);
+            assert_eq!((ran.printed.as_str(), ran.left), ("20\n", 0), "{on:?}");
+            assert!(run(&src, on, How::Off).left > 80, "{on:?}");
+        }
+    });
 }
 
 #[test]
 fn a_function_that_gets_out_finds_the_names_it_was_made_beside() {
-    let src = include_str!("../../tests/walker/functions-that-get-out.cig");
-    let want = include_str!("../../tests/walker/functions-that-get-out.out");
-    for on in [On::Tree, On::Vm] {
-        for how in [How::AsEver, How::Eager, How::Off] {
-            let ran = run(src, on, how);
-            assert_eq!(ran.printed, want, "{on:?}, {how:?}");
-            assert!(
-                ran.left == 0 || how == How::Off,
-                "{on:?}, {how:?}: {}",
-                ran.left
-            );
+    deep(|| {
+        let src = include_str!("../../tests/walker/functions-that-get-out.cig");
+        let want = include_str!("../../tests/walker/functions-that-get-out.out");
+        for on in [On::Tree, On::Vm] {
+            for how in [How::AsEver, How::Eager, How::Off] {
+                let ran = run(src, on, how);
+                assert_eq!(ran.printed, want, "{on:?}, {how:?}");
+                assert!(
+                    ran.left == 0 || how == How::Off,
+                    "{on:?}, {how:?}: {}",
+                    ran.left
+                );
+            }
         }
-    }
+    });
 }
 
 /// A function made in `scope`: it holds it.
@@ -478,50 +494,54 @@ fn what_one_other_still_holds_is_kept_however_often_it_is_looked_at() {
 /// one that comes.
 #[test]
 fn what_lives_long_is_looked_at_a_few_times() {
-    let src = "roll all = []
+    deep(|| {
+        let src = "roll all = []
 pull make(n) { pull g(k) { if k == 0 { snuff n }; snuff g(k - 1) }; snuff g }
 for i in 0..4000 { all.push(make(i)) }
 exhale all.map(pack(g) => g(1)).sum()\n";
-    for on in [On::Tree, On::Vm] {
-        LOOKED.set(0);
-        let ran = run(src, on, How::AsEver);
-        assert_eq!((ran.printed.as_str(), ran.left), ("7998000\n", 0), "{on:?}");
-        let looked = LOOKED.get();
-        // Two for each that came, one for each when the run was over (the
-        // VM's own frame ends before the interpreter does), and one of this
-        // test's own.
-        let each = match on {
-            On::Tree => 4,
-            _ => 5,
-        };
-        assert!(looked.abs_diff(4_000 * each) < 100, "{on:?}: {looked}");
-    }
+        for on in [On::Tree, On::Vm] {
+            LOOKED.set(0);
+            let ran = run(src, on, How::AsEver);
+            assert_eq!((ran.printed.as_str(), ran.left), ("7998000\n", 0), "{on:?}");
+            let looked = LOOKED.get();
+            // Two for each that came, one for each when the run was over (the
+            // VM's own frame ends before the interpreter does), and one of this
+            // test's own.
+            let each = match on {
+                On::Tree => 4,
+                _ => 5,
+            };
+            assert!(looked.abs_diff(4_000 * each) < 100, "{on:?}: {looked}");
+        }
+    });
 }
 
 /// While some live on, what is gone is never much more than those.
 #[test]
 fn what_is_gone_is_never_much_more_than_what_lives() {
-    let of = |gone: usize| {
-        format!(
-            "roll all = []
+    deep(|| {
+        let of = |gone: usize| {
+            format!(
+                "roll all = []
 pull make(n) {{ pull g(k) {{ if k == 0 {{ snuff n }}; snuff g(k - 1) }}; snuff g }}
 for i in 0..300 {{ all.push(make(i)) }}
 roll t = 0
 for i in 0..{gone} {{ stick g = make(i); t += g(1) }}
 exhale t\n"
-        )
-    };
-    for on in [On::Tree, On::Vm] {
-        let (none, many) = (
-            run(&of(0), on, How::AsEver),
-            run(&of(6000), on, How::AsEver),
-        );
-        let (none, many) = (none.at_its_end, many.at_its_end);
-        assert!(
-            none > 300 && many < none * 23 / 10,
-            "{on:?}: {none}, {many}"
-        );
-    }
+            )
+        };
+        for on in [On::Tree, On::Vm] {
+            let (none, many) = (
+                run(&of(0), on, How::AsEver),
+                run(&of(6000), on, How::AsEver),
+            );
+            let (none, many) = (none.at_its_end, many.at_its_end);
+            assert!(
+                none > 300 && many < none * 23 / 10,
+                "{on:?}: {none}, {many}"
+            );
+        }
+    });
 }
 
 thread_local! {
@@ -868,30 +888,32 @@ fn asked(name: &str, or: u64) -> u64 {
 
 #[test]
 fn random_programs_lose_nothing_they_have_and_leave_nothing_behind() {
-    let (from, runs) = (asked("CIG_STRESS_SEED", 1), asked("CIG_STRESS_RUNS", 400));
-    let (mut held_itself, mut stopped) = (0, 0);
-    EMPTIED.set(0);
-    for seed in from..from + runs {
-        let src = Program::new(seed).src;
-        if asked("CIG_STRESS_SHOW", 0) == seed {
-            println!("{src}");
-        }
-        let want = run(&src, On::Tree, How::Off);
-        held_itself += u64::from(want.left > 0);
-        stopped += u64::from(want.printed.contains("E5"));
-        for on in [On::Tree, On::Vm] {
-            for how in [How::Eager, How::AsEver] {
-                let ran = run(&src, on, how);
-                assert_eq!(
-                    ran.printed, want.printed,
-                    "seed {seed}, {on:?}, {how:?}\n{src}"
-                );
-                assert_eq!(ran.left, 0, "seed {seed}, {on:?}, {how:?}\n{src}");
+    deep(|| {
+        let (from, runs) = (asked("CIG_STRESS_SEED", 1), asked("CIG_STRESS_RUNS", 400));
+        let (mut held_itself, mut stopped) = (0, 0);
+        EMPTIED.set(0);
+        for seed in from..from + runs {
+            let src = Program::new(seed).src;
+            if asked("CIG_STRESS_SHOW", 0) == seed {
+                println!("{src}");
+            }
+            let want = run(&src, On::Tree, How::Off);
+            held_itself += u64::from(want.left > 0);
+            stopped += u64::from(want.printed.contains("E5"));
+            for on in [On::Tree, On::Vm] {
+                for how in [How::Eager, How::AsEver] {
+                    let ran = run(&src, on, how);
+                    assert_eq!(
+                        ran.printed, want.printed,
+                        "seed {seed}, {on:?}, {how:?}\n{src}"
+                    );
+                    assert_eq!(ran.left, 0, "seed {seed}, {on:?}, {how:?}\n{src}");
+                }
             }
         }
-    }
-    // The programs do hold themselves, and most of them run to their end.
-    assert!(held_itself * 2 > runs, "{held_itself} of {runs}");
-    assert!(stopped * 4 < runs, "{stopped} of {runs} stopped");
-    assert!(EMPTIED.get() > 10 * runs, "{} emptied", EMPTIED.get());
+        // The programs do hold themselves, and most of them run to their end.
+        assert!(held_itself * 2 > runs, "{held_itself} of {runs}");
+        assert!(stopped * 4 < runs, "{stopped} of {runs} stopped");
+        assert!(EMPTIED.get() > 10 * runs, "{} emptied", EMPTIED.get());
+    });
 }
