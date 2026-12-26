@@ -19,7 +19,7 @@ const WRITTEN: &str = "stick d = 0\n\
     stick word = \"seven\"\n\
     if args.len() == 0 { exhale    10 over d }\n\
     if args[0] == \"made\" { exhale   word as int }\n\
-    if args[0] == \"appended\" { exhale helper(d) }\n";
+    if args[0] == \"appended\" { exhale helper(d) } else if args[0] == \"in a text\" { exhale \"${d}: ${[d][7]}\" }\n";
 
 /// What it was lowered to: `/` for `over`, a call of `int` around the
 /// value, and a function appended after the file.
@@ -27,7 +27,7 @@ const LOWERED: &str = "stick d = 0\n\
     stick word = \"seven\"\n\
     if args.len() == 0 { exhale    10 / d }\n\
     if args[0] == \"made\" { exhale   int(word) }\n\
-    if args[0] == \"appended\" { exhale helper(d) }\n\
+    if args[0] == \"appended\" { exhale helper(d) } else if args[0] == \"in a text\" { exhale \"${d}: ${[d][7]}\" }\n\
     pull helper(n) { snuff 10 / n }\n";
 
 fn row(lowered: usize, written: usize, kind: Kind) -> Row {
@@ -163,8 +163,9 @@ fn with_map() -> Vec<Section> {
 const COPIED: &str = "error[E502 runtime]: division by zero\n  --> tool.cigar:3:32\n  |\n3 | if args.len() == 0 { exhale    10 over d }\n  |                                ^^^^^^^^^\n  = explain: cig explain E502\n";
 const COPIED_LOWERED: &str = "error[E502 runtime]: division by zero\n  --> tool.cigar:3:32\n  |\n3 | if args.len() == 0 { exhale    10 / d }\n  |                                ^^^^^^\n  = explain: cig explain E502\n";
 
-/// At either stage, each kind of place: copied text is shown as written,
-/// made text as the whole line it was made for, appended text as lowered.
+/// At either stage, each kind of place: copied text is shown as written, an
+/// expression inside a text among it, made text as the whole line it was made
+/// for, appended text as lowered.
 #[test]
 fn a_program_with_its_map_shows_each_kind_of_place() {
     let s = Sandbox::new();
@@ -188,6 +189,16 @@ fn a_program_with_its_map_shows_each_kind_of_place() {
             said.contains("  --> tool.cigar:6:24\n  |\n6 | pull helper(n) { snuff 10 / n }\n"),
             "{stage:?}: {said}"
         );
+        let out = s.run(&exe, &[], &["in a text"]);
+        let said = text(&out.stderr);
+        let line = WRITTEN.lines().nth(4).unwrap();
+        let before = line.find("[d][7]").unwrap();
+        let want = format!(
+            "  --> tool.cigar:5:{}\n  |\n5 | {line}\n  | {}^^^^^^\n",
+            before + 1,
+            " ".repeat(before)
+        );
+        assert!(said.contains(&want), "{stage:?}: {said}");
     }
 }
 

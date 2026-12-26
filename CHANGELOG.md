@@ -45,6 +45,13 @@ the release does not publish without one (`tests/release_corpus.rs`,
   state.** A run that read the pass state while another put a new one in its
   place could end with "the pass state cannot be read: Access is denied"
   (`E809`). It asks again now, for up to a second.
+- **An error inside `${...}` is shown where it was written in a program made
+  from another file.** The byte offsets of an expression inside a text counted
+  from the expression's own start and not from the file's. cig shows a place by
+  its line and column, which were right. A program made from a `.cigar` file
+  looks its places up by offset (decision 0021), so a list read past its end
+  inside a text on line 13 was shown on line 6. The lowering's version is 8:
+  the tin's kept modules are made again once.
 - **`cig run --explain-tiers` names both native codes of a run that had two.**
   A run that began on what the tin had for its script, asked for more while it
   ran and got it (decision 0015) spoke of the second alone: "came while the

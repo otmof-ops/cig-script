@@ -11,6 +11,9 @@ use crate::diagnostics::{lex, Diagnostic};
 pub struct Lexer<'a> {
     src: &'a str,
     bytes: &'a [u8],
+    /// Where `src` lies in the file: 0 but for an interpolated expression's
+    /// text. A span is of the file.
+    base: usize,
     pos: usize,
     line: u32,
     col: u32,
@@ -26,6 +29,7 @@ impl<'a> Lexer<'a> {
         Self {
             src,
             bytes: src.as_bytes(),
+            base: 0,
             pos: 0,
             line: 1,
             col: 1,
@@ -37,6 +41,7 @@ impl<'a> Lexer<'a> {
     /// their real location in the enclosing file.
     pub fn with_origin(src: &'a str, origin: Span) -> Self {
         let mut lx = Self::new(src);
+        lx.base = origin.start;
         lx.line = origin.line.max(1);
         lx.col = origin.col.max(1);
         lx
@@ -64,7 +69,7 @@ impl<'a> Lexer<'a> {
     }
 
     fn span_from(&self, start: usize, line: u32, col: u32) -> Span {
-        Span::new(start, self.pos, line, col)
+        Span::new(self.base + start, self.base + self.pos, line, col)
     }
 
     fn push(&mut self, kind: TokenKind, span: Span) {
@@ -392,7 +397,7 @@ impl<'a> Lexer<'a> {
                         }
                     }
                     let src = self.src[expr_start..self.pos].to_string();
-                    let span = Span::new(expr_start, self.pos, xl, xc);
+                    let span = self.span_from(expr_start, xl, xc);
                     self.bump(); // closing brace
                     if src.trim().is_empty() {
                         return Err(lex("empty `${}` interpolation", span).code("E201"));
@@ -517,6 +522,39 @@ mod tests {
         assert_eq!(kinds("1.5")[0], TokenKind::Float(1.5));
         assert_eq!(kinds("1_000")[0], TokenKind::Int(1000));
         assert_eq!(kinds("2e3")[0], TokenKind::Float(2000.0));
+    }
+
+    /// Each name of an interpolated expression lies in the file where its span
+    /// says, however many texts it is in.
+    #[test]
+    fn an_interpolated_expression_has_its_place_in_the_file() {
+        fn names(file: &str, tokens: &[Token], seen: &mut Vec<String>) {
+            for token in tokens {
+                match &token.kind {
+                    TokenKind::Ident(name) => {
+                        assert_eq!(&file[token.span.start..token.span.end], name);
+                        seen.push(name.clone());
+                    }
+                    TokenKind::Str(parts) => {
+                        for part in parts {
+                            if let StrPart::Interp { src, span } = part {
+                                assert_eq!(&file[span.start..span.end], src);
+                                let inside = Lexer::with_origin(src, *span).run();
+                                names(file, &inside.expect("lexes"), seen);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let file = "first\n\"é ${second + \"ü ${ third } ${[fourth][0]}\"} ${fifth}\" + sixth";
+        let mut seen = Vec::new();
+        names(file, &tokenize(file).expect("lexes"), &mut seen);
+        assert_eq!(
+            seen,
+            ["first", "second", "third", "fourth", "fifth", "sixth"]
+        );
     }
 
     #[test]
