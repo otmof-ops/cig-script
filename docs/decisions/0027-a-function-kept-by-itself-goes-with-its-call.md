@@ -36,7 +36,7 @@ A scope that names nothing that could hold it, and one held by functions that on
 
 ### 4. What got out is looked at again
 
-A function that was handed out is held from somewhere else when its call ends, and dropped later, where nobody looks. So it is remembered, by a hold that doesn't keep it, and each thing that is remembered pays for a second look at two others, those that have waited longest. So a script never waits for more than two looks, however much it keeps, and what nobody can ask for is never much more than what somebody can: where half of it is gone, one of two looks finds one. Such a look goes through 512 values.
+A function that was handed out is held from somewhere else when its call ends, and dropped later, where nobody looks. So it is remembered, by a hold that doesn't keep it, and looked at again when others are, the one that has waited longest first.
 
 What is remembered, so that nothing which holds itself through a function is missed:
 
@@ -44,18 +44,26 @@ What is remembered, so that nothing which holds itself through a function is mis
 - a scope that has ended, or a cell, when a function made inside gives a variable the first such value. A random program found this one: a variable that is empty when its call ends, and gets its function long after;
 - on the VM, a closure that captured a list or a map, when it is made. It has a copy of a variable nobody writes again, so an object's methods hold the object with no cell between.
 
-### 5. An interpreter takes its script's names with it
+### 5. Only looks that find nothing cost anything
+
+A thing that ends or is remembered earns credit: 16, and 2 for each value it holds. A search that lets something go is free, for what goes was made once and goes once. One that finds nothing is charged for the values it looked at, and none is begun without credit. A first look goes through 64 values, or twice as many as the thing holds; one that ends before it has seen everything is twice as long the next time, up to 1,024.
+
+So the cost is in proportion to what a script makes, whatever that looks like, and nothing pauses it for longer than some two thousand values take. And what nobody can ask for is never much more than what somebody can: a round through the remembered things is charged for the latter alone.
+
+The first design had two looks for each newcomer and no credit. A chain of closures, each of which holds the one before, then cost 128 µs a link on the tree-walker, because every look walked along it to its end. It is about 1 µs now.
+
+### 6. An interpreter takes its script's names with it
 
 The functions of a script's top level hold its globals. In a process that ends with the run nobody takes those apart, as before. In one that goes on (an embedding, a test that runs many scripts) they go with the interpreter, unless the host still has a value that leads there.
 
 ## Why this is no garbage collector
 
-The rule is deterministic cleanup by counting references, with no tracing collector, and it stands. Nothing walks the heap, nothing runs on a timer or by how much memory there is, and nothing pauses a script: the most that happens at one place is one search and two more looks. The same script looks at the same things at the same places on every run.
+The rule is deterministic cleanup by counting references, with no tracing collector, and it stands. Nothing walks the heap, nothing runs on a timer or by how much memory there is, and nothing pauses a script for longer than some two thousand values take. The same script looks at the same things at the same places on every run.
 
 ## What stays until the run ends
 
 - A list or a map that holds itself with no function between: `a.push(a)`, or a tree whose children name their parent. It takes a look at every map that loses a holder to find those, which every program would pay for.
-- What is held by itself through more than a look goes through: an object of more than 256 values whose methods captured it, on the VM.
+- What is held by itself through more than a look goes through: on the VM, an object of more than 512 values whose methods captured it.
 - What got out and was dropped waits for its look, and looks come with the next function that gets out. A script that makes no more of those keeps the last ones.
 
 ## What else there was
