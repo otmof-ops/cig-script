@@ -36,7 +36,7 @@ A scope that names nothing that could hold it, and one held by functions that on
 
 ### 4. What got out is looked at again
 
-A function that was handed out is held from somewhere else when its call ends, and dropped later, where nobody looks. So it is remembered, by a hold that doesn't keep it, and looked at again when others are, the one that has waited longest first.
+A function that was handed out is held from somewhere else when its call ends, and dropped later, where nobody looks. So it is remembered, by a hold that doesn't keep it, and looked at again before others are remembered. Most of what gets out is dropped soon, so what is remembered has an age: every look it outlives makes it one older. Each age is looked at half as often as the one before it, and with twice as long a look, from 64 values to 1,024.
 
 What is remembered, so that nothing which holds itself through a function is missed:
 
@@ -46,11 +46,15 @@ What is remembered, so that nothing which holds itself through a function is mis
 
 ### 5. Only looks that find nothing cost anything
 
-A thing that ends or is remembered earns credit: 16, and 2 for each value it holds. A search that lets something go is free, for what goes was made once and goes once. One that finds nothing is charged for the values it looked at, and none is begun without credit. A first look goes through 64 values, or twice as many as the thing holds; one that ends before it has seen everything is twice as long the next time, up to 1,024.
+A thing that ends or is remembered earns credit: 16, and 2 for each value it holds. A search that lets something go is free, for what goes was made once and goes once. One that finds nothing is charged for the values it looked at, and none is begun without credit.
 
 So the cost is in proportion to what a script makes, whatever that looks like, and nothing pauses it for longer than some two thousand values take. And what nobody can ask for is never much more than what somebody can: a round through the remembered things is charged for the latter alone.
 
-The first design had two looks for each newcomer and no credit. A chain of closures, each of which holds the one before, then cost 128 µs a link on the tree-walker, because every look walked along it to its end. It is about 1 µs now.
+Three designs before this one fell to a program each:
+
+- **All at once, when 64 more had come:** a script that keeps a hundred thousand closures would have paused for all of them.
+- **Two looks for each newcomer, whatever they cost:** a chain of closures, each of which holds the one before, cost 128 µs a link on the tree-walker, because every look walked along it to its end. It is one to two now.
+- **Credit without ages:** twenty objects of one dropped call each paid for a look too short to see them all, where one longer look frees the lot.
 
 ### 6. An interpreter takes its script's names with it
 

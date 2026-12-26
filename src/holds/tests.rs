@@ -125,8 +125,8 @@ fn look_at_all_of_it() {
     crate::interp::env::drop_the_free_scopes();
 }
 
-/// Eighteen ways a function comes to hold what holds it, `N` times each.
-const SHAPES: [(&str, &str); 18] = [
+/// Twenty ways a function comes to hold what holds it, `N` times each.
+const SHAPES: [(&str, &str); 20] = [
     (
         "a function that does not call itself",
         "pull f(n) { pull g(x) { snuff x + n }; snuff g(1) }
@@ -226,6 +226,25 @@ for i in 0..N { stick f = make(i); t += f(1) + f(2) }",
 for i in 0..N { t += make(i).get() }",
     ),
     (
+        "an object whose methods lie in a map of their own",
+        "pull make(n) {
+  stick self = {n: n, does: {}}
+  for i in 0..150 { self.does[\"m${i}\"] = pack() => self.n + i }
+  snuff self
+}
+for i in 0..N { stick o = make(i); t += o.does.m7() }",
+    ),
+    (
+        "objects in a list of the call that made them",
+        "pull use(n) {
+  roll all = []
+  pull make(k) { stick self = {k: k}; self.get = pack() => self.k + n; snuff self }
+  for i in 0..20 { all.push(make(i)) }
+  snuff all[3].get()
+}
+for i in 0..N { t += use(i) }",
+    ),
+    (
         "given to an object that calls it back",
         "pull make(n) {
   roll told = null
@@ -261,23 +280,40 @@ fn no_shape_leaves_anything_a_call_behind() {
                 let src = src.replace('N', &turns.to_string());
                 format!("roll t = 0\n{src}\nexhale t\n")
             };
+            // As many turns as it takes for a little left at each to show.
+            let (few, many) = match (src.contains("0..150"), cfg!(debug_assertions)) {
+                (true, true) => (10, 50),
+                (true, false) => (20, 120),
+                (false, true) => (200, 1_000),
+                (false, false) => (1_000, 10_000),
+            };
             for on in [On::Tree, On::Vm, On::VmPlainly] {
-                for how in [How::AsEver, How::Eager] {
-                    let (few, many) = (run(&of(200), on, how), run(&of(800), on, how));
-                    let off = run(&of(800), on, How::Off);
-                    assert_eq!(many.printed, off.printed, "{what}, {on:?}");
-                    assert_eq!((few.left, many.left), (0, 0), "{what}, {on:?}, {how:?}");
-                    // While it runs: no more than are let go of at once.
-                    assert!(
-                        many.at_its_end < few.at_its_end + 16,
-                        "{what}, {on:?}, {how:?}: {} and {}",
-                        few.at_its_end,
-                        many.at_its_end
-                    );
-                }
+                let (less, more) = (
+                    run(&of(few), on, How::AsEver),
+                    run(&of(many), on, How::AsEver),
+                );
+                let off = run(&of(many), on, How::Off);
+                assert_eq!(more.printed, off.printed, "{what}, {on:?}");
+                assert_eq!((less.left, more.left), (0, 0), "{what}, {on:?}");
+                // While it runs there's no more than is let go of at once.
+                assert!(
+                    more.at_its_end < less.at_its_end + less.at_its_end / 4 + 16,
+                    "{what}, {on:?}: {} and {}",
+                    less.at_its_end,
+                    more.at_its_end
+                );
+                let (eager, off) = (run(&of(30), on, How::Eager), run(&of(30), on, How::Off));
+                assert_eq!(
+                    (eager.printed, eager.left),
+                    (off.printed, 0),
+                    "{what}, {on:?}"
+                );
             }
             // And each did leave something, on the tree-walker at least.
-            assert!(run(&of(800), On::Tree, How::Off).left >= 800, "{what}");
+            assert!(
+                run(&of(few), On::Tree, How::Off).left >= few as i64,
+                "{what}"
+            );
         }
     });
 }
@@ -489,15 +525,21 @@ fn what_one_other_still_holds_is_kept_however_often_it_is_looked_at() {
     let scope = Scope::child(&Scope::root());
     let map = Value::map([("n".to_string(), Value::Int(7))].into_iter().collect());
     scope.declare("m", map, false);
-    remember(Thing::Scope(Env::clone(&scope)), LATER_ON);
+    remember(Thing::Scope(Env::clone(&scope)), 0);
     for _ in 0..3 {
         look_at_all_of_it();
         assert!(matches!(scope.get("m"), Some(Value::Map(m)) if m.borrow().len() == 1));
-        assert_eq!(LATER.with_borrow(|l| l.known.len()), 1);
+        assert_eq!(
+            LATER.with_borrow(|l| l.known.iter().map(VecDeque::len).sum::<usize>()),
+            1
+        );
     }
     drop(scope);
     look_at_all_of_it();
-    assert_eq!(LATER.with_borrow(|l| l.known.len()), 0);
+    assert_eq!(
+        LATER.with_borrow(|l| l.known.iter().map(VecDeque::len).sum::<usize>()),
+        0
+    );
 }
 
 /// Things that live long are looked at a few times each, not once for every
@@ -543,16 +585,32 @@ for i in 0..{gone} {{ stick g = make(i); t += g(1) }}
 exhale t\n"
             )
         };
+        // And while some live on that hold much, each of which a look goes
+        // through.
+        let large = |gone: usize| {
+            format!(
+                "roll all = []
+pull make(n) {{
+  stick self = {{n: n}}
+  for i in 0..100 {{ self[\"k${{i}}\"] = [i] }}
+  self.get = pack() => self.n
+  snuff self
+}}
+for i in 0..40 {{ all.push(make(i)) }}
+roll t = 0
+for i in 0..{gone} {{ stick o = make(i); t += o.get() }}
+exhale t\n"
+            )
+        };
         for on in [On::Tree, On::Vm] {
-            let (none, many) = (
-                run(&of(0), on, How::AsEver),
-                run(&of(6000), on, How::AsEver),
-            );
-            let (none, many) = (none.at_its_end, many.at_its_end);
-            assert!(
-                none > 300 && many < none * 23 / 10,
-                "{on:?}: {none}, {many}"
-            );
+            for (of, gone) in [(&of as &dyn Fn(usize) -> String, 6000), (&large, 600)] {
+                let none = run(&of(0), on, How::AsEver).at_its_end;
+                let many = run(&of(gone), on, How::AsEver).at_its_end;
+                assert!(
+                    none > 300 && many < none * 23 / 10,
+                    "{on:?}: {none}, {many}"
+                );
+            }
         }
     });
 }

@@ -63,11 +63,12 @@ use std::rc::{Rc, Weak};
 /// was handed out, and have a few names.
 const AT_A_CALL: usize = 128;
 
-/// When what was handed out is looked at again: at first, and at the most. A
-/// thing whose look came to its end before it had seen all it had to gets one
-/// twice as long the next time.
+/// When what was handed out is looked at again. A thing's first look goes
+/// through so many values, and each look it outlives makes it older, by one
+/// age: the next one is twice as long and comes half as often.
 const LATER_ON: usize = 64;
-const MUCH_LATER: usize = 1024;
+const AGES: usize = 5;
+const MUCH_LATER: usize = LATER_ON << (AGES - 1);
 
 /// What a thing that ends earns, and what it earns beside for each value it
 /// holds. As much as two looks at a small thing cost: where half of what is
@@ -189,8 +190,12 @@ struct Search {
     to: Vec<usize>,
     /// The nodes still to go into: functions, scopes and cells.
     todo: Vec<usize>,
-    /// And lists and maps, with how many values each has.
-    data: Vec<(usize, usize)>,
+    /// And lists and maps: whether a hold on it was not come across yet, and
+    /// how many values each has.
+    data: Vec<(bool, usize, usize)>,
+    /// Whether a list or a map no closure captured is gone into before every
+    /// hold on it was come across.
+    any: bool,
     /// How many nodes have a hold that was not come across.
     open: usize,
     /// How many values may be looked at, and how many still may.
@@ -230,9 +235,11 @@ impl Search {
 
     /// One more hold on `thing`, by the node that is gone into now.
     ///
-    /// A list or a map is gone into when every hold on it was come across, and
-    /// a short one that a closure `captured` before that: it can be an object
-    /// whose methods hold it. A long one is a table that many read.
+    /// A list or a map is gone into when every hold on it was come across. One
+    /// that can be an object whose methods hold it is gone into before that, if
+    /// nothing else is left to go into: a hold on it may lie in itself. When a
+    /// call ends that is one a closure `captured`, and later any. Not a long
+    /// one: that is a table many read.
     fn hold(&mut self, thing: Thing, captured: bool) {
         let node = self.node(&thing);
         self.to.push(node);
@@ -245,8 +252,9 @@ impl Search {
         }
         match thing.values() {
             None if all || thing.may_hold_itself() => self.todo.push(node),
-            Some(values) if all || (captured && values <= self.most / 2) => {
-                self.data.push((values, node));
+            Some(values) if all => self.data.push((false, values, node)),
+            Some(values) if (captured || self.any) && values <= self.most / 2 => {
+                self.data.push((true, values, node));
             }
             _ => return,
         }
@@ -310,14 +318,14 @@ impl Search {
 /// everything that is held by them alone. The others are looked at again
 /// [`later`].
 fn end(things: impl Iterator<Item = Thing>, values: usize) {
-    if earn(values) {
-        search(things, AT_A_CALL, |thing| {
-            remember(thing, a_look_at(values))
-        });
-    } else {
-        things.for_each(|thing| remember(thing, a_look_at(values)));
-    }
+    let may = earn(values);
     look_again();
+    let age = age_of(values);
+    if may {
+        search(things, Look::WhenItEnds, |thing| remember(thing, age));
+    } else {
+        things.for_each(|thing| remember(thing, age));
+    }
 }
 
 /// `thing` is held from somewhere else now, and by itself too, it may be: it is
@@ -328,8 +336,8 @@ fn end(things: impl Iterator<Item = Thing>, values: usize) {
 #[inline(never)]
 pub(crate) fn later(thing: Thing, values: usize) {
     earn(values);
-    remember(thing, a_look_at(values));
     look_again();
+    remember(thing, age_of(values));
 }
 
 /// What a glance at a thing says, which most of them need no more than.
@@ -348,7 +356,10 @@ enum Glance {
 pub(crate) fn scope_ends(scope: &Env) {
     let thing = || Thing::Scope(Env::clone(scope));
     match glance_at_scope(scope) {
-        Glance::Free => {}
+        // A function has it, whose own looks go through it.
+        Glance::Free => {
+            earn(1);
+        }
         Glance::Gone => gone(&thing()),
         Glance::Kept => later(thing(), values_of(scope)),
         Glance::Unclear => end(std::iter::once(thing()), values_of(scope)),
@@ -462,7 +473,7 @@ fn gone(thing: &Thing) {
     #[cfg(test)]
     if tests::OFF.get() {
         // The test lets go of it, when it has counted what is left.
-        return remember(thing.clone(), MUCH_LATER);
+        return remember(thing.clone(), 0);
     }
     #[cfg(test)]
     tests::EMPTIED.set(tests::EMPTIED.get() + 1);
@@ -477,16 +488,29 @@ thread_local! {
 /// How many nodes the room is kept for.
 const KEPT: usize = 1024;
 
+/// How far a search goes.
+#[derive(Clone, Copy)]
+enum Look {
+    /// Through what a call, a block or a turn of a loop leaves, at its end.
+    WhenItEnds,
+    /// Through so many values, of whatever may lead back.
+    Later(usize),
+}
+
 /// [`end`], with each of `things` that is held from somewhere else shown to
-/// `kept`. Whether that is sure: `false` where there was more to look at.
-fn search(things: impl Iterator<Item = Thing>, most: usize, mut kept: impl FnMut(Thing)) -> bool {
-    let sure = ROOM.try_with(|room| {
+/// `kept`.
+fn search(things: impl Iterator<Item = Thing>, look: Look, mut kept: impl FnMut(Thing)) {
+    let _ = ROOM.try_with(|room| {
         // No value's end comes by here, and `kept` doesn't, so it is free.
         let Ok(mut s) = room.try_borrow_mut() else {
             debug_assert!(false, "a search inside a search");
-            return true;
+            return;
         };
-        (s.most, s.left) = (most, most);
+        let (most, any) = match look {
+            Look::WhenItEnds => (AT_A_CALL, false),
+            Look::Later(most) => (most, true),
+        };
+        (s.most, s.left, s.any) = (most, most, any);
         for thing in things {
             let node = s.node(&thing);
             let n = &mut s.nodes[node];
@@ -518,11 +542,8 @@ fn search(things: impl Iterator<Item = Thing>, most: usize, mut kept: impl FnMut
         if !found {
             charge(most - s.left);
         }
-        let sure = s.left > 0;
         s.clear();
-        sure
     });
-    sure.unwrap_or(true)
 }
 
 impl Search {
@@ -536,7 +557,7 @@ impl Search {
         }
         self.todo.pop().or_else(|| {
             let shortest = (0..self.data.len()).min_by_key(|i| self.data[*i])?;
-            Some(self.data.swap_remove(shortest).1)
+            Some(self.data.swap_remove(shortest).2)
         })
     }
 
@@ -592,17 +613,42 @@ enum Known {
 }
 
 struct Later {
-    /// What is to be looked at again, the one that waits longest first, with
-    /// how many values its look may take.
-    known: VecDeque<(Known, usize)>,
+    /// What is to be looked at again, by age, and in each age the one that
+    /// waits longest first.
+    known: [VecDeque<Known>; AGES],
+    /// What outlived a look just now, with its new age: it waits outside until
+    /// no more looks are made, or the next of them would be at it again.
+    outlived: Vec<(usize, Known)>,
+    /// How many looks there were: which age is next.
+    turn: u32,
     /// What searches that find nothing may still cost.
     credit: i32,
+}
+
+impl Later {
+    /// The age the next look is at: the youngest every other time, the one
+    /// after that every fourth, and so on. One that has nothing to look at
+    /// leaves its turn to a younger one.
+    fn next(&mut self) -> Option<usize> {
+        self.turn = self.turn.wrapping_add(1);
+        let age = (self.turn.trailing_zeros() as usize).min(AGES - 1);
+        let mut ages = (0..=age).rev().chain(age + 1..AGES);
+        ages.find(|age| !self.known[*age].is_empty())
+    }
+
+    fn put_back(&mut self) {
+        for (age, known) in self.outlived.drain(..) {
+            self.known[age].push_back(known);
+        }
+    }
 }
 
 thread_local! {
     static LATER: RefCell<Later> = const {
         RefCell::new(Later {
-            known: VecDeque::new(),
+            known: [const { VecDeque::new() }; AGES],
+            outlived: Vec::new(),
+            turn: 0,
             credit: 0,
         })
     };
@@ -632,44 +678,53 @@ fn charge(values: usize) {
     });
 }
 
-/// How long the first look is at a thing that holds `values`.
-fn a_look_at(values: usize) -> usize {
-    values.saturating_mul(2).clamp(LATER_ON, MUCH_LATER)
+/// How old a thing that holds `values` begins: its first look goes through
+/// twice as many, or as many as any does.
+fn age_of(values: usize) -> usize {
+    let long = |age: &usize| LATER_ON << age >= values.saturating_mul(2);
+    (0..AGES).find(long).unwrap_or(AGES - 1)
 }
 
-/// Put `thing` with what [`look_again`] looks at, for a look at `most` values.
-fn remember(thing: Thing, most: usize) {
+/// Put `thing` with what [`look_again`] looks at.
+fn remember(thing: Thing, age: usize) {
     let known = match &thing {
         Thing::Scope(scope) => Known::Scope(Rc::downgrade(scope)),
         Thing::Cell(cell) => Known::Cell(Rc::downgrade(cell)),
         Thing::Func(f) => Known::Func(Rc::downgrade(f)),
         Thing::List(_) | Thing::Map(_) => return,
     };
-    with_later((), |later| later.known.push_back((known, most)));
+    with_later((), |later| later.known[age].push_back(known));
 }
 
-/// Something was remembered: look at others, those that waited longest, as long
-/// as there is credit. There is never much more here that nobody can ask for
-/// than what somebody can: only looks at the latter are charged.
+/// Something is about to be remembered: look at others as long as there is
+/// credit. There is never much more here that nobody can ask for than what
+/// somebody can: only looks at the latter are charged.
 fn look_again() {
     #[cfg(test)]
     if tests::EAGER.get() {
         look_at_all();
         return;
     }
-    let others = with_later(0, |later| later.known.len().saturating_sub(1));
-    for _ in 0..others.min(LOOKS) {
-        if with_later(true, |later| later.credit <= 0) {
+    for _ in 0..LOOKS {
+        let next = |later: &mut Later| (later.credit > 0).then(|| later.next()).flatten();
+        let Some(age) = with_later(None, next) else {
             break;
-        }
-        look_at_the_oldest(0);
+        };
+        look_at_the_oldest(age, LATER_ON << age);
     }
+    with_later((), Later::put_back);
 }
 
 /// Look once at all of them, as long as a look may be. Whether any went.
 fn look_at_all() -> bool {
-    let all = with_later(0, |later| later.known.len());
-    (0..all).fold(false, |any, _| look_at_the_oldest(MUCH_LATER) | any)
+    let mut any = false;
+    for age in 0..AGES {
+        while with_later(false, |later| !later.known[age].is_empty()) {
+            any |= look_at_the_oldest(age, MUCH_LATER);
+        }
+    }
+    with_later((), Later::put_back);
+    any
 }
 
 /// A run has ended in a process that goes on, and `things` are what its top
@@ -677,15 +732,16 @@ fn look_at_all() -> bool {
 /// and not looked at yet goes first, for it holds the top level's names too.
 pub(crate) fn end_of_a_run(things: impl Iterator<Item = Thing>) {
     while look_at_all() {}
-    search(things, AT_THE_END, |thing| remember(thing, LATER_ON));
+    let end = Look::Later(AT_THE_END);
+    search(things, end, |thing| remember(thing, 0));
     // The next run doesn't pay for this one's end.
     with_later((), |later| later.credit = 0);
 }
 
-/// Look at what waited longest, and at `most` values or more. Whether it went;
-/// if not, it waits again.
-fn look_at_the_oldest(most: usize) -> bool {
-    let Some((known, its)) = with_later(None, |later| later.known.pop_front()) else {
+/// Look at what waited longest in an age, through `most` values. Whether it
+/// went; if not, it is one age older.
+fn look_at_the_oldest(age: usize, most: usize) -> bool {
+    let Some(known) = with_later(None, |later| later.known[age].pop_front()) else {
         return false;
     };
     #[cfg(test)]
@@ -701,13 +757,10 @@ fn look_at_the_oldest(most: usize) -> bool {
     };
     let mut kept = false;
     let once = std::iter::once(thing.clone());
-    let sure = search(once, its.max(most), |_| kept = true);
+    search(once, Look::Later(most), |_| kept = true);
     if kept {
-        let next = match sure {
-            true => its,
-            false => (its * 2).min(MUCH_LATER),
-        };
-        with_later((), |later| later.known.push_back((known, next)));
+        let older = (age + 1).min(AGES - 1);
+        with_later((), |later| later.outlived.push((older, known)));
     }
     !kept
 }
