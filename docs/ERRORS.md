@@ -3569,14 +3569,14 @@ A program records the name of the script it was compiled from, and prints it in 
 
 **Kind of no:** not one of the four (a mistake in the text, in the arithmetic, or in CigScript; syntax, type or logic error; an internal error).
 
-`cigcompile build --stage c` asks for a program with native code. Such a program needs a target cig loads native code on (Linux, on x86-64 or aarch64) and a runtime that runs it: a cig says in its own bytes which stages of program it runs, and this one does not say `c`. Nothing was written. Without `--stage`, cigcompile makes the fastest program this target and this runtime can run, and says which stage that is.
+`cigcompile build --stage c` asks for a program with native code. Such a program needs a target cig loads native code on (Linux and macOS on x86-64 and aarch64, Windows on x86-64) and a runtime that runs it: a cig says in its own bytes which stages of program it runs, and this one does not say `c`. Nothing was written. Without `--stage`, cigcompile makes the fastest program this target and this runtime can run, and says which stage that is.
 
 **What to type next:** leave out --stage for the fastest program that can be had here, or pass a cig that runs stage c with --runtime
 
 **Known causes**, ranked; doctor checks them in this order:
 
-1. the runtime is a cig from before native code in programs: 1.25.0 and earlier run stages a and b (no probe; a suggestion, not a finding). **Remedy:** use the cigcompile released with a later cig, or pass such a cig with --runtime
-2. the target is macOS, Windows, FreeBSD or 32-bit Arm, where cig loads no native code (no probe; a suggestion, not a finding). **Remedy:** leave out --stage: the program runs its bytecode there
+1. the runtime is a cig from before native code in programs on its system: 1.25.0 and earlier run stages a and b, and 1.26.0 runs stage c on Linux alone (no probe; a suggestion, not a finding). **Remedy:** use the cigcompile released with a later cig, or pass such a cig with --runtime
+2. the target is Windows on ARM, FreeBSD or 32-bit Arm, where cig loads no native code (no probe; a suggestion, not a finding). **Remedy:** leave out --stage: the program runs its bytecode there
 
 Related: `E1010`.
 

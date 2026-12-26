@@ -91,6 +91,8 @@ cig report <run> [--send]      ciginstaller bug --run <run> --part cig [--send]
 cig report <run> --out FILE    ciginstaller report <run> --cig --out FILE
 ```
 
+Deleting is the last word: a report that is gone is not sent, whoever had it in a list, and nothing a sender saves about it brings it back. If a sender has it in hand at that moment, the deletion waits for it, for two seconds at the most.
+
 `ciginstaller bug` is the one way to report anything in the family; the
 commands above are the short way in, and each hands over to it, passing its
 exit code through. With no installer on the machine each says so in two lines

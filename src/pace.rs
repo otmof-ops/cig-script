@@ -866,6 +866,43 @@ mod tests {
         assert_eq!((choice.path, choice.timed), (Path::Native, false));
     }
 
+    /// One slow check on a busy machine sends a plain winner to the trial.
+    /// The trial ends as soon as its last three runs on the native code are
+    /// plainly faster, long before both paths have the five of a look.
+    #[test]
+    fn a_plain_winner_with_one_slow_check_is_found_by_three_more_of_its_runs() {
+        for seed in 1..=20 {
+            let mut draws = Draws(seed);
+            let mut record = Record::new();
+            record.add_before(run(500_000, 8000.0));
+            record.add_before(run(500_000, 7600.0));
+            let (mut native, mut bytecode) = (0, 0);
+            let (verdict, _) = until_decided(&mut record, &mut draws, |_, path| {
+                if path == Path::Bytecode {
+                    bytecode += 1;
+                    return run(500_000, 7800.0);
+                }
+                native += 1;
+                // The first finds nothing in memory, the fourth is the slow check.
+                run(
+                    500_000,
+                    if native == 1 || native == 4 {
+                        9000.0
+                    } else {
+                        1500.0
+                    },
+                )
+            });
+            assert_eq!(verdict, Some(Verdict::Faster));
+            assert_eq!(native, 7, "four before the trial and three in it");
+            assert_eq!(
+                (record.came.native, record.came.bytecode),
+                (3, 2 + bytecode),
+                "the last three, held to every run on the bytecode"
+            );
+        }
+    }
+
     #[test]
     fn nine_tenths_of_the_least_is_not_plain() {
         for (micros, plain) in [(899.0, true), (901.0, false)] {

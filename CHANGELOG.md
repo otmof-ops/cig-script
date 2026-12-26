@@ -33,6 +33,21 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A bug report that is deleted stays deleted, and is not sent.** Whoever
+  sends reports reads all that wait and goes through them one by one, for as
+  long as the network and the check of a repro take. `cig crash delete` in the
+  meantime took a report away, and the sender still sent it. The one it had in
+  hand it saved again afterwards, and so it was back. A sender now looks
+  whether a report is still there before it is its turn, nothing that is saved
+  about a report makes a deleted one again, and a deletion first lets a sender
+  finish with the one it has in hand, for two seconds at the most.
+- **On Windows, runs that use passes at the same moment wait for each other's
+  state.** A run that read the pass state while another put a new one in its
+  place could end with "the pass state cannot be read: Access is denied"
+  (`E809`). It asks again now, for up to a second.
+- **`E1011`'s page names the systems cig loads native code on today:** Linux
+  and macOS on x86-64 and aarch64, and Windows on x86-64 (#398). It said Linux
+  alone, and gave macOS and Windows as places where no program has any.
 - **Removing a key from a large map costs what it costs in a small one** (#339,
   cigar-script#49; decision 0025). A map of more than 32 keys kept its entries
   in an `IndexMap`, and `remove` moved every entry behind the removed one up,

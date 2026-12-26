@@ -162,6 +162,7 @@ pub fn crash(ctx: &Ctx, cmd: Option<CrashCommand>) -> i32 {
         CrashCommand::Delete { id, all } => {
             if all {
                 let n = crash::list().unwrap_or_default().len();
+                let _sender = (n > 0).then(|| ashtray::lock(ashtray::DELETE_WAIT));
                 let _ = std::fs::remove_dir_all(crash::crashes_dir());
                 let _ = std::fs::remove_dir_all(crash::ashtray_dir());
                 eprintln!("deleted {n} report{}", if n == 1 { "" } else { "s" });
@@ -176,6 +177,7 @@ pub fn crash(ctx: &Ctx, cmd: Option<CrashCommand>) -> i32 {
             };
             match find(ctx, &id) {
                 Some(r) => {
+                    let _sender = ashtray::lock(ashtray::DELETE_WAIT);
                     let _ = std::fs::remove_file(crash::path_of(&r));
                     eprintln!("deleted {}", r.id);
                     exit::OK
@@ -301,6 +303,10 @@ fn send(ctx: &Ctx, r: &mut CrashReport, typed: bool) -> i32 {
                 "and attach {} if the form truncated it.",
                 crash::path_of(r).display()
             );
+            exit::OK
+        }
+        Err(e) if e == ashtray::DELETED => {
+            eprintln!("{} report {}: {e}", ctx.yellow("note:"), r.id);
             exit::OK
         }
         Err(e) => {
