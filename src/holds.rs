@@ -318,14 +318,13 @@ impl Search {
 /// everything that is held by them alone. The others are looked at again
 /// [`later`].
 fn end(things: impl Iterator<Item = Thing>, values: usize) {
-    let may = earn(values);
-    look_again();
     let age = age_of(values);
-    if may {
+    if earn(values) {
         search(things, Look::WhenItEnds, |thing| remember(thing, age));
     } else {
         things.for_each(|thing| remember(thing, age));
     }
+    look_again();
 }
 
 /// `thing` is held from somewhere else now, and by itself too, it may be: it is
@@ -336,8 +335,8 @@ fn end(things: impl Iterator<Item = Thing>, values: usize) {
 #[inline(never)]
 pub(crate) fn later(thing: Thing, values: usize) {
     earn(values);
-    look_again();
     remember(thing, age_of(values));
+    look_again();
 }
 
 /// What a glance at a thing says, which most of them need no more than.
@@ -616,9 +615,9 @@ struct Later {
     /// What is to be looked at again, by age, and in each age the one that
     /// waits longest first.
     known: [VecDeque<Known>; AGES],
-    /// What outlived a look just now, with its new age: it waits outside until
-    /// no more looks are made, or the next of them would be at it again.
-    outlived: Vec<(usize, Known)>,
+    /// What was handed out or outlived a look just now, with its age: it waits
+    /// outside until no more looks are made, or the next would be at it.
+    outside: Vec<(usize, Known)>,
     /// How many looks there were: which age is next.
     turn: u32,
     /// What searches that find nothing may still cost.
@@ -636,8 +635,8 @@ impl Later {
         ages.find(|age| !self.known[*age].is_empty())
     }
 
-    fn put_back(&mut self) {
-        for (age, known) in self.outlived.drain(..) {
+    fn let_in(&mut self) {
+        for (age, known) in self.outside.drain(..) {
             self.known[age].push_back(known);
         }
     }
@@ -647,7 +646,7 @@ thread_local! {
     static LATER: RefCell<Later> = const {
         RefCell::new(Later {
             known: [const { VecDeque::new() }; AGES],
-            outlived: Vec::new(),
+            outside: Vec::new(),
             turn: 0,
             credit: 0,
         })
@@ -685,7 +684,7 @@ fn age_of(values: usize) -> usize {
     (0..AGES).find(long).unwrap_or(AGES - 1)
 }
 
-/// Put `thing` with what [`look_again`] looks at.
+/// Put `thing` with what is looked at again, from the next [`look_again`] on.
 fn remember(thing: Thing, age: usize) {
     let known = match &thing {
         Thing::Scope(scope) => Known::Scope(Rc::downgrade(scope)),
@@ -693,10 +692,10 @@ fn remember(thing: Thing, age: usize) {
         Thing::Func(f) => Known::Func(Rc::downgrade(f)),
         Thing::List(_) | Thing::Map(_) => return,
     };
-    with_later((), |later| later.known[age].push_back(known));
+    with_later((), |later| later.outside.push((age, known)));
 }
 
-/// Something is about to be remembered: look at others as long as there is
+/// Something has ended or was remembered: look at others as long as there is
 /// credit. There is never much more here that nobody can ask for than what
 /// somebody can: only looks at the latter are charged.
 fn look_again() {
@@ -712,18 +711,19 @@ fn look_again() {
         };
         look_at_the_oldest(age, LATER_ON << age);
     }
-    with_later((), Later::put_back);
+    with_later((), Later::let_in);
 }
 
 /// Look once at all of them, as long as a look may be. Whether any went.
 fn look_at_all() -> bool {
     let mut any = false;
+    with_later((), Later::let_in);
     for age in 0..AGES {
         while with_later(false, |later| !later.known[age].is_empty()) {
             any |= look_at_the_oldest(age, MUCH_LATER);
         }
     }
-    with_later((), Later::put_back);
+    with_later((), Later::let_in);
     any
 }
 
@@ -734,8 +734,11 @@ pub(crate) fn end_of_a_run(things: impl Iterator<Item = Thing>) {
     while look_at_all() {}
     let end = Look::Later(AT_THE_END);
     search(things, end, |thing| remember(thing, 0));
-    // The next run doesn't pay for this one's end.
-    with_later((), |later| later.credit = 0);
+    with_later((), |later| {
+        later.let_in();
+        // The next run doesn't pay for this one's end.
+        later.credit = 0;
+    });
 }
 
 /// Look at what waited longest in an age, through `most` values. Whether it
@@ -744,8 +747,6 @@ fn look_at_the_oldest(age: usize, most: usize) -> bool {
     let Some(known) = with_later(None, |later| later.known[age].pop_front()) else {
         return false;
     };
-    #[cfg(test)]
-    tests::LOOKED.set(tests::LOOKED.get() + 1);
     let thing = match &known {
         Known::Scope(scope) => scope.upgrade().map(Thing::Scope),
         Known::Cell(cell) => cell.upgrade().map(Thing::Cell),
@@ -755,12 +756,14 @@ fn look_at_the_oldest(age: usize, most: usize) -> bool {
     let Some(thing) = thing else {
         return true;
     };
+    #[cfg(test)]
+    tests::LOOKED.set(tests::LOOKED.get() + 1);
     let mut kept = false;
     let once = std::iter::once(thing.clone());
     search(once, Look::Later(most), |_| kept = true);
     if kept {
         let older = (age + 1).min(AGES - 1);
-        with_later((), |later| later.outlived.push((older, known)));
+        with_later((), |later| later.outside.push((older, known)));
     }
     !kept
 }

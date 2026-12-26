@@ -125,8 +125,8 @@ fn look_at_all_of_it() {
     crate::interp::env::drop_the_free_scopes();
 }
 
-/// Twenty ways a function comes to hold what holds it, `N` times each.
-const SHAPES: [(&str, &str); 20] = [
+/// Twenty-one ways a function comes to hold what holds it, `N` times each.
+const SHAPES: [(&str, &str); 21] = [
     (
         "a function that does not call itself",
         "pull f(n) { pull g(x) { snuff x + n }; snuff g(1) }
@@ -197,6 +197,16 @@ for i in 0..N { stick g = make(i); t += g(2) }",
   snuff self
 }
 for i in 0..N { t += make(i).up(1) }",
+    ),
+    (
+        "an object a call made for itself",
+        "pull use(n) {
+  stick self = {n: n}
+  self.get = pack() => self.n
+  self.twice = pack() => self.get() * 2
+  snuff self.twice()
+}
+for i in 0..N { t += use(i) }",
     ),
     (
         "given to an empty variable whose call is long over",
@@ -297,7 +307,7 @@ fn no_shape_leaves_anything_a_call_behind() {
                 assert_eq!((less.left, more.left), (0, 0), "{what}, {on:?}");
                 // While it runs there's no more than is let go of at once.
                 assert!(
-                    more.at_its_end < less.at_its_end + less.at_its_end / 4 + 16,
+                    more.at_its_end < less.at_its_end + 16,
                     "{what}, {on:?}: {} and {}",
                     less.at_its_end,
                     more.at_its_end
@@ -567,6 +577,34 @@ exhale all.map(pack(g) => g(1)).sum()\n";
                 (4_000 * each..4_000 * (each + 3)).contains(&looked),
                 "{on:?}: {looked}"
             );
+        }
+    });
+}
+
+/// What nobody but a call has goes when the call ends, without another look; and
+/// what is held a moment longer goes at the first look after that. On the VM
+/// that is so for a call in the tail's place, for the function of a turn before
+/// the next one's is made, and for a closure over a map.
+#[test]
+fn what_ends_is_looked_at_no_more_than_it_takes() {
+    deep(|| {
+        for (what, on_the_tree, on_the_vm) in [
+            ("one that does", 0, 0),
+            ("left by an error", 0, 0),
+            ("two that call each other", 0, 1),
+            ("made anew each turn of a loop", 0, 1),
+            ("an object a call made for itself", 0, 2),
+            ("handed out, and dropped later", 1, 2),
+            ("in a list of the call that made it", 1, 3),
+        ] {
+            let (_, src) = SHAPES.iter().find(|(is, _)| *is == what).expect("a shape");
+            let src = format!("roll t = 0\n{}\nexhale t\n", src.replace('N', "1000"));
+            for (on, looks) in [(On::Tree, on_the_tree), (On::Vm, on_the_vm)] {
+                LOOKED.set(0);
+                assert_eq!(run(&src, on, How::AsEver).left, 0, "{what}, {on:?}");
+                let looked = LOOKED.get();
+                assert!(looked < 1_000 * looks + 10, "{what}, {on:?}: {looked}");
+            }
         }
     });
 }
