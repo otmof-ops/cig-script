@@ -7,7 +7,7 @@ installed as a normal user, started, measured and put on the board by one comman
     field.py [--field DIR] [--ours DIR] [--programs DIR]... COMMAND [LANGUAGE...]
 
     list      every language of versions.toml and where it stands
-    fetch     download into get/ by sha256 (resumes; runs nothing); without a name also the suites' sources
+    fetch     download into get/ by sha256 (resumes; runs nothing), and the suites' own sources
     verify    check the sum, and the signature where the project signs
     build     verify, then install into lang/<language>-<version>/
     modes     print every side with its command and start a hello of each
@@ -1248,8 +1248,8 @@ def main(argv=None):
                 except Refuse as e:
                     say(f"{name}: REFUSED: {e}")
                     failed.append(name)
-            if args.command in ("fetch", "all") and not args.language or args.command == "all":
-                for suite in suites.values():       # the suites' own sources, by their sha256
+            if args.command != "verify":        # and the suites' own sources: without them no program is checked
+                for suite in suites.values():
                     if suite_source(field, suite):
                         say(f"{suite.name}: source at {suite.source['commit'][:12]}, sha256 right")
         if args.command in ("check", "measure", "all"):
