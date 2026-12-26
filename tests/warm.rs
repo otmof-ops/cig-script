@@ -3792,9 +3792,14 @@ fn the_runs_of_a_script_decide_between_its_two_paths_and_then_leave_nothing() {
         last["decided"].as_str().is_some_and(|at| at.contains('T')),
         "{last}"
     );
-    if drawn != [1, 0] {
-        assert!(drawn[0] >= 5 && drawn[1] >= 5, "{drawn:?}");
-    }
+    // Three runs with it that are plainly faster end it wherever they come:
+    // the three checks, or three of the trial's after a check that something
+    // else on this machine made slow. Without them both paths have five runs.
+    let plainly = state == "faster" && last["native_runs"] == 3;
+    assert!(
+        plainly || (drawn[0] >= 5 && drawn[1] >= 5),
+        "{drawn:?}: {last}"
+    );
     // From here on a run times nothing and writes nothing into the tin.
     let before = place.in_the_tin();
     for _ in 0..3 {
