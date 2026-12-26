@@ -11769,6 +11769,77 @@ fn assert_no_marker(text: &str, what: &str) {
     );
 }
 
+/// Deleting a report is the last word on it. A sender reads all that wait
+/// before it sends the first: one that is deleted meanwhile is not sent, and
+/// the one it has in hand is not saved again once it is gone.
+#[cfg(unix)]
+#[test]
+fn a_report_deleted_under_a_sender_is_not_sent_and_does_not_come_back() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let sb = Sandbox::new();
+    let tool = sb.path().join("tool.json").to_string_lossy().to_string();
+    for what in ["map has no key", "list index out of range"] {
+        sb.write(
+            "tool.json",
+            &format!(
+                r#"{{"kind":"crash","panic_message":"{what}","panic_location":"orchestrate.cig:12","version":"1.1.0","cwd":"~/w","command":["cigo","run","t"],"active_run_id":null}}"#
+            ),
+        );
+        let to = ["--repo", "otmof-ops/cig-orchestrator", "--file", &tool];
+        let submit = ["crash", "submit", "--origin", "cig-orchestrator"];
+        sb.run_ok(&[&submit[..], &to[..]].concat());
+    }
+    // The tests' tracker reads every issue it has for each report, and one of
+    // them is a pipe: whoever opens it waits for its words.
+    let tracker = sb.path().join("tracker");
+    let issues = tracker.join("otmof-ops__cig-orchestrator");
+    fs::create_dir_all(&issues).unwrap();
+    let pipe = issues.join("9.json");
+    let made = Command::new("mkfifo").arg(&pipe).status().expect("mkfifo");
+    assert!(made.success());
+    let sender = Command::new(cig_bin())
+        .args(["__crash", "flush"])
+        .current_dir(sb.path())
+        .env("CIGSCRIPT_HOME", sb.home())
+        .env("NO_COLOR", "1")
+        .env("CIG_SEAL_KEY", "file")
+        .env("CIG_UPDATE_MANIFEST", sb.path().join("no-releases.json"))
+        .env("CIG_INTERNAL_TRACKER_DIR", &tracker)
+        // For this one alone: with the setting, any cig before it would
+        // start a sender of its own.
+        .env("CIG_REPORTS", "always")
+        .env_remove("CI")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // It opens for writing as soon as somebody reads it: then the sender is
+    // at its first report, and has both in its list.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut words = loop {
+        let mut open = fs::OpenOptions::new();
+        match open.write(true).custom_flags(libc::O_NONBLOCK).open(&pipe) {
+            Ok(words) => break words,
+            Err(e) => assert!(std::time::Instant::now() < deadline, "nobody reads: {e}"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    fs::remove_file(&pipe).unwrap();
+    sb.run_ok(&["__crash", "delete", "--all"]);
+    let other = r#"{"number":9,"title":"another","body":"","url":"file:///9","state":"open"}"#;
+    std::io::Write::write_all(&mut words, other.as_bytes()).unwrap();
+    drop(words);
+    let out = sender.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(out.status.success(), "{said}");
+    // The one in hand was past asking. The other went nowhere, and neither
+    // is there again.
+    assert_eq!(said.matches("filed at").count(), 1, "{said}");
+    assert_eq!(fs::read_dir(&issues).unwrap().count(), 1, "{said}");
+    assert_eq!(sb.run_ok(&["--json", "__crash", "list"]).trim(), "[]");
+}
+
 /// One sender at a time, really: a send waits while another cig holds the
 /// ashtray, and files only once it is let go. (Before 1.12.0 a send gave
 /// up waiting after five seconds and filed alongside the holder, so two

@@ -362,19 +362,28 @@ fn build(message: &str, location: &str, backtrace: &str) -> CrashReport {
     }
 }
 
+/// Save what changed of a report that was saved before ([`write_new`]). One
+/// that was deleted since stays deleted, which is an error of the kind
+/// `NotFound`: who sends a report has it in hand for as long as the network
+/// takes, and saves afterwards what came of it.
 pub fn write(report: &CrashReport) -> io::Result<PathBuf> {
     let path = path_of(report);
-    let dir = path
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(ashtray_dir);
-    fs::create_dir_all(&dir)?;
     let json = serde_json::to_string_pretty(report)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, json)?;
-    fs::rename(&tmp, &path)?;
+    replace(&path, &json)?;
     Ok(path)
+}
+
+/// Put the text in the place of a file that is there. Nothing is made where
+/// it is gone, nor its folder.
+fn replace(path: &Path, text: &str) -> io::Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, text)?;
+    let put = fs::metadata(path).and_then(|_| fs::rename(&tmp, path));
+    if put.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    put
 }
 
 /// Save a new report under a name of its own. A report's id comes from the
@@ -1370,6 +1379,27 @@ pub fn urlencode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_deleted_is_not_made_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("ashtray");
+        let path = folder.join("one.json");
+        let gone = |put: io::Result<()>| put.unwrap_err().kind() == io::ErrorKind::NotFound;
+        let there = |folder: &Path| fs::read_dir(folder).unwrap().count();
+        // Its folder went with it.
+        assert!(gone(replace(&path, "a")));
+        assert!(!folder.exists());
+        // It alone did, and nothing is left lying in its place.
+        fs::create_dir(&folder).unwrap();
+        assert!(gone(replace(&path, "a")));
+        assert_eq!(there(&folder), 0);
+        // One that is there has what it is told.
+        fs::write(&path, "a").unwrap();
+        replace(&path, "b").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "b");
+        assert_eq!(there(&folder), 1);
+    }
 
     #[test]
     fn the_stats_block_counts_and_says_what_is_new() {

@@ -33,6 +33,14 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A bug report that is deleted stays deleted, and is not sent.** Whoever
+  sends reports reads all that wait and goes through them one by one, for as
+  long as the network and the check of a repro take. `cig crash delete` in the
+  meantime took a report away, and the sender still sent it. The one it had in
+  hand it saved again afterwards, and so it was back. A sender now looks
+  whether a report is still there before it is its turn, nothing that is saved
+  about a report makes a deleted one again, and a deletion first lets a sender
+  finish with the one it has in hand, for two seconds at the most.
 - **`E1011`'s page names the systems cig loads native code on today:** Linux
   and macOS on x86-64 and aarch64, and Windows on x86-64 (#398). It said Linux
   alone, and gave macOS and Windows as places where no program has any.

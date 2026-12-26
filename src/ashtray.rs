@@ -82,6 +82,10 @@ pub struct Flushed {
     pub locked: bool,
 }
 
+/// What [`try_send`] says of a report that somebody deleted before its turn
+/// came: it goes nowhere.
+pub const DELETED: &str = "it was deleted, so it is not sent";
+
 /// Try to send one report now. A failure is recorded on the report (the
 /// reason, the attempt count, when to try again) and the report stays.
 pub fn try_send(report: &mut CrashReport, cfg: &Config) -> Result<SendOutcome, String> {
@@ -94,13 +98,19 @@ pub fn try_send(report: &mut CrashReport, cfg: &Config) -> Result<SendOutcome, S
                 .to_string(),
         );
     };
-    // A flush that held the lock may have filed this very report meanwhile.
-    if let Ok(Some(fresh)) = crash::find(&report.id) {
-        if let Some(issue) = fresh.issue.clone() {
-            report.issue = Some(issue.clone());
-            report.sent = Some(issue.url.clone());
-            return Ok(SendOutcome::Commented(issue.url));
+    // The report was read before the wait, and a flush reads all of them
+    // before it sends the first. A flush that held the lock may have filed
+    // this very one meanwhile, and a person may have deleted it.
+    match crash::load(&crash::path_of(report)) {
+        Ok(fresh) => {
+            if let Some(issue) = fresh.issue {
+                report.issue = Some(issue.clone());
+                report.sent = Some(issue.url.clone());
+                return Ok(SendOutcome::Commented(issue.url));
+            }
         }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(DELETED.to_string()),
+        Err(_) => {}
     }
     let repo = repo_for(cfg, report);
     // The repro is proved in a sandbox before it travels; one that does not
@@ -109,7 +119,10 @@ pub fn try_send(report: &mut CrashReport, cfg: &Config) -> Result<SendOutcome, S
         if !x.verified && x.note.is_empty() {
             let scratch = crash::ashtray_dir().join(format!("repro-{}", report.id));
             crate::repro::verify_and_shrink(x, &scratch);
-            let _ = crash::write(report);
+            // That took a while: it may have been deleted.
+            if crash::write(report).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+                return Err(DELETED.to_string());
+            }
         }
     }
     let outcome = crash::send(report, &repo);
@@ -174,6 +187,11 @@ static HELD: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 /// How long a sender waits for another to finish: long enough for a flush
 /// to prove a few repros in their sandboxes.
 pub const SEND_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// How long a deletion lets a sender finish with what it has in hand. After
+/// that it deletes all the same: a report that is gone is not sent, and what
+/// its sender still saves of it is not kept ([`crash::write`]).
+pub const DELETE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub fn lock(wait: std::time::Duration) -> Option<Lock> {
     let _ = std::fs::create_dir_all(crash::ashtray_dir());
@@ -299,6 +317,7 @@ pub fn flush(cfg: &Config, every: bool) -> Flushed {
         match try_send(&mut r, cfg) {
             Ok(SendOutcome::Filed(url)) => out.filed.push((r.id.clone(), url)),
             Ok(SendOutcome::Commented(url)) => out.noted.push((r.id.clone(), url)),
+            Err(e) if e == DELETED => {}
             Ok(SendOutcome::Manual(_)) | Err(_) => out
                 .failed
                 .push((r.id.clone(), r.queue.last_error.clone().unwrap_or_default())),
