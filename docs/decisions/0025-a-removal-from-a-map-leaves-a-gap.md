@@ -46,6 +46,8 @@ The index is at most half full, so that a walk is short without a compare of six
 
 Counted in user instructions on release builds, base against this (medians of five runs): `maps` -2.2%, `words` -0.8%, `json` -0.1%, `csv` -0.1%; a map filled, read, walked, copied and printed, of 100 keys -0.1%, of 10,000 -1.9%, of 1,000,000 -2.9%; the fill alone of 1,000 keys -0.5%, of 20,000 -1.7%, of 400,000 -2.1%.
 
+**A new index is written to before it is read.** Its memory is handed out zeroed, a page at its first touch, and a walk reads a bucket before anything is put there. A page that is read first is made twice: once as the page of zeros everybody shares, and again as its own at the first write. The first version had that, and instructions did not show it: filling a map of 50,000 keys took 2,188 page faults where 1,694 do now, 500 of them the index's. On an Intel laptop that is some 2% of its cycles. On a virtual machine a page fault costs several times as much, and cig-compile's speed gate read `maps` as 11 to 12% slower there (otmof-ops/cig-compile#174). A test counts the pages now.
+
 **Memory is less at some counts and more at others.** An entry is 32 bytes where `IndexMap`'s was 40 (it kept the hash), and a bucket is 8 bytes at up to half full where its was 9 at up to seven eighths: 48 to 64 bytes an entry against 50 to 61. The two indexes double at different counts, this one at each power of two and the old one at seven eighths of it, and an index that doubles is there twice for a moment, the old one beside the new. So the peak of a map being filled is lower where the old table had just doubled and this one has not, and higher just past a power of two:
 
 | keys | what is done | peak before | peak after | |

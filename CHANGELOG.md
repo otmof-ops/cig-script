@@ -33,6 +33,12 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **The Linux releases for ARM are loaded at another address each time,** as
+  every other release of cig is (#339, decision 0026). Rust links a static
+  program so for x86-64 alone, and cig's `linux-aarch64` and `linux-arm` lay
+  at a fixed address, which makes a program easier to attack. A program that
+  `cigcompile` builds for these machines carries that cig, and is loaded at
+  another address too. The release checks each Linux build for it.
 - **A bug report that is deleted stays deleted, and is not sent.** Whoever
   sends reports reads all that wait and goes through them one by one, for as
   long as the network and the check of a repro take. `cig crash delete` in the
@@ -71,6 +77,9 @@ the release does not publish without one (`tests/release_corpus.rs`,
   block is gaps, and more than 16, the block is closed up once. One removal is
   1,000 to 1,200 instructions at 1,000, at 20,000 and at 400,000 keys: the
   first key, the last, one at random, and in a loop over the keys.
+  - A new index has each of its pages made once. The first version read a page
+    before it wrote to it, and the system then makes it twice: 500 page faults
+    more for a map of 50,000 keys.
   - No script reads a map differently. The keys are in the order they were put
     in, and a key that is removed and put in again comes last. The hash is
     what it was, SipHash 1-3 with keys drawn for the process, since a map's
