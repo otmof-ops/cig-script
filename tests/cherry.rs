@@ -3783,4 +3783,197 @@ mod with_a_stand_in {
             );
         }
     }
+
+    // A script is warmed by its own runs (decision 0009) on every system
+    // this module runs on. `tests/warm.rs` holds that decision line by
+    // line with compilers that are shell scripts, which Windows does not
+    // start; what follows is the whole way once, and the two things a run
+    // owes whoever started it, with the stand-in program.
+
+    /// `sum` turns its loop 250,000 times: 30 samples in one run, which is
+    /// hot enough for a compiler to be asked (`tests/warm.rs` has it too).
+    const HOT: &str =
+        "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(250000)\n";
+
+    /// What a compiler that takes `--auto` says of itself.
+    fn auto() -> String {
+        print(&(ours() + "\nauto 1"))
+    }
+
+    /// The steps of a compiler that answers a question nobody typed with
+    /// `section`, after `first` (steps of its own).
+    fn auto_answer(sb: &Sandbox, first: &str, section: &[u8]) -> String {
+        let file = sb.path().join("auto-section.bin");
+        fs::write(&file, section).expect("writes");
+        format!(
+            "{first}swallow\ngive {}\nsay fn1 auto saves 12,300,000 carries 8,620: compiled",
+            file.display()
+        )
+    }
+
+    /// One run of `s.cig`, which is [`HOT`], on the VM with its module
+    /// kept, under `warm` (`wait`, `on` or `0`), and how long it took.
+    /// Each `cig cherry __warm` it starts writes a line to `warm-log`
+    /// when it starts and one when it ends.
+    fn hot_run(sb: &Sandbox, warm: &str, stats: Option<&Path>) -> std::time::Duration {
+        let log = sb.path().join("warm-log");
+        let mut vars = vec![
+            ("CIG_AUTO_LOWER", "on"),
+            ("CIG_WARM", warm),
+            ("CIG_INTERNAL_WARM_LOG", log.to_str().expect("a path")),
+        ];
+        if let Some(stats) = stats {
+            vars.push(("CIG_INTERNAL_NATIVE_STATS", stats.to_str().expect("a path")));
+        }
+        let began = std::time::Instant::now();
+        let out = sb.cig_with(&["run", "--engine", "vm", "s.cig"], &vars);
+        let took = began.elapsed();
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), "31249875000\n");
+        took
+    }
+
+    /// The lines `cig cherry __warm` wrote: how many started, and what
+    /// each that ended came to.
+    fn warm_log(sb: &Sandbox) -> (usize, Vec<String>) {
+        let log = fs::read_to_string(sb.path().join("warm-log")).unwrap_or_default();
+        let started = log.lines().filter(|line| *line == "started").count();
+        let ended = log.lines().filter_map(|line| line.strip_prefix("ended "));
+        (started, ended.map(str::to_string).collect())
+    }
+
+    /// The entries of native code in the sandbox's tin.
+    fn kept_entries(sb: &Sandbox) -> usize {
+        let shards = fs::read_dir(sb.home().join("tin").join("native"));
+        let files = shards.into_iter().flatten().flatten().flat_map(|shard| {
+            let files = fs::read_dir(shard.path()).into_iter().flatten().flatten();
+            files.collect::<Vec<_>>()
+        });
+        files
+            .filter(|file| file.file_name().to_string_lossy().len() == 64)
+            .count()
+    }
+
+    /// Wait until `done` says so, for `most` at the longest.
+    fn within(most: std::time::Duration, mut done: impl FnMut() -> bool) -> bool {
+        let began = std::time::Instant::now();
+        while !done() {
+            if began.elapsed() > most {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        true
+    }
+
+    #[test]
+    fn a_script_that_settles_is_warmed_by_its_own_run() {
+        let sb = Sandbox::new();
+        sb.write("s.cig", HOT);
+        stand_in(&sb, &auto(), &auto_answer(&sb, "", &stopping(HOT)));
+        // The first run keeps a profile and asks nothing.
+        hot_run(&sb, "wait", None);
+        assert_eq!((warm_log(&sb), started(&sb).len()), ((0, vec![]), 0));
+        // The second agrees with it and starts the process, once: the
+        // compiler in cig's own folder is asked what it is, then with
+        // `entries`, which it does not have, then with `bodies`; and
+        // what it answers is kept.
+        hot_run(&sb, "wait", None);
+        assert_eq!(warm_log(&sb), (1, vec!["Kept".to_string()]));
+        let asked = started(&sb);
+        assert_eq!(asked.len(), 3, "{asked:?}");
+        assert_eq!(asked[0], "--versions");
+        for (line, command) in asked[1..].iter().zip(["entries", "bodies"]) {
+            let words: Vec<&str> = line.split(' ').collect();
+            assert_eq!(words[0], command, "{asked:?}");
+            assert!(words.contains(&"--auto"), "{asked:?}");
+            assert!(words.contains(&"--profile"), "{asked:?}");
+        }
+        assert_eq!(kept_entries(&sb), 1);
+        // The third and later start nothing, and run what was kept.
+        let stats = sb.path().join("native-stats");
+        for _ in 0..2 {
+            let _ = fs::remove_file(&stats);
+            hot_run(&sb, "wait", Some(&stats));
+            let line = fs::read_to_string(&stats).expect("the run found the entry");
+            assert!(line.starts_with("attached=2 loaded=yes "), "{line}");
+        }
+        assert_eq!(warm_log(&sb).0, 1);
+        assert_eq!(started(&sb).len(), 3);
+    }
+
+    #[test]
+    fn a_run_does_not_wait_for_the_compiler_and_whoever_reads_it_does_not_either() {
+        let sb = Sandbox::new();
+        sb.write("s.cig", HOT);
+        // A compiler that says where it is, takes six seconds, and then
+        // answers.
+        let reached = sb.path().join("reached");
+        let slow = format!("pid {}\nsleep 6\n", reached.display());
+        stand_in(&sb, &auto(), &auto_answer(&sb, &slow, &stopping(HOT)));
+        hot_run(&sb, "0", None);
+        hot_run(&sb, "0", None);
+        assert_eq!(warm_log(&sb).0, 0, "nothing is asked with the setting off");
+        // The run that asks ends as soon as its script has, and so does
+        // its output: `hot_run` reads both of the run's streams to their
+        // ends, which it could not while a process the run left behind
+        // held either of them.
+        let took = hot_run(&sb, "on", None);
+        let most = std::time::Duration::from_secs(60);
+        assert!(
+            within(most, || reached.exists()),
+            "the compiler was started"
+        );
+        assert_eq!(warm_log(&sb), (1, vec![]), "and has not answered");
+        assert!(
+            took < std::time::Duration::from_secs(5),
+            "the run took {took:?}, and its compiler six seconds"
+        );
+        // When the compiler has answered, the next run has the code.
+        assert!(
+            within(most, || warm_log(&sb).1 == ["Kept"]),
+            "{:?}",
+            warm_log(&sb)
+        );
+        assert_eq!(kept_entries(&sb), 1);
+        let stats = sb.path().join("native-stats");
+        hot_run(&sb, "on", Some(&stats));
+        let line = fs::read_to_string(&stats).expect("the run found the entry");
+        assert!(line.starts_with("attached=2 loaded=yes "), "{line}");
+        assert_eq!(warm_log(&sb).0, 1);
+    }
+
+    #[test]
+    fn two_runs_at_once_start_one_compiler_between_them() {
+        let sb = Sandbox::new();
+        sb.write("s.cig", HOT);
+        // A compiler that stays for four seconds when it is asked what it
+        // is: long enough for the other run's process to find it at work.
+        let slow = format!("sleep 4\n{}", auto());
+        stand_in(&sb, &slow, &auto_answer(&sb, "", &stopping(HOT)));
+        hot_run(&sb, "0", None);
+        hot_run(&sb, "0", None);
+        std::thread::scope(|runs| {
+            for _ in 0..2 {
+                runs.spawn(|| hot_run(&sb, "wait", None));
+            }
+        });
+        // Each run started its process, on a machine that is not slowed.
+        // One held the lock and asked the compiler; the other found it at
+        // work and asked nothing.
+        let (processes, ended) = warm_log(&sb);
+        assert!((1..=2).contains(&processes), "{processes}: {ended:?}");
+        assert_eq!(ended.len(), processes, "{ended:?}");
+        let kept = ended.iter().filter(|came| *came == "Kept").count();
+        assert_eq!(kept, 1, "{ended:?}");
+        let others = ended.iter().filter(|came| *came != "Kept");
+        assert!(
+            others.clone().all(|came| came.starts_with("NotAsked(")),
+            "{ended:?}"
+        );
+        let asked = started(&sb);
+        let questions = asked.iter().filter(|line| *line == "--versions").count();
+        assert_eq!(questions, 1, "{asked:?}");
+        assert_eq!(kept_entries(&sb), 1);
+    }
 }
