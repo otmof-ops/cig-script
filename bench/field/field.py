@@ -16,6 +16,7 @@ installed as a normal user, started, measured and put on the board by one comman
     check     every program of every side against the output its suite expects (measure.py)
     measure   the passes: both clocks, memory, counters, energy; rows into run/rows/ (measure.py)
     board     board.csv, BOARD.md and GAPS.md from the rows, then held to check_board.py byte for byte
+    programs  the names of the programs (--json: as a list)
     holdout   the hold-out draw of holdout.toml made again and compared; --draw adds new programs
     all       fetch, build, check, measure and board, in that order
 
@@ -979,6 +980,19 @@ def load_suites(more=()):
     return suites
 
 
+def named(suites, only):
+    """The programs of every suite as (suite, program), or those `only` names (`nbody` or `awfy/nbody`,
+    with commas). A name that is no program's is refused: it would leave one out and say nothing."""
+    every = [(s, p) for s in sorted(suites) for p in suites[s].programs]
+    if not only:
+        return every
+    asked = [w for w in only.split(",") if w]
+    for w in asked:
+        if not any(w in (p, f"{s}/{p}") for s, p in every):
+            raise Refuse(f"no program `{w}` (there are: {', '.join(p for _, p in every)})")
+    return [(s, p) for s, p in every if p in asked or f"{s}/{p}" in asked]
+
+
 def suite_source(field, suite, fetch=True):
     """The suite's fetched source, unpacked in src/<suite>/ once its archive's sum is right.
     The archive is get/<sha256>.tar.gz: GitHub's archive of the pinned commit."""
@@ -1146,17 +1160,19 @@ def main(argv=None):
     ap.add_argument("--programs", action="append", default=[], metavar="DIR",
                     help="a further folder with a suite.toml; its programs join the suite of the same name (repeatable)")
     sub = ap.add_subparsers(dest="command", required=True)
-    for word in ("list", "fetch", "verify", "build", "modes", "sizes", "clean", "check", "measure", "board", "holdout", "all"):
+    for word in ("list", "fetch", "verify", "build", "modes", "sizes", "clean", "check", "measure", "board", "programs", "holdout", "all"):
         p = sub.add_parser(word)
-        if word not in ("board", "holdout"):
+        if word not in ("board", "programs", "holdout"):
             p.add_argument("language", nargs="*")
         if word in ("build", "all"):
             p.add_argument("--force", action="store_true", help="build again; the old install comes back if it fails")
             p.add_argument("--keep", action="store_true", help="keep the build folder")
         if word == "modes":
             p.add_argument("--print", action="store_true", help="only print the commands, start nothing")
-        if word in ("modes", "sizes"):
+        if word in ("modes", "sizes", "programs"):
             p.add_argument("--json", action="store_true")
+        if word == "programs":
+            p.add_argument("--only", help="programs, by name or suite/name, with commas")
         if word == "clean":
             p.add_argument("--archives", action="store_true",
                            help="also remove the archives of the named languages that are installed")
@@ -1169,7 +1185,9 @@ def main(argv=None):
             p.add_argument("--passes", type=int, default=11, help="at least 11 (SPEC.md B1)")
             p.add_argument("--rounds", type=int, default=30, help="rounds inside one process, at least 20")
             p.add_argument("--rounds-most", type=int, default=120, help="for a start that never settles")
-            p.add_argument("--budget", type=int, default=60, help="seconds a rounds start may take before it gets fewer rounds")
+            p.add_argument("--budget", type=int, default=20, help="seconds a rounds start may take before it gets fewer rounds")
+            p.add_argument("--look", type=int, default=3,
+                           help="passes after which a side that can't be the best goes on no more (0: every side in every pass)")
             p.add_argument("--builds", type=int, default=5 if word != "check" else 1, help="builds of each built program")
             p.add_argument("--seed", default="388", help="of the passes' order and the paths' lengths")
             p.add_argument("--core", type=int, help="the core to pin to (default: the last performance core)")
@@ -1197,6 +1215,10 @@ def main(argv=None):
             return 0 if holdout(args.holdout, load_suites(args.programs), args.draw, args.seed) else 1
         if args.command == "board":
             return 0 if board_files(args, field) else 1
+        if args.command == "programs":
+            found = [f"{s}/{p}" for s, p in named(load_suites(args.programs), args.only)]
+            say(json.dumps(found) if args.json else "\n".join(found))
+            return 0
         names = field.names(args.language)
         if args.command == "list":
             return 0 if listing(field, names) else 1

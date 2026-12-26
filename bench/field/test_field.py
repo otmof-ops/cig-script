@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import types
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -275,6 +276,13 @@ class Further(Case):
         self.assertEqual((one["program"], one["run"][0]), (two["program"], two["run"][0]))
 
 
+    def test_programs_are_named_and_a_name_that_is_none_is_refused(self):
+        status, said = run_field("programs", "--json", "--only", "awfy/nbody,sieve")
+        self.assertEqual((status, json.loads(said)), (0, ["awfy/sieve", "awfy/nbody"]))
+        status, said = run_field("programs", "--only", "nbdy")
+        self.assertEqual(status, 2)
+        self.assertIn("no program `nbdy`", said)
+
     def test_a_side_of_cigs_own_says_the_commit_it_was_built_from(self):
         ours, versions = self.folder("ours"), os.path.join(self.folder("v"), "versions.toml")
         self.write(os.path.join(ours, "it"), "#!/bin/sh\necho it 1.2.3\n")
@@ -283,6 +291,47 @@ class Further(Case):
         self.assertEqual(field.Field(self.folder("f"), versions, ours).version("it"), "1.2.3")
         self.write(os.path.join(ours, "commits"), "it " + "0123456789" * 4 + "\n")
         self.assertEqual(field.Field(self.folder("f"), versions, ours).version("it"), "1.2.3+0123456")
+
+
+# ---- the look -------------------------------------------------------------------
+
+class Look(unittest.TestCase):
+    TIERS = {"cig": "ours", "cigar": "ours", "quick": "dynamic", "near": "dynamic", "slow": "dynamic", "lean": "dynamic", "gcc": "compiled", "java": "reference"}
+
+    def going(self, table, readings, look=3):
+        """`readings`: table -> dimension -> the values of passes 1, 2, 3, ..."""
+        session = object.__new__(measure.Session)
+        session.a = types.SimpleNamespace(look=look)
+        session.field = types.SimpleNamespace(tables={t: {"tier": tier} for t, tier in self.TIERS.items()})
+        session.got = {("s", "p", t, "m"): {dim: dict(enumerate(values, 1)) for dim, values in dims.items()}
+                       for t, dims in readings.items()}
+        return session.going_on(("s", "p", table, {"name": "m"}))
+
+    READ = {"cig": {"first": [900, 900, 900], "peak": [900] * 3, "warmed": [900] * 3},
+            "cigar": {"first": [9] * 3, "peak": [9] * 3, "warmed": [9] * 3},
+            "quick": {"first": [100, 110, 120], "peak": [50] * 3, "warmed": [10, 11, 12]},
+            "near": {"first": [230, 239, 400], "peak": [300] * 3, "warmed": [25, 25, 25]},
+            "slow": {"first": [241, 242, 243], "peak": [101] * 3, "warmed": [25, 30, 40]},
+            "lean": {"first": [900] * 3, "peak": [40, 40, 40], "warmed": [900] * 3},
+            "gcc": {"first": [1, 1, 1], "peak": [1] * 3, "warmed": [1] * 3},
+            "java": {"first": [100] * 3, "peak": [40] * 3, "warmed": [10] * 3}}
+
+    def test_who_goes_on_after_the_look(self):
+        self.assertEqual(self.going("cig", self.READ), {"first", "rounds"}, "cig's own side, however slow")
+        self.assertEqual(self.going("quick", self.READ), {"first", "rounds"})
+        # 230 is within twice quick's largest first run, 120. 25 is over twice its largest round, 12.
+        self.assertEqual(self.going("near", self.READ), {"first"})
+        self.assertEqual(self.going("lean", self.READ), {"first"}, "the best in memory, and in nothing else")
+        # 241 > 240, 101 > 80 (lean's memory), 25 > 24: out of all of them.
+        self.assertEqual(self.going("slow", self.READ), set())
+        self.assertEqual(self.going("gcc", self.READ), {"first", "rounds"}, "another tier is another race")
+        self.assertEqual(self.going("java", self.READ), set(), "nothing is judged against a reference")
+
+    def test_only_the_looks_passes_count(self):
+        later = {t: {d: list(v) for d, v in dims.items()} for t, dims in self.READ.items()}
+        later["slow"]["warmed"] += [1, 1, 1]
+        self.assertEqual(self.going("slow", later), set())
+        self.assertEqual(self.going("slow", later, look=6), {"rounds"})
 
 
 # ---- the hold-out draw ----------------------------------------------------------
@@ -711,7 +760,19 @@ class Runner(Case):
             rows = [json.loads(line) for line in f]
         timed = [r for r in rows if r["part"] == "time"]
         self.assertEqual({(r["language"], r["program"]) for r in timed}, {("cig", "good"), ("shell", "good")})
-        self.assertEqual(len(timed), 2 * 5 * 3)
+        self.assertEqual(len(timed), 2 * (3 * 3 + 2 * 2), "three readings in each pass of the look, then no second run")
+        self.assertEqual({r["pass"] for r in timed if r["reading"] == "second"}, {1, 2, 3})
+        looked = [r for r in rows if r["part"] == "look"]
+        self.assertEqual([(r["program"], r["passes"]) for r in looked], [("good", 3), ("bad", 3)])
+        self.assertIn("cig run", [side for sides in looked[0]["goes_on"].values() for side in sides])
+        # Taken up again, the session goes on after its last pass and comes to the same from its rows.
+        status, said = run_field(*base, "measure", "cig", "shell", *only, "--holdout", holdout, "--size", "full", "--dry",
+                                 "--passes", "1", "--rounds", "6", "--machine", "test machine", "--session", "measured")
+        self.assertEqual(status, 1, said)
+        with open(os.path.join(root, "run", "rows", "measured.jsonl"), encoding="utf-8") as f:
+            more = [json.loads(line) for line in f][len(rows):]
+        self.assertEqual({r["pass"] for r in more if r["part"] == "time"}, {6})
+        self.assertEqual([r["goes_on"] for r in more if r["part"] == "look"], [r["goes_on"] for r in looked])
         self.assertTrue(all(r["dry"] and r["machine"] == "test machine" and r["core"] is not None and "profile" in r
                             and "load" in r and r["clocksource"] is not None and r["status"] == "ok" for r in timed))
         self.assertEqual({tuple(r["rounds_ns"]) for r in timed if r["reading"] == "rounds"}, {tuple(2000001 + i for i in range(6))})

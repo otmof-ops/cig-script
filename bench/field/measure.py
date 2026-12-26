@@ -5,7 +5,8 @@
 
 One session on one machine: the conditions, every build, every check, then the passes. In a pass every
 (side, program) pair is measured once, in a shuffled order: a first run and a second run from outside, and
-the rounds inside one process. Every start goes through `launch` (launch.c), pinned to one performance
+the rounds inside one process. After the first passes, the look, a side that can't be the best of its tier
+in what a start reads gets no more such starts (SPEC.md B1). Every start goes through `launch` (launch.c), pinned to one performance
 core, with exactly the side's environment. Rows go to <field>/run/rows/<session>.jsonl, one JSON object a
 line, appended and never rewritten. Nothing is measured while the machine is busy or saving power: the
 runner says so and waits (`--dry` measures anyway and marks every row).
@@ -36,6 +37,8 @@ KNOWN_MB = (64, 256)
 KNOWN_OFF = 2           # percent the memory reading may be off the known amount
 BUSY_MOST = 0.5         # of one processor, over the whole machine
 CORE_BUSY_MOST = 0.05   # of the pinned core
+OUT = 2                 # after the look: out of the running where the smallest value is over this times the best's largest
+STARTS = {"first": ("first", "peak", "energy"), "rounds": ("warmed",)}     # what each start reads that is judged
 REPORT = ("wall_ns", "user_us", "sys_us", "peak_kb", "minor_faults", "major_faults", "status",
           "instructions", "cycles", "cache_misses", "branch_misses", "energy_before", "energy_after")
 
@@ -160,6 +163,7 @@ class Session:
         folder = os.path.join(field.root, "run", "rows")
         os.makedirs(folder, exist_ok=True)
         self.path = os.path.join(folder, self.name + ".jsonl")
+        self.got = {}            # (suite, program, table, mode) -> dimension -> pass -> value
         self.done_passes = self.passes_in_file()
         self.rows = open(self.path, "a", encoding="utf-8")
         self.runs = os.path.join(field.root, "run", "launch")
@@ -188,13 +192,57 @@ class Session:
     # ---- rows
 
     def passes_in_file(self):
-        """The passes an earlier session of this name finished: a resumed session goes on after them."""
-        done = 0
-        for line in read(self.path).splitlines():
-            row = json.loads(line)
+        """The passes an earlier session of this name finished: a resumed session goes on after them, and
+        knows from their rows who is out of the running."""
+        done, rows = 0, [json.loads(line) for line in read(self.path).splitlines()]
+        for row in rows:
             if row.get("part") == "pass":
                 done = max(done, row["pass"])
+        for row in rows:
+            if row.get("part") == "time" and row.get("status") == "ok" and row["pass"] <= done:
+                self.keep(row)
         return done
+
+    def keep(self, row):
+        """What one start read, by dimension and pass: what the look goes by."""
+        mine = self.got.setdefault((row["suite"], row["program"], row["language"], row["mode"]), {})
+        read_now = {}
+        if row["reading"] == "first":
+            read_now = {"first": row["wall_ns"], "peak": row["peak_kb"], "energy": row.get("energy_uj")}
+        elif row["reading"] == "rounds":
+            read_now = {"warmed": board.settle(row["rounds_ns"])[2]}
+        for dim, value in read_now.items():
+            if value is not None:
+                mine.setdefault(dim, {})[row["pass"]] = value
+
+    def going_on(self, unit):
+        """The starts a side still gets for a program after the look: those that read something it could
+        still be the best of its tier in. cig's own sides get every one, `reference` sides none."""
+        s, p, n, m = unit
+        tier = self.field.tables[n].get("tier")
+        if tier == "ours":
+            return set(STARTS)
+        if tier == "reference":
+            return set()
+        look = self.a.look
+        seen = {}                # dimension -> [(values of the look, table, mode)] of the tier
+        for (suite, prog, table, mode), dims in self.got.items():
+            if (suite, prog) == (s, p) and self.field.tables[table].get("tier") == tier:
+                for dim, by_pass in dims.items():
+                    values = [v for number, v in by_pass.items() if number <= look]
+                    if values:
+                        seen.setdefault(dim, []).append((values, table, mode))
+        goes = set()
+        for start, dims in STARTS.items():
+            for dim in dims:
+                sides = seen.get(dim, [])
+                mine = next((v for v, table, mode in sides if (table, mode) == (n, m["name"])), None)
+                if mine is None:
+                    continue
+                best = min(sides, key=lambda one: (board.median(one[0]), one[1], one[2]))[0]
+                if min(mine) <= OUT * max(best):
+                    goes.add(start)
+        return goes
 
     def row(self, part, **values):
         row = {"part": part, "at": utc(), "session": self.name, "machine": self.machine, "profile": F_profile(),
@@ -329,7 +377,7 @@ class Session:
                  aslr=read("/proc/sys/kernel/randomize_va_space").strip(),
                  perf_event_paranoid=read("/proc/sys/kernel/perf_event_paranoid").strip(),
                  energy="read" if self.energy else "not readable", under=F.under(), seed=str(self.a.seed),
-                 passes=self.a.passes, rounds=self.a.rounds, rounds_most=self.a.rounds_most, budget=self.a.budget,
+                 passes=self.a.passes, look=self.a.look, rounds=self.a.rounds, rounds_most=self.a.rounds_most, budget=self.a.budget,
                  size=self.a.size, versions=versions, scripts=scripts,
                  sides=[f"{n} {m['name']}" for n, m in self.sides],
                  programs=[f"{s}/{p}" for s, p in self.programs])
@@ -428,16 +476,18 @@ class Session:
         os.symlink(os.path.dirname(c["program"]), folder)
         return {"program": os.path.join(folder, os.path.basename(c["program"]))}
 
-    def measure(self, number, order, suite, prog, name, mode):
-        """One pair in one pass: first, second, rounds. False when it may not be measured any more."""
+    def measure(self, number, order, suite, prog, name, mode, starts=tuple(STARTS), look=True):
+        """One pair in one pass: first, second, rounds, or those of them the look has left. False when it
+        may not be measured any more."""
         self.quiet()
         s = self.suites[suite]
         pad = self.rng.randrange(1, 256)
         at = self.place(self.commands(suite, prog, name, mode), pad)
         expect = s.expect(prog, self.a.size)
         common = dict(self.unit(suite, prog, name, mode), **{"pass": number}, order=order, pad=pad)
-        first_ns = None
-        for reading in ("first", "second"):
+        # The second run is shown and not judged, but in a start-up suite: the look reads it often enough.
+        outside = [r for r in ("first", "second") if "first" in starts and (r == "first" or look or s.kind == "startup")]
+        for reading in outside:
             c = self.commands(suite, prog, name, mode, at=at)
             self.field.home(name, c["places"], fresh=reading == "first")
             reports, out, err, why = self.launch(c["run"], c["env"], "time", self.a.seconds, cwd=c["places"]["home"])
@@ -446,16 +496,18 @@ class Session:
             values = {k: v for k, v in (reports[0] if reports else {}).items() if k != "status"}
             if reading == "second":
                 values["home_bytes"] = weigh(c["places"]["home"])
-            self.row("time", **common, reading=reading, clock="CLOCK_MONOTONIC, by the launcher",
-                     status="ok" if why is None else "failed", why=why, **values)
+            row = self.row("time", **common, reading=reading, clock="CLOCK_MONOTONIC, by the launcher",
+                           status="ok" if why is None else "failed", why=why, **values)
             if why:
                 return False
-            first_ns = first_ns or values["wall_ns"]
-        if s.kind == "startup":
+            self.keep(row)
+        if s.kind == "startup" or "rounds" not in starts:
             return True
+        firsts = self.got[(suite, prog, name, mode["name"])]["first"]
+        first_ns = firsts[number] if number in firsts else board.median(list(firsts.values()))
         asked = self.a.rounds
         if first_ns * asked > self.a.budget * 10 ** 9:
-            asked = max(10, self.a.budget * 10 ** 9 // first_ns)
+            asked = max(5 if look else 10, self.a.budget * 10 ** 9 // first_ns)
         most = max(asked, self.a.rounds_most * asked // self.a.rounds)
         attempt = 0
         while True:
@@ -470,11 +522,12 @@ class Session:
                 why = wrong(reports[0]["status"], out, "", expect, None)
             values = {k: v for k, v in (reports[0] if reports else {}).items() if k != "status"}
             cls = board.settle(rounds)[0] if rounds else None
-            self.row("time", **common, reading="rounds", attempt=attempt, rounds_asked=asked, rounds_ns=rounds,
-                     settled=cls, clock="the program's own, inside the process",
-                     status="ok" if why is None else "failed", why=why, **values)
+            row = self.row("time", **common, reading="rounds", attempt=attempt, rounds_asked=asked, rounds_ns=rounds,
+                           settled=cls, clock="the program's own, inside the process",
+                           status="ok" if why is None else "failed", why=why, **values)
             if why:
                 return False
+            self.keep(row)
             if cls != "never settled" or asked * 2 > most:
                 return True
             asked *= 2
@@ -499,6 +552,18 @@ class Session:
                      bar=mine.get("bar"), judged=mode.get("judged"), version=self.field.version(name),
                      runtime_bytes=runtime, install_bytes=install)
 
+    def say_look(self, live, units, goes):
+        """What the look came to, a row and a line a program."""
+        for s, p in self.programs:
+            words = {}
+            for u in live:
+                if u[:2] == (s, p):
+                    starts = goes[units.index(u)]
+                    what = "out" if not starts else "both" if len(starts) == len(STARTS) else f"{starts.copy().pop()} only"
+                    words.setdefault(what, []).append(f"{u[2]} {u[3]['name']}")
+            self.row("look", suite=s, program=p, passes=self.a.look, factor=OUT, goes_on=words)
+            F.say(f"measure: after the look, {s}/{p}: " + "; ".join(f"{k}: {', '.join(words[k])}" for k in sorted(words)))
+
     def run(self, parts):
         a = self.a
         F.say(f"measure: session {self.name}, machine class `{self.machine}`, core {self.core} ({self.core_kind}), "
@@ -520,11 +585,17 @@ class Session:
         self.sizes()
         live = [u for u in units if self.checked[(u[2], u[3]["name"], u[0], u[1])]]
         started = time.monotonic()
+        goes = None                         # after the look: a unit's place in `units` -> the starts it still gets
         for number in range(self.done_passes + 1, self.done_passes + a.passes + 1):
-            order = list(live)
+            look = not a.look or number <= a.look
+            if not look and goes is None:
+                goes = {units.index(u): self.going_on(u) for u in live}
+                self.say_look(live, units, goes)
+            order = [u for u in live if look or goes[units.index(u)]]
             random.Random(f"{a.seed}:{number}").shuffle(order)
             for at, (s, p, n, m) in enumerate(order, 1):
-                if not self.measure(number, at, s, p, n, m):
+                starts = set(STARTS) if look else goes[units.index((s, p, n, m))]
+                if not self.measure(number, at, s, p, n, m, starts, look):
                     live.remove((s, p, n, m))
                     F.say(f"measure: {s}/{p} {n} {m['name']} failed in pass {number} and is measured no more (see the rows)")
             self.row("pass", **{"pass": number}, pairs=len(order))
@@ -580,10 +651,9 @@ def run(field, suites, a, parts):
             F.say(f"{name}: LEFT OUT: {why}")
             continue
         sides += [(name, mode) for mode in field.tables[name].get("mode", [])]
-    programs = [(s, p) for s in sorted(suites) for p in suites[s].programs
-                if not a.only or p in a.only.split(",") or f"{s}/{p}" in a.only.split(",")]
+    programs = F.named(suites, a.only)
     if not sides or not programs:
-        raise F.Refuse("nothing to measure: no side is installed, or --only names no program")
+        raise F.Refuse("nothing to measure: no side is installed, or there is no program")
     for s in {s for s, _ in programs}:
         F.suite_source(field, suites[s], fetch=False)
     session = Session(field, suites, a, sides, programs, parts)

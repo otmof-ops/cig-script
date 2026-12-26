@@ -35,6 +35,7 @@ python3 bench/field/field.py --field /path/to/field --ours /path/to/bin all --ma
 | `check` | every program of every side, once at the size and once with two rounds, against the suite's expected output |
 | `measure` | the conditions, the builds, the check again, then the passes; rows into `<field>/run/rows/<session>.jsonl` |
 | `board` | `board.csv`, `BOARD.md`, `GAPS.md` from the rows; then `check_board.py` makes them again and the two are compared |
+| `programs` | names every program |
 | `holdout` | makes every draw of `holdout.toml` again and refuses a file that does not agree |
 
 Languages are named after the command (`measure cig cigar luajit`), programs with `--only nbody,json`. The field's folder is `--field`, `CIG_FIELD`, or `$XDG_CACHE_HOME/cig-field`; the whole field is about 8 GB. `CIG_FIELD_UNDER` is a command put in front of every start, for a memory and time ceiling.
@@ -42,6 +43,8 @@ Languages are named after the command (`measure cig cigar luajit`), programs wit
 ## Measuring
 
 `measure` refuses fewer than 11 passes, and it measures nothing while the machine is busy or saving power: it says so and waits (`--wait-most` seconds, then it ends with status 3 and the rows it has). Every start is pinned to one performance core, which is written into every row with the power profile, the load and the clock.
+
+**The first three passes look at everybody** (`--look`). After them a side gets only the starts in which it could still be the best of its tier: a slow interpreter's rounds take most of a session's time, and no cell is judged against them. The session says who goes on with what, and the rules are in `SPEC.md` (B1).
 
 `--no-network` starts the whole session inside one network namespace, made once, by `unshare --user --map-user=UID --map-group=GID --net` (or by the command in `CIG_FIELD_NO_NETWORK`), and then refuses to measure where it still sees an interface other than `lo`. `--no-network --print` only prints the command. Fetch and build first: nothing can be downloaded inside.
 
@@ -68,7 +71,7 @@ Write it for every language of the suite by the suite's rules, started as `NAME 
 
 ## On GitHub's machines
 
-`.github/workflows/field.yml` runs by hand (`workflow_dispatch`) on the x86-64 and the aarch64 runner. For each machine one job does everything that is timed, so every row of a machine comes from one machine: it builds cig's tools from cig-compile's `main` and what that pins, fetches and builds the field, checks, measures with `--no-network`, and makes the machine's board. A last job makes one board from both machines' rows. The board, the gaps and the rows are the run's artifacts; nothing is committed. A hosted job ends after six hours, and the whole field at eleven passes takes longer: name the languages and programs of a run in its inputs.
+`.github/workflows/field.yml` runs by hand (`workflow_dispatch`) on the x86-64 and the aarch64 runner. One job a machine builds cig's tools from cig-compile's `main` and what that pins, and installs the field. Then a job for each program on each machine checks it and measures every side of it with `--no-network`: the board takes a program whole from one session, so one job, on one runner, is what it needs. A last job makes one board from every row. The board, the gaps and the rows are the run's artifacts; nothing is committed.
 
 ## Tests
 

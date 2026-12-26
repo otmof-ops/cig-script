@@ -67,9 +67,14 @@ Further folders (`--programs DIR`, each with a `suite.toml` of the same format) 
    - **first:** a fresh home, then `NAME SIZE`. One row, `reading = "first"`;
    - **second:** the same again in that home. One row, `reading = "second"`, with what the home now weighs (`home_bytes`);
    - **rounds:** a fresh home, then `NAME SIZE ROUNDS`. One row, `reading = "rounds"`, with every round's time (`rounds_ns`). A start that never settles (B4) is started again with twice the rounds, up to `--rounds-most`.
+
+   **The look.** The first three passes (`--look`) take every pair, and every start of it. A slow interpreter's run at a size that is right for a compiler lasts half a minute, and no cell is judged against it. So after the look a side gets only the starts in which it could still be the best of its tier. For a program and a tier, a side is **out of the running** in a dimension when its smallest value of the look is more than twice the largest value of the side with the lowest median. It gets the `first` start while it's in the running for `first`, `peak` or `energy`, and the `rounds` start while it is for `warmed`. A side that's out of all four isn't started again for that program. `second` is read in the look only, except in a `startup` suite: it's shown, and gives what a run leaves on disk.
+   - **cig's own sides are never out,** and `reference` sides, which nothing is judged against, get the look's passes and no more.
+   - **It's fair to whoever could win:** a side that could be the best runs beside cig in every pass of the session. One that's out stays on the board with what the look read, and its `n` says so. Should such a side ever have the lowest median of a tier, its few readings make the cell `too few`, which is open and not won.
+   - A resumed session finds out from its own rows who is out. The `look` row of each program says who goes on with what.
 5. **Sizes.** One row a side, before the passes: the runtime's files and the whole install, in bytes.
 
-`ROUNDS` is `--rounds` (default 30, at least 20) for a side whose first run took under `--budget / rounds` seconds; a slower side gets `budget // first`, and never fewer than 10. The number asked is in the row.
+`ROUNDS` is `--rounds` (default 30, at least 20) for a side whose first run took under `--budget / rounds` seconds (`--budget` is 20 s); a slower side gets `budget // first`, and never fewer than 10, or 5 in the look. The number asked is in the row.
 
 ### B2. The launcher and what it reads
 
