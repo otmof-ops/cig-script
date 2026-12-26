@@ -1,3 +1,6 @@
 /target
 **/*.rs.bk
 .cigscript/
+
+# Python
+__pycache__/

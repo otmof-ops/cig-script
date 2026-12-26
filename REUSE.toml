@@ -16,6 +16,14 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Jay Taylor (https://github.com/otmof-ops/cig-script)"
 SPDX-License-Identifier = "CC-BY-4.0"
 
+# Ported from Are We Fast Yet: each program's own head has the notices it came with and its license.
+# What has no head of its own there (the suite's table) is the project's.
+[[annotations]]
+path = ["bench/field/programs/awfy/**"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Jay Taylor (https://github.com/otmof-ops/cig-script)"
+SPDX-License-Identifier = "FSL-1.1-ALv2"
+
 [[annotations]]
 path = ["examples/**"]
 precedence = "aggregate"

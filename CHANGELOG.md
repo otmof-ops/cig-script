@@ -39,6 +39,25 @@ the release does not publish without one (`tests/release_corpus.rs`,
   sets the clock. It counts from the first time a run asks, so the first answer
   is 0 or near it. Inside a pass it is a clock like the others, and needs
   `until`.
+- **The field: every language cig is held against, from one command** (#388,
+  S1). `bench/field/field.py` fetches what runs thirteen languages at pinned
+  versions, holds each release to its sha256 and its project's signature,
+  installs them as a normal user, starts them in 32 documented ways, and puts
+  them on one board with `cig run`, compiled CigScript and compiled
+  CigarScript. The board is made by one script and made again by another that
+  shares no code with it.
+  - **The programs** are Are We Fast Yet's, the same code in every language:
+    ported by hand to CigScript, CigarScript, Go, Zig, PHP, Julia and Rust,
+    and the suite's own in C++, C#, Java, JavaScript, Lua, Python and Ruby.
+    Each prints one line, and a side that doesn't isn't measured. Two of the
+    fourteen have no license at their source and aren't here.
+  - **`SPEC.md`** defines every number, and `holdout.toml` names the quarter of
+    the programs that tunes nothing, drawn before anything was measured.
+  - **A session looks first:** after three passes over everybody only the sides
+    that could still be the best of their tier go on, so a program's session
+    fits in one job of GitHub's runners.
+  - CI runs the harness's own tests, and the CigScript programs on both
+    engines.
 - **The Linux releases for ARM are loaded at another address each time,** as
   every other release of cig is (#339, decision 0026). Rust links a static
   program so for x86-64 alone, and cig's `linux-aarch64` and `linux-arm` lay

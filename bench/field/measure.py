@@ -1,0 +1,667 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""measure.py: the timed part of the field (issue #388). Called by field.py; SPEC.md part B is its definition.
+
+One session on one machine: the conditions, every build, every check, then the passes. In a pass every
+(side, program) pair is measured once, in a shuffled order: a first run and a second run from outside, and
+the rounds inside one process. After the first passes, the look, a side that can't be the best of its tier
+in what a start reads gets no more such starts (SPEC.md B1). Every start goes through `launch` (launch.c), pinned to one performance
+core, with exactly the side's environment. Rows go to <field>/run/rows/<session>.jsonl, one JSON object a
+line, appended and never rewritten. Nothing is measured while the machine is busy or saving power: the
+runner says so and waits (`--dry` measures anyway and marks every row).
+"""
+
+import datetime
+import hashlib
+import json
+import os
+import random
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+import board
+import field as F
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOOLS = ("launch", "floor", "known")
+ROUND_LINE = re.compile(r"(?:info: )?round (\d+) (\d+)")
+SAVING = ("low-power", "power-saver")
+RAPL = "/sys/class/powercap/intel-rapl:0/energy_uj"
+KNOWN_MB = (64, 256)
+KNOWN_OFF = 2           # percent the memory reading may be off the known amount
+BUSY_MOST = 0.5         # of one processor, over the whole machine
+CORE_BUSY_MOST = 0.05   # of the pinned core
+OUT = 2                 # after the look: out of the running where the smallest value is over this times the best's largest
+STARTS = {"first": ("first", "peak", "energy"), "rounds": ("warmed",)}     # what each start reads that is judged
+REPORT = ("wall_ns", "user_us", "sys_us", "peak_kb", "minor_faults", "major_faults", "status",
+          "instructions", "cycles", "cache_misses", "branch_misses", "energy_before", "energy_after")
+
+
+class Stop(Exception):
+    """The session ends here, with what it has."""
+
+    def __init__(self, status, words):
+        super().__init__(words)
+        self.status = status
+
+
+def utc():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def cpu_list(text):
+    """"0-5,8" as [0, 1, 2, 3, 4, 5, 8]."""
+    cpus = []
+    for part in text.strip().split(","):
+        if part:
+            low, _, high = part.partition("-")
+            cpus += range(int(low), int(high or low) + 1)
+    return cpus
+
+
+def performance_cores(sys_root="/sys"):
+    """The machine's performance cores among those this process may use, and how they are known."""
+    allowed = sorted(os.sched_getaffinity(0))
+    named = [c for c in cpu_list(read(f"{sys_root}/devices/cpu_core/cpus")) if c in allowed]
+    if named:
+        return named, "performance (cpu_core)"
+    capacity = {c: int(text) for c in allowed
+                if (text := read(f"{sys_root}/devices/system/cpu/cpu{c}/cpu_capacity").strip()).isdigit()}
+    if capacity and len(set(capacity.values())) > 1:
+        top = max(capacity.values())
+        return [c for c in allowed if capacity.get(c) == top], "performance (largest cpu_capacity)"
+    return allowed, "all cores alike"
+
+
+def interfaces(proc_root="/proc"):
+    """The network interfaces of this process's own namespace. /proc/net/dev is read, not /sys/class/net:
+    sysfs shows the namespace it was mounted in, which is the machine's."""
+    return sorted(line.split(":")[0].strip() for line in read(f"{proc_root}/net/dev").splitlines()[2:] if ":" in line)
+
+
+def network_wrap():
+    """The command that makes the session's one network namespace: CIG_FIELD_NO_NETWORK, or unshare as
+    this user (the user keeps its number inside, so homes and files are its own)."""
+    given = os.environ.get("CIG_FIELD_NO_NETWORK")
+    if given:
+        return shlex.split(given)
+    return ["unshare", "--user", f"--map-user={os.getuid()}", f"--map-group={os.getgid()}", "--net", "--"]
+
+
+def weigh(path):
+    """Bytes of a file or a tree by st_size; a file linked twice counts once. None where there is nothing."""
+    if not os.path.lexists(path):
+        return None
+    if not os.path.isdir(path) or os.path.islink(path):
+        return os.stat(path).st_size
+    seen, total = set(), 0
+    for base, _, leaves in os.walk(path):
+        for leaf in leaves:
+            st = os.lstat(os.path.join(base, leaf))
+            if (st.st_dev, st.st_ino) not in seen:
+                seen.add((st.st_dev, st.st_ino))
+                total += st.st_size
+    return total
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        h.update(f.read())
+    return h.hexdigest()
+
+
+def stat_ticks():
+    """Per processor: (busy ticks, all ticks) from /proc/stat."""
+    ticks = {}
+    for line in read("/proc/stat").splitlines():
+        word = line.split()
+        if word and word[0].startswith("cpu") and word[0] != "cpu":
+            n = [int(x) for x in word[1:9]]
+            ticks[int(word[0][3:])] = (sum(n) - n[3] - n[4], sum(n))
+    return ticks
+
+
+def parse_rounds(err, asked):
+    """The rounds of a start's standard error, in nanoseconds, or (None, why). Nothing else may be there."""
+    rounds = []
+    for line in err.splitlines():
+        m = ROUND_LINE.fullmatch(line)
+        if m is None:
+            return None, f"standard error has a line that is no round: {line[:200]!r}"
+        if int(m.group(1)) != len(rounds) + 1:
+            return None, f"round {m.group(1)} where round {len(rounds) + 1} was due"
+        rounds.append(int(m.group(2)))
+    if len(rounds) != asked:
+        return None, f"{len(rounds)} rounds on standard error, {asked} asked"
+    return rounds, None
+
+
+class Session:
+    def __init__(self, field, suites, a, sides, programs, parts):
+        self.field, self.suites, self.a = field, suites, a
+        self.sides, self.programs = sides, programs         # [(table, mode)], [(suite, program)]
+        self.machine = a.machine or f"{field.arch.replace('_', '-')} machine"
+        self.dry = bool(a.dry) or "measure" not in parts    # a check alone waits for nothing and times nothing
+        self.why_dry = [] if "measure" in parts else ["a check, not a measurement"]
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        self.name = a.session or f"{re.sub(r'[^a-z0-9]+', '-', self.machine.lower()).strip('-')}-{stamp}"
+        folder = os.path.join(field.root, "run", "rows")
+        os.makedirs(folder, exist_ok=True)
+        self.path = os.path.join(folder, self.name + ".jsonl")
+        self.got = {}            # (suite, program, table, mode) -> dimension -> pass -> value
+        self.done_passes = self.passes_in_file()
+        self.rows = open(self.path, "a", encoding="utf-8")
+        self.runs = os.path.join(field.root, "run", "launch")
+        self.places = os.path.join(field.root, "run", "place")
+        for folder in (self.runs, self.places):
+            shutil.rmtree(folder, ignore_errors=True)
+            os.makedirs(folder)
+        cores, self.core_kind = performance_cores()
+        self.core = a.core if a.core is not None else cores[-1]
+        if a.core is not None and a.core not in cores:
+            self.core_kind = "chosen by --core, not a performance core" if "alike" not in self.core_kind else self.core_kind
+        self.before = os.sched_getaffinity(0)
+        others = self.before - {self.core}
+        if others:               # this process and what it starts keep off the measured core
+            os.sched_setaffinity(0, others)
+        self.network = "none" if interfaces() in ([], ["lo"]) else "open"
+        self.busy = None
+        self.built = {}          # (table, mode, program file) -> why it failed, or None
+        self.checked = {}        # (table, mode, suite, program) -> True where it may be measured
+        self.floor_kb = None
+        self.rng = random.Random(str(a.seed))
+        self.tools = self.build_tools()
+        self.counters = None     # known after the first start
+        self.energy = os.access(RAPL, os.R_OK)
+
+    # ---- rows
+
+    def passes_in_file(self):
+        """The passes an earlier session of this name finished: a resumed session goes on after them, and
+        knows from their rows who is out of the running."""
+        done, rows = 0, [json.loads(line) for line in read(self.path).splitlines()]
+        for row in rows:
+            if row.get("part") == "pass":
+                done = max(done, row["pass"])
+        for row in rows:
+            if row.get("part") == "time" and row.get("status") == "ok" and row["pass"] <= done:
+                self.keep(row)
+        return done
+
+    def keep(self, row):
+        """What one start read, by dimension and pass: what the look goes by."""
+        mine = self.got.setdefault((row["suite"], row["program"], row["language"], row["mode"]), {})
+        read_now = {}
+        if row["reading"] == "first":
+            read_now = {"first": row["wall_ns"], "peak": row["peak_kb"], "energy": row.get("energy_uj")}
+        elif row["reading"] == "rounds":
+            read_now = {"warmed": board.settle(row["rounds_ns"])[2]}
+        for dim, value in read_now.items():
+            if value is not None:
+                mine.setdefault(dim, {})[row["pass"]] = value
+
+    def going_on(self, unit):
+        """The starts a side still gets for a program after the look: those that read something it could
+        still be the best of its tier in. cig's own sides get every one, `reference` sides none."""
+        s, p, n, m = unit
+        tier = self.field.tables[n].get("tier")
+        if tier == "ours":
+            return set(STARTS)
+        if tier == "reference":
+            return set()
+        look = self.a.look
+        seen = {}                # dimension -> [(values of the look, table, mode)] of the tier
+        for (suite, prog, table, mode), dims in self.got.items():
+            if (suite, prog) == (s, p) and self.field.tables[table].get("tier") == tier:
+                for dim, by_pass in dims.items():
+                    values = [v for number, v in by_pass.items() if number <= look]
+                    if values:
+                        seen.setdefault(dim, []).append((values, table, mode))
+        goes = set()
+        for start, dims in STARTS.items():
+            for dim in dims:
+                sides = seen.get(dim, [])
+                mine = next((v for v, table, mode in sides if (table, mode) == (n, m["name"])), None)
+                if mine is None:
+                    continue
+                best = min(sides, key=lambda one: (board.median(one[0]), one[1], one[2]))[0]
+                if min(mine) <= OUT * max(best):
+                    goes.add(start)
+        return goes
+
+    def row(self, part, **values):
+        row = {"part": part, "at": utc(), "session": self.name, "machine": self.machine, "profile": F_profile(),
+               "load": float(read("/proc/loadavg").split()[0] or 0), "busy": self.busy, "core": self.core,
+               "core_kind": self.core_kind, "clocksource": clocksource(), "network": self.network,
+               "dry": self.dry, **values}
+        if self.dry:
+            row["why_dry"] = "; ".join(self.why_dry) or "asked for with --dry"
+        self.rows.write(json.dumps(row, sort_keys=True) + "\n")
+        self.rows.flush()
+        return row
+
+    def unit(self, suite, prog, name, mode):
+        t = self.field.tables[name]
+        return {"suite": suite, "kind": self.suites[suite].kind, "program": prog, "language": name,
+                "name": t.get("name", name), "mode": mode["name"], "tier": t.get("tier"), "bar": t.get("bar"),
+                "judged": mode.get("judged"), "version": self.field.version(name), "size": self.a.size,
+                "extra": bool(self.suites[suite].programs[prog]["extra"])}
+
+    # ---- the launcher
+
+    def build_tools(self):
+        """launch, floor and known, by the machine's C compiler: static where it can link so (a small
+        parent leaves a small floor under every memory reading)."""
+        cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+        if cc is None:
+            raise F.Refuse("measuring needs a C compiler (cc, gcc or clang) for its launcher: none is on PATH")
+        folder = os.path.join(self.field.root, "bin", "field-tools")
+        os.makedirs(folder, exist_ok=True)
+        tools = {}
+        for name in TOOLS:
+            src, exe = os.path.join(HERE, name + ".c"), os.path.join(folder, name)
+            for flags in (["-static"], []):
+                got = subprocess.run([cc, "-O2", *flags, "-o", exe, src], capture_output=True, text=True)
+                if got.returncode == 0:
+                    break
+            else:
+                raise F.Refuse(f"{cc} could not build {name}.c: {got.stderr.strip()[-400:]}")
+            tools[name] = exe
+        return tools
+
+    def launch(self, cmd, env, tag, seconds, count=1, cwd=None):
+        """`cmd` through the ceiling (CIG_FIELD_UNDER) and the launcher. Returns (reports, out, err, why):
+        one report a run, the files' text, and why there is no report where there is none."""
+        base = os.path.join(self.runs, tag)
+        out, err, report = base + ".out", base + ".err", base + ".report"
+        for path in (out, err, report):
+            if os.path.lexists(path):
+                os.remove(path)
+        argv = [*F.under(), self.tools["launch"], "-c", str(self.core), "-o", out, "-e", err, "-r", report,
+                "-n", str(count), "-p"]
+        if self.energy:
+            argv += ["-j", RAPL]
+        for key, value in env.items():
+            argv += ["-E", f"{key}={value}"]
+        why = None
+        proc = subprocess.Popen([*argv, "--", *cmd], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, cwd=cwd, start_new_session=True)
+        try:
+            _, said = proc.communicate(timeout=seconds)
+            if proc.returncode != 0:
+                why = f"the launcher ended with status {proc.returncode}: {said.decode(errors='replace').strip()[-300:]}"
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.communicate()
+            why = f"no end after {seconds} s"
+        reports = []
+        for line in read(report).splitlines():
+            n = [int(x) for x in line.split("\t")]
+            r = dict(zip(REPORT, n))
+            before, after = r.pop("energy_before"), r.pop("energy_after")
+            r["counters"] = "read" if r["instructions"] >= 0 else "not readable"
+            for key in ("instructions", "cycles", "cache_misses", "branch_misses"):
+                r[key] = r[key] if r[key] >= 0 else None
+            if before >= 0 and after >= 0:      # the counter starts over at its range's end
+                span = int(read(os.path.dirname(RAPL) + "/max_energy_range_uj").strip() or 0)
+                r["energy_uj"], r["energy"] = (after - before) % span if after < before and span else after - before, "read"
+            else:
+                r["energy_uj"], r["energy"] = None, "not readable"
+            reports.append(r)
+        if not reports and why is None:
+            why = "the launcher wrote no report"
+        return reports, read(out), read(err), why
+
+    # ---- the machine
+
+    def quiet(self):
+        """Waits until the machine is neither busy nor saving power (SPEC.md B6). A dry run does not wait."""
+        waited = 0
+        while True:
+            before = stat_ticks()
+            time.sleep(0.1)
+            after = stat_ticks()
+            share = {c: (after[c][0] - before[c][0]) / max(1, after[c][1] - before[c][1]) for c in after if c in before}
+            self.busy = round(sum(share.values()), 2)
+            why = []
+            if F_profile() in SAVING:
+                why.append(f"the machine is saving power (profile {F_profile()})")
+            if self.busy > BUSY_MOST:
+                why.append(f"the machine is busy ({self.busy} of a processor in use)")
+            elif share.get(self.core, 0) > CORE_BUSY_MOST:
+                why.append(f"core {self.core} is busy")
+            if not why:
+                return
+            if self.dry:
+                for w in why:
+                    w = w.split(" (")[0]
+                    if w not in self.why_dry:
+                        self.why_dry.append(w)
+                return
+            if waited >= self.a.wait_most:
+                raise Stop(3, f"{'; '.join(why)}, and stayed so for {waited} s: nothing more is measured")
+            F.say(f"measure: {'; '.join(why)}: nothing is measured now, looking again in 15 s")
+            time.sleep(15)
+            waited += 15
+
+    def conditions(self, parts):
+        cpu = next((line.split(":", 1)[1].strip() for line in read("/proc/cpuinfo").splitlines()
+                    if line.startswith(("model name", "CPU part"))), None)
+        versions = {name: self.field.version(name) for name in sorted({s[0] for s in self.sides})}
+        scripts = {leaf: sha256(os.path.join(HERE, leaf))
+                   for leaf in ("field.py", "measure.py", "board.py", "check_board.py", "launch.c")
+                   if os.path.exists(os.path.join(HERE, leaf))}
+        self.row("conditions", parts=parts, arch=self.field.arch, cpu=cpu, cores=os.cpu_count(),
+                 kernel=os.uname().release, python=sys.version.split()[0],
+                 performance_cores=performance_cores()[0] + ([self.core] if self.core not in performance_cores()[0] else []),
+                 siblings=read(f"/sys/devices/system/cpu/cpu{self.core}/topology/thread_siblings_list").strip(),
+                 governor=read(f"/sys/devices/system/cpu/cpu{self.core}/cpufreq/scaling_governor").strip(),
+                 aslr=read("/proc/sys/kernel/randomize_va_space").strip(),
+                 perf_event_paranoid=read("/proc/sys/kernel/perf_event_paranoid").strip(),
+                 energy="read" if self.energy else "not readable", under=F.under(), seed=str(self.a.seed),
+                 passes=self.a.passes, look=self.a.look, rounds=self.a.rounds, rounds_most=self.a.rounds_most, budget=self.a.budget,
+                 size=self.a.size, versions=versions, scripts=scripts,
+                 sides=[f"{n} {m['name']}" for n, m in self.sides],
+                 programs=[f"{s}/{p}" for s, p in self.programs])
+
+    def floor(self):
+        """What the launcher itself adds to every reading, and the memory reading held to a known amount."""
+        reports, _, _, why = self.launch([self.tools["floor"]], {}, "floor", 60, count=20)
+        if why or any(r["status"] != 0 for r in reports):
+            raise F.Refuse(f"the floor program did not run: {why or 'status ' + str(reports[0]['status'])}")
+        self.counters = reports[0]["counters"]
+        for r in reports:
+            self.row("floor", **dict(r, status="ok"))
+        self.floor_kb = sorted(r["peak_kb"] for r in reports)[len(reports) // 2]
+        for mb in KNOWN_MB:
+            reports, out, _, why = self.launch([self.tools["known"], str(mb)], {}, "known", 120)
+            if why or reports[0]["status"] != 0 or out != f"known {mb}: ok\n":
+                raise F.Refuse(f"the program that takes a known amount ({mb} MB) did not run: {why or out[-200:]}")
+            off = reports[0]["peak_kb"] - self.floor_kb - mb * 1024
+            ok = abs(off) * 100 <= KNOWN_OFF * mb * 1024
+            self.row("known", amount_kb=mb * 1024, floor_kb=self.floor_kb, off_kb=off,
+                     status="ok" if ok else "wrong", **{k: v for k, v in reports[0].items() if k != "status"})
+            if not ok:
+                raise F.Refuse(f"the memory reading is not right: a program that takes {mb * 1024} kB reads "
+                               f"{reports[0]['peak_kb']} kB over a floor of {self.floor_kb} kB ({off:+} kB). Nothing is measured")
+        F.say(f"measure: the launcher's floor is {self.floor_kb} kB; the memory reading is right for {', '.join(str(m) for m in KNOWN_MB)} MB; "
+              f"counters {self.counters}, energy {'read' if self.energy else 'not readable'}")
+
+    # ---- build and check
+
+    def commands(self, suite, prog, name, mode, rounds=None, at=None):
+        return F.side_commands(self.field, self.suites[suite], prog, name, mode, self.a.size, rounds, at)
+
+    def build(self, suite, prog, name, mode):
+        """Builds a side's program `--builds` times, a row each; True when the last one stands."""
+        c = self.commands(suite, prog, name, mode)
+        if c["build"] is None:
+            return True
+        key = (name, mode["name"], c["program"])
+        if key not in self.built:
+            exe = c["places"]["exe"]
+            os.makedirs(os.path.dirname(exe), exist_ok=True)
+            self.built[key] = None
+            for n in range(1, self.a.builds + 1):
+                if os.path.isdir(exe) and not os.path.islink(exe):
+                    shutil.rmtree(exe)
+                elif os.path.lexists(exe):
+                    os.remove(exe)
+                self.field.home(name, c["places"], fresh=True)
+                reports, out, err, why = self.launch(c["build"], c["env"], "build", self.a.seconds, cwd=c["places"]["home"])
+                if why is None and reports[0]["status"] != 0:
+                    why = f"status {reports[0]['status']}: {(err or out).strip()[-400:]}"
+                if why is None and not os.path.lexists(exe):
+                    why = "the build made no program"
+                values = {k: v for k, v in (reports[0] if reports else {}).items() if k != "status"}
+                self.row("build", **self.unit(suite, prog, name, mode), build=n, status="ok" if why is None else "failed",
+                         why=why, bytes=weigh(exe), program_file=os.path.basename(c["program"]), **values)
+                if why:
+                    self.built[key] = why
+                    break
+        return self.built[key] is None
+
+    def check(self, suite, prog, name, mode):
+        """One start at the measured size, one with two rounds: only a pair that passes both is measured."""
+        key = (name, mode["name"], suite, prog)
+        why = None if self.build(suite, prog, name, mode) else "its build failed"
+        expect = self.suites[suite].expect(prog, self.a.size)
+        for rounds in (None, 2):
+            if why or (rounds and self.suites[suite].kind == "startup"):   # a start-up program has no rounds
+                break
+            c = self.commands(suite, prog, name, mode, rounds)
+            self.field.home(name, c["places"], fresh=True)
+            reports, out, err, why = self.launch(c["run"], c["env"], "check", self.a.seconds, cwd=c["places"]["home"])
+            if why is None:
+                why = wrong(reports[0]["status"], out, err, expect, rounds)
+        self.checked[key] = why is None
+        self.row("check", **self.unit(suite, prog, name, mode), status="ok" if why is None else "failed", why=why)
+        return why
+
+    # ---- the passes
+
+    def place(self, c, pad):
+        """The program at a path of another length (SPEC.md B1): a built program is copied, so its file
+        lies in new pages; a script's folder is linked. Returns the places that stand for it."""
+        shutil.rmtree(self.places, ignore_errors=True)
+        folder = os.path.join(self.places, "p" * pad)
+        if c["build"] is not None:
+            os.makedirs(folder)
+            exe = c["places"]["exe"]
+            there = os.path.join(folder, os.path.basename(exe))
+            if os.path.isdir(exe):
+                shutil.copytree(exe, there, symlinks=True)
+            else:
+                shutil.copy2(exe, there)
+            return {"exe": there}
+        os.makedirs(self.places)
+        os.symlink(os.path.dirname(c["program"]), folder)
+        return {"program": os.path.join(folder, os.path.basename(c["program"]))}
+
+    def measure(self, number, order, suite, prog, name, mode, starts=tuple(STARTS), look=True):
+        """One pair in one pass: first, second, rounds, or those of them the look has left. False when it
+        may not be measured any more."""
+        self.quiet()
+        s = self.suites[suite]
+        pad = self.rng.randrange(1, 256)
+        at = self.place(self.commands(suite, prog, name, mode), pad)
+        expect = s.expect(prog, self.a.size)
+        common = dict(self.unit(suite, prog, name, mode), **{"pass": number}, order=order, pad=pad)
+        # The second run is shown and not judged, but in a start-up suite: the look reads it often enough.
+        outside = [r for r in ("first", "second") if "first" in starts and (r == "first" or look or s.kind == "startup")]
+        for reading in outside:
+            c = self.commands(suite, prog, name, mode, at=at)
+            self.field.home(name, c["places"], fresh=reading == "first")
+            reports, out, err, why = self.launch(c["run"], c["env"], "time", self.a.seconds, cwd=c["places"]["home"])
+            if why is None:
+                why = wrong(reports[0]["status"], out, err, expect, None)
+            values = {k: v for k, v in (reports[0] if reports else {}).items() if k != "status"}
+            if reading == "second":
+                values["home_bytes"] = weigh(c["places"]["home"])
+            row = self.row("time", **common, reading=reading, clock="CLOCK_MONOTONIC, by the launcher",
+                           status="ok" if why is None else "failed", why=why, **values)
+            if why:
+                return False
+            self.keep(row)
+        if s.kind == "startup" or "rounds" not in starts:
+            return True
+        firsts = self.got[(suite, prog, name, mode["name"])]["first"]
+        first_ns = firsts[number] if number in firsts else board.median(list(firsts.values()))
+        asked = self.a.rounds
+        if first_ns * asked > self.a.budget * 10 ** 9:
+            asked = max(5 if look else 10, self.a.budget * 10 ** 9 // first_ns)
+        most = max(asked, self.a.rounds_most * asked // self.a.rounds)
+        attempt = 0
+        while True:
+            attempt += 1
+            c = self.commands(suite, prog, name, mode, rounds=asked, at=at)
+            self.field.home(name, c["places"], fresh=True)
+            reports, out, err, why = self.launch(c["run"], c["env"], "time", self.a.seconds, cwd=c["places"]["home"])
+            rounds = None
+            if why is None:
+                rounds, why = parse_rounds(err, asked)
+            if why is None:
+                why = wrong(reports[0]["status"], out, "", expect, None)
+            values = {k: v for k, v in (reports[0] if reports else {}).items() if k != "status"}
+            cls = board.settle(rounds)[0] if rounds else None
+            row = self.row("time", **common, reading="rounds", attempt=attempt, rounds_asked=asked, rounds_ns=rounds,
+                           settled=cls, clock="the program's own, inside the process",
+                           status="ok" if why is None else "failed", why=why, **values)
+            if why:
+                return False
+            self.keep(row)
+            if cls != "never settled" or asked * 2 > most:
+                return True
+            asked *= 2
+
+    def sizes(self):
+        """What each side's runtime and install weigh (SPEC.md B3): bytes by st_size."""
+        for name, mode in self.sides:
+            t = self.field.tables[self.field.owner(name)]
+            prefix = self.field.prefix(name)
+            if prefix is None:
+                continue
+            runtime = None
+            if "runtime" in self.field.tables[name] or "runtime" in t:
+                leaves = self.field.tables[name].get("runtime") or t["runtime"]
+                runtime = sum(weigh(os.path.realpath(os.path.join(prefix, leaf))) or 0 for leaf in leaves)
+            if "ours" in t:
+                install = sum(weigh(os.path.join(prefix, leaf)) or 0 for leaf in t["ours"])
+            else:
+                install = None if "system" in t else weigh(prefix)
+            mine = self.field.tables[name]
+            self.row("size", language=name, name=mine.get("name", name), mode=mode["name"], tier=mine.get("tier"),
+                     bar=mine.get("bar"), judged=mode.get("judged"), version=self.field.version(name),
+                     runtime_bytes=runtime, install_bytes=install)
+
+    def say_look(self, live, units, goes):
+        """What the look came to, a row and a line a program."""
+        for s, p in self.programs:
+            words = {}
+            for u in live:
+                if u[:2] == (s, p):
+                    starts = goes[units.index(u)]
+                    what = "out" if not starts else "both" if len(starts) == len(STARTS) else f"{starts.copy().pop()} only"
+                    words.setdefault(what, []).append(f"{u[2]} {u[3]['name']}")
+            self.row("look", suite=s, program=p, passes=self.a.look, factor=OUT, goes_on=words)
+            F.say(f"measure: after the look, {s}/{p}: " + "; ".join(f"{k}: {', '.join(words[k])}" for k in sorted(words)))
+
+    def run(self, parts):
+        a = self.a
+        F.say(f"measure: session {self.name}, machine class `{self.machine}`, core {self.core} ({self.core_kind}), "
+              f"network {self.network}; rows: {self.path}")
+        if self.dry and "measure" in parts:
+            F.say("measure: DRY RUN, times mean nothing: every row is marked, and so is a board made from them")
+        self.quiet()
+        self.floor()
+        self.conditions(parts)
+        units = [(s, p, n, m) for s, p in self.programs for n, m in self.sides
+                 if self.commands(s, p, n, m) is not None]
+        bad = 0
+        for s, p, n, m in units:
+            why = self.check(s, p, n, m)
+            bad += why is not None
+            F.say(f"check: {s}/{p} {n} {m['name']} at {a.size}: " + ("ok" if why is None else f"FAILED: {why}"))
+        if "measure" not in parts:
+            return 1 if bad else 0
+        self.sizes()
+        live = [u for u in units if self.checked[(u[2], u[3]["name"], u[0], u[1])]]
+        started = time.monotonic()
+        goes = None                         # after the look: a unit's place in `units` -> the starts it still gets
+        for number in range(self.done_passes + 1, self.done_passes + a.passes + 1):
+            look = not a.look or number <= a.look
+            if not look and goes is None:
+                goes = {units.index(u): self.going_on(u) for u in live}
+                self.say_look(live, units, goes)
+            order = [u for u in live if look or goes[units.index(u)]]
+            random.Random(f"{a.seed}:{number}").shuffle(order)
+            for at, (s, p, n, m) in enumerate(order, 1):
+                starts = set(STARTS) if look else goes[units.index((s, p, n, m))]
+                if not self.measure(number, at, s, p, n, m, starts, look):
+                    live.remove((s, p, n, m))
+                    F.say(f"measure: {s}/{p} {n} {m['name']} failed in pass {number} and is measured no more (see the rows)")
+            self.row("pass", **{"pass": number}, pairs=len(order))
+            F.say(f"measure: pass {number} of {self.done_passes + a.passes} done, {len(order)} pairs, "
+                  f"{(time.monotonic() - started) / 60:.1f} min so far")
+        shutil.rmtree(self.places, ignore_errors=True)
+        F.say(f"measure: rows are in {self.path}")
+        return 1 if bad or len(live) < len(units) else 0
+
+
+def F_profile():
+    """The machine's power profile, or "" where Linux has none."""
+    return read("/sys/firmware/acpi/platform_profile").strip()
+
+
+def clocksource():
+    return read("/sys/devices/system/clocksource/clocksource0/current_clocksource").strip()
+
+
+def wrong(status, out, err, expect, rounds):
+    """Why a start is not a right run of the program, or None."""
+    if status != 0:
+        return f"status {status}, printed {out[-200:]!r} {err.strip()[-300:]}"
+    if out != expect:
+        return f"printed {out[-200:]!r}, not {expect!r}"
+    if rounds:
+        return parse_rounds(err, rounds)[1]
+    if err:
+        return f"standard error is not empty: {err.strip()[-300:]!r}"
+    return None
+
+
+def run(field, suites, a, parts):
+    """`field.py check` (parts = ["check"]) and `field.py measure` (["check", "measure"])."""
+    if a.passes < 11 and "measure" in parts and not a.dry:
+        raise F.Refuse(f"--passes {a.passes}: a cell is judged on at least 11 passes (--dry for fewer; its board is marked)")
+    if a.rounds < 20 and "measure" in parts and not a.dry:
+        raise F.Refuse(f"--rounds {a.rounds}: at least 20 (--dry for fewer)")
+    if a.no_network and not a.inside:      # the whole session once more, inside one namespace made once
+        wrap = [*network_wrap(), sys.executable, *[w for w in sys.argv if w != "--print"], "--inside"]
+        if a.print:
+            F.say(shlex.join(wrap))
+            return 0
+        os.execvp(wrap[0], wrap)
+    if a.no_network and interfaces() not in ([], ["lo"]):
+        raise F.Refuse(f"--no-network, and this process still sees {', '.join(interfaces())}: nothing is measured")
+    sides = []
+    for name in field.names(a.language) if a.language else [n for n in field.tables if "mode" in field.tables[n]]:
+        why = field.left_out(name)
+        if why is None and not field.installed(name):
+            why = f"not installed yet: run `field.py build {field.owner(name)}`"
+        if why:
+            F.say(f"{name}: LEFT OUT: {why}")
+            continue
+        sides += [(name, mode) for mode in field.tables[name].get("mode", [])]
+    programs = F.named(suites, a.only)
+    if not sides or not programs:
+        raise F.Refuse("nothing to measure: no side is installed, or there is no program")
+    for s in {s for s, _ in programs}:
+        F.suite_source(field, suites[s], fetch=False)
+    session = Session(field, suites, a, sides, programs, parts)
+    try:
+        return session.run(parts)
+    except Stop as e:
+        F.say(f"measure: {e}")
+        return e.status
+    finally:
+        session.rows.close()
+        os.sched_setaffinity(0, session.before)

@@ -1,0 +1,1641 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: BSD-3-Clause AND MIT
+#
+# CD, from Are We Fast Yet: collision detection among SIZE aircraft over 200 frames, with a red-black tree of
+# its own for the voxel map.
+#
+# Ported to CigarScript from benchmarks/JavaScript/cd.js (with benchmarks/Java/src/CD.java and
+# benchmarks/Java/src/cd/ beside it) of https://github.com/smarr/are-we-fast-yet
+# at commit 18be3568b637d26f84fb6b2d2aa108436cd7cfb9. Upstream license: the BSD license below.
+#
+# Copyright (c) 2001-2010, Purdue University. All rights reserved.
+# Copyright (C) 2015 Apple Inc. All rights reserved.
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions are met:
+#  * Redistributions of source code must retain the above copyright
+#    notice, this list of conditions and the following disclaimer.
+#  * Redistributions in binary form must reproduce the above copyright
+#    notice, this list of conditions and the following disclaimer in the
+#    documentation and/or other materials provided with the distribution.
+#  * Neither the name of the Purdue University nor the
+#    names of its contributors may be used to endorse or promote products
+#    derived from this software without specific prior written permission.
+#
+# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+# ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+# WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+# DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY
+# DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+# (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+# LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+# ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+# SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+#
+# Written at strength medium, not full. The red-black tree's nodes point at their parents and at each other,
+# and a position is held by an aircraft, a motion and the detector's state at once. At full, storing a local in
+# a field gives it away.
+#
+# No class of CD has a subclass, so there is no enum here. Two key classes (Vector2D, CallSign) answer
+# `compareTo`; the tree, generic in its key and value, holds the function that compares its keys, handed over
+# when it is made, and calls through it once a comparison.
+strength medium
+use harness
+#
+# The copy of som.cigar between marker lines below is under this license:
+#
+# Copyright (c) 2015-2022 Stefan Marr <git@stefan-marr.de>
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the 'Software'), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+# THE SOFTWARE.
+
+# >>> som.cigar: a copy of its body, kept equal by ../assemble.py. Copyright (c) 2015-2016 Stefan Marr, MIT: the notice is in som.cigar.
+# How the suite's classes are written here.
+# - A class is a record and functions that take it first: `vector_append(v, e)`, generic in what it holds.
+# - CigarScript's `==` compares what two records hold, never which record they are. What the suite compares by
+#   identity carries a number no other record has (from `new_id()`), and whoever makes an IdentitySet or an
+#   IdentityDictionary, or calls `vector_remove`, hands over the function that reads it (`id_of`):
+#   `id_of(a) == id_of(b)` is the suite's `a === b`.
+# - A dictionary is handed the function that is its keys' `customHash` (`hash_of`) the same way. An interface
+#   with the two methods cannot do this: a module's generic function does not find an `impl` that the program
+#   using the module wrote.
+# - A list made once with `[null].repeat(n)` and never grown is the suite's fixed-size array. A Vector with no
+#   storage yet holds an empty list where the suite holds null: a nullable field cannot be tested once and then
+#   used in place.
+# - An element read from the storage is a `T?` to the checker, so each loop tests it before handing it on.
+# - CigarScript has no bitwise operators. `x & (n - 1)` with n a power of two is `x % n` for the whole numbers
+#   from 0 that the suite hashes with, and `x & n == 0` is `x % (2 * n) < n`.
+
+stick INITIAL_SIZE: Int = 10
+stick INITIAL_CAPACITY: Int = 16
+
+roll last_id: Int = 0
+
+pull new_id() -> Int {
+  last_id += 1
+  snuff last_id
+}
+
+# a ^ b for two whole numbers from 0, a bit a turn.
+pull bit_xor(a: Int, b: Int) -> Int {
+  roll x: Int = a
+  roll y: Int = b
+  roll bit: Int = 1
+  roll result: Int = 0
+  while x > 0 or y > 0 {
+    stick xb: Int = x % 2
+    stick yb: Int = y % 2
+    if xb != yb {
+      result += bit
+    }
+    x = (x - xb) / 2
+    y = (y - yb) / 2
+    bit *= 2
+  }
+  snuff result
+}
+
+# Vector
+
+record Vector<T> { storage: List<T?>, first_idx: Int, last_idx: Int }
+
+pull vector_new<T>(size: Int) -> Vector<T> {
+  if size == 0 {
+    snuff Vector { storage: [], first_idx: 0, last_idx: 0 }
+  }
+  snuff Vector { storage: [null].repeat(size), first_idx: 0, last_idx: 0 }
+}
+
+pull vector_with<T>(elem: T) -> Vector<T> {
+  roll v: Vector<T> = vector_new(1)
+  vector_append(v, elem)
+  snuff v
+}
+
+pull vector_at<T>(self: Vector<T>, idx: Int) -> T? {
+  if idx >= self.storage.len() {
+    snuff null
+  }
+  snuff self.storage[idx]
+}
+
+pull vector_at_put<T>(self: Vector<T>, idx: Int, val: T) {
+  if self.storage.len() == 0 {
+    self.storage = [null].repeat(math.max(idx + 1, INITIAL_SIZE))
+  } else if idx >= self.storage.len() {
+    roll new_length: Int = self.storage.len()
+    while new_length <= idx {
+      new_length *= 2
+    }
+    self.storage = self.storage + [null].repeat(new_length - self.storage.len())
+  }
+  self.storage[idx] = val
+  if self.last_idx < idx + 1 {
+    self.last_idx = idx + 1
+  }
+}
+
+pull vector_append<T>(self: Vector<T>, elem: T) {
+  if self.storage.len() == 0 {
+    self.storage = [null].repeat(INITIAL_SIZE)
+  } else if self.last_idx >= self.storage.len() {
+    # Need to expand capacity first: a new list of twice the length, as the suite copies its array.
+    self.storage = self.storage + [null].repeat(self.storage.len())
+  }
+
+  self.storage[self.last_idx] = elem
+  self.last_idx += 1
+}
+
+pull vector_is_empty<T>(self: Vector<T>) -> Bool {
+  snuff self.last_idx == self.first_idx
+}
+
+pull vector_for_each<T>(self: Vector<T>, fn: (T) -> Null) {
+  for i in self.first_idx..self.last_idx {
+    stick e: T? = self.storage[i]
+    if e != null {
+      fn(e)
+    }
+  }
+}
+
+pull vector_has_some<T>(self: Vector<T>, fn: (T) -> Bool) -> Bool {
+  for i in self.first_idx..self.last_idx {
+    stick e: T? = self.storage[i]
+    if e != null {
+      if fn(e) {
+        snuff true
+      }
+    }
+  }
+  snuff false
+}
+
+pull vector_get_one<T>(self: Vector<T>, fn: (T) -> Bool) -> T? {
+  for i in self.first_idx..self.last_idx {
+    stick e: T? = self.storage[i]
+    if e != null {
+      if fn(e) {
+        snuff e
+      }
+    }
+  }
+  snuff null
+}
+
+pull vector_remove_first<T>(self: Vector<T>) -> T? {
+  if vector_is_empty(self) {
+    snuff null
+  }
+  self.first_idx += 1
+  snuff self.storage[self.first_idx - 1]
+}
+
+# Removes the record that `obj` is, by identity.
+pull vector_remove<T>(self: Vector<T>, obj: T, id_of: (T) -> Int) -> Bool {
+  if self.storage.len() == 0 or vector_is_empty(self) {
+    snuff false
+  }
+
+  roll new_array: List<T?> = [null].repeat(vector_capacity(self))
+  roll new_last: Int = 0
+  roll found: Bool = false
+  stick obj_id: Int = id_of(obj)
+
+  vector_for_each(self, pack(it: T) {
+    if id_of(it) == obj_id {
+      found = true
+    } else {
+      new_array[new_last] = it
+      new_last += 1
+    }
+  })
+
+  self.storage = new_array
+  self.last_idx = new_last
+  self.first_idx = 0
+  snuff found
+}
+
+pull vector_remove_all<T>(self: Vector<T>) {
+  self.first_idx = 0
+  self.last_idx = 0
+  if self.storage.len() != 0 {
+    self.storage = [null].repeat(self.storage.len())
+  }
+}
+
+pull vector_size<T>(self: Vector<T>) -> Int {
+  snuff self.last_idx - self.first_idx
+}
+
+pull vector_capacity<T>(self: Vector<T>) -> Int {
+  snuff self.storage.len()
+}
+
+pull vector_swap<T>(_self: Vector<T>, _i: Int, _j: Int) {
+  cough "Not Implemented"
+}
+
+pull vector_item<T>(self: Vector<T>, i: Int) -> T {
+  stick e: T? = self.storage[i]
+  if e == null {
+    cough "an empty slot inside a Vector"
+  }
+  snuff e
+}
+
+# `compare(a, b)` gives a whole number: below 0, 0 or above 0.
+pull vector_sort<T>(self: Vector<T>, compare: (T, T) -> Int) {
+  if vector_size(self) > 0 {
+    vector_sort_range(self, self.first_idx, self.last_idx - 1, compare)
+  }
+}
+
+pull vector_sort_range<T>(self: Vector<T>, i: Int, j: Int, compare: (T, T) -> Int) {
+  stick n: Int = j + 1 - i
+  if n <= 1 {
+    snuff
+  }
+
+  roll di: T = vector_item(self, i)
+  roll dj: T = vector_item(self, j)
+
+  if compare(di, dj) > 0 {
+    vector_swap(self, i, j)
+    stick tt: T = di
+    di = dj
+    dj = tt
+  }
+
+  if n > 2 {
+    stick ij: Int = (i + j - (i + j) % 2) / 2
+    roll dij: T = vector_item(self, ij)
+
+    if compare(di, dij) <= 0 {
+      if compare(dij, dj) > 0 {
+        vector_swap(self, j, ij)
+        dij = dj
+      }
+    } else {
+      vector_swap(self, i, ij)
+      dij = di
+    }
+
+    if n > 3 {
+      roll k: Int = i
+      roll l: Int = j - 1
+
+      while true {
+        while k <= l and compare(dij, vector_item(self, l)) <= 0 {
+          l -= 1
+        }
+
+        k += 1
+        while k <= l and compare(vector_item(self, k), dij) <= 0 {
+          k += 1
+        }
+
+        if k > l {
+          break
+        }
+        vector_swap(self, k, l)
+      }
+
+      vector_sort_range(self, i, l, compare)
+      vector_sort_range(self, k, j, compare)
+    }
+  }
+}
+
+# Set: `contains` by what two elements hold (`==`), as Java's `equals`.
+
+# CigarScript has a `Set<T>` of its own, so the suite's Set is the record SomSet here.
+record SomSet<T> { items: Vector<T> }
+
+pull set_new<T>(size: Int) -> SomSet<T> {
+  snuff SomSet { items: vector_new(size) }
+}
+
+# new Set()
+pull set_new_default<T>() -> SomSet<T> {
+  snuff set_new(INITIAL_SIZE)
+}
+
+pull set_size<T>(self: SomSet<T>) -> Int {
+  snuff vector_size(self.items)
+}
+
+pull set_for_each<T>(self: SomSet<T>, fn: (T) -> Null) {
+  vector_for_each(self.items, fn)
+}
+
+pull set_has_some<T>(self: SomSet<T>, fn: (T) -> Bool) -> Bool {
+  snuff vector_has_some(self.items, fn)
+}
+
+pull set_add<T>(self: SomSet<T>, obj: T) {
+  if not set_contains(self, obj) {
+    vector_append(self.items, obj)
+  }
+}
+
+pull set_contains<T>(self: SomSet<T>, obj: T) -> Bool {
+  snuff set_has_some(self, pack(e: T) => e == obj)
+}
+
+pull set_remove_all<T>(self: SomSet<T>) {
+  vector_remove_all(self.items)
+}
+
+# IdentitySet: the suite's subclass of Set whose `contains` is by identity. A record of its own here, which
+# holds the function that reads an element's identity.
+
+record IdentitySet<T> { items: Vector<T>, id_of: (T) -> Int }
+
+pull identity_set_new<T>(size: Int, id_of: (T) -> Int) -> IdentitySet<T> {
+  roll items: Vector<T> = vector_new(size)
+  snuff IdentitySet { items: items, id_of: id_of }
+}
+
+# new IdentitySet()
+pull identity_set_new_default<T>(id_of: (T) -> Int) -> IdentitySet<T> {
+  snuff identity_set_new(INITIAL_SIZE, id_of)
+}
+
+pull identity_set_size<T>(self: IdentitySet<T>) -> Int {
+  snuff vector_size(self.items)
+}
+
+pull identity_set_for_each<T>(self: IdentitySet<T>, fn: (T) -> Null) {
+  vector_for_each(self.items, fn)
+}
+
+pull identity_set_has_some<T>(self: IdentitySet<T>, fn: (T) -> Bool) -> Bool {
+  snuff vector_has_some(self.items, fn)
+}
+
+pull identity_set_add<T>(self: IdentitySet<T>, obj: T) {
+  if not identity_set_contains(self, obj) {
+    vector_append(self.items, obj)
+  }
+}
+
+pull identity_set_contains<T>(self: IdentitySet<T>, obj: T) -> Bool {
+  stick id_of: (T) -> Int = self.id_of
+  stick obj_id: Int = id_of(obj)
+  snuff identity_set_has_some(self, pack(e: T) => id_of(e) == obj_id)
+}
+
+pull identity_set_remove_all<T>(self: IdentitySet<T>) {
+  vector_remove_all(self.items)
+}
+
+# IdentityDictionary. It holds the two functions that read a key's hash and its identity.
+
+record Entry<K, V> { hash: Int, key: K, value: V, next: Entry<K, V>? }
+
+record IdentityDictionary<K, V> {
+  buckets: List<Entry<K, V>?>
+  size: Int
+  hash_of: (K) -> Int
+  id_of: (K) -> Int
+}
+
+pull entry_match<K, V>(self: Entry<K, V>, hash: Int, key: K, id_of: (K) -> Int) -> Bool {
+  snuff self.hash == hash and id_of(self.key) == id_of(key)
+}
+
+# hash ^ (hash >>> 16)
+pull dictionary_hash<K>(key: K, hash_of: (K) -> Int) -> Int {
+  stick hash: Int = hash_of(key)
+  if hash < 65536 {
+    snuff hash
+  }
+  snuff bit_xor(hash, (hash - hash % 65536) / 65536)
+}
+
+pull identity_dictionary_new<K, V>(
+  size: Int,
+  hash_of: (K) -> Int,
+  id_of: (K) -> Int
+) -> IdentityDictionary<K, V> {
+  roll buckets: List<Entry<K, V>?> = [null].repeat(size)
+  snuff IdentityDictionary { buckets: buckets, size: 0, hash_of: hash_of, id_of: id_of }
+}
+
+# new IdentityDictionary()
+pull identity_dictionary_new_default<K, V>(hash_of: (K) -> Int, id_of: (K) -> Int) -> IdentityDictionary<K, V> {
+  snuff identity_dictionary_new(INITIAL_CAPACITY, hash_of, id_of)
+}
+
+pull dictionary_size<K, V>(self: IdentityDictionary<K, V>) -> Int {
+  snuff self.size
+}
+
+pull dictionary_is_empty<K, V>(self: IdentityDictionary<K, V>) -> Bool {
+  snuff self.size == 0
+}
+
+pull dictionary_get_bucket_idx<K, V>(self: IdentityDictionary<K, V>, hash: Int) -> Int {
+  snuff hash % self.buckets.len()
+}
+
+pull dictionary_get_bucket<K, V>(self: IdentityDictionary<K, V>, hash: Int) -> Entry<K, V>? {
+  snuff self.buckets[dictionary_get_bucket_idx(self, hash)]
+}
+
+pull dictionary_at<K, V>(self: IdentityDictionary<K, V>, key: K) -> V? {
+  stick hash: Int = dictionary_hash(key, self.hash_of)
+  roll e: Entry<K, V>? = dictionary_get_bucket(self, hash)
+
+  while e != null {
+    if entry_match(e, hash, key, self.id_of) {
+      snuff e.value
+    }
+    e = e.next
+  }
+  snuff null
+}
+
+pull dictionary_contains_key<K, V>(self: IdentityDictionary<K, V>, key: K) -> Bool {
+  stick hash: Int = dictionary_hash(key, self.hash_of)
+  roll e: Entry<K, V>? = dictionary_get_bucket(self, hash)
+
+  while e != null {
+    if entry_match(e, hash, key, self.id_of) {
+      snuff true
+    }
+    e = e.next
+  }
+  snuff false
+}
+
+pull dictionary_at_put<K, V>(self: IdentityDictionary<K, V>, key: K, value: V) {
+  stick hash: Int = dictionary_hash(key, self.hash_of)
+  stick i: Int = dictionary_get_bucket_idx(self, hash)
+  roll current: Entry<K, V>? = self.buckets[i]
+
+  if current == null {
+    self.buckets[i] = Entry { hash: hash, key: key, value: value, next: null }
+    self.size += 1
+  } else {
+    dictionary_insert_bucket_entry(self, key, value, hash, current)
+  }
+
+  if self.size > self.buckets.len() {
+    dictionary_resize(self)
+  }
+}
+
+pull dictionary_insert_bucket_entry<K, V>(
+  self: IdentityDictionary<K, V>,
+  key: K,
+  value: V,
+  hash: Int,
+  head: Entry<K, V>
+) {
+  roll current: Entry<K, V>? = head
+
+  while current != null {
+    roll here: Entry<K, V> = current
+    if entry_match(here, hash, key, self.id_of) {
+      here.value = value
+      snuff
+    }
+    if here.next == null {
+      self.size += 1
+      here.next = Entry { hash: hash, key: key, value: value, next: null }
+      snuff
+    }
+    current = here.next
+  }
+}
+
+pull dictionary_resize<K, V>(self: IdentityDictionary<K, V>) {
+  roll old_storage: List<Entry<K, V>?> = self.buckets
+  self.buckets = [null].repeat(old_storage.len() * 2)
+  dictionary_transfer_entries(self, old_storage)
+}
+
+pull dictionary_transfer_entries<K, V>(self: IdentityDictionary<K, V>, old_storage: List<Entry<K, V>?>) {
+  for i in 0..old_storage.len() {
+    roll current: Entry<K, V>? = old_storage[i]
+    if current != null {
+      old_storage[i] = null
+
+      if current.next == null {
+        self.buckets[current.hash % self.buckets.len()] = current
+      } else {
+        dictionary_split_bucket(self, old_storage, i, current)
+      }
+    }
+  }
+}
+
+pull dictionary_split_bucket<K, V>(
+  self: IdentityDictionary<K, V>,
+  old_storage: List<Entry<K, V>?>,
+  i: Int,
+  head: Entry<K, V>
+) {
+  roll lo_head: Entry<K, V>? = null
+  roll lo_tail: Entry<K, V>? = null
+  roll hi_head: Entry<K, V>? = null
+  roll hi_tail: Entry<K, V>? = null
+  roll current: Entry<K, V>? = head
+  stick old_length: Int = old_storage.len()
+
+  while current != null {
+    if current.hash % (2 * old_length) < old_length {
+      if lo_tail == null {
+        lo_head = current
+      } else {
+        lo_tail.next = current
+      }
+      lo_tail = current
+    } else {
+      if hi_tail == null {
+        hi_head = current
+      } else {
+        hi_tail.next = current
+      }
+      hi_tail = current
+    }
+    current = current.next
+  }
+
+  if lo_tail != null {
+    lo_tail.next = null
+    self.buckets[i] = lo_head
+  }
+  if hi_tail != null {
+    hi_tail.next = null
+    self.buckets[i + old_length] = hi_head
+  }
+}
+
+pull dictionary_remove_all<K, V>(self: IdentityDictionary<K, V>) {
+  self.buckets = [null].repeat(self.buckets.len())
+  self.size = 0
+}
+
+pull dictionary_get_keys<K, V>(self: IdentityDictionary<K, V>) -> Vector<K> {
+  roll all_keys: Vector<K> = vector_new(self.size)
+  for i in 0..self.buckets.len() {
+    roll current: Entry<K, V>? = self.buckets[i]
+    while current != null {
+      stick key: K = current.key
+      current = current.next
+      vector_append(all_keys, key)
+    }
+  }
+  snuff all_keys
+}
+
+pull dictionary_get_values<K, V>(self: IdentityDictionary<K, V>) -> Vector<V> {
+  roll all_values: Vector<V> = vector_new(self.size)
+  for i in 0..self.buckets.len() {
+    roll current: Entry<K, V>? = self.buckets[i]
+    while current != null {
+      stick value: V = current.value
+      current = current.next
+      vector_append(all_values, value)
+    }
+  }
+  snuff all_values
+}
+
+# Random
+
+record Random { seed: Int }
+
+pull random_new() -> Random {
+  snuff Random { seed: 74755 }
+}
+
+# seed & 65535 is seed % 65536 for a whole number from 0.
+pull random_next(self: Random) -> Int {
+  self.seed = (self.seed * 1309 + 13849) % 65536
+  snuff self.seed
+}
+# <<< som.cigar
+
+# What the suite reads with no test, where the algorithm knows a link or a slot is filled: the checker asks for
+# one.
+pull must<T>(value: T?) -> T {
+  if value == null {
+    cough "an empty link where the algorithm has a value"
+  }
+  snuff value
+}
+
+# CigarScript's `math` (cig's) has no sine and no cosine, and the simulator needs both. These two are written here:
+# the angle less the nearest whole number of quarter turns (pi/2 in two parts, so that the product with the
+# first part is exact), then the Taylor series to x^17 and x^16.
+
+stick PIO2_1: Float = 1.5707963267341256 # the first 33 bits of pi/2
+stick PIO2_1T: Float = 6.077100506506192e-11 # pi/2 less PIO2_1
+
+stick S1: Float = -1.0 / 6.0
+stick S2: Float = 1.0 / 120.0
+stick S3: Float = -1.0 / 5040.0
+stick S4: Float = 1.0 / 362880.0
+stick S5: Float = -1.0 / 39916800.0
+stick S6: Float = 1.0 / 6227020800.0
+stick S7: Float = -1.0 / 1307674368000.0
+stick S8: Float = 1.0 / 355687428096000.0
+
+stick C2: Float = 1.0 / 24.0
+stick C3: Float = -1.0 / 720.0
+stick C4: Float = 1.0 / 40320.0
+stick C5: Float = -1.0 / 3628800.0
+stick C6: Float = 1.0 / 479001600.0
+stick C7: Float = -1.0 / 87178291200.0
+stick C8: Float = 1.0 / 20922789888000.0
+
+# For r from -pi/4 to pi/4.
+pull sin_kernel(r: Float) -> Float {
+  stick z: Float = r * r
+  snuff r + r * z * (S1 + z * (S2 + z * (S3 + z * (S4 + z * (S5 + z * (S6 + z * (S7 + z * S8)))))))
+}
+
+pull cos_kernel(r: Float) -> Float {
+  stick z: Float = r * r
+  snuff 1.0 - 0.5 * z + z * z * (C2 + z * (C3 + z * (C4 + z * (C5 + z * (C6 + z * (C7 + z * C8))))))
+}
+
+pull math_sin(x: Float) -> Float {
+  stick k: Int = math.round(x / PIO2_1)
+  stick r: Float = (x - k * PIO2_1) - k * PIO2_1T
+  stick quarter: Int = ((k % 4) + 4) % 4
+  if quarter == 0 {
+    snuff sin_kernel(r)
+  }
+  if quarter == 1 {
+    snuff cos_kernel(r)
+  }
+  if quarter == 2 {
+    snuff -sin_kernel(r)
+  }
+  snuff -cos_kernel(r)
+}
+
+pull math_cos(x: Float) -> Float {
+  stick k: Int = math.round(x / PIO2_1)
+  stick r: Float = (x - k * PIO2_1) - k * PIO2_1T
+  stick quarter: Int = ((k % 4) + 4) % 4
+  if quarter == 0 {
+    snuff cos_kernel(r)
+  }
+  if quarter == 1 {
+    snuff -sin_kernel(r)
+  }
+  if quarter == 2 {
+    snuff -cos_kernel(r)
+  }
+  snuff sin_kernel(r)
+}
+
+# Vector2D
+
+record Vector2D { x: Float, y: Float }
+
+pull vector_2d_plus(self: Vector2D, other: Vector2D) -> Vector2D {
+  snuff Vector2D { x: self.x + other.x, y: self.y + other.y }
+}
+
+pull vector_2d_minus(self: Vector2D, other: Vector2D) -> Vector2D {
+  snuff Vector2D { x: self.x - other.x, y: self.y - other.y }
+}
+
+pull vector_2d_compare_numbers(a: Float, b: Float) -> Int {
+  if a == b {
+    snuff 0
+  }
+  if a < b {
+    snuff -1
+  }
+  if a > b {
+    snuff 1
+  }
+
+  # We say that NaN is smaller than non-NaN.
+  if a == a {
+    snuff 1
+  }
+  snuff -1
+}
+
+pull vector_2d_compare_to(self: Vector2D, other: Vector2D) -> Int {
+  stick result: Int = vector_2d_compare_numbers(self.x, other.x)
+  if result != 0 {
+    snuff result
+  }
+  snuff vector_2d_compare_numbers(self.y, other.y)
+}
+
+# Vector3D
+
+record Vector3D { x: Float, y: Float, z: Float }
+
+pull vector_3d_plus(self: Vector3D, other: Vector3D) -> Vector3D {
+  snuff Vector3D { x: self.x + other.x, y: self.y + other.y, z: self.z + other.z }
+}
+
+pull vector_3d_minus(self: Vector3D, other: Vector3D) -> Vector3D {
+  snuff Vector3D { x: self.x - other.x, y: self.y - other.y, z: self.z - other.z }
+}
+
+pull vector_3d_dot(self: Vector3D, other: Vector3D) -> Float {
+  snuff self.x * other.x + self.y * other.y + self.z * other.z
+}
+
+pull vector_3d_squared_magnitude(self: Vector3D) -> Float {
+  snuff vector_3d_dot(self, self)
+}
+
+pull vector_3d_magnitude(self: Vector3D) -> Float {
+  snuff math.sqrt(vector_3d_squared_magnitude(self))
+}
+
+pull vector_3d_times(self: Vector3D, amount: Float) -> Vector3D {
+  snuff Vector3D { x: self.x * amount, y: self.y * amount, z: self.z * amount }
+}
+
+# RedBlackTree. A node is compared by identity, so it carries an `ident`; `a?.ident == b?.ident` is the
+# suite's `a === b` where either may be null.
+
+record TreeEntry<K, V> { key: K, value: V }
+
+record TreeNode<K, V> {
+  ident: Int
+  key: K
+  value: V
+  left: TreeNode<K, V>?
+  right: TreeNode<K, V>?
+  parent: TreeNode<K, V>?
+  color: Text
+}
+
+record InsertResult<K, V> { is_new_entry: Bool, new_node: TreeNode<K, V>?, old_value: V? }
+
+record RedBlackTree<K, V> { root: TreeNode<K, V>?, compare: (K, K) -> Int }
+
+pull red_black_tree_new<K, V>(compare: (K, K) -> Int) -> RedBlackTree<K, V> {
+  roll root: TreeNode<K, V>? = null
+  snuff RedBlackTree { root: root, compare: compare }
+}
+
+pull tree_minimum<K, V>(x: TreeNode<K, V>) -> TreeNode<K, V> {
+  roll current: TreeNode<K, V> = x
+  roll left: TreeNode<K, V>? = current.left
+  while left != null {
+    current = left
+    left = current.left
+  }
+  snuff current
+}
+
+pull node_successor<K, V>(self: TreeNode<K, V>) -> TreeNode<K, V>? {
+  roll x: TreeNode<K, V> = self
+  roll right: TreeNode<K, V>? = x.right
+  if right != null {
+    snuff tree_minimum(right)
+  }
+
+  roll y: TreeNode<K, V>? = x.parent
+  while y != null and x.ident == y.right?.ident {
+    x = y
+    y = x.parent
+  }
+  snuff y
+}
+
+# !node || node.color === 'black'
+pull is_black<K, V>(node: TreeNode<K, V>?) -> Bool {
+  if node == null {
+    snuff true
+  }
+  snuff node.color == "black"
+}
+
+pull red_black_tree_put<K, V>(self: RedBlackTree<K, V>, key: K, value: V) -> V? {
+  roll insertion_result: InsertResult<K, V> = red_black_tree_tree_insert(self, key, value)
+  if not insertion_result.is_new_entry {
+    snuff insertion_result.old_value
+  }
+
+  roll x: TreeNode<K, V> = must(insertion_result.new_node)
+
+  while x.ident != self.root?.ident and must(x.parent).color == "red" {
+    roll parent: TreeNode<K, V> = must(x.parent)
+    roll grandparent: TreeNode<K, V> = must(parent.parent)
+    if parent.ident == grandparent.left?.ident {
+      roll y: TreeNode<K, V>? = grandparent.right
+      if y != null and y.color == "red" {
+        # Case 1
+        parent.color = "black"
+        y.color = "black"
+        grandparent.color = "red"
+        x = grandparent
+      } else {
+        if x.ident == parent.right?.ident {
+          # Case 2
+          x = parent
+          _ = red_black_tree_left_rotate(self, x)
+        }
+
+        # Case 3
+        roll above: TreeNode<K, V> = must(x.parent)
+        roll top: TreeNode<K, V> = must(above.parent)
+        above.color = "black"
+        top.color = "red"
+        _ = red_black_tree_right_rotate(self, top)
+      }
+    } else {
+      # Same as "then" clause with "right" and "left" exchanged.
+      roll y: TreeNode<K, V>? = grandparent.left
+      if y != null and y.color == "red" {
+        # Case 1
+        parent.color = "black"
+        y.color = "black"
+        grandparent.color = "red"
+        x = grandparent
+      } else {
+        if x.ident == parent.left?.ident {
+          # Case 2
+          x = parent
+          _ = red_black_tree_right_rotate(self, x)
+        }
+
+        # Case 3
+        roll above: TreeNode<K, V> = must(x.parent)
+        roll top: TreeNode<K, V> = must(above.parent)
+        above.color = "black"
+        top.color = "red"
+        _ = red_black_tree_left_rotate(self, top)
+      }
+    }
+  }
+
+  roll root: TreeNode<K, V> = must(self.root)
+  root.color = "black"
+  snuff null
+}
+
+pull red_black_tree_remove<K, V>(self: RedBlackTree<K, V>, key: K) -> V? {
+  roll found: TreeNode<K, V>? = red_black_tree_find_node(self, key)
+  if found == null {
+    snuff null
+  }
+  roll z: TreeNode<K, V> = found
+
+  # Y is the node to be unlinked from the tree.
+  roll y: TreeNode<K, V> = z
+  if z.left != null and z.right != null {
+    y = must(node_successor(z))
+  }
+
+  # Y is guaranteed to be non-null at this point.
+  roll x: TreeNode<K, V>? = y.left
+  if x == null {
+    x = y.right
+  }
+
+  # X is the child of y which might potentially replace y in the tree. X might be null at
+  # this point.
+  roll x_parent: TreeNode<K, V>? = y.parent
+  if x != null {
+    x.parent = y.parent
+  }
+
+  roll y_parent: TreeNode<K, V>? = y.parent
+  if y_parent == null {
+    self.root = x
+  } else if y.ident == y_parent.left?.ident {
+    y_parent.left = x
+  } else {
+    y_parent.right = x
+  }
+
+  if y.ident != z.ident {
+    if y.color == "black" {
+      red_black_tree_remove_fixup(self, x, x_parent)
+    }
+
+    y.parent = z.parent
+    y.color = z.color
+    y.left = z.left
+    y.right = z.right
+
+    roll z_left: TreeNode<K, V>? = z.left
+    if z_left != null {
+      z_left.parent = y
+    }
+    roll z_right: TreeNode<K, V>? = z.right
+    if z_right != null {
+      z_right.parent = y
+    }
+    roll z_parent: TreeNode<K, V>? = z.parent
+    if z_parent != null {
+      if z_parent.left?.ident == z.ident {
+        z_parent.left = y
+      } else {
+        z_parent.right = y
+      }
+    } else {
+      self.root = y
+    }
+  } else if y.color == "black" {
+    red_black_tree_remove_fixup(self, x, x_parent)
+  }
+
+  snuff z.value
+}
+
+pull red_black_tree_get<K, V>(self: RedBlackTree<K, V>, key: K) -> V? {
+  roll node: TreeNode<K, V>? = red_black_tree_find_node(self, key)
+  if node == null {
+    snuff null
+  }
+  snuff node.value
+}
+
+pull red_black_tree_for_each<K, V>(self: RedBlackTree<K, V>, callback: (TreeEntry<K, V>) -> Null) {
+  roll root: TreeNode<K, V>? = self.root
+  if root == null {
+    snuff
+  }
+  roll current: TreeNode<K, V>? = tree_minimum(root)
+  while current != null {
+    roll here: TreeNode<K, V> = current
+    callback(TreeEntry { key: here.key, value: here.value })
+    current = node_successor(here)
+  }
+}
+
+pull red_black_tree_find_node<K, V>(self: RedBlackTree<K, V>, key: K) -> TreeNode<K, V>? {
+  stick compare: (K, K) -> Int = self.compare
+  roll current: TreeNode<K, V>? = self.root
+  while current != null {
+    roll here: TreeNode<K, V> = current
+    stick comparison_result: Int = compare(key, here.key)
+    if comparison_result == 0 {
+      snuff here
+    }
+    if comparison_result < 0 {
+      current = here.left
+    } else {
+      current = here.right
+    }
+  }
+  snuff null
+}
+
+pull red_black_tree_tree_insert<K, V>(self: RedBlackTree<K, V>, key: K, value: V) -> InsertResult<K, V> {
+  stick compare: (K, K) -> Int = self.compare
+  roll none: TreeNode<K, V>? = null
+  roll y: TreeNode<K, V>? = null
+  roll x: TreeNode<K, V>? = self.root
+
+  while x != null {
+    roll here: TreeNode<K, V> = x
+    y = here
+    stick comparison_result: Int = compare(key, here.key)
+    if comparison_result < 0 {
+      x = here.left
+    } else if comparison_result > 0 {
+      x = here.right
+    } else {
+      roll old_value: V? = here.value
+      here.value = value
+      snuff InsertResult { is_new_entry: false, new_node: none, old_value: old_value }
+    }
+  }
+
+  roll z: TreeNode<K, V> = TreeNode {
+    ident: new_id(),
+    key: key,
+    value: value,
+    left: none,
+    right: none,
+    parent: y,
+    color: "red"
+  }
+  if y == null {
+    self.root = z
+  } else if compare(key, y.key) < 0 {
+    y.left = z
+  } else {
+    y.right = z
+  }
+  roll no_value: V? = null
+  roll made: TreeNode<K, V>? = z
+  snuff InsertResult { is_new_entry: true, new_node: made, old_value: no_value }
+}
+
+pull red_black_tree_left_rotate<K, V>(self: RedBlackTree<K, V>, x: TreeNode<K, V>) -> TreeNode<K, V> {
+  roll y: TreeNode<K, V> = must(x.right)
+
+  # Turn y's left subtree into x's right subtree.
+  x.right = y.left
+  roll y_left: TreeNode<K, V>? = y.left
+  if y_left != null {
+    y_left.parent = x
+  }
+
+  # Link x's parent to y.
+  y.parent = x.parent
+  roll x_parent: TreeNode<K, V>? = x.parent
+  if x_parent == null {
+    self.root = y
+  } else if x.ident == x_parent.left?.ident {
+    x_parent.left = y
+  } else {
+    x_parent.right = y
+  }
+
+  # Put x on y's left.
+  y.left = x
+  x.parent = y
+
+  snuff y
+}
+
+pull red_black_tree_right_rotate<K, V>(self: RedBlackTree<K, V>, y: TreeNode<K, V>) -> TreeNode<K, V> {
+  roll x: TreeNode<K, V> = must(y.left)
+
+  # Turn x's right subtree into y's left subtree.
+  y.left = x.right
+  roll x_right: TreeNode<K, V>? = x.right
+  if x_right != null {
+    x_right.parent = y
+  }
+
+  # Link y's parent to x;
+  x.parent = y.parent
+  roll y_parent: TreeNode<K, V>? = y.parent
+  if y_parent == null {
+    self.root = x
+  } else if y.ident == y_parent.left?.ident {
+    y_parent.left = x
+  } else {
+    y_parent.right = x
+  }
+
+  x.right = y
+  y.parent = x
+
+  snuff x
+}
+
+pull red_black_tree_remove_fixup<K, V>(
+  self: RedBlackTree<K, V>,
+  x_in: TreeNode<K, V>?,
+  x_parent_in: TreeNode<K, V>?
+) {
+  roll x: TreeNode<K, V>? = x_in
+  roll x_parent: TreeNode<K, V>? = x_parent_in
+  while x?.ident != self.root?.ident and is_black(x) {
+    roll above: TreeNode<K, V> = must(x_parent)
+    if x?.ident == above.left?.ident {
+      # Note: the text points out that w cannot be null. The reason is not obvious from
+      # simply looking at the code; it comes about from the properties of the red-black
+      # tree.
+      roll w: TreeNode<K, V> = must(above.right)
+      if w.color == "red" {
+        # Case 1
+        w.color = "black"
+        above.color = "red"
+        _ = red_black_tree_left_rotate(self, above)
+        w = must(above.right)
+      }
+      if is_black(w.left) and is_black(w.right) {
+        # Case 2
+        w.color = "red"
+        x = above
+        x_parent = above.parent
+      } else {
+        if is_black(w.right) {
+          # Case 3
+          roll w_left: TreeNode<K, V> = must(w.left)
+          w_left.color = "black"
+          w.color = "red"
+          _ = red_black_tree_right_rotate(self, w)
+          w = must(above.right)
+        }
+        # Case 4
+        w.color = above.color
+        above.color = "black"
+        roll w_right: TreeNode<K, V>? = w.right
+        if w_right != null {
+          w_right.color = "black"
+        }
+        _ = red_black_tree_left_rotate(self, above)
+        x = self.root
+        x_parent = must(self.root).parent
+      }
+    } else {
+      # Same as "then" clause with "right" and "left" exchanged.
+      roll w: TreeNode<K, V> = must(above.left)
+      if w.color == "red" {
+        # Case 1
+        w.color = "black"
+        above.color = "red"
+        _ = red_black_tree_right_rotate(self, above)
+        w = must(above.left)
+      }
+      if is_black(w.right) and is_black(w.left) {
+        # Case 2
+        w.color = "red"
+        x = above
+        x_parent = above.parent
+      } else {
+        if is_black(w.left) {
+          # Case 3
+          roll w_right: TreeNode<K, V> = must(w.right)
+          w_right.color = "black"
+          w.color = "red"
+          _ = red_black_tree_left_rotate(self, w)
+          w = must(above.left)
+        }
+        # Case 4
+        w.color = above.color
+        above.color = "black"
+        roll w_left: TreeNode<K, V>? = w.left
+        if w_left != null {
+          w_left.color = "black"
+        }
+        _ = red_black_tree_right_rotate(self, above)
+        x = self.root
+        x_parent = must(self.root).parent
+      }
+    }
+  }
+  if x != null {
+    x.color = "black"
+  }
+}
+
+# CallSign
+
+record CallSign { value: Int }
+
+pull call_sign_compare_to(self: CallSign, other: CallSign) -> Int {
+  if self.value == other.value {
+    snuff 0
+  }
+  if self.value < other.value {
+    snuff -1
+  }
+  snuff 1
+}
+
+record Collision { aircraft_a: CallSign, aircraft_b: CallSign, position: Vector3D }
+
+record Motion { callsign: CallSign, pos_one: Vector3D, pos_two: Vector3D }
+
+record Aircraft { callsign: CallSign, position: Vector3D }
+
+stick MIN_X: Float = 0.0
+stick MIN_Y: Float = 0.0
+stick MAX_X: Float = 1000.0
+stick MAX_Y: Float = 1000.0
+stick MIN_Z: Float = 0.0
+stick MAX_Z: Float = 10.0
+stick PROXIMITY_RADIUS: Float = 1.0
+stick GOOD_VOXEL_SIZE: Float = PROXIMITY_RADIUS * 2.0
+
+stick INFINITY: Float = 1e300 * 1e300
+
+# a / 0.0 as IEEE 754 has it. 0.0 / 0.0 is not a number there, and cig cannot order one (E500), so that
+# case stops here, by name; the suite's frames never reach it.
+pull over_zero(a: Float) -> Float {
+  if a > 0.0 {
+    snuff INFINITY
+  }
+  if a < 0.0 {
+    snuff -INFINITY
+  }
+  cough "0.0 / 0.0 in is_in_voxel"
+}
+
+pull is_in_voxel(voxel: Vector2D, motion: Motion) -> Bool {
+  if voxel.x > MAX_X or voxel.x < MIN_X or voxel.y > MAX_Y or voxel.y < MIN_Y {
+    snuff false
+  }
+
+  stick init: Vector3D = motion.pos_one
+  stick fin: Vector3D = motion.pos_two
+
+  stick v_s: Float = GOOD_VOXEL_SIZE
+  stick r: Float = PROXIMITY_RADIUS / 2.0
+
+  stick v_x: Float = voxel.x
+  stick x0: Float = init.x
+  stick xv: Float = fin.x - init.x
+
+  stick v_y: Float = voxel.y
+  stick y0: Float = init.y
+  stick yv: Float = fin.y - init.y
+
+  # CigarScript stops at a division by zero (E502), where the suite's languages give an infinity. With no
+  # motion on an axis the two quotients are made by hand.
+  roll low_x: Float = 0.0
+  roll high_x: Float = 0.0
+  if xv == 0.0 {
+    low_x = over_zero(v_x - r - x0)
+    high_x = over_zero(v_x + v_s + r - x0)
+  } else {
+    low_x = (v_x - r - x0) / xv
+    high_x = (v_x + v_s + r - x0) / xv
+  }
+
+  if xv < 0.0 {
+    stick tmp: Float = low_x
+    low_x = high_x
+    high_x = tmp
+  }
+
+  roll low_y: Float = 0.0
+  roll high_y: Float = 0.0
+  if yv == 0.0 {
+    low_y = over_zero(v_y - r - y0)
+    high_y = over_zero(v_y + v_s + r - y0)
+  } else {
+    low_y = (v_y - r - y0) / yv
+    high_y = (v_y + v_s + r - y0) / yv
+  }
+
+  if yv < 0.0 {
+    stick tmp: Float = low_y
+    low_y = high_y
+    high_y = tmp
+  }
+
+  snuff (
+    ((xv == 0.0 and v_x <= x0 + r and x0 - r <= v_x + v_s) or # no motion in x
+      (low_x <= 1.0 and 1.0 <= high_x) or
+      (low_x <= 0.0 and 0.0 <= high_x) or
+      (0.0 <= low_x and high_x <= 1.0)) and
+    ((yv == 0.0 and v_y <= y0 + r and y0 - r <= v_y + v_s) or # no motion in y
+      (low_y <= 1.0 and 1.0 <= high_y) or
+      (low_y <= 0.0 and 0.0 <= high_y) or
+      (0.0 <= low_y and high_y <= 1.0)) and
+    (xv == 0.0 or
+      yv == 0.0 or # no motion in x or y or both
+      (low_y <= high_x and high_x <= high_y) or
+      (low_y <= low_x and low_x <= high_y) or
+      (low_x <= low_y and high_y <= high_x))
+  )
+}
+
+pull put_into_map(voxel_map: RedBlackTree<Vector2D, Vector<Motion>>, voxel: Vector2D, motion: Motion) {
+  roll vec: Vector<Motion>? = red_black_tree_get(voxel_map, voxel)
+  if vec == null {
+    roll made: Vector<Motion> = vector_new(0)
+    _ = red_black_tree_put(voxel_map, voxel, made)
+    vector_append(made, motion)
+  } else {
+    vector_append(vec, motion)
+  }
+}
+
+stick HORIZONTAL: Vector2D = Vector2D { x: GOOD_VOXEL_SIZE, y: 0.0 }
+stick VERTICAL: Vector2D = Vector2D { x: 0.0, y: GOOD_VOXEL_SIZE }
+
+pull recurse(
+  voxel_map: RedBlackTree<Vector2D, Vector<Motion>>,
+  seen: RedBlackTree<Vector2D, Bool>,
+  next_voxel: Vector2D,
+  motion: Motion
+) {
+  if not is_in_voxel(next_voxel, motion) {
+    snuff
+  }
+
+  if red_black_tree_put(seen, next_voxel, true) != null {
+    snuff
+  }
+
+  put_into_map(voxel_map, next_voxel, motion)
+
+  recurse(voxel_map, seen, vector_2d_minus(next_voxel, HORIZONTAL), motion)
+  recurse(voxel_map, seen, vector_2d_plus(next_voxel, HORIZONTAL), motion)
+  recurse(voxel_map, seen, vector_2d_minus(next_voxel, VERTICAL), motion)
+  recurse(voxel_map, seen, vector_2d_plus(next_voxel, VERTICAL), motion)
+  recurse(voxel_map, seen, vector_2d_minus(vector_2d_minus(next_voxel, HORIZONTAL), VERTICAL), motion)
+  recurse(voxel_map, seen, vector_2d_plus(vector_2d_minus(next_voxel, HORIZONTAL), VERTICAL), motion)
+  recurse(voxel_map, seen, vector_2d_minus(vector_2d_plus(next_voxel, HORIZONTAL), VERTICAL), motion)
+  recurse(voxel_map, seen, vector_2d_plus(vector_2d_plus(next_voxel, HORIZONTAL), VERTICAL), motion)
+}
+
+pull voxel_hash(position: Vector3D) -> Vector2D {
+  # (position.x / GOOD_VOXEL_SIZE) | 0: the whole part, toward zero.
+  stick x_div: Int = int(position.x / GOOD_VOXEL_SIZE)
+  stick y_div: Int = int(position.y / GOOD_VOXEL_SIZE)
+
+  roll result: Vector2D = Vector2D { x: 0.0, y: 0.0 }
+  result.x = GOOD_VOXEL_SIZE * x_div
+  result.y = GOOD_VOXEL_SIZE * y_div
+
+  if position.x < 0.0 {
+    result.x -= GOOD_VOXEL_SIZE
+  }
+  if position.y < 0.0 {
+    result.y -= GOOD_VOXEL_SIZE
+  }
+
+  snuff result
+}
+
+pull draw_motion_on_voxel_map(voxel_map: RedBlackTree<Vector2D, Vector<Motion>>, motion: Motion) {
+  roll seen: RedBlackTree<Vector2D, Bool> = red_black_tree_new(vector_2d_compare_to)
+  recurse(voxel_map, seen, voxel_hash(motion.pos_one), motion)
+}
+
+pull reduce_collision_set(motions: Vector<Motion>) -> Vector<Vector<Motion>> {
+  roll voxel_map: RedBlackTree<Vector2D, Vector<Motion>> = red_black_tree_new(vector_2d_compare_to)
+  vector_for_each(motions, pack(motion: Motion) {
+    draw_motion_on_voxel_map(voxel_map, motion)
+  })
+
+  roll result: Vector<Vector<Motion>> = vector_new(0)
+  red_black_tree_for_each(voxel_map, pack(e: TreeEntry<Vector2D, Vector<Motion>>) {
+    if vector_size(e.value) > 1 {
+      vector_append(result, e.value)
+    }
+  })
+  snuff result
+}
+
+# Motion
+
+pull motion_delta(self: Motion) -> Vector3D {
+  snuff vector_3d_minus(self.pos_two, self.pos_one)
+}
+
+pull motion_find_intersection(self: Motion, other: Motion) -> Vector3D? {
+  stick init1: Vector3D = self.pos_one
+  stick init2: Vector3D = other.pos_one
+  stick vec1: Vector3D = motion_delta(self)
+  stick vec2: Vector3D = motion_delta(other)
+  stick radius: Float = PROXIMITY_RADIUS
+
+  # this test is not geometrical 3-d intersection test, it takes the fact that the aircraft move
+  # into account ; so it is more like a 4d test
+  # (it assumes that both of the aircraft have a constant speed over the tested interval)
+
+  # we thus have two points,
+  # each of them moving on its line segment at constant speed ; we are looking
+  # for times when the distance between these two points is smaller than r
+
+  # vec1 is vector of aircraft 1
+  # vec2 is vector of aircraft 2
+
+  # a = (V2 - V1)^T * (V2 - V1)
+  stick a: Float = vector_3d_squared_magnitude(vector_3d_minus(vec2, vec1))
+
+  if a != 0.0 {
+    # we are first looking for instances of time when the planes are exactly r from each other
+    # at least one plane is moving ; if the planes are moving in parallel, they do not have constant speed
+
+    # if the planes are moving in parallel, then
+    #   if the faster starts behind the slower, we can have 2, 1, or 0 solutions
+    #   if the faster plane starts in front of the slower, we can have 0 or 1 solutions
+
+    # if the planes are not moving in parallel, then
+
+    # point P1 = I1 + vV1
+    # point P2 = I2 + vV2
+    #   - looking for v, such that dist(P1,P2) = || P1 - P2 || = r
+
+    # it follows that || P1 - P2 || = sqrt( < P1-P2, P1-P2 > )
+    #   0 = -r^2 + < P1 - P2, P1 - P2 >
+    #  from properties of dot product
+    #   0 = -r^2 + <I1-I2,I1-I2> + v * 2<I1-I2, V1-V2> + v^2 *<V1-V2,V1-V2>
+    #   so we calculate a, b, c - and solve the quadratic equation
+    #   0 = c + bv + av^2
+
+    # b = 2 * <I1-I2, V1-V2>
+    stick b: Float = 2.0 * vector_3d_dot(vector_3d_minus(init1, init2), vector_3d_minus(vec1, vec2))
+
+    # c = -r^2 + (I2 - I1)^T * (I2 - I1)
+    stick c: Float = -radius * radius + vector_3d_squared_magnitude(vector_3d_minus(init2, init1))
+
+    stick discr: Float = b * b - 4.0 * a * c
+    if discr < 0.0 {
+      snuff null
+    }
+
+    stick v1: Float = (-b - math.sqrt(discr)) / (2.0 * a)
+    stick v2: Float = (-b + math.sqrt(discr)) / (2.0 * a)
+
+    if v1 <= v2 and ((v1 <= 1.0 and 1.0 <= v2) or (v1 <= 0.0 and 0.0 <= v2) or (0.0 <= v1 and v2 <= 1.0)) {
+      # Pick a good "time" at which to report the collision.
+      roll v: Float = 0.0
+      if v1 <= 0.0 {
+        # The collision started before this frame. Report it at the start of the frame.
+        v = 0.0
+      } else {
+        # The collision started during this frame. Report it at that moment.
+        v = v1
+      }
+
+      stick result1: Vector3D = vector_3d_plus(init1, vector_3d_times(vec1, v))
+      stick result2: Vector3D = vector_3d_plus(init2, vector_3d_times(vec2, v))
+
+      stick result: Vector3D = vector_3d_times(vector_3d_plus(result1, result2), 0.5)
+      if (
+        result.x >= MIN_X and
+        result.x <= MAX_X and
+        result.y >= MIN_Y and
+        result.y <= MAX_Y and
+        result.z >= MIN_Z and
+        result.z <= MAX_Z
+      ) {
+        snuff result
+      }
+    }
+
+    snuff null
+  }
+
+  # the planes have the same speeds and are moving in parallel (or they are not moving at all)
+  # they  thus have the same distance all the time ; we calculate it from the initial point
+
+  # dist = || i2 - i1 || = sqrt(  ( i2 - i1 )^T * ( i2 - i1 ) )
+  stick dist: Float = vector_3d_magnitude(vector_3d_minus(init2, init1))
+  if dist <= radius {
+    snuff vector_3d_times(vector_3d_plus(init1, init2), 0.5)
+  }
+
+  snuff null
+}
+
+# CollisionDetector
+
+record CollisionDetector { state: RedBlackTree<CallSign, Vector3D> }
+
+pull collision_detector_new() -> CollisionDetector {
+  roll state: RedBlackTree<CallSign, Vector3D> = red_black_tree_new(call_sign_compare_to)
+  snuff CollisionDetector { state: state }
+}
+
+pull collision_detector_handle_new_frame(self: CollisionDetector, frame: Vector<Aircraft>) -> Vector<Collision> {
+  roll motions: Vector<Motion> = vector_new(0)
+  roll seen: RedBlackTree<CallSign, Bool> = red_black_tree_new(call_sign_compare_to)
+
+  vector_for_each(frame, pack(aircraft: Aircraft) {
+    roll old_position: Vector3D? = red_black_tree_put(self.state, aircraft.callsign, aircraft.position)
+    roll new_position: Vector3D = aircraft.position
+    _ = red_black_tree_put(seen, aircraft.callsign, true)
+
+    if old_position == null {
+      # Treat newly introduced aircraft as if they were stationary.
+      old_position = new_position
+    }
+
+    vector_append(motions, Motion { callsign: aircraft.callsign, pos_one: old_position, pos_two: new_position })
+  })
+
+  # Remove aircraft that are no longer present.
+  roll to_remove: Vector<CallSign> = vector_new(0)
+  red_black_tree_for_each(self.state, pack(e: TreeEntry<CallSign, Vector3D>) {
+    if red_black_tree_get(seen, e.key) == null {
+      vector_append(to_remove, e.key)
+    }
+  })
+
+  vector_for_each(to_remove, pack(e: CallSign) {
+    _ = red_black_tree_remove(self.state, e)
+  })
+
+  roll all_reduced: Vector<Vector<Motion>> = reduce_collision_set(motions)
+  roll collisions: Vector<Collision> = vector_new(0)
+  vector_for_each(all_reduced, pack(reduced: Vector<Motion>) {
+    for i in 0..vector_size(reduced) {
+      roll motion1: Motion = must(vector_at(reduced, i))
+      for j in (i + 1)..vector_size(reduced) {
+        roll motion2: Motion = must(vector_at(reduced, j))
+        roll collision: Vector3D? = motion_find_intersection(motion1, motion2)
+        if collision != null {
+          vector_append(
+            collisions,
+            Collision { aircraft_a: motion1.callsign, aircraft_b: motion2.callsign, position: collision }
+          )
+        }
+      }
+    }
+  })
+
+  snuff collisions
+}
+
+# Simulator
+
+record Simulator { aircraft: Vector<CallSign> }
+
+pull simulator_new(num_aircraft: Int) -> Simulator {
+  roll self: Simulator = Simulator { aircraft: vector_new(0) }
+  for i in 0..num_aircraft {
+    vector_append(self.aircraft, CallSign { value: i })
+  }
+  snuff self
+}
+
+pull simulator_simulate(self: Simulator, time: Float) -> Vector<Aircraft> {
+  roll frame: Vector<Aircraft> = vector_new(0)
+  roll i: Int = 0
+  while i < vector_size(self.aircraft) {
+    vector_append(
+      frame,
+      Aircraft {
+        callsign: must(vector_at(self.aircraft, i)),
+        position: Vector3D { x: time, y: math_cos(time) * 2.0 + i * 3, z: 10.0 }
+      }
+    )
+    vector_append(
+      frame,
+      Aircraft {
+        callsign: must(vector_at(self.aircraft, i + 1)),
+        position: Vector3D { x: time, y: math_sin(time) * 2.0 + i * 3, z: 10.0 }
+      }
+    )
+    i += 2
+  }
+  snuff frame
+}
+
+# CD
+
+pull cd(num_aircrafts: Int) -> Int {
+  stick num_frames: Int = 200
+  roll simulator: Simulator = simulator_new(num_aircrafts)
+  roll detector: CollisionDetector = collision_detector_new()
+
+  roll actual_collisions: Int = 0
+
+  for i in 0..num_frames {
+    stick time: Float = i / 10.0
+    roll collisions: Vector<Collision> = collision_detector_handle_new_frame(
+      detector,
+      simulator_simulate(simulator, time)
+    )
+    actual_collisions += vector_size(collisions)
+  }
+
+  snuff actual_collisions
+}
+
+pull verify_result(actual_collisions: Int, num_aircrafts: Int) -> Bool {
+  harness.wrong(str(actual_collisions))
+  if num_aircrafts == 1000 {
+    snuff actual_collisions == 14484
+  }
+  if num_aircrafts == 500 {
+    snuff actual_collisions == 14484
+  }
+  if num_aircrafts == 250 {
+    snuff actual_collisions == 10830
+  }
+  if num_aircrafts == 200 {
+    snuff actual_collisions == 8655
+  }
+  if num_aircrafts == 100 {
+    snuff actual_collisions == 4305
+  }
+  if num_aircrafts == 10 {
+    snuff actual_collisions == 390
+  }
+  if num_aircrafts == 2 {
+    snuff actual_collisions == 42
+  }
+
+  harness.wrong("${actual_collisions} (no verification result for ${num_aircrafts} found)")
+  snuff false
+}
+
+pull inner_benchmark_loop(inner_iterations: Int) -> Bool {
+  snuff verify_result(cd(inner_iterations), inner_iterations)
+}
+
+harness.run("CD", pack(n: Int) => inner_benchmark_loop(n))

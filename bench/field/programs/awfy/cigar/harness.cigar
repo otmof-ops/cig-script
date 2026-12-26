@@ -1,0 +1,93 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: MIT
+#
+# The harness of Are We Fast Yet, in CigarScript: one process, one job.
+#
+# A program is started as NAME SIZE [ROUNDS]. SIZE is the suite's inner iterations, ROUNDS its iterations.
+# It does the work, holds the result to the value the suite knows, and prints `NAME SIZE: ok`.
+# A wrong result prints what it got and ends with status 1. With ROUNDS it writes each round's time to
+# standard error when the last round is done.
+#
+# Ported from benchmarks/JavaScript/benchmark.js, run.js and harness.js (with benchmarks/Java/src/Benchmark.java,
+# Run.java and Harness.java beside them) of https://github.com/smarr/are-we-fast-yet
+# at commit 18be3568b637d26f84fb6b2d2aa108436cd7cfb9. Upstream license: MIT.
+#
+# This code is derived from the SOM benchmarks, see AUTHORS.md file.
+#
+# Copyright (c) 2015-2022 Stefan Marr <git@stefan-marr.de>
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the 'Software'), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+# THE SOFTWARE.
+strength full
+
+# What the last wrong result was, as text, for the line that reports it.
+roll got: Text = ""
+
+pub pull wrong(result: Text) {
+  got = result
+}
+
+# Benchmark.innerBenchmarkLoop: the loop a benchmark has when it does not write its own. The suite's Benchmark
+# is a class with two methods to fill in; here the benchmark's record and its two functions are handed over.
+pub pull inner_benchmark_loop<B, R>(
+  borrow bench: B,
+  inner_iterations: Int,
+  benchmark: (B) -> R,
+  verify_result: (B, R) -> Bool
+) -> Bool {
+  for i in 0..inner_iterations {
+    stick result: R = benchmark(bench)
+    if not verify_result(bench, result) {
+      wrong(str(result))
+      snuff false
+    }
+  }
+  snuff true
+}
+
+# A round is timed by cig's `time.mono_ns`: nanoseconds, on a clock that only goes forward. The way to standard
+# error is `log.info`, which writes `info: ` before the line.
+pub pull run(name: Text, inner_loop: (Int) -> Bool) {
+  if args.len() < 2 or args.len() > 3 or args[0] != name {
+    log.error("usage: ${name} SIZE [ROUNDS]")
+    exit(2)
+  }
+  stick size: Int = int(args[1])
+  stick timed: Bool = args.len() == 3
+  roll rounds: Int = 1
+  if timed {
+    rounds = int(args[2])
+  }
+  roll times: List<Int> = []
+  for round in 0..rounds {
+    stick start: Int = time.mono_ns()
+    stick ok: Bool = inner_loop(size)
+    stick took: Int = time.mono_ns() - start
+    times.push(took)
+    if not ok {
+      exhale "${name} ${size}: wrong result ${got}"
+      exit(1)
+    }
+  }
+  exhale "${name} ${size}: ok"
+  if timed {
+    for round in 0..rounds {
+      log.info("round ${round + 1} ${times[round]}")
+    }
+  }
+}

@@ -1,0 +1,803 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""test_field.py: the tests of the field's harness. No network (one server on 127.0.0.1), under a minute.
+
+    python3 bench/field/test_field.py
+
+field.py's refusals: a wrong sum, a wrong signature, a key that is not the pinned one, a missing need, an
+unknown language, a download taken up again. The hold-out draw. The board's arithmetic: medians, settled
+rounds, the rank test held to a count of every order, verdicts on rows written here, and the two board
+scripts held to each other with faults planted in each. The launcher's memory reading against a known
+amount, and one whole session of a field made of shell scripts.
+"""
+
+import contextlib
+import csv
+import hashlib
+import http.server
+import io
+import itertools
+import json
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import types
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import board  # noqa: E402
+import check_board  # noqa: E402
+import field  # noqa: E402
+import measure  # noqa: E402
+
+UNDER = field.under()       # the ceiling every start of a program goes under, where the machine asks for one
+
+
+def run_field(*argv):
+    """field.py's status and what it printed."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        status = field.main(list(argv))
+    return status, out.getvalue()
+
+
+class Served(http.server.BaseHTTPRequestHandler):
+    files, asked = {}, []
+
+    def do_GET(self):
+        Served.asked.append((self.path, self.headers.get("Range"), self.headers.get("User-Agent")))
+        blob = Served.files.get(self.path)
+        if blob is None:
+            self.send_error(404)
+            return
+        start = 0
+        if self.headers.get("Range"):
+            start = int(self.headers["Range"].split("=")[1].rstrip("-"))
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{len(blob) - 1}/{len(blob)}")
+        else:
+            self.send_response(200)
+        self.send_header("Content-Length", str(len(blob) - start))
+        self.end_headers()
+        self.wfile.write(blob[start:])
+
+    def log_message(self, *_):
+        pass
+
+
+class Case(unittest.TestCase):
+    made = 0
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="test-field-", dir=os.environ.get("TMPDIR"))
+        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Served)
+        cls.url = f"http://127.0.0.1:{cls.server.server_address[1]}"
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def folder(self, name):
+        Case.made += 1
+        path = os.path.join(self.tmp, f"{Case.made:03d}-{type(self).__name__}-{name}")
+        os.makedirs(path)
+        return path
+
+    def write(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+
+# ---- field.py's refusals --------------------------------------------------------
+
+class Refusals(Case):
+    def versions(self, name, blob, extra="", sha256=None, tier="dynamic"):
+        Served.files[f"/{name}.tar.gz"] = blob
+        return self.write(os.path.join(self.folder("v"), "versions.toml"), f"""
+[{name}]
+name = "{name}"
+tier = "{tier}"
+version = "1.0"
+[{name}.get.any]
+url = "{self.url}/{name}.tar.gz"
+sha256 = "{sha256 or hashlib.sha256(blob).hexdigest()}"
+{extra}
+""")
+
+    def test_a_wrong_sum_is_refused_and_the_file_set_aside(self):
+        versions = self.versions("wrongsum", b"the release", sha256="0" * 64)
+        root = self.folder("field")
+        status, said = run_field("--field", root, "--versions", versions, "fetch", "wrongsum")
+        self.assertEqual(status, 1)
+        self.assertIn("REFUSED", said)
+        self.assertIn("sha256 is " + hashlib.sha256(b"the release").hexdigest(), said)
+        self.assertTrue(os.path.exists(os.path.join(root, "get", "0" * 64, "wrongsum.tar.gz.bad")))
+        self.assertFalse(os.path.exists(os.path.join(root, "get", "0" * 64, "wrongsum.tar.gz")))
+        status, said = run_field("--field", root, "--versions", versions, "build", "wrongsum")
+        self.assertEqual(status, 1, said)
+        self.assertFalse(os.path.exists(os.path.join(root, "lang", "wrongsum-1.0")), "nothing is unpacked before its sum is right")
+
+    def test_a_file_changed_after_its_fetch_is_refused(self):
+        versions = self.versions("changed", b"as released")
+        root = self.folder("field")
+        self.assertEqual(run_field("--field", root, "--versions", versions, "fetch", "changed")[0], 0)
+        archive = os.path.join(root, "get", hashlib.sha256(b"as released").hexdigest(), "changed.tar.gz")
+        with open(archive, "ab") as f:
+            f.write(b"!")
+        status, said = run_field("--field", root, "--versions", versions, "verify", "changed")
+        self.assertEqual(status, 1)
+        self.assertIn("versions.toml says", said)
+
+    def test_an_unknown_language_is_refused(self):
+        versions = self.versions("known", b"x")
+        status, said = run_field("--field", self.folder("field"), "--versions", versions, "list", "nope")
+        self.assertEqual(status, 2)
+        self.assertIn("no language `nope`", said)
+
+    def test_a_missing_need_leaves_the_language_out_with_the_reason(self):
+        versions = self.versions("needy", b"x", '[needy.build]\nneeds = ["no-such-tool-of-the-field", "header:no/such/header.h"]\nsteps = ["true"]\n')
+        root = self.folder("field")
+        status, said = run_field("--field", root, "--versions", versions, "build", "needy")
+        self.assertEqual(status, 1)
+        self.assertIn("LEFT OUT: `no-such-tool-of-the-field` is not on PATH", said)
+        self.assertIn("the header <no/such/header.h> is not on the machine", said)
+        self.assertEqual(Served.asked.count(("/needy.tar.gz", None, field.AGENT)), 0, "nothing is fetched for a language that is left out")
+
+    def test_a_download_is_taken_up_where_it_stopped(self):
+        blob = bytes(random.Random(1).randrange(256) for _ in range(50000))
+        versions = self.versions("resumed", blob)
+        root = self.folder("field")
+        folder = os.path.join(root, "get", hashlib.sha256(blob).hexdigest())
+        os.makedirs(folder)
+        with open(os.path.join(folder, "resumed.tar.gz.part"), "wb") as f:
+            f.write(blob[:20000])
+        status, said = run_field("--field", root, "--versions", versions, "fetch", "resumed")
+        self.assertEqual(status, 0, said)
+        self.assertIn(("/resumed.tar.gz", "bytes=20000-", field.AGENT), Served.asked)
+        with open(os.path.join(folder, "resumed.tar.gz"), "rb") as f:
+            self.assertEqual(f.read(), blob)
+        # a part that is not the release's start gives a wrong sum, and is refused
+        blob2 = b"B" * 30000
+        versions = self.versions("resumedbad", blob2)
+        folder = os.path.join(root, "get", hashlib.sha256(blob2).hexdigest())
+        os.makedirs(folder)
+        with open(os.path.join(folder, "resumedbad.tar.gz.part"), "wb") as f:
+            f.write(b"A" * 100)
+        status, said = run_field("--field", root, "--versions", versions, "fetch", "resumedbad")
+        self.assertEqual(status, 1)
+        self.assertIn("sha256 is", said)
+
+
+@unittest.skipUnless(shutil.which("gpg"), "the signature tests need gpg")
+class Signatures(Case):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.home = os.path.join(cls.tmp, "gnupg")
+        os.makedirs(cls.home, mode=0o700)
+        cls.env = dict(os.environ, GNUPGHOME=cls.home)
+        cls.prints = {}
+        for who in ("pinned", "other"):
+            cls.gpg("--quick-generate-key", f"{who} <{who}@field.invalid>", "ed25519", "sign", "never")
+            listed = cls.gpg("--with-colons", "--list-keys", f"{who}@field.invalid").decode()
+            cls.prints[who] = next(line.split(":")[9] for line in listed.splitlines() if line.startswith("fpr"))
+
+    @classmethod
+    def gpg(cls, *words, data=None):
+        got = subprocess.run(["gpg", "--batch", "--quiet", "--pinentry-mode", "loopback", "--passphrase", "", *words],
+                             env=cls.env, input=data, capture_output=True)
+        if got.returncode != 0:
+            raise AssertionError(got.stderr.decode())
+        return got.stdout
+
+    def release(self, name, signer, keys, pinned="pinned", signed=None):
+        blob = f"the release of {name}".encode()
+        Served.files[f"/{name}.tar.gz"] = blob
+        Served.files[f"/{name}.tar.gz.sig"] = self.gpg("--local-user", self.prints[signer], "--detach-sign", "--output", "-",
+                                                       data=blob if signed is None else signed)
+        Served.files[f"/{name}.tar.gz.key"] = self.gpg("--export", *[self.prints[k] for k in keys])
+        versions = self.write(os.path.join(self.folder("v"), "versions.toml"), f"""
+[{name}]
+name = "{name}"
+tier = "dynamic"
+version = "1.0"
+[{name}.get.any]
+url = "{self.url}/{name}.tar.gz"
+sha256 = "{hashlib.sha256(blob).hexdigest()}"
+[{name}.verify]
+kind = "gpg"
+sig = "{{url}}.sig"
+key = "{{url}}.key"
+fingerprint = "{self.prints[pinned]}"
+""")
+        root = self.folder("field")
+        self.assertEqual(run_field("--field", root, "--versions", versions, "fetch", name)[0], 0)
+        return run_field("--field", root, "--versions", versions, "verify", name)
+
+    def test_a_good_signature_by_the_pinned_key_passes(self):       # the control: the refusals below are not gpg failing
+        status, said = self.release("signed", "pinned", ["pinned"])
+        self.assertEqual(status, 0, said)
+        self.assertIn("GPG signature good, key " + self.prints["pinned"], said)
+
+    def test_a_wrong_signature_is_refused(self):
+        status, said = self.release("badsig", "pinned", ["pinned"], signed=b"another file")
+        self.assertEqual(status, 1)
+        self.assertIn("no good signature", said)
+
+    def test_a_signature_by_a_key_that_is_not_the_pinned_one_is_refused(self):
+        status, said = self.release("otherkey", "other", ["pinned", "other"])
+        self.assertEqual(status, 1)
+        self.assertIn("not by the key " + self.prints["pinned"], said)
+
+    def test_a_key_file_without_the_pinned_key_is_refused(self):
+        status, said = self.release("nokey", "other", ["other"])
+        self.assertEqual(status, 1)
+        self.assertIn("does not hold the key " + self.prints["pinned"], said)
+
+
+# ---- a further folder of programs -----------------------------------------------
+
+class Further(Case):
+    def test_a_further_folders_own_program_is_found_and_built_apart(self):
+        suite = 'name = "t"\nkind = "same-code"\n[[program]]\nname = "{0}"\nsmall = ["{0}", "1"]\nfull = ["{0}", "2"]\n' \
+                '[program.where]\nmade = "ours:all.sh"\nread = "fetched:{0}.x"\n'
+        first, more = self.folder("first"), self.folder("more")
+        self.write(os.path.join(first, "suite.toml"), suite.format("one") + '[side.made]\nenv = { AT = "{suite}" }\n'
+                   '[side.read]\nwrapper = "wrap.sh"\n')
+        self.write(os.path.join(more, "suite.toml"), suite.format("two"))
+        versions = self.write(os.path.join(self.folder("v"), "versions.toml"), "".join(
+            f'[{t}]\nname = "{t}"\ntier = "dynamic"\nversion = "1"\n[[{t}.mode]]\nname = "m"\n'
+            'build = ["cp", "{program}", "{exe}"]\nrun = ["{exe}"]\n' for t in ("made", "read")))
+        f = field.Field(self.folder("f"), versions)
+        joined = field.Suite(first)
+        joined.add(more, extra=True)
+        mode = f.tables["made"]["mode"][0]
+        one, two = (field.side_commands(f, joined, p, "made", mode, "small") for p in ("one", "two"))
+        self.assertEqual(one["program"], os.path.join(first, "all.sh"))
+        self.assertEqual(two["program"], os.path.join(more, "all.sh"))
+        self.assertEqual((one["env"]["AT"], two["env"]["AT"]), (first, more), "each has its own folder")
+        self.assertNotEqual(one["run"][0], two["run"][0], "two files of one name are two builds")
+        # A fetched program is started by the suite's one wrapper, whoever named it: that is one build.
+        one, two = (field.side_commands(f, joined, p, "read", f.tables["read"]["mode"][0], "small") for p in ("one", "two"))
+        self.assertEqual(one["program"], os.path.join(first, "wrap.sh"))
+        self.assertEqual((one["program"], one["run"][0]), (two["program"], two["run"][0]))
+
+
+    def test_programs_are_named_and_a_name_that_is_none_is_refused(self):
+        status, said = run_field("programs", "--json", "--only", "awfy/nbody,sieve")
+        self.assertEqual((status, json.loads(said)), (0, ["awfy/sieve", "awfy/nbody"]))
+        status, said = run_field("programs", "--only", "nbdy")
+        self.assertEqual(status, 2)
+        self.assertIn("no program `nbdy`", said)
+
+    def test_a_side_of_cigs_own_says_the_commit_it_was_built_from(self):
+        ours, versions = self.folder("ours"), os.path.join(self.folder("v"), "versions.toml")
+        self.write(os.path.join(ours, "it"), "#!/bin/sh\necho it 1.2.3\n")
+        os.chmod(os.path.join(ours, "it"), 0o755)
+        self.write(versions, '[it]\nname = "It"\ntier = "ours"\nours = ["it"]\nversion_of = ["{ours}/it"]\n')
+        self.assertEqual(field.Field(self.folder("f"), versions, ours).version("it"), "1.2.3")
+        self.write(os.path.join(ours, "commits"), "it " + "0123456789" * 4 + "\n")
+        self.assertEqual(field.Field(self.folder("f"), versions, ours).version("it"), "1.2.3+0123456")
+
+
+# ---- the look -------------------------------------------------------------------
+
+class Look(unittest.TestCase):
+    TIERS = {"cig": "ours", "cigar": "ours", "quick": "dynamic", "near": "dynamic", "slow": "dynamic", "lean": "dynamic", "gcc": "compiled", "java": "reference"}
+
+    def going(self, table, readings, look=3):
+        """`readings`: table -> dimension -> the values of passes 1, 2, 3, ..."""
+        session = object.__new__(measure.Session)
+        session.a = types.SimpleNamespace(look=look)
+        session.field = types.SimpleNamespace(tables={t: {"tier": tier} for t, tier in self.TIERS.items()})
+        session.got = {("s", "p", t, "m"): {dim: dict(enumerate(values, 1)) for dim, values in dims.items()}
+                       for t, dims in readings.items()}
+        return session.going_on(("s", "p", table, {"name": "m"}))
+
+    READ = {"cig": {"first": [900, 900, 900], "peak": [900] * 3, "warmed": [900] * 3},
+            "cigar": {"first": [9] * 3, "peak": [9] * 3, "warmed": [9] * 3},
+            "quick": {"first": [100, 110, 120], "peak": [50] * 3, "warmed": [10, 11, 12]},
+            "near": {"first": [230, 239, 400], "peak": [300] * 3, "warmed": [25, 25, 25]},
+            "slow": {"first": [241, 242, 243], "peak": [101] * 3, "warmed": [25, 30, 40]},
+            "lean": {"first": [900] * 3, "peak": [40, 40, 40], "warmed": [900] * 3},
+            "gcc": {"first": [1, 1, 1], "peak": [1] * 3, "warmed": [1] * 3},
+            "java": {"first": [100] * 3, "peak": [40] * 3, "warmed": [10] * 3}}
+
+    def test_who_goes_on_after_the_look(self):
+        self.assertEqual(self.going("cig", self.READ), {"first", "rounds"}, "cig's own side, however slow")
+        self.assertEqual(self.going("quick", self.READ), {"first", "rounds"})
+        # 230 is within twice quick's largest first run, 120. 25 is over twice its largest round, 12.
+        self.assertEqual(self.going("near", self.READ), {"first"})
+        self.assertEqual(self.going("lean", self.READ), {"first"}, "the best in memory, and in nothing else")
+        # 241 > 240, 101 > 80 (lean's memory), 25 > 24: out of all of them.
+        self.assertEqual(self.going("slow", self.READ), set())
+        self.assertEqual(self.going("gcc", self.READ), {"first", "rounds"}, "another tier is another race")
+        self.assertEqual(self.going("java", self.READ), set(), "nothing is judged against a reference")
+
+    def test_only_the_looks_passes_count(self):
+        later = {t: {d: list(v) for d, v in dims.items()} for t, dims in self.READ.items()}
+        later["slow"]["warmed"] += [1, 1, 1]
+        self.assertEqual(self.going("slow", later), set())
+        self.assertEqual(self.going("slow", later, look=6), {"rounds"})
+
+
+# ---- the hold-out draw ----------------------------------------------------------
+
+class HoldOut(Case):
+    def suite(self, names):
+        folder = self.folder("suite" + str(len(names)))
+        self.write(os.path.join(folder, "suite.toml"), 'name = "t"\nkind = "same-code"\n' + "".join(
+            f'[[program]]\nname = "{n}"\nsmall = ["{n}", "1"]\nfull = ["{n}", "2"]\n' for n in names))
+        return field.Suite(folder)
+
+    def held(self, path):
+        with open(path, "rb") as f:
+            return [d["held"] for d in field.tomllib.load(f)["draw"]]
+
+    def test_a_quarter_is_drawn_and_a_later_program_moves_no_other(self):
+        path = os.path.join(self.folder("h"), "holdout.toml")
+        first = [f"p{i:02d}" for i in range(14)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(field.holdout(path, {"t": self.suite(first)}, draw=True, seed=7))
+            one = self.held(path)
+            self.assertEqual(len(one[0]), 4)                    # (14 + 2) // 4
+            self.assertFalse(field.holdout(path, {"t": self.suite(first + ["q1", "q2"])}))   # two are in no draw
+            self.assertTrue(field.holdout(path, {"t": self.suite(first + ["q1", "q2"])}, draw=True))
+            two = self.held(path)
+            self.assertEqual(two[0], one[0], "the first draw stands as it was")
+            self.assertEqual(len(two[0]) + len(two[1]), (16 + 2) // 4)
+            self.assertTrue(set(two[1]) <= {"t/q1", "t/q2"})
+            self.assertTrue(field.holdout(path, {"t": self.suite(first + ["q1", "q2"])}))
+        self.assertEqual(field.draw_held(7, 1, [f"t/{n}" for n in first], 0, 0), one[0], "the same seed gives the same draw")
+        self.assertNotEqual(field.draw_held(8, 1, [f"t/{n}" for n in first], 0, 0), one[0])
+
+    def test_a_file_changed_by_hand_is_refused(self):
+        path = os.path.join(self.folder("h"), "holdout.toml")
+        names = [f"p{i:02d}" for i in range(8)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            field.holdout(path, {"t": self.suite(names)}, draw=True, seed=7)
+            held = self.held(path)[0]
+            swap = next(f"t/{n}" for n in names if f"t/{n}" not in held)
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            self.write(path, text.replace(f'held = ["{held[0]}"', f'held = ["{swap}"'))
+            with self.assertRaises(field.Refuse):
+                field.holdout(path, {"t": self.suite(names)})
+
+    def test_the_repository_file_is_what_its_seed_gives(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(field.holdout(os.path.join(HERE, "holdout.toml"), field.load_suites()))
+
+
+# ---- the board's arithmetic -----------------------------------------------------
+
+def every_order(n, m):
+    """How many of the C(n+m, n) orders have each count of pairs, counted one by one."""
+    counts = [0] * (n * m + 1)
+    for firsts in itertools.combinations(range(n + m), n):
+        seconds = [p for p in range(n + m) if p not in firsts]
+        counts[sum(1 for a in firsts for b in seconds if b > a)] += 1
+    return counts
+
+
+class Arithmetic(unittest.TestCase):
+    def test_the_rank_counts_are_those_of_every_order(self):
+        for n, m in ((1, 1), (2, 3), (3, 3), (4, 5), (5, 5), (6, 4)):
+            by_hand = every_order(n, m)
+            self.assertEqual(board.orders(n, m), by_hand, (n, m))
+            self.assertEqual(check_board.gaussian(n, m), by_hand, (n, m))
+        self.assertEqual(board.orders(11, 11), check_board.gaussian(11, 11))
+        self.assertEqual(sum(board.orders(11, 11)), 705432)        # C(22, 11)
+
+    def test_the_chance_is_the_textbooks(self):
+        low, high = [1, 2, 3, 4, 5], [6, 7, 8, 9, 10]
+        for chance in (board.chance, check_board.rank_chance):
+            self.assertEqual(chance(low, high), (1, 252))          # complete separation: 1 / C(10, 5)
+            self.assertEqual(chance(high, low), (252, 252))
+            self.assertEqual(chance([1, 2, 4], [3, 5, 6]), (2, 20))     # U = 8 of 9: the orders with 8 or 9 pairs
+            self.assertEqual(chance(low, low), chance(high, high))      # ties count half, and a half is dropped
+            tail, total = chance([1, 2, 3, 4, 6], high)                 # one tie: 24.5 pairs, taken as 24
+            self.assertEqual((tail, total), (2, 252))
+
+    def test_medians_and_p95(self):
+        for values in ([5], [1, 2], [1, 2, 4], [9, 1, 4, 2], list(range(100, 0, -1)), [3, 3, 3, 8]):
+            self.assertEqual(board.median(values), check_board.mid(values))
+            self.assertEqual(board.p95(values), check_board.high(values))
+        self.assertEqual(board.median([1, 2]), 1)                  # the mean of the middle two, rounded down
+        self.assertEqual(board.median([9, 1, 4, 2]), 3)
+        self.assertEqual(board.p95(list(range(1, 21))), 19)
+        self.assertEqual(board.p95(list(range(1, 12))), 11)        # of 11 values the largest
+        self.assertEqual(board.thousandths(1, 3), "0.333")
+        self.assertEqual(board.thousandths(1, 2000), "0.001")      # a half is rounded up
+        self.assertEqual(check_board.places(1, 2000, 3), "0.001")
+        self.assertEqual(board.millionths(1, 252), check_board.places(1, 252, 6))
+
+    def test_settled_rounds(self):
+        ms = 1000000
+        cases = {
+            "flat": [10 * ms + 37 * (i % 5) for i in range(30)],
+            "warm-up": [30 * ms + 1, 22 * ms, 15 * ms] + [10 * ms + 11 * (i % 3) for i in range(27)],
+            "slowdown": [10 * ms + 1] * 12 + [12 * ms + 3] * 18,
+            "never settled": [10 * ms + 7] * 26 + [10 * ms, 13 * ms, 10 * ms, 13 * ms],
+        }
+        for want, rounds in cases.items():
+            self.assertEqual(board.settle(rounds)[0], want)
+            self.assertEqual(check_board.settled(rounds)[0], want)
+        cls, k, value, step = board.settle(cases["warm-up"])
+        self.assertEqual((k, step), (4, 1))
+        self.assertEqual(value, board.median(cases["warm-up"][3:]))
+        self.assertEqual(board.settle(cases["never settled"])[2], board.median(cases["never settled"][15:]))
+        spike = [10 * ms + i for i in range(30)]
+        spike[14] = 90 * ms                                         # one slow round is not a change
+        self.assertEqual(board.settle(spike)[0], "flat")
+        coarse = [m * ms for m in (12, 13, 12, 12, 13, 12, 12, 12, 13, 12) * 2]     # a clock of whole milliseconds
+        self.assertEqual(board.settle(coarse)[3], ms)
+        self.assertEqual(check_board.settled(coarse), ("flat", 12 * ms, True))      # 12 ms on a 1 ms clock: coarse
+        self.assertFalse(check_board.settled([m * 20 for m in coarse])[2])          # 240 ms on it: not coarse
+
+    def test_the_two_scripts_settle_alike_on_drawn_rounds(self):
+        rng = random.Random(388)
+        for _ in range(400):
+            count = rng.choice((10, 20, 30, 47, 120))
+            base = rng.choice((900, 50000, 3000000, 250000000))
+            unit = rng.choice((1, 1, 1000, 1000000))
+            shape = rng.choice(("flat", "warm", "slow", "saw", "drift"))
+            rounds = []
+            for i in range(count):
+                v = base + rng.randrange(max(1, base // rng.choice((20, 200, 2000))))
+                if shape == "warm" and i < count // 5:
+                    v *= 3
+                if shape == "slow" and i > count // 2:
+                    v = v * 5 // 4
+                if shape == "saw" and i % 2:
+                    v = v * 11 // 10
+                if shape == "drift":
+                    v += i * base // 100
+                rounds.append(v // unit * unit)
+            cls, _, value, step = board.settle(rounds)
+            self.assertEqual((cls, value, value == 0 or 100 * step > value), check_board.settled(rounds), rounds)
+
+
+# ---- rows written here, and the board made from them ------------------------------
+
+SIDES = {   # (language, mode): tier, bar, judged
+    ("cig", "run"): ("ours", "dynamic", "all"), ("cig", "compiled"): ("ours", "dynamic", ["warmed"]),
+    ("cigar", "compiled"): ("ours", "compiled", "all"), ("luajit", "jit"): ("dynamic", None, None),
+    ("lua", "default"): ("dynamic", None, None), ("c-gcc", "O2"): ("compiled", None, None),
+    ("java", "default"): ("reference", None, None),
+}
+
+
+def made_rows(machine="x86-64 test", session="s1", passes=11, dry=False, slower=None, energy=False, at="2026-12-26T01:00:00Z"):
+    """Rows as measure.py writes them, with values chosen for their verdicts (see Verdicts below)."""
+    rows = []
+
+    def row(part, **more):
+        rows.append({"part": part, "at": at, "session": session, "machine": machine, "profile": "balanced", "load": 0.25,
+                     "busy": 0.0, "core": 3, "core_kind": "all cores alike", "clocksource": "tsc", "network": "none",
+                     "dry": dry, **({"why_dry": "asked for with --dry"} if dry else {}), **more})
+
+    row("conditions", cpu="A processor", kernel="7.0", rounds=30, size="full", aslr="2")
+    for _ in range(3):
+        row("floor", status="ok", wall_ns=900000, peak_kb=600)
+    first = {   # program -> side -> the first run's time in pass p
+        "alpha": {("cig", "run"): lambda p: 1000 + p, ("luajit", "jit"): lambda p: 2000 + p, ("lua", "default"): lambda p: 9000 + p},
+        "beta": {("cig", "run"): lambda p: 100500 + p, ("luajit", "jit"): lambda p: 100000 + p, ("lua", "default"): lambda p: 300000 + p},
+        "gamma": {("cig", "run"): lambda p: 103000 + p, ("luajit", "jit"): lambda p: 100000 + p, ("lua", "default"): lambda p: 300000 + p},
+    }
+    if slower:
+        first[slower][("cig", "run")] = lambda p: 500000 + p
+    for program in first:
+        for (language, mode), (tier, bar, judged) in SIDES.items():
+            unit = {"suite": "t", "kind": "same-code", "program": program, "language": language, "name": language.title(),
+                    "mode": mode, "tier": tier, "bar": bar, "judged": judged, "version": "1.0", "size": "full",
+                    "extra": program == "gamma"}
+            row("check", status="ok", why=None, **unit)
+            if mode in ("compiled", "O2"):
+                for n in range(1, 7):         # six, two apart: a median that takes either middle value shows
+                    row("build", status="ok", build=n, wall_ns=(3000 if language == "c-gcc" else 1000) + 2 * n,
+                        peak_kb=5000, bytes=4096 if language == "c-gcc" else 9000, **unit)
+            few = 3 if (program, language) == ("beta", "lua") else passes
+            for p in range(1, few + 1):
+                time = first[program].get((language, mode), lambda p: (50 if tier == "reference" else 70000) + p)(p)
+                counted = {"instructions": None, "cycles": None, "cache_misses": None, "branch_misses": None,
+                           "counters": "not readable", "energy": "read" if energy else "not readable",
+                           "energy_uj": time * 3 if energy else None, "minor_faults": 100, "major_faults": 0,
+                           "user_us": 1, "sys_us": 1}
+                row("time", reading="first", status="ok", why=None, wall_ns=time, peak_kb=4000, **unit, **counted, **{"pass": p})
+                row("time", reading="second", status="ok", why=None, wall_ns=time - 1, peak_kb=4000,
+                    home_bytes=4096 if tier == "ours" else 0, **unit, **counted, **{"pass": p})
+                rounds = [2000000 + 3 * ((i * 7 + p) % 5) for i in range(30)]
+                if language == "cig" and mode == "run":
+                    rounds = [1000000 + 3 * ((i * 7 + p) % 5) for i in range(30)]      # ahead of every dynamic side
+                    if program == "beta" and p == 2:
+                        rounds = rounds[:26] + [1000000, 1400000, 1000000, 1400000]    # one start never settles
+                if language == "cig" and mode == "compiled":
+                    rounds = [3000000] * 30                                             # a millisecond clock at 3 ms: coarse
+                if language == "cigar" and program == "alpha":
+                    rounds = [2000000 + i % 3 for i in range(12)] + [2600000 + i % 3 for i in range(18)]   # slows down
+                if language == "cigar" and program == "gamma":
+                    rounds = [2000000 + 3 * ((i * 7 + p) % 5) for i in range(30)]      # the same numbers as c-gcc's: level
+                row("time", reading="rounds", status="ok", why=None, wall_ns=time * 30, peak_kb=4100, attempt=1,
+                    rounds_asked=30, rounds_ns=rounds, settled=None, **unit, **counted, **{"pass": p})
+    for (language, mode), (tier, bar, judged) in SIDES.items():
+        row("size", language=language, name=language.title(), mode=mode, tier=tier, bar=bar, judged=judged, version="1.0",
+            runtime_bytes={"cig": 600000, "luajit": 600000, "lua": 700000}.get(language),
+            install_bytes={"cig": 9000000, "luajit": 2000000, "lua": 1000000, "cigar": 100, "c-gcc": None}.get(language, 5))
+    return rows
+
+
+class Boards(Case):
+    def files(self, rows, name="rows", gaps=None, least=None):
+        folder = self.folder(name)
+        path = self.write(os.path.join(folder, "rows", "made.jsonl"), "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
+        holdout = self.write(os.path.join(folder, "holdout.toml"), 'seed = 1\n[[draw]]\nnumber = 1\nnames = ["t/alpha", "t/beta"]\nheld = ["t/beta"]\n')
+        gaps = self.write(os.path.join(folder, "gaps.toml"), gaps) if gaps else os.path.join(folder, "none.toml")
+        made = board.make([os.path.dirname(path)], os.path.join(folder, "out"), holdout, gaps, least)
+        mine = {}
+        for full in made:
+            with open(full, encoding="utf-8", newline="") as f:
+                mine[os.path.relpath(full, os.path.join(folder, "out"))] = f.read()
+        theirs = check_board.three([os.path.dirname(path)], holdout, gaps, least)
+        return mine, theirs
+
+    def cells(self, text):
+        return {(r["machine"], r["program"], r["language"], r["mode"], r["dimension"]): r for r in csv.DictReader(io.StringIO(text))}
+
+    def test_the_verdicts_on_rows_made_for_them(self):
+        mine, theirs = self.files(made_rows() + made_rows("aarch64 test", "s2", slower="alpha"),
+                                  gaps='[[gap]]\ncell = "cig run/t/gamma/first"\nnote = "see the teardown"\nedge = true\n')
+        self.assertEqual(mine, theirs)
+        c = self.cells(mine["data/field/board.csv"])
+        x = "x86-64 test"
+        ahead = c[(x, "alpha", "cig", "run", "first")]
+        self.assertEqual((ahead["verdict"], ahead["best_language"], ahead["ratio"], ahead["chance_ahead"], ahead["n"]),
+                         ("ahead", "luajit", "0.501", "0.000001", "11"))                 # 1 / C(22, 11), to six places
+        self.assertEqual(c[(x, "beta", "cig", "run", "first")]["verdict"], "level")      # 0.5% slower: inside the margin of 1%
+        self.assertEqual(c[(x, "beta", "cig", "run", "first")]["ratio"], "1.005")
+        self.assertEqual(c[(x, "gamma", "cig", "run", "first")]["verdict"], "behind")    # 3% slower, every value
+        self.assertEqual(c[(x, "gamma", "cig", "run", "first")]["chance_behind"], "0.000001")
+        self.assertEqual(c[(x, "alpha", "cig", "run", "first")]["best_mode"], "jit")     # java is faster and is never the best
+        self.assertEqual(c[(x, "alpha", "cig", "run", "peak")]["verdict"], "level")      # equal values
+        self.assertEqual(c[(x, "alpha", "cig", "run", "warmed")]["verdict"], "ahead")
+        self.assertEqual(c[(x, "alpha", "cig", "compiled", "warmed")]["verdict"], "coarse clock")
+        self.assertEqual(c[(x, "alpha", "cig", "compiled", "first")]["verdict"], "shown")     # judged on "time, compiled" alone
+        self.assertEqual(c[(x, "alpha", "cig", "run", "second")]["verdict"], "shown")
+        self.assertEqual(c[(x, "alpha", "cig", "run", "energy")]["verdict"], "not readable")
+        self.assertEqual(c[(x, "alpha", "cig", "run", "instructions")]["verdict"], "not readable")
+        self.assertEqual(c[(x, "alpha", "cig", "run", "build_time")]["verdict"], "no reading")
+        self.assertEqual(c[(x, "alpha", "cig", "run", "size_left")]["verdict"], "behind")     # 4096 bytes against 0: not larger fails
+        self.assertEqual(c[(x, "-", "cig", "run", "size_runtime")]["verdict"], "level")       # equal sizes
+        self.assertEqual(c[(x, "-", "cig", "run", "size_install")]["verdict"], "behind")
+        self.assertEqual(c[(x, "-", "cig", "run", "size_install")]["best_language"], "lua")
+        self.assertEqual(c[(x, "-", "cigar", "compiled", "size_install")]["verdict"], "alone")   # the machine's gcc has no install to weigh
+        self.assertEqual(c[(x, "alpha", "cigar", "compiled", "build_time")]["verdict"], "ahead")  # 6 builds each, all faster
+        self.assertEqual(c[(x, "alpha", "cigar", "compiled", "build_time")]["median"], "1007")    # (1006 + 1008) // 2
+        self.assertEqual(c[(x, "gamma", "cigar", "compiled", "warmed")]["verdict"], "level")
+        self.assertEqual(c[(x, "alpha", "cigar", "compiled", "warmed")]["classes"], "11 slowdown")
+        self.assertEqual(c[(x, "beta", "cig", "run", "warmed")]["classes"], "10 flat, 1 never settled")
+        self.assertEqual((c[(x, "beta", "cig", "run", "first")]["set"], c[(x, "alpha", "cig", "run", "first")]["set"]), ("holdout", "tuning"))
+        self.assertEqual((c[(x, "gamma", "cig", "run", "first")]["where"], c[(x, "alpha", "cig", "run", "first")]["where"]), ("extra", "repository"))
+        self.assertEqual(c[("aarch64 test", "alpha", "cig", "run", "first")]["verdict"], "behind")
+        page = mine["docs/field/BOARD.md"]
+        self.assertTrue(page.startswith("# The board\n"))
+        self.assertIn("| cig run | t/alpha | time, first run | behind | ahead | no |", page)     # closed needs every machine
+        self.assertIn("| cig run | t/beta (h) | time, first run | level | level | yes |", page)
+        self.assertIn("| t/gamma + | ", page)
+        self.assertIn("time, compiled (`cig compiled`)", page)
+        beta = next(line for line in page.splitlines() if line.startswith("| t/beta (h) |") and "luajit" in line)
+        self.assertIn(" lua default too few ~ |", beta)       # the start that never settled; the tier's best side has 3 values
+        gaps = mine["docs/field/GAPS.md"]
+        self.assertIn("**at the edge** see the teardown", gaps)
+        self.assertIn("| x86-64 test | cig run | t/beta (h) | 10 flat, 1 never settled |", gaps)
+        first_gap = gaps.split("|---|---|---|---|---|---|---|---|---|\n")[1].split("\n")[0]
+        self.assertIn("| 1 | aarch64 test | cig run | t/alpha | time, first run | 249.", first_gap)   # the largest ratio leads
+
+    def test_too_few_values_give_no_verdict(self):
+        mine, theirs = self.files(made_rows(passes=4))
+        self.assertEqual(mine, theirs)
+        c = self.cells(mine["data/field/board.csv"])
+        self.assertEqual(c[("x86-64 test", "alpha", "cig", "run", "first")]["verdict"], "too few")
+        self.assertEqual(c[("x86-64 test", "alpha", "cig", "run", "size_left")]["verdict"], "behind")   # a size needs no count
+
+    def test_a_dry_row_marks_the_board_in_its_first_line(self):
+        mine, theirs = self.files(made_rows(passes=5, dry=True, energy=True))
+        self.assertEqual(mine, theirs)
+        for name in ("docs/field/BOARD.md", "docs/field/GAPS.md"):
+            self.assertTrue(mine[name].startswith("**Dry run, times mean nothing:** asked for with --dry.\n"), mine[name][:80])
+        c = self.cells(mine["data/field/board.csv"])
+        self.assertEqual({r["dry"] for r in c.values()}, {"yes"})
+        self.assertEqual(c[("x86-64 test", "alpha", "cig", "run", "first")]["verdict"], "ahead")     # 5 values a side reach 1/252
+        self.assertEqual(c[("x86-64 test", "alpha", "cig", "run", "energy")]["verdict"], "ahead")   # energy, where it is read
+
+    def test_the_newest_session_of_a_program_is_taken_whole(self):
+        old = made_rows(session="s1", at="2026-12-25T01:00:00Z", slower="alpha")
+        new = made_rows(session="s2", at="2026-12-26T01:00:00Z")
+        mine, theirs = self.files(old + new)
+        self.assertEqual(mine, theirs)
+        c = self.cells(mine["data/field/board.csv"])
+        self.assertEqual(c[("x86-64 test", "alpha", "cig", "run", "first")]["verdict"], "ahead")
+        self.assertEqual(c[("x86-64 test", "alpha", "cig", "run", "first")]["n"], "11")             # not 22: the sessions are not mixed
+
+    def test_a_fault_in_either_script_is_seen_by_the_other(self):
+        rows = made_rows() + made_rows("aarch64 test", "s2", slower="alpha", passes=21)   # 21: the p95 is not the largest
+        mine, theirs = self.files(rows, "control")
+        self.assertEqual(mine, theirs)                                # the control: unfaulted, they agree
+
+        def differs(name):
+            mine, theirs = self.files(rows, name)
+            return [n for n in mine if mine[n] != theirs[n]]
+
+        faults = [
+            (board, "MARGIN", (100, 100)),                            # no margin: beta's 0.5% becomes a loss
+            (board, "CHANCE", 2000000),                               # a cut no chance gets under: every gate cell level
+            (board, "median", lambda v: sorted(v)[len(v) // 2]),      # the upper of the two middle values
+            (board, "p95", lambda v: max(v)),
+            (board, "settle", lambda x: ("flat", 1, board.median(x), 1)),   # warm-up never looked for
+            (board, "thousandths", lambda a, b: f"{a * 1000 // b // 1000}.{a * 1000 // b % 1000:03d}"),   # rounded down
+            (check_board, "mid", lambda v: sorted(v)[(len(v) - 1) // 2]),
+            (check_board, "gaussian", lambda n, m: [1] * (n * m + 1)),
+            (check_board, "settled", lambda r: ("flat", check_board.mid(r), False)),
+            (check_board, "which_set", lambda held, s, p: "tuning"),
+        ]
+        for module, name, wrong in faults:
+            right = getattr(module, name)
+            setattr(module, name, wrong)
+            try:
+                self.assertTrue(differs(f"{module.__name__}-{name}"), f"a wrong {module.__name__}.{name} went unseen")
+            finally:
+                setattr(module, name, right)
+        self.assertEqual(*self.files(rows, "after"))                  # and they agree again
+
+
+# ---- the runner -----------------------------------------------------------------
+
+class Runner(Case):
+    def test_rounds_are_read_from_standard_error_and_nothing_else_may_be_there(self):
+        self.assertEqual(measure.parse_rounds("round 1 10\nround 2 12\n", 2), ([10, 12], None))
+        self.assertEqual(measure.parse_rounds("info: round 1 5000000\ninfo: round 2 0\n", 2)[0], [5000000, 0])   # CigScript's log.info
+        self.assertIn("is no round", measure.parse_rounds("round 1 10\nwarning: x\n", 2)[1])
+        self.assertIn("round 3 where round 2 was due", measure.parse_rounds("round 1 10\nround 3 12\n", 2)[1])
+        self.assertIn("1 rounds on standard error, 2 asked", measure.parse_rounds("round 1 10\n", 2)[1])
+        self.assertIsNone(measure.wrong(0, "A 1: ok\n", "", "A 1: ok\n", None))
+        self.assertIn("standard error is not empty", measure.wrong(0, "A 1: ok\n", "note\n", "A 1: ok\n", None))
+        self.assertIn("status 1", measure.wrong(1, "A 1: wrong result 3\n", "", "A 1: ok\n", None))
+        self.assertIn("printed", measure.wrong(0, "A 2: ok\n", "", "A 1: ok\n", None))
+
+    def test_the_machine_is_read_from_files(self):
+        root = self.folder("sys")
+        self.write(os.path.join(root, "devices", "cpu_core", "cpus"), "0-1\n")
+        allowed = sorted(os.sched_getaffinity(0))
+        cores, kind = measure.performance_cores(root)
+        self.assertEqual((cores, kind), ([c for c in (0, 1) if c in allowed], "performance (cpu_core)"))
+        os.remove(os.path.join(root, "devices", "cpu_core", "cpus"))
+        for cpu in allowed:
+            self.write(os.path.join(root, "devices", "system", "cpu", f"cpu{cpu}", "cpu_capacity"), "1024\n" if cpu == allowed[-1] else "512\n")
+        if len(allowed) > 1:
+            self.assertEqual(measure.performance_cores(root), ([allowed[-1]], "performance (largest cpu_capacity)"))
+        self.assertEqual(measure.performance_cores(self.folder("none")), (allowed, "all cores alike"))
+        self.assertEqual(measure.cpu_list("0-2,7\n"), [0, 1, 2, 7])
+        proc = self.folder("proc")
+        self.write(os.path.join(proc, "net", "dev"), "Inter-|   Receive\n face |bytes\n    lo: 1 2\n")
+        self.assertEqual(measure.interfaces(proc), ["lo"])
+        self.write(os.path.join(proc, "net", "dev"), "Inter-|   Receive\n face |bytes\n    lo: 1 2\n  eth0: 3 4\n")
+        self.assertEqual(measure.interfaces(proc), ["eth0", "lo"])
+
+    def test_the_no_network_command_is_one_namespace_for_the_session(self):
+        os.environ.pop("CIG_FIELD_NO_NETWORK", None)
+        wrap = measure.network_wrap()
+        self.assertEqual(wrap, ["unshare", "--user", f"--map-user={os.getuid()}", f"--map-group={os.getgid()}", "--net", "--"])
+        os.environ["CIG_FIELD_NO_NETWORK"] = "sudo unshare --net --"
+        try:
+            self.assertEqual(measure.network_wrap(), ["sudo", "unshare", "--net", "--"])
+        finally:
+            del os.environ["CIG_FIELD_NO_NETWORK"]
+
+    def a_field_of_shell_scripts(self):
+        """A field with no language to fetch: two sides that are /bin/sh, two programs, one of them wrong."""
+        root = self.folder("field")
+        ours = self.folder("ours")
+        self.write(os.path.join(ours, "cig"), '#!/bin/sh\nif [ "$1" = --version ]; then echo "cig 9.9.9"; exit 0; fi\nexec /bin/sh "$@"\n')
+        os.chmod(os.path.join(ours, "cig"), 0o755)
+        versions = self.write(os.path.join(root, "versions.toml"),
+                              '[shell]\nname = "Shell"\ntier = "dynamic"\nsystem = ["sh", "-c", "echo 1.0"]\n'
+                              '[[shell.mode]]\nname = "default"\nrun = ["/bin/sh", "{program}"]\n')
+        ours_toml = self.write(os.path.join(root, "ours.toml"),
+                               '[cig]\nname = "CigScript"\ntier = "ours"\nbar = "dynamic"\nsource = "cigsh"\nours = ["cig"]\n'
+                               'version_of = ["{ours}/cig", "--version"]\nruntime = ["cig"]\n[cig.files]\n"{home}/made" = "yes\\n"\n'
+                               '[[cig.mode]]\nname = "run"\njudged = "all"\nrun = ["{ours}/cig", "{program}", "{args}"]\n')
+        suite = self.folder("suite")
+        program = ('test -f "$HOME/made" || [ "$WANT_HOME" != yes ] || exit 9\n'
+                   'i=0\nwhile [ "$i" -lt "${3:-0}" ]; do i=$((i + 1)); echo "round $i $((2000000 + i))" >&2; done\n'
+                   'echo "$1 %s: ok"\n')
+        self.write(os.path.join(suite, "sh", "good.sh"), program % "$2")
+        self.write(os.path.join(suite, "sh", "bad.sh"), program % "0")
+        self.write(os.path.join(suite, "cigsh", "good.sh"), "WANT_HOME=yes\n" + program % "$2")
+        self.write(os.path.join(suite, "suite.toml"),
+                   'name = "made"\nkind = "same-code"\n'
+                   '[[program]]\nname = "good"\nsmall = ["Good", "1"]\nfull = ["Good", "2"]\n[program.where]\nshell = "ours:sh/good.sh"\ncigsh = "ours:cigsh/good.sh"\n'
+                   '[[program]]\nname = "bad"\nsmall = ["Bad", "1"]\nfull = ["Bad", "2"]\n[program.where]\nshell = "ours:sh/bad.sh"\n')
+        holdout = os.path.join(root, "holdout.toml")
+        return ["--field", root, "--versions", versions, "--ours", ours, "--ours-toml", ours_toml, "--programs", suite], root, holdout
+
+    @unittest.skipUnless(shutil.which("cc") or shutil.which("gcc"), "the launcher needs a C compiler")
+    def test_one_whole_session_of_a_field_of_shell_scripts(self):
+        base, root, holdout = self.a_field_of_shell_scripts()
+        only = ["--only", "made/good,made/bad"]
+        status, said = run_field(*base, "measure", "cig", "shell", *only, "--holdout", holdout, "--dry", "--passes", "2")
+        self.assertEqual(status, 2, said)                              # nothing is measured before the draw
+        self.assertIn("is not there", said)
+        with contextlib.redirect_stdout(io.StringIO()):
+            suites = {name: s for name, s in field.load_suites([base[-1]]).items() if name == "made"}
+            field.holdout(holdout, suites, draw=True, seed=1)
+            field.holdout(holdout, field.load_suites([base[-1]]), draw=True)
+        status, said = run_field(*base, "measure", "cig", "shell", *only, "--holdout", holdout, "--passes", "10", "--machine", "test machine")
+        self.assertEqual(status, 2)
+        self.assertIn("at least 11 passes", said)
+        status, said = run_field(*base, "check", "cig", "shell", *only, "--machine", "test machine", "--session", "checked")
+        self.assertEqual(status, 1, said)
+        self.assertIn("check: made/good cig run at small: ok", said)
+        self.assertIn("check: made/good shell default at small: ok", said)
+        self.assertIn("check: made/bad shell default at small: FAILED: printed 'Bad 0: ok\\n', not 'Bad 1: ok\\n'", said)
+        self.assertNotIn("made/bad cig", said)                         # cig has no such program: no pair
+        status, said = run_field(*base, "measure", "cig", "shell", *only, "--holdout", holdout, "--size", "full", "--dry",
+                                 "--passes", "5", "--rounds", "6", "--machine", "test machine", "--session", "measured")
+        self.assertEqual(status, 1, said)                              # the wrong program is said, and never measured
+        with open(os.path.join(root, "run", "rows", "measured.jsonl"), encoding="utf-8") as f:
+            rows = [json.loads(line) for line in f]
+        timed = [r for r in rows if r["part"] == "time"]
+        self.assertEqual({(r["language"], r["program"]) for r in timed}, {("cig", "good"), ("shell", "good")})
+        self.assertEqual(len(timed), 2 * (3 * 3 + 2 * 2), "three readings in each pass of the look, then no second run")
+        self.assertEqual({r["pass"] for r in timed if r["reading"] == "second"}, {1, 2, 3})
+        looked = [r for r in rows if r["part"] == "look"]
+        self.assertEqual([(r["program"], r["passes"]) for r in looked], [("good", 3), ("bad", 3)])
+        self.assertIn("cig run", [side for sides in looked[0]["goes_on"].values() for side in sides])
+        # Taken up again, the session goes on after its last pass and comes to the same from its rows.
+        status, said = run_field(*base, "measure", "cig", "shell", *only, "--holdout", holdout, "--size", "full", "--dry",
+                                 "--passes", "1", "--rounds", "6", "--machine", "test machine", "--session", "measured")
+        self.assertEqual(status, 1, said)
+        with open(os.path.join(root, "run", "rows", "measured.jsonl"), encoding="utf-8") as f:
+            more = [json.loads(line) for line in f][len(rows):]
+        self.assertEqual({r["pass"] for r in more if r["part"] == "time"}, {6})
+        self.assertEqual([r["goes_on"] for r in more if r["part"] == "look"], [r["goes_on"] for r in looked])
+        self.assertTrue(all(r["dry"] and r["machine"] == "test machine" and r["core"] is not None and "profile" in r
+                            and "load" in r and r["clocksource"] is not None and r["status"] == "ok" for r in timed))
+        self.assertEqual({tuple(r["rounds_ns"]) for r in timed if r["reading"] == "rounds"}, {tuple(2000001 + i for i in range(6))})
+        self.assertEqual({r["home_bytes"] for r in timed if r["reading"] == "second" and r["language"] == "cig"}, {4})   # the file of `files`
+        known = [r for r in rows if r["part"] == "known"]
+        self.assertEqual([(r["amount_kb"], r["status"]) for r in known], [(65536, "ok"), (262144, "ok")])
+        self.assertTrue(all(abs(r["peak_kb"] - r["floor_kb"] - r["amount_kb"]) * 100 <= 2 * r["amount_kb"] for r in known))
+        orders = [[(r["language"]) for r in timed if r["pass"] == p and r["reading"] == "first"] for p in range(1, 6)]
+        self.assertGreater(len({tuple(o) for o in orders}), 1, "the passes' orders are shuffled")
+        self.assertGreater(len({r["pad"] for r in timed}), 3, "the path takes several lengths")
+        out = self.folder("board")
+        status, said = run_field(*base, "board", "--holdout", holdout, "--out", out)
+        self.assertEqual(status, 0, said)
+        self.assertIn("byte for byte", said)
+        with open(os.path.join(out, "docs", "field", "BOARD.md"), encoding="utf-8") as f:
+            page = f.read()
+        self.assertTrue(page.startswith("**Dry run, times mean nothing:**"))
+        self.assertIn("## test machine", page)
+        with open(os.path.join(out, "docs", "field", "BOARD.md"), "a", encoding="utf-8") as f:
+            f.write("a line by hand\n")
+        got = subprocess.run([sys.executable, os.path.join(HERE, "check_board.py"), "--rows", os.path.join(root, "run", "rows"),
+                              "--holdout", holdout, "--against", out], capture_output=True, text=True)
+        self.assertEqual(got.returncode, 1)
+        self.assertIn("BOARD.md is not what the rows give", got.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)
