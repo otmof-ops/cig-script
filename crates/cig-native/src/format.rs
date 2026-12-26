@@ -56,8 +56,11 @@ pub const VERSION: u32 = 4;
 /// [`Helpers::run_in`](crate::Helpers::run_in) and the two after it.
 /// Interface 8 has them of calls through a value too:
 /// [`Helpers::which`](crate::Helpers::which) and
-/// [`Helpers::captured_in`](crate::Helpers::captured_in).
-pub const INTERFACE: u32 = 9;
+/// [`Helpers::captured_in`](crate::Helpers::captured_in). Interface 9 has
+/// [`Context::ways`](crate::Context::ways), and a push whose value moves.
+/// Interface 10 has the layout of a list's block and of a map's
+/// ([`mod@block`](crate::block)), and the count every block begins with.
+pub const INTERFACE: u32 = 10;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64

@@ -36,6 +36,10 @@
 //!   (interface 4): its size, where its tag and payload are, and the tag number
 //!   of each kind of value a register can carry. [`value::agrees`]
 //!   holds a runtime's value type to these constants.
+//! - [`mod@block`]: what native code knows of the block a value points to
+//!   (interface 10): where every kind counts its holders, and where a list's
+//!   and a map's items lie. [`block::agrees`] holds a runtime's lists and
+//!   maps to these constants.
 //! - [`mod@tagset`]: a set of value tags in a 16-bit word. One set
 //!   over the eleven tags, with bit-OR for the lattice's join, for the
 //!   proven, observed and guessed types that cross the boundary.
@@ -61,7 +65,7 @@
 //! - [`mod@place`]: a function that starts on a line of the processor's.
 //!
 //! Every `unsafe` block of the crate is in [`loader`], in [`mod@value`], in
-//! [`mod@text`] and in [`mod@place`].
+//! [`mod@block`], in [`mod@text`] and in [`mod@place`].
 //!
 //! ## Trust
 //!
@@ -114,6 +118,8 @@
     deny(clippy::panic, clippy::unwrap_used, clippy::expect_used)
 )]
 
+#[allow(unsafe_code)]
+pub mod block;
 pub mod cache;
 mod context;
 #[doc(hidden)]

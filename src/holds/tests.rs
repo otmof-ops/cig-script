@@ -540,14 +540,14 @@ fn what_one_other_still_holds_is_kept_however_often_it_is_looked_at() {
         look_at_all_of_it();
         assert!(matches!(scope.get("m"), Some(Value::Map(m)) if m.borrow().len() == 1));
         assert_eq!(
-            LATER.with_borrow(|l| l.known.iter().map(VecDeque::len).sum::<usize>()),
+            LATER.with_borrow(|l| l.rows.iter().map(VecDeque::len).sum::<usize>()),
             1
         );
     }
     drop(scope);
     look_at_all_of_it();
     assert_eq!(
-        LATER.with_borrow(|l| l.known.iter().map(VecDeque::len).sum::<usize>()),
+        LATER.with_borrow(|l| l.rows.iter().map(VecDeque::len).sum::<usize>()),
         0
     );
 }
@@ -581,6 +581,38 @@ exhale all.map(pack(g) => g(1)).sum()\n";
     });
 }
 
+/// A closure over a map that lives for the whole run is looked at a handful of
+/// times, however many others come and go beside it: what those earn is not
+/// spent on it.
+#[test]
+fn one_that_stays_is_left_alone_while_many_come_and_go() {
+    deep(|| {
+        let of = |many: usize| {
+            format!(
+                "pull once(g) {{ snuff g(1) }}
+pull all(f) {{
+  roll t = 0
+  for i in 0..{many} {{ stick p = {{n: i}}; t += once(pack(x) => x + p.n) }}
+  snuff t + f(1)
+}}
+stick o = {{n: 1, more: [1, 2, 3, 4, 5, 6, 7, 8, 9]}}
+exhale all(pack(x) => x + o.n)\n"
+            )
+        };
+        for on in [On::Tree, On::Vm] {
+            let looks = |many: usize| {
+                LOOKED.set(0);
+                let ran = run(&of(many), on, How::AsEver);
+                assert_eq!(ran.printed, format!("{}\n", many * (many + 1) / 2 + 2));
+                assert_eq!(ran.left, 0, "{on:?}");
+                LOOKED.get()
+            };
+            let (few, many) = (looks(500), looks(8_000));
+            assert!(few < 20 && many < few + 10, "{on:?}: {few}, {many}");
+        }
+    });
+}
+
 /// What nobody but a call has goes when the call ends, without another look; and
 /// what is held a moment longer goes at the first look after that. On the VM
 /// that is so for a call in the tail's place, for the function of a turn before
@@ -606,6 +638,29 @@ fn what_ends_is_looked_at_no_more_than_it_takes() {
                 assert!(looked < 1_000 * looks + 10, "{what}, {on:?}: {looked}");
             }
         }
+    });
+}
+
+/// What leads back to a scope is in an object sooner than in a table, so the
+/// shortest is gone into first: with the table first, the look at the call's end
+/// would stop in it.
+#[test]
+fn an_object_is_gone_into_before_a_table_beside_it() {
+    deep(|| {
+        let src = "pull f(n) {
+  stick table = [n].repeat(200)
+  stick self = {n: n}
+  self.get = pack() => self.n + table.len()
+  snuff self.get()
+}
+roll t = 0
+for i in 0..1000 { t += f(i) }
+exhale t\n";
+        LOOKED.set(0);
+        let ran = run(src, On::Tree, How::AsEver);
+        assert_eq!((ran.printed.as_str(), ran.left), ("699500\n", 0));
+        let looked = LOOKED.get();
+        assert!(looked < 10, "{looked}");
     });
 }
 

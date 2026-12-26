@@ -114,6 +114,9 @@ pub enum Unused {
     Damaged(String),
     /// The system would not give the mapping: its reason.
     Refused(String),
+    /// This cig was built by a Rust whose library lays a list or a map out
+    /// otherwise than native code reads them ([`cig_native::block`]).
+    Unlike,
 }
 
 impl std::fmt::Display for Unused {
@@ -126,6 +129,10 @@ impl std::fmt::Display for Unused {
             ),
             Unused::Damaged(what) => write!(f, "section `native` is damaged: {what}"),
             Unused::Refused(why) => write!(f, "the system did not map section `native`: {why}"),
+            Unused::Unlike => write!(
+                f,
+                "this cig was built by a Rust whose lists lie in memory otherwise than native code reads them"
+            ),
         }
     }
 }
@@ -730,6 +737,9 @@ impl Source {
         let Some(host) = Arch::host() else {
             return Err(Unused::Unsupported);
         };
+        if !crate::value::blocks_agree() {
+            return Err(Unused::Unlike);
+        }
         match self.0 {
             Kind::Image {
                 file,
@@ -889,6 +899,33 @@ pub(crate) mod tests {
             (&Value::Int(-123_456_789), -123_456_789),
             (&Value::float(2.5_f64), 2.5_f64),
         ));
+    }
+
+    /// So do `cig_native::block`'s, of a list, of a map and of every block a
+    /// value points to: native code finds items and counts holders by them.
+    /// Where this fails no result is wrong, and no program of this build runs
+    /// native code ([`super::Unused::Unlike`]).
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn cigs_blocks_lie_where_cig_natives_constants_say() {
+        use crate::value::Module;
+        use cig_native::block::counts;
+        use std::rc::Rc;
+
+        assert!(crate::value::blocks_agree());
+        assert!(counts(&Rc::new(*crate::stdlib::builtin_catalogue()[0])));
+        assert!(counts(&Rc::new(Module {
+            name: "m",
+            items: indexmap::IndexMap::new(),
+        })));
+        let Value::List(list) = Value::list(vec![Value::Null]) else {
+            unreachable!("a list is a list")
+        };
+        assert!(counts(&list));
+        // Nothing of a function's or a chain's block asks for more room in
+        // front of it than the two counts take.
+        assert!(std::mem::align_of::<crate::value::Function>() <= 16);
+        assert!(std::mem::align_of::<crate::value::Chain>() <= 16);
     }
 
     /// What the tests of a target with a loader use.

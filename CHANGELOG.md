@@ -44,6 +44,12 @@ the release does not publish without one (`tests/release_corpus.rs`,
   and a function that was handed out and dropped later. What a script prints
   is the same. In an embedding, an interpreter that is dropped takes its
   script's functions with it.
+- **Native code may read lists, maps and counts where they lie** (#388,
+  decision 0028). `cig-native` states how a list's and a map's block is laid
+  out, and cig checks its own against that before it loads any native code.
+  Nothing changes in this build of cig but the interface, which is 10: a
+  program built by an older `cigcompile` carries its own runtime, and code
+  that an older `cig-cherry` made is made again.
 - **`time.mono_ns()`: nanoseconds, on a clock that only goes forward** (#388).
   For how long something takes. `time.now_ms` is the time of day in whole
   milliseconds: too coarse for anything short, and set back whenever somebody

@@ -94,7 +94,8 @@ const BYTES: usize = size_of::<Head>();
 // The header is what the page above says, on every target cig is built
 // for, and the text needs no room between.
 const _: () = {
-    assert!(core::mem::offset_of!(Head, count) == 0);
+    // Native code counts a text's holders where it counts every block's.
+    assert!(core::mem::offset_of!(Head, count) == crate::block::COUNT);
     assert!(core::mem::offset_of!(Head, said) == size_of::<usize>());
     assert!(BYTES == 2 * size_of::<usize>());
     assert!(size_of::<Text>() == size_of::<usize>());
