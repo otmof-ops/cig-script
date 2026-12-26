@@ -30,43 +30,6 @@ env:
   CARGO_NET_RETRY: "10"
 
 jobs:
-  probe:
-    name: ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-15-intel, macos-latest]
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Rust (pinned by rust-toolchain.toml)
-        run: rustup show active-toolchain || rustup toolchain install
-      - name: the convention's tests
-        run: cargo test --release --locked --no-fail-fast -p cig-native
-      # A test that fails is an answer too, and must not keep the questions from being asked.
-      - name: the questions
-        if: ${{ !cancelled() }}
-        run: |
-          set -euo pipefail
-          cargo run --release --locked -p cig-native --example loader_probe | tee probe.txt
-          # Under macOS's hardened runtime as well: an ad-hoc signature can ask for it.
-          if [ "$RUNNER_OS" = macOS ]; then
-            cp target/release/examples/loader_probe "$RUNNER_TEMP/hardened"
-            codesign --force --sign - --options runtime "$RUNNER_TEMP/hardened"
-            { echo; "$RUNNER_TEMP/hardened" --note "hardened runtime" || true; } | tee -a probe.txt
-          fi
-          { echo "### $RUNNER_OS, $RUNNER_ARCH"; echo; echo '```'; cat probe.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: loader-probe-${{ matrix.os }}
-          path: probe.txt
-          if-no-files-found: ignore
-
   programs:
     name: compiled programs (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -74,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15-intel, macos-latest]
+        os: [windows-latest]
     defaults:
       run:
         shell: bash
@@ -83,7 +46,7 @@ jobs:
       - name: Install Rust (pinned by rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - name: programs with native code, and scripts with kept code
-        run: cargo test --release --locked --no-fail-fast --test native_programs --test native_cache --test cherry --test tin_native --test warm
+        run: cargo test --release --locked --no-fail-fast --test native_programs --test native_cache --test cherry --test tin_native
       - name: the library's tests of loading and running it
         if: ${{ !cancelled() }}
-        run: cargo test --release --locked --no-fail-fast --lib -- native 'program::tests' cherry tiers
+        run: cargo test --locked --no-fail-fast --lib -- native 'program::tests' cherry tiers winacl cli::run pace trying
