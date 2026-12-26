@@ -60,11 +60,14 @@
 //! most [`MAX_SHAPES`] shapes. In each case the map goes on without a
 //! shape, which costs it what a map cost before there were shapes.
 
+mod table;
+
 use crate::value::{Text, Value};
 use indexmap::IndexMap;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
+use table::Table;
 
 /// No shape: the map's keys are found by looking them up.
 pub const NONE: u32 = 0;
@@ -510,12 +513,13 @@ fn key_of(name: &str, held: Option<&Key>) -> Key {
 /// hash. A key is looked for by walking the row. The entry that goes
 /// past the row, or that brings a key longer than a row past its first
 /// few entries takes, moves them all, in their order, into a table that
-/// is asked by the key's hash; a map never goes back to a row but by
-/// being emptied ([`Entries::clear`]). A table has no shape: a map with a
-/// shape is a row, always. Nothing outside this module sees which of
-/// the two a map is but by that: it is read and changed through the
-/// functions here, and walked by one iterator. In both, the values lie
-/// at one step in one block.
+/// is asked by the key's hash (`table`, a file of its own, which says
+/// how it keeps the order and what a removal costs); a map never goes
+/// back to a row but by being emptied ([`Entries::clear`]). A table has
+/// no shape: a map with a shape is a row, always. Nothing outside this
+/// module sees which of the two a map is but by that: it is read and
+/// changed through the functions here, and walked by one iterator. In
+/// both, the values lie at one step in one block.
 ///
 /// A key is a string that is shared, never copied: the constant of the
 /// script that named it, the string a script computed, or the key of
@@ -528,7 +532,7 @@ pub struct Entries {
     /// The entries of a map that is a row. Empty when `many` holds them.
     row: Vec<(Key, Value)>,
     /// The entries of a map that went past [`RECORD`] keys.
-    many: Option<Box<IndexMap<Key, Value>>>,
+    many: Option<Box<Table>>,
     shape: u32,
     /// The end of this map's drop ([`crate::drops`]): the last field.
     _leave: crate::drops::Leave,
@@ -564,7 +568,7 @@ impl Entries {
     #[inline]
     pub fn make_room(&mut self, n: usize) {
         if n > RECORD {
-            self.many = Some(Box::new(IndexMap::with_capacity(n)));
+            self.many = Some(Box::new(Table::with_capacity(n)));
             self.shape = NONE;
         } else {
             self.row.reserve_exact(n);
@@ -614,6 +618,12 @@ impl Entries {
     /// hash. The question which of the two is part of the caller, and
     /// each of the two is a function of its own, so the fast loop holds
     /// no loop over keys.
+    ///
+    /// A place is where the entry lies among the map's entries. In a row,
+    /// and in a table nothing was removed from, that is its number among
+    /// them; a table that had a key removed counts the gap the key left
+    /// until its gaps are closed up, so a place is good for
+    /// [`Entries::get_index`] at once and is no count of anything.
     #[inline(always)]
     pub fn get_index_of(&self, key: &str) -> Option<usize> {
         match &self.many {
@@ -637,8 +647,9 @@ impl Entries {
         self.get_index_of(key).is_some()
     }
 
-    /// The entry at `index`: in a row one check of the index, and the
-    /// table is asked only where the row has no such place.
+    /// The entry at the place `index`: in a row one check of the index,
+    /// and the table is asked only where the row has no such place. None
+    /// past the end, and none at a place a removed key left.
     #[inline(always)]
     pub fn get_index(&self, index: usize) -> Option<(&Key, &Value)> {
         match self.row.get(index) {
@@ -675,12 +686,18 @@ impl Entries {
 
     /// The first entry.
     pub fn first(&self) -> Option<(&Key, &Value)> {
-        self.get_index(0)
+        match &self.many {
+            None => self.get_index(0),
+            Some(many) => many.first(),
+        }
     }
 
     /// The last entry.
     pub fn last(&self) -> Option<(&Key, &Value)> {
-        self.get_index(self.len().checked_sub(1)?)
+        match &self.many {
+            None => self.get_index(self.row.len().checked_sub(1)?),
+            Some(many) => many.last(),
+        }
     }
 
     /// `map[key] = value`: the value that was there, if the key was.
@@ -831,9 +848,12 @@ impl Entries {
         if let Some(many) = &mut self.many {
             return many.insert_full(key, value).0;
         }
-        let mut many = IndexMap::with_capacity(SPILL.max(self.row.len() + 1));
-        many.extend(std::mem::take(&mut self.row));
-        let (at, _) = many.insert_full(key, value);
+        let mut many = Table::with_capacity(SPILL.max(self.row.len() + 1));
+        // A row's keys differ, and `key` is none of them.
+        for (k, v) in std::mem::take(&mut self.row) {
+            many.push_new(k, v);
+        }
+        let at = many.push_new(key, value);
         self.many = Some(Box::new(many));
         self.shape = NONE;
         at
@@ -923,9 +943,10 @@ impl Entries {
         let row = self.row.iter().enumerate();
         let row = row.map(|(place, (key, _))| (Text::clone(key), value(place)));
         let row: Vec<(Key, Value)> = row.collect();
+        // A copy of a table has no gap: its places are counts.
         let many = self.many.as_ref().map(|many| {
             let mut many = many.clone();
-            for (place, slot) in many.values_mut().enumerate() {
+            for (place, (_, slot)) in many.iter_mut().enumerate() {
                 *slot = value(place);
             }
             many
@@ -938,10 +959,13 @@ impl Entries {
         }
     }
 
-    /// Take `key` out, the entries after it moving up: no shape after.
+    /// Take `key` out: no shape after. The entries after it keep their
+    /// order; in a row they move up, and in a table they stay where they
+    /// lie, so that taking a key out of a large map costs what it costs
+    /// to take one out of a small one.
     pub fn shift_remove(&mut self, key: &str) -> Option<Value> {
         let gone = match &mut self.many {
-            Some(many) => many.shift_remove(key),
+            Some(many) => many.remove(key),
             None => {
                 let at = place_in_row(&self.row, key)?;
                 Some(self.row.remove(at).1)
@@ -975,7 +999,7 @@ impl Entries {
         let row = std::mem::take(&mut self.row);
         out.extend(row.into_iter().map(|(k, v)| (k.to_string(), v)));
         if let Some(many) = self.many.take() {
-            out.extend((*many).into_iter().map(|(k, v)| (k.to_string(), v)));
+            out.extend((*many).into_entries().map(|(k, v)| (k.to_string(), v)));
         }
         out
     }
@@ -1022,7 +1046,11 @@ impl From<IndexMap<String, Value>> for Entries {
         let entries = map.into_iter().map(|(k, v)| (Key::from(k), v));
         // The keys of a map differ: each goes in without being looked for.
         match &mut out.many {
-            Some(many) => many.extend(entries),
+            Some(many) => {
+                for (k, v) in entries {
+                    many.push_new(k, v);
+                }
+            }
             None => out.row.extend(entries),
         }
         out.shape = NONE;
@@ -1075,7 +1103,7 @@ impl<'a> IntoIterator for &'a Entries {
 #[derive(Clone)]
 pub struct Iter<'a> {
     row: std::slice::Iter<'a, (Key, Value)>,
-    many: Option<indexmap::map::Iter<'a, Key, Value>>,
+    many: Option<table::Iter<'a>>,
 }
 
 impl<'a> Iterator for Iter<'a> {
@@ -1202,7 +1230,7 @@ impl DoubleEndedIterator for Values<'_> {
 /// A walk of a map's entries, each value to change in place.
 pub struct IterMut<'a> {
     row: std::slice::IterMut<'a, (Key, Value)>,
-    many: Option<indexmap::map::IterMut<'a, Key, Value>>,
+    many: Option<table::IterMut<'a>>,
 }
 
 impl<'a> Iterator for IterMut<'a> {
@@ -1362,15 +1390,60 @@ mod tests {
         assert_eq!(e.values().rev().map(shown).next(), vs.last().copied());
         let vs_folded = e.values().fold(0, |sum, v| sum + shown(v));
         assert_eq!(vs_folded, vs.iter().sum::<i64>(), "{after}: values, folded");
-        for (i, (k, v)) in want.iter().enumerate() {
-            let at = e.get_index(i).map(|(k, v)| (&**k, shown(v)));
-            assert_eq!(at, Some((*k, *v)), "{after}: get_index {i}");
+        // Each entry's place: they rise with the order of the entries, and
+        // where the map has no gap a place is the entry's number.
+        let places: Vec<usize> = want
+            .iter()
+            .map(|(k, _)| e.get_index_of(k).expect("a key the map holds"))
+            .collect();
+        assert!(
+            places.windows(2).all(|p| p[0] < p[1]),
+            "{after}: places out of order: {places:?}"
+        );
+        let (block, gaps) = match &e.many {
+            Some(many) => {
+                if let Err(what) = many.sound() {
+                    panic!("{after}: {what}");
+                }
+                many.block()
+            }
+            None => (e.row.len(), 0),
+        };
+        assert_eq!(block - gaps, want.len(), "{after}: the block's entries");
+        assert_eq!(
+            places.last().map_or(0, |p| p + 1),
+            block,
+            "{after}: the block ends with a gap"
+        );
+        if gaps == 0 {
+            let counted: Vec<usize> = (0..want.len()).collect();
+            assert_eq!(places, counted, "{after}: no gap, and places that skip");
+        }
+        for (i, ((k, v), place)) in want.iter().zip(&places).enumerate() {
+            let at = e.get_index(*place).map(|(k, v)| (&**k, shown(v)));
+            assert_eq!(at, Some((*k, *v)), "{after}: get_index of entry {i}");
             // A row's value by its place alone; a table gives none.
-            let field = e.field(i).map(shown);
+            let field = e.field(*place).map(shown);
             assert_eq!(field, e.many.is_none().then_some(*v), "{after}: field {i}");
         }
-        assert!(e.field(want.len()).is_none(), "{after}: no field there");
-        assert!(e.get_index(want.len()).is_none(), "{after}: past the end");
+        // A place that is no entry's holds nothing.
+        let mut held = places.iter().copied().peekable();
+        for place in 0..block {
+            if held.peek() == Some(&place) {
+                held.next();
+            } else {
+                assert!(
+                    e.get_index(place).is_none(),
+                    "{after}: a gap at {place} reads"
+                );
+                assert!(
+                    e.field(place).is_none(),
+                    "{after}: a gap at {place} is a field"
+                );
+            }
+        }
+        assert!(e.field(block).is_none(), "{after}: no field there");
+        assert!(e.get_index(block).is_none(), "{after}: past the end");
         assert!(
             e.get_index(usize::MAX).is_none(),
             "{after}: far past the end"
@@ -1380,7 +1453,7 @@ mod tests {
         let last = e.last().map(|(k, v)| (&**k, shown(v)));
         assert_eq!(last, want.last().copied(), "{after}: last");
         for k in keys {
-            let found = model.get_index_of(&**k);
+            let found = model.get_index_of(&**k).map(|i| places[i]);
             assert_eq!(e.get_index_of(k), found, "{after}: get_index_of {k}");
             assert_eq!(e.contains_key(k), found.is_some(), "{after}: has {k}");
             let got = e.get(k).map(shown);
@@ -1391,7 +1464,8 @@ mod tests {
             assert_eq!(e.get(&text).map(shown), got, "{after}: get by text {k}");
         }
         for absent in ["", "nope", "k", "k0 "] {
-            assert_eq!(e.get_index_of(absent), model.get_index_of(absent));
+            let found = model.get_index_of(absent).map(|i| places[i]);
+            assert_eq!(e.get_index_of(absent), found);
             assert!(e.get(absent).is_none() || model.contains_key(absent));
         }
         // The shape, where there is one, is these keys in this order, and
@@ -1436,6 +1510,20 @@ mod tests {
         /// Of those, the ones that left it with no more keys than a row
         /// holds: by a long key past its first few entries.
         long_spills: usize,
+        /// Steps after which a table held a gap.
+        gapped: usize,
+        /// Removals after which a table that held gaps held none: it
+        /// closed them up itself.
+        closed: usize,
+        /// Tables whose gaps the history closed up where it stood.
+        closed_now: usize,
+        /// Keys taken out one after the other, in runs.
+        runs: usize,
+    }
+
+    /// How many gaps a map's table holds.
+    fn gaps_of(e: &Entries) -> usize {
+        e.many.as_ref().map_or(0, |many| many.block().1)
     }
 
     /// Whether a row takes a key of `key_len` bytes as its entry `at`,
@@ -1507,8 +1595,10 @@ mod tests {
                 }
                 25..=32 => {
                     let (at, old) = e.insert_full(Text::clone(key), Value::Int(n));
-                    let (place, was) = put(&mut model, &mut spilled, key, n);
-                    assert_eq!(at, place, "insert_full's place");
+                    let (_, was) = put(&mut model, &mut spilled, key, n);
+                    let there = e.get_index(at).map(|(k, _)| &**k);
+                    assert_eq!(there, Some(&**key), "insert_full's place");
+                    assert_eq!(e.get_index_of(key), Some(at), "insert_full's place");
                     assert_eq!(old.map(|v| v.repr()), was.map(|v| v.to_string()));
                     "insert_full"
                 }
@@ -1541,14 +1631,49 @@ mod tests {
                     }
                     "add_known"
                 }
-                56..=67 => {
+                56..=64 => {
+                    let had = gaps_of(&e);
                     let gone = e.shift_remove(key);
                     let was = model.shift_remove(&**key);
                     assert_eq!(gone.map(|v| v.repr()), was.map(|v| v.to_string()));
                     if was.is_some() {
                         assert_eq!(e.shape(), NONE, "a key taken out leaves no shape");
                     }
+                    met.closed += usize::from(had > 0 && !e.is_empty() && gaps_of(&e) == 0);
                     "shift_remove"
+                }
+                65..=66 => {
+                    // A run of keys taken out: from the front, from the
+                    // end, or anywhere, the map read after each.
+                    let from = rolls.below(3);
+                    for _ in 0..rolls.below(pool.max(2)) {
+                        let Some(k) = (match from {
+                            0 => model.first().map(|(k, _)| k.clone()),
+                            1 => model.last().map(|(k, _)| k.clone()),
+                            _ => model
+                                .get_index(rolls.below(model.len().max(1)))
+                                .map(|(k, _)| k.clone()),
+                        }) else {
+                            break;
+                        };
+                        let had = gaps_of(&e);
+                        let gone = e.shift_remove(&k);
+                        let was = model.shift_remove(&k);
+                        assert_eq!(gone.map(|v| v.repr()), was.map(|v| v.to_string()));
+                        met.closed += usize::from(had > 0 && !e.is_empty() && gaps_of(&e) == 0);
+                        met.runs += 1;
+                        reads_as(&e, &model, keys, &format!("step {step}, in a run"));
+                    }
+                    "a run of removals"
+                }
+                67 => {
+                    // The gaps closed up where the history stands.
+                    if let Some(many) = &mut e.many {
+                        met.closed_now += usize::from(many.block().1 > 0);
+                        many.close_up_now();
+                        assert_eq!(many.block().1, 0, "closed up, and a gap");
+                    }
+                    "closed up"
                 }
                 68 => {
                     e.clear();
@@ -1608,9 +1733,10 @@ mod tests {
                             }
                         }
                         1 if !model.is_empty() => {
-                            let at = rolls.below(model.len());
+                            let nth = rolls.below(model.len());
+                            let (want, was) = model.get_index_mut(nth).expect("an entry");
+                            let at = e.get_index_of(want).expect("a key the map holds");
                             let (k, slot) = e.get_index_mut(at).expect("an entry");
-                            let (want, was) = model.get_index_mut(at).expect("an entry");
                             assert_eq!(&**k, want.as_str());
                             *slot = Value::Int(n);
                             *was = n;
@@ -1641,7 +1767,11 @@ mod tests {
                         }
                     }
                     let shape = e.shape();
-                    assert!(e.get_index_mut(model.len()).is_none());
+                    let end = match &e.many {
+                        Some(many) => many.block().0,
+                        None => e.row.len(),
+                    };
+                    assert!(e.get_index_mut(end).is_none());
                     assert_eq!(e.shape(), shape, "a value put in place");
                     "a value changed in place"
                 }
@@ -1681,7 +1811,8 @@ mod tests {
                     // A replace by each way of putting leaves the place.
                     if let Some((k, _)) = model.get_index(rolls.below(model.len().max(1))) {
                         let k: Key = Text::from(k.as_str());
-                        let at = model.get_index_of(&*k);
+                        let at = e.get_index_of(&k);
+                        assert!(at.is_some(), "a key the map holds");
                         let shape = e.shape();
                         assert!(e.insert(Text::clone(&k), Value::Int(n)).is_some());
                         assert!(e.add_field(&k, Value::Int(n)).is_some());
@@ -1699,6 +1830,7 @@ mod tests {
             met.shaped += usize::from(e.shape() != NONE && e.len() >= 2);
             met.tables += usize::from(e.many.is_some());
             met.shaped_tables += usize::from(e.many.is_some() && e.shape() != NONE);
+            met.gapped += usize::from(gaps_of(&e) > 0);
             reads_as(&e, &model, keys, &format!("step {step}, {after}"));
         }
     }
@@ -1753,7 +1885,20 @@ mod tests {
                     history(&mut rolls, &with_long, pool, steps, n % 3 == 2, &mut met);
                 }
             }
+            // And histories of maps far past a row, over a pool wide
+            // enough that their gaps come to be more than half of them
+            // and more than a handful, in runs and one at a time.
+            let wide: Vec<Key> = (0..400).map(|i| Text::from(format!("w{i}"))).collect();
+            for (pool, steps, histories) in [(90, 700, 40), (200, 900, 40), (400, 1200, 30)] {
+                for _ in 0..histories {
+                    history(&mut rolls, &wide, pool, steps, false, &mut met);
+                }
+            }
             // The histories went where they are meant to go.
+            assert!(met.gapped > 5_000, "{met:?}");
+            assert!(met.closed > 300, "{met:?}");
+            assert!(met.closed_now > 50, "{met:?}");
+            assert!(met.runs > 20_000, "{met:?}");
             assert!(met.shaped > 500, "{met:?}");
             assert!(met.tables > 5_000, "{met:?}");
             assert_eq!(met.shaped_tables, 0, "a table with a shape: {met:?}");

@@ -33,6 +33,37 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **Removing a key from a large map costs what it costs in a small one** (#339,
+  cigar-script#49; decision 0025). A map of more than 32 keys kept its entries
+  in an `IndexMap`, and `remove` moved every entry behind the removed one up,
+  to keep the keys in the order they were put in: 666,000 instructions for the
+  first key of 20,000, 13.9 million for the first of 400,000. The table past
+  32 keys is cig's own now (`src/shape/table.rs`). A removal takes the entry
+  out where it lies and leaves a gap; when more than half of the entries'
+  block is gaps, and more than 16, the block is closed up once. One removal is
+  1,000 to 1,200 instructions at 1,000, at 20,000 and at 400,000 keys: the
+  first key, the last, one at random, and in a loop over the keys.
+  - No script reads a map differently. The keys are in the order they were put
+    in, and a key that is removed and put in again comes last. The hash is
+    what it was, SipHash 1-3 with keys drawn for the process, since a map's
+    keys can come from outside.
+  - No instruction more anywhere else. In user instructions, release against
+    release: `maps` -2.2%, `words` -0.8%, `json` -0.1%, `csv` -0.1%; a map
+    filled, read, walked, copied and printed, of 100 keys -0.1%, of 10,000
+    -1.9%, of 1,000,000 -2.9%.
+  - Memory is less at some counts and more at others. An entry is 32 bytes
+    where it was 40, and the index has more buckets and doubles at other
+    counts than the old one did. A million keys filled peak at 81.4 MB where
+    they peaked at 95.0; 600,000 keys, just past a power of two, at 63.1 MB
+    where they peaked at 56.9.
+  - A map that shrinks gives room back: an index or a block with room for four
+    times what it holds is made anew smaller at the removal that finds it so.
+    Before, a map kept its room until it was cleared.
+  - The module's model test holds the table to an `IndexMap` through random
+    histories, now with keys taken out in runs and the gaps closed up at any
+    step, and the table has tests of its own with hashes the test chooses.
+    Eleven faults planted one at a time are each caught.
+
 - **A text is read for its characters once** (otmof-ops/cigar-script#49).
   `s[i]`, `s.slice(a, b)`, `s.len()` and `len(s)` find a character by its
   place, which in a text of one byte a character is where its byte lies. To
