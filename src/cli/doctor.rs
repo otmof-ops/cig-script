@@ -1365,6 +1365,14 @@ fn json_findings(
         "reports wait until you say they may go",
     );
     ok(
+        "backend",
+        match cfg.backend() {
+            Some(name) => format!("scripts are compiled by the back end `{name}`"),
+            None => "cig-cherry takes the back end it takes by itself".to_string(),
+        },
+        "a back end is asked for by its name",
+    );
+    ok(
         "keys-dir",
         crate::crash::tilde(&crate::burn::seal::keys_dir()),
         "the tin's key lives there",

@@ -2273,7 +2273,7 @@ mod with_a_stand_in {
         // A run goes on, asks nobody, and leaves it to `cig doctor` to say.
         let (code, said, started) = asks(&["run", "s.cig"], &[]);
         assert_eq!((code, started), (Some(0), 0), "{said}");
-        let doctor = sb.cig(&["doctor"]);
+        let doctor = sb.cig(&["__doctor"]);
         let said = text(&doctor.stdout) + &text(&doctor.stderr);
         assert!(
             said.contains("no run has its script compiled")
