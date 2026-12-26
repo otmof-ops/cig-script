@@ -1,0 +1,344 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# Are We Fast Yet (Marr, Daloze, Mossenbock, DLS 2016): programs that are the same code in every language.
+#
+# A program is started as NAME SIZE [ROUNDS] and prints `NAME SIZE: ok`. SIZE is the suite's inner iterations.
+# `full` is the suite's own size for fast languages (its rebench.conf); it is not yet held to the clock.
+# `expect_small` and `expect_full` are the whole standard output for each size.
+# A CigScript or CigarScript side needs CIG_MAX_STEPS=0 in its environment, and a CigarScript side
+# `strength_full_warning = off` in its `$XDG_CONFIG_HOME/cigar/config`.
+#
+# `where` is keyed by a table's `source` in versions.toml. "ours:PATH" is a file (or, for Go, a folder) of
+# this folder; in Go, Zig, PHP, Julia and Rust one entry serves all fourteen names. "fetched:PATH" is the suite's
+# own file: the side then starts the wrapper that `[side.SOURCE]` at the end of this file names, and the
+# wrapper loads the fetched class. `[side.SOURCE].env` goes into the environment of every build and run of
+# that side; {src} is the folder the suite was fetched into, {suite} this folder.
+# There is no `c` here: the suite's own C++ stands for both C and C++ (cpp-gcc, cpp-clang). It is the
+# suite's answer for a language without a garbage collector, and it is written with what the suite's core
+# language asks and C lacks (virtual methods, closures, templates); a C port would be that program lowered
+# by hand, which the Zig port already is, on the back end that clang shares. `c-gcc` and `c-clang` are left
+# out of this suite for that reason.
+#
+# Twelve of the suite's fourteen programs are here. For Richards and DeltaBlue the suite points to an old page
+# that states no license, so this repository has no port of them. `field.py --programs DIR` adds them from a folder
+# that has.
+name = "awfy"
+kind = "same-code"
+
+[source]
+repo = "https://github.com/smarr/are-we-fast-yet"
+commit = "18be3568b637d26f84fb6b2d2aa108436cd7cfb9"
+sha256 = "bdba787b1111e3b730fc65e54e98825abb19b0f176ee7114ea6dd1d561c35829"
+
+[[program]]
+name = "sieve"
+small = ["Sieve", "1"]
+full = ["Sieve", "3000"]
+expect_small = "Sieve 1: ok\n"
+expect_full = "Sieve 3000: ok\n"
+licence = "MIT (Stefan Marr)"
+[program.where]
+cig = "ours:cig/sieve.cig"
+cigar = "ours:cigar/sieve.cigar"
+javascript = "fetched:benchmarks/JavaScript/sieve.js"
+python = "fetched:benchmarks/Python/sieve.py"
+ruby = "fetched:benchmarks/Ruby/sieve.rb"
+lua = "fetched:benchmarks/Lua/sieve.lua"
+java = "fetched:benchmarks/Java/src/Sieve.java"
+csharp = "fetched:benchmarks/CSharp/Sieve.cs"
+cpp = "fetched:benchmarks/C++/src/sieve.h"
+go = "ours:go"
+zig = "ours:zig/harness.zig"
+php = "ours:php/harness.php"
+julia = "ours:julia/harness.jl"
+rust = "ours:rust/harness.rs"
+
+[[program]]
+name = "permute"
+small = ["Permute", "1"]
+full = ["Permute", "1000"]
+expect_small = "Permute 1: ok\n"
+expect_full = "Permute 1000: ok\n"
+licence = "MIT (Stefan Marr)"
+[program.where]
+cig = "ours:cig/permute.cig"
+cigar = "ours:cigar/permute.cigar"
+javascript = "fetched:benchmarks/JavaScript/permute.js"
+python = "fetched:benchmarks/Python/permute.py"
+ruby = "fetched:benchmarks/Ruby/permute.rb"
+lua = "fetched:benchmarks/Lua/permute.lua"
+java = "fetched:benchmarks/Java/src/Permute.java"
+csharp = "fetched:benchmarks/CSharp/Permute.cs"
+cpp = "fetched:benchmarks/C++/src/permute.h"
+go = "ours:go"
+zig = "ours:zig/harness.zig"
+php = "ours:php/harness.php"
+julia = "ours:julia/harness.jl"
+rust = "ours:rust/harness.rs"
+
+[[program]]
+name = "queens"
+small = ["Queens", "1"]
+full = ["Queens", "1000"]
+expect_small = "Queens 1: ok\n"
+expect_full = "Queens 1000: ok\n"
+licence = "MIT (Stefan Marr)"
+[program.where]
+cig = "ours:cig/queens.cig"
+cigar = "ours:cigar/queens.cigar"
+javascript = "fetched:benchmarks/JavaScript/queens.js"
+python = "fetched:benchmarks/Python/queens.py"
+ruby = "fetched:benchmarks/Ruby/queens.rb"
+lua = "fetched:benchmarks/Lua/queens.lua"
+java = "fetched:benchmarks/Java/src/Queens.java"
+csharp = "fetched:benchmarks/CSharp/Queens.cs"
+cpp = "fetched:benchmarks/C++/src/queens.h"
+go = "ours:go"
+zig = "ours:zig/harness.zig"
+php = "ours:php/harness.php"
+julia = "ours:julia/harness.jl"
+rust = "ours:rust/harness.rs"
+
+[[program]]
+name = "towers"
+small = ["Towers", "1"]
+full = ["Towers", "600"]
+expect_small = "Towers 1: ok\n"
+expect_full = "Towers 600: ok\n"
+licence = "MIT (Stefan Marr)"
+[program.where]
+cig = "ours:cig/towers.cig"
+cigar = "ours:cigar/towers.cigar"
+javascript = "fetched:benchmarks/JavaScript/towers.js"
+python = "fetched:benchmarks/Python/towers.py"
+ruby = "fetched:benchmarks/Ruby/towers.rb"
+lua = "fetched:benchmarks/Lua/towers.lua"
+java = "fetched:benchmarks/Java/src/Towers.java"
+csharp = "fetched:benchmarks/CSharp/Towers.cs"
+cpp = "fetched:benchmarks/C++/src/towers.h"
+go = "ours:go"
+zig = "ours:zig/harness.zig"
+php = "ours:php/harness.php"
+julia = "ours:julia/harness.jl"
+rust = "ours:rust/harness.rs"
+
+[[program]]
+name = "bounce"
+small = ["Bounce", "1"]
+full = ["Bounce", "1500"]
+expect_small = "Bounce 1: ok\n"
+expect_full = "Bounce 1500: ok\n"
+licence = "MIT (Stefan Marr)"
+[program.where]
+cig = "ours:cig/bounce.cig"
+cigar = "ours:cigar/bounce.cigar"
+javascript = "fetched:benchmarks/JavaScript/bounce.js"
+python = "fetched:benchmarks/Python/bounce.py"
+ruby = "fetched:benchmarks/Ruby/bounce.rb"
+lua = "fetched:benchmarks/Lua/bounce.lua"
+java = "fetched:benchmarks/Java/src/Bounce.java"
+csharp = "fetched:benchmarks/CSharp/Bounce.cs"
+cpp = "fetched:benchmarks/C++/src/bounce.h"
+go = "ours:go"
+zig = "ours:zig/harness.zig"
+php = "ours:php/harness.php"
+julia = "ours:julia/harness.jl"
+rust = "ours:rust/harness.rs"
+
+[[program]]
+name = "list"
+small = ["List", "1"]
+full = ["List", "1500"]
+expect_small = "List 1: ok\n"
+expect_full = "List 1500: ok\n"
+licence = "MIT (Stefan Marr)"
+[program.where]
+cig = "ours:cig/list.cig"
+cigar = "ours:cigar/list.cigar"
+javascript = "fetched:benchmarks/JavaScript/list.js"
+python = "fetched:benchmarks/Python/list.py"
+ruby = "fetched:benchmarks/Ruby/list.rb"
+lua = "fetched:benchmarks/Lua/list.lua"
+java = "fetched:benchmarks/Java/src/List.java"
+csharp = "fetched:benchmarks/CSharp/List.cs"
+cpp = "fetched:benchmarks/C++/src/list.h"
+go = "ours:go"
+zig = "ours:zig/harness.zig"
+php = "ours:php/harness.php"
+julia = "ours:julia/harness.jl"
+rust = "ours:rust/harness.rs"
+
+[[program]]
+name = "storage"
+small = ["Storage", "1"]
+full = ["Storage", "1000"]
+expect_small = "Storage 1: ok\n"
+expect_full = "Storage 1000: ok\n"
+licence = "MIT (Stefan Marr)"
+[program.where]
+cig = "ours:cig/storage.cig"
+cigar = "ours:cigar/storage.cigar"
+javascript = "fetched:benchmarks/JavaScript/storage.js"
+python = "fetched:benchmarks/Python/storage.py"
+ruby = "fetched:benchmarks/Ruby/storage.rb"
+lua = "fetched:benchmarks/Lua/storage.lua"
+java = "fetched:benchmarks/Java/src/Storage.java"
+csharp = "fetched:benchmarks/CSharp/Storage.cs"
+cpp = "fetched:benchmarks/C++/src/storage.h"
+go = "ours:go"
+zig = "ours:zig/harness.zig"
+php = "ours:php/harness.php"
+julia = "ours:julia/harness.jl"
+rust = "ours:rust/harness.rs"
+
+[[program]]
+name = "nbody"
+small = ["NBody", "1000"]
+full = ["NBody", "250000"]
+expect_small = "NBody 1000: ok\n"
+expect_full = "NBody 250000: ok\n"
+licence = "BSD-3-Clause (the Computer Language Benchmarks Game; Mark C. Lewis, Chad Whipkey, Stefan Marr)"
+[program.where]
+cig = "ours:cig/nbody.cig"
+cigar = "ours:cigar/nbody.cigar"
+javascript = "fetched:benchmarks/JavaScript/nbody.js"
+python = "fetched:benchmarks/Python/nbody.py"
+ruby = "fetched:benchmarks/Ruby/nbody.rb"
+lua = "fetched:benchmarks/Lua/nbody.lua"
+java = "fetched:benchmarks/Java/src/NBody.java"
+csharp = "fetched:benchmarks/CSharp/NBody.cs"
+cpp = "fetched:benchmarks/C++/src/nbody.h"
+go = "ours:go"
+zig = "ours:zig/harness.zig"
+php = "ours:php/harness.php"
+julia = "ours:julia/harness.jl"
+rust = "ours:rust/harness.rs"
+
+[[program]]
+name = "mandelbrot"
+small = ["Mandelbrot", "30"]
+full = ["Mandelbrot", "500"]
+expect_small = "Mandelbrot 30: ok\n"
+expect_full = "Mandelbrot 500: ok\n"
+licence = "BSD-3-Clause (Brent Fulgham; the Computer Language Benchmarks Game)"
+[program.where]
+cig = "ours:cig/mandelbrot.cig"
+cigar = "ours:cigar/mandelbrot.cigar"
+javascript = "fetched:benchmarks/JavaScript/mandelbrot.js"
+python = "fetched:benchmarks/Python/mandelbrot.py"
+ruby = "fetched:benchmarks/Ruby/mandelbrot.rb"
+lua = "fetched:benchmarks/Lua/mandelbrot.lua"
+java = "fetched:benchmarks/Java/src/Mandelbrot.java"
+csharp = "fetched:benchmarks/CSharp/Mandelbrot.cs"
+cpp = "fetched:benchmarks/C++/src/mandelbrot.h"
+go = "ours:go"
+zig = "ours:zig/harness.zig"
+php = "ours:php/harness.php"
+julia = "ours:julia/harness.jl"
+rust = "ours:rust/harness.rs"
+
+[[program]]
+name = "json"
+small = ["Json", "1"]
+full = ["Json", "100"]
+expect_small = "Json 1: ok\n"
+expect_full = "Json 100: ok\n"
+licence = "MIT (Stefan Marr; EclipseSource, for the Java it is based on)"
+[program.where]
+cig = "ours:cig/json.cig"
+cigar = "ours:cigar/json.cigar"
+javascript = "fetched:benchmarks/JavaScript/json.js"
+python = "fetched:benchmarks/Python/json.py"
+ruby = "fetched:benchmarks/Ruby/json.rb"
+lua = "fetched:benchmarks/Lua/json.lua"
+java = "fetched:benchmarks/Java/src/Json.java"
+csharp = "fetched:benchmarks/CSharp/Json.cs"
+cpp = "fetched:benchmarks/C++/src/json.h"
+go = "ours:go"
+zig = "ours:zig/harness.zig"
+php = "ours:php/harness.php"
+julia = "ours:julia/harness.jl"
+rust = "ours:rust/harness.rs"
+
+[[program]]
+name = "havlak"
+small = ["Havlak", "1"]
+full = ["Havlak", "1500"]
+expect_small = "Havlak 1: ok\n"
+expect_full = "Havlak 1500: ok\n"
+licence = "Apache-2.0 (Google Inc.)"
+[program.where]
+cig = "ours:cig/havlak.cig"
+cigar = "ours:cigar/havlak.cigar"
+javascript = "fetched:benchmarks/JavaScript/havlak.js"
+python = "fetched:benchmarks/Python/havlak.py"
+ruby = "fetched:benchmarks/Ruby/havlak.rb"
+lua = "fetched:benchmarks/Lua/havlak.lua"
+java = "fetched:benchmarks/Java/src/Havlak.java"
+csharp = "fetched:benchmarks/CSharp/Havlak.cs"
+cpp = "fetched:benchmarks/C++/src/havlak.h"
+go = "ours:go"
+zig = "ours:zig/harness.zig"
+php = "ours:php/harness.php"
+julia = "ours:julia/harness.jl"
+rust = "ours:rust/harness.rs"
+
+[[program]]
+name = "cd"
+small = ["CD", "10"]
+full = ["CD", "250"]
+expect_small = "CD 10: ok\n"
+expect_full = "CD 250: ok\n"
+licence = "BSD-3-Clause (Purdue University; Apple Inc.)"
+[program.where]
+cig = "ours:cig/cd.cig"
+cigar = "ours:cigar/cd.cigar"
+javascript = "fetched:benchmarks/JavaScript/cd.js"
+python = "fetched:benchmarks/Python/cd.py"
+ruby = "fetched:benchmarks/Ruby/cd.rb"
+lua = "fetched:benchmarks/Lua/cd.lua"
+java = "fetched:benchmarks/Java/src/CD.java"
+csharp = "fetched:benchmarks/CSharp/CD.cs"
+cpp = "fetched:benchmarks/C++/src/cd.h"
+go = "ours:go"
+zig = "ours:zig/harness.zig"
+php = "ours:php/harness.php"
+julia = "ours:julia/harness.jl"
+rust = "ours:rust/harness.rs"
+
+# ---- what a language's side needs for this suite beyond its table in versions.toml -------------------------
+# Keyed by the table's `source`. `wrapper`: the file of ours that a side is given as {program} where the
+# program itself is "fetched:"; it loads the fetched class and does the one job. `env`: what every build and
+# every run of the side gets in its environment. {src} is the folder the suite was fetched into, {suite} this one.
+
+[side.javascript]
+wrapper = "wrap/javascript/awfy.js"
+env = { AWFY_SRC = "{src}" }
+
+[side.python]
+wrapper = "wrap/python/awfy.py"
+env = { AWFY_SRC = "{src}" }
+
+[side.ruby]
+wrapper = "wrap/ruby/awfy.rb"
+env = { AWFY_SRC = "{src}" }
+
+[side.lua]
+wrapper = "wrap/lua/awfy.lua"
+env = { AWFY_SRC = "{src}" }
+
+[side.java]             # javac compiles the fetched classes the wrapper names; the build reads the option, a run does not
+wrapper = "wrap/java/Main.java"
+env = { JDK_JAVAC_OPTIONS = '-sourcepath "{src}/benchmarks/Java/src"' }
+
+[side.csharp]           # wrap/csharp/Directory.Build.props adds the fetched files to the build
+wrapper = "wrap/csharp/Main.cs"
+env = { AWFY_SRC = "{src}" }
+
+[side.cpp]              # the wrapper includes the fetched headers and the suite's three other files
+wrapper = "wrap/cpp/main.cpp"
+env = { CPLUS_INCLUDE_PATH = "{src}/benchmarks/C++/src" }
+
+[side.go]               # the program is the folder (package main); GOWORK lets `go build -o {exe} {program}` find its module from any folder
+env = { GOWORK = "{suite}/go/go.work" }

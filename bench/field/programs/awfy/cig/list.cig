@@ -1,0 +1,159 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: MIT
+#
+# List, from Are We Fast Yet: the Takeuchi function over linked lists of 15, 10 and 6 elements.
+#
+# Ported to CigScript from benchmarks/JavaScript/list.js (with benchmarks/Java/src/List.java beside it) of
+# https://github.com/smarr/are-we-fast-yet at commit 18be3568b637d26f84fb6b2d2aa108436cd7cfb9.
+# Upstream license: MIT.
+#
+# This code is derived from the SOM benchmarks, see AUTHORS.md file.
+#
+# Copyright (c) 2015-2016 Stefan Marr <git@stefan-marr.de>
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the 'Software'), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+# THE SOFTWARE.
+
+# >>> harness.cig: a copy of its body, kept equal by ../assemble.py. Copyright (c) 2015-2022 Stefan Marr, MIT: the notice is in harness.cig.
+# A benchmark is a record: its own fields, and the three functions the suite's Benchmark class has, each taking
+# the record first: `benchmark`, `verify_result` and `inner_benchmark_loop`.
+
+# What the last wrong result was, for the line that reports it.
+roll harness_got = null
+
+# Benchmark.innerBenchmarkLoop: the loop a benchmark has when it does not write its own.
+pull inner_benchmark_loop(self, inner_iterations) {
+  for i in 0..inner_iterations {
+    stick result = self.benchmark(self)
+    if not self.verify_result(self, result) {
+      harness_got = result
+      snuff false
+    }
+  }
+  snuff true
+}
+
+# A round is timed by `time.mono_ns`: nanoseconds, on a clock that only goes forward. The way to standard error
+# is `log.info`, which writes `info: ` before the line.
+pull harness_run(name, bench) {
+  if args.len() < 2 or args.len() > 3 or args[0] != name {
+    log.error("usage: ${name} SIZE [ROUNDS]")
+    exit(2)
+  }
+  stick size = int(args[1])
+  stick timed = args.len() == 3
+  roll rounds = 1
+  if timed {
+    rounds = int(args[2])
+  }
+  roll times = []
+  for round in 0..rounds {
+    stick start = time.mono_ns()
+    stick ok = bench.inner_benchmark_loop(bench, size)
+    times.push(time.mono_ns() - start)
+    if not ok {
+      exhale "${name} ${size}: wrong result ${harness_got}"
+      exit(1)
+    }
+  }
+  exhale "${name} ${size}: ok"
+  if timed {
+    for round in 0..rounds {
+      log.info("round ${round + 1} ${times[round]}")
+    }
+  }
+}
+# <<< harness.cig
+
+pull element_new(v, n) {
+  snuff {val: v, next: n}
+}
+
+pull element_sum(self) {
+  if self.next == null {
+    snuff self.val
+  }
+  snuff self.val + element_sum(self.next)
+}
+
+pull element_length(self) {
+  if self.next == null {
+    snuff 1
+  }
+  snuff 1 + element_length(self.next)
+}
+
+pull benchmark(self) {
+  self.tak_count = 0
+  stick result = tak(
+    self,
+    make_list(self, 15),
+    make_list(self, 10),
+    make_list(self, 6)
+  )
+  snuff element_length(result) + element_sum(result)
+}
+
+pull make_list(self, length) {
+  if length == 0 {
+    snuff null
+  }
+  snuff element_new(length, make_list(self, length - 1))
+}
+
+pull is_shorter_than(self, x, y) {
+  roll x_tail = x
+  roll y_tail = y
+
+  while y_tail != null {
+    if x_tail == null {
+      snuff true
+    }
+    x_tail = x_tail.next
+    y_tail = y_tail.next
+  }
+  snuff false
+}
+
+pull tak(self, x, y, z) {
+  self.tak_count += 1
+  if is_shorter_than(self, y, x) {
+    snuff tak(
+      self,
+      tak(self, x.next, y, z),
+      tak(self, y.next, z, x),
+      tak(self, z.next, x, y)
+    )
+  }
+  snuff z
+}
+
+pull verify_result(self, result) {
+  snuff 65 == result and 2809 == self.tak_count
+}
+
+pull new_instance() {
+  snuff {
+    tak_count: 0,
+    benchmark: benchmark,
+    verify_result: verify_result,
+    inner_benchmark_loop: inner_benchmark_loop
+  }
+}
+
+harness_run("List", new_instance())

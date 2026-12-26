@@ -1,0 +1,73 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# cig's own sides of the board (issue #388): nothing here is fetched.
+#
+# The format is versions.toml's. {ours} is the folder given as `--ours DIR` (CIG_FIELD_OURS): it holds
+# the build that is measured, by these names: cig, cig-cherry, cigcompile, cig-runtime, cigar. A file
+# `commits` beside them (`cig 40 hex digits`, a line a side) puts the commit behind each version.
+# Beside versions.toml's keys:
+#   bar         the tier a side is held against (SPEC.md A1): `dynamic` for CigScript, `compiled` for CigarScript
+#   ours        the files {ours} must hold for the table
+#   version_of  the command that prints the version (started in the side's own home, like everything else)
+#   files       files written into every fresh home before a start: path = contents
+#   judged      in a mode: "all", or the dimensions the board judges it on, or absent for a mode that is shown
+#
+# A run needs CIG_MAX_STEPS=0 (the default budget of ten million steps ends any real size) and
+# CIG_SEAL_KEY=file (without it cig asks the machine's keyring, scratch home or not).
+
+[cig]
+name = "CigScript"
+tier = "ours"
+bar = "dynamic"
+source = "cig"
+licence = "FSL-1.1-ALv2"
+ours = ["cig", "cig-cherry", "cigcompile", "cig-runtime"]
+version_of = ["{ours}/cig", "--version"]
+runtime = ["cig", "cig-cherry"]      # `cig run` starts cig-cherry, its compiler, as a process of its own
+
+[cig.env]
+CIG_MAX_STEPS = "0"
+CIG_SEAL_KEY = "file"
+CIGSCRIPT_HOME = "{home}/.cigscript"
+XDG_CONFIG_HOME = "{home}/.config"
+
+[[cig.mode]]                         # as a user has it: it compiles itself while it runs and keeps that
+name = "run"
+judged = "all"
+run = ["{ours}/cig", "run", "{program}", "--", "{args}"]
+
+[[cig.mode]]                         # the board's row "time, compiled"
+name = "compiled"
+judged = ["warmed"]
+build = ["{ours}/cigcompile", "build", "{program}", "-o", "{exe}", "--runtime", "{ours}/cig-runtime"]
+run = ["{exe}"]
+
+[cigar]
+name = "CigarScript"
+tier = "ours"
+bar = "compiled"
+source = "cigar"
+licence = "FSL-1.1-ALv2"
+ours = ["cigar", "cigcompile", "cig-runtime"]
+version_of = ["{ours}/cigar", "--version"]
+runtime = ["cig-runtime"]            # what a built program is made from
+
+[cigar.env]
+CIG_MAX_STEPS = "0"
+CIG_SEAL_KEY = "file"
+CIGSCRIPT_HOME = "{home}/.cigscript"
+XDG_CONFIG_HOME = "{home}/.config"
+
+[cigar.files]                        # without it `cigar run` of a full file writes a note to standard error
+"{home}/.config/cigar/config" = "strength_full_warning = off\n"
+
+[[cigar.mode]]
+name = "compiled"
+judged = "all"
+build = ["{ours}/cigcompile", "build", "{program}", "-o", "{exe}", "--runtime", "{ours}/cig-runtime"]
+run = ["{exe}"]
+
+[[cigar.mode]]                       # shown beside, not judged
+name = "run"
+run = ["{ours}/cigar", "run", "{program}", "--", "{args}"]

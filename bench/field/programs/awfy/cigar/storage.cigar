@@ -1,0 +1,65 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: MIT
+#
+# Storage, from Are We Fast Yet: a tree of arrays seven deep, four children a node, leaves of random length.
+#
+# Ported to CigarScript from benchmarks/JavaScript/storage.js (with benchmarks/Java/src/Storage.java beside it) of
+# https://github.com/smarr/are-we-fast-yet at commit 18be3568b637d26f84fb6b2d2aa108436cd7cfb9.
+# Upstream license: MIT.
+#
+# This code is derived from the SOM benchmarks, see AUTHORS.md file.
+#
+# Copyright (c) 2015-2016 Stefan Marr <git@stefan-marr.de>
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the 'Software'), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+# THE SOFTWARE.
+strength full
+use harness
+use som.{Random, random_new, random_next}
+
+record Storage { count: Int, leaf_sum: Int }
+
+pull benchmark(self: Storage) -> Int {
+  roll random: Random = random_new()
+  self.count = 0
+  self.leaf_sum = 0
+  _ = build_tree_depth(self, 7, random)
+  snuff self.leaf_sum
+}
+
+pull verify_result(self: Storage, result: Int) -> Bool {
+  snuff result == 22420 and self.count == 5461
+}
+
+# The suite's tree is an array of arrays, with leaves of empty slots: `Object[]` in Java, `List<Any>` here.
+pull build_tree_depth(self: Storage, depth: Int, random: Random) -> List<Any> {
+  self.count += 1
+  if depth == 1 {
+    roll leaf: List<Any> = [null].repeat((random_next(random) % 10) + 1)
+    self.leaf_sum += leaf.len()
+    snuff leaf
+  }
+  roll arr: List<Any> = [null].repeat(4)
+  for i in 0..4 {
+    arr[i] = build_tree_depth(self, depth - 1, random)
+  }
+  snuff arr
+}
+
+roll bench: Storage = Storage { count: 0, leaf_sum: 0 }
+harness.run("Storage", pack(n: Int) => harness.inner_benchmark_loop(bench, n, benchmark, verify_result))

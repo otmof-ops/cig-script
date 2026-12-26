@@ -23,8 +23,9 @@ jobs:
   # jobs: the macOS/Windows/ARM test jobs, alpine, the passes rounds, the fuzz run and the
   # freebsd VM. The `ubuntu-latest` test jobs still run (cargo test exercises README/doc
   # examples) without their `targets` leg, and `reuse` still runs because the licence headers
-  # cover docs too. One `ci-ok` verdict always reports. Plain `git` and `jq`, no third-party
-  # action.
+  # cover docs too. The field (bench/field, #388) counts as docs here: cargo builds and tests
+  # nothing of it, and the `field` job has its own tests. One `ci-ok` verdict always reports.
+  # Plain `git` and `jq`, no third-party action.
   changes:
     name: what changed
     runs-on: ubuntu-latest
@@ -98,7 +99,7 @@ jobs:
           while IFS= read -r f; do
             [ -z "$f" ] && continue
             case "$f" in
-              docs/*|*.md) ;;
+              docs/*|*.md|bench/field/*|.github/workflows/field.yml) ;;
               *) code_changed=true; break ;;
             esac
           done <<EOF
@@ -211,6 +212,11 @@ jobs:
         if: contains(matrix.legs, 'release-run') && matrix.os == 'ubuntu-latest'
         timeout-minutes: 10
         run: target/release/cig bench bench/bench.toml --samples 1 --gate correctness,disk
+      # The field's CigScript programs (#388): real ones of up to 1,200 lines, on both engines.
+      - name: the field's programs print what their suite expects
+        if: contains(matrix.legs, 'release-run') && matrix.os == 'ubuntu-latest'
+        timeout-minutes: 10
+        run: python3 bench/field/programs/awfy/on-each-engine.py target/release/cig
       # The portability probe: the kernel's promises checked on disk the way
       # a user would, one scenario each. A FAIL line fails the job.
       - name: portability probe
@@ -574,6 +580,19 @@ jobs:
             echo "::warning title=FreeBSD: not tested::the VM or its toolchain was not ready, so cig was not built; this is not a failure of cig"
           fi
 
+  # The field's harness: its refusals, the hold-out draw and the board's arithmetic, with no
+  # network, and that every copy inside its programs is its source's.
+  field:
+    name: the field's harness
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 bench/field/test_field.py
+      - run: python3 bench/field/field.py --field "$RUNNER_TEMP/field" holdout
+      - run: python3 bench/field/programs/awfy/assemble.py --check
+
   reuse:
     name: licence headers (REUSE)
     needs: changes
@@ -591,7 +610,7 @@ jobs:
   ci-ok:
     name: ci
     if: always()
-    needs: [changes, test, test-alpine, passes-issue, passes-verify, fuzz-cig-pass, fuzz-cig-native, reuse]
+    needs: [changes, test, test-alpine, passes-issue, passes-verify, fuzz-cig-pass, fuzz-cig-native, field, reuse]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

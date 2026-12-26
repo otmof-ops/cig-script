@@ -1,0 +1,1222 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: Apache-2.0 AND MIT
+#
+# Havlak, from Are We Fast Yet: Havlak's loop recognition over a control flow graph of 5,213 basic blocks,
+# SIZE times with the first loop structure and fifty times with a new one.
+#
+# Ported to CigScript from benchmarks/JavaScript/havlak.js (with benchmarks/Java/src/Havlak.java and
+# benchmarks/Java/src/havlak/ beside it) of https://github.com/smarr/are-we-fast-yet
+# at commit 18be3568b637d26f84fb6b2d2aa108436cd7cfb9. This file is changed from that one: it is a port to another
+# language. Upstream license: Apache-2.0.
+#
+# Adapted based on SOM and Java benchmark.
+#  Copyright 2011 Google Inc.
+#
+#      Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#      You may obtain a copy of the License at
+#
+#  http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#      See the License for the specific language governing permissions and
+#          limitations under the License.
+#
+# The copies of som.cig and harness.cig between marker lines below are under this license:
+#
+# Copyright (c) 2015-2022 Stefan Marr <git@stefan-marr.de>
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the 'Software'), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+# THE SOFTWARE.
+
+# >>> som.cig: a copy of its body, kept equal by ../assemble.py. Copyright (c) 2015-2016 Stefan Marr, MIT: the notice is in som.cig.
+# How the suite's classes are written here.
+# - A class is a record (a map) and functions that take it first: `vector_append(v, e)`.
+# - A method that subclasses override is a function kept in a map the class's records share, in their field
+#   `cls`: `self.cls.contains(self, obj)`. A subclass's map is the base's with its own functions put in.
+# - `==` compares what two records hold, never which record they are. A record the suite compares by identity
+#   carries a number no other record has, from `som_new_id()`, in its field `id`, and `a.id == b.id` is the
+#   suite's `a === b`.
+# - A list made once with `[null].repeat(n)` and never grown is the suite's fixed-size array.
+# - CigScript has no bitwise operators. `x & (n - 1)` with n a power of two is `x % n` for the whole numbers
+#   from 0 that the suite hashes with, and `x & n == 0` is `x % (2 * n) < n`.
+
+stick INITIAL_SIZE = 10
+stick INITIAL_CAPACITY = 16
+
+roll som_last_id = 0
+
+pull som_new_id() {
+  som_last_id += 1
+  snuff som_last_id
+}
+
+# a ^ b for two whole numbers from 0, a bit a turn.
+pull som_bit_xor(a, b) {
+  roll x = a
+  roll y = b
+  roll bit = 1
+  roll result = 0
+  while x > 0 or y > 0 {
+    stick xb = x % 2
+    stick yb = y % 2
+    if xb != yb {
+      result += bit
+    }
+    x = (x - xb) / 2
+    y = (y - yb) / 2
+    bit *= 2
+  }
+  snuff result
+}
+
+# Vector
+
+pull vector_new(size) {
+  roll storage = null
+  if size != 0 {
+    storage = [null].repeat(size)
+  }
+  snuff {storage: storage, first_idx: 0, last_idx: 0}
+}
+
+pull vector_with(elem) {
+  stick v = vector_new(1)
+  vector_append(v, elem)
+  snuff v
+}
+
+pull vector_at(self, idx) {
+  if self.storage == null or idx >= self.storage.len() {
+    snuff null
+  }
+  snuff self.storage[idx]
+}
+
+pull vector_at_put(self, idx, val) {
+  if self.storage == null {
+    self.storage = [null].repeat(math.max(idx + 1, INITIAL_SIZE))
+  } else if idx >= self.storage.len() {
+    roll new_length = self.storage.len()
+    while new_length <= idx {
+      new_length *= 2
+    }
+    self.storage = self.storage + [null].repeat(new_length - self.storage.len())
+  }
+  self.storage[idx] = val
+  if self.last_idx < idx + 1 {
+    self.last_idx = idx + 1
+  }
+}
+
+pull vector_append(self, elem) {
+  if self.storage == null {
+    self.storage = [null].repeat(INITIAL_SIZE)
+  } else if self.last_idx >= self.storage.len() {
+    # Need to expand capacity first: a new list of twice the length, as the suite copies its array.
+    self.storage = self.storage + [null].repeat(self.storage.len())
+  }
+
+  self.storage[self.last_idx] = elem
+  self.last_idx += 1
+}
+
+pull vector_is_empty(self) {
+  snuff self.last_idx == self.first_idx
+}
+
+pull vector_for_each(self, fn) {
+  for i in self.first_idx..self.last_idx {
+    fn(self.storage[i])
+  }
+}
+
+pull vector_has_some(self, fn) {
+  for i in self.first_idx..self.last_idx {
+    if fn(self.storage[i]) {
+      snuff true
+    }
+  }
+  snuff false
+}
+
+pull vector_get_one(self, fn) {
+  for i in self.first_idx..self.last_idx {
+    stick e = self.storage[i]
+    if fn(e) {
+      snuff e
+    }
+  }
+  snuff null
+}
+
+pull vector_remove_first(self) {
+  if vector_is_empty(self) {
+    snuff null
+  }
+  self.first_idx += 1
+  snuff self.storage[self.first_idx - 1]
+}
+
+# Removes the record that `obj` is, by identity (`id`).
+pull vector_remove(self, obj) {
+  if self.storage == null or vector_is_empty(self) {
+    snuff false
+  }
+
+  stick new_array = [null].repeat(vector_capacity(self))
+  roll new_last = 0
+  roll found = false
+
+  vector_for_each(self, pack(it) {
+    if it.id == obj.id {
+      found = true
+    } else {
+      new_array[new_last] = it
+      new_last += 1
+    }
+  })
+
+  self.storage = new_array
+  self.last_idx = new_last
+  self.first_idx = 0
+  snuff found
+}
+
+pull vector_remove_all(self) {
+  self.first_idx = 0
+  self.last_idx = 0
+  if self.storage != null {
+    self.storage = [null].repeat(self.storage.len())
+  }
+}
+
+pull vector_size(self) {
+  snuff self.last_idx - self.first_idx
+}
+
+pull vector_capacity(self) {
+  if self.storage == null {
+    snuff 0
+  }
+  snuff self.storage.len()
+}
+
+pull vector_swap(storage, i, j) {
+  cough "Not Implemented"
+}
+
+pull vector_default_sort(self, i, j) {
+  cough "Not Implemented"
+}
+
+# `compare(a, b)` gives a whole number: below 0, 0 or above 0.
+pull vector_sort(self, compare) {
+  if vector_size(self) > 0 {
+    vector_sort_range(self, self.first_idx, self.last_idx - 1, compare)
+  }
+}
+
+pull vector_sort_range(self, i, j, compare) {
+  if compare == null {
+    vector_default_sort(self, i, j)
+  }
+
+  stick n = j + 1 - i
+  if n <= 1 {
+    snuff
+  }
+
+  roll di = self.storage[i]
+  roll dj = self.storage[j]
+
+  if compare(di, dj) > 0 {
+    vector_swap(self.storage, i, j)
+    stick tt = di
+    di = dj
+    dj = tt
+  }
+
+  if n > 2 {
+    stick ij = (i + j - (i + j) % 2) / 2
+    roll dij = self.storage[ij]
+
+    if compare(di, dij) <= 0 {
+      if compare(dij, dj) > 0 {
+        vector_swap(self.storage, j, ij)
+        dij = dj
+      }
+    } else {
+      vector_swap(self.storage, i, ij)
+      dij = di
+    }
+
+    if n > 3 {
+      roll k = i
+      roll l = j - 1
+
+      while true {
+        while k <= l and compare(dij, self.storage[l]) <= 0 {
+          l -= 1
+        }
+
+        k += 1
+        while k <= l and compare(self.storage[k], dij) <= 0 {
+          k += 1
+        }
+
+        if k > l {
+          break
+        }
+        vector_swap(self.storage, k, l)
+      }
+
+      vector_sort_range(self, i, l, compare)
+      vector_sort_range(self, k, j, compare)
+    }
+  }
+}
+
+# Set and IdentitySet
+
+stick SET = {contains: set_contains}
+stick IDENTITY_SET = SET.merge({contains: identity_set_contains})
+
+pull set_new(size) {
+  snuff {cls: SET, items: vector_new(size)}
+}
+
+pull identity_set_new(size) {
+  snuff {cls: IDENTITY_SET, items: vector_new(size)}
+}
+
+pull set_size(self) {
+  snuff vector_size(self.items)
+}
+
+pull set_for_each(self, fn) {
+  vector_for_each(self.items, fn)
+}
+
+pull set_has_some(self, fn) {
+  snuff vector_has_some(self.items, fn)
+}
+
+pull set_get_one(self, fn) {
+  snuff vector_get_one(self.items, fn)
+}
+
+pull set_add(self, obj) {
+  if not self.cls.contains(self, obj) {
+    vector_append(self.items, obj)
+  }
+}
+
+# Set.contains: by what the two hold, as Java's `equals` and CigScript's `==`.
+pull set_contains(self, obj) {
+  snuff set_has_some(self, pack(e) => e == obj)
+}
+
+# IdentitySet.contains: by identity (`id`).
+pull identity_set_contains(self, obj) {
+  snuff set_has_some(self, pack(e) => e.id == obj.id)
+}
+
+pull set_remove_all(self) {
+  vector_remove_all(self.items)
+}
+
+pull set_collect(self, fn) {
+  stick coll = vector_new(0)
+  set_for_each(self, pack(e) {
+    vector_append(coll, fn(e))
+  })
+  snuff coll
+}
+
+# Dictionary and IdentityDictionary. A key is a record whose class has `custom_hash`.
+
+stick DICT_ENTRY = {match: dict_entry_match}
+stick DICT_ID_ENTRY = DICT_ENTRY.merge({match: dict_id_entry_match})
+stick DICTIONARY = {new_entry: dictionary_new_entry}
+stick IDENTITY_DICTIONARY = DICTIONARY.merge({new_entry: identity_dictionary_new_entry})
+
+pull dict_entry_match(self, hash, key) {
+  snuff self.hash == hash and key == self.key
+}
+
+pull dict_id_entry_match(self, hash, key) {
+  snuff self.hash == hash and self.key.id == key.id
+}
+
+# hash ^ (hash >>> 16)
+pull dictionary_hash(key) {
+  if key == null {
+    snuff 0
+  }
+  stick hash = key.cls.custom_hash(key)
+  if hash < 65536 {
+    snuff hash
+  }
+  snuff som_bit_xor(hash, (hash - hash % 65536) / 65536)
+}
+
+pull dictionary_new(size) {
+  snuff {cls: DICTIONARY, buckets: [null].repeat(size), size: 0}
+}
+
+pull identity_dictionary_new(size) {
+  snuff {cls: IDENTITY_DICTIONARY, buckets: [null].repeat(size), size: 0}
+}
+
+pull dictionary_size(self) {
+  snuff self.size
+}
+
+pull dictionary_is_empty(self) {
+  snuff self.size == 0
+}
+
+pull dictionary_get_bucket_idx(self, hash) {
+  snuff hash % self.buckets.len()
+}
+
+pull dictionary_get_bucket(self, hash) {
+  snuff self.buckets[dictionary_get_bucket_idx(self, hash)]
+}
+
+pull dictionary_at(self, key) {
+  stick hash = dictionary_hash(key)
+  roll e = dictionary_get_bucket(self, hash)
+
+  while e != null {
+    if e.cls.match(e, hash, key) {
+      snuff e.value
+    }
+    e = e.next
+  }
+  snuff null
+}
+
+pull dictionary_contains_key(self, key) {
+  stick hash = dictionary_hash(key)
+  roll e = dictionary_get_bucket(self, hash)
+
+  while e != null {
+    if e.cls.match(e, hash, key) {
+      snuff true
+    }
+    e = e.next
+  }
+  snuff false
+}
+
+pull dictionary_at_put(self, key, value) {
+  stick hash = dictionary_hash(key)
+  stick i = dictionary_get_bucket_idx(self, hash)
+  stick current = self.buckets[i]
+
+  if current == null {
+    self.buckets[i] = self.cls.new_entry(key, value, hash)
+    self.size += 1
+  } else {
+    dictionary_insert_bucket_entry(self, key, value, hash, current)
+  }
+
+  if self.size > self.buckets.len() {
+    dictionary_resize(self)
+  }
+}
+
+pull dictionary_new_entry(key, value, hash) {
+  snuff {cls: DICT_ENTRY, hash: hash, key: key, value: value, next: null}
+}
+
+pull identity_dictionary_new_entry(key, value, hash) {
+  snuff {cls: DICT_ID_ENTRY, hash: hash, key: key, value: value, next: null}
+}
+
+pull dictionary_insert_bucket_entry(self, key, value, hash, head) {
+  roll current = head
+
+  while true {
+    if current.cls.match(current, hash, key) {
+      current.value = value
+      snuff
+    }
+    if current.next == null {
+      self.size += 1
+      current.next = self.cls.new_entry(key, value, hash)
+      snuff
+    }
+    current = current.next
+  }
+}
+
+pull dictionary_resize(self) {
+  stick old_storage = self.buckets
+  self.buckets = [null].repeat(old_storage.len() * 2)
+  dictionary_transfer_entries(self, old_storage)
+}
+
+pull dictionary_transfer_entries(self, old_storage) {
+  for i in 0..old_storage.len() {
+    stick current = old_storage[i]
+    if current != null {
+      old_storage[i] = null
+
+      if current.next == null {
+        self.buckets[current.hash % self.buckets.len()] = current
+      } else {
+        dictionary_split_bucket(self, old_storage, i, current)
+      }
+    }
+  }
+}
+
+pull dictionary_split_bucket(self, old_storage, i, head) {
+  roll lo_head = null
+  roll lo_tail = null
+  roll hi_head = null
+  roll hi_tail = null
+  roll current = head
+  stick old_length = old_storage.len()
+
+  while current != null {
+    if current.hash % (2 * old_length) < old_length {
+      if lo_tail == null {
+        lo_head = current
+      } else {
+        lo_tail.next = current
+      }
+      lo_tail = current
+    } else {
+      if hi_tail == null {
+        hi_head = current
+      } else {
+        hi_tail.next = current
+      }
+      hi_tail = current
+    }
+    current = current.next
+  }
+
+  if lo_tail != null {
+    lo_tail.next = null
+    self.buckets[i] = lo_head
+  }
+  if hi_tail != null {
+    hi_tail.next = null
+    self.buckets[i + old_length] = hi_head
+  }
+}
+
+pull dictionary_remove_all(self) {
+  self.buckets = [null].repeat(self.buckets.len())
+  self.size = 0
+}
+
+pull dictionary_get_keys(self) {
+  stick all_keys = vector_new(self.size)
+  for i in 0..self.buckets.len() {
+    roll current = self.buckets[i]
+    while current != null {
+      vector_append(all_keys, current.key)
+      current = current.next
+    }
+  }
+  snuff all_keys
+}
+
+pull dictionary_get_values(self) {
+  stick all_values = vector_new(self.size)
+  for i in 0..self.buckets.len() {
+    roll current = self.buckets[i]
+    while current != null {
+      vector_append(all_values, current.value)
+      current = current.next
+    }
+  }
+  snuff all_values
+}
+
+# Random
+
+pull random_new() {
+  snuff {seed: 74755}
+}
+
+pull random_next(self) {
+  self.seed = (self.seed * 1309 + 13849) % 65536
+  snuff self.seed
+}
+# <<< som.cig
+
+# >>> harness.cig: a copy of its body, kept equal by ../assemble.py. Copyright (c) 2015-2022 Stefan Marr, MIT: the notice is in harness.cig.
+# A benchmark is a record: its own fields, and the three functions the suite's Benchmark class has, each taking
+# the record first: `benchmark`, `verify_result` and `inner_benchmark_loop`.
+
+# What the last wrong result was, for the line that reports it.
+roll harness_got = null
+
+# Benchmark.innerBenchmarkLoop: the loop a benchmark has when it does not write its own.
+pull inner_benchmark_loop(self, inner_iterations) {
+  for i in 0..inner_iterations {
+    stick result = self.benchmark(self)
+    if not self.verify_result(self, result) {
+      harness_got = result
+      snuff false
+    }
+  }
+  snuff true
+}
+
+# A round is timed by `time.mono_ns`: nanoseconds, on a clock that only goes forward. The way to standard error
+# is `log.info`, which writes `info: ` before the line.
+pull harness_run(name, bench) {
+  if args.len() < 2 or args.len() > 3 or args[0] != name {
+    log.error("usage: ${name} SIZE [ROUNDS]")
+    exit(2)
+  }
+  stick size = int(args[1])
+  stick timed = args.len() == 3
+  roll rounds = 1
+  if timed {
+    rounds = int(args[2])
+  }
+  roll times = []
+  for round in 0..rounds {
+    stick start = time.mono_ns()
+    stick ok = bench.inner_benchmark_loop(bench, size)
+    times.push(time.mono_ns() - start)
+    if not ok {
+      exhale "${name} ${size}: wrong result ${harness_got}"
+      exit(1)
+    }
+  }
+  exhale "${name} ${size}: ok"
+  if timed {
+    for round in 0..rounds {
+      log.info("round ${round + 1} ${times[round]}")
+    }
+  }
+}
+# <<< harness.cig
+
+# A getter or setter that only reads or writes a field is the field here, as the suite's Python port has it.
+# A basic block, a loop and a union-find node are compared by identity, so each carries an `id`.
+
+# BasicBlock
+
+stick BASIC_BLOCK = {custom_hash: pack(self) => self.name}
+
+pull basic_block_new(name) {
+  snuff {cls: BASIC_BLOCK, id: som_new_id(), name: name, in_edges: vector_new(2), out_edges: vector_new(2)}
+}
+
+pull basic_block_get_num_pred(self) {
+  snuff vector_size(self.in_edges)
+}
+
+pull basic_block_add_out_edge(self, to) {
+  vector_append(self.out_edges, to)
+}
+
+pull basic_block_add_in_edge(self, from) {
+  vector_append(self.in_edges, from)
+}
+
+# BasicBlockEdge
+
+pull basic_block_edge_new(cfg, from_name, to_name) {
+  stick from = cfg_create_node(cfg, from_name)
+  stick to = cfg_create_node(cfg, to_name)
+  stick self = {from: from, to: to}
+
+  basic_block_add_out_edge(from, to)
+  basic_block_add_in_edge(to, from)
+
+  cfg_add_edge(cfg, self)
+  snuff self
+}
+
+# ControlFlowGraph
+
+pull cfg_new() {
+  snuff {start_node: null, basic_block_map: vector_new(0), edge_list: vector_new(0)}
+}
+
+pull cfg_create_node(self, name) {
+  roll node = null
+  if vector_at(self.basic_block_map, name) != null {
+    node = vector_at(self.basic_block_map, name)
+  } else {
+    node = basic_block_new(name)
+    vector_at_put(self.basic_block_map, name, node)
+  }
+
+  if cfg_get_num_nodes(self) == 1 {
+    self.start_node = node
+  }
+  snuff node
+}
+
+pull cfg_add_edge(self, edge) {
+  vector_append(self.edge_list, edge)
+}
+
+pull cfg_get_num_nodes(self) {
+  snuff vector_size(self.basic_block_map)
+}
+
+# SimpleLoop
+
+pull simple_loop_new(bb, is_reducible) {
+  stick self = {
+    id: som_new_id(),
+    is_reducible: is_reducible,
+    parent: null,
+    is_root: false,
+    nesting_level: 0,
+    depth_level: 0,
+    counter: 0,
+    basic_blocks: identity_set_new(INITIAL_SIZE),
+    children: identity_set_new(INITIAL_SIZE),
+    header: bb
+  }
+  if bb != null {
+    set_add(self.basic_blocks, bb)
+  }
+  snuff self
+}
+
+pull simple_loop_add_node(self, bb) {
+  set_add(self.basic_blocks, bb)
+}
+
+pull simple_loop_add_child_loop(self, child) {
+  set_add(self.children, child)
+}
+
+pull simple_loop_set_parent(self, parent) {
+  self.parent = parent
+  simple_loop_add_child_loop(self.parent, self)
+}
+
+pull simple_loop_set_nesting_level(self, level) {
+  self.nesting_level = level
+  if level == 0 {
+    self.is_root = true
+  }
+}
+
+# LoopStructureGraph
+
+pull lsg_new() {
+  stick self = {loop_counter: 0, loops: vector_new(0), root: simple_loop_new(null, true)}
+  simple_loop_set_nesting_level(self.root, 0)
+  self.root.counter = self.loop_counter
+  self.loop_counter += 1
+  vector_append(self.loops, self.root)
+  snuff self
+}
+
+pull lsg_create_new_loop(self, bb, is_reducible) {
+  stick new_loop = simple_loop_new(bb, is_reducible)
+  new_loop.counter = self.loop_counter
+  self.loop_counter += 1
+  vector_append(self.loops, new_loop)
+  snuff new_loop
+}
+
+pull lsg_calculate_nesting_level(self) {
+  # link up all 1st level loops to artificial root node.
+  vector_for_each(self.loops, pack(liter) {
+    if not liter.is_root {
+      if liter.parent == null {
+        simple_loop_set_parent(liter, self.root)
+      }
+    }
+  })
+
+  # recursively traverse the tree and assign levels.
+  lsg_calculate_nesting_level_rec(self, self.root, 0)
+}
+
+pull lsg_calculate_nesting_level_rec(self, current, depth) {
+  current.depth_level = depth
+  set_for_each(current.children, pack(liter) {
+    lsg_calculate_nesting_level_rec(self, liter, depth + 1)
+
+    simple_loop_set_nesting_level(
+      current,
+      math.max(current.nesting_level, 1 + liter.nesting_level)
+    )
+  })
+}
+
+pull lsg_get_num_loops(self) {
+  snuff vector_size(self.loops)
+}
+
+# UnionFindNode
+
+pull union_find_node_new() {
+  snuff {id: som_new_id(), parent: null, bb: null, dfs_number: 0, loop_of: null}
+}
+
+# Initialize this node.
+pull union_find_node_init_node(self, bb, dfs_number) {
+  self.parent = self
+  self.bb = bb
+  self.dfs_number = dfs_number
+  self.loop_of = null
+}
+
+# Union/Find Algorithm - The find routine.
+#
+# Implemented with Path Compression (inner loops are only
+# visited and collapsed once, however, deep nests would still
+# result in significant traversals).
+#
+pull union_find_node_find_set(self) {
+  stick node_list = vector_new(0)
+
+  roll node = self
+  while node.id != node.parent.id {
+    if node.parent.id != node.parent.parent.id {
+      vector_append(node_list, node)
+    }
+    node = node.parent
+  }
+
+  # Path Compression, all nodes' parents point to the 1st level parent.
+  vector_for_each(node_list, pack(iter) {
+    union_find_node_union(iter, self.parent)
+  })
+  snuff node
+}
+
+# Union/Find Algorithm - The union routine.
+#
+# Trivial. Assigning parent pointer is enough,
+# we rely on path compression.
+#
+pull union_find_node_union(self, basic_block) {
+  self.parent = basic_block
+}
+
+# HavlakLoopFinder
+
+stick UNVISITED = 2147483647 # Marker for uninitialized nodes.
+stick MAXNONBACKPREDS = 32 * 1024 # Safeguard against pathological algorithm behavior.
+
+pull havlak_loop_finder_new(cfg, lsg) {
+  snuff {
+    non_back_preds: vector_new(0),
+    back_preds: vector_new(0),
+    number: identity_dictionary_new(INITIAL_CAPACITY),
+    max_size: 0,
+    header: null,
+    type: null,
+    last: null,
+    nodes: null,
+    cfg: cfg,
+    lsg: lsg
+  }
+}
+
+# As described in the paper, determine whether a node 'w' is a
+# "true" ancestor for node 'v'.
+#
+# Dominance can be tested quickly using a pre-order trick
+# for depth-first spanning trees. This is why DFS is the first
+# thing we run below.
+pull finder_is_ancestor(self, w, v) {
+  snuff w <= v and v <= self.last[w]
+}
+
+# DFS - Depth-First-Search
+#
+# DESCRIPTION:
+# Simple depth first traversal along out edges with node numbering.
+pull finder_do_dfs(self, current_node, current) {
+  union_find_node_init_node(self.nodes[current], current_node, current)
+  dictionary_at_put(self.number, current_node, current)
+
+  roll last_id = current
+  stick outer_blocks = current_node.out_edges
+
+  for i in 0..vector_size(outer_blocks) {
+    stick target = vector_at(outer_blocks, i)
+    if dictionary_at(self.number, target) == UNVISITED {
+      last_id = finder_do_dfs(self, target, last_id + 1)
+    }
+  }
+
+  self.last[current] = last_id
+  snuff last_id
+}
+
+pull finder_init_all_nodes(self) {
+  # Step a:
+  #   - initialize all nodes as unvisited.
+  #   - depth-first traversal and numbering.
+  #   - unreached BB's are marked as dead.
+  vector_for_each(self.cfg.basic_block_map, pack(bb) {
+    dictionary_at_put(self.number, bb, UNVISITED)
+  })
+
+  finder_do_dfs(self, self.cfg.start_node, 0)
+}
+
+pull finder_identify_edges(self, size) {
+  # Step b:
+  #   - iterate over all nodes.
+  #
+  #   A backedge comes from a descendant in the DFS tree, and non-backedges
+  #   from non-descendants (following Tarjan).
+  #
+  #   - check incoming edges 'v' and add them to either
+  #     - the list of backedges (backPreds) or
+  #     - the list of non-backedges (nonBackPreds)
+  for w in 0..size {
+    self.header[w] = 0
+    self.type[w] = "BB_NONHEADER"
+
+    stick node_w = self.nodes[w].bb
+    if node_w == null {
+      self.type[w] = "BB_DEAD"
+    } else {
+      finder_process_edges(self, node_w, w)
+    }
+  }
+}
+
+pull finder_process_edges(self, node_w, w) {
+  if basic_block_get_num_pred(node_w) > 0 {
+    vector_for_each(node_w.in_edges, pack(node_v) {
+      stick v = dictionary_at(self.number, node_v)
+      if v != UNVISITED {
+        if finder_is_ancestor(self, w, v) {
+          vector_append(vector_at(self.back_preds, w), v)
+        } else {
+          set_add(vector_at(self.non_back_preds, w), v)
+        }
+      }
+    })
+  }
+}
+
+# Find loops and build loop forest using Havlak's algorithm, which
+# is derived from Tarjan. Variable names and step numbering has
+# been chosen to be identical to the nomenclature in Havlak's
+# paper (which, in turn, is similar to the one used by Tarjan).
+pull finder_find_loops(self) {
+  if self.cfg.start_node == null {
+    snuff
+  }
+
+  stick size = cfg_get_num_nodes(self.cfg)
+
+  vector_remove_all(self.non_back_preds)
+  vector_remove_all(self.back_preds)
+  dictionary_remove_all(self.number)
+
+  if size > self.max_size {
+    self.header = [0].repeat(size)
+    self.type = [null].repeat(size)
+    self.last = [0].repeat(size)
+    self.nodes = [null].repeat(size)
+    self.max_size = size
+  }
+
+  for i in 0..size {
+    vector_append(self.non_back_preds, set_new(INITIAL_SIZE))
+    vector_append(self.back_preds, vector_new(0))
+    self.nodes[i] = union_find_node_new()
+  }
+
+  finder_init_all_nodes(self)
+  finder_identify_edges(self, size)
+
+  # Start node is root of all other loops.
+  self.header[0] = 0
+
+  # Step c:
+  #
+  # The outer loop, unchanged from Tarjan. It does nothing except
+  # for those nodes which are the destinations of backedges.
+  # For a header node w, we chase backward from the sources of the
+  # backedges adding nodes to the set P, representing the body of
+  # the loop headed by w.
+  #
+  # By running through the nodes in reverse of the DFST preorder,
+  # we ensure that inner loop headers will be processed before the
+  # headers for surrounding loops.
+  #
+  roll w = size - 1
+  while w >= 0 {
+    # this is 'P' in Havlak's paper
+    stick node_pool = vector_new(0)
+
+    stick node_w = self.nodes[w].bb
+    if node_w != null {
+      finder_step_d(self, w, node_pool)
+
+      # Copy nodePool to workList.
+      stick work_list = vector_new(0)
+      vector_for_each(node_pool, pack(niter) {
+        vector_append(work_list, niter)
+      })
+
+      if vector_size(node_pool) != 0 {
+        self.type[w] = "BB_REDUCIBLE"
+      }
+
+      # work the list...
+      while not vector_is_empty(work_list) {
+        stick x = vector_remove_first(work_list)
+
+        # Step e:
+        #
+        # Step e represents the main difference from Tarjan's method.
+        # Chasing upwards from the sources of a node w's backedges. If
+        # there is a node y' that is not a descendant of w, w is marked
+        # the header of an irreducible loop, there is another entry
+        # into this loop that avoids w.
+
+        # The algorithm has degenerated. Break and
+        # return in this case.
+        stick non_back_size = set_size(vector_at(self.non_back_preds, x.dfs_number))
+        if non_back_size > MAXNONBACKPREDS {
+          snuff
+        }
+        finder_step_e_process_non_back_preds(self, w, node_pool, work_list, x)
+      }
+
+      # Collapse/Unionize nodes in a SCC to a single node
+      # For every SCC found, create a loop descriptor and link it in.
+      #
+      if vector_size(node_pool) > 0 or self.type[w] == "BB_SELF" {
+        stick new_loop = lsg_create_new_loop(self.lsg, node_w, self.type[w] != "BB_IRREDUCIBLE")
+        finder_set_loop_attributes(self, w, node_pool, new_loop)
+      }
+    }
+    w -= 1
+  } # Step c
+} # findLoops
+
+pull finder_step_e_process_non_back_preds(self, w, node_pool, work_list, x) {
+  set_for_each(vector_at(self.non_back_preds, x.dfs_number), pack(iter) {
+    stick y = self.nodes[iter]
+    stick ydash = union_find_node_find_set(y)
+
+    if not finder_is_ancestor(self, w, ydash.dfs_number) {
+      self.type[w] = "BB_IRREDUCIBLE"
+      set_add(vector_at(self.non_back_preds, w), ydash.dfs_number)
+    } else if ydash.dfs_number != w {
+      if not vector_has_some(node_pool, pack(e) => e.id == ydash.id) {
+        vector_append(work_list, ydash)
+        vector_append(node_pool, ydash)
+      }
+    }
+  })
+}
+
+pull finder_set_loop_attributes(self, w, node_pool, new_loop) {
+  # At this point, one can set attributes to the loop, such as:
+  #
+  # the bottom node:
+  #    iter  = backPreds[w].begin();
+  #    loop bottom is: nodes[iter].node);
+  #
+  # the number of backedges:
+  #    backPreds[w].size()
+  #
+  # whether this loop is reducible:
+  #    type[w] != BasicBlockClass.BB_IRREDUCIBLE
+  #
+  self.nodes[w].loop_of = new_loop
+
+  vector_for_each(node_pool, pack(node) {
+    # Add nodes to loop descriptor.
+    self.header[node.dfs_number] = w
+    union_find_node_union(node, self.nodes[w])
+
+    # Nested loops are not added, but linked together.
+    if node.loop_of != null {
+      simple_loop_set_parent(node.loop_of, new_loop)
+    } else {
+      simple_loop_add_node(new_loop, node.bb)
+    }
+  })
+}
+
+pull finder_step_d(self, w, node_pool) {
+  vector_for_each(vector_at(self.back_preds, w), pack(v) {
+    if v != w {
+      vector_append(node_pool, union_find_node_find_set(self.nodes[v]))
+    } else {
+      self.type[w] = "BB_SELF"
+    }
+  })
+}
+
+# LoopTesterApp
+
+pull loop_tester_app_new() {
+  stick self = {cfg: cfg_new(), lsg: lsg_new()}
+  cfg_create_node(self.cfg, 0)
+  snuff self
+}
+
+# Create 4 basic blocks, corresponding to and if/then/else clause
+# with a CFG that looks like a diamond
+pull app_build_diamond(self, start) {
+  stick bb0 = start
+  basic_block_edge_new(self.cfg, bb0, bb0 + 1)
+  basic_block_edge_new(self.cfg, bb0, bb0 + 2)
+  basic_block_edge_new(self.cfg, bb0 + 1, bb0 + 3)
+  basic_block_edge_new(self.cfg, bb0 + 2, bb0 + 3)
+
+  snuff bb0 + 3
+}
+
+# Connect two existing nodes
+pull app_build_connect(self, start, end) {
+  basic_block_edge_new(self.cfg, start, end)
+}
+
+# Form a straight connected sequence of n basic blocks
+pull app_build_straight(self, start, n) {
+  for i in 0..n {
+    app_build_connect(self, start + i, start + i + 1)
+  }
+  snuff start + n
+}
+
+# Construct a simple loop with two diamonds in it
+pull app_build_base_loop(self, from) {
+  stick header = app_build_straight(self, from, 1)
+  stick diamond1 = app_build_diamond(self, header)
+  stick d11 = app_build_straight(self, diamond1, 1)
+  stick diamond2 = app_build_diamond(self, d11)
+  roll footer = app_build_straight(self, diamond2, 1)
+  app_build_connect(self, diamond2, d11)
+  app_build_connect(self, diamond1, header)
+
+  app_build_connect(self, footer, from)
+  footer = app_build_straight(self, footer, 1)
+  snuff footer
+}
+
+pull app_main(self, num_dummy_loops, find_loop_iterations, par_loops, ppar_loops, pppar_loops) {
+  app_construct_simple_cfg(self)
+  app_add_dummy_loops(self, num_dummy_loops)
+  app_construct_cfg(self, par_loops, ppar_loops, pppar_loops)
+
+  # Performing Loop Recognition, 1 Iteration, then findLoopIteration
+  app_find_loops(self, self.lsg)
+  for i in 0..find_loop_iterations {
+    app_find_loops(self, lsg_new())
+  }
+
+  lsg_calculate_nesting_level(self.lsg)
+  snuff [lsg_get_num_loops(self.lsg), cfg_get_num_nodes(self.cfg)]
+}
+
+pull app_construct_cfg(self, par_loops, ppar_loops, pppar_loops) {
+  roll n = 2
+
+  for parlooptrees in 0..par_loops {
+    cfg_create_node(self.cfg, n + 1)
+    app_build_connect(self, 2, n + 1)
+    n += 1
+
+    for i in 0..ppar_loops {
+      stick top = n
+      n = app_build_straight(self, n, 1)
+      for j in 0..pppar_loops {
+        n = app_build_base_loop(self, n)
+      }
+      stick bottom = app_build_straight(self, n, 1)
+      app_build_connect(self, n, top)
+      n = bottom
+    }
+    app_build_connect(self, n, 1)
+  }
+}
+
+pull app_add_dummy_loops(self, num_dummy_loops) {
+  for dummyloop in 0..num_dummy_loops {
+    app_find_loops(self, self.lsg)
+  }
+}
+
+pull app_find_loops(self, loop_structure) {
+  stick finder = havlak_loop_finder_new(self.cfg, loop_structure)
+  finder_find_loops(finder)
+}
+
+pull app_construct_simple_cfg(self) {
+  cfg_create_node(self.cfg, 0)
+  app_build_base_loop(self, 0)
+  cfg_create_node(self.cfg, 1)
+  basic_block_edge_new(self.cfg, 0, 2)
+}
+
+# Havlak
+
+pull havlak_inner_benchmark_loop(self, inner_iterations) {
+  snuff self.verify_result(
+    self,
+    app_main(loop_tester_app_new(), inner_iterations, 50, 10, 10, 5), # 10 was 100
+    inner_iterations
+  )
+}
+
+pull verify_result(self, result, inner_iterations) {
+  harness_got = result
+  if inner_iterations == 15000 {
+    snuff result[0] == 46602 and result[1] == 5213
+  }
+  if inner_iterations == 1500 {
+    snuff result[0] == 6102 and result[1] == 5213
+  }
+  if inner_iterations == 150 {
+    snuff result[0] == 2052 and result[1] == 5213
+  }
+  if inner_iterations == 15 {
+    snuff result[0] == 1647 and result[1] == 5213
+  }
+  if inner_iterations == 1 {
+    snuff result[0] == 1605 and result[1] == 5213
+  }
+
+  harness_got = "${result} (no verification result for ${inner_iterations} found)"
+  snuff false
+}
+
+pull new_instance() {
+  snuff {verify_result: verify_result, inner_benchmark_loop: havlak_inner_benchmark_loop}
+}
+
+harness_run("Havlak", new_instance())

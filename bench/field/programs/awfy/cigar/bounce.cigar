@@ -1,0 +1,111 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: MIT
+#
+# Bounce, from Are We Fast Yet: a hundred balls in a box, fifty steps, counting the bounces.
+#
+# Ported to CigarScript from benchmarks/JavaScript/bounce.js (with benchmarks/Java/src/Bounce.java beside it) of
+# https://github.com/smarr/are-we-fast-yet at commit 18be3568b637d26f84fb6b2d2aa108436cd7cfb9.
+# Upstream license: MIT.
+#
+# This code is derived from the SOM benchmarks, see AUTHORS.md file.
+#
+# Copyright (c) 2015-2016 Stefan Marr <git@stefan-marr.de>
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the 'Software'), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+# THE SOFTWARE.
+strength full
+use harness
+use som.{Random, random_new, random_next}
+
+record Ball { x: Int, y: Int, x_vel: Int, y_vel: Int }
+
+record Bounce {}
+
+pull ball_new(random: Random) -> Ball {
+  stick x: Int = random_next(random) % 500
+  stick y: Int = random_next(random) % 500
+  stick x_vel: Int = (random_next(random) % 300) - 150
+  stick y_vel: Int = (random_next(random) % 300) - 150
+  snuff Ball { x: x, y: y, x_vel: x_vel, y_vel: y_vel }
+}
+
+pull ball_bounce(self: Ball) -> Bool {
+  stick x_limit: Int = 500
+  stick y_limit: Int = 500
+  roll bounced: Bool = false
+
+  self.x += self.x_vel
+  self.y += self.y_vel
+
+  if self.x > x_limit {
+    self.x = x_limit
+    self.x_vel = -math.abs(self.x_vel)
+    bounced = true
+  }
+
+  if self.x < 0 {
+    self.x = 0
+    self.x_vel = math.abs(self.x_vel)
+    bounced = true
+  }
+
+  if self.y > y_limit {
+    self.y = y_limit
+    self.y_vel = -math.abs(self.y_vel)
+    bounced = true
+  }
+
+  if self.y < 0 {
+    self.y = 0
+    self.y_vel = math.abs(self.y_vel)
+    bounced = true
+  }
+
+  snuff bounced
+}
+
+# The suite's array of balls is made empty at its full size and then filled, so an element may be null to the
+# checker, and the loop over the balls tests each.
+pull benchmark(borrow self: Bounce) -> Int {
+  roll random: Random = random_new()
+  stick ball_count: Int = 100
+  roll bounces: Int = 0
+  roll balls: List<Ball?> = [null].repeat(ball_count)
+
+  for i in 0..ball_count {
+    balls[i] = ball_new(random)
+  }
+
+  for i in 0..50 {
+    for ball in balls {
+      if ball != null {
+        if ball_bounce(ball) {
+          bounces += 1
+        }
+      }
+    }
+  }
+  snuff bounces
+}
+
+pull verify_result(borrow self: Bounce, result: Int) -> Bool {
+  snuff result == 1331
+}
+
+stick bench: Bounce = Bounce {}
+harness.run("Bounce", pack(n: Int) => harness.inner_benchmark_loop(bench, n, benchmark, verify_result))

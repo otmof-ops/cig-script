@@ -1,0 +1,1571 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: BSD-3-Clause AND MIT
+#
+# CD, from Are We Fast Yet: collision detection among SIZE aircraft over 200 frames, with a red-black tree of
+# its own for the voxel map.
+#
+# Ported to CigScript from benchmarks/JavaScript/cd.js (with benchmarks/Java/src/CD.java and
+# benchmarks/Java/src/cd/ beside it) of https://github.com/smarr/are-we-fast-yet
+# at commit 18be3568b637d26f84fb6b2d2aa108436cd7cfb9. Upstream license: the BSD license below.
+#
+# Copyright (c) 2001-2010, Purdue University. All rights reserved.
+# Copyright (C) 2015 Apple Inc. All rights reserved.
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions are met:
+#  * Redistributions of source code must retain the above copyright
+#    notice, this list of conditions and the following disclaimer.
+#  * Redistributions in binary form must reproduce the above copyright
+#    notice, this list of conditions and the following disclaimer in the
+#    documentation and/or other materials provided with the distribution.
+#  * Neither the name of the Purdue University nor the
+#    names of its contributors may be used to endorse or promote products
+#    derived from this software without specific prior written permission.
+#
+# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+# ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+# WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+# DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY
+# DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+# (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+# LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+# ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+# SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+#
+# The copies of som.cig and harness.cig between marker lines below are under this license:
+#
+# Copyright (c) 2015-2022 Stefan Marr <git@stefan-marr.de>
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the 'Software'), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+# THE SOFTWARE.
+
+# >>> som.cig: a copy of its body, kept equal by ../assemble.py. Copyright (c) 2015-2016 Stefan Marr, MIT: the notice is in som.cig.
+# How the suite's classes are written here.
+# - A class is a record (a map) and functions that take it first: `vector_append(v, e)`.
+# - A method that subclasses override is a function kept in a map the class's records share, in their field
+#   `cls`: `self.cls.contains(self, obj)`. A subclass's map is the base's with its own functions put in.
+# - `==` compares what two records hold, never which record they are. A record the suite compares by identity
+#   carries a number no other record has, from `som_new_id()`, in its field `id`, and `a.id == b.id` is the
+#   suite's `a === b`.
+# - A list made once with `[null].repeat(n)` and never grown is the suite's fixed-size array.
+# - CigScript has no bitwise operators. `x & (n - 1)` with n a power of two is `x % n` for the whole numbers
+#   from 0 that the suite hashes with, and `x & n == 0` is `x % (2 * n) < n`.
+
+stick INITIAL_SIZE = 10
+stick INITIAL_CAPACITY = 16
+
+roll som_last_id = 0
+
+pull som_new_id() {
+  som_last_id += 1
+  snuff som_last_id
+}
+
+# a ^ b for two whole numbers from 0, a bit a turn.
+pull som_bit_xor(a, b) {
+  roll x = a
+  roll y = b
+  roll bit = 1
+  roll result = 0
+  while x > 0 or y > 0 {
+    stick xb = x % 2
+    stick yb = y % 2
+    if xb != yb {
+      result += bit
+    }
+    x = (x - xb) / 2
+    y = (y - yb) / 2
+    bit *= 2
+  }
+  snuff result
+}
+
+# Vector
+
+pull vector_new(size) {
+  roll storage = null
+  if size != 0 {
+    storage = [null].repeat(size)
+  }
+  snuff {storage: storage, first_idx: 0, last_idx: 0}
+}
+
+pull vector_with(elem) {
+  stick v = vector_new(1)
+  vector_append(v, elem)
+  snuff v
+}
+
+pull vector_at(self, idx) {
+  if self.storage == null or idx >= self.storage.len() {
+    snuff null
+  }
+  snuff self.storage[idx]
+}
+
+pull vector_at_put(self, idx, val) {
+  if self.storage == null {
+    self.storage = [null].repeat(math.max(idx + 1, INITIAL_SIZE))
+  } else if idx >= self.storage.len() {
+    roll new_length = self.storage.len()
+    while new_length <= idx {
+      new_length *= 2
+    }
+    self.storage = self.storage + [null].repeat(new_length - self.storage.len())
+  }
+  self.storage[idx] = val
+  if self.last_idx < idx + 1 {
+    self.last_idx = idx + 1
+  }
+}
+
+pull vector_append(self, elem) {
+  if self.storage == null {
+    self.storage = [null].repeat(INITIAL_SIZE)
+  } else if self.last_idx >= self.storage.len() {
+    # Need to expand capacity first: a new list of twice the length, as the suite copies its array.
+    self.storage = self.storage + [null].repeat(self.storage.len())
+  }
+
+  self.storage[self.last_idx] = elem
+  self.last_idx += 1
+}
+
+pull vector_is_empty(self) {
+  snuff self.last_idx == self.first_idx
+}
+
+pull vector_for_each(self, fn) {
+  for i in self.first_idx..self.last_idx {
+    fn(self.storage[i])
+  }
+}
+
+pull vector_has_some(self, fn) {
+  for i in self.first_idx..self.last_idx {
+    if fn(self.storage[i]) {
+      snuff true
+    }
+  }
+  snuff false
+}
+
+pull vector_get_one(self, fn) {
+  for i in self.first_idx..self.last_idx {
+    stick e = self.storage[i]
+    if fn(e) {
+      snuff e
+    }
+  }
+  snuff null
+}
+
+pull vector_remove_first(self) {
+  if vector_is_empty(self) {
+    snuff null
+  }
+  self.first_idx += 1
+  snuff self.storage[self.first_idx - 1]
+}
+
+# Removes the record that `obj` is, by identity (`id`).
+pull vector_remove(self, obj) {
+  if self.storage == null or vector_is_empty(self) {
+    snuff false
+  }
+
+  stick new_array = [null].repeat(vector_capacity(self))
+  roll new_last = 0
+  roll found = false
+
+  vector_for_each(self, pack(it) {
+    if it.id == obj.id {
+      found = true
+    } else {
+      new_array[new_last] = it
+      new_last += 1
+    }
+  })
+
+  self.storage = new_array
+  self.last_idx = new_last
+  self.first_idx = 0
+  snuff found
+}
+
+pull vector_remove_all(self) {
+  self.first_idx = 0
+  self.last_idx = 0
+  if self.storage != null {
+    self.storage = [null].repeat(self.storage.len())
+  }
+}
+
+pull vector_size(self) {
+  snuff self.last_idx - self.first_idx
+}
+
+pull vector_capacity(self) {
+  if self.storage == null {
+    snuff 0
+  }
+  snuff self.storage.len()
+}
+
+pull vector_swap(storage, i, j) {
+  cough "Not Implemented"
+}
+
+pull vector_default_sort(self, i, j) {
+  cough "Not Implemented"
+}
+
+# `compare(a, b)` gives a whole number: below 0, 0 or above 0.
+pull vector_sort(self, compare) {
+  if vector_size(self) > 0 {
+    vector_sort_range(self, self.first_idx, self.last_idx - 1, compare)
+  }
+}
+
+pull vector_sort_range(self, i, j, compare) {
+  if compare == null {
+    vector_default_sort(self, i, j)
+  }
+
+  stick n = j + 1 - i
+  if n <= 1 {
+    snuff
+  }
+
+  roll di = self.storage[i]
+  roll dj = self.storage[j]
+
+  if compare(di, dj) > 0 {
+    vector_swap(self.storage, i, j)
+    stick tt = di
+    di = dj
+    dj = tt
+  }
+
+  if n > 2 {
+    stick ij = (i + j - (i + j) % 2) / 2
+    roll dij = self.storage[ij]
+
+    if compare(di, dij) <= 0 {
+      if compare(dij, dj) > 0 {
+        vector_swap(self.storage, j, ij)
+        dij = dj
+      }
+    } else {
+      vector_swap(self.storage, i, ij)
+      dij = di
+    }
+
+    if n > 3 {
+      roll k = i
+      roll l = j - 1
+
+      while true {
+        while k <= l and compare(dij, self.storage[l]) <= 0 {
+          l -= 1
+        }
+
+        k += 1
+        while k <= l and compare(self.storage[k], dij) <= 0 {
+          k += 1
+        }
+
+        if k > l {
+          break
+        }
+        vector_swap(self.storage, k, l)
+      }
+
+      vector_sort_range(self, i, l, compare)
+      vector_sort_range(self, k, j, compare)
+    }
+  }
+}
+
+# Set and IdentitySet
+
+stick SET = {contains: set_contains}
+stick IDENTITY_SET = SET.merge({contains: identity_set_contains})
+
+pull set_new(size) {
+  snuff {cls: SET, items: vector_new(size)}
+}
+
+pull identity_set_new(size) {
+  snuff {cls: IDENTITY_SET, items: vector_new(size)}
+}
+
+pull set_size(self) {
+  snuff vector_size(self.items)
+}
+
+pull set_for_each(self, fn) {
+  vector_for_each(self.items, fn)
+}
+
+pull set_has_some(self, fn) {
+  snuff vector_has_some(self.items, fn)
+}
+
+pull set_get_one(self, fn) {
+  snuff vector_get_one(self.items, fn)
+}
+
+pull set_add(self, obj) {
+  if not self.cls.contains(self, obj) {
+    vector_append(self.items, obj)
+  }
+}
+
+# Set.contains: by what the two hold, as Java's `equals` and CigScript's `==`.
+pull set_contains(self, obj) {
+  snuff set_has_some(self, pack(e) => e == obj)
+}
+
+# IdentitySet.contains: by identity (`id`).
+pull identity_set_contains(self, obj) {
+  snuff set_has_some(self, pack(e) => e.id == obj.id)
+}
+
+pull set_remove_all(self) {
+  vector_remove_all(self.items)
+}
+
+pull set_collect(self, fn) {
+  stick coll = vector_new(0)
+  set_for_each(self, pack(e) {
+    vector_append(coll, fn(e))
+  })
+  snuff coll
+}
+
+# Dictionary and IdentityDictionary. A key is a record whose class has `custom_hash`.
+
+stick DICT_ENTRY = {match: dict_entry_match}
+stick DICT_ID_ENTRY = DICT_ENTRY.merge({match: dict_id_entry_match})
+stick DICTIONARY = {new_entry: dictionary_new_entry}
+stick IDENTITY_DICTIONARY = DICTIONARY.merge({new_entry: identity_dictionary_new_entry})
+
+pull dict_entry_match(self, hash, key) {
+  snuff self.hash == hash and key == self.key
+}
+
+pull dict_id_entry_match(self, hash, key) {
+  snuff self.hash == hash and self.key.id == key.id
+}
+
+# hash ^ (hash >>> 16)
+pull dictionary_hash(key) {
+  if key == null {
+    snuff 0
+  }
+  stick hash = key.cls.custom_hash(key)
+  if hash < 65536 {
+    snuff hash
+  }
+  snuff som_bit_xor(hash, (hash - hash % 65536) / 65536)
+}
+
+pull dictionary_new(size) {
+  snuff {cls: DICTIONARY, buckets: [null].repeat(size), size: 0}
+}
+
+pull identity_dictionary_new(size) {
+  snuff {cls: IDENTITY_DICTIONARY, buckets: [null].repeat(size), size: 0}
+}
+
+pull dictionary_size(self) {
+  snuff self.size
+}
+
+pull dictionary_is_empty(self) {
+  snuff self.size == 0
+}
+
+pull dictionary_get_bucket_idx(self, hash) {
+  snuff hash % self.buckets.len()
+}
+
+pull dictionary_get_bucket(self, hash) {
+  snuff self.buckets[dictionary_get_bucket_idx(self, hash)]
+}
+
+pull dictionary_at(self, key) {
+  stick hash = dictionary_hash(key)
+  roll e = dictionary_get_bucket(self, hash)
+
+  while e != null {
+    if e.cls.match(e, hash, key) {
+      snuff e.value
+    }
+    e = e.next
+  }
+  snuff null
+}
+
+pull dictionary_contains_key(self, key) {
+  stick hash = dictionary_hash(key)
+  roll e = dictionary_get_bucket(self, hash)
+
+  while e != null {
+    if e.cls.match(e, hash, key) {
+      snuff true
+    }
+    e = e.next
+  }
+  snuff false
+}
+
+pull dictionary_at_put(self, key, value) {
+  stick hash = dictionary_hash(key)
+  stick i = dictionary_get_bucket_idx(self, hash)
+  stick current = self.buckets[i]
+
+  if current == null {
+    self.buckets[i] = self.cls.new_entry(key, value, hash)
+    self.size += 1
+  } else {
+    dictionary_insert_bucket_entry(self, key, value, hash, current)
+  }
+
+  if self.size > self.buckets.len() {
+    dictionary_resize(self)
+  }
+}
+
+pull dictionary_new_entry(key, value, hash) {
+  snuff {cls: DICT_ENTRY, hash: hash, key: key, value: value, next: null}
+}
+
+pull identity_dictionary_new_entry(key, value, hash) {
+  snuff {cls: DICT_ID_ENTRY, hash: hash, key: key, value: value, next: null}
+}
+
+pull dictionary_insert_bucket_entry(self, key, value, hash, head) {
+  roll current = head
+
+  while true {
+    if current.cls.match(current, hash, key) {
+      current.value = value
+      snuff
+    }
+    if current.next == null {
+      self.size += 1
+      current.next = self.cls.new_entry(key, value, hash)
+      snuff
+    }
+    current = current.next
+  }
+}
+
+pull dictionary_resize(self) {
+  stick old_storage = self.buckets
+  self.buckets = [null].repeat(old_storage.len() * 2)
+  dictionary_transfer_entries(self, old_storage)
+}
+
+pull dictionary_transfer_entries(self, old_storage) {
+  for i in 0..old_storage.len() {
+    stick current = old_storage[i]
+    if current != null {
+      old_storage[i] = null
+
+      if current.next == null {
+        self.buckets[current.hash % self.buckets.len()] = current
+      } else {
+        dictionary_split_bucket(self, old_storage, i, current)
+      }
+    }
+  }
+}
+
+pull dictionary_split_bucket(self, old_storage, i, head) {
+  roll lo_head = null
+  roll lo_tail = null
+  roll hi_head = null
+  roll hi_tail = null
+  roll current = head
+  stick old_length = old_storage.len()
+
+  while current != null {
+    if current.hash % (2 * old_length) < old_length {
+      if lo_tail == null {
+        lo_head = current
+      } else {
+        lo_tail.next = current
+      }
+      lo_tail = current
+    } else {
+      if hi_tail == null {
+        hi_head = current
+      } else {
+        hi_tail.next = current
+      }
+      hi_tail = current
+    }
+    current = current.next
+  }
+
+  if lo_tail != null {
+    lo_tail.next = null
+    self.buckets[i] = lo_head
+  }
+  if hi_tail != null {
+    hi_tail.next = null
+    self.buckets[i + old_length] = hi_head
+  }
+}
+
+pull dictionary_remove_all(self) {
+  self.buckets = [null].repeat(self.buckets.len())
+  self.size = 0
+}
+
+pull dictionary_get_keys(self) {
+  stick all_keys = vector_new(self.size)
+  for i in 0..self.buckets.len() {
+    roll current = self.buckets[i]
+    while current != null {
+      vector_append(all_keys, current.key)
+      current = current.next
+    }
+  }
+  snuff all_keys
+}
+
+pull dictionary_get_values(self) {
+  stick all_values = vector_new(self.size)
+  for i in 0..self.buckets.len() {
+    roll current = self.buckets[i]
+    while current != null {
+      vector_append(all_values, current.value)
+      current = current.next
+    }
+  }
+  snuff all_values
+}
+
+# Random
+
+pull random_new() {
+  snuff {seed: 74755}
+}
+
+pull random_next(self) {
+  self.seed = (self.seed * 1309 + 13849) % 65536
+  snuff self.seed
+}
+# <<< som.cig
+
+# >>> harness.cig: a copy of its body, kept equal by ../assemble.py. Copyright (c) 2015-2022 Stefan Marr, MIT: the notice is in harness.cig.
+# A benchmark is a record: its own fields, and the three functions the suite's Benchmark class has, each taking
+# the record first: `benchmark`, `verify_result` and `inner_benchmark_loop`.
+
+# What the last wrong result was, for the line that reports it.
+roll harness_got = null
+
+# Benchmark.innerBenchmarkLoop: the loop a benchmark has when it does not write its own.
+pull inner_benchmark_loop(self, inner_iterations) {
+  for i in 0..inner_iterations {
+    stick result = self.benchmark(self)
+    if not self.verify_result(self, result) {
+      harness_got = result
+      snuff false
+    }
+  }
+  snuff true
+}
+
+# A round is timed by `time.mono_ns`: nanoseconds, on a clock that only goes forward. The way to standard error
+# is `log.info`, which writes `info: ` before the line.
+pull harness_run(name, bench) {
+  if args.len() < 2 or args.len() > 3 or args[0] != name {
+    log.error("usage: ${name} SIZE [ROUNDS]")
+    exit(2)
+  }
+  stick size = int(args[1])
+  stick timed = args.len() == 3
+  roll rounds = 1
+  if timed {
+    rounds = int(args[2])
+  }
+  roll times = []
+  for round in 0..rounds {
+    stick start = time.mono_ns()
+    stick ok = bench.inner_benchmark_loop(bench, size)
+    times.push(time.mono_ns() - start)
+    if not ok {
+      exhale "${name} ${size}: wrong result ${harness_got}"
+      exit(1)
+    }
+  }
+  exhale "${name} ${size}: ok"
+  if timed {
+    for round in 0..rounds {
+      log.info("round ${round + 1} ${times[round]}")
+    }
+  }
+}
+# <<< harness.cig
+
+# CigScript's `math` has no sine and no cosine, and the simulator needs both. These two are written here:
+# the angle less the nearest whole number of quarter turns (pi/2 in two parts, so that the product with the
+# first part is exact), then the Taylor series to x^17 and x^16.
+
+stick PIO2_1 = 1.5707963267341256 # the first 33 bits of pi/2
+stick PIO2_1T = 6.077100506506192e-11 # pi/2 less PIO2_1
+
+stick S1 = -1.0 / 6.0
+stick S2 = 1.0 / 120.0
+stick S3 = -1.0 / 5040.0
+stick S4 = 1.0 / 362880.0
+stick S5 = -1.0 / 39916800.0
+stick S6 = 1.0 / 6227020800.0
+stick S7 = -1.0 / 1307674368000.0
+stick S8 = 1.0 / 355687428096000.0
+
+stick C2 = 1.0 / 24.0
+stick C3 = -1.0 / 720.0
+stick C4 = 1.0 / 40320.0
+stick C5 = -1.0 / 3628800.0
+stick C6 = 1.0 / 479001600.0
+stick C7 = -1.0 / 87178291200.0
+stick C8 = 1.0 / 20922789888000.0
+
+# For r from -pi/4 to pi/4.
+pull sin_kernel(r) {
+  stick z = r * r
+  snuff r + r * z * (S1 + z * (S2 + z * (S3 + z * (S4 + z * (S5 + z * (S6 + z * (S7 + z * S8)))))))
+}
+
+pull cos_kernel(r) {
+  stick z = r * r
+  snuff 1.0 - 0.5 * z + z * z * (C2 + z * (C3 + z * (C4 + z * (C5 + z * (C6 + z * (C7 + z * C8))))))
+}
+
+pull math_sin(x) {
+  stick k = math.round(x / PIO2_1)
+  stick r = (x - k * PIO2_1) - k * PIO2_1T
+  stick quarter = ((k % 4) + 4) % 4
+  if quarter == 0 {
+    snuff sin_kernel(r)
+  }
+  if quarter == 1 {
+    snuff cos_kernel(r)
+  }
+  if quarter == 2 {
+    snuff -sin_kernel(r)
+  }
+  snuff -cos_kernel(r)
+}
+
+pull math_cos(x) {
+  stick k = math.round(x / PIO2_1)
+  stick r = (x - k * PIO2_1) - k * PIO2_1T
+  stick quarter = ((k % 4) + 4) % 4
+  if quarter == 0 {
+    snuff cos_kernel(r)
+  }
+  if quarter == 1 {
+    snuff -sin_kernel(r)
+  }
+  if quarter == 2 {
+    snuff -cos_kernel(r)
+  }
+  snuff sin_kernel(r)
+}
+
+# Vector2D. `compare_to` is called on a key that is a Vector2D or a CallSign, so both have a `cls`.
+
+stick VECTOR_2D = {compare_to: vector_2d_compare_to}
+
+pull vector_2d_new(x, y) {
+  snuff {cls: VECTOR_2D, x: x, y: y}
+}
+
+pull vector_2d_plus(self, other) {
+  snuff vector_2d_new(self.x + other.x, self.y + other.y)
+}
+
+pull vector_2d_minus(self, other) {
+  snuff vector_2d_new(self.x - other.x, self.y - other.y)
+}
+
+pull vector_2d_compare_numbers(self, a, b) {
+  if a == b {
+    snuff 0
+  }
+  if a < b {
+    snuff -1
+  }
+  if a > b {
+    snuff 1
+  }
+
+  # We say that NaN is smaller than non-NaN.
+  if a == a {
+    snuff 1
+  }
+  snuff -1
+}
+
+pull vector_2d_compare_to(self, other) {
+  stick result = vector_2d_compare_numbers(self, self.x, other.x)
+  if result != 0 {
+    snuff result
+  }
+  snuff vector_2d_compare_numbers(self, self.y, other.y)
+}
+
+# Vector3D
+
+pull vector_3d_new(x, y, z) {
+  snuff {x: x, y: y, z: z}
+}
+
+pull vector_3d_plus(self, other) {
+  snuff vector_3d_new(self.x + other.x, self.y + other.y, self.z + other.z)
+}
+
+pull vector_3d_minus(self, other) {
+  snuff vector_3d_new(self.x - other.x, self.y - other.y, self.z - other.z)
+}
+
+pull vector_3d_dot(self, other) {
+  snuff self.x * other.x + self.y * other.y + self.z * other.z
+}
+
+pull vector_3d_squared_magnitude(self) {
+  snuff vector_3d_dot(self, self)
+}
+
+pull vector_3d_magnitude(self) {
+  snuff math.sqrt(vector_3d_squared_magnitude(self))
+}
+
+pull vector_3d_times(self, amount) {
+  snuff vector_3d_new(self.x * amount, self.y * amount, self.z * amount)
+}
+
+# RedBlackTree. A node is compared by identity, so it carries an `id`; `a?.id == b?.id` is the suite's
+# `a === b` where either may be null.
+
+pull entry_new(key, value) {
+  snuff {key: key, value: value}
+}
+
+pull insert_result_new(is_new_entry, new_node, old_value) {
+  snuff {is_new_entry: is_new_entry, new_node: new_node, old_value: old_value}
+}
+
+pull tree_minimum(x) {
+  roll current = x
+  while current.left != null {
+    current = current.left
+  }
+  snuff current
+}
+
+pull node_new(key, value) {
+  snuff {id: som_new_id(), key: key, value: value, left: null, right: null, parent: null, color: "red"}
+}
+
+pull node_successor(self) {
+  roll x = self
+  if x.right != null {
+    snuff tree_minimum(x.right)
+  }
+
+  roll y = x.parent
+  while y != null and x.id == y.right?.id {
+    x = y
+    y = y.parent
+  }
+  snuff y
+}
+
+pull red_black_tree_new() {
+  snuff {root: null}
+}
+
+pull red_black_tree_put(self, key, value) {
+  stick insertion_result = red_black_tree_tree_insert(self, key, value)
+  if not insertion_result.is_new_entry {
+    snuff insertion_result.old_value
+  }
+
+  roll x = insertion_result.new_node
+  roll y = null
+
+  while x.id != self.root.id and x.parent.color == "red" {
+    if x.parent.id == x.parent.parent.left?.id {
+      y = x.parent.parent.right
+      if y != null and y.color == "red" {
+        # Case 1
+        x.parent.color = "black"
+        y.color = "black"
+        x.parent.parent.color = "red"
+        x = x.parent.parent
+      } else {
+        if x.id == x.parent.right?.id {
+          # Case 2
+          x = x.parent
+          red_black_tree_left_rotate(self, x)
+        }
+
+        # Case 3
+        x.parent.color = "black"
+        x.parent.parent.color = "red"
+        red_black_tree_right_rotate(self, x.parent.parent)
+      }
+    } else {
+      # Same as "then" clause with "right" and "left" exchanged.
+      y = x.parent.parent.left
+      if y != null and y.color == "red" {
+        # Case 1
+        x.parent.color = "black"
+        y.color = "black"
+        x.parent.parent.color = "red"
+        x = x.parent.parent
+      } else {
+        if x.id == x.parent.left?.id {
+          # Case 2
+          x = x.parent
+          red_black_tree_right_rotate(self, x)
+        }
+
+        # Case 3
+        x.parent.color = "black"
+        x.parent.parent.color = "red"
+        red_black_tree_left_rotate(self, x.parent.parent)
+      }
+    }
+  }
+
+  self.root.color = "black"
+  snuff null
+}
+
+pull red_black_tree_remove(self, key) {
+  stick z = red_black_tree_find_node(self, key)
+  if z == null {
+    snuff null
+  }
+
+  # Y is the node to be unlinked from the tree.
+  roll y = null
+  if z.left == null or z.right == null {
+    y = z
+  } else {
+    y = node_successor(z)
+  }
+
+  # Y is guaranteed to be non-null at this point.
+  roll x = null
+  if y.left != null {
+    x = y.left
+  } else {
+    x = y.right
+  }
+
+  # X is the child of y which might potentially replace y in the tree. X might be null at
+  # this point.
+  roll x_parent = null
+  if x != null {
+    x.parent = y.parent
+    x_parent = x.parent
+  } else {
+    x_parent = y.parent
+  }
+
+  if y.parent == null {
+    self.root = x
+  } else if y.id == y.parent.left?.id {
+    y.parent.left = x
+  } else {
+    y.parent.right = x
+  }
+
+  if y.id != z.id {
+    if y.color == "black" {
+      red_black_tree_remove_fixup(self, x, x_parent)
+    }
+
+    y.parent = z.parent
+    y.color = z.color
+    y.left = z.left
+    y.right = z.right
+
+    if z.left != null {
+      z.left.parent = y
+    }
+    if z.right != null {
+      z.right.parent = y
+    }
+    if z.parent != null {
+      if z.parent.left?.id == z.id {
+        z.parent.left = y
+      } else {
+        z.parent.right = y
+      }
+    } else {
+      self.root = y
+    }
+  } else if y.color == "black" {
+    red_black_tree_remove_fixup(self, x, x_parent)
+  }
+
+  snuff z.value
+}
+
+pull red_black_tree_get(self, key) {
+  stick node = red_black_tree_find_node(self, key)
+  if node == null {
+    snuff null
+  }
+  snuff node.value
+}
+
+pull red_black_tree_for_each(self, callback) {
+  if self.root == null {
+    snuff
+  }
+  roll current = tree_minimum(self.root)
+  while current != null {
+    callback(entry_new(current.key, current.value))
+    current = node_successor(current)
+  }
+}
+
+pull red_black_tree_find_node(self, key) {
+  roll current = self.root
+  while current != null {
+    stick comparison_result = key.cls.compare_to(key, current.key)
+    if comparison_result == 0 {
+      snuff current
+    }
+    if comparison_result < 0 {
+      current = current.left
+    } else {
+      current = current.right
+    }
+  }
+  snuff null
+}
+
+pull red_black_tree_tree_insert(self, key, value) {
+  roll y = null
+  roll x = self.root
+
+  while x != null {
+    y = x
+    stick comparison_result = key.cls.compare_to(key, x.key)
+    if comparison_result < 0 {
+      x = x.left
+    } else if comparison_result > 0 {
+      x = x.right
+    } else {
+      stick old_value = x.value
+      x.value = value
+      snuff insert_result_new(false, null, old_value)
+    }
+  }
+
+  stick z = node_new(key, value)
+  z.parent = y
+  if y == null {
+    self.root = z
+  } else if key.cls.compare_to(key, y.key) < 0 {
+    y.left = z
+  } else {
+    y.right = z
+  }
+  snuff insert_result_new(true, z, null)
+}
+
+pull red_black_tree_left_rotate(self, x) {
+  stick y = x.right
+
+  # Turn y's left subtree into x's right subtree.
+  x.right = y.left
+  if y.left != null {
+    y.left.parent = x
+  }
+
+  # Link x's parent to y.
+  y.parent = x.parent
+  if x.parent == null {
+    self.root = y
+  } else if x.id == x.parent.left?.id {
+    x.parent.left = y
+  } else {
+    x.parent.right = y
+  }
+
+  # Put x on y's left.
+  y.left = x
+  x.parent = y
+
+  snuff y
+}
+
+pull red_black_tree_right_rotate(self, y) {
+  stick x = y.left
+
+  # Turn x's right subtree into y's left subtree.
+  y.left = x.right
+  if x.right != null {
+    x.right.parent = y
+  }
+
+  # Link y's parent to x;
+  x.parent = y.parent
+  if y.parent == null {
+    self.root = x
+  } else if y.id == y.parent.left?.id {
+    y.parent.left = x
+  } else {
+    y.parent.right = x
+  }
+
+  x.right = y
+  y.parent = x
+
+  snuff x
+}
+
+pull red_black_tree_remove_fixup(self, x_in, x_parent_in) {
+  roll x = x_in
+  roll x_parent = x_parent_in
+  roll w = null
+  while x?.id != self.root?.id and (x == null or x.color == "black") {
+    if x?.id == x_parent.left?.id {
+      # Note: the text points out that w cannot be null. The reason is not obvious from
+      # simply looking at the code; it comes about from the properties of the red-black
+      # tree.
+      w = x_parent.right
+      if w.color == "red" {
+        # Case 1
+        w.color = "black"
+        x_parent.color = "red"
+        red_black_tree_left_rotate(self, x_parent)
+        w = x_parent.right
+      }
+      if (w.left == null or w.left.color == "black") and (w.right == null or w.right.color == "black") {
+        # Case 2
+        w.color = "red"
+        x = x_parent
+        x_parent = x.parent
+      } else {
+        if w.right == null or w.right.color == "black" {
+          # Case 3
+          w.left.color = "black"
+          w.color = "red"
+          red_black_tree_right_rotate(self, w)
+          w = x_parent.right
+        }
+        # Case 4
+        w.color = x_parent.color
+        x_parent.color = "black"
+        if w.right != null {
+          w.right.color = "black"
+        }
+        red_black_tree_left_rotate(self, x_parent)
+        x = self.root
+        x_parent = x.parent
+      }
+    } else {
+      # Same as "then" clause with "right" and "left" exchanged.
+      w = x_parent.left
+      if w.color == "red" {
+        # Case 1
+        w.color = "black"
+        x_parent.color = "red"
+        red_black_tree_right_rotate(self, x_parent)
+        w = x_parent.left
+      }
+      if (w.right == null or w.right.color == "black") and (w.left == null or w.left.color == "black") {
+        # Case 2
+        w.color = "red"
+        x = x_parent
+        x_parent = x.parent
+      } else {
+        if w.left == null or w.left.color == "black" {
+          # Case 3
+          w.right.color = "black"
+          w.color = "red"
+          red_black_tree_left_rotate(self, w)
+          w = x_parent.left
+        }
+        # Case 4
+        w.color = x_parent.color
+        x_parent.color = "black"
+        if w.left != null {
+          w.left.color = "black"
+        }
+        red_black_tree_right_rotate(self, x_parent)
+        x = self.root
+        x_parent = x.parent
+      }
+    }
+  }
+  if x != null {
+    x.color = "black"
+  }
+}
+
+# CallSign
+
+stick CALL_SIGN = {compare_to: call_sign_compare_to}
+
+pull call_sign_new(value) {
+  snuff {cls: CALL_SIGN, value: value}
+}
+
+pull call_sign_compare_to(self, other) {
+  if self.value == other.value {
+    snuff 0
+  }
+  if self.value < other.value {
+    snuff -1
+  }
+  snuff 1
+}
+
+pull collision_new(aircraft_a, aircraft_b, position) {
+  snuff {aircraft_a: aircraft_a, aircraft_b: aircraft_b, position: position}
+}
+
+stick MIN_X = 0.0
+stick MIN_Y = 0.0
+stick MAX_X = 1000.0
+stick MAX_Y = 1000.0
+stick MIN_Z = 0.0
+stick MAX_Z = 10.0
+stick PROXIMITY_RADIUS = 1.0
+stick GOOD_VOXEL_SIZE = PROXIMITY_RADIUS * 2.0
+
+stick INFINITY = 1e300 * 1e300
+
+# a / 0.0 as IEEE 754 has it. 0.0 / 0.0 is not a number there, and CigScript cannot order one (E500), so that
+# case stops here, by name; the suite's frames never reach it.
+pull over_zero(a) {
+  if a > 0.0 {
+    snuff INFINITY
+  }
+  if a < 0.0 {
+    snuff -INFINITY
+  }
+  cough "0.0 / 0.0 in is_in_voxel"
+}
+
+pull is_in_voxel(voxel, motion) {
+  if voxel.x > MAX_X or voxel.x < MIN_X or voxel.y > MAX_Y or voxel.y < MIN_Y {
+    snuff false
+  }
+
+  stick init = motion.pos_one
+  stick fin = motion.pos_two
+
+  stick v_s = GOOD_VOXEL_SIZE
+  stick r = PROXIMITY_RADIUS / 2.0
+
+  stick v_x = voxel.x
+  stick x0 = init.x
+  stick xv = fin.x - init.x
+
+  stick v_y = voxel.y
+  stick y0 = init.y
+  stick yv = fin.y - init.y
+
+  # CigScript stops at a division by zero (E502), where the suite's languages give an infinity. With no
+  # motion on an axis the two quotients are made by hand.
+  roll low_x = 0.0
+  roll high_x = 0.0
+  if xv == 0.0 {
+    low_x = over_zero(v_x - r - x0)
+    high_x = over_zero(v_x + v_s + r - x0)
+  } else {
+    low_x = (v_x - r - x0) / xv
+    high_x = (v_x + v_s + r - x0) / xv
+  }
+
+  if xv < 0.0 {
+    stick tmp = low_x
+    low_x = high_x
+    high_x = tmp
+  }
+
+  roll low_y = 0.0
+  roll high_y = 0.0
+  if yv == 0.0 {
+    low_y = over_zero(v_y - r - y0)
+    high_y = over_zero(v_y + v_s + r - y0)
+  } else {
+    low_y = (v_y - r - y0) / yv
+    high_y = (v_y + v_s + r - y0) / yv
+  }
+
+  if yv < 0.0 {
+    stick tmp = low_y
+    low_y = high_y
+    high_y = tmp
+  }
+
+  snuff (
+    ((xv == 0.0 and v_x <= x0 + r and x0 - r <= v_x + v_s) or # no motion in x
+      (low_x <= 1.0 and 1.0 <= high_x) or
+      (low_x <= 0.0 and 0.0 <= high_x) or
+      (0.0 <= low_x and high_x <= 1.0)) and
+    ((yv == 0.0 and v_y <= y0 + r and y0 - r <= v_y + v_s) or # no motion in y
+      (low_y <= 1.0 and 1.0 <= high_y) or
+      (low_y <= 0.0 and 0.0 <= high_y) or
+      (0.0 <= low_y and high_y <= 1.0)) and
+    (xv == 0.0 or
+      yv == 0.0 or # no motion in x or y or both
+      (low_y <= high_x and high_x <= high_y) or
+      (low_y <= low_x and low_x <= high_y) or
+      (low_x <= low_y and high_y <= high_x))
+  )
+}
+
+pull put_into_map(voxel_map, voxel, motion) {
+  roll vec = red_black_tree_get(voxel_map, voxel)
+  if vec == null {
+    vec = vector_new(0)
+    red_black_tree_put(voxel_map, voxel, vec)
+  }
+  vector_append(vec, motion)
+}
+
+stick HORIZONTAL = vector_2d_new(GOOD_VOXEL_SIZE, 0.0)
+stick VERTICAL = vector_2d_new(0.0, GOOD_VOXEL_SIZE)
+
+pull recurse(voxel_map, seen, next_voxel, motion) {
+  if not is_in_voxel(next_voxel, motion) {
+    snuff
+  }
+
+  if red_black_tree_put(seen, next_voxel, true) != null {
+    snuff
+  }
+
+  put_into_map(voxel_map, next_voxel, motion)
+
+  recurse(voxel_map, seen, vector_2d_minus(next_voxel, HORIZONTAL), motion)
+  recurse(voxel_map, seen, vector_2d_plus(next_voxel, HORIZONTAL), motion)
+  recurse(voxel_map, seen, vector_2d_minus(next_voxel, VERTICAL), motion)
+  recurse(voxel_map, seen, vector_2d_plus(next_voxel, VERTICAL), motion)
+  recurse(voxel_map, seen, vector_2d_minus(vector_2d_minus(next_voxel, HORIZONTAL), VERTICAL), motion)
+  recurse(voxel_map, seen, vector_2d_plus(vector_2d_minus(next_voxel, HORIZONTAL), VERTICAL), motion)
+  recurse(voxel_map, seen, vector_2d_minus(vector_2d_plus(next_voxel, HORIZONTAL), VERTICAL), motion)
+  recurse(voxel_map, seen, vector_2d_plus(vector_2d_plus(next_voxel, HORIZONTAL), VERTICAL), motion)
+}
+
+pull voxel_hash(position) {
+  # (position.x / GOOD_VOXEL_SIZE) | 0: the whole part, toward zero.
+  stick x_div = int(position.x / GOOD_VOXEL_SIZE)
+  stick y_div = int(position.y / GOOD_VOXEL_SIZE)
+
+  stick result = vector_2d_new(0.0, 0.0)
+  result.x = GOOD_VOXEL_SIZE * x_div
+  result.y = GOOD_VOXEL_SIZE * y_div
+
+  if position.x < 0.0 {
+    result.x -= GOOD_VOXEL_SIZE
+  }
+  if position.y < 0.0 {
+    result.y -= GOOD_VOXEL_SIZE
+  }
+
+  snuff result
+}
+
+pull draw_motion_on_voxel_map(voxel_map, motion) {
+  stick seen = red_black_tree_new()
+  recurse(voxel_map, seen, voxel_hash(motion.pos_one), motion)
+}
+
+pull reduce_collision_set(motions) {
+  stick voxel_map = red_black_tree_new()
+  vector_for_each(motions, pack(motion) {
+    draw_motion_on_voxel_map(voxel_map, motion)
+  })
+
+  stick result = vector_new(0)
+  red_black_tree_for_each(voxel_map, pack(e) {
+    if vector_size(e.value) > 1 {
+      vector_append(result, e.value)
+    }
+  })
+  snuff result
+}
+
+# Motion
+
+pull motion_new(callsign, pos_one, pos_two) {
+  snuff {callsign: callsign, pos_one: pos_one, pos_two: pos_two}
+}
+
+pull motion_delta(self) {
+  snuff vector_3d_minus(self.pos_two, self.pos_one)
+}
+
+pull motion_find_intersection(self, other) {
+  stick init1 = self.pos_one
+  stick init2 = other.pos_one
+  stick vec1 = motion_delta(self)
+  stick vec2 = motion_delta(other)
+  stick radius = PROXIMITY_RADIUS
+
+  # this test is not geometrical 3-d intersection test, it takes the fact that the aircraft move
+  # into account ; so it is more like a 4d test
+  # (it assumes that both of the aircraft have a constant speed over the tested interval)
+
+  # we thus have two points,
+  # each of them moving on its line segment at constant speed ; we are looking
+  # for times when the distance between these two points is smaller than r
+
+  # vec1 is vector of aircraft 1
+  # vec2 is vector of aircraft 2
+
+  # a = (V2 - V1)^T * (V2 - V1)
+  stick a = vector_3d_squared_magnitude(vector_3d_minus(vec2, vec1))
+
+  if a != 0.0 {
+    # we are first looking for instances of time when the planes are exactly r from each other
+    # at least one plane is moving ; if the planes are moving in parallel, they do not have constant speed
+
+    # if the planes are moving in parallel, then
+    #   if the faster starts behind the slower, we can have 2, 1, or 0 solutions
+    #   if the faster plane starts in front of the slower, we can have 0 or 1 solutions
+
+    # if the planes are not moving in parallel, then
+
+    # point P1 = I1 + vV1
+    # point P2 = I2 + vV2
+    #   - looking for v, such that dist(P1,P2) = || P1 - P2 || = r
+
+    # it follows that || P1 - P2 || = sqrt( < P1-P2, P1-P2 > )
+    #   0 = -r^2 + < P1 - P2, P1 - P2 >
+    #  from properties of dot product
+    #   0 = -r^2 + <I1-I2,I1-I2> + v * 2<I1-I2, V1-V2> + v^2 *<V1-V2,V1-V2>
+    #   so we calculate a, b, c - and solve the quadratic equation
+    #   0 = c + bv + av^2
+
+    # b = 2 * <I1-I2, V1-V2>
+    stick b = 2.0 * vector_3d_dot(vector_3d_minus(init1, init2), vector_3d_minus(vec1, vec2))
+
+    # c = -r^2 + (I2 - I1)^T * (I2 - I1)
+    stick c = -radius * radius + vector_3d_squared_magnitude(vector_3d_minus(init2, init1))
+
+    stick discr = b * b - 4.0 * a * c
+    if discr < 0.0 {
+      snuff null
+    }
+
+    stick v1 = (-b - math.sqrt(discr)) / (2.0 * a)
+    stick v2 = (-b + math.sqrt(discr)) / (2.0 * a)
+
+    if v1 <= v2 and ((v1 <= 1.0 and 1.0 <= v2) or (v1 <= 0.0 and 0.0 <= v2) or (0.0 <= v1 and v2 <= 1.0)) {
+      # Pick a good "time" at which to report the collision.
+      roll v = 0.0
+      if v1 <= 0.0 {
+        # The collision started before this frame. Report it at the start of the frame.
+        v = 0.0
+      } else {
+        # The collision started during this frame. Report it at that moment.
+        v = v1
+      }
+
+      stick result1 = vector_3d_plus(init1, vector_3d_times(vec1, v))
+      stick result2 = vector_3d_plus(init2, vector_3d_times(vec2, v))
+
+      stick result = vector_3d_times(vector_3d_plus(result1, result2), 0.5)
+      if (
+        result.x >= MIN_X and
+        result.x <= MAX_X and
+        result.y >= MIN_Y and
+        result.y <= MAX_Y and
+        result.z >= MIN_Z and
+        result.z <= MAX_Z
+      ) {
+        snuff result
+      }
+    }
+
+    snuff null
+  }
+
+  # the planes have the same speeds and are moving in parallel (or they are not moving at all)
+  # they  thus have the same distance all the time ; we calculate it from the initial point
+
+  # dist = || i2 - i1 || = sqrt(  ( i2 - i1 )^T * ( i2 - i1 ) )
+  stick dist = vector_3d_magnitude(vector_3d_minus(init2, init1))
+  if dist <= radius {
+    snuff vector_3d_times(vector_3d_plus(init1, init2), 0.5)
+  }
+
+  snuff null
+}
+
+# CollisionDetector
+
+pull collision_detector_new() {
+  snuff {state: red_black_tree_new()}
+}
+
+pull collision_detector_handle_new_frame(self, frame) {
+  stick motions = vector_new(0)
+  stick seen = red_black_tree_new()
+
+  vector_for_each(frame, pack(aircraft) {
+    roll old_position = red_black_tree_put(self.state, aircraft.callsign, aircraft.position)
+    stick new_position = aircraft.position
+    red_black_tree_put(seen, aircraft.callsign, true)
+
+    if old_position == null {
+      # Treat newly introduced aircraft as if they were stationary.
+      old_position = new_position
+    }
+
+    vector_append(motions, motion_new(aircraft.callsign, old_position, new_position))
+  })
+
+  # Remove aircraft that are no longer present.
+  stick to_remove = vector_new(0)
+  red_black_tree_for_each(self.state, pack(e) {
+    if red_black_tree_get(seen, e.key) == null {
+      vector_append(to_remove, e.key)
+    }
+  })
+
+  vector_for_each(to_remove, pack(e) {
+    red_black_tree_remove(self.state, e)
+  })
+
+  stick all_reduced = reduce_collision_set(motions)
+  stick collisions = vector_new(0)
+  vector_for_each(all_reduced, pack(reduced) {
+    for i in 0..vector_size(reduced) {
+      stick motion1 = vector_at(reduced, i)
+      for j in (i + 1)..vector_size(reduced) {
+        stick motion2 = vector_at(reduced, j)
+        stick collision = motion_find_intersection(motion1, motion2)
+        if collision != null {
+          vector_append(collisions, collision_new(motion1.callsign, motion2.callsign, collision))
+        }
+      }
+    }
+  })
+
+  snuff collisions
+}
+
+pull aircraft_new(callsign, position) {
+  snuff {callsign: callsign, position: position}
+}
+
+# Simulator
+
+pull simulator_new(num_aircraft) {
+  stick self = {aircraft: vector_new(0)}
+  for i in 0..num_aircraft {
+    vector_append(self.aircraft, call_sign_new(i))
+  }
+  snuff self
+}
+
+pull simulator_simulate(self, time) {
+  stick frame = vector_new(0)
+  roll i = 0
+  while i < vector_size(self.aircraft) {
+    vector_append(
+      frame,
+      aircraft_new(vector_at(self.aircraft, i), vector_3d_new(time, math_cos(time) * 2.0 + i * 3, 10.0))
+    )
+    vector_append(
+      frame,
+      aircraft_new(vector_at(self.aircraft, i + 1), vector_3d_new(time, math_sin(time) * 2.0 + i * 3, 10.0))
+    )
+    i += 2
+  }
+  snuff frame
+}
+
+# CD
+
+pull cd(num_aircrafts) {
+  stick num_frames = 200
+  stick simulator = simulator_new(num_aircrafts)
+  stick detector = collision_detector_new()
+
+  roll actual_collisions = 0
+
+  for i in 0..num_frames {
+    stick time = i / 10.0
+    stick collisions = collision_detector_handle_new_frame(detector, simulator_simulate(simulator, time))
+    actual_collisions += vector_size(collisions)
+  }
+
+  snuff actual_collisions
+}
+
+pull verify_result(self, actual_collisions, num_aircrafts) {
+  harness_got = actual_collisions
+  if num_aircrafts == 1000 {
+    snuff actual_collisions == 14484
+  }
+  if num_aircrafts == 500 {
+    snuff actual_collisions == 14484
+  }
+  if num_aircrafts == 250 {
+    snuff actual_collisions == 10830
+  }
+  if num_aircrafts == 200 {
+    snuff actual_collisions == 8655
+  }
+  if num_aircrafts == 100 {
+    snuff actual_collisions == 4305
+  }
+  if num_aircrafts == 10 {
+    snuff actual_collisions == 390
+  }
+  if num_aircrafts == 2 {
+    snuff actual_collisions == 42
+  }
+
+  harness_got = "${actual_collisions} (no verification result for ${num_aircrafts} found)"
+  snuff false
+}
+
+pull cd_inner_benchmark_loop(self, inner_iterations) {
+  snuff self.verify_result(self, cd(inner_iterations), inner_iterations)
+}
+
+pull new_instance() {
+  snuff {verify_result: verify_result, inner_benchmark_loop: cd_inner_benchmark_loop}
+}
+
+harness_run("CD", new_instance())

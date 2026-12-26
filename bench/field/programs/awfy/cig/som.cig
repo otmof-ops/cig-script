@@ -1,0 +1,555 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: MIT
+#
+# som: the small library of Are We Fast Yet, in CigScript: Vector, Set, IdentitySet, Dictionary,
+# IdentityDictionary and Random. The programs use these and none of CigScript's own collections.
+#
+# Ported from benchmarks/JavaScript/som.js (with benchmarks/Java/src/som/ beside it) of
+# https://github.com/smarr/are-we-fast-yet at commit 18be3568b637d26f84fb6b2d2aa108436cd7cfb9.
+# Upstream license: MIT.
+#
+# CigScript has no imports: every program that uses the library carries a copy of this file's body between
+# marker lines, and ../assemble.py keeps the copies equal to it.
+#
+# This code is derived from the SOM benchmarks, see AUTHORS.md file.
+#
+# Copyright (c) 2015-2016 Stefan Marr <git@stefan-marr.de>
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the 'Software'), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+# THE SOFTWARE.
+
+# How the suite's classes are written here.
+# - A class is a record (a map) and functions that take it first: `vector_append(v, e)`.
+# - A method that subclasses override is a function kept in a map the class's records share, in their field
+#   `cls`: `self.cls.contains(self, obj)`. A subclass's map is the base's with its own functions put in.
+# - `==` compares what two records hold, never which record they are. A record the suite compares by identity
+#   carries a number no other record has, from `som_new_id()`, in its field `id`, and `a.id == b.id` is the
+#   suite's `a === b`.
+# - A list made once with `[null].repeat(n)` and never grown is the suite's fixed-size array.
+# - CigScript has no bitwise operators. `x & (n - 1)` with n a power of two is `x % n` for the whole numbers
+#   from 0 that the suite hashes with, and `x & n == 0` is `x % (2 * n) < n`.
+
+stick INITIAL_SIZE = 10
+stick INITIAL_CAPACITY = 16
+
+roll som_last_id = 0
+
+pull som_new_id() {
+  som_last_id += 1
+  snuff som_last_id
+}
+
+# a ^ b for two whole numbers from 0, a bit a turn.
+pull som_bit_xor(a, b) {
+  roll x = a
+  roll y = b
+  roll bit = 1
+  roll result = 0
+  while x > 0 or y > 0 {
+    stick xb = x % 2
+    stick yb = y % 2
+    if xb != yb {
+      result += bit
+    }
+    x = (x - xb) / 2
+    y = (y - yb) / 2
+    bit *= 2
+  }
+  snuff result
+}
+
+# Vector
+
+pull vector_new(size) {
+  roll storage = null
+  if size != 0 {
+    storage = [null].repeat(size)
+  }
+  snuff {storage: storage, first_idx: 0, last_idx: 0}
+}
+
+pull vector_with(elem) {
+  stick v = vector_new(1)
+  vector_append(v, elem)
+  snuff v
+}
+
+pull vector_at(self, idx) {
+  if self.storage == null or idx >= self.storage.len() {
+    snuff null
+  }
+  snuff self.storage[idx]
+}
+
+pull vector_at_put(self, idx, val) {
+  if self.storage == null {
+    self.storage = [null].repeat(math.max(idx + 1, INITIAL_SIZE))
+  } else if idx >= self.storage.len() {
+    roll new_length = self.storage.len()
+    while new_length <= idx {
+      new_length *= 2
+    }
+    self.storage = self.storage + [null].repeat(new_length - self.storage.len())
+  }
+  self.storage[idx] = val
+  if self.last_idx < idx + 1 {
+    self.last_idx = idx + 1
+  }
+}
+
+pull vector_append(self, elem) {
+  if self.storage == null {
+    self.storage = [null].repeat(INITIAL_SIZE)
+  } else if self.last_idx >= self.storage.len() {
+    # Need to expand capacity first: a new list of twice the length, as the suite copies its array.
+    self.storage = self.storage + [null].repeat(self.storage.len())
+  }
+
+  self.storage[self.last_idx] = elem
+  self.last_idx += 1
+}
+
+pull vector_is_empty(self) {
+  snuff self.last_idx == self.first_idx
+}
+
+pull vector_for_each(self, fn) {
+  for i in self.first_idx..self.last_idx {
+    fn(self.storage[i])
+  }
+}
+
+pull vector_has_some(self, fn) {
+  for i in self.first_idx..self.last_idx {
+    if fn(self.storage[i]) {
+      snuff true
+    }
+  }
+  snuff false
+}
+
+pull vector_get_one(self, fn) {
+  for i in self.first_idx..self.last_idx {
+    stick e = self.storage[i]
+    if fn(e) {
+      snuff e
+    }
+  }
+  snuff null
+}
+
+pull vector_remove_first(self) {
+  if vector_is_empty(self) {
+    snuff null
+  }
+  self.first_idx += 1
+  snuff self.storage[self.first_idx - 1]
+}
+
+# Removes the record that `obj` is, by identity (`id`).
+pull vector_remove(self, obj) {
+  if self.storage == null or vector_is_empty(self) {
+    snuff false
+  }
+
+  stick new_array = [null].repeat(vector_capacity(self))
+  roll new_last = 0
+  roll found = false
+
+  vector_for_each(self, pack(it) {
+    if it.id == obj.id {
+      found = true
+    } else {
+      new_array[new_last] = it
+      new_last += 1
+    }
+  })
+
+  self.storage = new_array
+  self.last_idx = new_last
+  self.first_idx = 0
+  snuff found
+}
+
+pull vector_remove_all(self) {
+  self.first_idx = 0
+  self.last_idx = 0
+  if self.storage != null {
+    self.storage = [null].repeat(self.storage.len())
+  }
+}
+
+pull vector_size(self) {
+  snuff self.last_idx - self.first_idx
+}
+
+pull vector_capacity(self) {
+  if self.storage == null {
+    snuff 0
+  }
+  snuff self.storage.len()
+}
+
+pull vector_swap(storage, i, j) {
+  cough "Not Implemented"
+}
+
+pull vector_default_sort(self, i, j) {
+  cough "Not Implemented"
+}
+
+# `compare(a, b)` gives a whole number: below 0, 0 or above 0.
+pull vector_sort(self, compare) {
+  if vector_size(self) > 0 {
+    vector_sort_range(self, self.first_idx, self.last_idx - 1, compare)
+  }
+}
+
+pull vector_sort_range(self, i, j, compare) {
+  if compare == null {
+    vector_default_sort(self, i, j)
+  }
+
+  stick n = j + 1 - i
+  if n <= 1 {
+    snuff
+  }
+
+  roll di = self.storage[i]
+  roll dj = self.storage[j]
+
+  if compare(di, dj) > 0 {
+    vector_swap(self.storage, i, j)
+    stick tt = di
+    di = dj
+    dj = tt
+  }
+
+  if n > 2 {
+    stick ij = (i + j - (i + j) % 2) / 2
+    roll dij = self.storage[ij]
+
+    if compare(di, dij) <= 0 {
+      if compare(dij, dj) > 0 {
+        vector_swap(self.storage, j, ij)
+        dij = dj
+      }
+    } else {
+      vector_swap(self.storage, i, ij)
+      dij = di
+    }
+
+    if n > 3 {
+      roll k = i
+      roll l = j - 1
+
+      while true {
+        while k <= l and compare(dij, self.storage[l]) <= 0 {
+          l -= 1
+        }
+
+        k += 1
+        while k <= l and compare(self.storage[k], dij) <= 0 {
+          k += 1
+        }
+
+        if k > l {
+          break
+        }
+        vector_swap(self.storage, k, l)
+      }
+
+      vector_sort_range(self, i, l, compare)
+      vector_sort_range(self, k, j, compare)
+    }
+  }
+}
+
+# Set and IdentitySet
+
+stick SET = {contains: set_contains}
+stick IDENTITY_SET = SET.merge({contains: identity_set_contains})
+
+pull set_new(size) {
+  snuff {cls: SET, items: vector_new(size)}
+}
+
+pull identity_set_new(size) {
+  snuff {cls: IDENTITY_SET, items: vector_new(size)}
+}
+
+pull set_size(self) {
+  snuff vector_size(self.items)
+}
+
+pull set_for_each(self, fn) {
+  vector_for_each(self.items, fn)
+}
+
+pull set_has_some(self, fn) {
+  snuff vector_has_some(self.items, fn)
+}
+
+pull set_get_one(self, fn) {
+  snuff vector_get_one(self.items, fn)
+}
+
+pull set_add(self, obj) {
+  if not self.cls.contains(self, obj) {
+    vector_append(self.items, obj)
+  }
+}
+
+# Set.contains: by what the two hold, as Java's `equals` and CigScript's `==`.
+pull set_contains(self, obj) {
+  snuff set_has_some(self, pack(e) => e == obj)
+}
+
+# IdentitySet.contains: by identity (`id`).
+pull identity_set_contains(self, obj) {
+  snuff set_has_some(self, pack(e) => e.id == obj.id)
+}
+
+pull set_remove_all(self) {
+  vector_remove_all(self.items)
+}
+
+pull set_collect(self, fn) {
+  stick coll = vector_new(0)
+  set_for_each(self, pack(e) {
+    vector_append(coll, fn(e))
+  })
+  snuff coll
+}
+
+# Dictionary and IdentityDictionary. A key is a record whose class has `custom_hash`.
+
+stick DICT_ENTRY = {match: dict_entry_match}
+stick DICT_ID_ENTRY = DICT_ENTRY.merge({match: dict_id_entry_match})
+stick DICTIONARY = {new_entry: dictionary_new_entry}
+stick IDENTITY_DICTIONARY = DICTIONARY.merge({new_entry: identity_dictionary_new_entry})
+
+pull dict_entry_match(self, hash, key) {
+  snuff self.hash == hash and key == self.key
+}
+
+pull dict_id_entry_match(self, hash, key) {
+  snuff self.hash == hash and self.key.id == key.id
+}
+
+# hash ^ (hash >>> 16)
+pull dictionary_hash(key) {
+  if key == null {
+    snuff 0
+  }
+  stick hash = key.cls.custom_hash(key)
+  if hash < 65536 {
+    snuff hash
+  }
+  snuff som_bit_xor(hash, (hash - hash % 65536) / 65536)
+}
+
+pull dictionary_new(size) {
+  snuff {cls: DICTIONARY, buckets: [null].repeat(size), size: 0}
+}
+
+pull identity_dictionary_new(size) {
+  snuff {cls: IDENTITY_DICTIONARY, buckets: [null].repeat(size), size: 0}
+}
+
+pull dictionary_size(self) {
+  snuff self.size
+}
+
+pull dictionary_is_empty(self) {
+  snuff self.size == 0
+}
+
+pull dictionary_get_bucket_idx(self, hash) {
+  snuff hash % self.buckets.len()
+}
+
+pull dictionary_get_bucket(self, hash) {
+  snuff self.buckets[dictionary_get_bucket_idx(self, hash)]
+}
+
+pull dictionary_at(self, key) {
+  stick hash = dictionary_hash(key)
+  roll e = dictionary_get_bucket(self, hash)
+
+  while e != null {
+    if e.cls.match(e, hash, key) {
+      snuff e.value
+    }
+    e = e.next
+  }
+  snuff null
+}
+
+pull dictionary_contains_key(self, key) {
+  stick hash = dictionary_hash(key)
+  roll e = dictionary_get_bucket(self, hash)
+
+  while e != null {
+    if e.cls.match(e, hash, key) {
+      snuff true
+    }
+    e = e.next
+  }
+  snuff false
+}
+
+pull dictionary_at_put(self, key, value) {
+  stick hash = dictionary_hash(key)
+  stick i = dictionary_get_bucket_idx(self, hash)
+  stick current = self.buckets[i]
+
+  if current == null {
+    self.buckets[i] = self.cls.new_entry(key, value, hash)
+    self.size += 1
+  } else {
+    dictionary_insert_bucket_entry(self, key, value, hash, current)
+  }
+
+  if self.size > self.buckets.len() {
+    dictionary_resize(self)
+  }
+}
+
+pull dictionary_new_entry(key, value, hash) {
+  snuff {cls: DICT_ENTRY, hash: hash, key: key, value: value, next: null}
+}
+
+pull identity_dictionary_new_entry(key, value, hash) {
+  snuff {cls: DICT_ID_ENTRY, hash: hash, key: key, value: value, next: null}
+}
+
+pull dictionary_insert_bucket_entry(self, key, value, hash, head) {
+  roll current = head
+
+  while true {
+    if current.cls.match(current, hash, key) {
+      current.value = value
+      snuff
+    }
+    if current.next == null {
+      self.size += 1
+      current.next = self.cls.new_entry(key, value, hash)
+      snuff
+    }
+    current = current.next
+  }
+}
+
+pull dictionary_resize(self) {
+  stick old_storage = self.buckets
+  self.buckets = [null].repeat(old_storage.len() * 2)
+  dictionary_transfer_entries(self, old_storage)
+}
+
+pull dictionary_transfer_entries(self, old_storage) {
+  for i in 0..old_storage.len() {
+    stick current = old_storage[i]
+    if current != null {
+      old_storage[i] = null
+
+      if current.next == null {
+        self.buckets[current.hash % self.buckets.len()] = current
+      } else {
+        dictionary_split_bucket(self, old_storage, i, current)
+      }
+    }
+  }
+}
+
+pull dictionary_split_bucket(self, old_storage, i, head) {
+  roll lo_head = null
+  roll lo_tail = null
+  roll hi_head = null
+  roll hi_tail = null
+  roll current = head
+  stick old_length = old_storage.len()
+
+  while current != null {
+    if current.hash % (2 * old_length) < old_length {
+      if lo_tail == null {
+        lo_head = current
+      } else {
+        lo_tail.next = current
+      }
+      lo_tail = current
+    } else {
+      if hi_tail == null {
+        hi_head = current
+      } else {
+        hi_tail.next = current
+      }
+      hi_tail = current
+    }
+    current = current.next
+  }
+
+  if lo_tail != null {
+    lo_tail.next = null
+    self.buckets[i] = lo_head
+  }
+  if hi_tail != null {
+    hi_tail.next = null
+    self.buckets[i + old_length] = hi_head
+  }
+}
+
+pull dictionary_remove_all(self) {
+  self.buckets = [null].repeat(self.buckets.len())
+  self.size = 0
+}
+
+pull dictionary_get_keys(self) {
+  stick all_keys = vector_new(self.size)
+  for i in 0..self.buckets.len() {
+    roll current = self.buckets[i]
+    while current != null {
+      vector_append(all_keys, current.key)
+      current = current.next
+    }
+  }
+  snuff all_keys
+}
+
+pull dictionary_get_values(self) {
+  stick all_values = vector_new(self.size)
+  for i in 0..self.buckets.len() {
+    roll current = self.buckets[i]
+    while current != null {
+      vector_append(all_values, current.value)
+      current = current.next
+    }
+  }
+  snuff all_values
+}
+
+# Random
+
+pull random_new() {
+  snuff {seed: 74755}
+}
+
+pull random_next(self) {
+  self.seed = (self.seed * 1309 + 13849) % 65536
+  snuff self.seed
+}

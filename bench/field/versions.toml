@@ -1,0 +1,730 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# The field of issue #388: every language cig is measured against, pinned.
+#
+# Each version, address, sum and licence below was read at the project's own
+# site on the day in `looked_up`, for x86-64 and aarch64 Linux. `field.py`
+# fetches by sha256, checks the signature where the project signs, and starts
+# nothing it has not checked. Refreshed every quarter.
+#
+# A table is one language as the board shows it. Beside the contract's keys:
+#   source   whose programs it runs (the key of a suite's `where`); the table's own name when absent
+#   site     where the version was looked up
+#   verify   how field.py checks the signature (kind, the files, the key's fingerprint)
+#   unpack   how a release is laid into its folder, where that is not "strip one level"
+#   env      what every start of it gets beside PATH, HOME={home} and TMPDIR
+#   uses     another table whose install it runs from (C by clang runs from `llvm`)
+#   system   a compiler taken from the machine: the command that prints its version
+#   runtime  the files a program needs to run, where they can be named (for the board's size)
+#   has      files the install must have, or the build has failed
+#   needs    in `build`: a command on PATH, `header:NAME`, or `field:TABLE` (installed first)
+# Places: {prefix} {program} {exe} {jobs} {home} {args}; in build steps also {prefix:TABLE} and {arch}.
+
+looked_up = 2026-12-26
+
+# ---- tools of the field itself ------------------------------------------------
+
+[cosign]
+name = "cosign"
+tier = "tool"                # checks sigstore signatures (CPython, LLVM); measured against nothing
+version = "3.1.7"
+licence = "Apache-2.0"
+site = "https://github.com/sigstore/cosign/releases/latest"
+signature = "none that can be checked without a cosign: the sum is the release's own (cosign_checksums.txt)"
+has = ["bin/cosign"]
+
+[cosign.get.x86_64]
+url = "https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64"
+sha256 = "51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe"
+
+[cosign.get.aarch64]
+url = "https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-arm64"
+sha256 = "c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977"
+
+[cosign.unpack]
+as = "bin/cosign"            # the release is the program itself
+
+# ---- dynamic: CigScript's bar ---------------------------------------------------
+
+[luajit]
+name = "LuaJIT"
+tier = "dynamic"
+source = "lua"
+version = "2.1.1795877850"   # LuaJIT has no releases: a commit of its v2.1 branch, named as LuaJIT names it (the commit's time)
+commit = "b82d612fe6d4d9901e63cb9fb9d7ddd201b03180"   # the head of v2.1 on the day above, at luajit.org and at its GitHub mirror
+licence = "MIT"
+site = "https://luajit.org/download.html"
+signature = "none: the project publishes neither releases nor sums. The sha256 is of GitHub's archive of the commit, taken on the day above and compared file by file with the same commit of https://luajit.org/git/luajit.git"
+runtime = ["bin/luajit"]
+has = ["bin/luajit"]
+
+[luajit.get.any]
+url = "https://github.com/LuaJIT/LuaJIT/archive/b82d612fe6d4d9901e63cb9fb9d7ddd201b03180.tar.gz"
+sha256 = "f3d3ac2702e8fac5e7db30d8ac8092e5180113f769d6f5ae0ac88d1f79c2ae9e"
+
+[luajit.build]
+needs = ["gcc", "make"]
+steps = ["make -j{jobs} PREFIX={prefix}", "make install PREFIX={prefix}"]
+doc = "https://luajit.org/install.html"
+
+[[luajit.mode]]
+name = "jit"                 # the default: the JIT compiler is on, at -O3
+run = ["{prefix}/bin/luajit", "{program}"]
+doc = "https://luajit.org/running.html"
+fastest = true
+
+[[luajit.mode]]
+name = "jit-off"             # its interpreter alone
+run = ["{prefix}/bin/luajit", "-joff", "{program}"]
+doc = "https://luajit.org/running.html"
+
+[lua]
+name = "Lua"                 # the newest Lua
+tier = "dynamic"
+source = "lua"
+version = "5.5.1"
+licence = "MIT"
+site = "https://www.lua.org/ftp/"
+signature = "none: the project publishes sha256 sums on its download page"
+runtime = ["bin/lua"]
+has = ["bin/lua"]
+
+[lua.get.any]
+url = "https://www.lua.org/ftp/lua-5.5.1.tar.gz"
+sha256 = "1c4b4068d67061f2a2231ad2b5422e77acea1487ea9890f6320af614f4373dce"
+
+[lua.build]
+needs = ["gcc", "make"]
+steps = ["make -j{jobs} linux", "make install INSTALL_TOP={prefix}"]
+doc = "https://www.lua.org/manual/5.5/readme.html"
+
+[[lua.mode]]
+name = "default"
+run = ["{prefix}/bin/lua", "{program}"]
+doc = "https://www.lua.org/manual/5.5/lua.html"
+fastest = true               # its makefile builds at -O2 and its documents name nothing faster
+
+[lua54]
+name = "Lua 5.4"             # the Lua the issue names
+tier = "dynamic"
+source = "lua"
+version = "5.4.9"
+licence = "MIT"
+site = "https://www.lua.org/ftp/"
+signature = "none: the project publishes sha256 sums on its download page"
+runtime = ["bin/lua"]
+has = ["bin/lua"]
+
+[lua54.get.any]
+url = "https://www.lua.org/ftp/lua-5.4.9.tar.gz"
+sha256 = "2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6"
+
+[lua54.build]
+needs = ["gcc", "make"]
+steps = ["make -j{jobs} linux", "make install INSTALL_TOP={prefix}"]
+doc = "https://www.lua.org/manual/5.4/readme.html"
+
+[[lua54.mode]]
+name = "default"
+run = ["{prefix}/bin/lua", "{program}"]
+doc = "https://www.lua.org/manual/5.4/lua.html"
+fastest = true
+
+[cpython]
+name = "CPython"
+tier = "dynamic"
+source = "python"
+version = "3.15.3"
+licence = "PSF-2.0"
+site = "https://www.python.org/downloads/source/"
+signature = "sigstore: signed by the release manager of 3.15 (https://www.python.org/downloads/metadata/sigstore/); no GPG since 3.14"
+has = ["bin/python3"]
+
+[cpython.get.any]            # python.org gives no Linux binaries: built here
+url = "https://www.python.org/ftp/python/3.15.3/Python-3.15.3.tar.xz"
+sha256 = "56662f9aa410e0477977b21dcda5f81884e5e0083c915e7259d2f4ccde4fb1a8"
+
+[cpython.verify]
+kind = "sigstore"
+bundle = "{url}.sigstore"
+identity = "hugo@python.org"
+issuer = "https://github.com/login/oauth"
+
+[cpython.build]
+needs = ["gcc", "make"]
+# Optional modules are left out where the machine lacks their headers (libffi: ctypes, libmpdec: the C decimal, liblzma,
+# readline and others): a program that needs one of them is not measured on such a build.
+steps = ["./configure --prefix={prefix} --enable-optimizations --with-lto", "make -j{jobs}", "make install"]
+doc = "https://docs.python.org/3.15/using/configure.html#performance-options"
+
+[[cpython.mode]]
+name = "default"             # the build its documents recommend for speed: profile-guided, link-time optimized
+run = ["{prefix}/bin/python3", "{program}"]
+doc = "https://docs.python.org/3.15/using/cmdline.html"
+fastest = true
+
+[cpython-jit]
+name = "CPython with its JIT"
+tier = "dynamic"
+source = "python"
+version = "3.15.3"
+licence = "PSF-2.0"
+site = "https://www.python.org/downloads/source/"
+signature = "sigstore: signed by the release manager of 3.15 (https://www.python.org/downloads/metadata/sigstore/); no GPG since 3.14"
+has = ["bin/python3"]
+
+[cpython-jit.get.any]
+url = "https://www.python.org/ftp/python/3.15.3/Python-3.15.3.tar.xz"
+sha256 = "56662f9aa410e0477977b21dcda5f81884e5e0083c915e7259d2f4ccde4fb1a8"
+
+[cpython-jit.verify]
+kind = "sigstore"
+bundle = "{url}.sigstore"
+identity = "hugo@python.org"
+issuer = "https://github.com/login/oauth"
+
+[cpython-jit.build]          # the same build, with the JIT compiled in and on; its stencils are made by LLVM 21's clang
+needs = ["gcc", "make", "python3", "field:llvm21"]    # the machine's python (3.11 or newer) runs Tools/jit/build.py
+env = { LLVM_TOOLS_INSTALL_DIR = "{prefix:llvm21}" }
+steps = ["./configure --prefix={prefix} --enable-optimizations --with-lto --enable-experimental-jit", "make -j{jobs}", "make install"]
+doc = "https://docs.python.org/3.15/using/configure.html#cmdoption-enable-experimental-jit"
+
+[[cpython-jit.mode]]
+name = "jit"
+run = ["{prefix}/bin/python3", "{program}"]
+doc = "https://docs.python.org/3.15/using/configure.html#cmdoption-enable-experimental-jit"
+
+[ruby]
+name = "Ruby"
+tier = "dynamic"
+version = "4.1.0"
+licence = "Ruby OR BSD-2-Clause"
+site = "https://www.ruby-lang.org/en/downloads/"
+signature = "none: the project publishes sha256 sums on its release page"
+has = ["bin/ruby"]
+
+[ruby.get.any]
+url = "https://cache.ruby-lang.org/pub/ruby/4.1/ruby-4.1.0.tar.xz"
+sha256 = "8376efd7f7bc01d7ab3af91da06f84eac2116092a06f1d01123eef4c0aba0236"
+
+[ruby.build]
+needs = ["gcc", "make", "field:rust"]     # its two JIT compilers are written in Rust
+# Without the headers of libyaml and libffi the build leaves out `psych` and `fiddle`; no program of the field loads either.
+path = ["{prefix:rust}/bin"]
+steps = ["./configure --prefix={prefix} --enable-yjit --enable-zjit --disable-install-doc", "make -j{jobs}", "make install"]
+doc = "https://docs.ruby-lang.org/en/4.1/contributing/building_ruby_md.html"
+
+[[ruby.mode]]
+name = "default"             # the interpreter: no JIT is on unless asked for
+run = ["{prefix}/bin/ruby", "{program}"]
+doc = "https://docs.ruby-lang.org/en/4.1/jit/yjit_md.html"   # "--yjit" turns it on: it is off unless asked for
+
+[[ruby.mode]]
+name = "yjit"
+run = ["{prefix}/bin/ruby", "--yjit", "{program}"]
+doc = "https://docs.ruby-lang.org/en/4.1/jit/yjit_md.html"
+fastest = true               # the notes of 4.1 (https://www.ruby-lang.org/en/news/2026/12/25/ruby-4-1-0-released/): try both JIT compilers, keep the faster
+
+[[ruby.mode]]
+name = "zjit"
+run = ["{prefix}/bin/ruby", "--zjit", "{program}"]
+doc = "https://docs.ruby-lang.org/en/4.1/jit/zjit_md.html"
+fastest = true
+
+[php]
+name = "PHP"
+tier = "dynamic"
+version = "8.6.1"
+licence = "BSD-3-Clause"
+site = "https://www.php.net/releases/active.php"
+signature = "GPG: each archive is signed by a release manager of its branch (https://www.php.net/gpg-keys.php)"
+runtime = ["bin/php"]
+has = ["bin/php"]
+
+[php.get.any]
+url = "https://www.php.net/distributions/php-8.6.1.tar.xz"
+sha256 = "0f10e14e6ba8727db99623ec63f71db63f7057bb64553b6da5b6332673cb95dd"
+
+[php.verify]
+kind = "gpg"
+sig = "{url}.asc"
+key = "https://www.php.net/distributions/php-keyring.gpg"
+fingerprint = "5CFF17B64DC1C244F5D0EAC3E43535E2EB19010E"   # Joe Ferguson, a release manager of 8.6
+
+[php.build]
+needs = ["gcc", "make"]
+# --disable-all: no extension that asks for a library (libxml2, sqlite). The opcache is always built in since 8.5; its JIT by name.
+steps = ["./configure --prefix={prefix} --disable-all --enable-cli --enable-opcache-jit", "make -j{jobs}", "make install"]
+doc = "https://www.php.net/manual/en/install.unix.source.php"
+
+[[php.mode]]
+name = "default"             # the command line has the opcache off unless asked for
+run = ["{prefix}/bin/php", "{program}"]
+doc = "https://www.php.net/manual/en/features.commandline.options.php"
+
+[[php.mode]]
+name = "opcache"
+run = ["{prefix}/bin/php", "-d", "opcache.enable_cli=1", "{program}"]
+doc = "https://www.php.net/manual/en/opcache.configuration.php#ini.opcache.enable-cli"
+
+[[php.mode]]
+name = "jit"
+run = ["{prefix}/bin/php", "-d", "opcache.enable_cli=1", "-d", "opcache.jit=tracing", "-d", "opcache.jit_buffer_size=64M", "{program}"]
+doc = "https://www.php.net/manual/en/opcache.configuration.php#ini.opcache.jit"
+fastest = true
+
+[node]
+name = "Node.js (V8)"
+tier = "dynamic"
+source = "javascript"
+version = "26.15.1"
+licence = "MIT, with the licences of V8 (BSD-3-Clause) and its other parts in LICENSE"
+site = "https://nodejs.org/dist/index.json"   # 27 is an alpha; 26 is the newest stable line
+signature = "GPG: the list of sums is signed by a release key of the Node.js project"
+runtime = ["bin/node"]
+has = ["bin/node"]
+
+[node.get.x86_64]
+url = "https://nodejs.org/dist/v26.15.1/node-v26.15.1-linux-x64.tar.xz"
+sha256 = "382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae"
+
+[node.get.aarch64]
+url = "https://nodejs.org/dist/v26.15.1/node-v26.15.1-linux-arm64.tar.xz"
+sha256 = "47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420"
+
+[node.verify]
+kind = "gpg-sums"
+sums = "https://nodejs.org/dist/v26.15.1/SHASUMS256.txt"
+sig = "https://nodejs.org/dist/v26.15.1/SHASUMS256.txt.sig"
+key = "https://raw.githubusercontent.com/nodejs/release-keys/main/keys/890C08DB8579162FEE0DF9DB8BEAB4DFCF555EF4.asc"
+fingerprint = "890C08DB8579162FEE0DF9DB8BEAB4DFCF555EF4"   # Rafael Gonzaga, in the release keys of Node's README
+
+[[node.mode]]
+name = "default"
+run = ["{prefix}/bin/node", "{program}"]
+doc = "https://nodejs.org/docs/latest-v26.x/api/cli.html"
+fastest = true               # its documents name no faster setting for a program's own speed
+
+[bun]
+name = "Bun (JavaScriptCore)"
+tier = "dynamic"
+source = "javascript"
+version = "1.5.0"
+licence = "MIT, with LGPL-2.1 for JavaScriptCore and the licences of its other parts"
+site = "https://github.com/oven-sh/bun/releases/latest"
+signature = "GPG: the list of sums is signed by Bun's release key"
+runtime = ["bun"]
+has = ["bun"]
+
+[bun.get.x86_64]             # needs AVX2; `bun-linux-x64-baseline.zip` (95e57eec...) is the build for older processors
+url = "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip"
+sha256 = "a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e"
+
+[bun.get.aarch64]
+url = "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-aarch64.zip"
+sha256 = "24f0230bcb70747cf48920197a22ba4e057d67636381a3a764b6a77f7062f159"
+
+[bun.verify]
+kind = "gpg-sums"            # SHASUMS256.txt.asc carries the list inside its signature
+sig = "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/SHASUMS256.txt.asc"
+key = "https://keys.openpgp.org/vks/v1/by-fingerprint/F3DCC08A8572C0749B3E18888EAB4D40A7B22B59"
+fingerprint = "F3DCC08A8572C0749B3E18888EAB4D40A7B22B59"   # Robobun <robobun@oven.sh>
+
+[bun.env]
+DO_NOT_TRACK = "1"           # no crash or usage report leaves the machine
+
+[[bun.mode]]
+name = "default"
+run = ["{prefix}/bun", "run", "{program}"]
+doc = "https://bun.sh/docs/cli/run"
+fastest = true
+
+[pypy]
+name = "PyPy"
+tier = "dynamic"
+source = "python"
+version = "3.12-v8.1.1"
+licence = "MIT, with the PSF licence for the standard library"
+site = "https://www.pypy.org/checksums.html"
+signature = "none: the project publishes sha256 sums on its checksums page"
+has = ["bin/pypy3"]
+
+[pypy.get.x86_64]
+url = "https://downloads.python.org/pypy/pypy3.12-v8.1.1-linux64.tar.gz"
+sha256 = "19c877d8afcdf15bd7a05cb757ed7a8ad78a2f974cbbef942c3fc7b1c8586b99"
+
+[pypy.get.aarch64]
+url = "https://downloads.python.org/pypy/pypy3.12-v8.1.1-aarch64.tar.gz"
+sha256 = "f1841c126cc6c55eac52832c59c54afd62960f8672fc7a25b872ee1756fdf5d7"
+
+[[pypy.mode]]
+name = "default"
+run = ["{prefix}/bin/pypy3", "{program}"]
+doc = "https://doc.pypy.org/en/latest/man/pypy3.1.html"
+fastest = true               # the JIT is on by default
+
+[julia]
+name = "Julia"
+tier = "dynamic"
+version = "1.13.5"
+licence = "MIT, with the licences of LLVM, OpenBLAS and its other parts in THIRDPARTY.md"
+site = "https://julialang-s3.julialang.org/bin/versions.json"
+signature = "GPG: each archive is signed by the Julia release key"
+has = ["bin/julia"]
+
+[julia.get.x86_64]
+url = "https://julialang-s3.julialang.org/bin/linux/x64/1.13/julia-1.13.5-linux-x86_64.tar.gz"
+sha256 = "3e43b510e4174d2cf711d181eeb6980f87116224eac9d8c9a0ec21d6ec8acad1"
+
+[julia.get.aarch64]
+url = "https://julialang-s3.julialang.org/bin/linux/aarch64/1.13/julia-1.13.5-linux-aarch64.tar.gz"
+sha256 = "eba63bd364782ad96fe27444ca9ae2b04f5d09d0fb81dd750404c5176929a21d"
+
+[julia.verify]
+kind = "gpg"
+sig = "{url}.asc"
+key = "https://julialang.org/assets/juliareleases.asc"
+fingerprint = "64B779A570972FFF7BFC2B54EAD471E1A1F2C10A"   # Julia Release Signing Key
+
+[[julia.mode]]
+name = "default"
+run = ["{prefix}/bin/julia", "{program}"]
+doc = "https://docs.julialang.org/en/v1/manual/command-line-interface/#command-line-interface"
+
+[[julia.mode]]
+name = "O3"
+run = ["{prefix}/bin/julia", "-O3", "{program}"]
+doc = "https://docs.julialang.org/en/v1/manual/command-line-interface/#command-line-interface"
+fastest = true               # the manual's highest optimization level (the default is 2)
+
+# ---- compiled: CigarScript's bar ------------------------------------------------
+
+[llvm]
+name = "LLVM (clang)"
+tier = "toolchain"           # the clang of `c-clang` and `cpp-clang`, and what CPython's JIT is built with
+version = "23.1.8"
+licence = "Apache-2.0 WITH LLVM-exception"
+site = "https://github.com/llvm/llvm-project/releases/latest"
+signature = "sigstore: a build attestation by LLVM's own release workflow on GitHub"
+has = ["bin/clang", "bin/clang++"]
+
+[llvm.get.x86_64]
+url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.8/LLVM-23.1.8-Linux-X64.tar.zst"
+sha256 = "d14d3b1a4aa77813d489e79ea27c9dd8f9d560f6be416ece307dffaf8e3a4c0b"
+
+[llvm.get.aarch64]
+url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.8/LLVM-23.1.8-Linux-ARM64.tar.zst"
+sha256 = "788ba56506544d98bb5a29e59ac1c80055d879faeb5b1c6c74c199a39ad68f38"
+
+[llvm.unpack]                # the release is 12 GB unpacked: only the C and C++ compiler, its linker and the tools a build asks for
+only = [
+    "*/bin/clang", "*/bin/clang++", "*/bin/clang-cpp", "*/bin/clang-[0-9]*",
+    "*/bin/lld", "*/bin/ld.lld",
+    "*/bin/llvm-ar", "*/bin/llvm-ranlib", "*/bin/llvm-nm", "*/bin/llvm-objcopy", "*/bin/llvm-strip",
+    "*/bin/llvm-readobj", "*/bin/llvm-readelf", "*/bin/llvm-objdump", "*/bin/llvm-profdata", "*/bin/llvm-symbolizer",
+    "*/lib/clang/*",
+]
+
+[llvm.verify]
+kind = "attestation"
+bundle = "{url}.jsonl"
+identity = "https://github.com/llvm/llvm-project/.github/workflows/release-binaries.yml@refs/tags/llvmorg-23.1.8"
+issuer = "https://token.actions.githubusercontent.com"
+
+[llvm21]
+name = "LLVM 21 (clang)"
+tier = "toolchain"           # only what CPython's JIT is built with: its documents support LLVM 21 and no other
+version = "21.1.8"
+licence = "Apache-2.0 WITH LLVM-exception"
+site = "https://github.com/llvm/llvm-project/releases?q=21"
+signature = "sigstore: a build attestation by LLVM's own release workflow on GitHub"
+has = ["bin/clang", "bin/llvm-readobj", "bin/llvm-objdump", "bin/llvm-dwarfdump"]
+
+[llvm21.get.x86_64]
+url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/LLVM-21.1.8-Linux-X64.tar.xz"
+sha256 = "b3b7f2801d15d50736acea3c73982994d025b01c2f035b91ae3b49d1b575732b"
+
+[llvm21.get.aarch64]
+url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/LLVM-21.1.8-Linux-ARM64.tar.xz"
+sha256 = "65ce0b329514e5643407db2d02a5bd34bf33d159055dafa82825c8385bd01993"
+
+[llvm21.unpack]
+only = ["*/bin/clang", "*/bin/clang-[0-9]*", "*/bin/llvm-readobj", "*/bin/llvm-objdump", "*/bin/llvm-dwarfdump", "*/lib/clang/*"]
+
+[llvm21.verify]
+kind = "attestation"
+bundle = "{url}.jsonl"
+identity = "https://github.com/llvm/llvm-project/.github/workflows/release-binaries.yml@refs/tags/llvmorg-21.1.8"
+issuer = "https://token.actions.githubusercontent.com"
+
+[gcc]
+name = "GCC"
+tier = "toolchain"           # the machine's own, whatever it is (13.3.0 where this was written), until the field builds one
+system = ["gcc", "-dumpfullversion"]
+licence = "GPL-3.0-or-later WITH GCC-exception-3.1"
+site = "https://gcc.gnu.org/releases.html"   # the newest release is 16.2 (2026-08-07)
+signature = "the machine's package. The project gives no binaries: an official one is its source, https://ftp.gnu.org/gnu/gcc/gcc-16.2.0/gcc-16.2.0.tar.xz with its .sig (GPG, by the keys listed on https://gcc.gnu.org/mirrors.html), built with gmp, mpfr and mpc from its own contrib/download_prerequisites"
+
+[c-gcc]
+name = "C (gcc)"
+tier = "compiled"
+source = "c"
+uses = "gcc"
+
+[[c-gcc.mode]]
+name = "O2"
+build = ["{prefix}/bin/gcc", "-O2", "-o", "{exe}", "{program}"]
+run = ["{exe}"]
+doc = "https://gcc.gnu.org/onlinedocs/gcc-13.3.0/gcc/Optimize-Options.html"
+
+[[c-gcc.mode]]
+name = "O3"
+build = ["{prefix}/bin/gcc", "-O3", "-o", "{exe}", "{program}"]
+run = ["{exe}"]
+doc = "https://gcc.gnu.org/onlinedocs/gcc-13.3.0/gcc/Optimize-Options.html"
+fastest = true
+
+[cpp-gcc]
+name = "C++ (g++)"
+tier = "compiled"
+source = "cpp"
+uses = "gcc"
+
+[[cpp-gcc.mode]]
+name = "O2"
+build = ["{prefix}/bin/g++", "-O2", "-o", "{exe}", "{program}"]
+run = ["{exe}"]
+doc = "https://gcc.gnu.org/onlinedocs/gcc-13.3.0/gcc/Optimize-Options.html"
+
+[[cpp-gcc.mode]]
+name = "O3"
+build = ["{prefix}/bin/g++", "-O3", "-o", "{exe}", "{program}"]
+run = ["{exe}"]
+doc = "https://gcc.gnu.org/onlinedocs/gcc-13.3.0/gcc/Optimize-Options.html"
+fastest = true
+
+[c-clang]
+name = "C (clang)"
+tier = "compiled"
+source = "c"
+uses = "llvm"
+
+[[c-clang.mode]]
+name = "O2"
+build = ["{prefix}/bin/clang", "-O2", "-o", "{exe}", "{program}"]
+run = ["{exe}"]
+doc = "https://clang.llvm.org/docs/CommandGuide/clang.html#code-generation-options"
+
+[[c-clang.mode]]
+name = "O3"
+build = ["{prefix}/bin/clang", "-O3", "-o", "{exe}", "{program}"]
+run = ["{exe}"]
+doc = "https://clang.llvm.org/docs/CommandGuide/clang.html#code-generation-options"
+fastest = true
+
+[cpp-clang]
+name = "C++ (clang++)"
+tier = "compiled"
+source = "cpp"
+uses = "llvm"
+
+[[cpp-clang.mode]]
+name = "O2"
+build = ["{prefix}/bin/clang++", "-O2", "-o", "{exe}", "{program}"]
+run = ["{exe}"]
+doc = "https://clang.llvm.org/docs/CommandGuide/clang.html#code-generation-options"
+
+[[cpp-clang.mode]]
+name = "O3"
+build = ["{prefix}/bin/clang++", "-O3", "-o", "{exe}", "{program}"]
+run = ["{exe}"]
+doc = "https://clang.llvm.org/docs/CommandGuide/clang.html#code-generation-options"
+fastest = true
+
+[rust]
+name = "Rust"
+tier = "compiled"
+version = "1.101.0"
+licence = "MIT OR Apache-2.0, with the licences of LLVM and its other parts in COPYRIGHT"
+site = "https://static.rust-lang.org/dist/channel-rust-stable.toml"
+signature = "GPG: each archive is signed by the Rust release key"
+has = ["bin/rustc", "bin/cargo"]
+
+[rust.get.x86_64]
+url = "https://static.rust-lang.org/dist/2026-12-24/rust-1.101.0-x86_64-unknown-linux-gnu.tar.xz"
+sha256 = "1ca5a637c974ee38f38baf6d2bc697d87dc9c221579982d00b44a179f67a8858"
+
+[rust.get.aarch64]
+url = "https://static.rust-lang.org/dist/2026-12-24/rust-1.101.0-aarch64-unknown-linux-gnu.tar.xz"
+sha256 = "e220bb96590b2916669dc431dda267366907fdedfc5a9e6877cf47cb70e93d17"
+
+[rust.verify]
+kind = "gpg"
+sig = "{url}.asc"
+key = "https://static.rust-lang.org/rust-key.gpg.ascii"
+fingerprint = "108F66205EAEB0AAA8DD5E1C85AB96E6FA1BE5FE"   # Rust Language (Tag and Release Signing Key)
+
+[rust.build]                 # the release's own installer: the compiler, cargo and the standard library, nothing else of it
+needs = ["cc"]               # rustc links with the machine's C compiler
+steps = ["./install.sh --prefix={prefix} --disable-ldconfig --components=rustc,cargo,rust-std-{arch}-unknown-linux-gnu"]
+
+[[rust.mode]]
+name = "release"
+build = ["{prefix}/bin/rustc", "-C", "opt-level=3", "-o", "{exe}", "{program}"]
+run = ["{exe}"]
+doc = "https://doc.rust-lang.org/cargo/reference/profiles.html#release"
+
+[[rust.mode]]
+name = "lto-native"
+build = ["{prefix}/bin/rustc", "-C", "opt-level=3", "-C", "lto=fat", "-C", "codegen-units=1", "-C", "target-cpu=native", "-o", "{exe}", "{program}"]
+run = ["{exe}"]
+doc = "https://doc.rust-lang.org/rustc/codegen-options/index.html"
+fastest = true
+
+[go]
+name = "Go"
+tier = "compiled"
+version = "1.27.5"
+licence = "BSD-3-Clause"
+site = "https://go.dev/dl/?mode=json"
+signature = "GPG: each archive is signed by Google's Linux package key"
+has = ["bin/go"]
+
+[go.get.x86_64]
+url = "https://dl.google.com/go/go1.27.5.linux-amd64.tar.gz"
+sha256 = "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91"
+
+[go.get.aarch64]
+url = "https://dl.google.com/go/go1.27.5.linux-arm64.tar.gz"
+sha256 = "6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb"
+
+[go.verify]
+kind = "gpg"
+sig = "{url}.asc"
+key = "https://dl.google.com/linux/linux_signing_key.pub"
+fingerprint = "EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796"   # Google Inc. (Linux Packages Signing Authority)
+
+[go.env]
+GOTOOLCHAIN = "local"        # never fetch another toolchain
+GOPROXY = "off"
+GOTELEMETRY = "off"
+GOCACHE = "{home}/cache"
+GOPATH = "{home}/go"
+
+[[go.mode]]
+name = "default"
+build = ["{prefix}/bin/go", "build", "-o", "{exe}", "{program}"]
+run = ["{exe}"]
+doc = "https://pkg.go.dev/cmd/go#hdr-Compile_packages_and_dependencies"
+fastest = true               # its documented faster build is by a profile (https://go.dev/doc/pgo), which a run has to make first
+
+[zig]
+name = "Zig"
+tier = "compiled"
+version = "0.17.1"
+licence = "MIT, with the licences of LLVM and the C libraries it carries"
+site = "https://ziglang.org/download/index.json"
+signature = "minisign: each archive is signed by the Zig Software Foundation's key"
+has = ["zig"]
+
+[zig.get.x86_64]
+url = "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz"
+sha256 = "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a"
+
+[zig.get.aarch64]
+url = "https://ziglang.org/download/0.17.1/zig-aarch64-linux-0.17.1.tar.xz"
+sha256 = "a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795"
+
+[zig.verify]
+kind = "minisign"
+sig = "{url}.minisig"
+key = "RWSGOq2NVecA2UPNdBUZykf1CCb147pkmdtYxgb3Ti+JO/wCYvhbAb/U"   # as printed on https://ziglang.org/download/
+
+[zig.env]
+ZIG_GLOBAL_CACHE_DIR = "{home}/zig-cache"
+ZIG_LOCAL_CACHE_DIR = "{home}/zig-local"
+
+[[zig.mode]]
+name = "debug"               # what `zig build-exe` makes when nothing is said
+build = ["{prefix}/zig", "build-exe", "-femit-bin={exe}", "{program}"]
+run = ["{exe}"]
+doc = "https://ziglang.org/documentation/0.17.1/#Optimization-Mode"
+
+[[zig.mode]]
+name = "fast"                # the issue's ReleaseFast: 0.17 names its modes debug, fast, safe and small
+build = ["{prefix}/zig", "build-exe", "-Ofast", "-femit-bin={exe}", "{program}"]
+run = ["{exe}"]
+doc = "https://ziglang.org/documentation/0.17.1/#Optimization-Mode"
+fastest = true
+
+# ---- managed and typed, for reference -------------------------------------------
+
+[java]
+name = "Java (OpenJDK HotSpot, Eclipse Temurin)"
+tier = "reference"
+version = "27.0.1.1+4"
+licence = "GPL-2.0-only WITH Classpath-exception-2.0"
+site = "https://api.adoptium.net/v3/assets/latest/27/hotspot"   # jdk.java.net refuses a plain client name
+signature = "GPG: each archive is signed by the Adoptium key"
+has = ["bin/java", "bin/javac"]
+
+[java.get.x86_64]
+url = "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_x64_linux_hotspot_27.0.1.1_4.tar.gz"
+sha256 = "005e57ee860978acfeeff1be2b30f770664fe2b941e9b803c61c76992086d107"
+
+[java.get.aarch64]
+url = "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_aarch64_linux_hotspot_27.0.1.1_4.tar.gz"
+sha256 = "fc6986815165fc9506eb6a01ace00942f5c91c993102355ab01cea3e2de9736d"
+
+[java.verify]
+kind = "gpg"
+sig = "{url}.sig"
+key = "https://packages.adoptium.net/artifactory/api/gpg/key/public"
+fingerprint = "3B04D753C9050D9A5D343F39843C48A565F8F04B"   # Adoptium GPG Key
+
+[[java.mode]]                # the entry class of a program is `Main`
+name = "default"
+build = ["{prefix}/bin/javac", "-d", "{exe}", "{program}"]
+run = ["{prefix}/bin/java", "-cp", "{exe}", "Main"]
+doc = "https://docs.oracle.com/en/java/javase/27/docs/specs/man/java.html"
+fastest = true
+
+[csharp]
+name = "C# (.NET)"
+tier = "reference"
+version = "11.0.101"         # the SDK of .NET 11.0.1, the newest stable; 10.0 is the long-term line
+licence = "MIT, with the licences of its other parts in ThirdPartyNotices.txt"
+site = "https://builds.dotnet.microsoft.com/dotnet/release-metadata/releases-index.json"
+signature = "none: Microsoft publishes sha512 sums (https://builds.dotnet.microsoft.com/dotnet/checksums/11.0.1-sha.txt); the sha256 here is of the file that matched its sha512"
+has = ["dotnet"]
+
+[csharp.get.x86_64]
+url = "https://builds.dotnet.microsoft.com/dotnet/Sdk/11.0.101/dotnet-sdk-11.0.101-linux-x64.tar.gz"
+sha256 = "1cd08a89c9ec94222d3f2fdcc20afa744e1350c3d1f05f491eb294b3a6ccaef4"
+sha512 = "295c0ef8402bc44557afca3ec502aae5cff0fd3b0311e3aa617b15b04d5346bec039012c109fc27f116ab4db2b96f3af0846d72b38dfc5fd7d1aa2c0fc2d6c06"
+
+[csharp.get.aarch64]
+url = "https://builds.dotnet.microsoft.com/dotnet/Sdk/11.0.101/dotnet-sdk-11.0.101-linux-arm64.tar.gz"
+sha256 = "494a1a10199b0830bdad25655e14cffcb173b324571e3651498a50a2d91eb690"
+sha512 = "cb8d2352cd729ecfdbf77df0f4fcd35304913bf4a6ad446c07a83b88190a51ec95a643372deca51e5d5ae24a7e539f347daefb7f8b3a20daf7c84d7d6847de7e"
+
+[csharp.unpack]
+strip = 0                    # the archive has no folder of its own
+
+[csharp.env]
+DOTNET_CLI_TELEMETRY_OPTOUT = "1"            # the SDK reports its use to Microsoft unless told not to
+DOTNET_NOLOGO = "1"
+DOTNET_GENERATE_ASPNET_CERTIFICATE = "false"
+DOTNET_CLI_HOME = "{home}"
+DOTNET_ROOT = "{prefix}"
+NUGET_PACKAGES = "{home}/nuget"
+
+[[csharp.mode]]              # a program is one file, `Main.cs`; the build makes Main.dll for the runtime in the SDK
+name = "release"
+# PublishAot=false: a one-file program asks for the ahead-of-time compiler by default, a package the SDK would fetch
+# from nuget.org unpinned. NuGetAudit=false: no look-up of advisories at every build. Both keep the build off the network.
+build = ["{prefix}/dotnet", "build", "{program}", "-c", "Release", "-o", "{exe}", "-p:PublishAot=false", "-p:NuGetAudit=false"]
+run = ["{prefix}/dotnet", "{exe}/Main.dll"]
+doc = "https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-build"
+fastest = true               # Release, with the runtime's defaults (tiered compilation and its profile on)
