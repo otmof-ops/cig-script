@@ -72,9 +72,20 @@ the release does not publish without one (`tests/release_corpus.rs`,
     Linux. A program prints, fails and counts its steps as it did.
   - **Where the system refuses, the bytecode runs:** under Arbitrary Code Guard
     on Windows, or any policy that forbids new code. That is no error.
-  - **No run starts a compiler by itself there yet.** Native code is made when
-    `cig cherry warm` is typed. A script's runs are not timed with and without
-    it there either: both are Linux's still.
+  - **On macOS a script is warmed by its own runs, as on Linux:** a run that
+    agrees with its kept profile starts the compiler and does not wait, and a
+    run that goes on gets its native code before it ends. That process puts
+    itself in the background state, so it gives way on the processor and on
+    the disk, and the compiler's processor time has the kernel's limit.
+  - **On Windows no run starts a compiler by itself yet.** Native code is made
+    there when `cig cherry warm` is typed.
+  - **On macOS a script's runs are timed with and without their native code,
+    as on Linux,** and a run that lasts tries its functions (decisions 0012,
+    0017 and 0023). A Mac with Apple's own processor has cores of two kinds:
+    a run's time is held only against runs that ended on the same kind, and a
+    run whose kind cannot be told is not counted.
+  - **On Windows a script's runs are not timed yet.** A warmed script runs its
+    native code, and `cig cherry why` says that its runs are not timed there.
   - **Windows on ARM loads none yet.**
   - **How:** the code is read from its file once, held to its hash and copied
     into memory that is written once and can then only be read and run

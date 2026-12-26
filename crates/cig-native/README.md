@@ -605,6 +605,15 @@ what it lets a process do with machine code, a question a child
 process, and prints a line for each (`docs/research/loaders.md`,
 section 8).
 
+`examples/clock_probe.rs` is its sibling for the clocks: how fine a
+process's and a thread's processor time are on the system it runs on,
+what they say over a millisecond and over fifty of work and through a
+sleep, which core the work was on, and, where a system has them, what
+two kinds of core make of the same work (macOS) and what the cycle
+counter says beside a thread's times (Windows). A line a question, as
+the loader's probe prints them. It is what cig's timing of a script's
+runs is to be built on where it is not built yet.
+
 `fixture::stopping_section` (hidden from the documentation) is a
 section for tests that have no compiler: bodies that each return
 `Stop::At(0)` at once, which is a correct body for any function.

@@ -801,6 +801,13 @@ fn native(seen: &Seen) -> Said {
 /// How a script's timing stands, in a word and a sentence about its
 /// native code: what `--explain-tiers` and `cig cherry why` say of it.
 pub(crate) fn paced(standing: &Standing, script: &str) -> Said {
+    // Where no run is timed, nothing stands and nothing is under way.
+    if !crate::native::TIMES {
+        return said(
+            "not-timed-here",
+            "its runs are not timed on this system: every run that finds it uses it.".to_string(),
+        );
+    }
     let came = &standing.came;
     let day = i64::try_from(standing.decided)
         .ok()

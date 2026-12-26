@@ -23,8 +23,12 @@
 //! appends a line to when it starts and one when it ends, so a test
 //! counts processes and not only compilers.
 
+// Where a run starts a compiler by itself: Linux and macOS (`WARMS_ITSELF`
+// in `src/native.rs`), and on both a script's runs are timed (`TIMES`). A
+// test that reads what only Linux has says so and is Linux's: `/proc`,
+// `strace` and the idle scheduling class.
 #![cfg(all(
-    target_os = "linux",
+    any(target_os = "linux", target_os = "macos"),
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 
@@ -1506,6 +1510,7 @@ fn the_run_does_not_wait_and_nothing_holds_its_output_open() {
 
 /// A process's niceness and scheduling policy, as `/proc/<pid>/stat`
 /// has them: fields 19 and 41.
+#[cfg(target_os = "linux")]
 fn priority(stat: &str) -> (i64, u32) {
     let after = stat.rsplit_once(')').expect("a stat line").1;
     let fields: Vec<&str> = after.split_whitespace().collect();
@@ -1516,6 +1521,8 @@ fn priority(stat: &str) -> (i64, u32) {
     )
 }
 
+// Linux's: it reads the niceness and the scheduling class in `/proc`.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_process_gives_way_before_it_starts_a_compiler_unless_somebody_waits_for_it() {
     let own = priority(&fs::read_to_string("/proc/self/stat").expect("this test's stat"));
@@ -1567,6 +1574,8 @@ fn the_process_gives_way_before_it_starts_a_compiler_unless_somebody_waits_for_i
 /// which a run says that leaves it behind), and keeps its own where it
 /// is not: a run that waits for it, a test, a person. Read from the
 /// calls it makes, under `strace`; skipped where there is none.
+// Linux's: it reads the calls in `strace`'s log.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_lowering_gives_way_before_it_reads_unless_somebody_waits_for_it() {
     // One that is there and may trace: a machine can have it and forbid
@@ -1642,6 +1651,8 @@ fn the_lowering_gives_way_before_it_reads_unless_somebody_waits_for_it() {
 /// process id: the last thing it asks of the system about it. Read from
 /// the calls the run itself makes, under `strace`; skipped where there is
 /// none.
+// Linux's: it reads the calls in `strace`'s log.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_run_has_what_it_leaves_behind_give_way_from_the_start() {
     let have = Command::new("strace")
@@ -2115,7 +2126,14 @@ fn a_compiler_nobody_waits_for_is_held_to_its_own_cpu_time_by_the_kernel() {
             said("cpu-entries"),
             said("cpu-bodies")
         ),
-        ("10\n".to_string(), "60\n".to_string(), "60\n".to_string())
+        // Linux sets the compiler's limit on the compiler. macOS has the
+        // asking process take it before the start, where it has used no
+        // whole second yet, and two seconds stand for the parts of a
+        // second the system's count cuts off.
+        match cfg!(target_os = "linux") {
+            true => ("10\n".to_string(), "60\n".to_string(), "60\n".to_string()),
+            false => ("12\n".to_string(), "62\n".to_string(), "62\n".to_string()),
+        }
     );
     // By hand: whatever limit the person's own shell has, and no other.
     for name in ["cpu-versions", "cpu-entries", "cpu-bodies"] {
@@ -2400,6 +2418,8 @@ fn a_compiler_elsewhere_that_an_update_left_behind_is_not_started() {
 
 /// What a person who lists processes sees of the one a run left behind:
 /// `cig cherry __warm --background -- s.cig`, under the name `cig`.
+// Linux's: a process's name and command line are read in `/proc`.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_process_a_run_leaves_behind_shows_as_cig_and_says_what_it_does() {
     let place = Place::new(HOT);
@@ -2481,6 +2501,7 @@ fn a_run_that_goes_on_has_its_native_code_before_it_ends() {
     let out = place.cig(&args, &vars);
     let said = tiers_object(&out);
     assert_eq!(said["native"]["why"], "loaded", "{said}");
+    // And its runs are timed from here on.
     assert_eq!(said["timing"]["state"], "checking", "{said}");
 }
 
@@ -2579,7 +2600,7 @@ fn a_run_does_not_wait_for_an_answer_and_the_next_run_has_it() {
     // The run was on the bytecode to its end: its time is what the native
     // code to come is held to.
     let paces = place.tin.home().join("tin").join("paces");
-    assert!(paces.exists(), "the run left no time");
+    assert!(paces.exists(), "the run's time");
     fs::write(&go, "").expect("lets it go");
     let began = Instant::now();
     while place.ended().is_empty() {
@@ -3167,14 +3188,16 @@ fn explain_tiers_says_what_a_compiler_made_of_the_script() {
         sum.lost = 1;
         sum.closed = vec![sum.loops.first().map_or(0, |l| l.pc)];
     });
-    let lost = place.explained(&[]);
-    assert_eq!(lost.len(), 7, "{lost:?}");
+    let mut lost = place.explained(&[]);
+    // Its runs are timed, and there is a line for that.
+    assert!(lost.remove(3).starts_with("  its timing: "), "{lost:?}");
+    assert_eq!(lost.len(), 6, "{lost:?}");
     assert!(
         lost[2].contains(" by cig-cherry 0.0.0, from another profile than the one kept now (a file somebody named, or the kept one before it changed). In this run "),
         "{lost:?}"
     );
-    assert_eq!(lost[5], "  sum (line 1): about 490,000 steps on the bytecode; its native code was loaded and counted no step; from earlier runs the profile holds against it 1 build of it that lost, 1 way in that closed.");
-    assert_eq!(lost[6], "  next: two runs agree now, so cig-cherry was asked and this run waited for it (warm = wait): where something pays, the next run finds it compiled.");
+    assert_eq!(lost[4], "  sum (line 1): about 490,000 steps on the bytecode; its native code was loaded and counted no step; from earlier runs the profile holds against it 1 build of it that lost, 1 way in that closed.");
+    assert_eq!(lost[5], "  next: two runs agree now, so cig-cherry was asked and this run waited for it (warm = wait): where something pays, the next run finds it compiled.");
     assert_eq!(place.processes(), 2, "{:?}", place.ended());
 }
 

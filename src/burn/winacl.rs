@@ -27,8 +27,9 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::{
     AclSizeInformation, GetAce, GetAclInformation, GetSecurityDescriptorControl,
     GetSecurityDescriptorDacl, GetTokenInformation, TokenUser, ACCESS_ALLOWED_ACE, ACL,
-    ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
+    ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
+    TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -237,6 +238,106 @@ pub fn report(path: &Path) -> Result<Report, String> {
     }
 }
 
+/// Who owns `path` and what its DACL holds, for the question who may write
+/// it ([`super::nativecache::others_by_list`]): this user, the owner, and
+/// every entry with its kind, its flags and its rights. `None` for the
+/// entries where the object has no DACL at all, which lets everyone do
+/// everything.
+pub struct Listed {
+    /// This process's user, as a SID.
+    pub user: String,
+    /// The object's owner, as a SID.
+    pub owner: String,
+    /// The DACL's entries in their order, or `None` with no DACL.
+    pub list: Option<Vec<super::nativecache::Ace>>,
+}
+
+/// The owner's SID and the DACL's entries, read out of a descriptor.
+///
+/// # Safety
+///
+/// `owner` and `acl` are what `GetNamedSecurityInfoW` gave for one
+/// descriptor that is still allocated.
+unsafe fn read_list(
+    owner: PSID,
+    acl: *mut ACL,
+) -> Result<(String, Option<Vec<super::nativecache::Ace>>), String> {
+    if owner.is_null() {
+        return Err("the object has no owner".to_string());
+    }
+    let owner = sid_string(owner)?;
+    if acl.is_null() {
+        return Ok((owner, None));
+    }
+    let mut size: ACL_SIZE_INFORMATION = std::mem::zeroed();
+    if GetAclInformation(
+        acl,
+        (&mut size as *mut ACL_SIZE_INFORMATION).cast(),
+        std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+        AclSizeInformation,
+    ) == 0
+    {
+        return Err("cannot count the entries".to_string());
+    }
+    let mut list = Vec::new();
+    for i in 0..size.AceCount {
+        let mut ace: *mut core::ffi::c_void = null_mut();
+        if GetAce(acl, i, &mut ace) == 0 {
+            return Err("cannot read an entry".to_string());
+        }
+        // Every kind of entry begins with the same header. Only
+        // the two plain kinds, which allow and deny, have their
+        // SID where this structure has it, and only theirs is read.
+        let a = &*(ace.cast::<ACCESS_ALLOWED_ACE>());
+        let kind = a.Header.AceType;
+        let sid = match kind {
+            0 | 1 => sid_string((&a.SidStart as *const u32).cast_mut().cast())?,
+            _ => String::new(),
+        };
+        list.push(super::nativecache::Ace {
+            kind,
+            flags: a.Header.AceFlags,
+            mask: a.Mask,
+            sid,
+        });
+    }
+    Ok((owner, Some(list)))
+}
+
+/// Read [`Listed`] of the file or folder at `path`: one call for the
+/// owner and the DACL, so that both are of one moment.
+pub fn list_of(path: &Path) -> Result<Listed, String> {
+    let user = user_sid()?;
+    let name = wide(path.as_os_str());
+    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+    let mut acl: *mut ACL = null_mut();
+    let mut owner: PSID = null_mut();
+    // SAFETY: reads the owner and the DACL of a named object into a
+    // descriptor the system allocates, which both pointers point into and
+    // which is freed below, after the last use of either.
+    unsafe {
+        let rc = GetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            &mut acl,
+            null_mut(),
+            &mut sd,
+        );
+        if rc != 0 {
+            return Err(format!(
+                "cannot read the access list of {} (error {rc})",
+                path.display()
+            ));
+        }
+        let read = read_list(owner, acl);
+        LocalFree(sd);
+        read.map(|(owner, list)| Listed { user, owner, list })
+    }
+}
+
 /// Is `dir` private to the user: protected, and holding exactly the user's
 /// entry and SYSTEM's, both allowing?
 pub fn is_private(dir: &Path) -> Result<bool, String> {
@@ -279,6 +380,73 @@ pub fn protect_process() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Give `path` the DACL `sddl` says, and nothing it would inherit.
+    fn set_list(path: &Path, sddl: &str) {
+        let (sd, acl) = dacl_of(sddl).unwrap();
+        let name = wide(path.as_os_str());
+        // SAFETY: applies a DACL parsed above to a named folder of this
+        // test's own; the descriptor is freed after.
+        let rc = unsafe {
+            let rc = SetNamedSecurityInfoW(
+                name.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                acl,
+                null(),
+            );
+            LocalFree(sd);
+            rc
+        };
+        assert_eq!(rc, 0, "{sddl}");
+    }
+
+    /// Who may write a folder is read from its owner and its DACL as the
+    /// system holds them: a folder of this user's alone passes; one that
+    /// everyone may read passes; one that everyone may write does not;
+    /// an entry that is only handed on to what is made beneath says
+    /// nothing of the folder itself; a deny takes away and gives nothing.
+    #[test]
+    fn who_may_write_a_folder_is_read_from_its_owner_and_its_list() {
+        use crate::burn::nativecache::others_by_list;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("bin");
+        std::fs::create_dir(&dir).unwrap();
+        let user = user_sid().unwrap();
+        let ours = format!("D:P(A;;FA;;;{user})(A;;FA;;;SY)(A;;FA;;;BA)");
+        let said = |more: &str| {
+            set_list(&dir, &format!("{ours}{more}"));
+            let read = list_of(&dir).unwrap();
+            assert_eq!(read.user, user);
+            let said = others_by_list(&read.user, &read.owner, read.list.as_deref(), true);
+            (said, read.list.map(|list| list.len()))
+        };
+        assert_eq!(said(""), (None, Some(3)));
+        assert_eq!(said("(A;;FR;;;WD)"), (None, Some(4)));
+        assert_eq!(
+            said("(A;;FA;;;WD)"),
+            (
+                Some("lies in a folder that others than you, the administrators and the system can write"),
+                Some(4)
+            )
+        );
+        assert_eq!(said("(A;OICIIO;FA;;;WD)"), (None, Some(4)));
+        assert_eq!(said("(D;;FW;;;WD)").0, None);
+        // And a file made in it is this user's, with the list it inherits.
+        set_list(&dir, &format!("D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)"));
+        let file = dir.join("cig-cherry.exe");
+        std::fs::write(&file, b"x").unwrap();
+        let read = list_of(&file).unwrap();
+        assert_eq!(
+            others_by_list(&read.user, &read.owner, read.list.as_deref(), false),
+            None,
+            "owner {}, list {:?}",
+            read.owner,
+            read.list
+        );
+    }
 
     #[test]
     fn a_protected_directory_holds_exactly_the_user_and_system() {

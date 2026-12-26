@@ -750,6 +750,14 @@ pub(crate) fn limit_cpu(child: u32, seconds: u64) {
     run::limit_cpu(child, seconds);
 }
 
+/// Start a compiler by `start` with `seconds` of its own CPU time
+/// ([`run::start_within`]), where a limit cannot be set on a process by its
+/// id.
+#[cfg(target_os = "macos")]
+pub(crate) fn start_within<T>(seconds: u64, start: impl FnOnce() -> T) -> T {
+    run::start_within(seconds, start)
+}
+
 /// `cig`, from its start to its end: `src/main.rs` is only this.
 ///
 /// The process ends on the interpreter's thread, where the work does

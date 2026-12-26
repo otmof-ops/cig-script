@@ -209,15 +209,14 @@ fn warm_says_cherry_is_not_on_this_system() {
     assert!(!sb.home().join("tin").join("native").exists());
 }
 
-// The stand-in compiler is a shell script, so these run where there is a
-// shell and cig keeps native code: Linux and macOS. Windows keeps native
-// code too and has no test here until the stand-in is a program of the
-// workspace.
+// The stand-in compiler is a program of this workspace (`crates/stand-in`),
+// so these run on every system cig keeps native code on.
 #[cfg(any(
     all(
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ),
+    all(windows, target_arch = "x86_64"),
     all(
         target_os = "macos",
         any(target_arch = "x86_64", target_arch = "aarch64")
@@ -226,7 +225,109 @@ fn warm_says_cherry_is_not_on_this_system() {
 mod with_a_stand_in {
     use super::*;
     use cigscript::cig_native::{self, Arch, Body, Rule, Section};
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+
+    /// The compiler's file name on this system.
+    const EXE: &str = if cfg!(windows) {
+        "cig-cherry.exe"
+    } else {
+        "cig-cherry"
+    };
+
+    /// What ends a stand-in's file, after its recipe and the recipe's
+    /// length (`crates/stand-in/src/main.rs`).
+    const TRAILER: &[u8; 8] = b"cig\0cook";
+
+    /// A stand-in compiler's file: the workspace's stand-in program with
+    /// `recipe` behind it. Another recipe is another file with another
+    /// hash, as another build of a compiler is.
+    fn stand_in_bytes(recipe: &str) -> Vec<u8> {
+        let mut file = fs::read(stand_in_program()).expect("the stand-in program");
+        file.extend_from_slice(recipe.as_bytes());
+        file.extend_from_slice(&(recipe.len() as u64).to_le_bytes());
+        file.extend_from_slice(TRAILER);
+        file
+    }
+
+    /// The stand-in program, built: it lies beside this build's `cig`, and
+    /// cargo is asked for it once a test process where it is not there or
+    /// is older than its source. It is a crate of its own and no program
+    /// of `cigscript`, so cargo does not build it for a test by itself.
+    fn stand_in_program() -> &'static Path {
+        static PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        PROGRAM.get_or_init(|| {
+            let cig = Path::new(env!("CARGO_BIN_EXE_cig"));
+            let folder = cig.parent().expect("cig's folder");
+            let name = format!("cig-cherry-stand-in{}", std::env::consts::EXE_SUFFIX);
+            let program = folder.join(name);
+            let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+            let source = root.join("crates/stand-in/src/main.rs");
+            let written = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified()).ok();
+            let fresh = match (written(&program), written(&source)) {
+                (Some(built), Some(source)) => built >= source,
+                _ => false,
+            };
+            if !fresh {
+                build_stand_in(root, folder);
+            }
+            assert!(program.is_file(), "no stand-in at {}", program.display());
+            program
+        })
+    }
+
+    /// `cargo build -p cig-cherry-stand-in`, into the folder this build's
+    /// `cig` lies in: the same profile, the same target and the same
+    /// target folder, which that folder's own place says. A profile's
+    /// folder lies in the target folder, or in a folder of the target's
+    /// name where the build was for a named target. The target folder is
+    /// the one cargo keeps `.rustc_info.json` in: where the folder above
+    /// the profile's has none and the one above that has, the build was
+    /// for a named target.
+    fn build_stand_in(root: &Path, folder: &Path) {
+        let profile = folder.file_name().expect("a profile's folder");
+        let above = folder.parent().expect("the folder above the profile's");
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let mut build = Command::new(cargo);
+        build
+            .current_dir(root)
+            .args(["build", "--offline", "-p", "cig-cherry-stand-in"]);
+        match profile.to_str() {
+            Some("debug") => {}
+            Some("release") => {
+                build.arg("--release");
+            }
+            _ => {
+                build.arg("--profile").arg(profile);
+            }
+        }
+        let kept = |folder: &Path| folder.join(".rustc_info.json").is_file();
+        match above.parent().filter(|dir| !kept(above) && kept(dir)) {
+            Some(dir) => {
+                let target = above.file_name().expect("a target's folder");
+                build.arg("--target").arg(target);
+                build.arg("--target-dir").arg(dir);
+            }
+            None => {
+                build.arg("--target-dir").arg(above);
+            }
+        }
+        let built = build.output().expect("cargo builds the stand-in");
+        assert!(
+            built.status.success(),
+            "cargo did not build the stand-in:\n{}",
+            text(&built.stderr)
+        );
+    }
+
+    /// `path` is a file the system starts: on Unix by its mode, and by
+    /// its name elsewhere.
+    fn runnable(path: &Path) {
+        #[cfg(unix)]
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        #[cfg(not(unix))]
+        let _ = path;
+    }
 
     /// The top level, and `sum` with a loop in it.
     const SCRIPT: &str =
@@ -273,11 +374,7 @@ mod with_a_stand_in {
 
     /// Where the stand-in is: the path a message names.
     fn exe(sb: &Sandbox) -> String {
-        sb.home()
-            .join("bin")
-            .join("cig-cherry")
-            .display()
-            .to_string()
+        sb.home().join("bin").join(EXE).display().to_string()
     }
 
     /// A section of two bodies over bytes that are never run, for `module`:
@@ -337,15 +434,17 @@ mod with_a_stand_in {
     }
 
     /// Put a stand-in compiler where `cig` looks second: it logs each
-    /// start, runs `versions` (shell) for `--versions` and `bodies`
-    /// (shell) for `bodies`. It is a compiler from before `entries`: it
-    /// answers that command, as any it does not know, with status 2.
+    /// start, does the steps of `versions` for `--versions` and those of
+    /// `bodies` for `bodies` (the steps are the stand-in program's,
+    /// `tests/stand-in/compiler.rs`). It is a compiler from before
+    /// `entries`: it answers that command, as any it does not know, with
+    /// status 2.
     fn stand_in(sb: &Sandbox, versions: &str, bodies: &str) {
         stand_in_with(sb, versions, "exit 2", bodies);
     }
 
-    /// [`stand_in`], for a compiler that has `entries`: it runs `entries`
-    /// (shell) for that command.
+    /// [`stand_in`], for a compiler that has `entries`: it does the steps
+    /// of `entries` for that command.
     fn stand_in_with(sb: &Sandbox, versions: &str, entries: &str, bodies: &str) {
         stand_in_in(sb, &sb.home().join("bin"), versions, entries, bodies);
     }
@@ -355,31 +454,43 @@ mod with_a_stand_in {
     /// first.
     fn stand_in_in(sb: &Sandbox, bin: &Path, versions: &str, entries: &str, bodies: &str) {
         fs::create_dir_all(bin).expect("the compiler's folder");
-        let exe = bin.join("cig-cherry");
-        let script = format!(
-            "#!/bin/sh\necho \"$*\" >> '{log}'\ncase \"$1\" in\n--versions)\n{versions}\n;;\nentries)\n{entries}\n;;\nbodies)\n{bodies}\n;;\n*) exit 2 ;;\nesac\n",
+        let exe = bin.join(EXE);
+        let recipe = format!(
+            "log {log}\n[--versions]\n{versions}\n[entries]\n{entries}\n[bodies]\n{bodies}\n",
             log = sb.path().join("started").display(),
         );
         // Written beside and renamed in, so the file `cig` starts is never
         // one this process still holds open for writing.
         let tmp = bin.join("cig-cherry.new");
-        fs::write(&tmp, script).expect("writes");
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).expect("chmod");
+        fs::write(&tmp, stand_in_bytes(&recipe)).expect("writes");
+        runnable(&tmp);
         fs::rename(&tmp, &exe).expect("renames");
     }
 
-    /// The shell that prints `text`.
-    fn print(text: &str) -> String {
-        format!("cat <<'VERSIONS'\n{text}\nVERSIONS")
+    /// The limit `cig` is given for a compiler with these steps: one for
+    /// the compiler that never answers, and none for any other. It is long
+    /// enough that a compiler which has only to start does not reach it on
+    /// a busy machine: a shorter one asks the machine and not cig.
+    fn limit_for(steps: &str) -> Vec<(&'static str, &'static str)> {
+        match steps.contains("sleep ") {
+            true => vec![("CIG_INTERNAL_CHERRY_LIMIT_MS", "5000")],
+            false => Vec::new(),
+        }
     }
 
-    /// The shell of a compiler that swallows the module, prints `section`
+    /// The steps that print `text`, line by line.
+    fn print(text: &str) -> String {
+        let line = |line: &str| format!("print {}", line.replace('\\', "\\\\"));
+        text.lines().map(line).collect::<Vec<_>>().join("\n")
+    }
+
+    /// The steps of a compiler that swallows the module, prints `section`
     /// (a file the test wrote) and reports on standard error.
     fn answer(sb: &Sandbox, section: &[u8]) -> String {
         let file = sb.path().join("section.bin");
         fs::write(&file, section).expect("writes");
         format!(
-            "cat > /dev/null\ncat '{}'\necho 'fn1 sum: 1 loop' >&2\necho 'total: 1 function' >&2",
+            "swallow\ngive {}\nsay fn1 sum: 1 loop\nsay total: 1 function",
             file.display()
         )
     }
@@ -593,12 +704,8 @@ mod with_a_stand_in {
         let sb = Sandbox::new();
         sb.write("s.cig", SCRIPT);
         let image = sb.path().join("image");
-        let says = format!(
-            "{}\nprintf 'image %s\\n' \"$(cat '{}')\"",
-            print(&ours()),
-            image.display()
-        );
-        let exe = sb.home().join("bin").join("cig-cherry");
+        let says = format!("{}\nimage {}", print(&ours()), image.display());
+        let exe = sb.home().join("bin").join(EXE);
         let hash = |path: &Path| blake3::hash(&fs::read(path).expect("reads")).to_hex();
         stand_in(&sb, &says, &answer(&sb, &stopping(SCRIPT)));
         // What the compiler was started for by one `warm`.
@@ -641,7 +748,7 @@ mod with_a_stand_in {
         assert_eq!(entries(&sb).len(), 1, "an entry from the first warm");
         // The same module, and a compiler whose plan now compiles none of
         // it: it answers nothing.
-        stand_in(&sb, &print(&ours()), "cat > /dev/null");
+        stand_in(&sb, &print(&ours()), "swallow");
         let out = sb.cig(&["cherry", "warm", "s.cig"]);
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
         assert_eq!(
@@ -668,7 +775,7 @@ mod with_a_stand_in {
             &answer(&sb, &unrun(module_of(SCRIPT).1)),
         );
         let out = sb.cig(&["cherry", "warm", "s.cig"]);
-        let exe = sb.home().join("bin").join("cig-cherry");
+        let exe = sb.home().join("bin").join(EXE);
         assert_failed(
             &sb,
             &out,
@@ -731,7 +838,7 @@ mod with_a_stand_in {
             ),
             (
                 "it fails",
-                "echo 'unknown option --versions' >&2\nexit 2".to_string(),
+                "say unknown option --versions\nexit 2".to_string(),
                 "asked with `--versions`, it did not take its command line (exit status 2): unknown option --versions",
             ),
             (
@@ -741,17 +848,14 @@ mod with_a_stand_in {
             ),
             (
                 "it never answers",
-                format!("echo $$ > '{}'\nexec sleep 600", pid.display()),
-                "asked with `--versions`, it did not answer in 400 milliseconds and was stopped",
+                format!("pid {}\nsleep 600", pid.display()),
+                "asked with `--versions`, it did not answer in 5 seconds and was stopped",
             ),
         ];
         for (what, versions, phrase) in &cases {
             let _ = fs::remove_file(sb.path().join("started"));
             stand_in(&sb, versions, &good);
-            let out = sb.cig_with(
-                &["cherry", "warm", "s.cig"],
-                &[("CIG_INTERNAL_CHERRY_LIMIT_MS", "400")],
-            );
+            let out = sb.cig_with(&["cherry", "warm", "s.cig"], &limit_for(versions));
             assert_failed(&sb, &out, "E2384", phrase, what);
             assert_eq!(started(&sb), ["--versions"], "{what}");
         }
@@ -782,12 +886,12 @@ mod with_a_stand_in {
         let cases: [(&str, String, &str); 8] = [
             (
                 "its section is taken and does not load",
-                format!("cat > /dev/null\ncat '{}'", unentered_file.display()),
+                format!("swallow\ngive {}", unentered_file.display()),
                 "its section does not load in this cig: the body of fn1 has a resume point that starts no instruction of it",
             ),
             (
                 "its generator fails",
-                "cat > /dev/null\necho 'fn1 sum: 1 loop' >&2\necho 'cranelift: no such block' >&2\nexit 4".to_string(),
+                "swallow\nsay fn1 sum: 1 loop\nsay cranelift: no such block\nexit 4".to_string(),
                 "its generator failed on the module (exit status 4): cranelift: no such block",
             ),
             (
@@ -797,28 +901,32 @@ mod with_a_stand_in {
             ),
             (
                 "it is ended by a signal",
-                "kill -9 $$".to_string(),
-                "it was ended by signal 9",
+                "die".to_string(),
+                if cfg!(unix) {
+                    "it was ended by signal 9"
+                } else {
+                    "it ended with exit status 9"
+                },
             ),
             (
                 "it prints half a section",
-                format!("cat > /dev/null\ncat '{}'", half.display()),
+                format!("swallow\ngive {}", half.display()),
                 "what it answered is no section: ",
             ),
             (
                 "it answers for another module",
-                format!("cat > /dev/null\ncat '{}'", other.display()),
+                format!("swallow\ngive {}", other.display()),
                 "its section was compiled from another module",
             ),
             (
                 "it writes more than a pipe holds and never reads",
-                "head -c 300000 /dev/zero >&2\nhead -c 300000 /dev/zero\nexit 5".to_string(),
+                "zeros err 300000\nzeros out 300000\nexit 5".to_string(),
                 "it ended with exit status 5",
             ),
             (
                 "it never answers",
-                format!("echo $$ > '{}'\nexec sleep 600", pid.display()),
-                "it did not answer in 400 milliseconds and was stopped",
+                format!("pid {}\nsleep 600", pid.display()),
+                "it did not answer in 5 seconds and was stopped",
             ),
         ];
         for (what, bodies, rest) in &cases {
@@ -828,10 +936,7 @@ mod with_a_stand_in {
             stand_in(&sb, &print(&ours()), bodies);
             let started_at = std::time::Instant::now();
             let trusted = trusted_maker(&sb);
-            let out = sb.cig_with(
-                &["cherry", "warm", "s.cig"],
-                &[("CIG_INTERNAL_CHERRY_LIMIT_MS", "400")],
-            );
+            let out = sb.cig_with(&["cherry", "warm", "s.cig"], &limit_for(bodies));
             assert_failed(&sb, &out, "E2382", phrase, what);
             assert!(
                 !text(&out.stderr).contains('\0'),
@@ -897,15 +1002,18 @@ mod with_a_stand_in {
             )
         );
         assert_eq!(entries(&sb), Vec::<PathBuf>::new());
-        // A file of that name that cannot be run is not the compiler.
-        let bin = sb.home().join("bin");
-        fs::create_dir_all(&bin).expect("the home's bin folder");
-        fs::write(bin.join("cig-cherry"), "#!/bin/sh\n").expect("writes");
-        fs::set_permissions(bin.join("cig-cherry"), fs::Permissions::from_mode(0o644))
-            .expect("chmod");
-        let out = sb.cig(&["cherry", "warm", "s.cig"]);
-        assert_eq!(out.status.code(), Some(127), "{}", text(&out.stderr));
-        assert_eq!(text(&out.stderr), err);
+        // A file of that name that cannot be run is not the compiler: a
+        // file's mode says so on Unix, and nothing says it elsewhere.
+        #[cfg(unix)]
+        {
+            let bin = sb.home().join("bin");
+            fs::create_dir_all(&bin).expect("the home's bin folder");
+            fs::write(bin.join(EXE), "#!/bin/sh\n").expect("writes");
+            fs::set_permissions(bin.join(EXE), fs::Permissions::from_mode(0o644)).expect("chmod");
+            let out = sb.cig(&["cherry", "warm", "s.cig"]);
+            assert_eq!(out.status.code(), Some(127), "{}", text(&out.stderr));
+            assert_eq!(text(&out.stderr), err);
+        }
         // Nothing of the script ran on the way to finding that out.
         assert!(!sb.path().join("made.txt").exists());
         assert_eq!(runs(&sb), Vec::<PathBuf>::new());
@@ -917,21 +1025,18 @@ mod with_a_stand_in {
         sb.write("s.cig", SCRIPT);
         // A program of the compiler's name in the folder `cig` is run in,
         // and nowhere `cig` looks: it leaves a mark if it is started.
-        let here = sb.path().join("cig-cherry");
-        fs::write(
-            &here,
-            format!(
-                "#!/bin/sh\necho \"$*\" >> '{}'\nexit 2\n",
-                sb.path().join("started").display()
-            ),
-        )
-        .expect("writes");
-        fs::set_permissions(&here, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let here = sb.path().join(EXE);
+        // A stand-in with no steps: it logs its start and ends with 2.
+        let recipe = format!("log {}\n", sb.path().join("started").display());
+        fs::write(&here, stand_in_bytes(&recipe)).expect("writes");
+        runnable(&here);
         let empty = sb.path().join("path");
+        // What stands between two entries of `PATH` on this system.
+        let sep = if cfg!(windows) { ';' } else { ':' };
         for path in [
-            format!(":{}", empty.display()),
-            format!("{}:", empty.display()),
-            format!("{0}::{0}", empty.display()),
+            format!("{sep}{}", empty.display()),
+            format!("{}{sep}", empty.display()),
+            format!("{0}{sep}{sep}{0}", empty.display()),
         ] {
             let out = sb.cig_with(&["cherry", "warm", "s.cig"], &[("PATH", &path)]);
             assert_eq!(
@@ -1060,16 +1165,19 @@ mod with_a_stand_in {
         // A device is a stream: what it gives is read once, so no later
         // run could find what was kept for it (E810; `tests/stream.rs`
         // holds the pipes).
-        let out = sb.cig(&["cherry", "warm", "/dev/null"]);
-        assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
-        assert_eq!(text(&out.stdout), "");
-        assert!(
-            text(&out.stderr).contains(
-                "error[E810 usage]: cig cherry warm keeps native code for the later runs of a script, but /dev/null is a stream and no later run could read it again"
-            ),
-            "{}",
-            text(&out.stderr)
-        );
+        #[cfg(unix)]
+        {
+            let out = sb.cig(&["cherry", "warm", "/dev/null"]);
+            assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
+            assert_eq!(text(&out.stdout), "");
+            assert!(
+                text(&out.stderr).contains(
+                    "error[E810 usage]: cig cherry warm keeps native code for the later runs of a script, but /dev/null is a stream and no later run could read it again"
+                ),
+                "{}",
+                text(&out.stderr)
+            );
+        }
         assert_eq!(started(&sb), Vec::<String>::new());
     }
 
@@ -1095,7 +1203,7 @@ mod with_a_stand_in {
         let file = sb.path().join(format!("{name}.bin"));
         fs::write(&file, section).expect("writes");
         format!(
-            "cat > '{}'\ncat '{}'\necho '{name} report' >&2",
+            "keep {}\ngive {}\nsay {name} report",
             handed(sb, name).display(),
             file.display()
         )
@@ -1144,7 +1252,7 @@ mod with_a_stand_in {
             &sb,
             &print(&ours()),
             &format!(
-                "env > '{}'\n{}",
+                "vars {}\n{}",
                 seen.display(),
                 answer_keeping(&sb, "entries", &section)
             ),
@@ -1214,7 +1322,7 @@ mod with_a_stand_in {
         stand_in_with(
             &sb,
             &print(&ours()),
-            "echo 'cig-cherry: unknown command `entries`' >&2\nexit 2",
+            "say cig-cherry: unknown command `entries`\nexit 2",
             &answer_keeping(&sb, "bodies", &section),
         );
         let out = sb.cig(&["cherry", "warm", "s.cig"]);
@@ -1256,8 +1364,8 @@ mod with_a_stand_in {
         stand_in_with(
             &sb,
             &print(&ours()),
-            "echo 'cig-cherry: unknown command `entries`' >&2\nexit 2",
-            "cat > /dev/null",
+            "say cig-cherry: unknown command `entries`\nexit 2",
+            "swallow",
         );
         let none = sb.cig(&["cherry", "warm", "--verbose", "s.cig"]);
         assert_eq!(none.status.code(), Some(0), "{}", text(&none.stderr));
@@ -1335,7 +1443,7 @@ mod with_a_stand_in {
         stand_in_with(
             &sb,
             &print(&ours()),
-            "echo 'cig-cherry: reading' >&2\nprintf 'cig-cherry: the lowering \\033[2Jdeclines it\\n' >&2\nexit 3",
+            "say cig-cherry: reading\nsay cig-cherry: the lowering \\x1b[2Jdeclines it\nexit 3",
             &answer_keeping(&sb, "bodies", &section),
         );
         let out = sb.cig(&["cherry", "warm", "s.cig"]);
@@ -1385,7 +1493,7 @@ mod with_a_stand_in {
         stand_in_with(
             &sb,
             &print(&ours()),
-            "cat > /dev/null\necho 'entries report' >&2",
+            "swallow\nsay entries report",
             &answer_keeping(&sb, "bodies", &section),
         );
         let out = sb.cig(&["cherry", "warm", "--verbose", "s.cig"]);
@@ -1411,7 +1519,7 @@ mod with_a_stand_in {
         // Nothing from either: nothing to warm, and the earlier entry
         // goes.
         let _ = fs::remove_file(sb.path().join("started"));
-        stand_in_with(&sb, &print(&ours()), "cat > /dev/null", "cat > /dev/null");
+        stand_in_with(&sb, &print(&ours()), "swallow", "swallow");
         let out = sb.cig(&["cherry", "warm", "s.cig"]);
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
         assert_eq!(
@@ -1447,43 +1555,47 @@ mod with_a_stand_in {
         let cases: [(&str, String, &str); 8] = [
             (
                 "its generator fails",
-                "cat > /dev/null\necho 'fn1 entry int' >&2\necho 'cranelift: no such block' >&2\nexit 4".to_string(),
+                "swallow\nsay fn1 entry int\nsay cranelift: no such block\nexit 4".to_string(),
                 "its generator failed on the script (exit status 4): cranelift: no such block",
             ),
             (
                 "it is ended by a signal",
-                "kill -9 $$".to_string(),
-                "it was ended by signal 9",
+                "die".to_string(),
+                if cfg!(unix) {
+                    "it was ended by signal 9"
+                } else {
+                    "it ended with exit status 9"
+                },
             ),
             (
                 "it ends with a status that is none of its own",
-                "cat > /dev/null\nexit 5".to_string(),
+                "swallow\nexit 5".to_string(),
                 "it ended with exit status 5",
             ),
             (
                 "it prints half a section",
-                format!("cat > /dev/null\ncat '{}'", half.display()),
+                format!("swallow\ngive {}", half.display()),
                 "what it answered is no section: ",
             ),
             (
                 "it gives the top level a typed entry",
-                format!("cat > /dev/null\ncat '{}'", top.display()),
+                format!("swallow\ngive {}", top.display()),
                 "entry 0 is for the top level, which nothing calls",
             ),
             (
                 "it writes more than an entry holds",
-                "cat > /dev/null\nhead -c 70000000 /dev/zero".to_string(),
+                "swallow\nzeros out 70000000".to_string(),
                 "it answered with more than 64 MiB, which no entry holds",
             ),
             (
                 "it says it does not know the command, after it wrote more than an entry holds",
-                "head -c 70000000 /dev/zero\nexit 2".to_string(),
+                "zeros out 70000000\nexit 2".to_string(),
                 "it answered with more than 64 MiB, which no entry holds",
             ),
             (
                 "it never answers",
-                format!("echo $$ > '{}'\nexec sleep 600", pid.display()),
-                "it did not answer in 400 milliseconds and was stopped",
+                format!("pid {}\nsleep 600", pid.display()),
+                "it did not answer in 5 seconds and was stopped",
             ),
         ];
         for (what, entries, rest) in &cases {
@@ -1495,10 +1607,7 @@ mod with_a_stand_in {
             stand_in_with(&sb, &print(&ours()), entries, &bodies);
             let started_at = std::time::Instant::now();
             let trusted = trusted_maker(&sb);
-            let out = sb.cig_with(
-                &["cherry", "warm", "s.cig"],
-                &[("CIG_INTERNAL_CHERRY_LIMIT_MS", "400")],
-            );
+            let out = sb.cig_with(&["cherry", "warm", "s.cig"], &limit_for(entries));
             assert_failed(&sb, &out, "E2382", phrase, what);
             assert!(
                 text(&out.stderr).contains(&format!(
@@ -1624,11 +1733,11 @@ mod with_a_stand_in {
             ("a compiler with no `entries`", "exit 2".to_string()),
             (
                 "a compiler that does not take the text",
-                "echo 'cig-cherry: declined' >&2\nexit 3".to_string(),
+                "say cig-cherry: declined\nexit 3".to_string(),
             ),
             (
                 "a compiler with nothing to give for the text",
-                "cat > /dev/null".to_string(),
+                "swallow".to_string(),
             ),
             (
                 "a compiler that lowered another module",
@@ -1842,12 +1951,7 @@ mod with_a_stand_in {
         let file = at("bin");
         fs::write(&file, section).expect("writes");
         format!(
-            "n=\nprev=\nfor a in \"$@\"; do\n  if [ \"$prev\" = --profile ]; then n=$a; fi\n  prev=$a\ndone\n\
-             cat > '{all}'\nrm -f '{profile}'\n\
-             if [ -n \"$n\" ]; then\n  size=$(wc -c < '{all}')\n  head -c $((size - n)) '{all}' > '{before}'\n  tail -c \"$n\" '{all}' > '{profile}'\n\
-             \x20 cmp -s '{profile}' '{expected}' || {{ echo \"the last $n bytes of standard input are not the profile\" >&2; exit 3; }}\n\
-             else\n  cp '{all}' '{before}'\nfi\n\
-             cat '{file}'\necho '{name} report' >&2",
+            "frame {all}\t{before}\t{profile}\t{expected}\ngive {file}\nsay {name} report",
             all = at("in"),
             before = at("before"),
             profile = at("profile"),
@@ -2022,7 +2126,7 @@ mod with_a_stand_in {
         stand_in_with(
             &sb,
             &print(&ours()),
-            "cat > /dev/null\necho 'the profile is of another module: it names aa, and the module the script lowers to is bb' >&2\nexit 3",
+            "swallow\nsay the profile is of another module: it names aa, and the module the script lowers to is bb\nexit 3",
             &framed(&sb, "bodies", &stopping(TYPED)),
         );
         let out = sb.cig(&[
@@ -2252,6 +2356,11 @@ mod with_a_stand_in {
             hex(&other_module),
             hex(&hash)
         );
+        // The reason is the system's, in its own words.
+        let missing = format!(
+            "cannot read the profile nope.cigprof: {}",
+            std::io::Error::from_raw_os_error(2)
+        );
         let cases: [(&str, &str, &str); 7] = [
             ("another module's", "other.cigprof", &another),
             (
@@ -2266,11 +2375,7 @@ mod with_a_stand_in {
                 "longer.cigprof",
                 "longer.cigprof is not a profile: ",
             ),
-            (
-                "missing",
-                "nope.cigprof",
-                "cannot read the profile nope.cigprof: No such file or directory",
-            ),
+            ("missing", "nope.cigprof", &missing),
             (
                 "past the bound",
                 "large.cigprof",
@@ -2399,7 +2504,7 @@ mod with_a_stand_in {
         // does not know is a usage error, said on standard error.
         let old = |then: &str| {
             format!(
-                "for a in \"$@\"; do\n  if [ \"$a\" = --profile ]; then\n    echo 'cig-cherry: reading' >&2\n    echo \"cig-cherry: \\`$1\\` takes no \\`--profile\\` (see \\`cig-cherry --help\\`)\" >&2\n    exit 2\n  fi\ndone\n{then}"
+                "with-profile\nsay cig-cherry: reading\nsay cig-cherry: `{{1}}` takes no `--profile` (see `cig-cherry --help`)\nexit 2\nend\n{then}"
             )
         };
         let phrase = format!(
@@ -2475,7 +2580,7 @@ mod with_a_stand_in {
         stand_in(
             &sb,
             &print(&ours()),
-            "cat > /dev/null\necho 'the profile is of another module: it names aa, and the module on standard input is bb' >&2\nexit 3",
+            "swallow\nsay the profile is of another module: it names aa, and the module on standard input is bb\nexit 3",
         );
         let out = sb.cig(&["cherry", "warm", "--profile", "s.cigprof", "s.cig"]);
         assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
@@ -2675,7 +2780,7 @@ mod with_a_stand_in {
         let bytes = fs::read(&exe).expect("the compiler");
         let next = exe.with_extension("next");
         fs::write(&next, &bytes).expect("writes");
-        fs::set_permissions(&next, fs::Permissions::from_mode(0o755)).expect("chmod");
+        runnable(&next);
         fs::OpenOptions::new()
             .write(true)
             .open(&next)
@@ -2822,10 +2927,7 @@ mod with_a_stand_in {
         sb.write("a.cig", SCRIPT);
         // It answers as a compiler does, and writes another file over
         // its own before it ends.
-        let rewrites = format!(
-            "{}\ncp \"$0\" \"$0.next\"\necho '# another build' >> \"$0.next\"\nmv \"$0.next\" \"$0\"",
-            answer(&sb, &stopping(SCRIPT))
-        );
+        let rewrites = format!("{}\nrewrite-self", answer(&sb, &stopping(SCRIPT)));
         stand_in(&sb, &print(&ours()), &rewrites);
         let before = fs::read(exe(&sb)).expect("the compiler");
         let out = sb.cig(&["cherry", "warm", "a.cig"]);
@@ -2886,7 +2988,7 @@ mod with_a_stand_in {
         // asked about: the trust moves all the same, and the two entries
         // the second made are counted; the script's own entry, which the
         // first made, is removed and is not.
-        stand_in(&sb, &print(&ours()), "cat > /dev/null\n# a third build");
+        stand_in(&sb, &print(&ours()), "swallow\n# a third build");
         let out = sb.cig(&["cherry", "warm", "b.cig", "--verbose"]);
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
         assert_eq!(
@@ -2959,6 +3061,8 @@ mod with_a_stand_in {
     /// A compiler that cannot be asked about is not a compiler that is
     /// gone: with its folder closed to this user, nothing says what lies
     /// there, and the entry is not run. With the folder open again it is.
+    /// A folder is closed by its mode, which is Unix's.
+    #[cfg(unix)]
     #[test]
     fn a_compiler_that_cannot_be_asked_about_is_a_miss() {
         let sb = Sandbox::new();
@@ -3013,11 +3117,14 @@ mod with_a_stand_in {
             Some(NOT_USED),
             "a compiler no warm has seen"
         );
-        // What `warm` would not start is no compiler.
-        let moved = first.join("cig-cherry");
-        fs::set_permissions(&moved, fs::Permissions::from_mode(0o644)).expect("chmod");
-        assert!(loaded(&run_of(&sb, "a.cig").1), "a file that is no program");
-        fs::set_permissions(&moved, fs::Permissions::from_mode(0o755)).expect("chmod");
+        // What `warm` would not start is no compiler: by its mode, on Unix.
+        #[cfg(unix)]
+        {
+            let moved = first.join(EXE);
+            fs::set_permissions(&moved, fs::Permissions::from_mode(0o644)).expect("chmod");
+            assert!(loaded(&run_of(&sb, "a.cig").1), "a file that is no program");
+            fs::set_permissions(&moved, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
         assert_eq!(run_of(&sb, "a.cig").1.as_deref(), Some(NOT_USED));
         // A `warm` accepts it, and the script runs warmed again.
         assert_eq!(warm(&sb, "a.cig"), "");
@@ -3047,7 +3154,7 @@ mod with_a_stand_in {
             &sb.path().join("path"),
             &print(&ours()),
             "exit 2",
-            "cat > /dev/null\necho 'the generator fell over' >&2\nexit 4",
+            "swallow\nsay the generator fell over\nexit 4",
         );
         let out = sb.cig(&["cherry", "warm", "a.cig"]);
         let err = text(&out.stderr);
@@ -3099,20 +3206,34 @@ mod with_a_stand_in {
             &second,
             &print(&ours()),
             "exit 2",
-            &format!("cat > /dev/null\ncat '{}'", b_bin.display()),
+            &format!("swallow\ngive {}", b_bin.display()),
         );
         // The first compiler starts that second `warm` while it is asked
         // for the first script's bodies, and answers when it has ended.
-        let meanwhile = format!(
-            "cd '{root}' && env -i HOME='{root}' CIGSCRIPT_HOME='{home}' XDG_CONFIG_HOME='{root}/xdg/config' XDG_DATA_HOME='{root}/xdg/data' XDG_CACHE_HOME='{root}/xdg/cache' XDG_STATE_HOME='{root}/xdg/state' PATH='{path}' NO_COLOR=1 CIG_SEAL_KEY=file CIG_AUTO_LOWER=off CIG_INTERNAL_NO_NS_PROBE=1 CIG_INTERNAL_TRACKER_DIR='{root}/tracker' CIG_UPDATE_MANIFEST='{root}/no-releases.json' '{cig}' cherry warm b.cig > '{root}/second.out' 2>&1",
-            home = sb.home().display(),
-            path = second.display(),
-            cig = env!("CARGO_BIN_EXE_cig"),
-        );
+        let meanwhile = [
+            format!("env HOME={root}"),
+            format!("env CIGSCRIPT_HOME={}", sb.home().display()),
+            format!("env XDG_CONFIG_HOME={root}/xdg/config"),
+            format!("env XDG_DATA_HOME={root}/xdg/data"),
+            format!("env XDG_CACHE_HOME={root}/xdg/cache"),
+            format!("env XDG_STATE_HOME={root}/xdg/state"),
+            format!("env PATH={}", second.display()),
+            "env NO_COLOR=1".to_string(),
+            "env CIG_SEAL_KEY=file".to_string(),
+            "env CIG_AUTO_LOWER=off".to_string(),
+            "env CIG_INTERNAL_NO_NS_PROBE=1".to_string(),
+            format!("env CIG_INTERNAL_TRACKER_DIR={root}/tracker"),
+            format!("env CIG_UPDATE_MANIFEST={root}/no-releases.json"),
+            format!(
+                "run {root}\t{root}/second.out\t{}\tcherry\twarm\tb.cig",
+                env!("CARGO_BIN_EXE_cig")
+            ),
+        ]
+        .join("\n");
         stand_in(
             &sb,
             &print(&ours()),
-            &format!("cat > /dev/null\n{meanwhile}\ncat '{}'", a_bin.display()),
+            &format!("swallow\n{meanwhile}\ngive {}", a_bin.display()),
         );
         let out = sb.cig(&["cherry", "warm", "a.cig"]);
         let err = text(&out.stderr);
@@ -3147,7 +3268,7 @@ mod with_a_stand_in {
         sb.write("a.cig", SCRIPT);
         sb.write("b.cig", SECOND);
         let image = sb.write("image", "image 1f0e\n");
-        let versions = format!("{}\ncat '{}'", print(&ours()), image.display());
+        let versions = format!("{}\ngive {}", print(&ours()), image.display());
         stand_in(&sb, &versions, &answer(&sb, &stopping(SCRIPT)));
         let exe = PathBuf::from(exe(&sb));
         let file = fs::read(&exe).expect("the compiler");
@@ -3603,9 +3724,7 @@ mod with_a_stand_in {
     #[test]
     fn warm_says_when_the_compiler_does_not_read_the_kept_profile() {
         let refusing = |status: u32, says: &str, then: &str| {
-            format!(
-                "for a in \"$@\"; do\n  if [ \"$a\" = --profile ]; then\n    cat > /dev/null\n    echo '{says}' >&2\n    exit {status}\n  fi\ndone\n{then}"
-            )
+            format!("with-profile\nswallow\nsay {says}\nexit {status}\nend\n{then}")
         };
         let format_1 = "the last 215 bytes of standard input do not read as a profile: its format is not the one this reads, at byte 8";
         let no_option = "cig-cherry: `bodies` takes no `--profile`";
