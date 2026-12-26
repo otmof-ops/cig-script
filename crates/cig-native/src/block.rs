@@ -1,0 +1,212 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! What native code knows of the block a value points to (since
+//! interface 10).
+//!
+//! A value that owns memory is a tag and an address
+//! ([`mod@value`](crate::value)), and the address is a block's. Of every
+//! such block native code knows its first word, which says how many values
+//! hold it. Of a list's and of a map's it knows where the items lie:
+//!
+//! ```text
+//! offset  size
+//!      0     8  count  how many values hold the block             every kind
+//!      8     8         the runtime's own
+//!     16     8  busy   zero while nobody reads or changes it      lists, maps
+//!     24     8  room   how many items the memory at `items` takes
+//!     32     8  items  the address of the first item
+//!     40     8  len    how many items there are
+//!     48     8         the runtime's own                          maps
+//!     56     4  shape  the map's shape, or zero for none
+//! ```
+//!
+//! A list's item is a value ([`value::SIZE`](crate::value::SIZE)). A map's
+//! is an entry of [`ENTRY`] bytes, a key and then its value, which begins
+//! [`ENTRY_VALUE`] bytes in. A map with no shape keeps its entries somewhere
+//! else, and `room`, `items` and `len` say nothing of it.
+//!
+//! **What native code may do.**
+//!
+//! - It may count one holder more, and one less while there is more than
+//!   one. The last holder is the runtime's to take away: that frees the
+//!   block and what is in it.
+//! - It may read the items and write over them while `busy` is zero, and
+//!   add one behind the last where there is room for it, which it then
+//!   counts in `len`.
+//! - It writes nothing else of the block.
+//!
+//! **Who holds this true.** The parts that are cig's own types are held at
+//! compile time, beside those types. The rest is laid out by Rust's library,
+//! which promises none of it: where a counted pointer keeps its count, a
+//! cell its flag, and a vector its three words. So nothing rests on its
+//! word. Before the runtime lets machine code run it makes a list and a map
+//! and holds their blocks to these constants ([`agrees`]), and a program
+//! whose runtime was laid out otherwise runs on its bytecode.
+
+use core::cell::RefCell;
+use core::mem::size_of;
+use std::rc::Rc;
+
+/// Where a block says how many values hold it: a word, for every kind of
+/// value from [`value::OWNS`](crate::value::OWNS) on.
+pub const COUNT: usize = 0;
+
+/// Where a list's or a map's block has a word that is zero while nobody
+/// reads or changes what is in it.
+pub const BUSY: usize = 16;
+
+/// Where a list's or a map's block says how many items the memory at
+/// [`ITEMS`] has room for.
+pub const ROOM: usize = 24;
+
+/// Where a list's or a map's block has the address of its first item. It
+/// is an address even where there is no item, and never zero.
+pub const ITEMS: usize = 32;
+
+/// Where a list's or a map's block says how many items there are.
+pub const LEN: usize = 40;
+
+/// Where a map's block has its shape: four bytes, zero for none.
+pub const SHAPE: usize = 56;
+
+/// A map's item: the bytes from one entry to the next.
+pub const ENTRY: usize = 24;
+
+/// Where an entry's value begins.
+pub const ENTRY_VALUE: usize = 8;
+
+/// The first word of `held`'s block, which is its count when a counted
+/// pointer lies as [`COUNT`] says.
+fn address_of<T>(held: &Rc<T>) -> *const u8 {
+    const { assert!(size_of::<Rc<T>>() == size_of::<*const u8>()) }
+    // SAFETY: a counted pointer to a sized value is one pointer wide
+    // (asserted above for this `T`), and its bytes are read as a pointer.
+    // Nothing is taken out of `held`, which goes on holding its block.
+    unsafe { core::mem::transmute_copy::<Rc<T>, *const u8>(held) }
+}
+
+/// Whether the block `held` points to begins with the count of its holders,
+/// as native code takes the block of any value that owns memory to
+/// ([`COUNT`]).
+pub fn counts<T>(held: &Rc<T>) -> bool {
+    let block = address_of(held);
+    let what = Rc::as_ptr(held).cast::<u8>();
+    // The value lies behind the two counts, so the first word is one of them.
+    if (what as usize).checked_sub(block as usize) != Some(BUSY) {
+        return false;
+    }
+    let one = Rc::strong_count(held);
+    // SAFETY: the 16 bytes in front of the value are the block's counts, two
+    // words the library wrote when it made the block. `held` keeps the block
+    // alive, and nothing writes to it while this reads.
+    let first = || unsafe { block.add(COUNT).cast::<usize>().read() };
+    let more = Rc::clone(held);
+    let counted = first() == one + 1;
+    drop(more);
+    counted && first() == one
+}
+
+/// Whether the block of `held`, a list or a map, lies as this module says:
+/// its count, its flag, and the vector of its items, which is the first
+/// thing in `T`. `items` is what that vector says of itself: the address of
+/// its first item, how many it has room for, and how many it has.
+///
+/// The answer is worth most for a vector whose three words differ, and
+/// differ from the count. Nothing is changed. A `held` that somebody reads or
+/// changes just now is not as it should be, and the answer is `false`.
+pub fn agrees<T>(held: &Rc<RefCell<T>>, items: (*const u8, usize, usize)) -> bool {
+    const VECTOR: usize = 3 * size_of::<u64>();
+    if size_of::<usize>() != size_of::<u64>()
+        || size_of::<T>() < VECTOR
+        || size_of::<RefCell<T>>() != size_of::<T>() + size_of::<u64>()
+    {
+        return false;
+    }
+    let block = address_of(held);
+    let what = held.as_ptr().cast::<u8>().cast_const();
+    // The flag is the one word of the cell that is not `T`'s: in front of it.
+    if (what as usize).checked_sub(block as usize) != Some(ROOM) || !counts(held) {
+        return false;
+    }
+    // SAFETY: `at` is one of the constants from `BUSY` to `LEN`. The word at
+    // `BUSY` is the cell's flag: the block's 16 bytes of counts end there
+    // (`counts`), `T` begins eight bytes on, and the cell has no other byte.
+    // The three behind it are the first 24 bytes of `T`, a vector: three
+    // words, each written when the vector was made. `held` keeps the block
+    // alive, and nothing writes to it while this reads.
+    let word = |at: usize| unsafe { block.add(at).cast::<usize>().read() };
+    let quiet = word(BUSY) == 0;
+    let read = held.try_borrow().is_ok_and(|_reading| word(BUSY) != 0);
+    let changed = held.try_borrow_mut().is_ok_and(|_changing| word(BUSY) != 0);
+    let (first, room, len) = items;
+    quiet
+        && read
+        && changed
+        && word(ITEMS) == first as usize
+        && word(ROOM) == room
+        && word(LEN) == len
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod tests {
+    use super::*;
+    use crate::text::Text;
+
+    fn list(room: usize, items: &[[u64; 2]]) -> Rc<RefCell<Vec<[u64; 2]>>> {
+        let mut made = Vec::with_capacity(room);
+        made.extend_from_slice(items);
+        Rc::new(RefCell::new(made))
+    }
+
+    fn said(list: &Rc<RefCell<Vec<[u64; 2]>>>) -> (*const u8, usize, usize) {
+        let items = list.borrow();
+        (items.as_ptr().cast(), items.capacity(), items.len())
+    }
+
+    /// The library this crate is built with lays a counted cell of a vector
+    /// out as the constants say. Where this fails, machine code does not run
+    /// and no result is wrong: the constants have to follow the library.
+    #[test]
+    fn a_vector_in_a_counted_cell_lies_as_the_constants_say() {
+        let one = list(7, &[[1, 2], [3, 4], [5, 6]]);
+        let _two = Rc::clone(&one);
+        assert!(agrees(&one, said(&one)));
+        assert!(agrees(&list(0, &[]), (8 as *const u8, 0, 0)));
+    }
+
+    /// Each part of the answer is asked for: with one of them wrong it is no.
+    #[test]
+    fn one_word_that_differs_is_no_agreement() {
+        let one = list(7, &[[1, 2], [3, 4], [5, 6]]);
+        let (first, room, len) = said(&one);
+        assert!(agrees(&one, (first, room, len)));
+        assert!(!agrees(&one, (first.wrapping_add(16), room, len)));
+        assert!(!agrees(&one, (first, room + 1, len)));
+        assert!(!agrees(&one, (first, room, len + 1)));
+        assert!(!agrees(&one, (first, len, room)));
+        let reading = one.borrow();
+        assert!(!agrees(&one, (first, room, len)));
+        drop(reading);
+        let changing = one.borrow_mut();
+        assert!(!agrees(&one, (first, room, len)));
+        drop(changing);
+        assert!(agrees(&one, (first, room, len)));
+        // What is no vector in a cell of one word more than itself.
+        assert!(!agrees(&Rc::new(RefCell::new(5u64)), (first, room, len)));
+    }
+
+    /// Every kind of block begins with its count, whatever is in it.
+    #[test]
+    fn a_block_begins_with_its_count() {
+        assert!(counts(&Rc::new(5u8)));
+        assert!(counts(&Rc::new([0u64; 9])));
+        assert!(counts(&Rc::new(String::from("text"))));
+        assert!(counts(&Rc::new(RefCell::new(Text::new("text")))));
+        // A block whose value has to lie further on has its counts further on
+        // as well, and is no block native code may count in.
+        #[repr(align(64))]
+        struct Far(#[allow(dead_code)] u8);
+        assert!(!counts(&Rc::new(Far(1))));
+    }
+}

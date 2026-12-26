@@ -23,8 +23,26 @@ pub type Map = Rc<RefCell<crate::shape::Entries>>;
 /// A list's items. It reads and is changed as the `Vec` it holds (it
 /// derefs to it); what it adds is its drop, which is no deeper on the
 /// stack however deep the list is nested ([`crate::drops`]).
+///
+/// Its layout is stated, because native code finds a list's items by it
+/// ([`cig_native::block`]).
 #[derive(Default)]
+#[repr(C)]
 pub struct Items(Vec<Value>, crate::drops::Leave);
+
+// The vector is the first thing in a list.
+const _: () = assert!(std::mem::offset_of!(Items, 0) == 0);
+
+/// Whether a list's block and a map's lie as native code reads them
+/// ([`cig_native::block`]). Rust's library lays a part of each out as it
+/// likes, so this is asked before a program's native code is loaded.
+pub(crate) fn blocks_agree() -> bool {
+    let mut items = Vec::with_capacity(5);
+    items.extend([Value::Int(1), Value::Null]);
+    let said = (items.as_ptr().cast(), items.capacity(), items.len());
+    cig_native::block::agrees(&Rc::new(RefCell::new(Items::from(items))), said)
+        && crate::shape::agrees()
+}
 
 impl Drop for Items {
     #[inline(always)]

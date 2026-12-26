@@ -67,6 +67,7 @@ use indexmap::IndexMap;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
+use std::rc::Rc;
 use table::Table;
 
 /// No shape: the map's keys are found by looking them up.
@@ -528,6 +529,10 @@ fn key_of(name: &str, held: Option<&Key>) -> Key {
 /// Each function that changes a map keeps the shape true: one that adds
 /// a key at the end moves the shape along the tree, one that puts a
 /// value where a key already is leaves it, and anything else drops it.
+///
+/// Its layout is stated, because native code finds a record's values and
+/// its shape by it ([`cig_native::block`]).
+#[repr(C)]
 pub struct Entries {
     /// The entries of a map that is a row. Empty when `many` holds them.
     row: Vec<(Key, Value)>,
@@ -536,6 +541,35 @@ pub struct Entries {
     shape: u32,
     /// The end of this map's drop ([`crate::drops`]): the last field.
     _leave: crate::drops::Leave,
+}
+
+// What native code is compiled against, as far as cig's own types decide it:
+// the row is the first thing in a map, its shape lies where the constant
+// says, and an entry's value where it does. Where the library puts a vector's
+// words and a cell's flag is asked before native code runs ([`agrees`]).
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    use cig_native::block;
+    use std::mem::offset_of;
+    assert!(offset_of!(Entries, row) == 0);
+    assert!(block::ROOM + offset_of!(Entries, shape) == block::SHAPE);
+    assert!(STEP == block::ENTRY);
+    assert!(offset_of!((Key, Value), 1) == block::ENTRY_VALUE);
+};
+
+/// Whether a map's block lies as native code reads it. The map this looks at
+/// is given no shape: a shape is made in the thread's tree, and stays there.
+pub(crate) fn agrees() -> bool {
+    let mut row = Vec::with_capacity(5);
+    row.extend(["a", "b"].map(|key| (Text::from(key), Value::Null)));
+    let said = (row.as_ptr().cast(), row.capacity(), row.len());
+    let map = Entries {
+        row,
+        many: None,
+        shape: NONE,
+        _leave: crate::drops::Leave::new(),
+    };
+    cig_native::block::agrees(&Rc::new(RefCell::new(map)), said)
 }
 
 impl Default for Entries {
