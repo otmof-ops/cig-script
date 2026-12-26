@@ -27,6 +27,9 @@ INTROS = {
            "takes (null in a dry run and under `cig check`). A tool written in CigScript checks the cig it was handed "
            "against what it was written for with these, and names its own run; the pin (`# cig 1.2` under the shebang) "
            "is how a script asks for the right one in the first place.",
+    "time": "`time.now_ms` is the time of day: whole milliseconds since 1970, and set back whenever somebody sets the "
+            "clock. `time.mono_ns` is for how long something takes: nanoseconds since the run first asked, on a clock "
+            "that only goes forward. Take one before and one after, and subtract.",
     "env": "Reading the environment is free; setting or unsetting it is a burn, journaled as irreversible because the "
            "kernel cannot restore another process's view of it.",
 }

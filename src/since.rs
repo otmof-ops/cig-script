@@ -67,6 +67,7 @@ const LATER: &str = "\
 1.12.0 proc.apply_layer proc.discard_layer
 1.20.0 pass.issue pass.find pass.memo pass.check pass.narrow pass.spend pass.show pass.recording
 1.26.0 string.count list.repeat list.counts list.count list.extend map.inc
+1.27.0 time.mono_ns
 ";
 
 /// The kinds of value that have methods, as the catalogue names them.

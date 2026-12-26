@@ -106,9 +106,12 @@ Reads are free; anything that changes a file is a **burn**, snapshotted before a
 
 ## time
 
+`time.now_ms` is the time of day: whole milliseconds since 1970, and set back whenever somebody sets the clock. `time.mono_ns` is for how long something takes: nanoseconds since the run first asked, on a clock that only goes forward. Take one before and one after, and subtract.
+
 | function | args | effect |
 |---|---|---|
 | `time.now_ms` | 0 | read |
+| `time.mono_ns` | 0 | read |
 | `time.now_iso` | 0 | read |
 | `time.stamp` | 0 | read |
 | `time.sleep_ms` | 1 | pure |

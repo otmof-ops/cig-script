@@ -11,6 +11,7 @@ use crate::value::{expect_int, Builtin, Effect, Value};
 
 pub static TABLE: &[Builtin] = &[
     b("time.now_ms", Effect::Read, 0, Some(0), now_ms),
+    b("time.mono_ns", Effect::Read, 0, Some(0), mono_ns),
     b("time.now_iso", Effect::Read, 0, Some(0), now_iso),
     b("time.stamp", Effect::Read, 0, Some(0), stamp),
     b("time.sleep_ms", Effect::Pure, 1, Some(1), sleep_ms).only_once(),
@@ -19,6 +20,18 @@ pub static TABLE: &[Builtin] = &[
 
 fn now_ms(_: &mut Interp, _: &[Value], _: Span) -> Result<Value, Diagnostic> {
     Ok(Value::Int(chrono::Utc::now().timestamp_millis()))
+}
+
+/// Nanoseconds since this process first asked, on a clock that only goes
+/// forward: for how long something takes. `time.now_ms` is the time of day,
+/// and whoever sets that sets it back too. Counted from the first question
+/// and not from when the machine started, which is nobody's business.
+fn mono_ns(_: &mut Interp, _: &[Value], _: Span) -> Result<Value, Diagnostic> {
+    static FIRST: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let since = FIRST.get_or_init(std::time::Instant::now).elapsed();
+    Ok(Value::Int(
+        i64::try_from(since.as_nanos()).unwrap_or(i64::MAX),
+    ))
 }
 
 fn now_iso(_: &mut Interp, _: &[Value], _: Span) -> Result<Value, Diagnostic> {
@@ -52,4 +65,32 @@ fn format_ms(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> 
         crate::diagnostics::runtime("time.format_ms: timestamp out of range").at(s)
     })?;
     Ok(Value::str(dt.format(pattern).to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::burn::{Kernel, Mode};
+
+    fn asked(i: &mut Interp) -> i64 {
+        match mono_ns(i, &[], Span::default()) {
+            Ok(Value::Int(ns)) => ns,
+            _ => panic!("a whole number"),
+        }
+    }
+
+    /// It starts near nothing, never goes back, and counts what a wait takes.
+    #[test]
+    fn the_clock_for_how_long_only_goes_forward() {
+        let mut i = Interp::new(Kernel::ephemeral(Mode::Run));
+        let mut last = asked(&mut i);
+        assert!(last >= 0);
+        for _ in 0..10_000 {
+            let now = asked(&mut i);
+            assert!(now >= last, "{now} after {last}");
+            last = now;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(asked(&mut i) - last >= 5_000_000);
+    }
 }
