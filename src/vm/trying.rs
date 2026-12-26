@@ -211,7 +211,7 @@ struct Trial {
     counted: u64,
     /// The count and the clock when the trial began.
     began: (u64, u64),
-    /// The pace of each turn, in nanoseconds a step.
+    /// The pace of each turn, in nanoseconds a step (on Windows, cycles).
     with: Vec<f64>,
     without: Vec<f64>,
     /// The function is one the compiler's rule refused: it has its native code
@@ -598,8 +598,9 @@ fn draw() -> bool {
     getrandom::getrandom(&mut byte).is_err() || byte[0] & 1 == 1
 }
 
-/// The nanoseconds a processor has worked on this thread
-/// ([`crate::burn::paces::worked`]). A test's clock goes by the steps, `steps` of
+/// What a processor has worked on this thread, in nanoseconds or on Windows in
+/// cycles ([`crate::burn::paces::worked`]): a trial holds one turn's to
+/// another's, whatever the unit. A test's clock goes by the steps, `steps` of
 /// them so far, and by whether the function that is tried is `open`.
 fn clock(steps: u64, open: bool) -> Option<u64> {
     #[cfg(test)]

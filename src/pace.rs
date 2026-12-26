@@ -78,10 +78,19 @@
 //! same program took 27 ms on one and 58 ms on another.
 //!
 //! **What a sample's core is, is its system's:** the core's number on
-//! Linux, and on macOS the kind of the core, its performance level
-//! ([`Kinds`]). Nothing here asks which. What keeps the two out of one
-//! record is the record's name ([`crate::burn::paces`]), which has its
-//! system in it on macOS.
+//! Linux and Windows, and on macOS the kind of the core, its performance
+//! level ([`Kinds`]). Nothing here asks which.
+//!
+//! **So is the unit of its time.** Linux and macOS count nanoseconds of
+//! processor time. Windows counts the cycles its kernel charges a process
+//! and a thread, because its processor times move once in 15.6 ms. A time
+//! is only ever divided by its run's steps and held to another of the same
+//! record, and no figure in this file is a time, so the field that is
+//! called `nanos` holds cycles there and nothing else changes.
+//!
+//! What keeps two units, and two meanings of a core, out of one record is
+//! the record's name ([`crate::burn::paces`]), which has its system in it
+//! on Windows and on macOS.
 
 use crate::ranks::{self, Group};
 
@@ -134,15 +143,16 @@ pub(crate) const START: [u8; 10] = *b"cigpace\0\x01\0";
 pub(crate) const MOST_BYTES: usize =
     HEADER_LEN + SAMPLE_LEN * (MOST_BEFORE + 2 * MOST_DRAWN) + SEAL_LEN;
 
-/// The most nanoseconds a sample holds: three days and six hours.
+/// The most nanoseconds a sample holds: three days and six hours. Of
+/// Windows' cycles it is a day at 3 GHz.
 const MOST_NANOS: u64 = (1 << 48) - 1;
 
 /// What the capacities a record is told say of two cores that differ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kinds {
-    /// Which of them is the stronger: Linux's `cpu_capacity`. A run on a
-    /// weaker core that took less time is the faster whatever the cores
-    /// are.
+    /// Which of them is the stronger: Linux's `cpu_capacity`, and the
+    /// efficiency class Windows gives each core. A run on a weaker core
+    /// that took less time is the faster whatever the cores are.
     Ordered,
     /// That they are two kinds, and no more: the performance levels of a
     /// Mac, where the level of a core is told by its number and no machine
@@ -157,7 +167,7 @@ pub(crate) struct Sample {
     /// The steps the script took.
     pub(crate) steps: u64,
     /// The CPU time of the process, from its start to the end of the
-    /// script's own work, in nanoseconds.
+    /// script's own work, in nanoseconds; on Windows, in cycles.
     pub(crate) nanos: u64,
     /// The core it ended on.
     pub(crate) core: u16,
