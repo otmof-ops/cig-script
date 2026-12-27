@@ -684,7 +684,7 @@ enum Held {
 
 impl Captures {
     /// What `take` gives for each upvalue of `of`, in their order.
-    #[inline]
+    #[inline(always)]
     fn of(of: &[UpvalDesc], mut take: impl FnMut(&UpvalDesc) -> Capture) -> Captures {
         let held = match of {
             [] => Held::None,
@@ -2287,15 +2287,14 @@ impl<'p> $Host<'_, '_, 'p> {
         let value = regs.get(w.c() as usize)?;
         let mut map = map.try_borrow_mut().ok()?;
         let site = proto.sites.get(at)?;
-        let slot = match shaped(&map, site) {
-            Some(i) => map.field_mut(i)?,
-            None => {
-                let i = field_elsewhere(proto, at, &map, w.b())?;
-                ctx.ways = proto.ways.start();
-                map.get_index_mut(i)?.1
-            }
+        let Some(i) = shaped(&map, site) else {
+            let written = write_elsewhere(proto, at, &mut map, w.b(), value);
+            ctx.ways = proto.ways.start();
+            drop(map);
+            drop(written?);
+            return Some(());
         };
-        copy_into(slot, value);
+        copy_into(map.field_mut(i)?, value);
         Some(())
     }
 
@@ -4846,6 +4845,7 @@ impl<T: Tier> Machine<'_, T> {
     /// which [`Machine::can_capture`] said it can capture: a register's
     /// cell where it carries one and a copy of its value where not, and an
     /// upvalue as the frame's own closure has it.
+    #[inline(always)]
     fn capture(&self, base: usize, d: &UpvalDesc) -> Capture {
         let nothing = || Capture::Value(Value::Null);
         match d.kind {
@@ -4869,6 +4869,10 @@ impl<T: Tier> Machine<'_, T> {
     /// [`Machine::can_capture`] said it can take its upvalues there.
     #[inline(always)]
     fn closure(&self, program: &Rc<Program>, child: usize, of: &Head, base: usize) -> Value {
+        // The block is there first, so that each part goes straight to its place in it.
+        // A whole that is made on the stack is written there word by word and copied two
+        // words at a time, and the processor waits for that.
+        let room = crate::value::Room::new();
         // A list or a map can come to hold the closure that captured it. A
         // cell can too, and there its frame sees to it when it ends.
         let mut may_be_held = false;
@@ -4877,7 +4881,7 @@ impl<T: Tier> Machine<'_, T> {
             may_be_held |= matches!(&c, Capture::Value(Value::Map(_) | Value::List(_)));
             c
         });
-        let f = Value::Func(Rc::new(Function {
+        let f = Value::Func(room.with(Function {
             row: program.functions.row(child),
             name: of.label.clone(),
             body: FnBody::Compiled(CompiledFn {
@@ -8952,14 +8956,13 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
             let v = regs.reg(d.c())?;
             let mut map = map.try_borrow_mut().ok()?;
             let site = proto.sites.get(pc)?;
-            let slot = match shaped(&map, site) {
-                Some(i) => map.field_mut(i)?,
-                None => {
-                    let i = field_elsewhere(proto, pc, &map, d.b())?;
-                    map.get_index_mut(i)?.1
-                }
+            let old = match shaped(&map, site) {
+                Some(i) => std::mem::replace(map.field_mut(i)?, v.copy()),
+                None => match write_elsewhere(proto, pc, &mut map, d.b(), v)? {
+                    Written::Over(old) => old,
+                    Written::AtTheEnd => return next(),
+                },
             };
-            let old = std::mem::replace(slot, v.copy());
             drop(map);
             release(old);
             return next();
@@ -10219,6 +10222,56 @@ fn field_elsewhere(proto: &Proto, at: usize, map: &Entries, name: u32) -> Option
         return None;
     };
     field_of_another(proto, at, map, name)
+}
+
+/// What became of a field that was written.
+enum Written {
+    /// The map had it, with this value.
+    Over(Value),
+    /// It is the map's last one now.
+    AtTheEnd,
+}
+
+/// `map.name = value` where `map` has another shape than the one the site at `at`
+/// last met, with `name` a constant of the function. The field is where the map has
+/// it. Where the map hasn't got it, it is put at the end, and the site keeps the
+/// shape the map has then: the next one that is that map without its last key, as
+/// the maps are that one constructor makes, gets key and shape without a look at
+/// its keys. `None`, with nothing done, for a map from data that nobody asked for
+/// its shape yet.
+#[inline(never)]
+fn write_elsewhere(
+    proto: &Proto,
+    at: usize,
+    map: &mut Entries,
+    name: u32,
+    value: &Value,
+) -> Option<Written> {
+    let Value::Str(name) = proto.consts.get(name as usize)? else {
+        return None;
+    };
+    let site = proto.sites.get(at)?;
+    let found = site.get();
+    let (to, place) = ((found >> 32) as u32, usize::from(found as u16));
+    // Only the site's own key can be the last one of the shape it keeps, when the
+    // place it keeps is that one's.
+    if map.len() == place && shape::comes_before(map.shape(), to) {
+        map.add_known(name, value.copy(), to);
+        return Some(Written::AtTheEnd);
+    }
+    if map.is_unasked() {
+        return None;
+    }
+    if let Some(i) = field_of_another(proto, at, map, name) {
+        let slot = map.get_index_mut(i)?.1;
+        return Some(Written::Over(std::mem::replace(slot, value.copy())));
+    }
+    map.add_field(name, value.copy());
+    if map.shape() != shape::NONE {
+        proto.ways.keep(site);
+        learn(map, site, map.len() - 1);
+    }
+    Some(Written::AtTheEnd)
 }
 
 /// The same for a name at hand. A shape the site met before is found by that

@@ -269,6 +269,14 @@ impl<S: BuildHasher> Table<S> {
         self.entries.get_mut(place).map(|(_, value)| value)
     }
 
+    /// The first entry at `place` or behind it, and where that is: a place that a
+    /// removed key left is passed over.
+    #[inline]
+    pub(super) fn entry_from(&self, place: usize) -> Option<(usize, &Key, &Value)> {
+        let mut entries = self.entries.iter().enumerate().skip(place);
+        entries.find_map(|(at, (key, value))| Some((at, key.as_ref()?, value)))
+    }
+
     /// The entry at `place`; none where a gap is, and none past the end.
     #[inline(always)]
     pub(super) fn get_index(&self, place: usize) -> Option<(&Key, &Value)> {

@@ -411,6 +411,17 @@ fn last_key(shape: u32) -> Option<Key> {
     })
 }
 
+/// Whether a map of shape `from` is one of shape `to` before it got its last key.
+#[inline]
+pub fn comes_before(from: u32, to: u32) -> bool {
+    from != NONE
+        && SHAPES.with(|tree| {
+            let tree = tree.try_borrow().ok();
+            let made = tree.as_ref().and_then(|tree| tree.nodes.get(to as usize));
+            made.is_some_and(|node| node.parent == from)
+        })
+}
+
 /// The keys of shape `shape`, first to last: for tests and for saying
 /// what a shape is. Empty for [`NONE`] and for [`EMPTY`].
 pub fn keys(shape: u32) -> Vec<Text> {
@@ -564,6 +575,24 @@ fn value_in_row<'a>(row: &'a [(Key, Value)], key: &str) -> Option<&'a Value> {
 #[inline(never)]
 fn slot_in_row<'a>(row: &'a mut [(Key, Value)], key: &str) -> Option<&'a mut Value> {
     row.iter_mut().find(|(k, _)| same(k, key)).map(|(_, v)| v)
+}
+
+/// `row.push((key, value))`. The room is asked for first: where there is some, nothing
+/// can fail any more once the pair is made, and its parts go straight to their places.
+/// By way of the stack they are written in pieces and read back in one, and the
+/// processor waits for that. It was a quarter of the time an object took to make.
+#[inline(always)]
+fn push(row: &mut Vec<(Key, Value)>, key: Key, value: Value) {
+    if row.len() < row.capacity() {
+        row.push((key, value));
+    } else {
+        push_and_grow(row, key, value);
+    }
+}
+
+#[inline(never)]
+fn push_and_grow(row: &mut Vec<(Key, Value)>, key: Key, value: Value) {
+    row.push((key, value));
 }
 
 /// The key a map takes for `name`: the string the caller holds, or one
@@ -821,6 +850,19 @@ impl Entries {
         self.many.as_ref()?.get_index(index)
     }
 
+    /// The first entry at the place `index` or behind it, and its place: for a walk
+    /// that stops in between and goes on later. A place that a removed key left has
+    /// no entry, and is no end ([`Entries::get_index_of`]).
+    #[inline]
+    pub fn entry_from(&self, index: usize) -> Option<(usize, &Key, &Value)> {
+        match &self.many {
+            None => self
+                .get_index(index)
+                .map(|(key, value)| (index, key, value)),
+            Some(many) => many.entry_from(index),
+        }
+    }
+
     /// The value at `index` of a map that has a shape, which is a row:
     /// one check of the index and nothing of the table. `None` past the
     /// row's end, and so for every table: a caller that has no shape to
@@ -999,7 +1041,7 @@ impl Entries {
     #[inline(always)]
     fn push_new(&mut self, key: Key, value: Value) -> usize {
         if self.many.is_none() && self.takes(key.len()) {
-            self.row.push((key, value));
+            push(&mut self.row, key, value);
             return self.row.len() - 1;
         }
         self.push_past_row(key, value)
@@ -2480,6 +2522,24 @@ mod tests {
         }
         assert_eq!(a.shape(), shape);
         assert_eq!(a.len(), 2);
+    }
+
+    #[test]
+    fn a_shape_comes_before_the_ones_that_have_a_key_more() {
+        let mut m = Entries::new();
+        let mut shapes = vec![m.shape()];
+        for key in ["before-a", "before-b", "before-c"] {
+            m.add_field(key, Value::Null);
+            shapes.push(m.shape());
+        }
+        for (i, from) in shapes.iter().enumerate() {
+            for (j, to) in shapes.iter().enumerate() {
+                assert_eq!(comes_before(*from, *to), j == i + 1, "{i} and {j}");
+            }
+            // No shape comes before none, and none before any.
+            assert!(!comes_before(*from, NONE) && !comes_before(NONE, *from));
+        }
+        assert!(!comes_before(NONE, NONE) && !comes_before(EMPTY, u32::MAX));
     }
 
     #[test]

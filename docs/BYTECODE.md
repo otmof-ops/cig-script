@@ -1160,7 +1160,12 @@ open. A lowering writes to them.
   with the map and never copied. An `insertmap` whose key is the
   constant the `loadk` before it loaded (a literal's key) keeps the
   shape the map had and the one the key made of it, so the next map
-  the literal makes takes its shapes without asking for them.
+  the literal makes takes its shapes without asking for them. A
+  `setfield` whose key a map has not got adds it at the end, and keeps
+  the shape the map has then. A shape says which one it came of and by
+  which key. So the next map that is the kept one without its last key,
+  as the maps of one constructor are, gets key and shape with no key
+  compared and nobody asked.
 
   A key the script writes makes a shape. A key it computes (`m[k] = v`)
   follows the shapes there are and makes none. A map the runtime makes of

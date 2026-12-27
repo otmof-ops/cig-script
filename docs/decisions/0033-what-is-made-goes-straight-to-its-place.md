@@ -1,0 +1,57 @@
+<!-- SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script) -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# 0033: What is made goes straight to its place
+
+**Status:** accepted and built, 2026-12-28 (#388, S5: experiments E13 and E14, ideas I115 and I117).
+
+## Context
+
+A processor hands a value from a store to the load behind it without going through memory, if one store wrote all that the load reads. If two stores did, the load waits until both have left the pipeline, 12 cycles or so. Processors count such loads (`ld_blocks.store_forward` on Intel's).
+
+We asked for that number over 54 benchmark programs. In most of them it's nothing. In programs that make objects and closures it was large, and the places were few:
+
+- **An object's fields.** A key and its value were put together on the stack, the key in one store and the value's tag in another, and copied from there into the map 16 bytes at a time. That's one wait a field, a quarter of the 207 cycles that `{x: x, y: y, z: x + y}` takes to make and drop.
+- **A closure.** Its 64 bytes were written to the stack word by word and copied into its block: seven waits.
+
+Rust's library does the same everywhere, and it hardly ever matters. Here it's in the middle of what scripts do most.
+
+The programs that turned up next to these had a larger copy. `json.stringify` made a second tree of the whole value first, in the types of the JSON library: each key and text copied, each key hashed. Then it wrote the text from that and threw the tree away.
+
+## The decision
+
+1. **A pair goes into a map in parts.** The row is asked for room first. Where there is some, nothing can fail between making the pair and writing it, and the compiler writes the parts where they belong. Where there's none, a function that isn't inlined makes room, as before.
+2. **A closure's block is there before the closure.** What it holds is written into the block, one part after another. That takes one line of unsafe code, which says that the block was filled. It's in `value.rs`. The VM has none, as before.
+3. **`json.stringify` and `json.save` write the text from the values,** in one walk. The JSON library still says how a number and a text look, so the text is the same to the byte. Where the walk is lies in a list and not on the thread's stack. A value that was nested 400,000 deep ended the process before, and now it's written.
+
+## What it gives
+
+`cig run` on the build that ships beside the one before: the median ratio of twelve pairs of runs, moments apart, and its 95% interval. The programs are small, and each does one thing.
+
+| | cycles | instructions |
+|---|---:|---:|
+| an object of one field, as a literal | 0.95 (0.94 to 0.96) | 0.99 (0.99 to 0.99) |
+| of three | 0.86 (0.85 to 0.87) | 0.99 (0.99 to 0.99) |
+| of eight | 0.78 (0.77 to 0.79) | 0.98 (0.98 to 0.98) |
+| of twenty | 0.72 (0.71 to 0.72) | 0.96 (0.96 to 0.96) |
+| a function with one captured variable | 0.88 (0.87 to 0.89) | 0.99 (0.99 to 0.99) |
+| with three | 0.93 (0.92 to 0.94) | 1.00 (1.00 to 1.00) |
+| an object with three functions that share a variable | 0.93 (0.92 to 0.95) | 0.99 (0.99 to 0.99) |
+| trees of objects, made and dropped | 0.97 (0.96 to 0.98) | 0.99 (0.99 to 0.99) |
+| 100,000 objects that stay | 0.89 (0.88 to 0.91) | 0.99 (0.99 to 0.99) |
+| records written as JSON | 0.31 (0.30 to 0.32) | 0.34 (0.34 to 0.34) |
+| records read from JSON | 0.91 (0.90 to 0.93) | 0.97 (0.97 to 0.97) |
+
+Instructions hardly change where a wait went away; that's what a wait is. Over the 25 programs of `bench/compute` it's 0.97 (0.96 to 0.97) of the cycles: `json` 0.54, `json-deep` 0.91, `closures` 0.88, and the others stay where they were. So do the twelve ports of Are We Fast Yet, 1.00 (0.99 to 1.00): a wait more or less is little beside what the bytecode engine does for each of their objects. Machine code will show it, once it makes objects by itself.
+
+## What was considered
+
+- **Filling a small list by a plain loop** into room that is there. The library's `extend` moves its iterator, and in a quick build that is three waits a list. In the build that ships there are none, and the loop came out level: 1.02 of the cycles for three items, 0.97 for eight. It stays as it was.
+- **A tag of eight bytes instead of one.** A load of the tag as a whole word would no longer wait. One of 16 bytes still would, and that's what the copies are. It would change every store of a tag in machine code, for part of the gain.
+- **Finding all such places in the library's code.** There's no end to that. The counter names the ones that cost something, and the rest can stay.
+
+## How it is held
+
+- The counter isn't there on GitHub's machines, so no test asks for it. What each place makes is tested as before: maps against a model over random histories, closures on every path of the VM.
+- `json.rs`: `a_value_is_written_as_the_tree_of_it_would_be` holds the text to what the old way wrote, for 4,000 random values, in one line and indented. Among them are maps past a row's 32 keys, and ones that lost keys. `what_has_no_json_is_the_same_error_both_ways` does it for what can't be written: a number that isn't finite, a list that contains itself. `a_value_that_contains_itself_is_found_at_any_depth` looks for one 0 to 20,000 levels in, `a_value_of_any_depth_is_written` writes 400,000.
+- `value.rs`: `a_room_is_one_block_whatever_lies_in_it` for the unsafe line: a block that's never filled, a failure between the two, a second holder, a type of no size and one that must lie at 128 bytes.

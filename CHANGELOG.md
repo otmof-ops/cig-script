@@ -33,6 +33,22 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A field that's added costs what one that's changed does** (#388, decision
+  0032). `o.x = 1` on a map that had no `x` yet left the fast path, and the
+  map's keys were looked through. Machine code had to hand the instruction to
+  the interpreter each time. Now the place in the script knows which kind of map
+  comes of which. An object that gets three fields takes 0.50 of the cycles
+  it took, one that gets eight 0.31. Native code that was made for an earlier
+  build is made again.
+- **Objects and closures take fewer cycles to make** (#388,
+  decision 0033). Their parts were put together on the stack first and copied
+  from there, and the processor had to wait for each copy. An object of eight
+  fields takes 0.78 of the cycles, a function that captured a variable 0.88.
+- **`json.stringify` and `json.save` write the text from the values** (#388,
+  decision 0033). They made a copy of the whole value first, with every key
+  hashed. The text is the same to the byte, in 0.31 of the cycles for a list
+  of records. A value may be nested as deep as memory goes. One of 400,000
+  levels ended the process before.
 - **Fields of parsed data are read like any other** (#388, decision 0031).
   `row.price` of a map from `json.parse` or `csv.parse` looked through the
   map's keys each time, and machine code had to ask the runtime. Now such a map
