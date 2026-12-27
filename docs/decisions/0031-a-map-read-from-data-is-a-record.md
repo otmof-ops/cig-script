@@ -1,0 +1,69 @@
+<!-- SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script) -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# 0031: A map read from data is a record where a script treats it as one
+
+**Status:** accepted and built, 2026-12-27 (#388, S5: idea I101).
+
+## Context
+
+A map's shape says which keys it has, in which order, as one number. A field read remembers the last shape it met and the field's place in it, so the next map of that shape is read with one compare. Machine code does the same.
+
+Until now only a script's own text made shapes. A map from `json.parse` or `csv.parse` had none, so that no input could grow the tree of shapes. The price fell on the programs that read data, and most do. Each `row.price` of a parsed document looked through the keys. Machine code couldn't read such a field at all and asked the runtime for every one.
+
+It went unnoticed because the programs we measure make their own data. We found it with a set of small loops that each do one thing to values from `json.parse`: `s += d[i % 5].n` took machine code 436 instructions a turn, and most of them were the question.
+
+## The decision
+
+### 1. Who gets a shape, and when
+
+- **Rows under a header** (`csv.parse` with `header: true`) are records of one shape from the start.
+- **Objects that come after one another in a list** are too. The parser compares an object's keys with those of the one before it anyway, to share the strings. When all of them agree, the new object takes the other's shape and asks nobody. When they don't, it asks for its own.
+- **Any other map of data** (a document that is one object, a result of a builtin, a caught error) asks for its shape the first time a script names a field of it.
+
+A map asks once. One that's used as a dictionary, whose keys come and go, loses its shape with the first key taken out and doesn't walk the tree again.
+
+### 2. Where the first question is answered
+
+On the general path, not the fast one. The fast paths leave a map that nobody has asked yet, and the general path gives it its shape and reads the field. After that the map is like any other. The VM's hot loop has no new test in it: the check sits in the function that is called when a site doesn't know a shape.
+
+### 3. What data may not do
+
+Whatever a script is fed, the tree stays small:
+
+- data makes at most 4,096 shapes in a run, and a script's own text still has the other 61,440;
+- it makes no more than half of the shapes that may follow another, so a script's literals always find room;
+- it makes none for a key of more than 64 bytes. The tree keeps its keys for as long as the run lasts, and this way data can make it hold on to 256 KB at the most.
+
+A map that gets no shape works as all of them did before.
+
+### 4. The parser reads an object where it stays
+
+An object is filled in the block that the value points to. It was built on the stack and moved twice before. And as long as it repeats the one before it, no key can be there twice, so none is looked for.
+
+## What it gives
+
+Millions of user cycles on one performance core of an Intel Core Ultra 7, the median of nine runs. Both runtimes are built the same way, and the machine code is cig-compile's of the same day. Each loop reads or writes fields of five parsed objects, 60,000 times (the sum over all five: 12,000 times).
+
+| | Bytecode, before | after | | Machine code, before | after | |
+|---|---:|---:|---:|---:|---:|---:|
+| `s += d[i % 5].n` | 8.0 | 7.4 | 0.93 | 7.4 | 5.0 | 0.68 |
+| two reads of one field | 10.4 | 8.7 | 0.83 | 10.4 | 5.2 | 0.49 |
+| a read and a write | 9.9 | 8.7 | 0.88 | 10.1 | 5.3 | 0.52 |
+| a sum over all rows, of floats | 9.7 | 8.4 | 0.86 | 8.6 | 6.7 | 0.78 |
+
+The start of the program is in all of them, about 2 million. A turn of the first loop takes machine code 159 instructions now.
+
+Parsing 2,000 rows with nested objects and 2,000 objects that differ, 400 times over, takes 2.3% fewer instructions and 1.3% fewer cycles. Making all 4,096 shapes that data may make costs a run 1.4 million cycles, a third of a millisecond, once. Programs that read no data are unchanged: five of the compute programs take 0.98 to 1.01 of the cycles.
+
+## What was considered
+
+- **A shape for every parsed object at once.** One that nobody reads by a name would pay for it: a document that is a dictionary of a thousand entries is a thousand objects of one kind, and that kind is found by the first rule. The odd ones out wait until they're read.
+- **A shape kept in a `Cell`,** so that a read can give it on the fast path. It would let the compiler assume less about a map while it is read, in the loop where that matters most.
+- **Looking fields up by name faster.** That's one place's cost for every read. A shape costs once.
+
+## How it is held
+
+- `shape.rs`: a map from data asks once, a copy asks for itself, a map that lost its shape goes without; a tree filled by data to its limits still takes a script's shapes.
+- `json.rs` and `csv.rs`: which objects are records from the start, and that the value read in one pass is the parsed document's.
+- `vm/tests.rs`: `a_field_of_data_is_looked_for_by_its_name_once` counts the lookups by name in a loop over parsed rows. There are three, one for each place in the code.
