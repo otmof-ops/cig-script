@@ -990,8 +990,11 @@ mod tests {
         };
         let inner = Value::list(vec![Value::Int(1), own.clone()]);
         map.borrow_mut().insert("b".into(), inner);
+        // Deeper than the walk looks through one by one. The tree is made by a function
+        // that calls itself, and a level of it takes some kilobytes in a build that isn't
+        // optimized.
         let mut deep = Value::float(f64::NAN);
-        for i in 0..500 {
+        for i in 0..3 * NEAR {
             deep = match i % 2 {
                 0 => Value::list(vec![Value::Null, deep]),
                 _ => Value::map(std::iter::once(("k".to_string(), deep)).collect()),

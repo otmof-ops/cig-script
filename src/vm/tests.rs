@@ -2201,10 +2201,20 @@ fn writes_at_any_place(seed: u64, rounds: u64) -> (u64, u64, u64) {
     (known, over, added)
 }
 
+/// So many rounds in a build that's optimized, and a tenth in one that isn't: that is
+/// some twenty times slower.
+fn rounds(all: u64) -> u64 {
+    match cfg!(debug_assertions) {
+        true => all / 10,
+        false => all,
+    }
+}
+
 #[test]
 fn a_write_at_any_place_leaves_every_key_once_and_the_shape_its_own() {
-    let (known, over, added) = writes_at_any_place(0x51, 40_000);
-    assert!(known > 100 && over > 1_000 && added > 1_000);
+    let all = rounds(40_000);
+    let (known, over, added) = writes_at_any_place(0x51, all);
+    assert!(known > all / 400 && over > all / 40 && added > all / 40);
 }
 
 #[test]
@@ -2223,8 +2233,9 @@ fn a_write_is_right_where_the_tree_has_no_shape_left() {
         one.add_field("p0", Value::Null);
         one.add_field("no shape is left for this", Value::Null);
         assert_eq!(one.shape(), crate::shape::NONE, "the tree is full");
-        let (_, over, added) = writes_at_any_place(0x53, 10_000);
-        assert!(over > 100 && added > 100);
+        let all = rounds(10_000);
+        let (_, over, added) = writes_at_any_place(0x53, all);
+        assert!(over > all / 100 && added > all / 100);
     })
     .join()
     .expect("a full tree");
