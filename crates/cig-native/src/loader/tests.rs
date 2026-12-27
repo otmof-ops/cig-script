@@ -1350,6 +1350,8 @@ pub(crate) mod convention {
             "the body ran to its last helper"
         );
         assert!(ctx.helpers.is_null() && ctx.host.is_null());
+        // No entry after it looks for one.
+        assert!(!glue::has_a_panic());
     }
 }
 

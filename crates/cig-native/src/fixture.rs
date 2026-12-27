@@ -62,6 +62,36 @@
 
 use crate::format::{Arch, Body, Entry, Rule, Section, Site, Ty};
 
+/// What each of the bodies here begins with on x86-64: entered as another
+/// body enters it ([`CALLED`](crate::layout::CALLED), in esi) it does nothing
+/// and says so ([`REFUSED`](crate::layout::REFUSED)), and whoever called makes
+/// the call. That is right for any function too.
+#[rustfmt::skip]
+const REFUSE_X86_64: [u8; 13] = [
+    0x83, 0xFE, 0xFF,                         // cmp esi, -1
+    0x75, 0x08,                               // jne past the ret
+    0x48, 0xC7, 0xC0, 0xFE, 0xFF, 0xFF, 0xFF, // mov rax, -2
+    0xC3,                                     // ret
+];
+
+/// The same for aarch64, with the resume index in w1.
+#[rustfmt::skip]
+const REFUSE_AARCH64: [u8; 16] = [
+    0x3F, 0x04, 0x00, 0x31, // cmn w1, #1
+    0x61, 0x00, 0x00, 0x54, // b.ne past the ret
+    0x20, 0x00, 0x80, 0x92, // mov x0, #-2
+    0xC0, 0x03, 0x5F, 0xD6, // ret
+];
+
+/// A body for `arch` that refuses to be called, and is `x86_64` or `aarch64`
+/// at a resume point.
+fn refusing(arch: Arch, x86_64: &[u8], aarch64: &[u8]) -> Vec<u8> {
+    match arch {
+        Arch::X86_64 => [&REFUSE_X86_64, x86_64].concat(),
+        Arch::Aarch64 => [&REFUSE_AARCH64, aarch64].concat(),
+    }
+}
+
 /// x86-64, System V: the result in rax. Writing eax clears the upper
 /// half of rax, so the 64 bits returned are zero: `Stop::At(0)`.
 #[rustfmt::skip]
@@ -642,10 +672,7 @@ fn typed_section(
     if !HAS_LOADER {
         return None;
     }
-    let stop: &[u8] = match arch {
-        Arch::X86_64 => &STOP_X86_64,
-        Arch::Aarch64 => &STOP_AARCH64,
-    };
+    let stop = refusing(arch, &STOP_X86_64, &STOP_AARCH64);
     // Past what a section holds, an offset is one its writer refuses.
     let at = |code: &Vec<u8>| u32::try_from(code.len()).unwrap_or(u32::MAX);
     let mut code = Vec::with_capacity(entry.len() * entries.len() + stop.len() * bodies.len());
@@ -667,7 +694,7 @@ fn typed_section(
             resumes: vec![0],
             calls: vec![],
         });
-        code.extend_from_slice(stop);
+        code.extend_from_slice(&stop);
     }
     Some(Section {
         arch,
@@ -789,10 +816,7 @@ pub fn resuming_section(arch: Arch, module: [u8; 32], bodies: &[(u32, &[u32])]) 
     if !HAS_LOADER {
         return None;
     }
-    let resume: &[u8] = match arch {
-        Arch::X86_64 => &RESUME_X86_64,
-        Arch::Aarch64 => &RESUME_AARCH64,
-    };
+    let resume = refusing(arch, &RESUME_X86_64, &RESUME_AARCH64);
     let mut code = Vec::new();
     let mut resuming = Vec::with_capacity(bodies.len());
     for (func, pcs) in bodies {
@@ -804,7 +828,7 @@ pub fn resuming_section(arch: Arch, module: [u8; 32], bodies: &[(u32, &[u32])]) 
             resumes: pcs.to_vec(),
             calls: vec![],
         });
-        code.extend_from_slice(resume);
+        code.extend_from_slice(&resume);
         for pc in *pcs {
             code.extend_from_slice(&pc.to_le_bytes());
         }
@@ -1001,6 +1025,22 @@ mod tests {
             .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
             .collect();
         assert_eq!(words, [0x1000_0068, 0xB861_5900, 0xD65F_03C0]);
+        // What stands in front of it, and of the stopping body.
+        #[rustfmt::skip]
+        let refuse: [u8; 13] = [
+            0x83, 0xFE, 0xFF,
+            0x75, 0x08,
+            0x48, 0xC7, 0xC0, 0xFE, 0xFF, 0xFF, 0xFF,
+            0xC3,
+        ];
+        assert_eq!(REFUSE_X86_64, refuse);
+        let words: Vec<u32> = REFUSE_AARCH64
+            .chunks_exact(4)
+            .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
+            .collect();
+        assert_eq!(words, [0x3100_043F, 0x5400_0061, 0x9280_0020, 0xD65F_03C0]);
+        assert_eq!(crate::layout::REFUSED, -2_i64 as u64);
+        assert_eq!(crate::layout::CALLED, -1_i32 as u32);
         // The table lies where each body looks for it: at the end of the
         // x86-64 instructions, four bytes after the `lea`'s end; and
         // twelve bytes from the aarch64 `adr`, which is the first word.
@@ -1029,10 +1069,7 @@ mod tests {
             assert_eq!((section.arch, section.module), (arch, [5; 32]));
             assert!(section.entries.is_empty() && section.sites.is_empty());
             assert_eq!(section.rule, Rule::Loops);
-            let head = match arch {
-                Arch::X86_64 => RESUME_X86_64.len(),
-                Arch::Aarch64 => RESUME_AARCH64.len(),
-            };
+            let head = refusing(arch, &RESUME_X86_64, &RESUME_AARCH64).len();
             let bytes = section.to_bytes().expect("written");
             assert_eq!(Section::parse(&bytes).as_ref(), Ok(&section));
             let tables = Tables::parse(&bytes).expect("its tables");

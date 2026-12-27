@@ -34,10 +34,11 @@ use crate::syntax::span::Span;
 use crate::value::Value;
 use cig_bytecode::DecodedInstr;
 #[cfg(test)]
+use cig_native::by_hand;
+#[cfg(test)]
 use cig_native::frames::NEW;
 use cig_native::frames::{signature, Functions};
-#[cfg(test)]
-use cig_native::{by_hand, layout};
+use cig_native::layout;
 use cig_native::{
     op, Code, Context, Exit, Host, Placed, Rule, Site, Stop, Tables, Ty, MAX_ARGS, MAX_BODY_FRAME,
     MAX_FRAME,
@@ -1060,9 +1061,18 @@ impl Native {
     /// guesses do until a test says otherwise ([`IMPATIENT`]).
     #[cfg(test)]
     pub(crate) fn for_tests_resuming_at(funcs: usize, func: usize, pcs: &[u32]) -> Native {
-        let raw = (0..funcs)
-            .map(|i| (i == func).then(|| Row::resuming(i, pcs.to_vec())))
-            .collect();
+        Native::for_tests_resuming(funcs, &[(func, pcs)])
+    }
+
+    /// The same with a body for each function `with` names, and its resume
+    /// points.
+    #[cfg(test)]
+    pub(crate) fn for_tests_resuming(funcs: usize, with: &[(usize, &[u32])]) -> Native {
+        let row = |i: usize| {
+            let (_, pcs) = with.iter().find(|(func, _)| *func == i)?;
+            Some(Row::resuming(i, pcs.to_vec()))
+        };
+        let raw = (0..funcs).map(row).collect();
         let bodies = (0..funcs).map(|_| OnceCell::new()).collect();
         let mut native = Native::build(None, Vec::new(), Vec::new(), funcs, raw, bodies);
         native.patient = true;
@@ -1695,6 +1705,44 @@ impl Native {
         }
     }
 
+    /// [`Native::enter_body`] as machine code enters the body of a function it
+    /// calls ([`Code::enter_called`]): `body`'s own row is open.
+    #[inline(always)]
+    pub(super) fn call_body<H: Host<Value = Value>>(
+        &self,
+        body: &BodyEntry,
+        marks: u32,
+        ctx: &mut Context,
+        host: &mut H,
+    ) -> u64 {
+        #[cfg(test)]
+        if let Some(calling) = CALLING.with(|c| c.borrow().clone()) {
+            let r0 = ctx.frame;
+            let bits = calling.called(body.code_index, (r0, marks), ctx, host);
+            by_hand::asks(ctx, host);
+            let way = match bits {
+                layout::RETURNED => 0,
+                layout::REFUSED => 2,
+                _ => 1,
+            };
+            BY_THE_LOOP.with(|c| {
+                let mut counts = c.get();
+                counts[way] += 1;
+                c.set(counts);
+            });
+            return bits;
+        }
+        let bits = match &self.code {
+            Some(code) => code.enter_called(body.code_index, marks, ctx, host),
+            // A body of an entry of the native cache is alone in its code.
+            None => {
+                let own = self.own.get(body.code_index).and_then(OnceCell::get);
+                own.and_then(|own| own.enter_called(0, marks, ctx, host))
+            }
+        };
+        bits.unwrap_or(layout::REFUSED)
+    }
+
     /// What the section has for function `func`: neither an entry nor
     /// a body, for most, and for one the module does not have.
     #[inline(always)]
@@ -2076,6 +2124,9 @@ thread_local! {
     /// How many calls this thread's bodies made by themselves: that returned,
     /// that came back before they had, and that there was no room for.
     pub(crate) static CALLED: Cell<[u64; 3]> = const { Cell::new([0; 3]) };
+    /// The same of the calls this thread's VMs had such a body run
+    /// ([`Native::call_body`]).
+    pub(crate) static BY_THE_LOOP: Cell<[u64; 3]> = const { Cell::new([0; 3]) };
     /// How many times a host moved to another record ([`Host::stand`]), and
     /// how many calls it took in then.
     pub(crate) static TAKEN_IN: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
@@ -2252,7 +2303,7 @@ impl Calling {
             done += 1;
             match d.op {
                 Op::RET => {
-                    by_hand::returns(ctx, d.a as usize);
+                    by_hand::returns(ctx, host, d.a as usize);
                     return layout::RETURNED;
                 }
                 // Machine code counts its own.

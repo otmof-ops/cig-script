@@ -130,6 +130,42 @@ fn a_caller_the_host_has_not_seen_is_in_the_loops_it_says() {
     assert_eq!(never_ends, [true, false]);
 }
 
+/// The same of a caller that asks the host for nothing before it calls: it counts
+/// its step, says that it is in a loop, and calls. So does one after it in the
+/// same record, which has no loop and says nothing.
+#[test]
+fn a_callers_loops_are_what_it_wrote_and_nothing_older() {
+    let steps = |nest: u8| Instr::abx(Op::STEPS, nest, 1);
+    let calls_the_last = |name: &str, code: Vec<Instr>| {
+        let mut f = child_fn(name, 0, 1, code);
+        f.callees = vec![3];
+        with_rows(f)
+    };
+    let call = abc(Op::CALLF, 0, 0, 0);
+    let turns = calls_the_last("turns", vec![steps(1), call, ret(0)]);
+    let straight = calls_the_last("straight", vec![steps(0), call, ret(0)]);
+    let last = child_fn(
+        "last",
+        0,
+        1,
+        vec![steps(0), abc(Op::LOADNULL, 0, 0, 0), ret(0)],
+    );
+    let each = [0, 1, 0, 1, 0, 1].map(|callee| abc(Op::CALLF, 0, 0, callee));
+    let mut f = main_fn(1, each.into_iter().chain([ret(0)]).collect());
+    f.callees = vec![1, 2];
+    f.children = vec![turns, straight, with_rows(last)];
+    let m = module(f);
+    // Two steps a call. The odd budgets end in `last`: after 5 and 9 steps for
+    // `turns`, and after 7 and 11 for `straight`.
+    for (budget, never_ends) in [(5, true), (7, false), (9, true), (11, false)] {
+        let p = program_with_test_bodies(&m);
+        let before = native::TAKEN_IN.get().1;
+        let said = in_style(PLAIN, || left_by(&mut interp(), &p, budget)).0;
+        assert_eq!(said.contains("never ends"), never_ends, "{budget}: {said}");
+        assert!(native::TAKEN_IN.get().1 - before >= 2, "both at once");
+    }
+}
+
 #[test]
 fn calls_of_a_bodys_own_nest_as_deep_as_calls_do_and_no_deeper() {
     // As many as the machine's stack is known to have room for at a time: the
@@ -536,4 +572,272 @@ fn a_function_that_left_its_loop_and_called_is_in_no_loop() {
         inside > 10 && outside > 10,
         "{inside} in a loop, {outside} not"
     );
+}
+
+/// What `src` prints on the VM where the functions `with` names have a body and
+/// no other has: how many calls the VM's loop had a body run (that returned,
+/// that stopped before, that there was no room for), and how many times it
+/// entered one on a frame.
+fn by_the_loop(src: &str, with: &[&str], style: Style) -> (String, [u64; 3], u64) {
+    let first = script_program(src);
+    let _ = run_script(&mut interp(), &first);
+    let with: Vec<usize> = with.iter().map(|name| func_named(&first, name)).collect();
+    let p = script_program(src);
+    super::super::stack_starts_here(2 << 20);
+    p.attach_test_bodies_to(&with);
+    let buf = Buf::default();
+    let mut i = interp();
+    i.out = Box::new(buf.clone());
+    let before = (native::BY_THE_LOOP.get(), native::ENTERED.get());
+    let end = in_style(style, || run_script(&mut i, &p));
+    assert!(end.is_ok(), "{:?}", end.err().map(|e| e.message));
+    assert_eq!((i.loop_depth, i.call_depth_for_tests()), (0, 0));
+    let after = native::BY_THE_LOOP.get();
+    let calls = std::array::from_fn(|n| after[n] - before.0[n]);
+    (buf.text(), calls, native::ENTERED.get() - before.1)
+}
+
+/// Each way a function of this program is called: by index, through a value, a
+/// closure's too, from a map with arguments and without, and from a caller whose
+/// variables closures share.
+const EVERY_CALL: &str = "pull leaf(x) {\n  snuff x + 1\n}\npull one() { snuff 1 }\npull make(by) {\n  pull adds(x) { snuff x + by }\n  snuff adds\n}\nstick o = {leaf: leaf, one: one}\npull work(n) {\n  stick f = leaf\n  stick g = make(10)\n  roll t = n\n  for i in 0..10 {\n    t = leaf(t)\n    t = f(t) + g(t)\n    t = o.leaf(t) + o.one()\n  }\n  snuff t\n}\npull shares(n) {\n  roll t = n\n  pull see() { snuff t }\n  for i in 0..10 {\n    t = leaf(t)\n  }\n  snuff see()\n}\nexhale work(1), work(2), shares(1)\n";
+
+/// The VM's loop has a body run a call as machine code has one: there is no
+/// frame for it, the result is where the call wants it, and what a call does
+/// that didn't come to its return goes on from there.
+#[test]
+fn the_loop_calls_a_body_with_no_frame() {
+    let want = walked(EVERY_CALL, 0).0;
+    script_agrees_under_bodies(EVERY_CALL, 0);
+    let with = ["leaf", "one", "adds"];
+    let calls = 2 * 50 + 10;
+    for (style, stops) in [
+        (CALLED[0], false),
+        (CALLED[1], false),
+        (CALLED[2], true),
+        (CALLED[3], true),
+    ] {
+        let (printed, [returned, stopped, refused], entered) =
+            by_the_loop(EVERY_CALL, &with, style);
+        assert_eq!(printed, want, "{}", style.0);
+        assert_eq!(refused, 0, "{}", style.0);
+        // The first call of each is made with a frame, on which its body is
+        // entered, and that opens its row.
+        assert!(
+            returned + stopped >= calls - 6,
+            "{}: {returned} {stopped}",
+            style.0
+        );
+        if !stops {
+            assert_eq!(stopped, 0, "{}", style.0);
+            assert!((3..=9).contains(&entered), "{}: {entered}", style.0);
+        }
+        // Every one of them that stops does so at once. The instruction it stopped
+        // at is the bytecode's to run, and the body is entered behind it: once,
+        // and twice for `adds`, which has an instruction more. The first call of
+        // each is entered at its start as well.
+        if style.0 == CALLED[2].0 {
+            assert_eq!(returned, 0, "{}", style.0);
+            assert_eq!((stopped, entered), (110 - 3, 110 + 19 + 3));
+        }
+    }
+    // With bodies that make no call so, no row is open.
+    let one = ("", Turn::One, false, None, Place::Never);
+    assert_eq!(by_the_loop(EVERY_CALL, &with, one).1, [0; 3]);
+}
+
+/// What `m` gives where its function 1 has a body and no other has, and how
+/// many calls the VM's loop had that body run to its return.
+fn module_by_the_loop(m: &Module) -> (String, u64) {
+    let p = program(m);
+    super::super::stack_starts_here(2 << 20);
+    p.attach_test_bodies_to(&[1]);
+    let before = native::BY_THE_LOOP.get()[0];
+    let gave = in_style(PLAIN, || run(&mut interp(), &p));
+    let gave = gave.unwrap_or_else(|e| panic!("{} {}", e.code, e.message));
+    (gave.repr(), native::BY_THE_LOOP.get()[0] - before)
+}
+
+/// `plus(x)`, which gives `x + 1`.
+fn plus() -> BcFunction {
+    let mut f = child_fn("plus", 1, 2, vec![abc(Op::ADDK, 1, 0, 0), ret(1)]);
+    f.constants = vec![Constant::Int(1)];
+    with_rows(f)
+}
+
+/// The registers of a call may carry cells that an earlier block left there. The
+/// arguments are what is in the cells, and what lies in the registers under them
+/// is something older. A result that belongs into a cell is the VM's to put there.
+#[test]
+fn a_call_by_the_loop_takes_its_arguments_out_of_their_cells() {
+    let int = |r: u8, n: i16| Instr::asbx(Op::LOADINT, r, n);
+    let mut f = main_fn(
+        3,
+        vec![
+            int(2, 1),
+            abc(Op::CALLF, 1, 1, 0), // the VM makes the first, and opens the row
+            int(2, 2),
+            abc(Op::CALLF, 1, 1, 0), // the loop: 3
+            abc(Op::MOV, 0, 1, 0),
+            int(2, 6),
+            abc(Op::CELLNEW, 2, 0, 0),
+            int(2, 7),               // into the cell: the register has 6 under it
+            abc(Op::CALLF, 1, 1, 0), // the loop: 8, and not 7
+            abc(Op::ADD, 0, 0, 1),
+            abc(Op::CELLNEW, 1, 0, 0),
+            int(2, 9),
+            abc(Op::CALLF, 1, 1, 0), // the VM, into a cell: 10
+            abc(Op::ADD, 0, 0, 1),
+            ret(0),
+        ],
+    );
+    f.callees = vec![1];
+    f.children = vec![plus()];
+    let m = module(f);
+    assert_eq!(ok(&m), "21");
+    assert_eq!(module_by_the_loop(&m), ("21".to_string(), 2));
+}
+
+/// A call that gives more registers than one leaves nothing in the others. The
+/// lowering writes no such call, and the verifier takes one.
+#[test]
+fn a_call_that_gives_more_than_its_result_is_the_vms() {
+    let mut f = main_fn(
+        3,
+        vec![
+            Instr::abx(Op::CLOSURE, 1, 0),
+            Instr::asbx(Op::LOADINT, 2, 1),
+            abc(Op::CALL, 1, 1, 0),
+            Instr::abx(Op::CLOSURE, 1, 0),
+            Instr::asbx(Op::LOADINT, 2, 3),
+            abc(Op::CALL, 1, 1, 0),
+            Instr::abx(Op::CLOSURE, 1, 0),
+            Instr::asbx(Op::LOADINT, 2, 5),
+            abc(Op::CALL, 1, 1, 1),
+            abc(Op::NEWLIST, 0, 2, 0),
+            abc(Op::APPENDLIST, 0, 1, 0),
+            abc(Op::APPENDLIST, 0, 2, 0),
+            ret(0),
+        ],
+    );
+    f.children = vec![plus()];
+    let m = module(f);
+    assert_eq!(ok(&m), "[6, null]");
+    assert_eq!(module_by_the_loop(&m), ("[6, null]".to_string(), 1));
+}
+
+/// Behind a call that it had a body run the loop goes on, but where the caller's
+/// own body opens: that is entered there, and not at its next way in.
+#[test]
+fn the_loop_gives_way_to_the_callers_body_behind_a_call() {
+    let src = "pull leaf(x) { snuff x + 1 }\npull work(n) {\n  roll t = n\n  for i in 0..10 {\n    t = leaf(t)\n  }\n  snuff t\n}\nexhale work(1), work(2)\n";
+    let first = script_program(src);
+    let _ = run_script(&mut interp(), &first);
+    let (leaf, work) = (func_named(&first, "leaf"), func_named(&first, "work"));
+    let code = &first.funcs.get(work).expect("it ran").code;
+    let mut calls = code.iter().flatten().filter(|d| d.op == Op::CALLF);
+    let behind = calls.next().expect("the call").pc + 1;
+    let p = script_program(src);
+    super::super::stack_starts_here(2 << 20);
+    p.attach_test_bodies_resuming(&[(leaf, &[0]), (work, &[behind])]);
+    let buf = Buf::default();
+    let mut i = interp();
+    i.out = Box::new(buf.clone());
+    let before = (native::BY_THE_LOOP.get()[0], native::ENTERED.get());
+    let end = in_style(PLAIN, || run_script(&mut i, &p));
+    assert!(end.is_ok(), "{:?}", end.err().map(|e| e.message));
+    assert_eq!(buf.text(), "11 12\n");
+    let calls = native::BY_THE_LOOP.get()[0] - before.0;
+    let entered = native::ENTERED.get() - before.1;
+    // The VM makes the first call with a frame, on which the body of `leaf` is
+    // entered. That of `work` is behind each of the twenty.
+    assert_eq!((calls, entered), (19, 1 + 20));
+}
+
+/// A function begins in no loop, whoever calls it and wherever it stops. One with
+/// no `steps` of its own says nothing of that itself.
+#[test]
+fn a_function_that_the_loop_calls_begins_in_no_loop() {
+    let mut goes = child_fn("goes", 0, 2, vec![abc(Op::CALLF, 1, 0, 0), ret(1)]);
+    goes.callees = vec![2];
+    let counts = vec![
+        Instr::abx(Op::STEPS, 0, 1),
+        abc(Op::LOADNULL, 0, 0, 0),
+        ret(0),
+    ];
+    let mut f = main_fn(
+        2,
+        vec![
+            abc(Op::CALLF, 0, 0, 0),
+            abc(Op::CALLF, 0, 0, 0),
+            abc(Op::CALLF, 0, 0, 0),
+            ret(0),
+        ],
+    );
+    f.callees = vec![1];
+    f.children = vec![with_rows(goes), with_rows(child_fn("counts", 0, 1, counts))];
+    let m = module(f);
+    for (budget, style) in [(1, CALLED[2]), (2, CALLED[2]), (2, CALLED[0])] {
+        let p = program(&m);
+        super::super::stack_starts_here(2 << 20);
+        p.attach_test_bodies_to(&[1]);
+        let said = in_style(style, || left_by(&mut interp(), &p, budget)).0;
+        let want = format!("the script needs more than {budget} steps");
+        assert!(said.contains(&want), "{budget}, {}: {said}", style.0);
+    }
+}
+
+/// A value is called with as many arguments as its function takes, or the VM says
+/// what is wrong.
+#[test]
+fn the_loop_calls_no_body_with_another_number_of_arguments() {
+    let src = "pull leaf(x) { snuff x + 1 }\npull right(n) {\n  stick f = leaf\n  snuff f(n) + f(n)\n}\npull more(n) {\n  stick f = leaf\n  snuff f(n, n)\n}\npull none() {\n  stick f = leaf\n  snuff f()\n}\nexhale right(1), right(2)\nfor i in 0..2 {\n  try { exhale more(i) } ashtray e { exhale e.message, e.line }\n  try { exhale none() } ashtray e { exhale e.message, e.line }\n}\n";
+    let want = script_agrees_under_bodies(src, 0);
+    assert!(
+        want.contains("expects 1 argument, got 2") && want.contains("got 0"),
+        "{want}"
+    );
+    let (printed, [returned, ..], _) = by_the_loop(src, &["leaf"], PLAIN);
+    assert_eq!((printed, returned), (want, 3));
+}
+
+/// A call the depth has no room for is the VM's to refuse, with its own error at
+/// its own place, and one the registers have no room for is made once there is.
+#[test]
+fn the_loop_makes_the_call_a_body_has_no_room_for() {
+    let src = "pull leaf(x) { snuff x + 1 }\npull down(n) {\n  stick m = leaf(n)\n  if n == 0 { snuff m }\n  snuff down(n - 1) + m\n}\nexhale leaf(1), down(180)\ntry { down(5000) } ashtray e { exhale e.message, e.line }\nexhale leaf(2)\n";
+    // The tree-walker needs a deep stack for as many calls as may nest.
+    let deep = std::thread::Builder::new().stack_size(256 << 20);
+    let run = deep.spawn(move || {
+        let want = walked(src, 0).0;
+        let (printed, [returned, _, refused], _) = by_the_loop(src, &["leaf"], CALLED[0]);
+        assert_eq!(printed, want);
+        assert!(returned > 180 && refused > 0, "{returned} {refused}");
+    });
+    run.expect("a thread").join().expect("it ends");
+}
+
+/// An error in such a call is offered to the tries around it and says where it
+/// was raised, and a budget ends where it does with no body.
+#[test]
+fn a_call_by_the_loop_ends_as_any_other_does() {
+    let src = "pull half(x) {\n  snuff 10 / x\n}\npull work(n) {\n  roll t = 0\n  for i in 0..n {\n    try { t = t + half(i % 3) } ashtray e { t = t + e.line * 100 }\n  }\n  snuff t\n}\nexhale work(9)\nexhale half(0)\n";
+    let want = walked(src, 0);
+    assert!(want.1.contains("division by zero"), "{}", want.1);
+    for budget in 0..90 {
+        let want = walked(src, budget);
+        for style in styles() {
+            let p = script_program(src);
+            super::super::stack_starts_here(2 << 20);
+            p.attach_test_bodies_to(&[1]);
+            let buf = Buf::default();
+            let mut i = interp();
+            i.set_max_steps(budget);
+            i.out = Box::new(buf.clone());
+            let end = in_style(style, || run_script(&mut i, &p)).err();
+            let got = (buf.text(), ending(end, i.exit_requested));
+            assert_eq!(got, want, "{} steps, {}", budget, style.0);
+            assert_eq!((i.loop_depth, i.call_depth_for_tests()), (0, 0));
+        }
+    }
 }

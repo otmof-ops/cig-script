@@ -44,6 +44,16 @@ the release does not publish without one (`tests/release_corpus.rs`,
   and a function that was handed out and dropped later. What a script prints
   is the same. In an embedding, an interpreter that is dropped takes its
   script's functions with it.
+- **A method you write is a call like any other** (#388, decision 0030).
+  `o.f(x)`, where `o` is a map with a function in `f`, began a new run of the VM
+  for each call. Now it gets a frame on the run it is in. A recursion through
+  methods needs no deeper stack than any other, and programs written with
+  objects take a tenth fewer cycles.
+- **The VM calls machine code the way machine code does** (#388, decision 0030):
+  with no frame, and one word left behind. Bytecode that calls a compiled
+  function saves some 1,000 machine instructions a call and return.
+- **`math.clamp` with a bound that is not a number is an error.** It crashed cig
+  (E901).
 - **Native code calls by itself** (#388, decision 0029). A call from one
   function's machine code to another's went through the runtime and cost more
   than the same call on the bytecode. Now machine code enters the other

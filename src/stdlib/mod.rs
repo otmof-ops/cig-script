@@ -345,6 +345,34 @@ mod tests {
         ]
     }
 
+    /// A bound that is a NaN is an error of the script, as bounds the wrong way
+    /// round are, and no crash of cig. What is held between them may be one.
+    #[test]
+    fn a_clamp_to_no_range_is_an_error() {
+        let clamp = builtin_catalogue().iter().find(|b| b.name == "math.clamp");
+        let clamp = clamp.expect("math.clamp").func;
+        let mut interp = Interp::new(Kernel::ephemeral(Mode::Run));
+        let mut said = |args: [f64; 3]| {
+            let args = args.map(Value::float);
+            match clamp(&mut interp, &args, Span::default()) {
+                Ok(v) => v.repr(),
+                Err(e) => e.message,
+            }
+        };
+        let nan = f64::NAN;
+        for bounds in [[1.0, nan, 2.0], [1.0, 2.0, nan], [1.0, nan, nan]] {
+            assert_eq!(said(bounds), "math.clamp: a bound is not a number");
+        }
+        let round = "math.clamp: low bound is above high bound";
+        assert_eq!(said([1.0, 3.0, 2.0]), round);
+        assert_eq!(
+            (said([nan, 1.0, 2.0]), said([9.0, 1.0, 2.0])),
+            ("nan".into(), "2.0".into())
+        );
+        let infinite = [5.0, f64::NEG_INFINITY, f64::INFINITY];
+        assert_eq!(said(infinite), "5.0");
+    }
+
     #[test]
     fn every_method_row_is_found_by_its_name() {
         for (recv, table) in receivers() {
