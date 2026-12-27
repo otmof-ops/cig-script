@@ -7,7 +7,8 @@
 //! A value that owns memory is a tag and an address
 //! ([`mod@value`](crate::value)), and the address is a block's. Of every
 //! such block native code knows its first word, which says how many values
-//! hold it. Of a list's and of a map's it knows where the items lie:
+//! hold it. Of a list's and of a map's it knows where the items lie, and of a
+//! function's which one it is and what it captured (since interface 11):
 //!
 //! ```text
 //! offset  size
@@ -19,12 +20,24 @@
 //!     40     8  len    how many items there are
 //!     48     8         the runtime's own                          maps
 //!     56     4  shape  the map's shape, or zero for none
+//!
+//!     16     8  row    the address of the function's row, or zero functions
+//!     64    16  captured   the variable it captured, of one
+//!     64     8             the address of the first, of several
 //! ```
 //!
 //! A list's item is a value ([`value::SIZE`](crate::value::SIZE)). A map's
 //! is an entry of [`ENTRY`] bytes, a key and then its value, which begins
 //! [`ENTRY_VALUE`] bytes in. A map with no shape keeps its entries somewhere
 //! else, and `room`, `items` and `len` say nothing of it.
+//!
+//! A function's row is the program's ([`frames::Functions`]); a value of a
+//! function that is no program's has none. A captured variable takes as much
+//! as a value: it is the value, where nobody writes the variable any more, and
+//! otherwise a tag that no value has ([`SHARED`]) and the address of a block
+//! that has the value [`SHARED_VALUE`] bytes in.
+//!
+//! [`frames::Functions`]: crate::frames::Functions
 //!
 //! **What native code may do.**
 //!
@@ -75,6 +88,21 @@ pub const ENTRY: usize = 24;
 
 /// Where an entry's value begins.
 pub const ENTRY_VALUE: usize = 8;
+
+/// Where a function's block has the address of the function's row.
+pub const ROW: usize = 16;
+
+/// Where a function's block has what it captured: the variable itself, of a
+/// function that captures one, and of one that captures several the address of
+/// the first, with the others behind it.
+pub const CAPTURED: usize = 64;
+
+/// A captured variable is shared where its tag is this or more: the first that
+/// no value has. Which of them it is, is Rust's to choose.
+pub const SHARED: u8 = crate::value::TAG_COUNT;
+
+/// Where the block of a shared variable has its value.
+pub const SHARED_VALUE: usize = 24;
 
 /// The first word of `held`'s block, which is its count when a counted
 /// pointer lies as [`COUNT`] says.
@@ -148,6 +176,28 @@ pub fn agrees<T>(held: &Rc<RefCell<T>>, items: (*const u8, usize, usize)) -> boo
         && word(LEN) == len
 }
 
+/// Whether a shared variable lies as native code reads one: `captured` is what
+/// a closure has of it, `held` its block and `at` where that has the value.
+///
+/// `C` is a type of two kinds, a value and a counted pointer, in the room of a
+/// value, and `captured` is of the second.
+pub fn shares<C, T, V>(captured: &C, held: &Rc<T>, at: *const V) -> bool {
+    use crate::value::{PAYLOAD, SIZE, TAG};
+    if size_of::<usize>() != size_of::<u64>() || size_of::<C>() != SIZE {
+        return false;
+    }
+    let block = address_of(held);
+    let it = core::ptr::from_ref(captured).cast::<u8>();
+    // SAFETY: `captured` is as long as a value. In that room a pointer has two
+    // places, and the first has the byte by which the two kinds are told
+    // apart: a value has no other byte that every value of it writes. So the
+    // pointer is in the second place, and both reads are of written bytes.
+    let (tag, payload) = unsafe { (it.add(TAG).read(), it.add(PAYLOAD).cast::<usize>().read()) };
+    tag >= SHARED
+        && payload == block as usize
+        && (at as usize).checked_sub(block as usize) == Some(SHARED_VALUE)
+}
+
 #[cfg(all(test, target_pointer_width = "64"))]
 mod tests {
     use super::*;
@@ -194,6 +244,42 @@ mod tests {
         assert!(agrees(&one, (first, room, len)));
         // What is no vector in a cell of one word more than itself.
         assert!(!agrees(&Rc::new(RefCell::new(5u64)), (first, room, len)));
+    }
+
+    /// What a closure has of a variable: the value, or a shared block.
+    #[allow(dead_code)]
+    enum Captured {
+        Value(Kind),
+        Shared(Rc<RefCell<Kind>>),
+    }
+
+    /// Laid out as the runtime's values are: a tag, and a word.
+    #[allow(dead_code)]
+    #[repr(u8)]
+    enum Kind {
+        Null,
+        Int(u64),
+        Chain(u64) = crate::value::CHAIN,
+    }
+
+    #[test]
+    fn a_shared_variable_is_told_from_a_value_by_a_tag_no_value_has() {
+        assert_eq!(size_of::<Captured>(), crate::value::SIZE);
+        let block = Rc::new(RefCell::new(Kind::Int(7)));
+        let shared = Captured::Shared(Rc::clone(&block));
+        assert!(shares(&shared, &block, block.as_ptr()));
+        // Each part of the answer is asked for.
+        let other = Rc::new(RefCell::new(Kind::Null));
+        assert!(!shares(&shared, &other, other.as_ptr()));
+        assert!(!shares(
+            &shared,
+            &block,
+            block.as_ptr().wrapping_byte_add(8)
+        ));
+        let value = Captured::Value(Kind::Chain(address_of(&block) as u64));
+        assert!(!shares(&value, &block, block.as_ptr()));
+        // A type with room for a word more has its tag somewhere else.
+        assert!(!shares(&(shared, 1u64), &block, block.as_ptr()));
     }
 
     /// Every kind of block begins with its count, whatever is in it.

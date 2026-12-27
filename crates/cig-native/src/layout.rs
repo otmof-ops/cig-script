@@ -32,8 +32,8 @@
 //! size of the runtime's own value type is no substitute: with narrower
 //! pointers it has another size.
 
-/// The context's size: 96 bytes, aligned to 8.
-pub const CONTEXT_SIZE: usize = 96;
+/// The context's size: 184 bytes, aligned to 8.
+pub const CONTEXT_SIZE: usize = 184;
 
 /// Where [`Context::steps_left`](crate::Context::steps_left) is: an
 /// `i64`.
@@ -74,17 +74,105 @@ pub const CONTEXT_NEST: usize = 64;
 /// Where [`Context::within`](crate::Context::within) is: a `u32`.
 pub const CONTEXT_WITHIN: usize = 68;
 
-/// Where [`Context::sites`](crate::Context::sites) is: a pointer of
-/// eight bytes.
-pub const CONTEXT_SITES: usize = 72;
-
-/// Where [`Context::placed`](crate::Context::placed) is: a pointer of
-/// eight bytes, to a table of such pointers.
-pub const CONTEXT_PLACED: usize = 80;
-
 /// Where [`Context::ways`](crate::Context::ways) is: a pointer of eight
 /// bytes, to [`WAYS`] rows of [`WAY_SIZE`] bytes.
-pub const CONTEXT_WAYS: usize = 88;
+pub const CONTEXT_WAYS: usize = 72;
+
+/// Where [`Context::functions`](crate::Context::functions) is: a pointer of
+/// eight bytes, to a row of [`FUNCTION_SIZE`] bytes for each function.
+pub const CONTEXT_FUNCTIONS: usize = 80;
+
+/// Where [`Context::top`](crate::Context::top) is: a pointer of eight bytes,
+/// to a record of [`FRAME_SIZE`] bytes.
+pub const CONTEXT_TOP: usize = 88;
+
+/// Where [`Context::top_end`](crate::Context::top_end) is: a pointer of eight
+/// bytes.
+pub const CONTEXT_TOP_END: usize = 96;
+
+/// Where [`Context::regs_end`](crate::Context::regs_end) is: a pointer of
+/// eight bytes.
+pub const CONTEXT_REGS_END: usize = 104;
+
+/// Where [`Context::slots`](crate::Context::slots) start: a `u64` for each of
+/// [`MAX_ARGS`](crate::MAX_ARGS) arguments, and one for a result.
+pub const CONTEXT_SLOTS: usize = 112;
+
+/// The size of a call's record ([`Frame`](crate::Frame)).
+pub const FRAME_SIZE: usize = 64;
+
+/// Where, in a record, [`Frame::marks`](crate::Frame::marks) is: a `u32`.
+pub const FRAME_MARKS: usize = 4;
+
+/// Where, in a record, [`Frame::nest`](crate::Frame::nest) is: a `u32`.
+pub const FRAME_NEST: usize = 36;
+
+/// Where, in a record, [`Frame::entered`](crate::Frame::entered) is: a `u64`.
+pub const FRAME_ENTERED: usize = 56;
+
+/// The size of a function's row in the table at `functions`.
+pub const FUNCTION_SIZE: usize = 48;
+
+/// Where, in a row, the address of the function's body is: a `u64`, zero where
+/// the runtime makes the calls.
+pub const FUNCTION_CODE: usize = 0;
+
+/// Where, in a row, the address of the function's site cells is: a `u64`.
+pub const FUNCTION_SITES: usize = 8;
+
+/// Where, in a row, the address of the function's constants is: a `u64`. They
+/// are values, one after the other.
+pub const FUNCTION_CONSTS: usize = 16;
+
+/// Where, in a row, is how many times machine code called the function by
+/// itself: a `u64`, which the called body counts up.
+pub const FUNCTION_CALLS: usize = 24;
+
+/// Where, in a row, is how many arguments the function takes: a `u32`.
+pub const FUNCTION_ARITY: usize = 32;
+
+/// Where, in a row, is what the typed entry at [`FUNCTION_ENTRY`] takes and
+/// gives: a `u32` ([`frames::signature`](crate::frames::signature)).
+pub const FUNCTION_TAKES: usize = 36;
+
+/// Where, in a row, the address of a typed entry of the function is: a `u64`,
+/// zero where the runtime makes the calls of it.
+///
+/// Machine code calls it as the loader does ([`Code::call`](crate::Code::call)),
+/// with the address of the context, of the arguments' slots and of the result's,
+/// which are the context's own ([`CONTEXT_SLOTS`]).
+/// The context has the steps that are left then, and in
+/// [`Context::depth_left`](crate::Context::depth_left) no more calls than there
+/// are records left for ([`Context::top_end`](crate::Context::top_end)). An
+/// entry works on its arguments and on nothing else. So where it gives a status
+/// that is not 0, whoever called it puts the steps back and has the runtime make
+/// the call: that comes to the same error, and raises it as the interpreter does.
+pub const FUNCTION_ENTRY: usize = 40;
+
+/// What a body is entered with, in place of a resume index, by machine code
+/// that calls its function by itself. It has two arguments more then: the
+/// address of the function's `R(0)`, where the arguments of the call are, and
+/// what goes into the call's record as [`Frame::marks`](crate::Frame::marks).
+///
+/// It looks whether there is room for the call
+/// ([`Context::top_end`](crate::Context::top_end),
+/// [`Context::regs_end`](crate::Context::regs_end)), and returns [`REFUSED`]
+/// where there is not. Otherwise it writes the record, puts null in the
+/// function's registers past the arguments, letting go of what they held, and
+/// goes on at the function's first instruction.
+pub const CALLED: u32 = u32::MAX;
+
+/// What a body returns that was entered with [`CALLED`] and did nothing: the
+/// runtime makes the call.
+pub const REFUSED: u64 = u64::MAX - 1;
+
+/// What a body returns that was entered with [`CALLED`] and has made its
+/// function's return: the result is in the register below the function's
+/// `R(0)`, [`Context::top`](crate::Context::top) is the caller's record again,
+/// and [`Context::frame`](crate::Context::frame) is where the function's `R(0)`
+/// was. No [`Stop`](crate::Stop) has these bits, nor those of [`REFUSED`], and
+/// the runtime never sees either.
+pub const RETURNED: u64 = u64::MAX;
 
 /// How many rows the table at `ways` has.
 pub const WAYS: usize = 1024;
@@ -118,8 +206,8 @@ pub const fn way_at(shape: u32, site: u64) -> usize {
     (site.wrapping_add(spread) & WAY_BITS) as usize * (WAY_SIZE / 8)
 }
 
-/// Where, in a field instruction's cell of
-/// [`Context::sites`](crate::Context::sites), the shape is: a `u32`.
+/// Where, in a field instruction's site cell
+/// ([`Context::functions`](crate::Context::functions)), the shape is: a `u32`.
 pub const FIELD_SHAPE: usize = 4;
 
 /// Where, in that cell, the distance of the field's value from the
@@ -140,9 +228,9 @@ pub const fn field_cell(shape: u32, offset: u16, place: u16) -> u64 {
         | (place as u64) << (8 * FIELD_PLACE)
 }
 
-/// The size of the helpers' table: 128 bytes, sixteen function pointers
+/// The size of the helpers' table: 136 bytes, seventeen function pointers
 /// of eight bytes each.
-pub const HELPERS_SIZE: usize = 128;
+pub const HELPERS_SIZE: usize = 136;
 
 /// Where [`Helpers::run`](crate::Helpers::run) is.
 pub const HELPERS_RUN: usize = 0;
@@ -192,6 +280,9 @@ pub const HELPERS_WHICH: usize = 112;
 /// Where [`Helpers::captured_in`](crate::Helpers::captured_in) is.
 pub const HELPERS_CAPTURED_IN: usize = 120;
 
+/// Where [`Helpers::carry`](crate::Helpers::carry) is.
+pub const HELPERS_CARRY: usize = 128;
+
 /// `push`'s `dst` where nobody reads the call's result: the list stays where it
 /// is, and no register is written.
 pub const PUSH_NOWHERE: u32 = u32::MAX;
@@ -208,7 +299,7 @@ pub const PUSH_CONSTANT: u32 = 1 << 31;
 // What holds these numbers in every build, whatever its pointer width:
 // the 64-bit layout written out field by field, each field after the one
 // before it at that one's width (eight bytes for an `i64`, a `u64` or a
-// pointer, four for a `u32`), and the helper table as sixteen slots of
+// pointer, four for a `u32`), and the helper table as seventeen slots of
 // eight bytes. A constant taken from the build's own types
 // (`size_of::<usize>()`, `offset_of!`) passes the assertions beside the
 // types where pointers are 64 bits and fails here where they are not.
@@ -226,10 +317,31 @@ const _: () = {
     assert!(CONTEXT_HOST == CONTEXT_HELPERS + 8);
     assert!(CONTEXT_NEST == CONTEXT_HOST + 8);
     assert!(CONTEXT_WITHIN == CONTEXT_NEST + 4);
-    assert!(CONTEXT_SITES == CONTEXT_WITHIN + 4);
-    assert!(CONTEXT_PLACED == CONTEXT_SITES + 8);
-    assert!(CONTEXT_WAYS == CONTEXT_PLACED + 8);
-    assert!(CONTEXT_SIZE == CONTEXT_WAYS + 8);
+    assert!(CONTEXT_WAYS == CONTEXT_WITHIN + 4);
+    assert!(CONTEXT_FUNCTIONS == CONTEXT_WAYS + 8);
+    assert!(CONTEXT_TOP == CONTEXT_FUNCTIONS + 8);
+    assert!(CONTEXT_TOP_END == CONTEXT_TOP + 8);
+    assert!(CONTEXT_REGS_END == CONTEXT_TOP_END + 8);
+    assert!(CONTEXT_SLOTS == CONTEXT_REGS_END + 8);
+    assert!(CONTEXT_SIZE == CONTEXT_SLOTS + 8 * (crate::MAX_ARGS + 1));
+
+    // A call's record: two numbers of four bytes, two of eight, eight of four
+    // and one of eight, of which native code writes the second, the eighth and
+    // the last.
+    assert!(FRAME_MARKS == 4);
+    assert!(FRAME_NEST == FRAME_MARKS + 4 + 2 * 8 + 3 * 4);
+    assert!(FRAME_ENTERED == FRAME_NEST + 5 * 4);
+    assert!(FRAME_SIZE == FRAME_ENTERED + 8);
+
+    // A function's row: four words, and half a word.
+    assert!(FUNCTION_CODE == 0);
+    assert!(FUNCTION_SITES == FUNCTION_CODE + 8);
+    assert!(FUNCTION_CONSTS == FUNCTION_SITES + 8);
+    assert!(FUNCTION_CALLS == FUNCTION_CONSTS + 8);
+    assert!(FUNCTION_ARITY == FUNCTION_CALLS + 8);
+    assert!(FUNCTION_TAKES == FUNCTION_ARITY + 4);
+    assert!(FUNCTION_ENTRY == FUNCTION_ARITY + 8);
+    assert!(FUNCTION_SIZE == FUNCTION_ENTRY + 8);
 
     // A field's cell: eight bytes, the shape in the last four.
     assert!(FIELD_PLACE == 0);
@@ -253,5 +365,6 @@ const _: () = {
     assert!(HELPERS_QUICK_IN == HELPERS_AGAIN_IN + 8);
     assert!(HELPERS_WHICH == HELPERS_QUICK_IN + 8);
     assert!(HELPERS_CAPTURED_IN == HELPERS_WHICH + 8);
-    assert!(HELPERS_SIZE == HELPERS_CAPTURED_IN + 8);
+    assert!(HELPERS_CARRY == HELPERS_CAPTURED_IN + 8);
+    assert!(HELPERS_SIZE == HELPERS_CARRY + 8);
 };

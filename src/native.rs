@@ -1947,8 +1947,24 @@ pub(crate) mod tests {
             let before = sealed_mappings();
             program.offer_native(Source::cached(head(&hash)));
             assert_eq!(sealed_mappings(), before, "the offer maps nothing");
+            assert_eq!(program.entry_in_its_row(1), None, "machine code calls none");
             assert_eq!(says(&program), "42\n", "the entry's answer");
             assert_eq!(sealed_mappings(), before + 1, "the unit, at that call");
+            // Machine code calls it from then on, at the address in the
+            // function's row and by the convention that says.
+            let (at, takes) = program.entry_in_its_row(1).expect("its row says where");
+            let int = cig_native::Ty::Int;
+            assert_eq!(takes, cig_native::frames::signature(&[int], int));
+            type EntryFn = unsafe extern "C" fn(*mut Context, *const u64, *mut u64) -> u32;
+            // SAFETY: an entry of the unit, which the program holds, as the
+            // loader calls one: with a context, a slot for each argument and
+            // one for the result.
+            let (status, out) = unsafe {
+                let entry = std::mem::transmute::<*const u8, EntryFn>(at);
+                let (mut ctx, mut out) = (Context::new(10, 10), 0);
+                (entry(&mut ctx, [6].as_ptr(), &mut out), out)
+            };
+            assert_eq!((status, out), (0, 7));
             let loaded = Worked {
                 entries: 1,
                 unit: Unit::Loaded,
@@ -1981,6 +1997,7 @@ pub(crate) mod tests {
             program.offer_native(Source::cached(head(&hash)));
             assert_eq!(says(&program), "a\n2.5\n", "the bytecode's answers");
             assert_eq!(sealed_mappings(), before, "no row matched, no unit");
+            assert_eq!(program.entry_in_its_row(1), None);
             let not_asked = Worked {
                 entries: 1,
                 unit: Unit::NotAsked,

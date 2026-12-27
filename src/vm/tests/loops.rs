@@ -29,7 +29,7 @@ pub(super) fn first_tier<R: FrameRegs + ?Sized>(
     d: &DecodedInstr,
 ) -> Option<usize> {
     let mut i = interp();
-    let mut f = Frame::new(0, 0, 0, NO_UPVALS, 0, 0);
+    let mut f = Frame::new(0, 0, 0, NO_UPVALUES, 0, 0);
     match fast(regs, &mut i, &mut f, proto, d.pc as usize, Word::of(d), &[]) {
         Some(First::Next(next)) => Some(next),
         Some(First::Leave | First::NoWord) | None => None,

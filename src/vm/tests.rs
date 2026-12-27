@@ -4,7 +4,7 @@
 //! The VM core against hand-built modules, and against the tree-walker.
 
 use super::feedback::{Recordings, Seen, TestPlan};
-use super::native::Placing;
+use super::native::{Calling, Placing};
 use super::*;
 use crate::burn::{Kernel, Mode};
 use crate::diagnostics::Kind;
@@ -16,6 +16,8 @@ use cig_bytecode::{
 use cig_native::tagset::TagSet;
 use indexmap::IndexMap;
 
+/// Calls a body makes by itself.
+mod called;
 /// Everyday forms in the second tier: two lists joined, and a method
 /// of a map by the shape its site keeps.
 mod forms;
@@ -214,6 +216,16 @@ enum Place {
     /// The same, and it stops inside after so many of them, with the frame
     /// open: the bytecode goes on there.
     Stops(u32),
+    /// It makes the call by itself, and runs the callee's instructions as its
+    /// turn says ([`Calling`]).
+    Called,
+    /// The same, and the callee's body stops after so many of them: the
+    /// bytecode has its frame from there on.
+    CalledStops(u32),
+    /// It has the calls in place that it can, as with [`Place::Every`], and
+    /// makes the others by itself, inside those too. What it calls runs to its
+    /// return, or stops after so many instructions.
+    Inside(Option<u32>),
 }
 
 /// The styles that have calls in place.
@@ -276,9 +288,76 @@ const PLACED: [Style; 8] = [
     ),
 ];
 
+/// The styles whose bodies make calls by themselves.
+const CALLED: [Style; 9] = [
+    (
+        "calls of its own, an instruction at a time",
+        Turn::One,
+        false,
+        None,
+        Place::Called,
+    ),
+    (
+        "calls of its own, through `quick`",
+        Turn::Quick,
+        false,
+        None,
+        Place::Called,
+    ),
+    (
+        "calls of its own, left at once",
+        Turn::One,
+        false,
+        None,
+        Place::CalledStops(0),
+    ),
+    (
+        "calls of its own, left after three instructions",
+        Turn::Quick,
+        true,
+        None,
+        Place::CalledStops(3),
+    ),
+    (
+        "calls of its own, each instruction a failed guess, with recordings",
+        Turn::Again,
+        false,
+        Some(TestPlan::SHORT),
+        Place::Called,
+    ),
+    (
+        "calls of its own, left after two failed guesses, with recordings",
+        Turn::Again,
+        false,
+        Some(TestPlan::SHORT),
+        Place::CalledStops(2),
+    ),
+    (
+        "calls of its own inside calls in place, an instruction at a time",
+        Turn::One,
+        false,
+        None,
+        Place::Inside(None),
+    ),
+    (
+        "calls of its own inside calls in place, through `quick`",
+        Turn::Quick,
+        false,
+        None,
+        Place::Inside(None),
+    ),
+    (
+        "calls of its own inside calls in place, left after three instructions, with recordings",
+        Turn::One,
+        false,
+        Some(TestPlan::SHORT),
+        Place::Inside(Some(3)),
+    ),
+];
+
 /// Every style: what a run must be the same in.
 fn styles() -> impl Iterator<Item = Style> + Clone {
-    STYLES.into_iter().chain(PLACED)
+    STYLES.into_iter().chain(PLACED).chain(CALLED)
 }
 
 /// `f` with the tests' bodies in `style`.
@@ -289,18 +368,30 @@ fn in_style<T>(style: Style, f: impl FnOnce() -> T) -> T {
     super::native::THROUGH_QUICK.with(|c| c.set(turn == Turn::Quick));
     super::native::LEAVE_AT_CALLS.with(|c| c.set(leave));
     feedback::TEST.with(|c| c.set(plan));
-    let stops_after = match place {
-        Place::Stops(after) => Some(after),
-        Place::Never | Place::Every => None,
-    };
-    let placing = (place != Place::Never).then_some(Placing {
+    let placing = |stops_after| Placing {
         stops_after,
         on_a_guess: false,
         program: None,
-    });
+        calling: None,
+    };
+    let calling = |stops_after| Calling {
+        stops_after,
+        on_a_guess: false,
+        program: None,
+    };
+    let (placing, calling) = match place {
+        Place::Never => (None, None),
+        Place::Every => (Some(placing(None)), None),
+        Place::Stops(after) => (Some(placing(Some(after))), None),
+        Place::Called => (None, Some(calling(None))),
+        Place::CalledStops(after) => (None, Some(calling(Some(after)))),
+        Place::Inside(after) => (Some(placing(None)), Some(calling(after))),
+    };
     super::native::PLACING.set(placing);
+    super::native::CALLING.set(calling);
     let out = f();
     super::native::PLACING.set(None);
+    super::native::CALLING.set(None);
     super::native::ONE_AT_A_TIME.with(|c| c.set(false));
     super::native::THROUGH_AGAIN.with(|c| c.set(false));
     super::native::THROUGH_QUICK.with(|c| c.set(false));
@@ -2599,15 +2690,15 @@ fn a_function_without_a_body_is_called_beside_the_fast_loop_in_a_program_that_ha
     // of every frame of it that comes on top, and the driver enters
     // the body, once a frame. The top level's call is made beside the
     // fast loop and the thirty below it are carried under a body, each
-    // made the same way. The tests' body has `run` take its frame to
-    // the end, `ret` included, so no return is made beside the loop.
+    // made the same way. The tests' body has `run` take its frame up to
+    // the `ret`, which the fast loop makes beside a body as well.
     let p = program(&m);
     p.attach_test_bodies_to(&[1]);
     let (q, e, c) = (quick(), entered(), carried());
     assert_eq!(run(&mut interp(), &p).expect("ran").repr(), "30");
     let after = quick();
     assert_eq!((entered() - e, carried() - c), (31, 30));
-    assert_eq!((after.0 - q.0, after.1 - q.1), (31, 0));
+    assert_eq!((after.0 - q.0, after.1 - q.1), (31, 31));
 }
 
 #[test]
@@ -4881,7 +4972,7 @@ fn a_fast_steps_with_left_at_zero_goes_to_the_general_path() {
     i.set_steps(10);
     assert_eq!(i.left, 0, "the budget was lowered below the count");
     assert_eq!(i.steps(), 10, "the count is 10");
-    let mut f = Frame::new(0, 0, 0, NO_UPVALS, 0, 0);
+    let mut f = Frame::new(0, 0, 0, NO_UPVALUES, 0, 0);
     let out = fast_one(&mut *regs, &mut i, &mut f, proto, &d, &[]);
     assert!(
         out.is_none(),
@@ -11111,8 +11202,8 @@ fn the_window_and_the_checked_slice_run_every_fast_operator_alike() {
                 }
                 let mut i1 = interp();
                 let mut i2 = interp();
-                let mut f1 = Frame::new(0, 0, 0, NO_UPVALS, 0, 0);
-                let mut f2 = Frame::new(0, 0, 0, NO_UPVALS, 0, 0);
+                let mut f1 = Frame::new(0, 0, 0, NO_UPVALUES, 0, 0);
+                let mut f2 = Frame::new(0, 0, 0, NO_UPVALUES, 0, 0);
                 let a = fast_one(&mut *w, &mut i1, &mut f1, proto, &d, &[]);
                 let b = fast_one(&mut s[..], &mut i2, &mut f2, proto, &d, &[]);
                 let show = |x: &Option<Result<usize, Fault>>| match x {
@@ -11190,7 +11281,7 @@ fn fast_iterprep_on_a_list_writes_the_snapshot_and_the_index() {
     let mut w: Box<Window> = Box::new(std::array::from_fn(|_| Value::Null));
     w[0] = src.clone();
     let mut i = interp();
-    let mut f = Frame::new(0, 0, 0, NO_UPVALS, 0, 0);
+    let mut f = Frame::new(0, 0, 0, NO_UPVALUES, 0, 0);
     let out = fast_one(&mut *w, &mut i, &mut f, proto, &d, &[]);
     assert!(matches!(out, Some(Ok(1))), "went on: {out:?}");
     check(&w[1], &w[2], "window", true);
@@ -11198,7 +11289,7 @@ fn fast_iterprep_on_a_list_writes_the_snapshot_and_the_index() {
     let mut s = vec![Value::Null; 5];
     s[0] = src.clone();
     let mut i = interp();
-    let mut f = Frame::new(0, 0, 0, NO_UPVALS, 0, 0);
+    let mut f = Frame::new(0, 0, 0, NO_UPVALUES, 0, 0);
     let out = fast_one(&mut s[..], &mut i, &mut f, proto, &d, &[]);
     assert!(matches!(out, Some(Ok(1))), "went on: {out:?}");
     check(&s[1], &s[2], "slice", true);
@@ -11231,7 +11322,7 @@ fn fast_iterprep_leaves_other_kinds_alone() {
         w[0] = src.clone();
         let (r1_before, r2_before) = (w[1].repr(), w[2].repr());
         let mut i = interp();
-        let mut f = Frame::new(0, 0, 0, NO_UPVALS, 0, 0);
+        let mut f = Frame::new(0, 0, 0, NO_UPVALUES, 0, 0);
         // The fast arm falls through (`fast_one`'s second tier has
         // nothing for `iterprep` either, so it returns `None`).
         let out = fast_one(&mut *w, &mut i, &mut f, proto, &d, &[]);
@@ -11274,7 +11365,7 @@ fn fast_iternext_steps_through_and_ends() {
     let starting_count = Rc::strong_count(&list_rc);
     assert_eq!(starting_count, 2, "sanity: two handles at the start");
     let mut i = interp();
-    let mut f = Frame::new(0, 0, 0, NO_UPVALS, 0, 0);
+    let mut f = Frame::new(0, 0, 0, NO_UPVALUES, 0, 0);
     // Turn 1: item `"a"` lands in R(3), R(2) = 1.
     let out = fast_one(&mut *w, &mut i, &mut f, proto, &d, &[]);
     assert!(matches!(out, Some(Ok(1))), "went on to pc 1");
@@ -11314,7 +11405,7 @@ fn fast_iternext_bad_window_falls_through_or_jumps() {
     w[1] = Value::Int(5);
     w[2] = Value::Int(0);
     let mut i = interp();
-    let mut f = Frame::new(0, 0, 0, NO_UPVALS, 0, 0);
+    let mut f = Frame::new(0, 0, 0, NO_UPVALUES, 0, 0);
     let out = fast_one(&mut *w, &mut i, &mut f, proto, &d, &[]);
     assert!(out.is_none(), "not a list: {out:?}");
     // R(2) is not an int.
@@ -11364,7 +11455,7 @@ fn fast_iternext_drops_the_old_loop_variable() {
     let start_b = Text::count(&b_rc);
     assert_eq!((start_a, start_b), (2, 2), "sanity: list + rc handle");
     let mut i = interp();
-    let mut f = Frame::new(0, 0, 0, NO_UPVALS, 0, 0);
+    let mut f = Frame::new(0, 0, 0, NO_UPVALUES, 0, 0);
     // Turn 1: R(3) = a. `a_rc` has one more ref (the window's R(3)).
     let out = fast_one(&mut *w, &mut i, &mut f, proto, &d, &[]);
     assert!(matches!(out, Some(Ok(1))));
@@ -12280,6 +12371,7 @@ fn closure_over(p: &Rc<Program>, what: Vec<Capture>) -> Value {
         _ => Held::More(what.into()),
     };
     Value::Func(Rc::new(Function {
+        row: p.functions.row(0),
         name: None,
         body: FnBody::Compiled(CompiledFn {
             program: Rc::clone(p),
@@ -12476,13 +12568,13 @@ fn a_call_by_index_is_carried_under_a_body_and_made_beside_the_loop_without_one(
     assert_eq!(quick_since(q), (31, 31, 31));
     // `down` alone has a body: the top level's call is made beside the
     // loop, and each of the thirty below is carried under a body, which
-    // takes its frame to the end, `ret` included.
+    // takes its frame up to the `ret`: that is made beside the loop too.
     let p = program(&m);
     p.attach_test_bodies_to(&[1]);
     let (q, e, c) = ((quick(), quick_callfs()), entered(), carried());
     assert_eq!(run(&mut interp(), &p).expect("ran").repr(), "30");
     assert_eq!((entered() - e, carried() - c), (31, 30));
-    assert_eq!(quick_since(q), (31, 31, 0));
+    assert_eq!(quick_since(q), (31, 31, 31));
     // With every call left to the VM's own loop (no room on the stack to
     // carry one), none is carried and the run is the same.
     let p = program(&m);
@@ -14138,7 +14230,7 @@ fn every_warm_function_of_a_run_gets_every_window_it_is_due() {
 
 /// A frame of function `func`, for a sample no machine takes.
 fn frame_of(func: usize) -> Frame {
-    Frame::new(func, 0, 0, NO_UPVALS, 0, 0)
+    Frame::new(func, 0, 0, NO_UPVALUES, 0, 0)
 }
 
 #[test]
@@ -14388,16 +14480,16 @@ fn the_marks_of_a_body_are_kept_only_of_an_entry_built_from_the_kept_profile_as_
     // 64 leaves on a guess at pc 2, and one fewer at pc 1.
     let mut ctx = Context::new(0, 0);
     for n in 0..126 {
-        native.left(body, 0, inc, 1 + n % 2, &mut ctx);
+        native.left(&p.functions, (inc, body, 0), (inc, 1 + n % 2), &mut ctx);
     }
-    native.left(body, 0, inc, 2, &mut ctx);
+    native.left(&p.functions, (inc, body, 0), (inc, 2), &mut ctx);
     // The give-up rule closes the body's one resume point.
     let closed = || p.native_marks().iter().any(|m| !m.closed.is_empty());
     for _ in 0..1000 {
         if closed() {
             break;
         }
-        body.missed(0);
+        body.missed(0, || 0);
     }
     assert_eq!(
         p.native_marks(),

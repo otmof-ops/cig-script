@@ -292,8 +292,8 @@ fn the_rows_of_the_calls_in_place_say_where_their_registers_are() {
         assert_eq!((call.func, call.first), (func, first), "call {at}");
         assert_eq!((call.within, call.pc), (within, pc), "call {at}");
         assert_eq!(call.after, pc as usize + 1, "call {at}");
-        // What native code reads: a pointer for each, in their order.
-        let cells = calls.cells()[at as usize - 1];
+        // What native code reads: where the cells of its function are.
+        let cells = p.functions.sites(func);
         assert_eq!(cells, function(func).sites.as_ptr().cast(), "call {at}");
         reach = reach.max(first + function(func).reg_count);
     }
@@ -520,6 +520,7 @@ fn a_leave_inside_a_call_in_place_is_kept_as_the_functions_it_was_in() {
     p.attach_test_bodies_to(&[0]);
     native::ONE_AT_A_TIME.set(true);
     native::PLACING.set(Some(Placing {
+        calling: None,
         stops_after: Some(1),
         on_a_guess: true,
         program: None,

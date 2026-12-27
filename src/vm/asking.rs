@@ -238,7 +238,7 @@ fn ask(
         return;
     }
     let on_top = frames.iter().rev().take(FRAMES);
-    let running: BTreeSet<u32> = on_top.filter_map(|f| u32::try_from(f.func).ok()).collect();
+    let running: BTreeSet<u32> = on_top.map(|f| f.func).collect();
     let question = Question {
         news: found.news,
         stands: stands.clone(),

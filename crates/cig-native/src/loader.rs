@@ -35,6 +35,7 @@
 //! so no page of the code is ever mapped writable.
 
 use crate::format::{Arch, Tables, MAX_ARGS};
+use crate::frames::{self, Frame};
 use crate::Context;
 
 // ----- the convention ---------------------------------------------------
@@ -355,6 +356,15 @@ pub struct Helpers {
     /// variable `up` lies, for as long as the register holds the closure. 0 when
     /// it holds none, or one with no such capture.
     pub captured_in: native!(fn(ctx: *mut Context, reg: u32, up: u32) -> u64),
+    /// Offset 128. `carry(ctx, stop)`: the body called a function by itself
+    /// ([`mod@frames`]), and that one's body came back with the bits `stop`
+    /// before the function returned. The runtime runs it on to its return, as
+    /// [`run`](Helpers::run) does with a call it carries. Its record is gone
+    /// then, and so are those of the calls in place it was made in. Returns a
+    /// stop's bits, for the function the call is in: [`Stop::At`] with the pc
+    /// after the call, whose result is in its register, or [`Stop::Raised`] with
+    /// the pc of the call.
+    pub carry: native!(fn(ctx: *mut Context, stop: u64) -> u64),
 }
 
 /// What [`Helpers::look`] found, as it answers.
@@ -378,7 +388,7 @@ impl Item {
     pub const LIST: u32 = Item::List as u32;
 }
 
-// The layout the body is compiled against: sixteen pointers of eight bytes,
+// The layout the body is compiled against: seventeen pointers of eight bytes,
 // which `layout` states as constants. Each constant is held to its field
 // on every target with 64-bit pointers, as the context's are and for the
 // same reason (`context.rs`); with narrower pointers each slot is four
@@ -405,6 +415,7 @@ const _: () = {
     assert!(core::mem::offset_of!(Helpers, quick_in) == layout::HELPERS_QUICK_IN);
     assert!(core::mem::offset_of!(Helpers, which) == layout::HELPERS_WHICH);
     assert!(core::mem::offset_of!(Helpers, captured_in) == layout::HELPERS_CAPTURED_IN);
+    assert!(core::mem::offset_of!(Helpers, carry) == layout::HELPERS_CARRY);
 
     // Every helper by name, with no `..`, as the context's fields are.
     const _: fn(&Helpers) = |it| {
@@ -425,6 +436,7 @@ const _: () = {
             quick_in: _,
             which: _,
             captured_in: _,
+            carry: _,
         } = it;
     };
 };
@@ -526,6 +538,22 @@ pub trait Host {
     /// [`Host::captured`] of the closure register `reg` of the body's frame
     /// holds ([`Helpers::captured_in`]). Null when it holds none.
     fn captured_in(&mut self, reg: u32, up: u32) -> *const Self::Value;
+    /// The body of a function that machine code called by itself came back with
+    /// `stop` before the function returned: run it on to its return
+    /// ([`Helpers::carry`]). Returns the stop the caller sees. Never
+    /// [`Stop::Defect`]. Only a host is asked that says of a function that it
+    /// may be called so ([`frames::Functions::open`]).
+    fn carry(&mut self, _ctx: &mut Context, stop: Stop) -> Stop {
+        stop
+    }
+    /// The record on top ([`Context::top`]) has no [`frames::HERE`]: since the
+    /// host was last asked for anything, machine code called functions by
+    /// itself or came back from some. From here on the host is that call's: the
+    /// registers and pcs it is told are of its function, and the mark is on that
+    /// record. It is asked nothing else before, and it is asked once more when
+    /// the body it was given to has returned: it stands at that body's own
+    /// record then.
+    fn stand(&mut self, _ctx: &mut Context) {}
 }
 
 /// Why there is no mapping, or no [`Code`].
@@ -983,6 +1011,7 @@ macro_rules! helpers_of {
             quick_in: glue::host_quick_in_c::<$host>,
             which: glue::host_which_c::<$host>,
             captured_in: glue::host_captured_in_c::<$host>,
+            carry: glue::host_carry_c::<$host>,
         }
     };
 }
@@ -1024,6 +1053,24 @@ impl Code {
     /// How many bodies it has.
     pub fn bodies(&self) -> usize {
         self.bodies.len()
+    }
+
+    /// Where body `body`'s first instruction is: what a machine says of it to
+    /// machine code that may enter it by itself
+    /// ([`Callee::code`](crate::frames::Callee::code)). The address holds for as
+    /// long as this does.
+    pub fn address(&self, body: usize) -> Option<*const u8> {
+        let b = self.bodies.get(body)?;
+        Some(self.inner.address(b.offset))
+    }
+
+    /// Where typed entry `entry`'s first instruction is: what a machine says of
+    /// it to machine code that may call it by itself
+    /// ([`Functions::open_entry`](crate::frames::Functions::open_entry)). The
+    /// address holds for as long as this does.
+    pub fn entry_address(&self, entry: usize) -> Option<*const u8> {
+        let e = self.entries.get(entry)?;
+        Some(self.inner.address(e.offset))
     }
 
     /// Call entry `entry` (its index in the tables' entries) with
@@ -1069,26 +1116,54 @@ impl Code {
         if at >= b.resumes {
             return None;
         }
-        let helpers = helpers_of!(H);
-        ctx.helpers = &helpers as *const Helpers;
-        ctx.host = host as *mut H as *mut core::ffi::c_void;
         // SAFETY: `b.offset` is a body of the tables this mapping was
         // armed with, so `arm`'s caller vouched that it starts a body
-        // of the signature `BodyFn`. The helpers struct lives on this
-        // stack frame until `enter_at` returns, and `ctx.host` points
-        // to `host`, which the caller borrows exclusively for the
-        // length of this call.
-        let bits = unsafe { self.inner.enter_at(b.offset, ctx, at) };
-        // Whatever the body returned, clear the pointers so that the
-        // next call of `enter` does not see stale ones.
-        ctx.helpers = core::ptr::null();
-        ctx.host = core::ptr::null_mut();
-        // Resume the panic a helper caught, if any.
-        if let Some(payload) = glue::take_panic() {
-            std::panic::resume_unwind(payload);
-        }
-        Some(Stop::from_bits(bits).unwrap_or(Stop::Defect(0)))
+        // of the signature `BodyFn`.
+        let enter = |ctx: &mut Context| unsafe { self.inner.enter_at(b.offset, ctx, at) };
+        Some(entered(ctx, host, enter))
     }
+}
+
+/// What a body stopped with that `enter` enters with the context as it needs
+/// it: with the helpers and with `host` behind them, for as long as it runs.
+#[inline(always)]
+fn entered<H: Host>(
+    ctx: &mut Context,
+    host: &mut H,
+    enter: impl FnOnce(&mut Context) -> u64,
+) -> Stop {
+    // The table lives on this stack frame until the body has returned, and
+    // `host` is borrowed exclusively for as long.
+    let helpers = helpers_of!(H);
+    ctx.helpers = &helpers as *const Helpers;
+    ctx.host = host as *mut H as *mut core::ffi::c_void;
+    // A host that keeps no records has one here for the helpers to find.
+    let mut own = Frame {
+        marks: frames::HERE,
+        ..Frame::default()
+    };
+    let has_none = ctx.top.is_null();
+    if has_none {
+        ctx.top = &mut own;
+    }
+    let bits = enter(ctx);
+    // SAFETY: a record, as every helper finds it (`glue::asked`).
+    if unsafe { (*ctx.top).marks } & frames::HERE == 0 {
+        host.stand(ctx);
+    }
+    // Whatever the body returned, clear the pointers so that the
+    // next call of `enter` does not see stale ones.
+    ctx.helpers = core::ptr::null();
+    ctx.host = core::ptr::null_mut();
+    if has_none {
+        ctx.top = core::ptr::null_mut();
+    }
+    // Resume the panic a helper caught, if any.
+    if let Some(payload) = glue::take_panic() {
+        std::panic::resume_unwind(payload);
+    }
+    // [`layout::RETURNED`] is among those that are no stop.
+    Stop::from_bits(bits).unwrap_or(Stop::Defect(0))
 }
 
 /// Call the entry whose first instruction lies at `entry` with `args`,
@@ -1147,22 +1222,11 @@ pub unsafe fn call_at(entry: *const u8, ctx: &mut Context, args: &[u64]) -> (u32
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 pub unsafe fn enter_at<H: Host>(body: *const u8, at: u32, ctx: &mut Context, host: &mut H) -> Stop {
-    let helpers = helpers_of!(H);
-    ctx.helpers = &helpers as *const Helpers;
-    ctx.host = host as *mut H as *mut core::ffi::c_void;
     // SAFETY: a function pointer is an address, and the caller vouched
     // that a function of the body signature starts at this one.
-    let entered: BodyFn = unsafe { core::mem::transmute::<*const u8, BodyFn>(body) };
-    // SAFETY: the body signature's own terms. The helpers' table lives
-    // on this stack frame until the body has returned, and `ctx.host`
-    // points to `host`, borrowed exclusively for the length of the call.
-    let bits = unsafe { entered(ctx, at) };
-    ctx.helpers = core::ptr::null();
-    ctx.host = core::ptr::null_mut();
-    if let Some(payload) = glue::take_panic() {
-        std::panic::resume_unwind(payload);
-    }
-    Stop::from_bits(bits).unwrap_or(Stop::Defect(0))
+    let body: BodyFn = unsafe { core::mem::transmute::<*const u8, BodyFn>(body) };
+    // SAFETY: the body signature's own terms.
+    entered(ctx, host, |ctx| unsafe { body(ctx, at) })
 }
 
 mod glue {
@@ -1172,6 +1236,7 @@ mod glue {
     //! crosses a frame of native code.
 
     use super::{Host, Item, Stop};
+    use crate::frames::HERE;
     use crate::Context;
     use std::any::Any;
     use std::cell::RefCell;
@@ -1204,218 +1269,122 @@ mod glue {
         CAUGHT.with(|cell| cell.borrow_mut().take())
     }
 
-    native! {
-        /// The glue for `Host::run`. Reads `ctx.host` as `&mut H`,
-        /// catches a panic and returns [`Stop::Raised`]`(from)` with the
-        /// panic stashed for [`super::Code::enter`] to resume.
-        pub(super) unsafe fn host_run_c<H: Host>(
-            ctx: *mut Context,
-            from: u32,
-            to: u32,
-        ) -> u64 {
-            // SAFETY: `enter`'s caller borrows `host` exclusively for the
-            // length of the body's run, and the body has not returned yet,
-            // so `ctx.host` is a valid `*mut H` to a live `H` (set by
-            // `enter` before the body was entered). `ctx` itself is the
-            // same exclusive borrow.
-            let host_ptr = unsafe { (*ctx).host as *mut H };
-            let ctx_ptr = ctx;
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                // SAFETY: `host_ptr` is a valid `&mut H` for the length of
-                // the call, as above; `ctx_ptr` is `&mut Context`.
-                let host = unsafe { &mut *host_ptr };
-                let cx = unsafe { &mut *ctx_ptr };
-                host.run(cx, from, to)
-            }));
-            match result {
-                Ok(stop) => match stop {
-                    Stop::Defect(_) => Stop::Defect(0).bits(),
-                    other => other.bits(),
-                },
-                Err(payload) => {
-                    store_panic(payload);
-                    Stop::Raised(from).bits()
-                }
+    /// What `ask` gives, of a body's host and the context the body runs with.
+    /// The host stands at the record the body is on then. Where one of the two
+    /// panics it is `or`, with the panic put aside for [`super::Code::enter`]
+    /// to resume.
+    ///
+    /// Part of every helper: what each pays for the calls machine code makes by
+    /// itself is one load and one test.
+    ///
+    /// # Safety
+    ///
+    /// `ctx` is what a body gives a helper ([`super::Code::enter`]).
+    #[inline(always)]
+    unsafe fn asked<H: Host, R>(
+        ctx: *mut Context,
+        or: R,
+        ask: impl FnOnce(&mut H, &mut Context) -> R,
+    ) -> R {
+        // SAFETY: `enter`'s caller borrows `host` exclusively for the
+        // length of the body's run, and the body has not returned yet,
+        // so `ctx.host` is a valid `*mut H` to a live `H` (set by
+        // `enter` before the body was entered). `ctx` itself is the
+        // same exclusive borrow.
+        let (host, cx) = unsafe { (&mut *((*ctx).host as *mut H), &mut *ctx) };
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            // SAFETY: `ctx.top` is a record: the one the body was entered with,
+            // which `enter` saw to, or one that machine code wrote in the room
+            // the host said there was behind it.
+            if unsafe { (*cx.top).marks } & HERE == 0 {
+                host.stand(cx);
             }
+            ask(host, cx)
+        }));
+        result.unwrap_or_else(|payload| {
+            store_panic(payload);
+            or
+        })
+    }
+
+    /// A stop as a helper gives it. None is ever [`Stop::Defect`] but for a
+    /// host's own mistake.
+    fn bits(stop: Stop) -> u64 {
+        match stop {
+            Stop::Defect(_) => Stop::Defect(0).bits(),
+            other => other.bits(),
         }
     }
 
     native! {
-        /// The glue for `Host::list`. On panic, `0` with the
-        /// panic stashed.
+        /// The glue for `Host::run`. A panic comes back as
+        /// [`Stop::Raised`]`(from)`.
+        pub(super) unsafe fn host_run_c<H: Host>(ctx: *mut Context, from: u32, to: u32) -> u64 {
+            // SAFETY: the context is a body's.
+            bits(unsafe { asked::<H, _>(ctx, Stop::Raised(from), |host, cx| host.run(cx, from, to)) })
+        }
+    }
+
+    native! {
+        /// The glue for `Host::list`.
         pub(super) unsafe fn host_list_c<H: Host>(ctx: *mut Context, reg: u32) -> u32 {
-            // SAFETY: as in `host_run_c`.
-            let host_ptr = unsafe { (*ctx).host as *mut H };
-            let ctx_ptr = ctx;
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                let host = unsafe { &mut *host_ptr };
-                let cx = unsafe { &mut *ctx_ptr };
-                host.list(cx, reg)
-            }));
-            match result {
-                Ok(true) => 1,
-                Ok(false) => 0,
-                Err(payload) => {
-                    store_panic(payload);
-                    0
-                }
-            }
+            // SAFETY: the context is a body's.
+            unsafe { asked::<H, _>(ctx, false, |host, cx| host.list(cx, reg)) as u32 }
         }
     }
 
     native! {
-        /// The glue for `Host::again`: as [`host_run_c`], and a
-        /// panic comes back as [`Stop::Raised`]`(pc)`.
+        /// The glue for `Host::again`. A panic comes back as
+        /// [`Stop::Raised`]`(pc)`.
         pub(super) unsafe fn host_again_c<H: Host>(ctx: *mut Context, pc: u32) -> u64 {
-            // SAFETY: as in `host_run_c`.
-            let host_ptr = unsafe { (*ctx).host as *mut H };
-            let ctx_ptr = ctx;
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                let host = unsafe { &mut *host_ptr };
-                let cx = unsafe { &mut *ctx_ptr };
-                host.again(cx, pc)
-            }));
-            match result {
-                Ok(stop) => match stop {
-                    Stop::Defect(_) => Stop::Defect(0).bits(),
-                    other => other.bits(),
-                },
-                Err(payload) => {
-                    store_panic(payload);
-                    Stop::Raised(pc).bits()
-                }
-            }
+            // SAFETY: the context is a body's.
+            bits(unsafe { asked::<H, _>(ctx, Stop::Raised(pc), |host, cx| host.again(cx, pc)) })
         }
     }
 
     native! {
-        /// The glue for `Host::push`. On panic, `0` with the
-        /// panic stashed.
+        /// The glue for `Host::push`.
         pub(super) unsafe fn host_push_c<H: Host>(
             ctx: *mut Context,
             list: u32,
             value: u32,
             dst: u32,
         ) -> u32 {
-            // SAFETY: as in `host_run_c`.
-            let host_ptr = unsafe { (*ctx).host as *mut H };
-            let ctx_ptr = ctx;
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                let host = unsafe { &mut *host_ptr };
-                let cx = unsafe { &mut *ctx_ptr };
-                host.push(cx, list, value, dst)
-            }));
-            match result {
-                Ok(true) => 1,
-                Ok(false) => 0,
-                Err(payload) => {
-                    store_panic(payload);
-                    0
-                }
-            }
+            // SAFETY: the context is a body's.
+            unsafe { asked::<H, _>(ctx, false, |host, cx| host.push(cx, list, value, dst)) as u32 }
         }
     }
 
     native! {
-        /// The glue for `Host::copy`. On panic, `0` with the
-        /// panic stashed.
-        pub(super) unsafe fn host_copy_c<H: Host>(
-            ctx: *mut Context,
-            dst: u32,
-            src: u32,
-        ) -> u32 {
-            // SAFETY: as in `host_run_c`.
-            let host_ptr = unsafe { (*ctx).host as *mut H };
-            let ctx_ptr = ctx;
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                let host = unsafe { &mut *host_ptr };
-                let cx = unsafe { &mut *ctx_ptr };
-                host.copy(cx, dst, src)
-            }));
-            match result {
-                Ok(true) => 1,
-                Ok(false) => 0,
-                Err(payload) => {
-                    store_panic(payload);
-                    0
-                }
-            }
+        /// The glue for `Host::copy`.
+        pub(super) unsafe fn host_copy_c<H: Host>(ctx: *mut Context, dst: u32, src: u32) -> u32 {
+            // SAFETY: the context is a body's.
+            unsafe { asked::<H, _>(ctx, false, |host, cx| host.copy(cx, dst, src)) as u32 }
         }
     }
 
     native! {
-        /// The glue for `Host::clear`. On panic, `0` with the
-        /// panic stashed.
+        /// The glue for `Host::clear`.
         pub(super) unsafe fn host_clear_c<H: Host>(ctx: *mut Context, reg: u32) -> u32 {
-            // SAFETY: as in `host_run_c`.
-            let host_ptr = unsafe { (*ctx).host as *mut H };
-            let ctx_ptr = ctx;
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                let host = unsafe { &mut *host_ptr };
-                let cx = unsafe { &mut *ctx_ptr };
-                host.clear(cx, reg)
-            }));
-            match result {
-                Ok(true) => 1,
-                Ok(false) => 0,
-                Err(payload) => {
-                    store_panic(payload);
-                    0
-                }
-            }
+            // SAFETY: the context is a body's.
+            unsafe { asked::<H, _>(ctx, false, |host, cx| host.clear(cx, reg)) as u32 }
         }
     }
 
     native! {
-        /// The glue for `Host::fields`. On panic, `0` with the
-        /// panic stashed.
+        /// The glue for `Host::fields`.
         pub(super) unsafe fn host_fields_c<H: Host>(ctx: *mut Context, reg: u32) -> u32 {
-            // SAFETY: as in `host_run_c`.
-            let host_ptr = unsafe { (*ctx).host as *mut H };
-            let ctx_ptr = ctx;
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                let host = unsafe { &mut *host_ptr };
-                let cx = unsafe { &mut *ctx_ptr };
-                host.fields(cx, reg)
-            }));
-            match result {
-                Ok(true) => 1,
-                Ok(false) => 0,
-                Err(payload) => {
-                    store_panic(payload);
-                    0
-                }
-            }
+            // SAFETY: the context is a body's.
+            unsafe { asked::<H, _>(ctx, false, |host, cx| host.fields(cx, reg)) as u32 }
         }
     }
 
-    /// What `quick` and `quick_in` answer. On panic, `0` with the panic
-    /// stashed.
-    ///
-    /// # Safety
-    ///
-    /// `ctx` is what a body gives a helper ([`Code::enter`]).
-    #[inline(always)]
-    unsafe fn answer<H: Host>(
-        ctx: *mut Context,
-        ask: impl FnOnce(&mut H, &mut Context) -> u32,
-    ) -> u32 {
-        // SAFETY: as in `host_run_c`.
-        let host_ptr = unsafe { (*ctx).host as *mut H };
-        let ctx_ptr = ctx;
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            let host = unsafe { &mut *host_ptr };
-            let cx = unsafe { &mut *ctx_ptr };
-            ask(host, cx)
-        }));
-        match result {
-            // What is none of the three answers is "it did not run".
-            Ok(done @ (1 | 2)) => done,
-            Ok(_) => 0,
-            Err(payload) => {
-                store_panic(payload);
-                0
-            }
+    /// What `quick` and `quick_in` answer: what is none of the three answers is
+    /// "it did not run".
+    fn answer(done: u32) -> u32 {
+        match done {
+            1 | 2 => done,
+            _ => 0,
         }
     }
 
@@ -1423,7 +1392,7 @@ mod glue {
         /// The glue for `Host::quick`.
         pub(super) unsafe fn host_quick_c<H: Host>(ctx: *mut Context, pc: u32) -> u32 {
             // SAFETY: the context is a body's.
-            unsafe { answer::<H>(ctx, |host, cx| host.quick(cx, pc)) }
+            answer(unsafe { asked::<H, _>(ctx, 0, |host, cx| host.quick(cx, pc)) })
         }
     }
 
@@ -1431,22 +1400,14 @@ mod glue {
         /// The glue for `Host::quick_in`.
         pub(super) unsafe fn host_quick_in_c<H: Host>(ctx: *mut Context, pc: u32) -> u32 {
             // SAFETY: the context is a body's.
-            unsafe { answer::<H>(ctx, |host, cx| host.quick_in(cx, pc)) }
+            answer(unsafe { asked::<H, _>(ctx, 0, |host, cx| host.quick_in(cx, pc)) })
         }
     }
 
     native! {
-        /// The glue for `Host::take`. On panic, `0` with the
-        /// panic stashed.
-        pub(super) unsafe fn host_take_c<H: Host>(
-            ctx: *mut Context,
-            dst: u32,
-            at: u64,
-        ) -> u32 {
-            // SAFETY: as in `host_run_c`.
-            let host_ptr = unsafe { (*ctx).host as *mut H };
-            let ctx_ptr = ctx;
-            let result = catch_unwind(AssertUnwindSafe(|| {
+        /// The glue for `Host::take`.
+        pub(super) unsafe fn host_take_c<H: Host>(ctx: *mut Context, dst: u32, at: u64) -> u32 {
+            let take = |host: &mut H, cx: &mut Context| {
                 // SAFETY: native code hands an address in view
                 // ([`Helpers::take`]): one the host gave it for a value of its
                 // own type, or counted from that inside the same list or map,
@@ -1454,67 +1415,31 @@ mod glue {
                 // before the host writes the register: what the register held
                 // may be the last to hold what the value lies in.
                 let value = unsafe { (*(at as *const H::Value)).clone() };
-                let host = unsafe { &mut *host_ptr };
-                let cx = unsafe { &mut *ctx_ptr };
                 host.take(cx, dst, value)
-            }));
-            match result {
-                Ok(true) => 1,
-                Ok(false) => 0,
-                Err(payload) => {
-                    store_panic(payload);
-                    0
-                }
-            }
+            };
+            // SAFETY: the context is a body's.
+            unsafe { asked::<H, _>(ctx, false, take) as u32 }
         }
     }
 
     native! {
-        /// The glue for `Host::look`. On panic, "neither" with the
-        /// panic stashed.
+        /// The glue for `Host::look`.
         pub(super) unsafe fn host_look_c<H: Host>(ctx: *mut Context, at: u64) -> u32 {
-            // SAFETY: as in `host_run_c`.
-            let host_ptr = unsafe { (*ctx).host as *mut H };
-            let ctx_ptr = ctx;
-            let result = catch_unwind(AssertUnwindSafe(|| {
+            let look = |host: &mut H, cx: &mut Context| {
                 // SAFETY: an address in view, as in `host_take_c`; nothing is
                 // written or freed while the host looks at the value.
-                let value = unsafe { &*(at as *const H::Value) };
-                let host = unsafe { &mut *host_ptr };
-                let cx = unsafe { &mut *ctx_ptr };
-                host.look(cx, value)
-            }));
-            match result {
-                Ok(item) => item as u32,
-                Err(payload) => {
-                    store_panic(payload);
-                    Item::NEITHER
-                }
-            }
+                host.look(cx, unsafe { &*(at as *const H::Value) })
+            };
+            // SAFETY: the context is a body's.
+            unsafe { asked::<H, _>(ctx, Item::Neither, look) as u32 }
         }
-    }
-
-    /// What a question that changes nothing answers: `captured`, `which` and
-    /// `captured_in`. On panic, "none" with the panic stashed.
-    ///
-    /// # Safety
-    ///
-    /// `ctx` is what a body gives a helper ([`Code::enter`]).
-    unsafe fn told<H: Host>(ctx: *mut Context, ask: impl FnOnce(&mut H) -> u64) -> u64 {
-        // SAFETY: as in `host_run_c`.
-        let host_ptr = unsafe { (*ctx).host as *mut H };
-        let result = catch_unwind(AssertUnwindSafe(|| ask(unsafe { &mut *host_ptr })));
-        result.unwrap_or_else(|payload| {
-            store_panic(payload);
-            0
-        })
     }
 
     native! {
         /// The glue for `Host::captured`.
         pub(super) unsafe fn host_captured_c<H: Host>(ctx: *mut Context, up: u32) -> u64 {
             // SAFETY: the context is a body's.
-            unsafe { told::<H>(ctx, |host| host.captured(up) as u64) }
+            unsafe { asked::<H, _>(ctx, 0, |host, _| host.captured(up) as u64) }
         }
     }
 
@@ -1522,7 +1447,7 @@ mod glue {
         /// The glue for `Host::which`.
         pub(super) unsafe fn host_which_c<H: Host>(ctx: *mut Context, reg: u32) -> u32 {
             // SAFETY: the context is a body's.
-            unsafe { told::<H>(ctx, |host| u64::from(host.which(reg))) as u32 }
+            unsafe { asked::<H, _>(ctx, 0, |host, _| host.which(reg)) }
         }
     }
 
@@ -1534,7 +1459,17 @@ mod glue {
             up: u32,
         ) -> u64 {
             // SAFETY: the context is a body's.
-            unsafe { told::<H>(ctx, |host| host.captured_in(reg, up) as u64) }
+            unsafe { asked::<H, _>(ctx, 0, |host, _| host.captured_in(reg, up) as u64) }
+        }
+    }
+
+    native! {
+        /// The glue for `Host::carry`. A panic comes back as
+        /// [`Stop::Raised`]`(0)`.
+        pub(super) unsafe fn host_carry_c<H: Host>(ctx: *mut Context, stop: u64) -> u64 {
+            let stop = Stop::from_bits(stop).unwrap_or(Stop::Defect(0));
+            // SAFETY: the context is a body's.
+            bits(unsafe { asked::<H, _>(ctx, Stop::Raised(0), |host, cx| host.carry(cx, stop)) })
         }
     }
 
@@ -1545,41 +1480,29 @@ mod glue {
     ///
     /// # Safety
     ///
-    /// `ctx` is what a body gives a helper ([`Code::enter`]).
+    /// `ctx` is what a body gives a helper ([`super::Code::enter`]).
     unsafe fn within<H: Host>(
         ctx: *mut Context,
         pc: u32,
         ask: impl FnOnce(&super::Helpers) -> u64,
     ) -> u64 {
-        // SAFETY: as in `host_run_c`. Neither borrow outlives the call of the
-        // host it is for: `ask` begins after the first and ends before the
-        // second.
-        let host = || unsafe { &mut *((*ctx).host as *mut H) };
-        let cx = || unsafe { &mut *ctx };
-        match catch_unwind(AssertUnwindSafe(|| host().step_in(cx()))) {
-            Ok(true) => {}
-            Ok(false) => return Stop::Defect(pc).bits(),
-            Err(payload) => {
-                store_panic(payload);
-                return Stop::Defect(pc).bits();
-            }
+        // SAFETY: the caller's word. The host and the context are borrowed for
+        // the length of each question alone: `ask` begins after the first and
+        // ends before the second.
+        if !unsafe { asked::<H, _>(ctx, false, |host, cx| host.step_in(cx)) } {
+            return Stop::Defect(pc).bits();
         }
         // SAFETY: the table is the one `Code::enter` made for this call of the
         // body, on its own stack.
         let given = ask(unsafe { &*(*ctx).helpers });
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| host().step_out(cx()))) {
-            store_panic(payload);
-        }
+        // SAFETY: as above.
+        unsafe { asked::<H, _>(ctx, (), |host, cx| host.step_out(cx)) };
         given
     }
 
     native! {
         /// The glue for `run` in a call in place ([`within`]).
-        pub(super) unsafe fn host_run_in_c<H: Host>(
-            ctx: *mut Context,
-            from: u32,
-            to: u32,
-        ) -> u64 {
+        pub(super) unsafe fn host_run_in_c<H: Host>(ctx: *mut Context, from: u32, to: u32) -> u64 {
             // SAFETY: the context is a body's, and so is the helper asked for.
             unsafe { within::<H>(ctx, from, |it| (it.run)(ctx, from, to)) }
         }
@@ -1793,6 +1716,14 @@ mod sys {
             // none, the pointer is not used); `result` is one slot.
             let status = unsafe { entry(ctx, args.as_ptr(), &mut result) };
             (status, result)
+        }
+
+        /// The address `offset` bytes into the code. Nothing is read there.
+        pub(super) fn address(&self, offset: u32) -> *const u8 {
+            self.ptr
+                .cast::<u8>()
+                .wrapping_add(offset as usize)
+                .cast_const()
         }
 
         /// Enter the body at `offset` at resume index `at`.
@@ -2195,6 +2126,14 @@ mod sys {
             unsafe { super::call_at(self.at.cast::<u8>().add(offset as usize), ctx, args) }
         }
 
+        /// The address `offset` bytes into the code. Nothing is read there.
+        pub(super) fn address(&self, offset: u32) -> *const u8 {
+            self.at
+                .cast::<u8>()
+                .wrapping_add(offset as usize)
+                .cast_const()
+        }
+
         /// Enter the body at `offset` at resume index `at`.
         ///
         /// # Safety
@@ -2494,6 +2433,14 @@ mod sys {
             unsafe { super::call_at(self.at.cast::<u8>().add(offset as usize), ctx, args) }
         }
 
+        /// The address `offset` bytes into the code. Nothing is read there.
+        pub(super) fn address(&self, offset: u32) -> *const u8 {
+            self.at
+                .cast::<u8>()
+                .wrapping_add(offset as usize)
+                .cast_const()
+        }
+
         /// Enter the body at `offset` at resume index `at`.
         ///
         /// # Safety
@@ -2605,6 +2552,10 @@ mod sys {
             _ctx: &mut Context,
             _args: &[u64],
         ) -> (u32, u64) {
+            match *self {}
+        }
+
+        pub(super) fn address(&self, _offset: u32) -> *const u8 {
             match *self {}
         }
 

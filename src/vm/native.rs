@@ -33,6 +33,11 @@ use crate::syntax::ast::BinOp;
 use crate::syntax::span::Span;
 use crate::value::Value;
 use cig_bytecode::DecodedInstr;
+#[cfg(test)]
+use cig_native::frames::NEW;
+use cig_native::frames::{signature, Functions};
+#[cfg(test)]
+use cig_native::{by_hand, layout};
 use cig_native::{
     op, Code, Context, Exit, Host, Placed, Rule, Site, Stop, Tables, Ty, MAX_ARGS, MAX_BODY_FRAME,
     MAX_FRAME,
@@ -53,6 +58,12 @@ const MISS_WINDOW: u32 = 64;
 /// its machine code counted, entered there, which is the work the body
 /// did in place of the interpreter.
 const STEPS_A_MISS: u64 = 16;
+
+/// The steps a call counts for there that machine code made by itself. The
+/// runtime does not see the steps of such a call unless it looks while the call
+/// runs, and what it saved is the call itself: hundreds of instructions, where
+/// a step saves tens.
+const STEPS_A_CALL: u64 = 8;
 
 /// The steps a body is given at a time in a run that is to stay in hand
 /// ([`BodyEntry::share`]; decision 0017, section 1). When they are counted its
@@ -166,9 +177,6 @@ pub(crate) struct BodyEntry {
 #[derive(Default)]
 pub(crate) struct Calls {
     each: Vec<Call>,
-    /// For each, where its function's site cells are
-    /// ([`Context::placed`]).
-    cells: Vec<*const u64>,
     /// How many registers from the body's `R(0)` they reach, and where the
     /// last of their functions' registers start.
     pub(super) regs: usize,
@@ -199,19 +207,14 @@ impl Calls {
         self.each.get((within as usize).checked_sub(1)?).copied()
     }
 
-    /// What [`Context::placed`] points to while a body with these calls runs.
-    pub(super) fn cells(&self) -> &[*const u64] {
-        &self.cells
-    }
-
     /// The call `placed` is one of these, after the ones that are there: its
-    /// function has `regs` registers and its site cells at `cells`, and the
-    /// instruction its `a` and its width, and calls `through` a value or not.
+    /// function has `regs` registers, and the instruction its `a` and its
+    /// width, and calls `through` a value or not.
     pub(super) fn add(
         &mut self,
         placed: Placed,
         (a, width, through): (u32, u32, bool),
-        (regs, cells): (usize, *const u64),
+        regs: usize,
     ) -> Option<()> {
         let around = match placed.within {
             0 => 0,
@@ -226,7 +229,6 @@ impl Calls {
             first,
             through,
         });
-        self.cells.push(cells);
         self.regs = self.regs.max(first.checked_add(regs)?);
         self.last = self.last.max(first);
         self.deep = self.deep.max(self.nested(self.each.len() as u32));
@@ -476,13 +478,17 @@ impl BodyEntry {
     /// same body that paid, and a loop that paid could lose its point
     /// to the failures of a way in beside it.
     ///
+    /// `calls` says how often machine code called the function by itself since
+    /// the last look ([`STEPS_A_CALL`]). It is asked at a look alone, and only of
+    /// the way in at the function's first instruction, which such a call takes.
+    ///
     /// Always inlined. It has two callers in the source: a host's
-    /// `again`, and [`Self::left`]. The host is made once for each
+    /// `again`, and [`Native::left`]. The host is made once for each
     /// machine that enters bodies: left to the compiler this became a
     /// function of its own when the second machine came, and a compiled
     /// program's `again` paid the call.
     #[inline(always)]
-    pub(crate) fn missed(&self, at: u32) -> bool {
+    pub(crate) fn missed(&self, at: u32, calls: impl FnOnce() -> u64) -> bool {
         // An index with no resume point has nothing to count at and
         // nothing to close.
         let Some(pair) = self.pairs.get(at as usize) else {
@@ -498,7 +504,11 @@ impl BodyEntry {
         pair.misses.set(0);
         let own = pair.own.replace(0);
         self.before.set(self.before.get().saturating_add(own));
-        if own >= u64::from(MISS_WINDOW).saturating_mul(STEPS_A_MISS) {
+        let calls = match pair.pc {
+            0 => calls().saturating_mul(STEPS_A_CALL),
+            _ => 0,
+        };
+        if own.saturating_add(calls) >= u64::from(MISS_WINDOW).saturating_mul(STEPS_A_MISS) {
             return false;
         }
         self.close_at(at as usize);
@@ -529,37 +539,6 @@ impl BodyEntry {
                 *word = own;
             }
         }
-    }
-
-    /// Count a guess this body left on, in native code entered at
-    /// resume index `at`: a held guess failed, and the body stopped
-    /// `At` a pc with the mark set
-    /// ([`cig_native::Context::LEFT_ON_A_GUESS`]; decision 0008,
-    /// sections 4 and 5). It is [`Self::missed`], the count a host's
-    /// `again` makes, under the one rule and in the one pair of counts
-    /// of that resume point: the leaves of the body entered there and
-    /// the operand guesses it missed are judged together, against the
-    /// steps its machine code counted entered there. `true` when that
-    /// closed the resume point. The mark is cleared in `ctx`, the
-    /// context the body returned with. A body that is entered whatever
-    /// its guesses do (`patient`) is not counted against.
-    ///
-    /// The VM calls it where it takes the stop, after the body's steps
-    /// are counted ([`Pair::counted`]), as `again` counts its own steps
-    /// first. A landing whose guard fails at every entry counts no
-    /// step: it is closed at its first look, after [`MISS_WINDOW`]
-    /// leaves, whatever the body counts entered at its other points, or
-    /// at the second where the body had counted [`MISS_WINDOW`] times
-    /// [`STEPS_A_MISS`] steps or more, entered there, before the first.
-    ///
-    /// Out of line, and marked cold, on purpose: one function for every
-    /// machine, so that what a machine pays where no guess left is the
-    /// read of the mark, and nothing of the clear or the count.
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn left(&self, at: u32, ctx: &mut Context, patient: bool) -> bool {
-        ctx.flags &= !Context::LEFT_ON_A_GUESS;
-        !patient && self.missed(at)
     }
 
     /// The pcs of the resume points the give-up rule closed, ascending
@@ -953,6 +932,67 @@ impl Native {
         }
     }
 
+    /// Machine code enters `body`, function `func`'s, by itself from here on,
+    /// by its row in `functions`: the VM has entered it at the function's first
+    /// instruction, and nothing stands against it that the VM knows of the
+    /// function ([`super::Proto::can_be_called`]).
+    ///
+    /// Not a function whose body is on trial: its turns on the bytecode are the
+    /// VM's to give it, and its steps are a turn's. And not with a body of an
+    /// earlier build, which a frame that was made before this one came may
+    /// still be on: a row is of the build there is now.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn opens(&self, functions: &Functions, func: usize, body: &BodyEntry) {
+        let held = self.held_body(func);
+        if !held.is_some_and(|held| std::ptr::eq(held, body)) {
+            return;
+        }
+        if body.comes_back && body.share.get() != self.slice.get() {
+            return;
+        }
+        let code = match &self.code {
+            Some(code) => code.address(body.code_index),
+            None => {
+                let own = self.own.get(body.code_index).and_then(OnceCell::get);
+                own.and_then(|own| own.address(0))
+            }
+        };
+        #[cfg(test)]
+        let code = code.or_else(|| {
+            // The tests' bodies are no machine code: they look whether there is
+            // something, and enter the function's body themselves.
+            CALLING
+                .with(|c| c.borrow().is_some())
+                .then_some(std::ptr::NonNull::<u8>::dangling().as_ptr().cast_const())
+        });
+        if let Some(code) = code {
+            functions.open(func, code);
+        }
+    }
+
+    /// Machine code calls entry `entry`, function `func`'s, by itself from here
+    /// on, by the function's row in `functions`: the VM has called it. `coded` is
+    /// where its code is, which is this, but for an entry of the native cache
+    /// ([`Native::late_unit`]).
+    #[inline]
+    pub(super) fn opens_entry(
+        &self,
+        coded: &Native,
+        functions: &Functions,
+        func: usize,
+        entry: usize,
+    ) {
+        let code = coded.code.as_ref();
+        let at = code.and_then(|code| code.entry_address(entry));
+        let (Some(at), Some((row, ret))) = (at, self.rows.get(entry)) else {
+            return;
+        };
+        if functions.entry(func).map(|(open, _)| open) != Some(at) {
+            functions.open_entry(func, at, signature(row, *ret));
+        }
+    }
+
     /// For tests: this native code, with the body of `func` there to be
     /// tried, as an entry's row says it.
     #[cfg(test)]
@@ -1167,7 +1207,7 @@ impl Native {
     /// leaves on a guess a pc. A function a body has in place has leaves
     /// of its own there, held body or none. Nothing is counted for it on
     /// any path but the one a leave already takes out of line
-    /// ([`BodyEntry::left`]).
+    /// ([`Native::left`]).
     pub(crate) fn marks(&self) -> Vec<Marks> {
         let each = self.bodies.iter().enumerate();
         each.filter_map(|(func, cell)| {
@@ -1227,13 +1267,46 @@ impl Native {
             .collect()
     }
 
-    /// A body of function `func` left on a guess and stopped at `pc`
-    /// (decision 0008, sections 4 and 5): the leave is counted against
-    /// the body, at the resume point `at` it was entered at
-    /// ([`BodyEntry::left`]), and counted here at `pc`, whether or not
-    /// the bodies are patient: a pc that takes a window of leaves in one
-    /// run is a mark of the kept profile ([`Native::marks`]). `true`
-    /// when the first closed the resume point.
+    /// A guess failed in `body`, function `func`'s, entered at resume index
+    /// `at` ([`BodyEntry::missed`]). `true` when that closed the resume point:
+    /// machine code no longer enters the body by itself then, where the point
+    /// is the function's first instruction, or where it is any other until the
+    /// VM has entered it there again.
+    #[inline(always)]
+    pub(super) fn missed(
+        &self,
+        functions: &Functions,
+        func: usize,
+        body: &BodyEntry,
+        at: u32,
+    ) -> bool {
+        let closed = body.missed(at, || functions.take_calls(func));
+        if closed {
+            functions.shut(func);
+        }
+        closed
+    }
+
+    /// `body`, function `func`'s, which was entered at resume index `at`, left
+    /// on a guess (decision 0008, sections 4 and 5), and stopped at `place`: a function, its own or one it has a call
+    /// of in place, and a pc of it.
+    ///
+    /// The leave is counted against the body at the resume point `at` it was
+    /// entered at, as [`Native::missed`] counts a guess an operand failed: the
+    /// two are judged together, against the steps the body counted entered
+    /// there. `true` when that closed the resume point. A landing whose guard
+    /// fails at every entry counts no step: it is closed at its first look,
+    /// after [`MISS_WINDOW`] leaves, whatever the body counts entered at its
+    /// other points, or at the second where it had counted [`MISS_WINDOW`] times
+    /// [`STEPS_A_MISS`] steps or more, entered there, before the first. A body
+    /// that is entered whatever its guesses do ([`Native::patient`]) is not
+    /// counted against.
+    ///
+    /// And it is counted here, at `place`, whether or not the bodies are
+    /// patient: a pc that takes a window of leaves in one run is a mark of the
+    /// kept profile ([`Native::marks`]). The mark is cleared in `ctx`, the
+    /// context the body returned with. The VM calls this where it takes the
+    /// stop, after the body's steps are counted ([`Pair::counted`]).
     ///
     /// The counts lie here, beside the bodies' cells and not in them: a
     /// field more in [`BodyEntry`] moves the size the driver indexes the
@@ -1243,24 +1316,23 @@ impl Native {
     #[inline(never)]
     pub(crate) fn left(
         &self,
-        body: &BodyEntry,
-        at: u32,
-        func: usize,
-        pc: u32,
+        functions: &Functions,
+        (func, body, at): (usize, &BodyEntry, u32),
+        place: (usize, u32),
         ctx: &mut Context,
     ) -> bool {
         if let Ok(mut leaves) = self.leaves.try_borrow_mut() {
-            let key = (func, pc);
-            match leaves.binary_search_by_key(&key, |e| e.0) {
+            match leaves.binary_search_by_key(&place, |e| e.0) {
                 Ok(i) => {
                     if let Some(e) = leaves.get_mut(i) {
                         e.1 = e.1.saturating_add(1);
                     }
                 }
-                Err(i) => leaves.insert(i, (key, 1)),
+                Err(i) => leaves.insert(i, (place, 1)),
             }
         }
-        body.left(at, ctx, self.patient())
+        ctx.flags &= !Context::LEFT_ON_A_GUESS;
+        !self.patient() && self.missed(functions, func, body, at)
     }
 
     /// The leaves on a guess this run in function `func`, a pc its body
@@ -1574,7 +1646,7 @@ impl Native {
                                     let given = host.fields(ctx, reg).then_some((
                                         ctx.left,
                                         ctx.right,
-                                        ctx.sites as usize,
+                                        by_hand::sites(ctx, body.code_index) as usize,
                                     ));
                                     VIEW.with(|v| v.set(Some(given)));
                                     false
@@ -1584,8 +1656,12 @@ impl Native {
                             return host.run(ctx, from, body.code_len());
                         }
                     }
-                    if let Some(placing) = PLACING.with(|p| p.borrow().clone()) {
+                    if let Some(mut placing) = PLACING.with(|p| p.borrow().clone()) {
+                        placing.calling = CALLING.with(|c| c.borrow().clone());
                         return placing.body(body, pc, ctx, host);
+                    }
+                    if let Some(calling) = CALLING.with(|c| c.borrow().clone()) {
+                        return calling.body(body.code_index, pc, ctx, host);
                     }
                     if THROUGH_AGAIN.with(Cell::get) {
                         // One instruction, as a guess that failed.
@@ -1982,7 +2058,7 @@ thread_local! {
     pub(crate) static NEW_WAYS: Cell<u64> = const { Cell::new(0) };
     /// What the host last answered a test's body that asked for a
     /// map's `fields`: `None` inside when it gave no view, else
-    /// `ctx.left`, `ctx.right` and the address in `ctx.sites`.
+    /// `ctx.left`, `ctx.right` and where the function's site cells are.
     pub(crate) static VIEW: Cell<Option<Option<(u64, u64, usize)>>> = const { Cell::new(None) };
     /// The address a test's body was last given by the host's `captured`
     /// ([`Ask::Captured`]).
@@ -1995,6 +2071,240 @@ thread_local! {
     /// How many calls this thread's bodies had in place, and in how many of
     /// them they stopped with the call's frame open.
     pub(crate) static PLACED: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    /// The tests' bodies call functions by themselves ([`Calling`]).
+    pub(crate) static CALLING: RefCell<Option<Calling>> = const { RefCell::new(None) };
+    /// How many calls this thread's bodies made by themselves: that returned,
+    /// that came back before they had, and that there was no room for.
+    pub(crate) static CALLED: Cell<[u64; 3]> = const { Cell::new([0; 3]) };
+    /// How many times a host moved to another record ([`Host::stand`]), and
+    /// how many calls it took in then.
+    pub(crate) static TAKEN_IN: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    /// How many calls that were made inside a call in place, and returned.
+    pub(crate) static INSIDE: Cell<u64> = const { Cell::new(0) };
+    /// The most closures this thread's frames held at a time when a call of one
+    /// was taken in.
+    pub(crate) static CLOSURES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How the tests' bodies call functions by themselves: what machine code does
+/// ([`cig_native::frames`]), in plain Rust ([`cig_native::by_hand`]).
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct Calling {
+    /// How many instructions of a function so called its body has done when it
+    /// stops; `None` to go on to the return.
+    pub(crate) stops_after: Option<u32>,
+    /// Such a stop is a leave on a guess.
+    pub(crate) on_a_guess: bool,
+    /// The program whose body is entered: a compiler has the instructions in
+    /// what it made of them, and the tests' body reads them here.
+    pub(crate) program: Option<Rc<super::Program>>,
+}
+
+#[cfg(test)]
+impl Calling {
+    fn program(&self) -> &Rc<super::Program> {
+        self.program.as_ref().expect("a body that was entered")
+    }
+
+    fn instr(&self, func: usize, pc: u32) -> Option<&DecodedInstr> {
+        let of = self.program.as_deref()?.funcs.get(func)?;
+        of.code.get(pc as usize)?.as_ref()
+    }
+
+    /// The body of `func`, entered by the VM at `pc`: the call that is there,
+    /// where it can make it, or one instruction, and the call it leads to. The
+    /// host stands at its record when it has returned, as the loader sees to.
+    fn body<H: Host>(&self, func: usize, pc: u32, ctx: &mut Context, host: &mut H) -> Stop {
+        let stop = match self.call(func, pc, ctx, host) {
+            Some(stop) => stop,
+            None => match self.one(func, pc, ctx, host) {
+                Stop::At(next) if next != pc => {
+                    let call = self.call(func, next, ctx, host);
+                    call.unwrap_or(Stop::At(next))
+                }
+                stop => stop,
+            },
+        };
+        by_hand::asks(ctx, host);
+        stop
+    }
+
+    /// The function the call `d` is of, where a body can make it: the one it
+    /// names, or that of the value in the register, which says which it is.
+    fn callee(&self, d: &DecodedInstr, r0: *mut u8) -> Option<usize> {
+        let functions = &self.program().functions;
+        let func = match d.op {
+            Op::CALLF => d.c as usize,
+            Op::CALL if d.c == 0 => {
+                let of = by_hand::function(r0, d.a as usize, functions)?;
+                (of.arity == d.b_u).then_some(of.func)?
+            }
+            _ => return None,
+        };
+        functions.is_open(func).then_some(func)
+    }
+
+    /// The call at `pc` of `func`, on the registers at the context's frame,
+    /// where it is one the body can make: the stop it goes on with, or has to
+    /// give back. `None` where it can not, and for any other instruction.
+    fn call<H: Host>(&self, func: usize, pc: u32, ctx: &mut Context, host: &mut H) -> Option<Stop> {
+        self.call_inside((func, 0), &[], pc, ctx, host)
+    }
+
+    /// [`Calling::call`] in a function whose registers start so many above the
+    /// context's: one the body has in place, inside the calls at `around`.
+    fn call_inside<H: Host>(
+        &self,
+        (func, above): (usize, usize),
+        around: &[u32],
+        pc: u32,
+        ctx: &mut Context,
+        host: &mut H,
+    ) -> Option<Stop> {
+        let d = self.instr(func, pc)?;
+        if !self.program().funcs.get(func)?.plain {
+            return None;
+        }
+        let own = ctx.frame;
+        let its = own.wrapping_add(above * cig_native::value::SIZE);
+        let callee = self.callee(d, its)?;
+        let first = (above + d.a as usize + 1) * cig_native::value::SIZE;
+        let r0 = own.wrapping_add(first);
+        let nest = by_hand::calls(ctx);
+        if !by_hand::goes_inside(ctx, around) {
+            ctx.nest = nest;
+            return None;
+        }
+        let count = |n: usize| {
+            CALLED.with(|c| {
+                let mut counts = c.get();
+                counts[n] += 1;
+                c.set(counts);
+            });
+        };
+        match self.called(callee, (r0, NEW | pc), ctx, host) {
+            layout::RETURNED => {
+                count(0);
+                by_hand::comes_out(ctx, around.len());
+                // The registers may lie elsewhere than before the call.
+                ctx.frame = ctx.frame.wrapping_sub(first);
+                ctx.nest = nest;
+                if !around.is_empty() {
+                    INSIDE.with(|n| n.set(n.get() + 1));
+                    // The rest of that body asks its host with no look at who it
+                    // stands for.
+                    by_hand::asks(ctx, host);
+                }
+                Some(Stop::At(pc + d.width))
+            }
+            layout::REFUSED => {
+                count(2);
+                by_hand::comes_out(ctx, around.len());
+                ctx.nest = nest;
+                None
+            }
+            bits => {
+                count(1);
+                let stop = Stop::from_bits(bits).expect("a stop");
+                by_hand::asks(ctx, host);
+                Some(host.carry(ctx, stop))
+            }
+        }
+    }
+
+    /// The body of `func`, entered by another one's machine code with its
+    /// arguments from `r0` on.
+    fn called<H: Host>(
+        &self,
+        func: usize,
+        (r0, marks): (*mut u8, u32),
+        ctx: &mut Context,
+        host: &mut H,
+    ) -> u64 {
+        let of = self.program().funcs.get(func);
+        let of = of.expect("a function that was entered");
+        let functions = &self.program().functions;
+        if !by_hand::enters(ctx, functions, func, (r0, of.reg_count), marks) {
+            return layout::REFUSED;
+        }
+        for reg in of.arity..of.reg_count {
+            if !by_hand::is_null_now(r0, reg) {
+                by_hand::asks(ctx, host);
+                assert!(host.clear(ctx, reg as u32));
+            }
+        }
+        let (mut pc, mut done) = (0, 0);
+        loop {
+            let Some(d) = self.instr(func, pc) else {
+                return Stop::At(pc).bits();
+            };
+            if self.stops_after == Some(done) {
+                if self.on_a_guess {
+                    ctx.flags |= Context::LEFT_ON_A_GUESS;
+                }
+                return Stop::At(pc).bits();
+            }
+            done += 1;
+            match d.op {
+                Op::RET => {
+                    by_hand::returns(ctx, d.a as usize);
+                    return layout::RETURNED;
+                }
+                // Machine code counts its own.
+                Op::STEPS => {
+                    let left = ctx.steps_left - i64::from(d.b_u);
+                    if left < 0 {
+                        return Stop::At(pc).bits();
+                    }
+                    (ctx.steps_left, ctx.nest) = (left, d.a);
+                    pc += d.width;
+                    continue;
+                }
+                // And reads what its closure captured where that lies.
+                Op::GETUP => {
+                    let ups = of.upvalues(self.program(), func);
+                    if by_hand::getup(ctx, d.a as usize, (d.b_u as usize, ups)) {
+                        pc += d.width;
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            let stop = match self.call(func, pc, ctx, host) {
+                Some(stop) => stop,
+                None => {
+                    by_hand::asks(ctx, host);
+                    self.one(func, pc, ctx, host)
+                }
+            };
+            match stop {
+                Stop::At(next) if next != pc => pc = next,
+                // Nothing goes on here: the VM has the frame.
+                stop => return stop.bits(),
+            }
+        }
+    }
+
+    /// The instruction at `pc` of `func`, by the helper this body runs its
+    /// instructions with.
+    fn one<H: Host>(&self, func: usize, pc: u32, ctx: &mut Context, host: &mut H) -> Stop {
+        let next = pc + self.instr(func, pc).map_or(1, |d| d.width);
+        if THROUGH_AGAIN.with(Cell::get) {
+            return host.again(ctx, pc);
+        }
+        if THROUGH_QUICK.with(Cell::get) {
+            match host.quick(ctx, pc) {
+                1 => {
+                    QUICK_RAN.with(|n| n.set(n.get() + 1));
+                    return Stop::At(next);
+                }
+                2 => return Stop::Raised(pc),
+                _ => {}
+            }
+        }
+        host.run(ctx, pc, next)
+    }
 }
 
 /// How the tests' bodies have calls in place.
@@ -2009,6 +2319,9 @@ pub(crate) struct Placing {
     /// The program whose body is entered: a compiler has the functions it
     /// writes where they are called, and the tests' body reads them here.
     pub(crate) program: Option<Rc<super::Program>>,
+    /// The calls inside those it has in place that are none themselves are the
+    /// body's own to make, as [`Calling`] makes one.
+    pub(crate) calling: Option<Calling>,
 }
 
 /// The most calls in place one in another, and the most a body has: a
@@ -2136,6 +2449,15 @@ impl Placing {
                 (within, now) = (call, 0);
                 continue;
             }
+            if let Some(stop) = self.calls(calls, within, now, ctx, host) {
+                match stop {
+                    Stop::At(next) if next != now => {
+                        now = next;
+                        continue;
+                    }
+                    stop => break stop,
+                }
+            }
             ctx.within = within;
             let stop = self.one(here.func, now, true, ctx, host);
             assert_eq!(ctx.within, within, "where the body is, is its own to say");
@@ -2145,10 +2467,12 @@ impl Placing {
             }
             ctx.within = 0;
             // The context is the body's own: as a helper leaves it that is
-            // asked for nothing there.
+            // asked for nothing there. (Steps that a call of the body's own
+            // counted are taken from it then.)
             let left = (ctx.frame, ctx.steps_left, ctx.nest);
             assert_eq!(host.run(ctx, pc, pc), Stop::At(pc));
-            assert_eq!((ctx.frame, ctx.steps_left, ctx.nest), left);
+            assert_eq!((ctx.frame, ctx.nest), (left.0, left.2));
+            assert!(self.calling.is_some() || ctx.steps_left == left.1);
             if let Stop::At(next) = stop {
                 now = next;
             }
@@ -2159,6 +2483,33 @@ impl Placing {
             n.set((in_place + placed, stopped + u64::from(within != 0)));
         });
         Some(stop)
+    }
+
+    /// The call at `pc` of the function of the call in place `within`, where the
+    /// body makes it by itself: the stop that function goes on with, or has to
+    /// give back. `None` where it can not, and for any other instruction.
+    fn calls<H: Host>(
+        &self,
+        calls: &Calls,
+        within: u32,
+        pc: u32,
+        ctx: &mut Context,
+        host: &mut H,
+    ) -> Option<Stop> {
+        let calling = self.calling.as_ref()?;
+        let here = calls.call(within)?;
+        let mut around = Vec::new();
+        let mut at = within;
+        while let Some(call) = calls.call(at) {
+            // A frame of a call through a value holds the closure, which is the
+            // runtime's to make.
+            if call.through {
+                return None;
+            }
+            around.insert(0, call.pc);
+            at = call.within;
+        }
+        calling.call_inside((here.func, here.first), &around, pc, ctx, host)
     }
 
     /// The body goes into the call at `pc` of `caller`, where it is `within`,
@@ -2291,14 +2642,18 @@ pub fn stack_starts_here(size: usize) {
 /// spare under it, from here down.
 #[inline(never)]
 fn has_room_for(bytes: usize) -> bool {
+    stack_left().is_some_and(|left| left >= bytes.saturating_add(SPARE))
+}
+
+/// How much of the stack is left from here down; `None` on a thread that never
+/// said how much there is.
+#[inline(always)]
+fn stack_left() -> Option<usize> {
     let mark = 0u8;
     let here = std::ptr::addr_of!(mark) as usize;
-    let Some((start, size)) = STACK.with(Cell::get) else {
-        return false;
-    };
+    let (start, size) = STACK.with(Cell::get)?;
     // The stack grows down from its start.
-    let left = size.saturating_sub(start.saturating_sub(here));
-    left >= bytes.saturating_add(SPARE)
+    Some(size.saturating_sub(start.saturating_sub(here)))
 }
 
 /// The stack has room for native code whose calls nest `calls` deep, at
@@ -2317,11 +2672,23 @@ pub(super) fn has_body_room() -> bool {
     has_room_for(MAX_BODY_FRAME)
 }
 
+/// How many bodies the stack has room for one inside the other, at as many
+/// bytes each, with as much to spare: the calls machine code may make by itself
+/// from here. Most bodies use a hundredth of that. Where one makes more calls
+/// all the same, the VM makes the next, and looks again how much there is.
+#[inline]
+pub(super) fn bodies_that_fit() -> usize {
+    stack_left().map_or(0, |left| left.saturating_sub(SPARE) / MAX_BODY_FRAME)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::vm::Operands;
     use cig_bytecode::{Instr, Op};
+
+    /// Machine code called the function by itself not once.
+    const NONE: fn() -> u64 = || 0;
 
     /// A body of a ten-word function with resume points at pcs 0, 4
     /// and 7.
@@ -2504,9 +2871,9 @@ mod tests {
         // the give-up rule closes it. The window's end starts that
         // point's own count again, and what it held stays counted.
         for _ in 0..MISS_WINDOW - 1 {
-            assert!(!held.missed(1));
+            assert!(!held.missed(1, NONE));
         }
-        assert!(held.missed(1));
+        assert!(held.missed(1, NONE));
         assert_eq!(
             native.worked(),
             Worked {
@@ -2526,13 +2893,13 @@ mod tests {
         // is decided.
         for n in 0..MISS_WINDOW - 1 {
             counted(&b, 1, 1);
-            assert!(!b.missed(1), "miss {n}");
+            assert!(!b.missed(1, NONE), "miss {n}");
         }
         assert_eq!(b.at(4), Some(1));
         // The window's last, with a step a miss: given up.
         assert_eq!(b.closed(), 0);
         counted(&b, 1, 1);
-        assert!(b.missed(1));
+        assert!(b.missed(1, NONE));
         assert_eq!(b.at(4), None, "the resume point is one no longer");
         assert_eq!((b.at(0), b.at(7)), (Some(0), Some(2)), "the others stay");
         assert_eq!(b.closed(), 1);
@@ -2543,9 +2910,9 @@ mod tests {
         let b = entry();
         let close = |at: u32| {
             for _ in 0..MISS_WINDOW - 1 {
-                assert!(!b.missed(at));
+                assert!(!b.missed(at, NONE));
             }
-            assert!(b.missed(at), "the window's last closes it");
+            assert!(b.missed(at, NONE), "the window's last closes it");
         };
         close(1);
         // The body was entered there before the point closed, and its
@@ -2576,9 +2943,9 @@ mod tests {
         // The resume point at pc 4 is given up: its instruction is back,
         // and the loop runs through it.
         for _ in 0..MISS_WINDOW - 1 {
-            assert!(!b.missed(1));
+            assert!(!b.missed(1, NONE));
         }
-        assert!(b.missed(1));
+        assert!(b.missed(1, NONE));
         let table = b.between().expect("nothing holds it");
         let blank: Vec<usize> = (0..10)
             .filter(|pc| {
@@ -2625,9 +2992,9 @@ mod tests {
         assert_eq!(between(&b), [true, false, false, false]);
         for at in 0..2 {
             for _ in 0..MISS_WINDOW - 1 {
-                assert!(!b.missed(at));
+                assert!(!b.missed(at, NONE));
             }
-            assert!(b.missed(at));
+            assert!(b.missed(at, NONE));
         }
         assert_eq!(between(&b), [true, false, true, false]);
     }
@@ -2687,9 +3054,9 @@ mod tests {
         // would go past the point after it, which stands.
         let (b, _) = table(&[3, 4]);
         for _ in 0..MISS_WINDOW - 1 {
-            assert!(!b.missed(0));
+            assert!(!b.missed(0, NONE));
         }
-        assert!(b.missed(0));
+        assert!(b.missed(0, NONE));
         let words = read(&b.between().expect("nothing holds it").words);
         assert_eq!(words, ["pair 3", "steps 2", ".", "steps 1", "-", "."]);
     }
@@ -2712,14 +3079,14 @@ mod tests {
         // never given up, and the count starts again each time.
         for n in 0..u64::from(MISS_WINDOW) * 10 {
             counted(&b, 2, STEPS_A_MISS);
-            assert!(!b.missed(2), "miss {n}");
+            assert!(!b.missed(2, NONE), "miss {n}");
         }
         assert_eq!(b.at(7), Some(2));
         // Then one a step: the next full window gives it up.
         let mut gave_up = false;
         for _ in 0..MISS_WINDOW * 2 {
             counted(&b, 2, 1);
-            if b.missed(2) {
+            if b.missed(2, NONE) {
                 gave_up = true;
                 break;
             }
@@ -2737,21 +3104,21 @@ mod tests {
         let b = entry();
         for n in 0..MISS_WINDOW - 1 {
             counted(&b, 0, 2);
-            assert!(!b.missed(0), "miss {n}");
+            assert!(!b.missed(0, NONE), "miss {n}");
         }
         counted(&b, 0, 2);
-        assert!(b.missed(0), "the window's last");
+        assert!(b.missed(0, NONE), "the window's last");
         assert_eq!(b.at(0), None);
         // A window starts from nothing: the steps of the one before it
         // are not carried over to excuse the next.
         let b = entry();
         counted(&b, 1, u64::from(MISS_WINDOW) * STEPS_A_MISS);
         for _ in 0..MISS_WINDOW {
-            assert!(!b.missed(1), "a window with enough work of its own");
+            assert!(!b.missed(1, NONE), "a window with enough work of its own");
         }
         let mut gave_up = false;
         for _ in 0..MISS_WINDOW {
-            gave_up = b.missed(1);
+            gave_up = b.missed(1, NONE);
         }
         assert!(gave_up, "and the next, with none");
         assert_eq!(b.at(4), None);
@@ -2820,7 +3187,7 @@ mod tests {
             }
             failures[at] += 1;
             let want = old[at].missed();
-            let got = b.missed(at as u32);
+            let got = b.missed(at as u32, NONE);
             assert_eq!(
                 got, want,
                 "event {event}: failure {} at point {at}",
@@ -2888,9 +3255,9 @@ mod tests {
             for entry in 1..=MISS_WINDOW * 4 {
                 // The loop is entered, counts and fails a guess.
                 counted(&b, paying, 17);
-                assert!(!b.missed(paying), "{paying}: the loop, entry {entry}");
+                assert!(!b.missed(paying, NONE), "{paying}: the loop, entry {entry}");
                 // The failing way in is entered until it is closed.
-                if closed_at.is_none() && b.missed(failing) {
+                if closed_at.is_none() && b.missed(failing, NONE) {
                     closed_at = Some(entry);
                 }
             }
@@ -2912,34 +3279,34 @@ mod tests {
         counted(&b, 0, 1 << 40);
         counted(&b, 2, 1024);
         for n in 1..MISS_WINDOW {
-            assert!(!b.missed(2), "failure {n} at point 2");
+            assert!(!b.missed(2, NONE), "failure {n} at point 2");
         }
         // Point 1 counts nothing: its 64th failure closes it, whatever
         // the others counted.
         for n in 1..MISS_WINDOW {
-            assert!(!b.missed(1), "failure {n} at point 1");
+            assert!(!b.missed(1, NONE), "failure {n} at point 1");
         }
-        assert!(b.missed(1), "the look finds no step of point 1's");
+        assert!(b.missed(1, NONE), "the look finds no step of point 1's");
         assert_eq!((b.at(0), b.at(4), b.at(7)), (Some(0), None, Some(2)));
         // That look took nothing from its neighbors: point 2 is entered
         // again, its 64th failure finds its own 1,024 steps, and it is
         // kept. Its next window has none, and closes it.
-        assert!(!b.missed(2), "the look finds point 2's own steps");
+        assert!(!b.missed(2, NONE), "the look finds point 2's own steps");
         assert_eq!(b.at(7), Some(2));
         for n in 1..MISS_WINDOW {
-            assert!(!b.missed(2), "failure {n} of point 2's second window");
+            assert!(!b.missed(2, NONE), "failure {n} of point 2's second window");
         }
-        assert!(b.missed(2), "a window with no step of its own");
+        assert!(b.missed(2, NONE), "a window with no step of its own");
         // Point 0 still has all it counted: a window of its failures is
         // kept on them, and the one after has nothing.
         for n in 1..=MISS_WINDOW {
-            assert!(!b.missed(0), "failure {n} at point 0");
+            assert!(!b.missed(0, NONE), "failure {n} at point 0");
         }
         assert_eq!(b.at(0), Some(0));
         for n in 1..MISS_WINDOW {
-            assert!(!b.missed(0), "failure {n} of point 0's second window");
+            assert!(!b.missed(0, NONE), "failure {n} of point 0's second window");
         }
-        assert!(b.missed(0));
+        assert!(b.missed(0, NONE));
         assert_eq!(b.closed_pcs(), [0, 4, 7]);
     }
 
@@ -2952,15 +3319,15 @@ mod tests {
         assert!(b.pair(2).is_some() && b.pair(3).is_none());
         assert!(b.pair(u32::MAX).is_none());
         for n in 1..=MISS_WINDOW * 3 {
-            assert!(!b.missed(3), "failure {n}");
+            assert!(!b.missed(3, NONE), "failure {n}");
         }
         assert_eq!((b.at(0), b.at(4), b.at(7)), (Some(0), Some(1), Some(2)));
         assert_eq!(b.closed(), 0);
         // And it took no failure from a point's own window.
         for n in 1..MISS_WINDOW {
-            assert!(!b.missed(2), "failure {n} at point 2");
+            assert!(!b.missed(2, NONE), "failure {n} at point 2");
         }
-        assert!(b.missed(2), "point 2's own 64th");
+        assert!(b.missed(2, NONE), "point 2's own 64th");
     }
 
     #[test]
@@ -2968,20 +3335,20 @@ mod tests {
         // No step: 63 failures decide nothing, and the 64th closes.
         let b = entry();
         for n in 1..=63 {
-            assert!(!b.missed(1), "failure {n}");
+            assert!(!b.missed(1, NONE), "failure {n}");
         }
         assert_eq!(b.at(4), Some(1), "63 failures");
-        assert!(b.missed(1), "the 64th is the look");
+        assert!(b.missed(1, NONE), "the 64th is the look");
         assert_eq!(b.at(4), None);
 
         // The failures are the point's own: 63 at one point and 63 at
         // another are no look, at either.
         let b = entry();
         for n in 1..=63 {
-            assert!(!b.missed(0) && !b.missed(2), "failure {n}");
+            assert!(!b.missed(0, NONE) && !b.missed(2, NONE), "failure {n}");
         }
         assert_eq!((b.at(0), b.at(7)), (Some(0), Some(2)));
-        assert!(b.missed(2) && b.missed(0), "each one's 64th");
+        assert!(b.missed(2, NONE) && b.missed(0, NONE), "each one's 64th");
 
         // 1,024 steps keep the point at the 64th, and 1,023 do not.
         // Kept, the 65th failure is the first of a new window, which
@@ -2991,20 +3358,23 @@ mod tests {
         let b = entry();
         counted(&b, 1, 1023);
         for n in 1..=63 {
-            assert!(!b.missed(1), "failure {n}");
+            assert!(!b.missed(1, NONE), "failure {n}");
         }
-        assert!(b.missed(1), "1,023 steps at the 64th");
+        assert!(b.missed(1, NONE), "1,023 steps at the 64th");
         let b = entry();
         counted(&b, 1, 1024);
         for n in 1..=64 {
-            assert!(!b.missed(1), "failure {n}");
+            assert!(!b.missed(1, NONE), "failure {n}");
         }
         counted(&b, 1, 1023);
         for n in 65..=127 {
-            assert!(!b.missed(1), "failure {n}");
+            assert!(!b.missed(1, NONE), "failure {n}");
         }
         assert_eq!(b.at(4), Some(1), "127 failures");
-        assert!(b.missed(1), "the 128th, on the 1,023 steps since the 64th");
+        assert!(
+            b.missed(1, NONE),
+            "the 128th, on the 1,023 steps since the 64th"
+        );
     }
 
     #[test]
@@ -3012,13 +3382,14 @@ mod tests {
         // One body, for function 1, with resume points at pcs 0, 4 and
         // 7, in a program whose bodies are given up.
         let native = Native::for_tests_resuming_at(3, 1, &[0, 4, 7]);
+        let functions = Functions::of([0; 3]);
         let code = ten_nops();
         let body = asked(&native, 1, &code).expect("a body");
         let mut ctx = Context::new(0, 0);
         let mut leave = |at: u32, pc: u32| {
             ctx.flags |= Context::LEFT_ON_A_GUESS;
             IMPATIENT.with(|c| c.set(true));
-            let closed = native.left(body, at, 1, pc, &mut ctx);
+            let closed = native.left(&functions, (1, body, at), (1, pc), &mut ctx);
             IMPATIENT.with(|c| c.set(false));
             assert_eq!(
                 ctx.flags & Context::LEFT_ON_A_GUESS,

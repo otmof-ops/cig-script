@@ -3,9 +3,10 @@
 
 //! What native code and its caller share for the length of one call.
 
+use crate::frames::Frame;
 use crate::loader::Helpers;
 
-/// The 96 bytes native code and its caller share for one call from the
+/// The 184 bytes native code and its caller share for one call from the
 /// caller: the two counts native code spends, where it writes why it
 /// left, and (for a body) the frame, the helper table and the host the
 /// helpers find their host by.
@@ -75,21 +76,6 @@ pub struct Context {
     /// registers as they lie. After a helper they are gone again. After a stop
     /// they stay, and the bytecode goes on in the innermost.
     pub within: u32,
-    /// Bodies: the address of the function's site cells, one of eight
-    /// bytes for each pc of its code: what a field instruction at that
-    /// pc last found in a map that has a shape. In a cell, the shape
-    /// ([`layout::FIELD_SHAPE`](crate::layout::FIELD_SHAPE)); how far
-    /// the field's value lies from the map's first, in bytes
-    /// ([`layout::FIELD_OFFSET`](crate::layout::FIELD_OFFSET)); and the
-    /// field's place, which is the runtime's own. Zero until the runtime
-    /// has found one there. Native code reads the cells; only the
-    /// runtime writes them. Null for an entry.
-    pub sites: *const u64,
-    /// Bodies: the address of a table with a pointer for each of the body's
-    /// calls in place, in their order: where the site cells of that call's
-    /// function are, as `sites` is where the body's own are. Null for a body
-    /// that has none, and for an entry.
-    pub placed: *const *const u64,
     /// Bodies: where a field instruction may find the shapes it met before the
     /// one its cell has: [`layout::WAYS`](crate::layout::WAYS) rows, of which
     /// the cell's address and a map's shape choose one
@@ -99,6 +85,43 @@ pub struct Context {
     /// only the runtime writes them. It may put another table here when a
     /// helper runs.
     pub ways: *const u64,
+    /// Bodies: a row for each function of the program
+    /// ([`Functions`](crate::frames::Functions)), by its number: where its body
+    /// is, for a body that calls the function by itself, and where the
+    /// function's site cells are, for its own body. It stays as long as the
+    /// body does.
+    ///
+    /// **A site cell** is eight bytes, one for each pc of a function's code:
+    /// what a field instruction at that pc last found in a map that has a
+    /// shape. In a cell, the shape
+    /// ([`layout::FIELD_SHAPE`](crate::layout::FIELD_SHAPE)); how far the
+    /// field's value lies from the map's first, in bytes
+    /// ([`layout::FIELD_OFFSET`](crate::layout::FIELD_OFFSET)); and the field's
+    /// place, which is the runtime's own. Zero until the runtime has found one
+    /// there. Native code reads the cells; only the runtime writes them.
+    ///
+    /// Null for an entry.
+    pub functions: *const u64,
+    /// Bodies: the record of the innermost call ([`Frame`]), which is the one
+    /// the running body is on. A body that calls a function by itself moves
+    /// this on to the record behind it, and that function's body moves it back
+    /// when it returns. The records may lie elsewhere when a helper returns,
+    /// and the runtime has set this again then. Null for an entry.
+    pub top: *mut Frame,
+    /// Bodies: a call can be made where its record would lie below this
+    /// address. The runtime sees to it that there is memory for the record, that
+    /// so many calls may still nest, and that the machine's own stack has room
+    /// for the bodies of them all. Null for an entry.
+    pub top_end: *const Frame,
+    /// Bodies: where the register stack ends: a call can be made where the
+    /// function's last register ends at this address or before it. Null for an
+    /// entry.
+    pub regs_end: *const u8,
+    /// Bodies: where machine code puts the arguments of a typed entry it calls
+    /// by itself ([`layout::FUNCTION_ENTRY`](crate::layout::FUNCTION_ENTRY)),
+    /// and in the last of them the entry puts its result. It reads them before
+    /// it calls anything, so nobody keeps anything here.
+    pub slots: [u64; crate::MAX_ARGS + 1],
 }
 
 impl Context {
@@ -145,9 +168,12 @@ impl Context {
             host: core::ptr::null_mut(),
             nest: 0,
             within: 0,
-            sites: core::ptr::null(),
-            placed: core::ptr::null(),
             ways: core::ptr::null(),
+            functions: core::ptr::null(),
+            top: core::ptr::null_mut(),
+            top_end: core::ptr::null(),
+            regs_end: core::ptr::null(),
+            slots: [0; crate::MAX_ARGS + 1],
         }
     }
 }
@@ -179,9 +205,12 @@ const _: () = {
     assert!(core::mem::offset_of!(Context, host) == layout::CONTEXT_HOST);
     assert!(core::mem::offset_of!(Context, nest) == layout::CONTEXT_NEST);
     assert!(core::mem::offset_of!(Context, within) == layout::CONTEXT_WITHIN);
-    assert!(core::mem::offset_of!(Context, sites) == layout::CONTEXT_SITES);
-    assert!(core::mem::offset_of!(Context, placed) == layout::CONTEXT_PLACED);
     assert!(core::mem::offset_of!(Context, ways) == layout::CONTEXT_WAYS);
+    assert!(core::mem::offset_of!(Context, functions) == layout::CONTEXT_FUNCTIONS);
+    assert!(core::mem::offset_of!(Context, top) == layout::CONTEXT_TOP);
+    assert!(core::mem::offset_of!(Context, top_end) == layout::CONTEXT_TOP_END);
+    assert!(core::mem::offset_of!(Context, regs_end) == layout::CONTEXT_REGS_END);
+    assert!(core::mem::offset_of!(Context, slots) == layout::CONTEXT_SLOTS);
 
     // Every field by name, with no `..`: a field added to `Context` does
     // not compile until it is named here, with its constant and its
@@ -199,9 +228,12 @@ const _: () = {
             host: _,
             nest: _,
             within: _,
-            sites: _,
-            placed: _,
             ways: _,
+            functions: _,
+            top: _,
+            top_end: _,
+            regs_end: _,
+            slots: _,
         } = it;
     };
 };
@@ -219,7 +251,9 @@ mod tests {
         assert!(c.helpers.is_null());
         assert!(c.host.is_null());
         assert_eq!((c.nest, c.within), (0, 0));
-        assert!(c.sites.is_null() && c.placed.is_null());
+        assert!(c.ways.is_null() && c.functions.is_null());
+        assert!(c.top.is_null() && c.top_end.is_null() && c.regs_end.is_null());
+        assert_eq!(c.slots, [0; 9]);
     }
 
     #[test]
