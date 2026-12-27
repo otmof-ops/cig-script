@@ -334,6 +334,9 @@ struct Proto {
     /// the `cellnew`s' own, and every instruction that names none of them
     /// may still be run so ([`Word::table`]).
     plain: bool,
+    /// It is in a loop somewhere: one of its `steps` says so. Its machine code
+    /// then says in how many before it makes a call ([`cig_native::frames`]).
+    loops: bool,
     /// What the program's native code has for this function: an entry,
     /// a body, both or neither, and both while the program has native
     /// code it has not loaded ([`Has::UNKNOWN`]). Kept as the code is
@@ -414,11 +417,13 @@ impl Proto {
     }
 
     /// A frame of it holds its registers and nothing beside them: no cell, no
-    /// try, no burn and no nesting, since it has no loop. A body may have a
-    /// call of it in place ([`cig_native::Placed`]).
+    /// try, no burn and no nesting, since it has no loop. (One that always ends
+    /// in its first turn has no way back and is a loop all the same.) A body may
+    /// have a call of it in place ([`cig_native::Placed`]).
     fn is_bare(&self) -> bool {
         let back = |d: &DecodedInstr| jump_target(d).is_some_and(|to| to <= d.pc as usize);
         self.plain
+            && !self.loops
             && self.handlers.is_empty()
             && self.regions.is_empty()
             && !self.code.iter().flatten().any(back)
@@ -1715,8 +1720,9 @@ impl $Host<'_, '_, '_> {
     /// ([`IN_PLACE`]): it becomes what the VM's own calls make ([`quick_call`],
     /// [`quick_callf`]), and the caller's says where that one goes on. The host
     /// stands at the caller's. What the bodies did up to the call is the
-    /// caller's work.
-    fn take_in(&mut self, number: usize) {
+    /// caller's work. Where it `calls_on`, the next record is of a call that this
+    /// one made.
+    fn take_in(&mut self, number: usize, calls_on: bool) {
         let made = self.m.frames.get(number).copied().unwrap_or_default();
         let Some(pc) = made.called_at() else {
             return;
@@ -1745,6 +1751,7 @@ impl $Host<'_, '_, '_> {
             }
         };
         let (tries, burns) = (self.m.tries.len(), self.m.burns.len());
+        let has_loops = self.program.funcs.get(func).is_some_and(|f| f.loops);
         let pair = number.checked_sub(1);
         let pair = pair.and_then(|caller| self.m.frames.get_mut(caller..=number));
         let Some([caller, frame]) = pair else {
@@ -1756,6 +1763,11 @@ impl $Host<'_, '_, '_> {
         let loops = loops.saturating_add(caller.loops());
         *frame = Frame::new(func, at.saturating_add(1), 0, up, tries, burns);
         frame.set_depth(calls.saturating_add(1), loops);
+        // It wrote the loops it is in before it called on, if it has any. Else
+        // the number was there before it: an earlier call's.
+        if calls_on && has_loops {
+            frame.nest = made.nest;
+        }
         // Machine code calls what the VM opened to it, which are bodies of the
         // build there is now: it opens no others, and shuts all where another
         // build comes. (One of a call in place has no body of its own.)
@@ -2523,7 +2535,7 @@ impl Host for $Host<'_, '_, '_> {
             if !self.m.frames.get(made - 1).is_some_and(is_there) {
                 self.stand_at(made - 1);
             }
-            self.take_in(made);
+            self.take_in(made, made < number);
         }
         self.stand_at(number);
     }
@@ -3035,7 +3047,7 @@ fn build(
             label,
         });
     }
-    let mut celled = Vec::new();
+    let (mut celled, mut loops) = (Vec::new(), false);
     for d in code.iter().flatten() {
         match d.op {
             Op::CALLB | Op::CALLB_L if d.b_u as usize >= known.builtins => {
@@ -3066,6 +3078,7 @@ fn build(
                 }
             }
             Op::CELLNEW => celled.push(d.a),
+            Op::STEPS => loops |= d.a != 0,
             _ => {}
         }
     }
@@ -3082,6 +3095,7 @@ fn build(
     }
     Ok(Proto {
         plain: celled.is_empty(),
+        loops,
         native: std::cell::Cell::new(Has::NEITHER.with_cells(!celled.is_empty())),
         hints: (0..f.instrs.len())
             .map(|_| std::cell::Cell::new(0))

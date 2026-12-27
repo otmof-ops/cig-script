@@ -2163,15 +2163,19 @@ impl Calling {
         host: &mut H,
     ) -> Option<Stop> {
         let d = self.instr(func, pc)?;
-        if !self.program().funcs.get(func)?.plain {
+        let proto = self.program().funcs.get(func)?;
+        if !proto.plain {
             return None;
         }
+        // The record is the body's own: of the function that has the call in
+        // place, where there is one.
+        let has_loops = proto.loops || !around.is_empty();
         let own = ctx.frame;
         let its = own.wrapping_add(above * cig_native::value::SIZE);
         let callee = self.callee(d, its)?;
         let first = (above + d.a as usize + 1) * cig_native::value::SIZE;
         let r0 = own.wrapping_add(first);
-        let nest = by_hand::calls(ctx);
+        let nest = by_hand::calls(ctx, has_loops);
         if !by_hand::goes_inside(ctx, around) {
             ctx.nest = nest;
             return None;
