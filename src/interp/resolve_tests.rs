@@ -581,6 +581,8 @@ fn rows_read_from_data_share_their_keys() {
             drop(crate::stdlib::csv::rows_to_value(rows, true));
         })
     };
+    // The first table with these names makes the shape that its rows have.
+    rows_read(1);
     let a_row = (rows_read(2100) as f64 - rows_read(100) as f64) / 2000.0;
     // Giving back each row's two `String`s and its `Vec` allocates
     // nothing; the list of rows is sized once.
