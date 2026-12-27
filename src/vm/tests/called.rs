@@ -112,6 +112,24 @@ fn an_error_in_a_called_function_is_offered_where_it_is_and_at_the_call() {
     assert!(calls[0] >= 6 && calls[1] >= 4, "{calls:?}");
 }
 
+/// The budget ends inside a call whose caller is in a loop, and nothing was asked
+/// of the host since that one was called itself: how many loops it is in is what
+/// its machine code wrote. What the error says goes by them. And a function with
+/// no loop writes nothing there, where another call's loops may stand.
+#[test]
+fn a_caller_the_host_has_not_seen_is_in_the_loops_it_says() {
+    let src = "pull one(n) {\n  snuff n\n}\npull run(n) {\n  while true {\n    snuff one(n)\n  }\n}\npull none(n) {\n  snuff one(n)\n}\nexhale run(1), none(2), run(3), none(4), run(5), none(6)\n";
+    assert_eq!(script_agrees_under_bodies(src, 0), "1 2 3 4 5 6\n");
+    for budget in 1..36 {
+        script_agrees_under_bodies(src, budget);
+    }
+    // Both kinds are among them: the step in `one` that `run` waits for the third
+    // time, and the one that `none` does.
+    let said = |budget: u64| left_by(&mut interp(), &script_program(src), budget).0;
+    let never_ends = [16, 18].map(|budget| said(budget).contains("never ends"));
+    assert_eq!(never_ends, [true, false]);
+}
+
 #[test]
 fn calls_of_a_bodys_own_nest_as_deep_as_calls_do_and_no_deeper() {
     // As many as the machine's stack is known to have room for at a time: the

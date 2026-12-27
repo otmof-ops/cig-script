@@ -23,12 +23,14 @@ pub fn asks<H: Host>(ctx: &mut Context, host: &mut H) {
 }
 
 /// What the caller says before it enters the other body: how many loops it is
-/// in, in its own record. It gets the number back, and puts it into the context
-/// again when the call has returned.
-pub fn calls(ctx: &mut Context) -> u32 {
+/// in, in its own record, where its function `has_loops`. It gets the number
+/// back, and puts it into the context again when the call has returned.
+pub fn calls(ctx: &mut Context, has_loops: bool) -> u32 {
     let nest = core::mem::take(&mut ctx.nest);
-    // SAFETY: the caller's own record.
-    unsafe { (*ctx.top).nest = nest };
+    if has_loops {
+        // SAFETY: the caller's own record.
+        unsafe { (*ctx.top).nest = nest };
+    }
     nest
 }
 

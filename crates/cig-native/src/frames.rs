@@ -20,7 +20,9 @@
 //!   were left ([`Frame::entered`]), which cannot be found out later.
 //! - **How many loops the caller is in**, in its own record
 //!   ([`Frame::nest`]), and in the context none, which is how many the
-//!   function is in when it starts.
+//!   function is in when it starts. A caller whose function has no loop
+//!   writes nothing: the number there may be an earlier call's, and the
+//!   runtime does not go by it.
 //!
 //! When the function returns, its body moves [`Context::top`] back.
 //!
