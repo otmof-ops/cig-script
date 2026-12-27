@@ -2628,7 +2628,13 @@ fn a_run_does_not_wait_for_an_answer_and_the_next_run_has_it() {
     assert_eq!(said["native"]["state"], "none", "{said}");
     let next = said["next"].to_string();
     assert!(next.contains("asked-during"), "{said}");
-    // One process, and the end of the run started no other.
+    // One process, and the end of the run started no other. The run does not
+    // wait for it to have begun, and on a busy machine it may end first.
+    let began = Instant::now();
+    while place.processes() == 0 {
+        assert!(began.elapsed() < Duration::from_secs(60), "it never began");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert_eq!((place.processes(), place.ended().len()), (1, 0));
     // The run was on the bytecode to its end: its time is what the native
     // code to come is held to.
