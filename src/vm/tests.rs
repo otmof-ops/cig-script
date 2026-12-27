@@ -1993,6 +1993,252 @@ fn a_field_is_looked_for_by_its_name_once_for_each_shape() {
 }
 
 #[test]
+fn a_key_is_added_without_a_look_at_the_keys_that_are_there() {
+    // What one constructor makes, field by field. Each place looks for its name in
+    // the first map and never again: it knows which shape comes of which.
+    let make = "pull make(i) {\n  roll o = {}\n  o.x = i\n  o.y = o.x + 1\n  o.z = [i]\n  o.x = o.y\n  snuff o\n}\n";
+    let src =
+        format!("{make}roll all = []\nfor i in 0..50 {{\n  all.push(make(i))\n}}\nexhale all\n");
+    script_agrees_under_bodies(&src, 0);
+    let looked = || super::BY_NAME.with(std::cell::Cell::get);
+    let (p, before) = (script_program(&src), looked());
+    assert!(run_script(&mut interp(), &p).is_ok());
+    // Three that add, `o.x` read, and `o.x` and `o.y` in the last line.
+    assert_eq!(looked() - before, 6, "once at each place");
+    // Two kinds by turns at one place: it knows one of them at a time.
+    let two = "pull tag(o, n) {\n  o.tag = n\n  snuff o\n}\nroll all = []\nfor i in 0..20 {\n  all.push(tag([{a: i}, {b: i, c: i}][i % 2], i))\n}\nexhale all\n";
+    script_agrees_under_bodies(two, 0);
+}
+
+#[test]
+fn a_key_is_added_right_whatever_the_place_met_before() {
+    // One place writes `.a`. What it keeps of the last map must not be taken for the
+    // next: that has the key already, elsewhere or in the same shape; it has the kept
+    // shape's keys but for one that is not `a`; it has as many keys, and others; it is
+    // of data, a dictionary, one that lost a key, or full.
+    let kinds = [
+        "{}",
+        "{a: 1}",
+        "{a: 1, b: 2}",
+        "{b: 2}",
+        "{b: 2, a: 1}",
+        "{c: 3}",
+        "{c: 3, b: 2}",
+        "json.parse(\"{\\\"b\\\": 2}\")",
+        "json.parse(\"{\\\"b\\\": 2, \\\"a\\\": 1}\")",
+        "less({b: 2, c: 3})",
+        "wide(7)",
+        "wide(31)",
+        "wide(32)",
+        "wide(40)",
+    ];
+    let helpers = "pull less(m) {\n  m.remove(\"c\")\n  snuff m\n}\npull wide(n) {\n  roll m = {}\n  for i in 0..n {\n    m[\"k${i}\"] = i\n  }\n  snuff m\n}\npull put(m, v) {\n  m.a = v\n  snuff m.a == v and m.keys().filter(pack(k) => k == \"a\").len() == 1\n}\n";
+    let made = kinds.join(", ");
+    // Every kind after every other, each made anew.
+    let src = format!(
+        "{helpers}pull all() {{\n  snuff [{made}]\n}}\nroll right = 0\nroll last = null\nfor i in 0..{n} {{\n  for j in 0..{n} {{\n    stick one = all()[i]\n    stick two = all()[j]\n    if put(one, i) and put(two, [j]) {{\n      right += 1\n    }}\n    last = [one, two]\n  }}\n}}\nexhale right, last\n",
+        n = kinds.len()
+    );
+    let printed = script_agrees_under_bodies(&src, 0);
+    let all = format!("{} ", kinds.len() * kinds.len());
+    assert!(printed.starts_with(&all), "{printed}");
+}
+
+#[test]
+fn a_place_that_met_the_key_in_front_adds_none_to_a_map_that_ends_in_it() {
+    // The place knows `{a, b}` with `a` in front. `{a}` comes before that one, and
+    // has the key: as many keys as lie in front of the field is what tells them apart.
+    for (first, then, want) in [
+        ("{a: 1, b: 2}", "{a: 1}", "{a: 5, b: 2} {a: 5} 1"),
+        (
+            "{c: 0, a: 1, b: 2}",
+            "{c: 0, a: 1}",
+            "{c: 0, a: 5, b: 2} {c: 0, a: 5} 2",
+        ),
+    ] {
+        let src = format!(
+            "pull put(m) {{\n  m.a = 5\n}}\nstick one = {first}\nstick two = {then}\nput(one)\nput(two)\nexhale one, two, len(two)\n"
+        );
+        let printed = script_agrees_under_bodies(&src, 0);
+        assert_eq!(printed.trim_end(), want);
+    }
+}
+
+/// Maps of any history, written to at sites of any history, beside a model: every
+/// key is there once, in its order, with its value, and a map's shape is the one its
+/// keys make.
+fn writes_at_any_place(seed: u64, rounds: u64) -> (u64, u64, u64) {
+    let long = "a_name_of_more_than_twenty_four_bytes";
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h", "k", "l", long];
+    let mut src = String::new();
+    // Two functions write each name, so a name has more than one site.
+    for turn in 0..2 {
+        for name in names {
+            src += &format!("pull put_{name}_{turn}(m, v) {{\n  m.{name} = v\n}}\n");
+        }
+    }
+    let p = script_program(&src);
+    let sites = 2 * names.len();
+    for f in 0..=sites {
+        assert!(p.ready(f, Span::default()).is_ok(), "function {f} loads");
+    }
+    let place = |f: usize| {
+        let proto = p.funcs.get(f + 1).expect("a function");
+        let d = (proto.code.iter().flatten()).find(|d| d.op == Op::SETFIELD);
+        let d = d.expect("it writes a field");
+        (proto, d.pc as usize, d.b_u)
+    };
+    let mut rng = Rng(seed);
+    let (mut known, mut over, mut added) = (0, 0, 0);
+    type Model = Vec<(String, i64)>;
+    let mut maps: Vec<(Entries, Model)> = Vec::new();
+    for n in 0..rounds {
+        if maps.len() < 8 || rng.below(12) == 0 {
+            let mut m = match rng.below(3) {
+                0 => Entries::unshaped(3),
+                1 => Entries::with_capacity(rng.below(40) as usize),
+                _ => Entries::new(),
+            };
+            let mut model = Model::new();
+            // Some are past a row, or about to be.
+            let wide = [0, 0, 0, 3, 7, 8, 30, 31, 32, 33][rng.below(10) as usize];
+            for i in 0..wide {
+                m.insert(format!("w{i}").as_str().into(), Value::Int(i));
+                model.push((format!("w{i}"), i));
+            }
+            if maps.len() >= 8 {
+                maps.swap_remove(rng.below(8) as usize);
+            }
+            maps.push((m, model));
+        }
+        let at = rng.below(maps.len() as u64) as usize;
+        let v = n as i64;
+        let put = |model: &mut Model, name: &str| match model.iter_mut().find(|(k, _)| k == name) {
+            Some((_, slot)) => *slot = v,
+            None => model.push((name.to_string(), v)),
+        };
+        match rng.below(16) {
+            0 => {
+                let copy = (maps[at].0.clone(), maps[at].1.clone());
+                maps.push(copy);
+            }
+            1 => {
+                let (m, model) = &mut maps[at];
+                let name = names[rng.below(names.len() as u64) as usize];
+                m.shift_remove(name);
+                model.retain(|(k, _)| k != name);
+            }
+            2 => {
+                let (m, model) = &mut maps[at];
+                m.clear();
+                model.clear();
+            }
+            3 => maps[at].0.read_by_name(),
+            4 => {
+                let (m, model) = &mut maps[at];
+                let name = names[rng.below(names.len() as u64) as usize];
+                m.insert(name.into(), Value::Int(v));
+                put(model, name);
+            }
+            5 => {
+                let like = maps[at].0.like(|i| Value::Int(i as i64));
+                let keys = like.keys().enumerate();
+                let model = keys.map(|(i, k)| (k.to_string(), i as i64)).collect();
+                maps.push((like, model));
+            }
+            _ => {
+                let (m, model) = &mut maps[at];
+                let f = rng.below(sites as u64) as usize;
+                let (proto, pc, name) = place(f);
+                let text = names[f % names.len()];
+                let had = model.iter().find(|(k, _)| k == text).map(|(_, v)| *v);
+                let site = proto.sites[pc].get();
+                match super::shaped(m, &proto.sites[pc]) {
+                    Some(i) => {
+                        *m.field_mut(i).expect("the field") = Value::Int(v);
+                        assert!(
+                            had.is_some(),
+                            "round {n}: a site knew a key that is not there"
+                        );
+                        put(model, text);
+                    }
+                    None => match super::write_elsewhere(proto, pc, m, name, &Value::Int(v)) {
+                        Some(super::Written::Over(old)) => {
+                            assert_eq!(old.repr(), had.expect("it was there").to_string());
+                            over += 1;
+                            put(model, text);
+                        }
+                        Some(super::Written::AtTheEnd) => {
+                            assert_eq!(had, None, "round {n}: `{text}` is there twice");
+                            let kept =
+                                site == proto.sites[pc].get() && m.shape() != crate::shape::NONE;
+                            known += u64::from(kept);
+                            added += 1;
+                            put(model, text);
+                        }
+                        None => assert!(m.is_unasked(), "round {n}: not done"),
+                    },
+                }
+            }
+        }
+        if maps.len() > 24 {
+            maps.swap_remove(at);
+        }
+        for (m, model) in &maps {
+            let have: Vec<(String, String)> =
+                m.iter().map(|(k, v)| (k.to_string(), v.repr())).collect();
+            let want: Vec<(String, String)> = model
+                .iter()
+                .map(|(k, v)| (k.clone(), v.to_string()))
+                .collect();
+            assert_eq!(have, want, "round {n}");
+            if m.shape() != crate::shape::NONE {
+                let keys = crate::shape::keys(m.shape());
+                assert!(keys.iter().eq(m.keys()), "round {n}: another map's shape");
+            }
+        }
+    }
+    (known, over, added)
+}
+
+#[test]
+fn a_write_at_any_place_leaves_every_key_once_and_the_shape_its_own() {
+    let (known, over, added) = writes_at_any_place(0x51, 40_000);
+    assert!(known > 100 && over > 1_000 && added > 1_000);
+}
+
+#[test]
+fn a_write_is_right_where_the_tree_has_no_shape_left() {
+    std::thread::spawn(|| {
+        // Half of the sites' shapes are made before the tree is full.
+        writes_at_any_place(0x52, 500);
+        for i in 0..70 {
+            for j in 0..1_000 {
+                let mut m = Entries::new();
+                m.add_field(format!("p{i}").as_str(), Value::Null);
+                m.add_field(format!("q{j}").as_str(), Value::Null);
+            }
+        }
+        let mut one = Entries::new();
+        one.add_field("p0", Value::Null);
+        one.add_field("no shape is left for this", Value::Null);
+        assert_eq!(one.shape(), crate::shape::NONE, "the tree is full");
+        let (_, over, added) = writes_at_any_place(0x53, 10_000);
+        assert!(over > 100 && added > 100);
+    })
+    .join()
+    .expect("a full tree");
+}
+
+#[test]
+fn a_map_that_is_given_itself_and_one_freed_by_a_write() {
+    // The value is the map itself, added and then written over; and the value
+    // that is written over holds the last of a deep chain.
+    let src = "pull put(o, v) {\n  o.me = v\n}\nroll n = 0\nfor i in 0..40 {\n  stick o = {a: i}\n  put(o, o)\n  if o.me.me.a == i {\n    n += 1\n  }\n  put(o, [i])\n  roll deep = null\n  for j in 0..30 {\n    deep = {me: deep}\n  }\n  put(o, deep)\n  deep = null\n  put(o, i)\n  n += o.me - i\n}\nexhale n\n";
+    assert!(script_agrees_under_bodies(src, 0).starts_with("40"));
+}
+
+#[test]
 fn a_field_of_data_is_looked_for_by_its_name_once() {
     // Rows of one kind are records from the start, and one by itself from the
     // first time it is read. (`by` is read, and `n` read and written.)

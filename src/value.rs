@@ -237,6 +237,30 @@ pub struct ChainStep {
     pub span: Span,
 }
 
+/// The block of a value that is about to be made: `Room::new().with(value)` is
+/// `Rc::new(value)` with the block there first. What is made after the block goes to its
+/// place in it part by part. A whole that lies on the stack was written there word by
+/// word, is copied two words at a time, and the processor waits for that.
+pub(crate) struct Room<T>(Rc<std::mem::MaybeUninit<T>>);
+
+impl<T> Room<T> {
+    #[inline(always)]
+    pub(crate) fn new() -> Room<T> {
+        Room(Rc::new_uninit())
+    }
+
+    #[inline(always)]
+    pub(crate) fn with(mut self, value: T) -> Rc<T> {
+        let Some(place) = Rc::get_mut(&mut self.0) else {
+            // Nobody else has the block, so this is not come to.
+            return Rc::new(value);
+        };
+        place.write(value);
+        // SAFETY: the value was written there just now, and nothing took it out.
+        unsafe { self.0.assume_init() }
+    }
+}
+
 /// A script-defined function (`pull` or `pack`). A closure is one of
 /// these, in one block: what it captured lies in it, or where it says.
 ///
@@ -1705,5 +1729,49 @@ mod equality_tests {
             (true, 1)
         );
         assert!(!kept(&looped(vec![Value::Int(1)]), &looped(vec![Value::Int(2)])).0);
+    }
+
+    #[test]
+    fn a_room_is_one_block_whatever_lies_in_it() {
+        use super::Room;
+        thread_local! {
+            static DROPPED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        }
+        #[repr(align(128))]
+        struct Wide(u8);
+        struct Counts(#[allow(dead_code)] String);
+        impl Drop for Counts {
+            fn drop(&mut self) {
+                DROPPED.with(|n| n.set(n.get() + 1));
+            }
+        }
+        let dropped = || DROPPED.with(std::cell::Cell::get);
+        // Never filled: the block goes and nothing in it is dropped.
+        drop(Room::<Counts>::new());
+        assert_eq!(dropped(), 0);
+        // What is made after the block fails: the same.
+        let failed = std::panic::catch_unwind(|| {
+            let room = Room::<Counts>::new();
+            let value = Counts(String::from("made"));
+            if std::hint::black_box(true) {
+                std::panic::resume_unwind(Box::new(()));
+            }
+            room.with(value)
+        });
+        assert!(failed.is_err());
+        assert_eq!(dropped(), 1, "the value alone, once");
+        let one = Room::new().with(Counts(String::from("one")));
+        let two = Rc::clone(&one);
+        assert_eq!((Rc::strong_count(&one), Rc::weak_count(&one)), (2, 0));
+        drop(one);
+        assert_eq!(dropped(), 1);
+        assert_eq!(two.0, "one");
+        drop(two);
+        assert_eq!(dropped(), 2);
+        // A type of no size, and one that must lie at 128.
+        assert_eq!(*Room::new().with(()), ());
+        let wide = Room::new().with(Wide(7));
+        assert_eq!((Rc::as_ptr(&wide) as usize % 128, wide.0), (0, 7));
+        assert!(Rc::try_unwrap(wide).is_ok_and(|w| w.0 == 7));
     }
 }

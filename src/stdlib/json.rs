@@ -9,9 +9,13 @@ use crate::diagnostics::{runtime, type_error, Diagnostic};
 use crate::interp::Interp;
 use crate::shape::{Entries, Key};
 use crate::syntax::span::Span;
-use crate::value::{expect_str, Builtin, Effect, Value};
+use crate::value::{expect_str, Builtin, Effect, Items, Value};
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::ser::Serialize;
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 pub static TABLE: &[Builtin] = &[
     b("json.parse", Effect::Pure, 1, Some(1), parse),
@@ -227,6 +231,208 @@ impl Visitor<'_> for KeyAt<'_> {
     }
 }
 
+/// `v` as JSON text, in one line or `pretty`, for the builtin `name`: written from the
+/// value itself in one walk, in the words `serde_json` has for the tree that
+/// [`from_value`] makes of it. Where the walk is lies in a list, not on the thread's
+/// stack, so a value may be nested as deep as memory goes.
+fn text_of(v: &Value, pretty: bool, name: &str, span: Span) -> Result<String, Diagnostic> {
+    let mut to = Writer {
+        out: Vec::with_capacity(128),
+        pretty,
+        open: Vec::new(),
+        far: HashSet::new(),
+    };
+    to.all(v).map_err(|wrong| wrong.at(span))?;
+    // Every word is made of whole characters, so this fails for no value.
+    String::from_utf8(to.out).map_err(|e| runtime(format!("{name}: {e}")).at(span))
+}
+
+/// A list or a map that is being written.
+struct Open {
+    /// The place where the walk goes on in it.
+    at: usize,
+    /// Whether a part of it is written.
+    any: bool,
+    of: Of,
+}
+
+#[derive(Clone)]
+enum Of {
+    List(Rc<RefCell<Items>>),
+    Map(Rc<RefCell<Entries>>),
+}
+
+impl Of {
+    /// Where it lies: two that are written at once are one, if that's the same.
+    fn place(&self) -> usize {
+        match self {
+            Of::List(list) => Rc::as_ptr(list).cast::<()>() as usize,
+            Of::Map(map) => Rc::as_ptr(map).cast::<()>() as usize,
+        }
+    }
+}
+
+struct Writer {
+    out: Vec<u8>,
+    pretty: bool,
+    /// The lists and maps that the walk is inside of. It is in the last one.
+    open: Vec<Open>,
+    /// The places of those that lie further in than [`NEAR`].
+    far: HashSet<usize>,
+}
+
+/// So many open lists and maps are looked through one after another for a value that
+/// contains itself. That is quicker than a set, and hardly a value is deeper.
+const NEAR: usize = 32;
+
+impl Writer {
+    fn all(&mut self, v: &Value) -> Result<(), Diagnostic> {
+        self.one(v)?;
+        while let Some(Open {
+            mut at,
+            mut any,
+            of,
+        }) = self.open.last().map(|o| Open {
+            of: o.of.clone(),
+            ..*o
+        }) {
+            let deep = self.open.len();
+            match &of {
+                Of::List(list) => {
+                    let items = list.borrow();
+                    while let Some(v) = items.get(at) {
+                        self.part(&mut any);
+                        at += 1;
+                        self.one(v)?;
+                        if self.open.len() > deep {
+                            break;
+                        }
+                    }
+                }
+                Of::Map(map) => {
+                    let entries = map.borrow();
+                    while let Some((place, key, v)) = entries.entry_from(at) {
+                        self.part(&mut any);
+                        at = place + 1;
+                        self.word(&**key)?;
+                        self.out
+                            .extend_from_slice(if self.pretty { b": " } else { b":" });
+                        self.one(v)?;
+                        if self.open.len() > deep {
+                            break;
+                        }
+                    }
+                }
+            }
+            if self.open.len() > deep {
+                // A part of it is written first, and then it goes on.
+                if let Some(here) = self.open.get_mut(deep - 1) {
+                    (here.at, here.any) = (at, any);
+                }
+            } else {
+                self.leave(any);
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes `v`, or the beginning of it if it is a list or a map: that is open then.
+    #[inline]
+    fn one(&mut self, v: &Value) -> Result<(), Diagnostic> {
+        match v {
+            Value::Null => self.out.extend_from_slice(b"null"),
+            Value::Bool(b) => self.word(&b.get())?,
+            Value::Int(i) => self.word(i)?,
+            Value::Float(f) if f.get().is_finite() => self.word(&f.get())?,
+            Value::Float(_) => return Err(not_finite()),
+            Value::Str(text) => self.word(&**text)?,
+            Value::List(list) => {
+                self.out.push(b'[');
+                self.enter(Of::List(Rc::clone(list)))?;
+            }
+            Value::Map(map) => {
+                self.out.push(b'{');
+                self.enter(Of::Map(Rc::clone(map)))?;
+            }
+            other => return Err(no_json(other)),
+        }
+        Ok(())
+    }
+
+    /// A number, a truth value or a text, as `serde_json` writes it.
+    #[inline]
+    fn word<T: Serialize + ?Sized>(&mut self, of: &T) -> Result<(), Diagnostic> {
+        serde_json::to_writer(&mut self.out, of).map_err(|e| runtime(format!("json: {e}")))
+    }
+
+    /// What stands before the next part of the list or the map that the walk is in,
+    /// which has `any` already.
+    #[inline]
+    fn part(&mut self, any: &mut bool) {
+        if std::mem::replace(any, true) {
+            self.out.push(b',');
+        }
+        if self.pretty {
+            self.line(self.open.len());
+        }
+    }
+
+    /// A new line, `deep` steps in.
+    fn line(&mut self, deep: usize) {
+        self.out.push(b'\n');
+        self.out.resize(self.out.len() + 2 * deep, b' ');
+    }
+
+    /// The walk goes into `of`, unless it's in there already.
+    #[inline]
+    fn enter(&mut self, of: Of) -> Result<(), Diagnostic> {
+        let place = of.place();
+        let mut near = self.open.iter().take(NEAR);
+        if near.any(|open| open.of.place() == place) {
+            return Err(contains_itself());
+        }
+        if self.open.len() >= NEAR && !self.far.insert(place) {
+            return Err(contains_itself());
+        }
+        self.open.push(Open {
+            at: 0,
+            any: false,
+            of,
+        });
+        Ok(())
+    }
+
+    /// The walk is through with the last one, which has `any` parts.
+    #[inline]
+    fn leave(&mut self, any: bool) {
+        let Some(open) = self.open.pop() else { return };
+        if self.pretty && any {
+            self.line(self.open.len());
+        }
+        self.out.push(match open.of {
+            Of::List(_) => b']',
+            Of::Map(_) => b'}',
+        });
+        if self.open.len() >= NEAR {
+            self.far.remove(&open.of.place());
+        }
+    }
+}
+
+fn contains_itself() -> Diagnostic {
+    runtime("json: the value contains itself; a list or map that holds itself cannot be encoded")
+        .with_hint("encode the parts, or replace the inner reference with an id")
+}
+
+fn not_finite() -> Diagnostic {
+    runtime("json: cannot encode a non-finite float")
+}
+
+fn no_json(v: &Value) -> Diagnostic {
+    type_error(format!("json: cannot encode a {}", v.type_name()))
+}
+
+/// A value as a tree of `serde_json`'s: for what keeps one, or puts it in another.
 pub fn from_value(v: &Value, span: Span) -> Result<serde_json::Value, Diagnostic> {
     from_value_in(v, span, &mut Vec::new())
 }
@@ -239,25 +445,18 @@ fn from_value_in(
     span: Span,
     seen: &mut Vec<usize>,
 ) -> Result<serde_json::Value, Diagnostic> {
-    let contains_itself = || {
-        runtime(
-            "json: the value contains itself; a list or map that holds itself cannot be encoded",
-        )
-        .at(span)
-        .with_hint("encode the parts, or replace the inner reference with an id")
-    };
     Ok(match v {
         Value::Null => serde_json::Value::Null,
         Value::Bool(b) => serde_json::Value::Bool(b.get()),
         Value::Int(i) => serde_json::Value::from(*i),
         Value::Float(f) => serde_json::Number::from_f64(f.get())
             .map(serde_json::Value::Number)
-            .ok_or_else(|| runtime("json: cannot encode a non-finite float").at(span))?,
+            .ok_or_else(|| not_finite().at(span))?,
         Value::Str(s) => serde_json::Value::String(s.to_string()),
         Value::List(l) => {
             let key = std::rc::Rc::as_ptr(l) as *const () as usize;
             if seen.contains(&key) {
-                return Err(contains_itself());
+                return Err(contains_itself().at(span));
             }
             seen.push(key);
             let mut out = Vec::with_capacity(l.borrow().len());
@@ -270,7 +469,7 @@ fn from_value_in(
         Value::Map(m) => {
             let key = std::rc::Rc::as_ptr(m) as *const () as usize;
             if seen.contains(&key) {
-                return Err(contains_itself());
+                return Err(contains_itself().at(span));
             }
             seen.push(key);
             let mut out = serde_json::Map::with_capacity(m.borrow().len());
@@ -280,9 +479,7 @@ fn from_value_in(
             seen.pop();
             serde_json::Value::Object(out)
         }
-        other => {
-            return Err(type_error(format!("json: cannot encode a {}", other.type_name())).at(span))
-        }
+        other => return Err(no_json(other).at(span)),
     })
 }
 
@@ -292,15 +489,8 @@ fn parse(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 }
 
 fn stringify(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let j = from_value(&a[0], s)?;
     let pretty = a.get(1).is_some_and(|p| p.truthy());
-    let text = if pretty {
-        serde_json::to_string_pretty(&j)
-    } else {
-        serde_json::to_string(&j)
-    }
-    .map_err(|e| runtime(format!("json.stringify: {e}")).at(s))?;
-    Ok(Value::str(text))
+    Ok(Value::str(text_of(&a[0], pretty, "json.stringify", s)?))
 }
 
 fn load(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
@@ -326,14 +516,8 @@ fn load(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 
 fn save(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let p = PathBuf::from(expect_str(a, 0, "json.save", s)?);
-    let j = from_value(&a[1], s)?;
     let pretty = a.get(2).is_none_or(|p| p.truthy());
-    let mut text = if pretty {
-        serde_json::to_string_pretty(&j)
-    } else {
-        serde_json::to_string(&j)
-    }
-    .map_err(|e| runtime(format!("json.save: {e}")).at(s))?;
+    let mut text = text_of(&a[1], pretty, "json.save", s)?;
     text.push('\n');
     if i.effect(
         "json.save",
@@ -624,5 +808,204 @@ mod tests {
         let large: Vec<String> = (0..40).map(|i| format!("\"key{i}\": {i}")).collect();
         let each = read(&format!("[{{{0}}}, {{{0}}}]", large.join(", ")));
         assert_eq!(shapes_in(&each.expect("json")), [NONE, NONE]);
+    }
+
+    /// Some value: the kinds of numbers at their edges, texts that need escapes, and
+    /// lists and maps of them.
+    fn some(rolls: &mut u64, deep: usize) -> Value {
+        let mut roll = |n: u64| {
+            *rolls ^= *rolls << 13;
+            *rolls ^= *rolls >> 7;
+            *rolls ^= *rolls << 17;
+            *rolls % n
+        };
+        let text = |n: u64| {
+            let all = [
+                "", "a", "é", "\"", "\\", "/", "\n", "\u{0}", "\u{7f}", "\u{2028}", "🚬", "key",
+            ];
+            let of = |k: u64| all[(n / 13u64.pow(k as u32)) as usize % all.len()];
+            [of(0), of(1), of(2)].concat()
+        };
+        match roll(if deep == 0 { 7 } else { 10 }) {
+            0 => Value::Null,
+            1 => Value::bool(roll(2) == 0),
+            2 => Value::Int([0, -1, i64::MAX, i64::MIN, 1 << 53][roll(5) as usize]),
+            3 => Value::Int(roll(u64::MAX) as i64),
+            4 => Value::float([0.0, -0.0, 1.0, 0.1, 1e16, 1e17, 1e300, 5e-324][roll(8) as usize]),
+            5 => {
+                let x = f64::from_bits(roll(u64::MAX));
+                Value::float(if x.is_finite() { x } else { 2.5 })
+            }
+            6 => Value::str(text(roll(u64::MAX))),
+            7 | 8 => {
+                let n = roll(5);
+                Value::list((0..n).map(|_| some(rolls, deep - 1)).collect())
+            }
+            _ => {
+                // One of eight is a table, and most of those have lost some keys.
+                let many = roll(8) == 0;
+                let keys: Vec<String> = match many {
+                    true => (0..30 + roll(20)).map(|n| format!("{n}")).collect(),
+                    false => (0..roll(5)).map(|_| text(roll(u64::MAX))).collect(),
+                };
+                let lost: Vec<String> = keys.iter().filter(|_| roll(4) == 0).cloned().collect();
+                let entries = keys.into_iter().map(|key| (key, some(rolls, deep - 1)));
+                let map = Value::map(entries.collect());
+                if let (Value::Map(map), true) = (&map, many) {
+                    for key in lost {
+                        map.borrow_mut().shift_remove(&key);
+                    }
+                }
+                map
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_is_written_as_the_tree_of_it_would_be() {
+        let mut rolls = 0x9E37_79B9_7F4A_7C15;
+        for n in 0..4_000 {
+            let v = some(&mut rolls, 4);
+            let tree = from_value(&v, Span::default()).expect("a tree");
+            let written = |pretty| text_of(&v, pretty, "", Span::default()).expect("a text");
+            assert_eq!(written(false), serde_json::to_string(&tree).unwrap(), "{n}");
+            assert_eq!(
+                written(true),
+                serde_json::to_string_pretty(&tree).unwrap(),
+                "{n}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_has_no_json_is_the_same_error_both_ways() {
+        let own = Value::list(vec![Value::Int(1)]);
+        let Value::List(list) = &own else {
+            panic!("a list")
+        };
+        list.borrow_mut().push(Value::list(vec![own.clone()]));
+        let twice = Value::list(Vec::new());
+        let odd = [
+            Value::float(f64::NAN),
+            Value::list(vec![Value::Null, Value::float(f64::INFINITY)]),
+            own.clone(),
+            Value::list(vec![twice.clone(), own.clone()]),
+        ];
+        for v in &odd {
+            let span = Span {
+                line: 7,
+                ..Span::default()
+            };
+            let (tree, text) = (from_value(v, span), text_of(v, true, "", span));
+            let (tree, text) = (tree.expect_err("no tree"), text.expect_err("no text"));
+            assert_eq!(format!("{tree:?}"), format!("{text:?}"));
+        }
+        // The same list twice is no list in itself.
+        let both = Value::list(vec![twice.clone(), twice]);
+        assert_eq!(
+            text_of(&both, false, "", Span::default()).unwrap(),
+            "[[],[]]"
+        );
+        // What holds itself is let go of.
+        list.borrow_mut().clear();
+    }
+
+    /// `v` in so many lists and maps by turns.
+    fn wrapped(mut v: Value, deep: usize) -> Value {
+        for n in 0..deep {
+            v = match n % 2 {
+                0 => Value::list(vec![v]),
+                _ => Value::map([("a".to_string(), v)].into_iter().collect()),
+            };
+        }
+        v
+    }
+
+    #[test]
+    fn a_value_of_any_depth_is_written() {
+        // On the thread's stack a level took some hundred bytes.
+        let deep = 400_000;
+        let text = text_of(&wrapped(Value::Int(7), deep), false, "", Span::default()).unwrap();
+        let half = deep / 2;
+        assert_eq!(text.len(), 1 + half * 2 + half * 6);
+        assert!(text.starts_with(r#"{"a":[{"a":["#) && text.ends_with("]}]}"));
+        assert!(text.contains("[7]"));
+    }
+
+    #[test]
+    fn a_value_that_contains_itself_is_found_at_any_depth() {
+        for deep in [0, 1, NEAR - 2, NEAR - 1, NEAR, NEAR + 1, 3 * NEAR, 20_000] {
+            for above in [0, 1, NEAR, 200] {
+                // `own` is `above` levels in, and `deep` levels further in it is again.
+                let own = Value::list(Vec::new());
+                let Value::List(list) = &own else {
+                    panic!("a list")
+                };
+                list.borrow_mut().push(wrapped(own.clone(), deep));
+                let v = wrapped(own.clone(), above);
+                let said = text_of(&v, false, "", Span::default()).expect_err("no text");
+                assert_eq!(
+                    format!("{said:?}"),
+                    format!("{:?}", contains_itself().at(Span::default()))
+                );
+                list.borrow_mut().clear();
+                // One that comes twice, side by side and that deep, is no such value.
+                let v = wrapped(Value::list(vec![own.clone(), own.clone()]), deep);
+                let text = text_of(&v, false, "", Span::default()).unwrap();
+                assert!(text.contains("[[],[]]"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_map_past_a_row_and_one_that_lost_keys_are_written_as_their_trees() {
+        for n in [0, 1, 8, 31, 32, 33, 100, 1_000] {
+            let mut m = Entries::new();
+            for i in 0..n {
+                m.insert(format!("k{i}").as_str().into(), Value::Int(i));
+            }
+            for gone in 0..3 {
+                for i in (gone..n).step_by(7) {
+                    m.shift_remove(&format!("k{i}"));
+                }
+                let v = Value::Map(Rc::new(RefCell::new(m.clone())));
+                let tree = from_value(&v, Span::default()).expect("a tree");
+                for pretty in [false, true] {
+                    let text = text_of(&v, pretty, "", Span::default()).expect("a text");
+                    let want = match pretty {
+                        true => serde_json::to_string_pretty(&tree),
+                        false => serde_json::to_string(&tree),
+                    };
+                    assert_eq!(text, want.unwrap(), "{n} keys, {gone}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_map_that_holds_itself_and_what_has_no_json_are_said_from_any_depth() {
+        let own = Value::map(std::iter::once(("a".to_string(), Value::Null)).collect());
+        let Value::Map(map) = &own else {
+            panic!("a map")
+        };
+        let inner = Value::list(vec![Value::Int(1), own.clone()]);
+        map.borrow_mut().insert("b".into(), inner);
+        let mut deep = Value::float(f64::NAN);
+        for i in 0..500 {
+            deep = match i % 2 {
+                0 => Value::list(vec![Value::Null, deep]),
+                _ => Value::map(std::iter::once(("k".to_string(), deep)).collect()),
+            };
+        }
+        for v in [&own, &deep] {
+            for pretty in [false, true] {
+                let tree = from_value(v, Span::default()).expect_err("no tree");
+                let text = text_of(v, pretty, "", Span::default()).expect_err("no text");
+                assert_eq!(format!("{tree:?}"), format!("{text:?}"));
+            }
+        }
+        // Nothing stays borrowed after an error in the middle of a walk.
+        assert!(map.try_borrow_mut().is_ok());
+        map.borrow_mut().clear();
     }
 }

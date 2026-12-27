@@ -296,7 +296,8 @@ pub struct Helpers {
     /// and the steps left stand after it; what is in view stands when
     /// the instruction only reads, or writes a value where one was, and
     /// is no longer where machine code saw it when the instruction may
-    /// add to a list or a map or take from one.
+    /// add to a list or a map or take from one. A write of a field may:
+    /// it adds the field to a map that has not got it.
     pub quick: native!(fn(ctx: *mut Context, pc: u32) -> u32),
     /// Offset 64. `take(ctx, dst, at)`: register `dst` takes the value that
     /// lies at `at`, shared, as `copy` takes a register's: 1. 0, with

@@ -68,8 +68,11 @@ pub const VERSION: u32 = 4;
 /// ([`text::SAID`](crate::text::SAID)). A body's site cells are in its
 /// function's row, where they were in the context, and beside them is a typed
 /// entry of the function for machine code to call
-/// ([`layout::FUNCTION_ENTRY`](crate::layout::FUNCTION_ENTRY)).
-pub const INTERFACE: u32 = 11;
+/// ([`layout::FUNCTION_ENTRY`](crate::layout::FUNCTION_ENTRY)). In interface
+/// 12 [`Helpers::quick`](crate::Helpers::quick) runs a write of a field its map
+/// has not got: the map has another shape after it, and its entries may lie
+/// elsewhere. Before that it left such a write to the interpreter.
+pub const INTERFACE: u32 = 12;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64
