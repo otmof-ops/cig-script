@@ -31,10 +31,22 @@
 //!
 //! **Who makes a shape.** A child is made only where a script names the
 //! key itself: a map literal's key and a field assigned by name
-//! ([`Entries::add_field`]). The keys a script computes (`m[k] = v`,
-//! what `json.parse` reads) follow the tree where it already leads and
-//! make nothing ([`Entries::insert`]), so the tree's size is bounded by
-//! the keys written in the script, not by its data.
+//! ([`Entries::add_field`]). The keys a script computes (`m[k] = v`)
+//! follow the tree where it already leads and make nothing
+//! ([`Entries::insert`]).
+//!
+//! **Maps from data.** What `json.parse` or `csv.parse` reads is records
+//! too, more often than not, and a script's hottest loop may be over
+//! them. A row under a header, and an object that comes after another in a
+//! list, is a record from the start ([`Entries::repeats`]). Any other is one
+//! from the first time a script names a field of it
+//! ([`Entries::read_by_name`]). It asks for its shape once: a map used as a
+//! dictionary, whose keys come and go, does not walk the tree again and
+//! again. Data makes at most [`OF_DATA`] shapes, no more than half the
+//! children a shape may have, and none for a key longer than [`NAME`]
+//! bytes. So whatever a script is fed, the tree stays as small as that,
+//! holds on to no more of the data than those keys, and has room for the
+//! shapes the script writes.
 //!
 //! **Finding a child.** A shape's children are a short list, walked
 //! with a compare of each one's key, while there are at most [`SCAN`]
@@ -108,6 +120,15 @@ const _: () = assert!(MAX_SHAPES <= TABLE as usize);
 /// How many shapes a run may make.
 pub const MAX_SHAPES: usize = 1 << 16;
 
+/// The most shapes that are made of data (see the module). A program's data has a
+/// few kinds of record. Data with more is no record's, and making this many costs
+/// a run a third of a millisecond, once.
+pub const OF_DATA: usize = 1 << 12;
+
+/// The longest key, in bytes, that a shape is made for where it came with
+/// data. The tree keeps its keys for the whole run.
+const NAME: usize = 64;
+
 /// One shape: the shape it was made from, and the key added to it.
 struct Node {
     parent: u32,
@@ -173,6 +194,8 @@ struct Tree {
     /// The children of each shape that has more than [`SCAN`], by key,
     /// in the order the shapes came to have that many.
     tables: Vec<ByKey>,
+    /// How many of the shapes were made of data.
+    of_data: usize,
 }
 
 impl Tree {
@@ -185,7 +208,50 @@ impl Tree {
         Tree {
             nodes: vec![root(), root()],
             tables: Vec::new(),
+            of_data: 0,
         }
+    }
+
+    /// The shape of a map from data that has these keys in this order. One
+    /// that isn't there is made, as far as data may make any; [`NONE`]
+    /// where that ends.
+    #[inline(never)]
+    fn of_record<'k>(&mut self, keys: impl Iterator<Item = &'k Key>) -> u32 {
+        let mut at = EMPTY;
+        for key in keys {
+            let Some(node) = self.nodes.get(at as usize) else {
+                return NONE;
+            };
+            let mut next = NONE;
+            let mut many = 0;
+            for &kid in &node.kids {
+                match self.nodes.get(kid as usize) {
+                    Some(k) if same(&k.key, key) => next = kid,
+                    Some(_) => {}
+                    None => {
+                        let table = kid.checked_sub(TABLE).map(|at| at as usize);
+                        let by_key = table.and_then(|at| self.tables.get(at));
+                        many = by_key.map_or(0, HashMap::len);
+                        next = by_key.and_then(|k| k.get(&**key)).map_or(NONE, |kid| *kid);
+                    }
+                }
+            }
+            if next == NONE {
+                if self.of_data >= OF_DATA || many >= MAX_KIDS / 2 || key.len() > NAME {
+                    return NONE;
+                }
+                next = match node.kids.first() {
+                    Some(&table) if many > 0 => self.in_table(at, table, key, Some(key), true),
+                    _ => self.grow(at, key, Some(key)),
+                };
+                if next == NONE {
+                    return NONE;
+                }
+                self.of_data += 1;
+            }
+            at = next;
+        }
+        at
     }
 
     /// The child under `key` of `from`, whose children are in the table
@@ -539,6 +605,8 @@ pub struct Entries {
     /// The entries of a map that went past [`RECORD`] keys.
     many: Option<Box<Table>>,
     shape: u32,
+    /// It was made of data and has no shape, and nobody asked for one yet.
+    unasked: bool,
     /// The end of this map's drop ([`crate::drops`]): the last field.
     _leave: crate::drops::Leave,
 }
@@ -567,6 +635,7 @@ pub(crate) fn agrees() -> bool {
         row,
         many: None,
         shape: NONE,
+        unasked: false,
         _leave: crate::drops::Leave::new(),
     };
     cig_native::block::agrees(&Rc::new(RefCell::new(map)), said)
@@ -585,6 +654,7 @@ impl Entries {
             row: Vec::new(),
             many: None,
             shape: EMPTY,
+            unasked: false,
             _leave: crate::drops::Leave::new(),
         }
     }
@@ -618,19 +688,73 @@ impl Entries {
 
     /// No entries and no shape, with room for `n`: for a map the runtime
     /// makes of data (a row read from a file, a result's fields), whose
-    /// keys ask the tree nothing, as entries made elsewhere have no
-    /// shape. One left empty has no shape either; [`Entries::clear`]
-    /// makes it the new map a script's `{}` is.
+    /// keys ask the tree nothing while they are put. It gets its shape when
+    /// somebody asks ([`Entries::read_by_name`]). One left empty has none
+    /// either; [`Entries::clear`] makes it the new map a script's `{}` is.
     pub fn unshaped(n: usize) -> Entries {
-        let mut made = Entries::with_capacity(n);
-        made.shape = NONE;
+        let mut made = Entries::new();
+        made.for_data(n);
         made
+    }
+
+    /// Make a new map one of [`Entries::unshaped`]: for a map that is made where
+    /// it will lie.
+    #[inline]
+    pub fn for_data(&mut self, n: usize) {
+        self.make_room(n);
+        self.is_of_data();
     }
 
     /// The map's shape, or [`NONE`].
     #[inline(always)]
     pub fn shape(&self) -> u32 {
         self.shape
+    }
+
+    /// The map has no shape, and may ask for one once.
+    fn is_of_data(&mut self) {
+        self.shape = NONE;
+        self.unasked = true;
+    }
+
+    /// Whether this map came with data and nobody asked for its shape yet. The
+    /// fast ways to a field leave such a one to the general way, which asks.
+    #[inline(always)]
+    pub fn is_unasked(&self) -> bool {
+        self.unasked
+    }
+
+    /// A script reads a field of this map by a name it wrote, or is about to. A map
+    /// from data that nobody asked before gets its shape, if there is one for it:
+    /// this one and the next with these keys are read by the place.
+    #[inline]
+    pub fn read_by_name(&mut self) {
+        if self.unasked {
+            self.ask();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn ask(&mut self) {
+        self.unasked = false;
+        if self.shape != NONE || self.many.is_some() || self.row.len() > MAX_KEYS {
+            return;
+        }
+        self.shape = SHAPES.with(|tree| {
+            let Ok(mut tree) = tree.try_borrow_mut() else {
+                return NONE;
+            };
+            tree.of_record(self.row.iter().map(|(key, _)| key))
+        });
+    }
+
+    /// This map was read from data and has the keys of `like`, in the same order:
+    /// it has that one's shape.
+    pub fn repeats(&mut self, like: &Entries) {
+        debug_assert!(self.keys().eq(like.keys()));
+        self.shape = like.shape;
+        self.unasked = like.unasked;
     }
 
     /// How many entries.
@@ -740,6 +864,14 @@ impl Entries {
     /// itself when it is new.
     pub fn insert(&mut self, key: Key, value: Value) -> Option<Value> {
         self.put(key, value).1
+    }
+
+    /// [`Entries::insert`] of a key that a map from data does not hold, as the
+    /// caller knows: nobody looks for it.
+    #[inline]
+    pub fn put_next(&mut self, key: Key, value: Value) {
+        debug_assert!(self.shape == NONE && !self.contains_key(&key));
+        self.push_new(key, value);
     }
 
     /// [`Entries::insert`], with the entry's place.
@@ -956,10 +1088,11 @@ impl Entries {
     /// every turn of a loop over records.
     #[inline(always)]
     pub(crate) fn record_mut(&mut self) -> Option<(u32, &mut Value)> {
-        if self.shape == NONE {
+        let shape = self.shape;
+        if shape == NONE {
             return None;
         }
-        self.row.first_mut().map(|(_, first)| (self.shape, first))
+        self.row.first_mut().map(|(_, first)| (shape, first))
     }
 
     /// Every value, to change in place.
@@ -989,6 +1122,7 @@ impl Entries {
             row,
             many,
             shape: self.shape,
+            unasked: self.unasked,
             _leave: crate::drops::Leave::new(),
         }
     }
@@ -1007,6 +1141,7 @@ impl Entries {
         };
         if gone.is_some() {
             self.shape = NONE;
+            self.unasked = false;
         }
         gone
     }
@@ -1016,12 +1151,14 @@ impl Entries {
         self.row.clear();
         self.many = None;
         self.shape = EMPTY;
+        self.unasked = false;
     }
 
     /// Give up the shape: for a caller that changes the map in a way
-    /// its shape should not follow. The entries are as they were.
+    /// its shape should not follow. The entries are as they were, and from
+    /// there on the map is one from data.
     pub fn reshape(&mut self) -> &mut Entries {
-        self.shape = NONE;
+        self.is_of_data();
         self
     }
 
@@ -1087,7 +1224,7 @@ impl From<IndexMap<String, Value>> for Entries {
             }
             None => out.row.extend(entries),
         }
-        out.shape = NONE;
+        out.is_of_data();
         out
     }
 }
@@ -1099,6 +1236,7 @@ impl Clone for Entries {
             row: self.row.clone(),
             many: self.many.clone(),
             shape: self.shape,
+            unasked: self.unasked,
             _leave: crate::drops::Leave::new(),
         }
     }
@@ -2468,6 +2606,132 @@ mod tests {
     /// among them.
     fn shapes() -> usize {
         SHAPES.with(|tree| tree.borrow().nodes.len())
+    }
+
+    /// A map from data with these keys.
+    fn of_data(keys: &[&str]) -> Entries {
+        let mut e = Entries::unshaped(keys.len());
+        for (n, key) in keys.iter().enumerate() {
+            e.insert(Key::from(*key), Value::Int(n as i64));
+        }
+        assert_eq!(e.shape(), NONE);
+        e
+    }
+
+    #[test]
+    fn a_map_from_data_is_a_record_once_a_script_reads_it() {
+        // A shape the script made, and one that is there for the data alone.
+        let written = record(&["x", "y"]).shape();
+        let mut e = of_data(&["x", "y"]);
+        e.read_by_name();
+        assert_eq!(e.shape(), written);
+        let mut e = of_data(&["only-in-the-data", "y"]);
+        e.read_by_name();
+        assert_eq!(names(e.shape()), ["only-in-the-data", "y"]);
+        // It asks once. A map that lost its shape goes without, whoever made it.
+        let mut e = of_data(&["x", "y"]);
+        e.read_by_name();
+        e.shift_remove("y");
+        e.read_by_name();
+        assert_eq!(e.shape(), NONE);
+        let mut e = record(&["x", "y"]);
+        e.shift_remove("x");
+        e.read_by_name();
+        assert_eq!(e.shape(), NONE);
+        let mut e = of_data(&["x", "y"]);
+        e.shift_remove("x");
+        e.read_by_name();
+        assert_eq!(e.shape(), NONE);
+        // A copy asks for itself, and one with other values in its places too.
+        let mut e = of_data(&["x", "y"]);
+        let (mut copy, mut like) = (e.clone(), e.like(|_| Value::Null));
+        e.read_by_name();
+        assert_eq!([copy.shape(), like.shape()], [NONE; 2]);
+        copy.read_by_name();
+        like.read_by_name();
+        assert_eq!([e.shape(), copy.shape(), like.shape()], [written; 3]);
+        // What a script puts there after goes on from it, as from any.
+        let mut e = of_data(&["x"]);
+        e.read_by_name();
+        e.add_field("y", Value::Null);
+        assert_eq!(e.shape(), written);
+        // A table has none, and neither has a map of entries made elsewhere, till
+        // it is asked.
+        let many: Vec<String> = (0..=RECORD).map(|n| format!("k{n}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let mut e = of_data(&many);
+        e.read_by_name();
+        assert_eq!(e.shape(), NONE);
+        let elsewhere = ["x", "y"].map(|key| (key.to_string(), Value::Null));
+        let mut e = Entries::from(IndexMap::from(elsewhere));
+        assert_eq!(e.shape(), NONE);
+        e.read_by_name();
+        assert_eq!(e.shape(), written);
+    }
+
+    #[test]
+    fn a_map_that_repeats_another_has_its_shape() {
+        let (mut first, mut second) = (of_data(&["p", "q"]), of_data(&["p", "q"]));
+        first.read_by_name();
+        second.repeats(&first);
+        assert_ne!(first.shape(), NONE);
+        assert_eq!(second.shape(), first.shape());
+        assert_eq!(names(second.shape()), ["p", "q"]);
+        assert!(!second.is_unasked());
+        // Of one that nobody asked, it asks for itself.
+        let (first, mut second) = (of_data(&["p", "q"]), of_data(&["p", "q"]));
+        second.repeats(&first);
+        assert!(second.shape() == NONE && second.is_unasked());
+        // Of one that has none for good, it has none.
+        let mut first = of_data(&["p", "q"]);
+        first.shift_remove("q");
+        let mut second = of_data(&["p"]);
+        second.repeats(&first);
+        second.read_by_name();
+        assert_eq!([first.shape(), second.shape()], [NONE; 2]);
+    }
+
+    #[test]
+    fn data_makes_so_many_shapes_and_leaves_room_for_the_scripts() {
+        // A tree of its own: this fills what data may fill.
+        let filled = || {
+            let shape = |keys: &[&str]| {
+                let mut e = of_data(keys);
+                e.read_by_name();
+                e.shape()
+            };
+            // Half of the children a shape may have, whatever their number.
+            let firsts: Vec<String> = (0..2 * MAX_KIDS).map(|n| format!("k{n}")).collect();
+            let has = firsts.iter().filter(|key| shape(&[key.as_str()]) != NONE);
+            assert_eq!(has.count(), MAX_KIDS / 2);
+            assert_eq!(kids_of(EMPTY), MAX_KIDS / 2);
+            // They are found again, and the script's own go on.
+            assert_ne!(shape(&["k0"]), NONE);
+            assert_eq!(shape(&["k2000"]), NONE);
+            assert_ne!(record(&["mine", "own"]).shape(), NONE);
+            assert_ne!(shape(&["mine", "own"]), NONE);
+            // A key longer than a name makes none; a script's does, and is found.
+            let (name, long) = ("n".repeat(NAME), "n".repeat(NAME + 1));
+            assert_ne!(shape(&["k0", &name]), NONE);
+            assert_eq!(shape(&["k0", &long]), NONE);
+            assert_ne!(record(&["k0", &long]).shape(), NONE);
+            assert_ne!(shape(&["k0", &long]), NONE);
+            // And no more than there may be, in all.
+            let made = || SHAPES.with(|tree| tree.borrow().of_data);
+            for first in &firsts[..MAX_KIDS / 2] {
+                for second in 0..OF_DATA / (MAX_KIDS / 2) + 2 {
+                    shape(&[first.as_str(), &format!("s{second}")]);
+                }
+            }
+            assert_eq!(made(), OF_DATA);
+            assert!(shapes() < OF_DATA + 16);
+            assert_eq!(shape(&["mine", "other"]), NONE);
+            assert_ne!(record(&["mine", "other"]).shape(), NONE);
+            assert_ne!(shape(&["mine", "other"]), NONE);
+        };
+        std::thread::spawn(filled)
+            .join()
+            .expect("every shape as said");
     }
 
     /// How many children `shape` has.

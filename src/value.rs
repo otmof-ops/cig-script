@@ -460,6 +460,19 @@ impl Value {
         Some(Value::Map(map))
     }
 
+    /// The same for what may fail while it fills the map.
+    #[inline]
+    pub fn try_record_with<E>(
+        fill: impl FnOnce(&mut crate::shape::Entries) -> Result<(), E>,
+    ) -> Result<Value, E> {
+        let mut map = Map::default();
+        // Nobody else has it yet.
+        if let Some(own) = Rc::get_mut(&mut map) {
+            fill(own.get_mut())?;
+        }
+        Ok(Value::Map(map))
+    }
+
     /// [`Value::clone`] made part of the code that asks for it: for the
     /// VM's loop, where a call is as long as the copy.
     #[inline(always)]

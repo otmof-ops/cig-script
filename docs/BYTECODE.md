@@ -1162,11 +1162,16 @@ open. A lowering writes to them.
   shape the map had and the one the key made of it, so the next map
   the literal makes takes its shapes without asking for them.
 
-  Only a key the script writes makes a shape. A key it computes
-  (`m[k] = v`) follows the shapes there are and makes none, and a map
-  the runtime makes of data (`json.parse`, `csv.read`, a builtin's
-  result) has none, so the number of shapes is bounded by the script's
-  text, not by its data. A map of more than 32 keys has no shape (nor
+  A key the script writes makes a shape. A key it computes (`m[k] = v`)
+  follows the shapes there are and makes none. A map the runtime makes of
+  data is a record too, as far as anybody treats it as one: the rows that
+  `csv.parse` puts under a header and the objects that `json.parse` finds
+  after one another in a list have their shape from the start, and any
+  other map of data gets it the first time the script names a field of
+  it, on the general path, once. Data makes at most 4,096 shapes, none
+  for a key of more than 64 bytes, and no more than half of the ones that
+  may follow another. So the number of shapes is bounded whatever a
+  script reads. A map of more than 32 keys has no shape (nor
   has one written with room for more, or kept in a table), a key
   taken out leaves none, and a run makes at most 65,536. A shape
   changes nothing a script can see: the entries, their order, what

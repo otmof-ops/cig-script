@@ -119,6 +119,8 @@ pub(crate) fn rows_to_value(rows: Vec<Vec<String>>, header: bool) -> Value {
             }
         }
     }
+    // The rows are records of one shape.
+    keys.read_by_name();
     Value::list(
         it.map(|r| {
             Value::record(keys.like(|place| {
@@ -352,10 +354,14 @@ mod tests {
                     .zip(&this)
                     .all(|(a, b)| crate::value::Text::ptr_eq(a, b)));
             }
-            // A row read from data has no shape.
+            // The rows are records of one shape, with the header's keys.
             for row in list.iter() {
                 let Value::Map(m) = row else { panic!("a map") };
-                assert_eq!(m.borrow().shape(), crate::shape::NONE);
+                let m = m.borrow();
+                let is_row = m.len() <= crate::shape::RECORD;
+                assert_eq!(m.shape() != crate::shape::NONE, is_row);
+                let names = crate::shape::keys(m.shape());
+                assert!(!is_row || m.keys().eq(names.iter()));
             }
         }
         // No header asked for: lists, as before.

@@ -33,6 +33,13 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **Fields of parsed data are read like any other** (#388, decision 0031).
+  `row.price` of a map from `json.parse` or `csv.parse` looked through the
+  map's keys each time, and machine code had to ask the runtime. Now such a map
+  is a record like one the script writes. A loop over parsed rows takes 7 to
+  17% fewer cycles as bytecode, and up to half with machine code. What a
+  script reads can't use up memory that way: data makes at most 4,096 kinds
+  of record in a run.
 - **A function kept by nothing but itself goes with the call that made it**
   (#408, decision 0027). A function holds the names it was made beside, and
   its own name is one of them. So a function declared inside another was never

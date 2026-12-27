@@ -6096,6 +6096,7 @@ impl<T: Tier> Machine<'_, T> {
                 let name = name(proto, d.c, span)?;
                 let hit = match &obj {
                     Value::Map(map) => {
+                        ask_for_shape(map);
                         let map = map.borrow();
                         field_at(proto, d.pc as usize, &map, &name)
                             .and_then(|i| map.get_index(i))
@@ -6115,7 +6116,10 @@ impl<T: Tier> Machine<'_, T> {
                 let v = self.get(base, d.c, span)?;
                 let at = d.pc as usize;
                 let has = match &obj {
-                    Value::Map(map) => field_at(proto, at, &map.borrow(), &name),
+                    Value::Map(map) => {
+                        ask_for_shape(map);
+                        field_at(proto, at, &map.borrow(), &name)
+                    }
                     _ => None,
                 };
                 match (&obj, has) {
@@ -10182,6 +10186,16 @@ fn learn(map: &Entries, site: &std::cell::Cell<u64>, index: usize) {
     }
 }
 
+/// A script names a field of `map`: one from data gets its shape now
+/// ([`Entries::read_by_name`]).
+fn ask_for_shape(map: &crate::value::Map) {
+    if map.borrow().is_unasked() {
+        if let Ok(mut map) = map.try_borrow_mut() {
+            map.read_by_name();
+        }
+    }
+}
+
 /// Where `map` has the field the site at `at` names, as the fast path
 /// finds it: by the map's shape when it is the one the site last met, else
 /// by the name, and the site keeps the shape. A site of a function whose
@@ -10212,6 +10226,10 @@ fn field_elsewhere(proto: &Proto, at: usize, map: &Entries, name: u32) -> Option
 /// site has this one, and the table what the site had.
 #[inline(always)]
 fn field_of_another(proto: &Proto, at: usize, map: &Entries, name: &str) -> Option<usize> {
+    // One from data gets its shape first, which is the general way's to give.
+    if map.is_unasked() {
+        return None;
+    }
     let site = proto.sites.get(at)?;
     if let Some(i) = proto.ways.place(site, map.shape()) {
         return Some(i);

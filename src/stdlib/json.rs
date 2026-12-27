@@ -41,18 +41,13 @@ pub fn to_value(j: serde_json::Value) -> Value {
             for (k, v) in map {
                 out.insert(Key::from(k.as_str()), to_value(v));
             }
-            Value::record(settled(out))
+            // With no entry it is the new map a script's `{}` is.
+            if out.is_empty() {
+                out.clear();
+            }
+            Value::record(out)
         }
     }
-}
-
-/// A map read from data, done: with no entry it is the new map a
-/// script's `{}` is, and with any it has no shape.
-fn settled(mut entries: Entries) -> Entries {
-    if entries.is_empty() {
-        entries.clear();
-    }
-    entries
 }
 
 /// JSON text as a value, read in one pass with no document built in
@@ -151,26 +146,56 @@ impl<'de> Visitor<'de> for Reading<'_> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
-        let like = match self.0 {
-            Some(Value::Map(m)) => m.try_borrow().ok(),
+        let before = match self.0 {
+            Some(Value::Map(m)) => Some(m),
             _ => None,
         };
-        let like = like.as_deref();
+        let held = before.and_then(|m| m.try_borrow().ok());
+        let like = held.as_deref();
         // Room as the object before it had, up to a row: an object after
         // a large one starts small, and as a row.
         let room = like.map_or(0, Entries::len).min(crate::shape::RECORD);
-        let mut out = Entries::unshaped(room);
-        // A key the object has twice keeps its first place and takes its
-        // last value, so the place a new key goes to is the count so far.
-        while let Some((key, shared)) = map.next_key_seed(KeyAt(like, out.len()))? {
-            let before = match (shared, like.and_then(|l| l.get_index(out.len()))) {
-                (true, Some((_, value))) => Some(value),
-                _ => None,
-            };
-            let value = map.next_value_seed(Reading(before))?;
-            out.insert(key, value);
+        let mut repeats = like.is_some();
+        let made = Value::try_record_with(|out| {
+            out.for_data(room);
+            // A key the object has twice keeps its first place and takes its
+            // last value, so the place a new key goes to is the count so far.
+            while let Some((key, shared)) = map.next_key_seed(KeyAt(like, out.len()))? {
+                let before = match (shared, like.and_then(|l| l.get_index(out.len()))) {
+                    (true, Some((_, value))) => Some(value),
+                    _ => None,
+                };
+                let value = map.next_value_seed(Reading(before))?;
+                repeats &= shared;
+                // The keys of the one before it all differ.
+                match repeats {
+                    true => out.put_next(key, value),
+                    false => {
+                        out.insert(key, value);
+                    }
+                }
+            }
+            repeats &= like.is_some_and(|like| like.len() == out.len());
+            // One with no key is the new map a script's `{}` is.
+            if out.is_empty() {
+                out.clear();
+            }
+            Ok(())
+        })?;
+        drop(held);
+        // An object after another is a record, and so is the one it repeats. One by
+        // itself is when a script reads it.
+        if let (Some(before), Value::Map(made)) = (before, &made) {
+            if repeats {
+                if before.borrow().is_unasked() {
+                    before.borrow_mut().read_by_name();
+                }
+                made.borrow_mut().repeats(&before.borrow());
+            } else {
+                made.borrow_mut().read_by_name();
+            }
         }
-        Ok(Value::record(settled(out)))
+        Ok(made)
     }
 }
 
@@ -358,6 +383,8 @@ mod tests {
                 format!("[{}]", items.join(", "))
             }
             Value::Map(m) => {
+                // The one that was read in one pass may have asked before.
+                m.borrow_mut().read_by_name();
                 let m = m.borrow();
                 let entries: Vec<String> = m
                     .iter()
@@ -548,14 +575,54 @@ mod tests {
             "a table again, grown from a row"
         );
         assert_eq!(tags(0).repr(), tags(2).repr());
-        // Read from data, a map has no shape; an empty one is a new map.
-        let Value::Map(first) = inner(0, "at") else {
-            panic!("a map")
+    }
+
+    /// The shapes of the maps in a list, in their order.
+    fn shapes_in(v: &Value) -> Vec<u32> {
+        let Value::List(l) = v else { panic!("a list") };
+        let of = |v: &Value| match v {
+            Value::Map(m) => m.borrow().shape(),
+            _ => panic!("no map: {}", v.repr()),
         };
-        assert_eq!(first.borrow().shape(), crate::shape::NONE);
-        let Ok(Value::Map(empty)) = read("{}") else {
-            panic!("a map")
-        };
-        assert_eq!(empty.borrow().shape(), crate::shape::EMPTY);
+        l.borrow().iter().map(of).collect()
+    }
+
+    #[test]
+    fn objects_that_repeat_are_records_of_one_shape() {
+        use crate::shape::{EMPTY, NONE};
+        let v = read("[{\"id\": 1, \"n\": 2}, {\"id\": 3, \"n\": 4}, {\"id\": 5, \"n\": 6}]");
+        let made = shapes_in(&v.expect("json"));
+        assert_ne!(made[0], NONE);
+        assert_eq!(made, [made[0]; 3]);
+        assert_eq!(crate::shape::keys(made[0]).len(), 2);
+        // One by itself has none till it is read by a name, and each one after
+        // another has its own: with a key less or more, or in another order.
+        let one = shapes_in(&read("[{\"id\": 1, \"n\": 2}]").expect("json"));
+        assert_eq!(one, [NONE]);
+        for (text, keys) in [
+            ("[{\"id\": 1, \"n\": 2}, {\"id\": 3}]", vec!["id"]),
+            ("[{\"id\": 1}, {\"id\": 3, \"n\": 2}]", vec!["id", "n"]),
+            (
+                "[{\"id\": 1, \"n\": 2}, {\"n\": 3, \"id\": 4}]",
+                vec!["n", "id"],
+            ),
+        ] {
+            let each = shapes_in(&read(text).expect("json"));
+            assert_eq!(each[0], NONE, "{text}");
+            let said = crate::shape::keys(each[1]);
+            let said: Vec<&str> = said.iter().map(|key| &**key).collect();
+            assert_eq!(said, keys, "{text}");
+        }
+        let each = shapes_in(&read("[{}, {}, {\"a\": 1}, {}]").expect("json"));
+        assert_eq!([each[0], each[1], each[3]], [EMPTY; 3]);
+        assert_eq!(crate::shape::keys(each[2]).len(), 1);
+        // A key twice is one key.
+        let each = read("[{\"a\": 1, \"b\": 2}, {\"a\": 3, \"a\": 4, \"b\": 5}]");
+        let each = shapes_in(&each.expect("json"));
+        assert_eq!(crate::shape::keys(each[1]).len(), 2);
+        // Large ones are tables.
+        let large: Vec<String> = (0..40).map(|i| format!("\"key{i}\": {i}")).collect();
+        let each = read(&format!("[{{{0}}}, {{{0}}}]", large.join(", ")));
+        assert_eq!(shapes_in(&each.expect("json")), [NONE, NONE]);
     }
 }

@@ -1992,6 +1992,33 @@ fn a_field_is_looked_for_by_its_name_once_for_each_shape() {
     assert_eq!(one.ways.start(), script_program(src).ways.start());
 }
 
+#[test]
+fn a_field_of_data_is_looked_for_by_its_name_once() {
+    // Rows of one kind are records from the start, and one by itself from the
+    // first time it is read. (`by` is read, and `n` read and written.)
+    let rows = "[{\\\"by\\\": 2, \\\"n\\\": 1}, {\\\"by\\\": 3, \\\"n\\\": 2}, {\\\"by\\\": 4, \\\"n\\\": 3}]";
+    let src = format!("pull turns(all, n) {{\n  roll t = 0\n  for i in 0..n {{\n    stick m = all[i % len(all)]\n    t = t * 3 % 1000003 + m.by\n    m.n = m.n + 1\n  }}\n  snuff t\n}}\nstick all = json.parse(\"{rows}\")\nexhale turns(all, 90), all\n");
+    let looked = |src: &str| {
+        script_agrees_under_bodies(src, 0);
+        let (p, before) = (
+            script_program(src),
+            super::BY_NAME.with(std::cell::Cell::get),
+        );
+        assert!(run_script(&mut interp(), &p).is_ok());
+        super::BY_NAME.with(std::cell::Cell::get) - before
+    };
+    assert_eq!(looked(&src), 3, "once at each place");
+    let one = "[{\\\"by\\\": 2, \\\"n\\\": 1}]";
+    assert_eq!(looked(&src.replace(rows, one)), 3, "one by itself");
+    // One that never was the same twice has no shape to go by.
+    let csv = "csv.parse(\"by,n\\n2,1\\n3,2\\n\", {header: true})";
+    let src = src.replace(&format!("json.parse(\"{rows}\")"), csv);
+    let src = src
+        .replace("m.by", "int(m.by)")
+        .replace("m.n + 1", "int(m.n) + 1");
+    assert_eq!(looked(&src), 3, "the rows under a header");
+}
+
 /// A program's table is made when a field is looked for in a second shape.
 /// Machine code that asked for that field was entered before there was one, and
 /// reads the program's own from there on: after a read, and after a write.
