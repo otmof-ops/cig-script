@@ -78,7 +78,14 @@ struct Head {
 
 /// In [`Head::said`]: the text was read and is one byte a character. Not set,
 /// nothing is known.
-const ONE_BYTE: usize = 1;
+///
+/// For native code too (since interface 11), which finds a text's length and
+/// its bytes by [`SAID`] and [`BYTES`].
+pub const ONE_BYTE: usize = 1;
+
+/// Where a text's block says how long the text is: twice its length in bytes,
+/// and [`ONE_BYTE`]. A word.
+pub const SAID: usize = 8;
 
 impl Head {
     /// The text's length in bytes.
@@ -89,7 +96,12 @@ impl Head {
 }
 
 /// Where the text begins in its block.
-const BYTES: usize = size_of::<Head>();
+///
+/// The block is as long as the text needs and no longer. It lies at a multiple
+/// of eight, as this does: whoever compares texts a word at a time reads a few
+/// bytes behind the end of one, in the last word that has a byte of it, and
+/// leaves them out.
+pub const BYTES: usize = size_of::<Head>();
 
 // The header is what the page above says, on every target cig is built
 // for, and the text needs no room between.
@@ -98,6 +110,9 @@ const _: () = {
     assert!(core::mem::offset_of!(Head, count) == crate::block::COUNT);
     assert!(core::mem::offset_of!(Head, said) == size_of::<usize>());
     assert!(BYTES == 2 * size_of::<usize>());
+    // The two that native code reads by, which is made for words of eight
+    // bytes and no others.
+    assert!(size_of::<usize>() != 8 || (SAID == size_of::<usize>() && BYTES == 16));
     assert!(size_of::<Text>() == size_of::<usize>());
     assert!(size_of::<Option<Text>>() == size_of::<usize>());
 };

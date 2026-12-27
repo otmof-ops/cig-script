@@ -1070,6 +1070,20 @@ impl Interp {
         MAX_CALL_DEPTH.saturating_sub(self.call_depth)
     }
 
+    /// How deep the run is: the script calls on the stack, and the loops they
+    /// are in together.
+    #[inline(always)]
+    pub(crate) fn depth(&self) -> (u32, u32) {
+        (self.call_depth as u32, self.loop_depth)
+    }
+
+    /// The run is so deep now: machine code made calls or ended some by itself,
+    /// and counts none of them here.
+    #[inline(always)]
+    pub(crate) fn set_depth(&mut self, calls: u32, loops: u32) {
+        (self.call_depth, self.loop_depth) = (calls as usize, loops);
+    }
+
     /// The call [`Interp::enter_call`] counted has returned.
     pub(crate) fn leave_call(&mut self) {
         self.call_depth -= 1;

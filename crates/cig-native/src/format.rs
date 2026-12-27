@@ -60,7 +60,16 @@ pub const VERSION: u32 = 4;
 /// [`Context::ways`](crate::Context::ways), and a push whose value moves.
 /// Interface 10 has the layout of a list's block and of a map's
 /// ([`mod@block`](crate::block)), and the count every block begins with.
-pub const INTERFACE: u32 = 10;
+/// Interface 11 has the records of the calls and a row for each function
+/// ([`mod@frames`](crate::frames)), a body that is entered by another one
+/// ([`layout::CALLED`](crate::layout::CALLED)), and
+/// [`Helpers::carry`](crate::Helpers::carry). It has the layout of a function
+/// value's block ([`block::ROW`](crate::block::ROW)) and of a text's
+/// ([`text::SAID`](crate::text::SAID)). A body's site cells are in its
+/// function's row, where they were in the context, and beside them is a typed
+/// entry of the function for machine code to call
+/// ([`layout::FUNCTION_ENTRY`](crate::layout::FUNCTION_ENTRY)).
+pub const INTERFACE: u32 = 11;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64

@@ -42,6 +42,7 @@ pub(crate) fn blocks_agree() -> bool {
     let said = (items.as_ptr().cast(), items.capacity(), items.len());
     cig_native::block::agrees(&Rc::new(RefCell::new(Items::from(items))), said)
         && crate::shape::agrees()
+        && crate::vm::captures_agree()
 }
 
 impl Drop for Items {
@@ -237,8 +238,16 @@ pub struct ChainStep {
 }
 
 /// A script-defined function (`pull` or `pack`). A closure is one of
-/// these, in one block: what it captured lies in it.
+/// these, in one block: what it captured lies in it, or where it says.
+///
+/// Native code reads the block of one ([`cig_native::block`]): its first word,
+/// and what it captured, whose place `crate::vm` holds to that.
+#[repr(C)]
 pub struct Function {
+    /// The address of its row among its program's functions
+    /// ([`cig_native::frames::Functions::row`]); zero for a function the
+    /// tree-walker runs.
+    pub(crate) row: usize,
     pub name: Option<Text>,
     pub body: FnBody,
 }
@@ -252,6 +261,7 @@ impl Function {
         closure: &Env,
     ) -> Function {
         Function {
+            row: 0,
             name,
             body: FnBody::Walked(Walked {
                 params: Rc::clone(params),
@@ -281,6 +291,7 @@ impl Function {
 }
 
 /// What runs a function, with what that needs of it.
+#[repr(C, u64)]
 pub enum FnBody {
     /// The tree-walker.
     Walked(Walked),

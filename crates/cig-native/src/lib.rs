@@ -25,9 +25,11 @@
 //!   [`cache::Header`], [`cache::Row`], [`cache::Versions`]). The layout,
 //!   and nothing that needs a key. An entry is hostile data to the
 //!   reader. No `unsafe`.
-//! - [`Context`]: the 96 bytes native code and the VM share for one
+//! - [`Context`]: the 184 bytes native code and the VM share for one
 //!   call (interface 2: with the frame, the helpers and the host added
-//!   for bodies; interface 7: with where a body is in its calls in place).
+//!   for bodies; interface 7: with where a body is in its calls in place;
+//!   interface 11: with the calls' records, and what a body finds of each
+//!   function).
 //! - [`mod@layout`]: where the context's fields and the helpers' lie
 //!   for native code, as constants: the layout of the 64-bit targets,
 //!   the same numbers in every build of the crate, for a code generator
@@ -40,6 +42,9 @@
 //!   (interface 10): where every kind counts its holders, and where a list's
 //!   and a map's items lie. [`block::agrees`] holds a runtime's lists and
 //!   maps to these constants.
+//! - [`mod@frames`]: the records of the calls a machine is in ([`Frame`]),
+//!   and what machine code leaves there of a call it makes by itself; and a
+//!   row for each function, with the body it may enter so (interface 11).
 //! - [`mod@tagset`]: a set of value tags in a 16-bit word. One set
 //!   over the eleven tags, with bit-OR for the lattice's join, for the
 //!   proven, observed and guessed types that cross the boundary.
@@ -65,7 +70,8 @@
 //! - [`mod@place`]: a function that starts on a line of the processor's.
 //!
 //! Every `unsafe` block of the crate is in [`loader`], in [`mod@value`], in
-//! [`mod@block`], in [`mod@text`] and in [`mod@place`].
+//! [`mod@block`], in [`mod@frames`], in [`mod@text`] and in [`mod@place`]; and
+//! in what the runtime's tests have in place of machine code.
 //!
 //! ## Trust
 //!
@@ -120,11 +126,16 @@
 
 #[allow(unsafe_code)]
 pub mod block;
+#[doc(hidden)]
+#[allow(unsafe_code)]
+pub mod by_hand;
 pub mod cache;
 mod context;
 #[doc(hidden)]
 pub mod fixture;
 pub mod format;
+#[allow(unsafe_code)]
+pub mod frames;
 pub mod layout;
 #[allow(unsafe_code)]
 pub mod loader;
@@ -143,4 +154,5 @@ pub use format::{
     Ty, ALIGN, BODY_LEN, ENTRY_LEN, FOOTER_LEN, INTERFACE, MAGIC, MAX_ARGS, MAX_BODY_FRAME,
     MAX_FRAME, MAX_ROWS, PLACED_LEN, RESUME_LEN, SITE_LEN, VERSION,
 };
+pub use frames::Frame;
 pub use loader::{Code, Helpers, Host, Item, MapError, Mapped, Stop};

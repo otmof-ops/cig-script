@@ -1216,7 +1216,7 @@ pub(crate) fn sample_run(interp: &mut Interp, program: &Rc<Program>, module: [u8
 /// And at each of them a run that may ask a compiler looks whether it is
 /// time to, or whether an answer is there ([`super::asking`]).
 pub(super) fn sample(interp: &mut Interp, program: &Rc<Program>, frames: &[Frame], pc: u32) {
-    let func = frames.last().map(|f| f.func);
+    let func = frames.last().map(|f| f.func as usize);
     #[cfg(test)]
     SAMPLING.with(|s| {
         if let Some(plan) = s.borrow_mut().as_mut() {

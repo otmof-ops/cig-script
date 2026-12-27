@@ -44,10 +44,23 @@ the release does not publish without one (`tests/release_corpus.rs`,
   and a function that was handed out and dropped later. What a script prints
   is the same. In an embedding, an interpreter that is dropped takes its
   script's functions with it.
+- **Native code calls by itself** (#388, decision 0029). A call from one
+  function's machine code to another's went through the runtime and cost more
+  than the same call on the bytecode. Now machine code enters the other
+  function's code directly, by index or through a function value, and leaves
+  one word behind from which cig makes the call's frame if it ever has to look.
+  A function that takes only numbers is called with the numbers alone.
+  - **Bytecode beside machine code runs on the VM's fast loop.** Each call that
+    the VM made in a function with machine code cost 390 instructions more than
+    in one without.
+  - `cig-native`'s interface is 11: a record of each call, a row for each
+    function of a program, slots for a typed entry's arguments, and the layout
+    of a function's block and a text's.
+  - Nothing changes for a run without machine code.
 - **Native code may read lists, maps and counts where they lie** (#388,
   decision 0028). `cig-native` states how a list's and a map's block is laid
   out, and cig checks its own against that before it loads any native code.
-  Nothing changes in this build of cig but the interface, which is 10: a
+  Nothing changes in this build of cig but the interface: a
   program built by an older `cigcompile` carries its own runtime, and code
   that an older `cig-cherry` made is made again.
 - **`time.mono_ns()`: nanoseconds, on a clock that only goes forward** (#388).

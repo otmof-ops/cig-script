@@ -1596,7 +1596,8 @@ pub(crate) mod on_linux {
     use super::*;
     use crate::fixture::{counting_section, entry_section, leaving_section, stopping_section};
     use crate::format::{op, Body, Entry, Exit, Rule, Section, Site, Ty};
-    use crate::{Host, Stop};
+    use crate::frames::{HERE, NEW};
+    use crate::{layout, Host, Stop};
 
     // Three entries of the entry convention, `EntryFn`
     // (`fn(ctx: *mut Context, args: *const u64, ret: *mut u64) -> u32`):
@@ -2078,6 +2079,9 @@ pub(crate) mod on_linux {
         /// answers.
         push_calls: Vec<(u32, u32, u32)>,
         push_returns: bool,
+        /// How many calls it had recorded, each time it was made to stand at
+        /// another record.
+        stood: Vec<usize>,
     }
 
     impl Recording {
@@ -2091,6 +2095,7 @@ pub(crate) mod on_linux {
                 again_calls: vec![],
                 push_calls: vec![],
                 push_returns: false,
+                stood: vec![],
             }
         }
 
@@ -2113,9 +2118,20 @@ pub(crate) mod on_linux {
     const QUICK_IN: u32 = u32::MAX - 8;
     const WHICH: u32 = u32::MAX - 9;
     const CAPTURED_IN: u32 = u32::MAX - 10;
+    const CARRY: u32 = u32::MAX - 11;
 
     impl Host for Recording {
         type Value = u32;
+        fn stand(&mut self, ctx: &mut Context) {
+            self.stood.push(self.calls());
+            // SAFETY: the test that has a record without the mark made it, and
+            // it lives as long as the body runs.
+            unsafe { (*ctx.top).marks |= HERE };
+        }
+        fn carry(&mut self, _ctx: &mut Context, stop: Stop) -> Stop {
+            self.push_calls.push((CARRY, 0, 0));
+            stop
+        }
         fn run(&mut self, _ctx: &mut Context, from: u32, to: u32) -> Stop {
             self.run_calls.push((from, to));
             assert!(
@@ -2212,11 +2228,7 @@ pub(crate) mod on_linux {
         assert_eq!(code.bodies(), 2);
         let mut host = Recording {
             run_returns: vec![Stop::At(17)],
-            run_calls: vec![],
-            list_returns: vec![],
-            again_calls: vec![],
-            push_calls: vec![],
-            push_returns: false,
+            ..Recording::unscripted()
         };
         let mut ctx = Context::new(100, 10);
         let stop = code.enter(0, 0, &mut ctx, &mut host);
@@ -2230,32 +2242,8 @@ pub(crate) mod on_linux {
     fn enter_calls_again_through_the_context_and_returns_its_bits() {
         // One body after the entries: it calls
         // `ctx.helpers->again(ctx, 7)` and returns what that returns.
-        let mut section = section();
-        let offset = (code::ADD.len() + code::MARK.len() + code::TICK.len()) as u32;
-        section.code.extend_from_slice(body_code::AGAIN_THROUGH);
-        section.bodies = vec![Body {
-            func: 1,
-            offset,
-            resumes: vec![0],
-            calls: vec![],
-        }];
-        section.rule = Rule::Loops;
-        let body = section.to_bytes().expect("a section");
-        let (keep, file) = file_with(65_536, &body);
-        let tables = Tables::parse(&body).expect("its tables");
-        let mapped = Mapped::map(&file, 65_536, tables.code_len as usize).expect("mapped");
-        let bytes = &body[..tables.code_len as usize];
-        // SAFETY: as in `armed`.
-        let code = unsafe { mapped.arm(bytes, &tables) }.expect("armed");
-        drop(keep);
-        let mut host = Recording {
-            run_returns: vec![],
-            run_calls: vec![],
-            list_returns: vec![],
-            again_calls: vec![],
-            push_calls: vec![],
-            push_returns: false,
-        };
+        let code = armed_with(body_code::AGAIN_THROUGH);
+        let mut host = Recording::unscripted();
         let mut ctx = Context::new(100, 10);
         assert_eq!(code.enter(0, 0, &mut ctx, &mut host), Some(Stop::At(8)));
         assert_eq!(host.again_calls, vec![7]);
@@ -2267,32 +2255,11 @@ pub(crate) mod on_linux {
         // One body after the entries: it calls
         // `ctx.helpers->push(ctx, 3, 5, 2)` and returns what that
         // returns, as a stop's bits.
-        let mut section = section();
-        let offset = (code::ADD.len() + code::MARK.len() + code::TICK.len()) as u32;
-        section.code.extend_from_slice(body_code::PUSH_THROUGH);
-        section.bodies = vec![Body {
-            func: 1,
-            offset,
-            resumes: vec![0],
-            calls: vec![],
-        }];
-        section.rule = Rule::Loops;
-        let body = section.to_bytes().expect("a section");
-        let (keep, file) = file_with(65_536, &body);
-        let tables = Tables::parse(&body).expect("its tables");
-        let mapped = Mapped::map(&file, 65_536, tables.code_len as usize).expect("mapped");
-        let bytes = &body[..tables.code_len as usize];
-        // SAFETY: as in `armed`.
-        let code = unsafe { mapped.arm(bytes, &tables) }.expect("armed");
-        drop(keep);
+        let code = armed_with(body_code::PUSH_THROUGH);
         for done in [true, false] {
             let mut host = Recording {
-                run_returns: vec![],
-                run_calls: vec![],
-                list_returns: vec![],
-                again_calls: vec![],
-                push_calls: vec![],
                 push_returns: done,
+                ..Recording::unscripted()
             };
             let mut ctx = Context::new(100, 10);
             assert_eq!(
@@ -2312,9 +2279,15 @@ pub(crate) mod on_linux {
         let mut code = body_code::PUSH_THROUGH.to_vec();
         #[cfg(target_arch = "x86_64")]
         {
-            // `mov rax, [rax+disp8]`: the displacement is its last byte.
+            // `mov rax, [rax+disp8]`: the displacement is its last byte, and
+            // four bytes where one, which has a sign, is not enough.
             assert_eq!(code[8..12], [0x48, 0x8B, 0x40, 0x18]);
-            code[11] = offset;
+            match offset {
+                0..128 => code[11] = offset,
+                _ => {
+                    code.splice(10..12, [0x80, offset, 0, 0, 0]);
+                }
+            }
         }
         #[cfg(target_arch = "aarch64")]
         {
@@ -2385,6 +2358,95 @@ pub(crate) mod on_linux {
         out
     }
 
+    /// A section's code with one body alone, `calls`.
+    fn armed_with(calls: &[u8]) -> Code {
+        let mut section = section();
+        let offset = (code::ADD.len() + code::MARK.len() + code::TICK.len()) as u32;
+        section.code.extend_from_slice(calls);
+        section.bodies = vec![Body {
+            func: 1,
+            offset,
+            resumes: vec![0],
+            calls: vec![],
+        }];
+        section.rule = Rule::Loops;
+        let body = section.to_bytes().expect("a section");
+        let (_keep, file) = file_with(65_536, &body);
+        let tables = Tables::parse(&body).expect("its tables");
+        let mapped = Mapped::map(&file, 65_536, tables.code_len as usize).expect("mapped");
+        // SAFETY: as in `armed`.
+        unsafe { mapped.arm(&body[..tables.code_len as usize], &tables) }.expect("armed")
+    }
+
+    #[test]
+    fn a_host_stands_at_the_record_on_top_before_it_answers_any_helper() {
+        let laid: Box<u32> = Box::new(41);
+        let at = &*laid as *const u32 as u64;
+        let mut bodies: Vec<(u8, Vec<u8>)> = (0..layout::HELPERS_SIZE as u8 / 8)
+            .map(|n| (n * 8, through_whole(n * 8)))
+            .collect();
+        bodies[8].1 = through_with_an_address(64, true, at);
+        bodies[9].1 = through_with_an_address(72, false, at);
+        for (offset, calls) in bodies {
+            let code = armed_with(&calls);
+            let asked = |marks: u32, records: bool| {
+                let mut host = Recording {
+                    run_returns: vec![Stop::At(4)],
+                    list_returns: vec![(3, true)],
+                    ..Recording::unscripted()
+                };
+                let mut record = Frame {
+                    marks,
+                    ..Frame::default()
+                };
+                let mut ctx = Context::new(100, 10);
+                ctx.within = 1;
+                if records {
+                    ctx.top = &mut record;
+                }
+                let stop = code.enter(0, 0, &mut ctx, &mut host);
+                assert!(stop.is_some(), "{offset}");
+                // The context has the record it came with, and none where it
+                // came with none.
+                assert_eq!(ctx.top.is_null(), !records, "{offset}");
+                host.stood
+            };
+            // Before the helper that is asked first, and at no other.
+            assert_eq!(asked(NEW | 7, true), [0], "the helper at {offset}");
+            assert_eq!(asked(HERE, true), [0usize; 0], "the helper at {offset}");
+            // A host without records never stands anywhere.
+            assert_eq!(asked(0, false), [0usize; 0], "the helper at {offset}");
+        }
+    }
+
+    #[test]
+    fn a_host_stands_at_its_bodys_record_when_the_body_has_returned() {
+        // A body that asks for nothing.
+        let code = armed_with(body_code::CONST_STOP);
+        for (marks, stood) in [(0, vec![0]), (HERE, vec![])] {
+            let mut record = Frame {
+                marks,
+                ..Frame::default()
+            };
+            let mut ctx = Context::new(100, 10);
+            ctx.top = &mut record;
+            let mut host = Recording::unscripted();
+            assert_eq!(code.enter(0, 0, &mut ctx, &mut host), Some(Stop::At(42)));
+            assert_eq!(host.stood, stood);
+        }
+    }
+
+    #[test]
+    fn a_bodys_code_is_where_the_loader_says_it_is() {
+        let calls = body_code::CONST_STOP;
+        let code = armed_with(calls);
+        let at = code.address(0).expect("a body");
+        // SAFETY: the code is mapped to be read, for as long as `code` lives.
+        let mapped = unsafe { std::slice::from_raw_parts(at, calls.len()) };
+        assert_eq!(mapped, calls);
+        assert!(code.address(1).is_none());
+    }
+
     #[test]
     fn enter_calls_the_helpers_that_read_through_their_places_in_the_table() {
         // A value of the runtime, where it lies: what `take` shares and
@@ -2403,32 +2465,11 @@ pub(crate) mod on_linux {
             (112, through(112), (WHICH, 3, 0)),
             (120, through(120), (CAPTURED_IN, 3, 5)),
         ] {
-            let mut section = section();
-            let at = (code::ADD.len() + code::MARK.len() + code::TICK.len()) as u32;
-            section.code.extend_from_slice(&calls);
-            section.bodies = vec![Body {
-                func: 1,
-                offset: at,
-                resumes: vec![0],
-                calls: vec![],
-            }];
-            section.rule = Rule::Loops;
-            let body = section.to_bytes().expect("a section");
-            let (keep, file) = file_with(65_536, &body);
-            let tables = Tables::parse(&body).expect("its tables");
-            let mapped = Mapped::map(&file, 65_536, tables.code_len as usize).expect("mapped");
-            let bytes = &body[..tables.code_len as usize];
-            // SAFETY: as in `armed`.
-            let code = unsafe { mapped.arm(bytes, &tables) }.expect("armed");
-            drop(keep);
+            let code = armed_with(&calls);
             for done in [true, false] {
                 let mut host = Recording {
-                    run_returns: vec![],
-                    run_calls: vec![],
-                    list_returns: vec![],
-                    again_calls: vec![],
-                    push_calls: vec![],
                     push_returns: done,
+                    ..Recording::unscripted()
                 };
                 let mut ctx = Context::new(100, 10);
                 // `fields` and `take` answer 1 or 0; `quick` 1, or 2
@@ -2469,24 +2510,7 @@ pub(crate) mod on_linux {
         // For each a body after the entries that calls the helper at that
         // offset with 3, 5 and 2 and returns what that returns.
         for offset in [88u8, 96, 104] {
-            let mut section = section();
-            let at = (code::ADD.len() + code::MARK.len() + code::TICK.len()) as u32;
-            section.code.extend_from_slice(&through_whole(offset));
-            section.bodies = vec![Body {
-                func: 1,
-                offset: at,
-                resumes: vec![0],
-                calls: vec![],
-            }];
-            section.rule = Rule::Loops;
-            let body = section.to_bytes().expect("a section");
-            let (keep, file) = file_with(65_536, &body);
-            let tables = Tables::parse(&body).expect("its tables");
-            let mapped = Mapped::map(&file, 65_536, tables.code_len as usize).expect("mapped");
-            let bytes = &body[..tables.code_len as usize];
-            // SAFETY: as in `armed`.
-            let code = unsafe { mapped.arm(bytes, &tables) }.expect("armed");
-            drop(keep);
+            let code = armed_with(&through_whole(offset));
             // Where the host has the call, and where it has not (0 here):
             // nothing is asked of it then.
             for within in [4, 0] {
@@ -2523,14 +2547,7 @@ pub(crate) mod on_linux {
     #[test]
     fn enter_a_body_that_returns_a_constant_stop() {
         let code = armed_with_bodies();
-        let mut host = Recording {
-            run_returns: vec![],
-            run_calls: vec![],
-            list_returns: vec![],
-            again_calls: vec![],
-            push_calls: vec![],
-            push_returns: false,
-        };
+        let mut host = Recording::unscripted();
         let mut ctx = Context::new(50, 5);
         let stop = code.enter(1, 0, &mut ctx, &mut host);
         assert_eq!(stop, Some(Stop::At(42)));
@@ -2542,11 +2559,7 @@ pub(crate) mod on_linux {
         let code = armed_with_bodies();
         let mut host = Recording {
             run_returns: vec![Stop::Raised(13)],
-            run_calls: vec![],
-            list_returns: vec![],
-            again_calls: vec![],
-            push_calls: vec![],
-            push_returns: false,
+            ..Recording::unscripted()
         };
         let mut ctx = Context::new(100, 10);
         let stop = code.enter(0, 0, &mut ctx, &mut host);
@@ -2556,14 +2569,7 @@ pub(crate) mod on_linux {
     #[test]
     fn enter_returns_none_for_a_body_or_a_resume_point_it_does_not_have() {
         let code = armed_with_bodies();
-        let mut host = Recording {
-            run_returns: vec![],
-            run_calls: vec![],
-            list_returns: vec![],
-            again_calls: vec![],
-            push_calls: vec![],
-            push_returns: false,
-        };
+        let mut host = Recording::unscripted();
         let mut ctx = Context::new(100, 10);
         for body in [2usize, 99, usize::MAX] {
             assert_eq!(code.enter(body, 0, &mut ctx, &mut host), None);
