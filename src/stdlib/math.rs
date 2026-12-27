@@ -150,6 +150,10 @@ fn clamp(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
                 expect_num(a, 1, "math.clamp", s)?,
                 expect_num(a, 2, "math.clamp", s)?,
             );
+            // Neither above the other nor below it.
+            if lo.is_nan() || hi.is_nan() {
+                return Err(runtime("math.clamp: a bound is not a number").at(s));
+            }
             if lo > hi {
                 return Err(runtime("math.clamp: low bound is above high bound").at(s));
             }

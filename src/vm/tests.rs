@@ -28,6 +28,7 @@ mod lists;
 /// `for x in v`: a list's next item in the first tier, and what a walk
 /// sees of a list, a map or a string that changes under it.
 mod loops;
+mod methods;
 
 // ----- builders --------------------------------------------------------------------
 

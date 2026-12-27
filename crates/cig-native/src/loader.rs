@@ -116,6 +116,12 @@ pub type EntryFn = native!(fn(ctx: *mut Context, args: *const u64, ret: *mut u64
 /// function, it returns a stop's bits ([`Stop::bits`]).
 pub type BodyFn = native!(fn(ctx: *mut Context, at: u32) -> u64);
 
+/// A body as another one calls it: `at` is [`CALLED`](crate::layout::CALLED), the function's
+/// arguments are the registers from `r0` on, and `marks` says in its record
+/// where the call was made. It returns [`RETURNED`](crate::layout::RETURNED),
+/// [`REFUSED`](crate::layout::REFUSED) or a stop's bits.
+pub type CalledFn = native!(fn(ctx: *mut Context, at: u32, r0: *mut u8, marks: u32) -> u64);
+
 // ----- where native code loads ------------------------------------------
 
 /// Whether cig loads native code on the target this crate is built for:
@@ -1016,6 +1022,13 @@ macro_rules! helpers_of {
     };
 }
 
+/// The one table of a host's helpers.
+struct Table<H>(core::marker::PhantomData<H>);
+
+impl<H: Host> Table<H> {
+    const HELPERS: Helpers = helpers_of!(H);
+}
+
 /// What a call needs of an entry.
 #[derive(Clone, Copy)]
 struct Armed {
@@ -1120,22 +1133,56 @@ impl Code {
         // armed with, so `arm`'s caller vouched that it starts a body
         // of the signature `BodyFn`.
         let enter = |ctx: &mut Context| unsafe { self.inner.enter_at(b.offset, ctx, at) };
-        Some(entered(ctx, host, enter))
+        Some(stopped(entered(ctx, host, enter)))
+    }
+
+    /// Call body `body` as the body of another function calls it
+    /// ([`mod@crate::frames`]): its function's arguments are the registers from
+    /// `ctx.frame` on, its record is the one after `ctx.top`'s, and `marks` says
+    /// there where the call was made. What it gives back is
+    /// [`RETURNED`](crate::layout::RETURNED), with the result in the register below the
+    /// arguments; [`REFUSED`](crate::layout::REFUSED), with nothing done; or the bits of a
+    /// stop, and then the host stands at the record of the call that stopped.
+    /// [`None`], with nothing done, when there is no such body.
+    ///
+    /// Everything else is as [`Code::enter`] has it.
+    pub fn enter_called<H: Host>(
+        &self,
+        body: usize,
+        marks: u32,
+        ctx: &mut Context,
+        host: &mut H,
+    ) -> Option<u64> {
+        let b = self.bodies.get(body)?;
+        let r0 = ctx.frame;
+        // SAFETY: `b.offset` is a body of the tables this mapping was armed
+        // with, so `arm`'s caller vouched that it starts a body, and that every
+        // body can be called so.
+        let code =
+            unsafe { core::mem::transmute::<*const u8, CalledFn>(self.inner.address(b.offset)) };
+        // SAFETY: the body signature's own terms.
+        let call = |ctx: &mut Context| unsafe { code(ctx, crate::layout::CALLED, r0, marks) };
+        Some(entered(ctx, host, call))
     }
 }
 
-/// What a body stopped with that `enter` enters with the context as it needs
-/// it: with the helpers and with `host` behind them, for as long as it runs.
+/// The stop whose bits a body gave back that was entered at a resume point:
+/// there it gives back nothing else.
+#[inline(always)]
+fn stopped(bits: u64) -> Stop {
+    Stop::from_bits(bits).unwrap_or(Stop::Defect(0))
+}
+
+/// What a body gave back that `enter` enters with the context as it needs it:
+/// with the helpers and with `host` behind them, for as long as it runs.
 #[inline(always)]
 fn entered<H: Host>(
     ctx: &mut Context,
     host: &mut H,
     enter: impl FnOnce(&mut Context) -> u64,
-) -> Stop {
-    // The table lives on this stack frame until the body has returned, and
-    // `host` is borrowed exclusively for as long.
-    let helpers = helpers_of!(H);
-    ctx.helpers = &helpers as *const Helpers;
+) -> u64 {
+    // `host` is borrowed exclusively until the body has returned.
+    ctx.helpers = &Table::<H>::HELPERS;
     ctx.host = host as *mut H as *mut core::ffi::c_void;
     // A host that keeps no records has one here for the helpers to find.
     let mut own = Frame {
@@ -1162,8 +1209,7 @@ fn entered<H: Host>(
     if let Some(payload) = glue::take_panic() {
         std::panic::resume_unwind(payload);
     }
-    // [`layout::RETURNED`] is among those that are no stop.
-    Stop::from_bits(bits).unwrap_or(Stop::Defect(0))
+    bits
 }
 
 /// Call the entry whose first instruction lies at `entry` with `args`,
@@ -1226,7 +1272,7 @@ pub unsafe fn enter_at<H: Host>(body: *const u8, at: u32, ctx: &mut Context, hos
     // that a function of the body signature starts at this one.
     let body: BodyFn = unsafe { core::mem::transmute::<*const u8, BodyFn>(body) };
     // SAFETY: the body signature's own terms.
-    entered(ctx, host, |ctx| unsafe { body(ctx, at) })
+    stopped(entered(ctx, host, |ctx| unsafe { body(ctx, at) }))
 }
 
 mod glue {
@@ -1239,10 +1285,13 @@ mod glue {
     use crate::frames::HERE;
     use crate::Context;
     use std::any::Any;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
     thread_local! {
+        /// Whether there is one in [`CAUGHT`]: what each entry of a body asks,
+        /// at the price of one load.
+        static HAS_ONE: Cell<bool> = const { Cell::new(false) };
         /// Where a helper's panic is kept for [`super::Code::enter`] to
         /// resume once the body has returned. One payload at a time:
         /// a second panic is dropped (the body still sees it as
@@ -1260,12 +1309,30 @@ mod glue {
             // through the first one's resume.
             if slot.is_none() {
                 *slot = Some(payload);
+                HAS_ONE.set(true);
             }
         });
     }
 
     /// Take the panic payload a helper left behind, if any.
+    #[inline(always)]
     pub(super) fn take_panic() -> Option<Box<dyn Any + Send + 'static>> {
+        match HAS_ONE.get() {
+            true => taken(),
+            false => None,
+        }
+    }
+
+    /// Whether this thread's next entry has a panic to look for.
+    #[cfg(test)]
+    pub(super) fn has_a_panic() -> bool {
+        HAS_ONE.get()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn taken() -> Option<Box<dyn Any + Send + 'static>> {
+        HAS_ONE.set(false);
         CAUGHT.with(|cell| cell.borrow_mut().take())
     }
 

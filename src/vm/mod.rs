@@ -110,8 +110,8 @@ pub(crate) use native::SLICE;
 use native::{has_body_room, BodyEntry, Has};
 pub use native::{stack_starts_here, Native, Unit, Worked};
 
-use cig_native::frames::{Frame, Frames, Functions, BUILD, HERE, IN_PLACE, NO_UPVALUES};
-use cig_native::layout::{field_cell, PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED};
+use cig_native::frames::{Frame, Frames, Functions, BUILD, HERE, IN_PLACE, NEW, NO_UPVALUES};
+use cig_native::layout::{self, field_cell, PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED};
 use cig_native::{Context as NativeCtx, Host, Item as NativeItem, Stop as NativeStop};
 
 /// `CIG_VM_STATS=1`: instructions executed and time by opcode, written to
@@ -1358,6 +1358,16 @@ impl Program {
         self.stamp();
     }
 
+    /// For tests only: a body in plain Rust for each function `with` names,
+    /// entered at the resume points beside it ([`Native::for_tests_resuming`]).
+    #[cfg(test)]
+    pub(crate) fn attach_test_bodies_resuming(&self, with: &[(usize, &[u32])]) {
+        let native = Native::for_tests_resuming(self.heads.len(), with);
+        let _ = self.native.set(Some(native));
+        self.has_bodies.set(true);
+        self.stamp();
+    }
+
     /// For tests only: a body in plain Rust for function `func` alone,
     /// with `pcs` as its resume points and no other
     /// ([`Native::for_tests_resuming_at`]): the VM enters it at those
@@ -1731,7 +1741,12 @@ impl $Host<'_, '_, '_> {
         let Some(Some(d)) = self.proto.code.get(pc as usize) else {
             return;
         };
-        let at = self.base.saturating_add(d.a as usize);
+        // A method's call lies above the caller's registers.
+        let (at, extra) = match d.op {
+            Op::CALLM | Op::CALLM_L => (self.proto.reg_count, TO_REGISTER | d.a),
+            _ => (d.a as usize, 0),
+        };
+        let at = self.base.saturating_add(at);
         // A `callf` names its function. A `call` calls what the register holds
         // below the function's own, which stays there until it returns: a
         // closure is held for as long as a frame runs it.
@@ -1761,7 +1776,7 @@ impl $Host<'_, '_, '_> {
         caller.site = pc;
         let (calls, loops) = caller.depth();
         let loops = loops.saturating_add(caller.loops());
-        *frame = Frame::new(func, at.saturating_add(1), 0, up, tries, burns);
+        *frame = Frame::new(func, at.saturating_add(1), extra, up, tries, burns);
         frame.set_depth(calls.saturating_add(1), loops);
         // It wrote the loops it is in before it called on, if it has any. Else
         // the number was there before it: an earlier call's.
@@ -2118,6 +2133,25 @@ impl $Host<'_, '_, '_> {
             // instruction is offered to the tries.
             if let Some(f) = self.m.frames.last_mut() {
                 f.pc = pc;
+            }
+            // A method of a map is a call as well, on frames above this one.
+            let is_method = matches!(d.op, Op::CALLM | Op::CALLM_L);
+            if is_method && self.proto.plain && self.may_carry() {
+                let floor = self.m.frames.len();
+                let made = method_of_a_map(&mut *self.m, self.program, self.proto, self.base, d)
+                    .and_then(|of| quick_method(&mut *self.m, self.program, of, d));
+                if made.is_some() {
+                    match self.run_down_to(floor, None) {
+                        Ok(()) => {
+                            pc = pc.saturating_add(d.width as usize);
+                            continue;
+                        }
+                        Err(e) => {
+                            self.raised = Some(e);
+                            return NativeStop::Raised(pc as u32);
+                        }
+                    }
+                }
             }
             let span = self.proto.spans.get(pc).copied().unwrap_or_default();
             let flow = self
@@ -3528,6 +3562,18 @@ trait Tier: Sized {
         body: &BodyEntry,
         at: u32,
     ) -> Result<BodyFlow, Fault>;
+    /// The call `d` of the frame on top, whose registers start at `base`, of
+    /// function `func`, whose arguments lie behind register `at`: the function's
+    /// body is entered as another body enters it, where that is open. Only a
+    /// bodied machine is ever asked.
+    fn call(
+        m: &mut Machine<'_, Self>,
+        program: &Rc<Program>,
+        proto: &Proto,
+        base: usize,
+        d: &DecodedInstr,
+        of: (usize, usize),
+    ) -> Result<Called, Fault>;
     /// A `steps` of this machine found a recording open or asked for
     /// ([`Machine::steps_at_the_stop`]), and the frame on top carries the
     /// pc after it. A machine without bodies carries the recording here,
@@ -3658,6 +3704,18 @@ impl Tier for Plain {
         Ok(BodyFlow::At(pc))
     }
 
+    fn call(
+        _: &mut Machine<'_, Self>,
+        _: &Rc<Program>,
+        _: &Proto,
+        _: usize,
+        _: &DecodedInstr,
+        _: (usize, usize),
+    ) -> Result<Called, Fault> {
+        // Never asked: the VM makes the call.
+        Ok(Called::Not)
+    }
+
     fn found(m: &mut Machine<'_, Self>, program: &Rc<Program>) -> Result<(), Fault> {
         lend(m, program)
     }
@@ -3703,6 +3761,17 @@ impl Tier for Bodied {
         at: u32,
     ) -> Result<BodyFlow, Fault> {
         m.enter_body_at(program, proto, base, pc, body, at)
+    }
+
+    fn call(
+        m: &mut Machine<'_, Self>,
+        program: &Rc<Program>,
+        proto: &Proto,
+        base: usize,
+        d: &DecodedInstr,
+        of: (usize, usize),
+    ) -> Result<Called, Fault> {
+        m.call_body(program, proto, base, d, of)
     }
 
     fn found(_: &mut Machine<'_, Self>, _: &Rc<Program>) -> Result<(), Fault> {
@@ -3835,6 +3904,40 @@ enum BodyFlow {
     /// It stopped inside a call it has in place ([`native::Calls`]): the frame
     /// of that call is made and on top, with the pc it stopped at.
     Inside,
+}
+
+/// A frame's `extra` says where its call's result goes: with this bit to the
+/// register of its caller that the rest names, and else to the one below the
+/// function's own, with so many after it that are null then.
+///
+/// The registers of a method lie above all of its caller's ([`method_of_a_map`]),
+/// so its result does not belong where the function's value lay.
+const TO_REGISTER: u32 = 1 << 31;
+
+/// What came of a call that the VM's loop had a body make by itself
+/// ([`Tier::call`]).
+enum Called {
+    /// It returned, and its result is in its register: the loop goes on behind
+    /// the call, in the same frame.
+    Returned,
+    /// Its body stopped, or that of a call it had made. The frames of both are
+    /// there now, and the one on top has the pc the bytecode goes on at.
+    Stopped,
+    /// Nothing was done: there is no open row, or no room. The VM makes the
+    /// call.
+    Not,
+}
+
+/// What [`Machine::run_fast_frames`] did about the frame on top.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OnTop {
+    /// It is the one the loop was started on.
+    TheSame,
+    /// It is another one, and carries the pc.
+    Another,
+    /// It is another one, and its body has just come back at the pc: the
+    /// bytecode runs that instruction before the body is entered again.
+    CameBack,
 }
 
 /// The body of the function on top, when the frame has one.
@@ -4334,6 +4437,104 @@ impl Machine<'_, $Tier> {
         let stop = native.$enter(body, at, &mut ctx, &mut host);
         host.stopped(&mut ctx, stop)
     }
+
+    /// The call `d` of the frame on top, made as machine code makes one
+    /// ([`cig_native::frames`]): where the function's row is open its body is
+    /// entered with the arguments where they lie, and there is no frame for it
+    /// until the runtime has to look, which is seldom.
+    ///
+    /// The host stands at the caller's frame, which has no body, or is not in
+    /// it: it runs the bytecode. So what is counted there is the called body's.
+    #[inline(never)]
+    fn call_body(
+        &mut self,
+        program: &Rc<Program>,
+        proto: &Proto,
+        base: usize,
+        d: &DecodedInstr,
+        (func, reg): (usize, usize),
+    ) -> Result<Called, Fault> {
+        if !program.functions.is_open(func) {
+            return Ok(Called::Not);
+        }
+        let native = program.native();
+        let body = native.and_then(|native| Some((native, native.held_body(func)?)));
+        let Some((native, body)) = body else {
+            return Ok(Called::Not);
+        };
+        let Some(pair) = body.pair(0) else {
+            return Ok(Called::Not);
+        };
+        if !proto.plain {
+            // The result goes to a register, and to no cell one carries.
+            if self.cells.get(reg).is_some_and(Option::is_some) {
+                return Ok(Called::Not);
+            }
+            let end = base.saturating_add(proto.reg_count);
+            self.hand_over(reg.saturating_add(1), d.b_u as usize, end);
+        }
+        let budget = body.given(native::budget_for(self.interp));
+        let left = self.interp.calls_left();
+        let depth = i64::try_from(left).unwrap_or(i64::MAX);
+        let most = (self.frames.len()).saturating_add(left.min(native::bodies_that_fit()));
+        let (calls_now, loops) = self.interp.depth();
+        let Some(r0) = frame_r0(&mut self.stack, reg.saturating_add(1)) else {
+            return Ok(Called::Not);
+        };
+        let Some(frame) = self.frames.last_mut() else {
+            return Ok(Called::Not);
+        };
+        frame.marks = HERE;
+        frame.set_depth(calls_now, loops.saturating_sub(frame.loops()));
+        let number = self.frames.len() - 1;
+        let mut ctx = NativeCtx::new(budget, depth);
+        ctx.frame = r0;
+        ctx.functions = program.functions.first();
+        ctx.ways = program.ways.start();
+        let mut host = $Host {
+            m: self,
+            program,
+            native,
+            number,
+            entry: Entry {
+                number,
+                runs: (native, body, 0),
+            },
+            most,
+            proto,
+            base,
+            body,
+            at: 0,
+            pair,
+            patient: native.patient(),
+            last_given: budget,
+            raised: None,
+            quick_raised: false,
+            own: None,
+        };
+        host.show_room(&mut ctx);
+        match native.call_body(body, NEW | d.pc, &mut ctx, &mut host) {
+            layout::RETURNED => {
+                host.count_down_to(ctx.steps_left);
+                if matches!(d.op, Op::CALLM | Op::CALLM_L) {
+                    // The result lies above the caller's registers.
+                    let v = self.stack.get_mut(reg);
+                    let v = v.map(|slot| std::mem::replace(slot, Value::Null));
+                    let to = self.stack.get_mut(base.saturating_add(d.a as usize));
+                    if let (Some(v), Some(to)) = (v, to) {
+                        overwrite(to, v);
+                    }
+                }
+                Ok(Called::Returned)
+            }
+            layout::REFUSED => Ok(Called::Not),
+            bits => {
+                let stop = NativeStop::from_bits(bits).unwrap_or(NativeStop::Defect(0));
+                host.stopped(&mut ctx, stop)?;
+                Ok(Called::Stopped)
+            }
+        }
+    }
 }
     };
 }
@@ -4821,8 +5022,9 @@ impl<T: Tier> Machine<'_, T> {
             match body {
                 _ if proto.plain => {
                     let (from, on) = (pc, (proto, body));
-                    let (at, switched) = self.run_fast_frames(program, on, pc, base, floor)?;
+                    let (at, top) = self.run_fast_frames(program, on, pc, base, floor)?;
                     pc = at;
+                    let switched = top != OnTop::TheSame;
                     if switched {
                         // The callee a body's `run` was carrying has
                         // returned: the frame on top is that body's.
@@ -4835,6 +5037,10 @@ impl<T: Tier> Machine<'_, T> {
                         if T::BODIED {
                             body = body_of_top(program, self.frames.last(), proto);
                         }
+                    }
+                    if T::BODIED && top == OnTop::CameBack {
+                        just_at = Some(pc);
+                        continue;
                     }
                     // Where the body on top can be entered. (Not where it has
                     // just come back from, with nothing run since.)
@@ -4872,6 +5078,23 @@ impl<T: Tier> Machine<'_, T> {
                 let span = proto.spans.get(pc).copied().unwrap_or_default();
                 return Err(broken("a pc that starts no instruction", span).into());
             };
+            // A call of a function whose body machine code may enter is made as
+            // machine code makes it, from a function with cells too.
+            if let (true, Some(of)) = (T::BODIED, self.called(program, base, d)) {
+                match T::call(self, program, proto, base, d, of)? {
+                    Called::Returned => {
+                        pc += d.width as usize;
+                        continue;
+                    }
+                    Called::Stopped => {
+                        (pc, base, proto) = self.top(program)?;
+                        body = body_of_top(program, self.frames.last(), proto);
+                        just_at = Some(pc);
+                        continue;
+                    }
+                    Called::Not => {}
+                }
+            }
             // A call of a compiled function of this program, a return and
             // a tail call switch frames here, without `step`: the frame's
             // pc is written when it is left (at a call) or when an error
@@ -5153,17 +5376,17 @@ impl<T: Tier> Machine<'_, T> {
         mut pc: usize,
         mut base: usize,
         floor: usize,
-    ) -> Result<(usize, bool), Fault> {
+    ) -> Result<(usize, OnTop), Fault> {
         // Only a machine with bodies is ever given frames that are not
         // this loop's.
         let floor = if T::BODIED { floor } else { 0 };
-        let mut switched = false;
+        let mut switched = OnTop::TheSame;
         loop {
             let at = match body {
                 Some(b) if T::BODIED => {
                     let at = self.run_beside(proto, b, pc, base)?;
                     if at != pc && b.at(at).is_some() {
-                        if switched {
+                        if switched != OnTop::TheSame {
                             if let Some(f) = self.frames.last_mut() {
                                 f.pc = at;
                             }
@@ -5182,36 +5405,48 @@ impl<T: Tier> Machine<'_, T> {
             // frames here, or an instruction of the general path.
             let mut returned = false;
             let on_top = match proto.code.get(at) {
-                Some(Some(d)) if d.op == Op::CALL => {
-                    #[cfg(feature = "bench-stats")]
-                    let timer = stats::start(d.op);
-                    let callee = quick_call(self, program, base, d);
-                    #[cfg(feature = "bench-stats")]
-                    if callee.is_some() {
-                        stats::stop(timer);
-                    }
-                    callee
-                }
-                Some(Some(d)) if d.op == Op::CALLF => {
-                    #[cfg(feature = "bench-stats")]
-                    let timer = stats::start(d.op);
-                    let callee = quick_callf(self, program, base, d);
-                    #[cfg(feature = "bench-stats")]
-                    if callee.is_some() {
-                        stats::stop(timer);
-                    }
-                    callee
-                }
                 Some(Some(d)) if d.op == Op::RET => {
-                    #[cfg(feature = "bench-stats")]
-                    let timer = stats::start(d.op);
-                    let caller = quick_ret(self, program, floor, d);
                     returned = true;
-                    #[cfg(feature = "bench-stats")]
-                    if caller.is_some() {
-                        stats::stop(timer);
+                    timed(d.op, || quick_ret(self, program, floor, d))
+                }
+                Some(Some(d)) if d.op == Op::CALLF && !T::BODIED => {
+                    timed(d.op, || quick_callf(self, program, base, d))
+                }
+                Some(Some(d)) if d.op == Op::CALL && !T::BODIED => {
+                    timed(d.op, || quick_call(self, program, base, d))
+                }
+                Some(Some(d)) if matches!(d.op, Op::CALL | Op::CALLF | Op::CALLM | Op::CALLM_L) => {
+                    // A method of a map is called with its window laid out first.
+                    let method = match d.op {
+                        Op::CALLM | Op::CALLM_L => method_of_a_map(self, program, proto, base, d),
+                        _ => None,
+                    };
+                    if T::BODIED {
+                        if let Some(of) = method.or_else(|| self.called(program, base, d)) {
+                            match T::call(self, program, proto, base, d, of)? {
+                                Called::Returned => {
+                                    pc = at + d.width as usize;
+                                    if body.is_some_and(|b| b.at(pc).is_some()) {
+                                        if let Some(f) = self.frames.last_mut() {
+                                            f.pc = pc;
+                                        }
+                                        return Ok((pc, switched));
+                                    }
+                                    continue;
+                                }
+                                Called::Stopped => {
+                                    let pc = self.frames.last().map_or(at, |f| f.pc);
+                                    return Ok((pc, OnTop::CameBack));
+                                }
+                                Called::Not => {}
+                            }
+                        }
                     }
-                    caller
+                    match d.op {
+                        Op::CALL => timed(d.op, || quick_call(self, program, base, d)),
+                        Op::CALLF => timed(d.op, || quick_callf(self, program, base, d)),
+                        _ => method.and_then(|of| quick_method(self, program, of, d)),
+                    }
                 }
                 Some(Some(d)) if d.op == Op::CLOSURE => {
                     #[cfg(feature = "bench-stats")]
@@ -5228,7 +5463,7 @@ impl<T: Tier> Machine<'_, T> {
                 _ => None,
             };
             let Some(next) = on_top else {
-                if switched {
+                if switched != OnTop::TheSame {
                     if let Some(f) = self.frames.last_mut() {
                         f.pc = at;
                     }
@@ -5237,7 +5472,7 @@ impl<T: Tier> Machine<'_, T> {
             };
             // The frame on top now: the callee's, at its first
             // instruction, or the caller's, after its call.
-            switched = true;
+            switched = OnTop::Another;
             let Some(top) = self.frames.last() else {
                 return Ok((at, switched));
             };
@@ -5266,6 +5501,33 @@ impl<T: Tier> Machine<'_, T> {
             if drivers {
                 return Ok((pc, switched));
             }
+        }
+    }
+
+    /// The function of this program that the `call` or the `callf` `d` calls,
+    /// and the register behind which its arguments lie, where machine code could
+    /// make the call: with as many arguments as the function takes, and no
+    /// result but one.
+    ///
+    /// What a `call` calls stays in its register until it returns: a closure is
+    /// held for as long as its function runs.
+    #[inline(always)]
+    fn called(
+        &self,
+        program: &Rc<Program>,
+        base: usize,
+        d: &DecodedInstr,
+    ) -> Option<(usize, usize)> {
+        let at = base.saturating_add(d.a as usize);
+        match d.op {
+            Op::CALLF => Some((d.c as usize, at)),
+            Op::CALL if d.c == 0 => {
+                let (_, of) = compiled(self.stack.get(at)?, program)?;
+                let func = of.index();
+                let takes = program.funcs.get(func)?.arity;
+                (takes == d.b_u as usize).then_some((func, at))
+            }
+            _ => None,
         }
     }
 
@@ -6296,6 +6558,22 @@ impl<T: Tier> Machine<'_, T> {
         Ok(())
     }
 
+    /// The registers of a caller whose registers may carry cells, from its
+    /// call's first argument (`first`) to its last register (below `end`), are
+    /// the called function's now: each of the `n` arguments is the value its cell
+    /// had, and none of them carries one.
+    fn hand_over(&mut self, first: usize, n: usize, end: usize) {
+        let params = first.saturating_add(n);
+        for i in first..params {
+            if let Some(cell) = self.cells.get_mut(i).and_then(Option::take) {
+                if let Some(slot) = self.stack.get_mut(i) {
+                    *slot = cell.borrow().clone();
+                }
+            }
+        }
+        self.forget_cells(params, end);
+    }
+
     /// `call A, B, C` of function `func` as native code, when the program
     /// has an entry of it for these `n` arguments' types and the stack
     /// has room for the calls native code may nest (`native::has_room`).
@@ -6364,15 +6642,7 @@ impl<T: Tier> Machine<'_, T> {
             return Some(Err(e.at(span_at(proto, d.pc)).into()));
         }
         if !proto.plain {
-            let params = first.saturating_add(n);
-            for i in first..params {
-                if let Some(cell) = self.cells.get_mut(i).and_then(Option::take) {
-                    if let Some(slot) = self.stack.get_mut(i) {
-                        *slot = cell.borrow().clone();
-                    }
-                }
-            }
-            self.forget_cells(params, base.saturating_add(proto.reg_count));
+            self.hand_over(first, n, base.saturating_add(proto.reg_count));
         }
         let result = match T::LATE {
             false => native.run(self.interp, entry, ret, args),
@@ -6695,7 +6965,7 @@ impl<T: Tier> Machine<'_, T> {
         if self.frames.is_empty() {
             return Ok(Some(v));
         }
-        if !self.write_result(frame.base.saturating_sub(1), frame.extra, v) {
+        if !self.give_result(&frame, v) {
             return Err(broken("a result register past its frame", span_at(proto, d.pc)).into());
         }
         Ok(None)
@@ -6726,7 +6996,7 @@ impl<T: Tier> Machine<'_, T> {
         if self.frames.is_empty() {
             return Ok(Some(v));
         }
-        if !self.write_result(frame.base.saturating_sub(1), frame.extra, v) {
+        if !self.give_result(&frame, v) {
             return Err(broken("a result register past its frame", span).into());
         }
         Ok(None)
@@ -6747,6 +7017,23 @@ impl<T: Tier> Machine<'_, T> {
             self.store(i, Value::Null);
         }
         true
+    }
+
+    /// The result `v` of the call whose frame `ended`, for the frame on top,
+    /// which made it. `false`, with nothing written, when it goes past the
+    /// stack.
+    #[inline]
+    fn give_result(&mut self, ended: &Frame, v: Value) -> bool {
+        let below = ended.base.saturating_sub(1);
+        if ended.extra & TO_REGISTER == 0 {
+            return self.write_result(below, ended.extra, v);
+        }
+        // The function's value was put there for this call alone.
+        if let Some(slot) = self.stack.get_mut(below) {
+            overwrite(slot, Value::Null);
+        }
+        let base = self.frames.last().map_or(0, |caller| caller.base);
+        self.write_result(base.saturating_add(to_register(ended.extra)), 0, v)
     }
 
     /// `R = v` at absolute register `i`, inside the stack: into its cell
@@ -7325,6 +7612,162 @@ fn quick_callf<'p, T: Tier>(
     Some(target)
 }
 
+/// What `make` gives, timed as an instruction `op` of the VM's where a build counts
+/// them and there is something.
+#[inline(always)]
+fn timed<R>(op: Op, make: impl FnOnce() -> Option<R>) -> Option<R> {
+    #[cfg(feature = "bench-stats")]
+    let timer = stats::start(op);
+    let made = make();
+    #[cfg(feature = "bench-stats")]
+    if made.is_some() {
+        stats::stop(timer);
+    }
+    #[cfg(not(feature = "bench-stats"))]
+    let _ = op;
+    made
+}
+
+/// The register of its caller that a frame's result goes to, by its `extra`
+/// ([`TO_REGISTER`]).
+#[inline(always)]
+fn to_register(extra: u32) -> usize {
+    (extra & !TO_REGISTER) as usize
+}
+
+/// The function that `callm A, K, n` or `callm.l A, K, L` calls where its
+/// receiver is a map that has one of this program under the name `K`: "a map
+/// holding a function under that key is called as a plain function". Its index,
+/// and the register from which on the call lies as a `call`'s does, the
+/// function's value and then the arguments: the first above every register of
+/// the caller, whose own carry no cell. The call is to be made then.
+///
+/// A `call`'s own registers have nothing above them that the caller still reads,
+/// so its function's lie over them. A method's may: the runtime's own methods
+/// have no registers, and the lowering puts their operands anywhere.
+///
+/// The site keeps the shape of the map and the field's place, as a `getfield`'s
+/// does. (A site whose method is the runtime's keeps the shape alone, which is
+/// no field's cell: [`fast_callm_l`].)
+///
+/// `None`, with nothing of the caller's changed, for any other: a receiver that
+/// is no map, a name that is no function's there, one of another program or not
+/// loaded yet, a wrong count of arguments, a typed entry, and where the stack has
+/// no room for a call. (Whether the depth has any, whoever makes it asks.)
+#[inline(always)]
+fn method_of_a_map<T: Tier>(
+    m: &mut Machine<'_, T>,
+    program: &Rc<Program>,
+    proto: &Proto,
+    base: usize,
+    d: &DecodedInstr,
+) -> Option<(usize, usize)> {
+    let pc = d.pc as usize;
+    let list = match d.op {
+        Op::CALLM_L => Some(proto.lists.get(d.c as usize)?.split_first()?),
+        Op::CALLM => None,
+        _ => return None,
+    };
+    let regs = m.stack.get(base..)?;
+    let (receiver, takes) = match list {
+        Some((receiver, args)) => (operand(regs, &proto.consts, *receiver)?, args.len()),
+        None => (regs.get(d.a as usize)?, d.c as usize),
+    };
+    let Value::Map(map) = receiver else {
+        return None;
+    };
+    let f = {
+        let map = map.try_borrow().ok()?;
+        let found = match shaped(&map, proto.sites.get(pc)?) {
+            Some(i) => map.field(i)?,
+            None => {
+                let i = field_elsewhere(proto, pc, &map, d.b_u)?;
+                map.get_index(i)?.1
+            }
+        };
+        let Value::Func(f) = found else {
+            return None;
+        };
+        Rc::clone(f)
+    };
+    let FnBody::Compiled(cf) = &f.body else {
+        return None;
+    };
+    if !Rc::ptr_eq(&cf.program, program) {
+        return None;
+    }
+    let func = cf.index();
+    let target = program.funcs.get(func)?;
+    if takes != target.arity || target.native.get().entry() {
+        return None;
+    }
+    let at = base.checked_add(proto.reg_count)?;
+    let end = at.checked_add(1)?.checked_add(target.reg_count)?;
+    if end > m.stack.len() {
+        m.grow_to(end, Span::default()).ok()?;
+    }
+    let (kept, above) = m.stack.split_at_mut_checked(at)?;
+    let (own, params) = above.split_first_mut()?;
+    let kept = kept.get(base..)?;
+    match list {
+        Some((_, args)) => {
+            for (slot, from) in params.iter_mut().zip(args) {
+                copy_into(slot, operand(kept, &proto.consts, *from)?);
+            }
+        }
+        // They stay where they are as well, as beside a method of the runtime's.
+        None => {
+            let args = kept.get(d.a as usize + 1..)?.get(..takes)?;
+            for (slot, from) in params.iter_mut().zip(args) {
+                copy_into(slot, from);
+            }
+        }
+    }
+    overwrite(own, Value::Func(f));
+    Some((func, at))
+}
+
+/// The call of function `func` by the `callm` or the `callm.l` `d`, whose
+/// function and arguments lie from register `at` on ([`method_of_a_map`], which
+/// looked whether it can be made): its frame, as [`quick_call`] makes one.
+#[inline(never)]
+fn quick_method<'p, T: Tier>(
+    m: &mut Machine<'_, T>,
+    program: &'p Rc<Program>,
+    (func, at): (usize, usize),
+    d: &DecodedInstr,
+) -> Option<&'p Proto> {
+    let target = program.funcs.get(func)?;
+    let (_, up) = compiled_parts(m.stack.get(at)?, program)?;
+    let first = at.checked_add(1)?;
+    let rest = m
+        .stack
+        .get_mut(first.checked_add(target.arity)?..first.checked_add(target.reg_count)?)?;
+    let caller = m.frames.last_mut()?;
+    if !m.interp.try_enter_call() {
+        return None;
+    }
+    // The call is made from here on: nothing below fails.
+    for slot in rest {
+        overwrite(slot, Value::Null);
+    }
+    let up = match up {
+        None => NO_UPVALUES,
+        Some(f) => {
+            m.closures.push(f);
+            (m.closures.len() - 1) as u32
+        }
+    };
+    caller.pc = d.pc as usize + d.width as usize;
+    caller.site = d.pc;
+    let (tries, burns) = (m.tries.len(), m.burns.len());
+    let to = TO_REGISTER | d.a;
+    m.frames.push(Frame::new(func, first, to, up, tries, burns));
+    #[cfg(test)]
+    QUICK_METHODS.with(|n| n.set(n.get() + 1));
+    Some(target)
+}
+
 /// `closure A, B` between two runs of the fast loop, from a frame whose
 /// registers carry no cell: the function value made, and put in `R(A)`.
 /// `None`, with nothing changed, for a module that does not verify: the
@@ -7387,11 +7830,19 @@ fn quick_ret<'p, T: Tier>(
         return None;
     }
     // The call's result row, `R(A..=A+C)` of the caller: `R(A)` is the
-    // register just below the frame that ends.
+    // register just below the frame that ends, but where the frame says which
+    // it is.
     let row = f.base.checked_sub(1)?;
     let (kept, ended) = m.stack.split_at_mut_checked(f.base)?;
-    let result = kept.get_mut(row)?;
-    ended.get(..f.extra as usize)?;
+    let (mut to, mut nulls) = (row, 0);
+    if f.extra & TO_REGISTER != 0 {
+        overwrite(kept.get_mut(row)?, Value::Null);
+        to = m.frames.get(below)?.base + to_register(f.extra);
+    } else if f.extra != 0 {
+        nulls = f.extra as usize;
+        ended.get(..nulls)?;
+    }
+    let result = kept.get_mut(to)?;
     // The frame ends here, and no register of it is read again before a
     // write: the value is moved out, not copied.
     let v = std::mem::replace(ended.get_mut(d.a as usize)?, Value::Null);
@@ -7409,7 +7860,7 @@ fn quick_ret<'p, T: Tier>(
     }
     m.interp.leave_calls(f.held_calls);
     *result = v;
-    for slot in ended.iter_mut().take(f.extra as usize) {
+    for slot in ended.iter_mut().take(nulls) {
         overwrite(slot, Value::Null);
     }
     #[cfg(test)]
@@ -7498,6 +7949,8 @@ thread_local! {
         const { std::cell::Cell::new([0; 2]) };
     /// How many turns the driver's own loop took ([`Machine::run_frame_code`]).
     pub(crate) static DRIVEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How many methods of maps were called with a frame ([`quick_method`]).
+    pub(crate) static QUICK_METHODS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Count one more in [`CELLS_BESIDE`], when `proto`'s registers carry cells.
@@ -9977,6 +10430,17 @@ impl Tier for Late {
         m.enter_body_at(program, proto, base, pc, body, at)
     }
 
+    fn call(
+        m: &mut Machine<'_, Self>,
+        program: &Rc<Program>,
+        proto: &Proto,
+        base: usize,
+        d: &DecodedInstr,
+        of: (usize, usize),
+    ) -> Result<Called, Fault> {
+        m.call_body(program, proto, base, d, of)
+    }
+
     fn found(_: &mut Machine<'_, Self>, _: &Rc<Program>) -> Result<(), Fault> {
         // The driver carries, at floor 0.
         Ok(())
@@ -10045,6 +10509,18 @@ impl Tier for LatePlain {
     ) -> Result<BodyFlow, Fault> {
         // Never asked: the bytecode goes on where it is.
         Ok(BodyFlow::At(pc))
+    }
+
+    fn call(
+        _: &mut Machine<'_, Self>,
+        _: &Rc<Program>,
+        _: &Proto,
+        _: usize,
+        _: &DecodedInstr,
+        _: (usize, usize),
+    ) -> Result<Called, Fault> {
+        // Never asked: the VM makes the call.
+        Ok(Called::Not)
     }
 
     fn found(m: &mut Machine<'_, Self>, program: &Rc<Program>) -> Result<(), Fault> {

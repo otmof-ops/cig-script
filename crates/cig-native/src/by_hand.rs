@@ -108,9 +108,19 @@ pub fn is_null_now(r0: *mut u8, reg: usize) -> bool {
 }
 
 /// What the function's `ret` does: the value of its register `reg` goes to the
-/// one below its `R(0)`, and its record is gone. What that one held is in `reg`
-/// from then on, for whoever has the register next to let go of.
-pub fn returns(ctx: &mut Context, reg: usize) {
+/// one below its `R(0)`, and its record is gone. What that one held is let go of
+/// first, by the host in `reg`: a closure that was called and that nobody else
+/// has would live until another call took the register.
+///
+/// The host stands at the record before the two change places: which function
+/// was called is what the one below holds.
+pub fn returns<H: Host>(ctx: &mut Context, host: &mut H, reg: usize) {
+    // SAFETY: the tag of a register of the stack.
+    let owns = unsafe { ctx.frame.wrapping_sub(value::SIZE - value::TAG).read() } >= value::OWNS;
+    if owns {
+        asks(ctx, host);
+    }
+    // The registers may lie elsewhere since.
     let r0 = ctx.frame;
     let from = r0.wrapping_add(reg * value::SIZE).cast::<[u64; 2]>();
     let to = r0.wrapping_sub(value::SIZE).cast::<[u64; 2]>();
@@ -118,6 +128,9 @@ pub fn returns(ctx: &mut Context, reg: usize) {
     // for two words. Both hold what the other held after it: no value is made or
     // lost.
     unsafe { core::ptr::swap(from, to) };
+    if owns {
+        host.clear(ctx, reg as u32);
+    }
     ctx.top = ctx.top.wrapping_byte_sub(layout::FRAME_SIZE);
 }
 

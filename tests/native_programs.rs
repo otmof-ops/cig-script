@@ -448,6 +448,14 @@ fn the_program_says_what_its_native_section_holds() {
 /// bytecode goes on at pc 0".
 const AT_ZERO: &[u8] = &[0x31, 0xC0, 0xC3];
 
+/// How the body of a function that others call begins, where it makes no call
+/// by itself: entered as a call it answers `REFUSED` with nothing done, and the
+/// runtime makes the call and enters it at pc 0. `cmp esi, CALLED; jne +8;
+/// mov rax, REFUSED; ret`.
+const REFUSES_CALLS: &[u8] = &[
+    0x83, 0xFE, 0xFF, 0x75, 0x08, 0x48, 0xC7, 0xC0, 0xFE, 0xFF, 0xFF, 0xFF, 0xC3,
+];
+
 /// A body that reports a defect at pc 3: `movabs rax, (2 << 32) | 3; ret`.
 const DEFECT_AT_3: &[u8] = &[0x48, 0xB8, 0x03, 0, 0, 0, 0x02, 0, 0, 0, 0xC3];
 
@@ -503,6 +511,16 @@ fn a_compiled_program_says_what_its_native_code_did_and_the_points_it_closed() {
     }
     assert_eq!(native::layout::CONTEXT_FLAGS, 20, "where the body writes");
     assert_eq!(native::Context::LEFT_ON_A_GUESS, 1 << 1, "the bit it sets");
+    assert_eq!(
+        native::layout::CALLED,
+        u32::MAX,
+        "what a call enters it with"
+    );
+    assert_eq!(
+        native::layout::REFUSED,
+        u64::MAX - 1,
+        "what it answers to one"
+    );
     let s = Sandbox::new();
     let rest = "\
 pull bump(n) { snuff n + 1 }
@@ -515,6 +533,8 @@ while i < 200 {
 exhale t
 ";
     let bump = lower(&format!("{SCRIPT}{rest}")).index["bump"];
+    let guesses = [REFUSES_CALLS, LEAVES_AT_ZERO].concat();
+    let no_guess = [REFUSES_CALLS, AT_ZERO].concat();
     let stats = s.path().join("native-stats");
     // What a run of `exe` wrote to the stats file, with the variable
     // set when `asked`, and native code off when not `native_on`.
@@ -535,7 +555,7 @@ exhale t
     // `bump`'s body leaves at every call and counts nothing of its own:
     // the 64th leave closes its one resume point, and the other 136
     // calls run the bytecode alone.
-    let leaves = program_with_body_under(&s, rest, bump, LEAVES_AT_ZERO, &[0], native::Rule::Loops);
+    let leaves = program_with_body_under(&s, rest, bump, &guesses, &[0], native::Rule::Loops);
     assert_eq!(
         run(&leaves, true, true),
         "attached=1 loaded=yes entered=1 steps=0 refused=0 entries=6 unit=no closed=1\n"
@@ -546,9 +566,8 @@ exhale t
     assert_eq!(run(&leaves, true, false), "");
     // A body entered whatever its guesses do closes nothing, and nor
     // does one that stops without the mark.
-    let patient =
-        program_with_body_under(&s, rest, bump, LEAVES_AT_ZERO, &[0], native::Rule::Every);
-    let stops = program_with_body_under(&s, rest, bump, AT_ZERO, &[0], native::Rule::Loops);
+    let patient = program_with_body_under(&s, rest, bump, &guesses, &[0], native::Rule::Every);
+    let stops = program_with_body_under(&s, rest, bump, &no_guess, &[0], native::Rule::Loops);
     for exe in [&patient, &stops] {
         assert_eq!(
             run(exe, true, true),
@@ -580,7 +599,8 @@ exhale t
     let bump = lower(&format!("{SCRIPT}{rest}")).index["bump"];
     // `bump`'s body leaves on a guess at every call: its one way in is
     // given back to the bytecode at the 64th.
-    let leaves = program_with_body_under(&s, rest, bump, LEAVES_AT_ZERO, &[0], native::Rule::Loops);
+    let leaves = [REFUSES_CALLS, LEAVES_AT_ZERO].concat();
+    let leaves = program_with_body_under(&s, rest, bump, &leaves, &[0], native::Rule::Loops);
     let said = |args: &[&str], vars: &[(&str, &str)]| -> Vec<String> {
         let mut c = s.command(&leaves);
         c.args(args);
