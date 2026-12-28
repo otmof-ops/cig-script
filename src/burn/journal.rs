@@ -1032,7 +1032,9 @@ impl Journal {
             };
             if let Some(f) = v.get("format").and_then(|f| f.as_u64()) {
                 if v.get("op").is_none() {
-                    if f > u64::from(ROWS_FORMAT) {
+                    // The first line never says more than what this cig writes there.
+                    let most = if i == 0 { JOURNAL_FORMAT } else { ROWS_FORMAT };
+                    if f > u64::from(most) {
                         let version = fs::read_to_string(run_dir.join("run.json"))
                             .ok()
                             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
@@ -1040,7 +1042,7 @@ impl Journal {
                             .unwrap_or_default();
                         return Err(super::runs::newer_format(
                             "journal.jsonl",
-                            f as u32,
+                            (f as u32, most),
                             &version,
                         ));
                     }
@@ -3827,6 +3829,28 @@ mod tests {
         }
         drop(journal);
         fs::read_to_string(run_dir.join("journal.jsonl")).unwrap()
+    }
+
+    #[test]
+    fn a_number_that_this_cig_does_not_know_is_refused_by_name() {
+        let _home = scratch_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let run_dir = tmp.path().join("run");
+        let text = some_writes(tmp.path(), 1, None);
+        let (first, rest) = text.split_once('\n').unwrap();
+        let newer = first.replace("\"format\":3", "\"format\":4");
+        // In front the 4 is another cig's; further down it is this one's, and 5 is not.
+        for (text, most) in [
+            (format!("{newer}\n{rest}"), Some(3)),
+            (format!("{first}\n{{\"format\":4}}\n{rest}"), None),
+            (format!("{first}\n{{\"format\":5}}\n{rest}"), Some(4)),
+        ] {
+            fs::write(run_dir.join("journal.jsonl"), text).unwrap();
+            let said = Journal::load(&run_dir).err().map(|e| e.to_string());
+            let up_to = most.map(|n| format!("reads up to format {n} "));
+            assert_eq!(said.is_some(), most.is_some(), "{said:?}");
+            assert!(up_to.is_none_or(|n| said.unwrap().contains(&n)));
+        }
     }
 
     #[test]

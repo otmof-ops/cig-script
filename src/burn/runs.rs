@@ -405,14 +405,18 @@ impl RunRecord {
                 rec.loaded_from = Some(run_dir.to_path_buf());
                 Ok(rec)
             }
-            Ok(rec) => Err(newer_format("run.json", rec.format, &rec.version)),
+            Ok(rec) => Err(newer_format(
+                "run.json",
+                (rec.format, RECORD_FORMAT),
+                &rec.version,
+            )),
             Err(e) => {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
                     let format = v["format"].as_u64().unwrap_or(0) as u32;
                     if format > RECORD_FORMAT {
                         return Err(newer_format(
                             "run.json",
-                            format,
+                            (format, RECORD_FORMAT),
                             v["version"].as_str().unwrap_or(""),
                         ));
                     }
@@ -455,17 +459,14 @@ pub(crate) fn journal_has_no_line(dir: &Path) -> bool {
 #[cfg(test)]
 pub static LOADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-pub fn newer_format(what: &str, format: u32, version: &str) -> io::Error {
+pub fn newer_format(what: &str, (format, most): (u32, u32), version: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
         format!(
             "{what} is format {format}, written by cig {}; this cig ({}) reads up to format {}{}",
             if version.is_empty() { "?" } else { version },
             crate::VERSION,
-            match what {
-                "journal.jsonl" => super::journal::ROWS_FORMAT,
-                _ => RECORD_FORMAT,
-            },
+            most,
             if what == "journal.jsonl" {
                 " (E711)"
             } else {
