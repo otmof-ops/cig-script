@@ -755,11 +755,10 @@ struct FnLower<'c, 'm> {
     deaths: Deaths,
     /// `exhale` parts and interpolation pieces to turn to text before or
     /// after an instruction, where the tree-walker evaluates them (keyed
-    /// by the instruction, each with the `exhale` or interpolation that
-    /// shows it), and the register holding each text.
-    show_before: HashMap<ir::InstrId, Vec<(ir::InstrId, ValueId)>>,
-    show_after: HashMap<ir::InstrId, Vec<(ir::InstrId, ValueId)>>,
-    text_of: HashMap<(ir::InstrId, ValueId), u32>,
+    /// by the instruction), and the register holding each text.
+    show_before: HashMap<ir::InstrId, Vec<(Shown, ValueId)>>,
+    show_after: HashMap<ir::InstrId, Vec<(Shown, ValueId)>>,
+    text_of: HashMap<Shown, u32>,
     loops: Vec<LoopCx>,
     yields: Vec<YieldTo>,
     /// The function's handler table, and the tries and burns open where
@@ -2597,12 +2596,12 @@ impl<'c, 'm> FnLower<'c, 'm> {
         Ok(())
     }
 
-    fn show_as_text(&mut self, vs: &[(ir::InstrId, ValueId)]) -> Result<(), Error> {
-        for (owner, v) in vs {
+    fn show_as_text(&mut self, vs: &[(Shown, ValueId)]) -> Result<(), Error> {
+        for (shown, v) in vs {
             let x = self.val(*v)?;
             let t = self.alloc();
             self.abc(Op::INTERP, t, x, 0)?;
-            self.text_of.insert((*owner, *v), t);
+            self.text_of.insert(*shown, t);
         }
         Ok(())
     }
@@ -2647,7 +2646,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 matches!(x.ty, Ty::Str | Ty::Int | Ty::Float | Ty::Bool | Ty::Null)
             });
             if n + 1 < parts.len() && !scalar {
-                let at = (i.id, *v);
+                let at = ((i.id, n), *v);
                 match (def, anchor, code.first()) {
                     (Some(d), _, _) => self.show_after.entry(d).or_default().push(at),
                     (None, Some(a), _) => self.show_after.entry(a).or_default().push(at),
@@ -3066,16 +3065,20 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 // where it was made (`schedule_shows`).
                 let mut srcs = Vec::with_capacity(pieces.len().max(1));
                 let mut texts = Vec::new();
+                let mut values = 0;
                 for p in pieces {
                     srcs.push(match p {
                         Piece::Lit(l) => Src::Lit(Lit::Str(l)),
-                        Piece::Val(v) => match self.text_of.remove(&(i.id, *v)) {
-                            Some(t) => {
-                                texts.push(t);
-                                Src::Reg(t)
+                        Piece::Val(v) => {
+                            values += 1;
+                            match self.text_of.remove(&(i.id, values - 1)) {
+                                Some(t) => {
+                                    texts.push(t);
+                                    Src::Reg(t)
+                                }
+                                None => self.src(*v)?,
                             }
-                            None => self.src(*v)?,
-                        },
+                        }
                     });
                 }
                 if srcs.is_empty() {
@@ -3088,10 +3091,14 @@ impl<'c, 'm> FnLower<'c, 'm> {
             }
             Kind::Interp(pieces) => {
                 let mut regs = Vec::new();
+                let mut values = 0;
                 for p in pieces {
                     regs.push(match p {
                         Piece::Lit(l) => Err(l.as_str()),
-                        Piece::Val(v) => Ok(self.shown(i.id, *v)?),
+                        Piece::Val(v) => {
+                            values += 1;
+                            Ok(self.shown((i.id, values - 1), *v)?)
+                        }
                     });
                 }
                 let r = self.define(i)?;
@@ -3126,8 +3133,8 @@ impl<'c, 'm> FnLower<'c, 'm> {
             }
             Kind::Exhale(vs) => {
                 let mut regs = Vec::new();
-                for v in vs {
-                    regs.push(self.shown(i.id, *v)?);
+                for (n, v) in vs.iter().enumerate() {
+                    regs.push(self.shown((i.id, n), *v)?);
                 }
                 let w = self.alloc_window((regs.len() as u32).max(1));
                 for (k, (x, _)) in regs.iter().enumerate() {
@@ -3640,8 +3647,8 @@ impl<'c, 'm> FnLower<'c, 'm> {
 
     /// The register an `exhale` part or interpolation piece shows: its
     /// text, when it was turned to text where it was made.
-    fn shown(&mut self, owner: ir::InstrId, v: ValueId) -> Result<(u32, bool), Error> {
-        match self.text_of.remove(&(owner, v)) {
+    fn shown(&mut self, shown: Shown, v: ValueId) -> Result<(u32, bool), Error> {
+        match self.text_of.remove(&shown) {
             Some(t) => Ok((t, true)),
             None => Ok((self.val(v)?, false)),
         }
@@ -4166,6 +4173,11 @@ fn diverges(b: &Block) -> bool {
 
 /// A loop's (start, end) positions.
 type LoopRange = (u32, u32);
+
+/// A value that is shown: the `exhale` or interpolation it is a part of, and which of
+/// that one's values it is. The value alone doesn't say it. `exhale b, b.pop(), b, n` shows
+/// `b` twice, as it is before the call and as it is after.
+type Shown = (ir::InstrId, usize);
 
 /// No use of a value was met.
 const NO_USE: u32 = u32::MAX;

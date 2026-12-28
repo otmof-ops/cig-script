@@ -220,6 +220,18 @@ fn a_window_call_of_a_maps_method_asks_the_map_only_where_the_site_does_not_know
 }
 
 #[test]
+fn a_value_that_is_shown_twice_is_shown_as_it_was_each_time() {
+    // One list or map in several parts of an `exhale` or of a text, with calls that
+    // change it in between and another part behind. A `stick` is one value however
+    // often it is read.
+    let src = "pull f() {\n  stick b = {k: 1, m: 2}\n  exhale b, b.remove(\"k\"), b, b.m\n  stick l = [3, 1, 2]\n  exhale l, l.pop(), l, l.pop(), l, len(l)\n  stick t = [1]\n  snuff \"${t} ${t.push(2)} and ${t}, ${t.push(3).len()}: ${t} ${len(t)}\"\n}\nexhale f()\npull grown(x) {\n  x.push(0)\n  snuff len(x)\n}\nfor i in 0..2 {\n  stick a = [i]\n  exhale a, grown(a), a, grown(a), a, i\n}\n";
+    assert_eq!(
+        script_agrees_under_bodies(src, 0),
+        "{k: 1, m: 2} 1 {m: 2} 2\n[3, 1, 2] 2 [3, 1] 1 [3] 1\n[1] [1, 2] and [1, 2], 3: [1, 2, 3] 3\n[0] 2 [0, 0] 3 [0, 0, 0] 0\n[1] 2 [1, 0] 3 [1, 0, 0] 1\n"
+    );
+}
+
+#[test]
 fn a_function_a_map_holds_under_a_methods_name_is_called_whatever_the_site_has_seen() {
     // Maps with and without a function under `has`, of shapes the site
     // has and has not met, one too large for a shape, and one that is
