@@ -12546,7 +12546,7 @@ fn a_run_prints_what_each_site_saw_with_shapes_by_their_keys() {
     assert_eq!(ending(&format!("callf call fn{add}")), 2, "{sites:#?}");
     let push = crate::stdlib::method_slot(&Value::List(Default::default()), "push")
         .expect("a list has push");
-    assert_eq!(push >> 16, 2);
+    assert_eq!((push >> 16) & 0xff, 2);
     let method = format!("callm method {{list}} 2:{}", push & 0xffff);
     assert_eq!(ending(&method), 1, "{sites:#?}");
     assert!(!lines.iter().any(|l| l.contains("more")), "{lines:#?}");

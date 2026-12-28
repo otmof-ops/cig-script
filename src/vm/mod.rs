@@ -10399,7 +10399,10 @@ fn field_index(map: &Entries, name: &str, hint: &std::cell::Cell<u32>) -> Option
         }
     }
     let i = map.get_index_of(name)?;
-    hint.set(u32::try_from(i).unwrap_or(0));
+    let place = u32::try_from(i).ok();
+    // A method that the site keeps is a number from there on.
+    let place = place.filter(|place| *place < crate::stdlib::FIRST_SLOT);
+    hint.set(place.unwrap_or(0));
     Some(i)
 }
 

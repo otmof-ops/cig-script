@@ -35,6 +35,9 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 - **`m.inc("me")` where the map holds itself is an error like any other.** It ended
   cig (E901), since the message shows the entry while the map was being written.
+- **A map's own `len` behind 65,536 other keys isn't a text's.** Where one place in
+  a script called `x.len()` on such a map and then on a text, `cig run` could call
+  another of the text's methods. `--engine tree` didn't.
 - **A value that is shown twice is shown as it was each time.** In
   `exhale l, l.pop(), l, len(l)`, and the same way inside a string, the first `l`
   was shown as it was *after* `pop`, where `l` is a `stick`. `cig run` did that;
