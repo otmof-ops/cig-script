@@ -613,6 +613,40 @@ exhale all(pack(x) => x + o.n)\n"
     });
 }
 
+/// A closure over a record is made in a moment and mostly gone in the next, and
+/// buys no look at whatever else is alive: each turn of the loop here hands on a
+/// closure that hands on twelve others, as `havlak` does. The one that made them is
+/// looked at once, for its first while is over by then. They used to pay for a second
+/// look at it.
+#[test]
+fn a_moments_closure_buys_no_look() {
+    deep(|| {
+        let src = "pull each(n, f) {
+  roll t = 0
+  for i in 0..n { t += f(i) }
+  snuff t
+}
+pull all() {
+  stick o = {a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10, k: 11, l: 12}
+  roll t = 0
+  for i in 0..300 { t += each(12, pack(k) => each(2, pack(j) => o.a + i + k + j)) }
+  snuff t
+}
+exhale all()\n";
+        for on in [On::Tree, On::Vm] {
+            WALKED.set(0);
+            let ran = run(src, on, How::AsEver);
+            assert_eq!((ran.printed.as_str(), ran.left), ("1126800\n", 0), "{on:?}");
+            let walked = WALKED.get();
+            // Fourteen values a look, and a few of the program's own.
+            assert!(
+                walked < 14 * 300 + 100,
+                "{on:?}: {walked} values for 3,900 closures"
+            );
+        }
+    });
+}
+
 /// What nobody but a call has goes when the call ends, without another look; and
 /// what is held a moment longer goes at the first look after that. On the VM
 /// that is so for a call in the tail's place, for the function of a turn before
@@ -711,6 +745,8 @@ exhale t\n"
 thread_local! {
     /// How many things were looked at again.
     pub(super) static LOOKED: Flag<u64> = const { Flag::new(0) };
+    /// How many values were looked at, for whatever reason.
+    pub(super) static WALKED: Flag<u64> = const { Flag::new(0) };
 }
 
 /// Programs of functions made inside functions, given to each other, kept in

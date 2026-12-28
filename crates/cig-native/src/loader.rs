@@ -372,6 +372,37 @@ pub struct Helpers {
     /// after the call, whose result is in its register, or [`Stop::Raised`] with
     /// the pc of the call.
     pub carry: native!(fn(ctx: *mut Context, stop: u64) -> u64),
+    /// Offset 136. `new_map(ctx, room)`: the address of a new map's block, with
+    /// nothing in it and room for exactly `room` items, which are no more than a
+    /// map with a shape has keys. It is held once, by whoever asked, who fills it
+    /// ([`mod@block`](crate::block) says what is written, and in which order).
+    ///
+    /// **This and the two after it ask nothing of the frame.** They take memory
+    /// or give it back, run no instruction and raise no error. So a register's
+    /// number is in none of their arguments, the host does not stand at the
+    /// record on top for them ([`Host::stand`]), and nothing has to be in the
+    /// frame that the body has in the machine's registers. Everything that is in
+    /// view stands. An allocation that fails ends the process, as it does
+    /// anywhere in the runtime.
+    ///
+    /// **A panic in `new_map` or `new_list` ends the process as well.** What they
+    /// give is an address, which the body writes to at once, and no number would
+    /// tell it that there is none.
+    pub new_map: native!(fn(ctx: *mut Context, room: u32) -> u64),
+    /// Offset 144. `new_list(ctx, room)`: the same of a list.
+    pub new_list: native!(fn(ctx: *mut Context, room: u32) -> u64),
+    /// Offset 152. `let_go(ctx, n, at)`: the `n` values that lie one behind the other
+    /// from `at` on are let go of, each by one holder less, and freed where that was
+    /// the last one, with what only it held. Nothing that owns memory lies there
+    /// after it.
+    ///
+    /// `at` is the address of a register, or of any other place that is the body's
+    /// alone, as [`Context::slots`] is. It is none in a list or a map: what lies there
+    /// may be the last holder of the very list or map, which would be gone while it
+    /// is written to. So a body that puts a value where another one was takes that
+    /// out first and lets go of it when the new one lies there. And what it was lent,
+    /// and reads later, it counts before.
+    pub let_go: native!(fn(ctx: *mut Context, n: u32, at: u64)),
 }
 
 /// What [`Helpers::look`] found, as it answers.
@@ -395,7 +426,7 @@ impl Item {
     pub const LIST: u32 = Item::List as u32;
 }
 
-// The layout the body is compiled against: seventeen pointers of eight bytes,
+// The layout the body is compiled against: twenty pointers of eight bytes,
 // which `layout` states as constants. Each constant is held to its field
 // on every target with 64-bit pointers, as the context's are and for the
 // same reason (`context.rs`); with narrower pointers each slot is four
@@ -423,6 +454,9 @@ const _: () = {
     assert!(core::mem::offset_of!(Helpers, which) == layout::HELPERS_WHICH);
     assert!(core::mem::offset_of!(Helpers, captured_in) == layout::HELPERS_CAPTURED_IN);
     assert!(core::mem::offset_of!(Helpers, carry) == layout::HELPERS_CARRY);
+    assert!(core::mem::offset_of!(Helpers, new_map) == layout::HELPERS_NEW_MAP);
+    assert!(core::mem::offset_of!(Helpers, new_list) == layout::HELPERS_NEW_LIST);
+    assert!(core::mem::offset_of!(Helpers, let_go) == layout::HELPERS_LET_GO);
 
     // Every helper by name, with no `..`, as the context's fields are.
     const _: fn(&Helpers) = |it| {
@@ -444,6 +478,9 @@ const _: () = {
             which: _,
             captured_in: _,
             carry: _,
+            new_map: _,
+            new_list: _,
+            let_go: _,
         } = it;
     };
 };
@@ -561,6 +598,27 @@ pub trait Host {
     /// the body it was given to has returned: it stands at that body's own
     /// record then.
     fn stand(&mut self, _ctx: &mut Context) {}
+    /// The address of a new map's block, with nothing in it and room for `room`
+    /// items, held once by whoever asked ([`Helpers::new_map`],
+    /// [`block::given_up`](crate::block::given_up)). No host is asked: it has
+    /// nothing to say to this. A panic ends the process. So does a body that asks a
+    /// runtime with no maps to give, which is what this one is where nobody writes
+    /// another.
+    fn new_map(_room: u32) -> u64 {
+        none_to_give("map")
+    }
+    /// The same of a list ([`Helpers::new_list`]).
+    fn new_list(_room: u32) -> u64 {
+        none_to_give("list")
+    }
+}
+
+/// A body asked for a new `what`, and its runtime makes none. It would write to
+/// whatever came back, so nothing does.
+#[cold]
+fn none_to_give(what: &str) -> ! {
+    eprintln!("cig: machine code asked for a new {what}, and this runtime makes none");
+    std::process::abort()
 }
 
 /// Why there is no mapping, or no [`Code`].
@@ -1019,6 +1077,9 @@ macro_rules! helpers_of {
             which: glue::host_which_c::<$host>,
             captured_in: glue::host_captured_in_c::<$host>,
             carry: glue::host_carry_c::<$host>,
+            new_map: glue::new_map_c::<$host>,
+            new_list: glue::new_list_c::<$host>,
+            let_go: glue::let_go_c::<$host>,
         }
     };
 }
@@ -1284,7 +1345,8 @@ mod glue {
 
     use super::{Host, Item, Stop};
     use crate::frames::HERE;
-    use crate::Context;
+    use crate::{value, Context};
+    use core::mem::{align_of, size_of};
     use std::any::Any;
     use std::cell::{Cell, RefCell};
     use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -1373,6 +1435,24 @@ mod glue {
             store_panic(payload);
             or
         })
+    }
+
+    /// What `does` does, for a helper that asks nothing of the frame: the host is
+    /// left alone, and stands where it stood. A panic is put aside for
+    /// [`super::Code::enter`] to resume.
+    #[inline(always)]
+    fn by_itself(does: impl FnOnce()) {
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(does)) {
+            store_panic(payload);
+        }
+    }
+
+    /// The address that `does` gives. The body writes to it at once, so there is no
+    /// answer for one that isn't there: a panic ends the process. (It has said by
+    /// then what it was about.)
+    #[inline(always)]
+    fn an_address(does: impl FnOnce() -> u64) -> u64 {
+        catch_unwind(AssertUnwindSafe(does)).unwrap_or_else(|_| std::process::abort())
     }
 
     /// A stop as a helper gives it. None is ever [`Stop::Defect`] but for a
@@ -1538,6 +1618,49 @@ mod glue {
             let stop = Stop::from_bits(stop).unwrap_or(Stop::Defect(0));
             // SAFETY: the context is a body's.
             bits(unsafe { asked::<H, _>(ctx, Stop::Raised(0), |host, cx| host.carry(cx, stop)) })
+        }
+    }
+
+    native! {
+        /// The glue for `Host::new_map`.
+        pub(super) unsafe fn new_map_c<H: Host>(_ctx: *mut Context, room: u32) -> u64 {
+            an_address(|| H::new_map(room))
+        }
+    }
+
+    native! {
+        /// The glue for `Host::new_list`.
+        pub(super) unsafe fn new_list_c<H: Host>(_ctx: *mut Context, room: u32) -> u64 {
+            an_address(|| H::new_list(room))
+        }
+    }
+
+    native! {
+        /// `let_go`: each value is taken out of its place, which has null then, and
+        /// dropped.
+        pub(super) unsafe fn let_go_c<H: Host>(_ctx: *mut Context, n: u32, at: u64) {
+            // A host whose values are laid out otherwise has no body that knows
+            // them ([`value::agrees`]).
+            if size_of::<H::Value>() != value::SIZE || align_of::<H::Value>() > value::PAYLOAD {
+                return;
+            }
+            for n in 0..n as usize {
+                let place = (at as usize as *mut u8).wrapping_add(n * value::SIZE);
+                // SAFETY: `at` is the first of so many places that are the body's
+                // own, each with a value of the host's: what native code writes is
+                // one, since the runtime was held to its layout before it let a body
+                // run. The value is read out, and null written to the byte that says
+                // what lies there, so it is there once.
+                let held = unsafe {
+                    if place.add(value::TAG).read() < value::OWNS {
+                        continue;
+                    }
+                    let held = place.cast::<H::Value>().read();
+                    place.add(value::TAG).write(value::NULL);
+                    held
+                };
+                by_itself(|| drop(held));
+            }
         }
     }
 

@@ -202,6 +202,44 @@ pub fn getup(ctx: &Context, to: usize, (up, ups): (usize, usize)) -> bool {
     true
 }
 
+/// What a body does with a block that the runtime made for it just now
+/// ([`Helpers::new_map`](crate::Helpers::new_map),
+/// [`Helpers::new_list`](crate::Helpers::new_list)): `items` go into it, each a tag
+/// and a word, from the first item on, and it says how many there are. Of a map it
+/// says the `shape` too. Whoever calls this has counted a holder for each item that
+/// owns memory, and asked for as much room.
+pub fn fills(block: u64, items: &[(u8, u64)], shape: Option<u32>) {
+    let block = block as usize as *mut u8;
+    // SAFETY: the block is the caller's alone, and lies as `block::agrees` says one
+    // does: its items begin where it says, with room for so many.
+    unsafe {
+        let first = block.byte_add(block::ITEMS).cast::<*mut u8>().read();
+        for (n, (tag, word)) in items.iter().enumerate() {
+            let at = first.byte_add(n * value::SIZE);
+            at.byte_add(value::TAG).write(*tag);
+            at.byte_add(value::PAYLOAD).cast::<u64>().write(*word);
+        }
+        block
+            .byte_add(block::LEN)
+            .cast::<usize>()
+            .write(items.len());
+        if let Some(shape) = shape {
+            block.byte_add(block::SHAPE).cast::<u32>().write(shape);
+        }
+    }
+}
+
+/// Register `reg` of the function whose `R(0)` is at `r0` gets the value of `tag`
+/// whose word is `word`, and is its holder. What it held owns nothing.
+pub fn puts(r0: *mut u8, reg: usize, (tag, word): (u8, u64)) {
+    let to = r0.wrapping_add(reg * value::SIZE);
+    // SAFETY: a register of the frame, which nobody else reads just now.
+    unsafe {
+        to.byte_add(value::TAG).write(tag);
+        to.byte_add(value::PAYLOAD).cast::<u64>().write(word);
+    }
+}
+
 /// Where the site cells of function `func` are, as its body finds them.
 pub fn sites(ctx: &Context, func: usize) -> *const u64 {
     let row = ctx

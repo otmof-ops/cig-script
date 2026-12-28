@@ -80,8 +80,11 @@ pub const VERSION: u32 = 4;
 /// ([`layout::FUNCTION_SITES`](crate::layout::FUNCTION_SITES)), where that was
 /// so once it had a body that ran. And no list and no map is borrowed while a
 /// body runs, which a body had to ask before it read or wrote one
-/// ([`mod@block`](crate::block)).
-pub const INTERFACE: u32 = 13;
+/// ([`mod@block`](crate::block)). Interface 14 has new blocks that native code
+/// fills by itself ([`Helpers::new_map`](crate::Helpers::new_map),
+/// [`Helpers::new_list`](crate::Helpers::new_list)), and
+/// [`Helpers::let_go`](crate::Helpers::let_go) for what a body lets go of.
+pub const INTERFACE: u32 = 14;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64

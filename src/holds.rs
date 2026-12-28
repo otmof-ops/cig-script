@@ -32,18 +32,24 @@
 //!
 //! # What it may cost
 //!
-//! Each thing that ends or is remembered earns credit ([`earn`]), by what it
-//! holds. A search that lets something go is free: what went was made once, and
-//! goes once. One that finds nothing is charged for the values it looked at,
-//! and no search is begun without credit. So a million closures, each of which
-//! holds the one before, cost a few looks each and not a walk along the chain.
+//! Each thing that ends earns credit ([`earn`]), by what it holds. A search
+//! that lets something go is free: what went was made once, and goes once. One
+//! that finds nothing is charged for the values it looked at, and no search is
+//! begun without credit. So a million closures, each of which holds the one
+//! before, cost a few looks each and not a walk along the chain.
 //!
-//! And nothing is looked at at once. It is left alone for a while
-//! ([`A_WHILE`]), in which most of what was handed to a call is gone, and for
-//! twice as long after each look it outlives. So what lives as long as the run
-//! is looked at a handful of times, however much comes and goes beside it, and
-//! what is gone waits about as long as it lived. The first few looks come one
-//! soon after the other, each twice as long: a short one may see too little.
+//! And what is remembered is not looked at at once. It is left alone for a
+//! while ([`A_WHILE`]), in which most of what was handed to a call is gone, and
+//! for twice as long after each look it outlives. So what lives as long as the
+//! run is looked at a handful of times, however much comes and goes beside it,
+//! and what is gone waits about as long as it lived. The first few looks come
+//! one soon after the other, each twice as long: a short one may see too little.
+//!
+//! A new closure has earned next to nothing ([`is_made`]). It is made in a
+//! moment, whatever it is over, and mostly gone in the next. If each earned by
+//! all it is over, a loop that hands closures to a call would buy looks at
+//! whatever else is alive just then. So it earns by what it holds when its first
+//! while is over and it is still there.
 //!
 //! # Why nothing is missed
 //!
@@ -284,6 +290,8 @@ impl Search {
             return false;
         };
         self.left = left;
+        #[cfg(test)]
+        tests::WALKED.set(tests::WALKED.get() + 1);
         if let Some(thing) = Thing::of(v) {
             self.hold(thing);
         }
@@ -355,12 +363,23 @@ pub(crate) fn later(thing: Thing, values: usize) {
         return;
     };
     let age = age_of(values);
-    // Most often there is nothing to look at, and this is all.
-    let looks = with_later(false, |later| {
+    look_if(|later| {
         let looks = later.earn(values) && later.due <= later.clock;
         later.take_in(known, age);
         looks
     });
+}
+
+/// [`later`] for a closure over a list or a map, made just now. Most are gone
+/// before anybody looks, and cost no more than this.
+pub(crate) fn is_made(f: &Rc<Function>) {
+    let (known, values) = (Rc::downgrade(f), values_captured(f));
+    look_if(|later| later.comes(known, values));
+}
+
+fn look_if(there_is_something: impl FnOnce(&mut Later) -> bool) {
+    // Most often there is nothing to look at, and this is all.
+    let looks = with_later(false, there_is_something);
     #[cfg(test)]
     let looks = looks || tests::EAGER.get();
     if looks {
@@ -402,6 +421,15 @@ pub(crate) fn values_of(scope: &Env) -> usize {
         true
     });
     values
+}
+
+/// How many values `f` captured, with those in the lists and maps among them.
+fn values_captured(f: &Function) -> usize {
+    let values = captures_of(f).iter().map(|c| match c {
+        Capture::Value(v) => 1 + values_in(v),
+        Capture::Cell(_) => 1,
+    });
+    values.sum()
 }
 
 /// How many values `v` holds, if it is a list or a map.
@@ -676,6 +704,13 @@ impl Waits {
 }
 
 struct Later {
+    /// Closures since they were made, each with what [`Later::moment`] says when
+    /// its first while is over: the same length for all, so the first that came is
+    /// the first to go on.
+    new: VecDeque<(Weak<Function>, u64)>,
+    /// The clock, if new closures earned by what they are over as well. Nobody but
+    /// they goes by it.
+    moment: u64,
     /// What is to be looked at again ([`ROWS`]). All of one row wait equally
     /// long, so the one that came first is due first.
     rows: [VecDeque<Waits>; ROWS],
@@ -693,18 +728,57 @@ impl Later {
     /// Something with `values` in it has ended, or is remembered. Whether a
     /// search may be begun.
     fn earn(&mut self, values: usize) -> bool {
-        let values = i32::try_from(values).unwrap_or(CREDIT).min(CREDIT);
-        let earned = EARNED + EARNED_A_VALUE * values;
+        let earned = EARNED + by_values(values);
+        self.moment += u64::from(earned.unsigned_abs());
+        self.gets(earned)
+    }
+
+    fn gets(&mut self, earned: i32) -> bool {
         self.clock += u64::from(earned.unsigned_abs());
         self.credit = (self.credit + earned).min(CREDIT);
         self.credit > 0
     }
 
-    /// What the next look is at, of those whose turn has come: in the first row
-    /// every other time, in the one after that every fourth, and so on. A row
-    /// that has nothing to look at leaves its turn to one before it. What is
-    /// gone by itself is forgotten on the way. With the row it was in.
+    /// `f` was made just now, over so many `values`. Whether there is something to
+    /// look at.
+    fn comes(&mut self, f: Weak<Function>, values: usize) -> bool {
+        self.moment += u64::from((EARNED + by_values(values)).unsigned_abs());
+        self.new.push_back((f, self.moment + A_WHILE));
+        let may = self.gets(EARNED);
+        self.forget_new() || may && self.due <= self.clock
+    }
+
+    /// Forget the closures whose first while is over and that are gone. Whether the
+    /// next one whose while is over is still there.
+    #[inline]
+    fn forget_new(&mut self) -> bool {
+        while let Some((f, until)) = self.new.front() {
+            if *until > self.moment {
+                break;
+            }
+            if f.strong_count() > 0 {
+                return true;
+            }
+            self.new.pop_front();
+        }
+        false
+    }
+
+    /// What the next look is at. First a closure whose first while is over, which
+    /// earns by what it holds now. Then those whose turn has come: in the first row
+    /// every other time, in the one after that every fourth, and so on. A row that
+    /// has nothing to look at leaves its turn to one before it. What is gone by
+    /// itself is forgotten on the way. With the row it was in.
     fn next(&mut self) -> Option<(Thing, usize)> {
+        while self.forget_new() {
+            let f = self.new.pop_front().and_then(|(f, _)| f.upgrade())?;
+            let values = values_captured(&f);
+            let (may, age) = (self.gets(by_values(values)), age_of(values));
+            if may {
+                return Some((Thing::Func(f), age));
+            }
+            self.take_in(Known::Func(Rc::downgrade(&f)), age);
+        }
         if self.clock < self.due || self.credit <= 0 {
             return None;
         }
@@ -735,6 +809,8 @@ impl Later {
 thread_local! {
     static LATER: RefCell<Later> = const {
         RefCell::new(Later {
+            new: VecDeque::new(),
+            moment: 0,
             rows: [const { VecDeque::new() }; ROWS],
             turn: 0,
             clock: 0,
@@ -748,6 +824,12 @@ fn with_later<T>(or: T, f: impl FnOnce(&mut Later) -> T) -> T {
     // At a thread's end the list is gone, and nothing is looked at any more.
     let done = LATER.try_with(|later| later.try_borrow_mut().ok().map(|mut later| f(&mut later)));
     done.ok().flatten().unwrap_or(or)
+}
+
+/// What a thing earns for the `values` it holds.
+fn by_values(values: usize) -> i32 {
+    let values = i32::try_from(values).unwrap_or(CREDIT).min(CREDIT);
+    EARNED_A_VALUE * values
 }
 
 /// [`Later::earn`].
@@ -797,14 +879,15 @@ fn look_again() {
 
 /// Look once at all of them, as long as a look may be. Whether any went.
 fn look_at_all() -> bool {
-    let all = with_later(Vec::new(), |later| {
+    let all: Vec<(usize, Known)> = with_later(Vec::new(), |later| {
         let rows = later.rows.iter_mut().enumerate();
-        rows.flat_map(|(n, row)| row.drain(..).map(move |waits| (n, waits)))
-            .collect()
+        let old = rows.flat_map(|(n, row)| row.drain(..).map(move |waits| (n, waits.known)));
+        let new = later.new.drain(..).map(|(f, _)| (0, Known::Func(f)));
+        old.chain(new).collect()
     });
     let mut any = false;
-    for (row, waits) in all {
-        any |= match waits.known.still() {
+    for (row, known) in all {
+        any |= match known.still() {
             Some(thing) => look_at(thing, row, MUCH_LATER),
             None => true,
         };

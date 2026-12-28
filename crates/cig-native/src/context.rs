@@ -120,7 +120,9 @@ pub struct Context {
     /// Bodies: where machine code puts the arguments of a typed entry it calls
     /// by itself ([`layout::FUNCTION_ENTRY`](crate::layout::FUNCTION_ENTRY)),
     /// and in the last of them the entry puts its result. It reads them before
-    /// it calls anything, so nobody keeps anything here.
+    /// it calls anything, so nobody keeps anything here. A value that a body took
+    /// out of a list or a map to let go of it is handed over in the first two
+    /// ([`Helpers::let_go`]).
     pub slots: [u64; crate::MAX_ARGS + 1],
 }
 

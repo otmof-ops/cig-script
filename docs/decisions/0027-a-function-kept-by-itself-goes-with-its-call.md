@@ -5,6 +5,7 @@
 
 - Status: accepted
 - Date: 2026-12-26
+- Amended: 2026-12-28, section 5: a new closure earns by what it holds only when its first while is over and it is still there
 - Issue: otmof-ops/cig-script#408, for otmof-ops/cig-script#388 (peak memory, and long runs)
 - Related: [`src/holds.rs`](../../src/holds.rs), which is all of it; [`src/drops.rs`](../../src/drops.rs), how deep a value may be dropped
 
@@ -52,14 +53,17 @@ What is remembered, so that nothing which holds itself through a function is mis
 
 A thing that ends or is remembered earns credit: 16, and 2 for each value it holds. A search that lets something go is free, for what goes was made once and goes once. One that finds nothing is charged for the values it looked at, and none is begun without credit.
 
+A new closure earns 16 when it is made, and by what it holds when its first while is over and it is still there. Most are gone by then, and what they were over they didn't make. They wait in a queue of their own, as long as they always did: the clock they go by runs on as if each had earned it all. So nothing that is gone waits longer, and one that is gone by itself costs no more than a place in that queue.
+
 So the cost is in proportion to what a script makes, whatever that looks like, and nothing pauses it for longer than some two thousand values take. And what nobody can ask for is never much more than what somebody can: a round through the remembered things is charged for the latter alone.
 
-Four designs before this one fell to a program each:
+Five designs before this one fell to a program each:
 
 - **All at once, when 64 more had come:** a script that keeps a hundred thousand closures would have paused for all of them.
 - **Two looks for each newcomer, whatever they cost:** a chain of closures, each of which holds the one before, cost 128 µs a link on the tree-walker, because every look walked along it to its end. It is one to two now.
 - **Credit without ages:** twenty objects of one dropped call each paid for a look too short to see them all, where one longer look frees the lot.
 - **Ages without a wait** (the first one that was merged, 2026-12-27): `havlak` of Are We Fast Yet hands a closure over a record to its sets a few million times. Each is gone when its call ends. What they earned was spent on the few closures that live as long as the program, up to 1,024 values at a time, and `havlak` took 1.5 times as long. It was not among the 25 programs that were counted. The twelve of that suite are, from now on.
+- **Credit for all that a new closure is over** (until 2026-12-28): a closure is made in a moment, whatever it is over, and mostly gone in the next. One over a list of 5,000 earned as much as whoever made that list, and with each something else was due: `havlak` makes two million closures an iteration, and went through all 29 queues 1.7 million times. It does so 0.1 million times now, and takes 0.96 of the cycles on the VM. A script whose closures are handed to one call each takes 0.86, and objects whose methods hold them 0.75 where they come and go. A form that let sixteen closures be new, whatever they were over, had `havlak` at 0.91. But on the tree-walker 19 dropped objects lay about where it had been 4.
 
 ### 6. An interpreter takes its script's names with it
 

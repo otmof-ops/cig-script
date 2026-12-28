@@ -7471,6 +7471,96 @@ fn what_a_closure_sees_is_the_tree_walkers() {
     }
 }
 
+/// A `try` is opened and closed between two runs of the fast loop, and whatever is
+/// raised, left or run last finds the tries that are open.
+#[test]
+fn a_try_is_opened_and_closed_beside_the_fast_loop() {
+    let tries = || super::QUICK_TRIES.with(std::cell::Cell::get);
+    for (src, want, at_least) in [
+        // Nothing is raised: in and out of it each turn.
+        (
+            "roll t = 0\nfor i in 0..10 {\n  try {\n    t += i\n  } ashtray e {\n    t = -1\n  }\n}\nexhale t\n",
+            "45\n",
+            20,
+        ),
+        // An error in every other turn. The catch closes the try as well.
+        (
+            "stick xs = [1, 2, 3]\nroll t = 0\nfor i in 0..6 {\n  try {\n    t += xs[i]\n  } ashtray e {\n    t += 100 + len(e.kind)\n  }\n}\nexhale t\n",
+            "327\n",
+            12,
+        ),
+        // One inside another: the inner one's error is not the outer one's, and
+        // what the inner catch raises is.
+        (
+            "roll got = []\nfor i in 0..3 {\n  try {\n    try {\n      cough \"in ${i}\"\n    } ashtray e {\n      if i == 1 {\n        cough \"again\"\n      }\n      got.push(e.message)\n    }\n    got.push(i)\n  } ashtray e {\n    got.push(\"out: ${e.message}\")\n  }\n}\nexhale got\n",
+            "[\"in 0\", 0, \"out: again\", \"in 2\", 2]\n",
+            10,
+        ),
+        // Left by `break`, `continue` and `snuff`, and entered again.
+        (
+            "pull first(xs) {\n  for x in xs {\n    try {\n      if x == null {\n        continue\n      }\n      snuff x\n    } ashtray e {\n      snuff \"no\"\n    }\n  }\n  snuff null\n}\nroll n = 0\nwhile true {\n  try {\n    n += 1\n    if n > 3 {\n      break\n    }\n  } ashtray e {\n    n = -1\n  }\n}\nexhale first([null, null, 7]), first([]), n\n",
+            "7 null 4\n",
+            7,
+        ),
+        // With a `finally` only the way in is short: what it goes on to is kept.
+        (
+            "roll log = []\npull f(i) {\n  try {\n    if i == 1 {\n      cough {code: i}\n    }\n    snuff i\n  } ashtray e {\n    snuff [e.code, e.line]\n  } finally {\n    log.push(i)\n  }\n}\nexhale f(0), f(1), f(2), log\n",
+            "0 [1, 5] 2 [0, 1, 2]\n",
+            3,
+        ),
+        // An error that no catch takes goes on out of the function, by the tries
+        // that are still open in its callers.
+        (
+            "pull deep(n) {\n  if n == 0 {\n    snuff 1 % 0\n  }\n  try {\n    deep(n - 1)\n  } finally {\n    n = 0\n  }\n}\ntry {\n  deep(3)\n} ashtray e {\n  exhale e.kind, e.line\n}\n",
+            "runtime 3\n",
+            4,
+        ),
+    ] {
+        let before = tries();
+        assert_eq!(script_agrees_under_bodies(src, 0), want, "{src}");
+        let quick = tries() - before;
+        assert!(quick >= at_least, "{src}: {quick} by the short way");
+    }
+}
+
+/// Behind what the loop across frames runs itself, with no frame switched, a body is
+/// entered as it is anywhere else. A loop that has its only way in there would run as
+/// bytecode to its end otherwise.
+#[test]
+fn a_body_is_entered_behind_a_try_and_behind_a_closure() {
+    let tries = "roll t = 0\nfor i in 0..100 {\n  try {\n    t += i\n  } ashtray e {\n    t = -1\n  }\n}\nexhale t\n";
+    let makes = "roll t = 0\nfor i in 0..100 {\n  stick f = pack() => i\n  t += f()\n}\nexhale t\n";
+    for (src, op) in [
+        (tries, Op::TRY_ENTER),
+        (tries, Op::TRY_LEAVE),
+        (makes, Op::CLOSURE),
+    ] {
+        let ast = crate::syntax::parse(src).expect("parses");
+        let bytes = crate::lower::module_bytes(&ast, "t.cig").expect("lowers");
+        let open = || super::open(bytes.clone()).expect("opens");
+        let looked_at = open();
+        looked_at.ready(0, Span::default()).expect("a function");
+        let code = &looked_at.funcs.get(0).expect("the top level").code;
+        let at = code.iter().flatten().find(|d| d.op == op);
+        let behind = at.map(|d| d.pc + d.width).expect("the instruction");
+        super::stack_starts_here(2 << 20);
+        let p = open();
+        p.attach_test_body_resuming_at(0, &[behind]);
+        let (before, buf, mut i) = (entered(), Buf::default(), interp());
+        i.out = Box::new(buf.clone());
+        super::native::ONE_AT_A_TIME.with(|c| c.set(true));
+        let ran = run_script(&mut i, &p);
+        super::native::ONE_AT_A_TIME.with(|c| c.set(false));
+        ran.expect("ran");
+        assert_eq!(buf.text(), "4950\n");
+        let turns = entered() - before;
+        assert!(
+            turns >= 100,
+            "behind {op:?}: entered in {turns} of 100 turns"
+        );
+    }
+}
+
 /// A captured variable is written in the fast loop, whatever it holds and
 /// whatever it is given, and everyone who has the variable sees it.
 #[test]
