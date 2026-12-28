@@ -2200,14 +2200,16 @@ impl Calling {
     /// where it is one the body can make: the stop it goes on with, or has to
     /// give back. `None` where it can not, and for any other instruction.
     fn call<H: Host>(&self, func: usize, pc: u32, ctx: &mut Context, host: &mut H) -> Option<Stop> {
-        self.call_inside((func, 0), &[], pc, ctx, host)
+        let regs = self.program().funcs.get(func)?.reg_count;
+        self.call_inside((func, 0, regs), &[], pc, ctx, host)
     }
 
     /// [`Calling::call`] in a function whose registers start so many above the
-    /// context's: one the body has in place, inside the calls at `around`.
+    /// context's: one the body has in place, inside the calls at `around`. The body
+    /// has `regs` registers with those of its calls in place.
     fn call_inside<H: Host>(
         &self,
-        (func, above): (usize, usize),
+        (func, above, regs): (usize, usize, usize),
         around: &[u32],
         pc: u32,
         ctx: &mut Context,
@@ -2224,7 +2226,10 @@ impl Calling {
         let own = ctx.frame;
         let its = own.wrapping_add(above * cig_native::value::SIZE);
         let callee = self.callee(d, its)?;
-        let first = (above + d.a as usize + 1) * cig_native::value::SIZE;
+        let first = above + d.a as usize + 1;
+        by_hand::lets_go(ctx, host, first + d.b_u as usize..regs);
+        let own = ctx.frame;
+        let first = first * cig_native::value::SIZE;
         let r0 = own.wrapping_add(first);
         let nest = by_hand::calls(ctx, has_loops);
         if !by_hand::goes_inside(ctx, around) {
@@ -2284,10 +2289,8 @@ impl Calling {
             return layout::REFUSED;
         }
         for reg in of.arity..of.reg_count {
-            if !by_hand::is_null_now(r0, reg) {
-                by_hand::asks(ctx, host);
-                assert!(host.clear(ctx, reg as u32));
-            }
+            let is_empty = by_hand::is_null_now(r0, reg);
+            assert!(is_empty, "something is left in R{reg} of fn {func}");
         }
         let (mut pc, mut done) = (0, 0);
         loop {
@@ -2303,7 +2306,7 @@ impl Calling {
             done += 1;
             match d.op {
                 Op::RET => {
-                    by_hand::returns(ctx, host, d.a as usize);
+                    by_hand::returns(ctx, host, d.a as usize, of.reg_count);
                     return layout::RETURNED;
                 }
                 // Machine code counts its own.
@@ -2564,7 +2567,8 @@ impl Placing {
             around.insert(0, call.pc);
             at = call.within;
         }
-        calling.call_inside((here.func, here.first), &around, pc, ctx, host)
+        let of = (here.func, here.first, calls.regs);
+        calling.call_inside(of, &around, pc, ctx, host)
     }
 
     /// The body goes into the call at `pc` of `caller`, where it is `within`,

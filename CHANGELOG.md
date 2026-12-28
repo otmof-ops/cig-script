@@ -33,6 +33,19 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **Machine code finds a character by itself, and makes a list longer where it lies**
+  (#388). Its context says where the texts of one character are (`letters`), and the
+  runtime repeats the list of `[null].repeat(n)` in place (`repeated`). Nothing in cig
+  asks for these yet; the next CigCompile does. `cig-native`'s interface is 15, so
+  machine code that was made for an older one is made again.
+- **Machine code asks what two values are to each other with no frame** (#388):
+  whether two lists or maps are equal, and which of two texts comes first
+  (`compares`). It belongs to interface 15 as well.
+- **Nothing is left above machine code** (#388, decision 0037). A function that
+  returned left in its registers what they had, and whoever was called there next
+  let go of it. Machine code asked all of its registers for that at each call. Now
+  the one that returns lets go, and the VM does before machine code goes on behind
+  it. It belongs to interface 15 as well.
 - **cig reads JSON by itself** (#388, decision 0035). `json.parse`, `json.load`
   and `proc.json` went through a library that calls a function of cig's for each
   value it finds. Now one pass over the text makes the values where they stay,

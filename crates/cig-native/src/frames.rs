@@ -26,6 +26,19 @@
 //!
 //! When the function returns, its body moves [`Context::top`] back.
 //!
+//! **Nobody leaves anything behind** (since interface 15). The registers of a
+//! call lie over those of the one before it, and whoever writes to one that owns
+//! something has to let go of that first. So that nobody has to ask:
+//!
+//! - A function that returns has let go of all its registers held, those of its
+//!   calls in place among them.
+//! - Before a call nothing above its arguments owns anything, and behind it
+//!   nothing above the register that has the result does.
+//! - The runtime sees to the same before machine code goes on: when it enters a
+//!   body, and when a helper comes back that ran functions of the program. Its own
+//!   frames leave what they had in their registers. They let go of what they find
+//!   when they begin.
+//!
 //! **A call inside a call in place** ([`Placed`](crate::Placed)) is made the
 //! same way. The function it is in has no frame, so its caller leaves a record
 //! of the same one word for that one first, with the mark [`IN_PLACE`], and

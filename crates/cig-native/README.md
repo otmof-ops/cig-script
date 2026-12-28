@@ -54,7 +54,7 @@ footer         80 bytes, at the body's end
 | 0 | 8 | magic, ASCII `CIGNATV1` |
 | 8 | 4 | format version: `4` |
 | 12 | 4 | architecture: `1` x86-64, `2` aarch64 |
-| 16 | 4 | interface version: `14` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
+| 16 | 4 | interface version: `15` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
 | 20 | 4 | code length |
 | 24 | 4 | entry count |
 | 28 | 4 | site count |
@@ -299,7 +299,7 @@ bits are a pc and whose bits 32 and up say what happened.
 | 1 | `Raised` | a helper raised while the frame's pc was this one. The host holds the error        |
 | 2 | `Defect` | a register was not of its proven type: a defect in the compiler                     |
 
-`Context` is 184 bytes:
+`Context` is 192 bytes:
 
 | offset | size | field |
 |---:|---:|---|
@@ -320,6 +320,7 @@ bits are a pc and whose bits 32 and up say what happened.
 | 96 | 8 | `top_end`: for a body, a call can be made where its record would lie below this address |
 | 104 | 8 | `regs_end`: for a body, where the register stack ends: a call can be made where the function's last register ends here or before |
 | 112 | 72 | `slots`: for a body, where it puts the arguments of a typed entry it calls by itself, and in the last of them the entry puts its result. A value that a body took out of a list or a map to let go of it is handed over in the first two |
+| 184 | 8 | `letters`: for a body, the address of a row of 128 texts, one for each character of one byte, at the character's own number (`Context::letters`): eight bytes each, the address of the text's block. It is what `s[i]` is in a text that is known to be one byte a character. Null as long as the program has taken no text apart |
 
 These offsets, the helper table's below and the two sizes are constants
 in `cig_native::layout`: the layout of the 64-bit targets, the same in
@@ -359,6 +360,8 @@ There are twenty helper functions a body calls, through its
 | 136 | `new_map(ctx, room) -> u64` | the address of a new map's block, with nothing in it and room for `room` values, held once by the body, which fills it |
 | 144 | `new_list(ctx, room) -> u64` | the same of a list |
 | 152 | `let_go(ctx, n, at)` | lets go of the `n` values that lie one behind the other from the address `at` on, and frees what nobody else holds; null lies where one was that owned memory |
+| 160 | `repeated(ctx, times, at) -> u64` | the list that lies at the address `at` has its items `times` times over: the address of its block, which may be another one, or 0 where that isn't done and nothing has changed |
+| 168 | `compares(ctx, how, tag_x, x, tag_y, y) -> u32` | whether two values are equal (`how` 0), or the first is less than the second (1), or no more than it (2): 1 or 0, or 2 where a script has an error there |
 
 **`run` may carry a call.** Where the range holds a `call`, the runtime
 makes it and runs the callee to its return under the body (on frames
@@ -445,8 +448,9 @@ was, but for a view of a register it wrote; after an instruction that
 may add to a list or a map or take from one (a call, an element or a
 key added, a store by an index) nothing is in view.
 
-**`new_map`, `new_list` and `let_go` look at no frame.** They take memory or
-give it back, run no instruction and raise no error. So none of them is given a
+**`new_map`, `new_list`, `let_go`, `repeated` and `compares` look at no frame.** They
+take memory or give it back, or say something of two values. They run no instruction
+and raise no error. So none of them is given a
 register's number, nothing has to be in the frame that the body has in the
 machine's registers, and everything in view stands. A body fills a new block by
 itself: the values, each that owns memory with a holder counted for it, then how
@@ -454,7 +458,11 @@ many there are, and for a map the shape that its literal's cell has. `src/block.
 says where all of that lies, and in which order it is written. What a body lets
 go of lies in a register or in `ctx.slots`, never in a list or a map: the value
 may be the last holder of that very list. So where it puts a value in the place
-of another one, the new one lies there before the old one goes.
+of another one, the new one lies there before the old one goes. `repeated` is for
+`[null].repeat(n)`: the list of one is gone after it, so it can as well be the one that
+is made. It does nothing to a list that somebody else holds too, for `n` under one and
+for more values than a program may make at once, and the bytecode's instruction is run
+then.
 
 **`take` and `look` are for a value inside a value.** What machine code reads
 out of a list or a map in view, or out of a captured variable, it reads where
@@ -466,8 +474,8 @@ view on it, with no register taken and nothing counted.
 A panic in a helper is caught in the crate's glue (a function of the
 convention for each helper, the same on every system), the body is told `Stop::Raised(from)` (from `run`), `Stop::Raised(pc)` (from
 `again`) or `0` (from the others), and `Code::enter` resumes the panic
-once the body has returned. `new_map` and `new_list` end the process
-instead: what they give is an address, which the body writes to at once.
+once the body has returned. `new_map`, `new_list` and `repeated` end the process
+instead: what they give is an address, which the body goes on with at once.
 
 ## The loader, and who answers for what
 

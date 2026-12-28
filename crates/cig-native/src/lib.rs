@@ -25,7 +25,7 @@
 //!   [`cache::Header`], [`cache::Row`], [`cache::Versions`]). The layout,
 //!   and nothing that needs a key. An entry is hostile data to the
 //!   reader. No `unsafe`.
-//! - [`Context`]: the 184 bytes native code and the VM share for one
+//! - [`Context`]: the 192 bytes native code and the VM share for one
 //!   call (interface 2: with the frame, the helpers and the host added
 //!   for bodies; interface 7: with where a body is in its calls in place;
 //!   interface 11: with the calls' records, and what a body finds of each
@@ -45,7 +45,8 @@
 //!   made for it to fill (interface 14).
 //! - [`mod@frames`]: the records of the calls a machine is in ([`Frame`]),
 //!   and what machine code leaves there of a call it makes by itself; and a
-//!   row for each function, with the body it may enter so (interface 11).
+//!   row for each function, with the body it may enter so (interface 11). And
+//!   what nobody leaves in the registers of a call (interface 15).
 //! - [`mod@tagset`]: a set of value tags in a 16-bit word. One set
 //!   over the eleven tags, with bit-OR for the lattice's join, for the
 //!   proven, observed and guessed types that cross the boundary.
@@ -156,4 +157,4 @@ pub use format::{
     MAX_FRAME, MAX_ROWS, PLACED_LEN, RESUME_LEN, SITE_LEN, VERSION,
 };
 pub use frames::Frame;
-pub use loader::{Code, Helpers, Host, Item, MapError, Mapped, Stop};
+pub use loader::{Code, Compare, Helpers, Host, Item, MapError, Mapped, Stop};

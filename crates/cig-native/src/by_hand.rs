@@ -93,6 +93,19 @@ pub fn enters(
     true
 }
 
+/// None of these registers of the function whose `R(0)` the context says owns
+/// anything after this: what a body sees to with those above the arguments of a call
+/// it is about to make, and with all of its own before it returns. The host lets go
+/// of what they held.
+pub fn lets_go<H: Host>(ctx: &mut Context, host: &mut H, regs: core::ops::Range<usize>) {
+    for reg in regs {
+        if !is_null_now(ctx.frame, reg) {
+            asks(ctx, host);
+            host.clear(ctx, reg as u32);
+        }
+    }
+}
+
 /// Null in register `reg` of the function whose `R(0)` is at `r0`, where what
 /// it held owns nothing. `false` where it does, and nothing is changed.
 pub fn is_null_now(r0: *mut u8, reg: usize) -> bool {
@@ -109,15 +122,18 @@ pub fn is_null_now(r0: *mut u8, reg: usize) -> bool {
 
 /// What the function's `ret` does: the value of its register `reg` goes to the
 /// one below its `R(0)`, and its record is gone. What that one held is let go of
-/// first, by the host in `reg`: a closure that was called and that nobody else
-/// has would live until another call took the register.
+/// first, by the host in `reg`, and so is what any other of its `regs` registers
+/// has: nobody looks for that later.
 ///
 /// The host stands at the record before the two change places: which function
 /// was called is what the one below holds.
-pub fn returns<H: Host>(ctx: &mut Context, host: &mut H, reg: usize) {
-    // SAFETY: the tag of a register of the stack.
-    let owns = unsafe { ctx.frame.wrapping_sub(value::SIZE - value::TAG).read() } >= value::OWNS;
-    if owns {
+pub fn returns<H: Host>(ctx: &mut Context, host: &mut H, reg: usize, regs: usize) {
+    let owns = |reg: usize| {
+        let at = ctx.frame.wrapping_add(reg * value::SIZE);
+        // SAFETY: the tag of a register of the stack, counted from the one below.
+        unsafe { at.wrapping_sub(value::SIZE - value::TAG).read() >= value::OWNS }
+    };
+    if (0..=regs).any(owns) {
         asks(ctx, host);
     }
     // The registers may lie elsewhere since.
@@ -128,9 +144,7 @@ pub fn returns<H: Host>(ctx: &mut Context, host: &mut H, reg: usize) {
     // for two words. Both hold what the other held after it: no value is made or
     // lost.
     unsafe { core::ptr::swap(from, to) };
-    if owns {
-        host.clear(ctx, reg as u32);
-    }
+    lets_go(ctx, host, 0..regs);
     ctx.top = ctx.top.wrapping_byte_sub(layout::FRAME_SIZE);
 }
 
@@ -238,6 +252,14 @@ pub fn puts(r0: *mut u8, reg: usize, (tag, word): (u8, u64)) {
         to.byte_add(value::TAG).write(tag);
         to.byte_add(value::PAYLOAD).cast::<u64>().write(word);
     }
+}
+
+/// The address of the text of the one-byte character `c`, as a body finds it
+/// ([`Context::letters`]), or nothing where the context has no row of them.
+pub fn letter(ctx: &Context, c: u8) -> Option<u64> {
+    assert!(c.is_ascii(), "{c} is no character of one byte");
+    // SAFETY: the row has an address for each of the 128.
+    (!ctx.letters.is_null()).then(|| unsafe { ctx.letters.add(usize::from(c)).read() })
 }
 
 /// Where the site cells of function `func` are, as its body finds them.

@@ -36,6 +36,7 @@
 
 use crate::format::{Arch, Tables, MAX_ARGS};
 use crate::frames::{self, Frame};
+use crate::layout;
 use crate::Context;
 
 // ----- the convention ---------------------------------------------------
@@ -377,7 +378,7 @@ pub struct Helpers {
     /// map with a shape has keys. It is held once, by whoever asked, who fills it
     /// ([`mod@block`](crate::block) says what is written, and in which order).
     ///
-    /// **This and the two after it ask nothing of the frame.** They take memory
+    /// **This and the four after it ask nothing of the frame.** They take memory
     /// or give it back, run no instruction and raise no error. So a register's
     /// number is in none of their arguments, the host does not stand at the
     /// record on top for them ([`Host::stand`]), and nothing has to be in the
@@ -403,6 +404,31 @@ pub struct Helpers {
     /// out first and lets go of it when the new one lies there. And what it was lent,
     /// and reads later, it counts before.
     pub let_go: native!(fn(ctx: *mut Context, n: u32, at: u64)),
+    /// Offset 160. `repeated(ctx, times, at)`: the list that lies at `at` has its items
+    /// `times` times over, one round behind the other, and each that owns memory a
+    /// holder more for every round. What comes back is the address of its block, which
+    /// may be another one from here on: the list at `at` is that one, and the address it
+    /// had before is nothing any more.
+    ///
+    /// Zero where it isn't done, and then nothing has changed: for a list that somebody
+    /// else holds as well, for less than one round, and for more values than a program may
+    /// make at once. A script's `repeat` is a new list then, or an error, and the runtime
+    /// runs that instruction.
+    ///
+    /// `at` is a place that is the body's alone, as [`Helpers::let_go`]'s is. This one asks
+    /// nothing of the frame either, and a panic in it ends the process.
+    pub repeated: native!(fn(ctx: *mut Context, times: i64, at: u64) -> u64),
+    /// Offset 168. `compares(ctx, how, tag_x, x, tag_y, y)`: whether two values are equal
+    /// ([`layout::EQUAL`]), or the first is less than the second ([`layout::LESS`]), or no
+    /// more than it ([`layout::LESS_OR_EQUAL`]). The body has each as its tag and its word,
+    /// wherever they lie, and somebody holds them. 1 where it is so and 0 where not, as a
+    /// script has it, whatever the two are. [`layout::NO_ORDER`] where a script has an error
+    /// there, as for a text and a number, and the bytecode says which.
+    ///
+    /// This one asks nothing of the frame either. It changes nothing and runs none of a
+    /// script's code, so all that the body knows stands. A panic is no order.
+    pub compares:
+        native!(fn(ctx: *mut Context, how: u32, tag_x: u32, x: u64, tag_y: u32, y: u64) -> u32),
 }
 
 /// What [`Helpers::look`] found, as it answers.
@@ -457,6 +483,8 @@ const _: () = {
     assert!(core::mem::offset_of!(Helpers, new_map) == layout::HELPERS_NEW_MAP);
     assert!(core::mem::offset_of!(Helpers, new_list) == layout::HELPERS_NEW_LIST);
     assert!(core::mem::offset_of!(Helpers, let_go) == layout::HELPERS_LET_GO);
+    assert!(core::mem::offset_of!(Helpers, repeated) == layout::HELPERS_REPEATED);
+    assert!(core::mem::offset_of!(Helpers, compares) == layout::HELPERS_COMPARES);
 
     // Every helper by name, with no `..`, as the context's fields are.
     const _: fn(&Helpers) = |it| {
@@ -481,9 +509,35 @@ const _: () = {
             new_map: _,
             new_list: _,
             let_go: _,
+            repeated: _,
+            compares: _,
         } = it;
     };
 };
+
+/// What a body asks of two values ([`Helpers::compares`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Compare {
+    /// Whether they are equal.
+    Equal = layout::EQUAL,
+    /// Whether the first is less than the second.
+    Less = layout::LESS,
+    /// Whether the first is less than the second, or equal to it.
+    LessOrEqual = layout::LESS_OR_EQUAL,
+}
+
+impl Compare {
+    /// The question of this number, where it is one.
+    const fn of(how: u32) -> Option<Compare> {
+        match how {
+            layout::EQUAL => Some(Compare::Equal),
+            layout::LESS => Some(Compare::Less),
+            layout::LESS_OR_EQUAL => Some(Compare::LessOrEqual),
+            _ => None,
+        }
+    }
+}
 
 /// What the helpers are on the runtime's side: safe code the crate's
 /// glue, functions of the convention, calls through [`Code::enter`]. A panic in any
@@ -501,7 +555,8 @@ pub trait Host {
     /// `from..to`. Returns the stop the body sees. Never
     /// [`Stop::Defect`]. A host may carry a call through to its return
     /// here, on frames above the body's; when it comes back from one,
-    /// the body's frame is on top again and whole.
+    /// the body's frame is on top again and whole, and no register above
+    /// the call's result owns anything.
     fn run(&mut self, ctx: &mut Context, from: u32, to: u32) -> Stop;
     /// Give native code a view on register `reg`'s list, when it holds
     /// one: set `ctx.left` to the address of its first element and
@@ -585,8 +640,9 @@ pub trait Host {
     /// The body of a function that machine code called by itself came back with
     /// `stop` before the function returned: run it on to its return
     /// ([`Helpers::carry`]). Returns the stop the caller sees. Never
-    /// [`Stop::Defect`]. Only a host is asked that says of a function that it
-    /// may be called so ([`frames::Functions::open`]).
+    /// [`Stop::Defect`]. None of the function's registers owns anything then. Only
+    /// a host is asked that says of a function that it may be called so
+    /// ([`frames::Functions::open`]).
     fn carry(&mut self, _ctx: &mut Context, stop: Stop) -> Stop {
         stop
     }
@@ -610,6 +666,16 @@ pub trait Host {
     /// The same of a list ([`Helpers::new_list`]).
     fn new_list(_room: u32) -> u64 {
         none_to_give("list")
+    }
+    /// The list `value`, where nobody else holds it, has its items `times` times over
+    /// ([`Helpers::repeated`]). `false`, with nothing changed, where that isn't done.
+    fn repeated(_value: &mut Self::Value, _times: i64) -> bool {
+        false
+    }
+    /// Whether what `how` asks is so of `x` and `y` ([`Helpers::compares`]). `None` where a
+    /// script has an error there.
+    fn compares(_how: Compare, _x: &Self::Value, _y: &Self::Value) -> Option<bool> {
+        None
     }
 }
 
@@ -1080,6 +1146,8 @@ macro_rules! helpers_of {
             new_map: glue::new_map_c::<$host>,
             new_list: glue::new_list_c::<$host>,
             let_go: glue::let_go_c::<$host>,
+            repeated: glue::repeated_c::<$host>,
+            compares: glue::compares_c::<$host>,
         }
     };
 }
@@ -1343,9 +1411,9 @@ mod glue {
     //! its host by the context, asks it, and catches a panic: none
     //! crosses a frame of native code.
 
-    use super::{Host, Item, Stop};
+    use super::{Compare, Host, Item, Stop};
     use crate::frames::HERE;
-    use crate::{value, Context};
+    use crate::{layout, value, Context};
     use core::mem::{align_of, size_of};
     use std::any::Any;
     use std::cell::{Cell, RefCell};
@@ -1632,6 +1700,86 @@ mod glue {
         /// The glue for `Host::new_list`.
         pub(super) unsafe fn new_list_c<H: Host>(_ctx: *mut Context, room: u32) -> u64 {
             an_address(|| H::new_list(room))
+        }
+    }
+
+    native! {
+        /// The glue for `Host::repeated`: the word of the value that lies there, which is
+        /// its block's address, or zero.
+        pub(super) unsafe fn repeated_c<H: Host>(_ctx: *mut Context, times: i64, at: u64) -> u64 {
+            // As in `let_go_c`: no body knows the values of such a host.
+            if size_of::<H::Value>() != value::SIZE || align_of::<H::Value>() > value::PAYLOAD {
+                return 0;
+            }
+            let place = at as usize as *mut u8;
+            an_address(|| {
+                // SAFETY: `at` is a place of the body's own with a value of the host's in
+                // it, as in `let_go_c`. The body has handed it over until this returns, and
+                // nobody else has a way to it: the host is left alone, and what it is given
+                // here is gone when it returns.
+                let list = unsafe { &mut *place.cast::<H::Value>() };
+                if !H::repeated(list, times) {
+                    return 0;
+                }
+                // SAFETY: a value of the host's lies there still, and one that is a list
+                // has the address of its block in this word ([`mod@value`]).
+                unsafe { place.add(value::PAYLOAD).cast::<u64>().read() }
+            })
+        }
+    }
+
+    /// A value as a body has it in two registers, laid out as one of the runtime's.
+    #[repr(C)]
+    struct Given {
+        tag: u8,
+        none: [u8; 7],
+        word: u64,
+    }
+
+    impl Given {
+        fn of(tag: u32, word: u64) -> Given {
+            let (tag, none) = (tag as u8, [0; 7]);
+            Given { tag, none, word }
+        }
+    }
+
+    const _: () = {
+        assert!(core::mem::offset_of!(Given, tag) == value::TAG);
+        assert!(core::mem::offset_of!(Given, word) == value::PAYLOAD);
+        assert!(size_of::<Given>() == value::SIZE);
+    };
+
+    native! {
+        /// The glue for `Host::compares`.
+        pub(super) unsafe fn compares_c<H: Host>(
+            _ctx: *mut Context,
+            how: u32,
+            tag_x: u32,
+            x: u64,
+            tag_y: u32,
+            y: u64,
+        ) -> u32 {
+            let mut said = layout::NO_ORDER;
+            // As in `let_go_c`: no body knows the values of such a host.
+            let is_laid_out = size_of::<H::Value>() == size_of::<Given>()
+                && align_of::<H::Value>() <= align_of::<Given>();
+            let (Some(how), true) = (Compare::of(how), is_laid_out) else {
+                return said;
+            };
+            let (x, y) = (Given::of(tag_x, x), Given::of(tag_y, y));
+            by_itself(|| {
+                // SAFETY: the tag and the word of a value of the host's lie where such a
+                // value has them, in a place as long as one and as well aligned (both asked
+                // above). The body took the two out of a value that somebody holds for as
+                // long as this runs. The host only looks: it is lent both, and neither is
+                // dropped here.
+                let (x, y) = unsafe {
+                    let lent = |it: &Given| &*core::ptr::from_ref(it).cast::<H::Value>();
+                    (lent(&x), lent(&y))
+                };
+                said = H::compares(how, x, y).map_or(layout::NO_ORDER, u32::from);
+            });
+            said
         }
     }
 

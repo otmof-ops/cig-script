@@ -84,7 +84,15 @@ pub const VERSION: u32 = 4;
 /// fills by itself ([`Helpers::new_map`](crate::Helpers::new_map),
 /// [`Helpers::new_list`](crate::Helpers::new_list)), and
 /// [`Helpers::let_go`](crate::Helpers::let_go) for what a body lets go of.
-pub const INTERFACE: u32 = 14;
+/// Interface 15 has the texts of one character in the context
+/// ([`Context::letters`](crate::Context::letters)), a list that is made longer
+/// where it lies ([`Helpers::repeated`](crate::Helpers::repeated)), and an answer
+/// to whether two values are equal or in order that needs no frame
+/// ([`Helpers::compares`](crate::Helpers::compares)). And in it a function that
+/// returns leaves nothing in its registers, and nothing is left above a body's when
+/// it is entered or a helper comes back ([`mod@frames`](crate::frames)): before that
+/// whoever was called there next let go of what it found.
+pub const INTERFACE: u32 = 15;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64
