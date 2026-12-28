@@ -613,35 +613,31 @@ exhale all(pack(x) => x + o.n)\n"
     });
 }
 
-/// A closure that is gone in a moment earns nothing by the long list it is over.
-/// Each turn of the outer loop here hands on a closure that makes others, and the
-/// inner ones used to buy long looks at it.
+/// A closure over a record is made in a moment and mostly gone in the next, and
+/// buys no look at whatever else is alive: each turn of the loop here hands on a
+/// closure that hands on twelve others, as `havlak` does. They used to pay for a look
+/// or two at the one that made them.
 #[test]
-fn a_moments_closure_over_a_long_list_buys_no_look() {
+fn a_moments_closure_buys_no_look() {
     deep(|| {
-        let of = |long: usize| {
-            format!(
-                "pull each(n, f) {{
+        let src = "pull each(n, f) {
   roll t = 0
-  for i in 0..n {{ t += f(i) }}
+  for i in 0..n { t += f(i) }
   snuff t
-}}
-pull all() {{
-  stick long = [2].repeat({long})
-  snuff each(100, pack(i) => each(40, pack(k) => long[k] + i))
-}}
-exhale all()\n"
-            )
-        };
+}
+pull all() {
+  stick o = {a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10, k: 11, l: 12}
+  roll t = 0
+  for i in 0..300 { t += each(12, pack(k) => each(2, pack(j) => o.a + i + k + j)) }
+  snuff t
+}
+exhale all()\n";
         for on in [On::Tree, On::Vm] {
-            let walked = |long: usize| {
-                WALKED.set(0);
-                let ran = run(&of(long), on, How::AsEver);
-                assert_eq!((ran.printed.as_str(), ran.left), ("206000\n", 0), "{on:?}");
-                WALKED.get()
-            };
-            let (short, long) = (walked(40), walked(5_000));
-            assert!(long < 5_000 + 2 * short, "{on:?}: {short}, {long}");
+            WALKED.set(0);
+            let ran = run(src, on, How::AsEver);
+            assert_eq!((ran.printed.as_str(), ran.left), ("1126800\n", 0), "{on:?}");
+            let walked = WALKED.get();
+            assert!(walked < 300, "{on:?}: {walked} values for 3,900 closures");
         }
     });
 }
