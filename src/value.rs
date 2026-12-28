@@ -326,6 +326,32 @@ impl<T> Room<T> {
     }
 }
 
+/// A map with nothing in it and room for `room` entries, as a literal's: whoever
+/// asked fills it. It is made in its own block, as [`Value::record_with`] makes one.
+///
+/// **Its keys are its shape's,** as those of every new map are, so who writes another
+/// shape to it has said which keys its values are under. More room than a record has
+/// would make a table of it, and nobody asks for that.
+#[inline(always)]
+pub(crate) fn new_map(room: usize) -> Map {
+    debug_assert!(room <= crate::shape::RECORD);
+    let mut map = Map::default();
+    if let Some(own) = Rc::get_mut(&mut map) {
+        own.get_mut().make_room(room);
+    }
+    map
+}
+
+/// A list with nothing in it and room for `room` items, made the same way.
+#[inline(always)]
+pub(crate) fn new_list(room: usize) -> List {
+    let mut list = List::default();
+    if let Some(own) = Rc::get_mut(&mut list) {
+        own.get_mut().0 = Vec::with_capacity(room);
+    }
+    list
+}
+
 /// A script-defined function (`pull` or `pack`). A closure is one of
 /// these, in one block: what it captured lies in it, or where it says.
 ///
@@ -1989,6 +2015,83 @@ mod equality_tests {
         };
         let small = std::thread::Builder::new().stack_size(1 << 20);
         small.spawn(walk).expect("a thread").join().expect("equal");
+    }
+
+    /// What machine code makes of a new block (`cig_native::block`) is the list or the
+    /// map that the runtime makes of the same values: it is equal to it, goes on
+    /// like it, and leaves nothing behind.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn what_machine_code_fills_is_what_the_runtime_makes() {
+        use cig_native::{block::given_up, by_hand, value as tags};
+        let before = crate::drops::alive();
+        let held = Value::list(vec![Value::Int(5)]);
+        let Value::List(inner) = &held else {
+            panic!("a list")
+        };
+        // A value as a tag and a word, with a holder more where it owns memory.
+        let parts = |v: &Value| match v {
+            Value::Int(n) => (tags::INT, *n as u64),
+            Value::Float(x) => (tags::FLOAT, x.get().to_bits()),
+            Value::Bool(is) => (tags::BOOL, u64::from(is.get())),
+            Value::List(list) => (tags::LIST, given_up(Rc::clone(list))),
+            _ => (tags::NULL, 0),
+        };
+        let put = |tag: u8, block: u64| {
+            let mut value = Value::Null;
+            by_hand::puts(std::ptr::from_mut(&mut value).cast(), 0, (tag, block));
+            value
+        };
+        let values = [
+            Value::Int(-1),
+            Value::float(0.5),
+            held.clone(),
+            Value::bool(true),
+            Value::Null,
+            held.clone(),
+        ];
+        for n in 0..=values.len() {
+            let values = &values[..n];
+            let items: Vec<(u8, u64)> = values.iter().map(parts).collect();
+            let block = given_up(super::new_list(n));
+            by_hand::fills(block, &items, None);
+            let (made, own) = (put(tags::LIST, block), Value::list(values.to_vec()));
+            assert_eq!(made.repr(), own.repr());
+            assert!(made.equals(&own));
+            let Value::List(made) = &made else {
+                panic!("a list")
+            };
+            assert_eq!((Rc::strong_count(made), made.borrow().capacity()), (1, n));
+            made.borrow_mut().push(Value::Int(9));
+            assert_eq!(made.borrow().len(), n + 1);
+
+            // The runtime's own map of these keys, and its shape.
+            let mut entries = crate::shape::Entries::new();
+            for (key, value) in ["a", "b", "c", "d", "e", "f"].iter().zip(values) {
+                entries.add_field(*key, value.clone());
+            }
+            let shape = entries.shape();
+            let own = Value::record(entries);
+            let items: Vec<(u8, u64)> = values.iter().map(parts).collect();
+            let block = given_up(super::new_map(n));
+            by_hand::fills(block, &items, Some(shape));
+            let made = put(tags::MAP, block);
+            assert_eq!(made.repr(), own.repr());
+            assert!(made.equals(&own));
+            // Both go on to the same shape, and lose a key alike.
+            for map in [&made, &own] {
+                let Value::Map(map) = map else {
+                    panic!("a map")
+                };
+                map.borrow_mut().add_field("more", Value::Int(1));
+                map.borrow_mut().shift_remove("a");
+            }
+            assert_eq!(made.repr(), own.repr());
+        }
+        let holders = Rc::strong_count(inner);
+        assert_eq!(holders, 3, "`held` and the two in `values`");
+        drop((values, held));
+        assert_eq!(crate::drops::alive(), before);
     }
 
     #[test]

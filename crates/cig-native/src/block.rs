@@ -46,11 +46,23 @@
 //! **What native code may do.**
 //!
 //! - It may count one holder more, and one less while there is more than
-//!   one. The last holder is the runtime's to take away: that frees the
+//!   one. The last holder is the runtime's to take away, from the place where
+//!   it lies ([`Helpers::let_go`](crate::Helpers::let_go)): that frees the
 //!   block and what is in it.
 //! - It may read the items and write over them. Behind the last of a list it
 //!   may add one where there is room for it, which it then counts in `len`; a
 //!   map has as many as its shape has keys.
+//! - **A new block it may fill** (since interface 14). The runtime makes one
+//!   with nothing in it and room for as many items as it is asked for
+//!   ([`Helpers::new_map`](crate::Helpers::new_map),
+//!   [`Helpers::new_list`](crate::Helpers::new_list)), and nobody else knows of
+//!   it yet. Native code writes values to its items from the first on, each
+//!   that owns memory with a holder counted for it, then their number to `len`.
+//!   A map gets the shape whose keys the values are under, in that order: the
+//!   one its literal's place in the code has, which is the runtime's word that
+//!   maps of these keys have it. Until all of that is written nothing else of
+//!   the runtime is asked, and the block goes nowhere. From then on it is a
+//!   list or a map like any other.
 //! - It writes nothing else of the block.
 //!
 //! **Nobody has a list or a map open while native code runs** (since
@@ -127,6 +139,17 @@ fn address_of<T>(held: &Rc<T>) -> *const u8 {
     // (asserted above for this `T`), and its bytes are read as a pointer.
     // Nothing is taken out of `held`, which goes on holding its block.
     unsafe { core::mem::transmute_copy::<Rc<T>, *const u8>(held) }
+}
+
+/// The address of `held`'s block, as native code has it, and the holder that
+/// `held` was goes with it: whoever has the address holds the block from here
+/// on. It is let go of like any other once machine code has written it to a
+/// register, a list or a map, with the tag of its kind.
+#[inline(always)]
+pub fn given_up<T>(held: Rc<T>) -> u64 {
+    let block = address_of(&held);
+    core::mem::forget(held);
+    block as u64
 }
 
 /// Whether the block `held` points to begins with the count of its holders,
@@ -326,6 +349,24 @@ mod tests {
         assert!(!shares(&value, &block, block.as_ptr()));
         // A type with room for a word more has its tag somewhere else.
         assert!(!shares(&(shared, 1u64), &block, block.as_ptr()));
+    }
+
+    /// A block that is given up is held once, by whoever has its address, and
+    /// lies as native code takes it to: empty, with the room it was made with.
+    #[test]
+    fn a_block_that_is_given_up_is_its_address_and_one_holder() {
+        let made = list(3, &[]);
+        let what = Rc::as_ptr(&made);
+        let block = given_up(made) as usize as *const u8;
+        // SAFETY: the list was given up a line ago, so its block is held once and
+        // nobody else reads or writes it. The words are the ones `agrees` asks for.
+        let word = |at: usize| unsafe { block.add(at).cast::<usize>().read() };
+        assert_eq!([COUNT, BUSY, ROOM, LEN].map(word), [1, 0, 3, 0]);
+        assert_eq!(what as usize - block as usize, BUSY);
+        // SAFETY: `what` came from a counted pointer whose one holder is taken
+        // back here, once.
+        let made = unsafe { Rc::from_raw(what) };
+        assert_eq!((Rc::strong_count(&made), made.borrow().len()), (1, 0));
     }
 
     /// Every kind of block begins with its count, whatever is in it.

@@ -33,6 +33,11 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **Machine code can fill a new list or map by itself** (#388). The runtime gives
+  it an empty one with room for its values (`new_map`, `new_list`), and takes a
+  holder from each of several values at once (`let_go`). Nothing in cig asks for
+  these yet; the next CigCompile does. `cig-native`'s interface is 14, so machine
+  code that was made for an older one is made again.
 - **A run can be undone however deep the state of its burns nests.** `burn (s) { }
   unburn { }` keeps its state map in the journal, and the journal's reader takes 128
   levels. A state that nested deeper (a list of lists, a chain of 125 maps) made a

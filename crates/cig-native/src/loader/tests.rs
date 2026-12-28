@@ -2330,8 +2330,10 @@ pub(crate) mod on_linux {
         #[cfg(target_arch = "x86_64")]
         {
             // `mov esi, 3` or `mov edx, 5` becomes `mov rsi, at` or
-            // `mov rdx, at`.
+            // `mov rdx, at`. Both lie further on behind a longer offset.
+            let more = if offset < 128 { 0 } else { 3 };
             let (from, mov) = if second { (17, 0xBA) } else { (12, 0xBE) };
+            let from = from + more;
             assert_eq!(code[from], mov);
             out = code[..from].to_vec();
             out.extend([0x48, mov]);
@@ -2384,9 +2386,10 @@ pub(crate) mod on_linux {
     fn a_host_stands_at_the_record_on_top_before_it_answers_any_helper() {
         let laid: Box<u32> = Box::new(41);
         let at = &*laid as *const u32 as u64;
-        let mut bodies: Vec<(u8, Vec<u8>)> = (0..layout::HELPERS_SIZE as u8 / 8)
-            .map(|n| (n * 8, through_whole(n * 8)))
-            .collect();
+        // But for the last three, which ask no host.
+        let asking = layout::HELPERS_NEW_MAP as u8 / 8;
+        let mut bodies: Vec<(u8, Vec<u8>)> =
+            (0..asking).map(|n| (n * 8, through_whole(n * 8))).collect();
         bodies[8].1 = through_with_an_address(64, true, at);
         bodies[9].1 = through_with_an_address(72, false, at);
         for (offset, calls) in bodies {
@@ -2419,6 +2422,207 @@ pub(crate) mod on_linux {
             // A host without records never stands anywhere.
             assert_eq!(asked(0, false), [0usize; 0], "the helper at {offset}");
         }
+    }
+
+    thread_local! {
+        /// What [`Making`] was asked for, one after the other: `(what, how much)`.
+        static ASKED: std::cell::RefCell<Vec<(&'static str, u64)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn asked_for(what: &'static str, n: u64) {
+        ASKED.with(|all| all.borrow_mut().push((what, n)));
+    }
+
+    /// A value laid out as the runtime's are: a tag, and a word eight bytes in. Its
+    /// drop says so, and one of a certain word panics.
+    #[repr(C)]
+    #[derive(Clone)]
+    struct Held {
+        tag: u8,
+        word: u64,
+    }
+
+    const FALLS: u64 = 0xBAD;
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            asked_for("drop", self.word << 8 | u64::from(self.tag));
+            assert_ne!(self.word, FALLS, "a drop blew up");
+        }
+    }
+
+    /// A host that is asked to make blocks, and to stand somewhere.
+    struct Making;
+
+    impl Host for Making {
+        type Value = Held;
+        fn new_map(room: u32) -> u64 {
+            asked_for("map", u64::from(room));
+            0x3000 + u64::from(room)
+        }
+        fn new_list(room: u32) -> u64 {
+            asked_for("list", u64::from(room));
+            assert_ne!(room, 5, "a list blew up");
+            0x4000 + u64::from(room)
+        }
+        fn stand(&mut self, _ctx: &mut Context) {
+            asked_for("stand", 0);
+        }
+        fn run(&mut self, _ctx: &mut Context, _from: u32, _to: u32) -> Stop {
+            unreachable!("run is not asked for")
+        }
+        fn list(&mut self, _ctx: &mut Context, _reg: u32) -> bool {
+            unreachable!("list is not asked for")
+        }
+        fn again(&mut self, _ctx: &mut Context, _pc: u32) -> Stop {
+            unreachable!("again is not asked for")
+        }
+        fn push(&mut self, _ctx: &mut Context, _list: u32, _value: u32, _dst: u32) -> bool {
+            unreachable!("push is not asked for")
+        }
+        fn copy(&mut self, _ctx: &mut Context, _dst: u32, _src: u32) -> bool {
+            unreachable!("copy is not asked for")
+        }
+        fn clear(&mut self, _ctx: &mut Context, _reg: u32) -> bool {
+            unreachable!("clear is not asked for")
+        }
+        fn fields(&mut self, _ctx: &mut Context, _reg: u32) -> bool {
+            unreachable!("fields is not asked for")
+        }
+        fn quick(&mut self, _ctx: &mut Context, _pc: u32) -> u32 {
+            unreachable!("quick is not asked for")
+        }
+        fn take(&mut self, _ctx: &mut Context, _dst: u32, _value: Held) -> bool {
+            unreachable!("take is not asked for")
+        }
+        fn look(&mut self, _ctx: &mut Context, _value: &Held) -> Item {
+            unreachable!("look is not asked for")
+        }
+        fn captured(&mut self, _up: u32) -> *const Held {
+            unreachable!("captured is not asked for")
+        }
+        fn step_in(&mut self, _ctx: &mut Context) -> bool {
+            unreachable!("step_in is not asked for")
+        }
+        fn step_out(&mut self, _ctx: &mut Context) {
+            unreachable!("step_out is not asked for")
+        }
+        fn quick_in(&mut self, _ctx: &mut Context, _pc: u32) -> u32 {
+            unreachable!("quick_in is not asked for")
+        }
+        fn which(&mut self, _reg: u32) -> u32 {
+            unreachable!("which is not asked for")
+        }
+        fn captured_in(&mut self, _reg: u32, _up: u32) -> *const Held {
+            unreachable!("captured_in is not asked for")
+        }
+    }
+
+    /// What was asked for while the body `calls` ran on a record that machine code
+    /// left, and what it gave.
+    fn making(calls: &[u8]) -> (Vec<(&'static str, u64)>, std::thread::Result<Option<Stop>>) {
+        ASKED.with(|all| all.borrow_mut().clear());
+        let code = armed_with(calls);
+        let mut record = Frame {
+            marks: NEW | 7,
+            ..Frame::default()
+        };
+        let mut ctx = Context::new(100, 10);
+        ctx.top = &mut record;
+        let gave = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            code.enter(0, 0, &mut ctx, &mut Making)
+        }));
+        (ASKED.with(|all| all.borrow_mut().drain(..).collect()), gave)
+    }
+
+    /// Whoever makes a block or lets one go asks nothing of the frame: the host
+    /// stands nowhere before that. It does when the body has returned, as always.
+    #[test]
+    fn what_makes_a_block_or_lets_one_go_leaves_the_host_where_it_stands() {
+        let (new_map, new_list) = (layout::HELPERS_NEW_MAP, layout::HELPERS_NEW_LIST);
+        let (asked, gave) = making(&through_whole(new_map as u8));
+        assert_eq!(asked, [("map", 3), ("stand", 0)]);
+        assert_eq!(gave.ok().flatten(), Some(Stop::At(0x3003)));
+        let (asked, gave) = making(&through_whole(new_list as u8));
+        assert_eq!(asked, [("list", 3), ("stand", 0)]);
+        assert_eq!(gave.ok().flatten(), Some(Stop::At(0x4003)));
+        // The first three of four values are let go of: two of them own memory, and
+        // null lies where they were.
+        let held = |tag, word| Held { tag, word };
+        let places = [held(5, 0x11), held(2, 0x22), held(7, 0x33), held(6, 0x44)];
+        let mut places = std::mem::ManuallyDrop::new(places);
+        let let_go = layout::HELPERS_LET_GO as u8;
+        let at = places.as_mut_ptr() as usize as u64;
+        let (asked, _) = making(&through_with_an_address(let_go, true, at));
+        assert_eq!(asked, [("drop", 0x1105), ("drop", 0x3307), ("stand", 0)]);
+        let tags: Vec<u8> = places.iter().map(|held| held.tag).collect();
+        assert_eq!(tags, [0, 2, 0, 6]);
+        // A host whose values are not laid out as the runtime's has none to let go of.
+        let code = armed_with(&through_with_an_address(let_go, true, at));
+        let mut host = Recording::unscripted();
+        let stop = code.enter(0, 0, &mut Context::new(100, 10), &mut host);
+        assert!(stop.is_some() && host.calls() == 0);
+        assert_eq!((places[3].tag, places[3].word), (6, 0x44));
+    }
+
+    #[test]
+    fn a_panic_in_what_asks_no_host_is_resumed_once_the_body_has_returned() {
+        // The second of three values panics as it goes. All three are gone.
+        let held = |tag, word| Held { tag, word };
+        let places = [held(5, 1), held(6, FALLS), held(7, 3)];
+        let mut places = std::mem::ManuallyDrop::new(places);
+        let let_go = layout::HELPERS_LET_GO as u8;
+        let at = places.as_mut_ptr() as usize as u64;
+        let (asked, gave) = making(&through_with_an_address(let_go, true, at));
+        let all = [
+            ("drop", 0x105),
+            ("drop", FALLS << 8 | 6),
+            ("drop", 0x307),
+            ("stand", 0),
+        ];
+        assert_eq!(asked, all);
+        assert!(gave.is_err(), "the panic is resumed");
+        assert!(places.iter().all(|held| held.tag == 0));
+    }
+
+    /// The body that asks for a list would write to what it is given. This test runs
+    /// itself once more in a process of its own, which doesn't come back.
+    #[test]
+    fn a_panic_where_a_block_is_made_ends_the_process() {
+        const ALONE: &str = "CIG_NATIVE_TEST_ENDS_ITSELF";
+        if std::env::var_os(ALONE).is_none() {
+            let own = std::env::current_exe().expect("the tests' own program");
+            let (_, here) = module_path!()
+                .split_once("::")
+                .expect("a crate and a module");
+            let name = format!("{here}::a_panic_where_a_block_is_made_ends_the_process");
+            let mut again = std::process::Command::new(own);
+            let again = again
+                .args([&name, "--exact", "--nocapture"])
+                .env(ALONE, "1");
+            let out = again.output().expect("it starts");
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(said.contains("a list blew up"), "{said}");
+            assert!(!said.contains("it came back"), "{said}");
+            assert_eq!(out.status.code(), None, "a signal ended it: {said}");
+            return;
+        }
+        // 5 in the place of 3, so that the host panics.
+        let mut calls = through(layout::HELPERS_NEW_LIST as u8);
+        #[cfg(target_arch = "x86_64")]
+        {
+            let at = calls.windows(5).position(|w| w == [0xBE, 3, 0, 0, 0]);
+            calls[at.expect("the first number") + 1] = 5;
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            // `mov w1, #3` becomes `mov w1, #5`.
+            assert_eq!(calls[16..20], [0x61, 0x00, 0x80, 0x52]);
+            calls[16] = 0xA1;
+        }
+        let (asked, _) = making(&calls);
+        eprintln!("it came back: {asked:?}");
     }
 
     #[test]

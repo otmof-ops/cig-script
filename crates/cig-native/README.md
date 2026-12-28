@@ -54,7 +54,7 @@ footer         80 bytes, at the body's end
 | 0 | 8 | magic, ASCII `CIGNATV1` |
 | 8 | 4 | format version: `4` |
 | 12 | 4 | architecture: `1` x86-64, `2` aarch64 |
-| 16 | 4 | interface version: `9` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
+| 16 | 4 | interface version: `14` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
 | 20 | 4 | code length |
 | 24 | 4 | entry count |
 | 28 | 4 | site count |
@@ -299,7 +299,7 @@ bits are a pc and whose bits 32 and up say what happened.
 | 1 | `Raised` | a helper raised while the frame's pc was this one. The host holds the error        |
 | 2 | `Defect` | a register was not of its proven type: a defect in the compiler                     |
 
-`Context` is 96 bytes:
+`Context` is 184 bytes:
 
 | offset | size | field |
 |---:|---:|---|
@@ -314,9 +314,12 @@ bits are a pc and whose bits 32 and up say what happened.
 | 56 | 8 | `host`: what the helpers find their host by; native code never reads it |
 | 64 | 4 | `nest`: for a body, the frame's loop nesting, as the last `steps` instruction set it |
 | 68 | 4 | `within`: for a body, the call in place it is in when it asks a helper that ends in `_in`, or returns: the call's place among the body's calls counted from 1, and 0 in the body's own function |
-| 72 | 8 | `sites`: for a body, the address of the function's site cells, eight bytes for each pc of its code: what a field instruction at that pc last found in a map that has a shape: the shape in the last four bytes (`layout::FIELD_SHAPE`), how many bytes the field's value lies from the map's first in the two before them (`layout::FIELD_OFFSET`), and in the first two the field's place, which is the runtime's own. Zero until the runtime found one there. Native code reads them; only the runtime writes them |
-| 80 | 8 | `placed`: for a body with calls in place, the address of a table with the site cells of the function of each |
-| 88 | 8 | `ways`: for a body, the address of a table of 1,024 rows (`layout::WAYS`) with what site cells held before they were written over. A row is 16 bytes: the address of the cell it is of (`layout::WAY_SITE`), and what that cell would hold for the shape in it (`layout::WAY_CELL`). `layout::way_at` chooses one for a cell and a shape. Never null in a body. Only the runtime writes the rows, and it may put another table here when a helper runs |
+| 72 | 8 | `ways`: for a body, the address of a table of 1,024 rows (`layout::WAYS`) with what site cells held before they were written over. A row is 16 bytes: the address of the cell it is of (`layout::WAY_SITE`), and what that cell would hold for the shape in it (`layout::WAY_CELL`). `layout::way_at` chooses one for a cell and a shape. Never null in a body. Only the runtime writes the rows, and it may put another table here when a helper runs |
+| 80 | 8 | `functions`: for a body, the address of a row for each function of the program, by its number (`frames::Functions`): where its body is, for a body that calls the function by itself, its typed entry (`layout::FUNCTION_ENTRY`), and where its site cells are (`layout::FUNCTION_SITES`). A site cell is eight bytes, one for each pc of the function's code: what a field instruction at that pc last found in a map that has a shape: the shape in the last four bytes (`layout::FIELD_SHAPE`), how many bytes the field's value lies from the map's first in the two before them (`layout::FIELD_OFFSET`), and in the first two the field's place, which is the runtime's own. Zero until the runtime found one there. The cell of a map's literal has the shape of its maps in the first four. Native code reads the cells; only the runtime writes them |
+| 88 | 8 | `top`: for a body, the record of the innermost call (`Frame`), which is the one the running body is on. A body that calls a function by itself moves it on to the record behind that, and that function's body moves it back when it returns |
+| 96 | 8 | `top_end`: for a body, a call can be made where its record would lie below this address |
+| 104 | 8 | `regs_end`: for a body, where the register stack ends: a call can be made where the function's last register ends here or before |
+| 112 | 72 | `slots`: for a body, where it puts the arguments of a typed entry it calls by itself, and in the last of them the entry puts its result. A value that a body took out of a list or a map to let go of it is handed over in the first two |
 
 These offsets, the helper table's below and the two sizes are constants
 in `cig_native::layout`: the layout of the 64-bit targets, the same in
@@ -331,7 +334,7 @@ where the stack has room for it.
 
 ## The helpers
 
-There are sixteen helper functions a body calls, through its
+There are twenty helper functions a body calls, through its
 `ctx.helpers`:
 
 | offset | signature | what |
@@ -352,6 +355,10 @@ There are sixteen helper functions a body calls, through its
 | 104 | `quick_in(ctx, pc) -> u32` | `quick`, in there |
 | 112 | `which(ctx, reg) -> u32`   | one more than the number of the function that register `reg` holds, and 0 for any other value |
 | 120 | `captured_in(ctx, reg, up) -> u64` | `captured`, of the closure in register `reg`, for as long as the register holds it |
+| 128 | `carry(ctx, stop) -> u64` | the body called a function by itself, and that one's body came back with the bits `stop` before the function returned: runs it on to its return; returns a stop's bits, for the function the call is in |
+| 136 | `new_map(ctx, room) -> u64` | the address of a new map's block, with nothing in it and room for `room` values, held once by the body, which fills it |
+| 144 | `new_list(ctx, room) -> u64` | the same of a list |
+| 152 | `let_go(ctx, n, at)` | lets go of the `n` values that lie one behind the other from the address `at` on, and frees what nobody else holds; null lies where one was that owned memory |
 
 **`run` may carry a call.** Where the range holds a `call`, the runtime
 makes it and runs the callee to its return under the body (on frames
@@ -401,12 +408,11 @@ have the same keys in the same places, so where a field lies in one is
 where it lies in each. The runtime keeps, for every field instruction,
 the shape of the last map it found the field in and how far the field's
 value lay from the map's first, in a cell native code can read
-(`ctx.sites`, one cell a pc). `fields` gives a body the address of a map's
+(one a pc, where the function's row in `ctx.functions` says). `fields` gives a body the address of a map's
 first value and the map's shape. When the shape is the one in the
 instruction's cell, the value lies that far from the first: the body reads
-or writes it there, with no key looked at and nothing multiplied. How far
-apart a map's values lie is the runtime's own business (interface 2 handed
-it out with each map). A map without a shape
+or writes it there, with no key looked at and nothing multiplied. The values
+lie 16 bytes apart (`block::ENTRY`). A map without a shape
 (its keys were computed, or one was taken out) gets no view, and a cell
 that names another shape does not match: both are `quick`'s.
 
@@ -439,6 +445,17 @@ was, but for a view of a register it wrote; after an instruction that
 may add to a list or a map or take from one (a call, an element or a
 key added, a store by an index) nothing is in view.
 
+**`new_map`, `new_list` and `let_go` look at no frame.** They take memory or
+give it back, run no instruction and raise no error. So none of them is given a
+register's number, nothing has to be in the frame that the body has in the
+machine's registers, and everything in view stands. A body fills a new block by
+itself: the values, each that owns memory with a holder counted for it, then how
+many there are, and for a map the shape that its literal's cell has. `src/block.rs`
+says where all of that lies, and in which order it is written. What a body lets
+go of lies in a register or in `ctx.slots`, never in a list or a map: the value
+may be the last holder of that very list. So where it puts a value in the place
+of another one, the new one lies there before the old one goes.
+
 **`take` and `look` are for a value inside a value.** What machine code reads
 out of a list or a map in view, or out of a captured variable, it reads where
 it lies. A value that owns no memory it copies itself; one that does it asks
@@ -449,7 +466,8 @@ view on it, with no register taken and nothing counted.
 A panic in a helper is caught in the crate's glue (a function of the
 convention for each helper, the same on every system), the body is told `Stop::Raised(from)` (from `run`), `Stop::Raised(pc)` (from
 `again`) or `0` (from the others), and `Code::enter` resumes the panic
-once the body has returned.
+once the body has returned. `new_map` and `new_list` end the process
+instead: what they give is an address, which the body writes to at once.
 
 ## The loader, and who answers for what
 

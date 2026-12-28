@@ -2922,6 +2922,14 @@ impl Host for $Host<'_, '_, '_> {
             .and_then(|(f, _)| captures_of(f).get(up as usize))
             .map_or(std::ptr::null(), Capture::at)
     }
+
+    fn new_map(room: u32) -> u64 {
+        cig_native::block::given_up(crate::value::new_map(room as usize))
+    }
+
+    fn new_list(room: u32) -> u64 {
+        cig_native::block::given_up(crate::value::new_list(room as usize))
+    }
 }
     };
 }

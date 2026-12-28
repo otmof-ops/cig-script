@@ -228,9 +228,9 @@ pub const fn field_cell(shape: u32, offset: u16, place: u16) -> u64 {
         | (place as u64) << (8 * FIELD_PLACE)
 }
 
-/// The size of the helpers' table: 136 bytes, seventeen function pointers
+/// The size of the helpers' table: 160 bytes, twenty function pointers
 /// of eight bytes each.
-pub const HELPERS_SIZE: usize = 136;
+pub const HELPERS_SIZE: usize = 160;
 
 /// Where [`Helpers::run`](crate::Helpers::run) is.
 pub const HELPERS_RUN: usize = 0;
@@ -283,6 +283,15 @@ pub const HELPERS_CAPTURED_IN: usize = 120;
 /// Where [`Helpers::carry`](crate::Helpers::carry) is.
 pub const HELPERS_CARRY: usize = 128;
 
+/// Where [`Helpers::new_map`](crate::Helpers::new_map) is.
+pub const HELPERS_NEW_MAP: usize = 136;
+
+/// Where [`Helpers::new_list`](crate::Helpers::new_list) is.
+pub const HELPERS_NEW_LIST: usize = 144;
+
+/// Where [`Helpers::let_go`](crate::Helpers::let_go) is.
+pub const HELPERS_LET_GO: usize = 152;
+
 /// `push`'s `dst` where nobody reads the call's result: the list stays where it
 /// is, and no register is written.
 pub const PUSH_NOWHERE: u32 = u32::MAX;
@@ -299,7 +308,7 @@ pub const PUSH_CONSTANT: u32 = 1 << 31;
 // What holds these numbers in every build, whatever its pointer width:
 // the 64-bit layout written out field by field, each field after the one
 // before it at that one's width (eight bytes for an `i64`, a `u64` or a
-// pointer, four for a `u32`), and the helper table as seventeen slots of
+// pointer, four for a `u32`), and the helper table as twenty slots of
 // eight bytes. A constant taken from the build's own types
 // (`size_of::<usize>()`, `offset_of!`) passes the assertions beside the
 // types where pointers are 64 bits and fails here where they are not.
@@ -366,5 +375,8 @@ const _: () = {
     assert!(HELPERS_WHICH == HELPERS_QUICK_IN + 8);
     assert!(HELPERS_CAPTURED_IN == HELPERS_WHICH + 8);
     assert!(HELPERS_CARRY == HELPERS_CAPTURED_IN + 8);
-    assert!(HELPERS_SIZE == HELPERS_CARRY + 8);
+    assert!(HELPERS_NEW_MAP == HELPERS_CARRY + 8);
+    assert!(HELPERS_NEW_LIST == HELPERS_NEW_MAP + 8);
+    assert!(HELPERS_LET_GO == HELPERS_NEW_LIST + 8);
+    assert!(HELPERS_SIZE == HELPERS_LET_GO + 8);
 };
