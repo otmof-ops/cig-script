@@ -5,6 +5,7 @@
 
 - Status: accepted
 - Date: 2026-12-26
+- Amended: 2026-12-28, sections 4 and 5: what is new earns by what it holds only when it has outlived sixteen others
 - Issue: otmof-ops/cig-script#408, for otmof-ops/cig-script#388 (peak memory, and long runs)
 - Related: [`src/holds.rs`](../../src/holds.rs), which is all of it; [`src/drops.rs`](../../src/drops.rs), how deep a value may be dropped
 
@@ -36,7 +37,7 @@ A scope that names nothing that could hold it, and one held by functions that on
 
 ### 4. What got out is looked at again
 
-A function that was handed out is held from somewhere else when its call ends, and dropped later, where nobody looks. So it is remembered, by a hold that doesn't keep it, and looked at again when something else ends or is remembered. Most of what gets out is dropped soon. So its first look waits until some sixteen others have come (fewer, where they hold much), and finds most of them gone.
+A function that was handed out is held from somewhere else when its call ends, and dropped later, where nobody looks. So it is remembered, by a hold that doesn't keep it, and looked at again when something else ends or is remembered. Most of what gets out is dropped soon. So it is new until sixteen others have come, and is only looked at if it is still there then. Of those that hold much fewer are new at a time: eight with more than 32 values, then four, two, and one with more than 256. So what is large and gone doesn't wait for many others.
 
 What outlives a look is one age older, and its next look is twice as long, from 64 values to 1,024. Each length has its own queue, and the shorter one comes up twice as often. After the longest look the wait doubles, and doubles again with every look after it. So a function that lives as long as the run is looked at a handful of times.
 
@@ -50,16 +51,17 @@ What is remembered, so that nothing which holds itself through a function is mis
 
 ### 5. Only looks that find nothing cost anything
 
-A thing that ends or is remembered earns credit: 16, and 2 for each value it holds. A search that lets something go is free, for what goes was made once and goes once. One that finds nothing is charged for the values it looked at, and none is begun without credit.
+A thing that ends earns credit: 16, and 2 for each value it holds. One that is remembered earns 16 when it comes, and the rest when it is new no longer and still there. A search that lets something go is free, for what goes was made once and goes once. One that finds nothing is charged for the values it looked at, and none is begun without credit.
 
 So the cost is in proportion to what a script makes, whatever that looks like, and nothing pauses it for longer than some two thousand values take. And what nobody can ask for is never much more than what somebody can: a round through the remembered things is charged for the latter alone.
 
-Four designs before this one fell to a program each:
+Five designs before this one fell to a program each:
 
 - **All at once, when 64 more had come:** a script that keeps a hundred thousand closures would have paused for all of them.
 - **Two looks for each newcomer, whatever they cost:** a chain of closures, each of which holds the one before, cost 128 µs a link on the tree-walker, because every look walked along it to its end. It is one to two now.
 - **Credit without ages:** twenty objects of one dropped call each paid for a look too short to see them all, where one longer look frees the lot.
 - **Ages without a wait** (the first one that was merged, 2026-12-27): `havlak` of Are We Fast Yet hands a closure over a record to its sets a few million times. Each is gone when its call ends. What they earned was spent on the few closures that live as long as the program, up to 1,024 values at a time, and `havlak` took 1.5 times as long. It was not among the 25 programs that were counted. The twelve of that suite are, from now on.
+- **Credit for all that a new closure is over** (until 2026-12-28): a closure is made in a moment, whatever it is over, and mostly gone in the next. One over a list of 5,000 earned as much as whoever made that list. `havlak` makes two million closures an iteration, each over a few records. What those earned bought 60,000 looks at three million values, for closures that were alive just then, and with the queues it came to a tenth of its cycles on the VM and 15% in compiled code. It has 3,800 looks at one million values now, and takes 0.91 of the cycles on the VM. Objects whose methods hold them take 0.78 where they come and go: what is new no longer goes through a queue with a date of its own.
 
 ### 6. An interpreter takes its script's names with it
 

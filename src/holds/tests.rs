@@ -613,6 +613,39 @@ exhale all(pack(x) => x + o.n)\n"
     });
 }
 
+/// A closure that is gone in a moment earns nothing by the long list it is over.
+/// Each turn of the outer loop here hands on a closure that makes others, and the
+/// inner ones used to buy long looks at it.
+#[test]
+fn a_moments_closure_over_a_long_list_buys_no_look() {
+    deep(|| {
+        let of = |long: usize| {
+            format!(
+                "pull each(n, f) {{
+  roll t = 0
+  for i in 0..n {{ t += f(i) }}
+  snuff t
+}}
+pull all() {{
+  stick long = [2].repeat({long})
+  snuff each(100, pack(i) => each(40, pack(k) => long[k] + i))
+}}
+exhale all()\n"
+            )
+        };
+        for on in [On::Tree, On::Vm] {
+            let walked = |long: usize| {
+                WALKED.set(0);
+                let ran = run(&of(long), on, How::AsEver);
+                assert_eq!((ran.printed.as_str(), ran.left), ("206000\n", 0), "{on:?}");
+                WALKED.get()
+            };
+            let (short, long) = (walked(40), walked(5_000));
+            assert!(long < 5_000 + 2 * short, "{on:?}: {short}, {long}");
+        }
+    });
+}
+
 /// What nobody but a call has goes when the call ends, without another look; and
 /// what is held a moment longer goes at the first look after that. On the VM
 /// that is so for a call in the tail's place, for the function of a turn before
@@ -711,6 +744,8 @@ exhale t\n"
 thread_local! {
     /// How many things were looked at again.
     pub(super) static LOOKED: Flag<u64> = const { Flag::new(0) };
+    /// How many values were looked at, for whatever reason.
+    pub(super) static WALKED: Flag<u64> = const { Flag::new(0) };
 }
 
 /// Programs of functions made inside functions, given to each other, kept in

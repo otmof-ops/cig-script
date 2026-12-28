@@ -539,11 +539,7 @@ pub(crate) type Cell = Rc<Shared>;
 #[inline(never)]
 fn closure_of_a_map(f: &Value) {
     if let Value::Func(f) = f {
-        let values = captures_of(f).iter().map(|c| match c {
-            Capture::Value(v) => 1 + crate::holds::values_in(v),
-            Capture::Cell(_) => 1,
-        });
-        crate::holds::later(crate::holds::Thing::Func(Rc::clone(f)), values.sum());
+        crate::holds::is_made(f);
     }
 }
 
@@ -617,7 +613,7 @@ impl Capture {
         };
         let old = std::mem::replace(&mut *cell.try_borrow_mut().ok()?, v.copy());
         if crate::holds::may_hold(v) && !crate::holds::may_hold(&old) {
-            crate::holds::later(crate::holds::Thing::Cell(Rc::clone(cell)), 1);
+            crate::holds::later(&crate::holds::Thing::Cell(Rc::clone(cell)));
         }
         release(old);
         Some(())
