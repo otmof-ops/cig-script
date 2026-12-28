@@ -948,6 +948,9 @@ fn m_inc(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         (Value::Float(n), By::Int(d)) => Value::float(n.get() + *d as f64),
         (Value::Float(n), By::Float(d)) => Value::float(n.get() + d),
         (other, _) => {
+            // It may hold the map itself, and showing it reads that.
+            let other = Value::clone(other);
+            drop(inner);
             return Err(type_error(format!(
                 "inc: the entry at {} is {}, not a number ({})",
                 crate::value::truncate(&Value::str(key).repr(), 40),

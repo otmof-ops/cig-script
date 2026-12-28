@@ -220,6 +220,16 @@ fn a_window_call_of_a_maps_method_asks_the_map_only_where_the_site_does_not_know
 }
 
 #[test]
+fn counting_up_a_map_that_holds_itself_is_an_error_like_any_other() {
+    // The error shows the entry, which is the map that is being written.
+    let src = "roll m = {n: 1}\nm.me = m\ntry {\n  m.inc(\"me\")\n} ashtray e {\n  exhale e.kind, e.message\n}\nm.me = [m]\ntry {\n  m.inc(\"me\", 2)\n} ashtray e {\n  exhale e.kind, e.message\n}\nm.inc(\"n\")\nexhale m.n\n";
+    assert_eq!(
+        script_agrees_under_bodies(src, 0),
+        "type inc: the entry at \"me\" is map, not a number ({n: 1, me: {n: 1, me: {n: 1, me: {n: 1,…)\ntype inc: the entry at \"me\" is list, not a number ([{n: 1, me: [{n: 1, me: [{n: 1, me: [{n…)\n2\n"
+    );
+}
+
+#[test]
 fn a_value_that_is_shown_twice_is_shown_as_it_was_each_time() {
     // One list or map in several parts of an `exhale` or of a text, with calls that
     // change it in between and another part behind. A `stick` is one value however
