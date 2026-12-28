@@ -33,6 +33,10 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A value that is shown twice is shown as it was each time.** In
+  `exhale l, l.pop(), l, len(l)`, and the same way inside a string, the first `l`
+  was shown as it was *after* `pop`, where `l` is a `stick`. `cig run` did that;
+  `--engine tree` didn't.
 - **A field that's added costs what one that's changed does** (#388, decision
   0032). `o.x = 1` on a map that had no `x` yet left the fast path, and the
   map's keys were looked through. Machine code had to hand the instruction to
