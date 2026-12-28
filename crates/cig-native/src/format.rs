@@ -71,8 +71,17 @@ pub const VERSION: u32 = 4;
 /// ([`layout::FUNCTION_ENTRY`](crate::layout::FUNCTION_ENTRY)). In interface
 /// 12 [`Helpers::quick`](crate::Helpers::quick) runs a write of a field its map
 /// has not got: the map has another shape after it, and its entries may lie
-/// elsewhere. Before that it left such a write to the interpreter.
-pub const INTERFACE: u32 = 12;
+/// elsewhere. Before that it left such a write to the interpreter. Interface
+/// 13 has the values of a map that has a shape side by side, 16 bytes each
+/// ([`block::ENTRY`](crate::block::ENTRY)), where a key lay in front of each,
+/// and the shape itself four bytes earlier in the map's block
+/// ([`block::SHAPE`](crate::block::SHAPE)). And a function's row says where
+/// its site cells are from the time it is loaded
+/// ([`layout::FUNCTION_SITES`](crate::layout::FUNCTION_SITES)), where that was
+/// so once it had a body that ran. And no list and no map is borrowed while a
+/// body runs, which a body had to ask before it read or wrote one
+/// ([`mod@block`](crate::block)).
+pub const INTERFACE: u32 = 13;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64

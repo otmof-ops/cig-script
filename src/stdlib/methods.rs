@@ -938,7 +938,7 @@ fn m_inc(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         Some(idx) => idx,
         None => inner.insert_full(key.clone(), Value::Int(0)).0,
     };
-    let (_, slot) = inner.get_index_mut(idx).expect("just-inserted entry");
+    let slot = inner.value_at_mut(idx).expect("just-inserted entry");
     let new = match (&slot, &by) {
         (Value::Int(n), By::Int(d)) => Value::Int(
             n.checked_add(*d)

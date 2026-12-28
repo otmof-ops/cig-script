@@ -345,10 +345,10 @@ struct Proto {
     /// something for.
     native: std::cell::Cell<Has>,
     /// Per pc, the field cache of a `getfield` or `setfield` there: the
-    /// position its key last had in the map, as the tree-walker keeps one
-    /// per field expression. At a `callm`, the method cache: the
-    /// receiver's type and the builtin method it resolved to
-    /// ([`crate::stdlib::method_slot`]; 0 before the first call).
+    /// position its key last had, believed in a map that has no shape. At a `callm`,
+    /// the method cache: the receiver's type and the builtin method it
+    /// resolved to ([`crate::stdlib::method_slot`]; 0 before the first
+    /// call).
     hints: Vec<std::cell::Cell<u32>>,
     /// Per pc, what a `getfield` or `setfield` there last found of a map
     /// that has a shape: the shape, how far the field's value lies from
@@ -832,7 +832,7 @@ fn load_as(v: Verified<'_>, hash: Option<[u8; 32]>) -> Result<Rc<Program>, Diagn
     let mut funcs = Vec::new();
     let mut heads = Vec::new();
     flatten(&v.module().main, &mut funcs, &mut heads, &known, &ways)?;
-    Ok(Rc::new(Program {
+    let program = Rc::new(Program {
         funcs: Funcs(funcs.into_iter().map(OnceCell::from).collect()),
         functions: rows_of(&heads),
         heads,
@@ -848,7 +848,13 @@ fn load_as(v: Verified<'_>, hash: Option<[u8; 32]>) -> Result<Rc<Program>, Diagn
         late: std::cell::Cell::new(false),
         slice: std::cell::Cell::new(native::WHOLE),
         ways,
-    }))
+    });
+    for (func, proto) in program.funcs.0.iter().enumerate() {
+        if let Some(proto) = proto.get() {
+            program.knows(func, proto);
+        }
+    }
+    Ok(program)
 }
 
 /// A row for each function of a program, for native code.
@@ -915,6 +921,12 @@ impl Program {
     /// An entry of the cache makes the run's own machine one of the two
     /// that call an entry's typed entries: [`Late`] when the entry holds
     /// a body, [`LatePlain`] when it holds none.
+    ///
+    /// **Who offers native code promises something:** from here on no function
+    /// of the script's is called while the caller holds a borrow of a list or a
+    /// map ([`Value::List`], [`Value::Map`]). The code reads and writes them
+    /// without asking ([`cig_native::block`]). Rust's own guard sees such a
+    /// borrow only where the runtime itself goes to the value.
     pub fn offer_native(&self, source: crate::native::Source) {
         // One read of the section's footer: a program with no body
         // loads its native code at its first call, as before, and one
@@ -1444,7 +1456,6 @@ impl Program {
             if target.arity != d.b_u as usize {
                 return None;
             }
-            self.knows(callee, target);
             let through = d.op == Op::CALL;
             calls.add(*placed, (d.a, d.width, through), target.reg_count)?;
         }
@@ -1458,18 +1469,6 @@ impl Program {
             && self.funcs.get(index).is_some_and(Proto::is_bare)
     }
 
-    /// Native code knows from here on where the site cells of function `func`,
-    /// `proto`, are, and its constants. A `Cell<u64>` is laid out as its `u64`:
-    /// the cells are read where they lie. Both stay where they are for the run.
-    #[inline(always)]
-    fn knows(&self, func: usize, proto: &Proto) {
-        if !self.functions.is_known(func) {
-            let sites = proto.sites.as_ptr().cast::<u64>();
-            self.functions
-                .know(func, sites, proto.consts.as_ptr().cast());
-        }
-    }
-
     /// The program's build of native code number `n`: 0 for the one it was
     /// offered, and from 1 on those that came while it ran.
     fn build(&self, n: usize) -> Option<&Native> {
@@ -1477,6 +1476,17 @@ impl Program {
             None => self.native.get()?.as_ref(),
             Some(came) => self.came.get()?.get(came)?.get(),
         }
+    }
+
+    /// Function `func`, `proto`, is loaded. From here on native code knows where
+    /// its site cells are, and its constants: its own body does, one that has a call
+    /// of it in place, and one that asks which shape a literal in it makes. A
+    /// `Cell<u64>` is laid out as its `u64`: the cells are read where they lie. Both
+    /// stay where they are for the run.
+    fn knows(&self, func: usize, proto: &Proto) {
+        let sites = proto.sites.as_ptr().cast::<u64>();
+        let consts = proto.consts.as_ptr().cast();
+        self.functions.know(func, sites, consts);
     }
 
     /// Make function `index` ready to run: nothing when it is loaded; at
@@ -1505,7 +1515,8 @@ impl Program {
                     false => self.has_now(index),
                 };
                 proto.native.set(has.with_cells(!proto.plain));
-                let _ = slot.set(proto);
+                let proto = slot.get_or_init(|| proto);
+                self.knows(index, proto);
                 Ok(())
             }
             None => Err(broken("no such function", span)),
@@ -2266,9 +2277,9 @@ impl<'p> $Host<'_, '_, 'p> {
         let found = match shaped(&map, site) {
             Some(i) => map.field(i)?,
             None => {
-                let i = field_elsewhere(proto, at, &map, w.c())?;
+                let found = field_elsewhere(proto, at, &map, w.c())?;
                 ctx.ways = proto.ways.start();
-                map.get_index(i)?.1
+                found
             }
         };
         copy_into(slot, found);
@@ -2314,7 +2325,7 @@ impl<'p> $Host<'_, '_, 'p> {
             let (slot, Value::Map(map)) = self.two(w.a(), w.b())? else {
                 return None;
             };
-            copy_into(slot, map.try_borrow().ok()?.get_index(at)?.1);
+            copy_into(slot, map.try_borrow().ok()?.value_at(at)?);
             return Some(());
         }
         let Value::Int(i) = by else {
@@ -2791,9 +2802,9 @@ impl Host for $Host<'_, '_, '_> {
         let Ok(mut entries) = map.try_borrow_mut() else {
             return false;
         };
-        // The values lie in one block, each an entry after the last: the
-        // first one's address and what a site knows of the shape
-        // ([`learn`]) place every one of them.
+        // The values lie in one block, one after the other: the first one's
+        // address and what a site knows of the shape ([`learn`]) place every
+        // one of them.
         let Some((shape, first)) = entries.record_mut() else {
             return false;
         };
@@ -4390,7 +4401,6 @@ impl Machine<'_, $Tier> {
                 proto.spans.get(pc).copied().unwrap_or_default(),
             )
         })?;
-        program.knows(func, proto);
         // Machine code calls the function by itself from its first call on
         // that the VM made and could make so.
         if pc == 0 && !program.functions.is_open(func) && proto.can_be_called() {
@@ -6103,8 +6113,8 @@ impl<T: Tier> Machine<'_, T> {
                         ask_for_shape(map);
                         let map = map.borrow();
                         field_at(proto, d.pc as usize, &map, &name)
-                            .and_then(|i| map.get_index(i))
-                            .map(|(_, v)| v.clone())
+                            .and_then(|i| map.value_at(i))
+                            .cloned()
                     }
                     _ => None,
                 };
@@ -6128,17 +6138,12 @@ impl<T: Tier> Machine<'_, T> {
                 };
                 match (&obj, has) {
                     (Value::Map(map), Some(i)) => {
-                        if let Some((_, slot)) = map.borrow_mut().get_index_mut(i) {
+                        if let Some(slot) = map.borrow_mut().value_at_mut(i) {
                             *slot = v;
                         }
                     }
-                    _ => {
-                        let hint = proto
-                            .hints
-                            .get(at)
-                            .ok_or_else(|| broken("a pc past the function", span))?;
-                        set_field(&obj, &name, v, hint, span)?;
-                    }
+                    // No such field, or no map: there is no place to keep.
+                    _ => set_field(&obj, &name, v, &std::cell::Cell::new(0), span)?,
                 }
             }
             // A trailing `nop` gives the index its position, a second one
@@ -7688,10 +7693,7 @@ fn method_of_a_map<T: Tier>(
         let map = map.try_borrow().ok()?;
         let found = match shaped(&map, proto.sites.get(pc)?) {
             Some(i) => map.field(i)?,
-            None => {
-                let i = field_elsewhere(proto, pc, &map, d.b_u)?;
-                map.get_index(i)?.1
-            }
+            None => field_elsewhere(proto, pc, &map, d.b_u)?,
         };
         let Value::Func(f) = found else {
             return None;
@@ -8942,10 +8944,7 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
             let v = match shaped(&map, site) {
                 // A map of the site's shape is a row.
                 Some(i) => map.field(i)?.copy(),
-                None => map
-                    .get_index(field_elsewhere(proto, pc, &map, d.c())?)?
-                    .1
-                    .copy(),
+                None => field_elsewhere(proto, pc, &map, d.c())?.copy(),
             };
             v
         }
@@ -9137,7 +9136,7 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
                     let Value::Str(name) = proto.consts.get(d.b_u as usize)? else {
                         return None;
                     };
-                    match map.get(name) {
+                    match map.find_value(name) {
                         Some(Value::Func(_) | Value::Builtin(_)) => return None,
                         Some(_) => {}
                         None if shape != shape::NONE => site.set(u64::from(shape)),
@@ -9535,7 +9534,7 @@ fn fast_callm_l<R: FrameRegs + ?Sized>(
             let Value::Str(name) = proto.consts.get(d.b_u as usize)? else {
                 return None;
             };
-            match map.get(name) {
+            match map.find_value(name) {
                 // The function is called instead: the general path's
                 // case.
                 Some(Value::Func(_) | Value::Builtin(_)) => return None,
@@ -9658,9 +9657,10 @@ fn list_of<R: FrameRegs + ?Sized>(regs: &R, consts: &[Value], list: &[Operand]) 
 /// `site` is the instruction's own: the first map made there asks the
 /// tree of shapes for each key ([`Entries::add_field`]), and the site
 /// keeps the shape the map then has. Every later map of that literal
-/// holds the same keys in the same order, so it takes that shape with
-/// no tree asked ([`Entries::add_known`]). A literal whose keys make no
-/// shape (the tree is full) leaves the site empty and asks each time.
+/// holds the same keys in the same order. So it is its values, put side by
+/// side, and that shape: no tree is asked and no key looked at
+/// ([`Entries::fill_known`]). A literal whose keys make no shape (the tree
+/// is full) leaves the site empty and asks each time.
 ///
 /// The one place a `mapof` touches a map's entries: both tiers and the
 /// row of a function with cells come here.
@@ -9674,6 +9674,17 @@ fn map_of<R: FrameRegs + ?Sized>(
     let known = site.get() as u32;
     Value::record_with(|map| {
         map.make_room(list.len() / 2);
+        if known != shape::NONE {
+            return map.fill_known(known, |row| {
+                for pair in list.chunks_exact(2) {
+                    let [_, value] = pair else {
+                        return None;
+                    };
+                    shape::push(row, operand(regs, consts, *value)?.copy());
+                }
+                Some(())
+            });
+        }
         for pair in list.chunks_exact(2) {
             let [key, value] = pair else {
                 return None;
@@ -9681,14 +9692,9 @@ fn map_of<R: FrameRegs + ?Sized>(
             let Value::Str(key) = operand(regs, consts, *key)? else {
                 return None;
             };
-            let value = operand(regs, consts, *value)?.copy();
-            if known == shape::NONE {
-                map.add_field(key, value);
-            } else {
-                map.add_known(key, value, known);
-            }
+            map.add_field(key, operand(regs, consts, *value)?.copy());
         }
-        if known == shape::NONE && map.shape() != shape::NONE {
+        if map.shape() != shape::NONE {
             site.set(u64::from(map.shape()));
         }
         Some(())
@@ -10200,12 +10206,15 @@ fn ask_for_shape(map: &crate::value::Map) {
 }
 
 /// Where `map` has the field the site at `at` names, as the fast path
-/// finds it: by the map's shape when it is the one the site last met, else
-/// by the name, and the site keeps the shape. A site of a function whose
-/// registers carry cells is read here at first, and by native code after,
-/// which looks at the site alone.
+/// finds it: by the map's shape when it is the one the site last met, or one
+/// it met before that ([`ways`]), else by the name, and the site keeps the
+/// shape. A site of a function whose registers carry cells is read here at
+/// first, and by native code after, which looks at the site alone.
 fn field_at(proto: &Proto, at: usize, map: &Entries, name: &str) -> Option<usize> {
-    shaped(map, proto.sites.get(at)?).or_else(|| field_of_another(proto, at, map, name))
+    let site = proto.sites.get(at)?;
+    shaped(map, site)
+        .or_else(|| proto.ways.place(site, map.shape()))
+        .or_else(|| field_by_name(proto, at, map, name))
 }
 
 #[cfg(test)]
@@ -10214,14 +10223,37 @@ thread_local! {
     static BY_NAME: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Where `map`, whose shape is not the one the site at `at` last met, has the
-/// field that constant `name` of the function names.
+/// The field that constant `name` of the function names, in `map`, whose shape
+/// is not the one the site at `at` last met.
+///
+/// What the site knows besides is looked at first: where the field lies in maps
+/// of a shape it met before ([`ways`]), and in a map with no shape the place it
+/// found the field at last. It is there again as long as nothing is taken out of
+/// the map, and the key there tells. Nothing is called for that, and the rest is
+/// one jump away: around a call most registers would have to be saved each time.
 #[inline(never)]
-fn field_elsewhere(proto: &Proto, at: usize, map: &Entries, name: u32) -> Option<usize> {
+fn field_elsewhere<'m>(proto: &Proto, at: usize, map: &'m Entries, name: u32) -> Option<&'m Value> {
     let Value::Str(name) = proto.consts.get(name as usize)? else {
         return None;
     };
-    field_of_another(proto, at, map, name)
+    let shape = map.shape();
+    if shape != shape::NONE {
+        if let Some(place) = proto.ways.place(proto.sites.get(at)?, shape) {
+            return map.field(place);
+        }
+    } else if !map.is_unasked() {
+        let place = proto.hints.get(at)?.get() as usize;
+        if let Some(value) = map.value_if(place, name) {
+            return Some(value);
+        }
+    }
+    value_by_name(proto, at, map, name)
+}
+
+/// [`field_elsewhere`] where the site knows nothing of such a map.
+#[inline(never)]
+fn value_by_name<'m>(proto: &Proto, at: usize, map: &'m Entries, name: &Text) -> Option<&'m Value> {
+    map.value_at(field_by_name(proto, at, map, name)?)
 }
 
 /// What became of a field that was written.
@@ -10234,7 +10266,8 @@ enum Written {
 
 /// `map.name = value` where `map` has another shape than the one the site at `at`
 /// last met, with `name` a constant of the function. The field is where the map has
-/// it. Where the map hasn't got it, it is put at the end, and the site keeps the
+/// it, and what the site knows of that is looked at first, as [`field_elsewhere`]
+/// does. Where the map hasn't got it, it is put at the end, and the site keeps the
 /// shape the map has then: the next one that is that map without its last key, as
 /// the maps are that one constructor makes, gets key and shape without a look at
 /// its keys. `None`, with nothing done, for a map from data that nobody asked for
@@ -10250,47 +10283,70 @@ fn write_elsewhere(
     let Value::Str(name) = proto.consts.get(name as usize)? else {
         return None;
     };
-    let site = proto.sites.get(at)?;
-    let found = site.get();
-    let (to, place) = ((found >> 32) as u32, usize::from(found as u16));
-    // Only the site's own key can be the last one of the shape it keeps, when the
-    // place it keeps is that one's.
-    if map.len() == place && shape::comes_before(map.shape(), to) {
-        map.add_known(name, value.copy(), to);
-        return Some(Written::AtTheEnd);
-    }
-    if map.is_unasked() {
+    let shape = map.shape();
+    if shape != shape::NONE {
+        let site = proto.sites.get(at)?;
+        let found = site.get();
+        let (to, place) = ((found >> 32) as u32, usize::from(found as u16));
+        // Only the site's own key can be the last one of the shape it keeps, when the
+        // place it keeps is that one's.
+        if map.len() == place && shape::comes_before(shape, to) {
+            map.add_known(name, value.copy(), to);
+            return Some(Written::AtTheEnd);
+        }
+        if let Some(place) = proto.ways.place(site, shape) {
+            let slot = map.field_mut(place)?;
+            return Some(Written::Over(std::mem::replace(slot, value.copy())));
+        }
+    } else if map.is_unasked() {
         return None;
+    } else {
+        let place = proto.hints.get(at)?.get() as usize;
+        if let Some(slot) = map.value_mut_if(place, name) {
+            return Some(Written::Over(std::mem::replace(slot, value.copy())));
+        }
     }
-    if let Some(i) = field_of_another(proto, at, map, name) {
-        let slot = map.get_index_mut(i)?.1;
+    write_by_name(proto, at, map, name, value)
+}
+
+/// [`write_elsewhere`] where the site knows nothing of such a map, which is
+/// none that nobody asked for its shape yet.
+#[inline(never)]
+fn write_by_name(
+    proto: &Proto,
+    at: usize,
+    map: &mut Entries,
+    name: &Text,
+    value: &Value,
+) -> Option<Written> {
+    debug_assert!(!map.is_unasked());
+    if let Some(place) = field_by_name(proto, at, map, name) {
+        let slot = map.value_at_mut(place)?;
         return Some(Written::Over(std::mem::replace(slot, value.copy())));
     }
     map.add_field(name, value.copy());
     if map.shape() != shape::NONE {
+        let site = proto.sites.get(at)?;
         proto.ways.keep(site);
         learn(map, site, map.len() - 1);
     }
     Some(Written::AtTheEnd)
 }
 
-/// The same for a name at hand. A shape the site met before is found by that
-/// ([`ways`]), and leaves the site as it is; any other by the name, and then the
-/// site has this one, and the table what the site had.
+/// Where `map` has the field `name`, looked for by the name. From there on the
+/// site at `at` knows the map's shape, and the table what the site knew before
+/// ([`ways`]); of a map with no shape it keeps the place.
 #[inline(always)]
-fn field_of_another(proto: &Proto, at: usize, map: &Entries, name: &str) -> Option<usize> {
+fn field_by_name(proto: &Proto, at: usize, map: &Entries, name: &str) -> Option<usize> {
     // One from data gets its shape first, which is the general way's to give.
     if map.is_unasked() {
         return None;
-    }
-    let site = proto.sites.get(at)?;
-    if let Some(i) = proto.ways.place(site, map.shape()) {
-        return Some(i);
     }
     #[cfg(test)]
     BY_NAME.with(|n| n.set(n.get() + 1));
     let i = field_index(map, name, proto.hints.get(at)?)?;
     if map.shape() != shape::NONE {
+        let site = proto.sites.get(at)?;
         proto.ways.keep(site);
         learn(map, site, i);
     }
@@ -10388,17 +10444,20 @@ fn insert_other(
 }
 
 /// The position of `name` in `map`: the cached one when the key there is
-/// still `name`, else a lookup, which moves the cache (the tree-walker's
-/// field cache, the same rule).
+/// still `name`, else a lookup, which moves the cache. A map that has a shape
+/// is not asked for the key there: the site keeps the place by the shape, and
+/// comes here once for each.
 #[inline(always)]
 fn field_index(map: &Entries, name: &str, hint: &std::cell::Cell<u32>) -> Option<usize> {
     let guess = hint.get() as usize;
-    if let Some((k, _)) = map.get_index(guess) {
-        if **k == *name {
-            return Some(guess);
+    if map.shape() == shape::NONE {
+        if let Some((k, _)) = map.get_index(guess) {
+            if **k == *name {
+                return Some(guess);
+            }
         }
     }
-    let i = map.get_index_of(name)?;
+    let i = map.find_field(name)?;
     let place = u32::try_from(i).ok();
     // A method that the site keeps is a number from there on.
     let place = place.filter(|place| *place < crate::stdlib::FIRST_SLOT);
@@ -10425,7 +10484,9 @@ fn fast_no_field<R: FrameRegs + ?Sized>(
             let Value::Str(name) = proto.consts.get(d.c as usize)? else {
                 return None;
             };
-            if map.try_borrow().ok()?.get(name).is_some() {
+            // Nothing keeps that a shape lacks a key. So the shape's keys are
+            // asked for as a list, which it has from the first time on.
+            if map.try_borrow().ok()?.contains_key(name) {
                 return None;
             }
         }

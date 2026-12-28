@@ -317,7 +317,8 @@ struct Row {
     /// calls.
     code: Cell<u64>,
     /// The address of the function's site cells: one of eight bytes for each
-    /// pc of its code ([`mod@layout`](crate::layout)).
+    /// pc of its code ([`mod@layout`](crate::layout)). Zero until the runtime
+    /// has loaded the function, which it does before it first runs.
     sites: Cell<u64>,
     /// The address of the function's constants: a value for each, in their
     /// order, which stay as they are for as long as the program does.
@@ -370,8 +371,9 @@ impl Functions {
         self.0.as_ptr().cast()
     }
 
-    /// Where function `func`'s site cells are, and its constants, for its body,
-    /// and for one that has a call of it in place.
+    /// Where function `func`'s site cells are, and its constants: for its body,
+    /// for one that has a call of it in place, and for one that asks which shape
+    /// the maps of a literal in it have.
     pub fn know(&self, func: usize, sites: *const u64, consts: *const u8) {
         if let Some(row) = self.0.get(func) {
             row.sites.set(sites as u64);

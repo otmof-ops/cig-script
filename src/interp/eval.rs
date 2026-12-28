@@ -7,7 +7,7 @@ use super::env::{AssignError, Env, Scope};
 use super::ops::{binary, fast_binary, negate, range_fits};
 use super::{Interp, MAX_CALL_DEPTH};
 use crate::diagnostics::{runtime, type_error, Diagnostic, Kind};
-use crate::shape::{Entries, Key, Named};
+use crate::shape::{Entries, Key, Named, NONE};
 use crate::syntax::ast::*;
 use crate::syntax::span::Span;
 use crate::value::{FnBody, FnCode, Function, Text, Value, Walked};
@@ -1145,26 +1145,28 @@ impl Interp {
 // ----- helpers -----------------------------------------------------------------
 
 /// Where `name` is in `map`, trying the position the node found it at last
-/// time first. The hint is only a guess: it is believed when the key at that
-/// position is `name`, and otherwise the lookup runs and the hint moves, so a
-/// key removed, added or moved since cannot give a wrong answer.
+/// time first. The hint is that position and the shape the map had then
+/// ([`crate::shape`]), in the word's halves. In a map of the same shape the
+/// key is there, and no key is looked at. In a map that has no shape it is
+/// only a guess, believed when the key there is `name`. Otherwise the
+/// lookup runs and the hint moves, so a key removed, added or moved since
+/// cannot give a wrong answer.
 #[inline]
-fn field_index(map: &Entries, name: &str, hint: &Cell<u32>) -> Option<usize> {
-    let guess = hint.get() as usize;
-    if let Some((k, _)) = map.get_index(guess) {
-        if **k == *name {
-            return Some(guess);
-        }
+fn field_index(map: &Entries, name: &str, hint: &Cell<u64>) -> Option<usize> {
+    let (shape, guess) = ((hint.get() >> 32) as u32, hint.get() as u32 as usize);
+    if shape == map.shape()
+        && (shape != NONE || map.get_index(guess).is_some_and(|(k, _)| **k == *name))
+    {
+        return Some(guess);
     }
-    let i = map.get_index_of(name)?;
-    hint.set(i as u32);
+    let i = map.find_field(name)?;
+    hint.set(u64::from(map.shape()) << 32 | u64::from(i as u32));
     Some(i)
 }
 
 #[inline]
-fn field<'m>(map: &'m Entries, name: &str, hint: &Cell<u32>) -> Option<&'m Value> {
-    let (_, value) = map.get_index(field_index(map, name, hint)?)?;
-    Some(value)
+fn field<'m>(map: &'m Entries, name: &str, hint: &Cell<u64>) -> Option<&'m Value> {
+    map.value_at(field_index(map, name, hint)?)
 }
 
 /// A burn's label, as the tree-walker and the VM's `burn.enter` read it: a
@@ -1299,7 +1301,7 @@ pub(crate) fn set_field<N: Named + ?Sized>(
     obj: &Value,
     name: &N,
     new: Value,
-    hint: &Cell<u32>,
+    hint: &Cell<u64>,
     obj_span: Span,
 ) -> Result<(), Diagnostic> {
     match obj {
@@ -1307,7 +1309,7 @@ pub(crate) fn set_field<N: Named + ?Sized>(
             let mut map = map.borrow_mut();
             match field_index(&map, name.text(), hint) {
                 Some(i) => {
-                    if let Some((_, slot)) = map.get_index_mut(i) {
+                    if let Some(slot) = map.value_at_mut(i) {
                         *slot = new;
                     }
                 }
@@ -1332,7 +1334,7 @@ fn no_field_to_set(obj: &Value, name: &str, obj_span: Span) -> Diagnostic {
 pub(crate) fn stored_field(
     obj: &Value,
     name: &str,
-    hint: &Cell<u32>,
+    hint: &Cell<u64>,
     span: Span,
     obj_span: Span,
 ) -> Result<Value, Diagnostic> {

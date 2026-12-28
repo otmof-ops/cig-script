@@ -461,11 +461,12 @@ fn blocks_a_turn(setup: &str, body: &str) -> [f64; 2] {
 }
 
 /// cig-script#243: a record is two blocks, the map and its row of
-/// entries, and a key is the string the script holds, never a copy. Held
-/// by counts of allocations, each the same on both engines.
+/// values, and a key is the string the script holds, never a copy. A map
+/// that has no shape takes two more, for the keys it has to keep itself.
+/// Held by counts of allocations, each the same on both engines.
 #[test]
 fn a_record_is_two_blocks_and_no_key_is_copied() {
-    let setup = "roll a = \"ab\"\nroll b = \"cd\"\nroll c = \"ef\"\nroll d = \"gh\"\nroll kq = \"q\"\nroll kr = \"r\"\nroll k7 = \"k7\"\nroll m3 = {p: 1, q: 2, r: 3}\nroll m8 = {p: 1, q: 2, r: 3, s: 4, u: 5, v: 6, w: 7, x: 8}\nroll big = {}\nfor n in 0..40 {\n  big[\"k${n}\"] = n\n}";
+    let setup = "roll a = \"ab\"\nroll b = \"cd\"\nroll c = \"ef\"\nroll d = \"gh\"\nroll kp = \"p\"\nroll kq = \"q\"\nroll kr = \"r\"\nroll k7 = \"k7\"\nroll m3 = {p: 1, q: 2, r: 3}\nroll m8 = {p: 1, q: 2, r: 3, s: 4, u: 5, v: 6, w: 7, x: 8}\nroll big = {}\nfor n in 0..40 {\n  big[\"k${n}\"] = n\n}";
     // To the nearest block: a run's own lists grow a few times in two
     // thousand turns, which is a hundredth of a block a turn.
     let both = |body: &str, want: f64| {
@@ -477,23 +478,26 @@ fn a_record_is_two_blocks_and_no_key_is_copied() {
     // its entries, its table, a regrown table, and a `String` a key.
     both("  t = {k: i, w: 2}", 2.0);
     both("  t = {k: i, w: 2, x: i, y: i, z: i}", 2.0);
-    // An empty map takes its row with its first key; three keys more,
-    // each a string the script holds, take nothing.
+    // An empty map takes its row with its first key, and where no shape has
+    // that key a list of its keys and what holds it; three keys more, each a
+    // string the script holds, take nothing.
     both("  t = {}", 1.0);
-    both("  t = {}\n  t[a] = i", 2.0);
+    both("  t = {}\n  t[a] = i", 4.0);
     both(
         "  t = {}\n  t[a] = i\n  t[b] = i\n  t[c] = i\n  t[d] = i",
-        2.0,
+        4.0,
     );
+    // Where a literal went before, the shape has the keys a script computes.
+    both("  t = {}\n  t[kp] = i\n  t[kq] = i", 2.0);
     // A key that is an int is made once, from no `String`: the map, its
-    // row, the key. On the tree-walker; the VM's general path, which
-    // puts a computed key of a literal, takes blocks of its own.
+    // row, its list and the key. On the tree-walker; the VM's general path,
+    // which puts a computed key of a literal, takes blocks of its own.
     let [tree, _] = blocks_a_turn(setup, "  t = {[i]: 1}");
-    assert!((3.0..3.03).contains(&tree), "{tree} blocks for an int key");
+    assert!((5.0..5.03).contains(&tree), "{tree} blocks for an int key");
     // Fields by name: the keys are the shape's.
     both("  t = {}\n  t.x = i\n  t.y = i\n  t.z = i", 2.0);
     // `set` keeps the string it is given.
-    both("  t = {}\n  t.set(a, i)\n  t.set(b, i)", 2.0);
+    both("  t = {}\n  t.set(a, i)\n  t.set(b, i)", 4.0);
     // A key put where it already is, by each way: nothing.
     both(
         "  m3[a] = i\n  m3.p = i\n  m3.set(kq, i)\n  m3[kr] = i",

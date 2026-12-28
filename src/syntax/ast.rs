@@ -143,9 +143,10 @@ pub enum AssignTarget {
     Member {
         object: Expr,
         name: String,
-        /// Where the key was last found in the map: a hint, checked against
-        /// the key before it is trusted (cig-script#146).
-        hint: Cell<u32>,
+        /// Where the key was last found in a map, and that map's shape: a
+        /// hint, held to the next map's shape before it is trusted, or to the
+        /// key there where the map has none (cig-script#146).
+        hint: Cell<u64>,
     },
 }
 
@@ -407,8 +408,8 @@ pub enum ExprKind {
         object: Box<Expr>,
         name: String,
         safe: bool,
-        /// Where the key was last found in the map (see `AssignTarget::Member`).
-        hint: Cell<u32>,
+        /// Where the key was last found (see `AssignTarget::Member`).
+        hint: Cell<u64>,
     },
     Index {
         object: Box<Expr>,

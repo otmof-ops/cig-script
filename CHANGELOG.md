@@ -33,15 +33,21 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A record keeps its values alone** (#388, decision 0034). Each map had its keys
+  beside its values, though its shape says which keys it has. Making an object
+  counted every key, and so did copying and dropping it. Now the keys are the
+  shape's. Programs that make objects take 0.92 of the cycles they took, and ones
+  that read and write maps of more than 32 keys 0.85. Native code that was made for
+  an earlier build is made again.
+- **A value that is shown twice is shown as it was each time.** In
+  `exhale l, l.pop(), l, len(l)`, and the same way inside a string, the first `l`
+  was shown as it was *after* `pop`, where `l` is a `stick`. `cig run` did that;
+  `--engine tree` didn't.
 - **`m.inc("me")` where the map holds itself is an error like any other.** It ended
   cig (E901), since the message shows the entry while the map was being written.
 - **A map's own `len` behind 65,536 other keys isn't a text's.** Where one place in
   a script called `x.len()` on such a map and then on a text, `cig run` could call
   another of the text's methods. `--engine tree` didn't.
-- **A value that is shown twice is shown as it was each time.** In
-  `exhale l, l.pop(), l, len(l)`, and the same way inside a string, the first `l`
-  was shown as it was *after* `pop`, where `l` is a `stick`. `cig run` did that;
-  `--engine tree` didn't.
 - **A field that's added costs what one that's changed does** (#388, decision
   0032). `o.x = 1` on a map that had no `x` yet left the fast path, and the
   map's keys were looked through. Machine code had to hand the instruction to

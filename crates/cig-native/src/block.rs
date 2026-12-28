@@ -18,18 +18,22 @@
 //!     24     8  room   how many items the memory at `items` takes
 //!     32     8  items  the address of the first item
 //!     40     8  len    how many items there are
-//!     48     8         the runtime's own                          maps
-//!     56     4  shape  the map's shape, or zero for none
+//!     48     4         the runtime's own                          maps
+//!     52     4  shape  the map's shape, or zero for none
+//!     56     8         the runtime's own
 //!
 //!     16     8  row    the address of the function's row, or zero functions
 //!     64    16  captured   the variable it captured, of one
 //!     64     8             the address of the first, of several
 //! ```
 //!
-//! A list's item is a value ([`value::SIZE`](crate::value::SIZE)). A map's
-//! is an entry of [`ENTRY`] bytes, a key and then its value, which begins
-//! [`ENTRY_VALUE`] bytes in. A map with no shape keeps its entries somewhere
-//! else, and `room`, `items` and `len` say nothing of it.
+//! A list's item is a value ([`value::SIZE`](crate::value::SIZE)), and so is
+//! an item of a map that has a shape (since interface 13): one for each key
+//! that the shape has, in the order of those keys, which are nowhere in the
+//! block. An item takes [`ENTRY`] bytes, and its value begins
+//! [`ENTRY_VALUE`] bytes in. A map with no shape keeps its keys beside its
+//! items or all of it somewhere else, and `room`, `items` and `len` say
+//! nothing of which value is under which key.
 //!
 //! A function's row is the program's ([`frames::Functions`]); a value of a
 //! function that is no program's has none. A captured variable takes as much
@@ -44,10 +48,20 @@
 //! - It may count one holder more, and one less while there is more than
 //!   one. The last holder is the runtime's to take away: that frees the
 //!   block and what is in it.
-//! - It may read the items and write over them while `busy` is zero, and
-//!   add one behind the last where there is room for it, which it then
-//!   counts in `len`.
+//! - It may read the items and write over them. Behind the last of a list it
+//!   may add one where there is room for it, which it then counts in `len`; a
+//!   map has as many as its shape has keys.
 //! - It writes nothing else of the block.
+//!
+//! **Nobody has a list or a map open while native code runs** (since
+//! interface 13): `busy` is zero in every one that a body can reach, when it
+//! is entered and when whatever it called has returned. So a body need not
+//! ask. The runtime keeps to it by the way it is built. What runs a script's
+//! function takes the interpreter to itself, and a function that has a list
+//! or a map open never has that to give; what a helper opened it has closed
+//! when it returns; and nothing that is dropped runs any code of a script's. A
+//! program with cig built in that has native code run keeps to it as well: it
+//! calls no function of a script's while it holds a borrow of a list or a map.
 //!
 //! **Who holds this true.** The parts that are cig's own types are held at
 //! compile time, beside those types. The rest is laid out by Rust's library,
@@ -66,7 +80,8 @@ use std::rc::Rc;
 pub const COUNT: usize = 0;
 
 /// Where a list's or a map's block has a word that is zero while nobody
-/// reads or changes what is in it.
+/// reads or changes what is in it. No body meets another number there: it is
+/// for a build that looks after itself to see that this is so.
 pub const BUSY: usize = 16;
 
 /// Where a list's or a map's block says how many items the memory at
@@ -81,13 +96,13 @@ pub const ITEMS: usize = 32;
 pub const LEN: usize = 40;
 
 /// Where a map's block has its shape: four bytes, zero for none.
-pub const SHAPE: usize = 56;
+pub const SHAPE: usize = 52;
 
-/// A map's item: the bytes from one entry to the next.
-pub const ENTRY: usize = 24;
+/// A map's item, which is a value: the bytes from one to the next.
+pub const ENTRY: usize = 16;
 
-/// Where an entry's value begins.
-pub const ENTRY_VALUE: usize = 8;
+/// Where the value begins in it.
+pub const ENTRY_VALUE: usize = 0;
 
 /// Where a function's block has the address of the function's row.
 pub const ROW: usize = 16;
@@ -176,6 +191,12 @@ pub fn agrees<T>(held: &Rc<RefCell<T>>, items: (*const u8, usize, usize)) -> boo
         && word(LEN) == len
 }
 
+/// Whether the block of `held`, a map, has its shape where native code reads it
+/// ([`SHAPE`]). `shape` is the word the runtime reads it from.
+pub fn says_shape<T>(held: &Rc<RefCell<T>>, shape: *const u32) -> bool {
+    (shape as usize).checked_sub(address_of(held) as usize) == Some(SHAPE)
+}
+
 /// Whether a shared variable lies as native code reads one: `captured` is what
 /// a closure has of it, `held` its block and `at` where that has the value.
 ///
@@ -244,6 +265,31 @@ mod tests {
         assert!(agrees(&one, (first, room, len)));
         // What is no vector in a cell of one word more than itself.
         assert!(!agrees(&Rc::new(RefCell::new(5u64)), (first, room, len)));
+    }
+
+    /// A map's shape is one word of its own block, and no other word is.
+    #[test]
+    fn a_shape_is_the_word_at_its_place_in_the_maps_own_block() {
+        #[allow(dead_code)]
+        #[repr(C)]
+        struct Map {
+            row: Vec<[u64; 2]>,
+            kind: u8,
+            shape: u32,
+        }
+        let made = || {
+            Rc::new(RefCell::new(Map {
+                row: Vec::new(),
+                kind: 1,
+                shape: 7,
+            }))
+        };
+        let word = |map: &Rc<RefCell<Map>>| -> *const u32 { &map.borrow().shape };
+        let (one, other) = (made(), made());
+        assert!(says_shape(&one, word(&one)));
+        assert!(!says_shape(&one, word(&one).wrapping_sub(1)));
+        assert!(!says_shape(&one, word(&one).wrapping_add(1)));
+        assert!(!says_shape(&one, word(&other)));
     }
 
     /// What a closure has of a variable: the value, or a shared block.
