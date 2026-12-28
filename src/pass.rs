@@ -743,14 +743,23 @@ pub fn read_pass(arg: &str) -> Result<Pass, String> {
 /// Canonical JSON for a subject or a result: keys sorted, no whitespace,
 /// integers and strings only (a float could compare equal to an integer in
 /// one place and not another, so it is refused).
+///
+/// It is read back whole ([`crate::stdlib::json::read_own`]), so a value may nest as deep as
+/// that reads and no deeper. One that contains itself nests deeper than anything.
 pub fn canonical_json(v: &crate::value::Value) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
-    write_canonical(v, &mut out)?;
+    write_canonical(v, &mut out, 0)?;
     Ok(out)
 }
 
-fn write_canonical(v: &crate::value::Value, out: &mut Vec<u8>) -> Result<(), String> {
+fn write_canonical(v: &crate::value::Value, out: &mut Vec<u8>, depth: usize) -> Result<(), String> {
     use crate::value::Value;
+    const LEVELS: usize = crate::stdlib::json::OWN_LEVELS;
+    if depth > LEVELS {
+        return Err(format!(
+            "what nests deeper than {LEVELS} levels, or contains itself, cannot be part of a pass's subject or result"
+        ));
+    }
     match v {
         Value::Null => out.extend_from_slice(b"null"),
         Value::Bool(b) => out.extend_from_slice(if b.get() { b"true" } else { b"false" }),
@@ -767,7 +776,7 @@ fn write_canonical(v: &crate::value::Value, out: &mut Vec<u8>) -> Result<(), Str
                 if i > 0 {
                     out.push(b',');
                 }
-                write_canonical(x, out)?;
+                write_canonical(x, out, depth + 1)?;
             }
             out.push(b']');
         }
@@ -783,7 +792,7 @@ fn write_canonical(v: &crate::value::Value, out: &mut Vec<u8>) -> Result<(), Str
                 }
                 out.extend_from_slice(serde_json::to_string(k).map_err(|e| e.to_string())?.as_bytes());
                 out.push(b':');
-                write_canonical(v, out)?;
+                write_canonical(v, out, depth + 1)?;
             }
             out.push(b'}');
         }

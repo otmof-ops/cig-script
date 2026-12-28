@@ -1124,6 +1124,48 @@ exhale p.token
     assert_eq!(code, 1, "an edit deep inside a declared folder: {why}");
 }
 
+/// What a memo kept was read with 128 levels, and a deeper result came back as null
+/// with a pass that verified. One that holds itself ended cig.
+#[test]
+fn a_memo_gives_a_deep_result_back_and_refuses_one_that_holds_itself() {
+    let sb = Sandbox::new();
+    sb.write(
+        "s.cig",
+        r#"pull deep(n) {
+  roll x = ["end"]
+  for i in 0..n {
+    x = [x]
+  }
+  snuff x
+}
+for n in [3, 126, 127, 5000] {
+  burn {
+    stick p = pass.memo("check", str(n), pack(s) => deep(int(s)))
+    exhale n, p.result == deep(n), p.hit
+  }
+}
+pull ring() {
+  roll own = []
+  own.push(own)
+  snuff own
+}
+try {
+  burn {
+    pass.memo("check", "own", pack(s) => ring())
+  }
+} ashtray e {
+  exhale e.message.contains("contains itself")
+}
+"#,
+    );
+    let said = |hit: &str| {
+        let each = ["3", "126", "127", "5000"].map(|n| format!("{n} true {hit}\n"));
+        each.concat() + "true\n"
+    };
+    assert_eq!(sb.run_ok(&["run", "s.cig"]), said("false"));
+    assert_eq!(sb.run_ok(&["run", "s.cig"]), said("true"));
+}
+
 #[test]
 fn two_memos_with_one_subject_do_not_collide() {
     let sb = Sandbox::new();

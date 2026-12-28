@@ -149,6 +149,10 @@ pub struct Compensation {
     pub state_name: Option<String>,
     #[serde(default)]
     pub state: serde_json::Value,
+    /// The state map as rows, where it nests too deep for the tree that `state` is
+    /// ([`crate::stdlib::json::keep`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub state_rows: Vec<serde_json::Value>,
     pub line: u32,
     /// The burn's name (`burn (s, "deploy")`), used in place of the line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -173,6 +177,14 @@ pub struct Compensation {
 /// the line before it as written, and the first line that of the run's id,
 /// so a line edited, removed or reordered after the run no longer fits.
 pub const JOURNAL_FORMAT: u32 = 3;
+
+/// What a journal says of itself, on a line of its own, before the first state
+/// map in it that is kept as rows ([`Compensation::state_rows`]). An older cig
+/// doesn't know those and would run the undo with no state. It refuses the run
+/// by this number instead, as it refuses a journal of a newer format, and the
+/// cig that wrote it does the undo. A journal without such a state never says it,
+/// and older cigs read it.
+pub const ROWS_FORMAT: u32 = 4;
 
 /// The state of a journal's hash chain, found when it was loaded. A format
 /// 1 journal has no chain and is never checked.
@@ -440,13 +452,34 @@ fn tail_head_of<F: Read + Seek>(f: &mut F, len: u64) -> io::Result<TailHead> {
 pub fn rechain(text: &str, to_key: Option<&super::seal::Key>) -> (String, String) {
     let mut out = String::new();
     let mut prev: Option<String> = None;
-    for raw in text.lines().filter(|l| !l.trim().is_empty()) {
-        let Ok(mut v) = serde_json::from_str::<serde_json::Value>(raw) else {
-            out.push_str(raw);
+    let lines = lines_of(text);
+    for (n, (raw, _)) in lines.iter().enumerate() {
+        // One that nests too deep to be read whole keeps what is in it: only its
+        // link is written anew.
+        let is_deep = levels(raw) > OLD_LEVELS + AROUND;
+        let own = prev.as_ref().filter(|_| is_deep);
+        if let Some(line) = own.and_then(|prev| relinked(raw, prev)) {
+            prev = Some(link(to_key, line.as_bytes()));
+            out.push_str(&line);
             out.push('\n');
             continue;
+        }
+        let mut v = match line_json(raw) {
+            Ok(v) => v,
+            Err(_) => match behind_a_cut(raw) {
+                Some((_, v)) => v,
+                // The rest of a line that a crash cut off is nothing to keep.
+                None if lines.get(n + 1).is_none_or(|(_, is_behind)| *is_behind) => continue,
+                None => {
+                    out.push_str(raw);
+                    out.push('\n');
+                    continue;
+                }
+            },
         };
-        if v.get("format").is_some() && v.get("op").is_none() {
+        // The header is the first line. One further down that has a number says
+        // what a cig has to know to read on ([`ROWS_FORMAT`]), and that stays.
+        if n == 0 && v.get("format").is_some() && v.get("op").is_none() {
             v["format"] =
                 serde_json::Value::from(if to_key.is_some() { JOURNAL_FORMAT } else { 2 });
             if let Some(id) = v.get("run").and_then(|r| r.as_str()).map(str::to_string) {
@@ -529,6 +562,144 @@ pub fn resign_signed_in_place_under(
         Some(f) if f >= 3 => resign_in_place_under(run_dir, mac_key),
         _ => Ok(None),
     }
+}
+
+/// A state map was written into its line as the tree it is up to cig 1.26.0, however deep.
+/// So many levels of one are read back.
+const OLD_LEVELS: usize = 1_000;
+
+/// What stands around a state map in its line: the entry, the compensation, and the map.
+const AROUND: usize = 3;
+
+/// A line of a journal. `serde_json` reads 128 levels and calls a line that nests deeper
+/// damaged, and then nothing of that run could be undone.
+///
+/// A state map that is deeper than [`OLD_LEVELS`] is left where it is, and the undo that
+/// needs it says so when it is run. The rest of the run is undone.
+pub fn line_json(line: &str) -> serde_json::Result<serde_json::Value> {
+    let read = serde_json::from_str(line);
+    let deep = match &read {
+        Ok(_) => 0,
+        Err(_) => levels(line),
+    };
+    if deep < 128 {
+        return read;
+    }
+    if deep > OLD_LEVELS + AROUND {
+        let without = without_state(line);
+        return without.map_or(read, |line| serde_json::from_str(&line));
+    }
+    let mut from = serde_json::Deserializer::from_str(line);
+    from.disable_recursion_limit();
+    let v = serde_json::Value::deserialize(&mut from)?;
+    from.end()?;
+    Ok(v)
+}
+
+/// `line` with rows that are none ([`Compensation::state_rows`]) in the place of its state
+/// map, if it is an entry with one.
+fn without_state(line: &str) -> Option<String> {
+    const STATE: &str = "\"state\":";
+    let (mut depth, mut from) = (0_usize, None);
+    for (at, byte) in outside_texts(line) {
+        match byte {
+            b'"' if depth == 2 && from.is_none() && line[at..].starts_with(STATE) => {
+                from = Some(at);
+            }
+            b'[' | b'{' => depth += 1,
+            b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+                if let (Some(from), 2) = (from, depth) {
+                    let (before, behind) = (&line[..from], &line[at + 1..]);
+                    return Some(format!("{before}\"state_rows\":[null]{behind}"));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The bytes of a line of JSON that are in no text, and the quote that begins each text.
+fn outside_texts(line: &str) -> impl Iterator<Item = (usize, u8)> + '_ {
+    let (mut in_text, mut is_escaped) = (false, false);
+    line.bytes().enumerate().filter(move |(_, byte)| {
+        let was_in = in_text;
+        match byte {
+            _ if is_escaped => is_escaped = false,
+            b'\\' if in_text => is_escaped = true,
+            b'"' => in_text = !in_text,
+            _ => {}
+        }
+        !was_in
+    })
+}
+
+/// The lines of a journal, and of each whether it stood right behind the one before it.
+/// A crash can cut off a line's end alone, and cigs up to 1.26.0 wrote the next line there.
+/// `}{` is in no JSON, not in a text either with the quote that follows here.
+fn lines_of(text: &str) -> Vec<(&str, bool)> {
+    let mut all = Vec::new();
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let (mut rest, mut is_behind) = (line, false);
+        while let Some(at) = rest.find("}{\"seq\":") {
+            let (one, behind) = rest.split_at(at + 1);
+            all.push((one, is_behind));
+            (rest, is_behind) = (behind, true);
+        }
+        all.push((rest, is_behind));
+    }
+    all
+}
+
+/// What stands whole behind the rest of a line that a crash cut off. Cigs up to 1.26.0
+/// wrote the first marker of an undo there.
+fn behind_a_cut(line: &str) -> Option<(&str, serde_json::Value)> {
+    let marks = line.match_indices("{\"seq\":").filter(|(at, _)| *at > 0);
+    marks.into_iter().find_map(|(at, _)| {
+        let marker = line.get(at..)?;
+        let v: serde_json::Value = serde_json::from_str(marker).ok()?;
+        (v.get("op").is_none() && v["prev"].is_string()).then_some((marker, v))
+    })
+}
+
+/// `line` with another link to the one before it. That is the last thing in a line.
+fn relinked(line: &str, prev: &str) -> Option<String> {
+    let at = line.rfind("\"prev\":\"")?;
+    let link = line.get(at..)?;
+    let is_last = link.ends_with("\"}") && link.matches('"').count() == 4;
+    is_last.then(|| format!("{}\"prev\":\"{prev}\"}}", &line[..at]))
+}
+
+/// The name that a compensation's source has in a line with rows. A cig that doesn't know
+/// rows finds no source there and can't run the undo, whoever took the number out of the
+/// journal before: an older cig writes its own over it when a run comes in a parcel.
+const SOURCE: &str = "source_with_rows";
+
+/// The line of an entry whose state map is kept as rows says its source by another name.
+fn rename_source(v: &mut serde_json::Value, from: &str, to: &str) {
+    let own = v.get_mut("compensation").and_then(|c| c.as_object_mut());
+    if let Some(own) = own {
+        if let Some(source) = own.shift_remove(from) {
+            own.insert(to.to_string(), source);
+        }
+    }
+}
+
+/// How deep the lists and maps of a line of JSON nest.
+fn levels(line: &str) -> usize {
+    let (mut now, mut most) = (0_usize, 0);
+    for (_, byte) in outside_texts(line) {
+        match byte {
+            b'[' | b'{' => {
+                now += 1;
+                most = most.max(now);
+            }
+            b']' | b'}' => now = now.saturating_sub(1),
+            _ => {}
+        }
+    }
+    most
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -618,6 +789,12 @@ pub struct Journal {
     /// makes nothing durable and a run that burns is as durable as before
     /// from its first burn on.
     undurable: bool,
+    /// The line with [`ROWS_FORMAT`] is in it.
+    says_rows: bool,
+    /// Where the rest of a line lies that a crash cut off, or where the end of
+    /// the last one is missing. The next line is written there, on a line of
+    /// its own, and not behind it, where nobody could read it.
+    torn_at: Option<u64>,
 }
 
 impl Drop for Journal {
@@ -674,6 +851,8 @@ impl Journal {
         let mut format = JOURNAL_FORMAT;
         let mut mac_key: Option<super::seal::Key> = None;
         let mut pending = false;
+        let mut says_rows = false;
+        let mut torn_at = None;
         let file = match &run_dir {
             Some(dir) => {
                 fs::create_dir_all(dir.join("snapshots"))?;
@@ -691,6 +870,8 @@ impl Journal {
                 } else {
                     // Reopened: the chain goes on from the last intact line.
                     let mut loaded = Self::load(dir)?;
+                    says_rows = loaded.says_rows;
+                    torn_at = loaded.torn_at;
                     head = std::mem::take(&mut loaded.head);
                     chain = std::mem::take(&mut loaded.chain);
                     format = loaded.format;
@@ -719,6 +900,8 @@ impl Journal {
             mac_key,
             pending,
             undurable,
+            says_rows,
+            torn_at,
         })
     }
 
@@ -825,26 +1008,31 @@ impl Journal {
         // is checked and the chain reads as another key's).
         let mut mac_key: Option<super::seal::Key> = None;
         let mut unverifiable = false;
-        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        let mut says_rows = false;
+        let mut torn_at = None;
+        let lines = lines_of(&text);
         // Where each entry sits, by its number: a marker finds its entry in
         // one lookup, not a walk over every entry before it.
         let mut index: std::collections::HashMap<u64, usize> =
             std::collections::HashMap::with_capacity(lines.len());
-        for (i, line) in lines.iter().enumerate() {
-            let parsed: Result<serde_json::Value, _> = serde_json::from_str(line);
-            let v = match parsed {
-                Ok(v) => v,
+        for (i, (line, _)) in lines.iter().enumerate() {
+            let behind = || behind_a_cut(line).filter(|(_, v)| v["prev"] == expect.as_str());
+            let (line, mut v) = match line_json(line).map_err(|e| (e, behind())) {
+                Ok(v) => (*line, v),
+                Err((_, Some(whole))) => whole,
+                Err(_) if lines.get(i + 1).is_some_and(|(_, is_behind)| *is_behind) => continue,
                 // Only the last line may be damaged: that is what a crash
                 // mid-append leaves. Everything before it is intact and usable.
                 Err(_) if i + 1 == lines.len() => {
                     truncated = true;
+                    torn_at = Some((line.as_ptr() as usize - text.as_ptr() as usize) as u64);
                     break;
                 }
-                Err(e) => return Err(io::Error::new(io::ErrorKind::InvalidData, e)),
+                Err((e, _)) => return Err(io::Error::new(io::ErrorKind::InvalidData, e)),
             };
             if let Some(f) = v.get("format").and_then(|f| f.as_u64()) {
                 if v.get("op").is_none() {
-                    if f > u64::from(JOURNAL_FORMAT) {
+                    if f > u64::from(ROWS_FORMAT) {
                         let version = fs::read_to_string(run_dir.join("run.json"))
                             .ok()
                             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
@@ -856,6 +1044,10 @@ impl Journal {
                             &version,
                         ));
                     }
+                    says_rows |= f == u64::from(ROWS_FORMAT);
+                }
+                // The header is the first line, and says how the lines are chained.
+                if i == 0 && v.get("op").is_none() {
                     format = f as u32;
                     chain.format = format;
                     if format >= 3 {
@@ -950,6 +1142,7 @@ impl Journal {
                 }
                 continue;
             }
+            rename_source(&mut v, SOURCE, "source");
             let mut e: Entry = serde_json::from_value(v)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             if !map.is_empty() {
@@ -957,6 +1150,10 @@ impl Journal {
             }
             index.entry(e.seq).or_insert(entries.len());
             entries.push(e);
+        }
+        // The last line is whole, and its end is missing.
+        if torn_at.is_none() && !text.is_empty() && !text.ends_with('\n') {
+            torn_at = Some(text.len() as u64);
         }
         // A journal with no line is a run that burned nothing (#129): read
         // as the current format with nothing in it, and a first append
@@ -977,6 +1174,8 @@ impl Journal {
             mac_key,
             pending: empty,
             undurable: false,
+            says_rows,
+            torn_at,
         })
     }
 
@@ -1078,6 +1277,22 @@ impl Journal {
             }
             if self.file.is_none() {
                 super::pack::ensure_plain(dir)?;
+            }
+        }
+        if let (Some(at), Some(dir)) = (self.torn_at.take(), &self.run_dir) {
+            let journal = dir.join("journal.jsonl");
+            let mut journal = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(journal)?;
+            journal.set_len(at)?;
+            if at > 0 {
+                let mut last = [0];
+                journal.seek(SeekFrom::Start(at - 1))?;
+                journal.read_exact(&mut last)?;
+                if last != *b"\n" {
+                    journal.write_all(b"\n")?;
+                }
             }
         }
         if self.file.is_none() {
@@ -1222,8 +1437,17 @@ impl Journal {
             compensation,
         };
         if self.file.is_some() {
-            let v = serde_json::to_value(&entry)
+            let own = entry.compensation.as_ref();
+            let has_rows = own.is_some_and(|c| !c.state_rows.is_empty());
+            if has_rows && !self.says_rows {
+                self.append_line(serde_json::json!({ "format": ROWS_FORMAT }))?;
+                self.says_rows = true;
+            }
+            let mut v = serde_json::to_value(&entry)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            if has_rows {
+                rename_source(&mut v, "source", SOURCE);
+            }
             self.append_line(v)?;
         }
         self.entries.push(entry);
@@ -3539,6 +3763,252 @@ mod tests {
             .filter_map(|v| v["seq"].as_u64())
             .collect();
         assert_eq!(marked, vec![2, 1], "{text}");
+    }
+
+    /// An undo block's own op, and one with so many lists in one another as its state.
+    fn undo_block() -> Op {
+        Op::Compensate {
+            line: 1,
+            label: None,
+        }
+    }
+
+    fn with_state(levels: usize) -> Compensation {
+        let mut v = crate::value::Value::Int(7);
+        for _ in 0..levels {
+            v = crate::value::Value::list(vec![v]);
+        }
+        let kept = crate::stdlib::json::keep(&v, Default::default()).unwrap();
+        Compensation {
+            source: "exhale s".into(),
+            state_name: Some("s".into()),
+            state: kept.0,
+            state_rows: kept.1,
+            line: 1,
+            label: None,
+            command: None,
+            cwd: None,
+        }
+    }
+
+    /// `test` with the stack that a run has: a test has 2 MB, and a line that nests a
+    /// thousand levels is read by a function that calls itself.
+    fn as_a_run(test: impl FnOnce() + Send + 'static) {
+        let thread = std::thread::Builder::new().stack_size(256 << 20);
+        if let Err(panic) = thread.spawn(test).unwrap().join() {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    /// The journal of a run that wrote `a.txt` to `f.txt`, each `old` before, with an undo
+    /// block behind the first.
+    fn some_writes(root: &Path, files: usize, state: Option<usize>) -> String {
+        let run_dir = root.join("run");
+        let mut journal = Journal::open(Some(run_dir.clone())).unwrap();
+        let mut seq = 0;
+        for name in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"]
+            .iter()
+            .take(files)
+        {
+            let path = root.join(name);
+            fs::write(&path, "old").unwrap();
+            seq += 1;
+            let op = Op::Write {
+                path: path.clone(),
+                sensitive: false,
+            };
+            journal.record(seq, op).unwrap();
+            fs::write(&path, "new").unwrap();
+            if let (1, Some(levels)) = (seq, state) {
+                seq += 1;
+                let own = Some(with_state(levels));
+                journal.record_with(seq, undo_block(), own, false).unwrap();
+            }
+        }
+        drop(journal);
+        fs::read_to_string(run_dir.join("journal.jsonl")).unwrap()
+    }
+
+    #[test]
+    fn a_state_that_an_older_cig_wrote_costs_no_more_than_its_own_undo() {
+        as_a_run(|| {
+            // One more than there may be in a state map: this state is a list itself.
+            let most = OLD_LEVELS + 1;
+            for levels in [120, 126, most, most + 1, 5_000] {
+                let _home = scratch_home();
+                let tmp = tempfile::tempdir().unwrap();
+                let run_dir = tmp.path().join("run");
+                let text = some_writes(tmp.path(), 2, Some(1));
+                let deep = format!("{}7{}", "[".repeat(levels), "]".repeat(levels));
+                let older = text.replace("\"state\":[7]", &format!("\"state\":{deep}"));
+                assert_ne!(older, text);
+                let (older, _) = rechain(&older, journal_key().as_ref());
+                assert!(older.contains(&deep), "its state is as it was");
+                fs::write(run_dir.join("journal.jsonl"), &older).unwrap();
+                let mut loaded = Journal::load(&run_dir).unwrap();
+                assert!(loaded.chain().broken_at.is_none() && !loaded.truncated());
+                let mut ran = Vec::new();
+                let report = loaded.rollback_with(&mut |own| {
+                    let state = crate::stdlib::json::kept(&own.state, &own.state_rows);
+                    let state = state.ok_or("the state can't be read")?;
+                    ran.push((own.source.clone(), state.repr().len()));
+                    Ok(())
+                });
+                for name in ["a.txt", "b.txt"] {
+                    let now = fs::read_to_string(tmp.path().join(name)).unwrap();
+                    assert_eq!(now, "old", "{levels} levels: {report:?}");
+                }
+                assert_eq!(report.clean(), levels <= most, "{levels}: {report:?}");
+                assert_eq!(ran.len(), usize::from(levels <= most));
+                assert!(ran.iter().all(|(source, _)| source == "exhale s"));
+            }
+        });
+    }
+
+    #[test]
+    fn what_a_crash_left_of_a_line_goes_before_the_next_is_written() {
+        let line_at = |text: &str, n: usize| -> usize {
+            let lines = text.split_inclusive('\n').take(n);
+            lines.map(str::len).sum()
+        };
+        for part in [0, 1, 2, 3, 40, 80, 99, 100] {
+            let _home = scratch_home();
+            let tmp = tempfile::tempdir().unwrap();
+            let run_dir = tmp.path().join("run");
+            let journal = run_dir.join("journal.jsonl");
+            let text = some_writes(tmp.path(), 3, None);
+            assert_eq!(text.lines().count(), 4, "{text}");
+            // The third write's line came as far as this, and the write itself never was.
+            let (start, whole) = (line_at(&text, 3), text.len() - 1);
+            let cut = start + (whole - start) * part / 100;
+            fs::write(tmp.path().join("c.txt"), "old").unwrap();
+            fs::write(&journal, &text[..cut]).unwrap();
+            let mut loaded = Journal::load(&run_dir).unwrap();
+            let is_torn = (1..100).contains(&part);
+            assert_eq!(loaded.truncated(), is_torn, "{part}%");
+            let left = if part == 100 { 3 } else { 2 };
+            assert_eq!(loaded.entries().len(), left);
+            assert!(loaded.rollback().clean());
+            drop(loaded);
+            let after = fs::read_to_string(&journal).unwrap();
+            // Again, and once more after it was signed anew: every line is whole.
+            let anew = rechain(&after, journal_key().as_ref()).0;
+            for text in [&after, &anew] {
+                fs::write(&journal, text).unwrap();
+                let again = Journal::load(&run_dir).unwrap();
+                assert!(!again.truncated() && again.chain().broken_at.is_none());
+                assert!(again.entries().iter().all(|e| e.restored), "{part}%");
+            }
+            if part == 0 {
+                continue;
+            }
+            // Cigs up to 1.26.0 wrote the first marker behind what was left, or right
+            // behind the whole line that lost its end.
+            let good = if is_torn { start } else { cut + 1 };
+            let (good, markers) = after.split_at(good);
+            let glued = match is_torn {
+                true => format!("{good}{}{markers}", &text[start..cut]),
+                false => format!("{}{markers}", good.trim_end()),
+            };
+            let anew = rechain(&glued, journal_key().as_ref()).0;
+            assert_eq!(anew.len() < glued.len(), is_torn, "what was left is gone");
+            for text in [&glued, &anew] {
+                fs::write(&journal, text).unwrap();
+                let again = Journal::load(&run_dir).unwrap();
+                assert!(!again.truncated() && again.chain().broken_at.is_none());
+                assert_eq!(again.entries().len(), left);
+                assert!(again.entries().iter().all(|e| e.restored), "{part}%");
+            }
+            // Anything else behind it is no line of ours.
+            let other = glued.replace("\"prev\":\"", "\"prev\":\"0");
+            fs::write(&journal, other).unwrap();
+            let other = Journal::load(&run_dir);
+            assert!(other.map_or(true, |j| j.chain().other_key), "{part}%");
+        }
+    }
+
+    #[test]
+    fn a_line_is_read_from_as_deep_as_an_older_cig_wrote_it() {
+        let line = |levels: usize| {
+            let (open, close) = ("[".repeat(levels - 1), "]".repeat(levels - 1));
+            format!(r#"{{"text":"[[{{\"","state":{open}7{close}}}"#)
+        };
+        as_a_run(move || {
+            for deep in [2, 126, 127, 128, 129, 500, OLD_LEVELS + AROUND] {
+                assert_eq!(levels(&line(deep)), deep);
+                let v = line_json(&line(deep)).expect("read");
+                assert_eq!(v["text"], "[[{\"");
+            }
+            // Deeper only where the state of an undo block is, and that isn't one.
+            assert!(line_json(&line(OLD_LEVELS + AROUND + 1)).is_err());
+            // A line that was cut off is damaged, however deep it was.
+            for deep in [3, 200, 2_000] {
+                let whole = line(deep);
+                assert!(line_json(&whole[..whole.len() - 1]).is_err());
+                assert!(line_json(&format!("{whole}]")).is_err());
+            }
+        });
+    }
+
+    #[test]
+    fn a_journal_says_a_newer_format_before_a_state_that_needs_it() {
+        let _home = scratch_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let op = undo_block();
+        let numbers = |text: &str| -> Vec<u64> {
+            let lines = text.lines().map(|l| line_json(l).unwrap());
+            lines.filter_map(|v| v["format"].as_u64()).collect()
+        };
+        for (n, levels) in [vec![3, 90], vec![3, 200, 4, 300]].into_iter().enumerate() {
+            let run_dir = tmp.path().join(format!("run-{n}"));
+            let mut journal = Journal::open(Some(run_dir.clone())).unwrap();
+            for (seq, levels) in (1..).zip(&levels) {
+                let own = Some(with_state(*levels));
+                journal.record_with(seq, op.clone(), own, false).unwrap();
+            }
+            drop(journal);
+            let text = fs::read_to_string(run_dir.join("journal.jsonl")).unwrap();
+            // Once, and in front of the first one that is too deep for a tree.
+            let want = [
+                vec![u64::from(JOURNAL_FORMAT)],
+                vec![3, u64::from(ROWS_FORMAT)],
+            ];
+            assert_eq!(numbers(&text), want[n], "{text}");
+            assert!(n == 0 || text.lines().nth(2).unwrap().contains("\"format\":4"));
+            // An older cig that lost the number finds no source to run with no state.
+            let lines = text.lines().map(|l| line_json(l).unwrap());
+            for own in lines.filter_map(|v| v.get("compensation").cloned()) {
+                let (rows, names) = (own.get("state_rows"), [own.get("source"), own.get(SOURCE)]);
+                assert_eq!(names.map(|n| n.is_some()), [rows.is_none(), rows.is_some()]);
+            }
+            let loaded = Journal::load(&run_dir).unwrap();
+            assert_eq!(
+                (loaded.format(), loaded.says_rows),
+                (JOURNAL_FORMAT, n == 1)
+            );
+            assert!(loaded.chain().broken_at.is_none() && !loaded.chain().unverified);
+            assert_eq!(loaded.entries().len(), levels.len());
+            for (e, levels) in loaded.entries().iter().zip(&levels) {
+                let own = e.compensation.as_ref().expect("its state");
+                assert_eq!(own.source, "exhale s");
+                let state = crate::stdlib::json::kept(&own.state, &own.state_rows).unwrap();
+                let line = crate::stdlib::json::line_of(&state).unwrap();
+                assert_eq!(line.len(), 2 * levels + 1, "{line}");
+            }
+            // Chained anew, it says the same of itself, and the chain holds.
+            for key in [journal_key(), None] {
+                let (again, _) = rechain(&text, key.as_ref());
+                let header = if key.is_some() { 3 } else { 2 };
+                let mut want = want[n].clone();
+                want[0] = header;
+                assert_eq!(numbers(&again), want);
+                fs::write(run_dir.join("journal.jsonl"), &again).unwrap();
+                let loaded = Journal::load(&run_dir).unwrap();
+                assert!(loaded.chain().broken_at.is_none(), "{again}");
+                assert_eq!(u64::from(loaded.format()), header);
+                assert_eq!(loaded.entries().len(), levels.len());
+            }
+        }
     }
 
     #[test]

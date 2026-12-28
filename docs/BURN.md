@@ -344,9 +344,13 @@ its writes as the hop's.
 
 A **compensation** is the other half. `burn (s) { ... } unburn { ... }`
 journals the `unburn` block's source and the state map `s` when the block
-completes (`Op::Compensate`, reversible: it *is* the reversal), and only
-then stamps the block's irreversible ops `compensated`, in the journal as
-on disk. Rollback,
+completes (`Op::Compensate`, reversible: it *is* the reversal). A state may
+nest as deep as it likes: one of more than 100 levels, or one that holds the
+same large parts many times, is kept as flat rows (`state_rows`), each list and
+each map after those it holds, where `[n]` stands for row `n`. The block's
+source is called `source_with_rows` there, and the journal says
+`{"format": 4}` before the first of those. Only then are the block's
+irreversible ops stamped `compensated`, in the journal as on disk. Rollback,
 here or in `cig unburn` later, runs each compensation at its place in the
 newest-first order, in a fresh interpreter with effects allowed and nothing
 journaled. Hops inside such a block are labelled `compensated` in the plan,

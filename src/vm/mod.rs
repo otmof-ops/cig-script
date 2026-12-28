@@ -7304,6 +7304,7 @@ impl<T: Tier> Machine<'_, T> {
                         source: c.source,
                         state_name: c.state_name,
                         state: serde_json::Value::Null,
+                        state_rows: Vec::new(),
                         line: c.line,
                         label: b.label,
                         command: None,

@@ -77,10 +77,7 @@ fn pass_value(p: &Pass, hit: Option<bool>) -> Value {
     m.insert("root".into(), Value::str(cig_pass::hex(&p.root_id())));
     m.insert("kind".into(), Value::str(&p.kind));
     m.insert("subject".into(), Value::str(cig_pass::hex(&p.subject)));
-    let result = std::str::from_utf8(&p.result)
-        .ok()
-        .and_then(|t| super::json::read(t).ok())
-        .unwrap_or(Value::Null);
+    let result = super::json::read_own(&p.result).unwrap_or(Value::Null);
     m.insert("result".into(), result);
     m.insert("issued".into(), Value::str(cig_pass::iso(p.issued_ms)));
     m.insert(
@@ -437,7 +434,7 @@ fn keyed_subject(i: &Interp, canonical: &[u8], code: bool) -> Vec<u8> {
 /// pass. The same keys as a pass map where they mean anything.
 fn unissued(result: &[u8], why: &str) -> Value {
     let mut m = Entries::unshaped(5);
-    let value = super::json::read_slice(result).unwrap_or(Value::Null);
+    let value = super::json::read_own(result).unwrap_or(Value::Null);
     m.insert("result".into(), value);
     m.insert("hit".into(), Value::bool(false));
     m.insert("id".into(), Value::Null);

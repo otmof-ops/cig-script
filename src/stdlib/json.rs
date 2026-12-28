@@ -13,7 +13,7 @@ use crate::value::{expect_str, Builtin, Effect, Items, Value};
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::Serialize;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -67,6 +67,21 @@ pub fn read(text: &str) -> Result<Value, serde_json::Error> {
     let value = Reading(None).deserialize(&mut de)?;
     de.end()?;
     Ok(value)
+}
+
+/// So many levels of a text that cig wrote itself are read, and so many it writes.
+pub const OWN_LEVELS: usize = 10_000;
+
+/// [`read`] of a text that cig wrote itself, with no more than [`OWN_LEVELS`]: a value that a
+/// script made nests as deep as it likes, and `serde_json` reads 128 levels.
+pub fn read_own(text: &[u8]) -> Result<Value, serde_json::Error> {
+    read_slice(text).or_else(|_| {
+        let mut de = serde_json::Deserializer::from_slice(text);
+        de.disable_recursion_limit();
+        let value = Reading(None).deserialize(&mut de)?;
+        de.end()?;
+        Ok(value)
+    })
 }
 
 /// [`read`] of bytes.
@@ -258,7 +273,7 @@ impl Visitor<'_> for KeyAt<'_> {
 
 /// `v` as JSON text, in one line or `pretty`, for the builtin `name`: written from the
 /// value itself in one walk, in the words `serde_json` has for the tree that
-/// [`from_value`] makes of it. Where the walk is lies in a list, not on the thread's
+/// [`Tree`] makes of it. Where the walk is lies in a list, not on the thread's
 /// stack, so a value may be nested as deep as memory goes.
 fn text_of(v: &Value, pretty: bool, name: &str, span: Span) -> Result<String, Diagnostic> {
     let mut to = Writer {
@@ -457,55 +472,282 @@ fn no_json(v: &Value) -> Diagnostic {
     type_error(format!("json: cannot encode a {}", v.type_name()))
 }
 
-/// A value as a tree of `serde_json`'s: for what keeps one, or puts it in another.
-pub fn from_value(v: &Value, span: Span) -> Result<serde_json::Value, Diagnostic> {
-    from_value_in(v, span, &mut Vec::new())
+/// `v` as a line of JSON. A value that has none (a function, one that contains itself)
+/// says so.
+pub fn line_of(v: &Value) -> Result<String, Diagnostic> {
+    text_of(v, false, "json", Span::default())
 }
 
-/// `seen` holds the lists and maps being encoded further up the walk: a
-/// value that contains itself has no JSON, and says so instead of
-/// overflowing the stack.
-fn from_value_in(
+/// So many levels a value may have to be kept as the tree it is. `serde_json` reads 128,
+/// and what a value is kept in takes some of them.
+const TREE: usize = 100;
+
+/// So many parts of a value are made into a tree without a look at how often it holds the
+/// same one.
+const PARTS: u64 = 100_000;
+
+/// A value that is kept as JSON and read again: the tree of it, or `null` and its rows.
+///
+/// It is rows if it nests deeper than [`TREE`], which can be read however deep that is. It
+/// is rows as well if it's large and mostly the same parts in many places: a tree has them
+/// all again in each place, and forty lists that each hold the last one twice would be
+/// 2 to the 40th.
+pub fn keep(
     v: &Value,
     span: Span,
-    seen: &mut Vec<usize>,
-) -> Result<serde_json::Value, Diagnostic> {
+) -> Result<(serde_json::Value, Vec<serde_json::Value>), Diagnostic> {
+    let mut walk = Tree::new(PARTS);
+    if let Some(tree) = walk.of(v).map_err(|e| e.at(span))? {
+        return Ok((tree, Vec::new()));
+    }
+    let rows = rows_of(v).map_err(|e| e.at(span))?;
+    // A large one of no great depth stays a tree, which older cigs can read.
+    if !walk.is_deep && parts_of_tree(&rows) <= 2 * parts_of(&rows) {
+        if let Some(tree) = Tree::new(u64::MAX).of(v).map_err(|e| e.at(span))? {
+            return Ok((tree, Vec::new()));
+        }
+    }
+    Ok((serde_json::Value::Null, rows))
+}
+
+/// How many parts there are in these rows.
+fn parts_of(rows: &[serde_json::Value]) -> u64 {
+    rows.iter().map(|row| parts_in(row).count() as u64).sum()
+}
+
+/// How many parts the tree has that these are the rows of.
+fn parts_of_tree(rows: &[serde_json::Value]) -> u64 {
+    let mut each: Vec<u64> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let all = parts_in(row).map(|part| {
+            let of = part.as_array().and_then(|of| of.first()?.as_u64());
+            let of = of.and_then(|n| each.get(usize::try_from(n).ok()?));
+            of.copied().unwrap_or(0).saturating_add(1)
+        });
+        each.push(all.fold(0, u64::saturating_add));
+    }
+    each.pop().unwrap_or(0)
+}
+
+/// The items or the values of a row.
+fn parts_in(row: &serde_json::Value) -> Box<dyn Iterator<Item = &serde_json::Value> + '_> {
+    match row {
+        serde_json::Value::Array(items) => Box::new(items.iter()),
+        serde_json::Value::Object(map) => Box::new(map.values()),
+        _ => Box::new(std::iter::empty()),
+    }
+}
+
+/// The value that [`keep`] kept, or `None` if `rows` are none of its.
+pub fn kept(tree: &serde_json::Value, rows: &[serde_json::Value]) -> Option<Value> {
+    match rows.is_empty() {
+        true => Some(to_value(tree.clone())),
+        false => of_rows(rows),
+    }
+}
+
+/// The walk that makes a value a tree of `serde_json`'s.
+struct Tree {
+    /// The lists and maps being encoded further up the walk: a value that
+    /// contains itself has no JSON, and says so.
+    seen: Vec<usize>,
+    /// How many parts it may still have.
+    left: u64,
+    /// It ended at a value that nests deeper than [`TREE`].
+    is_deep: bool,
+}
+
+impl Tree {
+    fn new(left: u64) -> Tree {
+        Tree {
+            seen: Vec::new(),
+            left,
+            is_deep: false,
+        }
+    }
+
+    /// `v` as a tree, or `None` if it nests too deep or has too many parts.
+    fn of(&mut self, v: &Value) -> Result<Option<serde_json::Value>, Diagnostic> {
+        self.left = match self.left.checked_sub(1) {
+            Some(left) => left,
+            None => return Ok(None),
+        };
+        let place = match v {
+            Value::List(l) => Rc::as_ptr(l).cast::<()>() as usize,
+            Value::Map(m) => Rc::as_ptr(m).cast::<()>() as usize,
+            _ => return scalar(v).map(Some),
+        };
+        if self.seen.contains(&place) {
+            return Err(contains_itself());
+        }
+        if self.seen.len() == TREE {
+            self.is_deep = true;
+            return Ok(None);
+        }
+        self.seen.push(place);
+        let tree = match v {
+            Value::List(l) => {
+                let mut out = Vec::with_capacity(l.borrow().len());
+                for item in l.borrow().iter() {
+                    match self.of(item)? {
+                        Some(item) => out.push(item),
+                        None => return Ok(None),
+                    }
+                }
+                serde_json::Value::Array(out)
+            }
+            Value::Map(m) => {
+                let mut out = serde_json::Map::with_capacity(m.borrow().len());
+                for (k, v) in m.borrow().iter() {
+                    match self.of(v)? {
+                        Some(v) => out.insert(k.to_string(), v),
+                        None => return Ok(None),
+                    };
+                }
+                serde_json::Value::Object(out)
+            }
+            _ => serde_json::Value::Null,
+        };
+        self.seen.pop();
+        Ok(Some(tree))
+    }
+}
+
+/// What is neither a list nor a map.
+fn scalar(v: &Value) -> Result<serde_json::Value, Diagnostic> {
     Ok(match v {
         Value::Null => serde_json::Value::Null,
         Value::Bool(b) => serde_json::Value::Bool(b.get()),
         Value::Int(i) => serde_json::Value::from(*i),
         Value::Float(f) => serde_json::Number::from_f64(f.get())
             .map(serde_json::Value::Number)
-            .ok_or_else(|| not_finite().at(span))?,
+            .ok_or_else(not_finite)?,
         Value::Str(s) => serde_json::Value::String(s.to_string()),
-        Value::List(l) => {
-            let key = std::rc::Rc::as_ptr(l) as *const () as usize;
-            if seen.contains(&key) {
-                return Err(contains_itself().at(span));
-            }
-            seen.push(key);
-            let mut out = Vec::with_capacity(l.borrow().len());
-            for item in l.borrow().iter() {
-                out.push(from_value_in(item, span, seen)?);
-            }
-            seen.pop();
-            serde_json::Value::Array(out)
-        }
-        Value::Map(m) => {
-            let key = std::rc::Rc::as_ptr(m) as *const () as usize;
-            if seen.contains(&key) {
-                return Err(contains_itself().at(span));
-            }
-            seen.push(key);
-            let mut out = serde_json::Map::with_capacity(m.borrow().len());
-            for (k, v) in m.borrow().iter() {
-                out.insert(k.to_string(), from_value_in(v, span, seen)?);
-            }
-            seen.pop();
-            serde_json::Value::Object(out)
-        }
-        other => return Err(no_json(other).at(span)),
+        other => return Err(no_json(other)),
     })
+}
+
+/// A list or a map that is becoming a row.
+struct Row {
+    of: Of,
+    /// The place where the walk goes on in it.
+    at: usize,
+    json: serde_json::Value,
+}
+
+impl Row {
+    fn new(of: Of) -> Row {
+        let json = match &of {
+            Of::List(_) => serde_json::Value::Array(Vec::new()),
+            Of::Map(_) => serde_json::Value::Object(serde_json::Map::new()),
+        };
+        Row { of, at: 0, json }
+    }
+
+    /// Its next part and, if it is a map, the key of that.
+    fn next(&self) -> Option<(usize, Option<String>, Value)> {
+        match &self.of {
+            Of::List(list) => {
+                let v = list.borrow().get(self.at)?.clone();
+                Some((self.at + 1, None, v))
+            }
+            Of::Map(map) => {
+                let map = map.borrow();
+                let (place, key, v) = map.entry_from(self.at)?;
+                Some((place + 1, Some(key.to_string()), v.clone()))
+            }
+        }
+    }
+
+    fn put(&mut self, key: Option<String>, part: serde_json::Value) {
+        match (&mut self.json, key) {
+            (serde_json::Value::Array(items), _) => items.push(part),
+            (serde_json::Value::Object(map), Some(key)) => {
+                map.insert(key, part);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `v`, a list or a map, as rows: one for each list and each map in it, behind those it
+/// holds, so that the last is `v` itself. In another's row it stands as `[n]`, the number
+/// of its own; what is neither a list nor a map stands there as it is. What is held
+/// in two places is one row. The walk is in a list, not on the thread's stack.
+fn rows_of(v: &Value) -> Result<Vec<serde_json::Value>, Diagnostic> {
+    let own = |v: &Value| match v {
+        Value::List(list) => Some(Of::List(Rc::clone(list))),
+        Value::Map(map) => Some(Of::Map(Rc::clone(map))),
+        _ => None,
+    };
+    let mut rows = Vec::new();
+    // The row of each that is done, by where it lies, and nothing for one that the walk
+    // is in. `v` holds them all, so no place is used twice.
+    let mut met: HashMap<usize, Option<usize>> = HashMap::new();
+    let mut open: Vec<Row> = own(v).map(Row::new).into_iter().collect();
+    if let Some(row) = open.first() {
+        met.insert(row.of.place(), None);
+    }
+    while let Some(row) = open.last_mut() {
+        let Some((on, key, part)) = row.next() else {
+            if let Some(row) = open.pop() {
+                met.insert(row.of.place(), Some(rows.len()));
+                rows.push(row.json);
+            }
+            continue;
+        };
+        let Some(of) = own(&part) else {
+            row.put(key, scalar(&part)?);
+            row.at = on;
+            continue;
+        };
+        match met.get(&of.place()) {
+            Some(Some(n)) => {
+                row.put(key, serde_json::json!([n]));
+                row.at = on;
+            }
+            Some(None) => return Err(contains_itself()),
+            // It is a row first, and then this part is looked at again.
+            None => {
+                met.insert(of.place(), None);
+                open.push(Row::new(of));
+            }
+        }
+    }
+    Ok(rows)
+}
+
+/// The value that has these rows.
+fn of_rows(rows: &[serde_json::Value]) -> Option<Value> {
+    let mut made: Vec<Value> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let part = |part: &serde_json::Value| match part {
+            serde_json::Value::Array(of) => match of.as_slice() {
+                [n] => made.get(usize::try_from(n.as_u64()?).ok()?).cloned(),
+                _ => None,
+            },
+            serde_json::Value::Object(_) => None,
+            scalar => Some(to_value(scalar.clone())),
+        };
+        let one = match row {
+            serde_json::Value::Array(items) => {
+                Value::list(items.iter().map(part).collect::<Option<_>>()?)
+            }
+            serde_json::Value::Object(map) => {
+                let mut out = Entries::unshaped(map.len());
+                for (k, v) in map {
+                    out.insert(Key::from(k.as_str()), part(v)?);
+                }
+                if out.is_empty() {
+                    out.clear();
+                }
+                Value::record(out)
+            }
+            _ => return None,
+        };
+        made.push(one);
+    }
+    made.pop()
 }
 
 fn parse(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
@@ -932,6 +1174,12 @@ mod tests {
         }
     }
 
+    /// The tree of a value that nests no deeper than one may.
+    fn from_value(v: &Value, span: Span) -> Result<serde_json::Value, Diagnostic> {
+        let tree = Tree::new(u64::MAX).of(v).map_err(|e| e.at(span));
+        tree.map(|tree| tree.expect("no deeper than a tree may be"))
+    }
+
     #[test]
     fn a_value_is_written_as_the_tree_of_it_would_be() {
         let mut rolls = 0x9E37_79B9_7F4A_7C15;
@@ -1026,6 +1274,182 @@ mod tests {
                 assert!(text.contains("[[],[]]"));
             }
         }
+    }
+
+    #[test]
+    fn every_float_comes_back_as_it_was_written() {
+        let mut bits = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut some = || {
+            bits = bits.wrapping_mul(0xD134_2543_DE82_EF95).wrapping_add(1);
+            bits ^ bits >> 29
+        };
+        for n in 0..60_000 {
+            let x = match n % 3 {
+                // Any float there is, and ones as scripts have them.
+                0 => f64::from_bits(some()),
+                1 => (some() >> 40) as f64 / 1000.0,
+                _ => (some() >> 11) as f64 / (1_u64 << 53) as f64,
+            };
+            if !x.is_finite() {
+                continue;
+            }
+            let text = line_of(&Value::float(x)).expect("a text");
+            let Value::Float(back) = read(&text).expect("read") else {
+                panic!("{text} is no float")
+            };
+            assert_eq!(back.get().to_bits(), x.to_bits(), "{text}");
+            // The same as the language reads it.
+            assert_eq!(text.parse::<f64>().map(f64::to_bits), Ok(x.to_bits()));
+            let tree: serde_json::Value = serde_json::from_str(&text).expect("read");
+            assert_eq!(tree.as_f64().map(f64::to_bits), Some(x.to_bits()));
+        }
+        // More digits than a float has, and ones between two of them.
+        for text in [
+            "0.1234567890123456789",
+            "9007199254740993.0",
+            "1e23",
+            "5e-324",
+            "2.2250738585072011e-308",
+        ] {
+            let Value::Float(back) = read(text).expect("read") else {
+                panic!("{text} is no float")
+            };
+            assert_eq!(Ok(back.get()), text.parse::<f64>(), "{text}");
+        }
+    }
+
+    /// What is kept of `v`, written, read and made a value again.
+    fn again(v: &Value) -> (Value, bool) {
+        let kept_as = keep(v, Span::default()).expect("kept");
+        let text = serde_json::to_string(&kept_as).expect("written");
+        // As much of it as an entry of a journal has around it.
+        let line = format!("[[[{text}]]]");
+        let line: serde_json::Value = serde_json::from_str(&line).expect("read");
+        let (tree, rows): (_, Vec<serde_json::Value>) =
+            serde_json::from_value(line[0][0][0].clone()).expect("both");
+        (kept(&tree, &rows).expect("a value"), !rows.is_empty())
+    }
+
+    #[test]
+    fn what_is_kept_is_read_again_from_any_depth() {
+        let mut rolls = 0x5EED;
+        for deep in [
+            0,
+            1,
+            2,
+            TREE - 4,
+            TREE - 2,
+            TREE - 1,
+            TREE,
+            TREE + 1,
+            130,
+            5_000,
+        ] {
+            for _ in 0..40 {
+                let v = wrapped(some(&mut rolls, 3), deep);
+                let (back, is_rows) = again(&v);
+                assert!(v.equals(&back), "{deep} levels");
+                assert_eq!(line_of(&v).unwrap(), line_of(&back).unwrap());
+                assert!(!is_rows || deep + 4 > TREE, "{deep} levels as rows");
+                assert!(is_rows || deep <= TREE, "{deep} levels as a tree");
+            }
+        }
+    }
+
+    #[test]
+    fn what_two_places_hold_is_one_row() {
+        // Each level holds the last one twice: 2 to the 200th lists, as a tree.
+        let mut v = Value::list(vec![Value::Int(1)]);
+        for _ in 0..200 {
+            v = Value::list(vec![v.clone(), v]);
+        }
+        let v = Value::map([("a".to_string(), v)].into_iter().collect());
+        // It isn't made as a tree first, and so on to 2 to the 100th.
+        let rows = rows_of(&v).expect("rows");
+        assert_eq!(rows.len(), 202);
+        let back = of_rows(&rows).expect("a value");
+        assert!(v.equals(&back));
+    }
+
+    #[test]
+    fn a_state_of_the_same_parts_is_rows_and_a_large_one_is_a_tree() {
+        let kept_as_rows = |v: &Value| {
+            let kept = keep(v, Span::default()).expect("kept");
+            let back = super::kept(&kept.0, &kept.1).expect("a value");
+            assert!(v.equals(&back));
+            !kept.1.is_empty()
+        };
+        // Forty levels that each hold the last one twice: no tree has room for that.
+        let mut v = Value::list(vec![Value::Int(1)]);
+        for _ in 0..40 {
+            v = Value::list(vec![v.clone(), v]);
+        }
+        assert!(kept_as_rows(&v));
+        // More parts than are looked at blindly, each its own.
+        let one = |n: i64| Value::list(vec![Value::Int(n), Value::str("x")]);
+        let many = PARTS as i64;
+        assert!(!kept_as_rows(&Value::list((0..many).map(one).collect())));
+        // Or each there twice at the most: a tree still, which older cigs can read.
+        let all: Vec<Value> = (0..many / 2).map(one).collect();
+        let twice = Value::list(all.iter().chain(&all).cloned().collect());
+        assert!(!kept_as_rows(&twice));
+        // One that is there a hundred thousand times.
+        let one = one(1);
+        assert!(kept_as_rows(&Value::list(vec![one; PARTS as usize])));
+    }
+
+    #[test]
+    fn a_text_of_our_own_is_read_from_any_depth_it_has() {
+        let read_back = || {
+            for deep in [0, 126, 127, 128, 1_000, OWN_LEVELS] {
+                let v = wrapped(Value::Int(7), deep);
+                let text = line_of(&v).unwrap();
+                assert_eq!(read(&text).is_ok(), deep < 128, "{deep} levels");
+                assert!(read_own(text.as_bytes()).unwrap().equals(&v));
+            }
+        };
+        // A run has 256 MB of stack, a test 2.
+        let as_a_run = std::thread::Builder::new().stack_size(256 << 20);
+        as_a_run.spawn(read_back).unwrap().join().expect("read");
+        for wrong in ["", "[1", "[1]]", "nil"] {
+            assert!(read_own(wrong.as_bytes()).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_kept_is_said_from_any_depth() {
+        for deep in [1, TREE - 1, TREE, TREE + 1, 3 * TREE] {
+            let nan = keep(&wrapped(Value::float(f64::NAN), deep), Span::default());
+            assert_eq!(nan.expect_err("none").message, not_finite().message);
+            let own = Value::list(Vec::new());
+            let Value::List(list) = &own else {
+                panic!("a list")
+            };
+            list.borrow_mut().push(wrapped(own.clone(), deep));
+            let itself = keep(&own, Span::default()).expect_err("none");
+            assert_eq!(itself.message, contains_itself().message);
+            list.borrow_mut().clear();
+        }
+    }
+
+    #[test]
+    fn rows_that_are_none_give_nothing() {
+        use serde_json::json;
+        for rows in [
+            vec![json!(1)],
+            vec![json!([[0]])],
+            vec![json!([1]), json!([[1]])],
+            vec![json!([1]), json!([[0, 0]])],
+            vec![json!([1]), json!([[]])],
+            vec![json!([1]), json!([["0"]])],
+            vec![json!([1]), json!([[-1]])],
+            vec![json!([1]), json!([{"a": 1}])],
+            vec![json!([1]), json!({"a": [7]})],
+        ] {
+            assert!(kept(&json!(null), &rows).is_none(), "{rows:?}");
+        }
+        let two = kept(&json!(null), &[json!([1]), json!({"a": [0], "b": 2.5})]);
+        assert_eq!(line_of(&two.unwrap()).unwrap(), r#"{"a":[1],"b":2.5}"#);
     }
 
     #[test]

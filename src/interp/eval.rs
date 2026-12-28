@@ -482,6 +482,7 @@ impl Interp {
                             source: unburn_src.clone().unwrap_or_default(),
                             state_name: state.clone(),
                             state: serde_json::Value::Null,
+                            state_rows: Vec::new(),
                             line: unburn.as_ref().map(|b| b.span.line).unwrap_or(span.line),
                             label: label_text,
                             command: None,
