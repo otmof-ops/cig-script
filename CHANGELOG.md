@@ -33,6 +33,10 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **`==` takes as long as the two values are large.** It took time by the square of
+  the depth (32,000 lists in one another: a second), and twice as long with each
+  level where a value holds one part in two places: 40 such levels would have taken
+  more than a day. It needs no more of the stack for a deep value either.
 - **What a start runs lies together in cig's file** (#388, decision 0014). It
   was 670 KB in 48 places of 11 MB, and the system brings in 64 KB or more
   around each. A release for Linux is linked twice now: once to see what a

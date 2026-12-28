@@ -164,51 +164,116 @@ const _: () = {
 
 #[cfg(test)]
 thread_local! {
-    /// How many pairs of lists or maps this thread's comparisons kept
-    /// while they walked them ([`all_equal`]).
+    /// How many pairs of lists or maps this thread's comparisons kept for
+    /// good ([`Met::done`]).
     static PAIRS_KEPT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Whether a value holds other values: only two of these can lead a
-/// comparison back to a pair it is already in.
-#[inline(always)]
-fn holds_values(v: &Value) -> bool {
-    matches!(v, Value::List(_) | Value::Map(_))
+/// Two lists or two maps, by where they lie.
+type Pair = (usize, usize);
+
+/// `a` and `b` as a pair that a walk can come to again, if it can: somebody
+/// else holds one of them too.
+#[inline]
+fn pair_met_again<T>(a: &Rc<T>, b: &Rc<T>) -> Option<Pair> {
+    let is_shared = Rc::strong_count(a) > 1 || Rc::strong_count(b) > 1;
+    is_shared.then_some((
+        Rc::as_ptr(a) as *const () as usize,
+        Rc::as_ptr(b) as *const () as usize,
+    ))
 }
 
-/// Whether every pair of `pairs` is equal: the items of two lists, or the
-/// values of two maps, that are being compared as the pair `key`.
+/// So many levels are walked on the stack. What lies deeper has a walk of
+/// its own.
+const DEEP: usize = 100;
+
+/// What took more steps than this to compare is not compared twice.
+const DEAR: usize = 1_000;
+
+/// So many levels are walked before anybody asks whether the walk goes round.
+const NEAR: usize = 8;
+
+/// How a comparison comes along.
 ///
-/// `key` goes into `seen` for as long as the pairs below it are walked,
-/// so a pair that leads back to it ends there. It goes in when the first
-/// pair of two containers is met, and not before: no other pair looks
-/// into `seen`, and two lists of numbers or strings, which are most of
-/// the lists a script compares, are compared with nothing kept and no
-/// block taken for it.
+/// Lists and maps can hold each other, themselves, and one part in many
+/// places. The walk comes to a pair again by another place that holds one of
+/// the two, so only pairs of which one has more than one holder are kept in
+/// mind; what was read from a file or made a moment ago mostly has one.
+///
+/// A pair that the walk is in, or that it has been through, counts as equal
+/// when it comes there again: one difference ends the whole walk, so
+/// nothing in it has differed so far.
+#[derive(Default)]
+struct Walk {
+    /// How many parts were compared so far.
+    steps: usize,
+    /// Nothing, in nearly all of them: two values that are neither deep nor
+    /// large are compared with no block taken for it.
+    met: Option<Box<Met>>,
+}
+
+#[derive(Default)]
+struct Met {
+    /// The pairs that the walk is in, from [`NEAR`] levels on.
+    open: Vec<Pair>,
+    /// Those it has been through, if that took long ([`DEAR`]). The others
+    /// are compared again each time, or two lists of a hundred thousand small
+    /// things would need a table of as many.
+    done: std::collections::HashSet<Pair, crate::shape::Quick>,
+    /// Pairs that lay deeper than [`DEEP`].
+    later: Vec<(Value, Value)>,
+}
+
+impl Walk {
+    fn has(&self, pair: Pair) -> bool {
+        let met = self.met.as_ref();
+        met.is_some_and(|met| met.open.contains(&pair) || met.done.contains(&pair))
+    }
+
+    fn waiting(&self) -> usize {
+        self.met.as_ref().map_or(0, |met| met.later.len())
+    }
+
+    fn table(&mut self) -> &mut Met {
+        self.met.get_or_insert_with(Box::default)
+    }
+}
+
+/// Whether every pair of `pairs`, `many` of them, is equal: the items of two
+/// lists, or the values of two maps, which lie `depth` levels deep in what is
+/// compared. `again` is the pair they are of, if the walk can come to it again.
 #[inline]
 fn all_equal<'v>(
-    pairs: impl Iterator<Item = (&'v Value, &'v Value)>,
-    key: (usize, usize),
-    seen: &mut Vec<(usize, usize)>,
+    mut pairs: impl Iterator<Item = (&'v Value, &'v Value)>,
+    many: usize,
+    again: Option<Pair>,
+    walk: &mut Walk,
+    depth: usize,
 ) -> bool {
-    let mut kept = false;
-    let mut equal = true;
-    for (x, y) in pairs {
-        if !kept && holds_values(x) && holds_values(y) {
-            seen.push(key);
-            kept = true;
-            #[cfg(test)]
-            PAIRS_KEPT.with(|n| n.set(n.get() + 1));
-        }
-        if !x.equals_in(y, seen) {
-            equal = false;
-            break;
-        }
+    let Some(pair) = again else {
+        walk.steps += many;
+        return pairs.all(|(x, y)| x.equals_in(y, walk, depth + 1));
+    };
+    let (steps, waiting) = (walk.steps, walk.waiting());
+    walk.steps += many;
+    let is_open = depth >= NEAR;
+    if is_open {
+        walk.table().open.push(pair);
     }
-    if kept {
-        seen.pop();
+    if !pairs.all(|(x, y)| x.equals_in(y, walk, depth + 1)) {
+        return false;
     }
-    equal
+    if is_open {
+        walk.table().open.pop();
+    }
+    // One that isn't through, since a part of it waits, is kept as well: that
+    // part may lead back to it.
+    if walk.steps - steps > DEAR || walk.waiting() > waiting {
+        #[cfg(test)]
+        PAIRS_KEPT.with(|n| n.set(n.get() + 1));
+        walk.table().done.insert(pair);
+    }
+    true
 }
 
 /// An ordered list of steps declared with `chain name { ... }`.
@@ -576,15 +641,39 @@ impl Value {
         }
     }
 
-    /// Structural equality. Ints and floats compare numerically.
+    /// Structural equality. Ints and floats compare numerically. It takes as
+    /// long as the two are large, however deep they nest and however often
+    /// they hold one part. On values that hold themselves it ends, after as
+    /// many pairs as there are of their parts: two rings of a hundred and a
+    /// hundred and one lists have ten thousand.
+    #[inline]
     pub fn equals(&self, other: &Value) -> bool {
-        self.equals_in(other, &mut Vec::new())
+        match (self, other) {
+            (Value::List(_), Value::List(_)) | (Value::Map(_), Value::Map(_)) => {
+                self.equals_whole(other)
+            }
+            // Nothing in it is walked.
+            _ => self.equals_in(other, &mut Walk::default(), 0),
+        }
     }
 
-    /// Structural equality that ends on values that contain themselves: a
-    /// pair of lists or maps already being compared further up the walk
-    /// counts as equal, since nothing in them has differed so far.
-    fn equals_in(&self, other: &Value, seen: &mut Vec<(usize, usize)>) -> bool {
+    /// [`Value::equals`] of two lists or two maps.
+    fn equals_whole(&self, other: &Value) -> bool {
+        let mut walk = Walk::default();
+        if !self.equals_in(other, &mut walk, 0) {
+            return false;
+        }
+        while let Some((x, y)) = walk.met.as_mut().and_then(|met| met.later.pop()) {
+            if !x.equals_in(&y, &mut walk, 0) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether nothing differs in the two, `depth` levels deep in what is
+    /// compared, but for what `walk` has for [`later`](Met::later).
+    fn equals_in(&self, other: &Value, walk: &mut Walk, depth: usize) -> bool {
         match (self, other) {
             (Value::Null, Value::Null) => true,
             (Value::Bool(a), Value::Bool(b)) => a.get() == b.get(),
@@ -598,29 +687,25 @@ impl Value {
                 if Rc::ptr_eq(a, b) {
                     return true;
                 }
-                let key = (
-                    Rc::as_ptr(a) as *const () as usize,
-                    Rc::as_ptr(b) as *const () as usize,
-                );
-                if seen.contains(&key) {
+                let again = pair_met_again(a, b);
+                if self.is_done(other, again, walk, depth) {
                     return true;
                 }
                 let (a, b) = (a.borrow(), b.borrow());
-                a.len() == b.len() && all_equal(a.iter().zip(b.iter()), key, seen)
+                let many = a.len();
+                many == b.len() && all_equal(a.iter().zip(b.iter()), many, again, walk, depth)
             }
             (Value::Map(a), Value::Map(b)) => {
                 if Rc::ptr_eq(a, b) {
                     return true;
                 }
-                let key = (
-                    Rc::as_ptr(a) as *const () as usize,
-                    Rc::as_ptr(b) as *const () as usize,
-                );
-                if seen.contains(&key) {
+                let again = pair_met_again(a, b);
+                if self.is_done(other, again, walk, depth) {
                     return true;
                 }
                 let (a, b) = (a.borrow(), b.borrow());
-                if a.len() != b.len() {
+                let many = a.len();
+                if many != b.len() {
                     return false;
                 }
                 // Maps of one shape have the same keys in the same
@@ -628,7 +713,7 @@ impl Value {
                 // the order a lookup of each key would compare them.
                 let same_keys = a.shape() != crate::shape::NONE && a.shape() == b.shape();
                 match same_keys {
-                    true => all_equal(a.values().zip(b.values()), key, seen),
+                    true => all_equal(a.values().zip(b.values()), many, again, walk, depth),
                     false => {
                         // A key the other map lacks ends the walk, as a
                         // value that differs does.
@@ -638,7 +723,7 @@ impl Value {
                             missing |= w.is_none();
                             w.map(|w| (v, w))
                         });
-                        all_equal(pairs, key, seen) && !missing
+                        all_equal(pairs, many, again, walk, depth) && !missing
                     }
                 }
             }
@@ -648,6 +733,21 @@ impl Value {
             (Value::Chain(a), Value::Chain(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
+    }
+
+    /// Whether two lists or two maps need no look now: the pair, `again`,
+    /// was met before, or it lies so deep that it is compared later.
+    #[inline]
+    fn is_done(&self, other: &Value, again: Option<Pair>, walk: &mut Walk, depth: usize) -> bool {
+        if again.is_some_and(|pair| walk.has(pair)) {
+            return true;
+        }
+        let is_deep = depth >= DEEP;
+        if is_deep {
+            let later = &mut walk.table().later;
+            later.push((self.clone(), other.clone()));
+        }
+        is_deep
     }
 
     /// How `exhale` and string interpolation show a value: strings raw,
@@ -1698,11 +1798,17 @@ mod equality_tests {
     }
 
     #[test]
-    fn a_pair_is_kept_only_from_where_a_container_holds_a_container() {
+    fn a_pair_is_kept_only_where_the_walk_can_come_again_and_took_long() {
         let kept = |x: &Value, y: &Value| {
             let before = PAIRS_KEPT.with(std::cell::Cell::get);
             let eq = x.equals(y);
             (eq, PAIRS_KEPT.with(std::cell::Cell::get) - before)
+        };
+        let both = |x: Value, y: Value| {
+            let holders = (x.clone(), y.clone());
+            let kept = kept(&x, &y);
+            drop(holders);
+            kept
         };
         let flat = |n: i64| Value::list((0..n).map(Value::Int).collect());
         let words = || Value::list(vec![Value::str("a"), Value::str("b")]);
@@ -1718,17 +1824,171 @@ mod equality_tests {
             ),
             (true, 0)
         );
-        // A list in a list: the outer pair is kept once, the inner one
-        // holds no container and is not.
-        let nested = || Value::list(vec![Value::Int(1), flat(2), flat(3)]);
-        assert_eq!(kept(&nested(), &nested()), (true, 1));
-        // A list that holds itself against another that does: kept, found
-        // again, and the walk ends.
+        // Nor if somebody else holds them, and they are short.
+        assert_eq!(both(flat(4), flat(4)), (true, 0));
+        let nested = |n: i64| Value::list(vec![Value::Int(1), flat(2), flat(n)]);
+        assert_eq!(kept(&nested(3), &nested(3)), (true, 0));
+        assert_eq!(both(nested(3), nested(3)), (true, 0));
+        // What takes long is kept once, if somebody else holds it.
+        let long = DEAR as i64 + 1;
+        assert_eq!(kept(&flat(long), &flat(long)), (true, 0));
+        assert_eq!(both(flat(long), flat(long)), (true, 1));
+        assert_eq!(kept(&nested(long), &nested(long)), (true, 0));
+        assert_eq!(both(nested(long), nested(long)), (true, 1));
+        // Many small things that others hold too leave the table empty, but
+        // for the two that hold them all.
+        let (mut all, mut more) = (Vec::new(), Vec::new());
+        for n in 0..2 * long {
+            let one = Value::list(vec![Value::Int(n), flat(2)]);
+            more.push(one.clone());
+            all.push(one);
+        }
+        let other = all.iter().map(|one| match one {
+            Value::List(l) => Value::list(l.borrow().iter().cloned().collect()),
+            _ => unreachable!(),
+        });
+        let other = Value::list(other.collect());
+        assert_eq!(kept(&Value::list(all), &other), (true, 0));
+        drop(more);
+        // A list that holds itself against another that does: the walk goes
+        // round a few times, is in that pair when it comes to it again, and
+        // ends.
         assert_eq!(
             kept(&looped(vec![Value::Int(1)]), &looped(vec![Value::Int(1)])),
-            (true, 1)
+            (true, 0)
         );
         assert!(!kept(&looped(vec![Value::Int(1)]), &looped(vec![Value::Int(2)])).0);
+    }
+
+    /// Lists and maps that hold each other, themselves and one another's
+    /// parts in any way: so many of them, each with a few parts.
+    fn graph(rolls: &mut u64, many: usize) -> Vec<Value> {
+        let mut roll = |n: usize| {
+            *rolls = rolls.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(1);
+            (*rolls >> 33) as usize % n
+        };
+        let nodes: Vec<Value> = (0..many)
+            .map(|_| match roll(3) {
+                0 => map_of(&[]),
+                _ => Value::list(Vec::new()),
+            })
+            .collect();
+        for node in &nodes {
+            for key in ["a", "b"].iter().take(1 + roll(2)) {
+                let part = match roll(5) {
+                    0 => Value::Int(roll(2) as i64),
+                    _ => nodes[roll(many)].clone(),
+                };
+                match node {
+                    Value::List(l) => l.borrow_mut().push(part),
+                    Value::Map(m) => {
+                        m.borrow_mut().set(&Text::from(*key), part);
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+        nodes
+    }
+
+    /// What holds itself is let go of.
+    fn empty(nodes: &[Value]) {
+        for node in nodes {
+            match node {
+                Value::List(l) => l.borrow_mut().clear(),
+                Value::Map(m) => m.borrow_mut().clear(),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn equality_is_what_it_was_for_values_that_hold_each_other() {
+        let mut rolls = 0x9E37_79B9;
+        let (mut equal, mut unequal) = (0, 0);
+        for n in 0..3_000 {
+            let nodes = graph(&mut rolls, 2 + n % 5);
+            for x in &nodes {
+                for y in &nodes {
+                    let want = old_equals(x, y, &mut Vec::new());
+                    assert_eq!(x.equals(y), want, "graph {n}");
+                    match want {
+                        true => equal += 1,
+                        false => unequal += 1,
+                    }
+                }
+            }
+            empty(&nodes);
+        }
+        assert!(equal > 10_000 && unequal > 10_000, "{equal} {unequal}");
+    }
+
+    #[test]
+    fn one_part_in_many_places_is_compared_once() {
+        // Each level holds the last one twice, and once more in a map: some
+        // 3 to the 200th parts, if each place were looked at.
+        let many = |end: i64| {
+            let mut v = Value::list(vec![Value::Int(end)]);
+            for _ in 0..200 {
+                let own = map_of(&[("own", v.clone())]);
+                v = Value::list(vec![v.clone(), own, v]);
+            }
+            v
+        };
+        let before = PAIRS_KEPT.with(std::cell::Cell::get);
+        assert!(many(1).equals(&many(1)));
+        let kept = PAIRS_KEPT.with(std::cell::Cell::get) - before;
+        // The lists, but for the short ones at the bottom. Each map has one holder.
+        assert!((190..=200).contains(&kept), "{kept} pairs were kept");
+        assert!(!many(1).equals(&many(2)));
+    }
+
+    #[test]
+    fn values_of_any_depth_are_compared_on_a_small_stack() {
+        let deep = |levels: usize, end: i64| {
+            let mut v = Value::list(vec![Value::Int(end)]);
+            for n in 0..levels {
+                v = match n % 2 {
+                    0 => Value::list(vec![Value::Null, v]),
+                    _ => map_of(&[("a", v), ("b", Value::Int(1))]),
+                };
+            }
+            v
+        };
+        // A stack that holds some thousand levels, and no more.
+        let walk = move || {
+            for levels in [DEEP - 2, DEEP - 1, DEEP, DEEP + 1, 3 * DEEP, 200_000] {
+                let (x, y) = (deep(levels, 1), deep(levels, 1));
+                assert!(x.equals(&y), "{levels} levels");
+                assert!(!x.equals(&deep(levels, 2)), "{levels} levels");
+                assert!(!x.equals(&deep(levels + 2, 1)), "{levels} levels");
+                // The same where each level has two holders.
+                let (x, y) = (
+                    Value::list(vec![x.clone(), x]),
+                    Value::list(vec![y.clone(), y]),
+                );
+                assert!(x.equals(&y), "{levels} levels, twice");
+            }
+            // Two that hold themselves, after so many levels each.
+            for (a, b) in [(1, 1), (1, 7), (DEEP, 3), (250, 251), (3 * DEEP, DEEP - 1)] {
+                let ring = |levels: usize| {
+                    let own = Value::list(Vec::new());
+                    let mut v = own.clone();
+                    for _ in 1..levels {
+                        v = Value::list(vec![v]);
+                    }
+                    if let Value::List(l) = &own {
+                        l.borrow_mut().push(v);
+                    }
+                    own
+                };
+                let (x, y) = (ring(a), ring(b));
+                assert!(x.equals(&y) && y.equals(&x), "{a} and {b}");
+                empty(&[x, y]);
+            }
+        };
+        let small = std::thread::Builder::new().stack_size(1 << 20);
+        small.spawn(walk).expect("a thread").join().expect("equal");
     }
 
     #[test]

@@ -165,7 +165,10 @@ impl Node {
 
 /// The children of a shape with many, by key. A key here is one the
 /// script wrote; a key from its data is only ever looked up.
-type ByKey = HashMap<Text, u32, BuildHasherDefault<KeyHasher>>;
+type ByKey = HashMap<Text, u32, Quick>;
+
+/// A table by keys that come from nobody's data.
+pub(crate) type Quick = BuildHasherDefault<KeyHasher>;
 
 /// FxHash's mixing step, a multiply and a rotate per word, as the
 /// scopes hash their names (`interp::env`), with the high half folded
@@ -173,7 +176,7 @@ type ByKey = HashMap<Text, u32, BuildHasherDefault<KeyHasher>>;
 /// bits, and a multiply leaves the low bits of short keys that begin
 /// alike (`k1`, `k2`, ..) nearly the same; the high half differs.
 #[derive(Default)]
-struct KeyHasher(u64);
+pub(crate) struct KeyHasher(u64);
 
 impl KeyHasher {
     #[inline]
