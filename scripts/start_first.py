@@ -1,0 +1,448 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Links cig twice: once to see what a start of it runs, and once more with that in front.
+
+    start_first.py ARGUMENT...
+
+It stands between rustc and the C compiler that links, as static-pie.sh does: START_FIRST_CC
+names that one (`cc`). `build-release.py` puts it there (decision 0014).
+
+A system brings a program into memory by pieces of 64 KB around what it touches. What a start of
+cig runs is 670 KB of its 11 MB, and lay in 48 pieces. So the first link is run: a breakpoint is
+planted on every function and taken out when it is met, which tells every function a start comes
+to, the C library's and the standard library's too, in 0.2 seconds and without a tool. The second
+link has those functions side by side, and the constants they refer to. The linker is told so by a
+script that adds to its own: what the script names and is not there costs nothing.
+
+Linux, on x86-64 and 64-bit ARM, with GNU's linker or LLVM's.
+"""
+
+import ctypes
+import hashlib
+import json
+import os
+import pathlib
+import platform
+import re
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+
+# In how many pieces of 64 KB the code of a start may lie in the end. It is 12; far above that
+# the linker did not take the order.
+PIECES = 20
+
+# A script of the everyday kind, for what a start runs beyond a greeting's.
+EVERYDAY = """\
+stick names = ["ann", "bob", "cid"]
+pull greet(name, times) {
+  roll said = ""
+  for i in 0..times {
+    said = said + "hello ${name} "
+  }
+  snuff said
+}
+roll seen = {}
+for name in names {
+  seen[name] = len(name)
+  exhale greet(name, 2)
+}
+roll total = 0
+for name in seen.keys() {
+  total += seen[name]
+}
+if total > 5 and not (total == 7) {
+  exhale "total ${total}"
+}
+try {
+  cough "out"
+} ashtray e {
+  exhale e.message
+}
+exhale names.map(pack(x) => x + "!").filter(pack(x) => len(x) > 3)
+exhale json.stringify(seen)
+"""
+
+# What `ptrace` is asked for, and the events it is told to stop at (linux/ptrace.h).
+TRACEME, CONT, GETREGS, SETREGS, SETOPTIONS, GETEVENTMSG, GETREGSET = 0, 7, 12, 13, 0x4200, 0x4201, 0x4204
+FORK, VFORK, CLONE, EXEC, EXITKILL = 1, 2, 3, 4, 1 << 20
+WALL = 0x40000000  # `waitpid` for threads too
+ARM = platform.machine() == "aarch64"
+STOP = b"\x00\x00\x20\xd4" if ARM else b"\xcc"  # `brk #0`, `int3`
+
+
+# How many seconds a start may take, with a stop at every function it comes to for the first
+# time. One takes a fifth of a second.
+LIMIT = 120
+
+
+def fail(text):
+    sys.exit(f"start_first: {text}")
+
+
+def ptrace(what, pid, at=0, data=0):
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.ptrace.restype = ctypes.c_long
+    libc.ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
+    if libc.ptrace(what, pid, at, data) == -1:
+        error = ctypes.get_errno()
+        raise OSError(error, f"ptrace {what} of process {pid}: {os.strerror(error)}")
+
+
+class Elf:
+    """A 64-bit ELF file: its sections and the table of its symbols."""
+
+    def __init__(self, path):
+        self.path = os.path.realpath(path)
+        with open(path, "rb") as f:
+            self.data = data = f.read()
+        if data[:6] != b"\x7fELF\x02\x01":
+            fail(f"{path} is no 64-bit little-endian ELF file")
+        at, (size, count, names) = struct.unpack_from("<Q", data, 40)[0], struct.unpack_from("<HHH", data, 58)
+        header = lambda n: struct.unpack_from("<IIQQQQIIQQ", data, at + n * size)
+        # An object may have more sections than the header has room to say: the first one says it.
+        count, names = count or header(0)[5], header(0)[6] if names == 0xFFFF else names
+        self.sections = [header(n) for n in range(count)]
+        self.section_name = [self.text(self.sections[names][4] + s[0]) for s in self.sections]
+        # Name (its place), type, section, value, size of each symbol.
+        self.symbols = []
+        table = next((s for s in self.sections if s[1] == 2), None)
+        more = next((s for s in self.sections if s[1] == 18), None)
+        if table:
+            strings = self.sections[table[6]][4]
+            for n, (name, info, _, section, value, length) in enumerate(
+                struct.iter_unpack("<IBBHQQ", data[table[4] : table[4] + table[5]])
+            ):
+                if section == 0xFFFF and more:
+                    section = struct.unpack_from("<I", data, more[4] + n * 4)[0]
+                self.symbols.append((strings + name, info & 15, section, value, length))
+
+    def text(self, at):
+        return self.data[at : self.data.index(b"\0", at)].decode()
+
+
+class Program(Elf):
+    """A program: every name and the length of each function by its address, and its code."""
+
+    def __init__(self, path):
+        super().__init__(path)
+        # The sections that hold code (flag 4): address, place in the file, length.
+        self.code = [s[3:6] for s in self.sections if s[1] == 1 and s[2] & 4]
+        self.names, self.length = {}, {}
+        for name, kind, section, address, length in self.symbols:
+            if kind == 2 and 0 < section < len(self.sections) and self.sections[section][2] & 4:
+                self.names.setdefault(address, []).append(self.text(name))
+                self.length[address] = max(length, self.length.get(address, 0))
+
+    def planted(self):
+        """The code with a breakpoint on each function: address and bytes of each section."""
+        for start, at, length in self.code:
+            code = bytearray(self.data[at : at + length])
+            for f in self.names:
+                if start <= f < start + length:
+                    code[f - start : f - start + len(STOP)] = STOP
+            yield start, bytes(code)
+
+    def first_come(self, args, cwd, env):
+        """The addresses of the functions that a run with `args` comes to, in the order it first
+        does, and its exit code. The threads and processes it starts are followed, and those that
+        run this program are planted too."""
+
+        def late(*_):
+            fail(f"{' '.join(map(str, [self.path, *args]))} did not end in {LIMIT} seconds")
+
+        # What is followed ends with this process (EXITKILL).
+        before = signal.signal(signal.SIGALRM, late)
+        signal.alarm(LIMIT)
+        try:
+            return self.followed(args, cwd, env)
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, before)
+
+    def followed(self, args, cwd, env):
+        first = os.fork()
+        if first == 0:
+            try:
+                nothing = os.open(os.devnull, os.O_RDWR)
+                for stream in range(3):
+                    os.dup2(nothing, stream)
+                os.chdir(cwd)
+                ptrace(TRACEME, 0)
+                os.execve(self.path, [self.path, *map(str, args)], env)
+            finally:
+                os._exit(127)
+        os.waitpid(first, 0)
+        ptrace(SETOPTIONS, first, 0, EXITKILL | sum(1 << event for event in (FORK, VFORK, CLONE, EXEC)))
+        processes, early, order, code = {first: Process(first, self)}, set(), {}, None
+        ptrace(CONT, first)
+        while True:
+            try:
+                pid, how = os.waitpid(-1, WALL)
+            except ChildProcessError:
+                return list(order), code
+            if not os.WIFSTOPPED(how):
+                if pid == first:
+                    code = os.waitstatus_to_exitcode(how)
+                continue
+            if pid not in processes:
+                # It is new, and what its maker says of it is still to come: it waits.
+                early.add(pid)
+                continue
+            event, sent = how >> 16, os.WSTOPSIG(how)
+            if event in (FORK, VFORK, CLONE):
+                new = ctypes.c_ulong()
+                ptrace(GETEVENTMSG, pid, 0, ctypes.addressof(new))
+                # Its memory is this one's, or a copy of it with the breakpoints it had.
+                own = processes[pid].copied(new.value) if event == FORK else processes[pid]
+                processes[new.value] = own
+                if new.value in early:
+                    early.remove(new.value)
+                    ptrace(CONT, new.value)
+            elif event == EXEC:
+                processes[pid] = Process(pid, self)
+            elif sent == signal.SIGTRAP:
+                order.setdefault(processes[pid].met(pid, self))
+            try:
+                # A new thread begins with a stop that is no signal of the program's.
+                ptrace(CONT, pid, 0, 0 if sent in (signal.SIGTRAP, signal.SIGSTOP) else sent)
+            except ProcessLookupError:
+                pass
+
+
+class Process:
+    """A process that is followed: its memory, and where the program lies in it, if it runs that."""
+
+    def __init__(self, pid, program):
+        self.base = None
+        with open(f"/proc/{pid}/maps") as maps:
+            for line in maps:
+                part = line.rstrip("\n").split(maxsplit=5)
+                if len(part) == 6 and part[5] == program.path:
+                    self.base = int(part[0].split("-")[0], 16) - int(part[2], 16)
+                    break
+        if self.base is not None:
+            self.memory = os.open(f"/proc/{pid}/mem", os.O_RDWR)
+            for address, code in program.planted():
+                os.pwrite(self.memory, code, self.base + address)
+
+    def copied(self, pid):
+        """The same program in the memory of `pid`, which is a copy of this one."""
+        copy = object.__new__(Process)
+        copy.base = self.base
+        if copy.base is not None:
+            copy.memory = os.open(f"/proc/{pid}/mem", os.O_RDWR)
+        return copy
+
+    def met(self, pid, program):
+        """The function whose breakpoint `pid` stands at. It is taken out, and `pid` goes on there."""
+        registers = (ctypes.c_uint64 * 34)()
+        if ARM:
+            whole = (ctypes.c_uint64 * 2)(ctypes.addressof(registers), ctypes.sizeof(registers))
+            ptrace(GETREGSET, pid, 1, ctypes.addressof(whole))
+            at = registers[32]
+        else:
+            # A process that met an `int3` stands behind it.
+            ptrace(GETREGS, pid, 0, ctypes.addressof(registers))
+            at = registers[16] = registers[16] - 1
+        address = at - (self.base or 0)
+        if self.base is None or address not in program.names:
+            fail(f"process {pid} stopped at {at:#x}, where no breakpoint was")
+        start, place, _ = next(c for c in program.code if c[0] <= address < c[0] + c[2])
+        own = place + address - start
+        os.pwrite(self.memory, program.data[own : own + len(STOP)], at)
+        if not ARM:
+            ptrace(SETREGS, pid, 0, ctypes.addressof(registers))
+        return address
+
+
+def compiled(cig, version, source, module):
+    """A compiled program, as cigcompile makes one (src/program.rs, format 2, stage b): `cig` with a
+    script and its module behind it. There is no compiler here, and the module cig keeps will do."""
+    runtime = cig.read_bytes()
+    sha256 = hashlib.sha256
+    record = {"format": 2, "name": "start", "file": "start.cig", "sha256": sha256(source).hexdigest()}
+    record |= {"cig": version, "compiler": "start_first", "stage": "b", "opt": "0"}
+    record["target"] = f"{platform.machine()}-unknown-linux-musl"
+    record["runtime_sha256"] = sha256(runtime).hexdigest()
+    payload = record = json.dumps(record, separators=(",", ":")).encode()
+    table = b""
+    for name, body in ((b"source", source), (b"bytecode", module)):
+        payload += bytes(-(len(runtime) + len(payload)) % 16)
+        lengths = len(body), len(payload), len(body)
+        table += struct.pack("<8sHBBIQQ32s", name, 1, 0, 1, *lengths, sha256(body).digest())
+        payload += body
+    payload += table
+    head = sha256(record + table).digest()
+    return runtime + payload + struct.pack("<8sQIHH32s", b"CIGPROG2", len(payload), len(record), 2, 0, head)
+
+
+class Starts:
+    """Starts of `cig` in a home of their own, and the functions they come to."""
+
+    def __init__(self, cig):
+        self.cig, self.dir = pathlib.Path(cig).resolve(), pathlib.Path(tempfile.mkdtemp(prefix="cig-start-"))
+        self.program = Program(self.cig)
+        if not self.program.names:
+            fail(f"{cig} has no names of functions: something took its symbols")
+        # As people start it, but for the desktop's keyring: what a setting turns off, a start of
+        # theirs runs, and it would not be seen here.
+        self.env = {"HOME": str(self.dir), "TMPDIR": str(self.dir), "CIG_SEAL_KEY": "file"}
+        self.env["PATH"] = os.environ.get("PATH", "/usr/bin:/bin")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def script(self, name, text):
+        path = self.dir / f"{name}.cig"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def say(self, *args):
+        """What `cig` prints, run as it is."""
+        how = {"env": self.env, "cwd": self.dir, "check": True, "text": True, "timeout": 60}
+        return subprocess.run([str(self.cig), *map(str, args)], stdout=subprocess.PIPE, **how).stdout
+
+    def of(self, *args, program=None, code=0, **env):
+        """The functions of one start, which has to end with `code`."""
+        program = program or self.program
+        met, ended = program.first_come(args, self.dir, self.env | env)
+        if ended != code:
+            fail(f"{os.path.basename(program.path)} {' '.join(map(str, args))} ended with {ended}, not {code}")
+        return met
+
+    def plainest(self):
+        """A script of one line that ran before."""
+        hello = self.script("hello", 'exhale "hello"\n')
+        for _ in range(3):
+            self.say("run", hello)
+        return hello, self.of("run", hello)
+
+    def all(self):
+        """The functions that starts come to: the plainest one's first, then what others add."""
+        hello, order = self.plainest()
+        # The one module the tin has by now. Its own bytes come after what seals them.
+        (kept,) = (self.dir / ".cigscript/tin/modules").glob("*/*")
+        module, version = kept.read_bytes(), self.say("--version").split()[1]
+        module = module[module.index(b"CIGB") :]
+        (self.dir / "start").write_bytes(compiled(self.cig, version, hello.read_bytes(), module))
+        (self.dir / "start").chmod(0o755)
+        order += self.of(program=Program(self.dir / "start"))
+        everyday = self.script("everyday", EVERYDAY)
+        order += self.of("run", everyday) + self.of("run", everyday)
+        order += self.of("run", self.script("wrong", "exhale [1, 2][5]\n"), code=1)
+        order += self.of("run", self.script("no-script", "roll = 3\n"), code=2)
+        order += self.of("run", hello, CIGSCRIPT_HOME=str(self.dir / "elsewhere" / "cig"))
+        for args in (["--version"], ["check", hello], ["runs"], ["--help"]):
+            order += self.of(*args)
+        shutil.rmtree(self.dir / ".cigscript")
+        return list(dict.fromkeys(order + self.of("run", hello)))
+
+
+def constants(path, functions):
+    """The sections of constants in the object `path` that the functions in `functions` refer to,
+    and the ones that the tables they refer to point at."""
+    elf = Elf(path)
+    names = elf.section_name
+    # What each section refers to, by the relocations in it.
+    pointed = {}
+    for s in elf.sections:
+        if s[1] == 4:
+            entries = struct.iter_unpack("<QQq", elf.data[s[4] : s[4] + s[5]])
+            pointed[s[7]] = {elf.symbols[info >> 32][2] for _, info, _ in entries}
+
+    def to(those, kind):
+        there = {n for of in those for n in pointed.get(of, ()) if n < len(names)}
+        return sorted(n for n in there if names[n].startswith(kind))
+
+    plain = lambda name: re.sub(r"^\.text\.((unlikely|hot|startup)\.)?|\.\d+$", "", name)
+    code = [n for n in pointed if plain(names[n]) in functions]
+    found = to(code, ".rodata.") + to(to(code, ".data.rel.ro."), ".rodata.")
+    # What the linker merges (numbers, texts of C) is one section for the whole program.
+    merged = (".rodata.cst", ".rodata.str")
+    return [name for name in dict.fromkeys(names[n] for n in found) if not name.startswith(merged)]
+
+
+def in_front(program, order, objects):
+    """What tells the linker to put the functions of `order` in front of the rest of the code, and
+    their constants in front of the other constants."""
+    # Copies of one function are told apart by a number, which may be another one the next time.
+    plain = lambda name: re.sub(r"\.\d+$", "", name)
+    several = {plain(n) for names in program.names.values() for n in names if plain(n) != n}
+    functions = list(dict.fromkeys(plain(name) for f in order for name in program.names[f]))
+    lines = []
+    for name in functions:
+        # A section has its function's name. One that is hot, cold or for the start says so first.
+        sections = [f".text.{kind}{name}" for kind in ("", "unlikely.", "hot.", "startup.")]
+        copies = [f"{section}.[0-9]*" for section in sections if name in several]
+        lines.append(" ".join(sections + copies))
+    texts = [name for path in objects for name in constants(path, set(functions))]
+    texts += [".rodata.cst*", ".rodata.str*"]
+    script = ""
+    # `.text` alone is assembly that nobody named: 3 KB in all. The constants begin on a page of
+    # their own: without that they lie behind the code, and can be run as it can.
+    for output, page, inputs in (
+        (".text", "", [".text", *lines]),
+        (".rodata", "  . = ALIGN(CONSTANT (MAXPAGESIZE));\n", texts),
+    ):
+        inside = "".join(f"    *({one})\n" for one in inputs)
+        script += f"SECTIONS\n{{\n{page}  {output}.start :\n  {{\n{inside}  }}\n}}\nINSERT BEFORE {output};\n"
+    return script
+
+
+def runnable(path):
+    """The sections of the program at `path` that are no code and lie in pages that can be run."""
+    program, found = Elf(path), []
+    at = struct.unpack_from("<Q", program.data, 32)[0]
+    size, count = struct.unpack_from("<HH", program.data, 54)
+    for n in range(count):
+        kind, flags, _, start, _, _, length, _ = struct.unpack_from("<IIQQQQQQ", program.data, at + n * size)
+        if kind != 1 or not flags & 1:
+            continue
+        start, end = start & -4096, start + length + 4095 & -4096
+        for name, section in zip(program.section_name, program.sections):
+            flags, address, length = section[2], section[3], section[5]
+            loaded, code = flags & 2, flags & 4
+            if loaded and not code and length and address < end and address + length > start:
+                found.append(name)
+    return found
+
+
+def together(cig):
+    """In how many pieces of 64 KB the functions lie that the plainest start of `cig` runs, how
+    many they are, and how large."""
+    with Starts(cig) as starts:
+        _, met = starts.plainest()
+        length = starts.program.length
+    pieces = {piece for f in met for piece in range(f >> 16, (f + max(length[f], 1) - 1 >> 16) + 1)}
+    return len(pieces), len(met), sum(length[f] for f in met)
+
+
+def main(args):
+    if "-o" not in args:
+        sys.exit(__doc__)
+    link = [os.environ.get("START_FIRST_CC", "cc"), *args]
+    out = pathlib.Path(args[args.index("-o") + 1])
+    subprocess.run(link, check=True)
+    # GNU's linker keeps code in pages of its own on x86-64, and on ARM it does not.
+    apart = not runnable(out)
+    with Starts(out) as starts:
+        # The one object that is all of cig's Rust.
+        objects = [a for a in args if a.endswith(".rcgu.o")]
+        script = in_front(starts.program, starts.all(), objects)
+    order = out.with_name(f"{out.name}.ld")
+    order.write_text(script, encoding="utf-8")
+    subprocess.run([*link, f"-Wl,-T,{order}"], check=True)
+    if apart and runnable(out):
+        fail(f"{runnable(out)[0]} of {out} lies in pages that can be run, and only code did before")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

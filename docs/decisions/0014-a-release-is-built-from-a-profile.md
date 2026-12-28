@@ -22,6 +22,8 @@ A compiler can be told. A program is built once so that it counts what it runs, 
 3. cig is built from those counts.
 4. The result has to give the expected output of every program of `bench/compute`, or there is no asset.
 
+**What a start runs lies in front** (added 2026-12-28, otmof-ops/cig-script#388). The profile brings the 80 places of a start down to 48, and no further: what a start runs is cold beside a loop, and lies among everything that never runs. So the two musl targets that a runner can run are linked by `scripts/start_first.py`. It links cig, runs starts of it with a breakpoint on every function, and links it again with the functions they came to side by side in front of the rest, and the constants those refer to in front of the other constants. The release stops if a start's code lies in more than 20 places after that.
+
 **What training cannot reach is left out of the profile,** and compiled as in a plain build: the functions only native code calls, and the ones that load it. There is no compiler in this repository to train them with.
 
 ## What was measured
@@ -39,6 +41,17 @@ An Intel Core Ultra 7 255H, one core, medians of 5 runs, a static build on `main
 
 `trees` takes 0.81 of the cycles it took, `fib` 0.87, `richards` 0.90. The binary is 11% smaller.
 
+What a start costs, linked with and without the order from the same object: one line of script that ran before, medians of 100 runs by turns, the same processor.
+
+| | places of 64 KB | page faults | peak memory | cycles in cig | cycles in the kernel |
+|---|---:|---:|---:|---:|---:|
+| the profile alone, the file in pages of 4 KB | 48 | 158 | 5.1 MB | 1 | 1 |
+| **and what a start runs in front** | **12** | **115** | **2.4 MB** | **0.85** | **0.83** |
+| the profile alone, the file read whole from the disk | 48 | 119 | 8.6 MB | 1 | 1 |
+| **and what a start runs in front** | **12** | **111** | **3.1 to 3.7 MB** | **0.89** | **0.95** |
+
+A system maps a file in the pieces it read it in. One that something read from end to end lies in memory in pieces of up to half a megabyte, and each place a start touches holds a whole one. That is why the second pair has more memory, and fewer faults.
+
 **What went wrong on the way, and is why the training is what it is:**
 
 - **Trained without a loop over floats,** `mandel` took 1.15 of a plain build's cycles, and `nbody` lost nothing and gained nothing. An arm that never ran is moved out of the loop. So the training has to have every instruction with every kind of value scripts give it, and a new one needs a script there.
@@ -47,6 +60,8 @@ An Intel Core Ultra 7 255H, one core, medians of 5 runs, a static build on `main
 - **A cig that counts writes its counts itself, before it ends.** The runtime that counts leaves that to what a C library runs at the end of a process. cig's musl builds end without it, as every Rust program on Windows does. The first dry run of the release found it: three builds stopped with no counts, before anything was built from them.
 - **The C in cig has no part in it.** zstd's build hands rustc's profile flags on where the C compiler is a clang. On macOS that is Apple's, whose counts have an older layout than rustc's, and one binary with both of them crashed where the counts were set back to zero. So C is built without a profile, everywhere.
 - **Windows on ARM cannot be built from a profile yet.** Its linker puts zeros before the names of the functions a cig counted. The toolchain's own `llvm-profdata` reads them as a name that is empty and refuses the file, and the runtime that counts crashed on it. That asset is built without a profile until a toolchain can.
+- **The names of what a start runs are not in the profile.** It counts what is compiled here. A start also runs some 340 functions of the standard library, of the C library and of mimalloc. With the others alone in front it still lay in 28 places. The cig that counts could be watched instead of the finished one, and says it wrongly: it has functions in line that the finished one calls (19 places). So the finished one is watched, and linked twice.
+- **Constants in front of the constants were put behind the code.** The place that a linker script names there lies before the linker's own step to the next page, and half a megabyte of constants could be run. `start_first.py` steps to a page of its own, and stops where anything lies in pages that can be run that did not before. (On ARM all constants did, up to 1.26.0: GNU's linker keeps code apart there only when it is asked to, with `-z separate-code`. `static-pie.sh` asks it now.)
 - **Each run of the training has a file of its own.** The runtime can add a run to the file of the one before, and lost something by it that nobody had seen: cig is loaded at another address each time, and what is counted of a call through a pointer is the address it went to. Of the calls through a pointer in 48 runs, 24% had a name for what was called. With a file for each run, read one by one, 99.9% have one. Over the 50 programs that cig is not trained on it is 1.1% fewer cycles.
 
 ## Consequences
@@ -60,4 +75,5 @@ An Intel Core Ultra 7 255H, one core, medians of 5 runs, a static build on `main
 
 - **A profile kept in the repository.** A function's name holds a hash of its crate's version, so every release would have to rewrite it.
 - **BOLT,** which lays out the finished binary: not measured. It reads the same counts, and is one more tool to pin for each system.
-- **An order for the functions a start runs.** From a profile they lie in 42 places instead of 80. A linker that takes a list could make it fewer.
+- **Another linker.** LLVM's takes a list of functions. GNU's takes the same from a script that adds to its own, on every version there is a runner for, so the release keeps the linker it had.
+- **An order on macOS and Windows.** Their linkers take a list too (`-order_file`, `/ORDER`). Nothing there watches a program function by function without a tool, and what it would gain was not measured.

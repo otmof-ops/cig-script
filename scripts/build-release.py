@@ -11,7 +11,8 @@ leaves its own. In between it
 1. builds a cig that counts what it runs, in target/counting;
 2. trains it: that cig runs the repository's scripts, each on every machine the VM
    has, and starts many times;
-3. builds cig from those counts;
+3. builds cig from those counts, on Linux with what a start runs in front of the rest
+   (scripts/start_first.py);
 4. holds the result to the expected output of every program of bench/compute.
 
 TARGET has to be one this machine can run. It needs the toolchain's `llvm-tools`
@@ -28,6 +29,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+import start_first
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -62,6 +65,10 @@ UNTRAINED = "8BodyHost|8LateHost|11call_native|host_[a-z]+_c|6native6Native|10ci
 # rust-toolchain.toml moves.
 FIXED = ["aarch64-unknown-linux-musl"]
 
+# Targets whose linker is told what a start runs: scripts/start_first.py looks at it, which takes
+# Linux and a machine that can run the target.
+ORDERED = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
+
 # Built without a profile, and why. Try each again when rust-toolchain.toml moves.
 PLAIN = {
     "aarch64-pc-windows-msvc": "llvm-profdata refuses what a cig counts there: the linker puts zeros "
@@ -93,8 +100,9 @@ def profdata():
     fail(f"no llvm-profdata in {folder}")
 
 
-def build(target, folder, flags):
-    """cig for `target` with rustc's `flags` beside the ones of .cargo/config.toml."""
+def build(target, folder, flags, ordered=False):
+    """cig for `target` with rustc's `flags` beside the ones of .cargo/config.toml, and with what a
+    start runs in front, where it is `ordered`."""
     env = {k: v for k, v in os.environ.items() if k not in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS")}
     # The C in it (zstd) neither counts nor is built from the counts. Where the C compiler is
     # a clang, its build hands it rustc's profile flags. That clang is another one than rustc's
@@ -102,10 +110,13 @@ def build(target, folder, flags):
     if "msvc" not in target:
         name = f"CFLAGS_{target.replace('-', '_')}"
         env[name] = f"{env.get(name, '')} -fno-profile-generate -fno-profile-use".strip()
+    name = f"CARGO_TARGET_{target.replace('-', '_').upper()}_LINKER"
     if target in FIXED:
-        name = f"CARGO_TARGET_{target.replace('-', '_').upper()}_LINKER"
         env.setdefault("CIG_STATIC_PIE_CC", env.get(name, "cc"))
         env[name] = str(ROOT / "scripts" / "static-pie.sh")
+    if ordered:
+        env["START_FIRST_CC"] = env.get(name, "cc")
+        env[name] = str(ROOT / "scripts" / "start_first.py")
     start = time.time()
     subprocess.run(
         ["cargo", "build", "--release", "--locked", "--bin", "cig", "--target", target]
@@ -257,6 +268,14 @@ def check(cig):
     say(f"{held} programs of bench/compute say what they should")
 
 
+def together(cig):
+    """What a start of `cig` runs lies side by side."""
+    pieces, functions, size = start_first.together(cig)
+    say(f"a start runs {functions} functions, {size // 1024} KB, in {pieces} pieces of 64 KB")
+    if pieces > start_first.PIECES:
+        fail(f"that is more than {start_first.PIECES}: the linker did not take the order of scripts/start_first.py")
+
+
 def main():
     if len(sys.argv) != 2 or sys.argv[1].startswith("-"):
         sys.exit(__doc__)
@@ -268,7 +287,10 @@ def main():
     # Each run is told where its counts go. The folder is for one that is not.
     generate = f"-Cprofile-generate={counts.folder.as_posix()}"
     train(build(target, folder / "counting", [generate, "--cfg=cig_counts_itself"]), counts)
-    check(build(target, folder, [f"-Cprofile-use={counts.profile().as_posix()}"]))
+    cig = build(target, folder, [f"-Cprofile-use={counts.profile().as_posix()}"], ordered=target in ORDERED)
+    check(cig)
+    if target in ORDERED:
+        together(cig)
 
 
 if __name__ == "__main__":
