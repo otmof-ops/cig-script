@@ -581,7 +581,7 @@ pub fn settle_new(ctx: &Ctx, report: &mut CrashReport) {
     }
 }
 
-/// Runs in `main` after the interpreter thread panicked.
+/// Runs in `main` after the interpreter panicked.
 pub fn after_crash(ctx: &Ctx) {
     let Some(path) = crash::last_report() else {
         return;

@@ -613,8 +613,13 @@ pub(crate) fn case_variants(a: &Path, b: &Path) -> bool {
 /// at most one chmod). The `tin_perms` setting decides what a loose home
 /// does; `off` skips the check.
 pub fn ensure_private() -> Result<(), String> {
+    ensure_private_by(&crate::config::Config::load())
+}
+
+/// `ensure_private` for who has read the settings already.
+pub fn ensure_private_by(config: &crate::config::Config) -> Result<(), String> {
     let home = runs::home_dir();
-    let r = ensure_private_at(&home);
+    let r = ensure_private_at(&home, config);
     // Spotlight leaves the state directory out (#105, L2): the tin holds
     // copies of the person's files, sealed ones among them.
     #[cfg(target_os = "macos")]
@@ -627,9 +632,9 @@ pub fn ensure_private() -> Result<(), String> {
     r
 }
 
-fn ensure_private_at(home: &Path) -> Result<(), String> {
+fn ensure_private_at(home: &Path, config: &crate::config::Config) -> Result<(), String> {
     let home = home.to_path_buf();
-    let mode = crate::config::Config::load().get("tin_perms");
+    let mode = config.get("tin_perms");
     if mode == "off" {
         if fs::metadata(&home).is_err() {
             let _ = fs::create_dir_all(&home);

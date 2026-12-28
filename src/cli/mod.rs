@@ -804,9 +804,10 @@ pub(crate) fn in_its_job_within(most: std::time::Duration) -> bool {
 
 /// `cig`, from its start to its end: `src/main.rs` is only this.
 ///
-/// The process ends on the interpreter's thread, where the work does
-/// ([`leave`]). Ended by the main thread it takes that thread's own end
-/// and a wait for the main one to be woken, some 30 us of a start.
+/// The process ends where the work does, on the interpreter's stack
+/// ([`leave`]). Where that is a thread's ([`crate::stack`]), an end by the
+/// main thread takes that thread's own end and a wait for the main one to be
+/// woken, some 30 us of a start.
 pub fn process() -> ! {
     leave(enter(|code| leave(code)))
 }
@@ -882,7 +883,7 @@ fn write_counts() {
 
 /// What `cig` does when it starts: the program appended to this binary
 /// runs, when one is there (see [`crate::program`]); anything else is a
-/// command. `then` has the exit code first, on the interpreter's thread.
+/// command. `then` has the exit code first, on the interpreter's stack.
 fn enter(then: fn(i32) -> i32) -> i32 {
     crate::timings::mark_entry();
     // The mark itself, not its length (a constant LTO folds): its bytes
@@ -896,36 +897,29 @@ fn enter(then: fn(i32) -> i32) -> i32 {
     }
     // Scripts recurse; give the evaluator a generous stack.
     const STACK: usize = 256 * 1024 * 1024;
-    let handle = std::thread::Builder::new()
-        .name("cig".into())
-        .stack_size(STACK)
-        .spawn(move || {
-            // Native code is entered only where this stack has room for
-            // the calls it may nest.
-            crate::vm::stack_starts_here(STACK);
-            // Test hook for the crash reporter: `1` panics here, `eval` inside
-            // the tree-walker (the VM allows itself no panic, this one
-            // included), `after-burn` in the kernel after the first burn,
-            // `lower` in the lowering.
-            if let Ok(v) = std::env::var("CIG_INTERNAL_PANIC") {
-                if !matches!(v.as_str(), "eval" | "after-burn" | "lower") {
-                    panic!("deliberate test panic (CIG_INTERNAL_PANIC is set)");
-                }
+    let said = crate::stack::with_room(STACK, move || {
+        // Native code is entered only where this stack has room for
+        // the calls it may nest.
+        crate::vm::stack_starts_here(STACK);
+        // Test hook for the crash reporter: `1` panics here, `eval` inside
+        // the tree-walker (the VM allows itself no panic, this one
+        // included), `after-burn` in the kernel after the first burn,
+        // `lower` in the lowering.
+        if let Ok(v) = std::env::var("CIG_INTERNAL_PANIC") {
+            if !matches!(v.as_str(), "eval" | "after-burn" | "lower") {
+                panic!("deliberate test panic (CIG_INTERNAL_PANIC is set)");
             }
-            then(match program {
-                None => main(),
-                Some(Ok(p)) => compiled::main(p),
-                Some(Err(why)) => compiled::refuse(&why),
-            })
-        })
-        .expect("could not start the interpreter thread");
-    match handle.join() {
-        Ok(code) => code,
-        Err(_) => {
-            after_crash();
-            70
         }
-    }
+        then(match program {
+            None => main(),
+            Some(Ok(p)) => compiled::main(p),
+            Some(Err(why)) => compiled::refuse(&why),
+        })
+    });
+    said.unwrap_or_else(|| {
+        after_crash();
+        70
+    })
 }
 
 /// The one flag of `cig run` that clap is not told of ([`read_line`]).
@@ -1340,7 +1334,7 @@ fn dispatch(ctx: Ctx, command: Command, script: Option<crate::script::ScriptText
     }
 }
 
-/// Runs after the interpreter thread panicked.
+/// Runs after the interpreter panicked.
 pub fn after_crash() {
     let ctx = Ctx {
         json: false,

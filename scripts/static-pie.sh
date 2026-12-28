@@ -23,8 +23,9 @@ while [ "$n" -gt 0 ]; do
     */crt1.o) a=${a%crt1.o}rcrt1.o ;;
     */crtbegin.o) a=${a%crtbegin.o}crtbeginS.o ;;
     */crtend.o) a=${a%crtend.o}crtendS.o ;;
-    # Beside `-static`, which stays: no other library, and nobody asked to load it.
-    -no-pie) a=-Wl,-pie,--no-dynamic-linker,-z,text ;;
+    # Beside `-static`, which stays: no other library, and nobody asked to load it. The
+    # constants lie in pages that can't be run, which GNU's linker does by itself for x86-64.
+    -no-pie) a=-Wl,-pie,--no-dynamic-linker,-z,text,-z,separate-code ;;
   esac
   set -- "$@" "$a"
 done

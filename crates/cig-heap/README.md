@@ -18,8 +18,9 @@ cig_heap::take!();
 - **The head of the heap is in 4 KiB pages.** Left alone, mimalloc reserves a
   gigabyte at the first allocation and asks for all of it in pages of 2 MiB,
   and a short program zeroes several of those for a few hundred kilobytes.
-  Before `main` this maps that gigabyte itself, its first 8 MiB in small
-  pages and the rest in large ones, and hands it to mimalloc. What a long run
-  gains from large pages it keeps.
+  Before `main` this maps a first 32 MiB itself, 4 MiB of them in small
+  pages and the rest in large ones, and hands them to mimalloc. What a long run
+  gains from large pages it keeps: a program that outgrows them gets
+  mimalloc's gigabyte.
 
 On any target but musl the line is nothing: the C library's allocator stays.

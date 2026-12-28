@@ -407,19 +407,21 @@ pub fn sync_index() -> io::Result<()> {
     }
 }
 
-/// The `set` line of a record, with what its folder holds now.
-fn set_line(rec: &RunRecord) -> Line {
+/// The `set` line of a record, with what its folder holds now. A folder that
+/// was made for this line (`new`) holds the record and nothing else: nobody
+/// has pinned the run yet, and it has no box.
+fn set_line(rec: &RunRecord, new: bool) -> Line {
     let dir = rec
         .loaded_from
         .clone()
         .unwrap_or_else(|| runs_dir().join(&rec.id));
-    let pinned = dir.join(crate::burn::runs::PIN_FILE).exists();
+    let holds = |name: &str| !new && dir.join(name).exists();
     let (mtime_ns, size) = stat_run_json(&dir).unwrap_or((0, 0));
     Line::Set {
-        pinned,
+        pinned: holds(crate::burn::runs::PIN_FILE),
         mtime_ns,
         size,
-        boxed: dir.join("box").exists(),
+        boxed: holds("box"),
         dir_mtime_ns: 0,
         dir_nlink: 0,
         rec: Box::new(rec.clone()),
@@ -427,7 +429,7 @@ fn set_line(rec: &RunRecord) -> Line {
 }
 
 fn upsert_with(rec: &RunRecord, sync: bool) {
-    if let Err(e) = append_with(&set_line(rec), sync) {
+    if let Err(e) = append_with(&set_line(rec, false), sync) {
         eprintln!("note: could not update the runs index: {e}");
     }
 }
@@ -448,7 +450,7 @@ pub(crate) fn upsert_new(
     let mut mark = held.as_ref().ok().and_then(Held::level);
     write()?;
     let done = match &held {
-        Ok(held) => held.append(&mut mark, &set_line(rec), sync),
+        Ok(held) => held.append(&mut mark, &set_line(rec, true), sync),
         Err(e) => Err(io::Error::new(e.kind(), e.to_string())),
     };
     if let Err(e) = done {
@@ -1599,7 +1601,7 @@ impl Held {
             for id in &replayed.running {
                 if let Ok(rec) = RunRecord::load(&runs_dir().join(id)) {
                     if rec.status != "running" {
-                        lines.push(set_line(&rec));
+                        lines.push(set_line(&rec, false));
                     }
                 }
             }
@@ -1620,7 +1622,7 @@ impl Held {
                     };
                     if !id.starts_with('.') && !replayed.ids.contains(id.as_str()) {
                         if let Ok(rec) = RunRecord::load(&entry.path()) {
-                            lines.push(set_line(&rec));
+                            lines.push(set_line(&rec, false));
                         }
                     }
                     there.insert(id);
@@ -1950,7 +1952,7 @@ mod tests {
             serde_json::to_string_pretty(rec).unwrap(),
         )
         .unwrap();
-        let mut line = set_line(rec);
+        let mut line = set_line(rec, false);
         let stamp = dir_stamp();
         if let Line::Set {
             dir_mtime_ns,

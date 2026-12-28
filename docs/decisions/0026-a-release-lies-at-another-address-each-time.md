@@ -39,6 +39,12 @@ GitHub's ARM machine (a Neoverse N2), one build linked both ways, by turns, whol
 
 A start moves 13,151 addresses, which lie in 66 pages that are the process's own from then on. After it the same code runs, so the difference is a start's and does not grow with the run. It is what x86-64 pays as well. The file is 2% larger, 16.5 MB for 16.1.
 
+## What it costs on x86-64 since the table is packed (2026-12-28, otmof-ops/cig-script#388)
+
+The addresses that move stood in a table with 24 bytes for each of the 13,600, 325 KB that every start read in. `build.rs` asks the linker for the packed form (`-z pack-relative-relocs`), a bit for each word of data, which is 4 KB. The C library knows it, and looks at one bit after another, which the processor cannot foresee: 5% more cycles in cig than with the long table. So `cig_entry` (`src/main.rs`), which asks for the data's pages already, goes from one set bit to the next and moves the addresses itself. A start takes 0.96 of the cycles it took and holds 0.3 MB less, and the file is 0.3 MB smaller.
+
+On ARM the long table stays: `cig_entry` is x86-64's, and what the C library's way of reading a packed one costs there was not measured.
+
 ## When to look again
 
 When `rust-toolchain.toml` moves: once Rust links these targets as static PIEs by itself, `static-pie.sh` and `Cross.toml` go. The check stays.
