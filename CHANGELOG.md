@@ -36,10 +36,10 @@ the release does not publish without one (`tests/release_corpus.rs`,
 - **A closure that is gone in a moment costs next to nothing to look after** (#388,
   #408, decision 0027). cig looks now and then for functions that nothing but
   themselves hold. How often went by how much each new closure was over, though most
-  are gone in the next moment. A closure counts by itself now, and by what it holds
-  only once it has outlived sixteen others. Havlak of Are We Fast Yet takes 0.91 of
-  the cycles it took. Objects whose methods hold them take 0.78 where they come and
-  go, and are let go of as soon as before.
+  are gone in the next moment. What a closure holds counts now when it is still there
+  after a while. A script that hands closures over a record to a call takes 0.86 of
+  the cycles it took, Havlak of Are We Fast Yet 0.96. Objects whose methods hold them
+  take 0.75 where they come and go, and are let go of as soon as before.
 - **Machine code can fill a new list or map by itself** (#388). The runtime gives
   it an empty one with room for its values (`new_map`, `new_list`), and takes a
   holder from each of several values at once (`let_go`). Nothing in cig asks for

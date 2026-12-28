@@ -485,7 +485,10 @@ impl Scope {
         let mut env = self.parent.as_ref();
         while let Some(at) = env {
             if std::ptr::eq(Rc::as_ptr(at), scope) {
-                return crate::holds::later(&Thing::Scope(Env::clone(at)));
+                return crate::holds::later(
+                    Thing::Scope(Env::clone(at)),
+                    crate::holds::values_of(at),
+                );
             }
             env = at.parent.as_ref();
         }

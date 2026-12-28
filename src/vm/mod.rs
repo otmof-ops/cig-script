@@ -613,7 +613,7 @@ impl Capture {
         };
         let old = std::mem::replace(&mut *cell.try_borrow_mut().ok()?, v.copy());
         if crate::holds::may_hold(v) && !crate::holds::may_hold(&old) {
-            crate::holds::later(&crate::holds::Thing::Cell(Rc::clone(cell)));
+            crate::holds::later(crate::holds::Thing::Cell(Rc::clone(cell)), 1);
         }
         release(old);
         Some(())
