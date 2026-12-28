@@ -159,27 +159,53 @@ impl<'de> Visitor<'de> for Reading<'_> {
         // Room as the object before it had, up to a row: an object after
         // a large one starts small, and as a row.
         let room = like.map_or(0, Entries::len).min(crate::shape::RECORD);
-        let mut repeats = like.is_some();
+        let mut repeats = false;
         let made = Value::try_record_with(|out| {
-            out.for_data(room);
-            // A key the object has twice keeps its first place and takes its
-            // last value, so the place a new key goes to is the count so far.
-            while let Some((key, shared)) = map.next_key_seed(KeyAt(like, out.len()))? {
-                let before = match (shared, like.and_then(|l| l.get_index(out.len()))) {
-                    (true, Some((_, value))) => Some(value),
-                    _ => None,
+            // For as long as its keys are those of the object before it, each in
+            // its place, there is nothing to keep of this one but its values.
+            let mut values = like.map(|_| Vec::with_capacity(room));
+            let mut entries = like.map(Entries::iter);
+            if like.is_none() {
+                out.for_data(room);
+            }
+            loop {
+                // What the one before it has at the place a new key goes to. A key
+                // the object has twice keeps its first place and takes its last
+                // value, so that place is the count so far.
+                let there = match values {
+                    Some(_) => entries.as_mut().and_then(Iterator::next),
+                    None => like.and_then(|like| like.get_index(out.len())),
+                };
+                let Some(key) = map.next_key_seed(KeyAt(there.map(|(key, _)| key)))? else {
+                    break;
+                };
+                let before = match &key {
+                    None => there.map(|(_, value)| value),
+                    Some(_) => {
+                        // Another key than the one there: it has a list of its own
+                        // from here on.
+                        if let (Some(like), Some(values)) = (like, values.take()) {
+                            out.fill_like(like, values);
+                            out.reshape();
+                        }
+                        None
+                    }
                 };
                 let value = map.next_value_seed(Reading(before))?;
-                repeats &= shared;
-                // The keys of the one before it all differ.
-                match repeats {
-                    true => out.put_next(key, value),
-                    false => {
-                        out.insert(key, value);
+                match &mut values {
+                    Some(values) => values.push(value),
+                    None => {
+                        let shared = || there.map(|(key, _)| key.clone());
+                        if let Some(key) = key.or_else(shared) {
+                            out.insert(key, value);
+                        }
                     }
                 }
             }
-            repeats &= like.is_some_and(|like| like.len() == out.len());
+            if let (Some(like), Some(values)) = (like, values) {
+                repeats = values.len() == like.len();
+                out.fill_like(like, values);
+            }
             // One with no key is the new map a script's `{}` is.
             if out.is_empty() {
                 out.clear();
@@ -190,43 +216,42 @@ impl<'de> Visitor<'de> for Reading<'_> {
         // An object after another is a record, and so is the one it repeats. One by
         // itself is when a script reads it.
         if let (Some(before), Value::Map(made)) = (before, &made) {
-            if repeats {
-                if before.borrow().is_unasked() {
-                    before.borrow_mut().read_by_name();
-                }
-                made.borrow_mut().repeats(&before.borrow());
-            } else {
+            if !repeats {
                 made.borrow_mut().read_by_name();
+            } else if before.borrow().is_unasked() {
+                before.borrow_mut().read_by_name();
+                made.borrow_mut().repeats(&before.borrow());
             }
         }
         Ok(made)
     }
 }
 
-/// An object's key being read, for the place it goes to if it is new,
-/// and the object whose key at that place it most likely is.
-struct KeyAt<'t>(Option<&'t Entries>, usize);
+/// An object's key being read, and the key it most likely is: the one that
+/// the object before it has at the place this one goes to if it is new.
+struct KeyAt<'t>(Option<&'t Key>);
 
 impl<'de> DeserializeSeed<'de> for KeyAt<'_> {
-    /// The key, and whether it is the other object's string.
-    type Value = (Key, bool);
+    /// The key; `None` where it is the other object's, which is no key to
+    /// make and none to count.
+    type Value = Option<Key>;
 
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(Key, bool), D::Error> {
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Option<Key>, D::Error> {
         d.deserialize_str(self)
     }
 }
 
 impl Visitor<'_> for KeyAt<'_> {
-    type Value = (Key, bool);
+    type Value = Option<Key>;
 
     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str("a string key")
     }
 
-    fn visit_str<E>(self, s: &str) -> Result<(Key, bool), E> {
-        match self.0.and_then(|like| like.get_index(self.1)) {
-            Some((key, _)) if **key == *s => Ok((key.clone(), true)),
-            _ => Ok((Key::from(s), false)),
+    fn visit_str<E>(self, s: &str) -> Result<Option<Key>, E> {
+        match self.0 {
+            Some(key) if **key == *s => Ok(None),
+            _ => Ok(Some(Key::from(s))),
         }
     }
 }
@@ -808,6 +833,52 @@ mod tests {
         let large: Vec<String> = (0..40).map(|i| format!("\"key{i}\": {i}")).collect();
         let each = read(&format!("[{{{0}}}, {{{0}}}]", large.join(", ")));
         assert_eq!(shapes_in(&each.expect("json")), [NONE, NONE]);
+    }
+
+    #[test]
+    fn objects_that_repeat_and_have_no_shape_share_one_list_of_keys() {
+        use crate::shape::NONE;
+        // A key too long for data to make a shape of.
+        let long = "k".repeat(65);
+        let row = |n: i64| format!("{{\"id\": {n}, \"{long}\": {n}}}");
+        let more = |n: i64| format!("{{\"id\": {n}, \"{long}\": {n}, \"x\": 0}}");
+        let text = format!(
+            "[{}, {}, {}, {}, {{\"id\": 5}}, {}]",
+            row(1),
+            row(2),
+            row(3),
+            more(4),
+            row(6)
+        );
+        let v = read(&text).expect("json");
+        assert_eq!(v.repr(), {
+            let row = |n: i64, more: &str| format!("{{id: {n}, {long}: {n}{more}}}");
+            let rows = [row(1, ""), row(2, ""), row(3, ""), row(4, ", x: 0")];
+            format!("[{}, {{id: 5}}, {}]", rows.join(", "), row(6, ""))
+        });
+        let shapes = shapes_in(&v);
+        assert_eq!(shapes[..4], [NONE; 4]);
+        assert!(shapes[4] != NONE && shapes[5] == NONE);
+        let Value::List(rows) = &v else {
+            panic!("a list")
+        };
+        let rows = rows.borrow();
+        let map = |i: usize| match &rows[i] {
+            Value::Map(m) => m,
+            other => panic!("no map: {}", other.repr()),
+        };
+        // The first three have one list, and the one with a key more and the
+        // one after another kind have theirs.
+        let one = |a: usize, b: usize| map(a).borrow().shares_keys_with(&map(b).borrow());
+        assert!(one(0, 1) && one(1, 2));
+        assert!(!one(2, 3) && !one(0, 5));
+        // One of them gets a key, and another loses one: the third stays.
+        map(0).borrow_mut().insert(Key::from("new"), Value::Int(0));
+        map(1).borrow_mut().shift_remove("id");
+        assert!(!one(0, 1) && !one(1, 2) && !one(0, 2));
+        assert_eq!(map(0).borrow().keys().len(), 3);
+        assert_eq!(map(1).borrow().keys().len(), 1);
+        assert_eq!(rows[2].repr(), format!("{{id: 3, {long}: 3}}"));
     }
 
     /// Some value: the kinds of numbers at their edges, texts that need escapes, and

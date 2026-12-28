@@ -1760,11 +1760,11 @@ fn the_host_says_where_what_a_closure_captured_lies() {
     assert_eq!(ask("pull f() {\n  snuff 1\n}\nexhale f()\n", 0).0, 0);
 }
 
-/// How far apart two fields of a record lie: an entry, a key and a value.
+/// How far apart two fields of a record lie: a value.
 const ENTRY: u16 = crate::shape::STEP as u16;
 
-/// What a site holds that found its field second in a map of `shape`: an
-/// entry, a key and a value, from the first.
+/// What a site holds that found its field second in a map of `shape`: a
+/// value from the first.
 fn second_field(shape: u32) -> u64 {
     cig_native::layout::field_cell(shape, ENTRY, 1)
 }
@@ -2011,6 +2011,43 @@ fn a_key_is_added_without_a_look_at_the_keys_that_are_there() {
 }
 
 #[test]
+fn a_script_makes_and_reads_records_with_no_list_of_a_shapes_keys() {
+    // Literals, fields added and read and written by their names, maps in maps, and
+    // what a function leaves behind when it ends. Nobody asks a map which keys it has.
+    // For a key that isn't there somebody does: a field that may be missing, and the
+    // name of a method, which might be a function of the map's own.
+    let make = |more: &str| {
+        let one = "pull one(i) {\n  stick o = {x: i, y: i * 2}\n  o.z = o.x + o.y\n  o.x = 1\n  roll p = {}\n  p.at = o\n  p.n = i\n  p.f = pack() => p\n  p.n += 1\n  snuff p.at.z + p.n";
+        let turns = "\n}\nroll t = 0\nfor i in 0..60 {\n  t += one(i)\n}\nexhale t\n";
+        format!("{one}{more}{turns}")
+    };
+    let asks = make(" + p.at.len() + p.copy().at.x + (p?.none ?? 0)");
+    for (src, printed, asked) in [(make(""), "7140\n", 0), (asks, "7380\n", 2)] {
+        assert_eq!(script_agrees_under_bodies(&src, 0), printed);
+        for walks in [true, false] {
+            let src = src.clone();
+            let run_one = move || {
+                let lists = crate::shape::lists_made;
+                if walks {
+                    assert_eq!(walked(&src, 0).0, printed);
+                    return assert_eq!(lists(), asked, "on the tree-walker");
+                }
+                let ran = run(&mut interp(), &script_program(&src));
+                assert_eq!(lists(), asked, "on the VM");
+                // Whoever walks a map asks for the list: here the names it leaves.
+                let Ok(Value::Map(names)) = ran else {
+                    panic!("the top level's names");
+                };
+                assert!(names.borrow().keys().any(|name| &**name == "t"));
+                assert_eq!(lists(), asked + 1);
+            };
+            let ended = std::thread::spawn(run_one).join();
+            ended.expect("a list for each shape that was asked, and one only");
+        }
+    }
+}
+
+#[test]
 fn a_key_is_added_right_whatever_the_place_met_before() {
     // One place writes `.a`. What it keeps of the last map must not be taken for the
     // next: that has the key already, elsewhere or in the same shape; it has the kept
@@ -2208,6 +2245,113 @@ fn rounds(all: u64) -> u64 {
         true => all / 10,
         false => all,
     }
+}
+
+/// Maps of any history, read at sites of any history, beside a model: a site gives the
+/// value the map has under its name, wherever the site last found that, and none where
+/// the map has no such key. How many reads found their field in a map with no shape at
+/// the place the site had kept, and how many didn't.
+fn reads_at_any_place(seed: u64, rounds: u64) -> (u64, u64) {
+    let names = [
+        "a",
+        "b",
+        "k3",
+        "k17",
+        "k30",
+        "a_name_of_more_than_twenty_four_bytes",
+    ];
+    let gets = [0, 1].map(|turn| {
+        names.map(|name| format!("pull get_{name}_{turn}(m) {{\n  snuff m.{name}\n}}\n"))
+    });
+    let p = script_program(&gets.concat().concat());
+    let sites = 2 * names.len();
+    for f in 0..=sites {
+        assert!(p.ready(f, Span::default()).is_ok(), "function {f} loads");
+    }
+    let mut rng = Rng(seed);
+    let (mut there, mut elsewhere) = (0, 0);
+    type Model = Vec<(String, i64)>;
+    let mut maps: Vec<(Entries, Model)> = Vec::new();
+    for n in 0..rounds {
+        let v = n as i64;
+        while maps.len() < 6 || rng.below(40) == 0 {
+            // A row, a full one, and tables, from a script or from data. They begin
+            // with one of a few keys, so that a place is often right in the next map
+            // too: one from data must be asked for its shape all the same.
+            let wide = [2, 9, 31, 32, 33, 40, 60][rng.below(7) as usize];
+            let mut m = match rng.below(2) {
+                0 => Entries::unshaped(wide),
+                _ => Entries::new(),
+            };
+            let from = [0, 3, 17, 30][rng.below(4) as usize];
+            let keys = (0..wide).map(|i| format!("k{}", (from + i as u64) % 64));
+            let model: Model = keys.zip(v..).collect();
+            for (k, v) in &model {
+                m.insert(k.as_str().into(), Value::Int(*v));
+            }
+            if maps.len() >= 6 {
+                maps.swap_remove(rng.below(6) as usize);
+            }
+            maps.push((m, model));
+        }
+        let (m, model) = &mut maps[rng.below(6) as usize];
+        let any = rng.below(names.len() as u64) as usize;
+        match rng.below(8) {
+            0 => {
+                m.shift_remove(names[any]);
+                model.retain(|(k, _)| k != names[any]);
+            }
+            1 => {
+                m.insert(names[any].into(), Value::Int(v));
+                match model.iter_mut().find(|(k, _)| k == names[any]) {
+                    Some((_, slot)) => *slot = v,
+                    None => model.push((names[any].to_string(), v)),
+                }
+            }
+            2 if !model.is_empty() => {
+                // Another key goes, and what lies behind it moves, in a row.
+                let (k, _) = model.remove(rng.below(model.len() as u64) as usize);
+                assert!(m.shift_remove(&k).is_some());
+            }
+            3 => m.read_by_name(),
+            _ => {
+                let f = rng.below(sites as u64) as usize;
+                let proto = p.funcs.get(f + 1).expect("a function");
+                let d = (proto.code.iter().flatten()).find(|d| d.op == Op::GETFIELD);
+                let d = d.expect("it reads a field");
+                let (at, name) = (d.pc as usize, names[f % names.len()]);
+                let want = model.iter().find(|(k, _)| k == name).map(|(_, v)| *v);
+                let kept = proto.hints[at].get() as usize;
+                let found = match super::shaped(m, &proto.sites[at]) {
+                    Some(i) => m.field(i),
+                    None => super::field_elsewhere(proto, at, m, d.c),
+                };
+                if m.is_unasked() {
+                    assert!(found.is_none(), "round {n}: nobody asked it for its shape");
+                    continue;
+                }
+                let found = found.map(Value::repr);
+                assert_eq!(found, want.map(|v| v.to_string()), "round {n}: `{name}`");
+                if found.is_some() && m.shape() == crate::shape::NONE {
+                    let place = m.get_index_of(name).expect("it was found");
+                    assert_eq!(proto.hints[at].get() as usize, place, "round {n}");
+                    there += u64::from(kept == place);
+                    elsewhere += u64::from(kept != place);
+                }
+            }
+        }
+    }
+    (there, elsewhere)
+}
+
+#[test]
+fn a_read_at_any_place_gives_what_the_map_has_under_the_name() {
+    let all = rounds(60_000);
+    let (there, elsewhere) = reads_at_any_place(0x54, all);
+    assert!(
+        there > all / 40 && elsewhere > all / 40,
+        "{there}, {elsewhere}"
+    );
 }
 
 #[test]
@@ -12546,7 +12690,7 @@ fn a_run_prints_what_each_site_saw_with_shapes_by_their_keys() {
     assert_eq!(ending(&format!("callf call fn{add}")), 2, "{sites:#?}");
     let push = crate::stdlib::method_slot(&Value::List(Default::default()), "push")
         .expect("a list has push");
-    assert_eq!(push >> 16, 2);
+    assert_eq!((push >> 16) & 0xff, 2);
     let method = format!("callm method {{list}} 2:{}", push & 0xffff);
     assert_eq!(ending(&method), 1, "{sites:#?}");
     assert!(!lines.iter().any(|l| l.contains("more")), "{lines:#?}");

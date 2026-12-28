@@ -323,7 +323,7 @@ impl Search {
             }
             Thing::Map(entries) => {
                 if let Ok(entries) = entries.try_borrow() {
-                    let _ = entries.iter().all(|(_, v)| self.value(v));
+                    let _ = entries.values().all(|v| self.value(v));
                 }
             }
         }

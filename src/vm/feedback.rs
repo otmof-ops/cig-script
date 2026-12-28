@@ -187,7 +187,8 @@ impl std::fmt::Display for Seen {
             }
             Seen::Method { receiver, slot: 0 } => write!(f, "method {receiver} -"),
             Seen::Method { receiver, slot } => {
-                write!(f, "method {receiver} {}:{}", slot >> 16, slot & 0xffff)
+                let kind = (slot >> 16) & 0xff;
+                write!(f, "method {receiver} {kind}:{}", slot & 0xffff)
             }
         }
     }

@@ -57,6 +57,7 @@ impl Ways {
 
     /// Where the instruction whose cell is `site` found its field in a map of
     /// `shape`, by its place in the row of such a map.
+    #[inline]
     pub(super) fn place(&self, site: &Cell<u64>, shape: u32) -> Option<usize> {
         let row = self.row(self.rows.get()?, site, shape)?;
         let cell = row.cell.get();

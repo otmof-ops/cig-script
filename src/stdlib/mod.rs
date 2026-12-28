@@ -255,10 +255,15 @@ pub fn method(recv: &Value, name: &str) -> Option<&'static Builtin> {
     table.get(row)
 }
 
-/// The receiver types that have methods, as a call site keeps them.
-const SLOT_STR: u32 = 1;
-const SLOT_LIST: u32 = 2;
-const SLOT_MAP: u32 = 3;
+/// The receiver types that have methods, as a call site keeps them. A site that
+/// calls a map's own function keeps its place in the map there instead, and
+/// those are the numbers below [`FIRST_SLOT`]: no place reads as a method.
+const SLOT_STR: u32 = 0x8001;
+const SLOT_LIST: u32 = 0x8002;
+const SLOT_MAP: u32 = 0x8003;
+
+/// Every number that [`method_slot`] gives is at least this.
+pub const FIRST_SLOT: u32 = SLOT_STR << 16;
 
 fn slot_kind(recv: &Value) -> Option<(u32, &'static [Builtin])> {
     match recv {
@@ -386,7 +391,7 @@ mod tests {
                     found.name
                 );
                 let slot = method_slot(&recv, tail).expect("a slot");
-                assert_ne!(slot, 0);
+                assert!(slot >= FIRST_SLOT);
                 assert!(std::ptr::eq(method_at(&recv, slot).expect("its row"), row));
                 // A slot taken for one type names nothing on another.
                 for (other, _) in receivers() {

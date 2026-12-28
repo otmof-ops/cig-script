@@ -835,6 +835,41 @@ fn shape_says(keys: &[String], shape: u32) {
 }
 
 #[test]
+fn a_literal_that_gives_up_halfway_leaves_nothing_whatever_its_site_knows() {
+    // The verifier refuses an operand that is not there. Were there one, the
+    // literal is not made, and what it had by then is dropped: where its site
+    // knows no shape yet, and where it does and the values are put side by side.
+    let consts = [Value::str("gives-up-x"), Value::str("gives-up-y")];
+    let Value::Str(held) = Value::str("a value of the literal") else {
+        unreachable!()
+    };
+    let regs = [Value::Str(Text::clone(&held))];
+    let whole = [Const(0), Reg(0), Const(1), Reg(0)];
+    let broken = [Const(0), Reg(0), Const(1), Reg(9)];
+    let site = std::cell::Cell::new(0);
+    let make = |list: &[Operand]| super::super::map_of(&site, list, &regs[..], &consts);
+    let mut shape = 0;
+    for turn in 0..3 {
+        let knew = site.get();
+        assert!(make(&broken).is_none(), "turn {turn}");
+        assert_eq!(site.get(), knew, "turn {turn}: the site learned of no map");
+        assert_eq!(Text::count(&held), 2, "turn {turn}: what it had is dropped");
+        let Some(Value::Map(made)) = make(&whole) else {
+            panic!("turn {turn}: a map");
+        };
+        let made = made.borrow();
+        assert_eq!(Text::count(&held), 4);
+        shape_says(
+            &["gives-up-x", "gives-up-y"].map(String::from),
+            made.shape(),
+        );
+        assert!(turn == 0 || made.shape() == shape, "turn {turn}");
+        shape = made.shape();
+        assert_eq!(site.get(), u64::from(shape));
+    }
+}
+
+#[test]
 fn a_literal_keeps_its_shape_at_its_site() {
     // One key, sixteen, seventeen and thirty-two: the same literal made
     // twice at one site, each map kept. The second is made from what the

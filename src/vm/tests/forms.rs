@@ -220,6 +220,39 @@ fn a_window_call_of_a_maps_method_asks_the_map_only_where_the_site_does_not_know
 }
 
 #[test]
+fn a_functions_place_in_a_large_map_is_no_method_of_a_text() {
+    // One place in the code calls `len`: of a map that has a function of that
+    // name behind 65,536 others, at the very place that once read as a text's
+    // `upper`, and then of a text, a list and that map again.
+    let row = crate::stdlib::method_slot(&Value::str(""), "upper").map(|slot| slot & 0xffff);
+    let many = 0x1_0000 + row.expect("a text has `upper`");
+    let src = format!(
+        "pull size(x) {{\n  snuff x.len()\n}}\nroll m = {{}}\nfor i in 0..{many} {{\n  m[\"k${{i}}\"] = i\n}}\nm.len = pack() => \"mine\"\nexhale size(m), size(\"abc\"), size([1, 2]), size(m), size(\"\")\n"
+    );
+    let want = walked(&src, 0);
+    assert_eq!(want.0, "mine 3 2 mine 0\n");
+    let ast = crate::syntax::parse(&src).expect("parses");
+    let bytes = crate::lower::module_bytes(&ast, "t.cig").unwrap_or_else(|_| panic!("lowers"));
+    let program = super::super::open(bytes).unwrap_or_else(|e| panic!("{}", e.message));
+    let buf = Buf::default();
+    let mut i = interp();
+    i.set_max_steps(0);
+    i.out = Box::new(buf.clone());
+    let end = run_script(&mut i, &program).err();
+    assert_eq!((buf.text(), ending(end, i.exit_requested)), want);
+}
+
+#[test]
+fn counting_up_a_map_that_holds_itself_is_an_error_like_any_other() {
+    // The error shows the entry, which is the map that is being written.
+    let src = "roll m = {n: 1}\nm.me = m\ntry {\n  m.inc(\"me\")\n} ashtray e {\n  exhale e.kind, e.message\n}\nm.me = [m]\ntry {\n  m.inc(\"me\", 2)\n} ashtray e {\n  exhale e.kind, e.message\n}\nm.inc(\"n\")\nexhale m.n\n";
+    assert_eq!(
+        script_agrees_under_bodies(src, 0),
+        "type inc: the entry at \"me\" is map, not a number ({n: 1, me: {n: 1, me: {n: 1, me: {n: 1,…)\ntype inc: the entry at \"me\" is list, not a number ([{n: 1, me: [{n: 1, me: [{n: 1, me: [{n…)\n2\n"
+    );
+}
+
+#[test]
 fn a_value_that_is_shown_twice_is_shown_as_it_was_each_time() {
     // One list or map in several parts of an `exhale` or of a text, with calls that
     // change it in between and another part behind. A `stick` is one value however

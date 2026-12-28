@@ -5,8 +5,8 @@
 //!
 //! A map is its entries in insertion order ([`Entries`]): a row of them
 //! while it has few keys, a table by the key's hash past that. Reading
-//! `b.vx` finds `vx` among them: a walk of the row with a compare of
-//! each key, or a hash of the name, a probe and a compare. Most maps a
+//! `b.vx` finds `vx` among them: a walk of the keys with a compare of
+//! each, or a hash of the name, a probe and a compare. Most maps a
 //! script reads fields of are records: every
 //! `{x: .., y: .., vx: ..}` a loop makes has the same keys in the same
 //! order, and `vx` is the third of each. A **shape** says that in one
@@ -16,18 +16,30 @@
 //! the next map of shape 17 at place 2 with one compare: no hash, no
 //! key looked at.
 //!
-//! Shapes are a second layer over the entries, not another way of
-//! keeping them. A map's entries are what they were, in the order they
-//! were; its shape is a number beside them that is kept when a key is
-//! added where the tree of shapes can follow, and dropped ([`NONE`])
-//! whenever the entries change any other way. A map without a shape is
-//! read as every map was before there were shapes.
+//! **Whose the keys are.** A shape says which keys a map has, so a map
+//! with a shape keeps its values and nothing else, in the order of the
+//! shape's keys: to make, copy or drop one counts no key. The shape is
+//! kept when a key is added where the tree of shapes can follow, and
+//! dropped ([`NONE`]) whenever the entries change any other way. The map
+//! then goes on with a list of keys of its own beside its values. Maps
+//! that came with the same keys share one such list, until one of them
+//! is about to change its keys and takes a copy. What a map holds and in
+//! which order is the same with a shape and without: nothing a script
+//! can do tells the two apart.
 //!
 //! **The tree.** A shape is a node: its parent (the shape before its
 //! last key was added) and that key. The root ([`EMPTY`]) is the shape
 //! of a map with no key. Adding key `k` to a map of shape `s` gives the
-//! child of `s` under `k`. A node is never changed or removed, so a
-//! shape, once given, means the same keys for the whole run.
+//! child of `s` under `k`. A node keeps its parent and its key, and none
+//! is removed, so a shape, once given, means the same keys for the whole
+//! run.
+//!
+//! **A shape's keys** are the ones on its way from the root. Who wants
+//! them side by side, to walk them or to look a computed key up, gets a
+//! list that is made the first time somebody asks for that shape's
+//! ([`keys_of`]) and stays as long as the shape does. Most shapes never
+//! have one: a field is added, read and written by the tree and by what
+//! its site keeps, and a map is made, copied and dropped by its values.
 //!
 //! **Who makes a shape.** A child is made only where a script names the
 //! key itself: a map literal's key and a field assigned by name
@@ -70,13 +82,14 @@
 //! A shape that [`MAX_KIDS`] different keys
 //! were already added to gets no more children, and the tree holds at
 //! most [`MAX_SHAPES`] shapes. In each case the map goes on without a
-//! shape, which costs it what a map cost before there were shapes.
+//! shape: it has its own list of keys, or is a table, and a field of it
+//! is looked for by its name.
 
 mod table;
 
 use crate::value::{Text, Value};
 use indexmap::IndexMap;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
@@ -133,11 +146,21 @@ const NAME: usize = 64;
 struct Node {
     parent: u32,
     /// The key that makes this shape of its parent; empty for the root.
-    key: Text,
+    key: Key,
     /// The shapes made of this one, one for each key added to it so
     /// far, while there are at most [`SCAN`]; past that, the one number
     /// that names their table ([`TABLE`]).
     kids: Vec<u32>,
+}
+
+impl Node {
+    fn new(parent: u32, key: Key) -> Node {
+        Node {
+            parent,
+            key,
+            kids: Vec::new(),
+        }
+    }
 }
 
 /// The children of a shape with many, by key. A key here is one the
@@ -200,11 +223,7 @@ struct Tree {
 
 impl Tree {
     fn new() -> Tree {
-        let root = || Node {
-            parent: NONE,
-            key: Text::new(""),
-            kids: Vec::new(),
-        };
+        let root = || Node::new(NONE, Text::new(""));
         Tree {
             nodes: vec![root(), root()],
             tables: Vec::new(),
@@ -283,11 +302,7 @@ impl Tree {
         };
         let key = key_of(key, held);
         by_key.insert(Text::clone(&key), made);
-        self.nodes.push(Node {
-            parent: from,
-            key,
-            kids: Vec::new(),
-        });
+        self.nodes.push(Node::new(from, key));
         made
     }
 
@@ -336,78 +351,214 @@ impl Tree {
                 None => node.kids.push(made),
             }
         }
-        self.nodes.push(Node {
-            parent: from,
-            key,
-            kids: Vec::new(),
-        });
+        self.nodes.push(Node::new(from, key));
         made
+    }
+
+    /// [`child`], where the walk of the children of `from` met none under
+    /// `key`. `table` names their table where they are in one.
+    #[inline(never)]
+    fn no_child(
+        &mut self,
+        from: u32,
+        table: u32,
+        key: &str,
+        held: Option<&Key>,
+        len: usize,
+        make: bool,
+    ) -> Given {
+        if table != NONE {
+            match self.in_table(from, table, key, held, false) {
+                NONE => {}
+                kid => return Given::New(kid),
+            }
+        }
+        if let Some(at) = self.place(from, key, len) {
+            return Given::Had(at);
+        }
+        if !make || !takes(len, key.len()) {
+            return Given::New(NONE);
+        }
+        Given::New(match table {
+            NONE => self.grow(from, key, held),
+            table => self.in_table(from, table, key, held, true),
+        })
+    }
+
+    /// The keys of `shape`, the last one first: up the tree to the root.
+    #[inline]
+    fn up(&self, shape: u32) -> impl Iterator<Item = &Key> {
+        let mut at = shape;
+        std::iter::from_fn(move || {
+            if at <= EMPTY {
+                return None;
+            }
+            let node = self.nodes.get(at as usize)?;
+            at = node.parent;
+            Some(&node.key)
+        })
+    }
+
+    /// The keys of `shape`, first to last, in a list with room for `room`.
+    fn way_to(&self, shape: u32, room: usize) -> Vec<Key> {
+        let mut keys = Vec::with_capacity(room);
+        for key in self.up(shape) {
+            keys.push(Text::clone(key));
+        }
+        keys.reverse();
+        keys
+    }
+
+    /// The place of `key` among the `len` keys of `shape`. No list of them
+    /// is made for this; one that is there is walked.
+    #[inline]
+    fn place(&self, shape: u32, key: &str, len: usize) -> Option<usize> {
+        match keys_at_hand(shape) {
+            Some(keys) => place_in(keys, key),
+            None => {
+                let before_the_end = self.up(shape).position(|k| same(k, key))?;
+                len.checked_sub(before_the_end + 1)
+            }
+        }
     }
 }
 
 thread_local! {
     static SHAPES: RefCell<Tree> = RefCell::new(Tree::new());
+    /// By a shape's number, the list of its keys, where somebody asked for it;
+    /// an empty one where nobody did. It lies beside the tree and not in it, and
+    /// has no destructor: whoever wants a key looks here, and that is two checks
+    /// and nothing to borrow.
+    static LISTS: Cell<&'static [Cell<&'static [Key]>]> = const { Cell::new(&[]) };
 }
 
-/// The shape of a map of shape `from`, holding `len` keys, once `key`,
-/// which it does not hold, is added at its end: the child of `from`
-/// under `key`. With `MAKE`, a child that is not there yet is made;
-/// without, there is no shape for it. [`NONE`] as well when `from` is
-/// none, or the map is past what a shape describes (see the module).
-/// A child that is made keeps `held` as its key, the string the caller
-/// holds, where there is one, and a copy of `key` where there is not.
+/// The keys of `shape`, first to last; none of [`NONE`] and [`EMPTY`].
 ///
-/// The walk is the whole of it. What a shape with many children
-/// needs, and the making of a child, are two functions of the tree
-/// that are called, not inlined here. `MAKE` is a parameter of the
-/// function and not an argument so that there are two copies of it,
-/// one for each function that puts a key, each with one caller: a
-/// function with one caller is compiled into it, and so the walk lies
-/// in the code under [`Entries::insert`] and under [`Entries::add_field`],
-/// as it did when the walk was all there was. One copy with two
-/// callers is called by both, and a lookup then pays for the call.
-/// Marking the one copy `inline(always)` does not help: it is copied
-/// into its callers before the thread-local's closure is inlined into
-/// it, and the closure, then called from two places, stays a function.
-/// What a lookup costs rests on this, and nothing in the language holds
-/// the compiler to it: where it holds, a release binary has no symbol
-/// `shape::child` (`nm -C`), and a change here is checked for that.
-fn child<const MAKE: bool>(from: u32, key: &str, held: Option<&Key>, len: usize) -> u32 {
-    if from == NONE || len >= MAX_KEYS {
-        return NONE;
+/// The first time somebody asks for a shape's they are put side by side in
+/// a list, which is never given back, not even when its thread and the
+/// thread's tree end. So a key is handed out for as long as the caller likes,
+/// with nothing borrowed of the tree.
+#[inline(always)]
+fn keys_of(shape: u32) -> &'static [Key] {
+    match keys_at_hand(shape) {
+        Some(keys) => keys,
+        None => list_keys(shape),
     }
+}
+
+/// The list of `shape`'s keys, where somebody asked for it before.
+#[inline(always)]
+fn keys_at_hand(shape: u32) -> Option<&'static [Key]> {
+    // (The cell's own `get` is a call wherever the library is not compiled along.)
+    let lists = LISTS.try_with(Cell::get).ok()?;
+    let keys = lists.get(shape as usize)?.get();
+    (!keys.is_empty()).then_some(keys)
+}
+
+/// [`keys_of`] for a shape whose keys nobody asked for yet, and for the two
+/// that have none.
+#[cold]
+#[inline(never)]
+fn list_keys(shape: u32) -> &'static [Key] {
+    if shape <= EMPTY {
+        return &[];
+    }
+    // Nothing that holds the tree asks for a list.
+    let (keys, shapes) = SHAPES.with(|tree| {
+        let tree = tree.borrow();
+        (tree.way_to(shape, 0), tree.nodes.len())
+    });
+    #[cfg(test)]
+    MADE.with(|made| made.set(made.get() + 1));
+    let keys: &'static [Key] = Box::leak(keys.into_boxed_slice());
+    let mut lists = LISTS.get();
+    // Room for every shape there is, up to a power of two, so that it grows
+    // only as often as they double. What was here is never given back either:
+    // all that were are shorter together than the last.
+    let room = shapes.next_power_of_two();
+    if (lists.len()..room).contains(&(shape as usize)) {
+        let mut more = lists.to_vec();
+        more.resize(room, Cell::new(&[]));
+        lists = Box::leak(more.into_boxed_slice());
+        LISTS.set(lists);
+    }
+    if let Some(list) = lists.get(shape as usize) {
+        list.set(keys);
+    }
+    keys
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many lists of a shape's keys this thread made.
+    static MADE: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many shapes of this thread have a list of their keys.
+#[cfg(test)]
+pub(crate) fn lists_made() -> usize {
+    MADE.with(Cell::get)
+}
+
+/// The place of `key` in a map of `shape`, which has `len` keys: for a
+/// caller that keeps what it finds. No list is made of the shape's keys.
+#[inline(never)]
+fn place_in_shape(shape: u32, key: &str, len: usize) -> Option<usize> {
+    SHAPES.with(|tree| tree.borrow().place(shape, key, len))
+}
+
+/// What a map that has a shape is once it is given a key ([`child`]).
+enum Given {
+    /// It has the key already, at this place.
+    Had(usize),
+    /// The key is new to it, and this is its shape with the key at its end:
+    /// [`NONE`] where there is none.
+    New(u32),
+}
+
+/// What becomes of a map of shape `from`, holding `len` keys, that is
+/// given `key`. The children of `from` are asked first: no shape has a
+/// child under a key of its own, so where there is one under `key` the key
+/// is new to the map, and the child is its shape from there on. Where there
+/// is none the map may have the key, which its shape says too: it is looked
+/// for on the way up the tree.
+///
+/// With `MAKE`, a new key's child that is not there yet is made; without,
+/// there is no shape for it. Nor is there one when the map is past what a
+/// shape describes (see the module). A child that is made keeps `held` as
+/// its key, the string the caller holds, where there is one, and a copy of
+/// `key` where there is not.
+///
+/// The walk of the children is all of it for a field that maps of this shape
+/// got before. What else there is to ask is a function of the tree
+/// ([`Tree::no_child`]) that is called, not inlined here. `MAKE` is a
+/// parameter of the function and not an argument so that there are two
+/// copies of it, one for the keys a script names and one for those it
+/// computes, each with one caller ([`Entries::give`]): a function with one
+/// caller is compiled into it. One copy with two callers is called by both,
+/// and a key that is put then pays for the call. Marking the one copy
+/// `inline(always)` does not help: it is copied into its callers before the
+/// thread-local's closure is inlined into it, and the closure, then called
+/// from two places, stays a function. Nothing in the language holds the
+/// compiler to this: where it holds, a release binary has no symbol
+/// `shape::child` (`nm -C`), and a change here is checked for that.
+fn child<const MAKE: bool>(from: u32, key: &str, held: Option<&Key>, len: usize) -> Given {
     SHAPES.with(|tree| {
-        let Ok(mut tree) = tree.try_borrow_mut() else {
-            return NONE;
-        };
-        let tree = &mut *tree;
+        // Nothing that holds the tree puts a key into a map.
+        let tree = &mut *tree.borrow_mut();
         let Some(node) = tree.nodes.get(from as usize) else {
-            return NONE;
+            return Given::New(NONE);
         };
+        let mut table = NONE;
         for &kid in &node.kids {
             match tree.nodes.get(kid as usize) {
-                Some(k) if &*k.key == key => return kid,
+                Some(k) if same(&k.key, key) => return Given::New(kid),
                 Some(_) => {}
                 // No shape's number: the children are in a table.
-                None => return tree.in_table(from, kid, key, held, MAKE),
+                None => table = kid,
             }
         }
-        if !MAKE {
-            return NONE;
-        }
-        tree.grow(from, key, held)
-    })
-}
-
-/// The key that makes `shape` of its parent: the last key of a map of
-/// that shape. `None` for [`NONE`] and for [`EMPTY`].
-fn last_key(shape: u32) -> Option<Key> {
-    if shape <= EMPTY {
-        return None;
-    }
-    SHAPES.with(|tree| {
-        let tree = tree.try_borrow().ok()?;
-        tree.nodes.get(shape as usize).map(|n| Text::clone(&n.key))
+        tree.no_child(from, table, key, held, len, MAKE)
     })
 }
 
@@ -422,25 +573,19 @@ pub fn comes_before(from: u32, to: u32) -> bool {
         })
 }
 
-/// The keys of shape `shape`, first to last: for tests and for saying
-/// what a shape is. Empty for [`NONE`] and for [`EMPTY`].
+/// The keys of shape `shape`, first to last, in a list of the caller's: for
+/// tests, for saying what a shape is, and for a map that goes on without
+/// one. Empty for [`NONE`] and for [`EMPTY`].
 pub fn keys(shape: u32) -> Vec<Text> {
-    SHAPES.with(|tree| {
-        let Ok(tree) = tree.try_borrow() else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        let mut at = shape;
-        while at > EMPTY {
-            let Some(node) = tree.nodes.get(at as usize) else {
-                break;
-            };
-            out.push(Text::clone(&node.key));
-            at = node.parent;
-        }
-        out.reverse();
-        out
-    })
+    keys_with_room(shape, 0)
+}
+
+/// [`keys`], in a list with room for `room`.
+fn keys_with_room(shape: u32, room: usize) -> Vec<Key> {
+    if shape <= EMPTY {
+        return Vec::with_capacity(room);
+    }
+    SHAPES.with(|tree| tree.borrow().way_to(shape, room))
 }
 
 /// A key of a map: a string the script holds, not a copy of it.
@@ -450,8 +595,8 @@ pub type Key = Text;
 /// ([`MAX_KEYS`]). A map with a shape is a row, and a field is read by
 /// its place in the row with one check of the index.
 ///
-/// A lookup of a key walks the row and compares; a table hashes the key
-/// and probes. A row has no table to make, fill and free, and no hash
+/// A lookup of a key walks a row's keys and compares; a table hashes the
+/// key and probes. A row has no table to make, fill and free, and no hash
 /// to take. Counted, a read by a key the script computed (instructions
 /// a read, the key first, in the middle and last): in a table about 270
 /// whatever the map holds; in a row of 8 keys 0, 50 and 85 where the
@@ -463,15 +608,16 @@ pub type Key = Text;
 /// So a row of 32 keys of one length is dearer than a table where the
 /// key is among the last or not there, by up to 215, and cheaper for
 /// every other read; over the four cases it is 4% dearer for keys of
-/// one length and 15% cheaper for keys of several. A call of a method
-/// on a map looks for a field of that name first, which is a miss: a
-/// walk of the row, or a hash.
+/// one length and 15% cheaper for keys of several. (Counted with a row that
+/// had its keys between its values. A list of keys takes the same compares,
+/// and a few instructions to get at.) A call of a method on a map looks for a
+/// field of that name first, which is a miss: a walk of the keys, or a hash.
 pub const RECORD: usize = MAX_KEYS;
 
-/// The bytes from one value of a row to the next: an entry, a key and a
-/// value. Native code is told how far a field lies from the first
+/// The bytes from one value of a row to the next: nothing lies between
+/// them. Native code is told how far a field lies from the first
 /// (`vm::learn`), never this.
-pub(crate) const STEP: usize = std::mem::size_of::<(Key, Value)>();
+pub(crate) const STEP: usize = std::mem::size_of::<Value>();
 
 /// A row of more entries than this takes no key longer than [`SHORT`].
 /// Up to this many, a map was always looked through.
@@ -497,9 +643,9 @@ pub trait Named {
     /// The key's text.
     fn text(&self) -> &str;
 
-    /// The string the caller holds, which the map then shares; `None`
-    /// for text that is no such string, for which the map takes the
-    /// key its shape has, or makes one.
+    /// The string the caller holds: a map's own list of keys and a shape
+    /// that is made for the key share it. `None` for text that is no such
+    /// string, of which one is made there.
     #[inline(always)]
     fn held(&self) -> Option<&Key> {
         None
@@ -549,50 +695,98 @@ impl<N: Named + ?Sized> Named for &N {
 /// was given the string the caller now asks with (a constant of the
 /// script, a key the map itself handed out), or when their bytes are
 /// the same. The last byte is looked at before the rest: keys of one
-/// length mostly begin alike and end apart (`k10`, `k11`), and the C
-/// library's compare, which this build's is a loop of single bytes,
-/// would walk what they share for each key of the row.
+/// length mostly begin alike and end apart (`k10`, `k11`). Only a long key
+/// goes to the C library's compare ([`by_words`]).
 #[inline(always)]
 fn same(have: &Key, key: &str) -> bool {
     let (have, key) = (have.as_bytes(), key.as_bytes());
     have.len() == key.len()
-        && (std::ptr::eq(have.as_ptr(), key.as_ptr()) || (have.last() == key.last() && have == key))
+        && (std::ptr::eq(have.as_ptr(), key.as_ptr())
+            || (have.last() == key.last() && by_words(have, key).unwrap_or_else(|| have == key)))
 }
 
-/// The place of `key` in a row.
-#[inline(never)]
-fn place_in_row(row: &[(Key, Value)], key: &str) -> Option<usize> {
-    row.iter().position(|(k, _)| same(k, key))
-}
-
-/// The value under `key` in a row.
-#[inline(never)]
-fn value_in_row<'a>(row: &'a [(Key, Value)], key: &str) -> Option<&'a Value> {
-    row.iter().find(|(k, _)| same(k, key)).map(|(_, v)| v)
-}
-
-/// The value under `key` in a row, to change it in place.
-#[inline(never)]
-fn slot_in_row<'a>(row: &'a mut [(Key, Value)], key: &str) -> Option<&'a mut Value> {
-    row.iter_mut().find(|(k, _)| same(k, key)).map(|(_, v)| v)
-}
-
-/// `row.push((key, value))`. The room is asked for first: where there is some, nothing
-/// can fail any more once the pair is made, and its parts go straight to their places.
-/// By way of the stack they are written in pieces and read back in one, and the
-/// processor waits for that. It was a quarter of the time an object took to make.
+/// Whether `have` is `key`, as far as that is told with nothing called: they
+/// are one block, or short and the same ([`by_words`]). For who looks further
+/// where the answer is no, and saves registers only then.
 #[inline(always)]
-fn push(row: &mut Vec<(Key, Value)>, key: Key, value: Value) {
+fn glance(have: &Key, key: &Key) -> bool {
+    let (have, key) = (have.as_bytes(), key.as_bytes());
+    have.len() == key.len()
+        && (std::ptr::eq(have.as_ptr(), key.as_ptr()) || by_words(have, key) == Some(true))
+}
+
+/// Whether two texts of one length are the same, where that is no more than
+/// sixteen bytes, which nearly every key has: their first bytes and their last,
+/// in two words that overlap. `None` of longer ones. The C library's compare is
+/// a call, and in this build a loop of single bytes.
+#[inline(always)]
+fn by_words(have: &[u8], key: &[u8]) -> Option<bool> {
+    #[inline(always)]
+    fn ends<const N: usize>(have: &[u8], key: &[u8]) -> bool {
+        have.first_chunk::<N>() == key.first_chunk::<N>()
+            && have.last_chunk::<N>() == key.last_chunk::<N>()
+    }
+    match have.len() {
+        8..=16 => Some(ends::<8>(have, key)),
+        4..=7 => Some(ends::<4>(have, key)),
+        2..=3 => Some(ends::<2>(have, key)),
+        0..=1 => Some(have.first() == key.first()),
+        _ => None,
+    }
+}
+
+/// The place of `key` among a row's keys. (A loop, and not the iterator's
+/// `position`: that has many callers here, and becomes a call in each. With
+/// one thing to count in it, which is eight instructions for a key that is
+/// passed.)
+#[inline(always)]
+fn place_in(keys: &[Key], key: &str) -> Option<usize> {
+    let mut at = 0;
+    while let Some(k) = keys.get(at) {
+        if same(k, key) {
+            return Some(at);
+        }
+        at += 1;
+    }
+    None
+}
+
+/// The place of `key` in a map that is a row.
+#[inline(never)]
+fn place_in_row(map: &Entries, key: &str) -> Option<usize> {
+    place_in(map.beside.keys(), key)
+}
+
+/// The value under `key` in a map that is a row.
+#[inline(never)]
+fn value_in_row<'m>(map: &'m Entries, key: &str) -> Option<&'m Value> {
+    map.row.get(place_in(map.beside.keys(), key)?)
+}
+
+/// Whether a row of `at` entries takes one more, with a key of `key_len`
+/// bytes: it is not full, and a key past [`SHORT`] is among its first
+/// [`FEW`].
+#[inline(always)]
+fn takes(at: usize, key_len: usize) -> bool {
+    at < FEW || (at < RECORD && key_len <= SHORT)
+}
+
+/// `row.push(value)`. The room is asked for first: where there is some, nothing
+/// can fail any more once the value is made, and its two words go straight to their
+/// places. By way of the stack they are written one by one and read back as one, and
+/// the processor waits for that.
+#[inline(always)]
+pub(crate) fn push(row: &mut Vec<Value>, value: Value) {
     if row.len() < row.capacity() {
-        row.push((key, value));
+        row.push(value);
     } else {
-        push_and_grow(row, key, value);
+        push_and_grow(row, value);
     }
 }
 
 #[inline(never)]
-fn push_and_grow(row: &mut Vec<(Key, Value)>, key: Key, value: Value) {
-    row.push((key, value));
+fn push_and_grow(row: &mut Vec<Value>, value: Value) {
+    row.push(value);
 }
 
 /// The key a map takes for `name`: the string the caller holds, or one
@@ -604,70 +798,224 @@ fn key_of(name: &str, held: Option<&Key>) -> Key {
 
 /// A map's entries, in insertion order, and its shape.
 ///
-/// A map of up to [`RECORD`] keys is a row: its entries one after the
-/// other in one block, each a key and its value, with no table and no
-/// hash. A key is looked for by walking the row. The entry that goes
-/// past the row, or that brings a key longer than a row past its first
-/// few entries takes, moves them all, in their order, into a table that
-/// is asked by the key's hash (`table`, a file of its own, which says
-/// how it keeps the order and what a removal costs); a map never goes
-/// back to a row but by being emptied ([`Entries::clear`]). A table has
-/// no shape: a map with a shape is a row, always. Nothing outside this
-/// module sees which of the two a map is but by that: it is read and
-/// changed through the functions here, and walked by one iterator. In
-/// both, the values lie at one step in one block.
+/// A map of up to [`RECORD`] keys is a row: its values one after the other
+/// in one block, with no table and no hash. Its keys are those of its
+/// shape, and a row that has no shape has a list of them. A key is looked
+/// for by walking the keys. The entry that goes past the row, or that
+/// brings a key longer than a row past its first few entries takes, moves
+/// them all, in their order, into a table that is asked by the key's hash
+/// (`table`, a file of its own, which says how it keeps the order and what
+/// a removal costs); a map never goes back to a row but by being emptied
+/// ([`Entries::clear`]). A table has no shape: a map with a shape is a row,
+/// always. Nothing outside this module sees which of these a map is but by
+/// that: it is read and changed through the functions here, and walked by
+/// one iterator. In all of them the values lie at one step in one block.
 ///
 /// A key is a string that is shared, never copied: the constant of the
 /// script that named it, the string a script computed, or the key of
 /// another map.
 ///
-/// Each function that changes a map keeps the shape true: one that adds
-/// a key at the end moves the shape along the tree, one that puts a
-/// value where a key already is leaves it, and anything else drops it.
+/// **What always holds of a map** ([`Entries::holds`]):
+/// 1. One that has a shape keeps nothing but its values, as many as its
+///    shape has keys and in their order. The keys are the shape's.
+/// 2. A row that has no shape has a list with a key for each value; or no
+///    list, and then no value either.
+/// 3. Maps that came with the same keys may share a list. It is copied
+///    before one of them changes it. A table is one map's alone.
+/// 4. Each function that changes a map keeps the order of its entries, and
+///    its shape true: one that adds a key at the end moves the shape along
+///    the tree, one that puts a value where a key already is leaves it, and
+///    anything else drops it.
 ///
 /// Its layout is stated, because native code finds a record's values and
 /// its shape by it ([`cig_native::block`]).
 #[repr(C)]
 pub struct Entries {
-    /// The entries of a map that is a row. Empty when `many` holds them.
-    row: Vec<(Key, Value)>,
-    /// The entries of a map that went past [`RECORD`] keys.
-    many: Option<Box<Table>>,
-    shape: u32,
-    /// It was made of data and has no shape, and nobody asked for one yet.
-    unasked: bool,
+    /// The values of a map that is a row, in the order its keys came. Empty
+    /// where the map is a table.
+    row: Vec<Value>,
+    beside: Beside,
     /// The end of this map's drop ([`crate::drops`]): the last field.
     _leave: crate::drops::Leave,
 }
 
+/// What a map has beside its row: the word that says who has its keys, or the
+/// whole of it.
+///
+/// Which of the three it is stands here, in the map, and not behind the pointer
+/// that two of them have. So whoever wants a table is there with one test and
+/// one load, and a table that is changed is asked nothing about who else has it.
+///
+/// Each kind says the map's shape in the same place, the two without a shape
+/// say [`NONE`] there. Whoever asks for the shape reads that word and never
+/// which kind it is, machine code too. With `repr(u8)` a kind is laid out as a
+/// C struct that begins with a byte for the kind, so a word that comes first,
+/// or behind no more than three bytes, lies four bytes in.
+#[repr(u8)]
+#[derive(Clone)]
+enum Beside {
+    /// The keys are those of this shape. The one of a map with no key is
+    /// [`EMPTY`].
+    Shape { shape: u32 },
+    /// The map is a row with no shape, and these are its keys: one for each
+    /// value. There may be no list while there is no value.
+    Keys {
+        /// It was made of data, and nobody asked for its shape yet.
+        unasked: bool,
+        shape: u32,
+        keys: Option<Rc<List>>,
+    },
+    /// The map is this table and no row.
+    Table { shape: u32, table: Box<Table> },
+}
+
+impl Beside {
+    /// What a new map has: the root shape.
+    const NEW: Beside = Beside::Shape { shape: EMPTY };
+
+    /// What a new map has that is made of data: no shape yet, and no key.
+    const DATA: Beside = Beside::Keys {
+        unasked: true,
+        shape: NONE,
+        keys: None,
+    };
+
+    /// What a row with these keys has while it has no shape.
+    fn of_keys(keys: Vec<Key>) -> Beside {
+        Beside::Keys {
+            unasked: false,
+            shape: NONE,
+            keys: Some(Rc::new(List(keys))),
+        }
+    }
+
+    fn of_table(table: Table) -> Beside {
+        Beside::Table {
+            shape: NONE,
+            table: Box::new(table),
+        }
+    }
+
+    /// The word that says the shape.
+    #[inline(always)]
+    fn shape(&self) -> &u32 {
+        match self {
+            Beside::Shape { shape } | Beside::Keys { shape, .. } | Beside::Table { shape, .. } => {
+                shape
+            }
+        }
+    }
+
+    /// The keys of a map that is a row, from wherever they are; none of a
+    /// table.
+    #[inline(always)]
+    fn keys(&self) -> &[Key] {
+        match self {
+            Beside::Shape { shape } => keys_of(*shape),
+            _ => self.own_keys(),
+        }
+    }
+
+    /// [`Beside::keys`] where they are at hand: none for a shape that nobody
+    /// asked for its keys yet, and no list is made of them.
+    #[inline(always)]
+    fn keys_there(&self) -> &[Key] {
+        match self {
+            Beside::Shape { shape } => keys_at_hand(*shape).unwrap_or_default(),
+            _ => self.own_keys(),
+        }
+    }
+
+    /// The keys that no shape has.
+    #[inline(always)]
+    fn own_keys(&self) -> &[Key] {
+        match self {
+            Beside::Keys {
+                keys: Some(keys), ..
+            } => &keys.0,
+            _ => &[],
+        }
+    }
+
+    /// The table of a map that is one.
+    #[inline(always)]
+    fn table(&self) -> Option<&Table> {
+        match self {
+            Beside::Table { table, .. } => Some(table),
+            _ => None,
+        }
+    }
+
+    /// [`Beside::table`], to be changed.
+    #[inline(always)]
+    fn table_mut(&mut self) -> Option<&mut Table> {
+        match self {
+            Beside::Table { table, .. } => Some(table),
+            _ => None,
+        }
+    }
+}
+
+impl Default for Beside {
+    fn default() -> Beside {
+        Beside::NEW
+    }
+}
+
+/// The keys of a row that has no shape. Maps that came with the same keys share
+/// one list.
+struct List(Vec<Key>);
+
+impl Clone for List {
+    /// A list that maps share is copied where one of them is about to change
+    /// its keys, most likely by one more: there is room for that.
+    fn clone(&self) -> List {
+        let mut copy = Vec::with_capacity(self.0.len() + 1);
+        copy.extend_from_slice(&self.0);
+        List(copy)
+    }
+}
+
 // What native code is compiled against, as far as cig's own types decide it:
 // the row is the first thing in a map, its shape lies where the constant
-// says, and an entry's value where it does. Where the library puts a vector's
-// words and a cell's flag is asked before native code runs ([`agrees`]).
+// says, four bytes into what the map has beside it, and a row is values and
+// nothing between them. Each kind of what is beside it is asked for its shape's
+// place before native code runs, and so is where the library puts a vector's
+// words and a cell's flag ([`agrees`]).
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     use cig_native::block;
     use std::mem::offset_of;
     assert!(offset_of!(Entries, row) == 0);
-    assert!(block::ROOM + offset_of!(Entries, shape) == block::SHAPE);
+    assert!(block::ROOM + offset_of!(Entries, beside) + 4 == block::SHAPE);
     assert!(STEP == block::ENTRY);
-    assert!(offset_of!((Key, Value), 1) == block::ENTRY_VALUE);
+    assert!(block::ENTRY_VALUE == 0);
 };
 
-/// Whether a map's block lies as native code reads it. The map this looks at
-/// is given no shape: a shape is made in the thread's tree, and stays there.
+/// Whether a map's block lies as native code reads it, whatever the map has
+/// beside its row. The ones this looks at are no script's maps: what they say
+/// need not hold ([`Entries::holds`]), and the thread's tree is not asked.
 pub(crate) fn agrees() -> bool {
-    let mut row = Vec::with_capacity(5);
-    row.extend(["a", "b"].map(|key| (Text::from(key), Value::Null)));
-    let said = (row.as_ptr().cast(), row.capacity(), row.len());
-    let map = Entries {
-        row,
-        many: None,
-        shape: NONE,
-        unasked: false,
-        _leave: crate::drops::Leave::new(),
-    };
-    cig_native::block::agrees(&Rc::new(RefCell::new(map)), said)
+    let keys = || ["a", "b"].map(Text::from).into();
+    let kinds = [
+        Beside::NEW,
+        Beside::Shape { shape: 7 },
+        Beside::DATA,
+        Beside::of_keys(keys()),
+        Beside::of_table(Table::with_capacity(1)),
+    ];
+    kinds.into_iter().all(|beside| {
+        let mut row = Vec::with_capacity(5);
+        row.extend([Value::Null, Value::Null]);
+        let said = (row.as_ptr().cast(), row.capacity(), row.len());
+        let map = Rc::new(RefCell::new(Entries {
+            row,
+            beside,
+            _leave: crate::drops::Leave::new(),
+        }));
+        let shape: *const u32 = map.borrow().beside.shape();
+        cig_native::block::agrees(&map, said) && cig_native::block::says_shape(&map, shape)
+    })
 }
 
 impl Default for Entries {
@@ -681,11 +1029,36 @@ impl Entries {
     pub fn new() -> Entries {
         Entries {
             row: Vec::new(),
-            many: None,
-            shape: EMPTY,
-            unasked: false,
+            beside: Beside::NEW,
             _leave: crate::drops::Leave::new(),
         }
+    }
+
+    /// Whether what always holds of a map holds of this one. Asked where a map
+    /// was changed, in a build that checks.
+    fn holds(&self) -> bool {
+        let row = self.row.len();
+        let keys = match &self.beside {
+            Beside::Shape { shape: EMPTY } => row == 0,
+            Beside::Shape { shape } => {
+                row > 0 && SHAPES.with(|tree| tree.borrow().up(*shape).count()) == row
+            }
+            Beside::Keys { shape, .. } => *shape == NONE && self.beside.own_keys().len() == row,
+            Beside::Table { shape, .. } => *shape == NONE && row == 0,
+        };
+        keys && row <= RECORD
+    }
+
+    /// The table of a map that is one.
+    #[inline(always)]
+    fn table(&self) -> Option<&Table> {
+        self.beside.table()
+    }
+
+    /// [`Entries::table`], to be changed.
+    #[inline(always)]
+    fn table_mut(&mut self) -> Option<&mut Table> {
+        self.beside.table_mut()
     }
 
     /// No entries, with room for `n` in one block. Room for more than a
@@ -697,14 +1070,15 @@ impl Entries {
     }
 
     /// Give a new map the room [`Entries::with_capacity`] makes one with:
-    /// for a map that is made where it will lie.
+    /// for a map that is made where it will lie. (It has none yet, so its row
+    /// is a new one of that room, and not one that grows: what lists grow by
+    /// stays with the lists, in the compiler's eyes too.)
     #[inline]
     pub fn make_room(&mut self, n: usize) {
         if n > RECORD {
-            self.many = Some(Box::new(Table::with_capacity(n)));
-            self.shape = NONE;
+            self.beside = Beside::of_table(Table::with_capacity(n));
         } else {
-            self.row.reserve_exact(n);
+            self.row = Vec::with_capacity(n);
         }
     }
 
@@ -712,7 +1086,18 @@ impl Entries {
     /// this module, which see nothing else of a map's store.
     #[cfg(test)]
     pub(crate) fn row_room(&self) -> Option<usize> {
-        self.many.is_none().then(|| self.row.capacity())
+        self.table().is_none().then(|| self.row.capacity())
+    }
+
+    /// Whether this map and `other` share one list of keys: for the same tests.
+    #[cfg(test)]
+    pub(crate) fn shares_keys_with(&self, other: &Entries) -> bool {
+        let list = |map: &Entries| match &map.beside {
+            Beside::Keys { keys, .. } => keys.clone(),
+            _ => None,
+        };
+        let both = list(self).zip(list(other));
+        both.is_some_and(|(own, others)| Rc::ptr_eq(&own, &others))
     }
 
     /// No entries and no shape, with room for `n`: for a map the runtime
@@ -731,26 +1116,23 @@ impl Entries {
     #[inline]
     pub fn for_data(&mut self, n: usize) {
         self.make_room(n);
-        self.is_of_data();
+        if let Beside::Shape { .. } = self.beside {
+            self.beside = Beside::DATA;
+        }
     }
 
     /// The map's shape, or [`NONE`].
     #[inline(always)]
     pub fn shape(&self) -> u32 {
-        self.shape
-    }
-
-    /// The map has no shape, and may ask for one once.
-    fn is_of_data(&mut self) {
-        self.shape = NONE;
-        self.unasked = true;
+        *self.beside.shape()
     }
 
     /// Whether this map came with data and nobody asked for its shape yet. The
-    /// fast ways to a field leave such a one to the general way, which asks.
+    /// fast ways to a field leave such a one to the general way, which asks. (A
+    /// table is none: it would never get a shape.)
     #[inline(always)]
     pub fn is_unasked(&self) -> bool {
-        self.unasked
+        matches!(self.beside, Beside::Keys { unasked: true, .. })
     }
 
     /// A script reads a field of this map by a name it wrote, or is about to. A map
@@ -758,38 +1140,117 @@ impl Entries {
     /// this one and the next with these keys are read by the place.
     #[inline]
     pub fn read_by_name(&mut self) {
-        if self.unasked {
+        if self.is_unasked() {
             self.ask();
         }
     }
 
+    /// The keys are the shape's from here on, where there is one. The values
+    /// stay where they lie: native code may have the first one's address.
     #[cold]
     #[inline(never)]
     fn ask(&mut self) {
-        self.unasked = false;
-        if self.shape != NONE || self.many.is_some() || self.row.len() > MAX_KEYS {
-            return;
-        }
-        self.shape = SHAPES.with(|tree| {
+        let shape = SHAPES.with(|tree| {
             let Ok(mut tree) = tree.try_borrow_mut() else {
                 return NONE;
             };
-            tree.of_record(self.row.iter().map(|(key, _)| key))
+            tree.of_record(self.beside.own_keys().iter())
         });
+        if shape != NONE {
+            self.beside = Beside::Shape { shape };
+        } else if let Beside::Keys { unasked, .. } = &mut self.beside {
+            *unasked = false;
+        }
+        debug_assert!(self.holds());
     }
 
     /// This map was read from data and has the keys of `like`, in the same order:
-    /// it has that one's shape.
+    /// it has that one's shape, or its list of keys.
     pub fn repeats(&mut self, like: &Entries) {
         debug_assert!(self.keys().eq(like.keys()));
-        self.shape = like.shape;
-        self.unasked = like.unasked;
+        let values = match self.table_mut() {
+            None => std::mem::take(&mut self.row),
+            Some(many) => {
+                let entries = many.iter_mut();
+                let values = entries.map(|(_, v)| std::mem::replace(v, Value::Null));
+                values.collect()
+            }
+        };
+        self.fill_like(like, values);
+    }
+
+    /// Give a new map the first keys of `like` in their places, shared, and
+    /// `values` under them. Where these are all of its keys, the map has the
+    /// shape `like` has, or its list of keys; a table is copied. Where they
+    /// are fewer, the map is one from data that has those keys.
+    pub fn fill_like(&mut self, like: &Entries, values: Vec<Value>) {
+        debug_assert!(self.row.is_empty() && values.len() <= like.len());
+        let fewer = values.len() < like.len();
+        match &like.beside {
+            Beside::Table { table, .. } if fewer => {
+                self.beside = Beside::DATA;
+                for ((key, _), value) in table.iter().zip(values) {
+                    self.push_new(Text::clone(key), value);
+                }
+            }
+            Beside::Table { table, .. } => {
+                let mut copy = Table::clone(table);
+                for ((_, slot), value) in copy.iter_mut().zip(values) {
+                    *slot = value;
+                }
+                self.beside = Beside::of_table(copy);
+            }
+            theirs if fewer => {
+                let mut keys = Vec::with_capacity(values.capacity());
+                keys.extend(theirs.keys().iter().take(values.len()).cloned());
+                self.beside = Beside::Keys {
+                    unasked: true,
+                    shape: NONE,
+                    keys: Some(Rc::new(List(keys))),
+                };
+                self.row = values;
+            }
+            theirs => {
+                self.beside = theirs.clone();
+                self.row = values;
+            }
+        }
+        debug_assert!(self.holds());
+    }
+
+    /// Give a new map the entries of a literal whose shape is known, `to`:
+    /// `fill` puts its values down, one for each key of the shape and in
+    /// their order. The tree is asked nothing and no key is looked at. Where
+    /// `fill` gives up, so does this, and the map has no entry.
+    #[inline(always)]
+    pub fn fill_known(
+        &mut self,
+        to: u32,
+        fill: impl FnOnce(&mut Vec<Value>) -> Option<()>,
+    ) -> Option<()> {
+        debug_assert!(self.row.is_empty() && self.shape() == EMPTY);
+        if fill(&mut self.row).is_none() {
+            self.row.clear();
+            return None;
+        }
+        self.goes_on_as(to);
+        Some(())
+    }
+
+    /// The shape of a map that has one is `to` from here on: its row got the
+    /// values that go with it.
+    #[inline(always)]
+    fn goes_on_as(&mut self, to: u32) {
+        if let Beside::Shape { shape } = &mut self.beside {
+            *shape = to;
+        }
+        debug_assert!(self.shape() == to && self.holds());
     }
 
     /// How many entries.
     #[inline(always)]
     pub fn len(&self) -> usize {
-        match &self.many {
+        match self.table() {
             None => self.row.len(),
             Some(many) => many.len(),
         }
@@ -801,10 +1262,11 @@ impl Entries {
         self.len() == 0
     }
 
-    /// The place of `key`: a row is walked, a table asked by the key's
-    /// hash. The question which of the two is part of the caller, and
+    /// The place of `key`: a row's keys are walked, a table asked by the
+    /// key's hash. The question which of the two is part of the caller, and
     /// each of the two is a function of its own, so the fast loop holds
-    /// no loop over keys.
+    /// no loop over keys. A shape's keys are asked for as a list
+    /// ([`keys_of`]): a script that computes one key computes another.
     ///
     /// A place is where the entry lies among the map's entries. In a row,
     /// and in a table nothing was removed from, that is its number among
@@ -813,17 +1275,47 @@ impl Entries {
     /// [`Entries::get_index`] at once and is no count of anything.
     #[inline(always)]
     pub fn get_index_of(&self, key: &str) -> Option<usize> {
-        match &self.many {
-            None => place_in_row(&self.row, key),
+        match self.table() {
+            None => place_in_row(self, key),
             Some(many) => many.get_index_of(key),
         }
     }
 
+    /// The place of the field `name`: what [`Entries::get_index_of`] says,
+    /// for an instruction that names the field and keeps what it is told, so
+    /// that it asks once for each shape it meets. The tree answers, a step for
+    /// each key, and no list is made of them; one that is there is walked. Who
+    /// keeps nothing asks [`Entries::get`]. (That a shape lacks a key is kept
+    /// nowhere: an instruction that names such a one comes here each time. What
+    /// it does without the field asks for the list, so there is one by then.)
+    #[inline]
+    pub fn find_field(&self, name: &str) -> Option<usize> {
+        match self.beside {
+            Beside::Shape { shape: EMPTY } => None,
+            Beside::Shape { shape } => match keys_at_hand(shape) {
+                Some(keys) => place_in(keys, name),
+                None => place_in_shape(shape, name, self.row.len()),
+            },
+            _ => self.get_index_of(name),
+        }
+    }
+
+    /// The value of the field `name`, found as [`Entries::find_field`] finds
+    /// its place: for who has no use for that. Called, not inlined.
+    #[inline(never)]
+    pub fn find_value(&self, name: &str) -> Option<&Value> {
+        self.value_at(self.find_field(name)?)
+    }
+
     /// The value under `key`, looked for as [`Entries::get_index_of`] does.
-    #[inline(always)]
+    /// Called, not inlined: the VM's loop has one call for this and no
+    /// question, which leaves it its registers. There is nothing here but the
+    /// way on to one of two functions, so that it is two jumps and saves no
+    /// register itself.
+    #[inline(never)]
     pub fn get(&self, key: &str) -> Option<&Value> {
-        match &self.many {
-            None => value_in_row(&self.row, key),
+        match self.table() {
+            None => value_in_row(self, key),
             Some(many) => many.get(key),
         }
     }
@@ -834,20 +1326,17 @@ impl Entries {
         self.get_index_of(key).is_some()
     }
 
-    /// The entry at the place `index`: in a row one check of the index,
-    /// and the table is asked only where the row has no such place. None
-    /// past the end, and none at a place a removed key left.
+    /// The entry at the place `index`. None past the end, and none at a place
+    /// a removed key left.
     #[inline(always)]
     pub fn get_index(&self, index: usize) -> Option<(&Key, &Value)> {
-        match self.row.get(index) {
-            Some((key, value)) => Some((key, value)),
-            None => self.get_index_in_table(index),
+        match self.table() {
+            None => {
+                let value = self.row.get(index)?;
+                Some((self.beside.keys().get(index)?, value))
+            }
+            Some(many) => many.get_index(index),
         }
-    }
-
-    #[inline]
-    fn get_index_in_table(&self, index: usize) -> Option<(&Key, &Value)> {
-        self.many.as_ref()?.get_index(index)
     }
 
     /// The first entry at the place `index` or behind it, and its place: for a walk
@@ -855,38 +1344,79 @@ impl Entries {
     /// no entry, and is no end ([`Entries::get_index_of`]).
     #[inline]
     pub fn entry_from(&self, index: usize) -> Option<(usize, &Key, &Value)> {
-        match &self.many {
-            None => self
-                .get_index(index)
-                .map(|(key, value)| (index, key, value)),
+        match self.table() {
+            // Past a row's end nobody asks for the keys.
+            None => {
+                let value = self.row.get(index)?;
+                Some((index, self.beside.keys().get(index)?, value))
+            }
             Some(many) => many.entry_from(index),
         }
+    }
+
+    /// The value of [`Entries::get_index`]: for a caller that has no use for
+    /// the key, and then nobody asks which it is. In a row that is one check of
+    /// the index, and whether the map is a table is asked only where the row has
+    /// no such place.
+    #[inline(always)]
+    pub fn value_at(&self, index: usize) -> Option<&Value> {
+        match self.row.get(index) {
+            Some(value) => Some(value),
+            None => Some(self.table()?.get_index(index)?.1),
+        }
+    }
+
+    /// [`Entries::value_at`], to change the value in place.
+    #[inline(always)]
+    pub fn value_at_mut(&mut self, index: usize) -> Option<&mut Value> {
+        match self.row.get_mut(index) {
+            Some(value) => Some(value),
+            None => Some(self.beside.table_mut()?.get_index_mut(index)?.1),
+        }
+    }
+
+    /// The value at the place `index` of a map that has no shape, if the key
+    /// there is `key` for all that can be told at a glance ([`glance`]): for a
+    /// caller that kept where it last found the key, and looks for it where this
+    /// says nothing. A table is asked once for both, the key and the value, and
+    /// nothing is called.
+    #[inline(always)]
+    pub fn value_if(&self, index: usize, key: &Key) -> Option<&Value> {
+        let (have, value) = match &self.beside {
+            Beside::Table { table, .. } => table.get_index(index)?,
+            beside => (beside.own_keys().get(index)?, self.row.get(index)?),
+        };
+        glance(have, key).then_some(value)
+    }
+
+    /// [`Entries::value_if`], to change the value in place.
+    #[inline(always)]
+    pub fn value_mut_if(&mut self, index: usize, key: &Key) -> Option<&mut Value> {
+        let (have, value) = match &mut self.beside {
+            Beside::Table { table, .. } => table.get_index_mut(index)?,
+            beside => (beside.own_keys().get(index)?, self.row.get_mut(index)?),
+        };
+        glance(have, key).then_some(value)
     }
 
     /// The value at `index` of a map that has a shape, which is a row:
     /// one check of the index and nothing of the table. `None` past the
     /// row's end, and so for every table: a caller that has no shape to
-    /// go by asks [`Entries::get_index`].
+    /// go by asks [`Entries::value_at`].
     #[inline(always)]
     pub fn field(&self, index: usize) -> Option<&Value> {
-        match self.row.get(index) {
-            Some((_, value)) => Some(value),
-            None => None,
-        }
+        self.row.get(index)
     }
 
     /// [`Entries::field`], to change the value in place.
     #[inline(always)]
     pub fn field_mut(&mut self, index: usize) -> Option<&mut Value> {
-        match self.row.get_mut(index) {
-            Some((_, value)) => Some(value),
-            None => None,
-        }
+        self.row.get_mut(index)
     }
 
     /// The first entry.
     pub fn first(&self) -> Option<(&Key, &Value)> {
-        match &self.many {
+        match self.table() {
             None => self.get_index(0),
             Some(many) => many.first(),
         }
@@ -894,7 +1424,7 @@ impl Entries {
 
     /// The last entry.
     pub fn last(&self) -> Option<(&Key, &Value)> {
-        match &self.many {
+        match self.table() {
             None => self.get_index(self.row.len().checked_sub(1)?),
             Some(many) => many.last(),
         }
@@ -902,18 +1432,10 @@ impl Entries {
 
     /// `map[key] = value`: the value that was there, if the key was.
     /// A new key goes at the end, and the shape follows the tree where
-    /// it already leads there; it makes no shape. The map keeps `key`
-    /// itself when it is new.
+    /// it already leads there; it makes no shape. Where there is no shape
+    /// for the map any more, it keeps `key` itself.
     pub fn insert(&mut self, key: Key, value: Value) -> Option<Value> {
         self.put(key, value).1
-    }
-
-    /// [`Entries::insert`] of a key that a map from data does not hold, as the
-    /// caller knows: nobody looks for it.
-    #[inline]
-    pub fn put_next(&mut self, key: Key, value: Value) {
-        debug_assert!(self.shape == NONE && !self.contains_key(&key));
-        self.push_new(key, value);
     }
 
     /// [`Entries::insert`], with the entry's place.
@@ -924,8 +1446,7 @@ impl Entries {
     /// `map.name = value` for a key the script names itself (a literal's
     /// key, a field assigned by name): as [`Entries::insert`], and a new
     /// key makes its shape where the tree has none for it yet. A name
-    /// the caller holds as a string is shared ([`Named`]); for a name
-    /// that is text alone the map shares the key its shape has.
+    /// the caller holds as a string is shared ([`Named`]).
     #[inline]
     pub fn add_field<N: Named + ?Sized>(&mut self, name: &N, value: Value) -> Option<Value> {
         self.add(name.text(), name.held(), value)
@@ -934,192 +1455,240 @@ impl Entries {
     /// `map.name = value` for a key a map of this shape does not hold,
     /// by a caller that added it to a map of this shape before and kept
     /// the shape that map had after, `to`: the tree is not asked again,
-    /// and the map is not looked through. `to` must be what
+    /// and the map is not looked through. The value goes at the end, and
+    /// the key is the last of `to`. `to` must be what
     /// [`Entries::add_field`] gave for this shape and this key: a key
     /// the map holds already is not put over, it is there twice. Where
     /// the entry makes the map a table there is no shape, whatever `to`.
     #[inline]
     pub fn add_known<N: Named + ?Sized>(&mut self, name: &N, value: Value, to: u32) {
-        debug_assert!(!self.contains_key(name.text()));
-        let key = match name.held() {
-            Some(key) => Text::clone(key),
-            None => last_key(to).unwrap_or_else(|| Text::from(name.text())),
-        };
-        self.push_new(key, value);
-        if self.many.is_none() {
-            self.shape = to;
+        debug_assert!(self.find_field(name.text()).is_none());
+        let shaped = matches!(self.beside, Beside::Shape { .. });
+        if shaped && takes(self.row.len(), name.text().len()) {
+            push(&mut self.row, value);
+            self.goes_on_as(to);
+        } else {
+            self.push_new(key_of(name.text(), name.held()), value);
         }
     }
 
     fn put(&mut self, key: Key, value: Value) -> (usize, Option<Value>) {
-        match &mut self.many {
-            // A table: one hash finds the key or its place.
-            Some(many) => return many.insert_full(key, value),
-            None => {
-                if let Some(at) = place_in_row(&self.row, &key) {
-                    let slot = self.row.get_mut(at).map(|(_, slot)| slot);
-                    return (at, slot.map(|slot| std::mem::replace(slot, value)));
-                }
-            }
+        // A table: one hash finds the key or its place.
+        if let Some(many) = self.table_mut() {
+            return many.insert_full(key, value);
         }
-        (self.put_new(key, value), None)
-    }
-
-    /// A key a row does not hold, put at its end as [`Entries::insert`]
-    /// puts one: the shape follows the tree. Its place.
-    fn put_new(&mut self, key: Key, value: Value) -> usize {
-        if self.shape != NONE {
-            let len = self.row.len();
-            self.shape = child::<false>(self.shape, &key, None, len);
+        if let Some((at, slot)) = self.slot_there(&key) {
+            return (at, Some(std::mem::replace(slot, value)));
         }
-        self.push_new(key, value)
+        match self.shape() {
+            NONE => (self.push_new(key, value), None),
+            _ => self.give::<false>(&key, Some(&key), value),
+        }
     }
 
     /// `map[key] = value` for a caller that holds the key and goes on
     /// holding it: as [`Entries::insert`], the value that was there if
-    /// the key was. The map is looked through once, and the string is
-    /// shared only where the key is new. Called, not inlined: the loops
-    /// that store by a key hold nothing of a map's inside.
+    /// the key was. A key that is there is found in one walk or by one
+    /// hash, and the string is shared only where the key is new. Called,
+    /// not inlined: the loops that store by a key hold nothing of a map's
+    /// inside. The question which of the two it is stands by itself, as in
+    /// [`Entries::get`]: what a row has to do takes registers that a table's
+    /// caller would save for nothing.
     #[inline(never)]
     pub fn set(&mut self, key: &Key, value: Value) -> Option<Value> {
-        match &mut self.many {
-            None => {
-                if let Some((_, slot)) = self.row.iter_mut().find(|(k, _)| same(k, key)) {
-                    return Some(std::mem::replace(slot, value));
-                }
-            }
-            // A table: one hash finds the key or its place.
-            Some(many) => return many.insert(Text::clone(key), value),
+        match &mut self.beside {
+            Beside::Table { table, .. } => table.insert(Text::clone(key), value),
+            _ => self.set_in_row(key, value),
         }
-        self.put_new(Text::clone(key), value);
+    }
+
+    /// [`Entries::set`] for a map that is a row.
+    #[inline(never)]
+    fn set_in_row(&mut self, key: &Key, value: Value) -> Option<Value> {
+        if let Some((_, slot)) = self.slot_there(key) {
+            return Some(std::mem::replace(slot, value));
+        }
+        if self.shape() != NONE {
+            return self.give::<false>(key, Some(key), value).1;
+        }
+        self.push_new(Text::clone(key), value);
         None
+    }
+
+    /// The place of `key` and its value to put over, where the row's keys are
+    /// at hand: its own, or its shape's when somebody asked for them before. A
+    /// key that a script computes was mostly read before it is written. For any
+    /// other the tree is asked ([`Entries::give`]).
+    #[inline(always)]
+    fn slot_there(&mut self, key: &str) -> Option<(usize, &mut Value)> {
+        let at = place_in(self.beside.keys_there(), key)?;
+        Some((at, self.row.get_mut(at)?))
     }
 
     fn add(&mut self, name: &str, held: Option<&Key>, value: Value) -> Option<Value> {
-        match &mut self.many {
-            Some(many) => {
-                return match held {
-                    Some(key) => many.insert(Text::clone(key), value),
-                    None => match many.get_mut(name) {
-                        Some(slot) => Some(std::mem::replace(slot, value)),
-                        None => many.insert(Text::from(name), value),
-                    },
-                };
-            }
-            None => {
-                if let Some(slot) = slot_in_row(&mut self.row, name) {
-                    return Some(std::mem::replace(slot, value));
-                }
-            }
+        if self.shape() != NONE {
+            return self.give::<true>(name, held, value).1;
         }
-        // An entry that makes the map a table asks the tree nothing.
-        let key = if self.shape == NONE || !self.takes(name.len()) {
-            key_of(name, held)
-        } else {
-            let len = self.row.len();
-            self.shape = child::<true>(self.shape, name, held, len);
-            match held {
-                Some(key) => Text::clone(key),
-                // The shape's last key is this one: shared with the tree.
-                None => last_key(self.shape).unwrap_or_else(|| Text::from(name)),
-            }
-        };
-        self.push_new(key, value);
+        if let Some(many) = self.table_mut() {
+            return match held {
+                Some(key) => many.insert(Text::clone(key), value),
+                None => match many.get_mut(name) {
+                    Some(slot) => Some(std::mem::replace(slot, value)),
+                    None => many.insert(Text::from(name), value),
+                },
+            };
+        }
+        if let Some(slot) = self.slot_in_row(name) {
+            return Some(std::mem::replace(slot, value));
+        }
+        self.push_new(key_of(name, held), value);
         None
     }
 
-    /// Whether the row takes one entry more, with a key of `key_len`
-    /// bytes: it is not full, and a key past [`SHORT`] is among its
-    /// first [`FEW`].
-    #[inline(always)]
-    fn takes(&self, key_len: usize) -> bool {
-        let at = self.row.len();
-        at < FEW || (at < RECORD && key_len <= SHORT)
-    }
-
-    /// A key the map does not hold, put at its end: its place.
-    #[inline(always)]
-    fn push_new(&mut self, key: Key, value: Value) -> usize {
-        if self.many.is_none() && self.takes(key.len()) {
-            push(&mut self.row, key, value);
-            return self.row.len() - 1;
+    /// `name` under `value` in a map that has a shape: the entry's place, and
+    /// the value that was there. The tree says all there is to know, and most
+    /// keys that come here are new ones of a record that is being made. So
+    /// the map is not looked through for them ([`child`]).
+    fn give<const MAKE: bool>(
+        &mut self,
+        name: &str,
+        held: Option<&Key>,
+        value: Value,
+    ) -> (usize, Option<Value>) {
+        let len = self.row.len();
+        match child::<MAKE>(self.shape(), name, held, len) {
+            Given::Had(at) => {
+                let slot = self.row.get_mut(at);
+                (at, slot.map(|slot| std::mem::replace(slot, value)))
+            }
+            Given::New(NONE) => (self.push_new(key_of(name, held), value), None),
+            Given::New(to) => {
+                push(&mut self.row, value);
+                self.goes_on_as(to);
+                (len, None)
+            }
         }
-        self.push_past_row(key, value)
     }
 
-    /// [`Entries::push_new`] for a table, and for the entry a row does
-    /// not take (the one past [`RECORD`], or a long key past [`FEW`]),
-    /// which makes one: the row's entries go into it in their order,
-    /// `key` after them, and the map has no shape from then on.
+    /// A key the map does not hold and there is no shape with, put at its
+    /// end: its place. A map that had a shape until here takes the shape's
+    /// keys as its own, in a list with as much room as the row has, and with
+    /// room for a dictionary's first few.
+    fn push_new(&mut self, key: Key, value: Value) -> usize {
+        // A table's row is empty, and takes any key.
+        let at = self.row.len();
+        if !takes(at, key.len()) {
+            return self.push_past_row(key, value);
+        }
+        match &mut self.beside {
+            Beside::Table { table, .. } => return table.insert_full(key, value).0,
+            Beside::Keys { keys, .. } => {
+                push(&mut self.row, value);
+                let room = self.row.capacity().max(FEW);
+                let list = || Rc::new(List(Vec::with_capacity(room)));
+                Rc::make_mut(keys.get_or_insert_with(list)).0.push(key);
+            }
+            Beside::Shape { shape } => {
+                push(&mut self.row, value);
+                let mut keys = keys_with_room(*shape, self.row.capacity().max(FEW));
+                keys.push(key);
+                self.beside = Beside::of_keys(keys);
+            }
+        }
+        debug_assert!(self.holds());
+        at
+    }
+
+    /// [`Entries::push_new`] for the entry a row does not take (the one past
+    /// [`RECORD`], or a long key past [`FEW`]), which makes the map a table:
+    /// the row's entries go into it in their order, `key` after them, and the
+    /// map has no shape from then on.
     #[inline(never)]
     fn push_past_row(&mut self, key: Key, value: Value) -> usize {
-        if let Some(many) = &mut self.many {
-            return many.insert_full(key, value).0;
-        }
-        let mut many = Table::with_capacity(SPILL.max(self.row.len() + 1));
+        let row = std::mem::take(&mut self.row);
+        let keys = match std::mem::take(&mut self.beside) {
+            Beside::Keys {
+                keys: Some(keys), ..
+            } => Rc::unwrap_or_clone(keys).0,
+            beside => keys_with_room(*beside.shape(), row.len()),
+        };
+        let mut many = Table::with_capacity(SPILL.max(row.len() + 1));
         // A row's keys differ, and `key` is none of them.
-        for (k, v) in std::mem::take(&mut self.row) {
+        for (k, v) in keys.into_iter().zip(row) {
             many.push_new(k, v);
         }
         let at = many.push_new(key, value);
-        self.many = Some(Box::new(many));
-        self.shape = NONE;
+        self.beside = Beside::of_table(many);
+        debug_assert!(self.holds());
         at
     }
 
     /// The value under `key`, to change it in place.
     #[inline(always)]
     pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
-        match &mut self.many {
-            None => slot_in_row(&mut self.row, key),
-            Some(many) => many.get_mut(key),
+        match self.beside {
+            Beside::Table { ref mut table, .. } => table.get_mut(key),
+            _ => self.slot_in_row(key),
         }
     }
 
-    /// The entry at `index`, its value to change in place: in a row,
-    /// one check of the index, as [`Entries::get_index`].
+    #[inline(never)]
+    fn slot_in_row(&mut self, key: &str) -> Option<&mut Value> {
+        let at = place_in(self.beside.keys(), key)?;
+        self.row.get_mut(at)
+    }
+
+    /// The entry at `index`, its value to change in place.
     #[inline(always)]
     pub fn get_index_mut(&mut self, index: usize) -> Option<(&Key, &mut Value)> {
-        if index < self.row.len() {
-            let (key, value) = self.row.get_mut(index)?;
-            return Some((&*key, value));
+        match &mut self.beside {
+            Beside::Table { table, .. } => table.get_index_mut(index),
+            beside => {
+                let value = self.row.get_mut(index)?;
+                Some((beside.keys().get(index)?, value))
+            }
         }
-        self.get_index_mut_in_table(index)
-    }
-
-    #[inline]
-    fn get_index_mut_in_table(&mut self, index: usize) -> Option<(&Key, &mut Value)> {
-        let (key, value) = self.many.as_mut()?.get_index_mut(index)?;
-        Some((key, value))
     }
 
     /// Every entry, first to last.
     #[inline]
     pub fn iter(&self) -> Iter<'_> {
         Iter {
+            keys: self.beside.keys().iter(),
             row: self.row.iter(),
-            many: self.many.as_ref().map(|many| many.iter()),
+            many: self.table().map(|many| many.iter()),
         }
     }
 
     /// Every key, first to last.
     #[inline]
     pub fn keys(&self) -> Keys<'_> {
-        Keys(self.iter())
+        Keys {
+            row: self.beside.keys().iter(),
+            many: self.table().map(|many| many.iter()),
+        }
     }
 
-    /// Every value, first to last.
+    /// Every value, first to last. Nobody asks for the keys.
     #[inline]
     pub fn values(&self) -> Values<'_> {
-        Values(self.iter())
+        Values {
+            row: self.row.iter(),
+            many: self.table().map(|many| many.iter()),
+        }
     }
 
     /// Every entry, its value to change in place.
     #[inline]
     pub fn iter_mut(&mut self) -> IterMut<'_> {
+        let (keys, many): (&[Key], _) = match &mut self.beside {
+            Beside::Table { table, .. } => (&[], Some(table.iter_mut())),
+            beside => (beside.keys(), None),
+        };
         IterMut {
+            keys: keys.iter(),
             row: self.row.iter_mut(),
-            many: self.many.as_mut().map(|many| many.iter_mut()),
+            many,
         }
     }
 
@@ -1130,43 +1699,31 @@ impl Entries {
     /// every turn of a loop over records.
     #[inline(always)]
     pub(crate) fn record_mut(&mut self) -> Option<(u32, &mut Value)> {
-        let shape = self.shape;
+        let shape = self.shape();
         if shape == NONE {
             return None;
         }
-        self.row.first_mut().map(|(_, first)| (shape, first))
+        self.row.first_mut().map(|first| (shape, first))
     }
 
-    /// Every value, to change in place.
+    /// Every value, to change in place. Nobody asks for the keys.
     #[inline]
     pub fn values_mut(&mut self) -> ValuesMut<'_> {
-        ValuesMut(self.iter_mut())
+        ValuesMut {
+            row: self.row.iter_mut(),
+            many: self.beside.table_mut().map(|many| many.iter_mut()),
+        }
     }
 
     /// A map with this one's keys in their places, shared, and at each
     /// place the value `value` gives for it: a row of a table that
     /// repeats its header. The same keys in the same order have the
-    /// same shape, so the new map has this one's; no key is looked for
-    /// and none is hashed.
-    pub fn like(&self, mut value: impl FnMut(usize) -> Value) -> Entries {
-        let row = self.row.iter().enumerate();
-        let row = row.map(|(place, (key, _))| (Text::clone(key), value(place)));
-        let row: Vec<(Key, Value)> = row.collect();
-        // A copy of a table has no gap: its places are counts.
-        let many = self.many.as_ref().map(|many| {
-            let mut many = many.clone();
-            for (place, (_, slot)) in many.iter_mut().enumerate() {
-                *slot = value(place);
-            }
-            many
-        });
-        Entries {
-            row,
-            many,
-            shape: self.shape,
-            unasked: self.unasked,
-            _leave: crate::drops::Leave::new(),
-        }
+    /// same shape, so the new map has this one's, or its list of keys
+    /// ([`Entries::fill_like`]); no key is looked for and none is hashed.
+    pub fn like(&self, value: impl FnMut(usize) -> Value) -> Entries {
+        let mut made = Entries::new();
+        made.fill_like(self, (0..self.len()).map(value).collect());
+        made
     }
 
     /// Take `key` out: no shape after. The entries after it keep their
@@ -1174,33 +1731,55 @@ impl Entries {
     /// lie, so that taking a key out of a large map costs what it costs
     /// to take one out of a small one.
     pub fn shift_remove(&mut self, key: &str) -> Option<Value> {
-        let gone = match &mut self.many {
-            Some(many) => many.remove(key),
-            None => {
-                let at = place_in_row(&self.row, key)?;
-                Some(self.row.remove(at).1)
-            }
-        };
-        if gone.is_some() {
-            self.shape = NONE;
-            self.unasked = false;
+        if let Some(many) = self.table_mut() {
+            return many.remove(key);
         }
-        gone
+        let at = self.find_field(key)?;
+        match &mut self.beside {
+            Beside::Keys {
+                unasked,
+                keys: Some(keys),
+                ..
+            } => {
+                Rc::make_mut(keys).0.remove(at);
+                *unasked = false;
+            }
+            beside => {
+                let mut keys = keys_with_room(*beside.shape(), self.row.capacity());
+                keys.remove(at);
+                self.beside = Beside::of_keys(keys);
+            }
+        }
+        let gone = self.row.remove(at);
+        debug_assert!(self.holds());
+        Some(gone)
     }
 
     /// No entries: the root shape again, and a row again.
     pub fn clear(&mut self) {
         self.row.clear();
-        self.many = None;
-        self.shape = EMPTY;
-        self.unasked = false;
+        self.beside = Beside::NEW;
     }
 
     /// Give up the shape: for a caller that changes the map in a way
     /// its shape should not follow. The entries are as they were, and from
     /// there on the map is one from data.
     pub fn reshape(&mut self) -> &mut Entries {
-        self.is_of_data();
+        match &mut self.beside {
+            Beside::Shape { shape } => {
+                // More keys come, mostly: the room the row has when it takes them.
+                let room = self.row.capacity().max(2 * self.row.len());
+                let keys = keys_with_room(*shape, room);
+                self.beside = Beside::Keys {
+                    unasked: true,
+                    shape: NONE,
+                    keys: Some(Rc::new(List(keys))),
+                };
+            }
+            Beside::Keys { unasked, .. } => *unasked = true,
+            Beside::Table { .. } => {}
+        }
+        debug_assert!(self.holds());
         self
     }
 
@@ -1210,23 +1789,25 @@ impl Entries {
     pub fn into_inner(mut self) -> IndexMap<String, Value> {
         let mut out = IndexMap::with_capacity(self.len());
         let row = std::mem::take(&mut self.row);
-        out.extend(row.into_iter().map(|(k, v)| (k.to_string(), v)));
-        if let Some(many) = self.many.take() {
-            out.extend((*many).into_entries().map(|(k, v)| (k.to_string(), v)));
+        let keys = self.beside.keys().iter();
+        out.extend(keys.map(|k| k.to_string()).zip(row));
+        if let Beside::Table { table, .. } = std::mem::take(&mut self.beside) {
+            out.extend(table.into_entries().map(|(k, v)| (k.to_string(), v)));
         }
         out
     }
 
     /// What a drop too deep to drop its children where they are does:
-    /// the entries are handed over whole.
+    /// the entries are handed over whole. A list of keys is as deep as it
+    /// looks, and goes where it is.
     #[cold]
     #[inline(never)]
     fn hand_over(&mut self) {
         if !self.row.is_empty() {
             crate::drops::later_all(&mut self.row);
         }
-        if self.many.is_some() {
-            crate::drops::later_all(&mut self.many);
+        if self.table().is_some() {
+            crate::drops::later_all(&mut self.beside);
         }
     }
 }
@@ -1250,35 +1831,33 @@ impl From<IndexMap<String, Value>> for Entries {
         if map.is_empty() {
             return Entries::new();
         }
-        // A row where a row would have taken each key in its turn.
-        let row = map.len() <= RECORD && map.keys().skip(FEW).all(|k| k.len() <= SHORT);
-        let mut out = Entries::with_capacity(match row {
-            true => map.len(),
-            false => map.len().max(RECORD + 1),
-        });
-        let entries = map.into_iter().map(|(k, v)| (Key::from(k), v));
-        // The keys of a map differ: each goes in without being looked for.
-        match &mut out.many {
-            Some(many) => {
-                for (k, v) in entries {
-                    many.push_new(k, v);
-                }
+        let mut out = Entries::new();
+        // A row where a row would have taken each key in its turn. The keys of
+        // a map differ: none is looked for.
+        if map.len() <= RECORD && map.keys().skip(FEW).all(|k| k.len() <= SHORT) {
+            let entries = map.into_iter().map(|(k, v)| (Key::from(k), v));
+            let keys;
+            (keys, out.row) = entries.unzip();
+            out.beside = Beside::of_keys(keys);
+        } else {
+            let mut many = Table::with_capacity(map.len().max(RECORD + 1));
+            for (k, v) in map {
+                many.push_new(Key::from(k), v);
             }
-            None => out.row.extend(entries),
+            out.beside = Beside::of_table(many);
         }
-        out.is_of_data();
+        out.reshape();
         out
     }
 }
 
 impl Clone for Entries {
-    /// The same entries have the same shape. The keys are shared.
+    /// The same entries have the same shape, and where they have none, one
+    /// list of keys. A table is copied; its keys are shared.
     fn clone(&self) -> Entries {
         Entries {
             row: self.row.clone(),
-            many: self.many.clone(),
-            shape: self.shape,
-            unasked: self.unasked,
+            beside: self.beside.clone(),
             _leave: crate::drops::Leave::new(),
         }
     }
@@ -1312,11 +1891,13 @@ impl<'a> IntoIterator for &'a Entries {
     }
 }
 
-/// A walk of a map's entries, first to last. A row is walked as the
-/// slice it is; the table is asked only where the row has ended.
+/// A walk of a map's entries, first to last. A row is walked as the two
+/// slices it is, its keys and its values side by side; the table is asked
+/// only where the row has ended.
 #[derive(Clone)]
 pub struct Iter<'a> {
-    row: std::slice::Iter<'a, (Key, Value)>,
+    keys: std::slice::Iter<'a, Key>,
+    row: std::slice::Iter<'a, Value>,
     many: Option<table::Iter<'a>>,
 }
 
@@ -1326,7 +1907,7 @@ impl<'a> Iterator for Iter<'a> {
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         match self.row.next() {
-            Some((key, value)) => Some((key, value)),
+            Some(value) => Some((self.keys.next()?, value)),
             None => self.many.as_mut()?.next(),
         }
     }
@@ -1339,9 +1920,7 @@ impl<'a> Iterator for Iter<'a> {
 
     #[inline]
     fn fold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, mut f: F) -> B {
-        let acc = self
-            .row
-            .fold(init, |acc, (key, value)| f(acc, (key, value)));
+        let acc = self.keys.zip(self.row).fold(init, &mut f);
         match self.many {
             Some(many) => many.fold(acc, f),
             None => acc,
@@ -1361,7 +1940,7 @@ impl DoubleEndedIterator for Iter<'_> {
     fn next_back(&mut self) -> Option<Self::Item> {
         // One of the two is empty, so either may be asked first.
         match self.row.next_back() {
-            Some((key, value)) => Some((key, value)),
+            Some(value) => Some((self.keys.next_back()?, value)),
             None => self.many.as_mut()?.next_back(),
         }
     }
@@ -1369,81 +1948,110 @@ impl DoubleEndedIterator for Iter<'_> {
 
 /// A walk of a map's keys, first to last.
 #[derive(Clone)]
-pub struct Keys<'a>(Iter<'a>);
+pub struct Keys<'a> {
+    row: std::slice::Iter<'a, Key>,
+    many: Option<table::Iter<'a>>,
+}
 
 impl<'a> Iterator for Keys<'a> {
     type Item = &'a Key;
 
     #[inline]
     fn next(&mut self) -> Option<&'a Key> {
-        self.0.next().map(|(key, _)| key)
+        match self.row.next() {
+            Some(key) => Some(key),
+            None => Some(self.many.as_mut()?.next()?.0),
+        }
     }
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.0.size_hint()
+        let n = self.len();
+        (n, Some(n))
     }
 
     #[inline]
     fn fold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, mut f: F) -> B {
-        self.0.fold(init, |acc, (key, _)| f(acc, key))
+        let acc = self.row.fold(init, &mut f);
+        match self.many {
+            Some(many) => many.fold(acc, |acc, (key, _)| f(acc, key)),
+            None => acc,
+        }
     }
 }
 
 impl ExactSizeIterator for Keys<'_> {
     #[inline]
     fn len(&self) -> usize {
-        self.0.len()
+        self.row.len() + self.many.as_ref().map_or(0, ExactSizeIterator::len)
     }
 }
 
 impl DoubleEndedIterator for Keys<'_> {
     #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
-        self.0.next_back().map(|(key, _)| key)
+        match self.row.next_back() {
+            Some(key) => Some(key),
+            None => Some(self.many.as_mut()?.next_back()?.0),
+        }
     }
 }
 
 /// A walk of a map's values, first to last.
 #[derive(Clone)]
-pub struct Values<'a>(Iter<'a>);
+pub struct Values<'a> {
+    row: std::slice::Iter<'a, Value>,
+    many: Option<table::Iter<'a>>,
+}
 
 impl<'a> Iterator for Values<'a> {
     type Item = &'a Value;
 
     #[inline]
     fn next(&mut self) -> Option<&'a Value> {
-        self.0.next().map(|(_, value)| value)
+        match self.row.next() {
+            Some(value) => Some(value),
+            None => Some(self.many.as_mut()?.next()?.1),
+        }
     }
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.0.size_hint()
+        let n = self.len();
+        (n, Some(n))
     }
 
     #[inline]
     fn fold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, mut f: F) -> B {
-        self.0.fold(init, |acc, (_, value)| f(acc, value))
+        let acc = self.row.fold(init, &mut f);
+        match self.many {
+            Some(many) => many.fold(acc, |acc, (_, value)| f(acc, value)),
+            None => acc,
+        }
     }
 }
 
 impl ExactSizeIterator for Values<'_> {
     #[inline]
     fn len(&self) -> usize {
-        self.0.len()
+        self.row.len() + self.many.as_ref().map_or(0, ExactSizeIterator::len)
     }
 }
 
 impl DoubleEndedIterator for Values<'_> {
     #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
-        self.0.next_back().map(|(_, value)| value)
+        match self.row.next_back() {
+            Some(value) => Some(value),
+            None => Some(self.many.as_mut()?.next_back()?.1),
+        }
     }
 }
 
 /// A walk of a map's entries, each value to change in place.
 pub struct IterMut<'a> {
-    row: std::slice::IterMut<'a, (Key, Value)>,
+    keys: std::slice::Iter<'a, Key>,
+    row: std::slice::IterMut<'a, Value>,
     many: Option<table::IterMut<'a>>,
 }
 
@@ -1453,7 +2061,7 @@ impl<'a> Iterator for IterMut<'a> {
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         match self.row.next() {
-            Some((key, value)) => Some((&*key, value)),
+            Some(value) => Some((self.keys.next()?, value)),
             None => self.many.as_mut()?.next(),
         }
     }
@@ -1473,26 +2081,33 @@ impl ExactSizeIterator for IterMut<'_> {
 }
 
 /// A walk of a map's values, each to change in place.
-pub struct ValuesMut<'a>(IterMut<'a>);
+pub struct ValuesMut<'a> {
+    row: std::slice::IterMut<'a, Value>,
+    many: Option<table::IterMut<'a>>,
+}
 
 impl<'a> Iterator for ValuesMut<'a> {
     type Item = &'a mut Value;
 
     #[inline]
     fn next(&mut self) -> Option<&'a mut Value> {
-        self.0.next().map(|(_, value)| value)
+        match self.row.next() {
+            Some(value) => Some(value),
+            None => Some(self.many.as_mut()?.next()?.1),
+        }
     }
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.0.size_hint()
+        let n = self.len();
+        (n, Some(n))
     }
 }
 
 impl ExactSizeIterator for ValuesMut<'_> {
     #[inline]
     fn len(&self) -> usize {
-        self.0.len()
+        self.row.len() + self.many.as_ref().map_or(0, ExactSizeIterator::len)
     }
 }
 
@@ -1528,7 +2143,7 @@ mod tests {
             // A row while it takes each key in its turn: these keys grow
             // longer, and one past a row's first few makes a table.
             let table = (0..n).any(|i| !a_row_takes(i, key(i).len()));
-            assert_eq!(e.many.is_some(), table, "a row of {n}");
+            assert_eq!(e.table().is_some(), table, "a row of {n}");
             for i in 0..n + 3 {
                 let k = key(i);
                 let by_hash = model.get_index_of(k.as_str());
@@ -1542,6 +2157,24 @@ mod tests {
             }
             for absent in ["", "k0", "K000", "zz"] {
                 assert_eq!(e.get_index_of(absent), model.get_index_of(absent));
+            }
+        }
+    }
+
+    #[test]
+    fn a_glance_tells_a_key_of_up_to_sixteen_bytes_and_takes_no_other_for_it() {
+        for n in 0..20 {
+            let text: String = ('a'..='z').take(n).collect();
+            let (one, equal) = (Text::from(&*text), Text::from(&*text));
+            assert!(glance(&one, &one), "one block of {n} bytes");
+            assert_eq!(glance(&one, &equal), n <= 16, "{n} bytes in two blocks");
+            assert!(same(&one, &equal));
+            // One byte that differs, wherever it is, and one byte more.
+            let others = (0..n).map(|at| format!("{}#{}", &text[..at], &text[at + 1..]));
+            for other in others.chain([format!("{text}x"), format!("x{text}")]) {
+                let other = Text::from(&*other);
+                assert!(!glance(&one, &other) && !glance(&other, &one), "{other}");
+                assert!(!same(&one, &other) && !same(&other, &one), "{other}");
             }
         }
     }
@@ -1614,7 +2247,7 @@ mod tests {
             places.windows(2).all(|p| p[0] < p[1]),
             "{after}: places out of order: {places:?}"
         );
-        let (block, gaps) = match &e.many {
+        let (block, gaps) = match e.table() {
             Some(many) => {
                 if let Err(what) = many.sound() {
                     panic!("{after}: {what}");
@@ -1636,9 +2269,24 @@ mod tests {
         for (i, ((k, v), place)) in want.iter().zip(&places).enumerate() {
             let at = e.get_index(*place).map(|(k, v)| (&**k, shown(v)));
             assert_eq!(at, Some((*k, *v)), "{after}: get_index of entry {i}");
+            let value = e.value_at(*place).map(shown);
+            assert_eq!(value, Some(*v), "{after}: value_at of entry {i}");
+            // By the place it was at last, where the map has no shape: with text
+            // of another block than the key's, as far as a glance tells.
+            let key = Text::from(*k);
+            let there = (e.shape() == NONE && k.len() <= 16).then_some(*v);
+            assert_eq!(e.value_if(*place, &key).map(shown), there, "{after}: {k}");
+            assert!(
+                e.value_if(*place + 1, &key).is_none(),
+                "{after}: behind {k}"
+            );
             // A row's value by its place alone; a table gives none.
             let field = e.field(*place).map(shown);
-            assert_eq!(field, e.many.is_none().then_some(*v), "{after}: field {i}");
+            assert_eq!(
+                field,
+                e.table().is_none().then_some(*v),
+                "{after}: field {i}"
+            );
         }
         // A place that is no entry's holds nothing.
         let mut held = places.iter().copied().peekable();
@@ -1647,9 +2295,10 @@ mod tests {
                 held.next();
             } else {
                 assert!(
-                    e.get_index(place).is_none(),
+                    e.get_index(place).is_none() && e.value_at(place).is_none(),
                     "{after}: a gap at {place} reads"
                 );
+                assert!(keys.iter().all(|key| e.value_if(place, key).is_none()));
                 assert!(
                     e.field(place).is_none(),
                     "{after}: a gap at {place} is a field"
@@ -1658,6 +2307,7 @@ mod tests {
         }
         assert!(e.field(block).is_none(), "{after}: no field there");
         assert!(e.get_index(block).is_none(), "{after}: past the end");
+        assert!(e.value_at(block).is_none(), "{after}: past the end");
         assert!(
             e.get_index(usize::MAX).is_none(),
             "{after}: far past the end"
@@ -1669,6 +2319,7 @@ mod tests {
         for k in keys {
             let found = model.get_index_of(&**k).map(|i| places[i]);
             assert_eq!(e.get_index_of(k), found, "{after}: get_index_of {k}");
+            assert_eq!(e.find_field(k), found, "{after}: find_field {k}");
             assert_eq!(e.contains_key(k), found.is_some(), "{after}: has {k}");
             let got = e.get(k).map(shown);
             assert_eq!(got, model.get(&**k).copied(), "{after}: get {k}");
@@ -1688,23 +2339,24 @@ mod tests {
             NONE => {}
             shape => {
                 assert_eq!(names(shape), ks, "{after}: the shape's keys");
-                assert!(e.many.is_none(), "{after}: a table with a shape");
+                assert!(e.table().is_none(), "{after}: a table with a shape");
                 assert!(e.len() <= MAX_KEYS, "{after}: a shape of {}", e.len());
             }
         }
         // One of the two holds the entries; a row holds no more than a
         // row may.
-        match &e.many {
+        match e.table() {
             Some(many) => {
                 assert!(e.row.is_empty(), "{after}: both hold entries");
                 assert_eq!(many.len(), want.len());
             }
             None => {
                 assert!(e.row.len() <= RECORD, "{after}: a row of {}", e.row.len());
-                let long = e.row.iter().skip(FEW).find(|(k, _)| k.len() > SHORT);
+                let long = e.keys().skip(FEW).find(|k| k.len() > SHORT);
                 assert!(long.is_none(), "{after}: a long key far in a row");
             }
         }
+        assert!(e.holds(), "{after}: what always holds of a map");
     }
 
     /// What the histories met, so that a history that stopped meeting
@@ -1737,7 +2389,7 @@ mod tests {
 
     /// How many gaps a map's table holds.
     fn gaps_of(e: &Entries) -> usize {
-        e.many.as_ref().map_or(0, |many| many.block().1)
+        e.table().map_or(0, |many| many.block().1)
     }
 
     /// Whether a row takes a key of `key_len` bytes as its entry `at`,
@@ -1882,7 +2534,7 @@ mod tests {
                 }
                 67 => {
                     // The gaps closed up where the history stands.
-                    if let Some(many) = &mut e.many {
+                    if let Some(many) = e.table_mut() {
                         met.closed_now += usize::from(many.block().1 > 0);
                         many.close_up_now();
                         assert_eq!(many.block().1, 0, "closed up, and a gap");
@@ -1955,12 +2607,18 @@ mod tests {
                             *slot = Value::Int(n);
                             *was = n;
                             // The same slot by its place alone, in a row.
-                            let row = e.many.is_none();
+                            let row = e.table().is_none();
                             if let Some(slot) = e.field_mut(at) {
                                 *slot = Value::Int(n + 1);
                                 *was = n + 1;
                             }
                             assert_eq!(e.field(at).is_some(), row);
+                            // And by its place and its key, where there is no shape.
+                            if let Some(slot) = e.value_mut_if(at, &Text::from(want.as_str())) {
+                                *slot = Value::Int(n + 2);
+                                *was = n + 2;
+                            }
+                            assert!(e.value_mut_if(at + 1, &Text::from(want.as_str())).is_none());
                         }
                         2 => {
                             assert_eq!(e.values_mut().len(), model.len());
@@ -1981,11 +2639,11 @@ mod tests {
                         }
                     }
                     let shape = e.shape();
-                    let end = match &e.many {
+                    let end = match e.table() {
                         Some(many) => many.block().0,
                         None => e.row.len(),
                     };
-                    assert!(e.get_index_mut(end).is_none());
+                    assert!(e.get_index_mut(end).is_none() && e.value_at_mut(end).is_none());
                     assert_eq!(e.shape(), shape, "a value put in place");
                     "a value changed in place"
                 }
@@ -2040,10 +2698,10 @@ mod tests {
             };
             met.spills += usize::from(spilled && !was_a_table);
             met.long_spills += usize::from(spilled && !was_a_table && model.len() <= RECORD);
-            assert_eq!(e.many.is_some(), spilled, "{after}: row or table");
+            assert_eq!(e.table().is_some(), spilled, "{after}: row or table");
             met.shaped += usize::from(e.shape() != NONE && e.len() >= 2);
-            met.tables += usize::from(e.many.is_some());
-            met.shaped_tables += usize::from(e.many.is_some() && e.shape() != NONE);
+            met.tables += usize::from(e.table().is_some());
+            met.shaped_tables += usize::from(e.table().is_some() && e.shape() != NONE);
             met.gapped += usize::from(gaps_of(&e) > 0);
             reads_as(&e, &model, keys, &format!("step {step}, {after}"));
         }
@@ -2125,6 +2783,569 @@ mod tests {
         .expect("every history read alike");
     }
 
+    /// What the histories of several maps met, so that one that stopped
+    /// meeting what it is there for fails the test.
+    #[derive(Default, Debug)]
+    struct Together {
+        /// Steps after which two maps or more shared one list of keys.
+        shared: usize,
+        /// Maps that shared their list when they got a key.
+        added: usize,
+        /// Of those, the ones that key made a table.
+        spilled: usize,
+        /// Maps that shared their list when they lost a key.
+        removed: usize,
+        /// Maps that shared their list when they got their shape.
+        asked: usize,
+        /// Maps with a shape that went on with a list of their own.
+        left: usize,
+        /// Maps that were made to repeat a map with a shape, one with a list
+        /// and one that is a table.
+        repeated: [usize; 3],
+        /// Maps that began as another one and had fewer keys.
+        began: usize,
+        /// Literals filled by a shape that was known.
+        filled: usize,
+    }
+
+    /// The keys and the values of a map are its model's, by the walk and by
+    /// asking for each, and what always holds of a map does.
+    fn is(e: &Entries, model: &IndexMap<String, i64>, after: &str) {
+        let read = |v: &Value| match v {
+            Value::Int(n) => *n,
+            other => panic!("{after}: {}", other.repr()),
+        };
+        assert!(e.holds(), "{after}: what always holds of a map");
+        assert_eq!(e.len(), model.len(), "{after}: len");
+        // By its name first: nobody may have asked for the keys yet.
+        let by_name: Vec<_> = model.keys().map(|k| e.find_field(k)).collect();
+        let walked = e.iter().map(|(k, v)| (&**k, read(v)));
+        assert!(
+            walked.eq(model.iter().map(|(k, v)| (k.as_str(), *v))),
+            "{after}: {:?} is not {model:?}",
+            e.keys().collect::<Vec<_>>()
+        );
+        for ((k, v), by_name) in model.iter().zip(by_name) {
+            let at = e.get_index_of(k);
+            assert!(at.is_some(), "{after}: {k} is not found");
+            assert_eq!(by_name, at, "{after}: {k}, by its name");
+            let there = at.and_then(|at| e.value_at(at)).map(read);
+            assert_eq!(there, Some(*v), "{after}: the value under {k}");
+        }
+        assert_eq!(e.find_field("none"), None, "{after}");
+    }
+
+    /// `steps` changes of five maps, most of which came from one of the
+    /// others: copied, made like it, or read after it. Each map is held to
+    /// its own model after every step, whichever of them was changed.
+    fn histories_of_five(rolls: &mut Rolls, keys: &[Key], steps: usize, met: &mut Together) {
+        type Model = IndexMap<String, i64>;
+        let mut maps: Vec<(Entries, Model)> = Vec::new();
+        maps.resize_with(5, Default::default);
+        let mut n = 0;
+        for step in 0..steps {
+            n += 100;
+            let (at, other) = (rolls.below(5), rolls.below(5));
+            let key = &keys[rolls.below(keys.len())];
+            let shares = |maps: &[(Entries, Model)], at: usize| {
+                let mut others = (0..5).filter(|i| *i != at);
+                others.any(|i| maps[i].0.shares_keys_with(&maps[at].0))
+            };
+            let shared = shares(&maps, at);
+            let (had, shape) = (maps[at].0.len(), maps[at].0.shape());
+            let what = match rolls.below(20) {
+                roll @ 0..=6 => {
+                    let (e, model) = &mut maps[at];
+                    // Every other time one that the map has not got.
+                    let new = keys.iter().find(|k| !model.contains_key(&***k));
+                    let key = new.filter(|_| rolls.below(2) == 0).unwrap_or(key);
+                    match roll {
+                        0 => drop(e.insert(Text::clone(key), Value::Int(n))),
+                        1 => drop(e.insert_full(Text::clone(key), Value::Int(n))),
+                        2 | 3 => drop(e.set(key, Value::Int(n))),
+                        4 | 5 => drop(e.add_field(key, Value::Int(n))),
+                        _ => drop(e.add_field(&**key, Value::Int(n))),
+                    }
+                    model.insert(key.to_string(), n);
+                    met.added += usize::from(shared && e.len() > had);
+                    met.spilled += usize::from(shared && e.table().is_some());
+                    met.left += usize::from(shape > EMPTY && e.shape() == NONE);
+                    "a key put"
+                }
+                7 | 8 => {
+                    let (e, model) = &mut maps[at];
+                    let gone = e.shift_remove(key).is_some();
+                    assert_eq!(gone, model.shift_remove(&**key).is_some());
+                    met.removed += usize::from(shared && gone);
+                    met.left += usize::from(gone && shape > EMPTY);
+                    "a key taken out"
+                }
+                9 | 10 => {
+                    let e = &mut maps[at].0;
+                    let there: Vec<*const Value> = e.values().map(|v| v as *const Value).collect();
+                    e.read_by_name();
+                    let after = e.values().map(|v| v as *const Value);
+                    assert!(after.eq(there), "the values moved for a shape");
+                    met.asked += usize::from(shared && e.shape() != NONE);
+                    "asked for its shape"
+                }
+                11 => {
+                    maps[at].0.reshape();
+                    assert_eq!(maps[at].0.shape(), NONE);
+                    met.left += usize::from(shape > EMPTY);
+                    "reshape"
+                }
+                12 => {
+                    let (e, model) = &mut maps[at];
+                    if let Some((k, was)) = model.get_index_mut(rolls.below(had.max(1))) {
+                        let place = e.get_index_of(k).expect("a key the map holds");
+                        let (there, slot) = e.get_index_mut(place).expect("an entry");
+                        assert_eq!(**there, **k);
+                        *slot = Value::Int(n);
+                        *was = n;
+                    }
+                    "a value put over"
+                }
+                13 => {
+                    // With no key, a full row, or most of the keys there are, from
+                    // any of them on: a script's map, or one from data.
+                    let many = match rolls.below(3) {
+                        0 => 0,
+                        1 => keys.len().min(RECORD),
+                        _ => keys.len().saturating_sub(rolls.below(8)),
+                    };
+                    let from = rolls.below(keys.len());
+                    let mut made = match rolls.below(2) {
+                        0 => Entries::new(),
+                        _ => Entries::unshaped(rolls.below(4)),
+                    };
+                    let mut model = Model::new();
+                    for (key, n) in keys.iter().cycle().skip(from).take(many).zip(n..) {
+                        made.insert(Text::clone(key), Value::Int(n));
+                        model.insert(key.to_string(), n);
+                    }
+                    maps[at] = (made, model);
+                    "a new map"
+                }
+                14 => {
+                    maps[at] = (maps[other].0.clone(), maps[other].1.clone());
+                    assert_eq!(maps[at].0.shape(), maps[other].0.shape());
+                    "a copy"
+                }
+                15 => {
+                    let made = maps[other].0.like(|place| Value::Int(n + place as i64));
+                    let mut model = maps[other].1.clone();
+                    model.values_mut().zip(n..).for_each(|(v, n)| *v = n);
+                    maps[at] = (made, model);
+                    "one like it"
+                }
+                16 => {
+                    // Read from data by itself, as far as anybody knows.
+                    let (like, model) = &maps[other];
+                    let mut made = Entries::unshaped(rolls.below(4));
+                    for (k, v) in model {
+                        made.insert(Key::from(k.as_str()), Value::Int(*v));
+                    }
+                    made.repeats(like);
+                    assert_eq!(made.shape(), like.shape());
+                    assert_eq!(made.is_unasked(), like.is_unasked());
+                    assert_eq!(made.table().is_some(), like.table().is_some());
+                    met.repeated[match (like.shape(), like.table()) {
+                        (NONE, None) => 1,
+                        (NONE, Some(_)) => 2,
+                        _ => 0,
+                    }] += 1;
+                    let model = model.clone();
+                    maps[at] = (made, model);
+                    "one that repeats it"
+                }
+                17 => {
+                    let (like, model) = &maps[other];
+                    let many = rolls.below(like.len() + 1);
+                    let values = (n..).take(many).map(Value::Int).collect();
+                    let mut made = Entries::new();
+                    made.fill_like(like, values);
+                    let first = model.keys().take(many).cloned().zip(n..).collect();
+                    met.began += usize::from(many < like.len());
+                    maps[at] = (made, first);
+                    "one that begins as it"
+                }
+                18 => {
+                    let (like, model) = &maps[other];
+                    if like.shape() > EMPTY {
+                        let mut made = Entries::with_capacity(like.len());
+                        let filled = made.fill_known(like.shape(), |row| {
+                            (n..)
+                                .take(model.len())
+                                .for_each(|n| push(row, Value::Int(n)));
+                            Some(())
+                        });
+                        assert!(filled.is_some());
+                        let model = model.keys().cloned().zip(n..).collect();
+                        met.filled += 1;
+                        maps[at] = (made, model);
+                    }
+                    "a literal with its shape"
+                }
+                _ => {
+                    let e = std::mem::take(&mut maps[at].0);
+                    maps[at].0 = Entries::from(e.into_inner());
+                    "out and in again"
+                }
+            };
+            met.shared += usize::from(shares(&maps, at));
+            for (i, (e, model)) in maps.iter().enumerate() {
+                is(
+                    e,
+                    model,
+                    &format!("step {step}, {what} at {at} of {other}: map {i}"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn maps_that_came_with_the_same_keys_each_go_their_own_way() {
+        std::thread::spawn(|| {
+            let keys: Vec<Key> = (0..RECORD + 6)
+                .map(|i| Text::from(format!("s{i}")))
+                .collect();
+            record(&["s0", "s1", "s2", "s3", "s4", "s5"]);
+            record(&["s3", "s1"]);
+            let mut rolls = Rolls(0x2545_f491_4f6c_dd1d);
+            let mut met = Together::default();
+            // Few keys, so that maps meet with the same ones; some; and
+            // enough for a table. A tenth of it in a build that checks, which
+            // may be one that is not optimized.
+            let part = if cfg!(debug_assertions) { 10 } else { 1 };
+            for (pool, steps, histories) in [(3, 300, 60), (9, 400, 60), (RECORD + 6, 900, 40)] {
+                for _ in 0..histories / part {
+                    histories_of_five(&mut rolls, &keys[..pool], steps, &mut met);
+                }
+            }
+            eprintln!("{met:?}");
+            assert!(met.shared > 5_000 / part, "{met:?}");
+            assert!(met.added > 1_000 / part, "{met:?}");
+            assert!(met.spilled > 20 / part, "{met:?}");
+            assert!(met.removed > 300 / part, "{met:?}");
+            assert!(met.asked > 300 / part, "{met:?}");
+            assert!(met.left > 1_000 / part, "{met:?}");
+            assert!(met.repeated.iter().all(|n| *n > 100 / part), "{met:?}");
+            assert!(met.began > 1_000 / part, "{met:?}");
+            assert!(met.filled > 300 / part, "{met:?}");
+            // And every shape's list of keys is its keys, whoever asks when.
+            let all: Vec<u32> = (0..shapes() as u32).collect();
+            for shape in all.iter().chain(all.iter().rev()) {
+                assert!(keys_of(*shape).iter().eq(super::keys(*shape).iter()));
+            }
+        })
+        .join()
+        .expect("every map stayed what it was");
+    }
+
+    #[test]
+    fn a_full_row_that_shares_its_keys_becomes_a_table_alone() {
+        let names: Vec<String> = (0..RECORD).map(|n| format!("k{n}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let long = "l".repeat(SHORT + 1);
+        // As many keys as a row holds and one more; and a long one behind the
+        // first few.
+        for (keys, one_more) in [(&names[..], "one-more"), (&names[..FEW], long.as_str())] {
+            let put: [fn(&mut Entries, &str); 4] = [
+                |e, k| drop(e.set(&Text::from(k), Value::Int(-1))),
+                |e, k| drop(e.insert(Text::from(k), Value::Int(-1))),
+                |e, k| drop(e.add_field(k, Value::Int(-1))),
+                |e, k| e.add_known(k, Value::Int(-1), EMPTY),
+            ];
+            for put in put {
+                let one = of_data(keys);
+                let (mut two, three) = (one.clone(), one.like(|_| Value::Null));
+                assert!(two.shares_keys_with(&one) && three.shares_keys_with(&one));
+                put(&mut two, one_more);
+                assert!(two.table().is_some() && two.holds());
+                let all: Vec<&str> = two.keys().map(|k| &**k).collect();
+                assert_eq!(all, [keys, &[one_more]].concat());
+                assert_eq!(two.get(one_more).map(Value::repr), Some("-1".to_string()));
+                assert_eq!(two.get(keys[3]).map(Value::repr), Some("3".to_string()));
+                // The others are the rows they were, with one list.
+                assert!(one.table().is_none() && three.shares_keys_with(&one));
+                assert!(one.keys().map(|k| &**k).eq(keys.iter().copied()));
+                assert!(one.holds() && three.holds());
+            }
+        }
+    }
+
+    #[test]
+    fn what_always_holds_of_a_map_is_told_from_what_does_not() {
+        let made = |values: usize, beside: Beside| Entries {
+            row: (0..values as i64).map(Value::Int).collect(),
+            beside,
+            _leave: crate::drops::Leave::new(),
+        };
+        let of = |shape: u32| Beside::Shape { shape };
+        let keys = |n| Beside::of_keys((0..n).map(|i| Text::from(format!("k{i}"))).collect());
+        let table = || Beside::of_table(Table::with_capacity(3));
+        let two = record(&["x", "y"]).shape();
+        assert!(made(0, Beside::NEW).holds() && made(0, Beside::DATA).holds());
+        assert!(made(2, of(two)).holds() && made(2, keys(2)).holds());
+        assert!(made(0, keys(0)).holds() && made(0, table()).holds());
+        // A value more or less than there are keys, a table with a row, no keys
+        // at all, a shape that is none, and more than a row takes.
+        assert!(!made(1, of(two)).holds() && !made(3, of(two)).holds());
+        assert!(!made(0, of(two)).holds() && !made(1, of(EMPTY)).holds());
+        assert!(!made(1, keys(2)).holds() && !made(3, keys(2)).holds());
+        assert!(!made(1, table()).holds() && !made(2, Beside::DATA).holds());
+        for values in 0..2 {
+            assert!(!made(values, of(NONE)).holds());
+            assert!(!made(values, of(shapes() as u32)).holds(), "no such shape");
+        }
+        assert!(!made(RECORD + 1, keys(RECORD + 1)).holds());
+        // Keys or a table beside a word that says a shape: native code would
+        // take the map for a record.
+        for (values, mut beside) in [(2, keys(2)), (0, table())] {
+            for said in [EMPTY, two] {
+                match &mut beside {
+                    Beside::Shape { shape }
+                    | Beside::Keys { shape, .. }
+                    | Beside::Table { shape, .. } => *shape = said,
+                }
+                assert!(!made(values, beside.clone()).holds());
+            }
+        }
+    }
+
+    #[test]
+    fn every_kind_of_map_says_its_shape_where_native_code_reads_it() {
+        // By a map of each kind that a script makes, beside those that
+        // `agrees` makes for itself.
+        assert!(agrees());
+        let mut lost = record(&["x", "y"]);
+        lost.shift_remove("x");
+        let many: Entries = (0..40)
+            .map(|i| (format!("k{i}").into(), Value::Null))
+            .collect();
+        for (map, shaped) in [
+            (Entries::new(), true),
+            (record(&["x", "y"]), true),
+            (lost, false),
+            (Entries::unshaped(3), false),
+            (many, false),
+        ] {
+            assert_eq!(map.shape() != NONE, shaped);
+            let map = Rc::new(RefCell::new(map));
+            let word: *const u32 = map.borrow().beside.shape();
+            assert!(cig_native::block::says_shape(&map, word));
+            assert!(!cig_native::block::says_shape(&map, word.wrapping_sub(1)));
+        }
+    }
+
+    #[test]
+    fn a_literal_that_gives_up_halfway_leaves_a_new_map() {
+        let to = record(&["a", "b", "c"]).shape();
+        let held = Text::from("a value the literal had");
+        for before in 0..3 {
+            let mut map = Entries::with_capacity(3);
+            let filled = map.fill_known(to, |row| {
+                for _ in 0..before {
+                    push(row, Value::Str(Text::clone(&held)));
+                }
+                None
+            });
+            assert!(filled.is_none(), "after {before}");
+            assert_eq!(Text::count(&held), 1, "what it had is dropped");
+            assert_eq!((map.len(), map.shape()), (0, EMPTY));
+            assert!(map.holds() && map.values().next().is_none());
+            // It is a map like any new one.
+            map.add_field("a", Value::Int(1));
+            assert_eq!(map.keys().map(|k| &**k).collect::<Vec<_>>(), ["a"]);
+        }
+        // In the block it would have had, as the VM makes one.
+        let given_up = Value::record_with(|map| {
+            map.make_room(3);
+            map.fill_known(to, |row| {
+                push(row, Value::Str(Text::clone(&held)));
+                None
+            })
+        });
+        assert!(given_up.is_none());
+        assert_eq!(Text::count(&held), 1, "what it had is dropped");
+    }
+
+    #[test]
+    fn a_record_is_made_read_and_dropped_with_no_list_of_its_keys() {
+        std::thread::spawn(|| {
+            let none = |what: &str| assert_eq!(lists_made(), 0, "{what}: a list was made");
+            let held: Vec<Key> = ["x", "y", "z"].map(Text::from).into();
+            // Made, by the name as text and as the caller's string, and by a
+            // key the script computes, where the tree leads and where not.
+            let mut e = record(&["x", "y", "z"]);
+            let to = e.shape();
+            for key in &held {
+                assert!(e.add_field(key, Value::Null).is_some());
+                assert!(e.set(key, Value::Null).is_some());
+                assert!(e.insert(Text::from(&**key), Value::Null).is_some());
+            }
+            let mut computed = Entries::new();
+            for key in &held {
+                assert!(computed.set(key, Value::Null).is_none());
+            }
+            assert_eq!(computed.shape(), to);
+            computed.insert("nobody-wrote-this".into(), Value::Null);
+            assert_eq!((computed.shape(), computed.len()), (NONE, 4));
+            none("a key put");
+            // By a place that knows the shape.
+            let two = record(&["x", "y"]);
+            let mut known = two.clone();
+            known.add_known(&held[2], Value::Int(3), to);
+            assert_eq!(known.shape(), to);
+            let mut literal = Entries::with_capacity(3);
+            let values = [Value::Int(1), Value::Null, Value::Int(3)];
+            literal.fill_known(to, |row| {
+                row.extend(values);
+                Some(())
+            });
+            assert_eq!(literal.shape(), to);
+            none("a shape that is known");
+            // Read and written, as an instruction that names a field does it
+            // and as machine code does.
+            for (place, key) in held.iter().enumerate() {
+                assert_eq!(literal.find_field(key), Some(place));
+                assert!(literal.field(place).is_some() && literal.value_at(place).is_some());
+                *literal.field_mut(place).expect("a field") = Value::Int(5);
+                *literal.value_at_mut(place).expect("a field") = Value::Int(6);
+            }
+            assert_eq!(literal.find_field("w"), None);
+            assert!(literal.record_mut().is_some());
+            assert_eq!(literal.values().len() + literal.values_mut().len(), 6);
+            none("a field by its place");
+            // Copied, and changed in every way that ends a shape.
+            let copy = literal.clone();
+            let like = copy.like(|_| Value::Null);
+            assert_eq!([copy.shape(), like.shape()], [to; 2]);
+            let mut less = copy.clone();
+            assert!(less.shift_remove("y").is_some());
+            let mut from_data = copy.clone();
+            from_data.reshape();
+            assert_eq!([less.shape(), from_data.shape()], [NONE; 2]);
+            assert!(less.keys().eq([&held[0], &held[2]]) && from_data.keys().eq(&held));
+            from_data.read_by_name();
+            assert_eq!(from_data.shape(), to);
+            none("a copy");
+            drop((
+                e, computed, two, known, literal, copy, like, less, from_data,
+            ));
+            none("a drop");
+
+            // Who wants the keys has a list made of them, one for each shape,
+            // and has the same one from there on.
+            let e = record(&["x", "y", "z"]);
+            assert!(e.keys().eq(&held));
+            assert_eq!(lists_made(), 1);
+            let list = keys_of(to);
+            for _ in 0..3 {
+                assert_eq!(e.get_index(1).map(|(k, _)| &**k), Some("y"));
+                assert_eq!(e.clone().get_index_of("z"), Some(2));
+                assert!(record(&["x", "y", "z"]).contains_key("x"));
+                assert!(std::ptr::eq(keys_of(to), list));
+                assert_eq!(record(&["x", "y"]).last().map(|(k, _)| &**k), Some("y"));
+                assert_eq!(lists_made(), 2);
+            }
+            // A map with no key, and one whose keys are its own, ask for none.
+            assert!(Entries::new().keys().next().is_none());
+            assert_eq!(of_data(&["x", "y", "w"]).keys().len(), 3);
+            assert_eq!(lists_made(), 2);
+        })
+        .join()
+        .expect("no list but for who asked");
+    }
+
+    #[test]
+    fn a_map_from_data_keeps_its_values_where_they_lie_when_it_gets_its_shape() {
+        let mut e = of_data(&["x", "y", "z"]);
+        let copy = e.clone();
+        assert!(copy.shares_keys_with(&e));
+        let lie = |e: &Entries| -> (Vec<*const Value>, Option<usize>) {
+            let at = e.values().map(|v| v as *const Value).collect();
+            (at, e.row_room())
+        };
+        let before = lie(&e);
+        e.read_by_name();
+        assert_ne!(e.shape(), NONE);
+        assert!(e.beside.own_keys().is_empty(), "the keys are the shape's");
+        assert_eq!(lie(&e), before, "the values moved");
+        let read: Vec<String> = e.iter().map(|(k, v)| format!("{k}{}", v.repr())).collect();
+        assert_eq!(read, ["x0", "y1", "z2"]);
+        // The copy asks for itself, and has its keys until then.
+        assert_eq!(copy.shape(), NONE);
+        assert!(copy.keys().eq(e.keys()));
+        // The same where there is no shape for it: the keys stay its own.
+        let long = "n".repeat(NAME + 1);
+        let mut e = of_data(&["x", &long]);
+        let before = lie(&e);
+        e.read_by_name();
+        assert_eq!((e.shape(), lie(&e)), (NONE, before));
+        assert_eq!(e.keys().map(|k| &**k).collect::<Vec<_>>(), ["x", &long]);
+    }
+
+    #[test]
+    fn a_field_is_found_on_the_way_up_the_tree_as_it_is_in_the_list() {
+        std::thread::spawn(|| {
+            let name = |i: usize| match i % 3 {
+                0 => format!("f{i:02}"),
+                1 => format!("f{i}"),
+                _ => "f".repeat(i),
+            };
+            let mut e = Entries::new();
+            for n in 0..SHORT {
+                let found = |e: &Entries| -> Vec<Option<usize>> {
+                    let all = (0..SHORT + 1).map(|i| e.find_field(&name(i)));
+                    all.chain([e.find_field("")]).collect()
+                };
+                let up = found(&e);
+                assert_eq!(lists_made(), n.saturating_sub(1), "a list for a lookup");
+                for (i, at) in up.iter().enumerate() {
+                    assert_eq!(*at, (i < n).then_some(i), "{} of {n}", name(i));
+                }
+                assert_eq!(e.keys().len(), n);
+                assert_eq!(lists_made(), n);
+                assert_eq!(found(&e), up, "in the list, of {n}");
+                e.add_field(&name(n), Value::Null);
+                assert_ne!(e.shape(), NONE);
+            }
+        })
+        .join()
+        .expect("every field was found both ways");
+    }
+
+    #[test]
+    fn a_key_a_shape_has_makes_no_child_of_it() {
+        // A tree of its own, so that each shape has the children it is given here.
+        std::thread::spawn(|| {
+            let base = record(&["id", "name", "at"]);
+            // With no child, with a few, and with so many that they are in a
+            // table, a key the map has is put over where it is.
+            for children in [0, 3, SCAN, SCAN + 1, 40] {
+                for n in kids_of(base.shape())..children {
+                    base.clone().add_field(&format!("k{n}"), Value::Null);
+                }
+                assert_eq!(in_a_table(base.shape()), children > SCAN);
+                let before = shapes();
+                for (place, key) in ["id", "name", "at"].iter().enumerate() {
+                    let mut e = base.clone();
+                    assert!(e.add_field(*key, Value::Int(7)).is_some());
+                    assert!(e.set(&Text::from(*key), Value::Int(8)).is_some());
+                    let (at, old) = e.insert_full(Text::from(*key), Value::Int(9));
+                    assert_eq!((at, old.map(|v| v.repr())), (place, Some("8".to_string())));
+                    assert_eq!((e.shape(), e.len()), (base.shape(), 3));
+                }
+                assert_eq!(shapes(), before, "{children} children");
+                assert_eq!(kids_of(base.shape()), children);
+            }
+        })
+        .join()
+        .expect("a key was put over");
+    }
+
     #[test]
     fn the_entry_past_a_row_makes_a_table_and_a_map_never_goes_back() {
         let keys: Vec<String> = (0..MAX_KEYS + 3).map(|n| format!("f{n}")).collect();
@@ -2134,7 +3355,7 @@ mod tests {
             e.add_field(k, Value::Int(n as i64));
             // A table from the entry past a row; a shape up to the most
             // keys a shape has, in the row and in the table alike.
-            assert_eq!(e.many.is_some(), n >= RECORD, "after {} keys", n + 1);
+            assert_eq!(e.table().is_some(), n >= RECORD, "after {} keys", n + 1);
             assert_eq!(e.shape() != NONE, n < MAX_KEYS, "after {} keys", n + 1);
             if e.shape() != NONE {
                 assert_eq!(names(e.shape()), keys[..n + 1], "after {} keys", n + 1);
@@ -2162,7 +3383,7 @@ mod tests {
             }
             for map in [&named, &computed, &known] {
                 assert_eq!(map.shape(), shapes[n], "after {} keys", n + 1);
-                assert_eq!(map.many.is_some(), n >= RECORD, "after {} keys", n + 1);
+                assert_eq!(map.table().is_some(), n >= RECORD, "after {} keys", n + 1);
                 assert_eq!(map.len(), n + 1);
             }
         }
@@ -2170,7 +3391,7 @@ mod tests {
         // made with room for more than a row, written by name with keys
         // a row has a shape for, is a dictionary from its first key.
         let mut table = Entries::with_capacity(RECORD + 1);
-        assert!(table.many.is_some());
+        assert!(table.table().is_some());
         assert_eq!(table.shape(), NONE);
         for (n, k) in keys[..6].iter().enumerate() {
             let key: Key = Text::from(k.as_str());
@@ -2195,25 +3416,25 @@ mod tests {
             assert!(e.shift_remove(k).is_some());
         }
         assert_eq!(e.len(), 4);
-        assert!(e.many.is_some(), "a map never goes back");
+        assert!(e.table().is_some(), "a map never goes back");
         assert_eq!(e.shape(), NONE);
         let left: Vec<&str> = e.keys().map(|k| &**k).collect();
         assert_eq!(left, ["f0", "f1", "f33", "f34"]);
         // A copy of it is what it is.
-        assert!(e.clone().many.is_some());
+        assert!(e.clone().table().is_some());
         // Emptied, it is a new map: a row, with the root shape.
         e.clear();
-        assert!(e.many.is_none());
+        assert!(e.table().is_none());
         assert_eq!(e.shape(), EMPTY);
         e.add_field("f0", Value::Null);
         assert_eq!(e.shape(), shapes[0]);
         // Room for more than a row is a table at once, with no shape;
         // room for a row is a row of that room, in one block.
         let big = Entries::with_capacity(RECORD + 1);
-        assert!(big.many.is_some());
+        assert!(big.table().is_some());
         assert_eq!(big.shape(), NONE);
         let row = Entries::with_capacity(RECORD);
-        assert!(row.many.is_none());
+        assert!(row.table().is_none());
         assert_eq!((row.row.capacity(), row.shape()), (RECORD, EMPTY));
         // Entries made elsewhere: a row up to the line, a table past it.
         for n in [0, 1, RECORD, RECORD + 1, 40] {
@@ -2221,7 +3442,11 @@ mod tests {
                 .map(|i| (format!("m{i}"), Value::Int(i as i64)))
                 .collect();
             let e = Entries::from(made.clone());
-            assert_eq!(e.many.is_some(), n > RECORD, "{n} entries made elsewhere");
+            assert_eq!(
+                e.table().is_some(),
+                n > RECORD,
+                "{n} entries made elsewhere"
+            );
             assert_eq!(e.len(), n);
             let back = e.into_inner();
             assert_eq!(
@@ -2248,7 +3473,7 @@ mod tests {
                 by_name.add_field(&long(n), Value::Int(n as i64));
                 by_key.set(&long(n), Value::Int(n as i64));
             }
-            assert!(by_name.many.is_none() && by_key.many.is_none());
+            assert!(by_name.table().is_none() && by_key.table().is_none());
             assert_ne!(by_name.shape(), NONE);
             let before = shapes();
             // One more makes a table, in order, with no shape, and by
@@ -2261,7 +3486,7 @@ mod tests {
             by_known.add_known(&long(FEW), Value::Int(FEW as i64), to);
             by_insert.insert(long(FEW), Value::Int(FEW as i64));
             for e in [&by_name, &by_key, &by_known, &by_insert] {
-                assert!(e.many.is_some(), "a long key past the first few");
+                assert!(e.table().is_some(), "a long key past the first few");
                 assert_eq!((e.shape(), e.len()), (NONE, FEW + 1));
                 for n in 0..=FEW {
                     assert_eq!(e.get_index_of(&long(n)), Some(n));
@@ -2278,23 +3503,23 @@ mod tests {
                 row.insert(short(n), Value::Null);
             }
             row.insert(Text::clone(&at_line), Value::Null);
-            assert!(row.many.is_none());
+            assert!(row.table().is_none());
             // A long key that is there already is put over where it is.
             let mut early = Entries::new();
             early.insert(Text::clone(&past_line), Value::Int(1));
             for n in 0..FEW + 3 {
                 early.insert(short(n), Value::Null);
             }
-            assert!(early.many.is_none());
+            assert!(early.table().is_none());
             assert!(early
                 .insert(Text::clone(&past_line), Value::Int(2))
                 .is_some());
             assert!(early.set(&past_line, Value::Int(3)).is_some());
             assert!(early.add_field(&past_line, Value::Int(4)).is_some());
-            assert!(early.many.is_none(), "a key put over made a table");
+            assert!(early.table().is_none(), "a key put over made a table");
             assert_eq!(early.get_index_of(&past_line), Some(0));
             row.insert(Text::clone(&past_line), Value::Null);
-            assert!(row.many.is_some());
+            assert!(row.table().is_some());
             assert_eq!(row.len(), FEW + 2);
             // Entries made elsewhere, and collected: a row where a row
             // would have taken each key in its turn.
@@ -2305,10 +3530,10 @@ mod tests {
             let long_first: Vec<Key> = (0..FEW).map(long).chain((0..9).map(short)).collect();
             let long_late: Vec<Key> = (0..FEW).map(short).chain([long(0)]).collect();
             for (keys, table) in [(all_short, false), (long_first, false), (long_late, true)] {
-                assert_eq!(Entries::from(made(keys.clone())).many.is_some(), table);
+                assert_eq!(Entries::from(made(keys.clone())).table().is_some(), table);
                 let collected: Entries =
                     keys.iter().map(|k| (Text::clone(k), Value::Null)).collect();
-                assert_eq!(collected.many.is_some(), table);
+                assert_eq!(collected.table().is_some(), table);
                 assert_eq!(collected.len(), keys.len());
             }
         })
@@ -2365,7 +3590,11 @@ mod tests {
                 shared(&by_name, n + 1);
                 shared(&by_set, n + 1);
             }
-            assert!(by_insert.many.is_some() && by_name.many.is_some() && by_set.many.is_some());
+            assert!(
+                by_insert.table().is_some()
+                    && by_name.table().is_some()
+                    && by_set.table().is_some()
+            );
             // A key put where it is by a caller that keeps it: the map's
             // own string stays, and the caller's is not held.
             for k in &held {
@@ -2459,10 +3688,10 @@ mod tests {
             for (i, value) in at.iter().enumerate() {
                 assert_eq!(*value, at[0] + i * step, "{n}: value {i}");
             }
-            // A row's step is an entry: a key and a value.
+            // A row is its values, with nothing between them.
             if n > 1 && n <= RECORD {
-                assert_eq!(step, std::mem::size_of::<(Key, Value)>());
-                assert_eq!(step, 24);
+                assert_eq!(step, STEP);
+                assert_eq!(step, 16);
             }
             // What is read is what lies there.
             let read: Vec<usize> = e.values().map(|v| v as *const Value as usize).collect();
@@ -2476,7 +3705,8 @@ mod tests {
 
     #[test]
     fn a_map_is_as_small_as_its_two_stores_make_it() {
-        // The block a map is: its row, the table's address, its shape.
+        // The block a map is: its row, the address of what it keeps of its
+        // own, its shape.
         assert_eq!(std::mem::size_of::<Entries>(), 40);
     }
 
@@ -2613,14 +3843,8 @@ mod tests {
         }
         assert_ne!(full.shape(), NONE);
         let before = shapes();
-        assert_eq!(
-            child::<true>(full.shape(), "one-more", None, MAX_KEYS),
-            NONE
-        );
-        assert_eq!(
-            child::<false>(full.shape(), "one-more", None, MAX_KEYS),
-            NONE
-        );
+        assert_eq!(kid::<true>(full.shape(), "one-more", MAX_KEYS), NONE);
+        assert_eq!(kid::<false>(full.shape(), "one-more", MAX_KEYS), NONE);
         assert_eq!(shapes(), before, "a shape of more keys than a shape has");
     }
 
@@ -2822,6 +4046,15 @@ mod tests {
         })
     }
 
+    /// The child of `from`, a shape of `len` keys, under a key that is none
+    /// of them.
+    fn kid<const MAKE: bool>(from: u32, key: &str, len: usize) -> u32 {
+        match child::<MAKE>(from, key, None, len) {
+            Given::New(kid) => kid,
+            Given::Had(at) => panic!("{key:?} is the shape's own key at {at}"),
+        }
+    }
+
     /// The child of `from` under `key` by what a child is: the one node
     /// with that parent and that key, looked for among every node.
     fn by_walking_the_tree(from: u32, key: &str) -> u32 {
@@ -2867,12 +4100,13 @@ mod tests {
             } else {
                 record(&["id"]).shape()
             };
+            let len = usize::from(!under_the_root);
             assert_eq!(kids_of(from), 0);
             let mut made = Vec::new();
             for (n, key) in keys.iter().enumerate() {
                 // Asked for without making: not there yet.
-                assert_eq!(child::<false>(from, key, None, 1), NONE, "{key:?}");
-                let shape = child::<true>(from, key, None, 1);
+                assert_eq!(kid::<false>(from, key, len), NONE, "{key:?}");
+                let shape = kid::<true>(from, key, len);
                 assert_ne!(shape, NONE, "{key:?}");
                 assert_eq!(keys_of_last(shape), (from, key.clone()));
                 made.push(shape);
@@ -2884,14 +4118,14 @@ mod tests {
                 let around = [0, n / 2, n.saturating_sub(SCAN), n];
                 let all = n <= 2 * SCAN || n + 1 == keys.len();
                 for i in (0..=n).filter(|i| all || around.contains(i)) {
-                    let found = child::<false>(from, &keys[i], None, 1);
+                    let found = kid::<false>(from, &keys[i], len);
                     assert_eq!(found, made[i], "{:?}", keys[i]);
-                    let found = child::<true>(from, &keys[i], None, 1);
+                    let found = kid::<true>(from, &keys[i], len);
                     assert_eq!(found, made[i], "{:?}", keys[i]);
                     assert_eq!(by_walking_the_tree(from, &keys[i]), made[i]);
                 }
                 for key in absent {
-                    assert_eq!(child::<false>(from, key, None, 1), NONE, "{key:?}");
+                    assert_eq!(kid::<false>(from, key, len), NONE, "{key:?}");
                     assert_eq!(by_walking_the_tree(from, key), NONE);
                 }
             }
