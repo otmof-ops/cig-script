@@ -43,6 +43,7 @@ pub mod repro;
 pub mod script;
 pub mod shape;
 pub mod since;
+pub(crate) mod stack;
 pub mod stdlib;
 pub mod syntax;
 pub mod timings;
