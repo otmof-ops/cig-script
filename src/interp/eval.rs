@@ -1513,27 +1513,54 @@ impl Interp {
     }
 }
 
+/// The keys of the map that an error is to a script. The last is there where a
+/// value was thrown.
+const ERROR_KEYS: [&str; 4] = ["message", "kind", "line", "value"];
+
+thread_local! {
+    /// The shape of an error's map, without a thrown value and with one, once there
+    /// was such an error.
+    static ERROR_SHAPES: [Cell<u32>; 2] = const { [Cell::new(NONE), Cell::new(NONE)] };
+}
+
 /// Build the map bound by `ashtray err`.
 pub fn error_value(diag: &Diagnostic, payload: Option<Value>) -> Value {
-    let mut map = match &payload {
-        Some(Value::Map(p)) => p.borrow().clone(),
-        _ => Entries::with_capacity(4),
-    };
-    map.reshape();
-    map.insert("message".into(), Value::str(&diag.message));
-    map.insert("kind".into(), Value::str(diag.kind.as_str()));
-    map.insert(
-        "line".into(),
-        diag.line
-            .map(|l| Value::Int(l as i64))
-            .unwrap_or(Value::Null),
-    );
-    if let Some(p) = payload {
-        if !matches!(p, Value::Map(_)) {
-            map.insert("value".into(), p);
+    let message = Value::str(&diag.message);
+    let kind = Value::str(diag.kind.as_str());
+    let line = diag.line.map_or(Value::Null, |l| Value::Int(l as i64));
+    let mut values = [Some(message), Some(kind), Some(line), None];
+    match payload {
+        // A map that was thrown has its own keys first.
+        Some(Value::Map(p)) => {
+            let mut map = p.borrow().clone();
+            map.reshape();
+            for (key, value) in ERROR_KEYS.iter().zip(values.into_iter().flatten()) {
+                map.insert((*key).into(), value);
+            }
+            Value::record(map)
+        }
+        thrown => {
+            let with_a_value = usize::from(thrown.is_some());
+            values[3] = thrown;
+            let mut map = Entries::with_capacity(3 + with_a_value);
+            ERROR_SHAPES.with(|shapes| {
+                let values = values.into_iter().flatten();
+                let known = shapes[with_a_value].get();
+                if known != NONE {
+                    map.fill_known(known, |row| {
+                        row.extend(values);
+                        Some(())
+                    });
+                    return;
+                }
+                for (key, value) in ERROR_KEYS.iter().zip(values) {
+                    map.add_field(*key, value);
+                }
+                shapes[with_a_value].set(map.shape());
+            });
+            Value::record(map)
         }
     }
-    Value::record(map)
 }
 
 fn unknown_name(name: &str, env: &Env, span: Span) -> Diagnostic {

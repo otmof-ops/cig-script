@@ -2206,7 +2206,7 @@ impl $Host<'_, '_, '_> {
                     let what = "a call under a body returned out of the run";
                     return Err(Box::new(internal(what.to_string())));
                 }
-                Err(e) => self.m.unwind_above(self.program, *e, floor)?,
+                Err(e) => self.m.unwind_above(self.program, e, floor)?,
             }
         }
         Ok(())
@@ -2596,7 +2596,7 @@ impl Host for $Host<'_, '_, '_> {
                 self.run_down_to(floor, at)
             }
             Err(e) => {
-                let taken = self.m.unwind_above(self.program, *e, floor);
+                let taken = self.m.unwind_above(self.program, e, floor);
                 taken.and_then(|()| self.run_down_to(floor, None))
             }
         };
@@ -3532,8 +3532,9 @@ enum Stage {
 enum Pending {
     /// Go on at this pc.
     Next(usize),
-    /// Raise this error again, as it was.
-    Raise(Diagnostic),
+    /// Raise this error again, as it was. In its box: every try has room for one,
+    /// and hardly any gets one.
+    Raise(Fault),
 }
 
 /// Which of the VM's four machines this is. The machine and every
@@ -4273,7 +4274,7 @@ impl Machine<'_, $Tier> {
     fn unwind_above(
         &mut self,
         program: &Program,
-        mut e: Diagnostic,
+        mut e: Fault,
         floor: usize,
     ) -> Result<(), Fault> {
         let mut at: Option<usize> = None;
@@ -4303,7 +4304,7 @@ impl Machine<'_, $Tier> {
             }
             at = self.frames.last().map(|f| f.site as usize);
         }
-        Err(e.into())
+        Err(e)
     }
 
     /// End every frame above `floor`, as a run that stops ends its
@@ -4933,7 +4934,7 @@ impl<T: Tier> Machine<'_, T> {
                     #[cfg(test)]
                     self.recorded(program)?;
                 }
-                Err(e) => self.unwind::<false>(program, *e)?,
+                Err(e) => self.unwind::<false>(program, e)?,
             }
         }
     }
@@ -4947,7 +4948,7 @@ impl<T: Tier> Machine<'_, T> {
     fn recorded(&mut self, program: &Rc<Program>) -> Result<(), Fault> {
         loop {
             match T::carry(self, program) {
-                Err(e) => self.unwind::<true>(program, *e)?,
+                Err(e) => self.unwind::<true>(program, e)?,
                 Ok(()) => return Ok(()),
             }
         }
@@ -5383,9 +5384,9 @@ impl<T: Tier> Machine<'_, T> {
     /// second value says a frame was switched: the frame on top is not
     /// the one the loop was started on, and the pc is written in it.
     ///
-    /// `closure` is made here too ([`quick_closure`]), and the loop goes on
-    /// behind it: a function made each turn cost each turn the way out of
-    /// the loop and in again.
+    /// `closure` is made here too ([`quick_closure`]), and a `try` is opened and
+    /// closed ([`quick_try`]), and the loop goes on behind it: a function made
+    /// each turn cost each turn the way out of the loop and in again.
     #[inline(never)]
     fn run_fast_frames<'p>(
         &mut self,
@@ -5473,6 +5474,13 @@ impl<T: Tier> Machine<'_, T> {
                         #[cfg(feature = "bench-stats")]
                         stats::stop(timer);
                         // No frame was switched: the loop goes on after it.
+                        pc = at + d.width as usize;
+                        continue;
+                    }
+                    None
+                }
+                Some(Some(d)) if matches!(d.op, Op::TRY_ENTER | Op::TRY_LEAVE) => {
+                    if timed(d.op, || quick_try(self, proto, d)).is_some() {
                         pc = at + d.width as usize;
                         continue;
                     }
@@ -6194,30 +6202,7 @@ impl<T: Tier> Machine<'_, T> {
     ) -> Result<Flow, Fault> {
         let next = d.pc as usize + d.width as usize;
         match d.op {
-            Op::TRY_ENTER => {
-                let handler = d.b_u as usize;
-                if let Some(f) = self.frames.last().copied() {
-                    // Entering a try again (a loop around it) ends the
-                    // earlier entry and everything opened inside it.
-                    let from = f.tries as usize;
-                    let again = self
-                        .tries
-                        .get(from..)
-                        .and_then(|own| own.iter().position(|o| o.handler == handler));
-                    if let Some(at) = again {
-                        self.tries.truncate(from + at);
-                    }
-                    let burns = self.frame_burns();
-                    self.tries.push(Open {
-                        handler,
-                        nest: f.nest,
-                        burns,
-                        stage: Stage::Body,
-                        pending: Pending::Next(next),
-                        payload: None,
-                    });
-                }
-            }
+            Op::TRY_ENTER => self.open_try(d),
             Op::TRY_LEAVE => return self.leave(proto, d, next, span),
             Op::THROW => {
                 let v = self.get(base, d.a, span)?;
@@ -6322,6 +6307,29 @@ impl<T: Tier> Machine<'_, T> {
         }
     }
 
+    /// `try.enter`: the try is open from here on.
+    fn open_try(&mut self, d: &DecodedInstr) {
+        let handler = d.b_u as usize;
+        let Some((from, nest)) = self.frames.last().map(|f| (f.tries as usize, f.nest)) else {
+            return;
+        };
+        // Entering a try again (a loop around it) ends the earlier entry and
+        // everything opened inside it.
+        let own = self.tries.get(from..).unwrap_or_default();
+        if let Some(at) = own.iter().position(|o| o.handler == handler) {
+            self.tries.truncate(from + at);
+        }
+        let burns = self.frame_burns();
+        self.tries.push(Open {
+            handler,
+            nest,
+            burns,
+            stage: Stage::Body,
+            pending: Pending::Next(d.pc as usize + d.width as usize),
+            payload: None,
+        });
+    }
+
     /// `try.leave A`. With `A = 0`: out of the body or the catch, the
     /// finally runs (then goes on after this instruction), or the try is
     /// closed when it has none; at the end of the finally, the try is
@@ -6356,7 +6364,7 @@ impl<T: Tier> Machine<'_, T> {
             self.interp.cough_payload = open.payload;
             return match open.pending {
                 Pending::Next(pc) => Ok(Flow::Next(pc)),
-                Pending::Raise(e) => Err(e.into()),
+                Pending::Raise(e) => Err(e),
             };
         }
         let h = proto
@@ -6395,17 +6403,17 @@ impl<T: Tier> Machine<'_, T> {
     fn unwind<const RECORDED: bool>(
         &mut self,
         program: &Program,
-        mut e: Diagnostic,
+        mut e: Fault,
     ) -> Result<(), Fault> {
         let mut at: Option<usize> = None;
         loop {
             let Some(frame) = self.frames.last() else {
-                return Err(e.into());
+                return Err(e);
             };
             let pc = at.unwrap_or(frame.pc);
             let entry = self.frames.len() == 1;
             let Some(proto) = program.funcs.get(frame.func as usize) else {
-                return Err(e.into());
+                return Err(e);
             };
             e = match self.offer(proto, pc, e)? {
                 Some(e) => self.unwind_burns(0, e),
@@ -6413,7 +6421,7 @@ impl<T: Tier> Machine<'_, T> {
             };
             if entry {
                 // The caller of `run_frame` gives the frame back.
-                return Err(e.into());
+                return Err(e);
             }
             if let Some(f) = self.frames.pop() {
                 self.release(&f);
@@ -6426,12 +6434,7 @@ impl<T: Tier> Machine<'_, T> {
     /// Offer `e`, raised at `pc` of the current frame, to the frame's open
     /// tries. `None` when one took it (the frame's pc is now its catch or
     /// its finally); `Some(e)` when none did, every try passed over closed.
-    fn offer(
-        &mut self,
-        proto: &Proto,
-        pc: usize,
-        e: Diagnostic,
-    ) -> Result<Option<Diagnostic>, Fault> {
+    fn offer(&mut self, proto: &Proto, pc: usize, e: Fault) -> Result<Option<Fault>, Fault> {
         let span = e.span.unwrap_or_default();
         loop {
             let Some(base) = self.frames.last().map(|f| f.base) else {
@@ -7342,10 +7345,10 @@ impl<T: Tier> Machine<'_, T> {
     /// An error leaves the current frame's burns down to `keep`, innermost
     /// first: completed only when `exit()` was asked for. An error recording
     /// a compensation replaces `e`, as it does in the tree-walker.
-    fn unwind_burns(&mut self, keep: usize, mut e: Diagnostic) -> Diagnostic {
+    fn unwind_burns(&mut self, keep: usize, mut e: Fault) -> Fault {
         let completed = self.interp.exit_requested.is_some();
         while let Err(e2) = self.close_burns(keep, completed) {
-            e = *e2;
+            e = e2;
         }
         e
     }
@@ -7810,6 +7813,34 @@ fn quick_closure<T: Tier>(
     Some(())
 }
 
+/// `try.enter` and `try.leave` between two runs of the fast loop: a loop with a
+/// `try` in it went the general way twice a turn, though mostly nothing is raised.
+/// `None`, with nothing changed, for a `try.leave` with more to do than to close the
+/// try: it has a `finally`, or a burn was opened inside and not closed.
+fn quick_try<T: Tier>(m: &mut Machine<'_, T>, proto: &Proto, d: &DecodedInstr) -> Option<()> {
+    if d.op == Op::TRY_ENTER {
+        m.open_try(d);
+        #[cfg(test)]
+        QUICK_TRIES.with(|n| n.set(n.get() + 1));
+        return Some(());
+    }
+    let open = match m.frame_tries() {
+        0 => return None,
+        _ => m.tries.last()?,
+    };
+    let only_closes = d.a == 0
+        && open.stage != Stage::Finally
+        && proto.handlers.get(open.handler)?.finally_pc == RESERVED_U32
+        && m.frame_burns() == open.burns;
+    if !only_closes {
+        return None;
+    }
+    m.tries.pop();
+    #[cfg(test)]
+    QUICK_TRIES.with(|n| n.set(n.get() + 1));
+    Some(())
+}
+
 /// `ret A` between two runs of the fast loop, from a frame whose
 /// registers carry no cell: what [`Machine::ret_here`] does when the
 /// frame has no burn to close and returns to a frame of this loop whose
@@ -7949,6 +7980,9 @@ thread_local! {
     /// Function values this thread's machines made between two runs of the
     /// fast loop ([`quick_closure`]).
     pub(crate) static QUICK_CLOSURES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How often this thread's machines opened or closed a `try` between two
+    /// runs of the fast loop ([`quick_try`]).
+    pub(crate) static QUICK_TRIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Every call, return and `closure` is left to the general path, as all
     /// were before the fast loop had its own.
     pub(crate) static QUICK_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };

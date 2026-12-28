@@ -33,6 +33,12 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A `try` costs less than half, and a caught error two thirds** (#388). Each `try`
+  took a record with room for a whole error and copied it on the way in and out, and
+  the VM left its fast loop for both. An error stays in its box now, the loop goes on
+  behind the `try`, and the map that a script gets of an error has the shape of the
+  one before. A loop with a `try` in each turn takes 0.46 of the cycles it took where
+  nothing is raised, and 0.60 to 0.67 where each turn catches an error.
 - **A closure that is gone in a moment costs next to nothing to look after** (#388,
   #408, decision 0027). cig looks now and then for functions that nothing but
   themselves hold. How often went by how much each new closure was over, though most

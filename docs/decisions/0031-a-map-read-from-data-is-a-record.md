@@ -19,7 +19,8 @@ It went unnoticed because the programs we measure make their own data. We found 
 
 - **Rows under a header** (`csv.parse` with `header: true`) are records of one shape from the start.
 - **Objects that come after one another in a list** are too. The parser compares an object's keys with those of the one before it anyway, to share the strings. When all of them agree, the new object takes the other's shape and asks nobody. When they don't, it asks for its own.
-- **Any other map of data** (a document that is one object, a result of a builtin, a caught error) asks for its shape the first time a script names a field of it.
+- **A caught error** has the same three keys each time, four with a thrown value, and the shape of the error before it. (Since 2026-12-28. Until then it asked like the next kind, and its keys were put in one by one.)
+- **Any other map of data** (a document that is one object, a result of a builtin) asks for its shape the first time a script names a field of it.
 
 A map asks once. One that's used as a dictionary, whose keys come and go, loses its shape with the first key taken out and doesn't walk the tree again.
 
