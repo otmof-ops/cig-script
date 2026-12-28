@@ -10,17 +10,29 @@
 //! from 5.2 MB to 13.9 MB at its peak and started about 0.7 ms later. A long
 //! one gains from them (json runs 24% faster than in 4 KiB pages).
 //!
-//! Before `main` and the first allocation this maps the 1 GiB arena itself,
-//! marks its first 8 MiB `MADV_NOHUGEPAGE` and the rest `MADV_HUGEPAGE`, and
+//! Before `main` and the first allocation this maps a first arena itself,
+//! marks its first 4 MiB `MADV_NOHUGEPAGE` and the rest `MADV_HUGEPAGE`, and
 //! only then gives it to mimalloc, so nothing in the head is ever touched as a
-//! huge page, even on an `always` kernel. A script that outgrows it gets
-//! mimalloc's next arena as before. mimalloc's page map is mapped and first
+//! huge page, even on an `always` kernel.
+//!
+//! The arena is mimalloc's smallest, 32 MiB (cig-script#388). What mimalloc
+//! keeps of an arena is eighty bitmaps with a bit for each 64 KiB, each begins
+//! with a head of its own, and all of them are written before the first
+//! allocation: 44 pages for 1 GiB, which every start paid for, and 5 for 32
+//! MiB. A program that outgrows it gets mimalloc's next arena, which is 1 GiB
+//! in huge pages. Larger than 32 MiB was tried: a start gains nothing from 64
+//! or 128 any more, and a block of 32 to 128 MB that is let go of there is
+//! never used for a larger one (a text doubled to 134 MB took 28% more memory
+//! with 128 MiB). The head was 8 MiB. A start has its blocks in the first 2.2,
+//! and programs of a few megabytes had theirs in small pages up to there:
+//! json takes 5% fewer cycles with 4.
+//!
+//! mimalloc's page map is mapped and first
 //! touched while transparent huge pages are off for the process
 //! (`PR_SET_THP_DISABLE`, from the first constructor to the end of this one);
 //! the switch is put back before `main`, so nothing passes to a hop's
 //! processes. Only musl builds link mimalloc; other targets are unchanged.
-//! A 32-bit build keeps mimalloc's own arena (a gigabyte is a third of its
-//! address space), and so does a kernel that refuses to overcommit.
+//! A 32-bit build keeps mimalloc's own arena.
 //!
 //! mimalloc's options are read here at a cost the environment's size does
 //! not move (cig-script#306). mimalloc reads an option the first time it is
@@ -55,13 +67,15 @@ extern "C" {
     static mut environ: *const *const c_char;
 }
 
-/// The arena's address space: reserved, nothing resident until touched.
-pub const ARENA_BYTES: usize = 1 << 30;
-/// Its head in 4 KiB pages: a hello's heap is in its first 6 MiB.
-pub const SMALL_HEAD_BYTES: usize = 8 << 20;
-/// What mimalloc keeps of an arena this large in the arena itself, some
-/// eighty bitmaps, and writes to before the first allocation.
-pub const ARENA_BOOKS_BYTES: usize = 45 << 12;
+/// The arena's address space: reserved, nothing resident until touched. The
+/// least that mimalloc takes for one (`MI_ARENA_MIN_SIZE`).
+pub const ARENA_BYTES: usize = 32 << 20;
+/// Its head in 4 KiB pages: a hello's heap is in its first 2.2 MiB.
+pub const SMALL_HEAD_BYTES: usize = 4 << 20;
+/// What a start writes to of what mimalloc keeps of an arena this large in the
+/// arena itself: some eighty bitmaps, five pages of them, and behind those a
+/// record for each 64 KiB in use. A hello has some thirty, which is a page.
+pub const ARENA_BOOKS_BYTES: usize = 6 << 12;
 const HUGE: usize = 2 << 20;
 /// `MADV_POPULATE_WRITE`, Linux 5.14 and later. A kernel that does not
 /// know it says so, and the pages come in as they are touched.
@@ -158,29 +172,6 @@ pub extern "C" fn before_mimalloc() {
     }
 }
 
-/// Does the kernel refuse to overcommit (`vm.overcommit_memory = 2`)?
-/// There a writable mapping is charged in full when it is made, so a
-/// 1 GiB arena would be charged to every process whether or not it is
-/// touched. mimalloc commits as the heap grows on such a kernel: the
-/// heap is left to it. Read with `open` and `read` on the stack, since
-/// nothing may allocate before the arena is handed over.
-fn strict_overcommit() -> bool {
-    // SAFETY: a read of a few bytes of a /proc file into a stack buffer.
-    unsafe {
-        let fd = libc::open(
-            c"/proc/sys/vm/overcommit_memory".as_ptr(),
-            libc::O_RDONLY | libc::O_CLOEXEC,
-        );
-        if fd < 0 {
-            return false;
-        }
-        let mut b = [0u8; 4];
-        let n = libc::read(fd, b.as_mut_ptr().cast(), b.len());
-        libc::close(fd);
-        n > 0 && b[0] == b'2'
-    }
-}
-
 /// The second: the arena, its head in small pages, and mimalloc told of it.
 ///
 /// To be called before `main` alone, where the process has one thread.
@@ -193,30 +184,31 @@ pub extern "C" fn small_head() {
 
 fn arena_and_page_map() {
     // SAFETY: an anonymous private mapping of our own, trimmed to a
-    // 2 MiB-aligned 1 GiB; `madvise` only changes how it is backed;
+    // 2 MiB-aligned arena; `madvise` only changes how it is backed;
     // mimalloc is handed memory nothing else uses, mapped readable and
     // writable and zero, and keeps it for the life of the process. The
     // allocation and free that follow are mimalloc's own pair.
     unsafe {
         let len = ARENA_BYTES + HUGE;
-        let raw = if strict_overcommit() {
-            libc::MAP_FAILED
-        } else {
-            libc::mmap(
-                std::ptr::null_mut(),
-                len,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
-                -1,
-                0,
-            )
-        };
+        // A kernel that refuses to overcommit (`vm.overcommit_memory = 2`)
+        // charges all of it to the process now, touched or not: an eighth of
+        // what it charges for the interpreter's stack.
+        let raw = libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+            -1,
+            0,
+        );
         if raw != libc::MAP_FAILED {
             let lead = (HUGE - raw as usize % HUGE) % HUGE;
             if lead > 0 {
                 libc::munmap(raw, lead);
             }
             let start = raw.cast::<u8>().add(lead);
+            #[cfg(test)]
+            tests::ARENA.store(start as usize, Ordering::Relaxed);
             let tail = HUGE - lead;
             if tail > 0 {
                 libc::munmap(start.add(ARENA_BYTES).cast(), tail);
@@ -315,6 +307,54 @@ mod tests {
         ("arena_max_object_size", 2 << 20),
         ("arena_is_numa_local", 0),
     ];
+
+    /// Where the first arena lies.
+    pub(super) static ARENA: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+
+    /// The child of the test below: a process that has used little of its heap.
+    #[test]
+    #[ignore = "a helper: the_arenas_books_are_as_long_as_they_are_asked_for runs it"]
+    fn helper_arena_books() {
+        if !is_child("helper_arena_books") {
+            return;
+        }
+        let page = 1 << 12;
+        let arena = ARENA.load(Ordering::Relaxed);
+        assert!(arena != 0 && arena % HUGE == 0, "{arena:#x}");
+        let mut there = [0u8; 16];
+        // SAFETY: 16 pages of the arena, a byte for each.
+        let asked = unsafe {
+            libc::mincore(
+                arena as *mut c_void,
+                there.len() * page,
+                there.as_mut_ptr().cast(),
+            )
+        };
+        assert_eq!(asked, 0);
+        let books = ARENA_BOOKS_BYTES / page;
+        for (n, there) in there.iter().enumerate() {
+            assert_eq!(there & 1 == 1, n < books, "page {n} of the arena");
+        }
+        // Each is written to. (The last may be the records' alone, which come
+        // with the use of the heap.)
+        for n in 0..books - 1 {
+            // SAFETY: a page of the arena that is there. Nothing writes to it
+            // meanwhile but mimalloc, in other bytes than are compared to zero.
+            let books =
+                unsafe { std::slice::from_raw_parts((arena + n * page) as *const u8, page) };
+            assert!(books.iter().any(|b| *b != 0), "nobody wrote to page {n}");
+        }
+        held("helper_arena_books");
+    }
+
+    /// The pages of mimalloc's books are asked for in one call. One too few
+    /// would be a page fault at every start, and one too many a page that
+    /// nobody writes to.
+    #[test]
+    fn the_arenas_books_are_as_long_as_they_are_asked_for() {
+        helper_passes("helper_arena_books", &[]).unwrap_or_else(|e| panic!("{e}"));
+    }
 
     /// The variable that tells a helper below which child it is.
     const CHILD_VAR: &str = "CIG_TEST_MIMALLOC_OPTIONS";

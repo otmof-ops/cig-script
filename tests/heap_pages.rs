@@ -7,8 +7,8 @@
 //! mimalloc 3, left alone, reserves a 1 GiB arena and asks the kernel to back
 //! all of it with 2 MiB pages; a short program's few hundred KB were spread
 //! over four of them, which took a compiled hello from 5.2 MB to 13.9 MB at
-//! its peak and added about 0.7 ms to its start. `src/main.rs` maps the arena
-//! itself before `main`, its first 8 MiB in 4 KiB pages and the rest in 2 MiB
+//! its peak and added about 0.7 ms to its start. `crates/cig-heap` maps the first
+//! arena itself before `main`, its first 4 MiB in 4 KiB pages and the rest in 2 MiB
 //! pages, and turns transparent huge pages off only while mimalloc maps its
 //! page map, never for what the program starts.
 //!
@@ -29,8 +29,8 @@ use wait_timeout::ChildExt;
 #[cfg(target_os = "linux")]
 const HELLO_PEAK_BUDGET: u64 = 9 << 20;
 
-/// The head of the arena in 4 KiB pages, as `src/main.rs` sets it.
-const SMALL_HEAD: u64 = 8 << 20;
+/// The head of the arena in 4 KiB pages, as `crates/cig-heap` sets it.
+const SMALL_HEAD: u64 = 4 << 20;
 
 const HELLO: (&str, &str) = ("hello.cig", "exhale \"hello\"\n");
 
@@ -141,7 +141,7 @@ fn the_heaps_head_is_in_small_pages() {
     let tail = at(", MADV_HUGEPAGE)");
     assert!(
         head.is_some(),
-        "the arena's first 8 MiB were not marked MADV_NOHUGEPAGE:\n{text}"
+        "the arena's first 4 MiB were not marked MADV_NOHUGEPAGE:\n{text}"
     );
     assert!(
         tail.is_none_or(|t| Some(t) > head),
@@ -224,7 +224,7 @@ fn a_start_asks_for_its_pages_at_once() {
         );
     }
     let books = calls.find_map(asked);
-    assert_eq!(books, Some(45 << 12), "the arena's books:\n{text}");
+    assert_eq!(books, Some(6 << 12), "the arena's books:\n{text}");
 }
 
 /// The switch that keeps mimalloc's page map out of huge pages is put back
