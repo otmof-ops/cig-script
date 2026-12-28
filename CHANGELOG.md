@@ -33,19 +33,21 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
-- **A `try` costs less than half, and a caught error two thirds** (#388). Each `try`
+- **A `try` costs two thirds, and so does a caught error** (#388). Each `try`
   took a record with room for a whole error and copied it on the way in and out, and
   the VM left its fast loop for both. An error stays in its box now, the loop goes on
   behind the `try`, and the map that a script gets of an error has the shape of the
-  one before. A loop with a `try` in each turn takes 0.46 of the cycles it took where
-  nothing is raised, and 0.60 to 0.67 where each turn catches an error.
+  one before. A loop with a `try` in each turn takes 0.64 of the cycles it took where
+  nothing is raised, and 0.63 to 0.75 where each turn catches an error. A script that
+  turns texts into numbers, of which one in fifty isn't one, takes 0.79.
 - **A closure that is gone in a moment costs next to nothing to look after** (#388,
   #408, decision 0027). cig looks now and then for functions that nothing but
   themselves hold. How often went by how much each new closure was over, though most
   are gone in the next moment. What a closure holds counts now when it is still there
-  after a while. A script that hands closures over a record to a call takes 0.86 of
-  the cycles it took, Havlak of Are We Fast Yet 0.96. Objects whose methods hold them
-  take 0.75 where they come and go, and are let go of as soon as before.
+  after a while, and a glance says of most that a call has them still. A script that
+  hands closures over a record to a call takes 0.90 of the cycles it took, and Havlak
+  of Are We Fast Yet 0.93. Objects whose methods hold them take 0.77 where they come
+  and go, and are let go of as soon as before.
 - **Machine code can fill a new list or map by itself** (#388). The runtime gives
   it an empty one with room for its values (`new_map`, `new_list`), and takes a
   holder from each of several values at once (`let_go`). Nothing in cig asks for
