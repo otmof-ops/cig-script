@@ -20,7 +20,9 @@ fn main() {
             println!("cargo:rustc-link-arg-bins=-Wl,--wrap={name}");
         }
         // It starts at `cig_entry` (`src/main.rs`), which goes on in the C
-        // library's start.
+        // library's start, and which reads the pointers of the program's data
+        // from a packed table. A linker that has none says so, and links.
         println!("cargo:rustc-link-arg-bins=-Wl,--entry=cig_entry");
+        println!("cargo:rustc-link-arg-bins=-Wl,-z,pack-relative-relocs");
     }
 }
