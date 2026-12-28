@@ -7523,6 +7523,44 @@ fn a_try_is_opened_and_closed_beside_the_fast_loop() {
     }
 }
 
+/// Behind what the loop across frames runs itself, with no frame switched, a body is
+/// entered as it is anywhere else. A loop that has its only way in there would run as
+/// bytecode to its end otherwise.
+#[test]
+fn a_body_is_entered_behind_a_try_and_behind_a_closure() {
+    let tries = "roll t = 0\nfor i in 0..100 {\n  try {\n    t += i\n  } ashtray e {\n    t = -1\n  }\n}\nexhale t\n";
+    let makes = "roll t = 0\nfor i in 0..100 {\n  stick f = pack() => i\n  t += f()\n}\nexhale t\n";
+    for (src, op) in [
+        (tries, Op::TRY_ENTER),
+        (tries, Op::TRY_LEAVE),
+        (makes, Op::CLOSURE),
+    ] {
+        let ast = crate::syntax::parse(src).expect("parses");
+        let bytes = crate::lower::module_bytes(&ast, "t.cig").expect("lowers");
+        let open = || super::open(bytes.clone()).expect("opens");
+        let looked_at = open();
+        looked_at.ready(0, Span::default()).expect("a function");
+        let code = &looked_at.funcs.get(0).expect("the top level").code;
+        let at = code.iter().flatten().find(|d| d.op == op);
+        let behind = at.map(|d| d.pc + d.width).expect("the instruction");
+        super::stack_starts_here(2 << 20);
+        let p = open();
+        p.attach_test_body_resuming_at(0, &[behind]);
+        let (before, buf, mut i) = (entered(), Buf::default(), interp());
+        i.out = Box::new(buf.clone());
+        super::native::ONE_AT_A_TIME.with(|c| c.set(true));
+        let ran = run_script(&mut i, &p);
+        super::native::ONE_AT_A_TIME.with(|c| c.set(false));
+        ran.expect("ran");
+        assert_eq!(buf.text(), "4950\n");
+        let turns = entered() - before;
+        assert!(
+            turns >= 100,
+            "behind {op:?}: entered in {turns} of 100 turns"
+        );
+    }
+}
+
 /// A captured variable is written in the fast loop, whatever it holds and
 /// whatever it is given, and everyone who has the variable sees it.
 #[test]

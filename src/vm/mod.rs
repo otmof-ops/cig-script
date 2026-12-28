@@ -5445,10 +5445,7 @@ impl<T: Tier> Machine<'_, T> {
                             match T::call(self, program, proto, base, d, of)? {
                                 Called::Returned => {
                                     pc = at + d.width as usize;
-                                    if body.is_some_and(|b| b.at(pc).is_some()) {
-                                        if let Some(f) = self.frames.last_mut() {
-                                            f.pc = pc;
-                                        }
+                                    if self.is_entered_at(body, pc) {
                                         return Ok((pc, switched));
                                     }
                                     continue;
@@ -5475,6 +5472,9 @@ impl<T: Tier> Machine<'_, T> {
                         stats::stop(timer);
                         // No frame was switched: the loop goes on after it.
                         pc = at + d.width as usize;
+                        if self.is_entered_at(body, pc) {
+                            return Ok((pc, switched));
+                        }
                         continue;
                     }
                     None
@@ -5482,6 +5482,9 @@ impl<T: Tier> Machine<'_, T> {
                 Some(Some(d)) if matches!(d.op, Op::TRY_ENTER | Op::TRY_LEAVE) => {
                     if timed(d.op, || quick_try(self, proto, d)).is_some() {
                         pc = at + d.width as usize;
+                        if self.is_entered_at(body, pc) {
+                            return Ok((pc, switched));
+                        }
                         continue;
                     }
                     None
@@ -5528,6 +5531,20 @@ impl<T: Tier> Machine<'_, T> {
                 return Ok((pc, switched));
             }
         }
+    }
+
+    /// Whether the body on top can be entered at `pc`, to which the loop across
+    /// frames has just come by an instruction it ran itself. That is the
+    /// driver's to do, so the loop ends there, and the frame says where. A loop
+    /// that went on would pass the way in by, and one with a `try` or a closure
+    /// in it may have no other.
+    #[inline(always)]
+    fn is_entered_at(&mut self, body: Option<&BodyEntry>, pc: usize) -> bool {
+        let is_entered = T::BODIED && body.is_some_and(|b| b.at(pc).is_some());
+        if let (true, Some(f)) = (is_entered, self.frames.last_mut()) {
+            f.pc = pc;
+        }
+        is_entered
     }
 
     /// The function of this program that the `call` or the `callf` `d` calls,
