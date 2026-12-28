@@ -97,7 +97,7 @@ fn take_one(
             if line.trim().is_empty() {
                 continue;
             }
-            let mut v: serde_json::Value = serde_json::from_str(line)
+            let mut v = super::journal::line_json(line)
                 .map_err(|_| format!("journal line {} is not JSON", n + 1))?;
             relocate(
                 &mut v,

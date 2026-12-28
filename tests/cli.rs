@@ -2789,6 +2789,39 @@ fn a_compensation_that_reads_args_runs_on_a_deferred_unburn() {
     assert!(!sb.exists("marker.txt"));
 }
 
+/// The journal's reader takes 128 levels. A state map that nested deeper made
+/// a line that nobody could read, and then nothing of the run was undone.
+#[test]
+fn a_run_is_undone_however_deep_the_state_of_its_burns_nests() {
+    let sb = Sandbox::new();
+    sb.write(
+        "s.cig",
+        "burn {\n  fs.write_text(\"kept.txt\", \"new\")\n}\n\
+         roll levels = int(args[0])\n\
+         roll inner = {end: \"here\"}\n\
+         for i in 0..levels {\n  inner = [inner]\n}\n\
+         burn (s) {\n  s.inner = inner\n  s.levels = levels\n  s.again = inner\n\
+         } unburn {\n  roll at = s.inner\n\
+         \u{20} for i in 0..s.levels {\n    at = at[0]\n  }\n  exhale at.end, s.levels, s.inner == s.again\n}\n\
+         exhale \"done\"\n",
+    );
+    for levels in ["3", "96", "97", "98", "99", "100", "130", "5000"] {
+        sb.write("kept.txt", "old");
+        sb.run_ok(&["run", "s.cig", "--", levels]);
+        assert_eq!(sb.read("kept.txt"), "new");
+        let id = sb.runs()[0]["id"].as_str().unwrap().to_string();
+        let out = sb.cig(&["unburn", &id]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{levels}: {err}");
+        let said = String::from_utf8_lossy(&out.stdout).to_string();
+        assert!(
+            said.contains(&format!("here {levels} true")),
+            "{levels}: {said}"
+        );
+        assert_eq!(sb.read("kept.txt"), "old", "{levels}: {said}");
+    }
+}
+
 #[test]
 #[cfg(unix)]
 fn the_ghost_resolves_symlinked_directories_and_lists_created_ancestors() {

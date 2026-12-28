@@ -46,7 +46,7 @@ environment. It is what `tests/release_corpus.rs` compares, part by part
 | `cig __...` commands and `CIG_INTERNAL_*` variables | they are cig's own, for its tests and for the family's tools, and change without notice |
 | the tin's private files | the modules, the native code, the marks and the indexes under `~/.cigscript` are laid out as cig sees fit. A run's record and its journal stay readable, by the rule of the formats below |
 | what the script reads from outside | the clock, the environment, other files, another program's output, `cig.version()`, `cig.run_id()` |
-| a run in which cig itself crashed | exit `70`, or an abort, is a defect of cig and never a behaviour to keep. One is known today: a list or a map nested a few million levels deep aborts cig when it is dropped ([#351](https://github.com/otmof-ops/cig-script/issues/351)) |
+| a run in which cig itself crashed | exit `70`, or an abort, is a defect of cig and never a behaviour to keep |
 | cig's other commands | this page is about a script's run: `cig run`, `--dry-run`, `cig check`, `cig light`. What `cig runs`, `cig tin` or `cig bench` print, and every `--json`, is not in it |
 
 ### Where the promise needs more words
@@ -86,7 +86,9 @@ older format and puts such a run back itself. A newer cig may add a field to
 either; a field's meaning never changes. When an older cig could not safely
 read what a newer one writes, the number rises: the older cig then refuses
 the run by its number (`E808`) and hands the `unburn` to the cig that wrote
-it, from the humidor.
+it, from the humidor. A journal says 4 further down, on a line of its own, if
+it keeps a state map as rows, which cig 1.26.0 and older can't read: one that
+nests more than 100 levels, or that holds the same large parts many times.
 
 ## What a release may change
 

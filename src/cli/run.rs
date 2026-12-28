@@ -252,8 +252,8 @@ fn finish_eval(
     match interp.eval_program(program) {
         Ok(Some(v)) => {
             if ctx.json {
-                match crate::stdlib::json::from_value(&v, Default::default()) {
-                    Ok(j) => outln!("{j}"),
+                match crate::stdlib::json::line_of(&v) {
+                    Ok(line) => outln!("{line}"),
                     Err(_) => outln!("{}", serde_json::Value::String(v.repr())),
                 }
             } else {

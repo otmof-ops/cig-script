@@ -33,6 +33,25 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A run can be undone however deep the state of its burns nests.** `burn (s) { }
+  unburn { }` keeps its state map in the journal, and the journal's reader takes 128
+  levels. A state that nested deeper (a list of lists, a chain of 125 maps) made a
+  line that nobody could read: the run ended `ok`, and `cig unburn` undid nothing of
+  it, its files included. Such a state is kept as flat rows now. So is one that holds
+  the same parts in many places, which could end cig after the burn had run. A run
+  that an older cig recorded with up to 1,000 levels can be undone too.
+- **A run that crashed while it wrote to its journal can be undone in two goes.** The
+  first undo wrote its marks behind what was left of the last line, and nobody could
+  read the journal after that. Journals that were left so are read again.
+- **`pass.memo` gives a deep result back.** From 127 levels on it was `null`, with a
+  pass that verified. A result that holds itself is an error, and no longer ends cig.
+- **`json.parse` reads every float as it is written.** One in seven came back as its
+  neighbor: `json.parse("1695770.9289878113")` was 1695770.928987811, and
+  `json.parse(json.stringify(x)) == x` could be false. `float("…")` was always right.
+- **`==` takes as long as the two values are large.** It took time by the square of
+  the depth (32,000 lists in one another: a second), and twice as long with each
+  level where a value holds one part in two places: 40 such levels would have taken
+  more than a day. It needs no more of the stack for a deep value either.
 - **What a start runs lies together in cig's file** (#388, decision 0014). It
   was 670 KB in 48 places of 11 MB, and the system brings in 64 KB or more
   around each. A release for Linux is linked twice now: once to see what a

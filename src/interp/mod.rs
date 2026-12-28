@@ -276,11 +276,12 @@ impl Interp {
         let program = crate::syntax::parse(&comp.source)?;
         let scope = Scope::child(&self.globals);
         if let Some(name) = &comp.state_name {
-            scope.declare(
-                name,
-                crate::stdlib::json::to_value(comp.state.clone()),
-                false,
-            );
+            let state = crate::stdlib::json::kept(&comp.state, &comp.state_rows);
+            let state = state.ok_or_else(|| {
+                let what = "the state map of this burn can't be read from the journal";
+                Diagnostic::new(Kind::Burn, what)
+            })?;
+            scope.declare(name, state, false);
         }
         self.burn_open(false);
         let result = self.exec_block_in(&program.body, &scope);
@@ -641,10 +642,9 @@ impl Interp {
         mark: usize,
         span: Span,
     ) -> Result<(), Diagnostic> {
-        comp.state = match state {
-            Some(v) => crate::stdlib::json::from_value(v, span)?,
-            None => serde_json::Value::Null,
-        };
+        if let Some(v) = state {
+            (comp.state, comp.state_rows) = crate::stdlib::json::keep(v, span)?;
+        }
         self.kernel
             .record_compensation(comp, mark)
             .map_err(|d| d.or_at(span))

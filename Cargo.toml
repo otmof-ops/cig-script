@@ -26,7 +26,9 @@ path = "src/main.rs"
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+# `float_roundtrip`: a float is read as the one that is nearest to its text. Without it one
+# in seven is a neighbor of that. `unbounded_depth`: a journal's line may nest deep.
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "unbounded_depth"] }
 indexmap = { version = "2", features = ["serde"] }
 regex = "1"
 memchr = "2"

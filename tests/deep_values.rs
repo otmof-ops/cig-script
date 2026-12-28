@@ -256,3 +256,34 @@ exhale down(3990)
     assert_eq!(tree, "made\ndropped\n0\n", "the tree-walker");
     assert_eq!(vm, "made\ndropped\n0\n", "the VM");
 }
+
+/// Two values that nest deep are compared, and two that hold one part in
+/// many places. The first took time by the square of the depth, and the
+/// second twice as long with each level: more than a day for these 40.
+#[test]
+fn deep_values_and_shared_ones_are_compared() {
+    let deep = levels(100_000, 400_000);
+    let source = format!(
+        "\
+pull deep(n, end) {{
+  roll x = [end]
+  for i in 0..n {{
+    x = [x]
+  }}
+  snuff x
+}}
+pull shared(n, end) {{
+  roll x = [end]
+  for i in 0..n {{
+    x = [x, x]
+  }}
+  snuff x
+}}
+exhale deep({deep}, 1) == deep({deep}, 1), deep({deep}, 1) == deep({deep}, 2)
+exhale shared(40, 1) == shared(40, 1), shared(40, 1) == shared(40, 2)
+"
+    );
+    for (engine, said) in ["tree", "vm"].iter().zip(on_both(&source)) {
+        assert_eq!(said, "true false\ntrue false\n", "{engine}");
+    }
+}
