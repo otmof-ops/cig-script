@@ -1082,8 +1082,10 @@ fn run_script(
     // disk budget (#149), which is off by default.
     let retain_t = t.start();
     if !dry_run {
-        crate::cli::runs::keep_by_config();
-        crate::cli::runs::budget_in_background();
+        // Read anew: the script may have changed them.
+        let config = Config::load();
+        crate::cli::runs::keep_by_config(&config);
+        crate::cli::runs::budget_in_background(&config);
     }
     t.end("retain", retain_t);
     t.finish();
@@ -3492,7 +3494,7 @@ fn run_source_inner(
     // What a run that died in a boxed hop left behind goes before this one
     // starts: its layers were never the pack's.
     history.sweep_dead_layers();
-    if let Err(e) = crate::burn::ensure_private() {
+    if let Err(e) = crate::burn::ensure_private_by(&config) {
         eprintln!("{} {e}", ctx.red("error[E707 burn]:"));
         eprintln!("  = explain: cig explain E707");
         return exit::SCRIPT_ERROR;

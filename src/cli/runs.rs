@@ -1531,8 +1531,7 @@ pub fn retained_out(
 /// called at all. Pruning the retained-out set still walks the records,
 /// but only when there is work to do, and the index is compacted once
 /// at the end of a prune batch instead of one `rm` line per run.
-pub fn keep_by_config() {
-    let cfg = crate::config::Config::load();
+pub fn keep_by_config(cfg: &crate::config::Config) {
     let keep_runs: usize = cfg.get("keep_runs").trim().parse().unwrap_or(0);
     let keep_days: u64 = cfg.get("keep_days").trim().parse().unwrap_or(0);
     if keep_runs == 0 && keep_days == 0 {
@@ -1617,8 +1616,7 @@ fn holds_a_layer(r: &runs::RunRecord) -> bool {
 /// that refers to it goes, so the pass prunes no more than it must. Each
 /// prune is a ledger line with status `budget`, so `cig runs --pruned` says
 /// why it went.
-pub fn budget_in_background() {
-    let cfg = crate::config::Config::load();
+pub fn budget_in_background(cfg: &crate::config::Config) {
     if !matches!(
         crate::config::parse_bytes(&cfg.get("history_budget")),
         Some(Some(_))

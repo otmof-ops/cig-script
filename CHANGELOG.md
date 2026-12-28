@@ -33,6 +33,29 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **What a start runs lies together in cig's file** (#388, decision 0014). It
+  was 670 KB in 48 places of 11 MB, and the system brings in 64 KB or more
+  around each. A release for Linux is linked twice now: once to see what a
+  start runs, and once with that in front. A script of one line takes 15% fewer
+  cycles in cig and 17% fewer in the kernel, and holds 2.4 MB at its peak where
+  it held 5.1. A compiled program starts from the same file, and gains the same.
+- **The addresses in cig's data move from a packed table** (#388, decision
+  0026). cig is loaded at another address each time, and 13,600 pointers in its
+  data have to follow. The table that says where they are is 4 KB on x86-64
+  Linux, where it was 325 KB that each start read in. A start takes 4% fewer
+  cycles and holds 0.3 MB less, and the file is 0.3 MB smaller.
+- **The heap begins with 32 MB, not with a gigabyte** (#388). A start writes to
+  45 pages of what mimalloc keeps of an arena of 1 GB, and to 6 for its
+  smallest. A program that needs more gets the gigabyte then. Of the first
+  arena 4 MB are in small pages, where 8 were: a start needs 2.2, and programs
+  of some megabytes (`json`, `words`, `maps`) take 5 to 8% fewer cycles.
+- **A start makes no thread on Linux** (#388). The interpreter had one, for its
+  256 MB of stack, and the main thread waited for it. In cig's static builds the
+  main thread moves to such a stack itself. That is some 10% of a start's cycles
+  and 25 of its page faults. cig also starts with 320 MB of address space, where
+  it needed 440 and crashed again with 1.1 to 1.35 GB.
+- **A start looks for less** (#388): the settings are read three times and not
+  five, and a run's new folder isn't searched for a pin.
 - **A record keeps its values alone** (#388, decision 0034). Each map had its keys
   beside its values, though its shape says which keys it has. Making an object
   counted every key, and so did copying and dropping it. Now the keys are the
