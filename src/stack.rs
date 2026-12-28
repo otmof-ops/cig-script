@@ -152,13 +152,15 @@ mod moved {
 mod tests {
     use super::moved::with_room;
 
-    /// A frame of a kilobyte for each of `n` calls.
+    /// Calls itself until `most` bytes of the stack lie between `top` and here, and says
+    /// how many calls that took. A frame has a kilobyte at the least, and up to three in
+    /// a build that isn't optimized.
     #[inline(never)]
-    fn deep(n: u32) -> u32 {
-        let frame = std::hint::black_box([n; 256]);
-        match n {
-            0 => frame[0],
-            _ => deep(n - 1).wrapping_add(frame[255] - n + 1),
+    fn deep(top: usize, most: usize) -> u32 {
+        let frame = std::hint::black_box([1_u32; 256]);
+        match top - &raw const frame as usize >= most {
+            true => frame[0],
+            false => deep(top, most) + frame[255],
         }
     }
 
@@ -182,10 +184,12 @@ mod tests {
 
     #[test]
     fn the_whole_of_a_stack_of_its_own_can_be_used() {
-        // Some 200 MB of the interpreter's 256, where a thread of the tests has 2.
-        let calls = 190_000;
-        let said = with_room(256 << 20, move || deep(calls) as i32);
-        assert_eq!(said, Some(calls as i32));
+        // All but one of the interpreter's 256 MB, where a thread of the tests has 2.
+        let said = with_room(256 << 20, || {
+            let top = std::hint::black_box(0u8);
+            deep(&raw const top as usize, 255 << 20) as i32
+        });
+        assert!(said.is_some_and(|calls| calls > 50_000), "{said:?}");
     }
 
     #[test]
