@@ -744,17 +744,19 @@ pub fn read_pass(arg: &str) -> Result<Pass, String> {
 /// integers and strings only (a float could compare equal to an integer in
 /// one place and not another, so it is refused).
 ///
-/// It is read back whole ([`crate::stdlib::json::read_own`]), so a value may nest as deep as
-/// that reads and no deeper. One that contains itself nests deeper than anything.
+/// The writer calls itself for each level, so a value may nest 10,000 levels deep and no deeper.
+/// One that contains itself nests deeper than anything.
 pub fn canonical_json(v: &crate::value::Value) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     write_canonical(v, &mut out, 0)?;
     Ok(out)
 }
 
+/// So many levels a subject or a result of a pass may have.
+const LEVELS: usize = 10_000;
+
 fn write_canonical(v: &crate::value::Value, out: &mut Vec<u8>, depth: usize) -> Result<(), String> {
     use crate::value::Value;
-    const LEVELS: usize = crate::stdlib::json::OWN_LEVELS;
     if depth > LEVELS {
         return Err(format!(
             "what nests deeper than {LEVELS} levels, or contains itself, cannot be part of a pass's subject or result"

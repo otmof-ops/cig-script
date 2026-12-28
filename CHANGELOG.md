@@ -33,6 +33,23 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **cig reads JSON by itself** (#388, decision 0035). `json.parse`, `json.load`
+  and `proc.json` went through a library that calls a function of cig's for each
+  value it finds. Now one pass over the text makes the values where they stay,
+  and an object is held against how the one before it was written: its commas,
+  keys and blanks are read by one compare. Reading takes 0.55 of the cycles over
+  six kinds of texts, a log that is parsed line by line 0.51, and numbers with
+  powers, with twenty digits and small ones 0.71. Values, their order and the
+  words for a mistake are the same.
+- **An indented JSON text ends its indentation at level 64.** `json.save` and
+  `json.stringify(value, true)` write two blanks a level on each line, so a text
+  took room by the square of its depth: 20 KB of `[` loaded and saved were 200
+  MB. What lies deeper than level 64 is indented like level 64 now. The value is
+  the same.
+- **JSON may nest as deep as it likes.** `json.parse` and `json.load` stopped at
+  128 levels with "recursion limit exceeded", and could not read back what
+  `json.stringify` had written. They read any depth now, and a mistake far down
+  in a text is named where it is.
 - **A `try` costs two thirds, and so does a caught error** (#388). Each `try`
   took a record with room for a whole error and copied it on the way in and out, and
   the VM left its fast loop for both. An error stays in its box now, the loop goes on

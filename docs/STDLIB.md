@@ -67,6 +67,8 @@ Reads are free; anything that changes a file is a **burn**, snapshotted before a
 
 ## json
 
+`json.save` writes a line for each item, indented by two blanks a level down to the 64th and no further below it. `json.stringify(value, true)` writes the same text, and `json.stringify(value)` and `json.save(path, value, false)` write one line. `json.parse` and `json.load` read a text of any depth.
+
 | function | args | effect |
 |---|---|---|
 | `json.parse` | 1 | pure |

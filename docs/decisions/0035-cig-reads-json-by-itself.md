@@ -1,0 +1,110 @@
+<!-- SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script) -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# 0035: cig reads JSON by itself
+
+**Status:** accepted and built, 2026-12-28 (#388, idea I182).
+
+## Context
+
+JSON is what scripts read most. `json.parse` went through `serde_json`: a parser that knows nothing of cig's values, calls a function of ours for each one it finds, and calls itself for each level. Every value passed through three types on its way. Every key was scanned, checked and compared with the one before it, and the blanks between them were looked at one by one.
+
+It also stopped at 128 levels. A value that a script had made and written itself could be too deep to be read again.
+
+## The decision
+
+One pass over the text makes cig's values where they stay: `src/stdlib/json/reader.rs`, and three files beside it. `json.stringify` stays as it is.
+
+### 1. No function calls itself for a level
+
+What is open is a list. A text may nest as deep as memory goes, and `json.parse`, `json.load` and `proc.json` read it. The list has a place for each level, which is used again and again. A list of scalars needs none.
+
+### 2. The next object most likely looks like the last
+
+Objects in JSON come in rows: the same keys, in the same order, written the same way. So the reader keeps for each key what stood in the text between the value before it and its own: `,"name":`, or in an indented file a comma, a new line, six blanks, `"name"`, a colon and a blank. The next object is held against that. If it is the same, a compare of sixteen bytes, or two of them, has read the comma, the key, the colon and all blanks.
+
+That can't read anything wrong. The reader was at the same point before, between two values of an object, and the same bytes mean the same there. Where they differ, the key is read and looked for by its hash.
+
+Objects that went through the same keys share them, wherever they are in the text: one string for each key, and one list or one shape for all of them. Which map gets a shape, and when, is as decision 0031 has it, to the number of the shape.
+
+### 3. Sixteen bytes at once
+
+The end of a string is looked for sixteen bytes at a time, and in long ones sixty-four: with SSE2 on x86-64 and NEON on aarch64, which no processor of the two is without, and in words of eight bytes elsewhere. A number of up to seven digits is read in a few steps with no loop.
+
+### 4. Numbers by whole numbers
+
+The digits of a number are read once, as one whole number, and what else there is to it is a power of ten. Zeros in front are no digits.
+
+- Up to 2^53, and with a power up to 22, both are floats as they are. One multiplication or one division gives the nearest one.
+- Up to nineteen digits, and with a power up to 27 (further up as far as a word has room for the tens that are left), it takes whole numbers of 128 bits. Ten is two times five, and five to the 27th still fits a word. The product with that is exact. Over it there is one division of 128 bits by 64, and one bit that says whether anything is left.
+- A number with more digits lies between what its first nineteen make and the next number. Mostly one float is the nearest to both, and then that's it.
+
+What is left goes to Rust's library. All of it gives the nearest float, and of two the even one.
+
+### 5. What a text leaves behind is there for the next
+
+A script that reads a log parses each line by itself. The reader of a thread is kept: the second line is an object after another, no matter that it is a text of its own. Up to 512 keys stay, with four kilobytes of their names.
+
+What it knows of the keys lies in blocks of at most 8 KB. A larger one would be the first of its size in many a program, and the heap begins 2 MB for that.
+
+### 6. The words for a mistake stay `serde_json`'s
+
+This reader says how far it came and what is around that place, and no more. All before it is right. So `serde_json` gets the shortest text that ends as that does, `[0,` for a place behind a comma in a list, and what follows the place. It finds the mistake there and says it in its own words, and the line and the column are moved by what lies before. So a text that is no JSON is read once, however deep it is, and nobody copies it.
+
+If `serde_json` takes the text after all, the defect is ours: a test build stops, and a release returns its value.
+
+### 7. An indented text ends its indentation at level 64
+
+A text of any depth can be read, so it can be written again, and `json.save` indents by two blanks a level. That is a text by the square of the depth: 20 KB of brackets were 200 MB when they were saved again, and 100 KB were 5 GB. What lies deeper than level 64 is indented like level 64. The value is the same, and the text is as long as the value is large.
+
+## What it gives
+
+The interpreter in builds as they ship, beside the one before, on a slow core of a hybrid x86-64 processor. Each number is a ratio of medians over five runs of each side by turns. It is of the parses alone: reading the texts and dropping the values.
+
+| texts | cycles | instructions |
+|---|---:|---:|
+| objects of three fields, one of them a list | 0.56 | 0.53 |
+| coordinates, floats of 8 to 17 digits | 0.64 | 0.57 |
+| strings of some 370 bytes | 0.57 | 0.52 |
+| lists and maps in one another | 0.42 | 0.50 |
+| an indented file | 0.58 | 0.47 |
+| objects of a thousand kinds | 0.54 | 0.52 |
+| **the six together** | 0.55 | 0.52 |
+| numbers with a power, of twenty digits, and small ones | 0.71 | 0.62 |
+| a log, each line a text by itself | 0.51 | 0.53 |
+| texts of 42 bytes | 0.82 | 1.01 |
+| texts that are no JSON | 0.74 | 0.69 |
+| a wide text that is unfinished at its end | 0.79 | 0.74 |
+
+Programs that write and walk JSON as well as read it gain less: a file that is read and written back takes 0.83 of the cycles, `bench/compute/json-deep.cig` 0.88, and all of `bench/compute/json.cig` 0.84. With the first two as a seventh kind the mean is 0.58.
+
+A parse holds as much memory at its peak as before or less, 2 to 4 MB less for a text that nests. With hundreds of kinds of objects in one text it is up to 0.3 MB more. The heap grows by steps of 2 MB, and where one falls can differ: one list of 20,000 numbers peaks 2 MB higher under some names of its file and the same under others, with the same memory touched.
+
+## What was considered
+
+- **Leaving `serde_json` alone.** A plain reader of our own, byte by byte with the same steps, took 0.96 of the visitor's cycles, and three times as many for long strings. The time is in what is done for each key and in blocks that move, not in the library.
+- **Objects without a level of their own,** as lists of scalars are. Built and measured: the same instructions and cycles, and 150 lines more. Taken out.
+- **One list for all that is known of the keys,** which doubles when it is full. It takes 3% fewer instructions, and up to 4 MB more at the peak where a text has hundreds of kinds of objects.
+- **A shape's own keys as the guess** instead of the text before them. It would have to look at the comma, the quotes, the colon and the blanks each time, and at which keys need escapes.
+- **Reading by an index of all quotes and brackets first,** as simdjson does. It is made for texts of which little is wanted. We make every value, and for rows the heap has a quarter of the time by now, and dropping the values an eighth.
+- **AVX2 where the processor has it.** It would have to be asked for at run time, and gives something for long strings only.
+
+## What it costs
+
+- **Keys that never come again.** The reader learns the keys of an object for the next one. In texts of two small objects each, whose keys no other text has, that is 1.33 of the cycles. To know that a key won't come again one has to have looked for it.
+- **No limit is no guard.** Two megabytes of `[` and nothing else take 230 MB before they are refused, some 120 bytes a bracket, as a list of lists does. The base refused them at level 128. A script that reads what strangers send has the size of the text to go by.
+
+## How it is held
+
+- The reader before this one is in the tests (`reader/tests.rs`). 200,000 random documents, 1,000,000 damaged ones and texts cut at every place are read by both, each with a tree of shapes of its own: the same values to the bit, the room of each list, each map's shape and the order in which shapes are made, and the same words, line and column for a mistake.
+- A hundred texts at the edges of what JSON is, each with what has to be said.
+- Numbers of every length up to 23 digits before and behind the point, with whatever may follow them. More than five million products and quotients by powers of ten against the library's, two fifths of them at the middle between two floats and beside it. Two million numbers as programs write them, with powers, with twenty digits and more, small ones, and middles with up to 38 digits written out.
+- Mistakes behind words, numbers and blanks of every length around the place where the text for `serde_json` is cut.
+- A value of 100,000 levels, indented: the bytes are counted.
+- A million levels, right and wrong.
+- `chunk.rs`: every byte at every place, by the processor's instructions and by words. A text that ends where the memory ends, at every place among sixteen bytes.
+- 44 planted mistakes, each seen by a test.
+
+## What would undo it
+
+A library that makes values like ours directly. Or values of ours that need no block for each list and map: then the heap has no quarter of the time any more, and what is left is worth another look.

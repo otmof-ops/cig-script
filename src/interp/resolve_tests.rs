@@ -544,10 +544,12 @@ fn rows_read_from_data_share_their_keys() {
     };
     let (small, large) = (json(100), json(2100));
     let read = |text: &str| blocks(&|| drop(crate::stdlib::json::read(text).expect("json")));
+    // The first text makes the shapes, and what this thread's reader keeps for the next.
+    read(&small);
     // An object and the object inside it: two maps, two rows.
     let an_object = (read(&large) as f64 - read(&small) as f64) / 2000.0;
     assert!(
-        (4.0..4.02).contains(&an_object),
+        (4.0..4.005).contains(&an_object),
         "{an_object} blocks an object of an array"
     );
     // The keys are the first object's own strings.

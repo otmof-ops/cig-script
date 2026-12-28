@@ -1133,10 +1133,6 @@ since = "1.0.0"
 why = "the file is not JSON or CSV, or has a BOM, a comment or a trailing comma"
 probe = "none"
 remedy = "look at the position the message quotes; validate the producer's output"
-[[code.cause]]
-why = "JSON nested deeper than 128 levels, the parser's recursion limit"
-probe = "none"
-remedy = "flatten the document, or read it in parts"
 
 [[code]]
 code = "E512"

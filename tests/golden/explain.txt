@@ -1050,9 +1050,6 @@ E511 parse failure  (runtime, runtime family, since 1.0.0)
   1. the file is not JSON or CSV, or has a BOM, a comment or a trailing comma
      probe: none; a suggestion, not a finding
      remedy: look at the position the message quotes; validate the producer's output
-  2. JSON nested deeper than 128 levels, the parser's recursion limit
-     probe: none; a suggestion, not a finding
-     remedy: flatten the document, or read it in parts
 
   arises in: run
 
