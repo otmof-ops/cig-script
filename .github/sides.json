@@ -1,9 +1,16 @@
 [
-  {
-    "name": "cc-joined-1",
-    "repository": "cig-compile",
-    "commit": "6d1a5ca0a8b7cbb14ee07ea545b11f010c3671ee",
-    "bins": "cigcompile cig-runtime cig-cherry",
-    "trained": false
-  }
+    {
+        "name": "cc-no-len",
+        "repository": "cig-compile",
+        "commit": "4d59685d4e796dbb5f6f5832de75222fa996c92e",
+        "bins": "cigcompile cig-runtime cig-cherry",
+        "trained": false
+    },
+    {
+        "name": "cc-next",
+        "repository": "cig-compile",
+        "commit": "9b4d6f5a64fe918677a4fc2d33217e89bc2876f5",
+        "bins": "cigcompile cig-runtime cig-cherry",
+        "trained": false
+    }
 ]
