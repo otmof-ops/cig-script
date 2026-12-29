@@ -206,6 +206,9 @@ the release does not publish without one (`tests/release_corpus.rs`,
     and every loss to them is published beside it.
   - **A board shows its own noise:** one side of each tier is measured twice, and
     each row has the processor's name, its clock and its heat.
+  - **It says what one would get:** each of cig's sides also stands beside every
+    single side of its tiers, all dimensions in one line, and the board prints
+    the build, the command and the environment of every side.
   - **A session looks first:** after three passes over everybody only the sides
     that could still be the best of their tier go on, so a program's session
     fits in one job of GitHub's runners.

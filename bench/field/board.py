@@ -14,7 +14,9 @@ import argparse
 import csv
 import io
 import json
+import math
 import os
+import shlex
 import sys
 import tomllib
 from fractions import Fraction
@@ -135,6 +137,25 @@ def thousandths(top, bottom):
     return f"{t // 1000}.{t % 1000:03d}"
 
 
+def mean_ratio(pairs):
+    """The geometric mean of c / b over the pairs, to three places, half up: the least t for which the product of all
+    c / b is under ((2t + 1) / 2000) ** n, found by halving, without a root."""
+    n = len(pairs)
+    top, bottom = 2000 ** n * math.prod(c for c, _ in pairs), math.prod(b for _, b in pairs)
+    low, high = 0, 1
+    while (2 * high + 1) ** n * bottom <= top:
+        high *= 2
+    while low < high:
+        t = (low + high) // 2
+        low, high = (t + 1, high) if (2 * t + 1) ** n * bottom <= top else (low, t)
+    return f"{low // 1000}.{low % 1000:03d}"
+
+
+def spoken(words):
+    """A command as one would type it. The braces of a place aren't for a shell, so they alone get no quotes."""
+    return " ".join(shlex.quote(word) if not word or set(word) & set(" \t\n'\"") else word for word in words)
+
+
 def judge(ours, best, rule, least):
     """(verdict, low, high) of cig's values against the best side's; the last two are the ends of the ratio's interval."""
     if rule == "exact":
@@ -213,6 +234,7 @@ class Board:
         self.floors = {}                    # session -> [floor rows]
         self.of_session = {}                # session -> its conditions row
         self.alike = set()                  # machines whose builds hold one program each, from nothing and after an edit
+        self.typed = {}                     # (machine, language, mode) -> what starts the side, as its tables have it
         self.twice = [r for r in self.rows if r.get("again")]
         self.rows = [r for r in self.rows if not r.get("again")]
         self.timed = self.newest("time")    # a program's builds and sizes are its measuring session's
@@ -255,6 +277,7 @@ class Board:
             if part in ("time", "build", "check") and "suite" in r:
                 self.meta[(machine, r["suite"], r["program"])] = (r.get("kind", ""), bool(r.get("extra")))
             if part == "size" and sized.get(machine) == r["session"]:
+                self.typed[(machine, r["language"], r["mode"])] = r.get("typed")
                 self.add(r, "size_runtime", r.get("runtime_bytes"))
                 self.add(r, "size_install", r.get("install_bytes"))
             if r.get("status") != "ok":
@@ -486,7 +509,9 @@ class Board:
                     lines.append(f"{word}: {len(got)} cells: " + ", ".join(f"{got.count(v)} {v}" for v in VERDICTS)
                                  + f", {len(got) - sum(got.count(v) for v in VERDICTS)} without a reading to judge.")
                 lines.append("")
+            lines += self.alone_md(machine)
             lines += self.twice_md(machine)
+            lines += self.typed_md(machine)
             lines += self.sizes_md(machine)
             lines += self.shown_md(machine)
         lines += self.closed_md()
@@ -536,6 +561,54 @@ class Board:
         else:
             who = "Every side of the field is on this board."
         return [" ".join(words), "", who, ""]
+
+    def alone_md(self, machine):
+        """Each of cig's sides beside one other side at a time, every dimension in one line."""
+        lines = []
+        for own in self.ours(machine):
+            side = self.sides[(machine, *own)]
+            mine = {}                       # dimension -> {(suite, program): cig's median}
+            for (m, s, p, language, mode, dim), values in self.values.items():
+                if (m, language, mode) == (machine, *own) and s != "-" and RULE[dim] in ("gate", "startup", "builds"):
+                    mine.setdefault(dim, {})[(s, p)] = median(values)
+            dims = [dim for dim in ORDER if dim in mine and (RULE[dim] != "builds" or machine in self.alike)]
+            table = []
+            for tier in (side.get("bar"), side.get("beside")):
+                for other in sorted(k[1:] for k, row in self.sides.items() if k[0] == machine and tier and row.get("tier") == tier):
+                    texts = []
+                    for dim in dims:
+                        pairs = [(c, median(self.values[(machine, *spot, *other, dim)])) for spot, c in sorted(mine[dim].items())
+                                 if (machine, *spot, *other, dim) in self.values]
+                        pairs = [(c, b) for c, b in pairs if b > 0]
+                        texts.append("" if not pairs else mean_ratio(pairs) + (f" ({len(pairs)})" if len(pairs) < len(mine[dim]) else ""))
+                    if any(texts):
+                        table.append(f"| {other[0]} {other[1]} | {tier} | " + " | ".join(texts) + " |")
+            if table:
+                lines += [f"### {side.get('name') or own[0]} (`{' '.join(own)}`) and one other side at a time", "",
+                          "| instead of | tier | " + " | ".join(f"{TITLE[dim]} ({len(mine[dim])})" for dim in dims) + " |",
+                          "|---|---|" + "---|" * len(dims), *table, ""]
+        if lines:
+            lines = ["No single side is the best in every column of the tables above, and nobody can install them all. Here each "
+                     "stands alone, all its dimensions beside each other. A number is the geometric mean, over the programs both "
+                     "have, of cig's median over the other's; under 1.000 cig's is the smaller. How many programs stands in the "
+                     "column's head, and behind a number that has fewer. It's a look and no verdict: a side that was out after the "
+                     "first passes has three values a program.", "", *lines]
+        return lines
+
+    def typed_md(self, machine):
+        """What starts each side: the command and the environment that its tables give it."""
+        there = {key: how for key, how in self.typed.items() if key[0] == machine and how}
+        if not there:
+            return []
+        lines = ["### What starts each side", "",
+                 "In the words of `versions.toml` and `ours.toml`, a place in braces. The environment holds nothing else but a path, a "
+                 "home and a folder for temporary files of its own, the language `C.UTF-8`, and what `suite.toml` says about where the "
+                 "suite's sources lie.", "", "| side | build | run | environment |", "|---|---|---|---|"]
+        for (_, language, mode), how in sorted(there.items()):
+            env = " ".join(f"{name}={value}" for name, value in sorted(how["env"].items()))
+            lines.append(f"| {language} {mode} | " + " | ".join(f"`{text}`".replace("|", "\\|") if text else "" for text in
+                         (spoken(how["build"] or []), spoken(how["run"]), env)) + " |")
+        return lines + [""]
 
     def twice_md(self, machine):
         """What was measured twice under two names, beside itself: the session's own noise."""

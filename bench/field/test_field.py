@@ -508,6 +508,24 @@ class Arithmetic(unittest.TestCase):
         self.assertEqual(board.thousandths(1, 2000), "0.001")      # a half is rounded up
         self.assertEqual(check_board.places(1, 2000, 3), "0.001")
 
+    def test_the_mean_of_ratios_is_exact_and_the_same_in_both_scripts(self):
+        self.assertEqual(board.mean_ratio([(2, 1), (1, 2)]), "1.000")       # half and double cancel out
+        self.assertEqual(board.mean_ratio([(1, 4), (1, 1)]), "0.500")
+        self.assertEqual(board.mean_ratio([(20005, 20000)]), "1.000")       # 1.00025
+        self.assertEqual(board.mean_ratio([(20010, 20000)]), "1.001")       # exactly between two: up, as thousandths does
+        self.assertEqual(board.mean_ratio([(1, 10 ** 6)] * 3), "0.000")
+        rng = random.Random(20261230)
+        for _ in range(400):
+            pairs = [(rng.randint(0, 10 ** rng.randint(1, 12)), rng.randint(1, 10 ** rng.randint(1, 12))) for _ in range(rng.randint(1, 14))]
+            text = board.mean_ratio(pairs)
+            self.assertEqual(text, check_board.middle_ratio(*zip(*pairs)), pairs)
+            product = Fraction(1)
+            for c, b in pairs:
+                product *= Fraction(c, b)
+            t = Fraction(text)                                              # to its three places it is the root
+            self.assertTrue((t + Fraction(1, 2000)) ** len(pairs) > product, pairs)
+            self.assertTrue(t == 0 or (t - Fraction(1, 2000)) ** len(pairs) <= product, pairs)
+
     def test_settled_rounds(self):
         ms = 1000000
         cases = {
@@ -557,6 +575,10 @@ class Arithmetic(unittest.TestCase):
 # ---- rows written here, and the board made from them ------------------------------
 
 BESIDE = {"cigar": "reference"}
+TYPED = {
+    ("cig", "run"): {"build": None, "run": ["{ours}/cig", "run", "{program}", "--", "{args}"], "env": {"CIG_MAX_STEPS": "0", "A": "x y"}},
+    ("c-gcc", "O2"): {"build": ["gcc", "-O2", "a|b", "it's", "", "two words", "{program}"], "run": ["{exe}"], "env": {}},
+}
 SIDES = {   # (language, mode): tier, bar, judged
     ("cig", "run"): ("ours", "dynamic", "all"), ("cig", "compiled"): ("ours", "dynamic", ["warmed"]),
     ("cigar", "compiled"): ("ours", "compiled", "all"), ("luajit", "jit"): ("dynamic", None, None),
@@ -633,7 +655,8 @@ def made_rows(machine="x86-64 test", session="s1", passes=11, dry=False, slower=
         row("size", language=language, name=language.title(), mode=mode, tier=tier, bar=bar, judged=judged, version="1.0",
             **beside.get(language, {}),
             runtime_bytes={"cig": 600000, "luajit": 600000, "lua": 700000}.get(language),
-            install_bytes={"cig": 9000000, "luajit": 2000000, "lua": 1000000, "cigar": 100, "c-gcc": None}.get(language, 5))
+            install_bytes={"cig": 9000000, "luajit": 2000000, "lua": 1000000, "cigar": 100, "c-gcc": None}.get(language, 5),
+            **({"typed": TYPED.get((language, mode), {"build": None, "run": [language, "{program}"], "env": {}})} if "cores" in cores else {}))
     return rows
 
 
@@ -705,6 +728,41 @@ class Boards(Case):
         first_gap = gaps.split("|---|---|---|---|---|---|---|---|---|\n")[1].split("\n")[0]
         self.assertIn("| 1 | aarch64 test | cig run | t/alpha | time, first run | 249.", first_gap)   # the largest ratio leads
         self.assertIn("| 249.255 | 248.759 to 249.754 | luajit jit |", first_gap)
+
+    def test_each_other_side_stands_alone_with_all_its_dimensions(self):
+        rows = [r for r in made_rows() if (r.get("language"), r.get("program")) != ("lua", "gamma")]
+        mine, theirs = self.files(rows, "alone")
+        self.assertEqual(mine, theirs)
+        text = mine[os.path.join("docs", "field", "BOARD.md")]
+        part = text[text.index("### Cig (`cig run`) and one other side at a time"):].split("\n\n")[1].split("\n")
+        heads = [cell.strip() for cell in part[0].split("|")[1:-1]]
+        self.assertEqual(heads, ["instead of", "tier", "time, warmed (3)", "time, first run (3)", "time, second run (3)", "peak memory (3)"])
+        table = {line.split("|")[1].strip(): dict(zip(heads, [cell.strip() for cell in line.split("|")[1:-1]])) for line in part[2:]}
+        self.assertEqual(sorted(table), ["lua default", "luajit jit"], "the sides of its bar, and no other")
+        first = (1006 / 2006 * 100506 / 100006 * 103006 / 100006) ** (1 / 3)        # the medians of 11 passes
+        self.assertEqual(table["luajit jit"]["time, first run (3)"], f"{first:.3f}")
+        self.assertEqual(table["luajit jit"]["peak memory (3)"], "1.000")
+        two = (1006 / 9006 * 100506 / 300002) ** (1 / 2)                            # beta has three passes of lua, gamma none
+        self.assertEqual(table["lua default"]["time, first run (3)"], f"{two:.3f} (2)")
+        part = text[text.index("### Cigar (`cigar compiled`) and one other side at a time"):].split("\n\n")[1].split("\n")
+        self.assertEqual([line.split("|")[1:3] for line in part[2:]], [[" c-gcc O2 ", " compiled "], [" java default ", " reference "]])
+        self.assertIn("compiling after an edit, time (3)", part[0])
+        older = [r for r in made_rows(alike=False)]                                 # one build of all programs says nothing here
+        mine, theirs = self.files(older, "alone-older")
+        self.assertEqual(mine, theirs)
+        text = mine[os.path.join("docs", "field", "BOARD.md")]
+        self.assertNotIn("compiling", text[text.index("one other side at a time"):text.index("### Size on disk")])
+
+    def test_a_board_says_what_started_each_side(self):
+        mine, theirs = self.files(made_rows(), "typed")
+        self.assertEqual(mine, theirs)
+        text = mine[os.path.join("docs", "field", "BOARD.md")]
+        self.assertIn("\n| cig run |  | `{ours}/cig run {program} -- {args}` | `A=x y CIG_MAX_STEPS=0` |\n", text)
+        self.assertIn("\n| c-gcc O2 | `gcc -O2 a\\|b 'it'\"'\"'s' '' 'two words' {program}` | `{exe}` |  |\n", text)
+        self.assertEqual(text.count("\n### What starts each side\n"), 1)
+        mine, theirs = self.files([{k: v for k, v in r.items() if k != "typed"} for r in made_rows()], "typed-older")
+        self.assertEqual(mine, theirs)
+        self.assertNotIn("What starts each side", mine[os.path.join("docs", "field", "BOARD.md")])
 
     def test_a_board_says_that_its_hold_out_set_is_spent(self):
         mine, theirs = self.files(made_rows(), "spent", spent='[[spent]]\nafter = 1\ndate = 2026-12-30\nwhy = "It was worked on."\n')
@@ -810,7 +868,7 @@ class Boards(Case):
         # A side that names no such tier has no such table: rows of before 30 December 2026.
         mine, theirs = self.files(made_rows(cores={"core": 3}), "before")
         self.assertEqual(mine, theirs)
-        self.assertNotIn("beside", mine["docs/field/BOARD.md"] + mine["docs/field/GAPS.md"])
+        self.assertNotIn(" beside the ", mine["docs/field/BOARD.md"] + mine["docs/field/GAPS.md"])
 
     def test_what_a_program_leaves_running_is_shown(self):
         mine, theirs = self.files(made_rows(energy=True))

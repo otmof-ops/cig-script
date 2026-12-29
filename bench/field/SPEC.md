@@ -269,6 +269,11 @@ So the hold-out set is a quarter of all programs after every draw, and a program
 
 `BOARD.md`: for each machine class and each of cig's judged sides, one table: a line a program, a column a dimension, each cell `ratio (low to high) best-side verdict`. Before the tables stands every side of the field that wasn't measured, and why: a rival who isn't there can't win a cell. Then the counts for the tuning set and for the hold-out set, the sides shown and not judged, the conditions, and the line a cell over all machines.
 
+Two tables there judge nothing and are for whoever reads the board:
+
+- **One other side at a time.** The best side of a cell is another one in each column, and nobody can install them all. So each of cig's sides also stands beside every single side of its tiers, all dimensions in one line. A number is the geometric mean, over the programs both have, of the ratios of the medians, to three places, half up, found with whole numbers: the least `t` for which the product of the ratios is under `((2t + 1) / 2000)^n`.
+- **What starts each side:** its build, its command and its environment, as `versions.toml` and `ours.toml` have them. That's where it says that cig runs with `CIG_MAX_STEPS=0`, without the budget of ten million steps that ends a `cig run` otherwise.
+
 `GAPS.md`: every cell that is behind, the largest ratio first; then every loss to a side beside the bar; then every other open cell, with its reason, its ratio and its interval; then every cell with a start that never settled. `gaps.toml`, kept by hand, gives a cell its note and its `at the edge` mark (the six tests of the issue).
 
 When several sessions of one machine class are given, each program is taken whole from the newest session that timed it (a session's age is its first row's time), builds and all, so a cell never holds one session against another. The sizes without a program are the newest measuring session's.
