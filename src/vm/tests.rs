@@ -29,6 +29,8 @@ mod lists;
 /// sees of a list, a map or a string that changes under it.
 mod loops;
 mod methods;
+/// Functions whose tries need no record.
+mod quiet;
 
 // ----- builders --------------------------------------------------------------------
 
@@ -7471,8 +7473,8 @@ fn what_a_closure_sees_is_the_tree_walkers() {
     }
 }
 
-/// A `try` is opened and closed between two runs of the fast loop, and whatever is
-/// raised, left or run last finds the tries that are open.
+/// A `try` that has a record is opened and closed between two runs of the fast loop, and
+/// whatever is raised, left or run last finds the tries that are open.
 #[test]
 fn a_try_is_opened_and_closed_beside_the_fast_loop() {
     let tries = || super::QUICK_TRIES.with(std::cell::Cell::get);
@@ -7517,7 +7519,8 @@ fn a_try_is_opened_and_closed_beside_the_fast_loop() {
         ),
     ] {
         let before = tries();
-        assert_eq!(script_agrees_under_bodies(src, 0), want, "{src}");
+        let printed = quiet::kept(|| script_agrees_under_bodies(src, 0));
+        assert_eq!(printed, want, "{src}");
         let quick = tries() - before;
         assert!(quick >= at_least, "{src}: {quick} by the short way");
     }
@@ -7544,20 +7547,25 @@ fn a_body_is_entered_behind_a_try_and_behind_a_closure() {
         let at = code.iter().flatten().find(|d| d.op == op);
         let behind = at.map(|d| d.pc + d.width).expect("the instruction");
         super::stack_starts_here(2 << 20);
-        let p = open();
-        p.attach_test_body_resuming_at(0, &[behind]);
-        let (before, buf, mut i) = (entered(), Buf::default(), interp());
-        i.out = Box::new(buf.clone());
-        super::native::ONE_AT_A_TIME.with(|c| c.set(true));
-        let ran = run_script(&mut i, &p);
-        super::native::ONE_AT_A_TIME.with(|c| c.set(false));
-        ran.expect("ran");
-        assert_eq!(buf.text(), "4950\n");
-        let turns = entered() - before;
-        assert!(
-            turns >= 100,
-            "behind {op:?}: entered in {turns} of 100 turns"
-        );
+        let turns = || {
+            let p = open();
+            p.attach_test_body_resuming_at(0, &[behind]);
+            let (before, buf, mut i) = (entered(), Buf::default(), interp());
+            i.out = Box::new(buf.clone());
+            super::native::ONE_AT_A_TIME.with(|c| c.set(true));
+            let ran = run_script(&mut i, &p);
+            super::native::ONE_AT_A_TIME.with(|c| c.set(false));
+            ran.expect("ran");
+            assert_eq!(buf.text(), "4950\n");
+            entered() - before
+        };
+        // A `try` with no record, and one with.
+        for turns in [turns(), quiet::kept(turns)] {
+            assert!(
+                turns >= 100,
+                "behind {op:?}: entered in {turns} of 100 turns"
+            );
+        }
     }
 }
 

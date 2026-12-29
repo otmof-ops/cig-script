@@ -330,7 +330,8 @@ impl BodyEntry {
     ///
     /// Two `steps` counted in one stay so between two resume points, and
     /// the loop runs a turn there as it does anywhere. Where the second is
-    /// a resume point they are two again: the loop would go on past it.
+    /// a resume point they are two again: the loop would go on past it. (The
+    /// same of any two that one word runs: [`Word::leave_out_tries`].)
     fn resolve(code_index: usize, pcs: &[u32], lines: Lines<'_>) -> Option<BodyEntry> {
         let resume_at: Box<[Cell<u32>]> = lines.code.iter().map(|_| Cell::new(NO_RESUME)).collect();
         let pair_at = |pc: &u32| Pair {
@@ -343,9 +344,7 @@ impl BodyEntry {
         for before in pcs.iter().filter_map(|pc| pc.checked_sub(1)) {
             let before = before as usize;
             if let (Some(word), Some(Some(d))) = (words.get_mut(before), lines.code.get(before)) {
-                if word.is_pair() {
-                    *word = Word::of(d);
-                }
+                *word = word.alone(d);
             }
         }
         let mut taken = Vec::with_capacity(pcs.len());

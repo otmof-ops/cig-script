@@ -32,6 +32,7 @@ pub mod instr;
 pub mod module;
 pub mod opcode;
 pub mod parse;
+pub mod quiet;
 pub mod serialize;
 pub mod verify;
 
@@ -47,6 +48,7 @@ pub use module::{
 };
 pub use opcode::{Op, OpInfo, OperandKind};
 pub use parse::{module_hash, parse_module, FunctionHead, Reader};
+pub use quiet::Quiet;
 pub use serialize::serialize_module;
 pub use verify::{
     names_register, registers_read, registers_written, verify_function, verify_module,

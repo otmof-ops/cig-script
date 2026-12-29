@@ -275,7 +275,11 @@ A `try` is laid out as the format sets out: `try.enter`, the body
 (the handler's range), the `ashtray` block, then the `finally` block,
 each ending with `try.leave`; `break`, `continue` and `snuff` leave
 every `try` they cross first, so each `finally` runs, and a snuffed
-value waits in a register no `finally` writes. `cough` is `throw`, and
+value waits in a register no `finally` writes. Where no `try` of a
+function has a `finally` and none has a burn inside, the VM finds the
+one that takes an error by where that was raised, and a `try` costs
+nothing before that (BYTECODE.md, "Tries that need no record").
+`cough` is `throw`, and
 a builtin, a module or `args` used as a value is `loadg`, read from
 the prelude by name. A burn is its state map, `burn.enter` with its
 region (class and label), `comp.enter` with the `unburn` block's source

@@ -33,6 +33,15 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A `try` costs nothing until something is raised** (#388, decision 0038). Each
+  `try` made a record of where it is and took it away again, though hardly one ever
+  sees an error. Now the VM finds the one that takes an error by where that was
+  raised, in a table that a function gets when it's loaded. This comes on top of what
+  an entry below says of a `try`: a loop with one in each turn takes 0.35 to 0.49 of
+  the cycles it took after that, a call of a function with one 0.69, a script that
+  turns texts into numbers 0.63, and a loop that catches an error in each turn 0.89 to
+  0.93. A `try` with a `finally` or with a burn inside keeps its record, and so does
+  every other one of its function.
 - **Two texts are compared eight bytes at a time in every release for Linux** (#388).
   These releases are linked with musl, whose `memcmp` looks at one byte at a time, and
   every `==` and `<` of two texts, every sort of names and many a look into a map went
