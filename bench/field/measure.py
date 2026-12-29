@@ -689,7 +689,7 @@ class Session:
             mine = self.field.tables[name]
             self.row("size", language=name, name=mine.get("name", name), mode=mode["name"], tier=mine.get("tier"),
                      bar=mine.get("bar"), beside=mine.get("beside"), judged=mode.get("judged"), version=self.field.version(name),
-                     runtime_bytes=runtime, install_bytes=install)
+                     runtime_bytes=runtime, install_bytes=install, typed=self.field.typed(name, mode))
 
     def twins(self, live):
         """What's measured twice, so that the session shows its own noise: for each program the first side of every
