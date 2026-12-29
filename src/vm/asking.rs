@@ -33,6 +33,12 @@ use crate::interp::Interp;
 /// first question, on bytecode alone.
 pub(super) const MOST_BUILDS: usize = 8;
 
+/// How many builds a run asks for as soon as it has the one before, where the compiler has a
+/// processor of its own. What it asks about first is what was hot in its first milliseconds, and
+/// much of the rest turns warm while that is compiled. The builds after these come as its
+/// bytecode doubles, so that a run whose work changes much later still has some to take.
+const AT_ONCE: usize = 3;
+
 /// The frames a question looks at, from the one on top: where a recursion is
 /// deeper than this, its functions are among them.
 const FRAMES: usize = 1_000;
@@ -42,6 +48,8 @@ const FRAMES: usize = 1_000;
 pub(crate) struct Asks {
     /// The samples of its bytecode it takes before it asks the first time.
     pub(crate) first: u64,
+    /// The least it takes before a question where the two have one processor.
+    pub(crate) alone: u64,
     /// The samples one function takes on its bytecode before the run asks
     /// for it to be tried, where the compiler's rule gave it no native code
     /// (decision 0023): a hundred times what a question costs. 0: never.
@@ -49,6 +57,9 @@ pub(crate) struct Asks {
     /// The native code it started with, as the entry's header has it.
     pub(crate) built: Option<Built>,
     pub(crate) whom: Whom,
+    /// Whether the run and the compiler have one processor between them. Asked when a question
+    /// is due, since it takes a look at the system, and most runs are over before.
+    pub(crate) shares: fn(&Interp) -> bool,
 }
 
 /// Whom a run asks.
@@ -177,11 +188,33 @@ pub(super) fn at_a_sample(interp: &mut Interp, program: &Rc<Program>, frames: &[
     if taken < due || program.is_full_of_builds() {
         return;
     }
+    // Where the run pays for the compile itself, it asks when it has taken as long as that will.
+    let compiles = crate::burn::profiles::asks_alone_after(table.warm_code(program));
+    let after = asks.alone.max(compiles);
+    let shares = (asks.shares)(interp);
+    if taken < after && shares {
+        if let Some(table) = interp.samples.as_deref_mut() {
+            table.asking.next = after;
+        }
+        return;
+    }
+    let Some(table) = interp.samples.as_deref_mut() else {
+        return;
+    };
     // Whatever comes of it, the next one is due when as much has been run
     // again: what questions cost a run is never more than what it does.
     table.asking.next = taken.saturating_mul(2);
     match asks.whom {
-        Whom::ACompiler(start) => ask(interp, program, frames, start),
+        Whom::ACompiler(start) => {
+            let asked = ask(interp, program, frames, start);
+            // There was nothing new to ask about. It costs little to look again soon.
+            if !asked && !shares && program.builds.get() <= AT_ONCE {
+                if let Some(table) = interp.samples.as_deref_mut() {
+                    let more = (taken / 4).max(u64::from(feedback::WARM));
+                    table.asking.next = taken.saturating_add(more);
+                }
+            }
+        }
         Whom::TheTin(entry) => {
             interp.asks = None;
             let module = interp.sampling().map(|(_, _, module)| module);
@@ -198,28 +231,39 @@ fn go_on(interp: &mut Interp, program: &Rc<Program>, came: Came) {
         table.asking.awaited = None;
         table.asking.next = table.taken.saturating_mul(2);
     }
-    match came {
+    let took = match came {
         Came::Entry(entry) => take(interp, program, *entry),
-        Came::Nothing => {}
-        Came::Never => interp.asks = None,
+        Came::Nothing => false,
+        Came::Never => {
+            interp.asks = None;
+            false
+        }
+    };
+    // What turned warm meanwhile is asked about at the next sample.
+    let shares = interp.asks.is_none_or(|asks| (asks.shares)(interp));
+    if took && !shares && program.builds.get() <= AT_ONCE {
+        if let Some(table) = interp.samples.as_deref_mut() {
+            table.asking.next = table.taken;
+        }
     }
 }
 
 /// Hand over what the run has seen, where there is something to ask about: a
 /// function is warm, the tin keeps a profile of this script, and the native
 /// code the run has, if it has some, was made without knowing all of it.
+/// `false` where nothing was asked.
 fn ask(
     interp: &mut Interp,
     program: &Rc<Program>,
     frames: &[Frame],
     start: fn(&Interp, Question) -> Option<Asked>,
-) {
+) -> bool {
     let built = built(interp);
     let Some(found) = feedback::found(interp, program, built.as_ref(), 0) else {
-        return;
+        return false;
     };
     let Some(stands) = feedback::stands(interp, found.news.as_ref()) else {
-        return;
+        return false;
     };
     // A function the compiler's rule refused, on whose bytecode this run
     // has spent a hundred times what a question costs: the one thing left
@@ -235,7 +279,7 @@ fn ask(
     };
     let news = built.is_none() || feedback::is_worth_another_build(interp, program, &stands);
     if !news && tries.is_none() {
-        return;
+        return false;
     }
     let on_top = frames.iter().rev().take(FRAMES);
     let running: BTreeSet<u32> = on_top.map(|f| f.func).collect();
@@ -246,11 +290,11 @@ fn ask(
         tries,
     };
     let Some(asked) = start(interp, question) else {
-        return;
+        return false;
     };
     let asked_at = interp.steps();
     let Some(table) = interp.samples.as_deref_mut() else {
-        return;
+        return false;
     };
     table.asking.about = Some(stands);
     table.asking.told.push(During {
@@ -261,13 +305,14 @@ fn ask(
         Asked::AtWork(answer) => table.asking.awaited = Some(answer),
         Asked::Answered(came) => go_on(interp, program, came),
     }
+    true
 }
 
 /// The program goes on with the native code that came, where it is another
-/// build than the one it has.
-fn take(interp: &mut Interp, program: &Rc<Program>, entry: Entry) {
+/// build than the one it has: then this is `true`.
+fn take(interp: &mut Interp, program: &Rc<Program>, entry: Entry) -> bool {
     let Some((_, _, module)) = interp.sampling() else {
-        return;
+        return false;
     };
     // The same build is not taken twice. One that holds a body to be tried
     // is another than the one without it, though both are of one profile.
@@ -276,7 +321,7 @@ fn take(interp: &mut Interp, program: &Rc<Program>, entry: Entry) {
         .tries()
         .and_then(|func| usize::try_from(func).ok());
     if built(interp) == Some(entry.built) && to_try == program.tries() {
-        return;
+        return false;
     }
     let Entry {
         head,
@@ -285,11 +330,11 @@ fn take(interp: &mut Interp, program: &Rc<Program>, entry: Entry) {
     } = entry;
     let (bodies, entries) = (head.bodies(), head.entries());
     if !program.take_build(crate::native::Source::cached(head), module) {
-        return;
+        return false;
     }
     let took_at = interp.steps();
     let Some(table) = interp.samples.as_deref_mut() else {
-        return;
+        return true;
     };
     if let Some(last) = table.asking.told.last_mut() {
         last.took_at = Some(took_at);
@@ -300,6 +345,7 @@ fn take(interp: &mut Interp, program: &Rc<Program>, entry: Entry) {
         bodies,
         entries,
     });
+    true
 }
 
 /// What the native code the run has now was built from and by.

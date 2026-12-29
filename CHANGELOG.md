@@ -33,6 +33,37 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A `try` costs nothing until something is raised** (#388, decision 0038). Each
+  `try` made a record of where it is and took it away again, though hardly one ever
+  sees an error. Now the VM finds the one that takes an error by where that was
+  raised, in a table that a function gets when it's loaded. This comes on top of what
+  an entry below says of a `try`: a loop with one in each turn takes 0.35 to 0.49 of
+  the cycles it took after that, a call of a function with one 0.69, a script that
+  turns texts into numbers 0.63, and a loop that catches an error in each turn 0.89 to
+  0.93. A `try` with a `finally` or with a burn inside keeps its record, and so does
+  every other one of its function.
+- **On one processor a script's first run gets its machine code, too** (#388, decision
+  0015). The compiler that a run asks gives way to everything else. In a container with
+  one processor, or on a small virtual machine, that meant: until the run was over. It
+  shares the processor now, and gives way once the run has ended. First runs of 0.24 to
+  0.55 s take 0.16 to 0.27 of that. Since the run pays for the compile there, it asks when
+  it has taken about as long as that will. So 22 shorter scripts take what they took in
+  the mean, and one that ends just then a third longer. A script that sleeps, as a game
+  does between two frames, keeps the processor for its frames as before.
+- **A script's first run has more machine code, and sooner** (#388, decision 0015).
+  With a processor to spare a run asks for it after 7 ms however long the script is; one
+  of 54 kB waited for 83. When it has its answer it asks for what turned hot meanwhile,
+  where it waited until it had run as much bytecode again, which often was never.
+  FIGURES-FIRST And `cig` tells the compiler how many processors are free (`--threads`),
+  since that one opens no file and can't see it, and it makes as many functions at a
+  time. The next CigCompile takes that. The first question a home ever asks takes ten
+  milliseconds less.
+- **Two texts are compared eight bytes at a time in every release for Linux** (#388).
+  These releases are linked with musl, whose `memcmp` looks at one byte at a time, and
+  every `==` and `<` of two texts, every sort of names and many a look into a map went
+  through it. `cig-copy` has one that reads eight at once now. `==` and `<` on names of
+  47 characters take 0.40 of the cycles they took, sorting 4,000 names 0.51, and
+  programs of short texts what they took.
 - **Machine code finds a character by itself, and makes a list longer where it lies**
   (#388). Its context says where the texts of one character are (`letters`), and the
   runtime repeats the list of `[null].repeat(n)` in place (`repeated`). Nothing in cig

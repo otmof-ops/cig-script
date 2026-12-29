@@ -7,6 +7,8 @@
 //! The linker is told to wrap the two names, so every reference in the
 //! program, in its allocator and in the C library goes to `__wrap_memcpy`
 //! and `__wrap_memmove`. A build where those are missing does not link.
+//! `memcmp` and `bcmp` go the same way in every static build: musl compares
+//! byte by byte on any processor (#388).
 //! Only the `cig` binary is linked this way; every other target of the
 //! package, and every other platform, keeps its C library's routines.
 
@@ -15,6 +17,11 @@ fn main() {
     // Set by `scripts/build-release.py` for the cig that counts what it runs.
     println!("cargo::rustc-check-cfg=cfg(cig_counts_itself)");
     let cfg = |name: &str| std::env::var(name).unwrap_or_default();
+    if cfg("CARGO_CFG_TARGET_ENV") == "musl" {
+        for name in ["memcmp", "bcmp"] {
+            println!("cargo:rustc-link-arg-bins=-Wl,--wrap={name}");
+        }
+    }
     if cfg("CARGO_CFG_TARGET_ARCH") == "x86_64" && cfg("CARGO_CFG_TARGET_ENV") == "musl" {
         for name in ["memcpy", "memmove"] {
             println!("cargo:rustc-link-arg-bins=-Wl,--wrap={name}");

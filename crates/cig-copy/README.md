@@ -1,6 +1,7 @@
 # cig-copy
 
-`memcpy` and `memmove` for cig's static build on x86_64.
+`memcpy` and `memmove` for cig's static build on x86_64, and `memcmp` and
+`bcmp` for its static builds on every processor.
 
 A release of cig for Linux is a static binary on musl. musl's `memcpy` for
 x86_64 is the string instruction (`rep movsq`), which costs tens of cycles
@@ -16,11 +17,20 @@ start-up cost:
 
 Nothing needs more than SSE2, which every x86_64 has.
 
+musl's `memcmp` is one loop over single bytes for all processors, and every
+`==` and `<` on two texts ends in it. The one here reads words: sixteen bytes a
+turn, and at the end two words that end where the texts do and may lie over what
+was read before. Only texts under four bytes are read one byte at a time, and
+nothing past the end is read. The first bytes come first, since that is where
+most texts that differ do so.
+
 The root crate's build script passes `--wrap=memcpy` and `--wrap=memmove`
 to the linker for the `cig` binary on x86_64 musl, so every reference in
 the program, in its allocator and in the C library goes to
 `__wrap_memcpy` and `__wrap_memmove` here, which `cig_copy::take!()` at the
 root of `main.rs` names. A build where they are missing does not link.
+`memcmp` and `bcmp` go the same way in every musl build, by
+`cig_copy::take_compare!()`.
 `cig-cherry`, the compiler `cig` starts, is built the same way. Every other target keeps its C library's routines, and on
 those this crate is only its tests.
 
@@ -28,4 +38,7 @@ The tests copy every size from 0 to 400 bytes and sizes around each
 threshold up to 300,001, at every alignment of source and destination
 within 16, and move inside one buffer in both directions at every distance
 from 1 to 150 and around the size itself, each way of a large forward copy
-forced in turn.
+forced in turn. `memcmp` and `bcmp` are held to a walk over single bytes: every
+size to 100 with each byte in turn one more, one less, the least and the most
+there is, pairs of differences that point opposite ways, and every alignment of
+the two.
