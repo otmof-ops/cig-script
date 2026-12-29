@@ -49,6 +49,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//go:build !only || only_havlak
+
 package main
 
 import (
@@ -739,4 +741,8 @@ func (f *HavlakLoopFinder) stepD(w int, nodePool *Vector[*UnionFindNode]) {
 			f.types[w] = bbSelf
 		}
 	})
+}
+
+func init() {
+	programs["Havlak"] = func() Benchmark { return &Havlak{} }
 }

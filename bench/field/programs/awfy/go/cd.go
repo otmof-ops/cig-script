@@ -59,6 +59,8 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+//go:build !only || only_cd
+
 package main
 
 import (
@@ -967,4 +969,8 @@ func (t *RedBlackTree[K, V]) removeFixup(x *treeNode[K, V], xParent *treeNode[K,
 	if x != nil {
 		x.color = treeBlack
 	}
+}
+
+func init() {
+	programs["CD"] = func() Benchmark { return &CD{} }
 }

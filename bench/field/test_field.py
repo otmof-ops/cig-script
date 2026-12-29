@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
 """test_field.py: the tests of the field's harness. No network (one server on 127.0.0.1), under a minute.
 
-    python3 bench/field/test_field.py
+    python3 field/test_field.py
 
 field.py's refusals: a wrong sum, a wrong signature, a key that is not the pinned one, a missing need, an
 unknown language, a download taken up again. The hold-out draw. The board's arithmetic: medians, settled
@@ -28,8 +28,11 @@ import tempfile
 import threading
 import types
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+from fractions import Fraction  # noqa: E402
+
 sys.path.insert(0, HERE)
 
 import board  # noqa: E402
@@ -298,11 +301,13 @@ class Further(Case):
 class Look(unittest.TestCase):
     TIERS = {"cig": "ours", "cigar": "ours", "quick": "dynamic", "near": "dynamic", "slow": "dynamic", "lean": "dynamic", "gcc": "compiled", "java": "reference"}
 
+    HELD = {"cig": {"bar": "dynamic"}, "cigar": {"bar": "compiled", "beside": "reference"}}
+
     def going(self, table, readings, look=3):
         """`readings`: table -> dimension -> the values of passes 1, 2, 3, ..."""
         session = object.__new__(measure.Session)
         session.a = types.SimpleNamespace(look=look)
-        session.field = types.SimpleNamespace(tables={t: {"tier": tier} for t, tier in self.TIERS.items()})
+        session.field = types.SimpleNamespace(tables={t: {"tier": tier, **self.HELD.get(t, {})} for t, tier in self.TIERS.items()})
         session.got = {("s", "p", t, "m"): {dim: dict(enumerate(values, 1)) for dim, values in dims.items()}
                        for t, dims in readings.items()}
         return session.going_on(("s", "p", table, {"name": "m"}))
@@ -325,7 +330,12 @@ class Look(unittest.TestCase):
         # 241 > 240, 101 > 80 (lean's memory), 25 > 24: out of all of them.
         self.assertEqual(self.going("slow", self.READ), set())
         self.assertEqual(self.going("gcc", self.READ), {"first", "rounds"}, "another tier is another race")
-        self.assertEqual(self.going("java", self.READ), set(), "nothing is judged against a reference")
+        self.assertEqual(self.going("java", self.READ), {"first", "rounds"}, "cigar is held against it, beside its bar")
+
+    def test_a_tier_nobody_is_held_against_ends_with_the_look(self):
+        with unittest.mock.patch.dict(self.HELD, {"cigar": {"bar": "compiled"}}):
+            self.assertEqual(self.going("java", self.READ), set())
+            self.assertEqual(self.going("gcc", self.READ), {"first", "rounds"})
 
     def test_only_the_looks_passes_count(self):
         later = {t: {d: list(v) for d, v in dims.items()} for t, dims in self.READ.items()}
@@ -377,6 +387,50 @@ class HoldOut(Case):
             with self.assertRaises(field.Refuse):
                 field.holdout(path, {"t": self.suite(names)})
 
+    def test_a_set_that_was_worked_on_is_spent_and_the_next_draw_starts_from_none(self):
+        path = os.path.join(self.folder("h"), "holdout.toml")
+        first, later = [f"p{i:02d}" for i in range(14)], [f"q{i}" for i in range(4)]
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            field.holdout(path, {"t": self.suite(first)}, draw=True, seed=7)
+            was = self.held(path)[0]
+            self.assertEqual(board.held_out(path), (set(was), []))
+            self.assertTrue(field.holdout(path, {"t": self.suite(first)}, spent="p03 was worked on."))
+            now, spent = board.held_out(path)
+            self.assertEqual((now, [(names, why) for _, names, why in spent]), (set(), [(was, "p03 was worked on.")]))
+            self.assertEqual(check_board.held_now(path), set())
+            with self.assertRaises(field.Refuse):                   # there is nothing left to spend
+                field.holdout(path, {"t": self.suite(first)}, spent="Again.")
+            # Without the mark a quarter of 18 would be one more name: with it, all four are held out.
+            self.assertTrue(field.holdout(path, {"t": self.suite(first + later)}, draw=True))
+            self.assertEqual(self.held(path), [was, [f"t/{n}" for n in later]])
+            self.assertEqual(len(field.draw_held(7, 2, [f"t/{n}" for n in later], 14, 4)), 1)
+            self.assertEqual(board.held_out(path)[0], {f"t/{n}" for n in later})
+            self.assertEqual(check_board.held_now(path), {f"t/{n}" for n in later})
+            self.assertTrue(field.holdout(path, {"t": self.suite(first + later)}))      # and the file is still its seed's
+        self.assertIn("0 of 14 programs held out: none", said.getvalue())
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        for wrong in ("after = 0", "after = 3"):
+            self.write(path, text.replace("after = 1", wrong))
+            with self.assertRaises(field.Refuse):
+                field.holdout(path, {"t": self.suite(first + later)})
+        self.write(path, text[:text.rindex("[[draw]]")].replace("after = 1", "after = 2"))
+        with self.assertRaises(field.Refuse):                       # nor is a draw spent that is still to come
+            field.holdout(path, {"t": self.suite(first)})
+        self.write(path, text.split("[[spent]]")[0] + "[[draw]]" + text.split("[[draw]]")[-1])
+        with self.assertRaises(field.Refuse):                       # a mark taken out by hand shows in the next draw
+            field.holdout(path, {"t": self.suite(first + later)})
+
+    def test_a_draw_is_made_again_as_it_was_before_its_set_was_spent(self):
+        path = os.path.join(self.folder("h"), "holdout.toml")
+        names = [f"p{i:02d}" for i in range(14)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            for some in (names, names + ["q1", "q2"]):
+                self.assertTrue(field.holdout(path, {"t": self.suite(some)}, draw=True, seed=7))
+            self.assertEqual([len(held) for held in self.held(path)], [4, 0])   # a quarter of 16 is there already
+            self.assertTrue(field.holdout(path, {"t": self.suite(names + ["q1", "q2"])}, spent="All of it."))
+            self.assertTrue(field.holdout(path, {"t": self.suite(names + ["q1", "q2"])}))
+
     def test_the_repository_file_is_what_its_seed_gives(self):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertTrue(field.holdout(os.path.join(HERE, "holdout.toml"), field.load_suites()))
@@ -402,15 +456,45 @@ class Arithmetic(unittest.TestCase):
         self.assertEqual(board.orders(11, 11), check_board.gaussian(11, 11))
         self.assertEqual(sum(board.orders(11, 11)), 705432)        # C(22, 11)
 
-    def test_the_chance_is_the_textbooks(self):
-        low, high = [1, 2, 3, 4, 5], [6, 7, 8, 9, 10]
-        for chance in (board.chance, check_board.rank_chance):
-            self.assertEqual(chance(low, high), (1, 252))          # complete separation: 1 / C(10, 5)
-            self.assertEqual(chance(high, low), (252, 252))
-            self.assertEqual(chance([1, 2, 4], [3, 5, 6]), (2, 20))     # U = 8 of 9: the orders with 8 or 9 pairs
-            self.assertEqual(chance(low, low), chance(high, high))      # ties count half, and a half is dropped
-            tail, total = chance([1, 2, 3, 4, 6], high)                 # one tie: 24.5 pairs, taken as 24
-            self.assertEqual((tail, total), (2, 252))
+    def test_the_interval_is_the_textbooks(self):
+        # One more than the critical values of the rank test's published tables, 0.1% a side.
+        for n, m, critical in ((7, 7, 1), (8, 8, 4), (11, 11, 15), (15, 15, 40), (20, 20, 88)):
+            self.assertEqual(board.reach(n, m), critical + 1, (n, m))
+        self.assertEqual([board.reach(n, n) for n in (1, 5, 6)], [0, 0, 0])      # 1 in 924 is more than 1 in 1,000
+        ours, best = [100, 102, 104, 106, 108, 110, 112], [100] * 7
+        # 49 ratios, each seven times: the second from either end.
+        self.assertEqual(board.interval(ours, best), (Fraction(1), Fraction(112, 100)))
+        self.assertEqual(check_board.ends_of(ours, best), ((100, 100), (112, 100)))
+        for ends in (board.interval, check_board.ends_of):
+            self.assertIsNone(ends(ours[:6], best[:6]))
+            self.assertIsNone(ends(ours, [0] * 7))
+
+    def test_the_two_scripts_find_the_same_interval(self):
+        rng = random.Random(3)
+        for _ in range(120):
+            n, m, wide = rng.choice((7, 9, 11)), rng.choice((7, 11, 13)), rng.choice((3, 40, 900))
+            ours, best = [rng.randrange(1000, 1000 + wide) for _ in range(n)], [rng.randrange(1000, 1000 + wide) for _ in range(m)]
+            low, high = board.interval(ours, best)
+            self.assertEqual((low, high), tuple(Fraction(*end) for end in check_board.ends_of(ours, best)))
+            self.assertEqual(board.judge(ours, best, "gate", 7), check_board.verdict_of(ours, best, False, 7))
+            self.assertLessEqual(low, high)
+
+    def test_nobody_wins_against_a_copy_and_doubt_is_no_draw(self):
+        rng = random.Random(7)
+
+        def drawn(true, noise, n=11):
+            return [max(1, round(1000000 * true * (1 + rng.gauss(0, noise)))) for _ in range(n)]
+
+        for noise in (0.002, 0.01, 0.05, 0.2):
+            got = [board.judge(drawn(1, noise), drawn(1, noise), "gate", 7)[0] for _ in range(150)]
+            self.assertFalse({"ahead", "behind"} & set(got), noise)
+            self.assertEqual(set(got), {"level"} if noise == 0.002 else {"not decided"} if noise > 0.01 else set(got))
+        for noise in (0.01, 0.05, 0.2):         # 5% slower: found or left open, and never called level
+            got = [board.judge(drawn(1.05, noise), drawn(1, noise), "gate", 7)[0] for _ in range(150)]
+            self.assertFalse({"ahead", "level"} & set(got), noise)
+        # The margin is the same both ways: whoever is on top.
+        for true, word in ((1.03, "behind"), (1 / 1.03, "ahead"), (1.005, "level"), (1 / 1.005, "level")):
+            self.assertEqual(board.judge(drawn(true, 0.001), drawn(1, 0.001), "gate", 7)[0], word, true)
 
     def test_medians_and_p95(self):
         for values in ([5], [1, 2], [1, 2, 4], [9, 1, 4, 2], list(range(100, 0, -1)), [3, 3, 3, 8]):
@@ -423,7 +507,6 @@ class Arithmetic(unittest.TestCase):
         self.assertEqual(board.thousandths(1, 3), "0.333")
         self.assertEqual(board.thousandths(1, 2000), "0.001")      # a half is rounded up
         self.assertEqual(check_board.places(1, 2000, 3), "0.001")
-        self.assertEqual(board.millionths(1, 252), check_board.places(1, 252, 6))
 
     def test_settled_rounds(self):
         ms = 1000000
@@ -473,6 +556,7 @@ class Arithmetic(unittest.TestCase):
 
 # ---- rows written here, and the board made from them ------------------------------
 
+BESIDE = {"cigar": "reference"}
 SIDES = {   # (language, mode): tier, bar, judged
     ("cig", "run"): ("ours", "dynamic", "all"), ("cig", "compiled"): ("ours", "dynamic", ["warmed"]),
     ("cigar", "compiled"): ("ours", "compiled", "all"), ("luajit", "jit"): ("dynamic", None, None),
@@ -481,16 +565,18 @@ SIDES = {   # (language, mode): tier, bar, judged
 }
 
 
-def made_rows(machine="x86-64 test", session="s1", passes=11, dry=False, slower=None, energy=False, at="2026-12-26T01:00:00Z"):
+def made_rows(machine="x86-64 test", session="s1", passes=11, dry=False, slower=None, energy=False, at="2026-12-26T01:00:00Z", absent=None,
+              cores=None, twice=None, alike=True):
     """Rows as measure.py writes them, with values chosen for their verdicts (see Verdicts below)."""
-    rows = []
+    rows, cores = [], cores or {"cores": "0-3"}
+    beside = {language: {"beside": tier} for language, tier in BESIDE.items()} if "cores" in cores else {}
 
     def row(part, **more):
         rows.append({"part": part, "at": at, "session": session, "machine": machine, "profile": "balanced", "load": 0.25,
-                     "busy": 0.0, "core": 3, "core_kind": "all cores alike", "clocksource": "tsc", "network": "none",
+                     "busy": 0.0, **cores, "core_kind": "all cores alike", "clocksource": "tsc", "network": "none",
                      "dry": dry, **({"why_dry": "asked for with --dry"} if dry else {}), **more})
 
-    row("conditions", cpu="A processor", kernel="7.0", rounds=30, size="full", aslr="2")
+    row("conditions", cpu="A processor", kernel="7.0", rounds=30, size="full", aslr="2", **({} if absent is None else {"absent": absent}))
     for _ in range(3):
         row("floor", status="ok", wall_ns=900000, peak_kb=600)
     first = {   # program -> side -> the first run's time in pass p
@@ -503,13 +589,15 @@ def made_rows(machine="x86-64 test", session="s1", passes=11, dry=False, slower=
     for program in first:
         for (language, mode), (tier, bar, judged) in SIDES.items():
             unit = {"suite": "t", "kind": "same-code", "program": program, "language": language, "name": language.title(),
-                    "mode": mode, "tier": tier, "bar": bar, "judged": judged, "version": "1.0", "size": "full",
+                    "mode": mode, "tier": tier, "bar": bar, "judged": judged, **beside.get(language, {}), "version": "1.0", "size": "full",
                     "extra": program == "gamma"}
             row("check", status="ok", why=None, **unit)
             if mode in ("compiled", "O2"):
-                for n in range(1, 7):         # six, two apart: a median that takes either middle value shows
-                    row("build", status="ok", build=n, wall_ns=(3000 if language == "c-gcc" else 1000) + 2 * n,
-                        peak_kb=5000, bytes=4096 if language == "c-gcc" else 9000, **unit)
+                for n in range(1, 9 if alike else 7):         # an even number, two apart: a median that takes either middle value shows
+                    for reading in ({"reading": "cold", "alone": True}, {"reading": "again", "alone": True}) if alike else ({},):
+                        slow = (3000 if language == "c-gcc" else 1000) // (1 if reading.get("reading") != "again" else 2)
+                        row("build", status="ok", build=n, wall_ns=slow + 2 * n, peak_kb=5000,
+                            bytes=4096 if language == "c-gcc" else 9000, **reading, **unit)
             few = 3 if (program, language) == ("beta", "lua") else passes
             for p in range(1, few + 1):
                 time = first[program].get((language, mode), lambda p: (50 if tier == "reference" else 70000) + p)(p)
@@ -517,6 +605,8 @@ def made_rows(machine="x86-64 test", session="s1", passes=11, dry=False, slower=
                            "counters": "not readable", "energy": "read" if energy else "not readable",
                            "energy_uj": time * 3 if energy else None, "minor_faults": 100, "major_faults": 0,
                            "user_us": 1, "sys_us": 1}
+                if "cores" in cores:        # rows of before 30 December 2026 name one core, and no other process
+                    counted |= {"cpu_us": time // 1000 + (900 if language == "cig" else 0), "after_ns": 5000 + p if language == "cig" else 0}
                 row("time", reading="first", status="ok", why=None, wall_ns=time, peak_kb=4000, **unit, **counted, **{"pass": p})
                 row("time", reading="second", status="ok", why=None, wall_ns=time - 1, peak_kb=4000,
                     home_bytes=4096 if tier == "ours" else 0, **unit, **counted, **{"pass": p})
@@ -533,18 +623,25 @@ def made_rows(machine="x86-64 test", session="s1", passes=11, dry=False, slower=
                     rounds = [2000000 + 3 * ((i * 7 + p) % 5) for i in range(30)]      # the same numbers as c-gcc's: level
                 row("time", reading="rounds", status="ok", why=None, wall_ns=time * 30, peak_kb=4100, attempt=1,
                     rounds_asked=30, rounds_ns=rounds, settled=None, **unit, **counted, **{"pass": p})
+                if twice and (language, mode) == ("luajit", "jit"):         # once more, `twice` percent apart
+                    more = dict(unit, again=True)
+                    row("time", reading="first", status="ok", why=None, wall_ns=time * (100 + twice[0]) // 100, peak_kb=4000,
+                        mhz=4000 + p, heat_c=50 + p, **more, **counted, **{"pass": p})
+                    row("time", reading="rounds", status="ok", why=None, wall_ns=time * 30, peak_kb=4100, attempt=1,
+                        rounds_asked=30, rounds_ns=[r * (100 + twice[1]) // 100 for r in rounds], settled=None, **more, **counted, **{"pass": p})
     for (language, mode), (tier, bar, judged) in SIDES.items():
         row("size", language=language, name=language.title(), mode=mode, tier=tier, bar=bar, judged=judged, version="1.0",
+            **beside.get(language, {}),
             runtime_bytes={"cig": 600000, "luajit": 600000, "lua": 700000}.get(language),
             install_bytes={"cig": 9000000, "luajit": 2000000, "lua": 1000000, "cigar": 100, "c-gcc": None}.get(language, 5))
     return rows
 
 
 class Boards(Case):
-    def files(self, rows, name="rows", gaps=None, least=None):
+    def files(self, rows, name="rows", gaps=None, least=None, spent=""):
         folder = self.folder(name)
         path = self.write(os.path.join(folder, "rows", "made.jsonl"), "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
-        holdout = self.write(os.path.join(folder, "holdout.toml"), 'seed = 1\n[[draw]]\nnumber = 1\nnames = ["t/alpha", "t/beta"]\nheld = ["t/beta"]\n')
+        holdout = self.write(os.path.join(folder, "holdout.toml"), 'seed = 1\n[[draw]]\nnumber = 1\nnames = ["t/alpha", "t/beta"]\nheld = ["t/beta"]\n' + spent)
         gaps = self.write(os.path.join(folder, "gaps.toml"), gaps) if gaps else os.path.join(folder, "none.toml")
         made = board.make([os.path.dirname(path)], os.path.join(folder, "out"), holdout, gaps, least)
         mine = {}
@@ -564,12 +661,12 @@ class Boards(Case):
         c = self.cells(mine["data/field/board.csv"])
         x = "x86-64 test"
         ahead = c[(x, "alpha", "cig", "run", "first")]
-        self.assertEqual((ahead["verdict"], ahead["best_language"], ahead["ratio"], ahead["chance_ahead"], ahead["n"]),
-                         ("ahead", "luajit", "0.501", "0.000001", "11"))                 # 1 / C(22, 11), to six places
+        self.assertEqual((ahead["verdict"], ahead["best_language"], ahead["ratio"], ahead["ratio_low"], ahead["ratio_high"], ahead["n"]),
+                         ("ahead", "luajit", "0.501", "0.499", "0.504", "11"))
         self.assertEqual(c[(x, "beta", "cig", "run", "first")]["verdict"], "level")      # 0.5% slower: inside the margin of 1%
         self.assertEqual(c[(x, "beta", "cig", "run", "first")]["ratio"], "1.005")
         self.assertEqual(c[(x, "gamma", "cig", "run", "first")]["verdict"], "behind")    # 3% slower, every value
-        self.assertEqual(c[(x, "gamma", "cig", "run", "first")]["chance_behind"], "0.000001")
+        self.assertEqual(c[(x, "gamma", "cig", "run", "first")]["ratio_low"], "1.030")
         self.assertEqual(c[(x, "alpha", "cig", "run", "first")]["best_mode"], "jit")     # java is faster and is never the best
         self.assertEqual(c[(x, "alpha", "cig", "run", "peak")]["verdict"], "level")      # equal values
         self.assertEqual(c[(x, "alpha", "cig", "run", "warmed")]["verdict"], "ahead")
@@ -584,8 +681,10 @@ class Boards(Case):
         self.assertEqual(c[(x, "-", "cig", "run", "size_install")]["verdict"], "behind")
         self.assertEqual(c[(x, "-", "cig", "run", "size_install")]["best_language"], "lua")
         self.assertEqual(c[(x, "-", "cigar", "compiled", "size_install")]["verdict"], "alone")   # the machine's gcc has no install to weigh
-        self.assertEqual(c[(x, "alpha", "cigar", "compiled", "build_time")]["verdict"], "ahead")  # 6 builds each, all faster
-        self.assertEqual(c[(x, "alpha", "cigar", "compiled", "build_time")]["median"], "1007")    # (1006 + 1008) // 2
+        self.assertEqual(c[(x, "alpha", "cigar", "compiled", "build_time")]["verdict"], "ahead")  # 8 builds a side are enough
+        self.assertEqual(c[(x, "alpha", "cigar", "compiled", "build_time")]["median"], "1009")    # (1008 + 1010) // 2
+        self.assertEqual(c[(x, "alpha", "cigar", "compiled", "build_again")]["median"], "509")
+        self.assertEqual(c[(x, "alpha", "cigar", "compiled", "build_again")]["ratio"], "0.337")
         self.assertEqual(c[(x, "gamma", "cigar", "compiled", "warmed")]["verdict"], "level")
         self.assertEqual(c[(x, "alpha", "cigar", "compiled", "warmed")]["classes"], "11 slowdown")
         self.assertEqual(c[(x, "beta", "cig", "run", "warmed")]["classes"], "10 flat, 1 never settled")
@@ -605,6 +704,22 @@ class Boards(Case):
         self.assertIn("| x86-64 test | cig run | t/beta (h) | 10 flat, 1 never settled |", gaps)
         first_gap = gaps.split("|---|---|---|---|---|---|---|---|---|\n")[1].split("\n")[0]
         self.assertIn("| 1 | aarch64 test | cig run | t/alpha | time, first run | 249.", first_gap)   # the largest ratio leads
+        self.assertIn("| 249.255 | 248.759 to 249.754 | luajit jit |", first_gap)
+
+    def test_a_board_says_that_its_hold_out_set_is_spent(self):
+        mine, theirs = self.files(made_rows(), "spent", spent='[[spent]]\nafter = 1\ndate = 2026-12-30\nwhy = "It was worked on."\n')
+        self.assertEqual(mine, theirs)
+        text = mine[os.path.join("docs", "field", "BOARD.md")]
+        self.assertIn("**A hold-out set is spent** (2026-12-30): t/beta count as tuning set. It was worked on.\n", text)
+        self.assertIn("\nHold-out set: there is none.\n", text)
+        self.assertNotIn("beta (h)", text)
+        table = self.cells(mine[os.path.join("data", "field", "board.csv")])
+        self.assertEqual({r["set"] for r in table.values() if r["program"] == "beta"}, {"tuning"})
+        mine, _ = self.files(made_rows(), "kept")                       # and nothing of it where the set stands
+        text = mine[os.path.join("docs", "field", "BOARD.md")]
+        self.assertNotIn("is spent", text)
+        self.assertNotIn("there is none", text)
+        self.assertIn("beta (h)", text)
 
     def test_too_few_values_give_no_verdict(self):
         mine, theirs = self.files(made_rows(passes=4))
@@ -614,14 +729,123 @@ class Boards(Case):
         self.assertEqual(c[("x86-64 test", "alpha", "cig", "run", "size_left")]["verdict"], "behind")   # a size needs no count
 
     def test_a_dry_row_marks_the_board_in_its_first_line(self):
-        mine, theirs = self.files(made_rows(passes=5, dry=True, energy=True))
+        mine, theirs = self.files(made_rows(passes=7, dry=True, energy=True))
         self.assertEqual(mine, theirs)
         for name in ("docs/field/BOARD.md", "docs/field/GAPS.md"):
             self.assertTrue(mine[name].startswith("**Dry run, times mean nothing:** asked for with --dry.\n"), mine[name][:80])
         c = self.cells(mine["data/field/board.csv"])
         self.assertEqual({r["dry"] for r in c.values()}, {"yes"})
-        self.assertEqual(c[("x86-64 test", "alpha", "cig", "run", "first")]["verdict"], "ahead")     # 5 values a side reach 1/252
-        self.assertEqual(c[("x86-64 test", "alpha", "cig", "run", "energy")]["verdict"], "ahead")   # energy, where it is read
+        self.assertEqual(c[("x86-64 test", "alpha", "cig", "run", "first")]["verdict"], "ahead")     # 7 values a side are enough
+        self.assertEqual(c[("x86-64 test", "alpha", "cig", "run", "energy")]["verdict"], "shown")   # it says what time says
+
+    def test_builds_are_judged_where_each_holds_one_program(self):
+        # Rows of before 30 December 2026: a build says nothing of what it holds, and is shown.
+        mine, theirs = self.files(made_rows(alike=False), "before")
+        self.assertEqual(mine, theirs)
+        c = self.cells(mine["data/field/board.csv"])
+        self.assertEqual(c[("x86-64 test", "alpha", "cigar", "compiled", "build_time")]["verdict"], "shown")
+        self.assertEqual(c[("x86-64 test", "alpha", "cigar", "compiled", "build_again")]["verdict"], "no reading")
+        # A rival whose build holds all programs is none in this dimension.
+        rows = made_rows()
+        for r in rows:
+            if r["part"] == "build" and r["language"] == "c-gcc":
+                r["alone"], r["wall_ns"] = False, 1
+        mine, theirs = self.files(rows, "all-in-one")
+        self.assertEqual(mine, theirs)
+        c = self.cells(mine["data/field/board.csv"])
+        self.assertEqual(c[("x86-64 test", "alpha", "cigar", "compiled", "build_time")]["verdict"], "alone")
+
+    def test_a_side_measured_twice_shows_the_sessions_noise_and_nothing_else(self):
+        without, _ = self.files(made_rows(), "once")
+        even, theirs = self.files(made_rows(twice=(0, 0)), "even")
+        self.assertEqual(even, theirs)
+        self.assertEqual(even["data/field/board.csv"], without["data/field/board.csv"], "it's in no cell")
+        self.assertEqual(even["docs/field/GAPS.md"], without["docs/field/GAPS.md"])
+        page = even["docs/field/BOARD.md"]
+        self.assertIn("| t/alpha | luajit jit | 1.000 (1.000 to 1.000) | 1.000 (0.998 to 1.002) | 1.000 (1.000 to 1.000) |", page)
+        self.assertIn("9 readings, 0 of them surely apart.\n", page)
+        apart, theirs = self.files(made_rows(twice=(5, -4)), "apart")
+        self.assertEqual(apart, theirs)
+        page = apart["docs/field/BOARD.md"]
+        self.assertIn("9 readings, 6 of them surely apart. **So this session finds differences where there are none", page)
+        self.assertIn(" **apart** |", page)
+        self.assertNotIn("### The same side twice", without["docs/field/BOARD.md"])
+
+    def test_the_head_names_every_processor_and_says_how_fast_and_how_warm_it_was(self):
+        rows = made_rows(session="s1") + made_rows(session="s2", at="2026-12-27T01:00:00Z")
+        for r in rows:
+            if r["part"] == "time":
+                r["mhz"], r["heat_c"] = 3000 + r["pass"], 60 - r["pass"]
+            if r["part"] == "build":                 # cigar's builds differ from each other, c-gcc's don't
+                r["sha256"], r["program_file"] = str(r["build"] if r["language"] == "cigar" else 0), r["program"]
+            if r["part"] == "conditions" and r["session"] == "s2":
+                r["cpu"] = "Another one"
+        # Each program has a runner of its own, as on GitHub: s2 has alpha alone, and it's the newer.
+        rows = [r for r in rows if r["session"] == "s1" or r.get("program", "alpha") == "alpha"]
+        mine, theirs = self.files(rows)
+        self.assertEqual(mine, theirs)
+        page = mine["docs/field/BOARD.md"]
+        self.assertIn("Processors: A processor (2 programs), Another one (1 programs); kernel 7.0", page)
+        self.assertIn("The processor ran at 3001 to 3011 MHz over a start, 3006 in the median. Its package was at 49 to 59 °C when", page)
+        rows += [dict(r, again=True) for r in rows if r["part"] == "time" and r["language"] == "lua"]
+        mine, theirs = self.files(rows, "twice")
+        self.assertEqual(mine, theirs)
+        self.assertIn("give other bytes each time, and the passes take their builds by turns: cigar compiled.", mine["docs/field/BOARD.md"])
+
+    def test_a_loss_beside_the_bar_is_published_and_closes_nothing(self):
+        mine, theirs = self.files(made_rows())
+        self.assertEqual(mine, theirs)
+        c = self.cells(mine["data/field/board.csv"])
+        first = c[("x86-64 test", "alpha", "cigar", "compiled", "first")]       # as fast as c-gcc, and java takes 50 ns
+        self.assertEqual((first["verdict"], first["best_language"]), ("level", "c-gcc"))
+        self.assertEqual((first["beside_verdict"], first["beside_language"], first["beside_median"]), ("behind", "java", "56"))
+        self.assertEqual(c[("x86-64 test", "alpha", "cig", "run", "first")]["beside_verdict"], "")       # CigScript has no such tier
+        self.assertEqual(c[("x86-64 test", "alpha", "cigar", "compiled", "cpu")]["beside_verdict"], "")   # nor what isn't judged
+        page, gaps = mine["docs/field/BOARD.md"], mine["docs/field/GAPS.md"]
+        self.assertIn("### Cigar beside the reference sides\n\nJava. The same rules, and not part of the bar", page)
+        self.assertIn("| cigar compiled | t/alpha | time, first run | level | yes |", page)              # closed without it
+        bar, beside = gaps.split("## Behind a side beside the bar")
+        self.assertNotIn("java", bar)
+        self.assertIn("| cigar compiled | t/alpha | time, first run | 1250.107 |", beside.split("## Open")[0])
+        # A side that names no such tier has no such table: rows of before 30 December 2026.
+        mine, theirs = self.files(made_rows(cores={"core": 3}), "before")
+        self.assertEqual(mine, theirs)
+        self.assertNotIn("beside", mine["docs/field/BOARD.md"] + mine["docs/field/GAPS.md"])
+
+    def test_what_a_program_leaves_running_is_shown(self):
+        mine, theirs = self.files(made_rows(energy=True))
+        self.assertEqual(mine, theirs)
+        c = self.cells(mine["data/field/board.csv"])
+        cpu, after = (c[("x86-64 test", "alpha", "cig", "run", dim)] for dim in ("cpu", "after"))
+        self.assertEqual((cpu["verdict"], cpu["median"], cpu["best_median"], cpu["ratio"]), ("shown", "901", "2", "450.500"))
+        self.assertEqual((after["verdict"], after["median"], after["best_median"], after["ratio"]), ("shown", "5006", "0", ""))
+        self.assertIn("every program on cores 0-3 (all cores alike)", mine["docs/field/BOARD.md"])
+        self.assertIn("| still running after its end | 5006 | 5011 |", mine["docs/field/BOARD.md"])
+        # Rows of before: they have neither, and the board says no more than they do.
+        mine, theirs = self.files(made_rows(cores={"core": 3}), "before")
+        self.assertEqual(mine, theirs)
+        self.assertIn("pinned to core 3 (all cores alike)", mine["docs/field/BOARD.md"])
+        self.assertNotIn("still running after its end", mine["docs/field/BOARD.md"])
+        self.assertEqual(self.cells(mine["data/field/board.csv"])[("x86-64 test", "alpha", "cig", "run", "cpu")]["verdict"], "no reading")
+
+    def test_who_is_missing_stands_in_the_head(self):
+        for absent, says in ((None, "The rows don't say which sides of the field were left out."), ([], "Every side of the field is on this board."),
+                             ([["bun", "Bun", "not asked for"], ["zig", "Zig", "not installed"]],
+                              "**Not on this board,** and so unable to win a cell: Bun (`bun`: not asked for), Zig (`zig`: not installed).")):
+            mine, theirs = self.files(made_rows(absent=absent), f"absent-{len(absent or [])}-{absent is None}")
+            self.assertEqual(mine, theirs)
+            self.assertIn(says, mine["docs/field/BOARD.md"].split("### ")[0])
+
+    def test_a_session_names_everybody_it_leaves_out(self):
+        class Two:
+            tables = {"bun": {"name": "Bun", "mode": [1]}, "node": {"name": "Node.js", "mode": [1]}, "cig": {"ours": True, "mode": [1]},
+                      "llvm": {"name": "LLVM"}, "zig": {"name": "Zig", "mode": [1]}}
+
+            def left_out(self, name):
+                return "needs a compiler" if name == "zig" else None
+
+        self.assertEqual(measure.absent(Two(), {"node", "cig"}, None), [["bun", "Bun", "not installed"], ["zig", "Zig", "needs a compiler"]])
+        self.assertEqual(measure.absent(Two(), {"node"}, ["node", "cig"]), [["bun", "Bun", "not asked for"], ["zig", "Zig", "not asked for"]])
 
     def test_the_newest_session_of_a_program_is_taken_whole(self):
         old = made_rows(session="s1", at="2026-12-25T01:00:00Z", slower="alpha")
@@ -642,8 +866,10 @@ class Boards(Case):
             return [n for n in mine if mine[n] != theirs[n]]
 
         faults = [
-            (board, "MARGIN", (100, 100)),                            # no margin: beta's 0.5% becomes a loss
-            (board, "CHANCE", 2000000),                               # a cut no chance gets under: every gate cell level
+            (board, "MARGIN", Fraction(100, 100)),                    # no margin: beta's 0.5% becomes a loss
+            (board, "CHANCE", 20),                                    # a wider cut: every interval is shorter
+            (board, "reach", lambda n, m: 1),                         # the whole range of the ratios
+            (check_board, "ends_of", lambda a, b: ((max(a), min(b)), (min(a), max(b)))),    # the ends mixed up
             (board, "median", lambda v: sorted(v)[len(v) // 2]),      # the upper of the two middle values
             (board, "p95", lambda v: max(v)),
             (board, "settle", lambda x: ("flat", 1, board.median(x), 1)),   # warm-up never looked for
@@ -679,17 +905,43 @@ class Runner(Case):
 
     def test_the_machine_is_read_from_files(self):
         root = self.folder("sys")
-        self.write(os.path.join(root, "devices", "cpu_core", "cpus"), "0-1\n")
-        allowed = sorted(os.sched_getaffinity(0))
-        cores, kind = measure.performance_cores(root)
-        self.assertEqual((cores, kind), ([c for c in (0, 1) if c in allowed], "performance (cpu_core)"))
-        os.remove(os.path.join(root, "devices", "cpu_core", "cpus"))
-        for cpu in allowed:
-            self.write(os.path.join(root, "devices", "system", "cpu", f"cpu{cpu}", "cpu_capacity"), "1024\n" if cpu == allowed[-1] else "512\n")
-        if len(allowed) > 1:
-            self.assertEqual(measure.performance_cores(root), ([allowed[-1]], "performance (largest cpu_capacity)"))
-        self.assertEqual(measure.performance_cores(self.folder("none")), (allowed, "all cores alike"))
+        named = os.path.join(root, "devices", "cpu_core", "cpus")
+        self.write(named, "0-1\n")
+        self.assertEqual(measure.performance_cores(root, [0, 1, 2, 3]), ([0, 1], "performance (cpu_core)"))
+        self.assertEqual(measure.performance_cores(root, [1, 2, 3]), ([1], "performance (cpu_core)"))
+        # A process that a cpuset keeps on the slow cores: that's no machine whose cores are all alike.
+        self.assertEqual(measure.performance_cores(root, [2, 3]), ([2, 3], measure.SLOW))
+        os.remove(named)
+        for cpu in range(4):
+            self.write(os.path.join(root, "devices", "system", "cpu", f"cpu{cpu}", "cpu_capacity"), "1024\n" if cpu == 3 else "512\n")
+        self.assertEqual(measure.performance_cores(root, [0, 1, 2, 3]), ([3], "performance (largest cpu_capacity)"))
+        self.assertEqual(measure.performance_cores(self.folder("none"), [0, 1]), ([0, 1], "all cores alike"))
+        # Where somebody started this process on one processor, it still finds the others, and is back where it was.
+        now = os.sched_getaffinity(0)
+        every = measure.reachable()
+        try:
+            os.sched_setaffinity(0, {every[0]})
+            self.assertEqual(measure.reachable(), every)
+            self.assertEqual(os.sched_getaffinity(0), {every[0]})
+        finally:
+            os.sched_setaffinity(0, now)
         self.assertEqual(measure.cpu_list("0-2,7\n"), [0, 1, 2, 7])
+        self.assertEqual([measure.cpu_text(c) for c in ([0, 1, 2, 7], [5], [1, 3, 4], [])], ["0-2,7", "5", "1,3-4", ""])
+        fast = "performance (cpu_core)"
+        self.assertEqual(measure.placed("fast", [0, 1, 2], fast), ([0, 1, 2], fast, ""))
+        self.assertEqual(measure.placed("one", [0, 1, 2], fast), ([2], fast, ", one core"))
+        self.assertEqual(measure.placed("one", [0], fast), ([0], fast, ""))             # a machine that has one is no view of its own
+        self.assertEqual(measure.placed("0-1", [0, 1, 2], fast), ([0, 1], fast, ", cores 0-1"))
+        self.assertEqual(measure.placed("2,6", [0, 1, 2], fast), ([2, 6], "chosen by --cores, not all of them fast", ", cores 2,6"))
+        self.assertEqual(measure.placed("3", [0, 1], "all cores alike"), ([3], "all cores alike", ", one core"))
+        for bad in ("quick", "", "1-", "a,b"):
+            with self.assertRaises(field.Refuse):
+                measure.placed(bad, [0, 1], fast)
+        zone = os.path.join(root, "class", "thermal", "thermal_zone3")
+        self.assertIsNone(measure.heat(root))
+        self.write(os.path.join(zone, "type"), "x86_pkg_temp\n")
+        self.write(os.path.join(zone, "temp"), "61500\n")
+        self.assertEqual(measure.heat(root), 62)
         proc = self.folder("proc")
         self.write(os.path.join(proc, "net", "dev"), "Inter-|   Receive\n face |bytes\n    lo: 1 2\n")
         self.assertEqual(measure.interfaces(proc), ["lo"])
@@ -758,8 +1010,11 @@ class Runner(Case):
         self.assertEqual(status, 1, said)                              # the wrong program is said, and never measured
         with open(os.path.join(root, "run", "rows", "measured.jsonl"), encoding="utf-8") as f:
             rows = [json.loads(line) for line in f]
-        timed = [r for r in rows if r["part"] == "time"]
+        timed = [r for r in rows if r["part"] == "time" and not r.get("again")]
+        again = [r for r in rows if r.get("again")]
         self.assertEqual({(r["language"], r["program"]) for r in timed}, {("cig", "good"), ("shell", "good")})
+        self.assertEqual({(r["part"], r["language"], r["program"], r["mode"]) for r in again}, {("time", "shell", "good", "default")})
+        self.assertEqual(len(again), 3 * 3 + 2 * 2, "the first side of cig's tier has every start a second time")
         self.assertEqual(len(timed), 2 * (3 * 3 + 2 * 2), "three readings in each pass of the look, then no second run")
         self.assertEqual({r["pass"] for r in timed if r["reading"] == "second"}, {1, 2, 3})
         looked = [r for r in rows if r["part"] == "look"]
@@ -772,13 +1027,16 @@ class Runner(Case):
         with open(os.path.join(root, "run", "rows", "measured.jsonl"), encoding="utf-8") as f:
             more = [json.loads(line) for line in f][len(rows):]
         self.assertEqual({r["pass"] for r in more if r["part"] == "time"}, {6})
+        self.assertTrue(any(r.get("again") for r in more))
         self.assertEqual([r["goes_on"] for r in more if r["part"] == "look"], [r["goes_on"] for r in looked])
-        self.assertTrue(all(r["dry"] and r["machine"] == "test machine" and r["core"] is not None and "profile" in r
+        self.assertTrue(all(r["dry"] and r["machine"] == "test machine" and measure.cpu_list(r["cores"]) and "profile" in r
                             and "load" in r and r["clocksource"] is not None and r["status"] == "ok" for r in timed))
         self.assertEqual({tuple(r["rounds_ns"]) for r in timed if r["reading"] == "rounds"}, {tuple(2000001 + i for i in range(6))})
         self.assertEqual({r["home_bytes"] for r in timed if r["reading"] == "second" and r["language"] == "cig"}, {4})   # the file of `files`
         known = [r for r in rows if r["part"] == "known"]
-        self.assertEqual([(r["amount_kb"], r["status"]) for r in known], [(65536, "ok"), (262144, "ok")])
+        self.assertEqual([(r["amount_kb"], r["processes"], r["status"]) for r in known], [(65536, 1, "ok"), (262144, 1, "ok"), (131072, 2, "ok")])
+        self.assertGreater(known[2]["after_ns"], 99 * 10 ** 6)          # the second process, after the first one's end
+        self.assertEqual({r["after_ns"] for r in timed}, {0})           # and the shell's programs leave nothing
         self.assertTrue(all(abs(r["peak_kb"] - r["floor_kb"] - r["amount_kb"]) * 100 <= 2 * r["amount_kb"] for r in known))
         orders = [[(r["language"]) for r in timed if r["pass"] == p and r["reading"] == "first"] for p in range(1, 6)]
         self.assertGreater(len({tuple(o) for o in orders}), 1, "the passes' orders are shuffled")

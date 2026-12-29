@@ -212,7 +212,7 @@ the release does not publish without one (`tests/release_corpus.rs`,
 - **The field: every language cig is held against, from one command** (#388,
   S1). `bench/field/field.py` fetches what runs thirteen languages at pinned
   versions, holds each release to its sha256 and its project's signature,
-  installs them as a normal user, starts them in 32 documented ways, and puts
+  installs them as a normal user, starts them in 39 documented ways, and puts
   them on one board with `cig run`, compiled CigScript and compiled
   CigarScript. The board is made by one script and made again by another that
   shares no code with it.
@@ -221,8 +221,22 @@ the release does not publish without one (`tests/release_corpus.rs`,
     and the suite's own in C++, C#, Java, JavaScript, Lua, Python and Ruby.
     Each prints one line, and a side that doesn't isn't measured. Two of the
     fourteen have no license at their source and aren't here.
-  - **`SPEC.md`** defines every number, and `holdout.toml` names the quarter of
-    the programs that tunes nothing, drawn before anything was measured.
+  - **`SPEC.md`** defines every number, and `holdout.toml` draws the programs on
+    which nothing is tuned. The first four drawn have been worked on since:
+    they are marked as spent, and every board says that it has no hold-out set
+    until new programs are in.
+  - **A verdict has to be proven.** `ahead`, `behind` and `level` are read off
+    one exact interval of the ratio, with the same margin of 1% both ways. What
+    isn't proven is `not decided` and stays open.
+  - **Every program gets what it would get from its user:** all of the machine's
+    fast cores, with every process it starts counted, its compilers and
+    collectors among them. A build holds one program on every side, and is timed
+    from nothing and after an edit.
+  - **The others run at their best:** each side has a mode with everything its
+    own documents name for speed. C# and Java aren't part of CigarScript's bar,
+    and every loss to them is published beside it.
+  - **A board shows its own noise:** one side of each tier is measured twice, and
+    each row has the processor's name, its clock and its heat.
   - **A session looks first:** after three passes over everybody only the sides
     that could still be the best of their tier go on, so a program's session
     fits in one job of GitHub's runners.

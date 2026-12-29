@@ -19,7 +19,9 @@
 #   runtime  the files a program needs to run, where they can be named (for the board's size)
 #   has      files the install must have, or the build has failed
 #   needs    in `build`: a command on PATH, `header:NAME`, or `field:TABLE` (installed first)
-# Places: {prefix} {program} {exe} {jobs} {home} {args}; in build steps also {prefix:TABLE} and {arch}.
+# Places: {prefix} {program} {exe} {jobs} {home} {args}; in build steps also {prefix:TABLE} and {arch}. In a mode's
+# build {native} is the compiler's word for "this processor", and {only} the words by which a suite's harness of many
+# programs is built with one of them (`only` in its suite.toml), or none.
 
 looked_up = 2026-12-26
 
@@ -304,7 +306,12 @@ fingerprint = "890C08DB8579162FEE0DF9DB8BEAB4DFCF555EF4"   # Rafael Gonzaga, in 
 name = "default"
 run = ["{prefix}/bin/node", "{program}"]
 doc = "https://nodejs.org/docs/latest-v26.x/api/cli.html"
-fastest = true               # its documents name no faster setting for a program's own speed
+
+[[node.mode]]
+name = "young-64"            # "Increasing the max size of a semi-space may improve throughput": a young generation of 64 MB halves
+run = ["{prefix}/bin/node", "--max-semi-space-size=64", "{program}"]
+doc = "https://nodejs.org/docs/latest-v26.x/api/cli.html#--max-semi-space-sizesize-in-mib"
+fastest = true
 
 [bun]
 name = "Bun (JavaScriptCore)"
@@ -483,6 +490,12 @@ name = "O3"
 build = ["{prefix}/bin/gcc", "-O3", "-o", "{exe}", "{program}"]
 run = ["{exe}"]
 doc = "https://gcc.gnu.org/onlinedocs/gcc-13.3.0/gcc/Optimize-Options.html"
+
+[[c-gcc.mode]]
+name = "best"                # what Are We Fast Yet's own build of its C++ says: -O3 -flto -march=native
+build = ["{prefix}/bin/gcc", "-O3", "-flto", "{native}", "-o", "{exe}", "{program}"]
+run = ["{exe}"]
+doc = "https://gcc.gnu.org/onlinedocs/gcc-13.3.0/gcc/Optimize-Options.html"
 fastest = true
 
 [cpp-gcc]
@@ -493,13 +506,19 @@ uses = "gcc"
 
 [[cpp-gcc.mode]]
 name = "O2"
-build = ["{prefix}/bin/g++", "-O2", "-o", "{exe}", "{program}"]
+build = ["{prefix}/bin/g++", "{only}", "-O2", "-o", "{exe}", "{program}"]
 run = ["{exe}"]
 doc = "https://gcc.gnu.org/onlinedocs/gcc-13.3.0/gcc/Optimize-Options.html"
 
 [[cpp-gcc.mode]]
 name = "O3"
-build = ["{prefix}/bin/g++", "-O3", "-o", "{exe}", "{program}"]
+build = ["{prefix}/bin/g++", "{only}", "-O3", "-o", "{exe}", "{program}"]
+run = ["{exe}"]
+doc = "https://gcc.gnu.org/onlinedocs/gcc-13.3.0/gcc/Optimize-Options.html"
+
+[[cpp-gcc.mode]]
+name = "best"                # what Are We Fast Yet's own build of its C++ says: -O3 -flto -march=native
+build = ["{prefix}/bin/g++", "{only}", "-O3", "-flto", "{native}", "-o", "{exe}", "{program}"]
 run = ["{exe}"]
 doc = "https://gcc.gnu.org/onlinedocs/gcc-13.3.0/gcc/Optimize-Options.html"
 fastest = true
@@ -521,6 +540,12 @@ name = "O3"
 build = ["{prefix}/bin/clang", "-O3", "-o", "{exe}", "{program}"]
 run = ["{exe}"]
 doc = "https://clang.llvm.org/docs/CommandGuide/clang.html#code-generation-options"
+
+[[c-clang.mode]]
+name = "best"                # what Are We Fast Yet's own build of its C++ says: -O3 -flto -march=native
+build = ["{prefix}/bin/clang", "-O3", "-flto", "-fuse-ld=lld", "{native}", "-o", "{exe}", "{program}"]
+run = ["{exe}"]
+doc = "https://clang.llvm.org/docs/CommandGuide/clang.html#code-generation-options"
 fastest = true
 
 [cpp-clang]
@@ -531,13 +556,19 @@ uses = "llvm"
 
 [[cpp-clang.mode]]
 name = "O2"
-build = ["{prefix}/bin/clang++", "-O2", "-o", "{exe}", "{program}"]
+build = ["{prefix}/bin/clang++", "{only}", "-O2", "-o", "{exe}", "{program}"]
 run = ["{exe}"]
 doc = "https://clang.llvm.org/docs/CommandGuide/clang.html#code-generation-options"
 
 [[cpp-clang.mode]]
 name = "O3"
-build = ["{prefix}/bin/clang++", "-O3", "-o", "{exe}", "{program}"]
+build = ["{prefix}/bin/clang++", "{only}", "-O3", "-o", "{exe}", "{program}"]
+run = ["{exe}"]
+doc = "https://clang.llvm.org/docs/CommandGuide/clang.html#code-generation-options"
+
+[[cpp-clang.mode]]
+name = "best"                # what Are We Fast Yet's own build of its C++ says: -O3 -flto -march=native
+build = ["{prefix}/bin/clang++", "{only}", "-O3", "-flto", "-fuse-ld=lld", "{native}", "-o", "{exe}", "{program}"]
 run = ["{exe}"]
 doc = "https://clang.llvm.org/docs/CommandGuide/clang.html#code-generation-options"
 fastest = true
@@ -571,13 +602,13 @@ steps = ["./install.sh --prefix={prefix} --disable-ldconfig --components=rustc,c
 
 [[rust.mode]]
 name = "release"
-build = ["{prefix}/bin/rustc", "-C", "opt-level=3", "-o", "{exe}", "{program}"]
+build = ["{prefix}/bin/rustc", "{only}", "-C", "opt-level=3", "-o", "{exe}", "{program}"]
 run = ["{exe}"]
 doc = "https://doc.rust-lang.org/cargo/reference/profiles.html#release"
 
 [[rust.mode]]
 name = "lto-native"
-build = ["{prefix}/bin/rustc", "-C", "opt-level=3", "-C", "lto=fat", "-C", "codegen-units=1", "-C", "target-cpu=native", "-o", "{exe}", "{program}"]
+build = ["{prefix}/bin/rustc", "{only}", "-C", "opt-level=3", "-C", "lto=fat", "-C", "codegen-units=1", "-C", "target-cpu=native", "-o", "{exe}", "{program}"]
 run = ["{exe}"]
 doc = "https://doc.rust-lang.org/rustc/codegen-options/index.html"
 fastest = true
@@ -614,10 +645,17 @@ GOPATH = "{home}/go"
 
 [[go.mode]]
 name = "default"
-build = ["{prefix}/bin/go", "build", "-o", "{exe}", "{program}"]
+build = ["{prefix}/bin/go", "build", "{only}", "-o", "{exe}", "{program}"]
 run = ["{exe}"]
 doc = "https://pkg.go.dev/cmd/go#hdr-Compile_packages_and_dependencies"
-fastest = true               # its documented faster build is by a profile (https://go.dev/doc/pgo), which a run has to make first
+
+[[go.mode]]
+name = "v3"                  # for a processor of the last ten years; Go has no way to say "this one"
+build = ["{prefix}/bin/go", "build", "{only}", "-o", "{exe}", "{program}"]
+run = ["{exe}"]
+env = { GOAMD64 = "v3", GOARM64 = "v8.2" }
+doc = "https://go.dev/wiki/MinimumRequirements#amd64"
+fastest = true               # its documents name one faster still, by a profile (https://go.dev/doc/pgo): SPEC.md A1 says why not
 
 [zig]
 name = "Zig"
@@ -658,7 +696,7 @@ run = ["{exe}"]
 doc = "https://ziglang.org/documentation/0.17.1/#Optimization-Mode"
 fastest = true
 
-# ---- managed and typed, for reference -------------------------------------------
+# ---- managed and typed, for reference: CigarScript is held against them too, beside its bar (SPEC.md A1) -----
 
 [java]
 name = "Java (OpenJDK HotSpot, Eclipse Temurin)"
@@ -688,6 +726,12 @@ name = "default"
 build = ["{prefix}/bin/javac", "-d", "{exe}", "{program}"]
 run = ["{prefix}/bin/java", "-cp", "{exe}", "Main"]
 doc = "https://docs.oracle.com/en/java/javase/27/docs/specs/man/java.html"
+
+[[java.mode]]
+name = "parallel-gc"         # the collector its tuning guide names where throughput comes first and pauses don't matter
+build = ["{prefix}/bin/javac", "-d", "{exe}", "{program}"]
+run = ["{prefix}/bin/java", "-XX:+UseParallelGC", "-cp", "{exe}", "Main"]
+doc = "https://docs.oracle.com/en/java/javase/27/gctuning/available-collectors.html"
 fastest = true
 
 [csharp]
