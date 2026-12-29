@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
 """The suite's CigScript programs on each engine of one cig, held to what the suite expects.
 
-    python3 bench/field/programs/awfy/on-each-engine.py path/to/cig
+    python3 field/programs/awfy/on-each-engine.py path/to/cig
 
 They are real programs of up to 1,200 lines, so CI runs them on every change of cig (ci.yml). Each is
 started at its small size on the tree-walker and on the VM, and once more with two rounds, whose times

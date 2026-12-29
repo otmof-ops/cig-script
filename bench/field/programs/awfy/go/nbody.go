@@ -49,6 +49,8 @@
 // OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH
 // DAMAGE.
 
+//go:build !only || only_nbody
+
 package main
 
 import (
@@ -288,4 +290,8 @@ func (n *NBody) benchmark() any {
 
 func (n *NBody) verifyResult(_ any) bool {
 	panic("Should never be reached")
+}
+
+func init() {
+	programs["NBody"] = func() Benchmark { return &NBody{} }
 }

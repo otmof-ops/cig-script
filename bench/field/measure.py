@@ -6,13 +6,14 @@
 One session on one machine: the conditions, every build, every check, then the passes. In a pass every
 (side, program) pair is measured once, in a shuffled order: a first run and a second run from outside, and
 the rounds inside one process. After the first passes, the look, a side that can't be the best of its tier
-in what a start reads gets no more such starts (SPEC.md B1). Every start goes through `launch` (launch.c), pinned to one performance
-core, with exactly the side's environment. Rows go to <field>/run/rows/<session>.jsonl, one JSON object a
+in what a start reads gets no more such starts (SPEC.md B1). Every start goes through `launch` (launch.c), on all
+of the machine's fast cores (`--cores`), with exactly the side's environment, and is over when nothing it started runs any more. Rows go to <field>/run/rows/<session>.jsonl, one JSON object a
 line, appended and never rewritten. Nothing is measured while the machine is busy or saving power: the
 runner says so and waits (`--dry` measures anyway and marks every row).
 """
 
 import datetime
+import glob
 import hashlib
 import json
 import os
@@ -34,13 +35,16 @@ ROUND_LINE = re.compile(r"(?:info: )?round (\d+) (\d+)")
 SAVING = ("low-power", "power-saver")
 RAPL = "/sys/class/powercap/intel-rapl:0/energy_uj"
 KNOWN_MB = (64, 256)
+KNOWN_MS = 100          # how long the second process of the known run burns a processor after the first one's end
 KNOWN_OFF = 2           # percent the memory reading may be off the known amount
 BUSY_MOST = 0.5         # of one processor, over the whole machine
 CORE_BUSY_MOST = 0.05   # of the pinned core
 OUT = 2                 # after the look: out of the running where the smallest value is over this times the best's largest
 STARTS = {"first": ("first", "peak", "energy"), "rounds": ("warmed",)}     # what each start reads that is judged
-REPORT = ("wall_ns", "user_us", "sys_us", "peak_kb", "minor_faults", "major_faults", "status",
-          "instructions", "cycles", "cache_misses", "branch_misses", "energy_before", "energy_after")
+REPORT = ("wall_ns", "user_us", "sys_us", "own_kb", "minor_faults", "major_faults", "status",
+          "instructions", "cycles", "cache_misses", "branch_misses", "energy_before", "energy_after",
+          "after_ns", "tree_kb", "processes", "ended")
+LEFT_MOST = 60          # seconds that what a program leaves running gets before it's ended
 
 
 class Stop(Exception):
@@ -73,12 +77,58 @@ def cpu_list(text):
     return cpus
 
 
-def performance_cores(sys_root="/sys"):
-    """The machine's performance cores among those this process may use, and how they are known."""
-    allowed = sorted(os.sched_getaffinity(0))
-    named = [c for c in cpu_list(read(f"{sys_root}/devices/cpu_core/cpus")) if c in allowed]
+def cpu_text(cpus):
+    """[0, 1, 2, 3, 4, 5, 8] as "0-5,8"."""
+    parts = []
+    for c in sorted(cpus):
+        if parts and c == parts[-1][1] + 1:
+            parts[-1][1] = c
+        else:
+            parts.append([c, c])
+    return ",".join(str(low) if low == high else f"{low}-{high}" for low, high in parts)
+
+
+def placed(asked, cores, kind):
+    """(processors every program gets, how they're known, what the machine's class says of it) for `--cores`: all of the
+    fast ones, as a program has them that somebody starts; one of them, a view of its own; or a list."""
+    if asked == "fast":
+        return cores, kind, ""
+    if asked == "one":
+        return cores[-1:], kind, ", one core" if len(cores) > 1 else ""
+    if not re.fullmatch(r"\d+(-\d+)?(,\d+(-\d+)?)*", asked):
+        raise F.Refuse(f"--cores is `fast`, `one` or a list such as 0-3,8, not `{asked}`")
+    chosen = sorted(set(cpu_list(asked)))
+    if not set(chosen) <= set(cores) and kind != "all cores alike":
+        kind = "chosen by --cores, not all of them fast"
+    return chosen, kind, ", one core" if len(chosen) == 1 else f", cores {cpu_text(chosen)}"
+
+
+def reachable():
+    """The processors this process can be put on. Those it may use just now can be fewer: somebody started it on
+    a few of them (taskset), and it can leave those. A cpuset it can't."""
+    now, got = os.sched_getaffinity(0), []
+    for c in cpu_list(read("/sys/devices/system/cpu/online")) or sorted(now):
+        try:
+            os.sched_setaffinity(0, {c})
+            got.append(c)
+        except OSError:
+            continue
+    os.sched_setaffinity(0, now)
+    return got
+
+
+SLOW = "slow: none of the machine's performance cores can be used"
+
+
+def performance_cores(sys_root="/sys", can=None):
+    """The machine's performance cores among those this process can be put on, and how they are known."""
+    allowed = sorted(reachable() if can is None else can)
+    names = cpu_list(read(f"{sys_root}/devices/cpu_core/cpus"))
+    named = [c for c in names if c in allowed]
     if named:
         return named, "performance (cpu_core)"
+    if names:
+        return allowed, SLOW
     capacity = {c: int(text) for c in allowed
                 if (text := read(f"{sys_root}/devices/system/cpu/cpu{c}/cpu_capacity").strip()).isdigit()}
     if capacity and len(set(capacity.values())) > 1:
@@ -91,6 +141,17 @@ def interfaces(proc_root="/proc"):
     """The network interfaces of this process's own namespace. /proc/net/dev is read, not /sys/class/net:
     sysfs shows the namespace it was mounted in, which is the machine's."""
     return sorted(line.split(":")[0].strip() for line in read(f"{proc_root}/net/dev").splitlines()[2:] if ":" in line)
+
+
+def absent(field, here, asked):
+    """Every side of the field that this session doesn't measure, as [table, name, why]: a rival who isn't there can't
+    win, so the board has to say it."""
+    out = []
+    for name, table in sorted(field.tables.items()):
+        if "mode" in table and "ours" not in table and name not in here:
+            why = "not asked for" if asked and name not in asked else field.left_out(name) or "not installed"
+            out.append([name, table.get("name", name), why])
+    return out
 
 
 def network_wrap():
@@ -155,7 +216,12 @@ class Session:
     def __init__(self, field, suites, a, sides, programs, parts):
         self.field, self.suites, self.a = field, suites, a
         self.sides, self.programs = sides, programs         # [(table, mode)], [(suite, program)]
-        self.machine = a.machine or f"{field.arch.replace('_', '-')} machine"
+        cores, self.core_kind = performance_cores()
+        if self.core_kind == SLOW and not a.dry:
+            raise F.Refuse("this machine has performance cores, and this process can't be put on any of them: "
+                            "a cpuset keeps it on others. A measurement on a slow core says so with --dry")
+        cores, self.core_kind, view = placed(a.cores, cores, self.core_kind)
+        self.machine = (a.machine or f"{field.arch.replace('_', '-')} machine") + view
         self.dry = bool(a.dry) or "measure" not in parts    # a check alone waits for nothing and times nothing
         self.why_dry = [] if "measure" in parts else ["a check, not a measurement"]
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -168,21 +234,20 @@ class Session:
         self.rows = open(self.path, "a", encoding="utf-8")
         self.runs = os.path.join(field.root, "run", "launch")
         self.places = os.path.join(field.root, "run", "place")
+        self.edits = os.path.join(field.root, "run", "edit")
         for folder in (self.runs, self.places):
             shutil.rmtree(folder, ignore_errors=True)
             os.makedirs(folder)
-        cores, self.core_kind = performance_cores()
-        self.core = a.core if a.core is not None else cores[-1]
-        if a.core is not None and a.core not in cores:
-            self.core_kind = "chosen by --core, not a performance core" if "alike" not in self.core_kind else self.core_kind
+        self.cores = cores
         self.before = os.sched_getaffinity(0)
-        others = self.before - {self.core}
-        if others:               # this process and what it starts keep off the measured core
+        others = set(reachable()) - set(self.cores)
+        if others:               # this process keeps off the measured cores, and the launcher's watching thread with it
             os.sched_setaffinity(0, others)
         self.network = "none" if interfaces() in ([], ["lo"]) else "open"
         self.busy = None
         self.built = {}          # (table, mode, program file) -> why it failed, or None
         self.checked = {}        # (table, mode, suite, program) -> True where it may be measured
+        self.versions = {}       # (table, mode, program file) -> [(sum, a copy)] of its builds that differ
         self.floor_kb = None
         self.rng = random.Random(str(a.seed))
         self.tools = self.build_tools()
@@ -205,7 +270,8 @@ class Session:
 
     def keep(self, row):
         """What one start read, by dimension and pass: what the look goes by."""
-        mine = self.got.setdefault((row["suite"], row["program"], row["language"], row["mode"]), {})
+        name = second_name({"name": row["mode"], "again": row.get("again")})
+        mine = self.got.setdefault((row["suite"], row["program"], row["language"], name), {})
         read_now = {}
         if row["reading"] == "first":
             read_now = {"first": row["wall_ns"], "peak": row["peak_kb"], "energy": row.get("energy_uj")}
@@ -217,17 +283,18 @@ class Session:
 
     def going_on(self, unit):
         """The starts a side still gets for a program after the look: those that read something it could
-        still be the best of its tier in. cig's own sides get every one, `reference` sides none."""
+        still be the best of its tier in. cig's own sides get every one, those of a tier that none of them is held
+        against none."""
         s, p, n, m = unit
         tier = self.field.tables[n].get("tier")
         if tier == "ours":
             return set(STARTS)
-        if tier == "reference":
+        if tier not in {t.get(word) for t in self.field.tables.values() for word in ("bar", "beside")}:
             return set()
         look = self.a.look
         seen = {}                # dimension -> [(values of the look, table, mode)] of the tier
         for (suite, prog, table, mode), dims in self.got.items():
-            if (suite, prog) == (s, p) and self.field.tables[table].get("tier") == tier:
+            if (suite, prog) == (s, p) and self.field.tables[table].get("tier") == tier and not mode.endswith("="):
                 for dim, by_pass in dims.items():
                     values = [v for number, v in by_pass.items() if number <= look]
                     if values:
@@ -246,7 +313,7 @@ class Session:
 
     def row(self, part, **values):
         row = {"part": part, "at": utc(), "session": self.name, "machine": self.machine, "profile": F_profile(),
-               "load": float(read("/proc/loadavg").split()[0] or 0), "busy": self.busy, "core": self.core,
+               "load": float(read("/proc/loadavg").split()[0] or 0), "busy": self.busy, "cores": cpu_text(self.cores),
                "core_kind": self.core_kind, "clocksource": clocksource(), "network": self.network,
                "dry": self.dry, **values}
         if self.dry:
@@ -258,9 +325,9 @@ class Session:
     def unit(self, suite, prog, name, mode):
         t = self.field.tables[name]
         return {"suite": suite, "kind": self.suites[suite].kind, "program": prog, "language": name,
-                "name": t.get("name", name), "mode": mode["name"], "tier": t.get("tier"), "bar": t.get("bar"),
+                "name": t.get("name", name), "mode": mode["name"], "tier": t.get("tier"), "bar": t.get("bar"), "beside": t.get("beside"),
                 "judged": mode.get("judged"), "version": self.field.version(name), "size": self.a.size,
-                "extra": bool(self.suites[suite].programs[prog]["extra"])}
+                "extra": bool(self.suites[suite].programs[prog]["extra"]), **({"again": True} if mode.get("again") else {})}
 
     # ---- the launcher
 
@@ -276,7 +343,7 @@ class Session:
         for name in TOOLS:
             src, exe = os.path.join(HERE, name + ".c"), os.path.join(folder, name)
             for flags in (["-static"], []):
-                got = subprocess.run([cc, "-O2", *flags, "-o", exe, src], capture_output=True, text=True)
+                got = subprocess.run([cc, "-O2", "-pthread", *flags, "-o", exe, src], capture_output=True, text=True)
                 if got.returncode == 0:
                     break
             else:
@@ -284,25 +351,26 @@ class Session:
             tools[name] = exe
         return tools
 
-    def launch(self, cmd, env, tag, seconds, count=1, cwd=None):
+    def launch(self, cmd, env, tag, seconds, count=1, cwd=None, memory=True):
         """`cmd` through the ceiling (CIG_FIELD_UNDER) and the launcher. Returns (reports, out, err, why):
-        one report a run, the files' text, and why there is no report where there is none."""
+        one report a run, the files' text, and why there is no report where there is none. Without `memory` nobody
+        looks at what the processes of a run hold together: a start whose memory isn't read runs undisturbed."""
         base = os.path.join(self.runs, tag)
         out, err, report = base + ".out", base + ".err", base + ".report"
         for path in (out, err, report):
             if os.path.lexists(path):
                 os.remove(path)
-        argv = [*F.under(), self.tools["launch"], "-c", str(self.core), "-o", out, "-e", err, "-r", report,
-                "-n", str(count), "-p"]
+        argv = [*F.under(), self.tools["launch"], "-c", cpu_text(self.cores), "-o", out, "-e", err, "-r", report,
+                "-n", str(count), "-t", str(seconds), "-w", str(LEFT_MOST), "-p", *(["-m"] if memory else [])]
         if self.energy:
             argv += ["-j", RAPL]
         for key, value in env.items():
             argv += ["-E", f"{key}={value}"]
-        why = None
+        why, warm = None, heat()
         proc = subprocess.Popen([*argv, "--", *cmd], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, cwd=cwd, start_new_session=True)
         try:
-            _, said = proc.communicate(timeout=seconds)
+            _, said = proc.communicate(timeout=count * (seconds + LEFT_MOST) + 30)     # the launcher ends a run itself
             if proc.returncode != 0:
                 why = f"the launcher ended with status {proc.returncode}: {said.decode(errors='replace').strip()[-300:]}"
         except subprocess.TimeoutExpired:
@@ -317,6 +385,16 @@ class Session:
             n = [int(x) for x in line.split("\t")]
             r = dict(zip(REPORT, n))
             before, after = r.pop("energy_before"), r.pop("energy_after")
+            if r.pop("ended") == 1:
+                return [], read(out), read(err), f"no end after {seconds} s"
+            r["cpu_us"] = r["user_us"] + r["sys_us"]
+            r["heat_c"] = warm
+            # Cycles are counted in user mode, so the clock is that over the time in user mode.
+            r["mhz"] = round(r["cycles"] / r["user_us"]) if r["cycles"] > 0 and r["user_us"] >= 1000 else None
+            # A program that is one process has the kernel's own figure. Where there were several at a time, what they
+            # held together counts, unless one of them alone once held more.
+            r["peak_kb"] = max(r["own_kb"], r["tree_kb"]) if r["processes"] > 1 else r["own_kb"]
+            r["left_too_long"] = r["after_ns"] > LEFT_MOST * 10 ** 9
             r["counters"] = "read" if r["instructions"] >= 0 else "not readable"
             for key in ("instructions", "cycles", "cache_misses", "branch_misses"):
                 r[key] = r[key] if r[key] >= 0 else None
@@ -346,8 +424,8 @@ class Session:
                 why.append(f"the machine is saving power (profile {F_profile()})")
             if self.busy > BUSY_MOST:
                 why.append(f"the machine is busy ({self.busy} of a processor in use)")
-            elif share.get(self.core, 0) > CORE_BUSY_MOST:
-                why.append(f"core {self.core} is busy")
+            elif sum(share.get(c, 0) for c in self.cores) > CORE_BUSY_MOST * len(self.cores):
+                why.append(f"the measured cores ({cpu_text(self.cores)}) are busy")
             if not why:
                 return
             if self.dry:
@@ -369,17 +447,17 @@ class Session:
         scripts = {leaf: sha256(os.path.join(HERE, leaf))
                    for leaf in ("field.py", "measure.py", "board.py", "check_board.py", "launch.c")
                    if os.path.exists(os.path.join(HERE, leaf))}
-        self.row("conditions", parts=parts, arch=self.field.arch, cpu=cpu, cores=os.cpu_count(),
+        self.row("conditions", parts=parts, arch=self.field.arch, cpu=cpu, processors=os.cpu_count(),
                  kernel=os.uname().release, python=sys.version.split()[0],
-                 performance_cores=performance_cores()[0] + ([self.core] if self.core not in performance_cores()[0] else []),
-                 siblings=read(f"/sys/devices/system/cpu/cpu{self.core}/topology/thread_siblings_list").strip(),
-                 governor=read(f"/sys/devices/system/cpu/cpu{self.core}/cpufreq/scaling_governor").strip(),
+                 performance_cores=cpu_text(performance_cores()[0]),
+                 siblings=sorted({read(f"/sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list").strip() for c in self.cores}),
+                 governor=sorted({read(f"/sys/devices/system/cpu/cpu{c}/cpufreq/scaling_governor").strip() for c in self.cores}),
                  aslr=read("/proc/sys/kernel/randomize_va_space").strip(),
                  perf_event_paranoid=read("/proc/sys/kernel/perf_event_paranoid").strip(),
                  energy="read" if self.energy else "not readable", under=F.under(), seed=str(self.a.seed),
                  passes=self.a.passes, look=self.a.look, rounds=self.a.rounds, rounds_most=self.a.rounds_most, budget=self.a.budget,
                  size=self.a.size, versions=versions, scripts=scripts,
-                 sides=[f"{n} {m['name']}" for n, m in self.sides],
+                 sides=[f"{n} {m['name']}" for n, m in self.sides], absent=self.absent,
                  programs=[f"{s}/{p}" for s, p in self.programs])
 
     def floor(self):
@@ -402,20 +480,53 @@ class Session:
             if not ok:
                 raise F.Refuse(f"the memory reading is not right: a program that takes {mb * 1024} kB reads "
                                f"{reports[0]['peak_kb']} kB over a floor of {self.floor_kb} kB ({off:+} kB). Nothing is measured")
+        self.floor_of_two()
         F.say(f"measure: the launcher's floor is {self.floor_kb} kB; the memory reading is right for {', '.join(str(m) for m in KNOWN_MB)} MB; "
               f"counters {self.counters}, energy {'read' if self.energy else 'not readable'}")
 
+    def floor_of_two(self):
+        """The readings of several processes held to a known run: two that take KNOWN_MB[0] each at the same time, and
+        the second burns a processor for KNOWN_MS after the first has ended (known.c)."""
+        mb = KNOWN_MB[0]
+        reports, out, _, why = self.launch([self.tools["known"], str(mb), str(KNOWN_MS)], {}, "known", 120)
+        if why or reports[0]["status"] != 0 or out != f"known {mb}: ok\n":
+            raise F.Refuse(f"the program that starts a second one did not run: {why or out[-200:]}")
+        r = reports[0]
+        if r["processes"] < 0:
+            raise F.Refuse("this kernel doesn't list a process's children (CONFIG_PROC_CHILDREN), so the memory of a "
+                           "program that starts others can't be read. Nothing is measured")
+        off = r["peak_kb"] - 2 * (self.floor_kb + mb * 1024)
+        wrong_ = [say for bad, say in (
+            (r["processes"] != 2, f"{r['processes']} processes at a time where there are 2"),
+            (abs(off) * 100 > KNOWN_OFF * 2 * mb * 1024, f"{r['peak_kb']} kB for two of {mb * 1024} kB ({off:+} kB)"),
+            (r["after_ns"] < KNOWN_MS * 990000, f"over {r['after_ns']} ns after the first one's end, and the second goes on for {KNOWN_MS} ms"),
+            (r["cpu_us"] < KNOWN_MS * 500, f"{r['cpu_us']} us of processor time, and the second alone burns {KNOWN_MS} ms")) if bad]
+        self.row("known", amount_kb=2 * mb * 1024, floor_kb=2 * self.floor_kb, off_kb=off, status="wrong" if wrong_ else "ok",
+                 **{k: v for k, v in r.items() if k != "status"})
+        if wrong_:
+            raise F.Refuse(f"the reading of two processes is not right: {'; '.join(wrong_)}. Nothing is measured")
+
     # ---- build and check
 
-    def commands(self, suite, prog, name, mode, rounds=None, at=None):
-        return F.side_commands(self.field, self.suites[suite], prog, name, mode, self.a.size, rounds, at)
+    def commands(self, suite, prog, name, mode, rounds=None, at=None, source_at=None):
+        return F.side_commands(self.field, self.suites[suite], prog, name, mode, self.a.size, rounds, at, source_at)
+
+    def copied(self, c):
+        """A copy of the program's folder, for a build that can be edited: (the program in it, the file an edit goes to)."""
+        whole = c["program"] if os.path.isdir(c["program"]) else os.path.dirname(c["program"])
+        shutil.rmtree(self.edits, ignore_errors=True)
+        there = os.path.join(self.edits, os.path.basename(whole))
+        shutil.copytree(whole, there, symlinks=True)
+        program = there if whole == c["program"] else os.path.join(there, os.path.basename(c["program"]))
+        return program, os.path.join(there, c["edit"]) if c["edit"] else program
 
     def build(self, suite, prog, name, mode):
-        """Builds a side's program `--builds` times, a row each; True when the last one stands."""
+        """Builds a side's program `--builds` times from nothing, and each time once more after an edit (SPEC.md B1), a row
+        each; True when the last one from nothing stands: that's the one that is run."""
         c = self.commands(suite, prog, name, mode)
         if c["build"] is None:
             return True
-        key = (name, mode["name"], c["program"])
+        key = (name, mode["name"], c["places"]["exe"])
         if key not in self.built:
             exe = c["places"]["exe"]
             os.makedirs(os.path.dirname(exe), exist_ok=True)
@@ -426,17 +537,42 @@ class Session:
                 elif os.path.lexists(exe):
                     os.remove(exe)
                 self.field.home(name, c["places"], fresh=True)
-                reports, out, err, why = self.launch(c["build"], c["env"], "build", self.a.seconds, cwd=c["places"]["home"])
+                program, edited = self.copied(c)
+                b = self.commands(suite, prog, name, mode, source_at={"program": program})
+                reports, out, err, why = self.launch(b["build"], b["env"], "build", self.a.seconds, cwd=c["places"]["home"])
                 if why is None and reports[0]["status"] != 0:
                     why = f"status {reports[0]['status']}: {(err or out).strip()[-400:]}"
                 if why is None and not os.path.lexists(exe):
                     why = "the build made no program"
+                sum_ = digest(exe) if why is None else None
+                if sum_ and sum_ not in {one for one, _ in self.versions.get(key, [])}:
+                    apart = f"{exe}.build-{n}"          # other bytes than the ones before: the passes take them by turns
+                    shutil.rmtree(apart, ignore_errors=True)
+                    os.makedirs(apart)
+                    there = os.path.join(apart, os.path.basename(exe))
+                    shutil.copytree(exe, there, symlinks=True) if os.path.isdir(exe) else shutil.copy2(exe, there)
+                    self.versions.setdefault(key, []).append((sum_, there))
                 values = {k: v for k, v in (reports[0] if reports else {}).items() if k != "status"}
-                self.row("build", **self.unit(suite, prog, name, mode), build=n, status="ok" if why is None else "failed",
-                         why=why, bytes=weigh(exe), program_file=os.path.basename(c["program"]), **values)
+                about = dict(self.unit(suite, prog, name, mode), build=n, alone=c["alone"], program_file=os.path.basename(c["program"]))
+                self.row("build", **about, reading="cold", status="ok" if why is None else "failed", why=why,
+                         bytes=weigh(exe), sha256=sum_, **values)
                 if why:
                     self.built[key] = why
                     break
+                # What somebody waits for who works on the program: one line more in it, and what the build before left.
+                again = exe + ".again"
+                with open(edited, "a", encoding="utf-8") as f:
+                    f.write(f"\n{c['comment']} edit {n}\n")
+                if os.path.isdir(again):
+                    shutil.rmtree(again)
+                elif os.path.lexists(again):
+                    os.remove(again)
+                b = self.commands(suite, prog, name, mode, source_at={"program": program, "exe": again})
+                reports, out, err, why = self.launch(b["build"], b["env"], "build", self.a.seconds, cwd=c["places"]["home"])
+                if why is None and (reports[0]["status"] != 0 or not os.path.lexists(again)):
+                    why = f"status {reports[0]['status']}: {(err or out).strip()[-400:]}"
+                values = {k: v for k, v in (reports[0] if reports else {}).items() if k != "status"}
+                self.row("build", **about, reading="again", status="ok" if why is None else "failed", why=why, **values)
         return self.built[key] is None
 
     def check(self, suite, prog, name, mode):
@@ -458,14 +594,15 @@ class Session:
 
     # ---- the passes
 
-    def place(self, c, pad):
+    def place(self, c, pad, builds=()):
         """The program at a path of another length (SPEC.md B1): a built program is copied, so its file
-        lies in new pages; a script's folder is linked. Returns the places that stand for it."""
+        lies in new pages; a script's folder is linked. Returns the places that stand for it. Of `builds` that
+        aren't the same bytes the pass has its own."""
         shutil.rmtree(self.places, ignore_errors=True)
         folder = os.path.join(self.places, "p" * pad)
         if c["build"] is not None:
             os.makedirs(folder)
-            exe = c["places"]["exe"]
+            exe = builds[self.number % len(builds)][1] if builds else c["places"]["exe"]
             there = os.path.join(folder, os.path.basename(exe))
             if os.path.isdir(exe):
                 shutil.copytree(exe, there, symlinks=True)
@@ -482,7 +619,9 @@ class Session:
         self.quiet()
         s = self.suites[suite]
         pad = self.rng.randrange(1, 256)
-        at = self.place(self.commands(suite, prog, name, mode), pad)
+        self.number = number
+        first = self.commands(suite, prog, name, mode)
+        at = self.place(first, pad, self.versions.get((name, mode["name"], first["places"]["exe"]), ()))
         expect = s.expect(prog, self.a.size)
         common = dict(self.unit(suite, prog, name, mode), **{"pass": number}, order=order, pad=pad)
         # The second run is shown and not judged, but in a start-up suite: the look reads it often enough.
@@ -503,7 +642,7 @@ class Session:
             self.keep(row)
         if s.kind == "startup" or "rounds" not in starts:
             return True
-        firsts = self.got[(suite, prog, name, mode["name"])]["first"]
+        firsts = self.got[(suite, prog, name, second_name(mode))]["first"]
         first_ns = firsts[number] if number in firsts else board.median(list(firsts.values()))
         asked = self.a.rounds
         if first_ns * asked > self.a.budget * 10 ** 9:
@@ -514,7 +653,7 @@ class Session:
             attempt += 1
             c = self.commands(suite, prog, name, mode, rounds=asked, at=at)
             self.field.home(name, c["places"], fresh=True)
-            reports, out, err, why = self.launch(c["run"], c["env"], "time", self.a.seconds, cwd=c["places"]["home"])
+            reports, out, err, why = self.launch(c["run"], c["env"], "time", self.a.seconds, cwd=c["places"]["home"], memory=False)
             rounds = None
             if why is None:
                 rounds, why = parse_rounds(err, asked)
@@ -549,15 +688,27 @@ class Session:
                 install = None if "system" in t else weigh(prefix)
             mine = self.field.tables[name]
             self.row("size", language=name, name=mine.get("name", name), mode=mode["name"], tier=mine.get("tier"),
-                     bar=mine.get("bar"), judged=mode.get("judged"), version=self.field.version(name),
+                     bar=mine.get("bar"), beside=mine.get("beside"), judged=mode.get("judged"), version=self.field.version(name),
                      runtime_bytes=runtime, install_bytes=install)
+
+    def twins(self, live):
+        """What's measured twice, so that the session shows its own noise: for each program the first side of every
+        tier that cig's sides are held against. It's the same command at other places of the passes' order."""
+        out = []
+        tiers = sorted({t.get(word) for t in self.field.tables.values() for word in ("bar", "beside")} - {None})
+        for spot in self.programs:
+            for tier in tiers:
+                first = next((u for u in live if u[:2] == tuple(spot) and self.field.tables[u[2]].get("tier") == tier), None)
+                if first:
+                    out.append((*first[:3], dict(first[3], again=True)))
+        return out if self.a.twice else []
 
     def say_look(self, live, units, goes):
         """What the look came to, a row and a line a program."""
         for s, p in self.programs:
             words = {}
             for u in live:
-                if u[:2] == (s, p):
+                if u[:2] == (s, p) and not u[3].get("again"):
                     starts = goes[units.index(u)]
                     what = "out" if not starts else "both" if len(starts) == len(STARTS) else f"{starts.copy().pop()} only"
                     words.setdefault(what, []).append(f"{u[2]} {u[3]['name']}")
@@ -566,7 +717,7 @@ class Session:
 
     def run(self, parts):
         a = self.a
-        F.say(f"measure: session {self.name}, machine class `{self.machine}`, core {self.core} ({self.core_kind}), "
+        F.say(f"measure: session {self.name}, machine class `{self.machine}`, cores {cpu_text(self.cores)} ({self.core_kind}), "
               f"network {self.network}; rows: {self.path}")
         if self.dry and "measure" in parts:
             F.say("measure: DRY RUN, times mean nothing: every row is marked, and so is a board made from them")
@@ -584,12 +735,15 @@ class Session:
             return 1 if bad else 0
         self.sizes()
         live = [u for u in units if self.checked[(u[2], u[3]["name"], u[0], u[1])]]
+        for unit in self.twins(live):       # the first side of each tier, once more under another name
+            units.append(unit)
+            live.append(unit)
         started = time.monotonic()
         goes = None                         # after the look: a unit's place in `units` -> the starts it still gets
         for number in range(self.done_passes + 1, self.done_passes + a.passes + 1):
             look = not a.look or number <= a.look
             if not look and goes is None:
-                goes = {units.index(u): self.going_on(u) for u in live}
+                goes = {units.index(u): self.going_on((*u[:3], {"name": u[3]["name"]})) for u in live}
                 self.say_look(live, units, goes)
             order = [u for u in live if look or goes[units.index(u)]]
             random.Random(f"{a.seed}:{number}").shuffle(order)
@@ -604,6 +758,34 @@ class Session:
         shutil.rmtree(self.places, ignore_errors=True)
         F.say(f"measure: rows are in {self.path}")
         return 1 if bad or len(live) < len(units) else 0
+
+
+def heat(sys_root="/sys"):
+    """The processor package's temperature in whole degrees C, or None where no zone says it."""
+    for zone in sorted(glob.glob(f"{sys_root}/class/thermal/thermal_zone*")):
+        if read(zone + "/type").strip() in ("x86_pkg_temp", "cpu-thermal", "cpu_thermal", "soc-thermal"):
+            text = read(zone + "/temp").strip()
+            if text.lstrip("-").isdigit():
+                return round(int(text) / 1000)
+    return None
+
+
+def digest(path):
+    """One sum over a built program, a file or a folder: two builds with the same one are the same bytes."""
+    h = hashlib.sha256()
+    if not os.path.isdir(path):
+        return sha256(path)
+    for base, folders, leaves in os.walk(path):
+        folders.sort()
+        for leaf in sorted(leaves):
+            full = os.path.join(base, leaf)
+            h.update(f"{os.path.relpath(full, path)}\0{sha256(full)}\n".encode())
+    return h.hexdigest()
+
+
+def second_name(mode):
+    """What a side's readings are kept under: a side that's measured twice has two such names."""
+    return mode["name"] + ("=" if mode.get("again") else "")
 
 
 def F_profile():
@@ -657,6 +839,7 @@ def run(field, suites, a, parts):
     for s in {s for s, _ in programs}:
         F.suite_source(field, suites[s], fetch=False)
     session = Session(field, suites, a, sides, programs, parts)
+    session.absent = absent(field, {name for name, _ in sides}, a.language)
     try:
         return session.run(parts)
     except Stop as e:

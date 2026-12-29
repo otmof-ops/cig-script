@@ -38,49 +38,34 @@ package main
 import (
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
 
-var names = []string{
-	"Bounce", "CD", "Havlak", "Json", "List", "Mandelbrot",
-	"NBody", "Permute", "Queens", "Sieve", "Storage", "Towers",
-}
+// The programs of this build by name: each file puts its own in. All twelve are in a plain build, and one
+// with `-tags only,only_sieve`, the way anybody builds a program of theirs.
+var programs = map[string]func() Benchmark{}
 
 func benchmarkFromName(name string) Benchmark {
-	switch name {
-	case "Bounce":
-		return &Bounce{}
-	case "CD":
-		return &CD{}
-	case "Havlak":
-		return &Havlak{}
-	case "Json":
-		return &Json{}
-	case "List":
-		return &List{}
-	case "Mandelbrot":
-		return &Mandelbrot{}
-	case "NBody":
-		return &NBody{}
-	case "Permute":
-		return &Permute{}
-	case "Queens":
-		return &Queens{}
-	case "Sieve":
-		return &Sieve{}
-	case "Storage":
-		return &Storage{}
-	case "Towers":
-		return &Towers{}
-	default:
-		return nil
+	if make, ok := programs[name]; ok {
+		return make()
 	}
+	return nil
+}
+
+func names() []string {
+	var all []string
+	for name := range programs {
+		all = append(all, name)
+	}
+	sort.Strings(all)
+	return all
 }
 
 func refuse(why string) {
-	fmt.Fprintf(os.Stderr, "%s\nusage: awfy NAME SIZE [ROUNDS]\n  NAME is one of: %s\n", why, strings.Join(names, " "))
+	fmt.Fprintf(os.Stderr, "%s\nusage: awfy NAME SIZE [ROUNDS]\n  NAME is one of: %s\n", why, strings.Join(names(), " "))
 	os.Exit(2)
 }
 

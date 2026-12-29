@@ -33,6 +33,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
+//go:build !only || only_permute
+
 package main
 
 // Permute makes every order of seven numbers.
@@ -76,4 +78,8 @@ func (p *Permute) verifyResult(result any) bool {
 
 func (p *Permute) innerBenchmarkLoop(innerIterations int) bool {
 	return defaultInnerBenchmarkLoop(p, innerIterations)
+}
+
+func init() {
+	programs["Permute"] = func() Benchmark { return &Permute{} }
 }

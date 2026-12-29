@@ -74,7 +74,20 @@ var programs: struct {
     towers: Towers = .{},
 } = .{};
 
+// A build whose root file names one program (`only_sieve.zig`) holds that one, the way anybody builds a program
+// of theirs. The compiler looks at nothing that isn't used, so the others aren't in it.
+const root = @import("root");
+var the_one: if (@hasDecl(root, "Only")) root.Only else struct {} = .{};
+
 fn benchmarkFromName(name: []const u8) ?Benchmark {
+    if (comptime @hasDecl(root, "Only")) {
+        return if (std.mem.eql(u8, name, root.name)) Benchmark.init(root.Only, &the_one) else null;
+    } else {
+        return anyFromName(name);
+    }
+}
+
+fn anyFromName(name: []const u8) ?Benchmark {
     if (std.mem.eql(u8, name, "Bounce")) return Benchmark.init(Bounce, &programs.bounce);
     if (std.mem.eql(u8, name, "CD")) return Benchmark.init(CD, &programs.cd);
     if (std.mem.eql(u8, name, "Havlak")) return Benchmark.init(Havlak, &programs.havlak);

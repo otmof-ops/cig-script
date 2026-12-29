@@ -33,6 +33,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
+//go:build !only || only_storage
+
 package main
 
 // Storage builds a tree of arrays, four wide and seven deep.
@@ -69,4 +71,8 @@ func (s *Storage) verifyResult(result any) bool {
 
 func (s *Storage) innerBenchmarkLoop(innerIterations int) bool {
 	return defaultInnerBenchmarkLoop(s, innerIterations)
+}
+
+func init() {
+	programs["Storage"] = func() Benchmark { return &Storage{} }
 }

@@ -33,6 +33,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
+//go:build !only || only_sieve
+
 package main
 
 // Sieve counts the primes below 5000.
@@ -68,4 +70,8 @@ func (s *Sieve) verifyResult(result any) bool {
 
 func (s *Sieve) innerBenchmarkLoop(innerIterations int) bool {
 	return defaultInnerBenchmarkLoop(s, innerIterations)
+}
+
+func init() {
+	programs["Sieve"] = func() Benchmark { return &Sieve{} }
 }
