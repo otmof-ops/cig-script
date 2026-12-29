@@ -1200,7 +1200,7 @@ def main(argv=None):
     ap.add_argument("--programs", action="append", default=[], metavar="DIR",
                     help="a further folder with a suite.toml; its programs join the suite of the same name (repeatable)")
     sub = ap.add_subparsers(dest="command", required=True)
-    for word in ("list", "fetch", "verify", "build", "modes", "sizes", "clean", "check", "measure", "board", "programs", "holdout", "all"):
+    for word in ("list", "fetch", "verify", "build", "modes", "sizes", "clean", "check", "measure", "limits", "board", "programs", "holdout", "all"):
         p = sub.add_parser(word)
         if word not in ("board", "programs", "holdout"):
             p.add_argument("language", nargs="*")
@@ -1216,19 +1216,22 @@ def main(argv=None):
         if word == "clean":
             p.add_argument("--archives", action="store_true",
                            help="also remove the archives of the named languages that are installed")
-        if word in ("check", "measure", "all"):
+        if word in ("check", "measure", "limits", "all"):
             p.add_argument("--only", help="programs, by name or suite/name, with commas")
             p.add_argument("--size", choices=("small", "full"), default="small" if word == "check" else "full")
             p.add_argument("--machine", default=os.environ.get("CIG_FIELD_MACHINE"),
                            help="the machine's class, such as `x86-64 laptop`: never its name (CIG_FIELD_MACHINE)")
             p.add_argument("--session", help="the rows' file name; an old name goes on after its last pass")
-            p.add_argument("--passes", type=int, default=11, help="at least 11 (SPEC.md B1)")
+            p.add_argument("--passes", type=int, default=5 if word == "limits" else 11,
+                           help="at least 5 (SPEC.md B9)" if word == "limits" else "at least 11 (SPEC.md B1)")
             p.add_argument("--rounds", type=int, default=30, help="rounds inside one process, at least 20")
             p.add_argument("--rounds-most", type=int, default=120, help="for a start that never settles")
             p.add_argument("--budget", type=int, default=20, help="seconds a rounds start may take before it gets fewer rounds")
             p.add_argument("--look", type=int, default=3,
                            help="passes after which a side that can't be the best goes on no more (0: every side in every pass)")
-            p.add_argument("--builds", type=int, default=7 if word != "check" else 1,
+            p.add_argument("--limits", default="16,32,64,128,256,512" if word == "limits" else None,
+                           help="megabytes, with commas, that a program and everything it starts gets (`limits` alone)")
+            p.add_argument("--builds", type=int, default=7 if word not in ("check", "limits") else 1,
                            help="builds of each built program from nothing, and as many after an edit (7 are the fewest a verdict takes)")
             p.add_argument("--seed", default="388", help="of the passes' order and the paths' lengths")
             p.add_argument("--no-twice", dest="twice", action="store_false",
@@ -1248,7 +1251,7 @@ def main(argv=None):
             p.add_argument("--out", help="where data/field and docs/field are written (default: the repository)")
             p.add_argument("--gaps", default=os.path.join(HERE, "gaps.toml"))
             p.add_argument("--least", type=int, help="values a side a verdict needs (11; 5 in a dry run)")
-        if word in ("board", "holdout", "measure", "all"):
+        if word in ("board", "holdout", "measure", "limits", "all"):
             p.add_argument("--holdout", default=os.path.join(HERE, "holdout.toml"))
         if word == "holdout":
             p.add_argument("--draw", action="store_true", help="add a draw for the programs that are in none")
@@ -1277,7 +1280,7 @@ def main(argv=None):
                 raise Refuse("clean --archives wants the languages named")
             return 0 if clean(field, names, archives=args.archives) else 1
         suites = load_suites(args.programs)
-        if args.command in ("check", "measure", "all"):
+        if args.command in ("check", "measure", "limits", "all"):
             import measure
             if args.command == "all" and args.no_network:
                 raise Refuse("`all` fetches, and --no-network forbids that: run `field.py build`, then `field.py measure --no-network`, then `field.py board`")
@@ -1298,10 +1301,11 @@ def main(argv=None):
                 for suite in suites.values():
                     if suite_source(field, suite):
                         say(f"{suite.name}: source at {suite.source['commit'][:12]}, sha256 right")
-        if args.command in ("check", "measure", "all"):
+        if args.command in ("check", "measure", "limits", "all"):
             if args.command != "check" and not holdout(args.holdout, suites):
                 raise Refuse("a program is in no draw of holdout.toml: nothing is measured before it is drawn")
-            status = measure.run(field, suites, args, ["check"] if args.command == "check" else ["check", "measure"])
+            parts = {"check": ["check"], "limits": ["check", "limits"]}.get(args.command, ["check", "measure"])
+            status = measure.run(field, suites, args, parts)
             if args.command != "all" or status == 3:
                 return status
             if not board_files(args, field):

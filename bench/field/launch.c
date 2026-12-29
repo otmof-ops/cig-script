@@ -291,7 +291,10 @@ int main(int argc, char **argv) {
         if (counters && pipe2(gate, O_CLOEXEC) != 0) die("pipe");
         struct watch w = {.state = 0, .due = NEVER, .late = 0, .memory = memory};
         pthread_t watcher;
-        if (pthread_create(&watcher, NULL, watch, &w) != 0) die("pthread_create");
+        pthread_attr_t small; /* the launcher lies inside a run's memory limit, so its thread gets no 8 MB of stack */
+        if (pthread_attr_init(&small) != 0 || pthread_attr_setstacksize(&small, 256 << 10) != 0) die("pthread_attr");
+        if (pthread_create(&watcher, &small, watch, &w) != 0) die("pthread_create");
+        pthread_attr_destroy(&small);
         long long before = energy(joules);
         int64_t start = now_ns();
         pid_t child = fork();

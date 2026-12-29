@@ -126,7 +126,7 @@ Every measured program is started by `launch` (`launch.c`, built once by the mac
 | `minor_faults`, `major_faults` | count | `rusage`, added up | nothing |
 | `instructions`, `cycles`, `cache_misses`, `branch_misses` | count | `perf_event_open` in the launcher, user space only, inherited by children, started at `exec` | nothing |
 | `energy_uj` | µJ | the package's RAPL counter (`/sys/class/powercap/intel-rapl:0/energy_uj`) read by the launcher before `fork` and when nothing of the run is left; the whole package, so it means something only on a quiet machine | nothing |
-| `mhz` | MHz | `cycles` over `user_us`: how fast the processor ran during the start; `null` where counters can't be read or the start took under 1 ms | nothing |
+| `mhz` | MHz | `cycles` over `user_us`: how fast the processor ran during the start; `null` where counters can't be read, and for a start of under 50 ms of user time: the kernel tells a process's user time from its system time by its ticks, some milliseconds apart | nothing |
 | `heat_c` | °C | the processor package's temperature (`/sys/class/thermal`) just before the start | nothing |
 | `rounds_ns` | ns | the program's own clock, inside the process (B4) | nothing |
 | `home_bytes`, `bytes` | bytes | the sum of `st_size` of every file, a file linked twice counted once | nothing |
@@ -277,3 +277,25 @@ Two tables there judge nothing and are for whoever reads the board:
 `GAPS.md`: every cell that is behind, the largest ratio first; then every loss to a side beside the bar; then every other open cell, with its reason, its ratio and its interval; then every cell with a start that never settled. `gaps.toml`, kept by hand, gives a cell its note and its `at the edge` mark (the six tests of the issue).
 
 When several sessions of one machine class are given, each program is taken whole from the newest session that timed it (a session's age is its first row's time), builds and all, so a cell never holds one session against another. The sizes without a program are the newest measuring session's.
+
+### B9. The same memory for everybody
+
+A runtime chooses how much memory it takes, and one that takes more collects its garbage less often. So time and memory are one bargain, and two columns beside each other don't show what it costs. `field.py limits` asks the question a container asks: with this much memory, who still runs, and how fast?
+
+- **The limit** holds for a program, everything it starts, and its files in memory, all together: a cgroup's `memory.max`, without swap. By itself `systemd-run --user` makes it, with `OOMPolicy=continue`: when the kernel ends one process of a run for want of memory, the others go on, as they do in a container. `CIG_FIELD_LIMIT` is another command that does, with `{mb}` in it, for a machine whose users have no systemd of their own. The launcher is inside too; it holds under a megabyte.
+- **The same megabytes for every side** (`--limits 16,32,64,128,256,512`), and not multiples of what each side needs at least, as [the DaCapo people](https://www.dacapobench.org/assets/pdf/dacapo-asplos-2025-with-appendix.pdf) compare collectors of one language: between languages, what the runtime itself takes is part of the answer.
+- **It's checked first.** `known.c` takes three quarters of each limit and has to run, then five quarters and has to fail. Otherwise nothing is measured.
+- **A start** is a whole first run at the full size, in a home that never saw the program, on all fast cores, as in B1. It fails if it prints anything but the right result, if the kernel ends it, or if it takes more than twenty times what it takes without a limit (ten seconds at least). What fails is started once more, and only what fails twice doesn't run.
+- **The passes** (5 at least) have an order of their own, over every side, program and limit. The first one goes from no limit down to the smallest. A side that didn't run under a limit there isn't asked under a smaller one, and it isn't asked again.
+- **The rows** are `part = "limit"`, with `limit_mb` (`null` without one), `pass`, `attempt`, and every reading of B2. `limit-known` rows hold the check.
+- **The page** (`limits.py ROWS --out LIMITS.md`) has for each side and limit how many programs run, and the geometric mean of their medians over the same side's without a limit; and for each of cig's sides, at each limit, how it stands to the quickest side of its bar that still runs. A program counts under a limit where every pass ran.
+
+None of it is judged, and it's in no tally of the board.
+
+### B10. How long is warming up?
+
+B4 looks for the end of warming up in 30 rounds, and in 120 at the most. It can't see what comes later: [Traini and others](https://arxiv.org/pdf/2209.15369) found Java benchmarks still getting quicker after 300, and a runtime whose best code comes in round 400 is called flat in round 120. That would help cig, wherever a rival is the late one.
+
+So once a version of a side there are long starts: `field.py measure --rounds 2000 --rounds-most 2000 --budget 600 --look 0 --passes 3 --dry`. `settled.py` works out of each what a board would have read off its first rounds, and holds that against the level that the whole start comes to (B4 on all of it). Its page names every side that a board has slower or quicker than it gets by more than 1%, with the rounds it would need: 30 doubled as often as it takes for the value to stay within 1% from there on. And for each program it says how many rounds a session needs, by the sides that come within a tenth of the best of their tier.
+
+A board's own rounds are chosen by that page.
