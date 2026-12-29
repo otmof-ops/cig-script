@@ -1,0 +1,23 @@
+[
+  {
+    "name": "cig-425",
+    "repository": "cig-script",
+    "commit": "9361f1aa69353502b244945bca4300590d5f0376",
+    "bins": "cig",
+    "trained": true
+  },
+  {
+    "name": "cig-quiet",
+    "repository": "cig-script",
+    "commit": "e5fced13b32f6fc718dfd5b7868f3f4167c124c4",
+    "bins": "cig",
+    "trained": true
+  },
+  {
+    "name": "cc-188",
+    "repository": "cig-compile",
+    "commit": "31a4ce191f8d9aa9814b10d59489028fb450a394",
+    "bins": "cigcompile cig-runtime cig-cherry",
+    "trained": false
+  }
+]
