@@ -646,6 +646,48 @@ fn the_loop_calls_a_body_with_no_frame() {
     assert_eq!(by_the_loop(EVERY_CALL, &with, one).1, [0; 3]);
 }
 
+/// A body begins on registers that have nothing, whatever the VM ran there before. Of the
+/// functions that have no body, `full` has more registers than the one that calls it, and
+/// leaves a list in each. `wide` calls first, down to a body that runs below its registers,
+/// and fills them after that. `deep` lies where both of them lay: a body of these tests
+/// looks at each of its registers.
+#[test]
+fn a_body_finds_nothing_of_what_the_vm_ran_before() {
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h", "k", "l", "m", "o"];
+    let each = |of: &dyn Fn(&str) -> String| names.map(of).concat();
+    let lists = each(&|name| format!("  roll {name} = [i]\n"));
+    let numbers = each(&|name| format!("  roll {name} = i\n"));
+    let src = format!(
+        "pull deep(i) {{\n{numbers}  snuff i + o\n}}\n\
+         pull full(i) {{\n{lists}  snuff len(a) + len(o)\n}}\n\
+         pull behind_full(i) {{\n  roll t = full(i)\n  t = t + deep(i)\n  snuff t\n}}\n\
+         pull low(i) {{\n  snuff deep(i)\n}}\n\
+         pull wide(i) {{\n  roll t = low(i)\n{lists}  snuff t + len(a) + len(o)\n}}\n\
+         pull behind_wide(i) {{\n  roll t = wide(i)\n  t = t + deep(i)\n  snuff t\n}}\n\
+         roll s = 0\n\
+         for i in 0..5 {{\n  s = s + behind_full(i)\n  s = s + behind_wide(i)\n}}\n\
+         exhale s\n"
+    );
+    let want = walked(&src, 0).0;
+    for style in CALLED {
+        let (printed, calls, _) = by_the_loop(&src, &["deep"], style);
+        assert_eq!(printed, want, "{}", style.0);
+        assert!(calls[0] + calls[1] > 10, "{}: {calls:?}", style.0);
+    }
+}
+
+/// A builtin that is called through a value copies what it is given and leaves it in its
+/// registers. The runtime lets go of that before a body goes on, as of whatever a function
+/// of the script left there: the bodies of these tests look at each register behind a call.
+#[test]
+fn a_builtin_that_is_called_as_a_value_leaves_nothing_behind() {
+    let src = "pull by(f, x) {\n  snuff f(x)\n}\npull work(n) {\n  stick size = len\n  stick all = [len, str]\n  roll t = 0\n  for i in 0..n {\n    t = t + size([i, i])\n    t = t + by(len, [i, i, i])\n    t = t + len(all[1]([i]))\n    t = t + size(\"ab\")\n    t = t + by(size, {a: i})\n  }\n  snuff t\n}\nexhale work(4)\n";
+    assert_eq!(script_agrees_under_bodies(src, 0), "44\n");
+    for budget in 1..60 {
+        script_agrees_under_bodies(src, budget);
+    }
+}
+
 /// What `m` gives where its function 1 has a body and no other has, and how
 /// many calls the VM's loop had that body run to its return.
 fn module_by_the_loop(m: &Module) -> (String, u64) {

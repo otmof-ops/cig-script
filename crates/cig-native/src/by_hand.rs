@@ -106,6 +106,22 @@ pub fn lets_go<H: Host>(ctx: &mut Context, host: &mut H, regs: core::ops::Range<
     }
 }
 
+/// What register `reg` of the function whose `R(0)` is at `r0` holds: its tag, and
+/// its word where a value of that tag has one of eight bytes.
+pub fn holds(r0: *const u8, reg: usize) -> (u8, u64) {
+    let at = r0.wrapping_add(reg * value::SIZE);
+    // SAFETY: a register of the frame, which `enters` found room for. Null and a bool
+    // write less than a word.
+    unsafe {
+        let tag = at.byte_add(value::TAG).read();
+        match tag {
+            value::NULL => (tag, 0),
+            value::BOOL => (tag, at.byte_add(value::PAYLOAD).read().into()),
+            _ => (tag, at.byte_add(value::PAYLOAD).cast::<u64>().read()),
+        }
+    }
+}
+
 /// Null in register `reg` of the function whose `R(0)` is at `r0`, where what
 /// it held owns nothing. `false` where it does, and nothing is changed.
 pub fn is_null_now(r0: *mut u8, reg: usize) -> bool {

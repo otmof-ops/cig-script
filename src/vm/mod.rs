@@ -2045,8 +2045,6 @@ impl $Host<'_, '_, '_> {
         #[cfg(test)]
         native::CARRIED.with(|n| n.set(n.get() + 1));
         let floor = self.m.frames.len();
-        // Its own registers above the call are the called function's now.
-        self.m.reaches(self.base.saturating_add(self.proto.reg_count));
         // Where an error the call itself raises is offered to the tries.
         if let Some(f) = self.m.frames.last_mut() {
             f.pc = d.pc as usize;
@@ -2093,131 +2091,122 @@ impl $Host<'_, '_, '_> {
                 // pc: stop At the pc, the driver sees it.
                 break;
             };
-            match d.op {
-                // What ends the frame is the VM's own loop's to run.
-                Op::RET | Op::TAILCALL => break,
-                // A call of a compiled function of this program is
-                // carried through to its return, on frames above this
-                // one. Where the stack has no room for the VM's loop
-                // once more, `run` stops At the call instead, and the
-                // VM's own loop makes it: the body is told either way.
-                // A `callf` is always such a call: its callee is in the
-                // instruction, and `R(A)` is not looked at.
-                Op::CALL | Op::CALLF
-                    if d.op == Op::CALLF || self.callee_is_this_program(d) =>
-                {
-                    if !self.may_carry() {
-                        break;
-                    }
-                    let carried = self.call_through(d);
-                    self.m.leave_nothing_from(self.base + d.a as usize + 1);
-                    match carried {
-                        Ok(()) => {
-                            pc = pc.saturating_add(d.width as usize);
-                            continue;
-                        }
-                        Err(e) => {
-                            self.raised = Some(e);
-                            return NativeStop::Raised(pc as u32);
-                        }
-                    }
-                }
-                _ => {}
+            // What a call is made with lies up to there.
+            let lies = lies_from(d, self.proto);
+            if let Some((_, end)) = lies {
+                self.m.reaches(self.base.saturating_add(end));
             }
-            // The VM's fast loop first, as in a function without a body:
-            // it comes back at the first instruction it does not run, or
-            // where the pc leaves the range.
-            #[cfg(test)]
-            let fast = self.proto.plain || !CELLS_GENERAL.with(std::cell::Cell::get);
-            #[cfg(not(test))]
-            let fast = true;
-            if fast && !self.proto.lines().stop(pc) {
-                match self.m.run_fast_inside(self.proto, pc, self.base, from, to) {
-                    // It went on: the range and the instruction it
-                    // stands at are looked at again.
-                    Ok(next) if next != pc => {
-                        #[cfg(test)]
-                        beside(self.proto, 1);
-                        pc = next;
-                        continue;
-                    }
-                    // It does not run this one: the general path does.
-                    Ok(_) => {}
-                    Err(e) => {
-                        // The loop left the frame's pc at the instruction.
-                        let at = self.m.frames.last().map_or(pc, |f| f.pc);
-                        self.raised = Some(e);
-                        return NativeStop::Raised(u32::try_from(at).unwrap_or(u32::MAX));
-                    }
-                }
+            let Some(ran) = self.run_one(d, pc, (from, to)) else {
+                break;
+            };
+            // Machine code goes on behind it, or whoever called the body does.
+            // Whichever way it ran, and whatever it called, nothing of that is left.
+            if let Some((first, _)) = lies {
+                self.m.leave_nothing_from(self.base.saturating_add(first));
             }
-            // The frame's pc is where an error raised by this
-            // instruction is offered to the tries.
-            if let Some(f) = self.m.frames.last_mut() {
-                f.pc = pc;
-            }
-            // A method of a map is a call as well, on frames above this one. A body may
-            // have put its function and its arguments there before it asked for this.
-            let is_method = matches!(d.op, Op::CALLM | Op::CALLM_L);
-            if is_method {
-                let takes = match d.op {
-                    Op::CALLM => d.c as usize,
-                    _ => self.proto.lists.get(d.c as usize).map_or(0, |list| list.len()),
-                };
-                self.m.reaches(self.base + self.proto.reg_count + 1 + takes);
-            }
-            if is_method && self.proto.plain && self.may_carry() {
-                let floor = self.m.frames.len();
-                let made = method_of_a_map(&mut *self.m, self.program, self.proto, self.base, d)
-                    .and_then(|of| quick_method(&mut *self.m, self.program, of, d));
-                if made.is_some() {
-                    let carried = self.run_down_to(floor, None);
-                    self.m.leave_nothing_from(self.base + self.proto.reg_count);
-                    match carried {
-                        Ok(()) => {
-                            pc = pc.saturating_add(d.width as usize);
-                            continue;
-                        }
-                        Err(e) => {
-                            self.raised = Some(e);
-                            return NativeStop::Raised(pc as u32);
-                        }
-                    }
-                }
-            }
-            let span = self.proto.spans.get(pc).copied().unwrap_or_default();
-            let flow = self
-                .m
-                .step_for_body(self.program, self.proto, d, self.base, span);
-            if is_method {
-                self.m.leave_nothing_from(self.base + self.proto.reg_count);
-            }
-            match flow {
-                Ok(Flow::Next(next)) => pc = next,
-                // A `steps` found a recording open or asked for, and left
-                // the frame on top as it was: the range goes on. The
-                // recording waits for the driver under this body.
-                Ok(Flow::Switched) if d.op == Op::STEPS => {
-                    pc = pc.saturating_add(d.width as usize);
-                }
-                Ok(Flow::Return(_)) | Ok(Flow::Switched) | Ok(Flow::Behind) => {
-                    // 2.3: `run` runs no instruction that can do this.
-                    // That it did is an internal error, kept and raised.
-                    self.raised = Some(Box::new(
-                        internal(format!(
-                            "`run` saw a flow out of an instruction it does not run (pc {pc})"
-                        ))
-                        .at(span),
-                    ));
-                    return NativeStop::Raised(pc as u32);
-                }
-                Err(e) => {
+            match ran {
+                Ok(next) => pc = next,
+                Err((e, at)) => {
                     self.raised = Some(e);
-                    return NativeStop::Raised(pc as u32);
+                    return NativeStop::Raised(u32::try_from(at).unwrap_or(u32::MAX));
                 }
             }
         }
         NativeStop::At(pc as u32)
+    }
+
+    /// The instruction `d` at `pc`, and those after it that the fast loop runs with
+    /// it inside of `from..to`: the pc to go on at, or an error with the pc it was
+    /// raised at. `None`, with nothing done, where it is not this frame's to run
+    /// here.
+    #[inline(always)]
+    fn run_one(
+        &mut self,
+        d: &DecodedInstr,
+        pc: usize,
+        (from, to): (usize, usize),
+    ) -> Option<Result<usize, (Fault, usize)>> {
+        let next = pc.saturating_add(d.width as usize);
+        match d.op {
+            // What ends the frame is the VM's own loop's to run.
+            Op::RET | Op::TAILCALL => return None,
+            // A call of a compiled function of this program is
+            // carried through to its return, on frames above this
+            // one. Where the stack has no room for the VM's loop
+            // once more, `run` stops At the call instead, and the
+            // VM's own loop makes it: the body is told either way.
+            // A `callf` is always such a call: its callee is in the
+            // instruction, and `R(A)` is not looked at.
+            Op::CALL | Op::CALLF if d.op == Op::CALLF || self.callee_is_this_program(d) => {
+                if !self.may_carry() {
+                    return None;
+                }
+                let carried = self.call_through(d);
+                return Some(carried.map(|()| next).map_err(|e| (e, pc)));
+            }
+            _ => {}
+        }
+        // The VM's fast loop first, as in a function without a body:
+        // it comes back at the first instruction it does not run, or
+        // where the pc leaves the range.
+        #[cfg(test)]
+        let fast = self.proto.plain || !CELLS_GENERAL.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let fast = true;
+        if fast && !self.proto.lines().stop(pc) {
+            match self.m.run_fast_inside(self.proto, pc, self.base, from, to) {
+                // It went on: the range and the instruction it
+                // stands at are looked at again.
+                Ok(next) if next != pc => {
+                    #[cfg(test)]
+                    beside(self.proto, 1);
+                    return Some(Ok(next));
+                }
+                // It does not run this one: the general path does.
+                Ok(_) => {}
+                Err(e) => {
+                    // The loop left the frame's pc at the instruction.
+                    let at = self.m.frames.last().map_or(pc, |f| f.pc);
+                    return Some(Err((e, at)));
+                }
+            }
+        }
+        // The frame's pc is where an error raised by this
+        // instruction is offered to the tries.
+        if let Some(f) = self.m.frames.last_mut() {
+            f.pc = pc;
+        }
+        // A method of a map is a call as well, on frames above this one.
+        let is_method = matches!(d.op, Op::CALLM | Op::CALLM_L);
+        if is_method && self.proto.plain && self.may_carry() {
+            let floor = self.m.frames.len();
+            let made = method_of_a_map(&mut *self.m, self.program, self.proto, self.base, d)
+                .and_then(|of| quick_method(&mut *self.m, self.program, of, d));
+            if made.is_some() {
+                let carried = self.run_down_to(floor, None);
+                return Some(carried.map(|()| next).map_err(|e| (e, pc)));
+            }
+        }
+        let span = self.proto.spans.get(pc).copied().unwrap_or_default();
+        let flow = self
+            .m
+            .step_for_body(self.program, self.proto, d, self.base, span);
+        Some(match flow {
+            Ok(Flow::Next(next)) => Ok(next),
+            // A `steps` found a recording open or asked for, and left
+            // the frame on top as it was: the range goes on. The
+            // recording waits for the driver under this body.
+            Ok(Flow::Switched) if d.op == Op::STEPS => Ok(next),
+            Ok(Flow::Return(_)) | Ok(Flow::Switched) | Ok(Flow::Behind) => {
+                // 2.3: `run` runs no instruction that can do this.
+                // That it did is an internal error, kept and raised.
+                let what = format!(
+                    "`run` saw a flow out of an instruction it does not run (pc {pc})"
+                );
+                Err((Box::new(internal(what).at(span)), pc))
+            }
+            Err(e) => Err((e, pc)),
+        })
     }
 
     /// Run the frames above the first `floor` ones until all of them have
@@ -3006,6 +2995,31 @@ impl Host for $Host<'_, '_, '_> {
 }
 
 body_host_helpers!(BodyHost);
+
+/// Where what a call is made with lies, among the registers of the function `proto` that
+/// has the call `d`: from the first of these up to the second. Behind the call none of
+/// them owns anything, nor any above them. That is what a body goes on with, whoever made
+/// the call and whatever was called: a function lets go of its registers, and a builtin
+/// leaves what it was given where it lay.
+///
+/// A call has it above its result. A method's function and its arguments lie above all of
+/// the caller's registers, where a body may have put them before it asked for this.
+///
+/// `None` for any other instruction: it puts nothing anywhere but into the registers that
+/// it writes, and what it reads stays there, for the function to read again.
+#[inline(always)]
+fn lies_from(d: &DecodedInstr, proto: &Proto) -> Option<(usize, usize)> {
+    let end = proto.reg_count;
+    match d.op {
+        Op::CALL | Op::CALLF => Some((d.a as usize + 1, end)),
+        Op::CALLM => Some((end, end + 1 + d.c as usize)),
+        Op::CALLM_L => {
+            let takes = proto.lists.get(d.c as usize).map_or(0, |list| list.len());
+            Some((end, end + 1 + takes))
+        }
+        _ => None,
+    }
+}
 
 /// Whether [`Host::quick`] may run an instruction of this kind: one the
 /// fast path runs that goes on at the next instruction and nowhere

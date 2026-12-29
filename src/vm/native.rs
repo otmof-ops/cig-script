@@ -2347,6 +2347,15 @@ impl Calling {
     /// The instruction at `pc` of `func`, by the helper this body runs its
     /// instructions with.
     fn one<H: Host>(&self, func: usize, pc: u32, ctx: &mut Context, host: &mut H) -> Stop {
+        let ahead = Registers::ahead(self.program(), func, pc, ctx);
+        let stop = self.one_unseen(func, pc, ctx, host);
+        if let Some(ahead) = ahead {
+            ahead.behind(stop, ctx);
+        }
+        stop
+    }
+
+    fn one_unseen<H: Host>(&self, func: usize, pc: u32, ctx: &mut Context, host: &mut H) -> Stop {
         let next = pc + self.instr(func, pc).map_or(1, |d| d.width);
         if THROUGH_AGAIN.with(Cell::get) {
             return host.again(ctx, pc);
@@ -2362,6 +2371,69 @@ impl Calling {
             }
         }
         host.run(ctx, pc, next)
+    }
+}
+
+/// The registers of a function ahead of an instruction that a host runs for its body, to be
+/// held to what they are behind it. Machine code goes on with what it knew: it looks at no
+/// register that the instruction doesn't write, and takes everything above a call's result
+/// for empty.
+#[cfg(test)]
+struct Registers<'p> {
+    d: &'p DecodedInstr,
+    func: usize,
+    had: Vec<(u8, u64)>,
+}
+
+#[cfg(test)]
+impl<'p> Registers<'p> {
+    /// Those that the instruction at `pc` of `func` is about to run on.
+    fn ahead(program: &'p super::Program, func: usize, pc: u32, ctx: &Context) -> Option<Self> {
+        let of = program.funcs.get(func)?;
+        let d = of.code.get(pc as usize)?.as_ref()?;
+        let had = (0..of.reg_count).map(|reg| by_hand::holds(ctx.frame, reg));
+        // One whose registers carry cells is no body's to know.
+        let had = if of.plain { had.collect() } else { Vec::new() };
+        Some(Registers { d, func, had })
+    }
+
+    /// The host came back with `stop`: if the body goes on, it finds these.
+    fn behind(self, stop: Stop, ctx: &Context) {
+        let (d, a) = (self.d, self.d.a as usize);
+        if !matches!(stop, Stop::At(next) if next != d.pc) {
+            return;
+        }
+        for (reg, had) in self.had.into_iter().enumerate() {
+            let is_written = match d.op {
+                Op::CALL | Op::CALLF if reg > a => {
+                    let is_empty = by_hand::holds(ctx.frame, reg).0 < cig_native::value::OWNS;
+                    let func = self.func;
+                    assert!(
+                        is_empty,
+                        "something is left in R{reg} of fn {func} behind {d:?}"
+                    );
+                    continue;
+                }
+                Op::FORPREP => reg == a + 3,
+                Op::FORLOOP => reg == a || reg == a + 3,
+                Op::ITERPREP => reg == a + 1 || reg == a + 2,
+                Op::ITERNEXT => reg == a + 2 || reg == a + 3,
+                Op::JMP | Op::LOOP | Op::TEST | Op::TESTN | Op::STEPS | Op::NOP => false,
+                Op::EQJ | Op::NEJ | Op::LTJ | Op::LEJ | Op::THROW | Op::EXHALE => false,
+                Op::SETFIELD | Op::SETINDEX | Op::APPENDLIST | Op::INSERTMAP => false,
+                Op::SETUP | Op::CELLSET | Op::PACK | Op::TRY_ENTER | Op::TRY_LEAVE => false,
+                Op::BURN_ENTER | Op::BURN_LEAVE | Op::COMP_ENTER | Op::COMP_LEAVE => false,
+                _ => reg == a,
+            };
+            if !is_written {
+                let has = by_hand::holds(ctx.frame, reg);
+                assert_eq!(
+                    has, had,
+                    "R{reg} of fn {} is another behind {d:?}",
+                    self.func
+                );
+            }
+        }
     }
 }
 
@@ -2636,10 +2708,19 @@ impl Placing {
             _ => next,
         };
         assert!(!inside || host.step_in(ctx));
+        if inside {
+            // The context says after that where the registers of the call in place are.
+            assert_eq!(host.run(ctx, pc, pc), Stop::At(pc));
+        }
+        let program = self.program.as_deref().filter(|_| to == next);
+        let ahead = program.and_then(|p| Registers::ahead(p, func, pc, ctx));
         let stop = match THROUGH_AGAIN.with(Cell::get) {
             true => host.again(ctx, pc),
             false => host.run(ctx, pc, to),
         };
+        if let Some(ahead) = ahead {
+            ahead.behind(stop, ctx);
+        }
         if inside {
             host.step_out(ctx);
         }
