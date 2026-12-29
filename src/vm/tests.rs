@@ -15205,13 +15205,23 @@ fn note(question: &Question) {
 /// `SAMPLED` with ten times the turns, asking `start` from its 4th sample on:
 /// the steps it asked at, and whether an answer is still awaited at its end.
 fn asking(start: fn(&Interp, Question) -> Option<Asked>) -> (Vec<u64>, bool) {
+    asking_beside(start, |_| false)
+}
+
+/// [`asking`], for a run whose compiler shares its one processor where `shares` says so.
+fn asking_beside(
+    start: fn(&Interp, Question) -> Option<Asked>,
+    shares: fn(&Interp) -> bool,
+) -> (Vec<u64>, bool) {
     ASKED.with(|a| a.borrow_mut().clear());
     let mut i = interp();
     i.asks = Some(Asks {
         first: 4,
+        alone: 0,
         a_try: 0,
         built: None,
         whom: Whom::ACompiler(start),
+        shares,
     });
     let src = SAMPLED.replace("0..400", "0..4000");
     let (r, _) = sampled(TestSampling::every(7, 3), || {
@@ -15248,6 +15258,38 @@ fn a_run_asks_when_it_has_run_enough_and_again_when_it_has_run_as_much_again() {
 }
 
 #[test]
+fn a_run_that_shares_its_processor_asks_when_it_has_taken_as_long_as_the_compile_will() {
+    let ask: fn(&Interp, Question) -> Option<Asked> = |_, question| {
+        note(&question);
+        let (_, answer) = std::sync::mpsc::sync_channel(1);
+        Some(Asked::AtWork(answer))
+    };
+    let (beside, _) = asking(ask);
+    let (alone, _) = asking_beside(ask, |_| true);
+    // A sample is seven steps here. With one processor the run waits for as many as go with the
+    // instructions of its two functions, or of the one that is warm by then.
+    let p = script_program(&SAMPLED.replace("0..400", "0..4000"));
+    let long = |f: usize| {
+        p.ready(f, Span::default()).expect("the function loads");
+        p.funcs.get(f).expect("a function").code.len() as u64
+    };
+    let all = long(0) + long(1);
+    let least = 7 * crate::burn::profiles::asks_alone_after(1);
+    let most = 7 * (crate::burn::profiles::asks_alone_after(all) + 2);
+    assert!(beside[0] < alone[0], "{beside:?} {alone:?}");
+    assert!(
+        (least..=most).contains(&alone[0]),
+        "{least} {most} {alone:?}"
+    );
+    // From there on it asks as any other does.
+    assert!(alone.len() > 3 && alone.len() <= beside.len(), "{alone:?}");
+    for pair in alone.windows(2) {
+        let grew = pair[1] as f64 / pair[0] as f64;
+        assert!((1.9..=2.7).contains(&grew), "{alone:?}");
+    }
+}
+
+#[test]
 fn a_run_says_which_functions_it_has_a_frame_of_when_it_asks() {
     // `outer` is called once and calls `inner` in its loop, which calls
     // itself: each question is asked in one of them, and says who is on the
@@ -15259,12 +15301,14 @@ fn a_run_says_which_functions_it_has_a_frame_of_when_it_asks() {
     let mut i = interp();
     i.asks = Some(Asks {
         first: 1,
+        alone: 0,
         a_try: 0,
         built: None,
         whom: Whom::ACompiler(|_, question| {
             note(&question);
             None
         }),
+        shares: |_| false,
     });
     let (r, _) = sampled(TestSampling::every(7, 3), || run(&mut i, &p));
     r.expect("ran");
@@ -15662,9 +15706,11 @@ fn refused_marked_by(
             let mut i = interp();
             i.asks = Some(Asks {
                 first: u64::MAX,
+                alone: 0,
                 a_try: 0,
                 built: Some(built),
                 whom: Whom::TheTin(|_| None),
+                shares: |_| false,
             });
             run_script(&mut i, &p).expect("ran");
             let reads = SAMPLING.with(|s| s.borrow().as_ref().map_or(0, |plan| plan.reads));

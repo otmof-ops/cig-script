@@ -42,6 +42,24 @@ the release does not publish without one (`tests/release_corpus.rs`,
   turns texts into numbers 0.63, and a loop that catches an error in each turn 0.89 to
   0.93. A `try` with a `finally` or with a burn inside keeps its record, and so does
   every other one of its function.
+- **On one processor a script's first run gets its machine code, too** (#388, decision
+  0015). The compiler that a run asks gives way to everything else. In a container with
+  one processor, or on a small virtual machine, that meant: until the run was over. It
+  shares the processor now, and gives way once the run has ended. First runs of 0.24 to
+  0.55 s take 0.16 to 0.27 of that. Since the run pays for the compile there, it asks when
+  it has taken about as long as that will. So 22 shorter scripts take what they took in
+  the mean, and one that ends just then a third longer. A script that sleeps, as a game
+  does between two frames, keeps the processor for its frames as before.
+- **A script's first run has more machine code, and sooner** (#388, decision 0015).
+  With a processor to spare a run asks for it after 7 ms however long the script is; one
+  of 54 kB waited for 83. When it has its answer it asks for what turned hot meanwhile,
+  where it waited until it had run as much bytecode again, which often was never. And
+  `cig` tells the compiler how many processors are free (`--threads`), since that one
+  opens no file and can't see it, and it makes as many functions at a time. The next
+  CigCompile takes that. With it, whole first runs of the twelve programs of Are We Fast
+  Yet take 0.92 of the time in the mean, CD 0.69, List 0.76 and the others 0.93 to 1.03.
+  Scripts that are over within 50 ms take what they took. The first question a home ever
+  asks takes ten milliseconds less.
 - **Two texts are compared eight bytes at a time in every release for Linux** (#388).
   These releases are linked with musl, whose `memcmp` looks at one byte at a time, and
   every `==` and `<` of two texts, every sort of names and many a look into a map went

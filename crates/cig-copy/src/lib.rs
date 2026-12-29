@@ -35,6 +35,7 @@
 #![no_std]
 #![no_builtins]
 
+#[cfg(any(test, target_env = "musl"))]
 mod compare;
 
 #[cfg(target_env = "musl")]
