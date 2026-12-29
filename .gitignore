@@ -4,3 +4,6 @@
 
 # Python
 __pycache__/
+
+# What bench/compute/csv.cig writes where it is run
+/bench/compute/bench.csv

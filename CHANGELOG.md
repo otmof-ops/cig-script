@@ -33,6 +33,12 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **Two texts are compared eight bytes at a time in every release for Linux** (#388).
+  These releases are linked with musl, whose `memcmp` looks at one byte at a time, and
+  every `==` and `<` of two texts, every sort of names and many a look into a map went
+  through it. `cig-copy` has one that reads eight at once now. `==` and `<` on names of
+  47 characters take 0.40 of the cycles they took, sorting 4,000 names 0.51, and
+  programs of short texts what they took.
 - **Machine code finds a character by itself, and makes a list longer where it lies**
   (#388). Its context says where the texts of one character are (`letters`), and the
   runtime repeats the list of `[null].repeat(n)` in place (`repeated`). Nothing in cig
