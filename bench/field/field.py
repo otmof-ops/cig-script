@@ -17,7 +17,8 @@ installed as a normal user, started, measured and put on the board by one comman
     measure   the passes: both clocks, memory, counters, energy; rows into run/rows/ (measure.py)
     board     board.csv, BOARD.md and GAPS.md from the rows, then held to check_board.py byte for byte
     programs  the names of the programs (--json: as a list)
-    holdout   the hold-out draw of holdout.toml made again and compared; --draw adds new programs
+    holdout   the hold-out draw of holdout.toml made again and compared; --draw adds new programs,
+              --spent WHY marks what is held out as worked on
     all       fetch, build, check, measure and board, in that order
 
 Nothing is unpacked, built or started before its sum (and its signature,
@@ -240,15 +241,18 @@ class Field:
         lacking = self.unmet(own)
         return "; ".join(lacking) if lacking else None
 
-    def places(self, name, mode=None, program=None, suite=None):
-        """What the {words} of a command stand for, for one side and one program."""
+    def places(self, name, mode=None, program=None, suite=None, alone=None):
+        """What the {words} of a command stand for, for one side and one program. `alone`: the one program that a
+        build of a harness of many holds."""
         side = f"{name}-{mode}" if mode else name
         places = {"prefix": self.prefix(name) or "", "jobs": str(jobs()), "arch": self.arch, "ours": self.ours or ""}
+        # What tells GCC and clang to write for this very processor: each names it its own way on ARM.
+        places["native"] = "-mcpu=native" if self.arch == "aarch64" else "-march=native"
         places["home"] = os.path.join(self.root, "run", "home", side)
         if program:
             stem = os.path.splitext(os.path.basename(program))[0]
             places["program"] = program
-            places["exe"] = os.path.join(self.root, "bin", *([suite] if suite else []), stem, side)
+            places["exe"] = os.path.join(self.root, "bin", *([suite] if suite else []), stem, *([alone] if alone else []), side)
         for other in self.tables:
             places[f"prefix:{other}"] = self.prefix(other) or ""
         return places
@@ -723,7 +727,7 @@ def mode_commands(field, name, mode, program, args=()):
     """The build command (or None), the run command, the environment and the places
     of one side for one program. `args` go where the mode writes {args}, else at the end."""
     places = field.places(name, mode["name"], program)
-    cmd_build = [fill(w, places) for w in mode["build"]] if "build" in mode else None
+    cmd_build = [fill(w, places) for w in mode["build"] if w != "{only}"] if "build" in mode else None
     cmd_run = []
     for word in mode["run"]:
         cmd_run += list(args) if word == "{args}" else [fill(word, places)]
@@ -1019,7 +1023,7 @@ def suite_source(field, suite, fetch=True):
     return folder
 
 
-def side_commands(field, suite, prog, name, mode, size, rounds=None, at=None):
+def side_commands(field, suite, prog, name, mode, size, rounds=None, at=None, source_at=None):
     """One side's commands for one program of a suite, or None where the side's language has no such
     program: {"program", "build", "run", "env", "places", "args"}. For a fetched program the suite's
     wrapper of that language is what is started (`[side.SOURCE]`), with {src} and {suite} as places."""
@@ -1040,17 +1044,27 @@ def side_commands(field, suite, prog, name, mode, size, rounds=None, at=None):
     # A further folder's own program may have the name of one of the suite's (a harness of all its
     # programs), so what is built of it lies apart, and {suite} is the folder it lies in.
     apart = "+" if kind == "ours" and folder != suite.folder else ""
-    places = field.places(name, mode["name"], program, suite.name + apart)
+    # Where the side can build one program alone, what's built lies by the program's name and not by the harness's.
+    alone = prog if "{only}" in mode.get("build", []) and side.get("only") else None
+    shared = kind != "ours" or sum(p["where"].get(source) == where for p in suite.programs.values()) > 1
+    places = field.places(name, mode["name"], program, suite.name + apart, alone)
     places.update(src=suite.src(field), suite=folder if kind == "ours" else side.get("folder", folder))
-    env = field.child_env(name, places, {**side.get("env", {}), **mode.get("env", {})})
-    cmd_build = [fill(w, places) for w in mode["build"]] if "build" in mode else None
+    env = field.child_env(name, dict(places, **(source_at or {})), {**side.get("env", {}), **mode.get("env", {})})
+    words = {"stem": prog, "class": suite.programs[prog]["full"][0], "file": os.path.basename(rel)}
+    cmd_build = None
+    if "build" in mode:
+        cmd_build, there = [], dict(places, **(source_at or {}))    # a build may be of a copy of the source (measure.py)
+        for word in mode["build"]:
+            cmd_build += [fill(w, words) for w in side.get("only", [])] if word == "{only}" else [fill(word, there)]
     there = dict(places, **(at or {}))      # a run may be of a copy in another place (measure.py)
     cmd_run = []
     for word in mode["run"]:
         cmd_run += args if word == "{args}" else [fill(word, there)]
     if "{args}" not in mode["run"]:
         cmd_run += args
-    return {"program": program, "build": cmd_build, "run": cmd_run, "env": env, "places": places, "args": args}
+    edited = fill(side["edit"], words) if "edit" in side else None
+    return {"program": program, "build": cmd_build, "run": cmd_run, "env": env, "places": places, "args": args,
+            "alone": alone is not None or not shared, "edit": edited, "comment": side.get("comment", "//")}
 
 
 # ---- the hold-out set ----------------------------------------------------------
@@ -1064,9 +1078,10 @@ def draw_held(seed, number, names, drawn_before, held_before):
     return sorted(name for _, name in numbered[:max(0, min(count, len(names)))])
 
 
-def holdout(path, suites, draw=False, seed=None):
-    """Makes every draw of holdout.toml again and refuses a file that does not agree; with `draw`
-    adds one for the programs that are in none yet (and writes the file where there is none)."""
+def holdout(path, suites, draw=False, seed=None, spent=None):
+    """Makes every draw of holdout.toml again and refuses a file that does not agree; with `spent`, a
+    reason, marks what is held out as worked on; with `draw` adds a draw for the programs that are in
+    none yet (and writes the file where there is none)."""
     doc = {"draw": []}
     if os.path.exists(path):
         with open(path, "rb") as f:
@@ -1076,27 +1091,45 @@ def holdout(path, suites, draw=False, seed=None):
     seed = doc.get("seed", seed)
     if seed is None:
         raise Refuse("the first draw needs its seed: --seed N")
-    drawn, held = [], []
-    for at, d in enumerate(doc.get("draw", []), 1):
-        again = draw_held(seed, d["number"], d["names"], len(drawn), len(held))
+    draws, marks = doc.get("draw", []), [m["after"] for m in doc.get("spent", [])]
+    if marks != sorted(set(marks)) or marks and not 1 <= marks[0] <= marks[-1] <= len(draws):
+        raise Refuse(f"{path}: a set is spent once, after a draw that is there: the file was changed by hand")
+
+    def held_when(number):
+        """What was held out when draw `number` was made: nothing of a set that was spent by then."""
+        last = max((after for after in marks if after < number), default=0)
+        return [name for d in draws[last:number - 1] for name in d["held"]]
+
+    drawn = []
+    for at, d in enumerate(draws, 1):
+        again = draw_held(seed, d["number"], d["names"], len(drawn), len(held_when(at)))
         if d["number"] != at or d["names"] != sorted(d["names"]) or again != d["held"] or set(d["names"]) & set(drawn):
             raise Refuse(f"{path}: draw {at} is not what its seed and names give ({', '.join(again) or 'nothing'}): the file was changed by hand")
         drawn += d["names"]
-        held += d["held"]
+    held = held_when(len(draws) + 1)
+    if spent:
+        if not held:
+            raise Refuse("nothing is held out, so there is nothing to spend")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"\n[[spent]]\nafter = {len(draws)}\ndate = {datetime.date.today().isoformat()}\nwhy = {json.dumps(spent)}\n")
+        say(f"holdout: spent: {', '.join(held)} are in the tuning set from now on")
+        held = []
     every = sorted(f"{s}/{p}" for s in suites for p in suites[s].programs)
     new = [name for name in every if name not in drawn]
     if draw and new:
-        number = len(doc.get("draw", [])) + 1
+        number = len(draws) + 1
         mine = draw_held(seed, number, new, len(drawn), len(held))
         lines = []
         if number == 1:
-            lines += ["# The hold-out set of issue #388: a quarter of all programs, never used to tune anything.",
+            lines += ["# The hold-out sets of issue #388: a quarter of all programs, drawn to tune nothing on them.",
                       "# Drawn before anything was measured, by `field.py holdout --draw` (SPEC.md B7):",
                       "#   rng = random.Random(f\"{seed}:{number}\"); each name of the draw, in sorted order, gets rng.random();",
                       "#   the (every name drawn so far + 2) // 4 - (names held out before) smallest are held out.",
                       "# A program added later is drawn by the same rule and seed, in a new draw over the new names",
                       "# alone, so adding one never moves another. `field.py holdout` makes every draw again and",
-                      "# refuses a file that does not agree. Nothing here is edited by hand.", "",
+                      "# refuses a file that does not agree. Nothing here is edited by hand.",
+                      "# Where a held-out program was worked on after all, `field.py holdout --spent WHY` says so: all that",
+                      "# was held out by then is in the tuning set, and the next draw starts from none.", "",
                       f"seed = {seed}"]
         lines += ["", "[[draw]]", f"number = {number}", f"date = {datetime.date.today().isoformat()}",
                   "names = [" + ", ".join(json.dumps(n) for n in new) + "]",
@@ -1107,7 +1140,7 @@ def holdout(path, suites, draw=False, seed=None):
         drawn += new
         held += mine
         new = []
-    say(f"holdout: seed {seed}; {len(held)} of {len(drawn)} programs held out: {', '.join(held)}")
+    say(f"holdout: seed {seed}; {len(held)} of {len(drawn)} programs held out: {', '.join(held) or 'none'}")
     if new:
         say(f"holdout: in no draw yet: {', '.join(new)} (`field.py holdout --draw`)")
         return False
@@ -1188,9 +1221,14 @@ def main(argv=None):
             p.add_argument("--budget", type=int, default=20, help="seconds a rounds start may take before it gets fewer rounds")
             p.add_argument("--look", type=int, default=3,
                            help="passes after which a side that can't be the best goes on no more (0: every side in every pass)")
-            p.add_argument("--builds", type=int, default=5 if word != "check" else 1, help="builds of each built program")
+            p.add_argument("--builds", type=int, default=7 if word != "check" else 1,
+                           help="builds of each built program from nothing, and as many after an edit (7 are the fewest a verdict takes)")
             p.add_argument("--seed", default="388", help="of the passes' order and the paths' lengths")
-            p.add_argument("--core", type=int, help="the core to pin to (default: the last performance core)")
+            p.add_argument("--no-twice", dest="twice", action="store_false",
+                           help="leave out what's measured twice to show the session's own noise (a side of each tier)")
+            p.add_argument("--cores", default="fast",
+                           help="what every program runs on: `fast` (all of the machine's performance cores), `one` of them, "
+                                "or a list such as 0-3,8. All but `fast` is a machine class of its own on the board")
             p.add_argument("--seconds", type=int, default=900, help="the longest one start or build may take")
             p.add_argument("--wait-most", type=int, default=3600, help="seconds to wait for a quiet machine")
             p.add_argument("--dry", action="store_true",
@@ -1208,11 +1246,12 @@ def main(argv=None):
         if word == "holdout":
             p.add_argument("--draw", action="store_true", help="add a draw for the programs that are in none")
             p.add_argument("--seed", type=int, help="of the first draw; later draws take the file's")
+            p.add_argument("--spent", metavar="WHY", help="what is held out has been worked on: it is in the tuning set from now on")
     args = ap.parse_args(argv)
     try:
         field = Field(args.field, args.versions, args.ours, args.ours_toml)
         if args.command == "holdout":
-            return 0 if holdout(args.holdout, load_suites(args.programs), args.draw, args.seed) else 1
+            return 0 if holdout(args.holdout, load_suites(args.programs), args.draw, args.seed, args.spent) else 1
         if args.command == "board":
             return 0 if board_files(args, field) else 1
         if args.command == "programs":

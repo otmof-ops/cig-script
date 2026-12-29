@@ -8,7 +8,7 @@ Every language cig is held against (issue #388), fetched at a pinned version, ch
 | `versions.toml` | the field: one table a side of the board, with its version, address, sha256, signature, build and modes |
 | `ours.toml` | cig's own sides, in the same format; nothing in it is fetched |
 | `programs/<suite>/suite.toml` | a suite: its fetched source, its programs, their sizes and expected output, and where each language's version lies |
-| `holdout.toml` | the quarter of all programs that tunes nothing: the seed and every draw |
+| `holdout.toml` | the programs that tune nothing: the seed, every draw, and which sets are spent because they were worked on |
 | `measure.py` | checks and measures; writes rows |
 | `launch.c`, `floor.c`, `known.c` | what starts every measured program, the program that measures the launcher itself, and the one that takes a known amount of memory |
 | `board.py` | the three files of the board from the rows |
@@ -36,13 +36,13 @@ python3 bench/field/field.py --field /path/to/field --ours /path/to/bin all --ma
 | `measure` | the conditions, the builds, the check again, then the passes; rows into `<field>/run/rows/<session>.jsonl` |
 | `board` | `board.csv`, `BOARD.md`, `GAPS.md` from the rows; then `check_board.py` makes them again and the two are compared |
 | `programs` | names every program |
-| `holdout` | makes every draw of `holdout.toml` again and refuses a file that does not agree |
+| `holdout` | makes every draw of `holdout.toml` again and refuses a file that does not agree; `--draw` draws new programs, `--spent WHY` marks a set as worked on |
 
 Languages are named after the command (`measure cig cigar luajit`), programs with `--only nbody,json`. The field's folder is `--field`, `CIG_FIELD`, or `$XDG_CACHE_HOME/cig-field`; the whole field is about 8 GB. `CIG_FIELD_UNDER` is a command put in front of every start, for a memory and time ceiling.
 
 ## Measuring
 
-`measure` refuses fewer than 11 passes, and it measures nothing while the machine is busy or saving power: it says so and waits (`--wait-most` seconds, then it ends with status 3 and the rows it has). Every start is pinned to one performance core, which is written into every row with the power profile, the load and the clock.
+`measure` refuses fewer than 11 passes, and it measures nothing while the machine is busy or saving power: it says so and waits (`--wait-most` seconds, then it ends with status 3 and the rows it has). Every start gets all of the machine's performance cores (`--cores one` asks about one, in a machine class of its own), which are written into every row with the power profile, the load and the clock.
 
 **The first three passes look at everybody** (`--look`). After them a side gets only the starts in which it could still be the best of its tier: a slow interpreter's rounds take most of a session's time, and no cell is judged against them. The session says who goes on with what, and the rules are in `SPEC.md` (B1).
 

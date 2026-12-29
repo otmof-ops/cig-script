@@ -14,6 +14,7 @@ Gaussian binomial, with a naive count of every order beside it in the tests), an
 """
 
 import argparse
+import functools
 import glob
 import itertools
 import json
@@ -26,9 +27,12 @@ import tomllib
 TABLE = (
     ("warmed", "time, warmed", "ns", "gate"), ("first", "time, first run", "ns", "gate"),
     ("second", "time, second run", "ns", "startup"), ("peak", "peak memory", "kB", "gate"),
-    ("energy", "energy", "uJ", "gate"), ("size_left", "size a run leaves", "bytes", "exact"),
-    ("size_program", "size, built program", "bytes", "shown"), ("build_time", "compiling, time", "ns", "gate"),
-    ("build_peak", "compiling, memory", "kB", "gate"), ("instructions", "instructions", "count", "shown"),
+    ("cpu", "processor time, all processes", "us", "shown"),
+    ("after", "still running after its end", "ns", "shown"),
+    ("energy", "energy", "uJ", "shown"), ("size_left", "size a run leaves", "bytes", "exact"),
+    ("size_program", "size, built program", "bytes", "shown"), ("build_time", "compiling from nothing, time", "ns", "builds"),
+    ("build_again", "compiling after an edit, time", "ns", "builds"),
+    ("build_peak", "compiling from nothing, memory", "kB", "builds"), ("instructions", "instructions", "count", "shown"),
     ("cycles", "cycles", "count", "shown"), ("cache_misses", "cache misses", "count", "shown"),
     ("branch_misses", "branch misses", "count", "shown"), ("minor_faults", "minor page faults", "count", "shown"),
     ("major_faults", "major page faults", "count", "shown"), ("size_runtime", "size, runtime", "bytes", "exact"),
@@ -39,7 +43,9 @@ WHOLE = ("size_runtime", "size_install")            # the dimensions without a p
 COUNTED = ("instructions", "cycles", "cache_misses", "branch_misses")
 CLASSES = ("flat", "warm-up", "slowdown", "never settled")
 HEADER = ("machine,suite,program,set,where,dimension,unit,language,mode,tier,version,n,median,p95,classes,judged,"
-          "best_language,best_mode,best_median,ratio,chance_behind,chance_ahead,verdict,rounds,date,dry")
+          "best_language,best_mode,best_median,ratio,ratio_low,ratio_high,verdict,"
+          "beside_language,beside_mode,beside_median,beside_ratio,beside_low,beside_high,beside_verdict,rounds,date,dry")
+WORDS = ("ahead", "level", "behind", "not decided")
 
 
 # ---- numbers -------------------------------------------------------------------
@@ -99,13 +105,22 @@ def gaussian(n, m):
     return poly
 
 
-def rank_chance(first, second):
-    """SPEC.md B5: (tail, total)."""
-    twice = 0
-    for a, b in itertools.product(first, second):
-        twice += (b > a) * 2 + (b == a)
-    counts = gaussian(len(first), len(second))
-    return sum(counts[twice // 2:]), sum(counts)
+def ends_of(mine, theirs):
+    """SPEC.md B5: the two ends of the interval of mine / theirs, each as (top, bottom), or None. With whole numbers alone,
+    and each end is counted again: so many ratios lie before it."""
+    counts = gaussian(len(mine), len(theirs))
+    total = sum(counts)
+    inward = sum(1 for k in range(len(counts)) if 1000 * sum(counts[:k + 1]) < total)
+    if inward == 0 or any(b <= 0 for b in theirs):
+        return None
+    pairs = sorted(itertools.product(mine, theirs), key=functools.cmp_to_key(lambda x, y: x[0] * y[1] - y[0] * x[1]))
+    ends = pairs[inward - 1], pairs[len(pairs) - inward]
+    for (top, bottom), sign in zip(ends, (1, -1)):
+        before = sum(1 for c, b in pairs if sign * (c * bottom - top * b) < 0)
+        same = sum(1 for c, b in pairs if c * bottom == top * b)
+        if not before < inward <= before + same:
+            raise AssertionError("the interval's end isn't where it has to be")
+    return ends
 
 
 def places(top, bottom, digits):
@@ -121,15 +136,15 @@ def verdict_of(ours, best, exact, least):
         return ("level" if c == b else "ahead" if c < b else "behind"), "", ""
     if min(len(ours), len(best)) < least:
         return "too few", "", ""
-    tail_b, total_b = rank_chance([101 * v for v in best], [100 * v for v in ours])
-    tail_a, total_a = rank_chance(ours, best)
-    if 200 * tail_b < total_b and mid(ours) > mid(best):
-        word = "behind"
-    elif 200 * tail_a < total_a:
-        word = "ahead"
-    else:
-        word = "level"
-    return word, places(tail_b, total_b, 6), places(tail_a, total_a, 6)
+    ends = ends_of(ours, best)
+    if ends is None:
+        return "too few", "", ""
+    (low_c, low_b), (high_c, high_b) = ends
+    over = 100 * low_c > 101 * low_b                    # even the low end is more than 1% above
+    under = 101 * high_c < 100 * high_b                 # even the high end is more than 1% below
+    inside = 101 * low_c >= 100 * low_b and 100 * high_c <= 101 * high_b
+    word = "behind" if over else "ahead" if under else "level" if inside else "not decided"
+    return word, places(low_c, low_b, 3), places(high_c, high_b, 3)
 
 
 # ---- reading -------------------------------------------------------------------
@@ -156,6 +171,7 @@ def read_toml(path, table):
 
 def gather(rows):
     """Everything the three files are made of, by (machine, suite, program) -> (language, mode) -> dimension."""
+    twins, rows = [r for r in rows if r.get("again")], [r for r in rows if not r.get("again")]
     born = {}
     for r in rows:
         born[r["session"]] = min(born.get(r["session"], r["at"]), r["at"])
@@ -171,7 +187,7 @@ def gather(rows):
             if machine not in whole or born[session] > born[whole[machine]] or session > whole[machine]:
                 whole[machine] = session
     data = {"got": {}, "side": {}, "kind": {}, "extra": {}, "day": {}, "starts": {}, "asked": {}, "coarse": set(),
-            "unread": set(), "conditions": {}, "floor": {}, "dry": set(), "rows": rows}
+            "unread": set(), "conditions": {}, "floor": {}, "dry": set(), "rows": rows, "twins": twins, "pick": pick, "cpu": {}, "single": set()}
 
     def put(r, dim, value):
         if value is None:
@@ -186,6 +202,7 @@ def gather(rows):
         if r.get("dry"):
             data["dry"].update(r.get("why_dry", "").split("; "))
         if part == "conditions":
+            data["cpu"][r["session"]] = r.get("cpu") or "not named"
             old = data["conditions"].get(machine)
             if old is None or born[r["session"]] >= born[old["session"]]:
                 data["conditions"][machine] = r
@@ -207,9 +224,14 @@ def gather(rows):
         if pick.get(spot) != r["session"]:
             continue
         if part == "build":
-            put(r, "build_time", r.get("wall_ns"))
-            put(r, "build_peak", r.get("peak_kb"))
-            data["got"].setdefault(spot, {}).setdefault((r["language"], r["mode"]), {})["size_program"] = [r["bytes"]]
+            data["single"].update({machine} if r.get("alone") is not False and "reading" in r else ())
+            if r.get("alone", True):            # else it's a build of every program there is
+                if r.get("reading") == "again":
+                    put(r, "build_again", r.get("wall_ns"))
+                else:
+                    put(r, "build_time", r.get("wall_ns"))
+                    put(r, "build_peak", r.get("peak_kb"))
+                    data["got"].setdefault(spot, {}).setdefault((r["language"], r["mode"]), {})["size_program"] = [r["bytes"]]
         elif part == "time":
             for what in ("counters", "energy"):
                 if r.get(what) == "not readable":
@@ -218,6 +240,8 @@ def gather(rows):
                 put(r, "first", r["wall_ns"])
                 put(r, "peak", r["peak_kb"])
                 put(r, "energy", r.get("energy_uj"))
+                put(r, "after", r.get("after_ns"))
+                put(r, "cpu", r.get("cpu_us"))
                 for dim in COUNTED + ("minor_faults", "major_faults"):
                     put(r, dim, r.get(dim))
             elif r["reading"] == "second":
@@ -246,11 +270,12 @@ def lowest(data, spot, dim, tier):
     return min(candidates) if candidates else None
 
 
-def cells_of(data, least):
-    """cig's cells: (spot, language, mode, dim) -> dict."""
+def cells_of(data, least, beside=False):
+    """cig's cells: (spot, language, mode, dim) -> dict, against the side's bar, or against the tier beside it."""
     cells = {}
     for (machine, language, mode), side in data["side"].items():
-        if side.get("tier") != "ours":
+        tier = side.get("beside" if beside else "bar")
+        if side.get("tier") != "ours" or not tier:
             continue
         for spot in data["got"]:
             if spot[0] != machine:
@@ -259,11 +284,14 @@ def cells_of(data, least):
                 if (dim in WHOLE) != (spot[1] == "-"):
                     continue
                 mine = data["got"][spot].get((language, mode), {}).get(dim, [])
-                best = lowest(data, spot, dim, side["bar"])
+                best = lowest(data, spot, dim, tier)
                 asked = side.get("judged")
                 judged = rule != "shown" and not (rule == "startup" and data["kind"].get(spot) != "startup") \
-                    and (asked == "all" or (isinstance(asked, list) and dim in asked))
-                cell = {"judged": judged, "best": best, "ratio": "", "behind": "", "ahead": ""}
+                    and (asked == "all" or (isinstance(asked, list) and dim in asked)) \
+                    and not (rule == "builds" and machine not in data["single"])
+                if beside and not judged:
+                    continue
+                cell = {"judged": judged, "best": best, "ratio": "", "from": "", "to": ""}
                 if mine and best and best[0] > 0:
                     cell["ratio"] = places(mid(mine), best[0], 3)
                 if not mine:
@@ -277,8 +305,8 @@ def cells_of(data, least):
                     cell["verdict"] = "coarse clock"
                 else:
                     theirs = data["got"][spot][(best[1], best[2])][dim]
-                    needed = 5 if dim in ("build_time", "build_peak") and least > 5 else least   # builds are few
-                    cell["verdict"], cell["behind"], cell["ahead"] = verdict_of(mine, theirs, rule == "exact", needed)
+                    needed = 7 if rule == "builds" and least > 7 else least
+                    cell["verdict"], cell["from"], cell["to"] = verdict_of(mine, theirs, rule == "exact", needed)
                 cells[(spot, language, mode, dim)] = cell
     return cells
 
@@ -301,7 +329,7 @@ def which_set(held, suite, program):
     return "holdout" if f"{suite}/{program}" in held else "tuning"
 
 
-def csv_text(data, cells, held):
+def csv_text(data, cells, other, held):
     every = {(spot, language, mode, dim) for spot, sides in data["got"].items()
              for (language, mode), dims in sides.items() for dim in dims} | set(cells)
     lines = [HEADER]
@@ -317,10 +345,13 @@ def csv_text(data, cells, held):
         cell = cells.get((spot, language, mode, dim))
         if cell:
             best = cell["best"] or ("", "", "")
-            fields += ["yes" if cell["judged"] else "no", best[1], best[2], best[0], cell["ratio"], cell["behind"],
-                       cell["ahead"], cell["verdict"]]
+            fields += ["yes" if cell["judged"] else "no", best[1], best[2], best[0], cell["ratio"], cell["from"],
+                       cell["to"], cell["verdict"]]
         else:
             fields += [""] * 8
+        second = other.get((spot, language, mode, dim))
+        whom = second and second["best"] or ("", "", "")
+        fields += [whom[1], whom[2], whom[0]] + [second[word] if second else "" for word in ("ratio", "from", "to", "verdict")]
         fields += [data["asked"].get((spot, language, mode), "") if dim == "warmed" else "", data["day"].get(spot, ""),
                    "yes" if side.get("dry") or data["dry"] else "no"]
         lines.append(",".join(quoted(f) for f in fields))
@@ -351,27 +382,158 @@ def label(data, held, spot):
     return text
 
 
+def within(cell):
+    return f"{cell['from']} to {cell['to']}" if cell["from"] else ""
+
+
 def title_of(dim):
     return TABLE[KEYS.index(dim)][1]
 
 
-def board_text(data, cells, held, least):
+def tier_text(data, cells, held, machine, spots, mine):
+    """The table of these sides of cig's on one machine, and what it comes to."""
+    out, columns = [], []
+    for dim in KEYS:
+        for language, mode in mine:
+            if any(cells.get((spot, language, mode, dim), {}).get("judged") for spot in spots):
+                columns.append((language, mode, dim))
+    if not columns:
+        return ["No judged cell has a reading.", ""]
+    heads = []
+    for language, mode, dim in columns:
+        described = min((k, side) for k, side in data["side"].items() if k[1:] == (language, mode))[1]
+        compiled = dim == "warmed" and mode == "compiled" and described.get("judged") != "all"
+        heads.append(f"{'time, compiled' if compiled else title_of(dim)} (`{language} {mode}`)")
+    out.append("| program | " + " | ".join(heads) + " |")
+    out.append("|---|" + "---|" * len(columns))
+    for spot in spots:
+        texts = []
+        for language, mode, dim in columns:
+            cell = cells.get((spot, language, mode, dim))
+            if cell is None:
+                texts.append("")
+                continue
+            words = [cell["ratio"]] if cell["ratio"] else []
+            if cell["from"]:
+                words.append(f"({cell['from']} to {cell['to']})")
+            if cell["best"]:
+                words += [cell["best"][1], cell["best"][2]]
+            words.append("**behind**" if cell["verdict"] == "behind" else cell["verdict"])
+            texts.append(" ".join(words) + marks(data, spot, language, mode, dim))
+        out.append(f"| {label(data, held, spot)} | " + " | ".join(texts) + " |")
+    out.append("")
+    for word, name in (("Tuning set", "tuning"), ("Hold-out set", "holdout")):
+        if name == "holdout" and len(held) == 0:
+            out.append("Hold-out set: there is none.")
+            break
+        tally = dict.fromkeys((*WORDS, "other"), 0)
+        for spot in spots:
+            if which_set(held, spot[1], spot[2]) != name:
+                continue
+            for language, mode, dim in columns:
+                cell = cells.get((spot, language, mode, dim))
+                if cell and cell["judged"]:
+                    tally[cell["verdict"] if cell["verdict"] in tally else "other"] += 1
+        out.append(f"{word}: {sum(tally.values())} cells: {tally['ahead']} ahead, {tally['level']} level, "
+                   f"{tally['behind']} behind, {tally['not decided']} not decided, {tally['other']} without a reading to judge.")
+    return out + [""]
+
+
+def twice_text(data, held, machine, least):
+    """The section about what a session measured twice, and about builds made several times."""
+    second, final = {}, {}
+    for r in data["twins"]:
+        spot = (r["machine"], r["suite"], r["program"])
+        if spot[0] != machine or r["part"] != "time" or r["status"] != "ok" or data["pick"].get(spot) != r["session"]:
+            continue
+        mine = second.setdefault((spot, r["language"], r["mode"]), {})
+        if r["reading"] == "first":
+            mine.setdefault("first", []).append(r["wall_ns"])
+            mine.setdefault("peak", []).append(r["peak_kb"])
+        elif r["reading"] == "rounds":
+            now = (r["attempt"], r["rounds_ns"])
+            passes = final.setdefault((spot, r["language"], r["mode"]), {})
+            passes[r["pass"]] = max(passes.get(r["pass"], now), now, key=lambda one: one[0])
+    for side, passes in final.items():
+        second[side]["warmed"] = [settled(rounds)[1] for _, rounds in passes.values()]
+    if not any(second.values()):
+        return []
+    dims = [dim for dim in KEYS if any(dim in found for found in second.values())]
+    out = ["### The same side twice", "",
+           "Each of these ran once more in every pass, under another name and at another place of the order. The ratio is "
+           "the second to the first. It says how far apart this session finds two things that are the same.", "",
+           "| program | side | " + " | ".join(map(title_of, dims)) + " |", "|---|---|" + "---|" * len(dims)]
+    words = []
+    for (spot, language, mode), found in sorted(second.items()):
+        line = [label(data, held, spot), f"{language} {mode}"]
+        for dim in dims:
+            once = data["got"].get(spot, {}).get((language, mode), {}).get(dim, [])
+            if not once or not found.get(dim) or mid(once) == 0:
+                line.append("")
+                continue
+            word, low, high = verdict_of(found[dim], once, False, least)
+            words.append(word)
+            line.append(places(mid(found[dim]), mid(once), 3) + f" ({low} to {high})" * bool(low) + " **apart**" * (word in ("ahead", "behind")))
+        out.append("| " + " | ".join(line) + " |")
+    far = sum(word in ("ahead", "behind") for word in words)
+    out += ["", f"{len(words)} readings, {far} of them surely apart."
+            + " **So this session finds differences where there are none: don't trust one of that size.**" * bool(far), ""]
+    made = {}
+    for r in data["rows"]:
+        if r["part"] == "build" and r.get("sha256") and data["pick"].get((machine, r["suite"], r["program"])) == r["session"]:
+            made.setdefault((r["language"], r["mode"], r["program_file"]), []).append(r["sha256"])
+    if made:
+        turns = sorted({f"{language} {mode}" for (language, mode, _), sums in made.items() if len(set(sums)) > 1})
+        text = f"{len(made)} programs were built several times each. "
+        text += "Every build of a program is the same bytes." if not turns else \
+            f"These sides give other bytes each time, and the passes take their builds by turns: {', '.join(turns)}."
+        out += [text, ""]
+    return out
+
+
+def spent_lines(holdout):
+    """What a set that was worked on is called on the board: one paragraph for each mark, in the file's order."""
+    out, draws = [], read_toml(holdout, "draw")
+    for mark in read_toml(holdout, "spent"):
+        those, draws = [d for d in draws if d["number"] <= mark["after"]], [d for d in draws if d["number"] > mark["after"]]
+        names = ", ".join(sorted(itertools.chain.from_iterable(d["held"] for d in those)))
+        out += [f"**A hold-out set is spent** ({mark['date']}): {names} count as tuning set. {mark['why']}", ""]
+    return out
+
+
+def held_now(holdout):
+    """The names that are held out: those of the draws behind the last mark."""
+    marks = [mark["after"] for mark in read_toml(holdout, "spent")]
+    return {name for draw in read_toml(holdout, "draw") if all(draw["number"] > after for after in marks) for name in draw["held"]}
+
+
+def board_text(data, cells, other, held, least, spent=()):
     out = top_lines(data, "The board")
-    out.append("Each cell is cig's median over the median of the best side of its tier, that side, and the verdict "
-               "(`bench/field/SPEC.md`, B5). Under 1.000 cig's is the smaller. `(h)` is the hold-out set, `+` a program "
+    out.append("Each cell is cig's median over the median of the best side of its tier, the interval that ratio lies in, "
+               "that side, and the verdict (`SPEC.md`, B5). Under 1.000 cig's is the smaller. A cell is `ahead`, `level` or "
+               "`behind` only where the whole interval says so; `not decided` is open. `(h)` is the hold-out set, `+` a program "
                "that is not in the repository, `~` a start that never settled, `v` one that slowed down. "
                "Every number of every side is in `data/field/board.csv`.")
     out.append("")
+    out += spent
     machines = sorted({spot[0] for spot in data["got"]})
     for machine in machines:
         out += [f"## {machine}", ""]
         c = data["conditions"].get(machine)
         if c:
-            timed = [r for r in data["rows"] if r["part"] == "time" and r["session"] == c["session"]]
+            mine = {spot: session for spot, session in data["pick"].items() if spot[0] == machine}
+            timed = [r for r in data["rows"] if r["part"] == "time" and mine.get((r["machine"], r["suite"], r["program"])) == r["session"]]
+            chips = sorted(data["cpu"].get(session, c.get("cpu") or "not named") for session in mine.values())
+            tally = [(chip, len(list(those))) for chip, those in itertools.groupby(chips)]
+            if len(tally) > 1:
+                chip = "Processors: " + ", ".join(f"{one} ({n} programs)" for one, n in tally)
+            else:
+                chip = "Processor: " + (tally[0][0] if tally else c.get("cpu") or "not named")
             loads = sorted(r["load"] for r in timed) or [0]
             profiles = sorted({r["profile"] or "none" for r in timed})
             unread = lambda what: "not readable" if (machine, what) in data["unread"] else "read"
-            text = (f"Processor: {c.get('cpu') or 'not named'}; kernel {c['kernel']}; pinned to core {c['core']} ({c['core_kind']}). "
+            place = f"pinned to core {c['core']}" if "core" in c else f"every program on cores {c['cores']}"
+            text = (f"{chip}; kernel {c['kernel']}; {place} ({c['core_kind']}). "
                     f"Passes: {max([r['pass'] for r in timed] or [0])}; rounds asked: {c['rounds']}; size: {c['size']}; "
                     f"a verdict needs {least} values a side. "
                     f"Power profile: {', '.join(profiles)}; load average from {loads[0]:.2f} to {loads[-1]:.2f}; "
@@ -382,55 +544,38 @@ def board_text(data, cells, held, least):
             if floors:
                 text += (" The launcher's own share, in every reading and subtracted from none: "
                          f"{mid([r['wall_ns'] for r in floors])} ns and {mid([r['peak_kb'] for r in floors])} kB (median of {len(floors)}).")
+            speeds = sorted(r["mhz"] for r in timed if r.get("mhz"))
+            if speeds:
+                text += f" The processor ran at {speeds[0]} to {speeds[-1]} MHz over a start, {mid(speeds)} in the median."
+            warmth = sorted(r["heat_c"] for r in timed if r.get("heat_c") is not None)
+            if warmth:
+                text += f" Its package was at {warmth[0]} to {warmth[-1]} °C when a start began."
             out += [text, ""]
+            missing = c.get("absent")
+            if missing:
+                told = [f"{name} (`{table}`: {why})" for table, name, why in missing]
+                out.append(f"**Not on this board,** and so unable to win a cell: {', '.join(told)}.")
+            else:
+                out.append("The rows don't say which sides of the field were left out." if missing is None
+                           else "Every side of the field is on this board.")
+            out.append("")
         ours = sorted((language, mode) for (m, language, mode), side in data["side"].items()
                       if m == machine and side.get("tier") == "ours")
         spots = sorted(spot for spot in data["got"] if spot[0] == machine and spot[1] != "-")
-        for bar in sorted({data["side"][(machine, *o)]["bar"] for o in ours}):
-            mine = [o for o in ours if data["side"][(machine, *o)]["bar"] == bar]
-            columns = []
-            for dim in KEYS:
-                for language, mode in mine:
-                    if any(cells.get((spot, language, mode, dim), {}).get("judged") for spot in spots):
-                        columns.append((language, mode, dim))
-            names = sorted({data["side"][(machine, *o)].get("name") or o[0] for o in mine})
-            out += [f"### {', '.join(names)} against the {bar} tier", ""]
-            if not columns:
-                out += ["No judged cell has a reading.", ""]
-                continue
-            heads = []
-            for language, mode, dim in columns:
-                described = min((k, side) for k, side in data["side"].items() if k[1:] == (language, mode))[1]
-                compiled = dim == "warmed" and mode == "compiled" and described.get("judged") != "all"
-                heads.append(f"{'time, compiled' if compiled else title_of(dim)} (`{language} {mode}`)")
-            out.append("| program | " + " | ".join(heads) + " |")
-            out.append("|---|" + "---|" * len(columns))
-            for spot in spots:
-                texts = []
-                for language, mode, dim in columns:
-                    cell = cells.get((spot, language, mode, dim))
-                    if cell is None:
-                        texts.append("")
-                        continue
-                    words = [cell["ratio"]] if cell["ratio"] else []
-                    if cell["best"]:
-                        words += [cell["best"][1], cell["best"][2]]
-                    words.append("**behind**" if cell["verdict"] == "behind" else cell["verdict"])
-                    texts.append(" ".join(words) + marks(data, spot, language, mode, dim))
-                out.append(f"| {label(data, held, spot)} | " + " | ".join(texts) + " |")
-            out.append("")
-            for word, name in (("Tuning set", "tuning"), ("Hold-out set", "holdout")):
-                tally = {"ahead": 0, "level": 0, "behind": 0, "other": 0}
-                for spot in spots:
-                    if which_set(held, spot[1], spot[2]) != name:
-                        continue
-                    for language, mode, dim in columns:
-                        cell = cells.get((spot, language, mode, dim))
-                        if cell and cell["judged"]:
-                            tally[cell["verdict"] if cell["verdict"] in tally else "other"] += 1
-                out.append(f"{word}: {sum(tally.values())} cells: {tally['ahead']} ahead, {tally['level']} level, "
-                           f"{tally['behind']} behind, {tally['other']} not judged.")
-            out.append("")
+        for word, those in (("bar", cells), ("beside", other)):
+            for tier in sorted({data["side"][(machine, *o)].get(word) or "" for o in ours} - {""}):
+                mine = [o for o in ours if data["side"][(machine, *o)].get(word) == tier]
+                names = ", ".join(sorted({data["side"][(machine, *o)].get("name") or o[0] for o in mine}))
+                if word == "bar":
+                    out += [f"### {names} against the {tier} tier", ""]
+                else:
+                    there = sorted({side.get("name") or language for (m, language, _), side in data["side"].items()
+                                    if m == machine and side.get("tier") == tier})
+                    out += [f"### {names} beside the {tier} sides", "",
+                            (", ".join(there) if there else "None of them is on this board") + ". The same rules, and not part of the "
+                            "bar: a cell closes without them. Every loss to them is in `GAPS.md` too.", ""]
+                out += tier_text(data, those, held, machine, spots, mine)
+        out += twice_text(data, held, machine, least)
         whole = sorted((k for k in cells if k[0][0] == machine and k[0][1] == "-"), key=lambda k: (k[1], k[2], KEYS.index(k[3])))
         if whole:
             out += ["### Size on disk, without a program", "", "| side | dimension | bytes | best of the tier | ratio | verdict |",
@@ -464,32 +609,42 @@ def board_text(data, cells, held, least):
     return "\n".join(out) + "\n"
 
 
-def gaps_text(data, cells, held, notes):
-    out = top_lines(data, "The gaps")
-    out += ["Every cell of the board that is behind, the largest first; then every cell that could not be judged; "
-            "then every start that never settled. Made from the same rows as `BOARD.md`; the notes are `bench/field/gaps.toml`'s.",
-            "", "## Behind", ""]
+def behind_text(data, cells, held, notes):
+    """The lines of the cells that are behind, the largest ratio first; none where there are none."""
     flat = lambda k: (k[0][0], k[0][1], k[0][2], k[1], k[2], k[3])
     behind = [k for k, cell in cells.items() if cell["verdict"] == "behind"]
     behind.sort(key=lambda k: (-int(cells[k]["ratio"].replace(".", "") or 0), flat(k)))
-    named = lambda spot: "-" if spot[1] == "-" else label(data, held, spot)
+    out = []
     if behind:
-        out += ["| # | machine | side | program | dimension | ratio | the best side | chance | note |", "|---|---|---|---|---|---|---|---|---|"]
-        for number, key in enumerate(behind, 1):
-            spot, language, mode, dim = key
-            cell = cells[key]
-            gap = notes.get(f"{language} {mode}/{spot[1]}/{spot[2]}/{dim}", {})
-            note = (("**at the edge** " if gap.get("edge") else "") + gap.get("note", "")).strip()
-            out.append(f"| {number} | {spot[0]} | {language} {mode} | {named(spot)} | {title_of(dim)}{marks(data, spot, language, mode, dim)} | "
-                       f"{cell['ratio']} | {cell['best'][1]} {cell['best'][2]} | {cell['behind']} | {note} |")
-    else:
-        out.append("No cell is behind.")
-    out += ["", "## Not judged", ""]
+        out += ["| # | machine | side | program | dimension | ratio | interval | the best side | note |", "|---|---|---|---|---|---|---|---|---|"]
+    for number, key in enumerate(behind, 1):
+        spot, language, mode, dim = key
+        cell = cells[key]
+        gap = notes.get(f"{language} {mode}/{spot[1]}/{spot[2]}/{dim}", {})
+        note = (("**at the edge** " if gap.get("edge") else "") + gap.get("note", "")).strip()
+        named = "-" if spot[1] == "-" else label(data, held, spot)
+        out.append(f"| {number} | {spot[0]} | {language} {mode} | {named} | {title_of(dim)}{marks(data, spot, language, mode, dim)} | "
+                   f"{cell['ratio']} | {within(cell)} | {cell['best'][1]} {cell['best'][2]} | {note} |")
+    return out
+
+
+def gaps_text(data, cells, other, held, notes):
+    out = top_lines(data, "The gaps")
+    out += ["Every cell of the board that is behind, the largest first; then every other cell that is open; "
+            "then every start that never settled. Made from the same rows as `BOARD.md`; the notes are `gaps.toml`'s.",
+            "", "## Behind", ""]
+    named = lambda spot: "-" if spot[1] == "-" else label(data, held, spot)
+    out += behind_text(data, cells, held, notes) or ["No cell is behind."]
+    if any(side.get("beside") for side in data["side"].values()):
+        out += ["", "## Behind a side beside the bar", "", "These close or open no cell.", ""]
+        out += behind_text(data, other, held, {}) or ["No cell is behind one of them."]
+    out += ["", "## Open for another reason", ""]
     waiting = [k for k, cell in cells.items() if cell["judged"] and cell["verdict"] not in ("ahead", "level", "behind")]
     if waiting:
-        out += ["| machine | side | program | dimension | why |", "|---|---|---|---|---|"]
+        out += ["| machine | side | program | dimension | why | ratio | interval |", "|---|---|---|---|---|---|---|"]
         for spot, language, mode, dim in sorted(waiting, key=lambda k: (k[0][0], k[1], k[2], k[0][1], k[0][2], KEYS.index(k[3]))):
-            out.append(f"| {spot[0]} | {language} {mode} | {named(spot)} | {title_of(dim)} | {cells[(spot, language, mode, dim)]['verdict']} |")
+            cell = cells[(spot, language, mode, dim)]
+            out.append(f"| {spot[0]} | {language} {mode} | {named(spot)} | {title_of(dim)} | {cell['verdict']} | {cell['ratio']} | {within(cell)} |")
     else:
         out.append("Every judged cell has a verdict.")
     out += ["", "## Never settled", ""]
@@ -502,7 +657,7 @@ def gaps_text(data, cells, held, notes):
         out.append("Every start settled.")
     out += ["", "## Not read yet", "",
             "Allocations and garbage collection, and the compiling a JIT does inside a run, have no reading "
-            "(`bench/field/SPEC.md`, A5). Start-up is read once a suite of kind `startup` is there."]
+            "(`SPEC.md`, A5). Start-up is read once a suite of kind `startup` is there."]
     return "\n".join(out) + "\n"
 
 
@@ -512,13 +667,13 @@ def three(paths, holdout, gaps, least):
     if not any(r["part"] == "time" for r in rows):
         raise SystemExit("check_board.py: the rows hold no measurement")
     data = gather(rows)
-    held = {name for draw in read_toml(holdout, "draw") for name in draw["held"]}
+    held = held_now(holdout)
     notes = {gap["cell"]: gap for gap in read_toml(gaps, "gap")}
-    least = least or (5 if data["dry"] else 11)
-    cells = cells_of(data, least)
-    return {os.path.join("data", "field", "board.csv"): csv_text(data, cells, held),
-            os.path.join("docs", "field", "BOARD.md"): board_text(data, cells, held, least),
-            os.path.join("docs", "field", "GAPS.md"): gaps_text(data, cells, held, notes)}
+    least = least or (7 if data["dry"] else 11)
+    cells, other = cells_of(data, least), cells_of(data, least, beside=True)
+    return {os.path.join("data", "field", "board.csv"): csv_text(data, cells, other, held),
+            os.path.join("docs", "field", "BOARD.md"): board_text(data, cells, other, held, least, spent_lines(holdout)),
+            os.path.join("docs", "field", "GAPS.md"): gaps_text(data, cells, other, held, notes)}
 
 
 def main(argv=None):

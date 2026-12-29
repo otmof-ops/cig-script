@@ -33,21 +33,36 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
+// All twelve programs are in a plain build, and one with `--cfg only --cfg only_sieve`, the way anybody builds a
+// program of theirs.
 #![allow(dead_code)]
+#![allow(unexpected_cfgs)]
 
 mod benchmark;
+#[cfg(any(not(only), only_bounce))]
 mod bounce;
+#[cfg(any(not(only), only_cd))]
 mod cd;
+#[cfg(any(not(only), only_havlak))]
 mod havlak;
+#[cfg(any(not(only), only_json))]
 mod json;
+#[cfg(any(not(only), only_list))]
 mod list;
+#[cfg(any(not(only), only_mandelbrot))]
 mod mandelbrot;
+#[cfg(any(not(only), only_nbody))]
 mod nbody;
+#[cfg(any(not(only), only_permute))]
 mod permute;
+#[cfg(any(not(only), only_queens))]
 mod queens;
+#[cfg(any(not(only), only_sieve))]
 mod sieve;
 mod som;
+#[cfg(any(not(only), only_storage))]
 mod storage;
+#[cfg(any(not(only), only_towers))]
 mod towers;
 
 use benchmark::Benchmark;
@@ -73,17 +88,29 @@ const NAMES: [&str; 12] = [
 
 fn benchmark_from_name(name: &str) -> Option<Box<dyn Benchmark>> {
     match name {
+        #[cfg(any(not(only), only_bounce))]
         "Bounce" => Some(Box::new(bounce::Bounce::new())),
+        #[cfg(any(not(only), only_cd))]
         "CD" => Some(Box::new(cd::CD::new())),
+        #[cfg(any(not(only), only_havlak))]
         "Havlak" => Some(Box::new(havlak::Havlak::new())),
+        #[cfg(any(not(only), only_json))]
         "Json" => Some(Box::new(json::Json::new())),
+        #[cfg(any(not(only), only_list))]
         "List" => Some(Box::new(list::List::new())),
+        #[cfg(any(not(only), only_mandelbrot))]
         "Mandelbrot" => Some(Box::new(mandelbrot::Mandelbrot::new())),
+        #[cfg(any(not(only), only_nbody))]
         "NBody" => Some(Box::new(nbody::NBody::new())),
+        #[cfg(any(not(only), only_permute))]
         "Permute" => Some(Box::new(permute::Permute::new())),
+        #[cfg(any(not(only), only_queens))]
         "Queens" => Some(Box::new(queens::Queens::new())),
+        #[cfg(any(not(only), only_sieve))]
         "Sieve" => Some(Box::new(sieve::Sieve::new())),
+        #[cfg(any(not(only), only_storage))]
         "Storage" => Some(Box::new(storage::Storage::new())),
+        #[cfg(any(not(only), only_towers))]
         "Towers" => Some(Box::new(towers::Towers::new())),
         _ => None,
     }

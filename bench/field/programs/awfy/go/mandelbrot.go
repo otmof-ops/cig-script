@@ -43,6 +43,8 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+//go:build !only || only_mandelbrot
+
 package main
 
 import "fmt"
@@ -166,4 +168,8 @@ func (m *Mandelbrot) mandelbrot(size int) int {
 	}
 
 	return sum
+}
+
+func init() {
+	programs["Mandelbrot"] = func() Benchmark { return &Mandelbrot{} }
 }

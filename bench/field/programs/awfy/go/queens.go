@@ -33,6 +33,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
+//go:build !only || only_queens
+
 package main
 
 // Queens places eight queens, ten times.
@@ -113,4 +115,8 @@ func (q *Queens) verifyResult(result any) bool {
 
 func (q *Queens) innerBenchmarkLoop(innerIterations int) bool {
 	return defaultInnerBenchmarkLoop(q, innerIterations)
+}
+
+func init() {
+	programs["Queens"] = func() Benchmark { return &Queens{} }
 }

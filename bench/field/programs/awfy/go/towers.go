@@ -33,6 +33,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
+//go:build !only || only_towers
+
 package main
 
 // TowersDisk is one disk, and the pile below it.
@@ -115,4 +117,8 @@ func (t *Towers) verifyResult(result any) bool {
 
 func (t *Towers) innerBenchmarkLoop(innerIterations int) bool {
 	return defaultInnerBenchmarkLoop(t, innerIterations)
+}
+
+func init() {
+	programs["Towers"] = func() Benchmark { return &Towers{} }
 }

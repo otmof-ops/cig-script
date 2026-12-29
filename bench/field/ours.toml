@@ -8,6 +8,7 @@
 # `commits` beside them (`cig 40 hex digits`, a line a side) puts the commit behind each version.
 # Beside versions.toml's keys:
 #   bar         the tier a side is held against (SPEC.md A1): `dynamic` for CigScript, `compiled` for CigarScript
+#   beside      a further tier it's held against by the same rules: a loss is published, and closes or opens no cell
 #   ours        the files {ours} must hold for the table
 #   version_of  the command that prints the version (started in the side's own home, like everything else)
 #   files       files written into every fresh home before a start: path = contents
@@ -47,6 +48,7 @@ run = ["{exe}"]
 name = "CigarScript"
 tier = "ours"
 bar = "compiled"
+beside = "reference"
 source = "cigar"
 licence = "FSL-1.1-ALv2"
 ours = ["cigar", "cigcompile", "cig-runtime"]

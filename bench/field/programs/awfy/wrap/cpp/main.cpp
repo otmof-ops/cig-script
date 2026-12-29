@@ -32,10 +32,17 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <iostream>
 #include <string>
 #include <vector>
 
 #include "benchmark.h"
+
+// With ONLY_HEADER, ONLY_CLASS and ONLY_<Class> on the compiler's command line this is one program of the suite,
+// the way anybody builds a program of theirs; without them it holds all fourteen.
+#ifdef ONLY_HEADER
+#include ONLY_HEADER
+#else
 #include "bounce.h"
 #include "cd.h"
 #include "deltablue.h"
@@ -50,10 +57,15 @@
 #include "sieve.h"
 #include "storage.h"
 #include "towers.h"
+#endif
 
+#if !defined(ONLY_HEADER) || defined(ONLY_DeltaBlue)
 #include "deltablue.cpp"              // NOLINT(bugprone-suspicious-include)
+#endif
 #include "memory/object_tracker.cpp"  // NOLINT(bugprone-suspicious-include)
+#if !defined(ONLY_HEADER) || defined(ONLY_Richards)
 #include "richards.cpp"               // NOLINT(bugprone-suspicious-include)
+#endif
 
 namespace {
 
@@ -62,6 +74,13 @@ const char* const NAMES[] = {"Bounce",   "CD",      "DeltaBlue", "Havlak",
                              "Permute",  "Queens",  "Richards",  "Sieve",
                              "Storage",  "Towers"};
 
+#ifdef ONLY_CLASS
+#define AS_TEXT(word) #word
+#define TEXT_OF(word) AS_TEXT(word)
+Benchmark* make(const std::string& name) {
+  return name == TEXT_OF(ONLY_CLASS) ? new ONLY_CLASS() : nullptr;
+}
+#else
 Benchmark* make(const std::string& name) {
   if (name == "Bounce") { return new Bounce(); }
   if (name == "CD") { return new CD(); }
@@ -79,6 +98,7 @@ Benchmark* make(const std::string& name) {
   if (name == "Towers") { return new Towers(); }
   return nullptr;
 }
+#endif
 
 [[noreturn]] void refuse(const std::string& why) {
   std::fprintf(stderr, "%s\nusage: main NAME SIZE [ROUNDS]\n  NAME is one of:", why.c_str());

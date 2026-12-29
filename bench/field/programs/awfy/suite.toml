@@ -10,7 +10,7 @@
 # `strength_full_warning = off` in its `$XDG_CONFIG_HOME/cigar/config`.
 #
 # `where` is keyed by a table's `source` in versions.toml. "ours:PATH" is a file (or, for Go, a folder) of
-# this folder; in Go, Zig, PHP, Julia and Rust one entry serves all fourteen names. "fetched:PATH" is the suite's
+# this folder; in Go, PHP, Julia and Rust one entry serves all fourteen names. "fetched:PATH" is the suite's
 # own file: the side then starts the wrapper that `[side.SOURCE]` at the end of this file names, and the
 # wrapper loads the fetched class. `[side.SOURCE].env` goes into the environment of every build and run of
 # that side; {src} is the folder the suite was fetched into, {suite} this folder.
@@ -49,7 +49,7 @@ java = "fetched:benchmarks/Java/src/Sieve.java"
 csharp = "fetched:benchmarks/CSharp/Sieve.cs"
 cpp = "fetched:benchmarks/C++/src/sieve.h"
 go = "ours:go"
-zig = "ours:zig/harness.zig"
+zig = "ours:zig/only_sieve.zig"
 php = "ours:php/harness.php"
 julia = "ours:julia/harness.jl"
 rust = "ours:rust/harness.rs"
@@ -72,7 +72,7 @@ java = "fetched:benchmarks/Java/src/Permute.java"
 csharp = "fetched:benchmarks/CSharp/Permute.cs"
 cpp = "fetched:benchmarks/C++/src/permute.h"
 go = "ours:go"
-zig = "ours:zig/harness.zig"
+zig = "ours:zig/only_permute.zig"
 php = "ours:php/harness.php"
 julia = "ours:julia/harness.jl"
 rust = "ours:rust/harness.rs"
@@ -95,7 +95,7 @@ java = "fetched:benchmarks/Java/src/Queens.java"
 csharp = "fetched:benchmarks/CSharp/Queens.cs"
 cpp = "fetched:benchmarks/C++/src/queens.h"
 go = "ours:go"
-zig = "ours:zig/harness.zig"
+zig = "ours:zig/only_queens.zig"
 php = "ours:php/harness.php"
 julia = "ours:julia/harness.jl"
 rust = "ours:rust/harness.rs"
@@ -118,7 +118,7 @@ java = "fetched:benchmarks/Java/src/Towers.java"
 csharp = "fetched:benchmarks/CSharp/Towers.cs"
 cpp = "fetched:benchmarks/C++/src/towers.h"
 go = "ours:go"
-zig = "ours:zig/harness.zig"
+zig = "ours:zig/only_towers.zig"
 php = "ours:php/harness.php"
 julia = "ours:julia/harness.jl"
 rust = "ours:rust/harness.rs"
@@ -141,7 +141,7 @@ java = "fetched:benchmarks/Java/src/Bounce.java"
 csharp = "fetched:benchmarks/CSharp/Bounce.cs"
 cpp = "fetched:benchmarks/C++/src/bounce.h"
 go = "ours:go"
-zig = "ours:zig/harness.zig"
+zig = "ours:zig/only_bounce.zig"
 php = "ours:php/harness.php"
 julia = "ours:julia/harness.jl"
 rust = "ours:rust/harness.rs"
@@ -164,7 +164,7 @@ java = "fetched:benchmarks/Java/src/List.java"
 csharp = "fetched:benchmarks/CSharp/List.cs"
 cpp = "fetched:benchmarks/C++/src/list.h"
 go = "ours:go"
-zig = "ours:zig/harness.zig"
+zig = "ours:zig/only_list.zig"
 php = "ours:php/harness.php"
 julia = "ours:julia/harness.jl"
 rust = "ours:rust/harness.rs"
@@ -187,7 +187,7 @@ java = "fetched:benchmarks/Java/src/Storage.java"
 csharp = "fetched:benchmarks/CSharp/Storage.cs"
 cpp = "fetched:benchmarks/C++/src/storage.h"
 go = "ours:go"
-zig = "ours:zig/harness.zig"
+zig = "ours:zig/only_storage.zig"
 php = "ours:php/harness.php"
 julia = "ours:julia/harness.jl"
 rust = "ours:rust/harness.rs"
@@ -210,7 +210,7 @@ java = "fetched:benchmarks/Java/src/NBody.java"
 csharp = "fetched:benchmarks/CSharp/NBody.cs"
 cpp = "fetched:benchmarks/C++/src/nbody.h"
 go = "ours:go"
-zig = "ours:zig/harness.zig"
+zig = "ours:zig/only_nbody.zig"
 php = "ours:php/harness.php"
 julia = "ours:julia/harness.jl"
 rust = "ours:rust/harness.rs"
@@ -233,7 +233,7 @@ java = "fetched:benchmarks/Java/src/Mandelbrot.java"
 csharp = "fetched:benchmarks/CSharp/Mandelbrot.cs"
 cpp = "fetched:benchmarks/C++/src/mandelbrot.h"
 go = "ours:go"
-zig = "ours:zig/harness.zig"
+zig = "ours:zig/only_mandelbrot.zig"
 php = "ours:php/harness.php"
 julia = "ours:julia/harness.jl"
 rust = "ours:rust/harness.rs"
@@ -256,7 +256,7 @@ java = "fetched:benchmarks/Java/src/Json.java"
 csharp = "fetched:benchmarks/CSharp/Json.cs"
 cpp = "fetched:benchmarks/C++/src/json.h"
 go = "ours:go"
-zig = "ours:zig/harness.zig"
+zig = "ours:zig/only_json.zig"
 php = "ours:php/harness.php"
 julia = "ours:julia/harness.jl"
 rust = "ours:rust/harness.rs"
@@ -279,7 +279,7 @@ java = "fetched:benchmarks/Java/src/Havlak.java"
 csharp = "fetched:benchmarks/CSharp/Havlak.cs"
 cpp = "fetched:benchmarks/C++/src/havlak.h"
 go = "ours:go"
-zig = "ours:zig/harness.zig"
+zig = "ours:zig/only_havlak.zig"
 php = "ours:php/harness.php"
 julia = "ours:julia/harness.jl"
 rust = "ours:rust/harness.rs"
@@ -302,7 +302,7 @@ java = "fetched:benchmarks/Java/src/CD.java"
 csharp = "fetched:benchmarks/CSharp/CD.cs"
 cpp = "fetched:benchmarks/C++/src/cd.h"
 go = "ours:go"
-zig = "ours:zig/harness.zig"
+zig = "ours:zig/only_cd.zig"
 php = "ours:php/harness.php"
 julia = "ours:julia/harness.jl"
 rust = "ours:rust/harness.rs"
@@ -338,7 +338,27 @@ env = { AWFY_SRC = "{src}" }
 
 [side.cpp]              # the wrapper includes the fetched headers and the suite's three other files
 wrapper = "wrap/cpp/main.cpp"
+only = ['-DONLY_HEADER="{file}"', "-DONLY_CLASS={class}", "-DONLY_{class}"]
 env = { CPLUS_INCLUDE_PATH = "{src}/benchmarks/C++/src" }
 
 [side.go]               # the program is the folder (package main); GOWORK lets `go build -o {exe} {program}` find its module from any folder
-env = { GOWORK = "{suite}/go/go.work" }
+env = { GOWORK = "{program}/go.work" }
+only = ["-tags", "only,only_{stem}"]
+edit = "{stem}.go"
+
+# One program in one build (`only`): words that go into the build command where its mode has {only}. {stem} is the
+# program's name here, {class} the name it's started by, {file} the name of the suite's own file. A side without
+# it is built once for all programs. `edit` is the file that somebody who works on the program changes, for the build
+# after an edit; without it the program's own file.
+[side.rust]
+only = ["--cfg", "only", "--cfg", "only_{stem}"]
+edit = "{stem}.rs"
+
+[side.zig]
+edit = "{stem}.zig"
+
+[side.cigar]
+comment = "#"
+
+[side.cig]
+comment = "#"

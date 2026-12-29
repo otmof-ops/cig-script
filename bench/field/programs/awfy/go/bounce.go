@@ -33,6 +33,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
+//go:build !only || only_bounce
+
 package main
 
 // Ball is one ball in a box of 500 by 500.
@@ -118,4 +120,8 @@ func (b *Bounce) verifyResult(result any) bool {
 
 func (b *Bounce) innerBenchmarkLoop(innerIterations int) bool {
 	return defaultInnerBenchmarkLoop(b, innerIterations)
+}
+
+func init() {
+	programs["Bounce"] = func() Benchmark { return &Bounce{} }
 }

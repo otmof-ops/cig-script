@@ -17,10 +17,11 @@ import json
 import os
 import sys
 import tomllib
+from fractions import Fraction
 
-MARGIN = (101, 100)         # a best side 1% dearer than it was (decision 0012)
-CHANCE = 200                # a difference is one when 200 * tail < total: under 0.5% a side
-LEAST, LEAST_DRY = 11, 5
+MARGIN = Fraction(101, 100)     # what is within 1% on either side is level
+CHANCE = 1000                   # an end of the interval is wrong with a chance under 1 in 1,000
+LEAST, LEAST_DRY = 11, 7        # seven values a side are the fewest that have an interval at all
 DRY = "Dry run, times mean nothing"
 # key, the board's name, unit, how it is judged
 DIMS = [
@@ -28,11 +29,14 @@ DIMS = [
     ("first", "time, first run", "ns", "gate"),
     ("second", "time, second run", "ns", "startup"),
     ("peak", "peak memory", "kB", "gate"),
-    ("energy", "energy", "uJ", "gate"),
+    ("cpu", "processor time, all processes", "us", "shown"),
+    ("after", "still running after its end", "ns", "shown"),
+    ("energy", "energy", "uJ", "shown"),
     ("size_left", "size a run leaves", "bytes", "exact"),
     ("size_program", "size, built program", "bytes", "shown"),
-    ("build_time", "compiling, time", "ns", "gate"),
-    ("build_peak", "compiling, memory", "kB", "gate"),
+    ("build_time", "compiling from nothing, time", "ns", "builds"),
+    ("build_again", "compiling after an edit, time", "ns", "builds"),
+    ("build_peak", "compiling from nothing, memory", "kB", "builds"),
     ("instructions", "instructions", "count", "shown"),
     ("cycles", "cycles", "count", "shown"),
     ("cache_misses", "cache misses", "count", "shown"),
@@ -49,7 +53,9 @@ NEEDS = {"energy": "energy", "instructions": "counters", "cycles": "counters", "
          "branch_misses": "counters"}
 COLUMNS = ["machine", "suite", "program", "set", "where", "dimension", "unit", "language", "mode", "tier",
            "version", "n", "median", "p95", "classes", "judged", "best_language", "best_mode", "best_median",
-           "ratio", "chance_behind", "chance_ahead", "verdict", "rounds", "date", "dry"]
+           "ratio", "ratio_low", "ratio_high", "verdict", "beside_language", "beside_mode", "beside_median",
+           "beside_ratio", "beside_low", "beside_high", "beside_verdict", "rounds", "date", "dry"]
+VERDICTS = ("ahead", "level", "behind", "not decided")
 SHORT = {"flat": "flat", "warm-up": "warm-up", "slowdown": "slowdown", "never settled": "never settled"}
 
 
@@ -104,11 +110,24 @@ def orders(n, m):
     return rows[m]
 
 
-def chance(first, second):
-    """(tail, total): of `total` equally likely orders, `tail` have the second side at least this much the larger."""
-    pairs2 = sum(2 if b > a else 1 if b == a else 0 for a in first for b in second)
-    counts = orders(len(first), len(second))
-    return sum(counts[pairs2 // 2:]), sum(counts)
+def reach(n, m):
+    """How far in from either end of the n * m sorted ratios the interval begins: the most pairs k for which
+    fewer than k are out of order with a chance under 1 in CHANCE. 0 where there are too few values."""
+    counts = orders(n, m)
+    total, tail, k = sum(counts), 0, 0
+    while CHANCE * (tail + counts[k]) < total:
+        tail += counts[k]
+        k += 1
+    return k
+
+
+def interval(ours, best):
+    """The ends of the ratio's interval, as fractions, or None where there are too few values for one."""
+    k = reach(len(ours), len(best))
+    if k == 0 or min(best) <= 0:
+        return None
+    ratios = sorted(Fraction(c, b) for c in ours for b in best)
+    return ratios[k - 1], ratios[-k]
 
 
 def thousandths(top, bottom):
@@ -116,27 +135,26 @@ def thousandths(top, bottom):
     return f"{t // 1000}.{t % 1000:03d}"
 
 
-def millionths(tail, total):
-    t = (2000000 * tail + total) // (2 * total)
-    return f"{t // 1000000}.{t % 1000000:06d}"
-
-
 def judge(ours, best, rule, least):
-    """(verdict, chance behind, chance ahead) of cig's values against the best side's."""
+    """(verdict, low, high) of cig's values against the best side's; the last two are the ends of the ratio's interval."""
     if rule == "exact":
         c, b = median(ours), median(best)
         return ("ahead" if c < b else "level" if c == b else "behind"), "", ""
     if len(ours) < least or len(best) < least:
         return "too few", "", ""
-    behind = chance([MARGIN[0] * b for b in best], [MARGIN[1] * c for c in ours])
-    ahead = chance(ours, best)
-    if CHANCE * behind[0] < behind[1] and median(ours) > median(best):
+    ends = interval(ours, best)
+    if ends is None:
+        return "too few", "", ""
+    low, high = ends
+    if low > MARGIN:
         verdict = "behind"
-    elif CHANCE * ahead[0] < ahead[1]:
+    elif high < 1 / MARGIN:
         verdict = "ahead"
-    else:
+    elif 1 / MARGIN <= low and high <= MARGIN:
         verdict = "level"
-    return verdict, millionths(*behind), millionths(*ahead)
+    else:
+        verdict = "not decided"
+    return verdict, thousandths(low.numerator, low.denominator), thousandths(high.numerator, high.denominator)
 
 
 # ---- the rows -----------------------------------------------------------------
@@ -156,11 +174,16 @@ def load(paths):
 
 
 def held_out(path):
-    """The names (`suite/program`) of the hold-out set."""
+    """The names (`suite/program`) that are held out now, and for each set that is spent its day, its names and why."""
     if not path or not os.path.exists(path):
-        return set()
+        return set(), []
     with open(path, "rb") as f:
-        return {name for draw in tomllib.load(f).get("draw", []) for name in draw["held"]}
+        doc = tomllib.load(f)
+    draws, spent, last = doc.get("draw", []), [], 0
+    for mark in doc.get("spent", []):
+        spent.append((mark["date"], sorted(name for draw in draws[last:mark["after"]] for name in draw["held"]), mark["why"]))
+        last = mark["after"]
+    return {name for draw in draws[last:] for name in draw["held"]}, spent
 
 
 def notes(path):
@@ -172,7 +195,7 @@ def notes(path):
 
 class Board:
     def __init__(self, rows, held, gaps, least):
-        self.rows, self.held, self.gaps = rows, held, gaps
+        self.rows, (self.held, self.spent), self.gaps = rows, held, gaps
         self.dry = sorted({why for r in rows if r.get("dry") for why in r.get("why_dry", "").split("; ")})
         self.least = least or (LEAST_DRY if self.dry else LEAST)
         self.started = {}                   # session -> its first row's time
@@ -188,8 +211,14 @@ class Board:
         self.meta = {}                      # (machine, suite, program) -> (kind, extra)
         self.conditions = {}                # machine -> the conditions row of its newest session
         self.floors = {}                    # session -> [floor rows]
+        self.of_session = {}                # session -> its conditions row
+        self.alike = set()                  # machines whose builds hold one program each, from nothing and after an edit
+        self.twice = [r for r in self.rows if r.get("again")]
+        self.rows = [r for r in self.rows if not r.get("again")]
+        self.timed = self.newest("time")    # a program's builds and sizes are its measuring session's
         self.collect()
         self.cells = self.judge_all()
+        self.beside = self.judge_all("beside")
 
     def newest(self, part):
         """For each (machine, suite, program): the newest session with rows of `part` for it."""
@@ -210,12 +239,13 @@ class Board:
             self.dates[spot] = max(self.dates.get(spot, ""), r["at"][:10])
 
     def collect(self):
-        timed = self.newest("time")         # a program's builds and sizes are its measuring session's
+        timed = self.timed
         sized = {machine: session for (machine, _, _), session in sorted(timed.items(), key=lambda kv: self.started[kv[1]])}
         last = {}                           # the last attempt of each pass's rounds start
         for r in self.rows:
             part, machine = r["part"], r["machine"]
             if part == "conditions":
+                self.of_session[r["session"]] = r
                 if machine not in self.conditions or self.started[r["session"]] >= self.started[self.conditions[machine]["session"]]:
                     self.conditions[machine] = r
             elif part == "floor":
@@ -231,6 +261,13 @@ class Board:
                 continue
             spot = (machine, r.get("suite"), r.get("program"))
             if part == "build" and timed.get(spot) == r["session"]:
+                if r.get("alone") is False:         # all programs of the suite in one: like nobody else's
+                    continue
+                if "reading" in r:
+                    self.alike.add(machine)
+                if r.get("reading") == "again":
+                    self.add(r, "build_again", r.get("wall_ns"))
+                    continue
                 self.add(r, "build_time", r.get("wall_ns"))
                 self.add(r, "build_peak", r.get("peak_kb"))
                 key = spot + (r["language"], r["mode"], "size_program")
@@ -243,6 +280,8 @@ class Board:
             if r["reading"] == "first":
                 self.add(r, "first", r["wall_ns"])
                 self.add(r, "peak", r["peak_kb"])
+                self.add(r, "cpu", r.get("cpu_us"))
+                self.add(r, "after", r.get("after_ns"))
                 for dim in ("energy", "instructions", "cycles", "cache_misses", "branch_misses", "minor_faults", "major_faults"):
                     self.add(r, dim, r.get("energy_uj" if dim == "energy" else dim))
             elif r["reading"] == "second":
@@ -275,16 +314,19 @@ class Board:
     def judged(self, side, dim, kind):
         """Whether the board judges this side of cig's on this dimension (SPEC.md A1, B3)."""
         asked = side.get("judged")
+        if RULE[dim] == "builds" and side["machine"] not in self.alike:
+            return False
         if RULE[dim] == "shown" or (RULE[dim] == "startup" and kind != "startup"):
             return False
         return asked == "all" or (isinstance(asked, list) and dim in asked)
 
-    def judge_all(self):
-        """One cell for each of cig's sides, each program it was to run and each dimension."""
+    def judge_all(self, word="bar"):
+        """One cell for each of cig's sides, each program it was to run and each dimension, against the tier that the side
+        names by `word`: its `bar`, or the one it's held against `beside` that, where only what is judged gets a cell."""
         cells = {}
         spots = sorted({key[:3] for key in self.values})
         for (machine, language, mode), side in sorted(self.sides.items()):
-            if side.get("tier") != "ours":
+            if side.get("tier") != "ours" or side.get(word) is None:
                 continue
             for spot in spots:
                 if spot[0] != machine:
@@ -293,9 +335,11 @@ class Board:
                 for dim, _, _, rule in DIMS:
                     if (spot[1] == "-") != dim.startswith(("size_runtime", "size_install")):
                         continue
+                    if word == "beside" and not self.judged(side, dim, kind):
+                        continue
                     ours = self.values.get(spot + (language, mode, dim), [])
-                    best = self.best(*spot, dim, side["bar"])
-                    cell = {"judged": self.judged(side, dim, kind), "best": best, "ratio": "", "behind": "", "ahead": ""}
+                    best = self.best(*spot, dim, side[word])
+                    cell = {"judged": self.judged(side, dim, kind), "best": best, "ratio": "", "low": "", "high": ""}
                     theirs = self.values[spot + (best[1], best[2], dim)] if best else []
                     if ours and best and best[0] > 0:
                         cell["ratio"] = thousandths(median(ours), best[0])
@@ -309,8 +353,8 @@ class Board:
                         cell["verdict"] = "coarse clock"
                     else:
                         how = "exact" if rule == "exact" else "gate"
-                        least = min(self.least, LEAST_DRY) if dim.startswith("build_") else self.least
-                        cell["verdict"], cell["behind"], cell["ahead"] = judge(ours, theirs, how, least)
+                        least = min(self.least, LEAST_DRY) if rule == "builds" else self.least      # they're dear, and even
+                        cell["verdict"], cell["low"], cell["high"] = judge(ours, theirs, how, least)
                     cells[spot + (language, mode, dim)] = cell
         return cells
 
@@ -344,7 +388,13 @@ class Board:
             else:
                 best = cell["best"]
                 row += ["yes" if cell["judged"] else "no", best[1] if best else "", best[2] if best else "",
-                        best[0] if best else "", cell["ratio"], cell["behind"], cell["ahead"], cell["verdict"]]
+                        best[0] if best else "", cell["ratio"], cell["low"], cell["high"], cell["verdict"]]
+            also = self.beside.get(key)
+            if also is None:
+                row += [""] * 7
+            else:
+                best = also["best"] or ("", "", "")
+                row += [best[1], best[2], best[0], also["ratio"], also["low"], also["high"], also["verdict"]]
             row += [self.rounds.get(key[:5], "") if dim == "warmed" else "", self.dates.get(spot, ""),
                     "yes" if side.get("dry") or self.dry else "no"]
             w.writerow(row)
@@ -357,14 +407,15 @@ class Board:
         got = self.classes.get(key[:5], [])
         return (" ~" if "never settled" in got else "") + (" v" if "slowdown" in got else "")
 
-    def cell_text(self, key):
-        cell = self.cells.get(key)
+    def cell_text(self, key, cells):
+        cell = cells.get(key)
         if cell is None:
             return ""
         best = cell["best"]
         who = f" {best[1]} {best[2]}" if best else ""
         verdict = f"**{cell['verdict']}**" if cell["verdict"] == "behind" else cell["verdict"]
-        return f"{cell['ratio']}{who} {verdict}{self.mark(key)}".strip()
+        ends = f" ({cell['low']} to {cell['high']})" if cell["low"] else ""
+        return f"{cell['ratio']}{ends}{who} {verdict}{self.mark(key)}".strip()
 
     def head(self, title):
         lines = []
@@ -390,23 +441,32 @@ class Board:
 
     def board_md(self):
         lines = self.head("The board")
-        lines += ["Each cell is cig's median over the median of the best side of its tier, that side, and the verdict "
-                  "(`bench/field/SPEC.md`, B5). Under 1.000 cig's is the smaller. `(h)` is the hold-out set, `+` a program "
+        lines += ["Each cell is cig's median over the median of the best side of its tier, the interval that ratio lies in, "
+                  "that side, and the verdict (`SPEC.md`, B5). Under 1.000 cig's is the smaller. A cell is `ahead`, `level` or "
+                  "`behind` only where the whole interval says so; `not decided` is open. `(h)` is the hold-out set, `+` a program "
                   "that is not in the repository, `~` a start that never settled, `v` one that slowed down. "
                   "Every number of every side is in `data/field/board.csv`.", ""]
+        for day, names, why in self.spent:
+            lines += [f"**A hold-out set is spent** ({day}): {', '.join(names)} count as tuning set. {why}", ""]
         for machine in self.machines():
             lines += [f"## {machine}", ""]
             lines += self.conditions_md(machine)
             programs = sorted({key[1:3] for key in self.values if key[0] == machine and key[1] != "-"})
-            for bar in sorted({self.sides[(machine, *o)]["bar"] for o in self.ours(machine)}):
-                columns = [(language, mode, dim) for language, mode in self.ours(machine)
-                           if self.sides[(machine, language, mode)]["bar"] == bar
-                           for dim, _, _, _ in DIMS
-                           if any(self.cells.get((machine, s, p, language, mode, dim), {}).get("judged") for s, p in programs)]
+            tiers = [(word, bar, cells) for word, cells in (("bar", self.cells), ("beside", self.beside))
+                     for bar in sorted({self.sides[(machine, *o)].get(word) for o in self.ours(machine)} - {None})]
+            for word, bar, cells in tiers:
+                mine = [o for o in self.ours(machine) if self.sides[(machine, *o)].get(word) == bar]
+                columns = [(language, mode, dim) for language, mode in mine for dim, _, _, _ in DIMS
+                           if any(cells.get((machine, s, p, language, mode, dim), {}).get("judged") for s, p in programs)]
                 columns.sort(key=lambda c: (ORDER[c[2]], c[0], c[1]))
-                names = sorted({self.sides[(machine, *o)].get("name") or o[0] for o in self.ours(machine)
-                                if self.sides[(machine, *o)]["bar"] == bar})
-                lines += [f"### {', '.join(names)} against the {bar} tier", ""]
+                names = sorted({self.sides[(machine, *o)].get("name") or o[0] for o in mine})
+                if word == "bar":
+                    lines += [f"### {', '.join(names)} against the {bar} tier", ""]
+                else:
+                    who = sorted({side.get("name") or k[1] for k, side in self.sides.items() if k[0] == machine and side.get("tier") == bar})
+                    lines += [f"### {', '.join(names)} beside the {bar} sides", "",
+                              f"{', '.join(who) or 'None of them is on this board'}. The same rules, and not part of the bar: a cell "
+                              "closes without them. Every loss to them is in `GAPS.md` too.", ""]
                 if not columns:
                     lines += ["No judged cell has a reading.", ""]
                     continue
@@ -414,15 +474,19 @@ class Board:
                 lines.append("|---|" + "---|" * len(columns))
                 for s, p in programs:
                     lines.append(f"| {self.program_name(machine, s, p)} | "
-                                 + " | ".join(self.cell_text((machine, s, p, *c)) for c in columns) + " |")
+                                 + " | ".join(self.cell_text((machine, s, p, *c), cells) for c in columns) + " |")
                 lines.append("")
                 for which, word in (("tuning", "Tuning set"), ("holdout", "Hold-out set")):
-                    got = [self.cells[(machine, s, p, *c)]["verdict"] for s, p in programs for c in columns
-                           if self.set_of(s, p) == which and (machine, s, p, *c) in self.cells
-                           and self.cells[(machine, s, p, *c)]["judged"]]
-                    lines.append(f"{word}: {len(got)} cells: {got.count('ahead')} ahead, {got.count('level')} level, "
-                                 f"{got.count('behind')} behind, {len(got) - sum(got.count(v) for v in ('ahead', 'level', 'behind'))} not judged.")
+                    if which == "holdout" and not self.held:
+                        lines.append("Hold-out set: there is none.")
+                        continue
+                    got = [cells[(machine, s, p, *c)]["verdict"] for s, p in programs for c in columns
+                           if self.set_of(s, p) == which and (machine, s, p, *c) in cells
+                           and cells[(machine, s, p, *c)]["judged"]]
+                    lines.append(f"{word}: {len(got)} cells: " + ", ".join(f"{got.count(v)} {v}" for v in VERDICTS)
+                                 + f", {len(got) - sum(got.count(v) for v in VERDICTS)} without a reading to judge.")
                 lines.append("")
+            lines += self.twice_md(machine)
             lines += self.sizes_md(machine)
             lines += self.shown_md(machine)
         lines += self.closed_md()
@@ -438,11 +502,17 @@ class Board:
         c = self.conditions.get(machine)
         if c is None:
             return []
-        timed = [r for r in self.rows if r["part"] == "time" and r["session"] == c["session"]]
+        spots = sorted(spot for spot in self.timed if spot[0] == machine)
+        timed = [r for r in self.rows if r["part"] == "time" and self.timed.get((r["machine"], r["suite"], r["program"])) == r["session"]
+                 and r["machine"] == machine]
+        cpus = [self.of_session.get(self.timed[spot], c).get("cpu") or "not named" for spot in spots] or [c.get("cpu") or "not named"]
+        named = f"Processor: {cpus[0]}" if len(set(cpus)) == 1 else \
+            "Processors: " + ", ".join(f"{cpu} ({cpus.count(cpu)} programs)" for cpu in sorted(set(cpus)))
         loads = sorted(r["load"] for r in timed) or [0]
         profiles = sorted({r["profile"] or "none" for r in timed})
         floors = self.floors.get(c["session"], [])
-        words = [f"Processor: {c.get('cpu') or 'not named'}; kernel {c['kernel']}; pinned to core {c['core']} ({c['core_kind']}).",
+        words = [f"{named}; kernel {c['kernel']}; "
+                 + (f"every program on cores {c['cores']}" if "core" not in c else f"pinned to core {c['core']}") + f" ({c['core_kind']}).",
                  f"Passes: {max([r['pass'] for r in timed] or [0])}; rounds asked: {c['rounds']}; size: {c['size']}; "
                  f"a verdict needs {self.least} values a side.",
                  f"Power profile: {', '.join(profiles)}; load average from {loads[0]:.2f} to {loads[-1]:.2f}; network: {c['network']}; "
@@ -451,7 +521,77 @@ class Board:
         if floors:
             words.append(f"The launcher's own share, in every reading and subtracted from none: "
                          f"{median([r['wall_ns'] for r in floors])} ns and {median([r['peak_kb'] for r in floors])} kB (median of {len(floors)}).")
-        return [" ".join(words), ""]
+        clock = [r["mhz"] for r in timed if r.get("mhz")]
+        heat = [r["heat_c"] for r in timed if r.get("heat_c") is not None]
+        if clock:
+            words.append(f"The processor ran at {min(clock)} to {max(clock)} MHz over a start, {median(clock)} in the median.")
+        if heat:
+            words.append(f"Its package was at {min(heat)} to {max(heat)} °C when a start began.")
+        absent = c.get("absent")
+        if absent is None:
+            who = "The rows don't say which sides of the field were left out."
+        elif absent:
+            who = ("**Not on this board,** and so unable to win a cell: "
+                   + ", ".join(f"{name} (`{table}`: {why})" for table, name, why in absent) + ".")
+        else:
+            who = "Every side of the field is on this board."
+        return [" ".join(words), "", who, ""]
+
+    def twice_md(self, machine):
+        """What was measured twice under two names, beside itself: the session's own noise."""
+        values, last = {}, {}
+        for r in self.twice:
+            spot = (r["machine"], r["suite"], r["program"])
+            if r["part"] != "time" or r["status"] != "ok" or r["machine"] != machine or self.timed.get(spot) != r["session"]:
+                continue
+            side = spot + (r["language"], r["mode"])
+            if r["reading"] == "first":
+                values.setdefault(side + ("first",), []).append(r["wall_ns"])
+                values.setdefault(side + ("peak",), []).append(r["peak_kb"])
+            elif r["reading"] == "rounds":
+                kept = last.get(side + (r["pass"],))
+                if kept is None or r["attempt"] > kept["attempt"]:
+                    last[side + (r["pass"],)] = r
+        for key in sorted(last):
+            values.setdefault(key[:5] + ("warmed",), []).append(settle(last[key]["rounds_ns"])[2])
+        if not values:
+            return []
+        dims = [dim for dim in ORDER if dim in {key[5] for key in values}]
+        lines = ["### The same side twice", "",
+                 "Each of these ran once more in every pass, under another name and at another place of the order. The ratio is "
+                 "the second to the first. It says how far apart this session finds two things that are the same.", "",
+                 "| program | side | " + " | ".join(TITLE[dim] for dim in dims) + " |", "|---|---|" + "---|" * len(dims)]
+        apart = asked = 0
+        for side in sorted({key[:5] for key in values}):
+            texts = []
+            for dim in dims:
+                second, first = values.get(side + (dim,)), self.values.get(side + (dim,))
+                if not second or not first or median(first) == 0:
+                    texts.append("")
+                    continue
+                verdict, low, high = judge(second, first, "gate", self.least)
+                asked += 1
+                apart += verdict in ("ahead", "behind")
+                texts.append(thousandths(median(second), median(first)) + (f" ({low} to {high})" if low else "")
+                             + (" **apart**" if verdict in ("ahead", "behind") else ""))
+            lines.append(f"| {self.program_name(*side[:3])} | {side[3]} {side[4]} | " + " | ".join(texts) + " |")
+        lines += ["", f"{asked} readings, {apart} of them surely apart." + (
+            " **So this session finds differences where there are none: don't trust one of that size.**" if apart else "")]
+        return lines + [""] + self.builds_md(machine)
+
+    def builds_md(self, machine):
+        """Whether building a program again gives the same bytes."""
+        sums = {}
+        for r in self.rows:
+            if r["part"] == "build" and r.get("sha256") and r["machine"] == machine \
+                    and self.timed.get((machine, r["suite"], r["program"])) == r["session"]:
+                sums.setdefault((r["language"], r["mode"], r["program_file"]), set()).add(r["sha256"])
+        if not sums:
+            return []
+        other = sorted({key[:2] for key, found in sums.items() if len(found) > 1})
+        return [f"{len(sums)} programs were built several times each. "
+                + ("Every build of a program is the same bytes." if not other else "These sides give other bytes each time, and the passes take "
+                   f"their builds by turns: {', '.join(f'{language} {mode}' for language, mode in other)}."), ""]
 
     def sizes_md(self, machine):
         keys = sorted(k for k in self.cells if k[0] == machine and k[1] == "-")
@@ -491,35 +631,38 @@ class Board:
                          + f" | {'yes' if all(v in ('level', 'ahead') for v in verdicts) else 'no'} |")
         return lines + [""]
 
+    def behind_md(self, cells, none):
+        """The cells that are behind, as a table, the largest ratio first."""
+        behind = [k for k, cell in cells.items() if cell["verdict"] == "behind"]
+        if not behind:
+            return [none]
+        lines = ["| # | machine | side | program | dimension | ratio | interval | the best side | note |", "|---|---|---|---|---|---|---|---|---|"]
+        for at, key in enumerate(sorted(behind, key=lambda k: (-int(cells[k]["ratio"].replace(".", "") or 0), k)), 1):
+            cell = cells[key]
+            gap = self.gaps.get(f"{key[3]} {key[4]}/{key[1]}/{key[2]}/{key[5]}", {}) if cells is self.cells else {}
+            note = ("**at the edge** " if gap.get("edge") else "") + gap.get("note", "")
+            name = "-" if key[1] == "-" else self.program_name(*key[:3])
+            ends = f"{cell['low']} to {cell['high']}" if cell["low"] else ""
+            lines.append(f"| {at} | {key[0]} | {key[3]} {key[4]} | {name} | {TITLE[key[5]]}{self.mark(key)} | {cell['ratio']} | "
+                         f"{ends} | {cell['best'][1]} {cell['best'][2]} | {note.strip()} |")
+        return lines
+
     def gaps_md(self):
         lines = self.head("The gaps")
-        lines += ["Every cell of the board that is behind, the largest first; then every cell that could not be judged; "
-                  "then every start that never settled. Made from the same rows as `BOARD.md`; the notes are `bench/field/gaps.toml`'s.", ""]
-        behind = [k for k, cell in self.cells.items() if cell["verdict"] == "behind"]
-
-        def size(key):
-            cell = self.cells[key]
-            return (-int(cell["ratio"].replace(".", "")) if cell["ratio"] else 0, key)
-
-        lines += ["## Behind", ""]
-        if behind:
-            lines += ["| # | machine | side | program | dimension | ratio | the best side | chance | note |", "|---|---|---|---|---|---|---|---|---|"]
-            for at, key in enumerate(sorted(behind, key=size), 1):
-                cell = self.cells[key]
-                gap = self.gaps.get(f"{key[3]} {key[4]}/{key[1]}/{key[2]}/{key[5]}", {})
-                note = ("**at the edge** " if gap.get("edge") else "") + gap.get("note", "")
-                name = "-" if key[1] == "-" else self.program_name(*key[:3])
-                lines.append(f"| {at} | {key[0]} | {key[3]} {key[4]} | {name} | {TITLE[key[5]]}{self.mark(key)} | {cell['ratio']} | "
-                             f"{cell['best'][1]} {cell['best'][2]} | {cell['behind']} | {note.strip()} |")
-        else:
-            lines.append("No cell is behind.")
-        lines += ["", "## Not judged", ""]
+        lines += ["Every cell of the board that is behind, the largest first; then every other cell that is open; "
+                  "then every start that never settled. Made from the same rows as `BOARD.md`; the notes are `gaps.toml`'s.", ""]
+        lines += ["## Behind", "", *self.behind_md(self.cells, "No cell is behind.")]
+        if any(side.get("beside") for side in self.sides.values()):
+            lines += ["", "## Behind a side beside the bar", "", "These close or open no cell.", "",
+                      *self.behind_md(self.beside, "No cell is behind one of them.")]
+        lines += ["", "## Open for another reason", ""]
         open_cells = [k for k, cell in self.cells.items() if cell["judged"] and cell["verdict"] not in ("ahead", "level", "behind")]
         if open_cells:
-            lines += ["| machine | side | program | dimension | why |", "|---|---|---|---|---|"]
+            lines += ["| machine | side | program | dimension | why | ratio | interval |", "|---|---|---|---|---|---|---|"]
             for key in sorted(open_cells, key=lambda k: (k[0], k[3], k[4], k[1], k[2], ORDER[k[5]])):
-                name = "-" if key[1] == "-" else self.program_name(*key[:3])
-                lines.append(f"| {key[0]} | {key[3]} {key[4]} | {name} | {TITLE[key[5]]} | {self.cells[key]['verdict']} |")
+                cell, name = self.cells[key], "-" if key[1] == "-" else self.program_name(*key[:3])
+                ends = f"{cell['low']} to {cell['high']}" if cell["low"] else ""
+                lines.append(f"| {key[0]} | {key[3]} {key[4]} | {name} | {TITLE[key[5]]} | {cell['verdict']} | {cell['ratio']} | {ends} |")
         else:
             lines.append("Every judged cell has a verdict.")
         lines += ["", "## Never settled", ""]
@@ -532,7 +675,7 @@ class Board:
             lines.append("Every start settled.")
         lines += ["", "## Not read yet", "",
                   "Allocations and garbage collection, and the compiling a JIT does inside a run, have no reading "
-                  "(`bench/field/SPEC.md`, A5). Start-up is read once a suite of kind `startup` is there."]
+                  "(`SPEC.md`, A5). Start-up is read once a suite of kind `startup` is there."]
         return "\n".join(lines) + "\n"
 
 

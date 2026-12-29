@@ -33,6 +33,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
+//go:build !only || only_list
+
 package main
 
 // Element is one link of a list.
@@ -101,4 +103,8 @@ func (l *List) verifyResult(result any) bool {
 
 func (l *List) innerBenchmarkLoop(innerIterations int) bool {
 	return defaultInnerBenchmarkLoop(l, innerIterations)
+}
+
+func init() {
+	programs["List"] = func() Benchmark { return &List{} }
 }
