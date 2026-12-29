@@ -272,6 +272,13 @@ class Field:
         self.home(name, places)
         return env
 
+    def typed(self, name, mode):
+        """What starts a side, in the words of its tables, its places still in braces: the board prints it."""
+        env = {}
+        for table in (self.tables[self.owner(name)], self.tables[name], mode):
+            env.update(table.get("env", {}))
+        return {"build": mode.get("build"), "run": mode["run"], "env": env}
+
     def home(self, name, places, fresh=False):
         """The side's home: private, with the files its table asks for (`files`). `fresh` empties it first:
         a home that has never seen a program."""

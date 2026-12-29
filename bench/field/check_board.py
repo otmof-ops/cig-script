@@ -19,6 +19,7 @@ import glob
 import itertools
 import json
 import os
+import shlex
 import statistics
 import sys
 import tomllib
@@ -187,7 +188,8 @@ def gather(rows):
             if machine not in whole or born[session] > born[whole[machine]] or session > whole[machine]:
                 whole[machine] = session
     data = {"got": {}, "side": {}, "kind": {}, "extra": {}, "day": {}, "starts": {}, "asked": {}, "coarse": set(),
-            "unread": set(), "conditions": {}, "floor": {}, "dry": set(), "rows": rows, "twins": twins, "pick": pick, "cpu": {}, "single": set()}
+            "unread": set(), "conditions": {}, "floor": {}, "dry": set(), "rows": rows, "twins": twins, "pick": pick, "cpu": {}, "single": set(),
+            "typed": {}}
 
     def put(r, dim, value):
         if value is None:
@@ -215,6 +217,7 @@ def gather(rows):
             data["extra"][(machine, r["suite"], r["program"])] = bool(r.get("extra"))
         if part == "size":
             if whole.get(machine) == r["session"]:
+                data["typed"][(machine, r["language"], r["mode"])] = r.get("typed")
                 put(r, "size_runtime", r.get("runtime_bytes"))
                 put(r, "size_install", r.get("install_bytes"))
             continue
@@ -268,6 +271,27 @@ def lowest(data, spot, dim, tier):
     candidates = [(mid(dims[dim]), language, mode) for (language, mode), dims in data["got"].get(spot, {}).items()
                   if dim in dims and data["side"][(spot[0], language, mode)].get("tier") == tier]
     return min(candidates) if candidates else None
+
+
+def root_of(power, n):
+    """The largest whole number whose n-th power isn't over `power` (Newton's way down from above)."""
+    if power < 1:
+        return 0
+    x = 1 << (power.bit_length() // n + 1)
+    while True:
+        y = ((n - 1) * x + power // x ** (n - 1)) // n
+        if y >= x:
+            return x
+        x = y
+
+
+def middle_ratio(ours, theirs):
+    """The geometric mean of the ratios, to three places, half up."""
+    n, top, bottom = len(ours), 1, 1
+    for one, other in zip(ours, theirs):
+        top, bottom = top * one * 2000, bottom * other
+    t = (root_of(top // bottom, n) + 1) // 2
+    return str(t // 1000) + "." + str(t % 1000).rjust(3, "0")
 
 
 def cells_of(data, least, beside=False):
@@ -491,6 +515,61 @@ def twice_text(data, held, machine, least):
     return out
 
 
+def alone_text(data, machine, ours):
+    """The tables of cig's sides against one other side each."""
+    out = []
+    for language, mode in ours:
+        side, got = data["side"][(machine, language, mode)], {}
+        for spot, those in data["got"].items():
+            if spot[0] == machine and spot[1] != "-":
+                for dim, values in those.get((language, mode), {}).items():
+                    got.setdefault(dim, {})[spot] = mid(values)
+        shown = [(key, title) for key, title, _, rule in TABLE
+                 if key in got and (rule in ("gate", "startup") or rule == "builds" and machine in data["single"])]
+        found = []
+        for tier in [t for t in (side.get("bar"), side.get("beside")) if t]:
+            for (m, lang, how), one in sorted(data["side"].items(), key=lambda item: item[0]):
+                if m != machine or one.get("tier") != tier:
+                    continue
+                line = []
+                for key, _ in shown:
+                    both = [(value, mid(data["got"][spot][(lang, how)][key])) for spot, value in got[key].items()
+                            if key in data["got"][spot].get((lang, how), {})]
+                    both = [pair for pair in both if pair[1] > 0]
+                    text = middle_ratio(*zip(*both)) if both else ""
+                    line.append(text + (f" ({len(both)})" if both and len(both) != len(got[key]) else ""))
+                if "".join(line):
+                    found.append(f"| {lang} {how} | {tier} | {' | '.join(line)} |")
+        if found:
+            out += [f"### {side.get('name') or language} (`{language} {mode}`) and one other side at a time", "",
+                    "| instead of | tier | " + " | ".join(f"{title} ({len(got[key])})" for key, title in shown) + " |",
+                    "|---|---|" + "---|" * len(shown)] + found + [""]
+    if not out:
+        return []
+    return ["No single side is the best in every column of the tables above, and nobody can install them all. Here each "
+            "stands alone, all its dimensions beside each other. A number is the geometric mean, over the programs both "
+            "have, of cig's median over the other's; under 1.000 cig's is the smaller. How many programs stands in the "
+            "column's head, and behind a number that has fewer. It's a look and no verdict: a side that was out after the "
+            "first passes has three values a program.", ""] + out
+
+
+def typed_text(data, machine):
+    """The command and the environment of each side."""
+    out = []
+    for (m, language, mode), how in sorted(data["typed"].items(), key=lambda item: item[0]):
+        if m == machine and how:
+            plain = lambda word: word if word and word.split() == [word] and "'" not in word and '"' not in word else shlex.quote(word)
+            words = [" ".join(map(plain, how["build"] or ())), " ".join(map(plain, how["run"])),
+                     " ".join("=".join(pair) for pair in sorted(how["env"].items()))]
+            out.append("| " + " | ".join([f"{language} {mode}"] + ["`" + w.replace("|", "\\|") + "`" if w else "" for w in words]) + " |")
+    if not out:
+        return []
+    return ["### What starts each side", "",
+            "In the words of `versions.toml` and `ours.toml`, a place in braces. The environment holds nothing else but a path, a "
+            "home and a folder for temporary files of its own, the language `C.UTF-8`, and what `suite.toml` says about where the "
+            "suite's sources lie.", "", "| side | build | run | environment |", "|---|---|---|---|"] + out + [""]
+
+
 def spent_lines(holdout):
     """What a set that was worked on is called on the board: one paragraph for each mark, in the file's order."""
     out, draws = [], read_toml(holdout, "draw")
@@ -575,7 +654,9 @@ def board_text(data, cells, other, held, least, spent=()):
                             (", ".join(there) if there else "None of them is on this board") + ". The same rules, and not part of the "
                             "bar: a cell closes without them. Every loss to them is in `GAPS.md` too.", ""]
                 out += tier_text(data, those, held, machine, spots, mine)
+        out += alone_text(data, machine, ours)
         out += twice_text(data, held, machine, least)
+        out += typed_text(data, machine)
         whole = sorted((k for k in cells if k[0][0] == machine and k[0][1] == "-"), key=lambda k: (k[1], k[2], KEYS.index(k[3])))
         if whole:
             out += ["### Size on disk, without a program", "", "| side | dimension | bytes | best of the tier | ratio | verdict |",
