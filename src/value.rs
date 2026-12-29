@@ -352,6 +352,50 @@ pub(crate) fn new_list(room: usize) -> List {
     list
 }
 
+/// The list `value` has its items `times` times over, where nobody but `value` holds
+/// it: what a script's `repeat` gives of a list that is gone after it, as in
+/// `[null].repeat(n)`, made where the list lies. The room is as much as it takes, as
+/// the method's is.
+///
+/// `false`, with nothing changed, where the list has another holder, for less than one
+/// round, and for more values than a program may make at once ([`check_values`]): the
+/// method makes a new list then, or says what is wrong.
+pub(crate) fn repeated(value: &mut Value, times: i64) -> bool {
+    // No memory has more, whatever the program may ask for.
+    const MOST: usize = isize::MAX as usize / std::mem::size_of::<Value>();
+    let Value::List(list) = value else {
+        return false;
+    };
+    let Some(items) = Rc::get_mut(list).map(|own| &mut own.get_mut().0) else {
+        return false;
+    };
+    let len = items.len();
+    let Some(total) = usize::try_from(times).ok().and_then(|n| n.checked_mul(len)) else {
+        return false;
+    };
+    let may_be = |n: u128| check_values(n, "repeat", Span::default()).is_ok();
+    if total < len.max(1) || total > MOST || !may_be(total as u128) {
+        return false;
+    }
+    items.reserve_exact(total - len);
+    let one = match items.as_slice() {
+        [one] => Some(one.copy()),
+        _ => None,
+    };
+    match one {
+        // One loop for each of the kinds that are mostly asked for.
+        Some(Value::Null) => items.resize_with(total, || Value::Null),
+        Some(Value::Int(n)) => items.resize_with(total, || Value::Int(n)),
+        Some(one) => items.resize(total, one),
+        None => {
+            for _ in 1..times {
+                items.extend_from_within(..len);
+            }
+        }
+    }
+    true
+}
+
 /// A script-defined function (`pull` or `pack`). A closure is one of
 /// these, in one block: what it captured lies in it, or where it says.
 ///
@@ -1023,6 +1067,17 @@ pub fn char_str(c: char) -> Value {
     fresh_char(c)
 }
 
+/// For machine code: where the thread's one-byte characters lie, one text's
+/// address behind the other ([`cig_native::Context::letters`]). They stay there
+/// as long as the thread runs. Null as long as nobody has asked for one.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub(crate) fn letters() -> *const u64 {
+    // A text is one word, the address of its block.
+    const _: () = assert!(size_of::<Text>() == size_of::<usize>());
+    let made = ONE_BYTE.try_with(|table| table.get().map(|all| all.as_ptr().cast()));
+    made.ok().flatten().unwrap_or(std::ptr::null())
+}
+
 /// Every character of `text` as [`char_str`] gives it, first to last.
 pub fn char_strs(text: &str) -> Vec<Value> {
     let mut out = Vec::new();
@@ -1631,6 +1686,40 @@ mod char_tests {
         .join()
         .expect("the thread ran");
     }
+
+    /// What machine code makes of a character is the runtime's own text of it: it
+    /// finds the block in the row, counts a holder more, and writes both words of
+    /// the value.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn machine_code_finds_a_character_where_the_runtime_keeps_it() {
+        use cig_native::{by_hand, value as tags, Context};
+        std::thread::spawn(|| {
+            let mut ctx = Context::new(0, 0);
+            ctx.letters = letters();
+            assert_eq!(by_hand::letter(&ctx, b'a'), None, "nobody asked for one");
+            let texts: Vec<Text> = (0u8..128)
+                .map(|c| text_of(&char_str(char::from(c))))
+                .collect();
+            ctx.letters = letters();
+            for (c, text) in (0u8..).zip(&texts) {
+                let held = Text::count(text);
+                // A holder more, which the value has from here on.
+                std::mem::forget(Text::clone(text));
+                let block = by_hand::letter(&ctx, c).expect("the row is there");
+                let mut value = Value::Null;
+                by_hand::puts(std::ptr::from_mut(&mut value).cast(), 0, (tags::STR, block));
+                let Value::Str(found) = &value else {
+                    panic!("a text")
+                };
+                assert!(Text::ptr_eq(found, text), "{c}");
+                drop(value);
+                assert_eq!(Text::count(text), held, "{c}");
+            }
+        })
+        .join()
+        .expect("the thread ran");
+    }
 }
 
 #[cfg(test)]
@@ -2091,6 +2180,75 @@ mod equality_tests {
         let holders = Rc::strong_count(inner);
         assert_eq!(holders, 3, "`held` and the two in `values`");
         drop((values, held));
+        assert_eq!(crate::drops::alive(), before);
+    }
+
+    /// `repeated` leaves in a list what a script's `repeat` gives of it, with the same
+    /// holders and no more room than it takes, or it leaves the list as it was.
+    #[test]
+    fn a_list_repeated_where_it_lies_is_what_the_method_makes() {
+        use super::repeated;
+        let of = |v: &Value| match v {
+            Value::List(list) => (Rc::strong_count(list), list.borrow().capacity()),
+            _ => panic!("a list"),
+        };
+        let kernel = crate::burn::Kernel::ephemeral(crate::burn::Mode::Run);
+        let mut interp = crate::interp::Interp::new(kernel);
+        let before = crate::drops::alive();
+        let inner = Value::list(vec![Value::Int(5)]);
+        let mut method = |list: &Value, n: i64| {
+            let given = [list.clone(), Value::Int(n)];
+            interp.call_method(&given, "repeat", Span::default())
+        };
+        let kinds = [
+            vec![Value::Null],
+            vec![Value::Int(-7)],
+            vec![Value::bool(true)],
+            vec![Value::float(0.5)],
+            vec![Value::str("text")],
+            vec![inner.clone()],
+            vec![inner.clone(), Value::Int(1), inner.clone()],
+            vec![],
+        ];
+        for items in &kinds {
+            for n in [1, 2, 3, 10, 257] {
+                let mut list = Value::list(items.clone());
+                let made = method(&list, n).expect("it is made");
+                let held = of(&inner).0;
+                // Nothing is done to one with nothing in it, which comes out the same.
+                assert_eq!(repeated(&mut list, n), !items.is_empty(), "{n}");
+                assert_eq!(list.repr(), made.repr());
+                let more = of(&inner).0 - held;
+                let own = items.iter().filter(|v| matches!(v, Value::List(_)));
+                assert_eq!(more, own.count() * (n as usize - 1), "{n}");
+                assert_eq!(of(&list), (1, items.len() * n as usize), "{n}");
+            }
+            // As many as are none, less than that, and more than there may be.
+            for n in [0, -1, i64::MIN, 99_999_999_999, i64::MAX] {
+                let mut list = Value::list(items.clone());
+                assert!(!repeated(&mut list, n), "{n}");
+                assert_eq!(list.repr(), Value::list(items.clone()).repr(), "{n}");
+            }
+            // Somebody else has it.
+            let (mut list, held) = (Value::list(items.clone()), of(&inner).0);
+            let other = list.clone();
+            assert!(!repeated(&mut list, 2));
+            assert_eq!((other.repr(), of(&inner).0), (list.repr(), held));
+        }
+        // The most values that there may be at once, to the last one.
+        let most = i64::try_from(super::max_alloc() as u128 / super::COUNTED).expect("a number");
+        for (n, is) in [(most + 1, false), (most, true)] {
+            let mut list = Value::list(vec![Value::Null]);
+            assert_eq!(
+                (repeated(&mut list, n), method(&list, n).is_ok() || is),
+                (is, is)
+            );
+        }
+        assert!(
+            !repeated(&mut Value::str("text"), 2),
+            "a text has another way"
+        );
+        drop((kinds, inner));
         assert_eq!(crate::drops::alive(), before);
     }
 

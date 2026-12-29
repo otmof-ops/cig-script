@@ -829,7 +829,6 @@ Text that should be JSON or CSV is not.
 **Known causes**, ranked; doctor checks them in this order:
 
 1. the file is not JSON or CSV, or has a BOM, a comment or a trailing comma (no probe; a suggestion, not a finding). **Remedy:** look at the position the message quotes; validate the producer's output
-2. JSON nested deeper than 128 levels, the parser's recursion limit (no probe; a suggestion, not a finding). **Remedy:** flatten the document, or read it in parts
 
 
 ### E512 range too large

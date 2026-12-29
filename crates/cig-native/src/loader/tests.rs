@@ -2466,6 +2466,24 @@ pub(crate) mod on_linux {
             assert_ne!(room, 5, "a list blew up");
             0x4000 + u64::from(room)
         }
+        fn repeated(value: &mut Held, times: i64) -> bool {
+            asked_for("repeated", value.word << 8 | times as u64);
+            let is_list = value.tag == 6;
+            value.word += 0x5000 * u64::from(is_list);
+            is_list
+        }
+        fn compares(how: Compare, x: &Held, y: &Held) -> Option<bool> {
+            asked_for(
+                "compares",
+                (how as u64) << 32
+                    | x.word << 24
+                    | u64::from(x.tag) << 16
+                    | y.word << 8
+                    | u64::from(y.tag),
+            );
+            assert_ne!(y.word, 0xBB, "a comparison blew up");
+            (x.tag == y.tag).then_some(x.word < y.word)
+        }
         fn stand(&mut self, _ctx: &mut Context) {
             asked_for("stand", 0);
         }
@@ -2558,12 +2576,68 @@ pub(crate) mod on_linux {
         assert_eq!(asked, [("drop", 0x1105), ("drop", 0x3307), ("stand", 0)]);
         let tags: Vec<u8> = places.iter().map(|held| held.tag).collect();
         assert_eq!(tags, [0, 2, 0, 6]);
-        // A host whose values are not laid out as the runtime's has none to let go of.
-        let code = armed_with(&through_with_an_address(let_go, true, at));
-        let mut host = Recording::unscripted();
-        let stop = code.enter(0, 0, &mut Context::new(100, 10), &mut host);
-        assert!(stop.is_some() && host.calls() == 0);
-        assert_eq!((places[3].tag, places[3].word), (6, 0x44));
+        // The list in the fourth is made longer, three times what it was, and what comes
+        // back is where it lies then. The number in the third is no list.
+        let repeated = layout::HELPERS_REPEATED as u8;
+        let by = |n: u64| at + n * crate::value::SIZE as u64;
+        let through = |at: u64| through_with_an_address(repeated, true, at);
+        let (asked, gave) = making(&through(by(3)));
+        assert_eq!(asked, [("repeated", 0x4403), ("stand", 0)]);
+        assert_eq!(
+            gave.ok().flatten(),
+            Some(Stop::from_bits(0x5044).expect("a stop"))
+        );
+        assert_eq!((places[3].tag, places[3].word), (6, 0x5044));
+        let (asked, gave) = making(&through(by(1)));
+        assert_eq!(asked, [("repeated", 0x2203), ("stand", 0)]);
+        assert_eq!(
+            gave.ok().flatten(),
+            Some(Stop::from_bits(0).expect("a stop"))
+        );
+        assert_eq!((places[1].tag, places[1].word), (2, 0x22));
+        // A host whose values are not laid out as the runtime's has none to let go of, and
+        // no list to make longer.
+        for code in [through_with_an_address(let_go, true, at), through(by(3))] {
+            let code = armed_with(&code);
+            let mut host = Recording::unscripted();
+            let stop = code.enter(0, 0, &mut Context::new(100, 10), &mut host);
+            assert!(stop.is_some() && host.calls() == 0);
+            assert_eq!((places[3].tag, places[3].word), (6, 0x5044));
+        }
+    }
+
+    /// Two values as a body has them, each in two registers, are the host's to compare, and
+    /// it is only lent them. What isn't one of the three questions has no answer.
+    #[test]
+    fn a_body_asks_of_two_values_with_no_place_to_lie_in() {
+        let ask = |how: u32, x: (u32, u64), y: (u32, u64)| {
+            ASKED.with(|all| all.borrow_mut().clear());
+            let mut ctx = Context::new(100, 10);
+            // SAFETY: the glue looks at no context, and the two are values of the host's.
+            let said = unsafe { (glue::compares_c::<Making>)(&mut ctx, how, x.0, x.1, y.0, y.1) };
+            (
+                said,
+                ASKED.with(|all| all.borrow_mut().drain(..).collect::<Vec<_>>()),
+            )
+        };
+        for how in [layout::EQUAL, layout::LESS, layout::LESS_OR_EQUAL] {
+            for (x, y, is) in [
+                ((4, 0x11), (4, 0x22), 1),
+                ((4, 0x22), (4, 0x11), 0),
+                ((4, 0x11), (2, 0x22), layout::NO_ORDER),
+            ] {
+                let (said, asked) = ask(how, x, y);
+                assert_eq!(said, is, "{how} {x:?} {y:?}");
+                let given = |(tag, word): (u32, u64)| word << 8 | u64::from(tag);
+                let all = u64::from(how) << 32 | given(x) << 16 | given(y);
+                assert_eq!(asked, [("compares", all)], "nothing is dropped");
+            }
+        }
+        assert_eq!(ask(3, (4, 1), (4, 2)), (layout::NO_ORDER, vec![]));
+        // A panic is no answer, and waits for the body to return.
+        let blew = ask(layout::EQUAL, (4, 1), (4, 0xBB)).0;
+        assert_eq!(blew, layout::NO_ORDER);
+        assert!(glue::take_panic().is_some());
     }
 
     #[test]

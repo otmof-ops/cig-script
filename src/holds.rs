@@ -49,7 +49,8 @@
 //! moment, whatever it is over, and mostly gone in the next. If each earned by
 //! all it is over, a loop that hands closures to a call would buy looks at
 //! whatever else is alive just then. So it earns by what it holds when its first
-//! while is over and it is still there.
+//! while is over and it is still there. And if a glance says that somebody has it
+//! then, a call that runs for longer than that, it isn't looked at yet either.
 //!
 //! # Why nothing is missed
 //!
@@ -375,6 +376,38 @@ pub(crate) fn later(thing: Thing, values: usize) {
 pub(crate) fn is_made(f: &Rc<Function>) {
     let (known, values) = (Rc::downgrade(f), values_captured(f));
     look_if(|later| later.comes(known, values));
+}
+
+/// How many values of a list or a map a glance goes through.
+const A_GLANCE: usize = 64;
+
+/// Whether somebody has the closure `f` whom a glance at what it captured doesn't
+/// come across: the list or the map that it is in, an object whose method it is.
+/// Most often a call has it that is still running. Who asks has one hold on it.
+///
+/// What holds itself by a longer way looks the same, and is found by its next look.
+/// Of a large map a glance can't say it: its methods are among many fields.
+fn is_held_elsewhere(f: &Rc<Function>) -> bool {
+    let is_it = |v: &&Value| matches!(v, Value::Func(g) if Rc::ptr_eq(g, f));
+    let holds = |v: &Value| match v {
+        Value::List(items) => items.try_borrow().map_or(0, |items| {
+            let few = items.iter().take(A_GLANCE);
+            few.filter(is_it).count()
+        }),
+        Value::Map(entries) => entries.try_borrow().map_or(0, |entries| {
+            let is_large = entries.len() > A_GLANCE;
+            match is_large {
+                true => Rc::strong_count(f),
+                false => entries.values().filter(is_it).count(),
+            }
+        }),
+        other => usize::from(is_it(&other)),
+    };
+    let found = captures_of(f).iter().map(|c| match c {
+        Capture::Value(v) => holds(v),
+        Capture::Cell(cell) => cell.try_borrow().map_or(0, |v| holds(&v)),
+    });
+    1 + found.sum::<usize>() < Rc::strong_count(f)
 }
 
 fn look_if(there_is_something: impl FnOnce(&mut Later) -> bool) {
@@ -765,7 +798,8 @@ impl Later {
     }
 
     /// What the next look is at. First a closure whose first while is over, which
-    /// earns by what it holds now. Then those whose turn has come: in the first row
+    /// earns by what it holds now, unless a glance says that somebody has it
+    /// ([`is_held_elsewhere`]). Then those whose turn has come: in the first row
     /// every other time, in the one after that every fourth, and so on. A row that
     /// has nothing to look at leaves its turn to one before it. What is gone by
     /// itself is forgotten on the way. With the row it was in.
@@ -773,8 +807,8 @@ impl Later {
         while self.forget_new() {
             let f = self.new.pop_front().and_then(|(f, _)| f.upgrade())?;
             let values = values_captured(&f);
-            let (may, age) = (self.gets(by_values(values)), age_of(values));
-            if may {
+            let age = age_of(values);
+            if !is_held_elsewhere(&f) && self.gets(by_values(values)) {
                 return Some((Thing::Func(f), age));
             }
             self.take_in(Known::Func(Rc::downgrade(&f)), age);

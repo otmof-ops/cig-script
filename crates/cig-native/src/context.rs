@@ -6,7 +6,7 @@
 use crate::frames::Frame;
 use crate::loader::Helpers;
 
-/// The 184 bytes native code and its caller share for one call from the
+/// The 192 bytes native code and its caller share for one call from the
 /// caller: the two counts native code spends, where it writes why it
 /// left, and (for a body) the frame, the helper table and the host the
 /// helpers find their host by.
@@ -124,6 +124,17 @@ pub struct Context {
     /// out of a list or a map to let go of it is handed over in the first two
     /// ([`Helpers::let_go`]).
     pub slots: [u64; crate::MAX_ARGS + 1],
+    /// Bodies: a row of 128 texts, one for each character of one byte, at the
+    /// character's own number. It is what `s[i]` is where every character of `s`
+    /// is known to be one byte ([`text::ONE_BYTE`](crate::text::ONE_BYTE)). Each
+    /// is the address of a text's block, and is held for as long as the thread
+    /// runs: a body counts a holder more where it puts one somewhere, and none
+    /// to look at it.
+    ///
+    /// Null as long as the program has taken no text apart. The runtime makes
+    /// the row when it does so for the first time, and says it here to the body
+    /// that asked for that. Null for an entry.
+    pub letters: *const u64,
 }
 
 impl Context {
@@ -176,6 +187,7 @@ impl Context {
             top_end: core::ptr::null(),
             regs_end: core::ptr::null(),
             slots: [0; crate::MAX_ARGS + 1],
+            letters: core::ptr::null(),
         }
     }
 }
@@ -213,6 +225,7 @@ const _: () = {
     assert!(core::mem::offset_of!(Context, top_end) == layout::CONTEXT_TOP_END);
     assert!(core::mem::offset_of!(Context, regs_end) == layout::CONTEXT_REGS_END);
     assert!(core::mem::offset_of!(Context, slots) == layout::CONTEXT_SLOTS);
+    assert!(core::mem::offset_of!(Context, letters) == layout::CONTEXT_LETTERS);
 
     // Every field by name, with no `..`: a field added to `Context` does
     // not compile until it is named here, with its constant and its
@@ -236,6 +249,7 @@ const _: () = {
             top_end: _,
             regs_end: _,
             slots: _,
+            letters: _,
         } = it;
     };
 };

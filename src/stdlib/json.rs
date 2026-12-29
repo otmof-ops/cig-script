@@ -3,6 +3,8 @@
 
 //! JSON in and out.
 
+mod reader;
+
 use super::b;
 use crate::burn::{Decision, Op};
 use crate::diagnostics::{runtime, type_error, Diagnostic};
@@ -10,8 +12,10 @@ use crate::interp::Interp;
 use crate::shape::{Entries, Key};
 use crate::syntax::span::Span;
 use crate::value::{expect_str, Builtin, Effect, Items, Value};
+use reader::{Inside, Stuck};
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::Serialize;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -54,220 +58,161 @@ pub fn to_value(j: serde_json::Value) -> Value {
     }
 }
 
-/// JSON text as a value, read in one pass with no document built in
-/// between: the value [`to_value`] gives for what `serde_json` parses,
-/// and its error where the text is no JSON.
-///
-/// A key is made once. An array's objects mostly repeat their keys, and
-/// an object whose key at some place is the key the object before it
-/// has at that place shares that string: found by one compare with the
-/// key at that place, and no table of the keys seen.
+/// JSON text as a value, read in one pass ([`reader`]) with no document
+/// built in between: the value [`to_value`] gives for what `serde_json`
+/// parses, and its error where the text is no JSON. A text may nest as deep
+/// as it likes.
 pub fn read(text: &str) -> Result<Value, serde_json::Error> {
-    let mut de = serde_json::Deserializer::from_str(text);
-    let value = Reading(None).deserialize(&mut de)?;
-    de.end()?;
-    Ok(value)
-}
-
-/// So many levels of a text that cig wrote itself are read, and so many it writes.
-pub const OWN_LEVELS: usize = 10_000;
-
-/// [`read`] of a text that cig wrote itself, with no more than [`OWN_LEVELS`]: a value that a
-/// script made nests as deep as it likes, and `serde_json` reads 128 levels.
-pub fn read_own(text: &[u8]) -> Result<Value, serde_json::Error> {
-    read_slice(text).or_else(|_| {
-        let mut de = serde_json::Deserializer::from_slice(text);
-        de.disable_recursion_limit();
-        let value = Reading(None).deserialize(&mut de)?;
-        de.end()?;
-        Ok(value)
-    })
+    reader::read(text).or_else(|stuck| refused(text.as_bytes(), stuck))
 }
 
 /// [`read`] of bytes.
 pub fn read_slice(bytes: &[u8]) -> Result<Value, serde_json::Error> {
-    let mut de = serde_json::Deserializer::from_slice(bytes);
-    let value = Reading(None).deserialize(&mut de)?;
-    de.end()?;
-    Ok(value)
+    let text = match std::str::from_utf8(bytes) {
+        Ok(text) => return read(text),
+        // Something else may be wrong before the first byte that is no text's.
+        Err(wrong) => bytes.get(..wrong.valid_up_to()).unwrap_or_default(),
+    };
+    let behind = Stuck {
+        at: text.len(),
+        inside: Inside::Nothing,
+    };
+    let read = reader::read(std::str::from_utf8(text).unwrap_or_default());
+    refused(bytes, read.err().unwrap_or(behind))
 }
 
-/// One value being read, and the value it most likely repeats the keys
-/// of: the item before it in its array, or what the object before its
-/// own has at its place.
-struct Reading<'t>(Option<&'t Value>);
+/// So much of a text `serde_json` gets to see at first, to say what is wrong with it.
+const SHOWN: usize = 1024;
 
-impl<'de> DeserializeSeed<'de> for Reading<'_> {
-    type Value = Value;
+/// What is wrong with a text that the reader left, in the words that `serde_json` has for it, and
+/// where.
+///
+/// Nobody reads the text again for that. All before the place is right, and all that it has to do
+/// with the mistake is what stands around it: a list or a map, and whether a value, a comma or a
+/// colon was the last thing in there. So `serde_json` gets the shortest text that ends like this,
+/// and what follows the place. Where it says the mistake is, is moved by what lies before.
+#[cold]
+#[inline(never)]
+fn refused(text: &[u8], stuck: Stuck) -> Result<Value, serde_json::Error> {
+    let (before, rest) = text.split_at(stuck.at.min(text.len()));
+    let front: &[u8] = match (before.trim_ascii_end().last(), stuck.inside) {
+        (None, _) => b"",
+        (Some(b'['), _) => b"[",
+        (Some(b'{'), _) => b"{",
+        (Some(b':'), _) => b"{\"\":",
+        (Some(b','), Inside::Map) => b"{\"\":0,",
+        (Some(b','), _) => b"[0,",
+        (_, Inside::Map) => b"{\"\":0 ",
+        (_, Inside::List) => b"[0 ",
+        (_, Inside::Nothing) => b"0 ",
+    };
+    let mut long = SHOWN;
+    loop {
+        let is_all = long >= rest.len();
+        let shown = rest.get(..long).unwrap_or(rest);
+        let shown = match front {
+            b"" => Cow::Borrowed(shown),
+            _ => Cow::Owned([front, shown].concat()),
+        };
+        match nothing_of(&shown) {
+            // Where the text is cut short the mistake may be that.
+            Err(wrong) if is_all || byte_of(&wrong, &shown) + 16 < shown.len() => {
+                return Err(moved(&wrong, before, front.len()));
+            }
+            Ok(()) if is_all => break,
+            _ => long = long.saturating_mul(16),
+        }
+    }
+    // Nothing is: then the reader is wrong, and `serde_json` has the value.
+    let stops = cfg!(any(test, debug_assertions));
+    assert!(!stops, "the reader left JSON at byte {}", stuck.at);
+    serde_json::from_slice(text).map(to_value)
+}
 
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+/// The byte of `text` that is meant by the line and the column of what is `wrong` there.
+fn byte_of(wrong: &serde_json::Error, text: &[u8]) -> usize {
+    let lines = text.split_inclusive(|b| *b == b'\n');
+    let before = lines.take(wrong.line().saturating_sub(1));
+    before.map(<[u8]>::len).sum::<usize>() + wrong.column()
+}
+
+/// What is `wrong` with a text that had `before` in front, and not just `front` bytes.
+fn moved(wrong: &serde_json::Error, before: &[u8], front: usize) -> serde_json::Error {
+    let (line, column) = (wrong.line(), wrong.column());
+    let said = wrong.to_string();
+    let words = said.strip_suffix(&format!(" at line {line} column {column}"));
+    let column = match line {
+        1 => {
+            let on_its_line = before.iter().rev().take_while(|b| **b != b'\n').count();
+            (on_its_line + column).saturating_sub(front)
+        }
+        _ => column,
+    };
+    let line = line + before.iter().filter(|b| **b == b'\n').count();
+    // (`serde_json` reads the place out of this again.)
+    let words = words.unwrap_or(&said);
+    serde::de::Error::custom(format!("{words} at line {line} column {column}"))
+}
+
+/// Whether `serde_json` takes `text`. Nothing is made of it.
+fn nothing_of(text: &[u8]) -> Result<(), serde_json::Error> {
+    let mut de = serde_json::Deserializer::from_slice(text);
+    Nothing.deserialize(&mut de)?;
+    de.end()
+}
+
+/// Reads a value and makes nothing of it: for what is wrong with it.
+struct Nothing;
+
+impl<'de> DeserializeSeed<'de> for Nothing {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
         d.deserialize_any(self)
     }
 }
 
-impl<'de> Visitor<'de> for Reading<'_> {
-    type Value = Value;
+impl<'de> Visitor<'de> for Nothing {
+    type Value = ();
 
     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str("any valid JSON value")
     }
 
-    fn visit_bool<E>(self, b: bool) -> Result<Value, E> {
-        Ok(Value::bool(b))
+    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+        Ok(())
     }
 
-    fn visit_i64<E>(self, i: i64) -> Result<Value, E> {
-        Ok(Value::Int(i))
+    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+        Ok(())
     }
 
-    fn visit_u64<E>(self, u: u64) -> Result<Value, E> {
-        // Past an int's range a number is a float, as it is in
-        // `to_value`.
-        Ok(i64::try_from(u).map_or(Value::float(u as f64), Value::Int))
+    fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+        Ok(())
     }
 
-    fn visit_f64<E>(self, f: f64) -> Result<Value, E> {
-        Ok(Value::float(f))
+    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+        Ok(())
     }
 
-    fn visit_str<E>(self, s: &str) -> Result<Value, E> {
-        Ok(Value::str(s))
+    fn visit_str<E>(self, _: &str) -> Result<(), E> {
+        Ok(())
     }
 
-    fn visit_unit<E>(self) -> Result<Value, E> {
-        Ok(Value::Null)
+    fn visit_unit<E>(self) -> Result<(), E> {
+        Ok(())
     }
 
-    fn visit_none<E>(self) -> Result<Value, E> {
-        Ok(Value::Null)
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        while seq.next_element_seed(Nothing)?.is_some() {}
+        Ok(())
     }
 
-    fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
-        d.deserialize_any(self)
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
-        // The first item is read against the first item of the list this
-        // one repeats, and each one after against the item before it.
-        let like = match self.0 {
-            Some(Value::List(l)) => l.try_borrow().ok(),
-            _ => None,
-        };
-        let mut items: Vec<Value> = Vec::new();
-        loop {
-            let before = items.last().or_else(|| like.as_ref()?.first());
-            match seq.next_element_seed(Reading(before))? {
-                Some(item) => items.push(item),
-                None => break,
-            }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        while map.next_key_seed(Nothing)?.is_some() {
+            map.next_value_seed(Nothing)?;
         }
-        Ok(Value::list(items))
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
-        let before = match self.0 {
-            Some(Value::Map(m)) => Some(m),
-            _ => None,
-        };
-        let held = before.and_then(|m| m.try_borrow().ok());
-        let like = held.as_deref();
-        // Room as the object before it had, up to a row: an object after
-        // a large one starts small, and as a row.
-        let room = like.map_or(0, Entries::len).min(crate::shape::RECORD);
-        let mut repeats = false;
-        let made = Value::try_record_with(|out| {
-            // For as long as its keys are those of the object before it, each in
-            // its place, there is nothing to keep of this one but its values.
-            let mut values = like.map(|_| Vec::with_capacity(room));
-            let mut entries = like.map(Entries::iter);
-            if like.is_none() {
-                out.for_data(room);
-            }
-            loop {
-                // What the one before it has at the place a new key goes to. A key
-                // the object has twice keeps its first place and takes its last
-                // value, so that place is the count so far.
-                let there = match values {
-                    Some(_) => entries.as_mut().and_then(Iterator::next),
-                    None => like.and_then(|like| like.get_index(out.len())),
-                };
-                let Some(key) = map.next_key_seed(KeyAt(there.map(|(key, _)| key)))? else {
-                    break;
-                };
-                let before = match &key {
-                    None => there.map(|(_, value)| value),
-                    Some(_) => {
-                        // Another key than the one there: it has a list of its own
-                        // from here on.
-                        if let (Some(like), Some(values)) = (like, values.take()) {
-                            out.fill_like(like, values);
-                            out.reshape();
-                        }
-                        None
-                    }
-                };
-                let value = map.next_value_seed(Reading(before))?;
-                match &mut values {
-                    Some(values) => values.push(value),
-                    None => {
-                        let shared = || there.map(|(key, _)| key.clone());
-                        if let Some(key) = key.or_else(shared) {
-                            out.insert(key, value);
-                        }
-                    }
-                }
-            }
-            if let (Some(like), Some(values)) = (like, values) {
-                repeats = values.len() == like.len();
-                out.fill_like(like, values);
-            }
-            // One with no key is the new map a script's `{}` is.
-            if out.is_empty() {
-                out.clear();
-            }
-            Ok(())
-        })?;
-        drop(held);
-        // An object after another is a record, and so is the one it repeats. One by
-        // itself is when a script reads it.
-        if let (Some(before), Value::Map(made)) = (before, &made) {
-            if !repeats {
-                made.borrow_mut().read_by_name();
-            } else if before.borrow().is_unasked() {
-                before.borrow_mut().read_by_name();
-                made.borrow_mut().repeats(&before.borrow());
-            }
-        }
-        Ok(made)
-    }
-}
-
-/// An object's key being read, and the key it most likely is: the one that
-/// the object before it has at the place this one goes to if it is new.
-struct KeyAt<'t>(Option<&'t Key>);
-
-impl<'de> DeserializeSeed<'de> for KeyAt<'_> {
-    /// The key; `None` where it is the other object's, which is no key to
-    /// make and none to count.
-    type Value = Option<Key>;
-
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Option<Key>, D::Error> {
-        d.deserialize_str(self)
-    }
-}
-
-impl Visitor<'_> for KeyAt<'_> {
-    type Value = Option<Key>;
-
-    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str("a string key")
-    }
-
-    fn visit_str<E>(self, s: &str) -> Result<Option<Key>, E> {
-        match self.0 {
-            Some(key) if **key == *s => Ok(None),
-            _ => Ok(Some(Key::from(s))),
-        }
+        Ok(())
     }
 }
 
@@ -324,6 +269,10 @@ struct Writer {
 /// So many open lists and maps are looked through one after another for a value that
 /// contains itself. That is quicker than a set, and hardly a value is deeper.
 const NEAR: usize = 32;
+
+/// A line is indented by two blanks a level, and below this level no further. The text of a deep
+/// value would grow by the square of its depth, and nobody reads that by eye.
+const INDENTED: usize = 64;
 
 impl Writer {
     fn all(&mut self, v: &Value) -> Result<(), Diagnostic> {
@@ -420,6 +369,7 @@ impl Writer {
     /// A new line, `deep` steps in.
     fn line(&mut self, deep: usize) {
         self.out.push(b'\n');
+        let deep = deep.min(INDENTED);
         self.out.resize(self.out.len() + 2 * deep, b' ');
     }
 
@@ -906,11 +856,10 @@ mod tests {
             "{\"a\": 1}{",
         ];
         let deep_ok = format!("{}{}", "[".repeat(100), "]".repeat(100));
-        let too_deep = format!("{}{}", "[{\"a\":".repeat(100), "1");
         let wide: Vec<String> = (0..40).map(|i| format!("\"key{i}\": {i}")).collect();
         let wide = format!("[{{{0}}}, {{{0}}}, {{{0}, \"more\": 1}}]", wide.join(", "));
         let mut all: Vec<&str> = texts.to_vec();
-        all.extend([deep_ok.as_str(), too_deep.as_str(), wide.as_str()]);
+        all.extend([deep_ok.as_str(), wide.as_str()]);
         for text in all {
             let before = serde_json::from_str::<serde_json::Value>(text).map(to_value);
             let now = read(text);
@@ -953,9 +902,9 @@ mod tests {
             .expect("json");
         assert_eq!(shared(&keys(&v, 0), &keys(&v, 1)), [true, true]);
         assert_eq!(shared(&keys(&v, 0), &keys(&v, 2)), [true, true]);
-        // Another order: the key at each place is compared and no other,
-        // so neither is shared; a key more is one string more; and an
-        // item that is no object leaves the next with nothing to share.
+        // Another order: neither is shared, since a key is one with all before
+        // it. A key more is one string more. And an object that begins as one
+        // before it did shares that, whatever is between them.
         let v = read(
             "[{\"id\": 1, \"n\": 2}, {\"n\": 3, \"id\": 4}, {\"n\": 5, \"id\": 6, \"x\": 7}, 0, {\"n\": 8}]",
         )
@@ -963,7 +912,7 @@ mod tests {
         assert_eq!(shared(&keys(&v, 0), &keys(&v, 1)), [false, false]);
         assert_eq!(shared(&keys(&v, 1), &keys(&v, 2)), [true, true]);
         assert_eq!(keys(&v, 2).len(), 3);
-        assert_eq!(shared(&keys(&v, 2), &keys(&v, 4)), [false]);
+        assert_eq!(shared(&keys(&v, 2), &keys(&v, 4)), [true]);
         // A key twice takes no place of its own: the key after it is
         // compared with the one at the place it goes to.
         let v = read("[{\"a\": 1, \"b\": 2}, {\"a\": 3, \"a\": 4, \"b\": 5}]").expect("json");
@@ -1109,11 +1058,11 @@ mod tests {
             Value::Map(m) => m,
             other => panic!("no map: {}", other.repr()),
         };
-        // The first three have one list, and the one with a key more and the
-        // one after another kind have theirs.
+        // The first three have one list, and so has the one after another kind.
+        // The one with a key more has its own.
         let one = |a: usize, b: usize| map(a).borrow().shares_keys_with(&map(b).borrow());
         assert!(one(0, 1) && one(1, 2));
-        assert!(!one(2, 3) && !one(0, 5));
+        assert!(!one(2, 3) && one(0, 5));
         // One of them gets a key, and another loses one: the third stays.
         map(0).borrow_mut().insert(Key::from("new"), Value::Int(0));
         map(1).borrow_mut().shift_remove("id");
@@ -1249,6 +1198,36 @@ mod tests {
         assert_eq!(text.len(), 1 + half * 2 + half * 6);
         assert!(text.starts_with(r#"{"a":[{"a":["#) && text.ends_with("]}]}"));
         assert!(text.contains("[7]"));
+    }
+
+    #[test]
+    fn a_text_is_indented_down_to_a_level_and_no_further() {
+        let pretty = |v: &Value| text_of(v, true, "", Span::default()).unwrap();
+        // It is the one that `serde_json` writes, but for the blanks below that level.
+        let mut rolls = 5;
+        for deep in [0, 1, 62, 63, 64, 65, 90] {
+            let v = wrapped(some(&mut rolls, 4), deep);
+            let tree = from_value(&v, Span::default()).expect("a tree");
+            let whole = serde_json::to_string_pretty(&tree).unwrap();
+            let lines = whole.lines().map(|line| {
+                let words = line.trim_start_matches(' ');
+                let blanks = (line.len() - words.len()).min(2 * 64);
+                " ".repeat(blanks) + words
+            });
+            assert_eq!(pretty(&v), lines.collect::<Vec<_>>().join("\n"), "{deep}");
+        }
+        // So it is as long as the value is large: every level has its two lines.
+        let levels = 100_000;
+        let v = wrapped(Value::Int(7), levels);
+        let text = pretty(&v);
+        let lines =
+            |of: std::ops::Range<usize>| -> usize { of.map(|level| 1 + 2 * level.min(64)).sum() };
+        let brackets = 2 * levels + levels / 2 * "\"a\": ".len() + "7".len();
+        assert_eq!(
+            text.len(),
+            brackets + lines(1..levels + 1) + lines(0..levels)
+        );
+        assert!(read(&text).unwrap().equals(&v));
     }
 
     #[test]
@@ -1400,19 +1379,14 @@ mod tests {
 
     #[test]
     fn a_text_of_our_own_is_read_from_any_depth_it_has() {
-        let read_back = || {
-            for deep in [0, 126, 127, 128, 1_000, OWN_LEVELS] {
-                let v = wrapped(Value::Int(7), deep);
-                let text = line_of(&v).unwrap();
-                assert_eq!(read(&text).is_ok(), deep < 128, "{deep} levels");
-                assert!(read_own(text.as_bytes()).unwrap().equals(&v));
-            }
-        };
-        // A run has 256 MB of stack, a test 2.
-        let as_a_run = std::thread::Builder::new().stack_size(256 << 20);
-        as_a_run.spawn(read_back).unwrap().join().expect("read");
+        for deep in [0, 126, 127, 128, 1_000, 10_000, 300_000] {
+            let v = wrapped(Value::Int(7), deep);
+            let text = line_of(&v).unwrap();
+            assert!(read(&text).unwrap().equals(&v), "{deep} levels");
+            assert!(read_slice(text.as_bytes()).unwrap().equals(&v));
+        }
         for wrong in ["", "[1", "[1]]", "nil"] {
-            assert!(read_own(wrong.as_bytes()).is_err(), "{wrong}");
+            assert!(read_slice(wrong.as_bytes()).is_err(), "{wrong}");
         }
     }
 

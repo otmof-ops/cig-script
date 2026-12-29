@@ -770,7 +770,7 @@ fn value_in_row<'m>(map: &'m Entries, key: &str) -> Option<&'m Value> {
 /// bytes: it is not full, and a key past [`SHORT`] is among its first
 /// [`FEW`].
 #[inline(always)]
-fn takes(at: usize, key_len: usize) -> bool {
+pub(crate) fn takes(at: usize, key_len: usize) -> bool {
     at < FEW || (at < RECORD && key_len <= SHORT)
 }
 
@@ -940,6 +940,23 @@ impl Beside {
         }
     }
 
+    /// The keys of a row are its shape's from here on, where there is one for them.
+    #[cold]
+    #[inline(never)]
+    fn ask(&mut self) {
+        let shape = SHAPES.with(|tree| {
+            let Ok(mut tree) = tree.try_borrow_mut() else {
+                return NONE;
+            };
+            tree.of_record(self.own_keys().iter())
+        });
+        if shape != NONE {
+            *self = Beside::Shape { shape };
+        } else if let Beside::Keys { unasked, .. } = self {
+            *unasked = false;
+        }
+    }
+
     /// The table of a map that is one.
     #[inline(always)]
     fn table(&self) -> Option<&Table> {
@@ -962,6 +979,44 @@ impl Beside {
 impl Default for Beside {
     fn default() -> Beside {
         Beside::NEW
+    }
+}
+
+/// The keys that maps from data came with, for who makes many of them: they share these
+/// ([`Entries::came_with`]). A row takes each key in its turn ([`takes`]).
+#[derive(Clone)]
+pub struct DataKeys(Beside);
+
+impl DataKeys {
+    /// For maps that nobody asked for their shape yet.
+    pub fn of(keys: Vec<Key>) -> DataKeys {
+        DataKeys(Beside::Keys {
+            unasked: true,
+            shape: NONE,
+            keys: Some(Rc::new(List(keys))),
+        })
+    }
+
+    /// What a map has beside its row that came with these. Mostly it is a shape, and that is one
+    /// word to write.
+    #[inline(always)]
+    fn beside(&self) -> Beside {
+        match self.0 {
+            Beside::Shape { shape } => Beside::Shape { shape },
+            _ => self.0.clone(),
+        }
+    }
+
+    /// Whether a shape has them, and no list.
+    pub fn is_shape(&self) -> bool {
+        *self.0.shape() != NONE
+    }
+
+    /// The same keys for maps that were asked ([`Entries::read_by_name`]).
+    pub fn asked(&self) -> DataKeys {
+        let mut beside = self.0.clone();
+        beside.ask();
+        DataKeys(beside)
     }
 }
 
@@ -1130,6 +1185,12 @@ impl Entries {
         *self.beside.shape()
     }
 
+    /// Whether this map is a row, and no table.
+    #[inline(always)]
+    pub(crate) fn is_row(&self) -> bool {
+        self.table().is_none()
+    }
+
     /// Whether this map came with data and nobody asked for its shape yet. The
     /// fast ways to a field leave such a one to the general way, which asks. (A
     /// table is none: it would never get a shape.)
@@ -1144,27 +1205,22 @@ impl Entries {
     #[inline]
     pub fn read_by_name(&mut self) {
         if self.is_unasked() {
-            self.ask();
+            // The values stay where they lie: native code may have the first one's address.
+            self.beside.ask();
+            debug_assert!(self.holds());
         }
     }
 
-    /// The keys are the shape's from here on, where there is one. The values
-    /// stay where they lie: native code may have the first one's address.
-    #[cold]
-    #[inline(never)]
-    fn ask(&mut self) {
-        let shape = SHAPES.with(|tree| {
-            let Ok(mut tree) = tree.try_borrow_mut() else {
-                return NONE;
-            };
-            tree.of_record(self.beside.own_keys().iter())
-        });
-        if shape != NONE {
-            self.beside = Beside::Shape { shape };
-        } else if let Beside::Keys { unasked, .. } = &mut self.beside {
-            *unasked = false;
-        }
-        debug_assert!(self.holds());
+    /// A map from data that came with these keys, and with `values` under them, one for each.
+    #[inline(always)]
+    pub fn came_with(keys: &DataKeys, values: Vec<Value>) -> Entries {
+        let map = Entries {
+            row: values,
+            beside: keys.beside(),
+            _leave: crate::drops::Leave::new(),
+        };
+        debug_assert!(map.holds());
+        map
     }
 
     /// This map was read from data and has the keys of `like`, in the same order:

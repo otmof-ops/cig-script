@@ -112,7 +112,8 @@ pub use native::{stack_starts_here, Native, Unit, Worked};
 
 use cig_native::frames::{Frame, Frames, Functions, BUILD, HERE, IN_PLACE, NEW, NO_UPVALUES};
 use cig_native::layout::{self, field_cell, PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED};
-use cig_native::{Context as NativeCtx, Host, Item as NativeItem, Stop as NativeStop};
+use cig_native::{Compare as NativeCompare, Context as NativeCtx, Host};
+use cig_native::{Item as NativeItem, Stop as NativeStop};
 
 /// `CIG_VM_STATS=1`: instructions executed and time by opcode, written to
 /// the run's error stream when a script ends. Built only with the
@@ -294,6 +295,10 @@ pub struct Program {
     /// Where the fields of maps of several shapes lie, for every site of the
     /// program's functions.
     ways: Rc<ways::Ways>,
+    /// Where the thread's texts of one character lie, for machine code
+    /// ([`crate::value::letters`]): null until a body of the program has asked for
+    /// one. Kept here because every entry into a body says it.
+    letters: std::cell::Cell<*const u64>,
     /// What machine code finds of each function: where its site cells are, how
     /// many arguments it takes, and where its body is, for a body that calls it
     /// by itself.
@@ -844,6 +849,7 @@ fn load_as(v: Verified<'_>, hash: Option<[u8; 32]>) -> Result<Rc<Program>, Diagn
         late: std::cell::Cell::new(false),
         slice: std::cell::Cell::new(native::WHOLE),
         ways,
+        letters: std::cell::Cell::new(std::ptr::null()),
     });
     for (func, proto) in program.funcs.0.iter().enumerate() {
         if let Some(proto) = proto.get() {
@@ -903,6 +909,7 @@ pub fn open(bytes: Vec<u8>) -> Result<Rc<Program>, Diagnostic> {
         late: std::cell::Cell::new(false),
         slice: std::cell::Cell::new(native::WHOLE),
         ways: Rc::default(),
+        letters: std::cell::Cell::new(std::ptr::null()),
     });
     program.ready(0, Span::default())?;
     Ok(program)
@@ -1826,6 +1833,10 @@ impl $Host<'_, '_, '_> {
     /// to that instruction is in it, as at any other return.
     #[inline(always)]
     fn stopped(&mut self, ctx: &mut NativeCtx, stop: NativeStop) -> Result<BodyFlow, Fault> {
+        // The VM has its registers now, with those of its calls in place.
+        let regs = self.body.calls().map_or(0, |calls| calls.regs);
+        let regs = regs.max(self.proto.reg_count);
+        self.m.reaches(self.base.saturating_add(regs));
         // It stopped inside a call it has in place ([`NativeCtx::within`]).
         let inside = ctx.within != 0;
         if inside {
@@ -2080,116 +2091,122 @@ impl $Host<'_, '_, '_> {
                 // pc: stop At the pc, the driver sees it.
                 break;
             };
-            match d.op {
-                // What ends the frame is the VM's own loop's to run.
-                Op::RET | Op::TAILCALL => break,
-                // A call of a compiled function of this program is
-                // carried through to its return, on frames above this
-                // one. Where the stack has no room for the VM's loop
-                // once more, `run` stops At the call instead, and the
-                // VM's own loop makes it: the body is told either way.
-                // A `callf` is always such a call: its callee is in the
-                // instruction, and `R(A)` is not looked at.
-                Op::CALL | Op::CALLF
-                    if d.op == Op::CALLF || self.callee_is_this_program(d) =>
-                {
-                    if !self.may_carry() {
-                        break;
-                    }
-                    match self.call_through(d) {
-                        Ok(()) => {
-                            pc = pc.saturating_add(d.width as usize);
-                            continue;
-                        }
-                        Err(e) => {
-                            self.raised = Some(e);
-                            return NativeStop::Raised(pc as u32);
-                        }
-                    }
-                }
-                _ => {}
+            // What a call is made with lies up to there.
+            let lies = lies_from(d, self.proto);
+            if let Some((_, end)) = lies {
+                self.m.reaches(self.base.saturating_add(end));
             }
-            // The VM's fast loop first, as in a function without a body:
-            // it comes back at the first instruction it does not run, or
-            // where the pc leaves the range.
-            #[cfg(test)]
-            let fast = self.proto.plain || !CELLS_GENERAL.with(std::cell::Cell::get);
-            #[cfg(not(test))]
-            let fast = true;
-            if fast && !self.proto.lines().stop(pc) {
-                match self.m.run_fast_inside(self.proto, pc, self.base, from, to) {
-                    // It went on: the range and the instruction it
-                    // stands at are looked at again.
-                    Ok(next) if next != pc => {
-                        #[cfg(test)]
-                        beside(self.proto, 1);
-                        pc = next;
-                        continue;
-                    }
-                    // It does not run this one: the general path does.
-                    Ok(_) => {}
-                    Err(e) => {
-                        // The loop left the frame's pc at the instruction.
-                        let at = self.m.frames.last().map_or(pc, |f| f.pc);
-                        self.raised = Some(e);
-                        return NativeStop::Raised(u32::try_from(at).unwrap_or(u32::MAX));
-                    }
-                }
+            let Some(ran) = self.run_one(d, pc, (from, to)) else {
+                break;
+            };
+            // Machine code goes on behind it, or whoever called the body does.
+            // Whichever way it ran, and whatever it called, nothing of that is left.
+            if let Some((first, _)) = lies {
+                self.m.leave_nothing_from(self.base.saturating_add(first));
             }
-            // The frame's pc is where an error raised by this
-            // instruction is offered to the tries.
-            if let Some(f) = self.m.frames.last_mut() {
-                f.pc = pc;
-            }
-            // A method of a map is a call as well, on frames above this one.
-            let is_method = matches!(d.op, Op::CALLM | Op::CALLM_L);
-            if is_method && self.proto.plain && self.may_carry() {
-                let floor = self.m.frames.len();
-                let made = method_of_a_map(&mut *self.m, self.program, self.proto, self.base, d)
-                    .and_then(|of| quick_method(&mut *self.m, self.program, of, d));
-                if made.is_some() {
-                    match self.run_down_to(floor, None) {
-                        Ok(()) => {
-                            pc = pc.saturating_add(d.width as usize);
-                            continue;
-                        }
-                        Err(e) => {
-                            self.raised = Some(e);
-                            return NativeStop::Raised(pc as u32);
-                        }
-                    }
-                }
-            }
-            let span = self.proto.spans.get(pc).copied().unwrap_or_default();
-            let flow = self
-                .m
-                .step_for_body(self.program, self.proto, d, self.base, span);
-            match flow {
-                Ok(Flow::Next(next)) => pc = next,
-                // A `steps` found a recording open or asked for, and left
-                // the frame on top as it was: the range goes on. The
-                // recording waits for the driver under this body.
-                Ok(Flow::Switched) if d.op == Op::STEPS => {
-                    pc = pc.saturating_add(d.width as usize);
-                }
-                Ok(Flow::Return(_)) | Ok(Flow::Switched) | Ok(Flow::Behind) => {
-                    // 2.3: `run` runs no instruction that can do this.
-                    // That it did is an internal error, kept and raised.
-                    self.raised = Some(Box::new(
-                        internal(format!(
-                            "`run` saw a flow out of an instruction it does not run (pc {pc})"
-                        ))
-                        .at(span),
-                    ));
-                    return NativeStop::Raised(pc as u32);
-                }
-                Err(e) => {
+            match ran {
+                Ok(next) => pc = next,
+                Err((e, at)) => {
                     self.raised = Some(e);
-                    return NativeStop::Raised(pc as u32);
+                    return NativeStop::Raised(u32::try_from(at).unwrap_or(u32::MAX));
                 }
             }
         }
         NativeStop::At(pc as u32)
+    }
+
+    /// The instruction `d` at `pc`, and those after it that the fast loop runs with
+    /// it inside of `from..to`: the pc to go on at, or an error with the pc it was
+    /// raised at. `None`, with nothing done, where it is not this frame's to run
+    /// here.
+    #[inline(always)]
+    fn run_one(
+        &mut self,
+        d: &DecodedInstr,
+        pc: usize,
+        (from, to): (usize, usize),
+    ) -> Option<Result<usize, (Fault, usize)>> {
+        let next = pc.saturating_add(d.width as usize);
+        match d.op {
+            // What ends the frame is the VM's own loop's to run.
+            Op::RET | Op::TAILCALL => return None,
+            // A call of a compiled function of this program is
+            // carried through to its return, on frames above this
+            // one. Where the stack has no room for the VM's loop
+            // once more, `run` stops At the call instead, and the
+            // VM's own loop makes it: the body is told either way.
+            // A `callf` is always such a call: its callee is in the
+            // instruction, and `R(A)` is not looked at.
+            Op::CALL | Op::CALLF if d.op == Op::CALLF || self.callee_is_this_program(d) => {
+                if !self.may_carry() {
+                    return None;
+                }
+                let carried = self.call_through(d);
+                return Some(carried.map(|()| next).map_err(|e| (e, pc)));
+            }
+            _ => {}
+        }
+        // The VM's fast loop first, as in a function without a body:
+        // it comes back at the first instruction it does not run, or
+        // where the pc leaves the range.
+        #[cfg(test)]
+        let fast = self.proto.plain || !CELLS_GENERAL.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let fast = true;
+        if fast && !self.proto.lines().stop(pc) {
+            match self.m.run_fast_inside(self.proto, pc, self.base, from, to) {
+                // It went on: the range and the instruction it
+                // stands at are looked at again.
+                Ok(next) if next != pc => {
+                    #[cfg(test)]
+                    beside(self.proto, 1);
+                    return Some(Ok(next));
+                }
+                // It does not run this one: the general path does.
+                Ok(_) => {}
+                Err(e) => {
+                    // The loop left the frame's pc at the instruction.
+                    let at = self.m.frames.last().map_or(pc, |f| f.pc);
+                    return Some(Err((e, at)));
+                }
+            }
+        }
+        // The frame's pc is where an error raised by this
+        // instruction is offered to the tries.
+        if let Some(f) = self.m.frames.last_mut() {
+            f.pc = pc;
+        }
+        // A method of a map is a call as well, on frames above this one.
+        let is_method = matches!(d.op, Op::CALLM | Op::CALLM_L);
+        if is_method && self.proto.plain && self.may_carry() {
+            let floor = self.m.frames.len();
+            let made = method_of_a_map(&mut *self.m, self.program, self.proto, self.base, d)
+                .and_then(|of| quick_method(&mut *self.m, self.program, of, d));
+            if made.is_some() {
+                let carried = self.run_down_to(floor, None);
+                return Some(carried.map(|()| next).map_err(|e| (e, pc)));
+            }
+        }
+        let span = self.proto.spans.get(pc).copied().unwrap_or_default();
+        let flow = self
+            .m
+            .step_for_body(self.program, self.proto, d, self.base, span);
+        Some(match flow {
+            Ok(Flow::Next(next)) => Ok(next),
+            // A `steps` found a recording open or asked for, and left
+            // the frame on top as it was: the range goes on. The
+            // recording waits for the driver under this body.
+            Ok(Flow::Switched) if d.op == Op::STEPS => Ok(next),
+            Ok(Flow::Return(_)) | Ok(Flow::Switched) | Ok(Flow::Behind) => {
+                // 2.3: `run` runs no instruction that can do this.
+                // That it did is an internal error, kept and raised.
+                let what = format!(
+                    "`run` saw a flow out of an instruction it does not run (pc {pc})"
+                );
+                Err((Box::new(internal(what).at(span)), pc))
+            }
+            Err(e) => Err((e, pc)),
+        })
     }
 
     /// Run the frames above the first `floor` ones until all of them have
@@ -2306,9 +2323,10 @@ impl<'p> $Host<'_, '_, 'p> {
     }
 
     /// `getindex A, B, C` for a list and an int it has an element at, and
-    /// for a map and a text it has, as the fast path runs it.
+    /// for a map and a text it has, as the fast path runs it. And for a text and
+    /// an int ([`Host::quick_letter`]).
     #[inline(always)]
-    fn quick_getindex(&mut self, w: Word) -> Option<()> {
+    fn quick_getindex(&mut self, ctx: &mut NativeCtx, at: usize, w: Word) -> Option<()> {
         let by = self.m.stack.get(self.base.checked_add(w.c() as usize)?)?;
         if let Value::Str(key) = by {
             let Value::Map(map) = self.m.stack.get(self.base.checked_add(w.b() as usize)?)? else {
@@ -2327,12 +2345,40 @@ impl<'p> $Host<'_, '_, 'p> {
         let Value::Int(i) = by else {
             return None;
         };
-        let at = usize::try_from(*i).ok()?;
+        let i = *i;
         let (slot, object) = self.two(w.a(), w.b())?;
         let Value::List(list) = object else {
+            return self.quick_letter(ctx, at, w, i);
+        };
+        let at = usize::try_from(i).ok()?;
+        copy_into(slot, list.try_borrow().ok()?.get(at)?);
+        Some(())
+    }
+
+    /// `getindex A, B, C` for a text and the character it has at `i`. Machine code
+    /// reads that by itself once it knows where the characters lie
+    /// ([`NativeCtx::letters`]), and that the text has one byte for each, which it
+    /// is asked here.
+    #[inline(never)]
+    fn quick_letter(&mut self, ctx: &mut NativeCtx, at: usize, w: Word, i: i64) -> Option<()> {
+        // What `s[i] += v` does with the character is an error that says so.
+        if reads_to_store(self.proto, at + 1) {
+            return None;
+        }
+        let of = self.m.stack.get(self.base.checked_add(w.b() as usize)?)?;
+        let Value::Str(text) = of else {
             return None;
         };
-        copy_into(slot, list.try_borrow().ok()?.get(at)?);
+        // A long text is read whole only for a character far in it. To read a
+        // short one takes less than to come here once more.
+        if text.len() <= SHORT {
+            Text::is_one_byte(text);
+        }
+        let found = char_at(text, i)?;
+        *self.m.stack.get_mut(self.base.checked_add(w.a() as usize)?)? = found;
+        // From here on, for this body and for every one that is entered.
+        ctx.letters = crate::value::letters();
+        self.program.letters.set(ctx.letters);
         Some(())
     }
 
@@ -2390,7 +2436,7 @@ impl<'p> $Host<'_, '_, 'p> {
             byte::GETUP | byte::CELLGET => self.quick_upvalue(w),
             byte::GETFIELD => self.quick_getfield(ctx, at, w),
             byte::SETFIELD => self.quick_setfield(ctx, at, w),
-            byte::GETINDEX => self.quick_getindex(w),
+            byte::GETINDEX => self.quick_getindex(ctx, at, w),
             byte::SETINDEX => self.quick_setindex(w),
             byte::LOADK => self.quick_constant(w),
             // What only the fast path's second tier runs goes straight
@@ -2588,6 +2634,11 @@ impl Host for $Host<'_, '_, '_> {
     #[inline(never)]
     fn carry(&mut self, ctx: &mut NativeCtx, stop: NativeStop) -> NativeStop {
         let floor = self.number;
+        // A method's value was put below its registers for this call alone. The VM's
+        // return takes it away, and an error doesn't.
+        let frame = self.m.frames.get(floor);
+        let is_method = frame.is_some_and(|frame| frame.extra & TO_REGISTER != 0);
+        let above = self.base.saturating_sub(usize::from(is_method));
         let ended = match self.stopped(ctx, stop) {
             // The instruction the body stopped at is the VM's to run before
             // the body is entered again.
@@ -2606,6 +2657,7 @@ impl Host for $Host<'_, '_, '_> {
         let own = self.body_at(floor.saturating_sub(1));
         self.m.frames.set_innermost(own);
         self.stand_at(own);
+        self.m.leave_nothing_from(above);
         // After an error too: the body returns, and whoever called it looks for
         // its own record where the context says.
         self.refresh_ctx(ctx);
@@ -2926,11 +2978,48 @@ impl Host for $Host<'_, '_, '_> {
     fn new_list(room: u32) -> u64 {
         cig_native::block::given_up(crate::value::new_list(room as usize))
     }
+
+    fn repeated(value: &mut Value, times: i64) -> bool {
+        crate::value::repeated(value, times)
+    }
+
+    fn compares(how: NativeCompare, x: &Value, y: &Value) -> Option<bool> {
+        match how {
+            NativeCompare::Equal => Some(cmp_eq(x, y)),
+            NativeCompare::Less => cmp_lt(x, y),
+            NativeCompare::LessOrEqual => cmp_le(x, y),
+        }
+    }
 }
     };
 }
 
 body_host_helpers!(BodyHost);
+
+/// Where what a call is made with lies, among the registers of the function `proto` that
+/// has the call `d`: from the first of these up to the second. Behind the call none of
+/// them owns anything, nor any above them. That is what a body goes on with, whoever made
+/// the call and whatever was called: a function lets go of its registers, and a builtin
+/// leaves what it was given where it lay.
+///
+/// A call has it above its result. A method's function and its arguments lie above all of
+/// the caller's registers, where a body may have put them before it asked for this.
+///
+/// `None` for any other instruction: it puts nothing anywhere but into the registers that
+/// it writes, and what it reads stays there, for the function to read again.
+#[inline(always)]
+fn lies_from(d: &DecodedInstr, proto: &Proto) -> Option<(usize, usize)> {
+    let end = proto.reg_count;
+    match d.op {
+        Op::CALL | Op::CALLF => Some((d.a as usize + 1, end)),
+        Op::CALLM => Some((end, end + 1 + d.c as usize)),
+        Op::CALLM_L => {
+            let takes = proto.lists.get(d.c as usize).map_or(0, |list| list.len());
+            Some((end, end + 1 + takes))
+        }
+        _ => None,
+    }
+}
 
 /// Whether [`Host::quick`] may run an instruction of this kind: one the
 /// fast path runs that goes on at the next instruction and nowhere
@@ -3396,6 +3485,11 @@ enum On<'i> {
 /// [`REG_WINDOW`] registers.
 const WINDOW_CALLS: usize = 16;
 
+/// A text of so many bytes is read whole when machine code asks for one of its
+/// characters and doesn't know that each is a byte: that is read in a few
+/// nanoseconds, and from then on machine code doesn't ask.
+const SHORT: usize = 256;
+
 impl<'i> Again<'i> {
     /// `cf` made ready to be called `many` times, as far as the caller can
     /// say. The function is loaded ([`Again::load`]) and takes the number
@@ -3666,6 +3760,11 @@ fn on_another<T: Tier, U: Tier, R>(
         tries: std::mem::take(&mut m.tries),
         burns: std::mem::take(&mut m.burns),
         closures: std::mem::take(&mut m.closures),
+        // One without bodies has not kept count.
+        high: match T::BODIED {
+            true => m.high,
+            false => usize::MAX,
+        },
         window: m.window,
     };
     let out = work(&mut on);
@@ -3676,12 +3775,13 @@ fn on_another<T: Tier, U: Tier, R>(
         tries,
         burns,
         closures,
+        high,
         window,
         ..
     } = on;
     (
-        m.stack, m.cells, m.frames, m.tries, m.burns, m.closures, m.window,
-    ) = (stack, cells, frames, tries, burns, closures, window);
+        m.stack, m.cells, m.frames, m.tries, m.burns, m.closures, m.high, m.window,
+    ) = (stack, cells, frames, tries, burns, closures, high, window);
     out
 }
 
@@ -3839,6 +3939,15 @@ struct Machine<'i, T: Tier> {
     /// The closure each frame runs whose function captured anything: what
     /// it captured is read where it lies.
     closures: Vec<Rc<Function>>,
+    /// Of a machine with bodies: no register from this one on owns anything, but
+    /// for those of a body that runs, which knows of them. It is never below the end
+    /// of the frame that the VM runs, whose registers may.
+    ///
+    /// A frame leaves in its registers what they held when it ended, for whoever is
+    /// called there next. A body looks at none of its registers before it writes to
+    /// them. So before one goes on, what was left above it is let go of
+    /// ([`Machine::leave_nothing_from`]).
+    high: usize,
     /// The fast loop keeps [`REG_WINDOW`] registers in the stack from the
     /// running frame's base, growing it once for each new depth: a run's
     /// own machine, and one a builtin makes [`WINDOW_CALLS`] calls or more
@@ -3881,6 +3990,7 @@ impl<'i> Machine<'i, Plain> {
             tries,
             burns,
             closures,
+            high: _,
             window,
         } = self;
         Machine {
@@ -3892,6 +4002,8 @@ impl<'i> Machine<'i, Plain> {
             tries,
             burns,
             closures,
+            // The calls so far left what they had in their registers.
+            high: usize::MAX,
             window,
         }
     }
@@ -4364,6 +4476,8 @@ impl Machine<'_, $Tier> {
             // The bytecode goes on, which has each limit where it is.
             return Ok(BodyFlow::At(pc));
         }
+        // Its own registers are the body's to look at, which knows what is read.
+        self.leave_nothing_from(base.saturating_add(proto.reg_count));
         #[cfg(test)]
         native::ENTERED.with(|n| n.set(n.get() + 1));
         #[cfg(test)]
@@ -4415,6 +4529,7 @@ impl Machine<'_, $Tier> {
         ctx.frame = frame_ptr;
         ctx.functions = program.functions.first();
         ctx.ways = program.ways.start();
+        ctx.letters = program.letters.get();
         ctx.nest = nest;
         // The counts of the resume point the body is entered at, found
         // here once: every step the body counts in this entry is that
@@ -4487,6 +4602,10 @@ impl Machine<'_, $Tier> {
             let end = base.saturating_add(proto.reg_count);
             self.hand_over(reg.saturating_add(1), d.b_u as usize, end);
         }
+        // The function's arguments are all it finds, whatever the caller had there.
+        let takes = program.funcs.get(func).map_or(0, |f| f.arity);
+        self.reaches(base.saturating_add(proto.reg_count));
+        self.leave_nothing_from(reg.saturating_add(1).saturating_add(takes));
         let budget = body.given(native::budget_for(self.interp));
         let left = self.interp.calls_left();
         let depth = i64::try_from(left).unwrap_or(i64::MAX);
@@ -4505,6 +4624,7 @@ impl Machine<'_, $Tier> {
         ctx.frame = r0;
         ctx.functions = program.functions.first();
         ctx.ways = program.ways.start();
+        ctx.letters = program.letters.get();
         let mut host = $Host {
             m: self,
             program,
@@ -4527,7 +4647,10 @@ impl Machine<'_, $Tier> {
             own: None,
         };
         host.show_room(&mut ctx);
-        match native.call_body(body, NEW | d.pc, &mut ctx, &mut host) {
+        let called = native.call_body(body, NEW | d.pc, &mut ctx, &mut host);
+        // The VM goes on with the frame that made the call.
+        host.m.reaches(base.saturating_add(proto.reg_count));
+        match called {
             layout::RETURNED => {
                 host.count_down_to(ctx.steps_left);
                 if matches!(d.op, Op::CALLM | Op::CALLM_L) {
@@ -4569,6 +4692,7 @@ impl<'i, T: Tier> Machine<'i, T> {
             tries: regs.tries,
             burns: regs.burns,
             closures: regs.closures,
+            high: 0,
             window,
         }
     }
@@ -4669,6 +4793,50 @@ impl<T: Tier> Machine<'_, T> {
         Ok(())
     }
 
+    /// The VM runs a frame whose registers end there, or put what a call is made with
+    /// up to there: any of those may own something ([`Machine::high`]).
+    #[inline(always)]
+    fn reaches(&mut self, end: usize) {
+        if T::BODIED && end > self.high {
+            self.high = end;
+        }
+    }
+
+    /// Machine code goes on, and whatever ran before it left what it had in its
+    /// registers: from `from` on none owns anything after this. Each is let go of
+    /// once, which is what the next frame there would have done.
+    #[inline(always)]
+    fn leave_nothing_from(&mut self, from: usize) {
+        if self.high > from {
+            self.let_go_from(from);
+        }
+        debug_assert!(
+            (self.stack.iter().skip(from)).all(|v| !owns_memory(v)),
+            "something is left in a register above a body's"
+        );
+    }
+
+    /// Most registers have nothing. So they are read four at a time, and only the ones that
+    /// have something are written to.
+    #[inline(never)]
+    fn let_go_from(&mut self, from: usize) {
+        let high = std::mem::replace(&mut self.high, from).min(self.stack.len());
+        let left = self.stack.get_mut(from..high).unwrap_or_default();
+        let owns = |tag: u8| tag >= cig_native::value::OWNS;
+        let goes = |slot: &mut Value| {
+            if owns(slot.tag()) {
+                overwrite(slot, Value::Null);
+            }
+        };
+        let mut fours = left.chunks_exact_mut(4);
+        for four in &mut fours {
+            if owns(four.iter().fold(0, |tags, v| tags | v.tag())) {
+                four.iter_mut().for_each(goes);
+            }
+        }
+        fours.into_remainder().iter_mut().for_each(goes);
+    }
+
     /// The registers `from..to` carry no cell from now on. Only a frame
     /// whose function has a `cellnew` makes cells, and only in its own
     /// registers, so this runs for those frames alone: when one ends, and
@@ -4703,6 +4871,7 @@ impl<T: Tier> Machine<'_, T> {
             mut tries,
             mut burns,
             mut closures,
+            high: _,
             window: _,
             tier: _,
         } = self;
@@ -5506,6 +5675,7 @@ impl<T: Tier> Machine<'_, T> {
                 return Ok((at, switched));
             };
             (pc, base, proto) = (top.pc, top.base, next);
+            self.reaches(base.saturating_add(proto.reg_count));
             // A return brought the stack down to the frame a body's
             // `run` waits on: that frame is not this loop's.
             if T::BODIED && returned && self.frames.len() <= floor {
@@ -5520,7 +5690,7 @@ impl<T: Tier> Machine<'_, T> {
             let drivers = match T::BODIED {
                 true if proto.native.get().drivers() => {
                     if proto.plain {
-                        body = body_of_top(program, Some(top), proto);
+                        body = body_of_top(program, self.frames.last(), proto);
                     }
                     !proto.plain || body.is_some_and(|b| b.at(pc).is_some())
                 }
@@ -5598,10 +5768,10 @@ impl<T: Tier> Machine<'_, T> {
         Ok(at)
     }
 
-    /// The frame on top: its pc, its base and its function. An
-    /// instruction that reads an upvalue takes it from the frame.
+    /// The frame on top, which runs from here on: its pc, its base and its function.
+    /// An instruction that reads an upvalue takes it from the frame.
     #[inline]
-    fn top<'p>(&self, program: &'p Program) -> Result<(usize, usize, &'p Proto), Fault> {
+    fn top<'p>(&mut self, program: &'p Program) -> Result<(usize, usize, &'p Proto), Fault> {
         let (fi, pc, base) = match self.frames.last() {
             Some(f) => (f.func as usize, f.pc, f.base),
             None => return Err(broken("an empty call stack", Span::default()).into()),
@@ -5610,6 +5780,7 @@ impl<T: Tier> Machine<'_, T> {
             .funcs
             .get(fi)
             .ok_or_else(|| broken("no such function", Span::default()))?;
+        self.reaches(base.saturating_add(proto.reg_count));
         Ok((pc, base, proto))
     }
 
@@ -7741,6 +7912,8 @@ fn method_of_a_map<T: Tier>(
     if end > m.stack.len() {
         m.grow_to(end, Span::default()).ok()?;
     }
+    // Whether or not the call is made then.
+    m.reaches(at + 1 + takes);
     let (kept, above) = m.stack.split_at_mut_checked(at)?;
     let (own, params) = above.split_first_mut()?;
     let kept = kept.get(base..)?;
@@ -9996,6 +10169,14 @@ fn overwrite(slot: &mut Value, v: Value) {
     } else {
         release(std::mem::replace(slot, v));
     }
+}
+
+/// Whether the value is a holder of something.
+fn owns_memory(v: &Value) -> bool {
+    !matches!(
+        v,
+        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+    )
 }
 
 /// Drop a value taken out of its place: a call only when it owns memory.

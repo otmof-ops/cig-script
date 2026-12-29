@@ -3451,8 +3451,7 @@ fn bad_shape(name: &str, expected: &str, out: &str, detail: &str, s: Span) -> Di
 fn json(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     match sugar(i, "proc.json", a, s)? {
         None => Ok(Value::Null),
-        Some((_, out)) => serde_json::from_str::<serde_json::Value>(&out)
-            .map(super::json::to_value)
+        Some((_, out)) => super::json::read(&out)
             .map_err(|e| bad_shape("proc.json", "JSON", &out, &e.to_string(), s)),
     }
 }

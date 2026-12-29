@@ -33,6 +33,36 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **Machine code finds a character by itself, and makes a list longer where it lies**
+  (#388). Its context says where the texts of one character are (`letters`), and the
+  runtime repeats the list of `[null].repeat(n)` in place (`repeated`). Nothing in cig
+  asks for these yet; the next CigCompile does. `cig-native`'s interface is 15, so
+  machine code that was made for an older one is made again.
+- **Machine code asks what two values are to each other with no frame** (#388):
+  whether two lists or maps are equal, and which of two texts comes first
+  (`compares`). It belongs to interface 15 as well.
+- **Nothing is left above machine code** (#388, decision 0037). A function that
+  returned left in its registers what they had, and whoever was called there next
+  let go of it. Machine code asked all of its registers for that at each call. Now
+  the one that returns lets go, and the VM does before machine code goes on behind
+  it. It belongs to interface 15 as well.
+- **cig reads JSON by itself** (#388, decision 0035). `json.parse`, `json.load`
+  and `proc.json` went through a library that calls a function of cig's for each
+  value it finds. Now one pass over the text makes the values where they stay,
+  and an object is held against how the one before it was written: its commas,
+  keys and blanks are read by one compare. Reading takes 0.55 of the cycles over
+  six kinds of texts, a log that is parsed line by line 0.51, and numbers with
+  powers, with twenty digits and small ones 0.71. Values, their order and the
+  words for a mistake are the same.
+- **An indented JSON text ends its indentation at level 64.** `json.save` and
+  `json.stringify(value, true)` write two blanks a level on each line, so a text
+  took room by the square of its depth: 20 KB of `[` loaded and saved were 200
+  MB. What lies deeper than level 64 is indented like level 64 now. The value is
+  the same.
+- **JSON may nest as deep as it likes.** `json.parse` and `json.load` stopped at
+  128 levels with "recursion limit exceeded", and could not read back what
+  `json.stringify` had written. They read any depth now, and a mistake far down
+  in a text is named where it is.
 - **A `try` costs two thirds, and so does a caught error** (#388). Each `try`
   took a record with room for a whole error and copied it on the way in and out, and
   the VM left its fast loop for both. An error stays in its box now, the loop goes on
@@ -44,9 +74,10 @@ the release does not publish without one (`tests/release_corpus.rs`,
   #408, decision 0027). cig looks now and then for functions that nothing but
   themselves hold. How often went by how much each new closure was over, though most
   are gone in the next moment. What a closure holds counts now when it is still there
-  after a while. A script that hands closures over a record to a call takes 0.86 of
-  the cycles it took, Havlak of Are We Fast Yet 0.96. Objects whose methods hold them
-  take 0.75 where they come and go, and are let go of as soon as before.
+  after a while, and a glance says of most that a call has them still. A script that
+  hands closures over a record to a call takes 0.90 of the cycles it took, and Havlak
+  of Are We Fast Yet 0.93. Objects whose methods hold them take 0.77 where they come
+  and go, and are let go of as soon as before.
 - **Machine code can fill a new list or map by itself** (#388). The runtime gives
   it an empty one with room for its values (`new_map`, `new_list`), and takes a
   holder from each of several values at once (`let_go`). Nothing in cig asks for

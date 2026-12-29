@@ -153,11 +153,23 @@ pub(crate) fn alive() -> i64 {
 #[cfg(test)]
 thread_local! {
     static ALIVE: Cell<i64> = const { Cell::new(0) };
+    /// The most there were at once since somebody asked ([`most_alive`]).
+    static MOST: Cell<i64> = const { Cell::new(0) };
 }
 
 #[cfg(test)]
 fn count(by: i64) {
-    let _ = ALIVE.try_with(|alive| alive.set(alive.get() + by));
+    let now = ALIVE.try_with(|alive| {
+        alive.set(alive.get() + by);
+        alive.get()
+    });
+    let _ = MOST.try_with(|most| most.set(most.get().max(now.unwrap_or(0))));
+}
+
+/// The most that were alive at once since this was asked last.
+#[cfg(test)]
+pub(crate) fn most_alive() -> i64 {
+    MOST.try_with(|most| most.replace(alive())).unwrap_or(0)
 }
 
 #[cfg(test)]

@@ -32,8 +32,8 @@
 //! size of the runtime's own value type is no substitute: with narrower
 //! pointers it has another size.
 
-/// The context's size: 184 bytes, aligned to 8.
-pub const CONTEXT_SIZE: usize = 184;
+/// The context's size: 192 bytes, aligned to 8.
+pub const CONTEXT_SIZE: usize = 192;
 
 /// Where [`Context::steps_left`](crate::Context::steps_left) is: an
 /// `i64`.
@@ -98,6 +98,11 @@ pub const CONTEXT_REGS_END: usize = 104;
 /// [`MAX_ARGS`](crate::MAX_ARGS) arguments, and one for a result.
 pub const CONTEXT_SLOTS: usize = 112;
 
+/// Where [`Context::letters`](crate::Context::letters) is: a pointer of eight
+/// bytes, or null. What it points to is an address of eight bytes for each
+/// character of one byte.
+pub const CONTEXT_LETTERS: usize = 184;
+
 /// The size of a call's record ([`Frame`](crate::Frame)).
 pub const FRAME_SIZE: usize = 64;
 
@@ -157,9 +162,10 @@ pub const FUNCTION_ENTRY: usize = 40;
 /// It looks whether there is room for the call
 /// ([`Context::top_end`](crate::Context::top_end),
 /// [`Context::regs_end`](crate::Context::regs_end)), and returns [`REFUSED`]
-/// where there is not. Otherwise it writes the record, puts null in the
-/// function's registers past the arguments, letting go of what they held, and
-/// goes on at the function's first instruction.
+/// where there is not. Otherwise it writes the record and goes on at the
+/// function's first instruction. None of the function's registers past the
+/// arguments owns anything then, and none behind those
+/// ([`mod@frames`](crate::frames)).
 pub const CALLED: u32 = u32::MAX;
 
 /// What a body returns that was entered with [`CALLED`] and did nothing: the
@@ -170,8 +176,9 @@ pub const REFUSED: u64 = u64::MAX - 1;
 /// function's return: the result is in the register below the function's
 /// `R(0)`, [`Context::top`](crate::Context::top) is the caller's record again,
 /// and [`Context::frame`](crate::Context::frame) is where the function's `R(0)`
-/// was. No [`Stop`](crate::Stop) has these bits, nor those of [`REFUSED`], and
-/// the runtime never sees either.
+/// was. None of the function's own registers owns anything any more. No
+/// [`Stop`](crate::Stop) has these bits, nor those of [`REFUSED`], and the runtime
+/// never sees either.
 pub const RETURNED: u64 = u64::MAX;
 
 /// How many rows the table at `ways` has.
@@ -230,7 +237,7 @@ pub const fn field_cell(shape: u32, offset: u16, place: u16) -> u64 {
 
 /// The size of the helpers' table: 160 bytes, twenty function pointers
 /// of eight bytes each.
-pub const HELPERS_SIZE: usize = 160;
+pub const HELPERS_SIZE: usize = 176;
 
 /// Where [`Helpers::run`](crate::Helpers::run) is.
 pub const HELPERS_RUN: usize = 0;
@@ -292,6 +299,24 @@ pub const HELPERS_NEW_LIST: usize = 144;
 /// Where [`Helpers::let_go`](crate::Helpers::let_go) is.
 pub const HELPERS_LET_GO: usize = 152;
 
+/// Where [`Helpers::repeated`](crate::Helpers::repeated) is.
+pub const HELPERS_REPEATED: usize = 160;
+
+/// Where [`Helpers::compares`](crate::Helpers::compares) is.
+pub const HELPERS_COMPARES: usize = 168;
+
+/// What `compares` is asked: whether the two are equal.
+pub const EQUAL: u32 = 0;
+
+/// What `compares` is asked: whether the first is less than the second.
+pub const LESS: u32 = 1;
+
+/// What `compares` is asked: whether the first is less than the second, or equal to it.
+pub const LESS_OR_EQUAL: u32 = 2;
+
+/// What `compares` answers where a script has an error instead.
+pub const NO_ORDER: u32 = 2;
+
 /// `push`'s `dst` where nobody reads the call's result: the list stays where it
 /// is, and no register is written.
 pub const PUSH_NOWHERE: u32 = u32::MAX;
@@ -332,7 +357,8 @@ const _: () = {
     assert!(CONTEXT_TOP_END == CONTEXT_TOP + 8);
     assert!(CONTEXT_REGS_END == CONTEXT_TOP_END + 8);
     assert!(CONTEXT_SLOTS == CONTEXT_REGS_END + 8);
-    assert!(CONTEXT_SIZE == CONTEXT_SLOTS + 8 * (crate::MAX_ARGS + 1));
+    assert!(CONTEXT_LETTERS == CONTEXT_SLOTS + 8 * (crate::MAX_ARGS + 1));
+    assert!(CONTEXT_SIZE == CONTEXT_LETTERS + 8);
 
     // A call's record: two numbers of four bytes, two of eight, eight of four
     // and one of eight, of which native code writes the second, the eighth and
@@ -378,5 +404,7 @@ const _: () = {
     assert!(HELPERS_NEW_MAP == HELPERS_CARRY + 8);
     assert!(HELPERS_NEW_LIST == HELPERS_NEW_MAP + 8);
     assert!(HELPERS_LET_GO == HELPERS_NEW_LIST + 8);
-    assert!(HELPERS_SIZE == HELPERS_LET_GO + 8);
+    assert!(HELPERS_REPEATED == HELPERS_LET_GO + 8);
+    assert!(HELPERS_COMPARES == HELPERS_REPEATED + 8);
+    assert!(HELPERS_SIZE == HELPERS_COMPARES + 8);
 };

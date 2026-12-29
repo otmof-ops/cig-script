@@ -52,12 +52,13 @@ impl Write for Printed {
 }
 
 /// What a run printed, with the code of the error it ended in; how many things
-/// it left alive with its interpreter gone; and how many there were when the
-/// script had run and the interpreter was still there.
+/// it left alive with its interpreter gone; how many there were when the
+/// script had run and the interpreter was still there; and the most at once.
 struct Ran {
     printed: String,
     left: i64,
     at_its_end: i64,
+    most: i64,
 }
 
 /// A test on a thread with the stack a run has: a script's call takes some
@@ -80,7 +81,8 @@ fn run(src: &str, on: On, how: How) -> Ran {
     EAGER.set(how == How::Eager);
     let before = crate::drops::alive();
     let printed = Printed::default();
-    let at_its_end;
+    let (at_its_end, most);
+    crate::drops::most_alive();
     let ended = {
         let mut interp = Interp::new(Kernel::ephemeral(Mode::Run));
         interp.out = Box::new(printed.clone());
@@ -101,6 +103,7 @@ fn run(src: &str, on: On, how: How) -> Ran {
             }
         };
         at_its_end = crate::drops::alive() - before;
+        most = crate::drops::most_alive() - before;
         ran.err().map(|e| e.code.to_string())
     };
     look_at_all_of_it();
@@ -116,6 +119,7 @@ fn run(src: &str, on: On, how: How) -> Ran {
         printed: out,
         left,
         at_its_end,
+        most,
     }
 }
 
@@ -281,6 +285,24 @@ pull f(n) { pull g(k) { if k == 0 { snuff n }; snuff g(k - 1) }; snuff last(g, 2
 for i in 0..N { t += f(i) }",
     ),
 ];
+
+/// What nobody can ask for is never much more than what somebody can: as many wait to
+/// be let go of in a long run as in a short one, on both machines.
+#[test]
+fn what_waits_does_not_pile_up() {
+    deep(|| {
+        for (what, src) in SHAPES {
+            for on in [On::Tree, On::Vm] {
+                let most = |n: &str| {
+                    let src = format!("roll t = 0\n{}\nexhale t\n", src.replace('N', n));
+                    run(&src, on, How::AsEver).most
+                };
+                let (short, long) = (most("300"), most("3000"));
+                assert!(long <= short + 8, "{what}, {on:?}: {short}, then {long}");
+            }
+        }
+    });
+}
 
 #[test]
 fn no_shape_leaves_anything_a_call_behind() {
@@ -616,8 +638,8 @@ exhale all(pack(x) => x + o.n)\n"
 /// A closure over a record is made in a moment and mostly gone in the next, and
 /// buys no look at whatever else is alive: each turn of the loop here hands on a
 /// closure that hands on twelve others, as `havlak` does. The one that made them is
-/// looked at once, for its first while is over by then. They used to pay for a second
-/// look at it.
+/// still there when its first while is over. A glance says that a call has it, and it
+/// is gone before it could be looked at.
 #[test]
 fn a_moments_closure_buys_no_look() {
     deep(|| {
@@ -638,11 +660,12 @@ exhale all()\n";
             let ran = run(src, on, How::AsEver);
             assert_eq!((ran.printed.as_str(), ran.left), ("1126800\n", 0), "{on:?}");
             let walked = WALKED.get();
-            // Fourteen values a look, and a few of the program's own.
-            assert!(
-                walked < 14 * 300 + 100,
-                "{on:?}: {walked} values for 3,900 closures"
-            );
+            // The tree-walker's go by their scopes: fourteen values for each.
+            let most = match on {
+                On::Tree => 14 * 300 + 100,
+                On::Vm | On::VmPlainly => 100,
+            };
+            assert!(walked < most, "{on:?}: {walked} values for 3,900 closures");
         }
     });
 }
