@@ -1,8 +1,8 @@
 [
   {
-    "name": "cig-alive",
+    "name": "cig-alive2",
     "repository": "cig-script",
-    "commit": "827fe614cfcc9256cfac4d736ac59775aebbb41e",
+    "commit": "890ad4ad886fb20c9e6337bffda44ef79e7db4c2",
     "bins": "cig",
     "trained": true
   }
