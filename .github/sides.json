@@ -1,50 +1,9 @@
 [
-  {
-    "name": "cig-quick1",
-    "repository": "cig-script",
-    "commit": "158b9b1c1a49a9e68f53b8a9a5a379d167e16d3c",
-    "bins": "cig",
-    "trained": true,
-    "layouts": {
-      "plain": [],
-      "n32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5"
-      ],
-      "l64": [
-        "-Cllvm-args=-align-loops=64"
-      ],
-      "n16-l32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=4",
-        "-Cllvm-args=-align-loops=32"
-      ],
-      "n32-l64": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5",
-        "-Cllvm-args=-align-loops=64"
-      ]
+    {
+        "name": "called-base2",
+        "repository": "cig-compile",
+        "commit": "3a1177387ffa5f1802ae29072de22bad022e435e",
+        "bins": "cigcompile cig-runtime cig-cherry",
+        "trained": false
     }
-  },
-  {
-    "name": "cig-434",
-    "repository": "cig-script",
-    "commit": "e9b7e3d6ba7b9391d592dd3894618efb1465658a",
-    "bins": "cig",
-    "trained": true,
-    "layouts": {
-      "plain": [],
-      "n32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5"
-      ],
-      "l64": [
-        "-Cllvm-args=-align-loops=64"
-      ],
-      "n16-l32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=4",
-        "-Cllvm-args=-align-loops=32"
-      ],
-      "n32-l64": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5",
-        "-Cllvm-args=-align-loops=64"
-      ]
-    }
-  }
 ]
