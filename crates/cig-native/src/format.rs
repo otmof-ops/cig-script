@@ -91,8 +91,11 @@ pub const VERSION: u32 = 4;
 /// ([`Helpers::compares`](crate::Helpers::compares)). And in it a function that
 /// returns leaves nothing in its registers, and nothing is left above a body's when
 /// it is entered or a helper comes back ([`mod@frames`](crate::frames)): before that
-/// whoever was called there next let go of what it found.
-pub const INTERFACE: u32 = 15;
+/// whoever was called there next let go of what it found. In interface 17 the VM
+/// waits for no `try.enter` and no `try.leave` of a function that is quiet (cig-script's
+/// decision 0038): a body leaves them out, and an error that leaves it finds its
+/// handler by the pc it was raised at. A VM before that would send it past its `try`.
+pub const INTERFACE: u32 = 17;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64
