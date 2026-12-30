@@ -676,6 +676,46 @@ fn a_body_finds_nothing_of_what_the_vm_ran_before() {
     }
 }
 
+/// What a function leaves that a body has in place lies above the registers of the function
+/// that called it. The runtime lets go of it before it carries out a call for that body:
+/// whoever is called may be a body, or call one, whose registers lie there. A body of these
+/// tests looks at each of its registers when another one calls it.
+#[test]
+fn a_call_that_the_runtime_carries_finds_nothing_of_one_in_place() {
+    let each = |value: &str| {
+        (0..20)
+            .map(|n| format!("  roll v{n} = {value}\n"))
+            .collect()
+    };
+    let (lists, numbers): (String, String) = (each("[i]"), each("i"));
+    // The top level has `outer` in place, and `keeps` in that. `shares` is the runtime's to
+    // call: a function inside it writes its variable. The body of `goes_on` has `between` in
+    // place, and calls `deep` from there by itself, since that has a loop.
+    let src = format!(
+        "pull keeps(i) {{\n{lists}  snuff len(v0) + len(v19)\n}}\n\
+         pull deep(i) {{\n{numbers}  for j in 0..2 {{ v19 = v19 + j }}\n  snuff i + v19\n}}\n\
+         pull between(i) {{\n  snuff deep(i)\n}}\n\
+         pull goes_on(i) {{\n  snuff between(i)\n}}\n\
+         pull shares(i) {{\n  roll n = i\n  pull more() {{ n = n + 1 }}\n  more()\n  snuff goes_on(n)\n}}\n\
+         pull outer(i) {{\n  stick a = keeps(i)\n  snuff a + shares(i)\n}}\n\
+         roll s = 0\n\
+         for i in 0..5 {{\n  s = s + outer(i)\n}}\n\
+         exhale s\n"
+    );
+    for style in [CALLED[6], CALLED[7]] {
+        let before = native::PLACED.get().0;
+        let (printed, (calls, _)) = called(&src, style);
+        assert_eq!(printed, "45\n", "{}", style.0);
+        let placed = native::PLACED.get().0 - before;
+        assert!(
+            placed >= 10 && calls[0] >= 3,
+            "{}: {placed}, {calls:?}",
+            style.0
+        );
+    }
+    assert_eq!(script_agrees_under_bodies(&src, 0), "45\n");
+}
+
 /// A builtin that is called through a value copies what it is given and leaves it in its
 /// registers. The runtime lets go of that before a body goes on, as of whatever a function
 /// of the script left there: the bodies of these tests look at each register behind a call.
