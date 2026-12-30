@@ -142,7 +142,7 @@ fn alike(a: &[u8], b: &[u8], most: usize) -> usize {
 impl Column {
     fn key(self, v: &Value) -> Key {
         match (self, v) {
-            (Column::Ints, Value::Int(x)) => Key(x.cast_unsigned() ^ (1 << 63), 0),
+            (Column::Ints, Value::Int(x)) => Key(*x as u64 ^ (1 << 63), 0),
             (Column::Texts(shared), Value::Str(s)) => {
                 text(s.as_bytes().get(shared..).unwrap_or_default())
             }
