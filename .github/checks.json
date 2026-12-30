@@ -1,58 +1,58 @@
 [
   {
-    "name": "lints",
-    "repository": "cig-script",
-    "commit": "0db153a4ccf27fb32089f8a89347bf6f69c191bf",
+    "name": "cc-lints",
+    "repository": "cig-compile",
+    "commit": "945c1036adbc0b972742278a2653b342b8fe32ef",
     "os": "ubuntu-latest",
     "minutes": 60,
-    "run": "cargo fmt --all --check\ncargo clippy --locked --workspace --all-targets -- -D warnings\nsudo apt-get update -q > /dev/null; sudo apt-get install -y -q gcc-mingw-w64-x86-64 gcc-arm-linux-gnueabihf libc6-dev-armhf-cross > /dev/null\nrustup target add x86_64-pc-windows-gnu armv7-unknown-linux-musleabihf\ncargo clippy --locked --workspace --lib --bins --target x86_64-pc-windows-gnu -- -D warnings\nCC_armv7_unknown_linux_musleabihf=arm-linux-gnueabihf-gcc cargo check --locked --lib --bins --target armv7-unknown-linux-musleabihf"
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\ncargo fmt --all --check\ncargo clippy --locked --workspace --all-targets -- -D warnings"
   },
   {
-    "name": "units",
-    "repository": "cig-script",
-    "commit": "0db153a4ccf27fb32089f8a89347bf6f69c191bf",
+    "name": "cc-generator",
+    "repository": "cig-compile",
+    "commit": "945c1036adbc0b972742278a2653b342b8fe32ef",
     "os": "ubuntu-latest",
     "minutes": 60,
-    "run": "cargo test --locked --no-fail-fast --workspace --lib --bins\ncargo test --locked --workspace --doc"
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\ncargo test --locked --release --no-fail-fast -p cig-codegen"
   },
   {
-    "name": "files-l",
-    "repository": "cig-script",
-    "commit": "0db153a4ccf27fb32089f8a89347bf6f69c191bf",
+    "name": "cc-counted",
+    "repository": "cig-compile",
+    "commit": "945c1036adbc0b972742278a2653b342b8fe32ef",
     "os": "ubuntu-latest",
     "minutes": 60,
-    "run": "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true\ncargo test --locked --no-fail-fast --workspace --test 'l*'"
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nenv DIFF_WARMED=only DIFF_BUDGETS=0 DIFF_AUDIT=1 DIFF_BODIES=every-checked,every DIFF_PROFILE=seen,lies,each,plan,marks,some DIFF_BACKENDS=flint,cranelift DIFF_FILTER=objects-random DIFF_OBJECTS_RANDOM=1:60 cargo test --locked --release --features count-values --test differential 2>&1 | grep -vE \"^(same|left out) \""
   },
   {
-    "name": "files-rest",
-    "repository": "cig-script",
-    "commit": "0db153a4ccf27fb32089f8a89347bf6f69c191bf",
+    "name": "cc-some-1",
+    "repository": "cig-compile",
+    "commit": "945c1036adbc0b972742278a2653b342b8fe32ef",
     "os": "ubuntu-latest",
     "minutes": 60,
-    "run": "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true\ncargo test --locked --no-fail-fast --workspace --test '[!l]*'"
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nsudo apt-get install -y -q musl-tools > /dev/null 2>&1 || true\ncargo test --locked --release --test differential --no-run\nsome() { env DIFF_WARMED=0 DIFF_LATE=0 DIFF_BUDGETS=0 DIFF_BODIES= DIFF_PROFILE=some,seen DIFF_BACKENDS=flint,cranelift DIFF_FILTER=$2 $1=1000:150 cargo test --locked --release --test differential 2>&1 | tee one.log | grep -vE \"^(same|left out) \" ; grep -E \"left out: [0-9]+ scripts\" one.log; }\nsome DIFF_OBJECTS_RANDOM objects-random; some DIFF_FIELDS_RANDOM fields-random; some DIFF_HELD_RANDOM held-random"
   },
   {
-    "name": "release",
-    "repository": "cig-script",
-    "commit": "0db153a4ccf27fb32089f8a89347bf6f69c191bf",
+    "name": "cc-some-2",
+    "repository": "cig-compile",
+    "commit": "945c1036adbc0b972742278a2653b342b8fe32ef",
     "os": "ubuntu-latest",
     "minutes": 60,
-    "run": "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true\ncargo test --locked --no-fail-fast --release"
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nsudo apt-get install -y -q musl-tools > /dev/null 2>&1 || true\ncargo test --locked --release --test differential --no-run\nsome() { env DIFF_WARMED=0 DIFF_LATE=0 DIFF_BUDGETS=0 DIFF_BODIES= DIFF_PROFILE=some,seen DIFF_BACKENDS=flint,cranelift DIFF_FILTER=$2 $1=1000:150 cargo test --locked --release --test differential 2>&1 | tee one.log | grep -vE \"^(same|left out) \" ; grep -E \"left out: [0-9]+ scripts\" one.log; }\nsome DIFF_PLACED_RANDOM placed-random; some DIFF_THROUGH_RANDOM through-random; some DIFF_SHARED_RANDOM shared-random"
   },
   {
-    "name": "miri-stacked",
-    "repository": "cig-script",
-    "commit": "0db153a4ccf27fb32089f8a89347bf6f69c191bf",
+    "name": "cc-some-3",
+    "repository": "cig-compile",
+    "commit": "945c1036adbc0b972742278a2653b342b8fe32ef",
     "os": "ubuntu-latest",
     "minutes": 60,
-    "run": "rustup toolchain install nightly --profile minimal --component miri,rust-src\ncargo +nightly miri setup\nMIRIFLAGS=-Zmiri-disable-isolation cargo +nightly miri test --locked -p cig-native --lib -- text"
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nsudo apt-get install -y -q musl-tools > /dev/null 2>&1 || true\ncargo test --locked --release --test differential --no-run\nsome() { env DIFF_WARMED=0 DIFF_LATE=0 DIFF_BUDGETS=0 DIFF_BODIES= DIFF_PROFILE=some,seen DIFF_BACKENDS=flint,cranelift DIFF_FILTER=$2 $1=1000:150 cargo test --locked --release --test differential 2>&1 | tee one.log | grep -vE \"^(same|left out) \" ; grep -E \"left out: [0-9]+ scripts\" one.log; }\nsome DIFF_MIXED_RANDOM mixed-random; some DIFF_CALLED_RANDOM called-random; some DIFF_NESTED_RANDOM nested-random"
   },
   {
-    "name": "miri-tree",
-    "repository": "cig-script",
-    "commit": "0db153a4ccf27fb32089f8a89347bf6f69c191bf",
+    "name": "cc-some-4",
+    "repository": "cig-compile",
+    "commit": "945c1036adbc0b972742278a2653b342b8fe32ef",
     "os": "ubuntu-latest",
     "minutes": 60,
-    "run": "rustup toolchain install nightly --profile minimal --component miri,rust-src\ncargo +nightly miri setup\nMIRIFLAGS='-Zmiri-disable-isolation -Zmiri-tree-borrows' cargo +nightly miri test --locked -p cig-native --lib -- text"
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nsudo apt-get install -y -q musl-tools > /dev/null 2>&1 || true\ncargo test --locked --release --test differential --no-run\nsome() { env DIFF_WARMED=0 DIFF_LATE=0 DIFF_BUDGETS=0 DIFF_BODIES= DIFF_PROFILE=some,seen DIFF_BACKENDS=flint,cranelift DIFF_FILTER=$2 $1=1000:150 cargo test --locked --release --test differential 2>&1 | tee one.log | grep -vE \"^(same|left out) \" ; grep -E \"left out: [0-9]+ scripts\" one.log; }\nsome DIFF_RANDOM random/; some DIFF_TYPED_RANDOM typed-random; some DIFF_BUILTINS_RANDOM builtins-random"
   }
 ]
