@@ -1,8 +1,8 @@
 [
   {
-    "name": "cig-cliffs1",
+    "name": "cig-join16a",
     "repository": "cig-script",
-    "commit": "8f959ae15ac4f382d8873409565bacee2dc1a41f",
+    "commit": "c96a5d6fab3a4a74c60551aaf2dbd4940f1bc051",
     "bins": "cig",
     "trained": true
   }
