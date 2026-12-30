@@ -1,9 +1,26 @@
 [
   {
-    "name": "cig-join16c",
+    "name": "cig-literals",
     "repository": "cig-script",
-    "commit": "42501c39f14524fbfa4e9d8840e754e9e10bfa48",
+    "commit": "23ca4bf309ba3cc0f0c0f6681c942c7ffeb9ca91",
     "bins": "cig",
-    "trained": true
+    "trained": true,
+    "layouts": {
+      "plain": [],
+      "n32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5"
+      ],
+      "l64": [
+        "-Cllvm-args=-align-loops=64"
+      ],
+      "n16-l32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=4",
+        "-Cllvm-args=-align-loops=32"
+      ],
+      "n32-l64": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5",
+        "-Cllvm-args=-align-loops=64"
+      ]
+    }
   }
 ]
