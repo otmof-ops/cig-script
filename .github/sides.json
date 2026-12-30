@@ -1,8 +1,8 @@
 [
   {
-    "name": "cig-json1",
+    "name": "cig-half2c",
     "repository": "cig-script",
-    "commit": "59bc560c8fe8dd05991a1c7243698de1ea98b530",
+    "commit": "107691cfbe6306952f696f1907775613df56c9b9",
     "bins": "cig",
     "trained": true,
     "layouts": {
