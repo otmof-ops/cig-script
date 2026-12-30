@@ -2050,6 +2050,14 @@ pub(super) fn starts_in_tests(interp: &Interp) -> bool {
     recordings.is_some_and(|r| r.plan.is_some_and(|p| !p.every) && r.made == 0 && r.asked.is_some())
 }
 
+/// This thread's plan asks where a machine starts, or wherever a driver can: a call that
+/// could do without a driver has one then.
+#[cfg(test)]
+pub(super) fn wants_a_driver(interp: &Interp) -> bool {
+    let plan = interp.recordings.as_deref().and_then(|r| r.plan);
+    starts_in_tests(interp) || plan.is_some_and(|p| p.every)
+}
+
 /// The plan asks at every chance and `top` may be started: asks, after
 /// closing a recording whose machine ended before its steps did. One still
 /// open is left alone. `true` only when a recording will in fact start, or

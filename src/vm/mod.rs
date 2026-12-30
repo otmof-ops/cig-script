@@ -99,6 +99,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+mod again;
 pub(crate) mod asking;
 pub(crate) mod feedback;
 mod native;
@@ -108,6 +109,7 @@ pub(crate) mod trying;
 mod walks;
 mod ways;
 
+pub(crate) use again::{walk, Items, Makes, Walk, Windows};
 pub(crate) use native::SLICE;
 use native::{has_body_room, BodyEntry, Has};
 pub use native::{stack_starts_here, Native, Unit, Worked};
@@ -358,6 +360,9 @@ struct Proto {
     /// call). At an `iterprep`: whether its loop walks the list itself
     /// ([`walks`]).
     hints: Vec<std::cell::Cell<u32>>,
+    /// How often the calls that builtins make of it weren't the fast loop's alone
+    /// ([`again::STRAYS`]).
+    strays: std::cell::Cell<u32>,
     /// Per pc, what a `getfield` or `setfield` there last found of a map
     /// that has a shape: the shape, how far the field's value lies from
     /// the map's first, and the field's place ([`learn`], [`shaped`]).
@@ -806,12 +811,6 @@ pub(crate) fn not_built(op: Op, span: Span) -> Diagnostic {
         "the VM cannot run `{op}` yet: the package that builds it has not landed (cig-compile#31)"
     ))
     .at(span)
-}
-
-/// The internal error of a compiled function that reached the
-/// tree-walker's own frame instead of [`call_compiled`].
-pub(crate) fn misrouted(span: Span) -> Diagnostic {
-    internal("a compiled function reached the tree-walker's frame instead of the VM").at(span)
 }
 
 /// The internal error of an instruction whose operands do not hold what
@@ -3350,6 +3349,7 @@ fn build(
         plain: celled.is_empty(),
         loops,
         native: std::cell::Cell::new(Has::NEITHER.with_cells(!celled.is_empty())),
+        strays: std::cell::Cell::new(0),
         hints: (0..f.instrs.len())
             .map(|_| std::cell::Cell::new(0))
             .collect(),
@@ -3579,123 +3579,10 @@ fn run_frame_on<T: Tier>(
     result.map_err(|e| *e)
 }
 
-/// A compiled function a builtin calls for one element after another
-/// (`xs.map(f)`, a sort key), on one machine: made at the first call and
-/// given back when this is dropped, where [`call_compiled`] makes one and
-/// gives it back at each call. A call here is a call there: the depth is
-/// counted (`E506`), the function starts in the machine's first registers,
-/// null past its arguments, in a frame with nothing open, and whatever
-/// stops it leaves the interpreter's counts what they were.
-pub(crate) struct Again<'i> {
-    /// `None` only while it is dropped.
-    on: Option<On<'i>>,
-    program: Rc<Program>,
-    index: usize,
-    /// The function value called, when it captured something.
-    closure: Option<Rc<Function>>,
-}
-
-/// The machine [`Again`] calls on, chosen as [`run_frame`] chooses.
-enum On<'i> {
-    Plain(Machine<'i, Plain>),
-    Bodied(Machine<'i, Bodied>),
-}
-
-/// From how many calls on the fast loop's registers are laid out once for
-/// all of them ([`Machine::window`]). Fewer do not earn back the filling of
-/// [`REG_WINDOW`] registers.
-const WINDOW_CALLS: usize = 16;
-
 /// A text of so many bytes is read whole when machine code asks for one of its
 /// characters and doesn't know that each is a byte: that is read in a few
 /// nanoseconds, and from then on machine code doesn't ask.
 const SHORT: usize = 256;
-
-impl<'i> Again<'i> {
-    /// `cf` made ready to be called `many` times, as far as the caller can
-    /// say. The function is loaded ([`Again::load`]) and takes the number
-    /// of arguments the calls will give.
-    pub(crate) fn new(
-        interp: &'i mut Interp,
-        f: &Rc<Function>,
-        cf: &CompiledFn,
-        many: usize,
-    ) -> Again<'i> {
-        let window = many >= WINDOW_CALLS;
-        let on = match cf.program.has_bodies.get() {
-            true => On::Bodied(Machine::start(interp, window)),
-            false => On::Plain(Machine::start(interp, window)),
-        };
-        Again {
-            on: Some(on),
-            program: Rc::clone(&cf.program),
-            index: cf.index(),
-            closure: held_for_a_frame(f, cf),
-        }
-    }
-
-    /// `cf` read, verified and loaded, or `E1050` at the call.
-    pub(crate) fn load(cf: &CompiledFn, span: Span) -> Result<(), Diagnostic> {
-        cf.program.ready(cf.index(), span)
-    }
-
-    /// Call it. The arguments are as many as it takes: [`Again::new`]'s
-    /// caller looked.
-    #[inline]
-    pub(crate) fn call<const N: usize>(
-        &mut self,
-        args: [Value; N],
-        span: Span,
-    ) -> Result<Value, Diagnostic> {
-        let (program, index, closure) = (&self.program, self.index, self.closure.as_ref());
-        match &mut self.on {
-            Some(On::Plain(m)) if program.builds.get() == 0 => {
-                m.again(program, index, closure, args, span)
-            }
-            Some(On::Bodied(m)) => m.again(program, index, closure, args, span),
-            // Native code came while the calls went on: from here on they
-            // are on the machine that enters bodies.
-            Some(On::Plain(_)) => self.call_behind(args, span),
-            None => Err(broken("a call on a machine given back", span)),
-        }
-    }
-}
-
-impl Again<'_> {
-    /// A call after native code came to the program, on a machine without
-    /// bodies: the calls from here on are on the one with bodies, where the
-    /// program has some.
-    #[cold]
-    #[inline(never)]
-    fn call_behind<const N: usize>(
-        &mut self,
-        args: [Value; N],
-        span: Span,
-    ) -> Result<Value, Diagnostic> {
-        self.on = match self.on.take() {
-            Some(On::Plain(m)) if self.program.has_bodies.get() => {
-                Some(On::Bodied(m.with_bodies()))
-            }
-            other => other,
-        };
-        let (program, index, closure) = (&self.program, self.index, self.closure.as_ref());
-        match &mut self.on {
-            Some(On::Plain(m)) => m.again(program, index, closure, args, span),
-            Some(On::Bodied(m)) => m.again(program, index, closure, args, span),
-            None => Err(broken("a call on a machine given back", span)),
-        }
-    }
-}
-
-impl Drop for Again<'_> {
-    fn drop(&mut self) {
-        match self.on.take() {
-            Some(On::Plain(m)) => m.give_back(),
-            Some(On::Bodied(m)) => m.give_back(),
-            None => {}
-        }
-    }
-}
 
 /// A burn the frame has entered and not yet left.
 struct OpenBurn {
@@ -3804,6 +3691,13 @@ trait Tier: Sized {
         d: &DecodedInstr,
         of: (usize, usize),
     ) -> Result<Called, Fault>;
+    /// The calls that a builtin makes of a function are made by its body, one after
+    /// another, where it has one that can be called: a bodied machine's to do
+    /// ([`again`]).
+    #[inline(always)]
+    fn lends(_: &mut Machine<'_, Self>, _: again::Again<'_>, _: &mut Walk<'_>) -> again::Lends {
+        again::Lends::Not
+    }
     /// A `steps` of this machine found a recording open or asked for
     /// ([`Machine::steps_at_the_stop`]), and the frame on top carries the
     /// pc after it. A machine without bodies carries the recording here,
@@ -3862,7 +3756,7 @@ fn go_over<T: Tier, U: Tier>(
 ) -> Result<Value, Fault> {
     #[cfg(test)]
     WENT_OVER.with(|n| n.set(n.get() + 1));
-    on_another(m, |on: &mut Machine<'_, U>| on.exec(program))
+    on_another(m, |on: &mut Machine<'_, U>| on.exec(program, Ok(None)))
 }
 
 /// Have another machine do `work` on the frames of `m`, and take them back
@@ -4010,6 +3904,14 @@ impl Tier for Bodied {
         m.call_body(program, proto, base, d, of)
     }
 
+    #[inline(always)]
+    fn lends(m: &mut Machine<'_, Self>, of: again::Again<'_>, walk: &mut Walk<'_>) -> again::Lends {
+        match of.has_a_body() {
+            true => m.lends(of, walk),
+            false => again::Lends::Not,
+        }
+    }
+
     fn found(_: &mut Machine<'_, Self>, _: &Rc<Program>) -> Result<(), Fault> {
         // The driver carries, at floor 0.
         Ok(())
@@ -4100,38 +4002,6 @@ pub(crate) struct Regs {
 /// The most registers a kept set holds room for: a run that grew its stack
 /// past this gives its vectors back to the allocator instead.
 const KEPT_REGISTERS: usize = 1 << 14;
-
-impl<'i> Machine<'i, Plain> {
-    /// The machine with bodies, on this one's registers. No frame is on it:
-    /// it is between two calls.
-    fn with_bodies(self) -> Machine<'i, Bodied> {
-        let Machine {
-            tier: _,
-            interp,
-            stack,
-            cells,
-            frames,
-            tries,
-            burns,
-            closures,
-            high: _,
-            window,
-        } = self;
-        Machine {
-            tier: std::marker::PhantomData,
-            interp,
-            stack,
-            cells,
-            frames,
-            tries,
-            burns,
-            closures,
-            // The calls so far left what they had in their registers.
-            high: usize::MAX,
-            window,
-        }
-    }
-}
 
 /// What an instruction did to the flow.
 enum Flow {
@@ -4944,7 +4814,7 @@ impl<T: Tier> Machine<'_, T> {
         let mut entry = Frame::new(index, 0, 0, up, 0, 0);
         entry.held_calls = 0;
         self.frames.push(entry);
-        let result = self.exec(program);
+        let result = self.exec(program, Ok(None));
         // Whatever stopped the run, the interpreter's depth and loop
         // counters go back to what they were, as the tree-walker's do on
         // its way out.
@@ -4961,28 +4831,6 @@ impl<T: Tier> Machine<'_, T> {
             self.forget_cells(0, self.cells.len());
         }
         result
-    }
-
-    /// One call of [`Again`]'s.
-    #[inline(never)]
-    fn again<const N: usize>(
-        &mut self,
-        program: &Rc<Program>,
-        index: usize,
-        closure: Option<&Rc<Function>>,
-        args: [Value; N],
-        span: Span,
-    ) -> Result<Value, Diagnostic> {
-        #[cfg(test)]
-        AGAIN.with(|n| n.set(n.get() + 1));
-        let proto = program
-            .funcs
-            .get(index)
-            .ok_or_else(|| broken("no such function", span))?;
-        self.interp.enter_call(span)?;
-        let result = self.run_first(program, index, proto, closure, args);
-        self.interp.leave_call();
-        result.map_err(|e| *e)
     }
 
     /// Make the register stack `len` long when it is shorter. It is never
@@ -5481,7 +5329,15 @@ impl<T: Tier> Machine<'_, T> {
         f
     }
 
-    fn exec(&mut self, program: &Rc<Program>) -> Result<Value, Fault> {
+    /// Run the frame on top, and those it goes back to, until the first one returns. `from`
+    /// says how it got where it is, if that isn't an ordinary place: its body has just come
+    /// back there ([`Machine::run_frame_code`]'s `just_at`), or an error was raised, which is
+    /// offered to the tries first.
+    fn exec(
+        &mut self,
+        program: &Rc<Program>,
+        mut from: Result<Option<usize>, Fault>,
+    ) -> Result<Value, Fault> {
         // The tests' plan of one recording asked for at once: it starts at
         // this machine's first instruction. In any other build a recording
         // is found at a `steps` ([`Machine::steps_at_the_stop`]).
@@ -5490,7 +5346,11 @@ impl<T: Tier> Machine<'_, T> {
             self.recorded(program)?;
         }
         loop {
-            match self.run_frame_code(program, 0, None) {
+            let ran = match std::mem::replace(&mut from, Ok(None)) {
+                Ok(just_at) => self.run_frame_code(program, 0, just_at),
+                Err(e) => Err(e),
+            };
+            match ran {
                 Ok(Some(v)) => return Ok(v),
                 // The driver left its loop with the run not over: the rest
                 // is another machine's, or, by the tests' hook alone, a
