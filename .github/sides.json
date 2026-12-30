@@ -1,8 +1,8 @@
 [
   {
-    "name": "cig-front",
+    "name": "cig-quick1",
     "repository": "cig-script",
-    "commit": "62b75e1d004fd5f90922448e398eb5bd4ac94bf1",
+    "commit": "158b9b1c1a49a9e68f53b8a9a5a379d167e16d3c",
     "bins": "cig",
     "trained": true,
     "layouts": {
@@ -24,9 +24,9 @@
     }
   },
   {
-    "name": "cig-front-base",
+    "name": "cig-434",
     "repository": "cig-script",
-    "commit": "54a74aa52c030fcc7138b43ed84c1c0277fc29b9",
+    "commit": "e9b7e3d6ba7b9391d592dd3894618efb1465658a",
     "bins": "cig",
     "trained": true,
     "layouts": {
