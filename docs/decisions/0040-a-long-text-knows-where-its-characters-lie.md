@@ -19,7 +19,7 @@ while i < t.len() {
 }
 ```
 
-Reading 40,000 characters that way took @IDX@ ms, where 40,000 letters of ASCII take @ASCII@. With `t.slice(i, i + 5)` it was @SLICE@. Every tokenizer, parser and formatter that somebody writes in cig is such a loop, and what it's given has an umlaut, a dash or an emoji in it sooner or later.
+Reading 40,000 characters that way took 46 ms, where 40,000 letters of ASCII take 0.9. With `t.slice(i, i + 5)` it was a second. Every tokenizer, parser and formatter that somebody writes in cig is such a loop, and what it's given has an umlaut, a dash or an emoji in it sooner or later.
 
 We found it by asking a program for each thing that a script does all day how long it takes for four times as much. None of our benchmarks had shown it: their texts are ASCII.
 
@@ -35,15 +35,29 @@ A script can't tell: every answer is the one it was.
 
 ## What it gives
 
-@TABLE@
+Shipping builds, one fast core, the time that the script itself took for the loop, in milliseconds. A text of 40,000 characters, one of them in twenty not ASCII, if nothing else is said:
+
+| | before | after |
+|---|---:|---:|
+| `t[i]` for each `i` | 46.3 | 1.25 |
+| `t[-1 - i]` for each `i` | 320 | 1.71 |
+| `while i < t.len()` and nothing else | 60.8 | 0.95 |
+| `t.slice(i, i + 5)` for each `i` | 1,012 | 2.36 |
+| the only one that isn't ASCII is the last | 53.9 | 1.32 |
+| two such texts, read by turns | 89.6 | 2.42 |
+| a text that grows by one character and is read at its end, 16,000 times | 26.4 | 2.25 |
+| the length of each of 80,000 lines of some 155 characters | 5.0 | 4.5 |
+| 80,000 such lines, each made, asked for its length once and dropped | 6.5 | 7.3 |
+
+The last one is the price: a line that's made where the one before it lay looks like that one asked again, so each seventh gets marks that nobody uses.
 
 ## What was considered
 
 - **Texts of one, two or four bytes a character**, as Python has them. Every place is found at once, in every text. A text with one emoji takes four times the room, and each text from a file or for one is converted. cig reads and writes far more text than it indexes.
 - **UTF-16**, as JavaScript and Java have it. A place is found at once because it isn't a character's: an emoji is two of them, and half of one is a text.
 - **Marks in the text's block**, behind its bytes. Nobody has to look for them then. But a text is made at its length and lent by its address, so there's no room to put them in later.
-- **Marks at the first question.** One loop over 20,000 lines that aren't ASCII, asking each for its length, took 2.8 times as long.
-- **A mark for each 64 characters**, which needs no search. To make those, characters have to be told apart one after another, and that took seven times as long as counting them.
+- **Marks at the first question.** A loop that makes such lines and asks each for its length took 2.8 times as long.
+- **A mark for each 64 characters**, which needs no search. To make those, characters have to be told apart one after another, and a text that grew while it was read took seven times as long as with no marks at all.
 - **Going from the last place only.** That's enough for a loop from start to end, and not for one that looks at both ends, or at two places in turn.
 
 ## How it is held

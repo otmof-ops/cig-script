@@ -20,8 +20,10 @@ use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 /// further.
 const FEW: usize = 16;
 
-/// Of a list or a map with more items than this, only the first, or only how
-/// many there are, goes into its hash.
+/// An item is read whole for its hash, all of a record's fields. What lies in it
+/// is read as far as this: of a longer list only so many items, and of a larger map
+/// only how many it has. So a value that holds another a thousand times isn't read
+/// a thousand times.
 const WIDE: usize = 16;
 
 /// How deep a value is read for its hash: a list in a list, and no further. So
@@ -105,6 +107,7 @@ fn hash_of(v: &Value, state: &RandomState) -> u64 {
 }
 
 fn read_into(v: &Value, state: &RandomState, into: &mut impl Hasher, depth: usize) {
+    let wide = if depth == 0 { usize::MAX } else { WIDE };
     match v {
         Value::Null => into.write_u8(0),
         Value::Bool(b) => into.write_u8(1 + u8::from(b.get())),
@@ -117,7 +120,7 @@ fn read_into(v: &Value, state: &RandomState, into: &mut impl Hasher, depth: usiz
             into.write_u8(4);
             into.write_usize(list.len());
             if depth < DEEP {
-                for item in list.iter().take(WIDE) {
+                for item in list.iter().take(wide) {
                     read_into(item, state, into, depth + 1);
                 }
             }
@@ -128,7 +131,7 @@ fn read_into(v: &Value, state: &RandomState, into: &mut impl Hasher, depth: usiz
             let map = map.borrow();
             into.write_u8(5);
             into.write_usize(map.len());
-            if depth < DEEP && map.len() <= WIDE {
+            if depth < DEEP && map.len() <= wide {
                 let entry = |(key, value): (&crate::value::Text, &Value)| {
                     let mut one = state.build_hasher();
                     key.hash(&mut one);
@@ -219,7 +222,8 @@ mod tests {
             // Behind what the hash reads: they differ only for `equals`.
             let mut long = vec![Value::Null; WIDE];
             long.push(v.clone());
-            out.push(Value::list(long));
+            let long = Value::list(long);
+            out.extend([Value::list(vec![long.clone()]), long]);
             out.push(Value::list(vec![Value::list(vec![Value::list(vec![
                 v.clone()
             ])])]));
@@ -227,8 +231,12 @@ mod tests {
                 .map(|i| (format!("k{i}"), Value::Null))
                 .chain([("last".to_string(), v.clone())])
                 .collect();
-            out.push(Value::map(many.iter().cloned().collect()));
-            out.push(Value::map(many.into_iter().rev().collect()));
+            for many in [
+                Value::map(many.iter().cloned().collect()),
+                Value::map(many.into_iter().rev().collect()),
+            ] {
+                out.extend([Value::list(vec![many.clone()]), many]);
+            }
         }
         out.push(Value::list(vec![]));
         out.push(map(&[]));
@@ -290,6 +298,28 @@ mod tests {
             let got: Vec<String> = unique(twice).iter().map(Value::repr).collect();
             assert_eq!(got, want);
         }
+    }
+
+    /// Rows and records with many fields that differ in the last one only have hashes of
+    /// their own. With one for all of them each would be compared with all others.
+    #[test]
+    fn a_wide_item_is_read_to_its_end() {
+        let state = RandomState::new();
+        let row = |last| Value::list((0..40).chain([last]).map(Value::Int).collect());
+        let record = |last| {
+            let fields = (0..40).chain([last]).enumerate();
+            Value::map(
+                fields
+                    .map(|(i, v)| (format!("k{i}"), Value::Int(v)))
+                    .collect(),
+            )
+        };
+        let mut hashes: Vec<u64> = (0..100)
+            .flat_map(|i| [hash_of(&row(i), &state), hash_of(&record(i), &state)])
+            .collect();
+        hashes.sort_unstable();
+        hashes.dedup();
+        assert_eq!(hashes.len(), 200);
     }
 
     /// A list that holds itself has a hash too.
