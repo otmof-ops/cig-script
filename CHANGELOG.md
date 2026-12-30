@@ -42,6 +42,10 @@ the release does not publish without one (`tests/release_corpus.rs`,
   quarter of the time and one that does half, a script that makes a page from a template
   0.70, and one that counts words 0.59. A script that makes its patterns while it runs no
   longer keeps all of them: there are 256 at the most.
+- **A word is found in a large map in two thirds of the time** (#388, decision 0044). Nearly
+  half of a lookup was the library's SipHash. A key's hash is two multiplications now, with a
+  secret that each thread draws at random, so that nobody can choose keys that pile up. If
+  keys pile up all the same, the map notices and goes over to SipHash.
 - **A list that loses its first item moves nothing** (#388, decision 0043). `xs.remove(0)`
   moved all the others by one place, so a queue took time by the square of its length. Now
   the list begins one further on, and `xs.insert(0, x)` puts a value in front the same way.
