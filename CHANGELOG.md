@@ -125,6 +125,11 @@ the release does not publish without one (`tests/release_corpus.rs`,
   turns texts into numbers 0.63, and a loop that catches an error in each turn 0.89 to
   0.93. A `try` with a `finally` or with a burn inside keeps its record, and so does
   every other one of its function.
+- **Machine code calls a function that has a `try`** (#388, decision 0038, amended). Such a
+  function was the VM's to call, so a loop that calls one hardly ever got machine code. An
+  error in it is found by where it was raised, so there is nothing to make for the call now.
+  It takes a compiler that knows of it, the next cig-compile. One with a `finally` is called
+  as before.
 - **A `cig` that was put into another folder finds its compiler again** (#388, decision 0009,
   amended). A home remembers where the compiler lay that it trusts. If that file was gone,
   every run said "no compiler is there" from then on and stayed with the bytecode, though the

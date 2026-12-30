@@ -417,10 +417,12 @@ struct Proto {
 impl Proto {
     /// Machine code can make the calls of it by itself, where it has a body: a
     /// frame of it is its registers alone, so nothing has to be made for one and
-    /// nothing ended with it. It has no cell, no try and no burn. (Where it has a
-    /// typed entry that a call fits, whoever knows of it calls that.)
+    /// nothing ended with it. It has no cell and no burn, and no try that the VM
+    /// keeps a record of ([`Proto::quiet`]). (Where it has a typed entry that a
+    /// call fits, whoever knows of it calls that.)
     fn can_be_called(&self) -> bool {
-        self.plain && self.handlers.is_empty() && self.regions.is_empty() && !self.requires_burn
+        let has_records = !self.handlers.is_empty() && self.quiet.is_none();
+        self.plain && !has_records && self.regions.is_empty() && !self.requires_burn
     }
 
     /// How many variables a closure of it, function `func`, captures.
