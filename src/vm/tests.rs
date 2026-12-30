@@ -1181,9 +1181,11 @@ fn a_call_is_carried_through_under_the_body_that_makes_it() {
     // the callee runs under it: the top level's body is entered once
     // and each callee's once.
     let (e, c) = (entered(), carried());
-    let r = run(&mut interp(), &program_with_test_bodies(&m)).expect("ran");
+    let p = program_with_test_bodies(&m);
+    let r = run(&mut interp(), &p).expect("ran");
     assert_eq!(r.repr(), "7");
     assert_eq!((entered() - e, carried() - c), (4, 3));
+    assert_eq!(p.native_worked().map(|did| did.carried), Some(3));
     // Where the stack has no room to carry a call, `run` stops at it:
     // the VM's own loop makes the call, and the body is entered again
     // after each one.
