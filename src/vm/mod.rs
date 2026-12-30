@@ -115,7 +115,7 @@ pub use native::{stack_starts_here, Native, Unit, Worked};
 
 use cig_native::frames::{Frame, Frames, Functions, BUILD, HERE, IN_PLACE, NEW, NO_UPVALUES};
 use cig_native::layout::{self, field_cell, PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED};
-use cig_native::{Compare as NativeCompare, Context as NativeCtx, Host};
+use cig_native::{Came as NativeCame, Compare as NativeCompare, Context as NativeCtx, Host};
 use cig_native::{Item as NativeItem, Record, Stop as NativeStop};
 
 /// `CIG_VM_STATS=1`: instructions executed and time by opcode, written to
@@ -445,14 +445,16 @@ impl Proto {
     }
 
     /// A frame of it holds its registers and nothing beside them: no cell, no
-    /// try, no burn and no nesting, since it has no loop. (One that always ends
-    /// in its first turn has no way back and is a loop all the same.) A body may
-    /// have a call of it in place ([`cig_native::Placed`]).
+    /// record of a try, no burn and no nesting, since it has no loop. (One that
+    /// always ends in its first turn has no way back and is a loop all the
+    /// same.) A body may have a call of it in place ([`cig_native::Placed`]).
+    /// An error in there is offered to its own tries first, once its frame is
+    /// made.
     fn is_bare(&self) -> bool {
         let back = |d: &DecodedInstr| jump_target(d).is_some_and(|to| to <= d.pc as usize);
         self.plain
             && !self.loops
-            && self.handlers.is_empty()
+            && (self.handlers.is_empty() || self.quiet.is_some())
             && self.regions.is_empty()
             && !self.code.iter().flatten().any(back)
     }
@@ -1955,6 +1957,12 @@ impl $Host<'_, '_, '_> {
                     f.pc = pc as usize;
                 }
                 self.an_error_ended_it(pc, inside);
+                if let Some(raised) = &mut self.raised {
+                    // Of a builtin that machine code called: here is where.
+                    if raised.span.is_none_or(|at| at == NOWHERE) {
+                        raised.is_at(span_at(self.proto, pc));
+                    }
+                }
                 Err(self.raised.take().unwrap_or_else(|| {
                     Box::new(
                         internal(format!(
@@ -3115,6 +3123,20 @@ impl Host for $Host<'_, '_, '_> {
             NativeCompare::Equal => Some(cmp_eq(x, y)),
             NativeCompare::Less => cmp_lt(x, y),
             NativeCompare::LessOrEqual => cmp_le(x, y),
+        }
+    }
+
+    fn builtin(&mut self, which: u32, args: &[Value]) -> NativeCame<Value> {
+        let Some(f) = crate::stdlib::alone_by_its_number(which, args) else {
+            return NativeCame::AnotherWay;
+        };
+        match f(args, NOWHERE) {
+            Ok(value) => NativeCame::Back(value),
+            Err(error) => {
+                self.raised = Some(Box::new(error));
+                self.quick_raised = true;
+                NativeCame::Raised
+            }
         }
     }
 }
@@ -8155,6 +8177,16 @@ fn part_span(proto: &Proto, next: usize, i: usize, span: Span) -> Span {
         .unwrap_or(span)
 }
 
+/// What a builtin is told of its call's position where nobody knows it yet: no text ends in
+/// front of where it begins. The error it raises gets its position from whoever does
+/// ([`Host::builtin`]).
+const NOWHERE: Span = Span {
+    start: usize::MAX,
+    end: 0,
+    line: 0,
+    col: 0,
+};
+
 /// The position of the instruction at `pc` (the function's first token's
 /// when the line table gives none), as the general path takes it.
 #[inline]
@@ -10005,7 +10037,7 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
                 }
             }
             let span = span_of(proto, pc);
-            match (b.func)(interp, argv, span) {
+            match b.run(interp, argv, span) {
                 Ok(v) => {
                     put_result(regs, d.a, v);
                     Some(Ok(next))
@@ -10384,22 +10416,17 @@ fn fast_callb_l<R: FrameRegs + ?Sized>(
         return None;
     }
     let span = span_of(proto, pc);
-    let f = b.func;
     // One operand is handed over where it lies: what the lowering
     // writes. More are copied side by side.
-    let out = match list {
-        [one] => f(
-            interp,
-            std::slice::from_ref(operand(&*regs, &proto.consts, *one)?),
-            span,
-        ),
-        _ => f(
-            interp,
-            &many_side_by_side(&*regs, &proto.consts, list)?,
-            span,
-        ),
+    let many;
+    let args = match list {
+        [one] => std::slice::from_ref(operand(&*regs, &proto.consts, *one)?),
+        _ => {
+            many = many_side_by_side(&*regs, &proto.consts, list)?;
+            &many[..]
+        }
     };
-    match out {
+    match b.run(interp, args, span) {
         Ok(v) => {
             put_result(regs, d.a, v);
             Some(Ok(pc + d.width as usize))
@@ -10449,18 +10476,17 @@ fn fast_callm_l<R: FrameRegs + ?Sized>(
         }
     }
     let span = span_of(proto, pc);
-    let f = b.func;
     // The receiver alone is handed over where it lies: what the
     // lowering writes. With arguments, all are copied side by side.
-    let out = match list {
-        [_] => f(interp, std::slice::from_ref(recv), span),
-        _ => f(
-            interp,
-            &many_side_by_side(&*regs, &proto.consts, list)?,
-            span,
-        ),
+    let many;
+    let args = match list {
+        [_] => std::slice::from_ref(recv),
+        _ => {
+            many = many_side_by_side(&*regs, &proto.consts, list)?;
+            &many[..]
+        }
     };
-    match out {
+    match b.run(interp, args, span) {
         Ok(v) => {
             put_result(regs, d.a, v);
             Some(Ok(pc + d.width as usize))

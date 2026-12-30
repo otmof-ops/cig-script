@@ -33,6 +33,17 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **`range` at the ends of the ints** (#388). `range(-9223372036854775807, 9223372036854775807)`
+  is an error now (E512, more than 10,000,000 numbers), and `range(9223372036854775806,
+  9223372036854775807, 2)` has one number. Both went on without an end in every release and
+  took memory until the process was ended: the first one's size was reckoned in ints that
+  don't hold it, and the second one looked for the number behind the last.
+- **Machine code calls most builtins without a frame** (#388, decision 0047). 109 of the 178
+  builtins and methods are given their arguments and nothing else, and their type says so now.
+  A body calls one with up to three values in the machine's registers, and an error gets its
+  line when the VM has the frame. Nothing in cig asks for it yet; the next CigCompile does.
+  `cig-native`'s interface is 18, so machine code that was made for an older one is made
+  again.
 - **Machine code asks where a shared variable lies** (#388, decision 0018). A variable
   that a function shares with one made inside it lives in a cell, and the VM had to read
   and write it for machine code each time. Now the runtime says once where its value is

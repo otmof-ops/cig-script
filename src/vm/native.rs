@@ -1677,6 +1677,18 @@ impl Native {
                                     VIEW.with(|v| v.set(Some(given)));
                                     false
                                 }
+                                Ask::Builtin(which, dst) => {
+                                    let args = HANDED.with(|h| match &*h.borrow() {
+                                        Some(Value::List(args)) => args.borrow().to_vec(),
+                                        _ => Vec::new(),
+                                    });
+                                    ctx.steps_left -= ASK_STEPS.with(Cell::get);
+                                    match host.builtin(which, &args) {
+                                        cig_native::Came::Back(value) => host.take(ctx, dst, value),
+                                        cig_native::Came::Raised => return Stop::Raised(here),
+                                        cig_native::Came::AnotherWay => false,
+                                    }
+                                }
                                 Ask::Captured(up) => {
                                     let at = host.captured(up);
                                     // The test compares addresses, and reads
@@ -2825,6 +2837,9 @@ pub(crate) enum Ask {
     /// [`VIEW`], with which of the two it found in the last place, and the
     /// bytecode goes on as if the host had done nothing.
     Look,
+    /// `builtin(which, ..)`, with the list of [`HANDED`] for its arguments. What it gives goes
+    /// to register `dst`. The host isn't told where it stands before that.
+    Builtin(u32, u32),
 }
 
 thread_local! {
