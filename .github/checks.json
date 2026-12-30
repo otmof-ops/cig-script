@@ -1,18 +1,10 @@
 [
   {
-    "name": "b-same",
+    "name": "z-memory",
     "repository": "cig-compile",
-    "commit": "8cd6dcc8f236297c8c200016774964525288a51f",
-    "os": "ubuntu-24.04-arm",
-    "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 DIFF_AUDIT=1 DIFF_BODIES=every DIFF_PROFILE=seen,some DIFF_WARMED=0 DIFF_FILTER=random/\nDIFF_MIXED_RANDOM=1000000:200 cargo test --locked --release --test differential 2>&1 | grep -vE \"^(same|left out) \"; exit ${PIPESTATUS[0]}"
-  },
-  {
-    "name": "b-new",
-    "repository": "cig-compile",
-    "commit": "8cd6dcc8f236297c8c200016774964525288a51f",
-    "os": "ubuntu-24.04-arm",
-    "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 DIFF_AUDIT=1 DIFF_BODIES=every DIFF_PROFILE=seen,some DIFF_WARMED=0 DIFF_FILTER=random/\nDIFF_MIXED_RANDOM=3000000:200 cargo test --locked --release --test differential 2>&1 | grep -vE \"^(same|left out) \"; exit ${PIPESTATUS[0]}"
+    "commit": "2e4cf32a92e1435efedc66624ed956da2ae204af",
+    "os": "ubuntu-latest",
+    "minutes": 60,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nDIFF_FILTER=random/ DIFF_STAGE=c DIFF_BODIES=plan DIFF_PROFILE=some DIFF_BACKENDS=flint DIFF_AUDIT=1 DIFF_BUDGETS=0 DIFF_WARMED=0 DIFF_PLACED_RANDOM=73029:3 cargo test --locked --release --test differential 2>&1 | grep -vE \"^(same|left out) \"; exit ${PIPESTATUS[0]}"
   }
 ]
