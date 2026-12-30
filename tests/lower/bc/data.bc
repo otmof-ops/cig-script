@@ -76,8 +76,8 @@ fn 0 <anonymous> (0 args, 10 regs, main, 12 consts, 0 callees, 4 lists, 2 childr
     0008   callf     R1, n=1, C0 (fn 1 fib)
     0009   subk      R3, R0, K1 (int 2)
     0010   callf     R2, n=1, C0 (fn 1 fib)
-    0011   add       R3, R1, R2
-    0012   ret       R3
+    0011   add       R1, R1, R2
+    0012   ret       R1
 
   fn 2 <anonymous> (0 args, 4 regs, lambda, 1 consts, 1 callees, 0 lists, 0 children, 1 upvals, 0 handlers, 5 lines, 0 regions, 0 region rows):
     0000   getup     R0, U0

@@ -35,11 +35,11 @@ mod chunk;
 mod scalar;
 mod ways;
 
+use crate::held::New;
 use crate::shape::{DataKeys, Entries, Key};
-use crate::value::{Items, List, Map, Room, Value};
+use crate::value::{AList, List, Map, Value};
 use scalar::{blanks, plain, scalar, string};
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::cell::Cell;
 use ways::{Ways, ROOM, START};
 
 thread_local! {
@@ -110,8 +110,9 @@ impl Default for Reader {
 
 /// A list or a map that is being read.
 struct Open {
-    /// The values it has so far. (None are here, if it has its entries already.)
-    values: Vec<Value>,
+    /// The values it has so far, in the block that will be the list's or the map's. None while
+    /// it has no value, and if it has its entries already.
+    values: Option<New<AList>>,
     /// Of a map, its last key and with it all before. Or what else it is: [`LIST`], [`SAME`],
     /// [`OWN`], [`TEXT`].
     way: u32,
@@ -135,7 +136,7 @@ const TEXT: u32 = LIST - 3;
 impl Default for Open {
     fn default() -> Open {
         Open {
-            values: Vec::new(),
+            values: None,
             way: TEXT,
             place: START,
             like: None,
@@ -145,6 +146,18 @@ impl Default for Open {
 }
 
 impl Open {
+    /// So many values it has.
+    #[inline(always)]
+    fn many(&self) -> usize {
+        self.values.as_ref().map_or(0, |values| values.len())
+    }
+
+    /// The values it has, taken out of it.
+    #[inline(always)]
+    fn take(&mut self) -> New<AList> {
+        self.values.take().unwrap_or_default()
+    }
+
     /// The way to the key that a value in here stands under, or the list that it is an item of.
     #[inline(always)]
     fn place(&self) -> u32 {
@@ -181,7 +194,7 @@ impl Repeats for Map {
     #[inline(always)]
     fn of(value: &Value) -> Option<Map> {
         match value {
-            Value::Map(map) => Some(Rc::clone(map)),
+            Value::Map(map) => Some(Map::clone(map)),
             _ => None,
         }
     }
@@ -196,7 +209,7 @@ impl Repeats for List {
     #[inline(always)]
     fn of(value: &Value) -> Option<List> {
         match value {
-            Value::List(list) => Some(Rc::clone(list)),
+            Value::List(list) => Some(List::clone(list)),
             _ => None,
         }
     }
@@ -207,27 +220,14 @@ impl Repeats for List {
     }
 }
 
-/// `value` goes behind the last of `values`, if there is room for it. Otherwise it is given back.
-///
-/// The library's `push` does this too. It also makes room, may unwind there, and so has each value
-/// on the stack first; and it is called, and no part of the code, where there are many places for
-/// it.
-#[inline(always)]
-fn put(values: &mut Vec<Value>, value: Value) -> Result<(), Value> {
-    let Some(place) = values.spare_capacity_mut().first_mut() else {
-        return Err(value);
-    };
-    place.write(value);
-    // SAFETY: the place behind the last value has room, or it would be no spare one, and it was
-    // written just now. So there is one value more.
-    unsafe { values.set_len(values.len() + 1) };
-    Ok(())
-}
-
 /// `value` is the next one of `open`.
 #[inline(always)]
 fn add(open: &mut Open, value: Value, ways: &mut Ways) {
-    if let Err(value) = put(&mut open.values, value) {
+    let left = match &mut open.values {
+        Some(values) => values.push_in_room(value),
+        None => Err(value),
+    };
+    if let Err(value) = left {
         add_and_grow(open, value, ways);
     }
 }
@@ -236,26 +236,22 @@ fn add(open: &mut Open, value: Value, ways: &mut Ways) {
 #[cold]
 #[inline(never)]
 fn add_and_grow(open: &mut Open, value: Value, ways: &mut Ways) {
+    let values = open.values.get_or_insert_with(|| New::with_room(FEW));
     match open.way {
-        LIST => ways.grow_list(&mut open.values, value, open.place),
-        _ => open.values.push(value),
+        LIST => ways.grow_list(values, value, open.place),
+        _ => values.push(value),
     }
 }
 
-/// `values`, of which there are none, get a block for so many. Its address goes straight to its
-/// place. (There is nothing that would have to be dropped.)
-#[inline(always)]
-fn make_room(values: &mut Vec<Value>, room: usize) {
-    debug_assert!(values.capacity() == 0);
-    std::mem::forget(std::mem::replace(values, Vec::with_capacity(room)));
-}
+/// So many values there is room for where nobody knows how many will come: what a list has room for
+/// that got its first item.
+const FEW: usize = 4;
 
-/// `values` get a block for exactly so many. (To shrink the one they have could leave it as large as
-/// it is.)
+/// `values` get a block for exactly so many.
 #[cold]
 #[inline(never)]
-fn fit(values: &mut Vec<Value>, room: usize) {
-    let mut fits = Vec::with_capacity(room);
+fn fit(values: &mut New<AList>, room: usize) {
+    let mut fits = New::with_room(room);
     fits.append(values);
     *values = fits;
 }
@@ -451,7 +447,7 @@ impl Reader {
         let inside = blanks(bytes, *at + 1);
         if bytes.get(inside) == Some(&b'}') {
             *at = inside + 1;
-            return Ok(Some(Value::Map(Map::default())));
+            return Ok(Some(Value::record(Entries::new())));
         }
         let way = if is_row { START } else { SAME };
         self.level(way, place, room, like).ok_or(*at)?;
@@ -478,13 +474,11 @@ impl Reader {
             open.like_list = like_list;
             return Ok(None);
         }
-        // As long as the items are scalars it needs no level, and is filled in its own block.
-        let mut list = List::default();
-        let items: &mut Vec<Value> = Rc::get_mut(&mut list).ok_or(*at)?.get_mut();
-        make_room(items, room);
+        // As long as the items are scalars it needs no level.
+        let mut items = New::<AList>::with_room(room);
         while let Some(item) = scalar(text, at, &mut self.spare) {
-            if let Err(item) = put(items, item) {
-                self.ways.grow_list(items, item, place);
+            if let Err(item) = items.push_in_room(item) {
+                self.ways.grow_list(&mut items, item, place);
             }
             if bytes.get(*at) != Some(&b',') {
                 *at = blanks(bytes, *at);
@@ -492,8 +486,8 @@ impl Reader {
                     Some(b',') => {}
                     Some(b']') => {
                         *at += 1;
-                        self.ways.fit_list(items, place);
-                        return Ok(Some(Value::List(list)));
+                        self.ways.fit_list(&mut items, place);
+                        return Ok(Some(Value::List(items.into())));
                     }
                     _ => {
                         // (Whoever asks what is around the place finds the list.)
@@ -504,11 +498,10 @@ impl Reader {
             }
             *at += 1;
         }
-        let items = std::mem::take(items);
         if let Some(there) = self.ways.get_mut(place) {
             there.is_mixed = true;
         }
-        self.level(LIST, place, 0, None).ok_or(*at)?.values = items;
+        self.level(LIST, place, 0, None).ok_or(*at)?.values = Some(items);
         Ok(None)
     }
 
@@ -521,12 +514,12 @@ impl Reader {
             self.one_more();
         }
         let open = self.open.get_mut(self.deep)?;
-        debug_assert!(open.like.is_none() && open.like_list.is_none());
+        debug_assert!(open.like.is_none() && open.like_list.is_none() && open.values.is_none());
         open.way = way;
         open.place = place;
         std::mem::forget(std::mem::replace(&mut open.like, like));
         if room > 0 {
-            make_room(&mut open.values, room);
+            std::mem::forget(open.values.replace(New::with_room(room)));
         }
         Some(open)
     }
@@ -545,7 +538,7 @@ impl Reader {
         if open.way != LIST {
             return self.like_inside(open);
         }
-        match open.values.last() {
+        match open.values.as_ref().and_then(|values| values.last()) {
             Some(before) => K::of(before),
             None => K::first(open),
         }
@@ -555,13 +548,13 @@ impl Reader {
     fn like_inside<K: Repeats>(&self, open: &Open) -> Option<K> {
         let like = open.like.as_ref()?.borrow();
         match open.way {
-            SAME => K::of(like.value_at(open.values.len())?),
+            SAME => K::of(like.value_at(open.many())?),
             OWN => {
                 let own = self.own.last().filter(|own| own.is_shared)?;
                 K::of(like.value_at(own.map.borrow().len())?)
             }
             way => {
-                let (key, value) = like.get_index(open.values.len())?;
+                let (key, value) = like.get_index(open.many())?;
                 (*key == self.ways.get(way)?.key).then(|| K::of(value))?
             }
         }
@@ -612,8 +605,8 @@ impl Reader {
                 return Ok(value);
             }
             // It goes on by itself, with the entries it has, and grows from here as any map does.
-            let mut values = std::mem::take(&mut open.values);
-            let grown = values.len().next_power_of_two().max(4);
+            let mut values = open.take();
+            let grown = values.len().next_power_of_two().max(FEW);
             if open.like.is_none() && values.capacity() != grown {
                 fit(&mut values, grown);
             }
@@ -625,7 +618,7 @@ impl Reader {
             });
             open.way = OWN;
             self.own.push(Own {
-                map: Rc::new(map.into()),
+                map: map.into(),
                 key: None,
                 is_shared: false,
                 repeats,
@@ -642,17 +635,19 @@ impl Reader {
         let like = open.like.as_ref().map(|like| like.borrow());
         if open.way == SAME {
             let like = like.as_ref()?;
-            let there = like.get_index(open.values.len());
+            let there = like.get_index(open.many());
             if there.is_some_and(|(there, _)| **there == *key) {
                 return Some(());
             }
             // Another key than the one there: it has entries of its own from here on.
             let mut map = Entries::new();
-            map.fill_like(like, std::mem::take(&mut open.values));
+            let values = open.values.take();
+            let values = values.map_or_else(Vec::new, |mut values| values.take());
+            map.fill_like(like, values);
             map.reshape();
             open.way = OWN;
             self.own.push(Own {
-                map: Rc::new(map.into()),
+                map: map.into(),
                 key: Some(Key::from(key)),
                 is_shared: false,
                 repeats: false,
@@ -676,7 +671,8 @@ impl Reader {
     fn put_own(&mut self, value: Value) -> Option<()> {
         let open = self.open.get_mut(self.deep)?;
         if open.way == SAME {
-            open.values.push(value);
+            let values = open.values.get_or_insert_with(|| New::with_room(FEW));
+            values.push(value);
             return Some(());
         }
         let own = self.own.last_mut()?;
@@ -689,13 +685,11 @@ impl Reader {
     fn list(&mut self) -> Option<Value> {
         let open = self.open.get_mut(self.deep)?;
         self.deep -= 1;
-        let mut items = std::mem::take(&mut open.values);
+        let mut items = open.take();
         open.like = None;
         open.like_list = None;
         self.ways.fit_list(&mut items, open.place);
-        Some(Value::List(
-            Room::new().with(RefCell::new(Items::from(items))),
-        ))
+        Some(Value::List(items.into()))
     }
 
     /// The map that ends here.
@@ -703,7 +697,7 @@ impl Reader {
     fn map(&mut self) -> Option<Value> {
         let open = self.open.get_mut(self.deep)?;
         self.deep -= 1;
-        let mut values = std::mem::take(&mut open.values);
+        let mut values = open.take();
         let like = open.like.take();
         let way = open.way;
         if way >= TEXT {
@@ -717,8 +711,7 @@ impl Reader {
             }
         }
         let keys: &DataKeys = self.ways.data(way, like.is_some())?;
-        let map = Entries::came_with(keys, values);
-        Some(Value::Map(Room::new().with(RefCell::new(map))))
+        Some(Value::record(Entries::came_with(keys, values)))
     }
 
     #[inline(never)]
@@ -731,20 +724,19 @@ impl Reader {
 
     /// The map that ends here and goes no way.
     #[inline(never)]
-    fn own_map(&mut self, values: Vec<Value>, way: u32, like: Option<Map>) -> Option<Value> {
+    fn own_map(&mut self, mut values: New<AList>, way: u32, like: Option<Map>) -> Option<Value> {
         if way == SAME {
             let like = like?;
             let repeats = values.len() == like.borrow().len();
             if repeats && like.borrow().is_unasked() {
                 like.borrow_mut().read_by_name();
             }
-            return Value::record_with(|map| {
-                map.fill_like(&like.borrow(), values);
-                if !repeats {
-                    map.read_by_name();
-                }
-                Some(())
-            });
+            let mut map = Entries::new();
+            map.fill_like(&like.borrow(), values.take());
+            if !repeats {
+                map.read_by_name();
+            }
+            return Some(Value::record(map));
         }
         let Own { map, repeats, .. } = self.own.pop()?;
         if let Some(like) = like {
