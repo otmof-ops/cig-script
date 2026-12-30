@@ -1,0 +1,53 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# Runs checks on trees that aren't pull requests yet. A push to this branch does what .github/checks.json asks for: a
+# name, a repository of ours, a commit, a runner, a time limit and the commands. The log is kept for three days.
+name: checks
+on:
+  push:
+    branches: ["probe/checks"]
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.sha }}
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      checks: ${{ steps.checks.outputs.checks }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: checks
+        run: echo "checks=$(jq -c . .github/checks.json)" >> "$GITHUB_OUTPUT"
+  check:
+    needs: plan
+    name: ${{ matrix.check.name }}
+    runs-on: ${{ matrix.check.os }}
+    timeout-minutes: ${{ matrix.check.minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ${{ fromJSON(needs.plan.outputs.checks) }}
+    env:
+      CARGO_NET_RETRY: "10"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      RUN: ${{ matrix.check.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: otmof-ops/${{ matrix.check.repository }}
+          ref: ${{ matrix.check.commit }}
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: check
+        shell: bash
+        run: |
+          set -o pipefail
+          bash -eo pipefail -c "$RUN" 2>&1 | tee check.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: log-${{ matrix.check.name }}
+          path: check.log
+          retention-days: 3
