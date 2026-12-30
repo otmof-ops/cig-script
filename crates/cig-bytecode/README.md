@@ -9,6 +9,8 @@ This crate is the format's **one authoritative definition**. The VM core
 reads these structures; CigCompile's lowering writes them. Neither party
 reaches into the private byte layout: both go through the types declared
 in [`module`] and the (de)serializers in [`serialize`] and [`parse`].
+Which `try` takes an error is decided here as well ([`quiet`]), for the VM and
+for a compiler alike.
 
 No `unsafe` code. No dependency on the interpreter (`cigscript::interp`),
 the burn kernel (`cigscript::burn`) or any other cig crate except

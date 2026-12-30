@@ -97,10 +97,16 @@ fn module_of(source: &str) -> (Vec<u8>, [u8; 32]) {
 /// The section a compiler would give for `source`: a body that stops at
 /// once for each of its functions.
 fn stopping(source: &str) -> Vec<u8> {
-    let (bytes, hash) = module_of(source);
+    let (bytes, _) = module_of(source);
     let functions = cigscript::cig_bytecode::Reader::open(bytes)
         .expect("reads")
         .len() as u32;
+    stopping_in(source, functions)
+}
+
+/// The same for the first `functions` of them alone, the top level among those.
+fn stopping_in(source: &str, functions: u32) -> Vec<u8> {
+    let (_, hash) = module_of(source);
     let funcs: Vec<u32> = (0..functions).collect();
     cig_native::fixture::stopping_section(host(), hash, &funcs)
         .expect("a loader here")
@@ -1569,6 +1575,103 @@ fn the_process_gives_way_before_it_starts_a_compiler_unless_somebody_waits_for_i
     assert_eq!(place.processes(), 2);
 }
 
+/// A script whose run ends when somebody has written `began`: [`LONG`]'s work, and then a wait
+/// that computes.
+fn long_until_it_began() -> String {
+    LONG.to_string() + "roll turns = 0\nwhile not fs.exists(\"began\") { turns += 1 }\n"
+}
+
+/// The same with a short sleep in each turn, as a game has between two frames.
+fn long_with_pauses_until_it_began() -> String {
+    long_until_it_began().replace("{ turns += 1 }", "{ time.sleep_ms(1) }")
+}
+
+/// The run of `s.cig` in `place`, on the first processor that this test may use where `alone`.
+#[cfg(target_os = "linux")]
+fn on_the_first_processor(place: &Place, alone: bool) -> Output {
+    use std::os::unix::process::CommandExt;
+    let vars = [("CIG_WARM", "on"), ("CIG_MAX_STEPS", "0")];
+    let mut run = place.command(&["run", "--engine", "vm", "s.cig"], &vars);
+    if alone {
+        // SAFETY: two system calls that read and write one set of processors on the stack, in the
+        // child between `fork` and `exec`. Neither allocates or locks.
+        unsafe {
+            run.pre_exec(|| {
+                let mut all: libc::cpu_set_t = std::mem::zeroed();
+                let size = std::mem::size_of_val(&all);
+                if libc::sched_getaffinity(0, size, &mut all) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let mut one: libc::cpu_set_t = std::mem::zeroed();
+                let first = (0..libc::CPU_SETSIZE as usize).find(|cpu| libc::CPU_ISSET(*cpu, &all));
+                libc::CPU_SET(first.unwrap_or(0), &mut one);
+                match libc::sched_setaffinity(0, size, &one) {
+                    0 => Ok(()),
+                    _ => Err(std::io::Error::last_os_error()),
+                }
+            });
+        }
+    }
+    run.output().expect("cig runs")
+}
+
+/// A run that goes on asks a compiler, and on its only processor the two share it: one of the
+/// idle class would get its turn when the run is over. When it is, and the compiler is still at
+/// work, that one gives way. With a second processor it does so from the start, and beside a
+/// script that sleeps, where it has its turns anyway.
+// Linux's: it reads the niceness and the scheduling class in `/proc`.
+#[cfg(target_os = "linux")]
+#[test]
+fn on_one_processor_a_run_shares_it_with_the_compiler_it_asked_until_it_is_over() {
+    let own = priority(&fs::read_to_string("/proc/self/stat").expect("this test's stat"));
+    let several = std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
+    let computes = long_until_it_began();
+    let sleeps = long_with_pauses_until_it_began();
+    for (script, alone) in [(&computes, true), (&sleeps, true), (&computes, false)] {
+        if !alone && !several {
+            continue;
+        }
+        let place = Place::new(script);
+        // `cat` is the compiler's child: it has what the compiler has when it starts it.
+        let says = |file: &str| {
+            let file = place.at(file).display().to_string();
+            format!("cat /proc/self/stat > '{file}.new'\nmv '{file}.new' '{file}'\n")
+        };
+        let go = place.at("go").display().to_string();
+        place.stand_in(
+            &format!("{}{}", says("began"), print(&versions(true))),
+            &format!(
+                "while [ ! -e '{go}' ]; do sleep 0.05; done\n{}{}",
+                says("later"),
+                place.answer(&stopping(script))
+            ),
+        );
+        let out = on_the_first_processor(&place, alone);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), LONG_SAYS);
+        let of = |file: &str| priority(&fs::read_to_string(place.at(file)).expect("the stat"));
+        fs::write(place.at("go"), "").expect("lets it go");
+        wait_for(&place.at("later"), "the compiler, after the run");
+        let expected = if alone && script == &computes {
+            (own, (19, own.1))
+        } else {
+            ((19, 5), (19, 5))
+        };
+        assert_eq!(
+            (of("began"), of("later")),
+            expected,
+            "alone: {alone}, {script}"
+        );
+        let began = Instant::now();
+        while place.ended().is_empty() {
+            assert!(began.elapsed() < Duration::from_secs(180), "it never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(place.ended(), ["Kept"], "what it made is the next run's");
+        assert_eq!(place.processes(), 1);
+    }
+}
+
 /// `cig __lower` takes the same priority first, before it opens the
 /// script, where it is told that nobody waits for it (`--background`,
 /// which a run says that leaves it behind), and keeps its own where it
@@ -2563,6 +2666,90 @@ fn a_run_that_goes_on_says_what_it_is_in_to_a_compiler_that_asks() {
     assert!(asked(&started), "{started:?}");
 }
 
+/// `second` turns warm when the run has asked about `first` already.
+const TWO_PHASES: &str = "\
+pull first(n) {
+  roll t = 0
+  for i in 0..n { t += i % 7 }
+  snuff t
+}
+pull second(n) {
+  roll t = 1
+  for i in 0..n { t += i % 5 }
+  snuff t
+}
+roll s = 0
+for k in 0..33 { s += first(10000) }
+for k in 0..25 { s += second(10000) }
+exhale s
+";
+
+#[test]
+fn a_run_asks_again_at_once_for_what_turned_hot_since() {
+    let place = Place::new(TWO_PHASES);
+    // The compiler has code for the top level and for `first`.
+    let first = stopping_in(TWO_PHASES, 2);
+    place.stand_in(&print(&versions(true)), &place.answer(&first));
+    let args = ["run", "--explain-tiers", "--json", "s.cig"];
+    let out = place.cig(&args, &[("CIG_WARM", "wait"), ("CIG_MAX_STEPS", "0")]);
+    let said = tiers_object(&out);
+    let asked = said["native"]["asked"].as_array().expect("its questions");
+    let at: Vec<u64> = asked
+        .iter()
+        .map(|q| q["at"].as_u64().expect("steps"))
+        .collect();
+    // The first question is about `first`. The run is over long before it has run as much
+    // again, and with one processor for both that's when it would ask next.
+    match std::thread::available_parallelism().map_or(1, |n| n.get()) {
+        1 => assert_eq!(at.len(), 1, "{said}"),
+        _ => {
+            // The compiler has nothing for `second` the second time either, so a third
+            // question may follow.
+            assert!(at.len() >= 2 && at[1] < 2 * at[0], "{said}");
+        }
+    }
+}
+
+#[test]
+fn a_compiler_that_takes_threads_is_told_how_many_processors_are_free() {
+    let all = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let told = |threads: usize| match threads > 1 {
+        true => format!(" --threads {threads}"),
+        false => String::new(),
+    };
+    let says = format!("{}\nrunning 1\nthreads 1", versions(true));
+    // A run that goes on needs one for itself.
+    let place = Place::new(LONG);
+    place.stand_in(&print(&says), &place.answer(&stopping(LONG)));
+    place.run_of("s.cig", LONG_SAYS, &[("CIG_WARM", "wait")]);
+    let started = place.started();
+    assert!(started.len() > 1, "{started:?}");
+    let ends = format!(" --auto --running 0,1{}", told(all - 1));
+    assert!(
+        started[1..].iter().all(|line| line.ends_with(&ends)),
+        "{started:?}"
+    );
+    // Nobody has it who asks by hand.
+    let place = Place::new(LONG);
+    place.stand_in(&print(&says), &place.answer(&stopping(LONG)));
+    let warmed = place.cig(&["cherry", "warm", "s.cig"], &[]);
+    assert_eq!(warmed.status.code(), Some(0), "{}", text(&warmed.stderr));
+    let started = place.started();
+    let with = |line: &&String| line.contains("--threads");
+    let want = if all > 1 { started.len() - 1 } else { 0 };
+    assert_eq!(started.iter().filter(with).count(), want, "{started:?}");
+    assert!(
+        started[1..].iter().all(|line| line.ends_with(&told(all))),
+        "{started:?}"
+    );
+    // And one that doesn't say that it takes the option isn't told.
+    let place = Place::new(LONG);
+    let says = format!("{}\nrunning 1", versions(true));
+    place.stand_in(&print(&says), &place.answer(&stopping(LONG)));
+    place.run_of("s.cig", LONG_SAYS, &[("CIG_WARM", "wait")]);
+    assert_eq!(place.started().iter().filter(with).count(), 0);
+}
+
 /// Two million calls of a function that does next to nothing.
 const CALLS: &str =
     "pull one(n) { snuff n + 1 }\nroll t = 0\nwhile t < 2000000 { t = one(t) }\nexhale t\n";
@@ -2612,15 +2799,19 @@ fn a_run_that_lasts_gives_a_function_up_that_is_slower_with_its_native_code() {
 
 #[test]
 fn a_run_does_not_wait_for_an_answer_and_the_next_run_has_it() {
-    let place = Place::new(LONG);
+    // The run ends when the compiler was started, and not before: the process that starts it
+    // has read the profile by then, which the run's end writes anew.
+    let script = long_with_pauses_until_it_began();
+    let place = Place::new(&script);
     let go = place.at("go");
     // A compiler that answers when it is let: long after the run.
     let slow = format!(
         "while [ ! -e '{}' ]; do sleep 0.05; done\n{}",
         go.display(),
-        place.answer(&stopping(LONG))
+        place.answer(&stopping(&script))
     );
-    place.stand_in(&print(&versions(true)), &slow);
+    let began = format!("touch '{}'\n", place.at("began").display());
+    place.stand_in(&(began + &print(&versions(true))), &slow);
     let explained = ["run", "--explain-tiers", "--json", "s.cig"];
     let out = place.cig(&explained, &[]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
@@ -2628,13 +2819,7 @@ fn a_run_does_not_wait_for_an_answer_and_the_next_run_has_it() {
     assert_eq!(said["native"]["state"], "none", "{said}");
     let next = said["next"].to_string();
     assert!(next.contains("asked-during"), "{said}");
-    // One process, and the end of the run started no other. The run does not
-    // wait for it to have begun, and on a busy machine it may end first.
-    let began = Instant::now();
-    while place.processes() == 0 {
-        assert!(began.elapsed() < Duration::from_secs(60), "it never began");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    // One process, and the end of the run started no other.
     assert_eq!((place.processes(), place.ended().len()), (1, 0));
     // The run was on the bytecode to its end: its time is what the native
     // code to come is held to.

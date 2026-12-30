@@ -1236,6 +1236,20 @@ open. A lowering writes to them.
   try, then the same. A captured binding takes `cellnew catch_reg` at
   `handler_pc`. A `ret` or a tail call closes the frame's tries without
   running anything, so a lowering does not tail-call inside a try.
+
+  **Tries that need no record.** Where an error was raised mostly says all
+  that a record of the open tries would. A function is *quiet* where, on
+  every way through it, each instruction is reached with the same tries open
+  and each `try.enter` in as many loops; no try has a finally; no burn is
+  opened in a try, and no `pack` stands in one; each handler is opened by
+  one `try.enter`; and a try's body is inside its range for as long as it is
+  open. Then `try.enter` and `try.leave` do nothing, and an error goes to the
+  handler that a table gives for its pc, which is the one the rules above
+  lead to. `cig_bytecode::Quiet::of` decides it and makes the table, for the
+  VM when it loads the function and for a compiler that leaves the two
+  instructions out of its machine code: the two always agree. Every function
+  a lowering writes with no `finally` and no burn in a try is quiet. Any
+  other runs by its records, as above.
 - **`throw A`** is `cough R(A)`: a map's `message` (or the map shown) is
   the message, any other value is shown, and the value is the payload
   the catch reads.

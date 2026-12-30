@@ -372,7 +372,7 @@ const LOWERED_IF_IT_WAITS: usize = 64 << 10;
 /// once by the time it could start over, and beside a wait nobody notices the
 /// lowering.
 pub(crate) fn waits(text: &str) -> bool {
-    text.len() <= LOWERED_IF_IT_WAITS && text.contains("time.sleep_ms")
+    text.len() <= LOWERED_IF_IT_WAITS && sleeps(text)
 }
 
 /// The engine this run asks for: the flag, else `CIG_ENGINE`, else the
@@ -1619,6 +1619,107 @@ pub(crate) fn give_way() {
     }
 }
 
+/// Somewhere in its text the script sleeps, whatever its length.
+fn sleeps(text: &str) -> bool {
+    text.contains("time.sleep_ms")
+}
+
+/// Whether the compiler that a run of `script` asks while it goes on shares the processor with
+/// it, and doesn't wait until nobody wants it. The run asks this of itself, and so does the
+/// process it starts.
+///
+/// Where there's one processor and the script never sleeps. One that does, as a game does
+/// between two frames, leaves the processor by itself: the compiler gets its turn there, and
+/// no frame comes late for it (decision 0015).
+fn shares_with(script: &std::path::Path) -> bool {
+    on_one_processor() && std::fs::read_to_string(script).is_ok_and(|text| !sleeps(&text))
+}
+
+/// Whether this process has one processor and no more: the machine has one, it was put on
+/// one, or its container's share is no larger. Asked where a system has niceness.
+///
+/// A process of the idle class runs where nobody else wants the processor. With one
+/// processor and a script that computes that's never: the compiler which the run asked
+/// got its turn when the run was over, and a first run was as slow as one without a
+/// compiler (#388: 0.39 s where two processors take 0.11). So the compiler shares the
+/// processor there ([`shares_with`]). That costs the run what the compile takes, and a run
+/// asks when it has taken as long as that already (decision 0015, section 2): whenever it
+/// ends, it's never twice as long for it.
+fn on_one_processor() -> bool {
+    cfg!(unix) && std::thread::available_parallelism().is_ok_and(|n| n.get() == 1)
+}
+
+/// The process that shares this run's one processor, by its number, for as long as the number
+/// is its own ([`shared_until_over`]). It leads a process group.
+#[cfg(unix)]
+static SHARES: std::sync::Mutex<Option<u32>> = std::sync::Mutex::new(None);
+
+/// The run is over: whoever shares its processor, with all it started, has the lowest niceness
+/// from here on. Nobody waits for that work now, and nobody is to wait behind it.
+fn nobody_shares_any_more() {
+    #[cfg(unix)]
+    {
+        // Held until the call is made: the number stays its own for as long.
+        let Ok(shares) = SHARES.lock() else { return };
+        let Some(leader) = *shares else { return };
+        let lowest = 19;
+        // SAFETY: `setpriority` takes three integers, and changes nothing but the niceness of
+        // the processes of a group, which a child of this process leads.
+        #[cfg(target_os = "linux")]
+        let _ = unsafe {
+            // By number, and in the types a C library leaves open, as in `give_way`.
+            let which = libc::PRIO_PGRP as libc::c_long;
+            let lowest: libc::c_long = lowest;
+            libc::syscall(libc::SYS_setpriority, which, leader as libc::c_long, lowest)
+        };
+        // SAFETY: the same call by its name.
+        #[cfg(not(target_os = "linux"))]
+        let _ = unsafe { libc::setpriority(libc::PRIO_PGRP, leader as _, lowest) };
+        drop(shares);
+    }
+}
+
+/// Wait until `child` is over, which shares this run's one processor until then.
+///
+/// A process that has ended keeps its number until somebody waits for it. So it's waited for
+/// in two goes: first until it has ended and no more, then its number leaves [`SHARES`], and
+/// then it goes. Nobody ever finds another's number there.
+#[cfg(unix)]
+fn shared_until_over(child: &mut std::process::Child) -> Option<std::process::ExitStatus> {
+    let shares = |who| {
+        if let Ok(mut shares) = SHARES.lock() {
+            *shares = who;
+        }
+    };
+    shares(Some(child.id()));
+    let look = libc::WEXITED | libc::WNOWAIT;
+    // SAFETY: `waitid` writes one record, which lives on this stack through the call (all zeros
+    // are one of it), and with `WNOWAIT` it leaves the process as it is. A call that fails or
+    // is cut short leaves the wait to the one below, and the number goes a little early.
+    unsafe {
+        let mut record: libc::siginfo_t = std::mem::zeroed();
+        #[cfg(target_os = "linux")]
+        let _ = libc::syscall(
+            libc::SYS_waitid,
+            libc::P_PID as libc::c_long,
+            child.id() as libc::c_long,
+            std::ptr::from_mut(&mut record),
+            look as libc::c_long,
+            std::ptr::null_mut::<libc::c_void>(),
+        );
+        #[cfg(not(target_os = "linux"))]
+        let _ = libc::waitid(libc::P_PID, child.id() as _, &mut record, look);
+    }
+    shares(None);
+    child.wait().ok()
+}
+
+/// No other system shares ([`on_one_processor`]).
+#[cfg(not(unix))]
+fn shared_until_over(child: &mut std::process::Child) -> Option<std::process::ExitStatus> {
+    child.wait().ok()
+}
+
 /// Have the process `child`, just started in the background, give way to
 /// everything else, as it has itself give way when it gets that far
 /// ([`give_way`]): set on it from here, by its process id, the moment the
@@ -2058,7 +2159,11 @@ pub fn internal_warm(
 ) -> i32 {
     if background {
         let_go();
-        give_way();
+        // A run that isn't over names what it's in, and waits for what comes of
+        // this. On its only processor it shares.
+        if running.is_empty() || !shares_with(file) {
+            give_way();
+        }
         name_self();
     }
     // For a test process to read: a line when the process starts and one
@@ -2201,6 +2306,7 @@ fn keep_and_ask<W: Watch>(
         // A process the run started is at work for this script still, and
         // one works at a time.
         if crate::vm::asking::is_awaited(interp) {
+            nobody_shares_any_more();
             watch.asked(Asked::Before);
             return true;
         }
@@ -2395,15 +2501,18 @@ fn asks_while_it_runs(
     if path == Some(crate::pace::Path::Bytecode) {
         return None;
     }
-    let first = crate::burn::profiles::asks_after(bytes);
+    use crate::burn::profiles::asks_after;
+    let costs = asks_after(bytes);
+    let times = if built.is_none() { 1 } else { HAS_SOME };
     Some(crate::vm::asking::Asks {
-        first: match built {
-            None => first,
-            Some(_) => first.saturating_mul(HAS_SOME),
-        },
-        a_try: first.saturating_mul(crate::vm::trying::BUDGET),
+        // The compiler reads the whole script. With a processor of its own that's no time of the
+        // run's, which would only wait for its code the longer.
+        first: asks_after(0).saturating_mul(times),
+        alone: costs.saturating_mul(times),
+        a_try: costs.saturating_mul(crate::vm::trying::BUDGET),
         built,
         whom: crate::vm::asking::Whom::ACompiler(ask_beside),
+        shares: |interp| interp.script_path.as_deref().is_some_and(shares_with),
     })
 }
 
@@ -2516,10 +2625,14 @@ fn asked_of(
     let mut child = warm_command(script, waits, &question.running, tries)?
         .spawn()
         .ok()?;
-    if !waits {
-        have_it_give_way(child.id());
+    if !waits && shares_with(script) {
+        shared_until_over(&mut child)?;
+    } else {
+        if !waits {
+            have_it_give_way(child.id());
+        }
+        child.wait().ok()?;
     }
-    child.wait().ok()?;
     let found = nativecache::find(&stands.module)?;
     // Not where the script's runs were slower with this very code.
     let choice = paces::choose(&stands.module, &found.build(), || false);
@@ -3636,11 +3749,13 @@ fn run_source_inner(
                 interp.arm_samples(every, program, hash);
                 interp.asks = Some(crate::vm::asking::Asks {
                     first: at,
+                    alone: 0,
                     a_try: 0,
                     built: None,
                     whom: crate::vm::asking::Whom::TheTin(|module| {
                         entry_of(crate::burn::nativecache::find(module)?)
                     }),
+                    shares: |_| false,
                 });
                 if let Some(slice) = slice {
                     module.in_slices(slice);

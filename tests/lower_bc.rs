@@ -1273,6 +1273,69 @@ fn real_programs_lower_or_name_what_refuses_them() {
     );
 }
 
+/// The tries of a function that the lowering writes need no record
+/// (`cigscript::cig_bytecode::quiet`), unless one has a `finally` or a burn is opened in
+/// one: of every script in this checkout. So a `try` costs a script nothing where it
+/// raises nothing, whatever stands around it.
+#[test]
+fn a_lowered_functions_tries_need_no_record_without_a_finally_and_a_burn() {
+    use cigscript::cig_bytecode::{decode_table, module::Function, Op, Quiet, RESERVED_U32};
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut todo: Vec<_> = ["bench", "docs", "examples", "tests"]
+        .map(|dir| root.join(dir))
+        .to_vec();
+    let mut scripts = corpus();
+    for (name, src, files) in burn_corpus() {
+        // Compiled, not run: any path will do.
+        let path = |src: String, k| src.replace(&format!("P{k}"), &format!("\"f{k}\""));
+        let src = (0..files.len()).rev().fold(src.to_string(), path);
+        scripts.push((name.to_string(), src));
+    }
+    while let Some(at) = todo.pop() {
+        for e in std::fs::read_dir(at).into_iter().flatten().flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                todo.push(path);
+            } else if path.extension().is_some_and(|x| x == "cig") {
+                let name = path.display().to_string();
+                scripts.push((name, std::fs::read_to_string(&path).unwrap_or_default()));
+            }
+        }
+    }
+    let (mut quiet, mut wait, mut burn) = (0, 0, 0);
+    for (name, src) in &scripts {
+        let Ok(m) = bc::compile(src, name, &pass::default_passes()) else {
+            continue;
+        };
+        let mut all: Vec<&Function> = vec![&m.main];
+        while let Some(f) = all.pop() {
+            all.extend(&f.children);
+            if f.handlers.is_empty() {
+                continue;
+            }
+            let (_, code) = decode_table(&f.instrs).expect("it decodes");
+            if Quiet::of(f, &code).is_some() {
+                quiet += 1;
+                continue;
+            }
+            if f.handlers.iter().any(|h| h.finally_pc != RESERVED_U32) {
+                wait += 1;
+                continue;
+            }
+            // In the body of one, or in the catch, which lies behind it.
+            let burns = code.iter().flatten().filter(|d| d.op == Op::BURN_ENTER);
+            let within = |pc: u32| f.handlers.iter().any(|h| h.pc_start <= pc);
+            assert!({ burns }.any(|d| within(d.pc)), "{name}: {}", f.name);
+            burn += 1;
+        }
+    }
+    let of = scripts.len();
+    let said =
+        format!("{quiet} need none, {wait} have a `finally`, {burn} a burn, of {of} scripts");
+    println!("functions with tries: {said}");
+    assert!(quiet > 20 && wait > 5 && burn > 0, "{said}");
+}
+
 // ----- burns, `pack` and chains (the fourth part) -------------------------------------
 
 /// Every file under `dir` with its text (`<dir>` for a directory), sorted.

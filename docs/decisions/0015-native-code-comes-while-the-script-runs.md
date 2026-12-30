@@ -62,6 +62,8 @@ A question takes 30 million cycles, and 1,500 more for each byte of the script; 
 
 which is 40 for a script of 2 kB, 7 ms into its run, and 1,900 for one of a megabyte. How much longer a run will go on nobody knows. This way a question never doubles what a run costs, whenever the run ends; and a run that goes on for as long again has its answer for most of that time.
 
+**With a processor to spare it's 36 samples for any script** (amended on 30 December 2026), 7 ms of an ordinary one. What a question takes is that other processor's time, and the run pays 0.2 ms for asking. The part for the script's bytes made a long script wait for its code for nothing: Json of Are We Fast Yet, 54 kB, asked after 83 ms. An answer isn't lost where the run ends first, since the next run starts with it. The formula stands where the run pays for the compile itself (section 3).
+
 A run that ends before is what it was: it keeps its profile, and the second that agrees asks (decision 0009).
 
 **It asks about what it has seen so far.** That is one run's profile, and may be half of what the script does. Decision 0009 would not compile from that at the end of a run, because the next run could wait. Here the run itself is what waits, and each guess is under a test in any case.
@@ -70,9 +72,45 @@ A run that ends before is what it was: it keeps its profile, and the second that
 
 **It asks again** when it has run as much bytecode again as it had by the last question, and only where there is something new: a function without native code that turned warm or hotter, a place or a type it had not seen, a guess that lost. That is how code follows a program whose work changes. A run takes eight builds at the most. One that started with kept native code asks when it has run sixteen times as much on its bytecode, since what it has was asked for by the runs before it.
 
+**The first few come one after another** (amended on 30 December 2026). A run asks first about what was hot in its first milliseconds, and much of the rest turns warm while that is compiled. But a run that has machine code for its hottest functions takes few samples of bytecode, so "as much again" could be the rest of it: Json asked once, had ten functions, and went on without the others to its end. So with a processor to spare it asks at the sample after an answer if there's something new, and looks again soon if there isn't, until it has had three builds. The five after them come as the bytecode doubles, so that a run whose work changes much later has some left.
+
+Whole first runs with six fast processors, in homes that know their compiler and never saw the script, before and with this (30 December 2026, 7 each, in turns, builds as they ship, the same compiler on both sides: one that makes several functions at a time where `cig` tells it to):
+
+| Are We Fast Yet | before | now | |
+|---|---:|---:|---:|
+| CD | 924 ms | 639 ms | 0.69 |
+| List | 189 | 143 | 0.76 |
+| Json | 372 | 348 | 0.93 |
+| Towers | 140 | 130 | 0.93 |
+| NBody | 94 | 90 | 0.95 |
+| Havlak | 1,830 | 1,756 | 0.96 |
+| Permute, Queens, Storage, Bounce | | | 0.96 to 0.98 |
+| Mandelbrot, Sieve | | | 1.00, 1.03 |
+| geometric mean of the twelve | | | 0.92 |
+| 21 programs of `bench/compute`, over within 5 to 46 ms | | | 0.99 |
+
 ### 3. The run never waits
 
 It gathers what it saw and starts a thread, which takes 0.2 ms, once a question. The thread writes the profile, starts the process, waits for it, and finds, reads and checks the entry it left. At each of its samples, 16,381 steps apart, the run looks whether the thread has something for it. It takes the entry's tables at once, and the code of each function when a frame of that function first needs it.
+
+**On one processor the process shares it** (added on 30 December 2026). The process gives way to everything (decision 0009): it runs where nobody else wants the processor. With one processor and a script that computes that is never, so the code came when the run was over, and a first run was as slow as with no compiler at all. A container with one processor, a small virtual machine and a benchmark that pins its programs to a core all had that cig.
+
+- Where a run has one processor (the machine's, its affinity's or its container's share), the process it asks keeps an ordinary priority until the run is over. Then it goes to the lowest niceness, with all it started: nobody waits for it any more.
+- **The run pays for the compile there, so it asks later:** when it has taken as long as the compile will, by what there is to compile. That's a million cycles for each instruction of bytecode in the functions that are warm by then; in thirteen scripts it was 0.4 to 3.3 million. The thirty million cycles of section 2 are too few for that. They were counted for two processes, a small script and a hot loop or two, and what is made of a hot function has grown since: 4 ms for a loop, 16 for `fannkuch`, 104 for Json of Are We Fast Yet. With a processor to spare the run doesn't pay, and it asks as early as before.
+- **At the worst a run is half as long again,** where it ends just when the compile does. One that goes on for four times as long as that takes comes out ahead, and a shorter one never asks: it's what it was.
+- **A script that sleeps keeps its frames.** Its text names `time.sleep_ms`: a game sleeps between two frames, the process gets its turns there, and it gives way as before. (Without that the longest frame of a run of the game was 1.27 times as long.)
+
+First runs on one fast processor, in homes that never saw the script, before and with this (7 each, in turns, builds as they ship):
+
+| | before | now | |
+|---|---:|---:|---:|
+| `fib(34)` | 552 ms | 88 ms | 0.16 |
+| a sieve | 422 | 80 | 0.19 |
+| 100 balls that bounce off walls | 238 | 64 | 0.27 |
+| `trees` | 83 | 60 | 0.73 |
+| `nbody` | 50 | 63 | 1.26 |
+| `sieve` | 24 | 32 | 1.33 |
+| 22 programs of `bench/compute`, the last three among them, geometric mean | | | 1.00 |
 
 ### 4. The frames go over at a sample
 

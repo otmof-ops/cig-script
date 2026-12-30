@@ -561,6 +561,23 @@ pub(crate) fn asks_after(bytes: usize) -> u64 {
     (takes / (feedback::QUANTUM * A_STEP)).max(u64::from(feedback::WARM))
 }
 
+/// What it takes to compile an instruction of bytecode, in the processor's cycles, all told: in
+/// 13 scripts that had 23 to 380 instructions in warm functions it was 0.4 to 3.3 million for
+/// each, and one million in the middle (30 December 2026).
+const ASKING_AN_INSTRUCTION: u64 = 1_000_000;
+
+/// [`asks_after`] where the run pays for the compile itself, since there's one processor for both
+/// (decision 0015): the samples it takes before it asks with `warm` instructions of bytecode in
+/// its warm functions.
+///
+/// With processors to spare a question costs a run nothing, and it comes early. Here a run that
+/// ends while the compiler works has paid for nothing. So it asks when it has taken as long as
+/// that work will: then it's half as long again at the worst, and one that goes on for four times
+/// as long comes out ahead. Before that it's what it was with no compiler at all.
+pub(crate) fn asks_alone_after(warm: u64) -> u64 {
+    warm.saturating_mul(ASKING_AN_INSTRUCTION) / (feedback::QUANTUM * A_STEP)
+}
+
 /// `after`, the kept profile with a run's findings merged in, holds a
 /// function that was sampled `ask`'s count or more in one run, and is
 /// `kept` but for which functions are settled: the run found no
@@ -1761,6 +1778,10 @@ pub(crate) mod tests {
         assert_eq!(asks_after(2_000), 40);
         assert_eq!(asks_after(1_000_000), 1_868);
         assert!(asks_after(usize::MAX) > 1 << 40);
+        // On one processor by what there is to compile: 23 instructions are fewer samples than
+        // the least for any script, 200 are some 45 milliseconds, and nothing is no wait.
+        assert_eq!([0, 23, 200].map(asks_alone_after), [0, 28, 244]);
+        assert!(asks_alone_after(u64::MAX) > 1 << 40);
         let mut last = u64::from(feedback::WARM);
         for bytes in (0..2_000_000).step_by(997) {
             let after = asks_after(bytes);

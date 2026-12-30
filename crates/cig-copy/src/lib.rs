@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
 // SPDX-License-Identifier: FSL-1.1-ALv2
-//! `memcpy` and `memmove` for cig's static build on x86_64.
+//! `memcpy` and `memmove` for cig's static build on x86_64, and `memcmp` and
+//! `bcmp` for its static build on any processor ([`compare`]).
 //!
 //! A release of cig for Linux is a static binary on musl, and musl's
 //! `memcpy` for x86_64 is the string instruction (`rep movsq`). That
@@ -23,7 +24,8 @@
 //! itself goes to `__wrap_memcpy` and `__wrap_memmove` below. The binary
 //! names both at its root, by [`take!`]. A build where the symbols are
 //! missing does not link: the routines cannot go missing quietly. Every
-//! other target keeps its C library's.
+//! other target keeps its C library's. `memcmp` and `bcmp` go the same way on
+//! every musl target, by [`take_compare!`].
 //!
 //! **`no_builtins`, and always optimized.** The compiler must not turn a
 //! loop in this crate into a call to `memcpy`, nor call it to move a
@@ -32,6 +34,29 @@
 //! optimized in every profile, where a load or a store is an instruction.
 #![no_std]
 #![no_builtins]
+
+#[cfg(any(test, target_env = "musl"))]
+mod compare;
+
+#[cfg(target_env = "musl")]
+#[doc(hidden)]
+pub use compare::{__wrap_bcmp, __wrap_memcmp};
+
+/// `memcmp` and `bcmp` for a binary on any musl target, whose build script has the
+/// linker wrap the two names. One line at the root of its `main.rs`, as [`take!`] is.
+#[macro_export]
+macro_rules! take_compare {
+    () => {
+        const _: () = {
+            use core::ffi::{c_int, c_void};
+            type Compare = unsafe extern "C" fn(*const c_void, *const c_void, usize) -> c_int;
+            #[used]
+            static MEMCMP: Compare = $crate::__wrap_memcmp;
+            #[used]
+            static BCMP: Compare = $crate::__wrap_bcmp;
+        };
+    };
+}
 
 /// These routines for a binary on x86_64 musl, whose build script has the
 /// linker wrap the two names. One line at the root of its `main.rs`: the two

@@ -118,6 +118,11 @@ core::arch::global_asm!(
 #[cfg(all(target_arch = "x86_64", target_env = "musl"))]
 cig_copy::take!();
 
+// musl's `memcmp` goes byte by byte on every processor, and each `==` and `<` on
+// texts ends in it. Every static build takes that and `bcmp` from there too.
+#[cfg(target_env = "musl")]
+cig_copy::take_compare!();
+
 // `--features bench-stats` wraps whichever allocator the platform uses in one
 // that counts, for `cig bench --stats` (#179). Off in releases.
 #[cfg(all(target_env = "musl", feature = "bench-stats"))]

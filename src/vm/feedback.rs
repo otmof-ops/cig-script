@@ -1154,6 +1154,18 @@ impl Samples {
         self.by_function.iter().any(|n| *n >= WARM)
     }
 
+    /// The instructions of the functions that are warm: what a compiler is asked about, and
+    /// what it takes goes with them.
+    pub(super) fn warm_code(&self, program: &Program) -> u64 {
+        let warm = self
+            .by_function
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| **n >= WARM);
+        let long = warm.filter_map(|(func, _)| Some(program.funcs.get(func)?.code.len()));
+        long.map(|n| n as u64).sum()
+    }
+
     /// The `steps` instructions of `func` that took a sample, each with
     /// the power-of-two bucket of its samples, ascending by pc.
     fn loops_of(&self, func: usize) -> Vec<profile::Loop> {

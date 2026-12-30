@@ -91,8 +91,8 @@ use crate::value::{Builtin, FnBody, Function, Text, Value};
 use cig_bytecode::opcode::{note, Fmt};
 use cig_bytecode::{
     decode_table, verify_function, verify_upvalues, CalleeHead, Constant, DecodedInstr, FuncKind,
-    Function as BcFunction, HandlerEntry, LineEntry, Op, Operand, ParseError, Reader, RegionLabel,
-    SpanBase, UpvalDesc, UpvalKind, Verified, VerifyError, LIST_MOST, RESERVED_U32,
+    Function as BcFunction, HandlerEntry, LineEntry, Op, Operand, ParseError, Quiet, Reader,
+    RegionLabel, SpanBase, UpvalDesc, UpvalKind, Verified, VerifyError, LIST_MOST, RESERVED_U32,
 };
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
@@ -395,6 +395,10 @@ struct Proto {
     children: Vec<usize>,
     /// The function's try/catch/finally regions, as the module has them.
     handlers: Vec<HandlerEntry>,
+    /// Which of them takes an error, by the pc it was raised at: of a function whose
+    /// tries need no record ([`Machine::tries`]). Its `try.enter`s and `try.leave`s do
+    /// nothing, and the fast loop hardly reads them ([`Word::leave_out_tries`]).
+    quiet: Option<Quiet>,
     /// A bare `burn.op` is allowed anywhere in it (the caller's burn).
     requires_burn: bool,
     /// The burn regions: unlit or not, and the label.
@@ -3219,8 +3223,14 @@ fn build(
             _ => {}
         }
     }
-    let words = Word::table(&code, &celled, &f.lists);
-    let paired = Word::paired(&code, &celled, &f.lists);
+    let quiet = Quiet::of(f, &code);
+    #[cfg(test)]
+    let quiet = quiet.filter(|_| !EVERY_TRY_KEPT.with(std::cell::Cell::get));
+    let mut words = Word::table(&code, &celled, &f.lists);
+    let mut paired = Word::paired(&code, &celled, &f.lists);
+    if quiet.is_some() {
+        Word::leave_out_tries(&mut words, &mut paired);
+    }
     for d in code.iter_mut().flatten() {
         if d.op == Op::CALLF {
             // The verifier put `K` inside the table.
@@ -3252,6 +3262,7 @@ fn build(
         lists: f.lists.iter().map(|l| l.as_slice().into()).collect(),
         children,
         handlers: f.handlers.clone(),
+        quiet,
         requires_burn: f.requires_burn,
         regions,
         effects,
@@ -3932,7 +3943,9 @@ struct Machine<'i, T: Tier> {
     /// While a body runs, the calls that machine code made by itself since its
     /// host last looked are missing here ([`Host::stand`]).
     frames: Frames,
-    /// The tries open in every frame, frame after frame, innermost last.
+    /// The tries open in every frame, frame after frame, innermost last. None of a
+    /// frame whose function is quiet ([`Proto::quiet`]): which one takes an error is
+    /// found when there is one ([`Machine::offer`]).
     tries: Vec<Open>,
     /// The burns open in every frame, frame after frame, innermost last.
     burns: Vec<OpenBurn>,
@@ -5553,9 +5566,9 @@ impl<T: Tier> Machine<'_, T> {
     /// second value says a frame was switched: the frame on top is not
     /// the one the loop was started on, and the pc is written in it.
     ///
-    /// `closure` is made here too ([`quick_closure`]), and a `try` is opened and
-    /// closed ([`quick_try`]), and the loop goes on behind it: a function made
-    /// each turn cost each turn the way out of the loop and in again.
+    /// `closure` is made here too ([`quick_closure`]), and a `try` that needs a
+    /// record is opened and closed ([`quick_try`]), and the loop goes on behind it: a
+    /// function made each turn cost each turn the way out of the loop and in again.
     #[inline(never)]
     fn run_fast_frames<'p>(
         &mut self,
@@ -5650,6 +5663,8 @@ impl<T: Tier> Machine<'_, T> {
                 }
                 Some(Some(d)) if matches!(d.op, Op::TRY_ENTER | Op::TRY_LEAVE) => {
                     if timed(d.op, || quick_try(self, proto, d)).is_some() {
+                        #[cfg(test)]
+                        QUICK_TRIES.with(|n| n.set(n.get() + 1));
                         pc = at + d.width as usize;
                         if self.is_entered_at(body, pc) {
                             return Ok((pc, switched));
@@ -6390,6 +6405,7 @@ impl<T: Tier> Machine<'_, T> {
     ) -> Result<Flow, Fault> {
         let next = d.pc as usize + d.width as usize;
         match d.op {
+            Op::TRY_ENTER if proto.quiet.is_some() => {}
             Op::TRY_ENTER => self.open_try(d),
             Op::TRY_LEAVE => return self.leave(proto, d, next, span),
             Op::THROW => {
@@ -6536,7 +6552,11 @@ impl<T: Tier> Machine<'_, T> {
             _ => self.tries.pop(),
         };
         let Some(open) = open else {
-            return Err(misuse(d.op, "found no open try in its frame", span).into());
+            // A function that is quiet has none, and there is nothing to close.
+            return match proto.quiet {
+                Some(_) => Ok(Flow::Next(next)),
+                None => Err(misuse(d.op, "found no open try in its frame", span).into()),
+            };
         };
         // Out of the burns opened inside the try first, as `break`,
         // `continue` and `snuff` leave them in the tree-walker; their own
@@ -6624,10 +6644,25 @@ impl<T: Tier> Machine<'_, T> {
     /// its finally); `Some(e)` when none did, every try passed over closed.
     fn offer(&mut self, proto: &Proto, pc: usize, e: Fault) -> Result<Option<Fault>, Fault> {
         let span = e.span.unwrap_or_default();
-        loop {
-            let Some(base) = self.frames.last().map(|f| f.base) else {
+        if let Some(quiet) = &proto.quiet {
+            // An error that leaves the function closes nothing, and one after `exit()`
+            // is taken by no catch.
+            debug_assert_eq!(self.frame_tries(), 0, "a quiet function has a record");
+            let Some(takes) = quiet.at(pc) else {
                 return Ok(Some(e));
             };
+            if self.interp.exit_requested.is_some() {
+                return Ok(Some(e));
+            }
+            let Some(h) = proto.handlers.get(takes.handler as usize) else {
+                return Err(broken("a handler past the table", span).into());
+            };
+            #[cfg(test)]
+            CAUGHT.with(|n| n.set([n.get()[0] + 1, n.get()[1]]));
+            self.caught(h, takes.nest, e, span)?;
+            return Ok(None);
+        }
+        loop {
             let open = match self.frame_tries() {
                 0 => None,
                 _ => self.tries.pop(),
@@ -6647,20 +6682,14 @@ impl<T: Tier> Machine<'_, T> {
                 Stage::Body if !in_range => continue,
                 Stage::Body if catches && self.interp.exit_requested.is_none() => {
                     let e = self.unwind_burns(open.burns, e);
-                    let payload = self.interp.cough_payload.take();
-                    if h.catch_reg != RESERVED_U32 {
-                        self.put(base, h.catch_reg, error_value(&e, payload), span)?;
-                    }
                     let nest = open.nest;
-                    let to = h.handler_pc as usize;
+                    #[cfg(test)]
+                    CAUGHT.with(|n| n.set([n.get()[0], n.get()[1] + 1]));
+                    self.caught(h, nest, e, span)?;
                     self.tries.push(Open {
                         stage: Stage::Catch,
                         ..open
                     });
-                    if let Some(f) = self.frames.last_mut() {
-                        f.pc = to;
-                    }
-                    self.set_nest(nest);
                     return Ok(None);
                 }
                 Stage::Body | Stage::Catch if finally => {
@@ -6676,6 +6705,22 @@ impl<T: Tier> Machine<'_, T> {
                 _ => continue,
             }
         }
+    }
+
+    /// The catch of `h` takes `e`: its register has the value a script reads of the
+    /// error, and the frame goes on at its first instruction, in as many loops as
+    /// the try was opened in.
+    fn caught(&mut self, h: &HandlerEntry, nest: u32, e: Fault, span: Span) -> Result<(), Fault> {
+        let payload = self.interp.cough_payload.take();
+        let base = self.frames.last().map_or(0, |f| f.base);
+        if h.catch_reg != RESERVED_U32 {
+            self.put(base, h.catch_reg, error_value(&e, payload), span)?;
+        }
+        if let Some(f) = self.frames.last_mut() {
+            f.pc = h.handler_pc as usize;
+        }
+        self.set_nest(nest);
+        Ok(())
     }
 
     /// `call A, B, C` when `R(A)` holds a compiled function of this
@@ -7052,6 +7097,15 @@ impl<T: Tier> Machine<'_, T> {
         if let Err(e) = self.interp.enter_call(Span::default()) {
             return Err(e.at(span_at(proto, d.pc)).into());
         }
+        // Whatever is raised here is raised in the function that calls, whose
+        // tries it's offered to: so its frame is still that one's.
+        let end = base.saturating_add(target.reg_count);
+        if end > self.stack.len() {
+            if let Err(e) = self.grow_to(end, span_at(proto, d.pc)) {
+                self.interp.leave_call();
+                return Err(e);
+            }
+        }
         let Some(frame) = self.frames.last_mut() else {
             return Err(broken("an empty call stack", span_at(proto, d.pc)).into());
         };
@@ -7105,10 +7159,6 @@ impl<T: Tier> Machine<'_, T> {
             self.forget_cells(base, base.saturating_add(proto.reg_count));
         }
         let params = base.saturating_add(n);
-        let end = base.saturating_add(target.reg_count);
-        if end > self.stack.len() {
-            self.grow_to(end, span_at(proto, d.pc))?;
-        }
         if let Some(regs) = self.stack.get_mut(params..end) {
             for slot in regs {
                 overwrite(slot, Value::Null);
@@ -8007,15 +8057,20 @@ fn quick_closure<T: Tier>(
 /// `try` in it went the general way twice a turn, though mostly nothing is raised.
 /// `None`, with nothing changed, for a `try.leave` with more to do than to close the
 /// try: it has a `finally`, or a burn was opened inside and not closed.
+///
+/// Of a function that is quiet there is nothing to do. The loop goes on over a `try`
+/// by itself ([`Word::leave_out_tries`]) and comes here for one of two words, which
+/// nothing writes, and where the steps behind one would pass the budget.
 fn quick_try<T: Tier>(m: &mut Machine<'_, T>, proto: &Proto, d: &DecodedInstr) -> Option<()> {
     if d.op == Op::TRY_ENTER {
-        m.open_try(d);
-        #[cfg(test)]
-        QUICK_TRIES.with(|n| n.set(n.get() + 1));
+        if proto.quiet.is_none() {
+            m.open_try(d);
+        }
         return Some(());
     }
     let open = match m.frame_tries() {
-        0 => return None,
+        // Any function but a quiet one has one here, or an error to raise.
+        0 => return proto.quiet.is_some().then_some(()),
         _ => m.tries.last()?,
     };
     let only_closes = d.a == 0
@@ -8026,8 +8081,6 @@ fn quick_try<T: Tier>(m: &mut Machine<'_, T>, proto: &Proto, d: &DecodedInstr) -
         return None;
     }
     m.tries.pop();
-    #[cfg(test)]
-    QUICK_TRIES.with(|n| n.set(n.get() + 1));
     Some(())
 }
 
@@ -8170,6 +8223,12 @@ thread_local! {
     /// Function values this thread's machines made between two runs of the
     /// fast loop ([`quick_closure`]).
     pub(crate) static QUICK_CLOSURES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Every `try` of a function loaded from here on is recorded, as if none were
+    /// quiet ([`Proto::quiet`]).
+    pub(crate) static EVERY_TRY_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How many errors the catches of this thread's functions took: of quiet ones,
+    /// by where each was raised, and of the others, by a record.
+    pub(crate) static CAUGHT: std::cell::Cell<[u64; 2]> = const { std::cell::Cell::new([0; 2]) };
     /// How often this thread's machines opened or closed a `try` between two
     /// runs of the fast loop ([`quick_try`]).
     pub(crate) static QUICK_TRIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -8343,7 +8402,8 @@ impl Word {
         Word::new(d.op, d.a as u8, b, c)
     }
 
-    /// Two `steps` counted in one ([`Word::paired`]).
+    /// Two `steps` counted in one ([`Word::paired`]), or one and a `try` in front of it
+    /// ([`Word::leave_out_tries`]).
     fn is_pair(self) -> bool {
         self.is(Op::NOP) && Operands::pair(self) != 0
     }
@@ -8403,6 +8463,55 @@ impl Word {
             }
         }
         words
+    }
+
+    /// The two tables of a function whose tries need no record ([`Proto::quiet`]).
+    /// Each `try.enter` and `try.leave` is a `nop` in `words`. In `paired` its word
+    /// runs what stands behind it as well, where that is a `steps` or a jump, which it
+    /// mostly is: so a `try` takes the fast loop no turn of its own.
+    ///
+    /// What stands behind keeps its own word, as the second of two `steps` does. Steps
+    /// that would pass the budget are counted there, alone, as those of a pair are.
+    /// (Nothing writes a `try.enter` of two words. The general path would run it, and
+    /// do nothing.)
+    ///
+    /// Only here are they `nop`s. In the decoded code one of those says something of the
+    /// instruction before it ([`said_after`], [`reads_to_store`]).
+    fn leave_out_tries(words: &mut [Word], paired: &mut [Word]) {
+        const NOTHING: Word = Word::new(Op::NOP, 0, 0, 0);
+        for pc in 0..words.len() {
+            let behind = words.get(pc + 1).copied().unwrap_or(NOTHING);
+            let (Some(word), Some(both)) = (words.get_mut(pc), paired.get_mut(pc)) else {
+                continue;
+            };
+            if !word.is(Op::TRY_ENTER) && !word.is(Op::TRY_LEAVE) {
+                continue;
+            }
+            *word = NOTHING;
+            let [_, nest, b, c] = behind.0.to_le_bytes();
+            let jumps = behind.is(Op::JMP) || behind.is(Op::LOOP);
+            *both = match i16::from_le_bytes([b, c]).checked_add(1) {
+                // One that counts nothing is an instruction of its own, as beside another.
+                _ if behind.is(Op::STEPS) && [b, c] != [0, 0] => Word::new(Op::NOP, nest, b, c),
+                // As far as from there, and the word between.
+                Some(further) if jumps => {
+                    let [b, c] = further.to_le_bytes();
+                    Word::new(Op::JMP, 0, b, c)
+                }
+                _ => NOTHING,
+            };
+        }
+    }
+
+    /// This word without what it runs of the instruction behind it: `d`, which is at
+    /// its place and of one word, by itself.
+    fn alone(self, d: &DecodedInstr) -> Word {
+        match d.op {
+            // In a function that keeps records it is what it was.
+            Op::TRY_ENTER | Op::TRY_LEAVE if !self.is(d.op) => Word::new(Op::NOP, 0, 0, 0),
+            _ if self.is_pair() => Word::of(d),
+            _ => self,
+        }
     }
 }
 

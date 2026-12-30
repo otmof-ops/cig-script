@@ -99,6 +99,12 @@
 //! file's own, whichever of its back ends made an entry: what is wrong
 //! with one of them is put right with other bytes.
 //!
+//! **A compiler may make functions side by side.** Then its answer to
+//! `--versions` has the line `threads 1`, and the command line ends with
+//! `--threads <N>` where there is more than one processor for it
+//! ([`side_by_side`]). It can't look for itself, since it opens no file. What
+//! it answers is the same with any number.
+//!
 //! **Which compiler made an entry** is in the entry's header: its
 //! maker, a BLAKE3 over the bytes of the compiler's executable and the
 //! bytes of its answer to `--versions` ([`maker_of`]). The text a
@@ -1244,6 +1250,14 @@ pub(crate) fn listed(functions: &[u32]) -> String {
     each.join(",")
 }
 
+/// How many functions a compiler may make at a time: as many as there are processors for this
+/// process, less the one of a run that goes on meanwhile. The compiler has no way to see it, since
+/// it opens no file. On one processor that's one, and nothing is said.
+fn side_by_side(a_run_goes_on: bool) -> usize {
+    let all = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    all.saturating_sub(usize::from(a_run_goes_on)).max(1)
+}
+
 /// How a question is put, beside what it asks.
 #[derive(Clone, Copy, Default)]
 struct How<'a> {
@@ -1264,6 +1278,10 @@ struct How<'a> {
     /// `auto` alone, and only to a compiler whose `--versions` has the line
     /// `try 1`.
     tries: Option<u32>,
+    /// How many functions it may make at a time, each on a processor ([`side_by_side`]): 0 and 1
+    /// are not said. Named only to a compiler whose `--versions` has the line `threads 1`. Its
+    /// answer is the same with any number.
+    threads: usize,
     /// Nobody waits for the answer: the compiler is held to its own CPU
     /// time ([`within`]). `cig cherry why` asks with `--auto` while a person
     /// waits, and is held to the clock as `cig cherry warm` is.
@@ -1284,11 +1302,13 @@ fn ask_as(
         auto,
         running,
         tries,
+        threads,
         unasked,
         by,
     } = how;
     let running = (auto && !running.is_empty()).then(|| listed(running));
     let tries = tries.filter(|_| auto).map(|func| func.to_string());
+    let threads = (threads > 1).then(|| threads.to_string());
     let Some(host) = Arch::host() else {
         return Err(Unanswered::Failed {
             what: "it has no machine to compile for here".to_string(),
@@ -1326,6 +1346,9 @@ fn ask_as(
     }
     if let Some(func) = &tries {
         args.extend(["--try", func]);
+    }
+    if let Some(threads) = &threads {
+        args.extend(["--threads", threads]);
     }
     if let Some(by) = by {
         args.extend(["--backend", by]);
@@ -2336,6 +2359,8 @@ struct Known {
     running: bool,
     /// And the line `try 1`: it takes `--try`.
     tries: bool,
+    /// And the line `threads 1`: it takes `--threads`.
+    threads: bool,
     /// The back end that was chosen ([`by_name`]); `None` is the one the
     /// compiler takes by itself.
     by: Option<String>,
@@ -2528,6 +2553,7 @@ fn known_as(
         auto: says(&said, "auto"),
         running: says(&said, "running"),
         tries: says(&said, "try"),
+        threads: says(&said, "threads"),
         by: None,
         theirs,
         stored: nativecache::Stored { exe, said },
@@ -2574,7 +2600,7 @@ fn own_place(path: &Path) -> bool {
 ///   asked what it is; anywhere else it is a file a person has not
 ///   warmed with, and it is not started at all.
 /// - **No compiler trusted,** or nothing kept to tell by: hashed and
-///   asked, as `cig cherry warm` does.
+///   asked, as `cig cherry warm` does. Where none is trusted both at once.
 ///
 /// **What the record keeps never refuses a compiler in one of cig's own
 /// places.** The file there may be a launcher (the installer's
@@ -2600,6 +2626,33 @@ fn known_unasked(compiler: &Unasked, script: &Path) -> Result<Known, Stopped> {
         if let Some(known) = trusted.kept().and_then(remembered) {
             return known;
         }
+    }
+    // With no compiler trusted yet, nothing that the hash can say decides whether this one is
+    // asked. Each of the two takes ten milliseconds, since the compiler hashes its file for its
+    // answer too, and a run is waiting: so they go side by side. The file is looked at first.
+    if trusted.is_none() && nativecache::Mark::of(start).is_ok_and(|now| now == compiler.mark) {
+        let (hashed, asked) = std::thread::scope(|scope| {
+            let hashed = scope.spawn(|| hashed_at(start, script));
+            let asked = asked_what_it_is(start, script, true);
+            (hashed.join(), asked)
+        });
+        let (seen, executable) = match hashed {
+            Ok(hashed) => hashed?,
+            Err(panic) => std::panic::resume_unwind(panic),
+        };
+        if seen != compiler.mark {
+            return Err(replaced(at, script));
+        }
+        let (theirs, machines, said) = asked?;
+        return known_as(
+            at,
+            script,
+            seen,
+            *executable.as_bytes(),
+            said,
+            theirs,
+            &machines,
+        );
     }
     let (seen, executable) = hashed_at(start, script)?;
     if seen != compiler.mark {
@@ -2726,6 +2779,10 @@ fn answered(question: &Question<'_>) -> Result<Answered, Stopped> {
         auto,
         running,
         tries,
+        threads: match known.threads {
+            true => side_by_side(!running.is_empty()),
+            false => 1,
+        },
         unasked: auto,
         by: known.by.as_deref(),
     };
@@ -4256,6 +4313,10 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
         auto: true,
         running: &[],
         tries: None,
+        threads: match known.threads {
+            true => side_by_side(false),
+            false => 1,
+        },
         unasked: false,
         by: known.by.as_deref(),
     };
@@ -6446,6 +6507,13 @@ mod tests {
     }
 
     #[test]
+    fn a_run_that_goes_on_keeps_a_processor_to_itself() {
+        let all = std::thread::available_parallelism().map_or(1, |n| n.get());
+        assert_eq!(side_by_side(false), all);
+        assert_eq!(side_by_side(true), (all - 1).max(1));
+    }
+
+    #[test]
     fn a_back_end_is_chosen_by_a_name_the_compiler_lists() {
         let this = std::env::current_exe().expect("this program");
         let known = |said: &str| Known {
@@ -6463,6 +6531,7 @@ mod tests {
             auto: true,
             running: false,
             tries: false,
+            threads: false,
             by: None,
             stored: nativecache::Stored {
                 exe: [0; 32],
@@ -6566,6 +6635,7 @@ mod tests {
                 auto,
                 running,
                 tries: None,
+                threads: 1,
                 unasked: auto,
                 by: None,
             };
@@ -6590,6 +6660,23 @@ mod tests {
             line(Ask::Bodies(b"the module"), Some(b"profile"), true),
             format!("bodies --arch {host} --report --profile 7 --auto")
         );
+        // How many functions it may make at a time comes last, and where that's one it's not said.
+        let made_by = |threads: usize| {
+            let how = How {
+                auto: true,
+                running: &[3],
+                tries: Some(5),
+                threads,
+                ..How::default()
+            };
+            let what = Ask::Entries("the text");
+            let (answer, _) = ask_as(&echo, what, Some(b"prof"), how).expect("answers");
+            String::from_utf8(answer).expect("text")
+        };
+        let least =
+            format!("entries --arch {host} --report --profile 4 --auto --running 3 --try 5");
+        assert_eq!([0, 1].map(made_by), [least.clone(), least.clone()]);
+        assert_eq!(made_by(6), format!("{least} --threads 6"));
         // Without it, what `cig cherry warm` always asked.
         assert_eq!(
             line(Ask::Entries("the text"), Some(b"prof"), false),

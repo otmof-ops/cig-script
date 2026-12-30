@@ -65,8 +65,9 @@ cig-vault = { path = "crates/cig-vault", version = "0.1.0" }
 # cycles to start however little it copies (cig-script#243, step 0): 41% of
 # the tree-walker's cycles on `regex-ish`. The static x86_64 build takes
 # `memcpy` and `memmove` from this crate (`build.rs` has the linker wrap
-# them).
-[target.'cfg(all(target_arch = "x86_64", target_env = "musl"))'.dependencies]
+# them), and every static build `memcmp` and `bcmp`: musl's goes byte by byte
+# on any processor.
+[target.'cfg(target_env = "musl")'.dependencies]
 cig-copy = { path = "crates/cig-copy", version = "0.1.0" }
 
 # Every run takes the sha256 of its script's text. `sha2` 0.10 does that with
