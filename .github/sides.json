@@ -1,26 +1,9 @@
 [
-  {
-    "name": "cig-half2g",
-    "repository": "cig-script",
-    "commit": "4542d867894e05d9b04868795401724ee4af832e",
-    "bins": "cig",
-    "trained": true,
-    "layouts": {
-      "plain": [],
-      "n32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5"
-      ],
-      "l64": [
-        "-Cllvm-args=-align-loops=64"
-      ],
-      "n16-l32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=4",
-        "-Cllvm-args=-align-loops=32"
-      ],
-      "n32-l64": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5",
-        "-Cllvm-args=-align-loops=64"
-      ]
+    {
+        "name": "pair-17g",
+        "repository": "cig-compile",
+        "commit": "816c8d81a40e6e1f50b86c769af1f8bb791a24bb",
+        "bins": "cigcompile cig-runtime cig-cherry",
+        "trained": false
     }
-  }
 ]
