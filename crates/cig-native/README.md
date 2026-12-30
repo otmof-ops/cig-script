@@ -54,7 +54,7 @@ footer         80 bytes, at the body's end
 | 0 | 8 | magic, ASCII `CIGNATV1` |
 | 8 | 4 | format version: `4` |
 | 12 | 4 | architecture: `1` x86-64, `2` aarch64 |
-| 16 | 4 | interface version: `15` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
+| 16 | 4 | interface version: `16` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
 | 20 | 4 | code length |
 | 24 | 4 | entry count |
 | 28 | 4 | site count |
@@ -419,6 +419,14 @@ lie 16 bytes apart (`block::ENTRY`). A map without a shape
 (its keys were computed, or one was taken out) gets no view, and a cell
 that names another shape does not match: both are `quick`'s.
 
+A body that looks into a map's block by itself does with one compare. The word that has
+the shape has two bits besides: `block::ELSEWHERE` where the map's values don't lie in its
+block, and `block::SHAPELESS` where it has no shape. So the word is held to the shape in the
+cell as it is. If they are the same, the value lies in the block, as far from `block::VALUES`
+as the cell says. If not, the body takes the bits off, compares again, and goes from the
+address at `block::MAP_ITEMS`. No map's word is zero, which is what a cell holds before its
+instruction has met a map.
+
 **Three helpers stand in a call in place.** Machine code of a function that
 is where its call was works on the registers the call would have given it, and
 there is no frame. `run_in` and `again_in` make the frames while an instruction
@@ -454,7 +462,8 @@ and raise no error. So none of them is given a
 register's number, nothing has to be in the frame that the body has in the
 machine's registers, and everything in view stands. A body fills a new block by
 itself: the values, each that owns memory with a holder counted for it, then how
-many there are, and for a map the shape that its literal's cell has. `src/block.rs`
+many there are, and for a map the shape that its literal's cell has. The items of a
+new block with room for 32 or fewer lie in the block itself. `src/block.rs`
 says where all of that lies, and in which order it is written. What a body lets
 go of lies in a register or in `ctx.slots`, never in a list or a map: the value
 may be the last holder of that very list. So where it puts a value in the place

@@ -9,6 +9,7 @@ use super::*;
 use crate::burn::{Kernel, Mode};
 use crate::diagnostics::Kind;
 use crate::syntax::ast::Stmt;
+use crate::value::Map;
 use cig_bytecode::{
     verify_module, wide_prefix, BurnRegion, HandlerEntry, Instr, Module, RegionLabel, RegionRow,
     UpvalDesc, UpvalKind, RESERVED_U32,
@@ -1361,7 +1362,7 @@ fn the_hosts_take_puts_a_value_in_a_register_and_frees_what_was_there() {
         let got = handed(&m, 1, Ask::Take(0), 2, &value).expect("ran");
         assert_eq!(got.repr(), want);
     }
-    assert_eq!(Rc::strong_count(held), 1, "shared, and let go of again");
+    assert_eq!(List::strong_count(held), 1, "shared, and let go of again");
     // A register that carries a cell is written through it: not the
     // host's, and the bytecode's own instruction runs.
     let mut getter = child_fn("get", 0, 1, vec![abc(Op::GETUP, 0, 0, 0), ret(0)]);
@@ -1643,8 +1644,8 @@ fn the_hosts_look_is_a_view_of_a_record_or_a_list_where_it_lies() {
         }
         entries
     };
-    let map = Rc::new(std::cell::RefCell::new(record(&["x", "y"])));
-    let (left, right, found) = at(&Value::Map(Rc::clone(&map))).expect("a view");
+    let map = Map::from(record(&["x", "y"]));
+    let (left, right, found) = at(&Value::Map(Map::clone(&map))).expect("a view");
     {
         let mut entries = map.borrow_mut();
         let (shape, first) = entries.record_mut().expect("a record");
@@ -1654,23 +1655,23 @@ fn the_hosts_look_is_a_view_of_a_record_or_a_list_where_it_lies() {
         );
         assert_eq!((found, first.repr().as_str()), (Item::Map as usize, "0"));
     }
-    assert_eq!(Rc::strong_count(&map), 1);
+    assert_eq!(Map::strong_count(&map), 1);
     // A list: its first element, and how many.
     let Value::List(row) = Value::list(vec![Value::Int(5), Value::Null]) else {
         panic!("a list");
     };
-    let (left, right, found) = at(&Value::List(Rc::clone(&row))).expect("a view");
+    let (left, right, found) = at(&Value::List(List::clone(&row))).expect("a view");
     assert_eq!((found, right), (Item::List as usize, 2));
     assert_eq!(left, row.borrow().as_ptr() as u64);
-    assert_eq!(Rc::strong_count(&row), 1);
+    assert_eq!(List::strong_count(&row), 1);
     // A map with no value, one with no shape, what is neither, and either
     // while something else holds it.
     let mut shapeless = record(&["x", "y"]);
     shapeless.shift_remove("x");
     assert!(shapeless.record_mut().is_none());
     for value in [
-        Value::Map(Rc::new(std::cell::RefCell::new(record(&[])))),
-        Value::Map(Rc::new(std::cell::RefCell::new(shapeless))),
+        Value::record(record(&[])),
+        Value::record(shapeless),
         Value::Int(5),
         Value::Str("a".into()),
         Value::Null,
@@ -1678,9 +1679,13 @@ fn the_hosts_look_is_a_view_of_a_record_or_a_list_where_it_lies() {
         assert_eq!(at(&value), None, "{}", value.repr());
     }
     let (_a, _b) = (map.borrow(), row.borrow());
-    assert_eq!(at(&Value::Map(Rc::clone(&map))), None, "a map that is read");
     assert_eq!(
-        at(&Value::List(Rc::clone(&row))),
+        at(&Value::Map(Map::clone(&map))),
+        None,
+        "a map that is read"
+    );
+    assert_eq!(
+        at(&Value::List(List::clone(&row))),
         None,
         "a list that is read"
     );
@@ -1916,7 +1921,7 @@ fn globals_of(src: &str) -> IndexMap<String, Value> {
     let mut i = interp();
     i.out = Box::new(Buf::default());
     match run(&mut i, &p) {
-        Ok(Value::Map(names)) => names.borrow().clone().into_inner(),
+        Ok(Value::Map(names)) => names.borrow().copied().into_inner(),
         Ok(v) => panic!("{src}: the top level gave {}", v.repr()),
         Err(e) => panic!("{src}: {} {}", e.code, e.message),
     }
@@ -2130,7 +2135,7 @@ fn writes_at_any_place(seed: u64, rounds: u64) -> (u64, u64, u64) {
     let mut rng = Rng(seed);
     let (mut known, mut over, mut added) = (0, 0, 0);
     type Model = Vec<(String, i64)>;
-    let mut maps: Vec<(Entries, Model)> = Vec::new();
+    let mut maps: Vec<(shape::NewEntries, Model)> = Vec::new();
     for n in 0..rounds {
         if maps.len() < 8 || rng.below(12) == 0 {
             let mut m = match rng.below(3) {
@@ -2273,7 +2278,7 @@ fn reads_at_any_place(seed: u64, rounds: u64) -> (u64, u64) {
     let mut rng = Rng(seed);
     let (mut there, mut elsewhere) = (0, 0);
     type Model = Vec<(String, i64)>;
-    let mut maps: Vec<(Entries, Model)> = Vec::new();
+    let mut maps: Vec<(shape::NewEntries, Model)> = Vec::new();
     for n in 0..rounds {
         let v = n as i64;
         while maps.len() < 6 || rng.below(40) == 0 {
@@ -2471,7 +2476,7 @@ fn a_site_learns_the_place_of_its_field_in_a_shape() {
         Err(e) => panic!("does not open: {}", e.message),
     };
     let shape = match run(&mut interp(), &p) {
-        Ok(Value::Map(names)) => shape_of(&names.borrow().clone().into_inner(), "a"),
+        Ok(Value::Map(names)) => shape_of(&names.borrow().copied().into_inner(), "a"),
         _ => panic!("did not run"),
     };
     assert_ne!(shape, NONE);
@@ -2519,7 +2524,7 @@ fn a_record_past_a_row_keeps_its_shape_and_its_sites_learn() {
         let mut i = interp();
         i.out = Box::new(Buf::default());
         let globals = match run(&mut i, &p) {
-            Ok(Value::Map(names)) => names.borrow().clone().into_inner(),
+            Ok(Value::Map(names)) => names.borrow().copied().into_inner(),
             _ => panic!("did not run"),
         };
         let shape = shape_of(&globals, "a");
@@ -3641,7 +3646,7 @@ fn fresh(v: &Value) -> Value {
         };
         match v {
             Value::List(l) => {
-                let at = Rc::as_ptr(l) as usize;
+                let at = List::address(l);
                 if let Some(c) = known(made, at) {
                     return c;
                 }
@@ -3649,12 +3654,12 @@ fn fresh(v: &Value) -> Value {
                 made.push((at, out.clone()));
                 let parts: Vec<Value> = l.borrow().iter().map(|x| copy(x, made)).collect();
                 if let Value::List(o) = &out {
-                    *o.borrow_mut() = parts.into();
+                    o.borrow_mut().put(parts);
                 }
                 out
             }
             Value::Map(m) => {
-                let at = Rc::as_ptr(m) as usize;
+                let at = Map::address(m);
                 if let Some(c) = known(made, at) {
                     return c;
                 }
@@ -3723,14 +3728,14 @@ fn same(x: &Value, y: &Value, seen: &mut Vec<(usize, usize)>) -> bool {
     match (x, y) {
         (Value::Float(p), Value::Float(q)) => p.get().to_bits() == q.get().to_bits(),
         (Value::List(p), Value::List(q)) => {
-            if again(Rc::as_ptr(p) as usize, Rc::as_ptr(q) as usize) {
+            if again(List::address(p), List::address(q)) {
                 return true;
             }
             let (p, q) = (p.borrow(), q.borrow());
             p.len() == q.len() && p.iter().zip(q.iter()).all(|(a, b)| same(a, b, seen))
         }
         (Value::Map(p), Value::Map(q)) => {
-            if again(Rc::as_ptr(p) as usize, Rc::as_ptr(q) as usize) {
+            if again(Map::address(p), Map::address(q)) {
                 return true;
             }
             let (p, q) = (p.borrow(), q.borrow());
@@ -7294,7 +7299,7 @@ fn callm_calls_the_interpreters_methods() {
     let list = |xs: &[i64]| Value::list(xs.iter().map(|x| Value::Int(*x)).collect());
     // Each engine gets its own copy of the receiver: `push` changes it.
     let copy = |v: &Value| match v {
-        Value::List(l) => Value::list(l.borrow().clone()),
+        Value::List(l) => Value::list(l.borrow().to_vec()),
         other => other.clone(),
     };
     let cases: Vec<(Value, &str, Vec<Value>)> = vec![
@@ -8829,7 +8834,7 @@ fn a_prelude_value_loads_by_name() {
         match (x, &want) {
             (Value::Builtin(a), Value::Builtin(b)) => Rc::ptr_eq(a, b),
             (Value::Module(a), Value::Module(b)) => Rc::ptr_eq(a, b),
-            (Value::List(a), Value::List(b)) => Rc::ptr_eq(a, b),
+            (Value::List(a), Value::List(b)) => List::ptr_eq(a, b),
             _ => false,
         }
     };
@@ -8899,7 +8904,7 @@ fn every_prelude_name_loads_the_value_the_interpreter_holds_under_it() {
         let same = match (&got[i], &held) {
             (Value::Builtin(x), Value::Builtin(y)) => Rc::ptr_eq(x, y),
             (Value::Module(x), Value::Module(y)) => Rc::ptr_eq(x, y),
-            (Value::List(x), Value::List(y)) => Rc::ptr_eq(x, y),
+            (Value::List(x), Value::List(y)) => List::ptr_eq(x, y),
             _ => false,
         };
         assert!(same, "{name}");
@@ -10839,8 +10844,8 @@ fn same_calls_in_a_loop(call_src: &str, rs: Value, call: impl FnOnce(&mut Asm)) 
             l.borrow()
                 .iter()
                 .map(|x| match x {
-                    Value::List(i) => Value::list(i.borrow().clone()),
-                    Value::Map(m) => Value::record(m.borrow().clone()),
+                    Value::List(i) => Value::list(i.borrow().to_vec()),
+                    Value::Map(m) => Value::record(m.borrow().copied()),
                     other => other.clone(),
                 })
                 .collect(),
@@ -11475,14 +11480,16 @@ fn int_division_and_mixed_numbers_run_on_the_fast_path_with_binarys_values() {
 
 #[test]
 fn a_register_write_drops_the_old_value_only_when_it_owns_something() {
-    let list = Rc::new(RefCell::new(vec![Value::Int(1)].into()));
-    let mut slot = Value::List(Rc::clone(&list));
-    assert_eq!(Rc::strong_count(&list), 2);
+    let Value::List(list) = Value::list(vec![Value::Int(1)]) else {
+        panic!("a list");
+    };
+    let mut slot = Value::List(List::clone(&list));
+    assert_eq!(List::strong_count(&list), 2);
     overwrite(&mut slot, Value::Int(5));
-    assert_eq!(Rc::strong_count(&list), 1, "the list held was dropped");
+    assert_eq!(List::strong_count(&list), 1, "the list held was dropped");
     assert!(matches!(slot, Value::Int(5)));
-    overwrite(&mut slot, Value::List(Rc::clone(&list)));
-    assert_eq!(Rc::strong_count(&list), 2);
+    overwrite(&mut slot, Value::List(List::clone(&list)));
+    assert_eq!(List::strong_count(&list), 2);
     for old in [
         Value::Null,
         Value::bool(true),
@@ -11778,7 +11785,7 @@ fn fast_iterprep_on_a_list_writes_the_snapshot_and_the_index() {
     let items = vec![Value::Int(1), Value::str("é"), Value::Int(3)];
     let src = Value::list(items.clone());
     let src_rc = match &src {
-        Value::List(l) => Rc::clone(l),
+        Value::List(l) => List::clone(l),
         _ => unreachable!(),
     };
     let (prog, d) = fast_instr(
@@ -11800,7 +11807,7 @@ fn fast_iterprep_on_a_list_writes_the_snapshot_and_the_index() {
         let got: Vec<String> = snapshot.borrow().iter().map(|v| v.repr()).collect();
         assert_eq!(got, want_items, "{where_}");
         if is_fresh {
-            assert!(!Rc::ptr_eq(snapshot, &src_rc), "{where_}: a fresh list");
+            assert!(!List::ptr_eq(snapshot, &src_rc), "{where_}: a fresh list");
         }
         assert_eq!(r2.repr(), "0", "{where_}: R(2)");
     };
@@ -11889,7 +11896,7 @@ fn fast_iternext_steps_through_and_ends() {
                                 // cloned the list's `Rc` even for a moment, this would read as 3
                                 // during one `fast_one` call; after it, the test still catches a
                                 // leak (the final count is checked at the end too).
-    let starting_count = Rc::strong_count(&list_rc);
+    let starting_count = List::strong_count(&list_rc);
     assert_eq!(starting_count, 2, "sanity: two handles at the start");
     let mut i = interp();
     let mut f = Frame::new(0, 0, 0, NO_UPVALUES, 0, 0);
@@ -11900,7 +11907,7 @@ fn fast_iternext_steps_through_and_ends() {
     assert_eq!(w[3].repr(), "\"a\"");
     // The list's `Rc` was not cloned in the arm.
     assert_eq!(
-        Rc::strong_count(&list_rc),
+        List::strong_count(&list_rc),
         starting_count,
         "R(1) still holds the only extra reference"
     );
@@ -12142,7 +12149,7 @@ fn sites_of(proto: &Proto) -> Vec<Seen> {
 /// The names a script's top level returned.
 fn names_of(r: Result<Value, Diagnostic>) -> IndexMap<String, Value> {
     match r {
-        Ok(Value::Map(names)) => names.borrow().clone().into_inner(),
+        Ok(Value::Map(names)) => names.borrow().copied().into_inner(),
         Ok(v) => panic!("the top level returned {}", v.type_name()),
         Err(e) => panic!("did not run: {} {}", e.code, e.message),
     }
@@ -12355,8 +12362,8 @@ fn a_recording_writes_what_each_kind_of_site_saw() {
             right: TagSet::INT
         }]
     );
-    let push = crate::stdlib::method_slot(&Value::List(Default::default()), "push")
-        .expect("a list has push");
+    let push =
+        crate::stdlib::method_slot(&Value::list(Vec::new()), "push").expect("a list has push");
     assert_eq!(
         seen_at(top, &[Op::CALLM]),
         vec![Seen::Method {
@@ -12654,8 +12661,8 @@ fn the_observer_leaves_hints_and_sites_as_the_run_left_them() {
     assert_ne!((site >> 32) as u32, crate::shape::NONE);
     assert_eq!(site, second_field((site >> 32) as u32));
     let top = p.funcs.get(0).expect("the top level ran");
-    let push = crate::stdlib::method_slot(&Value::List(Default::default()), "push")
-        .expect("a list has push");
+    let push =
+        crate::stdlib::method_slot(&Value::list(Vec::new()), "push").expect("a list has push");
     assert_eq!(top.hints[at(top, Op::CALLM)].get(), push);
 }
 
@@ -12786,8 +12793,8 @@ fn a_run_prints_what_each_site_saw_with_shapes_by_their_keys() {
     assert_eq!(ending("getindex operands {list} {int}"), 1, "{sites:#?}");
     assert_eq!(ending(&format!("callf call fn{get}")), 1, "{sites:#?}");
     assert_eq!(ending(&format!("callf call fn{add}")), 2, "{sites:#?}");
-    let push = crate::stdlib::method_slot(&Value::List(Default::default()), "push")
-        .expect("a list has push");
+    let push =
+        crate::stdlib::method_slot(&Value::list(Vec::new()), "push").expect("a list has push");
     assert_eq!((push >> 16) & 0xff, 2);
     let method = format!("callm method {{list}} 2:{}", push & 0xffff);
     assert_eq!(ending(&method), 1, "{sites:#?}");
