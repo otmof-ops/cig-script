@@ -1,18 +1,18 @@
 [
   {
-    "name": "a-generator",
+    "name": "m-lints",
     "repository": "cig-compile",
-    "commit": "d12c3c32f22e5985cc7cbc0efb423380d656752c",
-    "os": "ubuntu-24.04-arm",
-    "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\ncargo test --locked --release --no-fail-fast -p cig-codegen"
+    "commit": "dcf8ca305aa37a50cf91cd81cf0ed1a389e4b4fd",
+    "os": "ubuntu-latest",
+    "minutes": 100,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\ncargo fmt --all --check\ncargo clippy --locked --workspace --all-targets -- -D warnings"
   },
   {
-    "name": "a-walk",
+    "name": "m-steps",
     "repository": "cig-compile",
-    "commit": "d12c3c32f22e5985cc7cbc0efb423380d656752c",
-    "os": "ubuntu-24.04-arm",
-    "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nDIFF_AUDIT=1 DIFF_BODIES=every DIFF_PROFILE=seen,some DIFF_WARMED=0 DIFF_FILTER=corpus/ cargo test --locked --release --test differential 2>&1 | grep -vE '^(same|left out) '"
+    "commit": "dcf8ca305aa37a50cf91cd81cf0ed1a389e4b4fd",
+    "os": "ubuntu-latest",
+    "minutes": 100,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nCIG_STEPS=write cargo test --locked --release --test steps || true\necho ===STEPS; cat tests/steps.tsv; echo ===END\ncargo test --locked --release --test steps"
   }
 ]
