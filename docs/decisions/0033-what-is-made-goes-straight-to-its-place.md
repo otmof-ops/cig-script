@@ -23,6 +23,8 @@ The programs that turned up next to these had a larger copy. `json.stringify` ma
 1. **A pair goes into a map in parts.** The row is asked for room first. Where there is some, nothing can fail between making the pair and writing it, and the compiler writes the parts where they belong. Where there's none, a function that isn't inlined makes room, as before.
 2. **A closure's block is there before the closure.** What it holds is written into the block, one part after another. That takes one line of unsafe code, which says that the block was filled. It's in `value.rs`. The VM has none, as before.
 3. **`json.stringify` and `json.save` write the text from the values,** in one walk. The JSON library still says how a number and a text look, so the text is the same to the byte. Where the walk is lies in a list and not on the thread's stack. A value that was nested 400,000 deep ended the process before, and now it's written.
+4. **A text that's put together from parts is written once, where it stays** (added on 30 December 2026). `"item-${i}"` went into a buffer that the thread keeps, a number digit by digit with a look at the buffer's room for each, and the text was copied from there into its block. A block has its length in front, so somebody has to know it first. The parts do: a text says it, a whole number has as many digits as its highest bit tells, and `true`, `false` and `null` are what they are. So the block is asked for once and each part is written into its place. A part of another kind, a float or a list, says how long it is by being written. A text with such a part goes by way of the buffer as before, and its floats straight into it (each was a string of its own first).
+5. **What is known of the parts is known of the whole.** A text remembers that it's one byte a character, once somebody has read all of it, and `len`, `s[i]` and a slice are quick from then on. A text made from such parts knows it at birth. A script's own texts are read for it when the script is loaded.
 
 ## What it gives
 
@@ -44,14 +46,20 @@ The programs that turned up next to these had a larger copy. `json.stringify` ma
 
 Instructions hardly change where a wait went away; that's what a wait is. Over the 25 programs of `bench/compute` it's 0.97 (0.96 to 0.97) of the cycles: `json` 0.54, `json-deep` 0.91, `closures` 0.88, and the others stay where they were. So do the twelve ports of Are We Fast Yet, 1.00 (0.99 to 1.00): a wait more or less is little beside what the bytecode engine does for each of their objects. Machine code will show it, once it makes objects by itself.
 
+**A text from parts** (the fourth and fifth), on programs that do little else:
+
+TABLE-OF-TEXTS
+
 ## What was considered
 
 - **Filling a small list by a plain loop** into room that is there. The library's `extend` moves its iterator, and in a quick build that is three waits a list. In the build that ships there are none, and the loop came out level: 1.02 of the cycles for three items, 0.97 for eight. It stays as it was.
 - **A tag of eight bytes instead of one.** A load of the tag as a whole word would no longer wait. One of 16 bytes still would, and that's what the copies are. It would change every store of a tag in machine code, for part of the gain.
+- **`join` the same way.** To go through the list twice with something between the parts costs more than the copy that it saves: 1.2 to 1.5 times the cycles for lists of 3 and of 100. It keeps the buffer.
 - **Finding all such places in the library's code.** There's no end to that. The counter names the ones that cost something, and the rest can stay.
 
 ## How it is held
 
 - The counter isn't there on GitHub's machines, so no test asks for it. What each place makes is tested as before: maps against a model over random histories, closures on every path of the VM.
 - `json.rs`: `a_value_is_written_as_the_tree_of_it_would_be` holds the text to what the old way wrote, for 4,000 random values, in one line and indented. Among them are maps past a row's 32 keys, and ones that lost keys. `what_has_no_json_is_the_same_error_both_ways` does it for what can't be written: a number that isn't finite, a list that contains itself. `a_value_that_contains_itself_is_found_at_any_depth` looks for one 0 to 20,000 levels in, `a_value_of_any_depth_is_written` writes 400,000.
+- `cig-native`'s `text.rs`, which Miri reads with both of its models of borrowing: a text is made of a block only when each of its bytes was written. The parts are gone through twice, and if they are others the second time (`a_text_is_never_shorter_or_longer_than_its_room`), that's a panic and no text. Numbers at the first and the last of every count of digits, in both signs, are what `format!` writes.
 - `value.rs`: `a_room_is_one_block_whatever_lies_in_it` for the unsafe line: a block that's never filled, a failure between the two, a second holder, a type of no size and one that must lie at 128 bytes.
