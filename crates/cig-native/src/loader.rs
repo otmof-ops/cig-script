@@ -36,8 +36,7 @@
 
 use crate::format::{Arch, Tables, MAX_ARGS};
 use crate::frames::{self, Frame};
-use crate::layout;
-use crate::Context;
+use crate::{layout, value, Context};
 
 // ----- the convention ---------------------------------------------------
 
@@ -113,15 +112,44 @@ pub const CONVENTION: &str = if cfg!(target_arch = "x86_64") {
 /// or the kind of exit.
 pub type EntryFn = native!(fn(ctx: *mut Context, args: *const u64, ret: *mut u64) -> u32);
 
-/// A body, in the convention: entered at resume index `at` of its
-/// function, it returns a stop's bits ([`Stop::bits`]).
-pub type BodyFn = native!(fn(ctx: *mut Context, at: u32) -> u64);
+/// A body, in the convention. The lower half of `how` says how it is entered.
+///
+/// - **By the runtime,** at a resume index of its function: it returns a stop's bits
+///   ([`Stop::bits`]), and everything behind `how` says nothing. It is there all the
+///   same: some of it may lie on the machine's stack, and a function may use the
+///   place where an argument of its own lay for something else.
+/// - **By another body,** which calls its function
+///   ([`ARGUMENTS`](crate::layout::ARGUMENTS)): `how` has the tags of the first
+///   arguments, whose words are `a` to `d`, and says where the call was made. The
+///   function's registers are the ones from `r0` on.
+pub type BodyFn =
+    native!(fn(ctx: *mut Context, how: u64, r0: *mut u8, a: u64, b: u64, c: u64, d: u64) -> Gave);
 
-/// A body as another one calls it: `at` is [`CALLED`](crate::layout::CALLED), the function's
-/// arguments are the registers from `r0` on, and `marks` says in its record
-/// where the call was made. It returns [`RETURNED`](crate::layout::RETURNED),
-/// [`REFUSED`](crate::layout::REFUSED) or a stop's bits.
-pub type CalledFn = native!(fn(ctx: *mut Context, at: u32, r0: *mut u8, marks: u32) -> u64);
+/// Enter `body` at resume index `at`: the bits of the stop it returns.
+///
+/// # Safety
+///
+/// `body` is a body that has such an index, and `ctx` is as it needs it.
+#[inline(always)]
+unsafe fn resumed(body: BodyFn, ctx: *mut Context, at: u32) -> u64 {
+    // SAFETY: the caller vouches for the body and the context, and a body looks at
+    // nothing else where it is entered so.
+    unsafe { body(ctx, u64::from(at), core::ptr::null_mut(), 0, 0, 0, 0) }.what
+}
+
+/// What a body gives back that was called: [`RETURNED`](crate::layout::RETURNED)
+/// and the tag of the function's result, with its word; or
+/// [`REFUSED`](crate::layout::REFUSED), or a stop's bits, and then the word is
+/// nothing. The convention has the two in the registers of a first and a second
+/// result.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Gave {
+    /// How the call ended.
+    pub what: u64,
+    /// The word of the function's result, where it has one.
+    pub word: u64,
+}
 
 // ----- where native code loads ------------------------------------------
 
@@ -173,7 +201,8 @@ pub const LOADS_ON: &str = "Linux and macOS (x86-64, aarch64) and Windows (x86-6
 pub enum Stop {
     /// The bytecode goes on at this pc.
     At(u32),
-    /// A helper raised while the frame's pc was this one.
+    /// A helper raised while the frame's pc was this one. That's all the host is told,
+    /// and by it the host finds the handler that takes the error (interface 16).
     Raised(u32),
     /// A register was not of its proven type when native code read it
     /// from the frame at this pc: a defect in the compiler.
@@ -655,11 +684,10 @@ pub trait Host {
     /// record then.
     fn stand(&mut self, _ctx: &mut Context) {}
     /// The address of a new map's block, with nothing in it and room for `room`
-    /// items, held once by whoever asked ([`Helpers::new_map`],
-    /// [`block::given_up`](crate::block::given_up)). No host is asked: it has
-    /// nothing to say to this. A panic ends the process. So does a body that asks a
-    /// runtime with no maps to give, which is what this one is where nobody writes
-    /// another.
+    /// items, held once by whoever asked ([`Helpers::new_map`]). No host is asked:
+    /// it has nothing to say to this. A panic ends the process. So does a body that
+    /// asks a runtime with no maps to give, which is what this one is where nobody
+    /// writes another.
     fn new_map(_room: u32) -> u64 {
         none_to_give("map")
     }
@@ -1267,32 +1295,102 @@ impl Code {
     }
 
     /// Call body `body` as the body of another function calls it
-    /// ([`mod@crate::frames`]): its function's arguments are the registers from
-    /// `ctx.frame` on, its record is the one after `ctx.top`'s, and `marks` says
-    /// there where the call was made. What it gives back is
-    /// [`RETURNED`](crate::layout::RETURNED), with the result in the register below the
-    /// arguments; [`REFUSED`](crate::layout::REFUSED), with nothing done; or the bits of a
-    /// stop, and then the host stands at the record of the call that stopped.
-    /// [`None`], with nothing done, when there is no such body.
+    /// ([`mod@crate::frames`]), `on` a record: its function's registers are the
+    /// ones from `ctx.frame` on. The `args` are lent for as long as this runs: the
+    /// function's first four, and any others lie in its registers.
+    ///
+    /// What it gives back is [`RETURNED`](crate::layout::RETURNED) with a tag, and
+    /// then `result`, which was null, has what the function gave;
+    /// [`REFUSED`](crate::layout::REFUSED), with nothing done; or the bits of a stop,
+    /// and then the host stands at the record of the call that stopped. [`None`],
+    /// with nothing done, when there is no such body, or when the runtime's values
+    /// aren't what machine code takes them for.
     ///
     /// Everything else is as [`Code::enter`] has it.
     pub fn enter_called<H: Host>(
         &self,
         body: usize,
-        marks: u32,
+        on: Record,
+        (args, result): (&[H::Value; layout::ARGUMENTS], &mut H::Value),
         ctx: &mut Context,
         host: &mut H,
     ) -> Option<u64> {
         let b = self.bodies.get(body)?;
+        if !value::is_laid_out::<H::Value>() {
+            return None;
+        }
         let r0 = ctx.frame;
+        let how = u64::from(on.begins(ctx)) << layout::MARKS;
+        let (mut how, mut words) = (how | u64::from(layout::CALLED), [0; layout::ARGUMENTS]);
+        for ((n, arg), word) in args.iter().enumerate().zip(&mut words) {
+            let (tag, its) = value::taken_apart(arg);
+            how |= u64::from(tag) << (8 * n);
+            *word = its;
+        }
         // SAFETY: `b.offset` is a body of the tables this mapping was armed
         // with, so `arm`'s caller vouched that it starts a body, and that every
         // body can be called so.
         let code =
-            unsafe { core::mem::transmute::<*const u8, CalledFn>(self.inner.address(b.offset)) };
-        // SAFETY: the body signature's own terms.
-        let call = |ctx: &mut Context| unsafe { code(ctx, crate::layout::CALLED, r0, marks) };
-        Some(entered(ctx, host, call))
+            unsafe { core::mem::transmute::<*const u8, BodyFn>(self.inner.address(b.offset)) };
+        let ([a, b, c, d], mut word) = (words, 0);
+        let call = |ctx: &mut Context| {
+            // SAFETY: the body signature's own terms.
+            let gave = unsafe { code(ctx, how, r0, a, b, c, d) };
+            on.is_over(ctx, gave.what);
+            word = gave.word;
+            gave.what
+        };
+        let what = entered(ctx, host, call);
+        if let Some(tag) = layout::returned(what) {
+            // SAFETY: a function's result, which has a holder for whoever called.
+            unsafe { value::put_together(result, tag, word) };
+        }
+        Some(what)
+    }
+}
+
+/// The record a body begins on that is called ([`Code::enter_called`]).
+#[derive(Debug, Clone, Copy)]
+pub enum Record {
+    /// One of its own, the one after `ctx.top`'s, with these marks: they say where
+    /// the call was made. Where the function captured something, the register below
+    /// its own holds its value.
+    Its(u32),
+    /// The runtime's, which is `ctx.top`'s: it made the call, and would enter the body
+    /// at the function's first instruction. Where the function captured something, its
+    /// block is there, wherever its value lies ([`address_of`](crate::block::address_of)).
+    ///
+    /// The body writes over parts of that record as it writes any other, so the host
+    /// puts them back when it is asked for something or when the call is over,
+    /// whichever comes first ([`Host::stand`]).
+    Ours(Option<*const u8>),
+}
+
+impl Record {
+    /// The marks that the body is called with. The context is as a body finds it
+    /// then: on the runtime's own record that is one before it, and with the closure
+    /// in the first of the slots.
+    #[inline(always)]
+    pub fn begins(self, ctx: &mut Context) -> u32 {
+        match self {
+            Record::Its(marks) => marks,
+            Record::Ours(closure) => {
+                ctx.top = ctx.top.wrapping_sub(1);
+                if let Some(closure) = closure {
+                    ctx.slots[0] = closure as u64;
+                }
+                0
+            }
+        }
+    }
+
+    /// The body gave back `what`. If the call is over by that, the caller's record is
+    /// `ctx.top`'s again, and here that is the runtime's.
+    #[inline(always)]
+    pub fn is_over(self, ctx: &mut Context, what: u64) {
+        if matches!(self, Record::Ours(_)) && what >= layout::REFUSED {
+            ctx.top = ctx.top.wrapping_add(1);
+        }
     }
 }
 
@@ -1402,7 +1500,7 @@ pub unsafe fn enter_at<H: Host>(body: *const u8, at: u32, ctx: &mut Context, hos
     // that a function of the body signature starts at this one.
     let body: BodyFn = unsafe { core::mem::transmute::<*const u8, BodyFn>(body) };
     // SAFETY: the body signature's own terms.
-    stopped(entered(ctx, host, |ctx| unsafe { body(ctx, at) }))
+    stopped(entered(ctx, host, |ctx| unsafe { resumed(body, ctx, at) }))
 }
 
 mod glue {
@@ -1871,7 +1969,7 @@ mod sys {
     const _: () = assert!(core::mem::size_of::<usize>() == 8);
 
     use super::MapError;
-    use super::{BodyFn, EntryFn};
+    use super::{resumed, BodyFn, EntryFn};
     use crate::Context;
     use std::io::Write;
     use std::os::unix::io::{AsRawFd, FromRawFd};
@@ -2081,7 +2179,7 @@ mod sys {
                 core::mem::transmute::<*mut u8, BodyFn>(self.ptr.cast::<u8>().add(offset as usize))
             };
             // SAFETY: the body signature's own terms.
-            unsafe { body(ctx, at) }
+            unsafe { resumed(body, ctx, at) }
         }
     }
 
@@ -2116,7 +2214,7 @@ mod sys {
 
     const _: () = assert!(core::mem::size_of::<usize>() == 8);
 
-    use super::{refused_at, BodyFn, MapError};
+    use super::{refused_at, resumed, BodyFn, MapError};
     use crate::Context;
     use core::cell::Cell;
     use core::ffi::c_void;
@@ -2488,7 +2586,7 @@ mod sys {
                 core::mem::transmute::<*mut u8, BodyFn>(self.at.cast::<u8>().add(offset as usize))
             };
             // SAFETY: the body signature's own terms.
-            unsafe { body(ctx, at) }
+            unsafe { resumed(body, ctx, at) }
         }
 
         /// What the system let be done to the view that it has to
@@ -2549,7 +2647,7 @@ mod sys {
 
     const _: () = assert!(core::mem::size_of::<usize>() == 8);
 
-    use super::{refused_at, BodyFn, MapError};
+    use super::{refused_at, resumed, BodyFn, MapError};
     use crate::Context;
     use core::ffi::c_void;
 
@@ -2795,7 +2893,7 @@ mod sys {
                 core::mem::transmute::<*mut u8, BodyFn>(self.at.cast::<u8>().add(offset as usize))
             };
             // SAFETY: the body signature's own terms.
-            unsafe { body(ctx, at) }
+            unsafe { resumed(body, ctx, at) }
         }
 
         /// What the system let be done to the memory that it has to

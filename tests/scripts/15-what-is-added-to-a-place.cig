@@ -1,0 +1,141 @@
+# `m.out = m.out + x` makes the field's text longer where it lies, and so it is with an item, a key, a variable
+# that a function shares, and with lists. Whoever holds it beside that place sees none of it. The texts here are
+# long, since a short one is copied.
+stick long = "0123456789".repeat(300)
+pull tail(t) { snuff "${t.len()}:${t.slice(-6)}" }
+
+# A field, with a sum, with `+=` and with a text in quotes. What it was before, under another name, stays.
+stick m = {out: long, n: 1}
+roll was = m.out
+for i in 0..5 {
+  m.out = m.out + "a" + str(i)
+  m.out += "b"
+  m.out = "${m.out}${i},"
+  m.out = "${m.out}<${tail(m.out)}>"
+}
+exhale tail(m.out), tail(was), m.n
+was = m.out
+m.out = m.out + "!"
+exhale tail(m.out), tail(was), was == m.out
+
+# Two fields and two maps with one text.
+stick two = {a: m.out, b: m.out}
+stick other = {a: two.a}
+two.a = two.a + "1"
+two.b = two.b + "2"
+two.b = two.a + "3"
+exhale tail(two.a), tail(two.b), tail(other.a), tail(m.out)
+
+# The right side reads the place, or writes to it, or takes it away.
+stick p = {t: long, l: [1, 2]}
+pull reads() { snuff "<" + tail(p.t) + ">" }
+pull writes() { p.t = p.t + "w"
+  snuff "-" }
+pull clears() { p.t = "new"
+  snuff "." }
+p.t = p.t + p.t.slice(0, 2)
+p.t = p.t + reads()
+p.t = p.t + writes()
+exhale tail(p.t)
+p.t = p.t + clears()
+exhale tail(p.t)
+p.t = "${p.t}${writes()}${p.t}"
+exhale tail(p.t)
+p.t = long
+p.t = p.t + p.t
+exhale tail(p.t)
+
+# Items and keys.
+stick xs = [long, long, [long]]
+stick first = xs[0]
+xs[0] = xs[0] + "x"
+xs[-2] = xs[-2] + "y"
+xs[1] += "z"
+xs[2][0] = xs[2][0] + "deep"
+roll at = 0
+xs[at] = "${xs[at]}${at}"
+exhale tail(xs[0]), tail(xs[1]), tail(xs[2][0]), tail(first), tail(long)
+stick by = {}
+for k in ["a", "b", "a"] { by[k] = by.get(k, long) + k }
+for k in ["a", "b", "a"] { by[k] = by[k] + k.upper() }
+exhale tail(by.a), tail(by.b)
+
+# A variable that functions share, written by them and outside.
+roll shared = long
+pull add(x) { shared = shared + x
+  snuff shared }
+pull add_more(x) { shared += x }
+stick one = add("one")
+add_more("two")
+stick three = add("three")
+shared = shared + "four"
+exhale tail(one), tail(three), tail(shared)
+pull counter() {
+  roll said = long
+  pull more(x) { said = said + x
+    snuff said.len() }
+  snuff {add: pack(x) => said.len() + x, say: said, more: more}
+}
+stick c = counter()
+exhale c.more("ab"), c.more("c"), c.add(0), tail(c.say)
+
+# Lists: the field's own grows, and one that somebody else has stays.
+stick q = {l: [0], k: null}
+stick old = q.l
+q.l = q.l + [1]
+exhale q.l, old
+stick now = q.l
+q.k = now
+for i in 2..5 { q.l = q.l + [i] }
+q.l += [5, 6]
+exhale q.l, now, q.k, old
+q.l = q.l + q.l
+q.l = q.l + [q.l.len()]
+exhale q.l
+stick rows = [[1], [2]]
+rows[0] = rows[0] + [10]
+rows[1] = rows[1] + rows[0]
+rows[0] = rows[0] + [rows]
+exhale rows[1], rows[0].len(), rows[0][2] == rows
+roll all = []
+pull put(x) { all = all + [x]
+  snuff all }
+stick a1 = put(1)
+stick a2 = put(2)
+all = all + [3]
+exhale a1, a2, all, put(4)
+roll walked = {l: [1, 2, 3]}
+for x in walked.l { walked.l = walked.l + [x * 2] }
+exhale walked.l
+
+# A sum of many parts makes one text, and what it's made of stays.
+stick s1 = "left"
+stick s2 = s1 + ":" + s1 + ":" + str(5) + ":" + long.slice(0, 3)
+exhale s2, s1
+stick l1 = [1]
+stick l2 = l1 + [2] + l1 + [3, 4]
+exhale l2, l1
+pull give() { snuff s1 }
+exhale give() + "+" + give(), give()
+stick mm = {s: "field", l: [7]}
+exhale mm.s + "-" + mm.s, mm.l + [8] + mm.l, mm
+
+# An error on the way changes nothing.
+stick e = {t: long, l: [1]}
+pull fails() { cough "no" }
+for f in [pack() => e.t + 1, pack() => e.t + fails(), pack() => e.l + 1] {
+  try { f() } ashtray x { exhale x.message }
+}
+try { e.t = e.t + 1 } ashtray x { exhale tail(e.t) }
+try { e.t = e.t + fails() } ashtray x { exhale tail(e.t) }
+try { e.l = e.l + "x" } ashtray x { exhale e.l }
+try { e.l[5] = e.l[0] + 1 } ashtray x { exhale x.message, e.l }
+
+# Many times.
+stick big = {t: "", l: [], u: "é"}
+for i in 0..4000 {
+  big.t = big.t + "ab"
+  big.l = big.l + [i]
+  big.u = big.u + "ü"
+}
+exhale big.t.len(), big.l.len(), big.l.sum(), big.u.len(), big.u[4000], big.t.slice(-4)

@@ -112,7 +112,7 @@ fn action_arg(a: &[Value], i: usize, name: &str, s: Span) -> Result<Action, Diag
     let Some(m) = opt_map(a, i, name, s)? else {
         return Ok(act);
     };
-    let m = m.borrow().clone();
+    let m = m.borrow().copied();
     for (k, v) in m.iter() {
         match (&**k, v) {
             ("boxed", v) => act.boxed = v.truthy(),
@@ -172,7 +172,7 @@ fn opts_arg(a: &[Value], i: usize, name: &str, s: Span) -> Result<Opts, Diagnost
         return Ok(o);
     };
     let bad = |what: String| type_error(format!("{name}: {what}")).at(s);
-    let m = m.borrow().clone();
+    let m = m.borrow().copied();
     for (k, v) in m.iter() {
         match &**k {
             "until" => {
@@ -538,7 +538,7 @@ fn spend(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 fn show(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let p = pass_arg(a, 0, "pass.show", s)?;
     let mut m = match pass_value(&p, None) {
-        Value::Map(m) => m.borrow().clone(),
+        Value::Map(m) => m.borrow().copied(),
         _ => unreachable!("a pass is a map"),
     };
     let inputs: Vec<Value> = p.inputs.iter().map(input_value).collect();
