@@ -1,8 +1,8 @@
 [
     {
-        "name": "calls-h2",
+        "name": "frameless-own",
         "repository": "cig-compile",
-        "commit": "8b5c34249b611ef440779e2f632148053d4eaf0b",
+        "commit": "7c4e5b5b7a0a10da19816a161ae999b3975e087b",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
