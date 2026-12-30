@@ -1,42 +1,42 @@
 [
   {
-    "name": "lints2",
-    "repository": "cig-script",
-    "commit": "2bb8e164df4ee654656ae68b0977af9df2d57a09",
+    "name": "j2-generator",
+    "repository": "cig-compile",
+    "commit": "9635daf7c9e200a60918db60ced7cadf44a376ce",
     "os": "ubuntu-latest",
-    "minutes": 60,
-    "run": "cargo fmt --all --check\ncargo clippy --locked --workspace --all-targets -- -D warnings"
+    "minutes": 150,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\ncargo test --locked --release --no-fail-fast -p cig-codegen"
   },
   {
-    "name": "units2",
-    "repository": "cig-script",
-    "commit": "2bb8e164df4ee654656ae68b0977af9df2d57a09",
+    "name": "j2-random-1",
+    "repository": "cig-compile",
+    "commit": "9635daf7c9e200a60918db60ced7cadf44a376ce",
     "os": "ubuntu-latest",
-    "minutes": 60,
-    "run": "cargo test --locked --no-fail-fast --workspace --lib --bins"
+    "minutes": 150,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nexport DIFF_AUDIT=1 DIFF_BODIES=every DIFF_PROFILE=seen,some DIFF_WARMED=0 DIFF_FILTER=random/\ncargo test --locked --release --test differential --no-run\nsome() { env $1=$2 cargo test --locked --release --test differential 2>&1 | tee one.log | grep -vE \"^(same|left out) \" ; }\nsome DIFF_RANDOM 1000000:120; some DIFF_TYPED_RANDOM 1000000:120; some DIFF_NESTED_RANDOM 1000000:120"
   },
   {
-    "name": "native2",
-    "repository": "cig-script",
-    "commit": "2bb8e164df4ee654656ae68b0977af9df2d57a09",
+    "name": "j2-random-2",
+    "repository": "cig-compile",
+    "commit": "9635daf7c9e200a60918db60ced7cadf44a376ce",
     "os": "ubuntu-latest",
-    "minutes": 60,
-    "run": "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true\ncargo test --locked --no-fail-fast --test native_programs --test native_cache --test hops --test programs --test engines\ncargo test --locked --release --no-fail-fast --test native_programs --test hops"
+    "minutes": 150,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nexport DIFF_AUDIT=1 DIFF_BODIES=every DIFF_PROFILE=seen,some DIFF_WARMED=0 DIFF_FILTER=random/\ncargo test --locked --release --test differential --no-run\nsome() { env $1=$2 cargo test --locked --release --test differential 2>&1 | tee one.log | grep -vE \"^(same|left out) \" ; }\nsome DIFF_CALLED_RANDOM 1000000:120; some DIFF_PLACED_RANDOM 1000000:120; some DIFF_THROUGH_RANDOM 1000000:120"
   },
   {
-    "name": "miri2-stacked",
-    "repository": "cig-script",
-    "commit": "2bb8e164df4ee654656ae68b0977af9df2d57a09",
+    "name": "j2-random-3",
+    "repository": "cig-compile",
+    "commit": "9635daf7c9e200a60918db60ced7cadf44a376ce",
     "os": "ubuntu-latest",
-    "minutes": 60,
-    "run": "rustup toolchain install nightly --profile minimal --component miri,rust-src\ncargo +nightly miri setup\nMIRIFLAGS=-Zmiri-disable-isolation cargo +nightly miri test --locked -p cig-native --lib -- text::"
+    "minutes": 150,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nexport DIFF_AUDIT=1 DIFF_BODIES=every DIFF_PROFILE=seen,some DIFF_WARMED=0 DIFF_FILTER=random/\ncargo test --locked --release --test differential --no-run\nsome() { env $1=$2 cargo test --locked --release --test differential 2>&1 | tee one.log | grep -vE \"^(same|left out) \" ; }\nsome DIFF_SHARED_RANDOM 1000000:120; some DIFF_OBJECTS_RANDOM 1000000:240; some DIFF_WRAPPED_RANDOM 1000000:120"
   },
   {
-    "name": "miri2-tree",
-    "repository": "cig-script",
-    "commit": "2bb8e164df4ee654656ae68b0977af9df2d57a09",
+    "name": "j2-random-4",
+    "repository": "cig-compile",
+    "commit": "9635daf7c9e200a60918db60ced7cadf44a376ce",
     "os": "ubuntu-latest",
-    "minutes": 60,
-    "run": "rustup toolchain install nightly --profile minimal --component miri,rust-src\ncargo +nightly miri setup\nMIRIFLAGS='-Zmiri-disable-isolation -Zmiri-tree-borrows' cargo +nightly miri test --locked -p cig-native --lib -- text::"
+    "minutes": 150,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nexport DIFF_AUDIT=1 DIFF_BODIES=every DIFF_PROFILE=seen,some DIFF_WARMED=0 DIFF_FILTER=random/\ncargo test --locked --release --test differential --no-run\nsome() { env $1=$2 cargo test --locked --release --test differential 2>&1 | tee one.log | grep -vE \"^(same|left out) \" ; }\nsome DIFF_HELD_RANDOM 1000000:240; some DIFF_FIELDS_RANDOM 1000000:240; some DIFF_BUILTINS_RANDOM 1000000:120; some DIFF_MIXED_RANDOM 1000000:120"
   }
 ]
