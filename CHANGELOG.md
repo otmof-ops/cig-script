@@ -33,6 +33,34 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A pattern is found in a fiftieth of the time, and text functions copy only what they
+  change** (#388, decision 0045). `text.matches` and the others compiled a pattern once and
+  then copied it for each call, which took two microseconds. It's lent now, and a search in
+  a short text takes 43 nanoseconds. `replace`, `lower`, `upper` and the `trim`s give back
+  the text itself where nothing in it changes, and `split`, `replace`, `find` and `count`
+  look for one character thirty-two bytes at a time. A `replace` that finds nothing takes a
+  quarter of the time and one that does half, a script that makes a page from a template
+  0.70, and one that counts words 0.59. A script that makes its patterns while it runs no
+  longer keeps all of them: there are 256 at the most.
+- **A word is found in a large map in two thirds of the time** (#388, decision 0044). Nearly
+  half of a lookup was the library's SipHash. A key's hash is two multiplications now, with a
+  secret that each thread draws at random, so that nobody can choose keys that pile up. If
+  keys pile up all the same, the map notices and goes over to SipHash.
+- **On a busy machine a script's first run gets its machine code, too** (#388, decision
+  0015). The compiler that a running script asks gave way to everything else. Where every
+  processor has something to compute, as on a build server, it never got its turn, and the
+  script stayed on its bytecode. It has an ordinary priority now until the run is over, and
+  the lowest from then on. First runs of seven programs on four processors, with four others
+  computing there, take 0.71 of the time in the mean, and two that go on for a second 0.22
+  and 0.41. It isn't build servers alone: on a desktop with a browser open, 19 of 90 starts
+  of three programs ran 1.7 to 12 times slower than the others, and now none of 90 does.
+- **A list that loses its first item moves nothing** (#388, decision 0043). `xs.remove(0)`
+  moved all the others by one place, so a queue took time by the square of its length. Now
+  the list begins one further on, and `xs.insert(0, x)` puts a value in front the same way.
+  Emptying a list of 80,000 from the front took 1.1 seconds and takes 3 milliseconds,
+  building one from the front 1.1 seconds and takes 5 milliseconds, and a queue that grows
+  to 80,000 took 1.1 seconds and takes 7 milliseconds. Taking one out in the middle moves
+  those on the shorter side of it. A list of up to 32 items is moved as before.
 - **Machine code begins a loop over a map or a text without a frame** (#388). For each
   loop that it begins over anything but a list which nobody writes to in it, a call's
   frame was stood up and taken down again. The runtime does it where the body stands now,
@@ -125,6 +153,11 @@ the release does not publish without one (`tests/release_corpus.rs`,
   turns texts into numbers 0.63, and a loop that catches an error in each turn 0.89 to
   0.93. A `try` with a `finally` or with a burn inside keeps its record, and so does
   every other one of its function.
+- **Machine code calls a function that has a `try`** (#388, decision 0038, amended). Such a
+  function was the VM's to call, so a loop that calls one hardly ever got machine code. An
+  error in it is found by where it was raised, so there is nothing to make for the call now.
+  It takes a compiler that knows of it, the next cig-compile. One with a `finally` is called
+  as before.
 - **A `cig` that was put into another folder finds its compiler again** (#388, decision 0009,
   amended). A home remembers where the compiler lay that it trusts. If that file was gone,
   every run said "no compiler is there" from then on and stayed with the bytecode, though the

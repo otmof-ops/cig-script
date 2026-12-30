@@ -2074,6 +2074,7 @@ pub(crate) mod tests {
                 given_up: 0,
                 entries: 1,
                 unit: Unit::Refused,
+                builds: 0,
             };
             assert_eq!(program.native_worked(), Some(refused));
             // A second run asks the cell, finds no unit, and reads nothing.
@@ -2113,6 +2114,7 @@ pub(crate) mod tests {
                 given_up: 0,
                 entries: 1,
                 unit: Unit::Loaded,
+                builds: 0,
             };
             assert_eq!(program.native_worked(), Some(all));
             // The run after it loads nothing more, and calls the entry.

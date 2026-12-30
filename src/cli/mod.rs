@@ -820,11 +820,16 @@ pub fn entry() -> i32 {
 
 /// How many lists, maps and scopes nobody took apart, into the file that
 /// `CIG_INTERNAL_LIVE` names: for a test that holds native code to the VM, whose
-/// counts are the same unless one of them loses a value.
+/// counts are the same unless one of them loses a value. And how many there were at the
+/// most, into the one that `CIG_INTERNAL_MOST` names: native code that lets go of a
+/// value too late prints what it should and leaves nothing behind.
 #[cfg(feature = "bench-stats")]
 pub fn write_what_is_alive() {
     if let Some(path) = std::env::var_os("CIG_INTERNAL_LIVE") {
         let _ = std::fs::write(path, format!("{}\n", crate::drops::alive()));
+    }
+    if let Some(path) = std::env::var_os("CIG_INTERNAL_MOST") {
+        let _ = std::fs::write(path, format!("{}\n", crate::drops::most_alive()));
     }
 }
 

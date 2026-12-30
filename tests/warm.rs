@@ -1633,14 +1633,14 @@ fn on_the_first_processor(place: &Place, alone: bool) -> Output {
     run.output().expect("cig runs")
 }
 
-/// A run that goes on asks a compiler, and on its only processor the two share it: one of the
-/// idle class would get its turn when the run is over. When it is, and the compiler is still at
-/// work, that one gives way. With a second processor it does so from the start, and beside a
-/// script that sleeps, where it has its turns anyway.
+/// A run that goes on asks a compiler and waits for what comes of it. So that one has its turn
+/// like the run itself, on one processor as on several: one of the idle class gets none where
+/// everybody computes. When the run is over and the compiler is still at work, it gives way. It
+/// does so from the start beside a script that sleeps, where it has its turns anyway.
 // Linux's: it reads the niceness and the scheduling class in `/proc`.
 #[cfg(target_os = "linux")]
 #[test]
-fn on_one_processor_a_run_shares_it_with_the_compiler_it_asked_until_it_is_over() {
+fn a_compiler_that_a_run_waits_for_has_its_turn_until_the_run_is_over() {
     let own = priority(&fs::read_to_string("/proc/self/stat").expect("this test's stat"));
     let several = std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
     let computes = long_until_it_began();
@@ -1675,7 +1675,7 @@ fn on_one_processor_a_run_shares_it_with_the_compiler_it_asked_until_it_is_over(
         let of = |file: &str| priority(&fs::read_to_string(place.at(file)).expect("the stat"));
         fs::write(place.at("go"), "").expect("lets it go");
         wait_for(&place.at("later"), "the compiler, after the run");
-        let expected = if alone && script == &computes {
+        let expected = if script == &computes {
             (own, (19, own.1))
         } else {
             ((19, 5), (19, 5))
@@ -1685,7 +1685,7 @@ fn on_one_processor_a_run_shares_it_with_the_compiler_it_asked_until_it_is_over(
             expected,
             "alone: {alone}, {script}"
         );
-        // One that shares the processor is the first to go all the same.
+        // It's the first to go all the same, if memory runs out.
         let goes = fs::read_to_string(place.at("goes")).expect("its place in the line");
         assert_eq!(goes, "1000\n", "alone: {alone}, {script}");
         let began = Instant::now();

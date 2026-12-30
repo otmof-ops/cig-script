@@ -417,10 +417,12 @@ struct Proto {
 impl Proto {
     /// Machine code can make the calls of it by itself, where it has a body: a
     /// frame of it is its registers alone, so nothing has to be made for one and
-    /// nothing ended with it. It has no cell, no try and no burn. (Where it has a
-    /// typed entry that a call fits, whoever knows of it calls that.)
+    /// nothing ended with it. It has no cell and no burn, and no try that the VM
+    /// keeps a record of ([`Proto::quiet`]). (Where it has a typed entry that a
+    /// call fits, whoever knows of it calls that.)
     fn can_be_called(&self) -> bool {
-        self.plain && self.handlers.is_empty() && self.regions.is_empty() && !self.requires_burn
+        let has_records = !self.handlers.is_empty() && self.quiet.is_none();
+        self.plain && !has_records && self.regions.is_empty() && !self.requires_burn
     }
 
     /// How many variables a closure of it, function `func`, captures.
@@ -977,6 +979,7 @@ impl Program {
     /// one did, with the steps all of them counted.
     pub fn native_worked(&self) -> Option<Worked> {
         let mut worked = self.held()?.worked();
+        worked.builds = self.builds.get();
         for earlier in self.earlier_builds() {
             worked.steps = worked.steps.saturating_add(earlier.worked().steps);
         }
@@ -4152,6 +4155,9 @@ enum BodyFlow {
     /// It stopped inside a call it has in place ([`native::Calls`]): the frame
     /// of that call is made and on top, with the pc it stopped at.
     Inside,
+    /// Nothing ran: the body is of an earlier build of native code than the program
+    /// has now. The driver looks for the function's body again.
+    Another,
 }
 
 /// A frame's `extra` says where its call's result goes: with this bit to the
@@ -4595,6 +4601,8 @@ impl Machine<'_, $Tier> {
     /// at pc `pc`, and come back with how it stopped (2.3, 2.4).
     /// It stops at `pc` with nothing run where there is no room for the calls
     /// it has in place.
+    /// A body of an earlier build than the program has now isn't entered
+    /// ([`BodyFlow::Another`]).
     ///
     /// Before: the context is set up with the steps left of the budget,
     /// the depth left, the frame's address (R(0)), the frame's loop
@@ -4617,6 +4625,17 @@ impl Machine<'_, $Tier> {
         body: &BodyEntry,
         at: u32,
     ) -> Result<BodyFlow, Fault> {
+        // A build may have come since the driver found this body: while a builtin made
+        // a callback, or while a body was in a call. The new build has the code of its
+        // own bodies alone, and their resume points can be others.
+        if program.builds.get() != 0 {
+            let func = self.frames.last().map_or(0, |f| f.func as usize);
+            if !program.native().is_some_and(|now| now.is_its(func, body)) {
+                #[cfg(test)]
+                FOUND_AGAIN.with(|n| n.set(n.get() + 1));
+                return Ok(BodyFlow::Another);
+            }
+        }
         let calls = body.calls();
         if calls.is_some_and(|calls| !self.has_room_in_place(calls, base)) {
             // The bytecode goes on, which has each limit where it is.
@@ -5003,6 +5022,17 @@ impl<T: Tier> Machine<'_, T> {
             (self.stack.iter().skip(from)).all(|v| !owns_memory(v)),
             "something is left in a register above a body's"
         );
+    }
+
+    /// A `call` or a method's call goes to a function that runs in registers of its own, or to
+    /// a builtin. What the last frames above this one had is still there, and nobody would
+    /// write over it for as long as the call takes. (Machine code that has the runtime make
+    /// such a call knows that nothing is left there: [`lies_from`].)
+    #[inline(always)]
+    fn leave_nothing_above(&mut self, proto: &Proto, base: usize) {
+        if T::BODIED {
+            self.leave_nothing_from(base.saturating_add(proto.reg_count));
+        }
     }
 
     /// Most registers have nothing. So they are read four at a time, and only the ones that
@@ -5557,6 +5587,11 @@ impl<T: Tier> Machine<'_, T> {
                                         (pc, base, proto) = self.top(program)?;
                                         let top = self.frames.last();
                                         body = body_of_top(program, top, proto);
+                                    }
+                                    BodyFlow::Another => {
+                                        let top = self.frames.last();
+                                        body = body_of_top(program, top, proto);
+                                        continue;
                                     }
                                 }
                                 just_at = Some(pc);
@@ -6375,6 +6410,7 @@ impl<T: Tier> Machine<'_, T> {
                 }
                 let callee = self.get(base, d.a, span)?;
                 let args = self.window(base, d.a + 1, d.b_u, span)?;
+                self.leave_nothing_above(proto, base);
                 let v = self.interp.call(&callee, args, span)?;
                 let reg = base.saturating_add(d.a as usize);
                 if !self.write_result(reg, d.c, v) {
@@ -6424,6 +6460,7 @@ impl<T: Tier> Machine<'_, T> {
                 return Ok(Flow::Return(v));
             }
             Op::CALLM => {
+                self.leave_nothing_above(proto, base);
                 let name = name(proto, d.b_u, span)?;
                 // The receiver and its arguments, `R(A)` onwards: the
                 // layout a method takes, read in place when no register
@@ -6571,6 +6608,9 @@ impl<T: Tier> Machine<'_, T> {
         };
         // What such a register has lies in its cell, and in its place anything.
         let one_carries = !proto.plain && list.iter().any(carries);
+        if d.op == Op::CALLM_L {
+            self.leave_nothing_above(proto, base);
+        }
         if d.op == Op::INTERP_L && !one_carries && is_its_own(d, list) {
             let rest = list.get(1..).unwrap_or_default();
             if self.grows_where_it_goes(proto, d, base, More::Parts(rest)) {
@@ -8591,6 +8631,9 @@ thread_local! {
     /// How often a machine of this thread handed its frames to the one that
     /// is in a build of native code that came ([`go_over`]).
     pub(crate) static WENT_OVER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How often the driver of this thread's machines had a body in hand that was of an
+    /// earlier build than the program had by then ([`BodyFlow::Another`]).
+    pub(crate) static FOUND_AGAIN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Items of a list the first tier of this thread's fast loops gave a
     /// `for` ([`fast`]'s `iternext`): a test that compares such a loop
     /// with the general path's reads it to know which of the two ran.
