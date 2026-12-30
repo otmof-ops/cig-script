@@ -93,6 +93,9 @@ pub struct Interp {
     /// ([`sample_is_the_vms`](Self::sample_is_the_vms)).
     sample_owed: u64,
     sample_code: u64,
+    /// Machine code leaves at this count, if it is in the middle of something then: the run
+    /// has to come by ([`comes_by_at`](Self::comes_by_at)). `u64::MAX` for none.
+    code_until: u64,
     /// The program the run samples, by the address its `Rc` points to:
     /// a sample that falls in another program is credited to no function.
     sampled: usize,
@@ -109,6 +112,8 @@ pub struct Interp {
     /// The bytecode VM's register vectors, kept between two runs of it
     /// (each callback from a builtin into a compiled function is one).
     pub(crate) vm_regs: Option<crate::vm::Regs>,
+    /// Registers for the functions that builtins call back.
+    pub(crate) vm_windows: crate::vm::Windows,
     /// The process ends when this interpreter's run is over
     /// ([`Interp::ends_with_the_process`]).
     pub(crate) last: bool,
@@ -198,6 +203,7 @@ impl Interp {
             quantum: 0,
             sample_owed: 0,
             sample_code: 0,
+            code_until: u64::MAX,
             sampled: 0,
             sampled_module: [0; 32],
             loop_depth: 0,
@@ -205,6 +211,7 @@ impl Interp {
             recs: Vec::new(),
             script_path: None,
             vm_regs: None,
+            vm_windows: Default::default(),
             last: false,
             recordings: None,
             samples: None,
@@ -395,11 +402,48 @@ impl Interp {
         left == 0
     }
 
-    fn sample_after(&mut self, owed: u64) {
+    /// The run is at a stop again after `steps` more of the VM's own, where it takes no sample
+    /// for now: the point has to move on all the same.
+    pub(crate) fn comes_by_after(&mut self, steps: u64) {
+        self.sample_after(steps.max(1));
+    }
+
+    /// The run is at a stop at the count `at` or right behind it, wherever it is then, or before
+    /// that where a sample is due sooner. A stop between two samples is none of them: what the
+    /// next one is owed stays as it is.
+    pub(crate) fn comes_by_at(&mut self, at: u64) {
+        // Without samples there is no stop, and nobody would let the machine code go on.
+        if self.sample_at == u64::MAX {
+            return;
+        }
+        self.code_until = at;
         let s = self.steps();
-        self.sample_at = s.saturating_add(owed);
+        let set_at = self.sample_at.saturating_sub(self.sample_owed);
+        let own = s.saturating_sub(set_at).saturating_sub(self.sample_code);
+        let left = self.sample_owed.saturating_sub(own);
+        let after = at.saturating_sub(s).max(1);
+        if after < left {
+            // What will be missing there counts as machine code's.
+            self.sample_moves(after, left, left - after);
+        }
+    }
+
+    /// The count at which machine code leaves, whatever it is given.
+    #[inline(always)]
+    pub(crate) fn code_until(&self) -> u64 {
+        self.code_until
+    }
+
+    fn sample_after(&mut self, owed: u64) {
+        self.code_until = u64::MAX;
+        self.sample_moves(owed, owed, 0);
+    }
+
+    fn sample_moves(&mut self, after: u64, owed: u64, code: u64) {
+        let s = self.steps();
+        self.sample_at = s.saturating_add(after);
         self.sample_owed = owed;
-        self.sample_code = 0;
+        self.sample_code = code;
         if self.point != 0 {
             self.point = self.sample_stop();
             self.set_steps(s);
@@ -410,6 +454,7 @@ impl Interp {
     /// budget's end, or stays held for a recording that is open. What the
     /// run was armed with, and its samples, stay to be read.
     pub(crate) fn stop_sampling(&mut self) {
+        self.code_until = u64::MAX;
         if self.sample_at == u64::MAX {
             return;
         }

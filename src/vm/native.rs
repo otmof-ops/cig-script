@@ -24,6 +24,7 @@
 //! where the stack has room for that many ([`has_room`]).
 
 use super::{Lines, Word};
+#[cfg(test)]
 use cig_bytecode::opcode::Op;
 
 use crate::diagnostics::{internal, Diagnostic};
@@ -40,7 +41,7 @@ use cig_native::frames::NEW;
 use cig_native::frames::{signature, Functions};
 use cig_native::layout;
 use cig_native::{
-    op, Code, Context, Exit, Host, Placed, Record, Rule, Site, Stop, Tables, Ty, MAX_ARGS,
+    op, Code, Context, Exit, Host, InTurn, Placed, Record, Rule, Site, Stop, Tables, Ty, MAX_ARGS,
     MAX_BODY_FRAME, MAX_FRAME,
 };
 use std::cell::{Cell, OnceCell, Ref, RefCell};
@@ -84,43 +85,13 @@ pub(crate) struct Between {
     pub(super) words: Box<[Word]>,
 }
 
-/// A frame on the bytecode of `code` comes to a way in in every turn of every
-/// loop it can be in, whatever the turn does: from the first instruction of
-/// each loop on, the bytecode meets one of `pcs` before anything is asked that
-/// can go two ways inside the loop.
-///
-/// So a body with this can be left at any step, or not be used for a while, and
-/// no frame is on its bytecode for more than a turn because of it.
-pub(super) fn comes_back(code: &[Option<DecodedInstr>], pcs: &[u32]) -> bool {
-    let loops = code.iter().flatten().filter_map(|d| {
-        let first = super::jump_target(d)?;
-        (first <= d.pc as usize).then_some((first, d.pc as usize))
-    });
-    let met = |(first, last): (usize, usize)| {
-        let mut pc = first;
-        while pc <= last {
-            if pcs.binary_search(&(pc as u32)).is_ok() {
-                return true;
-            }
-            let Some(Some(d)) = code.get(pc) else {
-                return false;
-            };
-            // A jump out of the loop ends its turns; one inside it may go
-            // round a way in, and one that always jumps is not followed.
-            let inside = super::jump_target(d).is_some_and(|to| (first..=last).contains(&to));
-            if inside
-                || matches!(
-                    d.op,
-                    Op::JMP | Op::LOOP | Op::RET | Op::TAILCALL | Op::THROW
-                )
-            {
-                return false;
-            }
-            pc += d.width as usize;
-        }
-        false
-    };
-    loops.into_iter().all(met)
+/// There is a body: one value of a byte. The cell that a function's body is found in says by
+/// the others that nobody has asked for it, or that there is none. Without them it would take
+/// 64 bytes more.
+#[repr(u8)]
+#[derive(Clone, Copy)]
+enum There {
+    Is = 1,
 }
 
 /// One function's body as the VM finds it: where it lies in [`Code`], the
@@ -162,11 +133,11 @@ pub(crate) struct BodyEntry {
     before: Cell<u64>,
     /// The steps its machine code is given at a time: a [`SLICE`], a trial's
     /// turn, none while it is off for one, or [`WHOLE`] for no end but the
-    /// budget's, which is all there is for one that does not come back.
+    /// budget's. The code of a run has a way in at each of its loops
+    /// ([`cig_native::INTERFACE`]), so it can be left at any step: the frame is
+    /// back within a turn, or the loop is the bytecode's anyway.
     share: Cell<u32>,
-    /// It has a way in at each of its loops ([`comes_back`]): only such a body
-    /// is given less than the whole budget.
-    comes_back: bool,
+    _there: There,
     /// A trial of the run found the bytecode the faster ([`BodyEntry::close`]).
     given_up: Cell<bool>,
     /// The calls that its machine code left to the VM to make.
@@ -370,7 +341,7 @@ impl BodyEntry {
             pairs: pcs.iter().map(pair_at).collect(),
             before: Cell::new(0),
             share: Cell::new(WHOLE),
-            comes_back: comes_back(lines.code, pcs),
+            _there: There::Is,
             given_up: Cell::new(false),
             carried: Cell::new(0),
             calls: None,
@@ -381,6 +352,37 @@ impl BodyEntry {
     #[inline]
     pub(super) fn calls(&self) -> Option<&Calls> {
         self.calls.as_deref()
+    }
+
+    /// What machine code does that has the VM run each of the function's instructions and
+    /// counts the steps itself: it goes on from `pc` until it has no more of them, or the VM
+    /// says that it isn't to.
+    #[cfg(test)]
+    fn goes_on<H: Host>(&self, mut pc: u32, ctx: &mut Context, host: &mut H) -> Stop {
+        loop {
+            let d = match self.at(pc as usize) {
+                Some(at) => self.taken[at as usize].expect("a way in").0,
+                None => {
+                    let between = self.between().expect("no loop runs in a body's turn");
+                    between.code[pc as usize].expect("an instruction")
+                }
+            };
+            let next = pc + d.width;
+            if d.op == Op::STEPS {
+                let steps = i64::from(d.b_u);
+                if ctx.steps_left < steps {
+                    return Stop::At(pc);
+                }
+                ctx.steps_left -= steps;
+                pc = next;
+                continue;
+            }
+            match host.run(ctx, pc, next) {
+                // What it leaves to the driver, as a return, it stops at.
+                Stop::At(on) if on != pc => pc = on,
+                stop => return stop,
+            }
+        }
     }
 
     /// The pc of the instruction after the one at `pc`: one word on, or two
@@ -444,12 +446,19 @@ impl BodyEntry {
         }
     }
 
-    /// Give its machine code `steps` at a time from here on, where the body can
-    /// be left at any of them.
+    /// What the body's machine code is given where it is entered, and the count at which that is
+    /// used up, whatever it has the interpreter run in between.
+    #[inline(always)]
+    pub(super) fn share_of(&self, interp: &Interp) -> (i64, u64) {
+        let given = self.given(budget_for(interp)).max(0) as u64;
+        let steps = interp.steps();
+        let until = steps.saturating_add(given).min(interp.code_until());
+        (until.saturating_sub(steps) as i64, until)
+    }
+
+    /// Give its machine code `steps` at a time from here on.
     fn give(&self, steps: u32) {
-        if self.comes_back {
-            self.share.set(steps);
-        }
+        self.share.set(steps);
     }
 
     /// The body is entered nowhere any more, since a trial found the bytecode
@@ -723,6 +732,8 @@ pub struct Worked {
     pub carried: u64,
     /// The builds that came while the program ran.
     pub builds: usize,
+    /// How often all of the machine code was off for a part of the run.
+    pub offs: usize,
     /// The typed entries' rows: a compiled program's own, or those of
     /// an entry of the native cache.
     pub entries: usize,
@@ -970,7 +981,7 @@ impl Native {
         if !held.is_some_and(|held| std::ptr::eq(held, body)) {
             return;
         }
-        if body.comes_back && body.share.get() != self.slice.get() {
+        if body.share.get() != self.slice.get() {
             return;
         }
         let code = match &self.code {
@@ -1039,12 +1050,6 @@ impl Native {
     /// profile, gives it from here on.
     pub(super) fn lets_go(&self) {
         self.waits.set(false);
-    }
-
-    /// The body of function `func` is held and a frame that leaves it is
-    /// back within a turn of any loop: it can be off for a while.
-    pub(super) fn comes_back(&self, func: usize) -> bool {
-        self.held_body(func).is_some_and(|body| body.comes_back)
     }
 
     /// The tests' [`Native`], for a module of `funcs` functions: no
@@ -1230,14 +1235,17 @@ impl Native {
         its.is_some_and(|its| std::ptr::eq(its, body))
     }
 
-    /// The functions whose native code can be off for a while with no harm: a
-    /// body is held, and a frame meets a way back into it in every turn of
-    /// every loop. With each the steps its body counted.
+    /// The functions whose bodies are held, so that their native code can be off
+    /// for a while. With each the steps its body counted.
     pub(super) fn to_try(&self) -> Vec<(usize, u64)> {
-        self.held_bodies()
-            .filter(|(_, body)| body.comes_back)
-            .map(|(func, body)| (func, body.own_steps()))
-            .collect()
+        let held = self.held_bodies();
+        held.map(|(func, body)| (func, body.own_steps())).collect()
+    }
+
+    /// The functions whose bodies are held and entered.
+    pub(super) fn all_to_try(&self) -> Vec<usize> {
+        let held = self.held_bodies().filter(|(_, body)| !body.is_given_up());
+        held.map(|(func, _)| func).collect()
     }
 
     /// Give the body of function `func` `steps` at a time, where it is held.
@@ -1460,11 +1468,11 @@ impl Native {
                     };
                     body.calls = Some(Box::new(calls));
                 }
+                body.give(self.slice.get());
                 #[cfg(test)]
                 if self.every_pc {
                     return Some(body);
                 }
-                body.give(self.slice.get());
                 // A compiled program's bodies are in its one mapping,
                 // each at its index in the tables: there is nothing to
                 // load. A body of an entry is read, checked, sealed and
@@ -1677,6 +1685,18 @@ impl Native {
                                     VIEW.with(|v| v.set(Some(given)));
                                     false
                                 }
+                                Ask::Builtin(which, dst) => {
+                                    let args = HANDED.with(|h| match &*h.borrow() {
+                                        Some(Value::List(args)) => args.borrow().to_vec(),
+                                        _ => Vec::new(),
+                                    });
+                                    ctx.steps_left -= ASK_STEPS.with(Cell::get);
+                                    match host.builtin(which, &args) {
+                                        cig_native::Came::Back(value) => host.take(ctx, dst, value),
+                                        cig_native::Came::Raised => return Stop::Raised(here),
+                                        cig_native::Came::AnotherWay => false,
+                                    }
+                                }
                                 Ask::Captured(up) => {
                                     let at = host.captured(up);
                                     // The test compares addresses, and reads
@@ -1726,6 +1746,9 @@ impl Native {
                             2 => Stop::Raised(pc),
                             _ => host.run(ctx, pc, pc.saturating_add(1)),
                         };
+                    }
+                    if GOES_ON.with(Cell::get) {
+                        return body.goes_on(pc, ctx, host);
                     }
                     let to = match ONE_AT_A_TIME.with(Cell::get) {
                         true => pc.saturating_add(1),
@@ -1789,6 +1812,50 @@ impl Native {
             }
         };
         bits.unwrap_or(layout::REFUSED)
+    }
+
+    /// [`Native::call_body`] on a frame of the VM's, for one of the `calls` after another
+    /// ([`Code::enter_each`]): `None` where they are over, or what the last one gave back.
+    #[inline(always)]
+    pub(super) fn call_each<H: Host<Value = Value>>(
+        &self,
+        body: &BodyEntry,
+        closure: Option<*const u8>,
+        calls: &mut impl InTurn<H>,
+        ctx: &mut Context,
+        host: &mut H,
+    ) -> Option<u64> {
+        // The tests' bodies are called one at a time.
+        #[cfg(test)]
+        if CALLING.with(|c| c.borrow().is_some()) {
+            loop {
+                let mut lent = [const { Value::Null }; layout::ARGUMENTS];
+                for (arg, its) in lent.iter_mut().zip(calls.lent()) {
+                    *arg = its.clone();
+                }
+                let mut gives = Value::Null;
+                let on = Record::Ours(closure);
+                let bits = self.call_body(body, on, (&lent, &mut gives), ctx, host);
+                if layout::returned(bits).is_none() {
+                    return Some(bits);
+                }
+                if !calls.gave(gives, ctx, host) {
+                    return None;
+                }
+            }
+        }
+        let code = match &self.code {
+            Some(code) => Some((code, body.code_index)),
+            // A body of an entry of the native cache is alone in its code.
+            None => {
+                let own = self.own.get(body.code_index).and_then(OnceCell::get);
+                own.map(|own| (own, 0))
+            }
+        };
+        match code {
+            Some((code, at)) => code.enter_each(at, closure, calls, ctx, host),
+            None => Some(layout::REFUSED),
+        }
     }
 
     /// What the section has for function `func`: neither an entry nor
@@ -2098,6 +2165,8 @@ thread_local! {
     /// back, instead of the rest of the function: the body and the
     /// bytecode then take turns at every instruction.
     pub(crate) static ONE_AT_A_TIME: Cell<bool> = const { Cell::new(false) };
+    /// A test's body goes on by itself ([`BodyEntry::goes_on`]).
+    pub(crate) static GOES_ON: Cell<bool> = const { Cell::new(false) };
     /// The tests' bodies run the instruction they are entered at
     /// through `Host::again`, as a guess that failed, and come back.
     pub(crate) static THROUGH_AGAIN: Cell<bool> = const { Cell::new(false) };
@@ -2164,9 +2233,14 @@ thread_local! {
     pub(crate) static HANDED: RefCell<Option<Value>> = const { RefCell::new(None) };
     /// The tests' bodies have calls in place ([`Placing`]).
     pub(crate) static PLACING: RefCell<Option<Placing>> = const { RefCell::new(None) };
+    /// Those of functions with a loop stay calls ([`LoopsApart`]).
+    static LOOPS_APART: Cell<bool> = const { Cell::new(false) };
     /// How many calls this thread's bodies had in place, and in how many of
     /// them they stopped with the call's frame open.
     pub(crate) static PLACED: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    /// The kind of a first argument that the tests' bodies refuse to be called with, as machine
+    /// code does that was made for others.
+    pub(crate) static REFUSES: Cell<Option<u8>> = const { Cell::new(None) };
     /// The tests' bodies call functions by themselves ([`Calling`]).
     pub(crate) static CALLING: RefCell<Option<Calling>> = const { RefCell::new(None) };
     /// How many calls this thread's bodies made by themselves: that returned,
@@ -2183,6 +2257,22 @@ thread_local! {
     /// The most closures this thread's frames held at a time when a call of one
     /// was taken in.
     pub(crate) static CLOSURES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// A body is entered or called: the tests count that, and their bodies read the program.
+#[cfg(test)]
+pub(super) fn called_in_tests(program: &Rc<super::Program>) {
+    ENTERED.with(|n| n.set(n.get() + 1));
+    PLACING.with(|p| {
+        if let Some(placing) = &mut *p.borrow_mut() {
+            placing.program = Some(Rc::clone(program));
+        }
+    });
+    CALLING.with(|c| {
+        if let Some(calling) = &mut *c.borrow_mut() {
+            calling.program = Some(Rc::clone(program));
+        }
+    });
 }
 
 /// How the tests' bodies call functions by themselves: what machine code does
@@ -2268,9 +2358,6 @@ impl Calling {
         if !proto.plain {
             return None;
         }
-        // The record is the body's own: of the function that has the call in
-        // place, where there is one.
-        let has_loops = proto.loops || !around.is_empty();
         let own = ctx.frame;
         let its = own.wrapping_add(above * cig_native::value::SIZE);
         let callee = self.callee(d, its)?;
@@ -2279,9 +2366,7 @@ impl Calling {
         by_hand::lets_go(ctx, host, first + takes..regs);
         let far = first * cig_native::value::SIZE;
         let r0 = ctx.frame.wrapping_add(far);
-        let nest = by_hand::calls(ctx, has_loops);
         if !by_hand::goes_inside(ctx, around) {
-            ctx.nest = nest;
             return None;
         }
         let args = by_hand::hands_over(ctx, first, takes);
@@ -2299,7 +2384,6 @@ impl Calling {
                 by_hand::comes_out(ctx, around.len());
                 // The registers may lie elsewhere than before the call.
                 ctx.frame = ctx.frame.wrapping_sub(far);
-                ctx.nest = nest;
                 by_hand::holds_again(ctx, first, takes, &args);
                 by_hand::lets_go(ctx, host, first..first + takes);
                 by_hand::gets(ctx, host, below, gives);
@@ -2314,7 +2398,6 @@ impl Calling {
             layout::REFUSED => {
                 count(2);
                 by_hand::comes_out(ctx, around.len());
-                ctx.nest = nest;
                 by_hand::holds_again(ctx, first, takes, &args);
                 None
             }
@@ -2345,7 +2428,8 @@ impl Calling {
         let of = self.program().funcs.get(func);
         let of = of.expect("a function that was entered");
         let functions = &self.program().functions;
-        if !by_hand::enters(ctx, functions, func, (r0, of.reg_count), marks) {
+        let is_expected = REFUSES.with(Cell::get) != Some(args[0].0);
+        if !is_expected || !by_hand::enters(ctx, functions, func, (r0, of.reg_count), marks) {
             return (layout::REFUSED, none);
         }
         for reg in (0..args.len()).chain(of.arity..of.reg_count) {
@@ -2377,7 +2461,7 @@ impl Calling {
                     if left < 0 {
                         return (Stop::At(pc).bits(), none);
                     }
-                    (ctx.steps_left, ctx.nest) = (left, d.a);
+                    ctx.steps_left = left;
                     pc += d.width;
                     continue;
                 }
@@ -2531,6 +2615,26 @@ const MOST: usize = 200;
 #[cfg(test)]
 const EACH: usize = 3;
 
+/// As long as this is there, the tests' bodies on its thread call a function that has a loop,
+/// as a compiler does where one is long or calls somebody itself.
+#[cfg(test)]
+pub(crate) struct LoopsApart;
+
+#[cfg(test)]
+impl LoopsApart {
+    pub(crate) fn from_here() -> LoopsApart {
+        LOOPS_APART.set(true);
+        LoopsApart
+    }
+}
+
+#[cfg(test)]
+impl Drop for LoopsApart {
+    fn drop(&mut self) {
+        LOOPS_APART.set(false);
+    }
+}
+
 #[cfg(test)]
 impl Placing {
     fn instr(&self, func: usize, pc: u32) -> Option<&DecodedInstr> {
@@ -2546,20 +2650,29 @@ impl Placing {
             let of = program.funcs.get(func);
             of.is_some_and(|of| of.arity == d.b_u as usize)
         };
+        let can_be = |func: usize| {
+            // That loads the function.
+            let can = program.can_be_in_place(func);
+            let has_a_loop = || program.funcs.get(func).is_some_and(|of| of.has_a_loop());
+            can && !(LOOPS_APART.get() && has_a_loop())
+        };
         let of_a_value = |d: &DecodedInstr| {
             let every = 1..program.heads.len();
-            let can = every.filter(|func| program.can_be_in_place(*func) && takes(d, *func));
+            let can = every.filter(|func| can_be(*func) && takes(d, *func));
             can.take(EACH).collect::<Vec<_>>()
         };
         let calls = |func: usize| {
             let _ = program.ready(func, Span::default());
-            let of = program.funcs.get(func).filter(|of| of.plain);
-            let code = of.into_iter().flat_map(|of| of.code.iter().flatten());
+            let of = program.funcs.get(func);
+            let code = of.map(|of| of.code.iter().flatten().map(move |d| (of, d)));
             let mut calls = Vec::new();
-            for d in code {
+            for (of, d) in code.into_iter().flatten() {
+                if of.ends_a_cell(d) {
+                    continue;
+                }
                 let named = d.c as usize;
                 let funcs = match d.op {
-                    Op::CALLF if program.can_be_in_place(named) => vec![named],
+                    Op::CALLF if can_be(named) => vec![named],
                     Op::CALL if d.c == 0 => of_a_value(d),
                     _ => continue,
                 };
@@ -2665,10 +2778,10 @@ impl Placing {
             // The context is the body's own: as a helper leaves it that is
             // asked for nothing there. (Steps that a call of the body's own
             // counted are taken from it then.)
-            let left = (ctx.frame, ctx.steps_left, ctx.nest);
+            let (frame, left) = (ctx.frame, ctx.steps_left);
             assert_eq!(host.run(ctx, pc, pc), Stop::At(pc));
-            assert_eq!((ctx.frame, ctx.nest), (left.0, left.2));
-            assert!(self.calling.is_some() || ctx.steps_left == left.1);
+            assert_eq!(ctx.frame, frame);
+            assert!(self.calling.is_some() || ctx.steps_left == left);
             if let Stop::At(next) = stop {
                 now = next;
             }
@@ -2822,6 +2935,9 @@ pub(crate) enum Ask {
     /// [`VIEW`], with which of the two it found in the last place, and the
     /// bytecode goes on as if the host had done nothing.
     Look,
+    /// `builtin(which, ..)`, with the list of [`HANDED`] for its arguments. What it gives goes
+    /// to register `dst`. The host isn't told where it stands before that.
+    Builtin(u32, u32),
 }
 
 thread_local! {
@@ -2997,7 +3113,7 @@ mod tests {
     }
 
     #[test]
-    fn a_body_is_given_its_share_of_the_budget_where_it_can_be_left() {
+    fn a_body_is_given_its_share_of_the_budget() {
         use cig_bytecode::Instr;
         // A loop over pcs 0 to 2, and an instruction after it.
         let nop = Instr::abc(Op::NOP, 0, 0, 0);
@@ -3005,9 +3121,8 @@ mod tests {
         let (_, code) = cig_bytecode::decode_table(&words).expect("decodes");
         let budgets = [i64::MAX, 1_000, 3];
         let given = |body: &BodyEntry| budgets.map(|budget| body.given(budget));
-        // With a way in at pc 1 every turn of it can be left. A body that is
-        // asked for after the run said so is given no more than it said, and
-        // neither is one that was held before.
+        // A body that is asked for after the run said so is given no more than
+        // it said, and neither is one that was held before.
         let native = Native::for_tests_resuming_at(3, 1, &[1]);
         native.in_slices(100);
         let body = asked(&native, 1, &code).expect("a body");
@@ -3019,15 +3134,13 @@ mod tests {
         native.give(1, WHOLE);
         assert_eq!(given(body), budgets);
         assert_eq!(native.to_try(), [(1, 0)]);
-        // With one after the loop alone it is given everything, whatever
-        // anybody says, and no trial is of it.
+        // So is one with a loop that has no way in: that one is the bytecode's
+        // anyway, as the compiler promises.
         let native = Native::for_tests_resuming_at(3, 2, &[3]);
         native.in_slices(100);
         let body = asked(&native, 2, &code).expect("a body");
-        assert_eq!(given(body), budgets);
-        native.give(2, 0);
-        assert_eq!(given(body), budgets);
-        assert_eq!(native.to_try(), []);
+        assert_eq!(given(body), [100, 100, 3]);
+        assert_eq!(native.to_try(), [(2, 0)]);
     }
 
     #[test]

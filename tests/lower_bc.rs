@@ -18,7 +18,7 @@ use cigscript::interp::Interp;
 use cigscript::lower::bc::{self, CompileError, Error};
 use cigscript::lower::cir::ir::{
     Block, BurnNode, Const, FuncId, Kind, MapKey, OpKind, Piece, RegionId, ShortOp, StepSite,
-    ValueId, VarId,
+    TryId, ValueId, VarId,
 };
 use cigscript::lower::cir::pass::{self, Pass};
 use cigscript::syntax::ast::{AssignOp, BinOp, BurnClass, UnOp};
@@ -543,6 +543,9 @@ fn corpus() -> Vec<(String, String)> {
     add("snuff-from-finally", "pull f() {\n  try {\n    snuff 1\n  } finally {\n    snuff 2\n  }\n}\npull g() {\n  try {\n    cough \"lost\"\n  } finally {\n    snuff 3\n  }\n}\nexhale f(), g()\n");
     add("snuff-waits-while-another-is-dropped", "pull f(n) {\n  try {\n    snuff n\n  } finally {\n    for i in 0..2 {\n      try {\n        snuff 100 + i\n      } finally {\n        break\n      }\n    }\n  }\n}\npull g(n) {\n  try {\n    cough \"x\"\n  } ashtray e {\n    snuff [n, e.message]\n  } finally {\n    for i in 0..4 {\n      try {\n        if i < 3 {\n          snuff i\n        }\n        exhale \"last\", i\n      } finally {\n        if i < 2 {\n          continue\n        }\n        n = i\n        if i == 2 {\n          continue\n        }\n      }\n    }\n  }\n}\nexhale f(1), f(2), g(3), g(4)\n");
     add("snuff-waits-while-an-error-drops-another", "pull f(n) {\n  try {\n    snuff n\n  } finally {\n    try {\n      try {\n        snuff 100\n      } finally {\n        cough \"in there\"\n      }\n    } ashtray e {\n      exhale e.message\n    }\n  }\n}\nexhale f(1), f([2])\n");
+    // One that waits for a finally that is one block for all ways, while the copy of another
+    // finally drops one that would have waited for the same.
+    add("snuff-waits-while-a-copy-drops-another", "stick seen = []\npull f(n) {\n  try {\n    try {\n      snuff [\"a\", n]\n    } finally {\n      for i in 0..4 {\n        try {\n          snuff [\"b\", i]\n        } finally {\n          if i == n {\n            break\n          }\n          if i < 9 {\n            continue\n          }\n        }\n      }\n    }\n  } finally {\n    seen.push([n].map(pack(v) => v + 1)[0])\n  }\n}\nfor n in 0..6 {\n  exhale f(n)\n}\nexhale seen\n");
     // One that waits in a finally, for the finally around that; and this drops one, too.
     add("snuff-waits-further-out", "pull f(n) {\n  try {\n    try {\n      snuff 1\n    } finally {\n      try {\n        if n > 0 {\n          snuff [n, \"second\"]\n        }\n      } finally {\n        for i in 0..2 {\n          try {\n            snuff 10\n          } finally {\n            continue\n          }\n        }\n      }\n    }\n  } finally {\n    while true {\n      try {\n        snuff 100\n      } finally {\n        try {\n          snuff 1000\n        } finally {\n          break\n        }\n      }\n    }\n    exhale \"out\", n\n  }\n}\nexhale f(0), f(1), f(2)\n");
     add("break-crosses-two", "for i in 0..3 {\n  try {\n    try {\n      if i == 1 {\n        break\n      }\n    } finally {\n      exhale \"a\", i\n    }\n  } finally {\n    exhale \"b\", i\n  }\n}\nexhale \"out\"\n");
@@ -619,8 +622,454 @@ fn corpus() -> Vec<(String, String)> {
         "pull-aliased-twice-and-kept",
         "roll kept = []\npull o() {\n  pull f() {\n    snuff len(kept)\n  }\n  stick g = f\n  roll h = g\n  kept.push(h)\n  snuff [f(), g(), h()]\n}\nexhale o()\nexhale o()\nexhale kept.map(pack(k) => k())\n",
     );
+    for (name, src) in FINALLYS {
+        add(name, src);
+    }
+    // More ways out than the copies are worth.
+    let ways = |n: u32| -> String {
+        let way = |k| format!("    if n == {k} {{\n      snuff n + 1\n    }}\n");
+        (0..n).map(way).collect()
+    };
+    for n in [20, 60] {
+        let ways = ways(n);
+        let of = format!("pull f(n) {{\n  try {{\n{ways}    if n > 70 {{\n      cough \"far\"\n    }}\n  }} finally {{\n    exhale \"fin\", n, n + 1, n + 2\n  }}\n  snuff n\n}}\n");
+        let calls = "for i in [0, 7, 59, 60, 70] {\n  exhale f(i)\n}\nf(71)\n";
+        add(
+            &format!("a-finally-with-{n}-ways-into-it"),
+            &format!("{of}{calls}"),
+        );
+    }
+    // One that has a function in it keeps its one block, and records say who came there.
+    const LAST: &str = "finally {\n";
+    let kept = format!("{LAST}exhale [1].map(pack(kept_) => kept_)\n");
+    let has_one = c.iter().filter(|(_, src)| src.contains(LAST));
+    let more =
+        has_one.map(|(name, src)| (format!("{name}-in-one-place"), src.replace(LAST, &kept)));
+    let more: Vec<(String, String)> = more.collect();
+    c.extend(more);
     c
 }
+
+/// What a `finally` can do and have done to it, where there is a copy of it for each way out.
+const FINALLYS: [(&str, &str); 14] = [
+    (
+        "a-value-waits-beside-another",
+        "pull f(n) {
+  try {
+    snuff n * 2
+  } finally {
+    for i in 0..3 {
+      try {
+        snuff 100 + i
+      } finally {
+        if i > 0 {
+          break
+        }
+        continue
+      }
+    }
+    n = 7
+  }
+}
+exhale f(1), f(2)
+",
+    ),
+    (
+        "a-snuff-in-a-copy",
+        "pull f(n) {
+  try {
+    for i in 0..3 {
+      try {
+        snuff [n, i]
+      } finally {
+        if n == i {
+          snuff \"${n} from the copy\"
+        }
+        try {
+          if n > 5 {
+            snuff \"dropped\"
+          }
+        } finally {
+          if n > 6 {
+            continue
+          }
+        }
+      }
+    }
+  } finally {
+    exhale \"out\", n
+    n = 9
+  }
+  snuff [\"behind\", n]
+}
+exhale f(0), f(1), f(6), f(7)
+",
+    ),
+    (
+        "a-written-one-between-two-kept-ones",
+        "pull f(n) {
+  for i in 0..4 {
+    try {
+      try {
+        try {
+          if i == n {
+            snuff [n, i]
+          }
+          if i == 1 {
+            continue
+          }
+          if i == 2 {
+            break
+          }
+        } finally {
+          exhale [\"inner\", i].map(pack(x) => x)
+        }
+      } finally {
+        exhale \"middle\", i
+      }
+    } finally {
+      exhale [\"outer\", i].map(pack(x) => x)
+    }
+  }
+  snuff \"none\"
+}
+exhale f(0)
+exhale f(1)
+exhale f(3)
+",
+    ),
+    (
+        "a-written-one-behind-a-kept-one",
+        "pull f(n) {
+  try {
+    try {
+      for i in 0..3 {
+        if i == n {
+          snuff [\"found\", i]
+        }
+      }
+    } finally {
+      exhale [\"first\", n].map(pack(x) => x)
+      exhale \"a\", 1.5, \"b\", 2.5, \"c\"
+    }
+  } finally {
+    exhale \"last\", n, 7
+  }
+}
+exhale f(1)
+exhale f(5)
+",
+    ),
+    (
+        "the-names-that-a-finally-sees",
+        "pull f(x) {
+  roll y = 1
+  try {
+    roll x = 20
+    roll y = x + 1
+    for x in [5, 6] {
+      if x == y - 15 {
+        snuff [x, y]
+      }
+    }
+    y = 2
+  } finally {
+    exhale x, y
+    roll z = x + y
+    y = z
+  }
+  snuff [x, y]
+}
+exhale f(3)
+exhale f(4)
+",
+    ),
+    (
+        "what-is-returned-is-what-it-was",
+        "pull f(xs, n) {
+  roll last = xs[0]
+  try {
+    if n == 0 {
+      snuff last
+    }
+    if n == 1 {
+      snuff last + n
+    }
+    if n == 2 {
+      snuff [last, n]
+    }
+    if n == 3 {
+      snuff xs
+    }
+    snuff n == 4 and last
+  } finally {
+    last = \"over\"
+    n = -1
+    xs.push(n)
+  }
+}
+for n in 0..6 {
+  exhale f([10, 20], n)
+}
+",
+    ),
+    (
+        "a-finally-with-loops-of-its-own",
+        "pull f(n) {
+  roll s = 0
+  for i in 0..5 {
+    try {
+      if i == n {
+        break
+      }
+      if i == n - 1 {
+        continue
+      }
+      s += i
+    } finally {
+      for k in 0..4 {
+        if k == 1 {
+          continue
+        }
+        if k == 3 {
+          break
+        }
+        s += 10
+      }
+      roll w = 0
+      while true {
+        w += 1
+        if w > i {
+          break
+        }
+      }
+      s += w * 1000
+    }
+  }
+  snuff s
+}
+exhale f(0), f(2), f(4), f(9)
+",
+    ),
+    (
+        "ways-out-of-a-catch",
+        "pull f(n) {
+  for i in 0..4 {
+    try {
+      cough i
+    } ashtray e {
+      if e.value == n {
+        snuff \"caught ${e.value}\"
+      }
+      if e.value == 1 {
+        continue
+      }
+      if e.value == 2 {
+        break
+      }
+      exhale \"in the catch\", i
+    } finally {
+      exhale \"fin\", i
+    }
+    exhale \"behind\", i
+  }
+  snuff \"after\"
+}
+exhale f(0)
+exhale f(1)
+exhale f(9)
+",
+    ),
+    (
+        "an-error-in-each-copy",
+        "pull f(n) {
+  for i in 0..3 {
+    try {
+      try {
+        if i == 0 {
+          continue
+        }
+        if n == 1 {
+          snuff \"no\"
+        }
+        if n == 2 {
+          cough \"first\"
+        }
+      } ashtray e {
+        exhale \"never the copy's\", e.message
+      } finally {
+        roll x = 10 / (i - n)
+        exhale \"x\", x
+      }
+    } ashtray e {
+      exhale \"out\", e.message, e.line
+      if n == 2 {
+        snuff \"left\"
+      }
+    }
+  }
+  snuff \"end\"
+}
+exhale f(0)
+exhale f(1)
+exhale f(2)
+exhale f(3)
+",
+    ),
+    (
+        "errors-that-wait-in-each-other",
+        "pull f(n) {
+  try {
+    try {
+      cough \"a\"
+    } finally {
+      try {
+        if n > 0 {
+          cough \"b\"
+        }
+      } finally {
+        try {
+          if n > 1 {
+            cough {message: \"c\", code: n}
+          }
+        } ashtray e {
+          exhale \"in\", e.message, e.code
+          if n > 2 {
+            cough \"d\"
+          }
+        } finally {
+          exhale \"innermost\"
+          if n > 3 {
+            snuff \"dropped all\"
+          }
+        }
+      }
+    }
+  } ashtray e {
+    snuff e.message
+  }
+}
+for n in 0..5 {
+  exhale f(n)
+}
+",
+    ),
+    (
+        "exit-goes-through-every-finally",
+        "pull f(n) {
+  try {
+    try {
+      exit(n)
+    } ashtray e {
+      exhale \"never\"
+    } finally {
+      exhale \"first\"
+      try {
+        cough \"x\"
+      } ashtray e {
+        exhale \"nor here\"
+      }
+    }
+  } ashtray e {
+    exhale \"never\"
+  } finally {
+    exhale \"second\"
+  }
+}
+try {
+  f(3)
+} finally {
+  exhale \"third\"
+}
+",
+    ),
+    (
+        "a-finally-writes-what-a-function-shares",
+        "roll open = 0
+roll log = []
+pull f(a) {
+  roll t = 0
+  stick add = pack(x) {
+    t += x
+    snuff t
+  }
+  open += 1
+  try {
+    if a == 2 {
+      cough \"two\"
+    }
+    snuff add(a)
+  } finally {
+    open -= 1
+    t = 100
+    log.push([open, add(1)])
+  }
+}
+for a in 0..4 {
+  try {
+    exhale f(a), open
+  } ashtray e {
+    exhale e.message, open
+  }
+}
+exhale log
+",
+    ),
+    (
+        "at-the-top-of-a-script",
+        "roll n = 0
+for x in [1, 2, 3, 4] {
+  try {
+    if x == 2 {
+      continue
+    }
+    n += x
+    if x == 3 {
+      break
+    }
+  } ashtray {
+    exhale \"no\"
+  } finally {
+    n *= 10
+  }
+}
+try {
+  n += 1
+} finally {
+  try {
+    n += 2
+  } finally {
+    n += 3
+  }
+}
+exhale n
+",
+    ),
+    (
+        "a-list-walked-while-it-changes",
+        "roll xs = [1, 2, 3]
+roll n = 0
+for x in xs {
+  try {
+    if x % 2 == 0 {
+      continue
+    }
+    for y in xs {
+      if y == x {
+        break
+      }
+      n += y
+    }
+  } finally {
+    if len(xs) < 9 {
+      xs.push(x + 3)
+    }
+  }
+}
+exhale n, xs
+",
+    ),
+];
 
 // ----- item 4: run it -----------------------------------------------------------
 
@@ -913,6 +1362,7 @@ fn every_cir_kind_is_lowered_or_refused() {
             Kind::Exhale(_) => "exhale",
             Kind::Burn(_) => "burn",
             Kind::Try { .. } => "try",
+            Kind::LeaveTry { .. } => "leave",
             Kind::If { .. } => "if",
             Kind::Loop { .. } => "loop",
             Kind::ForEach { .. } => "foreach",
@@ -1006,9 +1456,14 @@ fn every_cir_kind_is_lowered_or_refused() {
             label_at: None,
         })),
         Kind::Try {
+            id: TryId(1),
             body: Block::default(),
             catch: None,
             finally: None,
+        },
+        Kind::LeaveTry {
+            of: TryId(1),
+            run: None,
         },
         Kind::If {
             cond: v,
@@ -1066,6 +1521,7 @@ fn every_cir_kind_is_lowered_or_refused() {
         "exhale lowered",
         "burn lowered",
         "try lowered",
+        "leave lowered",
         "if lowered",
         "loop lowered",
         "foreach lowered",
@@ -1278,11 +1734,11 @@ fn real_programs_lower_or_name_what_refuses_them() {
 }
 
 /// The tries of a function that the lowering writes need no record
-/// (`cigscript::cig_bytecode::quiet`), unless one has a `finally` or a burn is opened in
-/// one: of every script in this checkout. So a `try` costs a script nothing where it
-/// raises nothing, whatever stands around it.
+/// (`cigscript::cig_bytecode::quiet`), unless a burn is opened in one, or one has a `finally`
+/// that isn't written out: of every script in this checkout. So a `try` costs a script
+/// nothing where it raises nothing, whatever stands around it.
 #[test]
-fn a_lowered_functions_tries_need_no_record_without_a_finally_and_a_burn() {
+fn a_lowered_functions_tries_need_no_record_without_a_burn_and_a_long_finally() {
     use cigscript::cig_bytecode::{decode_table, module::Function, Op, Quiet, RESERVED_U32};
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let mut todo: Vec<_> = ["bench", "docs", "examples", "tests"]
@@ -1306,7 +1762,7 @@ fn a_lowered_functions_tries_need_no_record_without_a_finally_and_a_burn() {
             }
         }
     }
-    let (mut quiet, mut wait, mut burn) = (0, 0, 0);
+    let (mut quiet, mut written, mut wait, mut burn) = (0, 0, 0, 0);
     for (name, src) in &scripts {
         let Ok(m) = bc::compile(src, name, &pass::default_passes()) else {
             continue;
@@ -1318,26 +1774,58 @@ fn a_lowered_functions_tries_need_no_record_without_a_finally_and_a_burn() {
                 continue;
             }
             let (_, code) = decode_table(&f.instrs).expect("it decodes");
+            let has_a_finally = f.handlers.iter().any(|h| h.finally_pc != RESERVED_U32);
             if Quiet::of(f, &code).is_some() {
                 quiet += 1;
-                continue;
-            }
-            if f.handlers.iter().any(|h| h.finally_pc != RESERVED_U32) {
-                wait += 1;
+                written += usize::from(has_a_finally);
                 continue;
             }
             // In the body of one, or in the catch, which lies behind it.
-            let burns = code.iter().flatten().filter(|d| d.op == Op::BURN_ENTER);
+            let of = |op: Op| code.iter().flatten().filter(move |d| d.op == op);
             let within = |pc: u32| f.handlers.iter().any(|h| h.pc_start <= pc);
-            assert!({ burns }.any(|d| within(d.pc)), "{name}: {}", f.name);
-            burn += 1;
+            if of(Op::BURN_ENTER).any(|d| within(d.pc)) {
+                burn += 1;
+                continue;
+            }
+            // What keeps its one block has a function in it, or many ways lead there, or
+            // the `try` stands in a burn.
+            let has_a_function = of(Op::CLOSURE).any(|d| within(d.pc));
+            let is_long = of(Op::TRY_LEAVE).count() > 60;
+            let in_a_burn = of(Op::BURN_ENTER).count() > 0;
+            let why = has_a_finally && (has_a_function || is_long || in_a_burn);
+            assert!(why, "{name}: {}", f.name);
+            wait += 1;
         }
     }
     let of = scripts.len();
-    let said =
-        format!("{quiet} need none, {wait} have a `finally`, {burn} a burn, of {of} scripts");
+    let said = format!(
+        "{quiet} need none, {written} of them with a `finally`; {wait} have one in one place, {burn} a burn, of {of} scripts"
+    );
     println!("functions with tries: {said}");
-    assert!(quiet > 20 && wait > 5 && burn > 0, "{said}");
+    assert!(
+        quiet > 60 && written > 30 && wait > 30 && burn > 0,
+        "{said}"
+    );
+}
+
+/// A loop's constants lie in registers, made once in front of it. A way out of the loop and of
+/// a `try` around it has a copy of the `finally` in there, and a loop in that one has constants
+/// of its own. The loop that's left keeps the ones it has for the turns that go on.
+#[test]
+fn a_loop_in_a_copy_of_a_finally_has_constants_of_its_own() {
+    let last = "for k in 0..3 {\n      if t > 5000 { t = 6000 }\n    }";
+    let src = format!(
+        "pull f(n) {{\n  roll t = 0\n  try {{\n    for i in 0..n {{\n      if i > 2000 {{ snuff t }}\n      if t > 3000 {{ t = 4000 }}\n      t += i\n    }}\n  }} finally {{\n    {last}\n  }}\n  snuff t\n}}\nexhale f(5), f(9000)\n"
+    );
+    for level in [0, 1] {
+        let m = compile(&src, level);
+        assert_eq!(vm(&m, 0), tree_walker(&src, 0), "-O{level}");
+        let text = bc::disassemble(&m);
+        let loads = |n: u32| text.matches(&format!(", {n}\n")).count();
+        // The `finally` is there three times: behind the `snuff`, behind the body, for errors.
+        assert_eq!([5000, 6000].map(loads), [3, 3], "-O{level}:\n{text}");
+        assert_eq!([2000, 3000, 4000].map(loads), [1; 3], "-O{level}:\n{text}");
+    }
 }
 
 // ----- burns, `pack` and chains (the fourth part) -------------------------------------

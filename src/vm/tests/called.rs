@@ -129,15 +129,34 @@ fn a_function_whose_try_needs_no_record_is_a_bodys_to_call() {
     // error in six turns, and so does `tried`, whose catch is the bytecode's. What `tried`
     // calls in the first turn, which is the VM's own, its body calls.
     assert_eq!(calls, [10, 12, 0], "{said}");
-    // One with a `finally` has records, and is the VM's to call. So a body calls `half` alone.
-    let kept = tried.replace(
-        "  }\n  snuff 0 - x",
-        "  } finally {\n    x += 0\n  }\n  snuff 0 - x",
+    // So it is with a `finally`, but not where that has a function in it. Then there is one
+    // for all who come into it, the VM keeps records, and a body calls `half` alone.
+    for (last, by_bodies) in [("0", [10, 12, 0]), ("[0].map(pack(v) => v)[0]", [5, 6, 0])] {
+        let finally = format!("  }} finally {{\n    x += {last}\n  }}\n  snuff 0 - x");
+        let tried = tried.replace("  }\n  snuff 0 - x", &finally);
+        let src = format!("{half}{tried}{turns}");
+        assert_eq!(script_agrees_under_bodies(&src, 0), said);
+        for budget in (1..240).step_by(17) {
+            script_agrees_under_bodies(&src, budget);
+        }
+        let (_, (calls, _)) = called(&src, PLAIN);
+        assert_eq!(calls, by_bodies, "{src}");
+    }
+    // Nor does it matter whether its errors come out. With none each of the 22 calls ends well.
+    let through = tried.replace(
+        "ashtray e {\n    x = len(e.message)",
+        "finally {\n    x += 0",
     );
-    let src = format!("{half}{kept}{turns}");
-    assert_eq!(script_agrees_under_bodies(&src, 0), said);
-    let (_, (calls, _)) = called(&src, PLAIN);
-    assert_eq!(calls, [5, 6, 0]);
+    let src = format!("{half}{through}{turns}").replace("tried(i)", "tried(i * 2)");
+    let caught = src.replace(
+        "  t = t * 2 + tried(i * 2)\n",
+        "  try {\n    t += tried(i)\n  } ashtray e {\n    t += len(e.message)\n  }\n",
+    );
+    for (src, ended) in [(src, [22, 0, 0]), (caught, [10, 12, 0])] {
+        script_agrees_under_bodies(&src, 0);
+        let (said, (calls, _)) = called(&src, PLAIN);
+        assert_eq!(calls, ended, "{said}");
+    }
 }
 
 /// The budget ends inside a call whose caller is in a loop, and nothing was asked
@@ -314,8 +333,10 @@ fn a_function_whose_frame_is_more_than_registers_is_the_vms_to_call() {
     let a_loop = of("  roll s = 0\n  for k in 0..x {\n    s += k\n  }\n  snuff s\n");
     // So is a frame with a try whose errors are found by where they were raised.
     let a_try = of("  try {\n    snuff x\n  } ashtray e {\n    snuff 0\n  }\n");
-    // A try that the VM has a record of, a register a closure shares, and an open burn.
     let a_finally = of("  try {\n    snuff x\n  } finally {\n    x += 1\n  }\n");
+    // A try that the VM has a record of, a register a closure shares, and an open burn.
+    let a_record =
+        of("  try {\n    snuff x\n  } finally {\n    x += [1].map(pack(y) => y)[0]\n  }\n");
     let shared = of("  roll n = x\n  stick g = pack() => n\n  n = n + 1\n  snuff g()\n");
     let a_burn = of("  burn {\n    snuff x\n  }\n");
     // And a caller with a shared register, whose calls take cells away.
@@ -324,7 +345,8 @@ fn a_function_whose_frame_is_more_than_registers_is_the_vms_to_call() {
         ("registers alone", &plain, 4),
         ("a loop", &a_loop, 4),
         ("a try", &a_try, 4),
-        ("a try with a finally", &a_finally, 0),
+        ("a try with a finally", &a_finally, 4),
+        ("a try with a record", &a_record, 0),
         ("a shared register", &shared, 0),
         ("a burn", &a_burn, 0),
         ("a caller with a shared register", &caller, 0),
@@ -395,9 +417,10 @@ fn a_closure_is_held_for_as_long_as_a_call_of_it_lasts() {
 
 #[test]
 fn a_call_inside_a_call_in_place_leaves_a_word_for_each() {
-    // `sum` has a loop, so nobody has it in place, and `twice` and `more` have
-    // none: the top level has those in place, one in the other, and calls `sum`
-    // from inside the inner one.
+    // `sum` has a loop, and stays a call here. `twice` and `more` have none: the top
+    // level has those in place, one in the other, and calls `sum` from inside the
+    // inner one.
+    let _apart = native::LoopsApart::from_here();
     let functions = "pull sum(xs) {\n  roll t = 0\n  for x in xs {\n    t += x\n  }\n  snuff t\n}\npull twice(xs) {\n  stick a = sum(xs)\n  snuff a + sum(xs)\n}\npull more(xs, n) {\n  stick a = twice(xs)\n  snuff a + n\n}\n";
     let src =
         format!("{functions}roll t = 0\nfor i in 0..9 {{\n  t += more([i, 1], i)\n}}\nexhale t\n");
@@ -725,7 +748,8 @@ fn a_call_that_the_runtime_carries_finds_nothing_of_one_in_place() {
     let (lists, numbers): (String, String) = (each("[i]"), each("i"));
     // The top level has `outer` in place, and `keeps` in that. `shares` is the runtime's to
     // call: a function inside it writes its variable. The body of `goes_on` has `between` in
-    // place, and calls `deep` from there by itself, since that has a loop.
+    // place, and calls `deep` from there by itself, since that has a loop and stays a call.
+    let _apart = native::LoopsApart::from_here();
     let src = format!(
         "pull keeps(i) {{\n{lists}  snuff len(v0) + len(v19)\n}}\n\
          pull deep(i) {{\n{numbers}  for j in 0..2 {{ v19 = v19 + j }}\n  snuff i + v19\n}}\n\

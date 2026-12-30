@@ -1,0 +1,139 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# Functions that are handed to `map`, `filter`, `sort_by` and the like, over lists of 1 to 20
+# items and some of 300: what scripts have them reckon, compare, read, make and call. The
+# release build is trained on this (decision 0014). The VM has a loop of its own for such
+# functions (decision 0047), and what none of them does here is slow in there.
+roll seed = 7
+pull random(below) {
+  seed = seed * 16807 % 2147483647
+  snuff seed % below
+}
+
+stick numbers = []
+stick floats = []
+stick names = []
+stick people = []
+stick pairs = []
+for many in [1, 2, 3, 4, 5, 6, 8, 10, 14, 20, 300] {
+  stick ns = []
+  stick fs = []
+  stick ts = []
+  stick ps = []
+  stick es = []
+  for i in 0..many {
+    stick n = random(1000)
+    ns.push(n)
+    fs.push(n / 7.0)
+    ts.push("name ${n}")
+    ps.push({name: "p${n}", age: n % 90, city: "city ${n % 5}", on: n % 3 != 0, tags: ["a", "b${n % 4}"]})
+    es.push([i, n, n % 7])
+  }
+  numbers.push(ns)
+  floats.push(fs)
+  names.push(ts)
+  people.push(ps)
+  pairs.push(es)
+}
+
+pull twice(x) { snuff x * 2 }
+pull quote(s) { snuff "\"" + s + "\"" }
+pull escape(s) {
+  if s.len() > 6 { snuff s.replace("&", "&amp;") }
+  snuff s
+}
+pull safe(x) {
+  try {
+    if x % 50 == 7 { cough "seven" }
+    snuff x
+  } ashtray e {
+    snuff 0
+  }
+}
+
+pull of_numbers(ns, k) {
+  roll t = 0
+  t += ns.map(pack(x) => x + 1).len()
+  t += ns.map(pack(x) => x * k - 1).len()
+  t += ns.map(pack(x) => (x + k) * (x - k) % 1009).len()
+  t += ns.map(pack(x) => null).len()
+  t += ns.map(pack(x) => x % k + x / k).len()
+  t += ns.map(pack(x) => x < k).len() + ns.map(pack(x) => x <= k).len()
+  t += ns.filter(pack(x) { if x == k { snuff false }; snuff true }).len()
+  t += ns.filter(pack(x) => x % 2 == 0).len()
+  t += ns.filter(pack(x) => x > 500 and x != 700).len()
+  t += ns.filter(pack(x) => x < 100 or not (x <= 900)).len()
+  t += ns.reduce(pack(a, x) => a + x, 0)
+  t += ns.reduce(pack(a, x) { if x > a { snuff x }; snuff a }, 0)
+  t += ns.map(pack(x) { if x < 300 { snuff -x }; roll y = x / 2; y -= k; snuff y }).len()
+  t += ns.map(pack(x) { roll n = 0; for i in 0..x % 4 { n += i * k }; snuff n }).len()
+  t += ns.map(pack(x) => [x, x + k]).len()
+  t += ns.map(twice).len() + ns.map(str).len() + ns.map(safe).len()
+  t += ns.map(pack(x) => twice(x) + 1).len()
+  t += ns.sort_by(pack(x) => -x)[0]
+  if ns.any(pack(x) => x > 990) { t += 1 }
+  if ns.all(pack(x) => x >= 5) { t += 1 }
+  if ns.find(pack(x) => x == 123) == null { t += 1 }
+  roll sum = 0
+  ns.each(pack(x) { sum += x })
+  snuff t + sum
+}
+
+pull of_floats(fs, half) {
+  roll t = fs.map(pack(x) => x * half + 0.5).len()
+  t += fs.map(pack(x) => (x - half) / 3 - 1.5).len()
+  t += fs.map(pack(x) => x / half - half).len() + fs.map(pack(x) => x < half).len()
+  t += fs.filter(pack(x) => x <= 70.5).len() + fs.filter(pack(x) => x > half).len()
+  stick squares = fs.reduce(pack(a, x) => a + x * x, 0.0)
+  stick low = fs.reduce(pack(a, x) { if x < a { snuff x }; snuff a }, 1000.0)
+  t += fs.sort_by(pack(x) => -x).len()
+  if squares > low { t += 1 }
+  snuff t
+}
+
+pull of_texts(ts, end) {
+  roll t = ts.map(pack(s) => "<li>${s}</li>").len()
+  t += ts.map(pack(s) => s + end).len()
+  t += ts.map(quote).join(", ").len() + ts.map(escape).join("").len()
+  t += ts.map(pack(s) => s.upper()).len() + ts.map(pack(s) => s.split(" ")).len()
+  t += ts.filter(pack(s) => s == "name 3" or s != end).len()
+  t += ts.filter(pack(s) => s.contains("7")).len() + ts.filter(pack(s) => len(s) > 6).len()
+  t += ts.sort_by(pack(s) => s.len())[0].len() + ts.map(pack(s) => {text: s, size: s.len()}).len()
+  snuff t
+}
+
+pull of_records(ps, more) {
+  roll t = ps.map(pack(p) => p.name).join(" ").len()
+  t += ps.filter(pack(p) => p.on).len() + ps.filter(pack(p) => p.age >= 30 and p.on).len()
+  t += ps.filter(pack(p) => p.city == "city 1").len()
+  t += ps.sort_by(pack(p) => p.age)[0].age + ps.sort_by(pack(p) => [p.city, -p.age])[0].age
+  t += ps.map(pack(p) => {name: p.name, years: p.age + more}).len()
+  t += ps.map(pack(p) => "${p.name} is ${p.age}").join(";").len()
+  t += ps.map(pack(p) => p.tags[1]).len() + ps.reduce(pack(a, p) => a + p.age, 0)
+  ps.each(pack(p) { p.age = (p.age + more) % 90 })
+  if ps.any(pack(p) => p.age > 88) { t += 1 }
+  if ps.all(pack(p) => p.tags.len() == 2) { t += 1 }
+  stick off = ps.find(pack(p) => not p.on)
+  if off != null { t += off.age }
+  snuff t
+}
+
+pull of_pairs(es) {
+  roll t = es.map(pack(e) => e[0] + e[1]).len()
+  t += es.sort_by(pack(e) => [-e[2], e[0]])[0][1]
+  t += es.map(pack(e) { roll n = 0; for x in e { n += x }; snuff n }).len()
+  stick seen = {}
+  es.each(pack(e) { seen["${e[2]}"] = e[0] })
+  stick kept = []
+  es.each(pack(e) { if e[2] > 3 { kept.push(e[1]) } })
+  snuff t + seen.len() + kept.len()
+}
+
+roll all = 0
+for again in 0..5 {
+  for n in 0..numbers.len() {
+    all += of_numbers(numbers[n], again % 5 + 2) + of_floats(floats[n], 0.5 + again)
+    all += of_texts(names[n], "!") + of_records(people[n], again) + of_pairs(pairs[n])
+  }
+}
+exhale all

@@ -144,7 +144,7 @@ Code that was there before stays until the run ends, since a frame may be in it.
 - What the run found is kept, as before. It usually found more than it had asked about, since it ran on: the profile is then a new one, and a later run that agrees with it asks once more. So a long script is compiled twice in its first runs, in the background, and then no more.
 - Where a process is at work still, the run starts no other.
 - **Its time is no sample** of either path (decision 0012): it was on both.
-- A script whose first run got its code this way has no run on the bytecode to hold the next ones to. The fifth run after it is one: three on the native code are held to it, and where they are plainly faster that is all.
+- A script whose first run got its code this way has no run on the bytecode to hold the next ones to. They are held to parts of themselves for which their code was off, and short ones to how this run began, before its code came (decision 0012, section 1, amended on 30 December 2026). Until then the fifth run after it was on the bytecode for that.
 
 **Where memory is short** (added on 30 December 2026). The table above says of a compiler that eats all the memory there is that it costs a run its compile. In a container that wasn't so. The container has a limit for all of its processes together, and when they reach it the kernel ends the largest one, which can be the run: Bounce and Json of Are We Fast Yet ran in 16 and 32 MB with no compiler there, and with one they were ended in 32 and 128. So
 

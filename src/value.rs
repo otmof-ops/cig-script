@@ -499,7 +499,20 @@ impl Effect {
     }
 }
 
-pub type BuiltinFn = fn(&mut Interp, &[Value], Span) -> Result<Value, Diagnostic>;
+/// A builtin's function, by what it is given beside its arguments and the call's position.
+#[derive(Clone, Copy)]
+pub enum BuiltinFn {
+    /// The interpreter: to run a function of the script's, to change the world, or to note
+    /// what it read.
+    With(fn(&mut Interp, &[Value], Span) -> Result<Value, Diagnostic>),
+    /// Nothing. So what it does is done to its arguments alone, and it can't know who calls it:
+    /// machine code does by itself, and no frame has to stand for that
+    /// (`cig_native::Helpers::builtin`).
+    Alone(AloneFn),
+}
+
+/// The function of a builtin that is given its arguments and nothing else.
+pub type AloneFn = fn(&[Value], Span) -> Result<Value, Diagnostic>;
 
 #[derive(Clone, Copy)]
 pub struct Builtin {
@@ -519,6 +532,10 @@ pub struct Builtin {
     /// ([`crate::interp`]'s `over`). Without it: a line of standard input, a
     /// wait, a line of the log, a chain, a pass.
     pub repeats: bool,
+    /// It may change the list or the map that is its first argument: `push`, `set`. One
+    /// without it leaves every argument as it was, so whoever has read something of theirs
+    /// can go on with that. A test holds those that are [`BuiltinFn::Alone`] to it.
+    pub changes: bool,
 }
 
 impl Builtin {
@@ -536,6 +553,33 @@ impl Builtin {
             calls_back: true,
             ..self
         }
+    }
+
+    /// The same builtin, marked as one that changes what it is called on.
+    pub const fn changing(self) -> Builtin {
+        Builtin {
+            changes: true,
+            ..self
+        }
+    }
+
+    /// Call it. Whoever does has asked whether it takes so many arguments, and what it may do.
+    #[inline(always)]
+    pub fn run(
+        &self,
+        interp: &mut Interp,
+        args: &[Value],
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        match self.func {
+            BuiltinFn::With(f) => f(interp, args, span),
+            BuiltinFn::Alone(f) => f(args, span),
+        }
+    }
+
+    /// It is given its arguments and nothing else.
+    pub fn is_alone(&self) -> bool {
+        matches!(self.func, BuiltinFn::Alone(_))
     }
 
     /// `n` arguments are within the builtin's arity.
@@ -927,24 +971,43 @@ pub fn push_int(out: &mut String, i: i64) {
 /// `i` in decimal, written into `digits` from its end, sign first where
 /// there is one: what [`push_int`] appends, with no `String` made. The
 /// most an `i64` takes is twenty bytes.
+#[inline]
 pub fn int_text(i: i64, digits: &mut [u8; 20]) -> &str {
+    // Digits and a sign are ASCII.
+    std::str::from_utf8(int_bytes(i, digits)).unwrap_or_default()
+}
+
+/// [`int_text`] as bytes.
+pub(crate) fn int_bytes(i: i64, digits: &mut [u8; 20]) -> &[u8] {
+    /// The numbers below a hundred with two digits each: a division gives both at once.
+    const PAIRS: [[u8; 2]; 100] = {
+        let mut pairs = [[0; 2]; 100];
+        let mut n = 0;
+        while n < 100 {
+            pairs[n] = [b'0' + (n / 10) as u8, b'0' + (n % 10) as u8];
+            n += 1;
+        }
+        pairs
+    };
     let mut at = digits.len();
     let mut n = i.unsigned_abs();
-    loop {
+    while n >= 10 {
+        let pair = PAIRS[(n % 100) as usize];
+        n /= 100;
+        at -= 2;
+        digits[at] = pair[0];
+        digits[at + 1] = pair[1];
+    }
+    // What is left is one digit, or nothing where a pair was the last.
+    if n > 0 || at == digits.len() {
         at -= 1;
-        // `n % 10` is below 10, so the digit is ASCII.
-        digits[at] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
+        digits[at] = b'0' + n as u8;
     }
     if i < 0 {
         at -= 1;
         digits[at] = b'-';
     }
-    // Digits and a sign are ASCII.
-    std::str::from_utf8(&digits[at..]).unwrap_or_default()
+    &digits[at..]
 }
 
 /// The text of these values one after another, each as [`Value::write_display`] writes it.
@@ -1089,6 +1152,26 @@ pub fn try_build_str<E>(write: impl FnOnce(&mut String) -> Result<(), E>) -> Res
             write(&mut own)?;
             Ok(Value::Str(Text::read(&own)))
         }
+    })
+}
+
+/// What `f` makes with the buffer of [`build_str`], as bytes. It's empty.
+pub(crate) fn with_scratch<T>(f: impl FnOnce(&mut Vec<u8>) -> T) -> T {
+    SCRATCH.with(|cell| {
+        // In use further up the stack: a buffer of its own.
+        let kept = cell
+            .try_borrow_mut()
+            .map(|mut kept| std::mem::take(&mut *kept));
+        let mut bytes = kept.unwrap_or_default().into_bytes();
+        bytes.clear();
+        let made = f(&mut bytes);
+        bytes.clear();
+        if bytes.capacity() <= SCRATCH_KEEP {
+            if let (Ok(mut kept), Ok(empty)) = (cell.try_borrow_mut(), String::from_utf8(bytes)) {
+                *kept = empty;
+            }
+        }
+        made
     })
 }
 
@@ -1586,9 +1669,10 @@ mod tests {
             effect: Effect::Pure,
             min_args: 0,
             max_args: Some(0),
-            func: placeholder_builtin,
+            func: BuiltinFn::With(placeholder_builtin),
             calls_back: false,
             repeats: true,
+            changes: false,
         });
         let module = Rc::new(Module {
             name: "noop",
@@ -1687,6 +1771,31 @@ mod writer_tests {
             assert_eq!(Value::Int(i).display(), i.to_string());
             assert_eq!(Value::Int(i).repr(), i.to_string());
         }
+    }
+
+    #[test]
+    fn the_buffer_is_lent_as_bytes_from_wherever_it_is() {
+        let word = |more: &str| {
+            with_scratch(|out| {
+                assert!(out.is_empty());
+                out.extend_from_slice(more.as_bytes());
+                // Somebody asks for it while it's lent.
+                let inner = build_str(|o| o.push_str("cd"));
+                out.extend_from_slice(inner.display().as_bytes());
+                Text::from_bytes(out).expect("a text").to_string()
+            })
+        };
+        assert_eq!(word("ab"), "abcd");
+        // And while it's in use up the stack.
+        let v = build_str(|out| {
+            out.push('<');
+            out.push_str(&word("é"));
+            out.push('>');
+        });
+        assert_eq!(v.display(), "<écd>");
+        assert_eq!(word(&"x".repeat(SCRATCH_KEEP)).len(), SCRATCH_KEEP + 2);
+        assert_eq!(word("").len(), 2);
+        assert!(Text::from_bytes(b"\xc3").is_err());
     }
 
     #[test]

@@ -17,6 +17,8 @@ use cig_bytecode::{
 use cig_native::tagset::TagSet;
 use indexmap::IndexMap;
 
+/// Calls that a builtin makes.
+mod again;
 /// Calls a body makes by itself.
 mod called;
 /// Everyday forms in the second tier: two lists joined, and a method
@@ -1479,6 +1481,97 @@ fn the_hosts_quick_reads_an_upvalue_and_calls_a_builtin() {
     );
 }
 
+/// A builtin that looks at nothing but its arguments is called where no frame stands for it. Its
+/// error comes to the VM without a place, and gets the one of the instruction that the body
+/// returns with: in the function that called it, also where that isn't the one the VM entered.
+#[test]
+fn a_builtins_error_gets_its_place_when_the_body_has_returned() {
+    use super::native::{Ask, ASK_IN, ASK_STEPS};
+    // `pull f(x) { snuff len(x) }`, called by the top level with an int.
+    let len = catalogue_index("len");
+    let mut f = child_fn(
+        "f",
+        1,
+        3,
+        vec![
+            abc(Op::MOV, 2, 0, 0),
+            abc(Op::CALLB, 1, len as u8, 1),
+            ret(1),
+        ],
+    );
+    f.span_base = SpanBase {
+        byte_offset: 100,
+        line: 20,
+        col: 1,
+    };
+    f.lines = vec![LineEntry {
+        pc: 1,
+        span_off: 4,
+        span_len: 5,
+        line_off: 1,
+        col: 9,
+    }];
+    let mut main = main_fn(
+        3,
+        vec![
+            Instr::abx(Op::CLOSURE, 0, 0),
+            Instr::asbx(Op::LOADINT, 1, 3),
+            abc(Op::CALL, 0, 1, 0),
+            ret(0),
+        ],
+    );
+    main.children = vec![f];
+    let m = module(main);
+    let which = crate::stdlib::Alone::function(len as u32, 1).expect("it is alone");
+    let ask = Ask::Builtin(which.number(), 1);
+    let given = |v: Value| Value::list(vec![v]);
+    ASK_IN.with(|c| c.set(Some(1)));
+    let want = err(&m);
+    let e = handed(&m, 1, ask, 2, &given(Value::Int(3)))
+        .err()
+        .expect("raised");
+    assert_eq!(
+        (e.code, &e.message, e.span, e.line, e.col),
+        (want.code, &want.message, want.span, want.line, want.col)
+    );
+    assert_eq!(want.span, Some(Span::new(104, 109, 21, 9)));
+    // Where it gives something the body goes on with that.
+    let got = handed(&m, 1, ask, 2, &given(Value::str("four")));
+    assert_eq!(got.expect("ran").repr(), "4");
+    // And where there is no such builtin nothing was done: the bytecode makes the call.
+    let none = Ask::Builtin(
+        crate::stdlib::Alone::method("get", 2)
+            .expect("two")
+            .number(),
+        1,
+    );
+    let e = handed(&m, 1, none, 2, &given(Value::Int(3)))
+        .err()
+        .expect("raised");
+    assert_eq!(
+        (e.code, &e.message, e.span),
+        (want.code, &want.message, want.span)
+    );
+    ASK_IN.with(|c| c.set(None));
+    // The steps that the body took up to the call are the run's.
+    let steps = |taken: i64| {
+        ASK_STEPS.with(|c| c.set(taken));
+        super::native::ASK_AT.with(|c| c.set(Some((1, ask, 2))));
+        super::native::ASK_IN.with(|c| c.set(Some(1)));
+        super::native::HANDED.with(|h| *h.borrow_mut() = Some(given(Value::Int(3))));
+        let mut i = interp();
+        let before = i.steps();
+        let r = run(&mut i, &program_with_test_bodies(&m));
+        super::native::HANDED.with(|h| *h.borrow_mut() = None);
+        super::native::ASK_IN.with(|c| c.set(None));
+        super::native::ASK_AT.with(|c| c.set(None));
+        ASK_STEPS.with(|c| c.set(0));
+        assert!(r.is_err(), "the call raises");
+        i.steps() - before
+    };
+    assert_eq!(steps(5) - steps(0), 5);
+}
+
 #[test]
 fn the_hosts_quick_writes_a_captured_variable() {
     // `v = "b"` in a closure over `v = 1`: a value that owns memory is the
@@ -1788,7 +1881,11 @@ fn the_host_says_where_what_a_closure_captured_lies() {
                 let (_, code) = decode_table(&m.main.instrs).expect("decodes");
                 let mut calls = code.iter().flatten().filter(|d| d.op == Op::CALL);
                 let last = calls.next_back().expect("a call of a value");
-                asked(&m, last.pc, Ask::CapturedIn(last.a, up), 0)
+                let ask = match up & cig_native::layout::OWN_CELL {
+                    0 => Ask::CapturedIn(last.a, up),
+                    _ => Ask::Captured(up),
+                };
+                asked(&m, last.pc, ask, 0)
             }
         };
         let at = super::native::CAPTURED.with(std::cell::Cell::take);
@@ -1821,10 +1918,15 @@ fn the_host_says_where_what_a_closure_captured_lies() {
             Capture::Cell(_) => panic!("nobody writes it"),
         }
     }
-    // Written by the function: what its cell holds, there and after.
-    for inside in [true, false] {
+    // Written by the function: what its cell holds, there and after. The function that has
+    // the variable finds the same cell in its register, and none in one that has the
+    // value itself or that there isn't.
+    let own = |r: u32| cig_native::layout::OWN_CELL | r;
+    for (up, inside) in [(0, true), (0, false), (own(0), false)] {
         let source = "roll n = 3\npull f() {\n  n += 1\n}\nf()\nf()\nexhale n\n";
-        let (at, names) = ask_where(source, 0, inside);
+        let none = [own(1), own(9_999)].map(|r| ask_where(source, r, false).0);
+        assert_eq!(none, [0, 0]);
+        let (at, names) = ask_where(source, up, inside);
         match &captures_of(&closure(&names))[0] {
             Capture::Cell(cell) => {
                 assert_eq!(at, cell.as_ptr() as usize);
@@ -3343,9 +3445,14 @@ fn script_agrees_under_bodies(src: &str, budget: u64) -> String {
     // A run that tries its functions (decision 0017): one after the other has
     // its native code, its bytecode and its native code again, in turns of so
     // many steps, from wherever the run is.
-    for (turn, every) in [(1, 1), (3, 2)] {
+    // Or all of it is off and on again (decision 0012).
+    for (turn, every, whole) in [(1, 1, false), (3, 2, false), (1, 1, true), (3, 2, true)] {
+        let in_turns = |turn, paces, every, f: &mut dyn FnMut() -> (String, String)| match whole {
+            true => all_in_turns(turn, paces, every, f),
+            false => in_turns(turn, paces, every, f),
+        };
         for style in styles().filter(|style| style.3.is_none()) {
-            let got = in_turns(turn, (10, 10), every, || {
+            let got = in_turns(turn, (10, 10), every, &mut || {
                 in_style(style, || {
                     super::stack_starts_here(2 << 20);
                     let p = open(&bytes);
@@ -3355,7 +3462,7 @@ fn script_agrees_under_bodies(src: &str, budget: u64) -> String {
             });
             assert_eq!(
                 got, want,
-                "{src}: {} in turns of {turn} steps, a stop each {every} (budget {budget})",
+                "{src}: {} in turns of {turn} steps (all: {whole}), a stop each {every} (budget {budget})",
                 style.0
             );
         }
@@ -3368,6 +3475,13 @@ fn script_agrees_under_bodies(src: &str, budget: u64) -> String {
 /// `paces.0` with a function's native code and `paces.1` without it.
 fn in_turns<T>(turn: u32, paces: (u64, u64), every: u64, f: impl FnOnce() -> T) -> T {
     super::trying::tests::trying(turn, paces, || sampled(TestSampling::every(every, 3), f).0)
+}
+
+/// [`in_turns`], with all of the native code off and on again in each run.
+fn all_in_turns<T>(turn: u32, paces: (u64, u64), every: u64, f: impl FnOnce() -> T) -> T {
+    super::trying::tests::trying_the_whole(turn, paces, || {
+        sampled(TestSampling::every(every, 3), f).0
+    })
 }
 
 /// `src` begun on the tree-walker, which looks at its step `at` whether to
@@ -9089,9 +9203,10 @@ fn mark_value() -> Value {
         effect: crate::value::Effect::Pure,
         min_args: 0,
         max_args: Some(0),
-        func: mark,
+        func: crate::value::BuiltinFn::With(mark),
         calls_back: false,
         repeats: true,
+        changes: false,
     }))
 }
 
@@ -13950,9 +14065,10 @@ fn no_fast_arm_counts_a_step_while_a_recording_is_open() {
             effect: crate::value::Effect::Pure,
             min_args: 0,
             max_args: Some(0),
-            func: probe,
+            func: crate::value::BuiltinFn::With(probe),
             calls_back: false,
             repeats: true,
+            changes: false,
         }))
     };
     let lefts = |record: bool| {
@@ -14208,9 +14324,10 @@ fn ask_value() -> Value {
         effect: crate::value::Effect::Pure,
         min_args: 0,
         max_args: Some(0),
-        func: ask,
+        func: crate::value::BuiltinFn::With(ask),
         calls_back: false,
         repeats: true,
+        changes: false,
     }))
 }
 
@@ -15562,6 +15679,45 @@ fn only_these_builtins_are_not_called_a_second_time() {
 
 // ----- a run that lasts tries its functions (decision 0017) -----
 
+/// A body has so many steps at a time, and what it has the VM run in between gives it none
+/// back. Machine code that asks the VM for something in every turn of a loop would go on to
+/// the loop's end otherwise, and the run would never look whether anything is due.
+#[test]
+fn a_body_is_left_after_its_share_of_steps_whatever_it_has_the_vm_run() {
+    super::stack_starts_here(2 << 20);
+    let src = "roll t = 0\nfor i in 0..2000 {\n  t += i % 7\n}\nexhale t\n";
+    let entered_by = |share: Option<u32>| {
+        let p = script_program(src);
+        p.attach_test_bodies_for_every_pc();
+        if let Some(steps) = share {
+            p.in_slices(steps);
+        }
+        let buf = Buf::default();
+        let mut i = interp();
+        i.out = Box::new(buf.clone());
+        let before = super::native::ENTERED.get();
+        super::native::GOES_ON.set(true);
+        let ran = run_script(&mut i, &p);
+        super::native::GOES_ON.set(false);
+        ran.expect("runs");
+        assert_eq!(buf.text(), "5995\n");
+        (super::native::ENTERED.get() - before, i.steps())
+    };
+    let (entered, steps) = entered_by(None);
+    assert_eq!(entered, 1, "nothing ends it");
+    assert!((4_000..4_010).contains(&steps), "{steps}");
+    for share in [100, 250] {
+        let (entered, counted) = entered_by(Some(share));
+        assert_eq!(counted, steps, "each step counts once");
+        // The step that it had no more for is the VM's, and then it's entered again.
+        let turns = steps / (u64::from(share) + 1);
+        assert!(
+            entered.abs_diff(turns) <= 1 + turns / 50,
+            "{entered}, {turns}"
+        );
+    }
+}
+
 /// A function called 4,000 times with a loop of its own, and another beside it.
 const TRIED: &str = "pull work(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\npull rest(n) { snuff n }\nroll all = 0\nfor k in 0..4000 {\n  all += work(9) + rest(k)\n}\nexhale all\n";
 
@@ -15640,6 +15796,101 @@ fn a_function_is_tried_for_what_it_did_on_either_path() {
     assert!(tried(1).is_empty(), "nobody did all of it");
 }
 
+/// A run whose native code as a whole is checked has it off now and then, for a stretch of
+/// steps and what is left of the one it begins in. How much longer it would have taken without
+/// it says at its end.
+#[test]
+fn a_run_reckons_what_it_would_have_taken_without_its_native_code() {
+    super::stack_starts_here(2 << 20);
+    let p = script_program(
+        "pull work(n) {\n  roll t = 0\n  for i in 0..n {\n    t = (t * 3 + i) % 1009\n  }\n  snuff t\n}\n\
+         roll all = 0\nfor k in 0..40 {\n  all += work(10000)\n}\nexhale all\n",
+    );
+    for (open, closed) in [(1_000u64, 3_000u64), (2_000, 1_500)] {
+        p.attach_test_bodies_for_every_pc();
+        p.in_slices(5_000);
+        let stretches = || super::trying::tests::STRETCHES.with(std::cell::RefCell::take);
+        stretches();
+        let run_it = || {
+            let mut i = interp();
+            i.trying = Some(super::trying::Trying::new(|| true, None).checking(true));
+            run_script(&mut i, &p).expect("ran");
+            let longer = super::trying::longer_without(&i).expect("it had parts without");
+            (i, longer)
+        };
+        let (i, longer) = super::trying::tests::by_the_clock((open, closed), || {
+            sampled(TestSampling::every(1_000, 3), run_it).0
+        });
+        let run = (i.steps() * open) as f64;
+        let share = 1.0 + longer / run;
+        let really = closed as f64 / open as f64;
+        assert!(
+            (share / really - 1.0).abs() < 0.3,
+            "{share}, really {really}"
+        );
+        // A stop that comes at every step would time the stop, and not the bytecode. A step
+        // takes a microsecond or two there, so that a part is as short as one can be.
+        let stretches = stretches();
+        assert!(stretches.len() >= 5, "{stretches:?}");
+        let is_one = |ran: &u64| (256..=1_000).contains(ran);
+        assert!(stretches.iter().all(is_one), "{stretches:?}");
+        // As much goes by twice before each. All of it together is little.
+        let off = (3 * stretches.iter().sum::<u64>() * closed) as f64;
+        assert!(off < run / 20.0, "{off} of {run}");
+        // And no function was given up or tried.
+        assert!(super::trying::told(&i).is_empty());
+    }
+}
+
+/// A function that runs for fewer steps than its machine code is given comes to no stop by
+/// itself. A stretch without native code begins in the middle of it all the same, at the count
+/// that was drawn: or each would begin behind such a function, and time what comes there.
+#[test]
+fn a_stretch_begins_at_the_count_that_was_drawn() {
+    super::stack_starts_here(2 << 20);
+    let p = script_program(
+        "pull work(n) {\n  roll t = 0\n  for i in 0..n {\n    t = (t * 3 + i) % 1009\n  }\n  snuff t\n}\n\
+         roll all = 0\nfor k in 0..400 {\n  all += work(1000)\n}\nexhale all\n",
+    );
+    p.attach_test_bodies_to(&[func_named(&p, "work")]);
+    let late = || super::trying::tests::LATE.with(std::cell::RefCell::take);
+    late();
+    super::trying::tests::by_the_clock((1_000, 3_000), || {
+        sampled(TestSampling::every(1_000, 3), || {
+            let mut i = interp();
+            i.trying = Some(super::trying::Trying::new(|| true, None).checking(true));
+            run_script(&mut i, &p).expect("ran");
+        })
+    });
+    let late = late();
+    assert!(late.len() >= 5, "{late:?}");
+    assert!(late.iter().all(|steps| *steps < 10), "{late:?}");
+}
+
+/// The first stretch was due before any function had been in its machine code. The one that
+/// gets there later runs in it all the same, and has its stretch then.
+#[test]
+fn a_stretch_that_could_not_begin_holds_no_machine_code_back() {
+    super::stack_starts_here(2 << 20);
+    let turns = "  roll t = 0\n  for i in 0..n {\n    t = (t * 3 + i) % 1009\n  }\n  snuff t\n";
+    let p = script_program(&format!(
+        "pull early(n) {{\n{turns}}}\npull late(n) {{\n{turns}}}\nroll all = 0\n\
+         for k in 0..20 {{\n  all += early(10000)\n}}\n\
+         for k in 0..200 {{\n  all += late(1000)\n}}\nexhale all\n"
+    ));
+    p.attach_test_bodies_to(&[func_named(&p, "late")]);
+    let longer = super::trying::tests::by_the_clock((1_000, 3_000), || {
+        sampled(TestSampling::every(1_000, 3), || {
+            let mut i = interp();
+            i.trying = Some(super::trying::Trying::new(|| true, None).checking(true));
+            run_script(&mut i, &p).expect("ran");
+            super::trying::longer_without(&i)
+        })
+        .0
+    });
+    assert!(longer.is_some(), "no stretch in a run of machine code");
+}
+
 #[test]
 fn a_function_that_is_off_its_native_code_is_on_its_bytecode() {
     super::stack_starts_here(2 << 20);
@@ -15702,51 +15953,6 @@ fn a_function_is_tried_once_a_build() {
     let mut want = [work, work, rest, rest];
     want.sort_unstable();
     assert_eq!(told, want);
-}
-
-#[test]
-fn a_body_is_left_at_any_step_only_where_each_of_its_loops_has_a_way_back() {
-    let code = |ops: &[Instr]| -> Vec<Option<DecodedInstr>> {
-        let (_, code) = cig_bytecode::instr::decode_table(ops).expect("decodes");
-        code
-    };
-    let comes_back = super::native::comes_back;
-    // 0 steps ; 1 test r0 +3 (out) ; 2 mov ; 3 mov ; 4 loop (to 0) ; 5 ret
-    let turns = code(&[
-        steps(1, 1),
-        Instr::asbx(Op::TEST, 0, 3),
-        abc(Op::MOV, 1, 0, 0),
-        abc(Op::MOV, 2, 0, 0),
-        Instr::asbx(Op::LOOP, 0, -5),
-        ret(0),
-    ]);
-    // A way in anywhere a turn passes, the question whether it goes on
-    // included.
-    for pcs in [&[0][..], &[1], &[2], &[3], &[0, 5]] {
-        assert!(comes_back(&turns, pcs), "{pcs:?}");
-    }
-    for pcs in [&[][..], &[5]] {
-        assert!(!comes_back(&turns, pcs), "{pcs:?}");
-    }
-    // 0 steps ; 1 test r0 +1 (to 3, inside) ; 2 mov ; 3 mov ; 4 loop (to 0)
-    let forks = code(&[
-        steps(1, 1),
-        Instr::asbx(Op::TEST, 0, 1),
-        abc(Op::MOV, 1, 0, 0),
-        abc(Op::MOV, 2, 0, 0),
-        Instr::asbx(Op::LOOP, 0, -5),
-        ret(0),
-    ]);
-    assert!(comes_back(&forks, &[0]) && comes_back(&forks, &[1]));
-    // The turn may go round 2, and what comes after a fork is not followed.
-    assert!(!comes_back(&forks, &[2]) && !comes_back(&forks, &[3]));
-    // Two loops, and each needs its own.
-    let two: Vec<Instr> = [steps(1, 1), Instr::asbx(Op::LOOP, 0, -2)].repeat(2);
-    let two = code(&two);
-    assert!(comes_back(&two, &[0, 2]));
-    assert!(!comes_back(&two, &[0]) && !comes_back(&two, &[2]));
-    // No loop: a frame is on its way out in any case.
-    assert!(comes_back(&code(&[abc(Op::MOV, 1, 0, 0), ret(1)]), &[]));
 }
 
 // ----- a function the compiler's rule refused is tried (decision 0023) -----
@@ -16052,10 +16258,9 @@ fn a_run_that_ends_in_its_trial_counts_one_try_without_an_answer() {
 #[test]
 fn a_function_that_cannot_be_tried_is_marked_no_and_never_entered() {
     use super::trying::Stands;
-    // A body with one way in, at its first instruction: a frame that left it
-    // inside its loop would not get back, so it cannot be off for a turn.
+    // A body whose way in is none of the function's instructions doesn't fit it.
     let run = refused_in(TRIED, (10, 12), profile::Tried::Never, |p, work| {
-        p.attach_test_body_to_try_resuming_at(work, &[0])
+        p.attach_test_body_to_try_resuming_at(work, &[10_000])
     });
     assert_eq!(run.stands, Some(Stands::CannotBe));
     assert_eq!(run.mark, Some(profile::Tried::No));
