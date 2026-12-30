@@ -40,13 +40,17 @@
 //!   holds a runtime's value type to these constants.
 //! - [`mod@block`]: what native code knows of the block a value points to
 //!   (interface 10): where every kind counts its holders, and where a list's
-//!   and a map's items lie. [`block::agrees`] holds a runtime's lists and
-//!   maps to these constants. And what it writes to a new one that the runtime
-//!   made for it to fill (interface 14).
+//!   and a map's items lie. The runtime's own types are held to these constants
+//!   when it is compiled, and [`block::counts`] and [`block::shares`] hold the
+//!   blocks of Rust's library to them. And what it writes to a new one that the
+//!   runtime made for it to fill (interface 14).
 //! - [`mod@frames`]: the records of the calls a machine is in ([`Frame`]),
 //!   and what machine code leaves there of a call it makes by itself; and a
 //!   row for each function, with the body it may enter so (interface 11). And
-//!   what nobody leaves in the registers of a call (interface 15).
+//!   what nobody leaves in the registers of a call (interface 15), and how a
+//!   call hands over its arguments and its result (interface 16).
+//! - [`loader::Stop::Raised`]: where an error was raised says which `try` takes it, so
+//!   a body opens and closes none where that is all there is to know (interface 16).
 //! - [`mod@tagset`]: a set of value tags in a 16-bit word. One set
 //!   over the eleven tags, with bit-OR for the lattice's join, for the
 //!   proven, observed and guessed types that cross the boundary.
@@ -157,4 +161,4 @@ pub use format::{
     MAX_FRAME, MAX_ROWS, PLACED_LEN, RESUME_LEN, SITE_LEN, VERSION,
 };
 pub use frames::Frame;
-pub use loader::{Code, Compare, Helpers, Host, Item, MapError, Mapped, Stop};
+pub use loader::{Code, Compare, Helpers, Host, Item, MapError, Mapped, Record, Stop};

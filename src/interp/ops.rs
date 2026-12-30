@@ -37,7 +37,7 @@ pub fn binary(op: BinOp, l: Value, r: Value, span: Span) -> Eval {
             // One block: both texts copied once into the new string.
             (Str(a), Str(b)) => Ok(Str(Text::joined(a, b))),
             (List(a), List(b)) => {
-                let mut v = a.borrow().clone();
+                let mut v = a.borrow().to_vec();
                 v.extend(b.borrow().iter().cloned());
                 Ok(Value::list(v))
             }
