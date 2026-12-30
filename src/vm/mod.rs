@@ -2138,6 +2138,7 @@ impl $Host<'_, '_, '_> {
     fn call_through(&mut self, d: &DecodedInstr) -> Result<(), Fault> {
         #[cfg(test)]
         native::CARRIED.with(|n| n.set(n.get() + 1));
+        self.body.carries_a_call();
         let floor = self.m.frames.len();
         // Where an error the call itself raises is offered to the tries.
         if let Some(f) = self.m.frames.last_mut() {
