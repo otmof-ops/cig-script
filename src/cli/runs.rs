@@ -375,10 +375,21 @@ fn verify_all(ctx: &Ctx, all: &[RunRecord], deep: bool) -> i32 {
             // `<id> --verify` path does. Reads the journal: slow at ten
             // thousand runs, which is why `--deep` is opt-in — a missing
             // ledger falls back here so the chains are still checked.
-            let Ok(j) = Journal::load(&r.dir()) else {
-                problems.push(format!("{}: the journal cannot be read", r.id));
-                continue;
+            let j = match Journal::load(&r.dir()) {
+                Ok(j) => j,
+                Err(e) if burned_nothing_and_lost_its_journal(r, &e) => continue,
+                Err(_) => {
+                    problems.push(format!("{}: the journal cannot be read", r.id));
+                    continue;
+                }
             };
+            if r.journal_head
+                .as_deref()
+                .is_some_and(|h| j.chain().only_marked_since(h))
+            {
+                problems.push(format!("{}: {}", r.id, unburn_cut_short(&r.id)));
+                continue;
+            }
             let v = verify_run(r, &j);
             if v.chain.unverified {
                 unchecked_chains += 1;
@@ -454,8 +465,16 @@ fn verify_all(ctx: &Ctx, all: &[RunRecord], deep: bool) -> i32 {
             // run that burned nothing, format 1, another key).
             (_, Some(t), Some(rh), Some(lh)) if t == rh && rh == lh => {}
             (_, _, None, None) => {}
-            // All three disagree somewhere. Name every one that does.
+            // All three disagree somewhere. Name every one that does. An
+            // unburn that was cut short is asked for first: it takes the
+            // walk, for this one run.
             (_, _, _, _) => {
+                if rec_h.is_some_and(|h| {
+                    Journal::load(&r.dir()).is_ok_and(|j| j.chain().only_marked_since(h))
+                }) {
+                    problems.push(format!("{}: {}", r.id, unburn_cut_short(&r.id)));
+                    continue;
+                }
                 let mut said = false;
                 if let (Some(t), Some(lh)) = (tail_h, led_h) {
                     if t != lh {
@@ -1104,12 +1123,33 @@ fn tampered(rec: &RunRecord, journal: &Journal) -> Option<(usize, String)> {
         return None;
     }
     match &rec.journal_head {
+        // An unburn that was cut short: this one finishes it.
+        Some(h) if chain.only_marked_since(h) => None,
         Some(h) if *h != journal.head() => Some((
             chain.lines,
             "is not the last line the record saved as the chain's head: it was edited, or lines were added or removed at the end".to_string(),
         )),
         _ => None,
     }
+}
+
+/// What is said of a run whose journal was marked after its record was saved
+/// (`Chain::only_marked_since`).
+fn unburn_cut_short(id: &str) -> String {
+    format!("an unburn of this run was cut short, and only its marks follow the record; cig unburn {id} finishes it")
+}
+
+/// No journal, and a record that names no burn and no chain head: the run
+/// stopped before its first burn, which is what makes the journal and the
+/// record durable, and the system stopped before its folder reached the disk
+/// whole. `e` is what loading the journal said.
+fn burned_nothing_and_lost_its_journal(rec: &RunRecord, e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::NotFound
+        && !crate::burn::pack::journal_exists(&rec.dir())
+        && crate::burn::runs::changed_nothing_on_disk(&rec.dir())
+        && rec.journal_head.is_none()
+        && rec.burns == 0
+        && rec.status != "damaged"
 }
 
 /// Was the record made by a cig that saves its journal's head when the run
@@ -1201,6 +1241,7 @@ fn verify_run(rec: &RunRecord, journal: &Journal) -> Verified {
             "not recorded yet (the run has not finished, or died before it could)".to_string(),
         ),
         Some(h) if *h == head => (true, "matches the record: no line was added or removed since it was saved".to_string()),
+        Some(h) if chain.only_marked_since(h) => (true, unburn_cut_short(&rec.id)),
         Some(_) => (
             false,
             "does not match the record: lines were added, removed or changed after the record was saved".to_string(),
@@ -2402,18 +2443,7 @@ pub fn unburn(ctx: &Ctx, id: &str, dry_run: bool, force: bool, accept_unsigned: 
         Err(e) if e.kind() == std::io::ErrorKind::Unsupported || rec.status == "newer" => {
             return hand_back(ctx, &rec, &e);
         }
-        // No journal, and a record that names no burn and no chain head: the
-        // run stopped before its first burn, which is what makes the journal
-        // and the record durable, and the system stopped before its folder
-        // reached the disk whole.
-        Err(e)
-            if e.kind() == std::io::ErrorKind::NotFound
-                && !crate::burn::pack::journal_exists(&rec.dir())
-                && crate::burn::runs::changed_nothing_on_disk(&rec.dir())
-                && rec.journal_head.is_none()
-                && rec.burns == 0
-                && rec.status != "damaged" =>
-        {
+        Err(e) if burned_nothing_and_lost_its_journal(&rec, &e) => {
             eprintln!(
                 "{} has no journal and its record names no burn: it stopped before its first burn; there is nothing to unburn",
                 rec.id
@@ -2546,6 +2576,9 @@ pub fn unburn(ctx: &Ctx, id: &str, dry_run: bool, force: bool, accept_unsigned: 
     // older run's own unburn may have rewound since (#132). `--force` on a
     // run that was rolled back cleanly still restores everything again.
     let retry = rec.rolled_back && !rec.rollback_failed.is_empty();
+    // An unburn that was cut short (a kill, a power cut) is gone on with in
+    // the same way: what it had put back and marked is skipped.
+    let cut_short = !rec.rolled_back && journal.rollback_was_begun();
     if (rec.status == "unburned" || rec.rolled_back) && !dry_run && !retry {
         if !force {
             eprintln!(
@@ -2578,6 +2611,13 @@ pub fn unburn(ctx: &Ctx, id: &str, dry_run: bool, force: bool, accept_unsigned: 
             } else {
                 "them"
             }
+        );
+    }
+    if cut_short && !dry_run {
+        eprintln!(
+            "{} an unburn of {} was cut short; going on with it",
+            ctx.yellow("note:"),
+            rec.id
         );
     }
     if !dry_run {
@@ -2624,7 +2664,7 @@ pub fn unburn(ctx: &Ctx, id: &str, dry_run: bool, force: bool, accept_unsigned: 
     let problems = journal.verify();
     // A retry asks only about the paths it will touch: what the first pass
     // put back may have been edited since, on purpose.
-    let changed = if retry {
+    let changed = if retry || cut_short {
         journal.changed_since_pending()
     } else {
         journal.changed_since()
@@ -2670,7 +2710,11 @@ pub fn unburn(ctx: &Ctx, id: &str, dry_run: bool, force: bool, accept_unsigned: 
                     rec.id
                 );
             }
-            eprintln!("  = hint: look at the files, then pass --force if the old content is what you want; cig unburn {} --dry-run shows the changed-since column", rec.id);
+            if cut_short {
+                eprintln!("  = hint: the unburn that was cut short may have left them so; look at the files, then cig unburn {} --force finishes it", rec.id);
+            } else {
+                eprintln!("  = hint: look at the files, then pass --force if the old content is what you want; cig unburn {} --dry-run shows the changed-since column", rec.id);
+            }
             eprintln!("  = explain: cig explain E704");
             return exit::SCRIPT_ERROR;
         }
@@ -2807,13 +2851,16 @@ pub fn unburn(ctx: &Ctx, id: &str, dry_run: bool, force: bool, accept_unsigned: 
         }
         interp.run_compensation(c).map_err(|e| e.message)
     };
-    let mut report = if force && !retry {
+    let mut report = if force && !retry && !cut_short {
         journal.rollback_again_with(&mut runner)
     } else {
         journal.rollback_with(&mut runner)
     };
     if !entered && !report.actions.is_empty() {
         report.failed.push(format!("could not enter {}", rec.cwd));
+    }
+    if entered {
+        journal.sweep_staging();
     }
     if ctx.json {
         outln!("{}", serde_json::to_string(&report).unwrap_or_default());

@@ -850,15 +850,15 @@ fn mv(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
             }
         }
         if let Err(e) = fs::rename(&from, &to) {
-            // Cross-device: copy then remove.
-            if e.raw_os_error() == Some(18) {
-                if from.is_dir() {
-                    copy_tree(&from, &to).map_err(|e| io_err("fs.mv", &to, e, s))?;
-                    fs::remove_dir_all(&from).map_err(|e| io_err("fs.mv", &from, e, s))?;
-                } else {
-                    fs::copy(&from, &to).map_err(|e| io_err("fs.mv", &to, e, s))?;
-                    fs::remove_file(&from).map_err(|e| io_err("fs.mv", &from, e, s))?;
+            if crate::burn::journal::crosses_disks(&e) {
+                // The copy is whole or it is not there, and then nothing
+                // happened: a rollback must not take the original away to
+                // move back what never arrived.
+                if let Err(e) = crate::burn::journal::copy_across(&from, &to) {
+                    i.kernel.op_failed();
+                    return Err(io_err("fs.mv", &to, e, s));
                 }
+                crate::burn::journal::let_go(&from).map_err(|e| io_err("fs.mv", &from, e, s))?;
             } else {
                 // A rename is all or nothing: it did not happen, so the
                 // journal must not say it did, or rollback would "move
