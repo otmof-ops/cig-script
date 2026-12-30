@@ -104,6 +104,7 @@ mod native;
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) mod trying;
+mod walks;
 mod ways;
 
 pub(crate) use native::SLICE;
@@ -353,7 +354,8 @@ struct Proto {
     /// position its key last had, believed in a map that has no shape. At a `callm`,
     /// the method cache: the receiver's type and the builtin method it
     /// resolved to ([`crate::stdlib::method_slot`]; 0 before the first
-    /// call).
+    /// call). At an `iterprep`: whether its loop walks the list itself
+    /// ([`walks`]).
     hints: Vec<std::cell::Cell<u32>>,
     /// Per pc, what a `getfield` or `setfield` there last found of a map
     /// that has a shape: the shape, how far the field's value lies from
@@ -5996,7 +5998,8 @@ impl<T: Tier> Machine<'_, T> {
                 self.cell_op(d, base, span)
             }
             Op::EXHALE | Op::INTERP => self.text_op(d, base, span),
-            Op::FORPREP | Op::FORLOOP | Op::ITERPREP | Op::ITERNEXT => self.loop_op(d, base, span),
+            Op::ITERPREP => self.iterprep(program, proto, d, base, span),
+            Op::FORPREP | Op::FORLOOP | Op::ITERNEXT => self.loop_op(d, base, span),
             Op::NEWLIST
             | Op::NEWMAP
             | Op::APPENDLIST
@@ -6424,12 +6427,6 @@ impl<T: Tier> Machine<'_, T> {
                     return Ok(Flow::Next(jump(pc, d.b_s, span)?));
                 }
             }
-            Op::ITERPREP => {
-                let source = self.get(base, d.a, span)?;
-                let items = self.interp.iterate(source, span)?;
-                self.put(base, d.a + 1, Value::list(items), span)?;
-                self.put(base, d.a + 2, Value::Int(0), span)?;
-            }
             Op::ITERNEXT => {
                 let Value::List(items) = self.get(base, d.a + 1, span)? else {
                     return Err(
@@ -6456,6 +6453,37 @@ impl<T: Tier> Machine<'_, T> {
             _ => return Err(broken("an instruction sent to the wrong group", span).into()),
         }
         Ok(Flow::Next(next))
+    }
+
+    /// `iterprep`. The first time its loop begins over a list, whether it may walk that
+    /// list itself is asked here ([`walks`]).
+    #[inline(never)]
+    fn iterprep(
+        &mut self,
+        program: &Program,
+        proto: &Proto,
+        d: &DecodedInstr,
+        base: usize,
+        span: Span,
+    ) -> Result<Flow, Fault> {
+        let source = self.get(base, d.a, span)?;
+        let known = proto.hints.get(d.pc as usize);
+        let unasked = known.filter(|known| known.get() == walks::UNASKED);
+        if let (Value::List(_), Some(unasked)) = (&source, unasked) {
+            unasked.set(walks::asks(program, proto, d));
+        }
+        let holds = known.is_some_and(|known| known.get() == walks::HOLDS);
+        let state = match source {
+            Value::List(_) if holds => {
+                #[cfg(test)]
+                WALKED_ITSELF.with(|n| n.set(n.get() + 1));
+                source
+            }
+            _ => Value::list(self.interp.iterate(source, span)?),
+        };
+        self.put(base, d.a + 1, state, span)?;
+        self.put(base, d.a + 2, Value::Int(0), span)?;
+        Ok(Flow::Next(d.pc as usize + d.width as usize))
     }
 
     /// Lists and maps.
@@ -8373,6 +8401,8 @@ thread_local! {
     /// `for` ([`fast`]'s `iternext`): a test that compares such a loop
     /// with the general path's reads it to know which of the two ran.
     pub(crate) static LIST_ITEMS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The loops that walked a list itself, and no copy of it ([`walks`]).
+    pub(crate) static WALKED_ITSELF: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Writes of a captured variable this thread's fast loops made
     /// ([`fast_setup`]): the general path makes them as well, and leaves
     /// the same.
@@ -9605,7 +9635,7 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
         // instructions. Their work is out of line so this function's own
         // frame stays what it was. A loop's next item is the first
         // tier's, and nothing here for what it leaves.
-        Op::ITERPREP => fast_iterprep(regs, d.a, next).map(Ok),
+        Op::ITERPREP => fast_iterprep(regs, d.a, proto.hints.get(pc)?.get(), next).map(Ok),
         Op::FORPREP => fast_forprep(regs, d.a, fast_jump(pc, d.b_s)?, next).map(Ok),
         Op::CALLB => {
             let b = *crate::stdlib::builtin_catalogue().get(d.b_u as usize)?;
@@ -10351,7 +10381,11 @@ fn put_result<R: FrameRegs + ?Sized>(regs: &mut R, a: u32, v: Value) {
 /// this moment, returns `None` before anything is written, and the
 /// general path runs the instruction.
 ///
-/// The snapshot is a list of the loop's own in `R(A+1)`. A loop that
+/// `known` is what is known of the loop. Where nothing in it writes to a list
+/// ([`walks::HOLDS`]), the list is its own snapshot, and `R(A+1)` holds the list
+/// itself. Before anybody asked, a list is the general path's too, which asks.
+///
+/// Any other snapshot is a list of the loop's own in `R(A+1)`. A loop that
 /// runs again finds the list of its last run there, and where nothing
 /// else holds that list (nothing a script writes can), its two blocks
 /// serve again: the items are written over the old ones in place, and
@@ -10359,15 +10393,28 @@ fn put_result<R: FrameRegs + ?Sized>(regs: &mut R, a: u32, v: Value) {
 /// longer than this one ([`ROOM_KEPT`]). The list is as long as the
 /// source when it has been filled, whatever it held.
 #[inline(never)]
-fn fast_iterprep<R: FrameRegs + ?Sized>(regs: &mut R, a: u32, next: usize) -> Option<usize> {
+fn fast_iterprep<R: FrameRegs + ?Sized>(
+    regs: &mut R,
+    a: u32,
+    known: u32,
+    next: usize,
+) -> Option<usize> {
     let [source, state, at, _] = regs.loop_window(a)?;
     let source = &*source;
     // Whether the source can be read now, before anything is written.
     match source {
+        Value::List(_) if known == walks::UNASKED => return None,
         Value::List(list) => drop(list.try_borrow().ok()?),
         Value::Map(map) => drop(map.try_borrow().ok()?),
         Value::Str(_) => {}
         _ => return None,
+    }
+    if let (Value::List(list), walks::HOLDS) = (source, known) {
+        #[cfg(test)]
+        WALKED_ITSELF.with(|n| n.set(n.get() + 1));
+        overwrite(state, Value::List(Rc::clone(list)));
+        overwrite(at, Value::Int(0));
+        return Some(next);
     }
     let kept = match state {
         Value::List(list) => Rc::get_mut(list).map(RefCell::get_mut),

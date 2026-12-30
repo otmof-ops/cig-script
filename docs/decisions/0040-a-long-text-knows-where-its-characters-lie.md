@@ -49,5 +49,5 @@ A script can't tell: every answer is the one it was.
 ## How it is held
 
 - `text/places.rs`: every place of texts with characters of one to four bytes, at lengths around each edge, asked for in five orders with marks and without, is where a walk from the start finds it. So are those of a text that grew 300 times. Marks are counted: made at the question they should be made at, once, for four texts at a time, and never for a short one. There's no `unsafe` in it.
-- `tests/scripts/13-long-lists-and-wide-texts.cig` reads such texts by index, from both ends, by slices, several by turns and while they grow. All engines print the same.
+- `tests/scripts/14-long-lists-and-wide-texts.cig` reads such texts by index, from both ends, by slices, several by turns and while they grow. All engines print the same.
 - `stdlib`: `a_text_is_the_same_whether_it_is_known_to_be_one_byte_a_character` held length, index, slice and `find` to a list of the characters before this, and does now.
