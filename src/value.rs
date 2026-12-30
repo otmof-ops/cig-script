@@ -927,24 +927,43 @@ pub fn push_int(out: &mut String, i: i64) {
 /// `i` in decimal, written into `digits` from its end, sign first where
 /// there is one: what [`push_int`] appends, with no `String` made. The
 /// most an `i64` takes is twenty bytes.
+#[inline]
 pub fn int_text(i: i64, digits: &mut [u8; 20]) -> &str {
+    // Digits and a sign are ASCII.
+    std::str::from_utf8(int_bytes(i, digits)).unwrap_or_default()
+}
+
+/// [`int_text`] as bytes.
+pub(crate) fn int_bytes(i: i64, digits: &mut [u8; 20]) -> &[u8] {
+    /// The numbers below a hundred with two digits each: a division gives both at once.
+    const PAIRS: [[u8; 2]; 100] = {
+        let mut pairs = [[0; 2]; 100];
+        let mut n = 0;
+        while n < 100 {
+            pairs[n] = [b'0' + (n / 10) as u8, b'0' + (n % 10) as u8];
+            n += 1;
+        }
+        pairs
+    };
     let mut at = digits.len();
     let mut n = i.unsigned_abs();
-    loop {
+    while n >= 10 {
+        let pair = PAIRS[(n % 100) as usize];
+        n /= 100;
+        at -= 2;
+        digits[at] = pair[0];
+        digits[at + 1] = pair[1];
+    }
+    // What is left is one digit, or nothing where a pair was the last.
+    if n > 0 || at == digits.len() {
         at -= 1;
-        // `n % 10` is below 10, so the digit is ASCII.
-        digits[at] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
+        digits[at] = b'0' + n as u8;
     }
     if i < 0 {
         at -= 1;
         digits[at] = b'-';
     }
-    // Digits and a sign are ASCII.
-    std::str::from_utf8(&digits[at..]).unwrap_or_default()
+    &digits[at..]
 }
 
 /// The text of these values one after another, each as [`Value::write_display`] writes it.
@@ -1089,6 +1108,26 @@ pub fn try_build_str<E>(write: impl FnOnce(&mut String) -> Result<(), E>) -> Res
             write(&mut own)?;
             Ok(Value::Str(Text::read(&own)))
         }
+    })
+}
+
+/// What `f` makes with the buffer of [`build_str`], as bytes. It's empty.
+pub(crate) fn with_scratch<T>(f: impl FnOnce(&mut Vec<u8>) -> T) -> T {
+    SCRATCH.with(|cell| {
+        // In use further up the stack: a buffer of its own.
+        let kept = cell
+            .try_borrow_mut()
+            .map(|mut kept| std::mem::take(&mut *kept));
+        let mut bytes = kept.unwrap_or_default().into_bytes();
+        bytes.clear();
+        let made = f(&mut bytes);
+        bytes.clear();
+        if bytes.capacity() <= SCRATCH_KEEP {
+            if let (Ok(mut kept), Ok(empty)) = (cell.try_borrow_mut(), String::from_utf8(bytes)) {
+                *kept = empty;
+            }
+        }
+        made
     })
 }
 
@@ -1687,6 +1726,31 @@ mod writer_tests {
             assert_eq!(Value::Int(i).display(), i.to_string());
             assert_eq!(Value::Int(i).repr(), i.to_string());
         }
+    }
+
+    #[test]
+    fn the_buffer_is_lent_as_bytes_from_wherever_it_is() {
+        let word = |more: &str| {
+            with_scratch(|out| {
+                assert!(out.is_empty());
+                out.extend_from_slice(more.as_bytes());
+                // Somebody asks for it while it's lent.
+                let inner = build_str(|o| o.push_str("cd"));
+                out.extend_from_slice(inner.display().as_bytes());
+                Text::from_bytes(out).expect("a text").to_string()
+            })
+        };
+        assert_eq!(word("ab"), "abcd");
+        // And while it's in use up the stack.
+        let v = build_str(|out| {
+            out.push('<');
+            out.push_str(&word("é"));
+            out.push('>');
+        });
+        assert_eq!(v.display(), "<écd>");
+        assert_eq!(word(&"x".repeat(SCRATCH_KEEP)).len(), SCRATCH_KEEP + 2);
+        assert_eq!(word("").len(), 2);
+        assert!(Text::from_bytes(b"\xc3").is_err());
     }
 
     #[test]
