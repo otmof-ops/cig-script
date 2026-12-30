@@ -2623,15 +2623,17 @@ fn a_run_that_goes_on_has_its_native_code_before_it_ends() {
     let runs: serde_json::Value = serde_json::from_slice(&runs.stdout).expect("the runs");
     let native = runs.to_string();
     assert!(native.contains("stand-in-1"), "{native}");
-    // It was on both paths, so its time is no sample of either.
+    // It was on both paths, so its time is no sample of either. But it left what a step took
+    // on its bytecode until the code came.
     let paces = place.tin.home().join("tin").join("paces");
-    assert!(!paces.exists(), "the run left its time");
+    assert!(paces.exists(), "nothing to hold the next runs to");
     // The next run starts with it.
     let out = place.cig(&args, &vars);
     let said = tiers_object(&out);
     assert_eq!(said["native"]["why"], "loaded", "{said}");
-    // And its runs are timed from here on.
+    // And its runs are timed from here on, held to that beginning.
     assert_eq!(said["timing"]["state"], "checking", "{said}");
+    assert_eq!(said["timing"]["held_to"], "beginning", "{said}");
 }
 
 #[test]
@@ -2784,6 +2786,7 @@ const CALLS: &str =
 fn a_run_that_lasts_gives_a_function_up_that_is_slower_with_its_native_code() {
     // The stand-in's bodies stop where they are entered: a call of `one` goes
     // into machine code and out again, and runs on the bytecode all the same.
+    // So does the top level, which a run may give up as well.
     let place = Place::new(CALLS);
     place.good_stand_in(&stopping(CALLS));
     let warmed = place.cig(&["cherry", "warm", "s.cig"], &[]);
@@ -2800,7 +2803,7 @@ fn a_run_that_lasts_gives_a_function_up_that_is_slower_with_its_native_code() {
     // there in the end is the deciding run's.
     let paces = place.tin.home().join("tin").join("paces");
     let mut asked = 0;
-    let said = loop {
+    let (said, one) = loop {
         asked += 1;
         let _ = std::fs::remove_file(&stats);
         let _ = std::fs::remove_dir_all(&paces);
@@ -2808,14 +2811,15 @@ fn a_run_that_lasts_gives_a_function_up_that_is_slower_with_its_native_code() {
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
         assert!(text(&out.stdout).starts_with("2000000\n"));
         let said = tiers_object(&out);
-        if place.lines("stats")[0].ends_with(" given_up=1") {
-            break said;
+        let functions = said["functions"].as_array().expect("its functions");
+        let one = functions.iter().find(|f| f["name"] == "one").expect("one");
+        if one["tried"]["given_up"] == true {
+            let line = &place.lines("stats")[0];
+            assert!(line.contains(" given_up="), "{line}");
+            break (said.clone(), one.clone());
         }
         assert!(asked < 8, "no run of {asked} gave it up: {said}");
     };
-    let functions = said["functions"].as_array().expect("its functions");
-    let one = functions.iter().find(|f| f["name"] == "one").expect("one");
-    assert_eq!(one["tried"]["given_up"], true, "{said}");
     assert!(one["tried"]["ratio"].as_f64().expect("a ratio") > 1.01);
     assert_eq!(one["closed"], 1, "{said}");
     // It was on both paths, so its time is no sample of either, and the marks
@@ -4089,7 +4093,7 @@ fn a_script_that_was_slower_with_its_native_code_runs_without_until_something_ch
     let (timing, native) = place.timing(&[]);
     assert_eq!(native, "timed-slower");
     let wants = serde_json::json!({
-        "state": "slower", "run": "bytecode", "timed": false, "native_runs": 20, "bytecode_runs": 18,
+        "state": "slower", "run": "bytecode", "timed": false, "native_runs": 20, "bytecode_runs": 18, "held_to": "runs",
         "ratio": 1.0668, "decided": timing["decided"], "text": slower,
     });
     assert_eq!(timing, wants);

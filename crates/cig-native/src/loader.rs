@@ -194,7 +194,7 @@ pub const LOADS_ON: &str = "Linux and macOS (x86-64, aarch64) and Windows (x86-6
 ///
 /// | bits 32.. | name          | meaning                                                                                                  |
 /// |---:|---|---|
-/// | 0 | [`Stop::At`]     | the bytecode goes on at this pc. The frame is whole and `steps_left` and `nest` in the context are current |
+/// | 0 | [`Stop::At`]     | the bytecode goes on at this pc. The frame is whole and `steps_left` in the context is current |
 /// | 1 | [`Stop::Raised`] | a helper raised while the frame's pc was this one. The host holds the error                              |
 /// | 2 | [`Stop::Defect`] | a register was not of its proven type when native code read it from the frame at this pc: a compiler bug |
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

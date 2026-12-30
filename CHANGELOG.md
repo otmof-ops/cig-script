@@ -33,6 +33,18 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **In how many loops a frame is, its place in the code says** (#388, decision 0018,
+  amended). Machine code wrote that down at each loop and before each call, and only an error
+  that ends a script's steps asked for it. Now a function with a loop can be in place of its
+  call in machine code: its frame is made from the bytecode alone, as any other's.
+- **No run is slow only to find out what is faster** (#388, decisions 0012 and 0017, amended).
+  cig times a script's runs to know whether its native code pays. A script whose first run
+  lasts gets that code while it runs, and then there was no run on the bytecode to compare
+  with. So one of the next ones was all on the bytecode: twice as long as the others or
+  longer in 16 of 47 programs, and 33 times in Queens of Are We Fast Yet. Now each of the
+  timed runs has its native code off now and then, for a fiftieth of its time at the most,
+  and that says it. Whole runs are compared only where the bytecode takes no more than a
+  sixth longer. `cig run --explain-tiers --json` says what the runs were held to (`held_to`).
 - **A builtin makes its calls of a function in one go** (#388, decision 0047). `xs.map(f)`,
   `filter`, `each`, `any`, `all`, `find`, `reduce` and `sort_by` had the VM set up for each
   call of `f`, and once more for each item. Now that's done once for all of them. An item

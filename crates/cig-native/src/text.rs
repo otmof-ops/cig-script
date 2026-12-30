@@ -76,7 +76,7 @@ use core::marker::PhantomData;
 use core::mem::{align_of, size_of, MaybeUninit};
 use core::ops::Deref;
 use core::ptr::NonNull;
-use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
+use std::alloc::{alloc, alloc_zeroed, dealloc, handle_alloc_error, realloc, Layout};
 use std::rc::Rc;
 
 /// What stands before the text in its block.
@@ -484,7 +484,122 @@ impl Drop for Blank {
     }
 }
 
+/// The block of a text that somebody writes from the front and says at the end how long it is.
+/// Every byte of its room is written: with a zero, as long as nobody wrote another one.
+struct Room(Blank);
+
+impl Room {
+    fn new(len: usize) -> Room {
+        let Some(layout) = layout_of(len) else {
+            too_long()
+        };
+        // SAFETY: the layout's size is not zero: it has the header.
+        let block = unsafe { alloc_zeroed(layout) };
+        let Some(at) = NonNull::new(block.cast::<Head>()) else {
+            handle_alloc_error(layout)
+        };
+        // SAFETY: the block begins with room for a header and is aligned for one.
+        unsafe {
+            at.as_ptr().write(Head {
+                count: Cell::new(1),
+                said: Cell::new(0),
+            });
+        }
+        Room(Blank { at, len })
+    }
+
+    fn bytes(&mut self) -> &mut [u8] {
+        // SAFETY: the block is one of a text of `len` bytes, all of which are written, and
+        // nobody else has a reference into it while this one lives.
+        unsafe {
+            let first = self.0.at.as_ptr().cast::<u8>().add(BYTES);
+            core::slice::from_raw_parts_mut(first, self.0.len)
+        }
+    }
+
+    /// It has room for `len` bytes. What was written up to there stays.
+    fn resize(&mut self, len: usize) {
+        let Blank { at, len: had } = &mut self.0;
+        let (Some(was), Some(is)) = (layout_of(*had), layout_of(len)) else {
+            too_long()
+        };
+        if was != is {
+            // SAFETY: the block has the layout `was`, and `is` has a header's size at least.
+            let block = unsafe { realloc(at.as_ptr().cast::<u8>(), was, is.size()) };
+            let Some(new) = NonNull::new(block.cast::<Head>()) else {
+                handle_alloc_error(is)
+            };
+            *at = new;
+        }
+        if let Some(more) = len.checked_sub(*had) {
+            // SAFETY: the block is one of a text of `len` bytes, and these are its last ones.
+            unsafe {
+                let first = at.as_ptr().cast::<u8>().add(BYTES + *had);
+                first.write_bytes(0, more);
+            }
+        }
+        *had = len;
+    }
+
+    /// The text it has, if that is one.
+    fn text(mut self) -> Option<Text> {
+        let known = self.bytes().is_ascii();
+        if !known && core::str::from_utf8(self.bytes()).is_err() {
+            return None;
+        }
+        let said = self.0.len << 1 | usize::from(known);
+        // SAFETY: the block begins with its header, and nobody has a reference to it.
+        unsafe { (*self.0.at.as_ptr()).said.set(said) };
+        // SAFETY: every byte was written, and all of them are UTF-8, as was just asked.
+        Some(unsafe { self.0.whole() })
+    }
+}
+
+/// So much room somebody gets who doesn't know how long the text will be.
+const UNKNOWN: usize = 8 * 1024 - BYTES;
+
 impl Text {
+    /// A text that `read` writes to where it stays. It's given room, writes there from the
+    /// front and says how many bytes it wrote. None is the end. `expected` is how long the
+    /// text will be, as far as anybody knows: if that's right nothing is moved.
+    ///
+    /// `None` where the bytes are no text.
+    ///
+    /// # Errors
+    ///
+    /// What `read` says.
+    ///
+    /// # Panics
+    ///
+    /// Where `read` says that it wrote more than it had room for.
+    pub fn from_reader<E>(
+        expected: usize,
+        mut read: impl FnMut(&mut [u8]) -> Result<usize, E>,
+    ) -> Result<Option<Text>, E> {
+        // One byte more, so that the end shows without more room.
+        let mut room = Room::new(match expected {
+            0 => UNKNOWN,
+            _ => expected.saturating_add(1),
+        });
+        let mut len = 0;
+        loop {
+            let (_, left) = room.bytes().split_at_mut(len);
+            if left.is_empty() {
+                room.resize(len.saturating_mul(2));
+                continue;
+            }
+            let most = left.len();
+            let wrote = read(left)?;
+            assert!(wrote <= most, "more was read than there was room for");
+            if wrote == 0 {
+                break;
+            }
+            len += wrote;
+        }
+        room.resize(len);
+        Ok(room.text())
+    }
+
     /// A text of its own with what `s` says.
     #[inline]
     pub fn new(s: &str) -> Text {
@@ -1230,6 +1345,82 @@ mod tests {
             std::iter::repeat_n(Some(Part::Int(77)), 100)
         ));
         assert_eq!((text.len(), back()), (204, before + 1));
+    }
+
+    /// Texts of all lengths around the first room there is, read in pieces of all sizes, with
+    /// the right length expected, a wrong one and none.
+    #[test]
+    fn a_text_is_read_to_where_it_stays() {
+        let lens: &[usize] = match cfg!(miri) {
+            true => &[0, 1, 17, 300],
+            false => &[
+                0,
+                1,
+                15,
+                16,
+                17,
+                300,
+                UNKNOWN - 1,
+                UNKNOWN,
+                UNKNOWN + 1,
+                40_000,
+            ],
+        };
+        for &len in lens {
+            for letters in ["abc", "aé€\u{1F6AC}", "\0"] {
+                let says: String = letters.chars().cycle().take(len).collect();
+                let bytes = says.as_bytes();
+                for expected in [0, 1, bytes.len(), bytes.len() / 2, 2 * bytes.len() + 9] {
+                    for piece in [1, 7, 4_096, usize::MAX] {
+                        if piece < 100 && len > 1_000 {
+                            continue;
+                        }
+                        let mut left = bytes;
+                        let made = Text::from_reader(expected, |room| {
+                            assert!(!room.is_empty());
+                            let n = piece.min(room.len()).min(left.len());
+                            let (now, later) = left.split_at(n);
+                            room[..n].copy_from_slice(now);
+                            left = later;
+                            Ok::<usize, ()>(n)
+                        });
+                        let mut made = made.expect("no error").expect("a text");
+                        assert_eq!(&*made, says, "{len}, {expected}, {piece}");
+                        assert_eq!(Text::is_known_one_byte(&made), says.is_ascii());
+                        // Its block is what one of this length has: it grows as any other.
+                        assert!(Text::push_text(&mut made, &Text::new("and more")));
+                        assert_eq!(&*made, says.clone() + "and more");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_read_and_is_no_text_is_none_and_an_error_goes_on() {
+        for expected in [0, 3, 100] {
+            for bytes in [
+                &b"ab\xff"[..],
+                b"\xc3",
+                &[b"x".repeat(50), vec![0xe2, 0x82]].concat(),
+            ] {
+                let mut left = bytes;
+                let made = Text::from_reader(expected, |room| {
+                    std::io::Read::read(&mut left, room).map_err(|e| e.to_string())
+                });
+                assert!(made.expect("no error").is_none());
+            }
+            let mut times = 0;
+            let said = Text::from_reader(expected, |room| {
+                times += 1;
+                room[0] = b'a';
+                match times {
+                    3 => Err("the disk is gone"),
+                    _ => Ok(1),
+                }
+            });
+            assert_eq!(said.err(), Some("the disk is gone"));
+        }
     }
 
     /// One text behind another, of every length around the sizes of short copies and of small

@@ -68,9 +68,6 @@ pub const CONTEXT_HELPERS: usize = 48;
 /// name every field.
 pub const CONTEXT_HOST: usize = 56;
 
-/// Where [`Context::nest`](crate::Context::nest) is: a `u32`.
-pub const CONTEXT_NEST: usize = 64;
-
 /// Where [`Context::within`](crate::Context::within) is: a `u32`.
 pub const CONTEXT_WITHIN: usize = 68;
 
@@ -108,9 +105,6 @@ pub const FRAME_SIZE: usize = 64;
 
 /// Where, in a record, [`Frame::marks`](crate::Frame::marks) is: a `u32`.
 pub const FRAME_MARKS: usize = 4;
-
-/// Where, in a record, [`Frame::nest`](crate::Frame::nest) is: a `u32`.
-pub const FRAME_NEST: usize = 36;
 
 /// Where, in a record, [`Frame::entered`](crate::Frame::entered) is: a `u64`.
 pub const FRAME_ENTERED: usize = 56;
@@ -394,8 +388,8 @@ const _: () = {
     assert!(CONTEXT_FRAME == CONTEXT_RIGHT + 8);
     assert!(CONTEXT_HELPERS == CONTEXT_FRAME + 8);
     assert!(CONTEXT_HOST == CONTEXT_HELPERS + 8);
-    assert!(CONTEXT_NEST == CONTEXT_HOST + 8);
-    assert!(CONTEXT_WITHIN == CONTEXT_NEST + 4);
+    // Four bytes between the two are nobody's.
+    assert!(CONTEXT_WITHIN == CONTEXT_HOST + 8 + 4);
     assert!(CONTEXT_WAYS == CONTEXT_WITHIN + 4);
     assert!(CONTEXT_FUNCTIONS == CONTEXT_WAYS + 8);
     assert!(CONTEXT_TOP == CONTEXT_FUNCTIONS + 8);
@@ -409,8 +403,7 @@ const _: () = {
     // and one of eight, of which native code writes the second, the eighth and
     // the last.
     assert!(FRAME_MARKS == 4);
-    assert!(FRAME_NEST == FRAME_MARKS + 4 + 2 * 8 + 3 * 4);
-    assert!(FRAME_ENTERED == FRAME_NEST + 5 * 4);
+    assert!(FRAME_ENTERED == FRAME_MARKS + 4 + 2 * 8 + 8 * 4);
     assert!(FRAME_SIZE == FRAME_ENTERED + 8);
 
     // A function's row: four words, and half a word.

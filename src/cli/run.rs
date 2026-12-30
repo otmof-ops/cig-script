@@ -628,7 +628,8 @@ const TRYING_ENV: &str = "CIG_INTERNAL_TRYING";
 
 /// For a suite whose runs try their functions all the time (decision 0017):
 /// `CIG_INTERNAL_TRYING=<turn>:<first>`, with `:give-up` after it where every
-/// trial is to end so ([`crate::vm::trying::Rule::read`]). Read by a run that
+/// trial is to end so, or `:whole` where all of them are off at once
+/// ([`crate::vm::trying::Rule::read`]). Read by a run that
 /// found an entry, and by no other. Unset outside tests.
 fn tries_by_env() -> Option<crate::vm::trying::Rule> {
     crate::vm::trying::Rule::read(&std::env::var(TRYING_ENV).ok()?)
@@ -681,6 +682,9 @@ impl Drop for Attached {
         }
         if let Some(builds) = held.map(|worked| worked.builds).filter(|n| *n > 1) {
             line = format!("{} builds={builds}\n", line.trim_end());
+        }
+        if let Some(offs) = held.map(|worked| worked.offs).filter(|n| *n > 0) {
+            line = format!("{} off={offs}\n", line.trim_end());
         }
         note_attached(&line);
     }
@@ -1038,6 +1042,12 @@ struct Timing {
     choice: Option<crate::pace::Choice>,
     /// What it took, where the script ended as it should.
     took: Option<crate::pace::Sample>,
+    /// How much longer it would have taken without its native code, where it had that off now
+    /// and then ([`crate::vm::trying::longer_without`]).
+    longer: Option<f64>,
+    /// What a step took on the bytecode, until the run got its native code
+    /// ([`crate::vm::asking::began_at`]).
+    began_at: Option<f64>,
 }
 
 /// A run goes by what its script's runs decided: never a compiled
@@ -1054,6 +1064,12 @@ impl Timing {
     /// took a sample (`sampled`), which may leave its time for a build to
     /// come; by no other.
     fn ends(&mut self, ended: bool, sampled: bool, steps: u64) {
+        if let (Some(pace), true) = (self.began_at, ended) {
+            // It was on both paths, and is no sample of either. By how it began it says what
+            // all of it would have taken on the bytecode.
+            self.took = crate::burn::paces::sample(steps).map(|run| run.at_a_pace(pace));
+            return;
+        }
         let asks = self.choice.map_or(sampled, |choice| choice.timed);
         if self.on && ended && asks {
             self.took = crate::burn::paces::sample(steps);
@@ -1069,7 +1085,10 @@ impl Timing {
             return;
         };
         let _ = match self.choice {
-            Some(choice) => crate::burn::paces::add(&module, &choice, took),
+            Some(choice) => {
+                let by_parts = self.longer.map(|longer| took.without_native_code(longer));
+                crate::burn::paces::add(&module, &choice, took, by_parts)
+            }
             None if left && config.warm().asks() => crate::burn::paces::add_before(&module, took),
             None => Ok(()),
         };
@@ -2709,6 +2728,8 @@ fn took_while_it_ran(
     let Some(took) = crate::vm::asking::took(interp) else {
         return;
     };
+    let had_none = attached.as_ref().is_none_or(|has| has.built.is_none());
+    timing.began_at = { crate::vm::asking::began_at(interp) }.filter(|_| timing.on && had_none);
     timing.on = false;
     timing.choice = None;
     let began_on = attached
@@ -3403,6 +3424,8 @@ fn run_source_inner(
             && goes_by_its_runs(compiled.is_some(), args.feedback.is_some(), args.dry_run),
         choice: None,
         took: None,
+        longer: None,
+        began_at: None,
     };
     // A compiled program's module, which says what its native code did
     // when this function returns, wherever it returns ([`Ran`]).
@@ -3815,6 +3838,10 @@ fn run_source_inner(
                     config.profile_on(),
                     crate::program::privileged(),
                 ) {
+                    // A run that has a function to try does that, and is no sample of its build.
+                    let has_a_try = attached.as_ref().is_some_and(|a| a.to_try.is_some());
+                    let in_parts =
+                        !has_a_try && timing.choice.is_some_and(|choice| choice.in_parts);
                     crate::vm::feedback::sample_run(&mut interp, module, hash);
                     interp.asks = asks_while_it_runs(
                         timing.choice.map(|choice| choice.path),
@@ -3822,16 +3849,20 @@ fn run_source_inner(
                         source.as_ref().map_or(0, |s| s.len()),
                     );
                     if goes_by_its_runs(compiled.is_some(), args.feedback.is_some(), args.dry_run) {
-                        let expects = attached.as_ref().is_some_and(|a| a.to_try.is_some());
                         let path = timing.choice.map(|choice| choice.path);
-                        interp.trying = tries_while_it_runs(path, tries, expects);
+                        interp.trying = tries_while_it_runs(path, tries, has_a_try)
+                            .map(|trying| trying.checking(in_parts));
                     }
-                    module.in_slices(slice.unwrap_or(crate::vm::SLICE));
+                    module.in_slices(slice.unwrap_or(match in_parts {
+                        true => crate::vm::trying::CHECKED,
+                        false => crate::vm::SLICE,
+                    }));
                 }
             }
             let result = crate::vm::run_script(&mut interp, module);
             let result = result.and_then(|()| interp.printed_it_all());
             took_while_it_ran(&interp, module, &mut attached, &mut timing);
+            timing.longer = crate::vm::trying::longer_without(&interp);
             // It was on its native code for a while and then on less of it: its
             // time is no sample of either path.
             if crate::vm::trying::told(&interp).iter().any(|t| t.given_up) {

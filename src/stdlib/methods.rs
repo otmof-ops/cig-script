@@ -237,8 +237,7 @@ fn s_split(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 }
 fn s_lines(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "lines", s)?;
-    let lines = text.lines().map(|line| pieces::within(text, line));
-    Ok(Value::list(lines.collect()))
+    Ok(pieces::lines(text))
 }
 fn s_chars(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::list(crate::value::char_strs(expect_str(

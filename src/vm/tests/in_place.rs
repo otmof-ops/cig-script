@@ -91,12 +91,12 @@ fn an_error_inside_a_call_in_place_is_the_frames_it_was_raised_in() {
     }
     let every = PLACED[0];
     assert_eq!(every.4, Place::Every);
-    // `pair` and its two calls of `at` are three. `tried` and `sum` are calls:
-    // one has a try and one a loop. Three and three under the first `tried`;
-    // three that end in the error under the second; and in the loop none,
-    // three, and three and three that end in it.
+    // `pair` and its two calls of `at` are three, and `sum` is one. `tried` is a call: it
+    // has a try. Three, one and three under the first `tried`; three that end in the error
+    // under the second; and in the loop one, one and three, and one and twice three that
+    // end in it.
     let (_, counts) = placed(&caught, every);
-    assert_eq!(counts, (18, 2));
+    assert_eq!(counts, (22, 2));
 }
 
 #[test]
@@ -217,22 +217,24 @@ fn a_frame_that_holds_more_than_registers_is_never_in_place() {
     // The control: a call in each turn.
     let plain = of("  snuff x\n");
     assert_eq!(placed(&plain, PLACED[0]).1 .0, 5);
-    // A try, a register a closure shares, an open burn, and a loop's nesting.
+    // A try, a register a closure shares, and an open burn.
     let a_try = of("  try {\n    snuff x\n  } ashtray e {\n    snuff 0\n  }\n");
     let shared = of("  roll n = x\n  stick g = pack() => n\n  n = n + 1\n  snuff g()\n");
     let a_burn = of("  burn {\n    snuff x\n  }\n");
-    let a_loop = of("  roll s = 0\n  for k in 0..x {\n    s += k\n  }\n  snuff s\n");
     for (what, src, others) in [
         ("a try", &a_try, 0),
         // `f` isn't, and its own call of `g` is.
         ("a shared register", &shared, 5),
         ("a burn", &a_burn, 0),
-        ("a loop", &a_loop, 0),
     ] {
         script_agrees_under_bodies(src, 0);
         let (_, (made, _)) = placed(src, PLACED[0]);
         assert_eq!(made, others, "{what}: {src}");
     }
+    // In how many loops a frame is, its place in the code says.
+    let a_loop = of("  roll s = 0\n  for k in 0..x {\n    s += k\n  }\n  snuff s\n");
+    script_agrees_under_bodies(&a_loop, 0);
+    assert_eq!(placed(&a_loop, PLACED[0]).1 .0, 5);
 }
 
 /// A call ends the cells of its caller that lie from its first argument on, and one in
@@ -376,7 +378,6 @@ fn a_body_with_a_call_in_place_that_cannot_be_is_not_used() {
         "  try {\n    snuff x\n  } ashtray e {\n    snuff 0\n  }\n",
         "  roll n = x\n  stick g = pack() => n\n  n = n + 1\n  snuff g()\n",
         "  burn {\n    snuff x\n  }\n",
-        "  roll t = 0\n  for i in 0..x {\n    t += i\n  }\n  snuff t\n",
     ] {
         let p = script_program(&format!("pull f(x) {{\n{body}}}\nexhale f(3)\n"));
         let call = callfs(&p, 0)[0];
@@ -427,7 +428,7 @@ fn a_row_of_a_call_through_a_value_is_of_a_function_that_takes_its_arguments() {
         !has_body_with(&p(), &[(0, call, named("two"))]),
         "two arguments"
     );
-    assert!(!has_body_with(&p(), &[(0, call, named("turns"))]), "a loop");
+    assert!(has_body_with(&p(), &[(0, call, named("turns"))]), "a loop");
     assert!(!has_body_with(&p(), &[(0, call, 0)]), "the top level");
     // A call that gives more registers back than the one. The lowering writes
     // none, and a module may have it.
