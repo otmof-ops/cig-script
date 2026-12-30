@@ -193,6 +193,7 @@ pub(crate) const fn is_laid_out<T>() -> bool {
 
 /// The tag and the word of a value, as a call hands it over. It goes on holding
 /// what it holds. A value of another layout ([`is_laid_out`]) is null.
+#[inline(always)]
 pub(crate) fn taken_apart<T>(v: &T) -> (u8, u64) {
     if !is_laid_out::<T>() {
         return (NULL, 0);
@@ -222,16 +223,31 @@ pub(crate) fn taken_apart<T>(v: &T) -> (u8, u64) {
 /// else counts on.
 #[allow(unsafe_code)]
 pub(crate) unsafe fn put_together<T>(to: &mut T, tag: u8, word: u64) {
-    if !is_laid_out::<T>() {
-        return;
+    if is_laid_out::<T>() {
+        // SAFETY: the caller's own terms, and a place for a `T`. Nothing is let go of there.
+        unsafe { core::ptr::from_mut(to).write(made_of(tag, word)) };
     }
-    let at = core::ptr::from_mut(to).cast::<u8>();
-    // SAFETY: a value of sixteen bytes that is laid out as this module says, and
-    // the caller vouches for what it gets. A bool's byte is the word's lowest, as
-    // on every machine that machine code is made for.
+}
+
+/// The value of this tag and this word, and its holder.
+///
+/// # Safety
+///
+/// The terms of [`put_together`], and a `T` is laid out as this module says
+/// ([`is_laid_out`]).
+#[allow(unsafe_code)]
+#[inline(always)]
+pub(crate) unsafe fn made_of<T>(tag: u8, word: u64) -> T {
+    debug_assert!(is_laid_out::<T>());
+    let mut v = core::mem::MaybeUninit::<T>::uninit();
+    let at = v.as_mut_ptr().cast::<u8>();
+    // SAFETY: a value of sixteen bytes that is laid out as this module says, and the
+    // caller vouches for what it is. A bool's byte is the word's lowest, as on every
+    // machine that machine code is made for.
     unsafe {
         at.add(TAG).write(tag);
         at.add(PAYLOAD).cast::<u64>().write(word);
+        v.assume_init()
     }
 }
 

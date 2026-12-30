@@ -1,0 +1,387 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! Builtins that call a function for one item after another ([`super::super::again`]). What
+//! comes of it is held to the tree-walker's, which makes each call by itself. Which way the
+//! calls went is asked of a counter: an output can't say it.
+
+use super::super::again::{ANOTHER, WAYS};
+use super::super::native::REFUSES;
+use super::*;
+
+/// The functions, each named `f`, by what is special about them. `xs` is the list that is
+/// walked, and `n` how long it was at first.
+const FUNCTIONS: &[&str] = &[
+    // On the fast loop from the first instruction to the last.
+    "pull f(x) { }",
+    "pull f(x) { snuff x }",
+    "stick f = pack(x) => x * 2 + 1",
+    "pull f(x) { snuff x > 5 }",
+    "pull f(x) { snuff [x, \"t${x}\"] }",
+    "pull f(x) { x = x * 2; x += 1; snuff x }",
+    "pull f(x) { roll s = 0; for i in 0..x { s += i }; snuff s }",
+    // Returns out of two loops, and from the end of one.
+    "pull f(x) { for i in 0..9 { for j in 0..3 { if i * j > x { snuff i } } }; snuff -1 }",
+    // What it captured, and a variable that it shares with whoever made it.
+    "pull make(k) { snuff pack(x) => x + k }\nstick f = make(3)",
+    "pull make() { roll c = 0; snuff pack(x) { c += 1; snuff x + c } }\nstick f = make()",
+    "pull f(x) { told += x; snuff told }",
+    // A cell of its own, and a function that it gives.
+    "pull f(x) { roll y = x; stick add = pack(k) { y += k }; add(2); add(3); snuff y }",
+    "pull f(x) { stick g = pack() => x; snuff g() }",
+    // It calls others: one, one behind another, in the place of its own return.
+    "pull g(x) { snuff x * x }\npull f(x) { snuff g(x) + g(x + 1) }",
+    "pull g(x, d) { if d == 0 { snuff x }; snuff g(x + 1, d - 1) }\npull f(x) { snuff g(x, 5) + 1 }",
+    "pull g(x) { snuff x + 100 }\npull f(x) { snuff g(x) }",
+    "pull f(x) { if x > 90 { snuff x }; snuff f(x + 30) }",
+    // Another that is called back: a builtin, a map's function, the same builtin on the same
+    // list, and one inside another, deeper than windows are kept for.
+    "stick f = str",
+    "stick m = {of: pack(x) => x + 10}\nstick f = m.of",
+    "pull f(x) { snuff xs.filter(pack(y) => y > x).len() }",
+    "pull f(x) { if told > 1 { snuff x }; told += 1; stick l = xs.map(f).len(); told -= 1; snuff l + x }",
+    "pull f(x) { snuff [[[[[[x]]]]]].map(pack(a) => a.map(pack(b) => b.map(pack(c) => c.map(pack(d) => \
+     d.map(pack(e) => e.map(pack(y) => y + 1)))))) }",
+    // It writes to the list that is walked, before and behind where the walk is.
+    "pull f(x) { if xs.len() < 60 { xs.push(x + 100) }; snuff x }",
+    "pull f(x) { xs.pop(); snuff x }",
+    "pull f(x) { if xs.len() > 1 { xs[1] = 77; xs[xs.len() - 1] = \"last\" }; snuff x }",
+    "pull f(x) { if xs.len() > 0 { xs.remove(0) }; snuff x }",
+    "pull f(x) { xs.insert(0, 5); snuff xs.len() }",
+    // An error at the first item, in the middle and at the last, of its own and of one that
+    // it calls; one that it takes itself, and one on the way out.
+    "pull f(x) { told += 1; if told == 1 { cough \"first ${x}\" }; snuff x }",
+    "pull f(x) { told += 1; if told == 4 { cough \"fourth ${x}\" }; snuff x }",
+    "pull f(x) { told += 1; if told == n { cough \"last ${x}\" }; snuff x }",
+    "pull f(x) { snuff 10 / (x - 3) }",
+    "pull f(x) { snuff x + null }",
+    "pull g(x) { if x == 6 { cough \"six\" }; snuff x }\npull f(x) { snuff g(x) + 0 }",
+    "pull f(x) { try { if x > 5 { cough \"over\" }; snuff x } ashtray e { snuff 0 - x } }",
+    "pull f(x) { try { snuff 10 / (x - 3) } ashtray e { snuff 0 - x } }",
+    // The loop raises what a builtin says itself, and leaves the other errors to a machine.
+    "pull f(x) { try { snuff int(\"${x}a\") } ashtray e { snuff 0 - x } }",
+    "pull f(x) { roll y = x; try { y += len(x) } ashtray e { y = \"n${y}\" } finally { told += 1 }; snuff y }",
+    "pull f(x) { if x == 6 { snuff len(x) }; snuff x }",
+    "pull f(x) { roll y = 1; try { y = 10 / (x - 3) } ashtray e { y = x }; snuff y / (x - 6) }",
+    "pull f(x) { try { if x == 6 { cough \"six\" }; snuff x } finally { told += 1 } }",
+    "pull f(x) { for i in 0..3 { try { if i == 1 { cough x }; told += 1 } ashtray e { continue } }; snuff told }",
+    // Too few arguments and too many, no function at all, a burn, and an end in the middle.
+    "pull f(x, y) { snuff x }",
+    "pull f() { snuff 1 }",
+    "stick f = null",
+    "pull f(x) { burn unlit { told += x }; snuff x }",
+    "pull f(x) { burn unlit { if x > 5 { snuff x }; told += 1 }; snuff 0 - x }",
+    "pull f(x) { told += 1; if told == 4 { exit(3) }; snuff x }",
+    // Each item is kept, and a list is made for each.
+    "pull f(x) { seen.push(x); snuff seen.len() }",
+];
+
+/// The builtins, as they are called.
+const BUILTINS: &[&str] = &[
+    "xs.map(f)",
+    "xs.filter(f)",
+    "xs.each(f)",
+    "xs.any(f)",
+    "xs.all(f)",
+    "xs.find(f)",
+    "xs.sort_by(f)",
+];
+
+/// A script that calls `f` by `call` for a list of `n` items, twice, once where an error is
+/// caught, and then says all there is to see.
+fn asked(f: &str, call: &str, n: usize) -> String {
+    format!(
+        "stick n = {n}\nstick xs = (0..n).map(pack(i) => (i * 7 + 3) % 11)\nroll seen = []\n\
+         roll told = 0\n{f}\npull all() {{ try {{ snuff str({call}) }} ashtray e {{ snuff \
+         \"caught ${{e.message}}\" }} finally {{ exhale told }} }}\nexhale all()\nexhale told, \
+         seen, xs\nexhale str({call})\nexhale told, seen, xs\n"
+    )
+}
+
+#[test]
+fn what_a_builtin_makes_of_its_calls_is_what_single_calls_make() {
+    super::super::stack_starts_here(2 << 20);
+    // Each function by `map` and by one of the others in turn, and by all of them where it says
+    // something of its own to each: what's true, an error, a list that changes, an end. And of
+    // each four a build takes one that isn't optimized, which is twenty times slower.
+    let each = if cfg!(debug_assertions) { 4 } else { 1 };
+    let others = BUILTINS.iter().skip(1);
+    for (f, other) in FUNCTIONS.iter().zip(others.cycle()).step_by(each) {
+        script_agrees_under_bodies(&asked(f, BUILTINS[0], 5), 0);
+        script_agrees_under_bodies(&asked(f, other, 5), 0);
+    }
+    let all = ["x > 5", "10 / (x - 3)", "xs.pop()", "exit(3)"];
+    for f in FUNCTIONS
+        .iter()
+        .filter(|f| all.iter().any(|own| f.contains(own)))
+        .step_by(each)
+    {
+        for call in BUILTINS {
+            script_agrees_under_bodies(&asked(f, call, 5), 0);
+        }
+    }
+    // The lengths at which something changes: none, one, and a list with memory of its own.
+    for f in FUNCTIONS.iter().step_by(5 * each) {
+        for n in [0, 1, 40] {
+            script_agrees_under_bodies(&asked(f, BUILTINS[0], n), 0);
+        }
+    }
+}
+
+/// What each builtin makes of what the function gave. The tree-walker's builtins walk a list
+/// as the VM's do, so a mistake in that is one that both of them make: here it is said outright.
+#[test]
+fn each_builtin_makes_its_own_of_what_the_function_gave() {
+    for (call, want) in [
+        ("map(pack(x) => x * 2)", "[6, 20, 12, 4, 18]"),
+        ("filter(pack(x) => x > 5)", "[10, 6, 9]"),
+        ("filter(pack(x) => null)", "[]"),
+        ("each(pack(x) => seen.push(x))", "null"),
+        ("any(pack(x) => x > 9)", "true"),
+        ("any(pack(x) => x > 10)", "false"),
+        ("all(pack(x) => x > 1)", "true"),
+        ("all(pack(x) => x > 2)", "false"),
+        ("find(pack(x) => x > 5)", "10"),
+        ("find(pack(x) => x > 10)", "null"),
+        ("sort_by(pack(x) => 0 - x)", "[10, 9, 6, 3, 2]"),
+        ("reduce(pack(a, x) => a * 2 + x, 1)", "197"),
+        ("reduce(pack(a, x) => \"${a}${x}\", \"\")", "310629"),
+    ] {
+        let src = format!(
+            "roll seen = []\nstick xs = [3, 10, 6, 2, 9]\nexhale str(xs.{call})\nexhale seen, xs\n"
+        );
+        let seen = if call.starts_with("each") {
+            "[3, 10, 6, 2, 9]"
+        } else {
+            "[]"
+        };
+        let want = format!("{want}\n{seen} [3, 10, 6, 2, 9]\n");
+        assert_eq!(script_agrees_under_bodies(&src, 0), want, "{call}");
+    }
+}
+
+#[test]
+fn a_reduction_gives_what_the_last_call_gave_to_the_next() {
+    super::super::stack_starts_here(2 << 20);
+    for f in [
+        "pull f(acc, x) { snuff acc + x }",
+        "pull f(acc, x) { snuff acc + [x] }",
+        "pull f(acc, x) { acc.push(x); snuff acc }",
+        "pull f(acc, x) { snuff \"${acc}${x}\" }",
+        "pull f(acc, x) { for i in 0..x { acc += i }; snuff acc }",
+        "pull f(acc, x) { if x == 6 { cough \"six at ${acc}\" }; snuff acc + x }",
+        "pull f(acc, x) { if x == 6 { snuff null }; snuff x }",
+        "pull f(acc, x) { xs.pop(); snuff [acc, x] }",
+        "pull g(a, b) { snuff a }\npull f(acc, x) { snuff [g(acc, x), g(x, acc)] }",
+        "pull make(k) { snuff pack(acc, x) => acc + x * k }\nstick f = make(3)",
+        "pull f(acc) { snuff acc }",
+    ] {
+        for from in ["0", "[]", "\"s\"", "null"] {
+            for n in [0, 1, 6, 40] {
+                let call = format!("xs.reduce(f, {from})");
+                script_agrees_under_bodies(&asked(f, &call, n), 0);
+            }
+        }
+    }
+}
+
+/// Every step is counted where it was, call by call: a run with one step too few ends at the
+/// same instruction, whichever call that is in.
+#[test]
+fn a_budget_ends_the_calls_at_the_step_it_ended_them_at() {
+    super::super::stack_starts_here(2 << 20);
+    for f in [
+        "pull f(x) { snuff x + 1 }",
+        "pull f(x) { roll s = 0; for i in 0..x { s += i }; snuff s }",
+        "pull g(x) { snuff x * x }\npull f(x) { snuff g(x) + g(x + 1) }",
+        "pull f(x) { snuff xs.filter(pack(y) => y > x).len() }",
+        "pull f(x) { try { if x > 5 { cough \"over\" }; snuff x } ashtray e { snuff 0 - x } }",
+    ] {
+        let src = asked(f, "xs.map(f)", 4);
+        let ends = |budget| walked(&src, budget);
+        let whole = ends(0);
+        let budget = (1..4000).find(|budget| ends(*budget) == whole);
+        let budget = budget.expect("it ends within so many steps");
+        for budget in (1..=budget).filter(|at| at % 3 == 0 || budget - at < 12) {
+            script_agrees_under_bodies(&src, budget);
+        }
+    }
+}
+
+/// How many calls went each way when `src` ran on a program whose functions `with` have
+/// bodies: on the fast loop, in a body, on a machine.
+fn ways(src: &str, bodies: bool) -> [u64; 3] {
+    super::super::stack_starts_here(2 << 20);
+    let p = script_program(src);
+    if bodies {
+        p.attach_test_bodies_for_every_pc();
+    }
+    let mut i = interp();
+    i.out = Box::new(Buf::default());
+    let before = WAYS.with(std::cell::Cell::get);
+    drop(run_script(&mut i, &p));
+    let after = WAYS.with(std::cell::Cell::get);
+    assert!(i.vm_windows.are_back_and_null(), "{src}");
+    [0, 1, 2].map(|way| after[way] - before[way])
+}
+
+#[test]
+fn a_call_goes_the_shortest_way_there_is_for_it() {
+    let calls = |f: &str| format!("stick xs = [1, 2, 3, 4, 5]\n{f}\nexhale xs.map(f)\n");
+    for (f, want) in [
+        // No body: the loop alone, as long as nothing else is asked for.
+        ("pull f(x) { snuff x + 1 }", [5, 0, 0]),
+        (
+            "pull f(x) { roll s = 0; for i in 0..x { s += i }; snuff s }",
+            [5, 0, 0],
+        ),
+        (
+            "pull make(k) { snuff pack(x) => x + k }\nstick f = make(3)",
+            [5, 0, 0],
+        ),
+        (
+            "stick t = \"abc\"\npull f(x) { snuff t.len() + len(t) + x }",
+            [5, 0, 0],
+        ),
+        // The first call of a method finds out which one it is, and the next is the loop's.
+        ("pull f(x) { snuff \"abc\".len() + x }", [5, 0, 0]),
+        // The third call off the loop is the last that it is tried for.
+        (
+            "pull g(x) { snuff x }\npull f(x) { snuff g(x) + 1 }",
+            [3, 0, 2],
+        ),
+        ("pull f(x) { stick g = pack() => x; snuff g() }", [3, 0, 2]),
+        // A variable that a function shares is in a cell, which the loop doesn't look after.
+        (
+            "pull f(x) { roll y = x; stick add = pack() { y += 1 }; add(); snuff y }",
+            [0, 0, 5],
+        ),
+        // A builtin that calls back isn't the loop's, and what it calls inside is.
+        (
+            "stick g = pack(y) => y + 1\npull f(x) { snuff [x].map(g) }",
+            [8, 0, 2],
+        ),
+        ("pull f(x) { snuff [x].map(pack(y) => y + 1) }", [8, 0, 2]),
+        // An error that the function takes itself.
+        (
+            "pull f(x) { try { if x == 3 { cough x }; snuff x } ashtray e { snuff 0 } }",
+            [5, 0, 0],
+        ),
+    ] {
+        assert_eq!(ways(&calls(f), false), want, "{f}");
+    }
+    // Three that leave the loop in a row are too many, and one now and then isn't.
+    let now_and_then = "pull g(x) { snuff x }\n\
+                        pull f(x) { if x % 20 == 3 { snuff g(x) }; snuff x }\n\
+                        exhale (0..400).map(f).len()\n";
+    assert_eq!(ways(now_and_then, false), [400, 0, 0]);
+    // With bodies, those that can be called are, if there is enough for them to do. (The
+    // tests' body does one instruction or the rest of the function, so each call may stop on
+    // its way, and then the next begins anew.)
+    let many = |n: usize, f: &str| format!("{f}\nexhale (0..{n}).map(f).len()\n");
+    let long = "pull f(x) { snuff ((((x + 1) * 2 - 3) * 2 + 4) * 3 - 5) * 2 }";
+    let looping = "pull f(x) { roll s = 0; for i in 0..x { s += i }; snuff s }";
+    for (n, f, want) in [
+        (50, long, [0, 50, 0]),
+        (2, long, [2, 0, 0]),
+        (2, looping, [0, 2, 0]),
+    ] {
+        assert_eq!(ways(&many(n, f), true), want, "{n} calls of {f}");
+    }
+}
+
+/// Machine code is made for the kinds it expects, and gives a call with any other back with
+/// nothing done: the bytecode makes that one, with the steps of those before it counted, and
+/// the next is the body's again.
+#[test]
+fn a_call_that_a_body_gives_back_is_the_bytecodes() {
+    super::super::stack_starts_here(2 << 20);
+    REFUSES.set(Some(cig_native::value::STR));
+    for f in [
+        "pull f(x) { roll y = [x, 1]; y.push(x); y.push(2); y[1] = x; y += [y.len()]; snuff y }",
+        "pull f(x) { roll t = 0; for i in 0..3 { t += i }; snuff [t, x, t * 2 + 1] }",
+    ] {
+        let src = format!("{f}\nexhale [1, 2, \"a\", 3, \"b\", \"c\", 4, 5].map(f)\n");
+        let before = WAYS.with(std::cell::Cell::get);
+        for budget in (0..60).chain([1000]) {
+            script_agrees_under_bodies(&src, budget);
+        }
+        let after = WAYS.with(std::cell::Cell::get);
+        assert!(after[1] > before[1], "{f}: no call in a body");
+    }
+    REFUSES.set(None);
+}
+
+/// Native code that comes while a list is walked: the calls behind it are made in the body, and
+/// those behind the next build in that one's.
+#[test]
+fn a_build_that_comes_while_a_list_is_walked_has_the_rest_of_the_calls() {
+    let f = "pull f(x) { snuff ((((x + 1) * 2 - 3) * 2 + 4) * 3 - 5) * 2 }\n";
+    let calls = "pull g(x) { snuff x + 1 }\npull f(x) { roll y = g(x) * 2; y += g(y); snuff y }\n";
+    for f in [f, calls] {
+        let src = format!("{f}exhale (0..100).map(f).len()\n");
+        for at in [&[9][..], &[9, 40]] {
+            let [on_the_loop, in_bodies, _] = coming(at, 1, || ways(&src, false));
+            assert!(in_bodies >= 80, "{src}: {in_bodies} calls in bodies");
+            assert!(on_the_loop <= 20, "{src}: {on_the_loop} calls on the loop");
+        }
+    }
+    // The loop doesn't take a function that calls another, so a machine that knows of no bodies
+    // has made some of its calls when this one comes.
+    let src = format!("{calls}exhale (0..100).map(f).len()\n");
+    let [_, in_bodies, on_machines] = coming(&[12], 7, || ways(&src, false));
+    assert!(on_machines > 5, "{on_machines} calls on a machine");
+    assert!(in_bodies >= 70, "{src}: {in_bodies} calls in bodies");
+    // It comes in what the function has a builtin call, while the function's body runs: the
+    // next call is not made in that one any more.
+    let inside = "pull h(y) { roll z = y; z += 1; snuff z }\n\
+                  stick f = pack(x) => [x, x, x, x].map(h).len() + x\n\
+                  exhale str((0..60).map(f)).len()\n";
+    let before = ANOTHER.with(std::cell::Cell::get);
+    // The function itself takes no step, so no sample falls into it and its body has no
+    // reason to stop. The one that it hands on has no body, since only bytecode is sampled.
+    for style in CALLED.into_iter().filter(|style| style.3.is_none()) {
+        for at in 2..6 {
+            in_style(style, || {
+                coming_with(&[2], &[1, at], 5, || ways(inside, false))
+            });
+        }
+    }
+    assert!(
+        ANOTHER.with(std::cell::Cell::get) > before,
+        "no build came in there"
+    );
+    script_agrees_under_bodies(inside, 0);
+}
+
+/// A walk inside another and another inside that: the first few have a window of registers
+/// each, those further in are on machines, and all windows come back.
+#[test]
+fn walks_inside_one_another_have_registers_of_their_own() {
+    super::super::stack_starts_here(2 << 20);
+    let src =
+        "pull f(n) { stick l = [n, n + 1]; if n == 0 { snuff l }; snuff [n - 1].map(f) + l }\n\
+               exhale [9].map(f)\nexhale [9].map(f)\n";
+    script_agrees_under_bodies(src, 0);
+    let p = script_program(src);
+    let mut i = interp();
+    i.out = Box::new(Buf::default());
+    run_script(&mut i, &p).expect("ran");
+    assert!(i.vm_windows.are_back_and_null());
+    // The recursion that has no end is stopped where any other is. (Four thousand calls want
+    // more stack than a test's thread has, most of all in a build that optimizes nothing.)
+    let endless = || {
+        let src = "pull f(x) { snuff [x].map(f) }\nexhale [1].map(f)\n";
+        let mut i = interp();
+        let e = run_script(&mut i, &script_program(src)).expect_err("E506");
+        assert_eq!(e.code, "E506");
+        assert_eq!(i.calls_left(), interp().calls_left());
+        assert!(i.vm_windows.are_back_and_null());
+    };
+    let thread = std::thread::Builder::new().stack_size(256 << 20);
+    thread
+        .spawn(endless)
+        .expect("a thread")
+        .join()
+        .expect("it ends");
+}

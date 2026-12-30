@@ -926,11 +926,14 @@ open. A lowering writes to them.
   VM calls an interpreted one, each with the other's arity (`E401`) and
   depth (`E506`) rules. A builtin that calls a compiled function back for
   one element after another (`map`, `filter`, `reduce`, `each`, `any`,
-  `all`, `find`, `sort_by`) makes one VM at the first element and gives it
-  back when it is done or raises: each call starts on that VM's first
-  registers, null past its arguments and without a cell, in a frame with
-  nothing open, and is counted and ended as a call from anywhere is. What
-  calls once (a chain's step, the tree-walker) has a VM for that call.
+  `all`, `find`, `sort_by`) has all the calls made in one go
+  ([decision 0047](decisions/0047-a-builtin-makes-its-calls-in-one-go.md)):
+  on the fast loop alone, on a window of registers that the interpreter
+  keeps; in the function's machine code, where it has some; or on one VM
+  for all that are left. Whichever it is, each call starts on registers
+  that are null past its arguments and without a cell, with nothing open,
+  and is counted and ended as a call from anywhere is. What calls once (a
+  chain's step, the tree-walker) has a VM for that call.
   The interpreter keeps one set of a VM's vectors (registers, cells,
   frames, tries, burns, closures) between them: a VM takes it when it is
   made and gives it back emptied, and one made inside another's call finds
@@ -938,9 +941,9 @@ open. A lowering writes to them.
   whose registers grew past 16,384 is given back to the
   allocator instead. A call from compiled code to compiled
   code of the same program takes no Rust stack (the VM's frames are a
-  list); a callback level takes some, no more than the tree-walker
-  takes for the same recursion, so `E506`'s 4000 levels fit in the
-  stack `cig` gives its evaluator.
+  list); a callback level takes some, about what the tree-walker takes
+  for the same recursion (some 5 KB in a release build), so `E506`'s 4000
+  levels fit in the stack `cig` gives its evaluator.
 - **Cells.** A register can carry a cell. `cellnew A` gives `R(A)` a
   fresh cell holding `R(A)`'s value; from then on every read of `R(A)`
   reads the cell and every write writes it, until the frame ends.
