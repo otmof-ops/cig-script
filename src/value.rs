@@ -1077,7 +1077,7 @@ pub fn try_build_str<E>(write: impl FnOnce(&mut String) -> Result<(), E>) -> Res
         Ok(mut buf) => {
             buf.clear();
             let done = write(&mut buf);
-            let v = done.map(|()| Value::str(buf.as_str()));
+            let v = done.map(|()| Value::Str(Text::read(&buf)));
             if buf.capacity() > SCRATCH_KEEP {
                 *buf = String::new();
             }
@@ -1087,7 +1087,7 @@ pub fn try_build_str<E>(write: impl FnOnce(&mut String) -> Result<(), E>) -> Res
         Err(_) => {
             let mut own = String::new();
             write(&mut own)?;
-            Ok(Value::str(own))
+            Ok(Value::Str(Text::read(&own)))
         }
     })
 }

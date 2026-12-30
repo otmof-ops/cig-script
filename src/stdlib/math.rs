@@ -9,6 +9,7 @@ use crate::diagnostics::{runtime, type_error, Diagnostic};
 use crate::interp::Interp;
 use crate::syntax::span::Span;
 use crate::value::{expect_num, Builtin, Effect, Value};
+use std::cmp::Ordering;
 
 pub static TABLE: &[Builtin] = &[
     b("math.abs", Effect::Pure, 1, Some(1), abs),
@@ -56,7 +57,15 @@ fn extreme(a: &[Value], name: &str, s: Span, want_min: bool) -> Result<Value, Di
                 type_error(format!("{name}: expected numbers, got {}", v.type_name())).at(s),
             );
         }
-        let ord = super::order::compare(v, &best);
+        let ord = match (v, &best) {
+            (Value::Int(x), Value::Int(y)) => x.cmp(y),
+            _ => match (v.as_f64(), best.as_f64()) {
+                // Beside a NaN the first of the two stays, as it does in machine code. A
+                // list's own `min` and `max` go by the order of all values.
+                (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
+                _ => super::order::compare(v, &best),
+            },
+        };
         if (want_min && ord.is_lt()) || (!want_min && ord.is_gt()) {
             best = v.clone();
         }

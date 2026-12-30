@@ -150,9 +150,24 @@ pub(crate) fn one_less() {
 #[cfg(all(feature = "bench-stats", not(test)))]
 static ALIVE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
+/// The most there were at once.
+#[cfg(all(feature = "bench-stats", not(test)))]
+static MOST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
 #[cfg(all(feature = "bench-stats", not(test)))]
 fn count(by: i64) {
-    ALIVE.fetch_add(by, std::sync::atomic::Ordering::Relaxed);
+    let order = std::sync::atomic::Ordering::Relaxed;
+    let now = ALIVE.fetch_add(by, order) + by;
+    // One more is all that can make it more.
+    if by > 0 && now > MOST.load(order) {
+        MOST.fetch_max(now, order);
+    }
+}
+
+/// The most that were alive at once so far.
+#[cfg(all(feature = "bench-stats", not(test)))]
+pub(crate) fn most_alive() -> i64 {
+    MOST.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// How many lists, maps, scopes, cells and closures there are now, in a build

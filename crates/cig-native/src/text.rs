@@ -463,6 +463,18 @@ impl Text {
         unsafe { blank.whole() }
     }
 
+    /// [`Text::new`], and `s` is read on the way: whether it's one byte a character is known
+    /// from the start.
+    #[inline]
+    pub fn read(s: &str) -> Text {
+        let mut blank = Blank::new((s.len(), s.is_ascii()));
+        let mut rest = blank.rest();
+        rest.put(s.as_bytes());
+        rest.ends_here();
+        // SAFETY: as in [`Text::new`].
+        unsafe { blank.whole() }
+    }
+
     /// The text of `parts`, one after another: how long it is comes first, and then each is
     /// written once, where it stays. `None` where one of them is, and nothing is made. The
     /// text is known to be one byte a character where each part is.
