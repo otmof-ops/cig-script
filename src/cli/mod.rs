@@ -555,6 +555,7 @@ pub struct LightArgs {
 pub(crate) const WORDS: &str = "\
 --accept-key
 --accept-unsigned
+--again
 --against
 --agent
 --all
@@ -1498,6 +1499,7 @@ mod tests {
             "__warm",
             "--background",
             "--running",
+            "--again",
             "--try",
             "__feedback",
             "--steps",
@@ -1587,7 +1589,7 @@ mod tests {
         assert_eq!(own("__lower"), ["file", "background"]);
         assert_eq!(
             own("cherry __warm"),
-            ["file", "background", "running", "tries"]
+            ["file", "background", "running", "again", "tries"]
         );
         let feedback = own("__feedback");
         assert_eq!(feedback.len(), 4 + own("run").len(), "{feedback:?}");
