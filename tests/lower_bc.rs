@@ -1805,6 +1805,26 @@ fn a_lowered_functions_tries_need_no_record_without_a_burn_and_a_long_finally() 
     );
 }
 
+/// A loop's constants lie in registers, made once in front of it. A way out of the loop and of
+/// a `try` around it has a copy of the `finally` in there, and a loop in that one has constants
+/// of its own. The loop that's left keeps the ones it has for the turns that go on.
+#[test]
+fn a_loop_in_a_copy_of_a_finally_has_constants_of_its_own() {
+    let last = "for k in 0..3 {\n      if t > 5000 { t = 6000 }\n    }";
+    let src = format!(
+        "pull f(n) {{\n  roll t = 0\n  try {{\n    for i in 0..n {{\n      if i > 2000 {{ snuff t }}\n      if t > 3000 {{ t = 4000 }}\n      t += i\n    }}\n  }} finally {{\n    {last}\n  }}\n  snuff t\n}}\nexhale f(5), f(9000)\n"
+    );
+    for level in [0, 1] {
+        let m = compile(&src, level);
+        assert_eq!(vm(&m, 0), tree_walker(&src, 0), "-O{level}");
+        let text = bc::disassemble(&m);
+        let loads = |n: u32| text.matches(&format!(", {n}\n")).count();
+        // The `finally` is there three times: behind the `snuff`, behind the body, for errors.
+        assert_eq!([5000, 6000].map(loads), [3, 3], "-O{level}:\n{text}");
+        assert_eq!([2000, 3000, 4000].map(loads), [1; 3], "-O{level}:\n{text}");
+    }
+}
+
 // ----- burns, `pack` and chains (the fourth part) -------------------------------------
 
 /// Every file under `dir` with its text (`<dir>` for a directory), sorted.

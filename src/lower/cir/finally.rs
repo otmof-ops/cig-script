@@ -329,14 +329,22 @@ mod tests {
         assert_eq!(of("exhale 1", &shows(MOST / 2 + 1)), None);
     }
 
+    /// Looked at twice, each of these would take a hundred times twice as long.
     #[test]
     fn tries_in_tries_are_looked_at_once_each() {
-        // Each `finally` in the body of the next one, and each in the next one's `finally`.
-        let deep = 100;
-        let body = "try {\n".repeat(deep) + "exhale 1" + &"\n} finally {\nexhale 2\n}".repeat(deep);
-        assert_eq!(copies_of(&(body + "\n")), Some(1));
-        let last = "try {\nexhale 1\n} finally {\n".repeat(deep) + "exhale 2" + &"\n}".repeat(deep);
-        // From some depth on the copies would double each time.
-        assert_eq!(copies_of(&(last + "\n")), None);
+        // A script is lowered on a larger stack than a test has.
+        let large = std::thread::Builder::new().stack_size(64 << 20);
+        let looked_at = large.spawn(|| {
+            // Each `finally` in the body of the next one, and each in the next one's `finally`.
+            let deep = 100;
+            let body =
+                "try {\n".repeat(deep) + "exhale 1" + &"\n} finally {\nexhale 2\n}".repeat(deep);
+            assert_eq!(copies_of(&(body + "\n")), Some(1));
+            let last =
+                "try {\nexhale 1\n} finally {\n".repeat(deep) + "exhale 2" + &"\n}".repeat(deep);
+            // From some depth on the copies would double each time.
+            assert_eq!(copies_of(&(last + "\n")), None);
+        });
+        looked_at.expect("a thread").join().expect("each once");
     }
 }

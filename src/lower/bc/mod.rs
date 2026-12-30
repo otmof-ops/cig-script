@@ -4096,11 +4096,20 @@ impl<'c, 'm> FnLower<'c, 'm> {
         if let Some(run) = run {
             let open = self.open.split_off(k);
             let inside = self.loops.split_off(loops);
+            // The constants that lie in registers are the outermost loop's. If the way leaves
+            // that one too, the copy has none of them, and a loop in it may have some of its own.
+            let held = match loops {
+                0 => std::mem::take(&mut self.hoisted),
+                _ => Vec::new(),
+            };
             // In a copy that runs while a value waits, a `snuff` has another place.
             let (waits, around) = (self.waits.take(), self.ret_reg);
             self.ret_reg += usize::from(waits.is_some());
             self.block(run)?;
             (self.waits, self.ret_reg) = (waits, around);
+            if loops == 0 {
+                self.hoisted = held;
+            }
             self.loops.extend(inside);
             self.open.extend(open);
         }

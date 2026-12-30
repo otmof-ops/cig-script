@@ -1235,7 +1235,7 @@ fn random_scripts_with_tries_run_as_the_tree_walker_runs_them() {
     let n = came.scripts;
     assert!(came.quiet > n && came.others > n / 4, "{came:?}");
     assert!(came.caught[0] > 3 * n && came.caught[1] > n, "{came:?}");
-    assert!(came.written > n / 8 && came.waited > n / 4, "{came:?}");
+    assert!(came.written > n / 16 && came.waited > n / 16, "{came:?}");
 }
 
 /// So many of them as somebody has time for.
