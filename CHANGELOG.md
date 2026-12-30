@@ -33,6 +33,12 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A list is sorted in @SHORT@ of the time** (#388, decision 0046). `sort` and `sort_by`
+  compared two whole values some thirteen times for each item of a list of ten thousand.
+  Now each key is made into a number that goes where the key goes: a number's own value, a
+  text's first eleven bytes. The numbers are sorted, and the values are asked only where
+  two numbers are equal and don't say it all. That goes for keys of one kind and for lists
+  of such parts (`people.sort_by(pack(p) => [p.city, -p.age])`). The order is what it was.
 - **A `snuff` that a `finally` drops leaves the first one alone** (#388). Here the `break`
   drops the second `snuff`, and the function gives `n`:
 
@@ -166,13 +172,23 @@ the release does not publish without one (`tests/release_corpus.rs`,
   an entry below says of a `try`: a loop with one in each turn takes 0.35 to 0.49 of
   the cycles it took after that, a call of a function with one 0.69, a script that
   turns texts into numbers 0.63, and a loop that catches an error in each turn 0.89 to
-  0.93. A `try` with a `finally` or with a burn inside keeps its record, and so does
-  every other one of its function.
+  0.93. A `try` with a burn inside keeps its record, and so does every other one of its
+  function.
 - **Machine code calls a function that has a `try`** (#388, decision 0038, amended). Such a
   function was the VM's to call, so a loop that calls one hardly ever got machine code. An
   error in it is found by where it was raised, so there is nothing to make for the call now.
-  It takes a compiler that knows of it, the next cig-compile. One with a `finally` is called
-  as before.
+  It takes a compiler that knows of it, the next cig-compile.
+- **A `finally` costs nothing beside what it does** (#388, decision 0038, amended). One kept
+  records for every `try` of its function, since it goes on behind whoever came into it. The
+  lowering writes it out now: once for the end of the `try`, for the end of its `ashtray`,
+  and for each `snuff`, `break` and `continue` that leaves it, and once for errors. So what
+  comes next is always known, and only an error that waits in one is recorded. On the
+  interpreter a call of a function with a `finally` takes 0.52 of the cycles it took, a loop
+  with one in each turn 0.18, and an error that goes through one 0.91. Machine code has such
+  functions from the next cig-compile on: 0.05, 0.02 and, where every turn raises, 1.09.
+  One stays in one place, with records as before, where its copies would have more than 256
+  statements and expressions together, where a function is written in it, or where a burn is
+  around it or inside.
 - **A `cig` that was put into another folder finds its compiler again** (#388, decision 0009,
   amended). A home remembers where the compiler lay that it trusts. If that file was gone,
   every run said "no compiler is there" from then on and stayed with the bytecode, though the
