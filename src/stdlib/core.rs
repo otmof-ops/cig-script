@@ -202,7 +202,9 @@ fn exit(interp: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagno
     Err(Diagnostic::new(Kind::Runtime, format!("exit({code})")).at(span))
 }
 
-fn stdin(_: &mut Interp, _: &[Value], span: Span) -> Result<Value, Diagnostic> {
+fn stdin(i: &mut Interp, _: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    // Whoever answers has to have read the question.
+    i.has_said_it_all()?;
     // A script that was itself standard input has read all of it as its
     // own text: there is no input, and an empty answer would say there
     // was none to give.

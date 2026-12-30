@@ -3888,7 +3888,7 @@ fn run_source_inner(
             });
         }
     }
-    let _ = interp.out.flush();
+    let result = interp.has_ended(result);
     t.end("run", run_t);
     // What the run says of its loader: read once, here, for the record,
     // the counters and `--explain-tiers`.
