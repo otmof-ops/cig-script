@@ -82,7 +82,7 @@ No program is over 1.03 in the mean. `deltablue` is at 1.02: it runs for a milli
 
 ### In machine code
 
-That is what it's for. Machine code that knows an object's shape reads its fields with one load where it took two. With a CigCompile that goes by the new blocks (its decision 0038), a warm turn of seven of the ports takes 0.87 of the cycles it took, on a slow core and on a fast one: Storage 0.75, Json 0.81 and List 0.82 on the slow one. Whole runs of all twelve, with their start, take 0.89, Havlak 0.78. (Both sides are plain builds here, not trained ones.)
+That is what it's for. Machine code that knows an object's shape reads its fields with one load where it took two. With a CigCompile that goes by the new blocks (its decision 0039), a warm turn of seven of the ports takes 0.87 of the cycles it took, on a slow core and on a fast one: Storage 0.75, Json 0.81 and List 0.82 on the slow one. Whole runs of all twelve, with their start, take 0.89, Havlak 0.78. (Both sides are plain builds here, not trained ones.)
 
 ### Memory
 
