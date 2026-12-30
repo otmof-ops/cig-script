@@ -1,0 +1,108 @@
+# One key is asked for several times in a row, and a map has a function under a method's name.
+pull many(n) {
+  stick m = {}
+  for i in 0..n {
+    m["k${i}"] = i
+  }
+  snuff m
+}
+
+# Grouped, counted and added to: the same text goes to the same map two or three times.
+pull grouped(words) {
+  stick groups = {}
+  stick counts = {}
+  stick sums = many(30)
+  for word in words {
+    if not groups.has(word) {
+      groups[word] = []
+    }
+    groups[word].push(word.len())
+    counts.inc(word)
+    counts[word] += 10
+    if sums.has(word) {
+      sums[word] = sums[word] + sums.get(word, 0)
+    } else {
+      sums[word] = counts[word]
+    }
+  }
+  snuff [groups, counts, sums]
+}
+stick words = []
+for i in 0..90 {
+  words.push("k${i * 7 % 45}")
+}
+stick made = grouped(words)
+exhale made[0].len(), made[0]["k7"], made[0]["k44"]
+exhale made[1].len(), made[1]["k7"], made[1].values().slice(0, 4)
+exhale made[2].len(), made[2]["k7"], made[2]["k29"], made[2]["k30"], made[2]["k44"]
+exhale made[0].keys().slice(0, 6), made[2].keys().slice(28, 34)
+
+# The key goes, comes back at the end, and its place changes when the gaps are closed.
+stick m = many(60)
+stick key = "k7"
+exhale m[key], m.has(key), m.remove(key), m.has(key), m.get(key, "gone")
+m[key] = "back"
+exhale m[key], m.keys().slice(57), m.len()
+for i in 0..58 {
+  m.remove("k${i * 11 % 60}")
+  if m.has(key) and i % 9 == 0 {
+    exhale i, m[key], m.len()
+  }
+}
+exhale m.keys(), m.has(key)
+
+# A text that grows where it lies is another key each time.
+stick by_length = {}
+roll grows = "x"
+for i in 0..40 {
+  by_length[grows] = i
+  grows += "y"
+}
+roll again = "x"
+roll sum = 0
+for i in 0..42 {
+  if by_length.has(again) {
+    sum += by_length[again]
+  }
+  again += "y"
+}
+exhale by_length.len(), sum, by_length.has(again), by_length.has(grows)
+
+# Two maps in turn with one text, and one map with two texts in turn.
+stick left = many(50)
+stick right = many(50)
+right["k9"] = "right"
+roll said = []
+for i in 0..3 {
+  said.push(left["k${9}"])
+  stick k = "k${9}"
+  said.push(left[k])
+  said.push(right[k])
+  left[k] = right[k]
+  right[k] = i
+}
+exhale said, left["k9"], right["k9"]
+
+# A function that a map has under a method's name is called in the method's place, from when
+# it's there until it's gone. Anything else under such a name is only a value.
+stick big = many(60)
+for i in 0..200 {
+  if i == 100 {
+    big["has"] = pack(k) => "mine, ${k}"
+  }
+  if i == 150 {
+    big["has"] = "no function"
+  }
+  if i == 180 {
+    big.remove("has")
+  }
+  stick answer = big.has("k1")
+  if i % 50 == 49 or i % 50 == 0 or i > 197 {
+    exhale i, answer, big.has("none")
+  }
+}
+stick other = big.copy()
+other["len"] = pack() => "as long as I like"
+exhale other.len(), big.len(), other.copy().len(), big.merge(other).len()
+other.remove("len")
+exhale other.len()
