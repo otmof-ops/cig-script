@@ -9,7 +9,7 @@ use crate::burn::{journal::copy_tree, Decision, Op};
 use crate::diagnostics::{runtime, Diagnostic};
 use crate::interp::Interp;
 use crate::syntax::span::Span;
-use crate::value::{expect_str, Builtin, Effect, Value};
+use crate::value::{expect_str, Builtin, Effect, Text, Value};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -234,6 +234,31 @@ pub(crate) fn ghost_kind(i: &Interp, p: &Path) -> Option<Option<bool>> {
     }
 }
 
+/// Up to so many bytes are made room for at once where somebody says that so many come. What
+/// says that it's longer gets more when it has filled this.
+const AT_ONCE: u64 = 1 << 30;
+
+/// All that `from` still has, as a text that is read to where it stays. `expected` is how
+/// much that is, or 0 where nobody knows. The errors are those of `read_to_string`.
+pub(crate) fn text_from(mut from: impl io::Read, expected: u64) -> io::Result<Text> {
+    let expected = usize::try_from(expected.min(AT_ONCE)).unwrap_or(0);
+    let made = Text::from_reader(expected, |room| loop {
+        match from.read(room) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            said => return said,
+        }
+    })?;
+    let no_text = "stream did not contain valid UTF-8";
+    made.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, no_text))
+}
+
+/// What the file at `p` says.
+fn text_at(p: &Path) -> io::Result<Text> {
+    let file = fs::File::open(p)?;
+    let expected = file.metadata().map_or(0, |m| m.len());
+    text_from(file, expected)
+}
+
 fn read_text(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let p = path_arg(a, 0, "fs.read_text", s)?;
     if let Some(t) = ghost_text(i, "fs.read_text", &p, s)? {
@@ -251,18 +276,18 @@ fn read_text(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> 
         });
     }
     check_read_size("fs.read_text", &p, s)?;
-    fs::read_to_string(&p)
-        .map(Value::str)
+    text_at(&p)
+        .map(Value::Str)
         .map_err(|e| io_err("fs.read_text", &p, e, s))
 }
 
 fn read_lines(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let p = path_arg(a, 0, "fs.read_lines", s)?;
     let text = match ghost_text(i, "fs.read_lines", &p, s)? {
-        Some(t) => t,
+        Some(t) => Text::read(&t),
         None if i.recording() => {
             let bytes = rec_read(i, "fs.read_lines", &p, s)?;
-            String::from_utf8(bytes).map_err(|e| {
+            Text::from_bytes(&bytes).map_err(|e| {
                 io_err(
                     "fs.read_lines",
                     &p,
@@ -273,10 +298,10 @@ fn read_lines(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic>
         }
         None => {
             check_read_size("fs.read_lines", &p, s)?;
-            fs::read_to_string(&p).map_err(|e| io_err("fs.read_lines", &p, e, s))?
+            text_at(&p).map_err(|e| io_err("fs.read_lines", &p, e, s))?
         }
     };
-    Ok(Value::list(text.lines().map(Value::str).collect()))
+    Ok(super::pieces::lines(&text))
 }
 
 fn exists(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
@@ -869,4 +894,44 @@ fn mv(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         }
     }
     Ok(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a file says, and in which words it can't be read, is what `read_to_string` has.
+    #[test]
+    fn a_file_is_read_as_the_library_reads_it() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let at = dir.path().join("a file");
+        let cases: [&[u8]; 6] = [
+            b"",
+            b"a line\n",
+            "\u{e9}t\u{e9}".as_bytes(),
+            b"no text: \xff",
+            &b"0123456789abcdef".repeat(5_000),
+            &"\u{1F6AC} ".repeat(9_000).into_bytes(),
+        ];
+        let said = |e: io::Error| format!("{:?}: {}", e.kind(), describe_io(&e));
+        for bytes in cases {
+            fs::write(&at, bytes).expect("a file");
+            let want = fs::read_to_string(&at).map_err(said);
+            let got = text_at(&at).map(|text| text.to_string()).map_err(said);
+            assert_eq!(got, want);
+            // The same where nobody says how long it is, and where that's wrong.
+            for expected in [0, 5, u64::MAX] {
+                let got = text_from(bytes, expected).map(|text| text.to_string());
+                assert_eq!(got.map_err(said), want);
+            }
+        }
+        for none in [dir.path().to_path_buf(), dir.path().join("none")] {
+            let want = fs::read_to_string(&none).map_err(said);
+            assert!(want.is_err());
+            assert_eq!(
+                text_at(&none).map(|text| text.to_string()).map_err(said),
+                want
+            );
+        }
+    }
 }

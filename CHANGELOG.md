@@ -33,6 +33,19 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **In how many loops a frame is, its place in the code says** (#388, decision 0018,
+  amended). Machine code wrote that down at each loop and before each call, and only an error
+  that ends a script's steps asked for it. Now a function with a loop can be in place of its
+  call in machine code: its frame is made from the bytecode alone, as any other's. So can one
+  with a `try`, since an error finds that by where it was raised (decision 0038).
+- **No run is slow only to find out what is faster** (#388, decisions 0012 and 0017, amended).
+  cig times a script's runs to know whether its native code pays. A script whose first run
+  lasts gets that code while it runs, and then there was no run on the bytecode to compare
+  with. So one of the next ones was all on the bytecode: twice as long as the others or
+  longer in 16 of 47 programs, and 33 times in Queens of Are We Fast Yet. Now each of the
+  timed runs has its native code off now and then, for a fiftieth of its time at the most,
+  and that says it. Whole runs are compared only where the bytecode takes no more than a
+  sixth longer. `cig run --explain-tiers --json` says what the runs were held to (`held_to`).
 - **A builtin makes its calls of a function in one go** (#388, decision 0047). `xs.map(f)`,
   `filter`, `each`, `any`, `all`, `find`, `reduce` and `sort_by` had the VM set up for each
   call of `f`, and once more for each item. Now that's done once for all of them. An item
@@ -62,6 +75,15 @@ the release does not publish without one (`tests/release_corpus.rs`,
   9223372036854775807, 2)` has one number. Both went on without an end in every release and
   took memory until the process was ended: the first one's size was reckoned in ints that
   don't hold it, and the second one looked for the number behind the last.
+- **Machine code calls most builtins without a frame** (#388, decision 0048). 109 of the 178
+  builtins and methods are given their arguments and nothing else, and their type says so now.
+  A body calls one with up to three values in the machine's registers, and an error gets its
+  line when the VM has the frame. A text in quotes with up to three parts that aren't
+  constants is put together the same way. And a body asks once where the value under a
+  key of a map lies, for `m[k]`, `m[k] = v`, `m.has(k)`, `m.get(k)` and `m.inc(k)`.
+  Nothing in cig asks for any of this yet; the next CigCompile does.
+  `cig-native`'s interface is 18, so machine code that was made for an older one is made
+  again.
 - **`json.stringify` writes texts by the word** (#388). Each key and each text was looked
   at byte by byte for what JSON writes another way, and copied by a call. Now that goes
   eight bytes at a time, and a short one is written where it belongs in two moves. Long
