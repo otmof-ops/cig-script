@@ -1,8 +1,8 @@
 [
     {
-        "name": "s18-base",
+        "name": "s18-all",
         "repository": "cig-compile",
-        "commit": "14911b7d11eebedb5f6d643deab03dda004990e0",
+        "commit": "e6dbacdf749a2c8044f498a422e6bea27b9da5e6",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
