@@ -33,6 +33,14 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **What a script says goes out in blocks** (#388, decision 0042). Each `exhale` was a system
+  call of its own. A script that says a lot, and not to a terminal, has its lines gathered
+  now: 200,000 of them into a pipe took @PIPE@ ms and take @PIPENEW@, into a file @FILE@ and
+  @FILENEW@. Other languages do that and lose something by it, and cig doesn't. The lines are
+  written before anything else that the script does where somebody could see it: a file, a
+  child process, a line on standard error, a question. None waits longer than 5 ms, so a
+  script that's killed has said what it said. A full disk is an error of the script as
+  before, also for the last line.
 - **A text that grows in a loop is no longer copied each time** (#388, decision 0033).
   `t = t + x`, `t += x` and `t = "${t}..."` made a new text with the old one in it, so
   building one took time by the square of its length. If nobody else holds the text, it's
