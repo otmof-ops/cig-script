@@ -134,8 +134,8 @@ impl Thing {
                 FnBody::Compiled(_) if captures_of(f).is_empty() => None,
                 _ => Some(Thing::Func(Rc::clone(f))),
             },
-            Value::List(items) => Some(Thing::List(Rc::clone(items))),
-            Value::Map(entries) => Some(Thing::Map(Rc::clone(entries))),
+            Value::List(items) => Some(Thing::List(List::clone(items))),
+            Value::Map(entries) => Some(Thing::Map(Map::clone(entries))),
             _ => None,
         }
     }
@@ -149,8 +149,8 @@ impl Thing {
             Thing::Scope(scope) => of(scope),
             Thing::Cell(cell) => of(cell),
             Thing::Func(f) => of(f),
-            Thing::List(items) => of(items),
-            Thing::Map(entries) => of(entries),
+            Thing::List(items) => (List::address(items), List::strong_count(items) - 1),
+            Thing::Map(entries) => (Map::address(entries), Map::strong_count(entries) - 1),
         }
     }
 
@@ -184,8 +184,15 @@ impl Thing {
         match self {
             Thing::Scope(scope) => scope.let_go(),
             Thing::Cell(cell) => drop(cell.replace(Value::Null)),
-            Thing::List(items) => drop(items.take()),
-            Thing::Map(entries) => drop(entries.take()),
+            // Nobody has it open any more when what was in it goes.
+            Thing::List(items) => {
+                let gone = items.borrow_mut().let_go();
+                drop(gone);
+            }
+            Thing::Map(entries) => {
+                let gone = entries.borrow_mut().let_go();
+                drop(gone);
+            }
             // It goes with the last hold on it, and with it what it holds.
             Thing::Func(_) => {}
         }
@@ -486,11 +493,11 @@ fn glance_at_scope(scope: &Env) -> Glance {
                 Some(walked) if !walked.closure.has_ended() => kept = true,
                 _ => unclear = true,
             },
-            Value::List(items) => match Rc::strong_count(items) {
+            Value::List(items) => match List::strong_count(items) {
                 1 => unclear = true,
                 _ => kept = true,
             },
-            Value::Map(entries) => match Rc::strong_count(entries) {
+            Value::Map(entries) => match Map::strong_count(entries) {
                 1 => unclear = true,
                 _ => kept = true,
             },

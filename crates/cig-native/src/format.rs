@@ -97,6 +97,11 @@ pub const VERSION: u32 = 4;
 /// waits for no `try.enter` and no `try.leave` of a function that is quiet (cig-script's
 /// decision 0038): a body leaves them out, and an error that leaves it finds its
 /// handler by the pc it was raised at. A VM before that would send it past its `try`.
+/// The blocks of lists and of maps are cig's own since then, too, and lie otherwise: the
+/// values of either can be in the block itself, and the second half of the word that says
+/// whether somebody has it open is its state ([`block::STATE`](crate::block::STATE)). The
+/// word that has a map's shape says by a bit whether they are
+/// ([`block::ELSEWHERE`](crate::block::ELSEWHERE)).
 pub const INTERFACE: u32 = 16;
 
 /// A `native` body starts at a file offset that is a multiple of this:

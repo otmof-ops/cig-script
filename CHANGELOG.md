@@ -38,19 +38,20 @@ the release does not publish without one (`tests/release_corpus.rs`,
   four times as much.
   - `a = a + [x]` and `a += [x]` copied the whole list each time. If nobody else holds the
     list, it's made longer where it lies (decision 0033): 80,000 times took 3.5 seconds and
-    takes 0.005.
+    takes 0.004.
   - `xs.unique()` compared each item with all that it had kept. It asks by a hash from the
     seventeenth kept item on, and says the same: 16,000 records took 1.7 seconds and take
     0.002.
   - `t[i]`, `t.len()` and `t.slice(i, j)` walked a text that isn't one byte a character from
     an end, each time, and one `é` is enough for that. A long text that's asked again
     remembers where its characters lie (decision 0040): reading 40,000 of them one after
-    another took @IDX@ ms and takes @IDXNEW@, five at a time @SLICE@ and @SLICENEW@.
+    another took 46 ms and takes 1.3, and 40,000 slices of five took a second and take
+    0.002.
   - `xs.remove(0)` still moves the other items down by one place, and does it twenty times
     faster in the releases for Linux on x86-64. They have a `memmove` of their own, which
     used the processor's string instruction for it. That one goes byte by byte where a block
-    moves by less than 64 bytes. A queue of 20,000 items, taken from the front, took 16
-    seconds to empty and takes @QUEUE@.
+    moves by less than 64 bytes. To empty a list of 20,000 items from the front took a
+    second and takes 0.055.
 - **A `for` copies its list only where somebody may write to one** (#388, decision 0039).
   A loop sees each item as it was when the loop began, so it walked a copy: a block, and a
   holder more for every item. Where nothing in the loop writes to a list, nor any function
@@ -135,6 +136,16 @@ the release does not publish without one (`tests/release_corpus.rs`,
   through it. `cig-copy` has one that reads eight at once now. `==` and `<` on names of
   47 characters take 0.40 of the cycles they took, sorting 4,000 names 0.51, and
   programs of short texts what they took.
+- **A list and a map are one block** (#388, decision 0036). Each was two: a counted
+  cell of Rust's library, and a vector's memory with the values. Now cig has a
+  counted pointer of its own, and up to 32 values lie behind the head. So what a
+  script makes is taken from the allocator once and given back once. In the interpreter
+  programs that make things take 0.92 of the cycles they took, the twelve of Are We Fast
+  Yet 0.94. Machine code gains more: the word that has a map's shape says by a bit
+  whether the values lie in its block, so whoever knows the shape asks nothing more.
+  Compiled by a CigCompile that goes by that, seven of the twelve take 0.87. One item
+  pushed to a list is no call any more. Native code that was made for an earlier build
+  is made again (`cig-native`'s interface is 16).
 - **Machine code finds a character by itself, and makes a list longer where it lies**
   (#388). Its context says where the texts of one character are (`letters`), and the
   runtime repeats the list of `[null].repeat(n)` in place (`repeated`). Nothing in cig

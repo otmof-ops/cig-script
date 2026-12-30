@@ -212,7 +212,7 @@ impl std::io::Write for Looks {
         let Value::List(list) = &self.0 else {
             unreachable!("a list");
         };
-        self.1.borrow_mut().push(Rc::strong_count(list));
+        self.1.borrow_mut().push(List::strong_count(list));
         Ok(bytes.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {

@@ -78,6 +78,7 @@
 )]
 
 use crate::diagnostics::{internal, usage, Diagnostic};
+use crate::held::Row;
 use crate::interp::ops::{binary, fast_binary, negate, range_fits};
 use crate::interp::{
     arity_mismatch, burn_label, chain_step, char_at, error_value, exhale_part, make_chain, map_key,
@@ -87,7 +88,7 @@ use crate::interp::{
 use crate::shape::{self, Entries};
 use crate::syntax::ast::BinOp;
 use crate::syntax::span::Span;
-use crate::value::{takes_items, text_of, Builtin, FnBody, Function, Text, Value};
+use crate::value::{takes_items, text_of, Builtin, FnBody, Function, List, Text, Value};
 use cig_bytecode::opcode::{note, Fmt};
 use cig_bytecode::{
     decode_table, verify_function, verify_upvalues, CalleeHead, Constant, DecodedInstr, FuncKind,
@@ -674,12 +675,24 @@ const _: () = {
     assert!(captures + WORD == cig_native::block::CAPTURED);
 };
 
-/// Whether a variable that a closure shares lies as native code reads it: where
-/// the closure has its block, and where that has the value.
+/// Whether the blocks that Rust's library lays out lie as native code reads them, by the one
+/// of a variable that a closure shares. It begins with the count of its holders, as native
+/// code takes the block of a function, a builtin, a module and a chain to do as well: each of
+/// them is a counted pointer of the library's. And of the variable: where the closure has its
+/// block, and where that has the value.
 pub(crate) fn captures_agree() -> bool {
     let shared = cell(Value::Int(1));
     let captured = Capture::Cell(Rc::clone(&shared));
-    cig_native::block::shares(&captured, &shared, shared.as_ptr())
+    let counts = cig_native::block::counts(&shared);
+    #[cfg(test)]
+    let counts = counts && !COUNTS_ELSEWHERE.get();
+    counts && cig_native::block::shares(&captured, &shared, shared.as_ptr())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// As if this thread's library had the two counts of a counted pointer the other way round.
+    pub(crate) static COUNTS_ELSEWHERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The inside of [`Captures`].
@@ -2377,7 +2390,7 @@ impl<'p> $Host<'_, '_, 'p> {
             return None;
         };
         let value = regs.get(w.c() as usize)?;
-        let mut map = map.try_borrow_mut().ok()?;
+        let mut map = map.plain_mut()?;
         let site = proto.sites.get(at)?;
         let Some(i) = shaped(&map, site) else {
             let written = write_elsewhere(proto, at, &mut map, w.b(), value);
@@ -2461,7 +2474,7 @@ impl<'p> $Host<'_, '_, 'p> {
         };
         let value = regs.get(w.c() as usize)?.copy();
         // The map is let go of before what it held is dropped.
-        let old = map.try_borrow_mut().ok()?.set(key, value);
+        let old = map.plain_mut()?.set(key, value);
         drop(old);
         Some(())
     }
@@ -2550,7 +2563,7 @@ impl<'p> $Host<'_, '_, 'p> {
             return 0;
         };
         let done = match regs.first_chunk_mut() {
-            Some(w) if !d.wide => second_tier::<Window>(w, interp, proto, at),
+            Some(w) if !d.wide => second_tier::<Window>(w, interp, proto, at, d.op as u8),
             _ => fast_call(regs, interp, proto, d),
         };
         match done {
@@ -3048,11 +3061,11 @@ impl Host for $Host<'_, '_, '_> {
     }
 
     fn new_map(room: u32) -> u64 {
-        cig_native::block::given_up(crate::value::new_map(room as usize))
+        crate::value::Map::given_up(crate::value::new_map(room as usize))
     }
 
     fn new_list(room: u32) -> u64 {
-        cig_native::block::given_up(crate::value::new_list(room as usize))
+        crate::value::List::given_up(crate::value::new_list(room as usize))
     }
 
     fn repeated(value: &mut Value, times: i64) -> bool {
@@ -6497,15 +6510,11 @@ impl<T: Tier> Machine<'_, T> {
         let next = d.pc as usize + d.width as usize;
         match d.op {
             Op::NEWLIST => {
-                self.set(
-                    base,
-                    d.a,
-                    Value::list(Vec::with_capacity(d.b_u as usize)),
-                    span,
-                )?;
+                let made = Value::list_with(d.b_u as usize, |_| {});
+                self.set(base, d.a, made, span)?;
             }
             Op::NEWMAP => {
-                let m = Entries::with_capacity(d.b_u as usize);
+                let m = Entries::of_literal(d.b_u as usize);
                 self.set(base, d.a, Value::record(m), span)?;
             }
             Op::APPENDLIST => {
@@ -8403,6 +8412,9 @@ thread_local! {
     pub(crate) static LIST_ITEMS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The loops that walked a list itself, and no copy of it ([`walks`]).
     pub(crate) static WALKED_ITSELF: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Items that this thread's fast loops pushed to a list without a call of the
+    /// builtin (the second tier's `callm`).
+    pub(crate) static PUSHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Writes of a captured variable this thread's fast loops made
     /// ([`fast_setup`]): the general path makes them as well, and leaves
     /// the same.
@@ -9197,7 +9209,7 @@ fn fast_at<R: FrameRegs + ?Sized>(
             _ => return Step::Here,
         },
         None => {
-            let done = second_tier(regs, interp, proto, pc);
+            let done = second_tier(regs, interp, proto, pc, Operands::op(*w));
             // An instruction left to the general path is counted there,
             // once.
             #[cfg(feature = "bench-stats")]
@@ -9491,7 +9503,7 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
                 return None;
             };
             let v = regs.reg(d.c())?;
-            let mut map = map.try_borrow_mut().ok()?;
+            let mut map = map.plain_mut()?;
             let site = proto.sites.get(pc)?;
             let old = match shaped(&map, site) {
                 Some(i) => std::mem::replace(map.field_mut(i)?, v.copy()),
@@ -9510,7 +9522,7 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
             };
             let at = usize::try_from(*i).ok()?;
             let v = regs.reg(d.c())?;
-            let mut list = list.try_borrow_mut().ok()?;
+            let mut list = list.plain_mut()?;
             let slot = list.get_mut(at)?;
             let old = std::mem::replace(slot, v.copy());
             drop(list);
@@ -9603,6 +9615,11 @@ fn fast_call<R: FrameRegs + ?Sized>(
 /// each out in one piece, with the way here to the side. With no word on
 /// it the arms were laid out as chains of jumps, and a processor takes one
 /// jump a cycle.
+///
+/// The two that make a list or a map go on from here at once, by the byte `op` that the
+/// loop has at hand, before this has a frame: the way by the tables leads through two of
+/// them, and each saves every register. (Asked for in the loop itself they cost it a jump
+/// at the end of every instruction, or its registers.)
 #[cold]
 #[inline(never)]
 fn second_tier<R: FrameRegs + ?Sized>(
@@ -9610,7 +9627,13 @@ fn second_tier<R: FrameRegs + ?Sized>(
     interp: &mut Interp,
     proto: &Proto,
     pc: usize,
+    op: u8,
 ) -> Option<Result<usize, Fault>> {
+    match op {
+        byte::LISTOF => return fast_listof(regs, interp, proto, pc),
+        byte::MAPOF => return fast_mapof(regs, interp, proto, pc),
+        _ => {}
+    }
     match proto.code.get(pc) {
         Some(Some(d)) => run_second_tier(regs, interp, proto, d),
         _ => None,
@@ -9656,7 +9679,18 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
         Op::CALLM => {
             let argv = regs.regs(d.a, (d.c as usize).saturating_add(1))?;
             let recv = argv.first()?;
-            let b = crate::stdlib::method_at(recv, proto.hints.get(pc)?.get())?;
+            let slot = proto.hints.get(pc)?.get();
+            // One item pushed to a list, which is what most methods that a script calls
+            // in a loop do. Its result is the list, and that lies in `R(A)`.
+            if slot == crate::stdlib::LIST_PUSH {
+                if let [Value::List(list), item] = argv {
+                    list.plain_mut()?.push(item.copy());
+                    #[cfg(test)]
+                    PUSHES.with(|n| n.set(n.get() + 1));
+                    return Some(Ok(next));
+                }
+            }
+            let b = crate::stdlib::method_at(recv, slot)?;
             if b.calls_back || !b.arity_ok(argv.len()) {
                 return None;
             }
@@ -9728,15 +9762,12 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
             Some(Ok(past_nops(proto, next, 1)))
         }
         Op::NEWLIST => {
-            let made = Value::list_with(|items| items.reserve_exact(d.b_u as usize));
+            let made = Value::list_with(d.b_u as usize, |_| {});
             put_result(regs, d.a, made);
             Some(Ok(next))
         }
         Op::NEWMAP => {
-            let made = Value::record_with(|map| {
-                map.make_room(d.b_u as usize);
-                Some(())
-            })?;
+            let made = Value::record(Entries::of_literal(d.b_u as usize));
             put_result(regs, d.a, made);
             Some(Ok(next))
         }
@@ -9745,7 +9776,7 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
             let Value::List(list) = regs.reg(d.a)? else {
                 return None;
             };
-            list.try_borrow_mut().ok()?.push(v.copy());
+            list.plain_mut()?.push(v.copy());
             Some(Ok(next))
         }
         Op::INSERTMAP => {
@@ -9756,7 +9787,7 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
             let Value::Map(map) = regs.reg(d.a)? else {
                 return None;
             };
-            let mut map = map.try_borrow_mut().ok()?;
+            let mut map = map.plain_mut()?;
             let old = if literal_key(proto, d, key) {
                 // A literal's key: the site keeps the shape the map had
                 // and the one this key made of it, and the next map of
@@ -9787,7 +9818,7 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
             let v = regs.reg(d.c)?;
             let old = match (regs.reg(d.a)?, regs.reg(d.b_u)?) {
                 (Value::Map(map), Value::Str(key)) => {
-                    let mut map = map.try_borrow_mut().ok()?;
+                    let mut map = map.plain_mut()?;
                     // A key already there keeps its place (as `insert`
                     // does), and a new one is the string the script
                     // holds, shared.
@@ -9795,7 +9826,7 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
                 }
                 // From the end of a list: the first tier has the rest.
                 (Value::List(list), Value::Int(i)) => {
-                    let mut list = list.try_borrow_mut().ok()?;
+                    let mut list = list.plain_mut()?;
                     let at = normalize_index(*i, list.len())?;
                     Some(std::mem::replace(list.get_mut(at)?, v.copy()))
                 }
@@ -9940,8 +9971,8 @@ fn far_tier<R: FrameRegs + ?Sized>(
         Op::CALLB_L => fast_callb_l(regs, interp, proto, d),
         Op::CALLM_L => fast_callm_l(regs, interp, proto, d),
         Op::INTERP_L => fast_interp_l(regs, interp, proto, d),
-        Op::LISTOF => fast_listof(regs, interp, proto, d),
-        Op::MAPOF => fast_mapof(regs, interp, proto, d),
+        Op::LISTOF => fast_listof(regs, interp, proto, d.pc as usize),
+        Op::MAPOF => fast_mapof(regs, interp, proto, d.pc as usize),
         Op::GETFIELD => fast_no_field(regs, interp, proto, d),
         _ => None,
     }
@@ -10026,10 +10057,9 @@ fn fast_join<R: FrameRegs + ?Sized>(
     let made = {
         let (l, r) = (l.try_borrow().ok()?, r.try_borrow().ok()?);
         let room = l.len().checked_add(r.len())?;
-        Value::list_with(|items| {
-            items.reserve_exact(room);
-            items.extend(l.iter().map(Value::copy));
-            items.extend(r.iter().map(Value::copy));
+        Value::list_with(room, |items| {
+            items.extend(l.iter().map(|v| v.copy()));
+            items.extend(r.iter().map(|v| v.copy()));
         })
     };
     put_result(regs, d.a, made);
@@ -10187,29 +10217,30 @@ fn takes_in<R: FrameRegs + ?Sized>(
     Some(grown)
 }
 
-/// `listof A, L` in the fast loop's second tier.
+/// `listof A, L` at `pc`, in the fast loop's second tier.
 #[inline(never)]
 fn fast_listof<R: FrameRegs + ?Sized>(
     regs: &mut R,
     _: &mut Interp,
     proto: &Proto,
-    d: &DecodedInstr,
+    pc: usize,
 ) -> Option<Result<usize, Fault>> {
+    let d = proto.code.get(pc)?.as_ref()?;
     let list = proto.lists.get(d.b_u as usize)?;
     let made = list_of(regs, &proto.consts, list)?;
     put_result(regs, d.a, made);
-    Some(Ok(d.pc as usize + d.width as usize))
+    Some(Ok(pc + d.width as usize))
 }
 
-/// `mapof A, L` in the fast loop's second tier.
+/// `mapof A, L` at `pc`, in the fast loop's second tier.
 #[inline(never)]
 fn fast_mapof<R: FrameRegs + ?Sized>(
     regs: &mut R,
     _: &mut Interp,
     proto: &Proto,
-    d: &DecodedInstr,
+    pc: usize,
 ) -> Option<Result<usize, Fault>> {
-    let pc = d.pc as usize;
+    let d = proto.code.get(pc)?.as_ref()?;
     let list = proto.lists.get(d.b_u as usize)?;
     let made = map_of(proto.sites.get(pc)?, list, regs, &proto.consts)?;
     put_result(regs, d.a, made);
@@ -10230,20 +10261,12 @@ fn interpolate_list<R: FrameRegs + ?Sized>(
 /// `listof`'s list: each operand copied into the list it makes.
 #[inline(always)]
 fn list_of<R: FrameRegs + ?Sized>(regs: &R, consts: &[Value], list: &[Operand]) -> Option<Value> {
-    // One copy after another into room that is there, with no test of it
-    // at each.
-    let mut whole = true;
-    let made = Value::list_with(|items| {
-        items.reserve_exact(list.len());
-        items.extend(list.iter().map(|o| match operand(regs, consts, *o) {
-            Some(v) => v.copy(),
-            None => {
-                whole = false;
-                Value::Null
-            }
-        }));
+    let mut filled = None;
+    let made = Value::list_with(list.len(), |items| {
+        let part = |at: usize| Some(operand(regs, consts, *list.get(at)?)?.copy());
+        filled = items.fill(list.len(), part);
     });
-    whole.then_some(made)
+    filled.map(|()| made)
 }
 
 /// `mapof`'s map: a key and a value in turn from `list`, every key a
@@ -10268,33 +10291,40 @@ fn map_of<R: FrameRegs + ?Sized>(
     consts: &[Value],
 ) -> Option<Value> {
     let known = site.get() as u32;
-    Value::record_with(|map| {
-        map.make_room(list.len() / 2);
-        if known != shape::NONE {
-            return map.fill_known(known, |row| {
-                for pair in list.chunks_exact(2) {
-                    let [_, value] = pair else {
-                        return None;
-                    };
-                    shape::push(row, operand(regs, consts, *value)?.copy());
-                }
-                Some(())
-            });
-        }
-        for pair in list.chunks_exact(2) {
-            let [key, value] = pair else {
-                return None;
-            };
-            let Value::Str(key) = operand(regs, consts, *key)? else {
-                return None;
-            };
-            map.add_field(key, operand(regs, consts, *value)?.copy());
-        }
-        if map.shape() != shape::NONE {
-            site.set(u64::from(map.shape()));
-        }
-        Some(())
-    })
+    if known == shape::NONE {
+        return first_map_of(site, list, regs, consts);
+    }
+    let mut map = Entries::with_capacity(list.len() / 2);
+    map.fill_known(known, |map| {
+        let value = |at: usize| Some(operand(regs, consts, *list.get(2 * at + 1)?)?.copy());
+        map.fill_values(list.len() / 2, value)
+    })?;
+    Some(Value::record(map))
+}
+
+/// [`map_of`] at a site that knows no shape yet.
+#[cold]
+#[inline(never)]
+fn first_map_of<R: FrameRegs + ?Sized>(
+    site: &std::cell::Cell<u64>,
+    list: &[Operand],
+    regs: &R,
+    consts: &[Value],
+) -> Option<Value> {
+    let mut map = Entries::with_capacity(list.len() / 2);
+    for pair in list.chunks_exact(2) {
+        let [key, value] = pair else {
+            return None;
+        };
+        let Value::Str(key) = operand(regs, consts, *key)? else {
+            return None;
+        };
+        map.add_field(key, operand(regs, consts, *value)?.copy());
+    }
+    if map.shape() != shape::NONE {
+        site.set(u64::from(map.shape()));
+    }
+    Some(Value::record(map))
 }
 
 /// The registers `R(0)`, `R(1)`, and on: the list of a row of operands
@@ -10387,11 +10417,11 @@ fn put_result<R: FrameRegs + ?Sized>(regs: &mut R, a: u32, v: Value) {
 ///
 /// Any other snapshot is a list of the loop's own in `R(A+1)`. A loop that
 /// runs again finds the list of its last run there, and where nothing
-/// else holds that list (nothing a script writes can), its two blocks
-/// serve again: the items are written over the old ones in place, and
-/// no block is taken or given back, but for the room of a walk far
-/// longer than this one ([`ROOM_KEPT`]). The list is as long as the
-/// source when it has been filled, whatever it held.
+/// else holds that list (nothing a script writes can), it serves again:
+/// the items are written over the old ones in place, and no block is
+/// taken or given back, but for the room of a walk far longer than this
+/// one ([`ROOM_KEPT`]). The list is as long as the source when it has
+/// been filled, whatever it held.
 #[inline(never)]
 fn fast_iterprep<R: FrameRegs + ?Sized>(
     regs: &mut R,
@@ -10412,12 +10442,12 @@ fn fast_iterprep<R: FrameRegs + ?Sized>(
     if let (Value::List(list), walks::HOLDS) = (source, known) {
         #[cfg(test)]
         WALKED_ITSELF.with(|n| n.set(n.get() + 1));
-        overwrite(state, Value::List(Rc::clone(list)));
+        overwrite(state, Value::List(List::clone(list)));
         overwrite(at, Value::Int(0));
         return Some(next);
     }
     let kept = match state {
-        Value::List(list) => Rc::get_mut(list).map(RefCell::get_mut),
+        Value::List(list) => List::get_mut(list),
         _ => None,
     };
     match kept {
@@ -10428,9 +10458,15 @@ fn fast_iterprep<R: FrameRegs + ?Sized>(
             }
         }
         None => {
-            let mut items = Vec::new();
-            snapshot_into(&mut items, source);
-            overwrite(state, Value::list(items));
+            let room = match source {
+                Value::List(list) => list.try_borrow().map_or(0, |list| list.len()),
+                Value::Map(map) => map.try_borrow().map_or(0, |map| map.len()),
+                _ => 0,
+            };
+            overwrite(
+                state,
+                Value::list_with(room, |items| snapshot_into(items, source)),
+            );
         }
     }
     overwrite(at, Value::Int(0));
@@ -10447,7 +10483,7 @@ const ROOM_KEPT: usize = 1024;
 /// back.
 #[cold]
 #[inline(never)]
-fn give_room_back(items: &mut Vec<Value>) {
+fn give_room_back(items: &mut Row<usize>) {
     items.shrink_to(ROOM_KEPT);
 }
 
@@ -10456,7 +10492,7 @@ fn give_room_back(items: &mut Vec<Value>) {
 /// The keys and the characters come from the functions the tree-walker
 /// takes them from.
 #[inline(always)]
-fn snapshot_into(items: &mut Vec<Value>, source: &Value) {
+fn snapshot_into(items: &mut Row<usize>, source: &Value) {
     match source {
         Value::List(list) => {
             if let Ok(list) = list.try_borrow() {
@@ -10482,7 +10518,7 @@ fn snapshot_into(items: &mut Vec<Value>, source: &Value) {
 /// added, and what `into` holds past `from`'s length is dropped. Nothing
 /// is allocated while `into` has the room.
 #[inline(always)]
-fn copy_items(into: &mut Vec<Value>, from: &[Value]) {
+fn copy_items(into: &mut Row<usize>, from: &[Value]) {
     // Each of the two calls is made only where it has something to do:
     // a loop over a list as long as the last one makes neither.
     if into.len() > from.len() {
@@ -10494,7 +10530,7 @@ fn copy_items(into: &mut Vec<Value>, from: &[Value]) {
     }
     if had < from.len() {
         if let Some(rest) = from.get(had..) {
-            into.extend(rest.iter().map(Value::copy));
+            into.extend(rest.iter().map(|v| v.copy()));
         }
     }
 }
@@ -10580,7 +10616,14 @@ fn release(old: Value) {
 #[cold]
 #[inline(never)]
 fn let_go(old: Value) {
-    drop(old);
+    // Each kind by its own drop, out of the registers it comes in.
+    match old {
+        Value::Str(s) => drop(s),
+        Value::List(l) => drop(l),
+        Value::Map(m) => drop(m),
+        Value::Func(f) => drop(f),
+        other => drop(other),
+    }
 }
 
 /// Set a frame's loop nesting to `nest`, keeping the interpreter's loop
@@ -10794,8 +10837,8 @@ fn cmp_le(l: &Value, r: &Value) -> Option<bool> {
 #[inline(always)]
 fn shaped(map: &Entries, site: &std::cell::Cell<u64>) -> Option<usize> {
     let found = site.get();
-    let shape = map.shape();
-    (shape != shape::NONE && (found >> 32) as u32 == shape).then_some(usize::from(found as u16))
+    map.has_met_shape((found >> 32) as u32)
+        .then_some(usize::from(found as u16))
 }
 
 /// A site found its field at `index` of `map`: kept, when the map has a

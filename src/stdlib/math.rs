@@ -39,7 +39,7 @@ fn abs(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 
 fn spread(a: &[Value]) -> Vec<Value> {
     match a {
-        [Value::List(l)] => l.borrow().clone(),
+        [Value::List(l)] => l.borrow().to_vec(),
         other => other.to_vec(),
     }
 }

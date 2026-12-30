@@ -684,11 +684,10 @@ pub trait Host {
     /// record then.
     fn stand(&mut self, _ctx: &mut Context) {}
     /// The address of a new map's block, with nothing in it and room for `room`
-    /// items, held once by whoever asked ([`Helpers::new_map`],
-    /// [`block::given_up`](crate::block::given_up)). No host is asked: it has
-    /// nothing to say to this. A panic ends the process. So does a body that asks a
-    /// runtime with no maps to give, which is what this one is where nobody writes
-    /// another.
+    /// items, held once by whoever asked ([`Helpers::new_map`]). No host is asked:
+    /// it has nothing to say to this. A panic ends the process. So does a body that
+    /// asks a runtime with no maps to give, which is what this one is where nobody
+    /// writes another.
     fn new_map(_room: u32) -> u64 {
         none_to_give("map")
     }
