@@ -15,9 +15,14 @@ to, the C library's and the standard library's too, in 0.2 seconds and without a
 link has those functions side by side, and the constants they refer to. The linker is told so by a
 script that adds to its own: what the script names and is not there costs nothing.
 
+A run that goes on for more than some milliseconds comes to 300 functions more, half a megabyte
+that lay in 30 other pieces. So behind those of a start lie the ones that the programs of
+bench/compute come to, those first that most of them do.
+
 Linux, on x86-64 and 64-bit ARM, with GNU's linker or LLVM's.
 """
 
+import collections
 import ctypes
 import hashlib
 import json
@@ -35,6 +40,9 @@ import tempfile
 # In how many pieces of 64 KB the code of a start may lie in the end. It is 12; far above that
 # the linker did not take the order.
 PIECES = 20
+
+# The programs that tell what a longer run comes to.
+PROGRAMS = pathlib.Path(__file__).resolve().parent.parent / "bench" / "compute"
 
 # A script of the everyday kind, for what a start runs beyond a greeting's.
 EVERYDAY = """\
@@ -326,7 +334,8 @@ class Starts:
         return hello, self.of("run", hello)
 
     def all(self):
-        """The functions that starts come to: the plainest one's first, then what others add."""
+        """The functions that starts come to: the plainest one's first, then what others add. Behind
+        them what programs come to beyond that."""
         hello, order = self.plainest()
         # The one module the tin has by now. Its own bytes come after what seals them.
         (kept,) = (self.dir / ".cigscript/tin/modules").glob("*/*")
@@ -343,7 +352,18 @@ class Starts:
         for args in (["--version"], ["check", hello], ["runs"], ["--help"]):
             order += self.of(*args)
         shutil.rmtree(self.dir / ".cigscript")
-        return list(dict.fromkeys(order + self.of("run", hello)))
+        order += self.of("run", hello) + self.shared()
+        return list(dict.fromkeys(order))
+
+    def shared(self):
+        """The functions that programs come to: first the ones that most of them do, and among those
+        that as many do, the ones that come first in a run."""
+        runs = [self.of("run", program) for program in sorted(PROGRAMS.glob("*.cig"))]
+        if not runs:
+            fail(f"no program in {PROGRAMS}")
+        many = collections.Counter(f for met in runs for f in met)
+        place = {f: n for met in runs for n, f in enumerate(met)}
+        return sorted(many, key=lambda f: (-many[f], place[f]))
 
 
 def constants(path, functions):

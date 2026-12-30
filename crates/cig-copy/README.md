@@ -13,7 +13,8 @@ start-up cost:
   before the first store, so one piece of code serves both functions;
 - a larger size goes 64 bytes at a time, with the far end loaded first;
 - from 2048 bytes a forward copy uses `rep movsb` where the processor says
-  that is fast (ERMS).
+  that is fast (ERMS), unless the source lies less than 64 bytes above the
+  destination: there it goes byte by byte, thirty times as slow as the loop.
 
 Nothing needs more than SSE2, which every x86_64 has.
 

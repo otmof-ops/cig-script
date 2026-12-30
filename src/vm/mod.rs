@@ -78,6 +78,7 @@
 )]
 
 use crate::diagnostics::{internal, usage, Diagnostic};
+use crate::held::Row;
 use crate::interp::ops::{binary, fast_binary, negate, range_fits};
 use crate::interp::{
     arity_mismatch, burn_label, chain_step, char_at, error_value, exhale_part, make_chain, map_key,
@@ -87,7 +88,7 @@ use crate::interp::{
 use crate::shape::{self, Entries};
 use crate::syntax::ast::BinOp;
 use crate::syntax::span::Span;
-use crate::value::{Builtin, FnBody, Function, Text, Value};
+use crate::value::{takes_items, text_of, Builtin, FnBody, Function, List, Text, Value};
 use cig_bytecode::opcode::{note, Fmt};
 use cig_bytecode::{
     decode_table, verify_function, verify_upvalues, CalleeHead, Constant, DecodedInstr, FuncKind,
@@ -104,6 +105,7 @@ mod native;
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) mod trying;
+mod walks;
 mod ways;
 
 pub(crate) use native::SLICE;
@@ -113,7 +115,7 @@ pub use native::{stack_starts_here, Native, Unit, Worked};
 use cig_native::frames::{Frame, Frames, Functions, BUILD, HERE, IN_PLACE, NEW, NO_UPVALUES};
 use cig_native::layout::{self, field_cell, PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED};
 use cig_native::{Compare as NativeCompare, Context as NativeCtx, Host};
-use cig_native::{Item as NativeItem, Stop as NativeStop};
+use cig_native::{Item as NativeItem, Record, Stop as NativeStop};
 
 /// `CIG_VM_STATS=1`: instructions executed and time by opcode, written to
 /// the run's error stream when a script ends. Built only with the
@@ -353,7 +355,8 @@ struct Proto {
     /// position its key last had, believed in a map that has no shape. At a `callm`,
     /// the method cache: the receiver's type and the builtin method it
     /// resolved to ([`crate::stdlib::method_slot`]; 0 before the first
-    /// call).
+    /// call). At an `iterprep`: whether its loop walks the list itself
+    /// ([`walks`]).
     hints: Vec<std::cell::Cell<u32>>,
     /// Per pc, what a `getfield` or `setfield` there last found of a map
     /// that has a shape: the shape, how far the field's value lies from
@@ -370,6 +373,10 @@ struct Proto {
     record: OnceCell<feedback::Record>,
     reg_count: usize,
     arity: usize,
+    /// The first `ret` there is: its pc, and the register it gives back. A body that
+    /// was called on a frame of the VM's comes back with the result, and the VM
+    /// returns with it there.
+    ret: Option<(u32, u32)>,
     /// The decoded instruction at each first-word pc; `None` at the second
     /// word of a `WIDE` pair, which nothing may jump to. A `callf`'s `c`
     /// is the index of the function it calls in [`Program::funcs`], not
@@ -668,12 +675,24 @@ const _: () = {
     assert!(captures + WORD == cig_native::block::CAPTURED);
 };
 
-/// Whether a variable that a closure shares lies as native code reads it: where
-/// the closure has its block, and where that has the value.
+/// Whether the blocks that Rust's library lays out lie as native code reads them, by the one
+/// of a variable that a closure shares. It begins with the count of its holders, as native
+/// code takes the block of a function, a builtin, a module and a chain to do as well: each of
+/// them is a counted pointer of the library's. And of the variable: where the closure has its
+/// block, and where that has the value.
 pub(crate) fn captures_agree() -> bool {
     let shared = cell(Value::Int(1));
     let captured = Capture::Cell(Rc::clone(&shared));
-    cig_native::block::shares(&captured, &shared, shared.as_ptr())
+    let counts = cig_native::block::counts(&shared);
+    #[cfg(test)]
+    let counts = counts && !COUNTS_ELSEWHERE.get();
+    counts && cig_native::block::shares(&captured, &shared, shared.as_ptr())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// As if this thread's library had the two counts of a counted pointer the other way round.
+    pub(crate) static COUNTS_ELSEWHERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The inside of [`Captures`].
@@ -1108,6 +1127,17 @@ impl Program {
         });
     }
 
+    /// The give-up rule closed a way into `body`, function `func`'s. With the last one the
+    /// function is bytecode like any that never had a body, until another build comes. The
+    /// driver looks for none in its frames then, and the loop that stops at ways in isn't
+    /// theirs: it takes some more instructions for each of the bytecode's.
+    #[cold]
+    fn closed_a_way(&self, func: usize, body: &BodyEntry) {
+        if body.is_given_up() {
+            self.stamp_one(func, Has::with_no_body);
+        }
+    }
+
     /// Function `func` is on its bytecode for good, or until another build
     /// comes: its body's ways in are closed, as the give-up rule closes one.
     fn gives_up(&self, func: usize) {
@@ -1122,6 +1152,15 @@ impl Program {
     /// and nothing is loaded to answer.
     pub(crate) fn native_marks(&self) -> Vec<native::Marks> {
         self.held().map(Native::marks).unwrap_or_default()
+    }
+
+    /// Whether function `index` is quiet (`cig_bytecode::quiet`), so that this VM keeps
+    /// no record of its tries: what a compiler that leaves `try.enter` and `try.leave`
+    /// out of the function's machine code is held to. The function is loaded for the
+    /// answer. `None` where the program has no such function, or it doesn't load.
+    pub fn is_quiet(&self, index: usize) -> Option<bool> {
+        self.ready(index, Span::default()).ok()?;
+        Some(self.funcs.get(index)?.quiet.is_some())
     }
 
     /// Whether the program holds native code: offered, asked for and
@@ -1637,9 +1676,14 @@ struct $Host<'a, 'i, 'p> {
     /// context: the steps the body counted up to the instruction are
     /// still in it when the body returns.
     quick_raised: bool,
+    /// The error was raised by `again`, which has counted it.
+    again_raised: bool,
     /// The body's own function and registers, while the host stands in a call
     /// in place ([`Host::step_in`]), and how many frames were made for that.
     own: Option<((&'p Proto, usize), usize)>,
+    /// The record that the VM entered, as it made it, where the body took it for the
+    /// one of a call of its own and may have written over it.
+    made: Option<Frame>,
 }
 
 impl $Host<'_, '_, '_> {
@@ -1690,6 +1734,19 @@ impl $Host<'_, '_, '_> {
     /// The function whose body is running: that of the call the host stands at.
     fn function(&self) -> usize {
         self.m.frames.get(self.number).map_or(0, |f| f.func as usize)
+    }
+
+    /// The frame that the VM entered has its record again, if the body that runs on it
+    /// wrote there what a body does that is called. How many loops it is in is its own
+    /// to say.
+    fn has_its_record(&mut self) {
+        let Some(made) = self.made.take() else {
+            return;
+        };
+        if let Some(frame) = self.m.frames.get_mut(self.entry.number) {
+            let nest = frame.nest;
+            *frame = Frame { nest, ..made };
+        }
     }
 
     /// The record of the call whose body runs the frame at record `number`: that
@@ -1868,7 +1925,9 @@ impl $Host<'_, '_, '_> {
                 if ctx.flags & NativeCtx::LEFT_ON_A_GUESS != 0 {
                     let (of, functions) = (self.function(), &self.program.functions);
                     let entered = (of, self.body, self.at);
-                    self.native.left(functions, entered, (func, pc), ctx);
+                    if self.native.left(functions, entered, (func, pc), ctx) {
+                        self.program.closed_a_way(of, self.body);
+                    }
                 }
                 if let Some(f) = self.m.frames.last_mut() {
                     f.pc = pc as usize;
@@ -1882,6 +1941,7 @@ impl $Host<'_, '_, '_> {
                 if let Some(f) = self.m.frames.last_mut() {
                     f.pc = pc as usize;
                 }
+                self.an_error_ended_it(pc, inside);
                 Err(self.raised.take().unwrap_or_else(|| {
                     Box::new(
                         internal(format!(
@@ -1897,6 +1957,31 @@ impl $Host<'_, '_, '_> {
                 ))
                 .at(span_at(self.proto, pc)),
             )),
+        }
+    }
+
+    /// An error ended the body at `pc`: of its own function or, where that's `inside`, of
+    /// one that it has a call of in place. It's counted as a guess that failed
+    /// ([`Native::missed`]) where it can come again in each turn of a loop: a `try` of the
+    /// function takes it, or a function that the body called let it out. The body is left
+    /// for it then and entered again behind the catch, which costs more than such a guess
+    /// does. Any other error ends the call.
+    #[inline(never)]
+    fn an_error_ended_it(&mut self, pc: u32, inside: bool) {
+        // `again` has counted what it ran.
+        if std::mem::take(&mut self.again_raised) || self.patient {
+            return;
+        }
+        let calls = |d: &DecodedInstr| {
+            matches!(d.op, Op::CALL | Op::CALLF | Op::CALLM | Op::CALLM_L)
+        };
+        let at = self.proto.code.get(pc as usize);
+        let is_a_call = inside || at.is_some_and(|d| d.as_ref().is_some_and(calls));
+        if is_a_call || self.m.catches(self.proto, pc as usize) {
+            let func = self.function();
+            if self.native.missed(&self.program.functions, func, self.body, self.at) {
+                self.program.closed_a_way(func, self.body);
+            }
         }
     }
 
@@ -2320,7 +2405,7 @@ impl<'p> $Host<'_, '_, 'p> {
             return None;
         };
         let value = regs.get(w.c() as usize)?;
-        let mut map = map.try_borrow_mut().ok()?;
+        let mut map = map.plain_mut()?;
         let site = proto.sites.get(at)?;
         let Some(i) = shaped(&map, site) else {
             let written = write_elsewhere(proto, at, &mut map, w.b(), value);
@@ -2404,7 +2489,7 @@ impl<'p> $Host<'_, '_, 'p> {
         };
         let value = regs.get(w.c() as usize)?.copy();
         // The map is let go of before what it held is dropped.
-        let old = map.try_borrow_mut().ok()?.set(key, value);
+        let old = map.plain_mut()?.set(key, value);
         drop(old);
         Some(())
     }
@@ -2493,7 +2578,7 @@ impl<'p> $Host<'_, '_, 'p> {
             return 0;
         };
         let done = match regs.first_chunk_mut() {
-            Some(w) if !d.wide => second_tier::<Window>(w, interp, proto, at),
+            Some(w) if !d.wide => second_tier::<Window>(w, interp, proto, at, d.op as u8),
             _ => fast_call(regs, interp, proto, d),
         };
         match done {
@@ -2610,6 +2695,12 @@ impl Host for $Host<'_, '_, '_> {
         let Some(number) = self.m.frames.number_of(ctx.top) else {
             return;
         };
+        if self.made.is_some() {
+            self.has_its_record();
+            if number == self.number {
+                return;
+            }
+        }
         let known = self.m.frames.len();
         if !self.m.frames.set_innermost(number) {
             return;
@@ -2721,11 +2812,14 @@ impl Host for $Host<'_, '_, '_> {
                 // The guesses of this body keep failing: the bytecode
                 // has the frame back, and the body is not entered at
                 // that resume point again.
+                self.program.closed_a_way(func, self.body);
                 self.refresh_ctx(ctx);
                 return NativeStop::At(pc);
             }
         }
-        self.run(ctx, pc, pc.saturating_add(d.width))
+        let stop = self.run(ctx, pc, pc.saturating_add(d.width));
+        self.again_raised = matches!(stop, NativeStop::Raised(_));
+        stop
     }
 
     fn list(&mut self, ctx: &mut NativeCtx, reg: u32) -> bool {
@@ -2983,11 +3077,11 @@ impl Host for $Host<'_, '_, '_> {
     }
 
     fn new_map(room: u32) -> u64 {
-        cig_native::block::given_up(crate::value::new_map(room as usize))
+        crate::value::Map::given_up(crate::value::new_map(room as usize))
     }
 
     fn new_list(room: u32) -> u64 {
-        cig_native::block::given_up(crate::value::new_list(room as usize))
+        crate::value::List::given_up(crate::value::new_list(room as usize))
     }
 
     fn repeated(value: &mut Value, times: i64) -> bool {
@@ -3195,7 +3289,7 @@ fn build(
             label,
         });
     }
-    let (mut celled, mut loops) = (Vec::new(), false);
+    let (mut celled, mut loops, mut ret) = (Vec::new(), false, None);
     for d in code.iter().flatten() {
         match d.op {
             Op::CALLB | Op::CALLB_L if d.b_u as usize >= known.builtins => {
@@ -3227,6 +3321,7 @@ fn build(
             }
             Op::CELLNEW => celled.push(d.a),
             Op::STEPS => loops |= d.a != 0,
+            Op::RET if ret.is_none() => ret = Some((d.pc, d.a)),
             _ => {}
         }
     }
@@ -3261,6 +3356,7 @@ fn build(
         record: OnceCell::new(),
         reg_count: f.reg_count as usize,
         arity: f.arity as usize,
+        ret,
         spans: Spans::new(&f.span_base, &f.lines, f.instrs.len()),
         words,
         paired,
@@ -3281,7 +3377,12 @@ fn constant(c: &Constant) -> Value {
         Constant::Bool(b) => Value::bool(*b),
         Constant::Int(i) => Value::Int(*i),
         Constant::Float(f) => Value::float(*f),
-        Constant::Str(s) => Value::str(s),
+        Constant::Str(s) => {
+            let text = Text::new(s);
+            // Asked here, once: a text that's put together from it knows it then, too.
+            Text::is_one_byte(&text);
+            Value::Str(text)
+        }
     }
 }
 
@@ -4116,6 +4217,30 @@ fn frame_r0(stack: &mut [Value], base: usize) -> Option<*mut u8> {
     stack.get_mut(base).map(|v| (v as *mut Value).cast::<u8>())
 }
 
+/// So many registers from `first` on change places with the first of `others`.
+#[inline(always)]
+fn swap_registers(stack: &mut [Value], (first, takes): (usize, usize), others: &mut Lent) {
+    let registers = stack.get_mut(first..).unwrap_or_default();
+    for (reg, other) in registers.iter_mut().zip(others).take(takes) {
+        std::mem::swap(reg, other);
+    }
+}
+
+/// The first arguments of a function whose body is called: they are lent it, and lie in
+/// none of its registers. Null where it takes fewer.
+type Lent = [Value; layout::ARGUMENTS];
+const NOTHING_LENT: Lent = [const { Value::Null }; layout::ARGUMENTS];
+
+/// The call is over, and so is the loan, which was of so many values. Most own nothing: it
+/// takes one look at each, where the array's own drop would call a function for all four.
+#[inline(always)]
+fn is_over(lent: Lent, takes: usize) {
+    let mut lent = std::mem::ManuallyDrop::new(lent);
+    for v in lent.iter_mut().take(takes) {
+        release(std::mem::replace(v, Value::Null));
+    }
+}
+
 impl Machine<'_, Bodied> {
     /// A recording, carried (decision 0003, section 2): this machine's frames
     /// run on the general path, with the observer in front of every
@@ -4453,9 +4578,9 @@ impl Machine<'_, $Tier> {
     }
 
     /// The frames of a body's calls in place can be made whenever somebody has
-    /// to see one: so many calls may still nest, and the register stack
-    /// reaches as far as the functions' registers do; with a window for each,
-    /// as a frame of it would have on this machine.
+    /// to see one: so many calls may still nest, there is room for their records,
+    /// and the register stack reaches as far as the functions' registers do; with a
+    /// window for each, as a frame of it would have on this machine.
     #[inline(never)]
     fn has_room_in_place(&mut self, calls: &native::Calls, base: usize) -> bool {
         let end = base.saturating_add(calls.regs);
@@ -4463,6 +4588,7 @@ impl Machine<'_, $Tier> {
             return false;
         }
         self.make_window(base.saturating_add(calls.last));
+        self.frames.has_room_for(calls.deep);
         true
     }
 
@@ -4528,6 +4654,7 @@ impl Machine<'_, $Tier> {
         frame.marks = HERE;
         frame.set_depth(calls_now, loops.saturating_sub(frame.loops()));
         let (func, nest) = (frame.func as usize, frame.nest);
+        let made = *frame;
         let number = self.frames.len() - 1;
         let Some(frame_ptr) = frame_r0(&mut self.stack, base) else {
             return Err(Box::new(broken(
@@ -4581,17 +4708,47 @@ impl Machine<'_, $Tier> {
             last_given: budget,
             raised: None,
             quick_raised: false,
+            again_raised: false,
             own: None,
+            made: None,
         };
         host.show_room(&mut ctx);
+        // The body of a function that machine code can call begins as one that is
+        // called: it is lent the arguments, and comes back with the result.
+        if pc == 0 && func != 0 && proto.can_be_called() {
+            host.made = Some(made);
+            let (mut args, mut gives) = (NOTHING_LENT, Value::Null);
+            let own = (base, proto.arity);
+            swap_registers(&mut host.m.stack, own, &mut args);
+            let closure = host.m.closures.get(made.up as usize);
+            let on = Record::Ours(closure.map(cig_native::block::address_of));
+            let lends = (&args, &mut gives);
+            let called = native.call_body(body, on, lends, &mut ctx, &mut host);
+            host.has_its_record();
+            let stop = if layout::returned(called).is_some() {
+                // The VM returns from the frame, with that.
+                let (pc, r) = proto.ret.unwrap_or_default();
+                if let Some(to) = host.m.stack.get_mut(base.saturating_add(r as usize)) {
+                    overwrite(to, gives);
+                }
+                NativeStop::At(pc)
+            } else if called == layout::REFUSED {
+                swap_registers(&mut host.m.stack, own, &mut args);
+                native.$enter(body, at, &mut ctx, &mut host)
+            } else {
+                NativeStop::from_bits(called).unwrap_or(NativeStop::Defect(0))
+            };
+            is_over(args, proto.arity);
+            return host.stopped(&mut ctx, stop);
+        }
         let stop = native.$enter(body, at, &mut ctx, &mut host);
         host.stopped(&mut ctx, stop)
     }
 
     /// The call `d` of the frame on top, made as machine code makes one
     /// ([`cig_native::frames`]): where the function's row is open its body is
-    /// entered with the arguments where they lie, and there is no frame for it
-    /// until the runtime has to look, which is seldom.
+    /// entered and lent the arguments, and there is no frame for it until the
+    /// runtime has to look, which is seldom.
     ///
     /// The host stands at the caller's frame, which has no body, or is not in
     /// it: it runs the bytecode. So what is counted there is the called body's.
@@ -4625,14 +4782,15 @@ impl Machine<'_, $Tier> {
         }
         // The function's arguments are all it finds, whatever the caller had there.
         let takes = program.funcs.get(func).map_or(0, |f| f.arity);
+        let first = reg.saturating_add(1);
         self.reaches(base.saturating_add(proto.reg_count));
-        self.leave_nothing_from(reg.saturating_add(1).saturating_add(takes));
+        self.leave_nothing_from(first.saturating_add(takes));
         let budget = body.given(native::budget_for(self.interp));
         let left = self.interp.calls_left();
         let depth = i64::try_from(left).unwrap_or(i64::MAX);
         let most = (self.frames.len()).saturating_add(left.min(native::bodies_that_fit()));
         let (calls_now, loops) = self.interp.depth();
-        let Some(r0) = frame_r0(&mut self.stack, reg.saturating_add(1)) else {
+        let Some(r0) = frame_r0(&mut self.stack, first) else {
             return Ok(Called::Not);
         };
         let Some(frame) = self.frames.last_mut() else {
@@ -4646,6 +4804,8 @@ impl Machine<'_, $Tier> {
         ctx.functions = program.functions.first();
         ctx.ways = program.ways.start();
         ctx.letters = program.letters.get();
+        let (mut args, mut gives) = (NOTHING_LENT, Value::Null);
+        swap_registers(&mut self.stack, (first, takes), &mut args);
         let mut host = $Host {
             m: self,
             program,
@@ -4665,28 +4825,37 @@ impl Machine<'_, $Tier> {
             last_given: budget,
             raised: None,
             quick_raised: false,
+            again_raised: false,
             own: None,
+            made: None,
         };
         host.show_room(&mut ctx);
-        let called = native.call_body(body, NEW | d.pc, &mut ctx, &mut host);
+        let lends = (&args, &mut gives);
+        let on = Record::Its(NEW | d.pc);
+        let called = native.call_body(body, on, lends, &mut ctx, &mut host);
         // The VM goes on with the frame that made the call.
         host.m.reaches(base.saturating_add(proto.reg_count));
         match called {
-            layout::RETURNED => {
+            _ if layout::returned(called).is_some() => {
                 host.count_down_to(ctx.steps_left);
                 if matches!(d.op, Op::CALLM | Op::CALLM_L) {
-                    // The result lies above the caller's registers.
-                    let v = self.stack.get_mut(reg);
-                    let v = v.map(|slot| std::mem::replace(slot, Value::Null));
-                    let to = self.stack.get_mut(base.saturating_add(d.a as usize));
-                    if let (Some(v), Some(to)) = (v, to) {
-                        overwrite(to, v);
+                    // The function's value lies above the caller's registers.
+                    if let Some(its) = self.stack.get_mut(reg) {
+                        overwrite(its, Value::Null);
                     }
                 }
+                if let Some(to) = self.stack.get_mut(base.saturating_add(d.a as usize)) {
+                    overwrite(to, gives);
+                }
+                is_over(args, takes);
                 Ok(Called::Returned)
             }
-            layout::REFUSED => Ok(Called::Not),
+            layout::REFUSED => {
+                swap_registers(&mut self.stack, (first, takes), &mut args);
+                Ok(Called::Not)
+            }
             bits => {
+                is_over(args, takes);
                 let stop = NativeStop::from_bits(bits).unwrap_or(NativeStop::Defect(0));
                 host.stopped(&mut ctx, stop)?;
                 Ok(Called::Stopped)
@@ -4955,6 +5124,15 @@ impl<T: Tier> Machine<'_, T> {
         self.tries.len().saturating_sub(from)
     }
 
+    /// Whether a `try` of the current frame's function, which is `proto`, takes what is
+    /// raised at `pc`.
+    fn catches(&self, proto: &Proto, pc: usize) -> bool {
+        match &proto.quiet {
+            Some(quiet) => quiet.at(pc).is_some(),
+            None => self.frame_tries() != 0,
+        }
+    }
+
     /// The burns open in the current frame.
     fn frame_burns(&self) -> usize {
         let from = self.frames.last().map_or(0, |f| f.burns as usize);
@@ -5002,6 +5180,178 @@ impl<T: Tier> Machine<'_, T> {
             .ok_or_else(|| broken("a register past its frame", span))?;
         *slot = v;
         Ok(())
+    }
+
+    /// Whether `R(r)`, or the cell it carries, was a string or a list that nobody else
+    /// holds and is longer by `more` now ([`Text::push`], [`takes_items`]). Nothing is
+    /// changed where it wasn't.
+    #[inline(never)]
+    fn grows_by(&mut self, base: usize, r: u32, more: &Value) -> bool {
+        let push = |place: &mut Value| match (place, more) {
+            (Value::Str(text), Value::Str(more)) => Text::push_text(text, more),
+            (Value::List(list), Value::List(more)) => takes_items(list, more),
+            _ => false,
+        };
+        let i = base.saturating_add(r as usize);
+        match (self.cells.get(i), self.stack.get_mut(i)) {
+            (Some(Some(cell)), _) => push(&mut cell.borrow_mut()),
+            (_, Some(place)) => push(place),
+            _ => false,
+        }
+    }
+
+    /// [`Machine::grows_by`] where `R(a)` has one more holder, and that's the field, the
+    /// item or the shared variable into which the next instruction puts `R(a)`. That place
+    /// is about to have the longer one anyway, and has it an instruction early: nobody looks
+    /// in between. So `m.out = m.out + x` copies nothing.
+    ///
+    /// `d` is an `add`, an `addk` or an `interp.l` that writes the register of its first
+    /// operand, and `more` what comes behind that one.
+    #[inline(never)]
+    fn grows_where_it_goes(
+        &mut self,
+        proto: &Proto,
+        d: &DecodedInstr,
+        base: usize,
+        more: More<'_>,
+    ) -> bool {
+        let i = base.saturating_add(d.a as usize);
+        if self.cells.get(i).is_some_and(Option::is_some) {
+            // What it has lies in its cell, and in its place anything.
+            return false;
+        }
+        let has_one_more = match self.stack.get(i) {
+            Some(Value::Str(text)) => Text::holders(text) == 2,
+            Some(Value::List(list)) => List::strong_count(list) == 2,
+            _ => false,
+        };
+        if !has_one_more {
+            return false;
+        }
+        // A part that says only when it's written how long it is may be a list or a map that
+        // holds the place, and that's open below.
+        let said = match &more {
+            More::Parts(parts) => self.said_beforehand(proto, d, base, parts),
+            More::One(_) => None,
+        };
+        let Some(own) = self.stack.get_mut(i) else {
+            return false;
+        };
+        // Out of its register for that long, and back.
+        let mut own = std::mem::replace(own, Value::Null);
+        let regs = self.stack.get(base..).unwrap_or_default();
+        let grown = self.where_it_goes(proto, base, d, |place| match (&mut own, &more) {
+            (Value::Str(text), _) if is_this(place, text) => {
+                // It may move when it grows. So the place lets go of it for that.
+                *place = Value::Null;
+                let grown = match (more, &said) {
+                    (More::One(Value::Str(more)), _) => Text::push_text(text, more),
+                    (More::One(_), _) => false,
+                    (More::Parts(_), Some(said)) => Text::push(
+                        text,
+                        std::iter::once(Some(cig_native::text::Part::Written(said))),
+                    ),
+                    (More::Parts(parts), None) => {
+                        let parts = parts.iter().map(|o| operand(regs, &proto.consts, *o));
+                        Text::push(text, parts.map(crate::value::part_of))
+                    }
+                };
+                *place = Value::Str(Text::clone(text));
+                grown
+            }
+            (Value::List(list), More::One(Value::List(more))) => {
+                let is_there = matches!(place, Value::List(is) if List::ptr_eq(is, list));
+                match (list.try_borrow_mut(), more.try_borrow()) {
+                    (Ok(mut items), Ok(more)) if is_there => {
+                        items.extend(more.iter().map(Value::copy));
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        });
+        if let Some(place) = self.stack.get_mut(i) {
+            *place = own;
+        }
+        if let Some(said) = said {
+            crate::value::no_longer_needed(said);
+        }
+        grown == Some(true)
+    }
+
+    /// What `parts` say, where one of them doesn't say beforehand how long that is, and the
+    /// text in `R(a)` lies where it goes.
+    fn said_beforehand(
+        &self,
+        proto: &Proto,
+        d: &DecodedInstr,
+        base: usize,
+        parts: &[Operand],
+    ) -> Option<String> {
+        let regs = self.stack.get(base..)?;
+        let Some(Value::Str(text)) = regs.get(d.a as usize) else {
+            return None;
+        };
+        let parts = parts.iter().map(|o| operand(regs, &proto.consts, *o));
+        let says_it = |part: Option<&Value>| crate::value::part_of(part).is_some();
+        if parts.clone().all(says_it)
+            || self.where_it_goes(proto, base, d, |place| is_this(place, text)) != Some(true)
+        {
+            return None;
+        }
+        crate::value::written(parts)
+    }
+
+    /// What `f` says of the place into which the instruction behind `d` puts what `d` makes:
+    /// a field or an item that is there, or a variable that closures share. `None` where it
+    /// does anything else.
+    fn where_it_goes<A>(
+        &self,
+        proto: &Proto,
+        base: usize,
+        d: &DecodedInstr,
+        f: impl FnOnce(&mut Value) -> A,
+    ) -> Option<A> {
+        let next = proto.code.get(d.pc as usize + d.width as usize)?.as_ref()?;
+        if !puts_away(next, d.a) {
+            return None;
+        }
+        let at = |r: u32| self.get(base, r, Span::default()).ok();
+        match next.op {
+            Op::SETFIELD => {
+                let Value::Str(name) = proto.consts.get(next.b_u as usize)? else {
+                    return None;
+                };
+                let Value::Map(map) = at(next.a)? else {
+                    return None;
+                };
+                let mut map = map.try_borrow_mut().ok()?;
+                map.get_mut(name).map(f)
+            }
+            Op::SETINDEX => match (at(next.a)?, at(next.b_u)?) {
+                (Value::List(list), Value::Int(i)) => {
+                    let mut list = list.try_borrow_mut().ok()?;
+                    let i = normalize_index(i, list.len())?;
+                    list.get_mut(i).map(f)
+                }
+                (Value::Map(map), Value::Str(key)) => {
+                    let mut map = map.try_borrow_mut().ok()?;
+                    map.get_mut(&key).map(f)
+                }
+                _ => None,
+            },
+            Op::SETUP | Op::CELLSET => match self.frame_captures().get(next.a as usize)? {
+                Capture::Cell(cell) => Some(f(&mut *cell.try_borrow_mut().ok()?)),
+                Capture::Value(_) => None,
+            },
+            Op::MOV => {
+                let cell = self.cells.get(base.checked_add(next.a as usize)?)?;
+                let mut held = cell.as_ref()?.try_borrow_mut().ok()?;
+                Some(f(&mut held))
+            }
+            _ => None,
+        }
     }
 
     /// `R(r) = v` as a plain register: a cell it carried stays with the
@@ -5831,7 +6181,8 @@ impl<T: Tier> Machine<'_, T> {
                 self.cell_op(d, base, span)
             }
             Op::EXHALE | Op::INTERP => self.text_op(d, base, span),
-            Op::FORPREP | Op::FORLOOP | Op::ITERPREP | Op::ITERNEXT => self.loop_op(d, base, span),
+            Op::ITERPREP => self.iterprep(program, proto, d, base, span),
+            Op::FORPREP | Op::FORLOOP | Op::ITERNEXT => self.loop_op(d, base, span),
             Op::NEWLIST
             | Op::NEWMAP
             | Op::APPENDLIST
@@ -5900,14 +6251,28 @@ impl<T: Tier> Machine<'_, T> {
 
             // ----- arithmetic, comparison, logic ------------------------------
             Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD | Op::EQ | Op::LT | Op::LE => {
-                let l = self.get(base, d.b_u, span)?;
                 let r = self.get(base, d.c, span)?;
+                if d.op == Op::ADD
+                    && d.a == d.b_u
+                    && (self.grows_by(base, d.a, &r)
+                        || self.grows_where_it_goes(proto, d, base, More::One(&r)))
+                {
+                    return Ok(Flow::Next(d.pc as usize + d.width as usize));
+                }
+                let l = self.get(base, d.b_u, span)?;
                 let v = operate(op_of(d.op), l, r, span)?;
                 self.set(base, d.a, v, span)?;
             }
             Op::ADDK | Op::SUBK | Op::MULK | Op::DIVK | Op::MODK | Op::EQK | Op::LTK | Op::LEK => {
-                let l = self.get(base, d.b_u, span)?;
                 let r = konst(proto, d.c, span)?;
+                if d.op == Op::ADDK
+                    && d.a == d.b_u
+                    && (self.grows_by(base, d.a, &r)
+                        || self.grows_where_it_goes(proto, d, base, More::One(&r)))
+                {
+                    return Ok(Flow::Next(d.pc as usize + d.width as usize));
+                }
+                let l = self.get(base, d.b_u, span)?;
                 let v = operate(op_of(d.op), l, r, span)?;
                 self.set(base, d.a, v, span)?;
             }
@@ -6155,11 +6520,15 @@ impl<T: Tier> Machine<'_, T> {
             Op::INTERP => {
                 let first = base.saturating_add(d.b_u as usize);
                 let n = (d.c as usize).saturating_add(1);
-                let s = match in_place(&self.stack, &self.cells, first, n) {
-                    Some(parts) => interpolate(parts),
-                    None => interpolate(&self.window(base, d.b_u, d.c.saturating_add(1), span)?),
+                let made = match in_place(&self.stack, &self.cells, first, n) {
+                    Some(parts) => text_of(parts.iter().map(Some)),
+                    None => {
+                        let parts = self.window(base, d.b_u, d.c.saturating_add(1), span)?;
+                        text_of(parts.iter().map(Some))
+                    }
                 };
-                self.set(base, d.a, s, span)?;
+                let made = made.ok_or_else(|| broken("a part that is not there", span))?;
+                self.set(base, d.a, made, span)?;
             }
 
             _ => return Err(broken("an instruction sent to the wrong group", span).into()),
@@ -6201,7 +6570,15 @@ impl<T: Tier> Machine<'_, T> {
             ),
             Operand::Const(_) => false,
         };
-        let v = if !proto.plain && list.iter().any(carries) {
+        // What such a register has lies in its cell, and in its place anything.
+        let one_carries = !proto.plain && list.iter().any(carries);
+        if d.op == Op::INTERP_L && !one_carries && is_its_own(d, list) {
+            let rest = list.get(1..).unwrap_or_default();
+            if self.grows_where_it_goes(proto, d, base, More::Parts(rest)) {
+                return Ok(Flow::Next(next));
+            }
+        }
+        let v = if one_carries {
             let row = list
                 .iter()
                 .map(|o| match *o {
@@ -6249,12 +6626,6 @@ impl<T: Tier> Machine<'_, T> {
                     return Ok(Flow::Next(jump(pc, d.b_s, span)?));
                 }
             }
-            Op::ITERPREP => {
-                let source = self.get(base, d.a, span)?;
-                let items = self.interp.iterate(source, span)?;
-                self.put(base, d.a + 1, Value::list(items), span)?;
-                self.put(base, d.a + 2, Value::Int(0), span)?;
-            }
             Op::ITERNEXT => {
                 let Value::List(items) = self.get(base, d.a + 1, span)? else {
                     return Err(
@@ -6283,6 +6654,37 @@ impl<T: Tier> Machine<'_, T> {
         Ok(Flow::Next(next))
     }
 
+    /// `iterprep`. The first time its loop begins over a list, whether it may walk that
+    /// list itself is asked here ([`walks`]).
+    #[inline(never)]
+    fn iterprep(
+        &mut self,
+        program: &Program,
+        proto: &Proto,
+        d: &DecodedInstr,
+        base: usize,
+        span: Span,
+    ) -> Result<Flow, Fault> {
+        let source = self.get(base, d.a, span)?;
+        let known = proto.hints.get(d.pc as usize);
+        let unasked = known.filter(|known| known.get() == walks::UNASKED);
+        if let (Value::List(_), Some(unasked)) = (&source, unasked) {
+            unasked.set(walks::asks(program, proto, d));
+        }
+        let holds = known.is_some_and(|known| known.get() == walks::HOLDS);
+        let state = match source {
+            Value::List(_) if holds => {
+                #[cfg(test)]
+                WALKED_ITSELF.with(|n| n.set(n.get() + 1));
+                source
+            }
+            _ => Value::list(self.interp.iterate(source, span)?),
+        };
+        self.put(base, d.a + 1, state, span)?;
+        self.put(base, d.a + 2, Value::Int(0), span)?;
+        Ok(Flow::Next(d.pc as usize + d.width as usize))
+    }
+
     /// Lists and maps.
     fn data_op(
         &mut self,
@@ -6294,15 +6696,11 @@ impl<T: Tier> Machine<'_, T> {
         let next = d.pc as usize + d.width as usize;
         match d.op {
             Op::NEWLIST => {
-                self.set(
-                    base,
-                    d.a,
-                    Value::list(Vec::with_capacity(d.b_u as usize)),
-                    span,
-                )?;
+                let made = Value::list_with(d.b_u as usize, |_| {});
+                self.set(base, d.a, made, span)?;
             }
             Op::NEWMAP => {
-                let m = Entries::with_capacity(d.b_u as usize);
+                let m = Entries::of_literal(d.b_u as usize);
                 self.set(base, d.a, Value::record(m), span)?;
             }
             Op::APPENDLIST => {
@@ -7693,19 +8091,6 @@ fn in_place<'s>(
     stack.get(start..end)
 }
 
-/// `interp`'s string: every part written into one buffer in place, a
-/// literal piece and a string's text copied once, an int without
-/// `core::fmt`, and the value made from the buffer with one copy.
-#[inline]
-fn interpolate(parts: &[Value]) -> Value {
-    crate::value::build_str(|out| {
-        out.reserve(parts.iter().map(Value::display_len_hint).sum());
-        for v in parts {
-            v.write_display(out);
-        }
-    })
-}
-
 /// The positions of the `n` parts of the instruction ending at `next`
 /// (`pack`'s roots, `chain.make`'s steps): part `i` takes the line row of
 /// the `i`-th `nop` right after the instruction, when the run of `nop`s
@@ -8211,6 +8596,11 @@ thread_local! {
     /// `for` ([`fast`]'s `iternext`): a test that compares such a loop
     /// with the general path's reads it to know which of the two ran.
     pub(crate) static LIST_ITEMS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The loops that walked a list itself, and no copy of it ([`walks`]).
+    pub(crate) static WALKED_ITSELF: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Items that this thread's fast loops pushed to a list without a call of the
+    /// builtin (the second tier's `callm`).
+    pub(crate) static PUSHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Writes of a captured variable this thread's fast loops made
     /// ([`fast_setup`]): the general path makes them as well, and leaves
     /// the same.
@@ -9005,7 +9395,7 @@ fn fast_at<R: FrameRegs + ?Sized>(
             _ => return Step::Here,
         },
         None => {
-            let done = second_tier(regs, interp, proto, pc);
+            let done = second_tier(regs, interp, proto, pc, Operands::op(*w));
             // An instruction left to the general path is counted there,
             // once.
             #[cfg(feature = "bench-stats")]
@@ -9299,7 +9689,7 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
                 return None;
             };
             let v = regs.reg(d.c())?;
-            let mut map = map.try_borrow_mut().ok()?;
+            let mut map = map.plain_mut()?;
             let site = proto.sites.get(pc)?;
             let old = match shaped(&map, site) {
                 Some(i) => std::mem::replace(map.field_mut(i)?, v.copy()),
@@ -9318,7 +9708,7 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
             };
             let at = usize::try_from(*i).ok()?;
             let v = regs.reg(d.c())?;
-            let mut list = list.try_borrow_mut().ok()?;
+            let mut list = list.plain_mut()?;
             let slot = list.get_mut(at)?;
             let old = std::mem::replace(slot, v.copy());
             drop(list);
@@ -9411,6 +9801,11 @@ fn fast_call<R: FrameRegs + ?Sized>(
 /// each out in one piece, with the way here to the side. With no word on
 /// it the arms were laid out as chains of jumps, and a processor takes one
 /// jump a cycle.
+///
+/// The two that make a list or a map go on from here at once, by the byte `op` that the
+/// loop has at hand, before this has a frame: the way by the tables leads through two of
+/// them, and each saves every register. (Asked for in the loop itself they cost it a jump
+/// at the end of every instruction, or its registers.)
 #[cold]
 #[inline(never)]
 fn second_tier<R: FrameRegs + ?Sized>(
@@ -9418,7 +9813,13 @@ fn second_tier<R: FrameRegs + ?Sized>(
     interp: &mut Interp,
     proto: &Proto,
     pc: usize,
+    op: u8,
 ) -> Option<Result<usize, Fault>> {
+    match op {
+        byte::LISTOF => return fast_listof(regs, interp, proto, pc),
+        byte::MAPOF => return fast_mapof(regs, interp, proto, pc),
+        _ => {}
+    }
     match proto.code.get(pc) {
         Some(Some(d)) => run_second_tier(regs, interp, proto, d),
         _ => None,
@@ -9443,7 +9844,7 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
         // instructions. Their work is out of line so this function's own
         // frame stays what it was. A loop's next item is the first
         // tier's, and nothing here for what it leaves.
-        Op::ITERPREP => fast_iterprep(regs, d.a, next).map(Ok),
+        Op::ITERPREP => fast_iterprep(regs, d.a, proto.hints.get(pc)?.get(), next).map(Ok),
         Op::FORPREP => fast_forprep(regs, d.a, fast_jump(pc, d.b_s)?, next).map(Ok),
         Op::CALLB => {
             let b = *crate::stdlib::builtin_catalogue().get(d.b_u as usize)?;
@@ -9464,7 +9865,18 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
         Op::CALLM => {
             let argv = regs.regs(d.a, (d.c as usize).saturating_add(1))?;
             let recv = argv.first()?;
-            let b = crate::stdlib::method_at(recv, proto.hints.get(pc)?.get())?;
+            let slot = proto.hints.get(pc)?.get();
+            // One item pushed to a list, which is what most methods that a script calls
+            // in a loop do. Its result is the list, and that lies in `R(A)`.
+            if slot == crate::stdlib::LIST_PUSH {
+                if let [Value::List(list), item] = argv {
+                    list.plain_mut()?.push(item.copy());
+                    #[cfg(test)]
+                    PUSHES.with(|n| n.set(n.get() + 1));
+                    return Some(Ok(next));
+                }
+            }
+            let b = crate::stdlib::method_at(recv, slot)?;
             if b.calls_back || !b.arity_ok(argv.len()) {
                 return None;
             }
@@ -9500,27 +9912,12 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
             }
         }
         Op::INTERP => {
-            let made = interpolate(regs.regs(d.b_u, (d.c as usize).saturating_add(1))?);
+            let made = interpolate(regs, d)?;
             put_result(regs, d.a, made);
             Some(Ok(next))
         }
-        // String `+`, of two registers or of one and a constant: the
-        // operator's own result, made in one block.
-        Op::ADD | Op::ADDK => {
-            let right = match d.op {
-                Op::ADD => regs.reg(d.c)?,
-                _ => proto.consts.get(d.c as usize)?,
-            };
-            let (Value::Str(l), Value::Str(rv)) = (regs.reg(d.b_u)?, right) else {
-                // Two lists, behind a call that is marked cold
-                // ([`far_tier`]'s reason): the string arm is weighed as
-                // it was.
-                return fast_join(regs, proto, d);
-            };
-            let made = Value::Str(Text::joined(l, rv));
-            put_result(regs, d.a, made);
-            Some(Ok(next))
-        }
+        // String `+`, and two lists.
+        Op::ADD | Op::ADDK => fast_add(regs, proto, d),
         // `-x`; the least integer is the general path's, which raises.
         Op::NEG => {
             let made = match regs.reg(d.b_u)? {
@@ -9551,15 +9948,12 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
             Some(Ok(past_nops(proto, next, 1)))
         }
         Op::NEWLIST => {
-            let made = Value::list_with(|items| items.reserve_exact(d.b_u as usize));
+            let made = Value::list_with(d.b_u as usize, |_| {});
             put_result(regs, d.a, made);
             Some(Ok(next))
         }
         Op::NEWMAP => {
-            let made = Value::record_with(|map| {
-                map.make_room(d.b_u as usize);
-                Some(())
-            })?;
+            let made = Value::record(Entries::of_literal(d.b_u as usize));
             put_result(regs, d.a, made);
             Some(Ok(next))
         }
@@ -9568,7 +9962,7 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
             let Value::List(list) = regs.reg(d.a)? else {
                 return None;
             };
-            list.try_borrow_mut().ok()?.push(v.copy());
+            list.plain_mut()?.push(v.copy());
             Some(Ok(next))
         }
         Op::INSERTMAP => {
@@ -9579,7 +9973,7 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
             let Value::Map(map) = regs.reg(d.a)? else {
                 return None;
             };
-            let mut map = map.try_borrow_mut().ok()?;
+            let mut map = map.plain_mut()?;
             let old = if literal_key(proto, d, key) {
                 // A literal's key: the site keeps the shape the map had
                 // and the one this key made of it, and the next map of
@@ -9610,7 +10004,7 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
             let v = regs.reg(d.c)?;
             let old = match (regs.reg(d.a)?, regs.reg(d.b_u)?) {
                 (Value::Map(map), Value::Str(key)) => {
-                    let mut map = map.try_borrow_mut().ok()?;
+                    let mut map = map.plain_mut()?;
                     // A key already there keeps its place (as `insert`
                     // does), and a new one is the string the script
                     // holds, shared.
@@ -9618,7 +10012,7 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
                 }
                 // From the end of a list: the first tier has the rest.
                 (Value::List(list), Value::Int(i)) => {
-                    let mut list = list.try_borrow_mut().ok()?;
+                    let mut list = list.plain_mut()?;
                     let at = normalize_index(*i, list.len())?;
                     Some(std::mem::replace(list.get_mut(at)?, v.copy()))
                 }
@@ -9763,22 +10157,70 @@ fn far_tier<R: FrameRegs + ?Sized>(
         Op::CALLB_L => fast_callb_l(regs, interp, proto, d),
         Op::CALLM_L => fast_callm_l(regs, interp, proto, d),
         Op::INTERP_L => fast_interp_l(regs, interp, proto, d),
-        Op::LISTOF => fast_listof(regs, interp, proto, d),
-        Op::MAPOF => fast_mapof(regs, interp, proto, d),
+        Op::LISTOF => fast_listof(regs, interp, proto, d.pc as usize),
+        Op::MAPOF => fast_mapof(regs, interp, proto, d.pc as usize),
         Op::GETFIELD => fast_no_field(regs, interp, proto, d),
         _ => None,
     }
 }
 
+/// `interp A, B, C`'s string, of the parts side by side in a window. A function
+/// of its own, as [`fast_add`] is.
+#[inline(never)]
+fn interpolate<R: FrameRegs + ?Sized>(regs: &R, d: &DecodedInstr) -> Option<Value> {
+    let parts = regs.regs(d.b_u, (d.c as usize).saturating_add(1))?;
+    text_of(parts.iter().map(Some))
+}
+
+/// `R(A) = R(B) + R(C)` for two strings in the fast loop's second tier, or for one
+/// and a constant: the operator's own result, made in one block. `t = t + x` makes
+/// `t`'s text longer where it lies, if nobody else holds that ([`Text::push`]). Two
+/// lists are [`fast_join`]'s.
+///
+/// A function of its own, so that the instructions beside it don't save the
+/// registers it needs.
+#[inline(never)]
+fn fast_add<R: FrameRegs + ?Sized>(
+    regs: &mut R,
+    proto: &Proto,
+    d: &DecodedInstr,
+) -> Option<Result<usize, Fault>> {
+    let next = d.pc as usize + d.width as usize;
+    if d.a == d.b_u {
+        let both = match d.op {
+            Op::ADD => regs.pair(d.a, d.c),
+            _ => regs.reg_mut(d.a).zip(proto.consts.get(d.c as usize)),
+        };
+        if let Some((Value::Str(text), Value::Str(more))) = both {
+            if Text::push_text(text, more) {
+                return Some(Ok(next));
+            }
+            if text.len() >= LONG_TEXT && goes_back(proto, next, d.a) {
+                return None;
+            }
+        }
+    }
+    let right = match d.op {
+        Op::ADD => regs.reg(d.c)?,
+        _ => proto.consts.get(d.c as usize)?,
+    };
+    let (Value::Str(l), Value::Str(r)) = (regs.reg(d.b_u)?, right) else {
+        return fast_join(regs, proto, d);
+    };
+    let made = Value::Str(Text::joined(l, r));
+    put_result(regs, d.a, made);
+    Some(Ok(next))
+}
+
 /// `R(A) = R(B) + R(C)` for two lists in the fast loop's second tier:
 /// a new list of the left one's items and then the right one's, as
-/// `binary` makes it, in a buffer of exactly their number. `None`, with
-/// nothing written, for any other pair, and for a list that is being
-/// changed at this moment.
+/// `binary` makes it, in a buffer of exactly their number. Where the left
+/// one is A's own and nobody else holds it, it takes the others in
+/// ([`takes_items`]). `None`, with nothing written, for any other pair, and
+/// for a list that is being changed at this moment.
 ///
-/// Marked cold, which it is not, and never part of [`fast_call`]: that
-/// function's `add` arm is the string arm it was, with this behind the
-/// way out of it that led nowhere.
+/// Marked cold, which it is not, so that the way to it is behind that of two
+/// strings ([`fast_add`]).
 #[cold]
 #[inline(never)]
 fn fast_join<R: FrameRegs + ?Sized>(
@@ -9786,6 +10228,21 @@ fn fast_join<R: FrameRegs + ?Sized>(
     proto: &Proto,
     d: &DecodedInstr,
 ) -> Option<Result<usize, Fault>> {
+    let next = d.pc as usize + d.width as usize;
+    if d.a == d.b_u && d.op == Op::ADD {
+        if let Some((Value::List(list), Value::List(more))) = regs.pair(d.a, d.c) {
+            if takes_items(list, more) {
+                return Some(Ok(next));
+            }
+            let is_long = || {
+                list.try_borrow()
+                    .is_ok_and(|items| items.len() >= LONG_LIST)
+            };
+            if List::strong_count(list) == 2 && is_long() && goes_back(proto, next, d.a) {
+                return None;
+            }
+        }
+    }
     let right = match d.op {
         Op::ADD => regs.reg(d.c)?,
         _ => proto.consts.get(d.c as usize)?,
@@ -9796,14 +10253,13 @@ fn fast_join<R: FrameRegs + ?Sized>(
     let made = {
         let (l, r) = (l.try_borrow().ok()?, r.try_borrow().ok()?);
         let room = l.len().checked_add(r.len())?;
-        Value::list_with(|items| {
-            items.reserve_exact(room);
-            items.extend(l.iter().map(Value::copy));
-            items.extend(r.iter().map(Value::copy));
+        Value::list_with(room, |items| {
+            items.extend(l.iter().map(|v| v.copy()));
+            items.extend(r.iter().map(|v| v.copy()));
         })
     };
     put_result(regs, d.a, made);
-    Some(Ok(d.pc as usize + d.width as usize))
+    Some(Ok(next))
 }
 
 /// `callb.l A, B, L` in the fast loop's second tier: a builtin that
@@ -9920,80 +10376,140 @@ fn fast_interp_l<R: FrameRegs + ?Sized>(
     d: &DecodedInstr,
 ) -> Option<Result<usize, Fault>> {
     let list = proto.lists.get(d.b_u as usize)?;
+    let next = d.pc as usize + d.width as usize;
+    // `t = "${t}..."` makes `t`'s text longer where it lies, if nobody else holds that.
+    if is_its_own(d, list) {
+        if takes_in(regs, &proto.consts, d.a, list.get(1..)?)? {
+            return Some(Ok(next));
+        }
+        let is_long = matches!(regs.reg(d.a), Some(Value::Str(text)) if text.len() >= LONG_TEXT);
+        if is_long && goes_back(proto, next, d.a) {
+            return None;
+        }
+    }
     let made = interpolate_list(regs, &proto.consts, list)?;
     put_result(regs, d.a, made);
-    Some(Ok(d.pc as usize + d.width as usize))
+    Some(Ok(next))
 }
 
-/// `listof A, L` in the fast loop's second tier.
+/// Whether `place` has this very text.
+fn is_this(place: &Value, text: &Text) -> bool {
+    matches!(place, Value::Str(is) if Text::ptr_eq(is, text))
+}
+
+/// What a text or a list is made longer by ([`Machine::grows_where_it_goes`]).
+enum More<'a> {
+    One(&'a Value),
+    Parts(&'a [Operand]),
+}
+
+/// Whether the parts of the `interp.l` `d` begin with the register that it writes, and it's
+/// none of the others.
+fn is_its_own(d: &DecodedInstr, parts: &[Operand]) -> bool {
+    let is_own = |o: &Operand| matches!(o, Operand::Reg(r) if u32::from(*r) == d.a);
+    parts
+        .split_first()
+        .is_some_and(|(first, rest)| is_own(first) && !rest.iter().any(is_own))
+}
+
+/// From so many bytes on, a text that grows is looked for where it goes
+/// ([`Machine::grows_where_it_goes`]). A shorter one is copied in less time.
+const LONG_TEXT: usize = 2048;
+/// The same for a list, in items.
+const LONG_LIST: usize = 32;
+
+/// Whether the instruction at `next` puts `R(a)` where it may have come from.
+#[inline]
+fn goes_back(proto: &Proto, next: usize, a: u32) -> bool {
+    matches!(proto.code.get(next), Some(Some(d)) if puts_away(d, a))
+}
+
+/// Whether the instruction `d` puts `R(a)` into a field, an item or a variable.
+#[inline]
+fn puts_away(d: &DecodedInstr, a: u32) -> bool {
+    match d.op {
+        Op::SETFIELD => d.c == a && d.a != a,
+        Op::SETINDEX => d.c == a && d.a != a && d.b_u != a,
+        Op::SETUP | Op::CELLSET => d.b_u == a,
+        Op::MOV => d.b_u == a && d.a != a,
+        _ => false,
+    }
+}
+
+/// Whether the text in `R(a)` was made longer by `rest`, none of which is that register
+/// ([`Text::push`]). Nothing is changed where it wasn't.
+#[inline]
+fn takes_in<R: FrameRegs + ?Sized>(
+    regs: &mut R,
+    consts: &[Value],
+    a: u32,
+    rest: &[Operand],
+) -> Option<bool> {
+    let place = regs.reg_mut(a)?;
+    if !matches!(place, Value::Str(text) if Text::holders(text) == 1) {
+        return Some(false);
+    }
+    // Taken out, so that the others can be read meanwhile.
+    let mut taken = std::mem::replace(place, Value::Null);
+    let parts = rest.iter().map(|o| operand(regs, consts, *o));
+    let grown = match &mut taken {
+        Value::Str(text) => crate::value::grows(text, parts),
+        _ => false,
+    };
+    *regs.reg_mut(a)? = taken;
+    Some(grown)
+}
+
+/// `listof A, L` at `pc`, in the fast loop's second tier.
 #[inline(never)]
 fn fast_listof<R: FrameRegs + ?Sized>(
     regs: &mut R,
     _: &mut Interp,
     proto: &Proto,
-    d: &DecodedInstr,
+    pc: usize,
 ) -> Option<Result<usize, Fault>> {
+    let d = proto.code.get(pc)?.as_ref()?;
     let list = proto.lists.get(d.b_u as usize)?;
     let made = list_of(regs, &proto.consts, list)?;
     put_result(regs, d.a, made);
-    Some(Ok(d.pc as usize + d.width as usize))
+    Some(Ok(pc + d.width as usize))
 }
 
-/// `mapof A, L` in the fast loop's second tier.
+/// `mapof A, L` at `pc`, in the fast loop's second tier.
 #[inline(never)]
 fn fast_mapof<R: FrameRegs + ?Sized>(
     regs: &mut R,
     _: &mut Interp,
     proto: &Proto,
-    d: &DecodedInstr,
+    pc: usize,
 ) -> Option<Result<usize, Fault>> {
-    let pc = d.pc as usize;
+    let d = proto.code.get(pc)?.as_ref()?;
     let list = proto.lists.get(d.b_u as usize)?;
     let made = map_of(proto.sites.get(pc)?, list, regs, &proto.consts)?;
     put_result(regs, d.a, made);
     Some(Ok(pc + d.width as usize))
 }
 
-/// `interp.l`'s string: every part read in place and written into one
-/// buffer, as [`interpolate`] writes a window's.
+/// `interp.l`'s string: every part read in place, and none written before
+/// all are there.
 #[inline(always)]
 fn interpolate_list<R: FrameRegs + ?Sized>(
     regs: &R,
     consts: &[Value],
     list: &[Operand],
 ) -> Option<Value> {
-    // Every part is there before anything is written.
-    let mut room = 0usize;
-    for o in list {
-        room += operand(regs, consts, *o)?.display_len_hint();
-    }
-    Some(crate::value::build_str(|out| {
-        out.reserve(room);
-        for o in list {
-            if let Some(v) = operand(regs, consts, *o) {
-                v.write_display(out);
-            }
-        }
-    }))
+    text_of(list.iter().map(|o| operand(regs, consts, *o)))
 }
 
 /// `listof`'s list: each operand copied into the list it makes.
 #[inline(always)]
 fn list_of<R: FrameRegs + ?Sized>(regs: &R, consts: &[Value], list: &[Operand]) -> Option<Value> {
-    // One copy after another into room that is there, with no test of it
-    // at each.
-    let mut whole = true;
-    let made = Value::list_with(|items| {
-        items.reserve_exact(list.len());
-        items.extend(list.iter().map(|o| match operand(regs, consts, *o) {
-            Some(v) => v.copy(),
-            None => {
-                whole = false;
-                Value::Null
-            }
-        }));
+    let mut filled = None;
+    let made = Value::list_with(list.len(), |items| {
+        let part = |at: usize| Some(operand(regs, consts, *list.get(at)?)?.copy());
+        filled = items.fill(list.len(), part);
     });
-    whole.then_some(made)
+    filled.map(|()| made)
 }
 
 /// `mapof`'s map: a key and a value in turn from `list`, every key a
@@ -10018,33 +10534,40 @@ fn map_of<R: FrameRegs + ?Sized>(
     consts: &[Value],
 ) -> Option<Value> {
     let known = site.get() as u32;
-    Value::record_with(|map| {
-        map.make_room(list.len() / 2);
-        if known != shape::NONE {
-            return map.fill_known(known, |row| {
-                for pair in list.chunks_exact(2) {
-                    let [_, value] = pair else {
-                        return None;
-                    };
-                    shape::push(row, operand(regs, consts, *value)?.copy());
-                }
-                Some(())
-            });
-        }
-        for pair in list.chunks_exact(2) {
-            let [key, value] = pair else {
-                return None;
-            };
-            let Value::Str(key) = operand(regs, consts, *key)? else {
-                return None;
-            };
-            map.add_field(key, operand(regs, consts, *value)?.copy());
-        }
-        if map.shape() != shape::NONE {
-            site.set(u64::from(map.shape()));
-        }
-        Some(())
-    })
+    if known == shape::NONE {
+        return first_map_of(site, list, regs, consts);
+    }
+    let mut map = Entries::with_capacity(list.len() / 2);
+    map.fill_known(known, |map| {
+        let value = |at: usize| Some(operand(regs, consts, *list.get(2 * at + 1)?)?.copy());
+        map.fill_values(list.len() / 2, value)
+    })?;
+    Some(Value::record(map))
+}
+
+/// [`map_of`] at a site that knows no shape yet.
+#[cold]
+#[inline(never)]
+fn first_map_of<R: FrameRegs + ?Sized>(
+    site: &std::cell::Cell<u64>,
+    list: &[Operand],
+    regs: &R,
+    consts: &[Value],
+) -> Option<Value> {
+    let mut map = Entries::with_capacity(list.len() / 2);
+    for pair in list.chunks_exact(2) {
+        let [key, value] = pair else {
+            return None;
+        };
+        let Value::Str(key) = operand(regs, consts, *key)? else {
+            return None;
+        };
+        map.add_field(key, operand(regs, consts, *value)?.copy());
+    }
+    if map.shape() != shape::NONE {
+        site.set(u64::from(map.shape()));
+    }
+    Some(Value::record(map))
 }
 
 /// The registers `R(0)`, `R(1)`, and on: the list of a row of operands
@@ -10131,26 +10654,43 @@ fn put_result<R: FrameRegs + ?Sized>(regs: &mut R, a: u32, v: Value) {
 /// this moment, returns `None` before anything is written, and the
 /// general path runs the instruction.
 ///
-/// The snapshot is a list of the loop's own in `R(A+1)`. A loop that
+/// `known` is what is known of the loop. Where nothing in it writes to a list
+/// ([`walks::HOLDS`]), the list is its own snapshot, and `R(A+1)` holds the list
+/// itself. Before anybody asked, a list is the general path's too, which asks.
+///
+/// Any other snapshot is a list of the loop's own in `R(A+1)`. A loop that
 /// runs again finds the list of its last run there, and where nothing
-/// else holds that list (nothing a script writes can), its two blocks
-/// serve again: the items are written over the old ones in place, and
-/// no block is taken or given back, but for the room of a walk far
-/// longer than this one ([`ROOM_KEPT`]). The list is as long as the
-/// source when it has been filled, whatever it held.
+/// else holds that list (nothing a script writes can), it serves again:
+/// the items are written over the old ones in place, and no block is
+/// taken or given back, but for the room of a walk far longer than this
+/// one ([`ROOM_KEPT`]). The list is as long as the source when it has
+/// been filled, whatever it held.
 #[inline(never)]
-fn fast_iterprep<R: FrameRegs + ?Sized>(regs: &mut R, a: u32, next: usize) -> Option<usize> {
+fn fast_iterprep<R: FrameRegs + ?Sized>(
+    regs: &mut R,
+    a: u32,
+    known: u32,
+    next: usize,
+) -> Option<usize> {
     let [source, state, at, _] = regs.loop_window(a)?;
     let source = &*source;
     // Whether the source can be read now, before anything is written.
     match source {
+        Value::List(_) if known == walks::UNASKED => return None,
         Value::List(list) => drop(list.try_borrow().ok()?),
         Value::Map(map) => drop(map.try_borrow().ok()?),
         Value::Str(_) => {}
         _ => return None,
     }
+    if let (Value::List(list), walks::HOLDS) = (source, known) {
+        #[cfg(test)]
+        WALKED_ITSELF.with(|n| n.set(n.get() + 1));
+        overwrite(state, Value::List(List::clone(list)));
+        overwrite(at, Value::Int(0));
+        return Some(next);
+    }
     let kept = match state {
-        Value::List(list) => Rc::get_mut(list).map(RefCell::get_mut),
+        Value::List(list) => List::get_mut(list),
         _ => None,
     };
     match kept {
@@ -10161,9 +10701,15 @@ fn fast_iterprep<R: FrameRegs + ?Sized>(regs: &mut R, a: u32, next: usize) -> Op
             }
         }
         None => {
-            let mut items = Vec::new();
-            snapshot_into(&mut items, source);
-            overwrite(state, Value::list(items));
+            let room = match source {
+                Value::List(list) => list.try_borrow().map_or(0, |list| list.len()),
+                Value::Map(map) => map.try_borrow().map_or(0, |map| map.len()),
+                _ => 0,
+            };
+            overwrite(
+                state,
+                Value::list_with(room, |items| snapshot_into(items, source)),
+            );
         }
     }
     overwrite(at, Value::Int(0));
@@ -10180,7 +10726,7 @@ const ROOM_KEPT: usize = 1024;
 /// back.
 #[cold]
 #[inline(never)]
-fn give_room_back(items: &mut Vec<Value>) {
+fn give_room_back(items: &mut Row<usize>) {
     items.shrink_to(ROOM_KEPT);
 }
 
@@ -10189,7 +10735,7 @@ fn give_room_back(items: &mut Vec<Value>) {
 /// The keys and the characters come from the functions the tree-walker
 /// takes them from.
 #[inline(always)]
-fn snapshot_into(items: &mut Vec<Value>, source: &Value) {
+fn snapshot_into(items: &mut Row<usize>, source: &Value) {
     match source {
         Value::List(list) => {
             if let Ok(list) = list.try_borrow() {
@@ -10215,7 +10761,7 @@ fn snapshot_into(items: &mut Vec<Value>, source: &Value) {
 /// added, and what `into` holds past `from`'s length is dropped. Nothing
 /// is allocated while `into` has the room.
 #[inline(always)]
-fn copy_items(into: &mut Vec<Value>, from: &[Value]) {
+fn copy_items(into: &mut Row<usize>, from: &[Value]) {
     // Each of the two calls is made only where it has something to do:
     // a loop over a list as long as the last one makes neither.
     if into.len() > from.len() {
@@ -10227,7 +10773,7 @@ fn copy_items(into: &mut Vec<Value>, from: &[Value]) {
     }
     if had < from.len() {
         if let Some(rest) = from.get(had..) {
-            into.extend(rest.iter().map(Value::copy));
+            into.extend(rest.iter().map(|v| v.copy()));
         }
     }
 }
@@ -10313,7 +10859,14 @@ fn release(old: Value) {
 #[cold]
 #[inline(never)]
 fn let_go(old: Value) {
-    drop(old);
+    // Each kind by its own drop, out of the registers it comes in.
+    match old {
+        Value::Str(s) => drop(s),
+        Value::List(l) => drop(l),
+        Value::Map(m) => drop(m),
+        Value::Func(f) => drop(f),
+        other => drop(other),
+    }
 }
 
 /// Set a frame's loop nesting to `nest`, keeping the interpreter's loop
@@ -10527,8 +11080,8 @@ fn cmp_le(l: &Value, r: &Value) -> Option<bool> {
 #[inline(always)]
 fn shaped(map: &Entries, site: &std::cell::Cell<u64>) -> Option<usize> {
     let found = site.get();
-    let shape = map.shape();
-    (shape != shape::NONE && (found >> 32) as u32 == shape).then_some(usize::from(found as u16))
+    map.has_met_shape((found >> 32) as u32)
+        .then_some(usize::from(found as u16))
 }
 
 /// A site found its field at `index` of `map`: kept, when the map has a

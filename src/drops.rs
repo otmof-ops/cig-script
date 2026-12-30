@@ -7,9 +7,8 @@
 //! for every level a value is nested: a list in a list in a list, a few
 //! million deep, was a few million frames of it, and the stack ended
 //! first (cig-script#351). Everything a script can nest lies behind one
-//! of six kinds of storage, and each of them has a `Drop` that asks
-//! here before its children go: a list's items ([`crate::value::Items`]),
-//! a map's entries ([`crate::shape::Entries`]), a scope
+//! of five kinds of storage, and each of them asks here before its
+//! children go: the block of a list or a map ([`crate::held`]), a scope
 //! ([`crate::interp::env::Scope`]), what a closure captured and the
 //! inside of a cell closures share (both `crate::vm`), and a chain's
 //! steps ([`crate::value::Chain`]).
@@ -26,7 +25,8 @@
 //! [`Leave`], which has no size: fields are dropped in the order they
 //! are declared, after `Drop::drop` and on an unwind too, so the
 //! children are dropped by the glue as they always were, between the
-//! two, and the level is put back whatever happens in between.
+//! two, and the level is put back whatever happens in between. (A
+//! block is taken apart by one function, which has the two in it.)
 //!
 //! A value that is not deep pays the count and nothing else: for a
 //! container that is freed, one add to the count before its children
@@ -128,6 +128,22 @@ impl Leave {
         count(1);
         Leave(())
     }
+}
+
+/// A list's or a map's block is made ([`crate::held`]): one more of what a build
+/// that counts them counts. Its drop is guarded where it happens, and no [`Leave`]
+/// lies in it.
+#[inline(always)]
+pub(crate) fn one_more() {
+    #[cfg(any(test, feature = "bench-stats"))]
+    count(1);
+}
+
+/// And one is given back.
+#[inline(always)]
+pub(crate) fn one_less() {
+    #[cfg(any(test, feature = "bench-stats"))]
+    count(-1);
 }
 
 /// The count of a process, whichever thread asks at its end.

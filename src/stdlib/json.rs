@@ -11,15 +11,13 @@ use crate::diagnostics::{runtime, type_error, Diagnostic};
 use crate::interp::Interp;
 use crate::shape::{Entries, Key};
 use crate::syntax::span::Span;
-use crate::value::{expect_str, Builtin, Effect, Items, Value};
+use crate::value::{expect_str, Builtin, Effect, List, Map, Value};
 use reader::{Inside, Stuck};
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::Serialize;
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::rc::Rc;
 
 pub static TABLE: &[Builtin] = &[
     b("json.parse", Effect::Pure, 1, Some(1), parse),
@@ -243,16 +241,16 @@ struct Open {
 
 #[derive(Clone)]
 enum Of {
-    List(Rc<RefCell<Items>>),
-    Map(Rc<RefCell<Entries>>),
+    List(List),
+    Map(Map),
 }
 
 impl Of {
     /// Where it lies: two that are written at once are one, if that's the same.
     fn place(&self) -> usize {
         match self {
-            Of::List(list) => Rc::as_ptr(list).cast::<()>() as usize,
-            Of::Map(map) => Rc::as_ptr(map).cast::<()>() as usize,
+            Of::List(list) => List::address(list),
+            Of::Map(map) => Map::address(map),
         }
     }
 }
@@ -337,11 +335,11 @@ impl Writer {
             Value::Str(text) => self.word(&**text)?,
             Value::List(list) => {
                 self.out.push(b'[');
-                self.enter(Of::List(Rc::clone(list)))?;
+                self.enter(Of::List(List::clone(list)))?;
             }
             Value::Map(map) => {
                 self.out.push(b'{');
-                self.enter(Of::Map(Rc::clone(map)))?;
+                self.enter(Of::Map(Map::clone(map)))?;
             }
             other => return Err(no_json(other)),
         }
@@ -523,8 +521,8 @@ impl Tree {
             None => return Ok(None),
         };
         let place = match v {
-            Value::List(l) => Rc::as_ptr(l).cast::<()>() as usize,
-            Value::Map(m) => Rc::as_ptr(m).cast::<()>() as usize,
+            Value::List(l) => List::address(l),
+            Value::Map(m) => Map::address(m),
             _ => return scalar(v).map(Some),
         };
         if self.seen.contains(&place) {
@@ -626,8 +624,8 @@ impl Row {
 /// in two places is one row. The walk is in a list, not on the thread's stack.
 fn rows_of(v: &Value) -> Result<Vec<serde_json::Value>, Diagnostic> {
     let own = |v: &Value| match v {
-        Value::List(list) => Some(Of::List(Rc::clone(list))),
-        Value::Map(map) => Some(Of::Map(Rc::clone(map))),
+        Value::List(list) => Some(Of::List(List::clone(list))),
+        Value::Map(map) => Some(Of::Map(Map::clone(map))),
         _ => None,
     };
     let mut rows = Vec::new();
@@ -1437,7 +1435,7 @@ mod tests {
                 for i in (gone..n).step_by(7) {
                     m.shift_remove(&format!("k{i}"));
                 }
-                let v = Value::Map(Rc::new(RefCell::new(m.clone())));
+                let v = Value::record(m.clone());
                 let tree = from_value(&v, Span::default()).expect("a tree");
                 for pretty in [false, true] {
                     let text = text_of(&v, pretty, "", Span::default()).expect("a text");
