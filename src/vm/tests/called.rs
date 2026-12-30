@@ -198,15 +198,17 @@ fn calls_of_a_bodys_own_nest_as_deep_as_calls_do_and_no_deeper() {
                 super::super::stack_starts_here(256 << 20);
                 let p = program(&m);
                 p.attach_test_bodies_for_every_pc();
-                counted(|| in_style(style, || deepest(&mut interp(), &p)))
+                let (got, did) = counted(|| in_style(style, || deepest(&mut interp(), &p)));
+                (got, (did, native::BY_THE_LOOP.get()))
             });
             run.expect("a thread").join().expect("it ends")
         });
         assert_eq!(got, want, "{}", style.0);
         // The functions count no steps, so nothing else tells whether machine
-        // code went deeper than calls may nest before the VM was asked.
-        let [made, back, _] = did.0;
-        let calls = made + back;
+        // code went deeper than calls may nest before the VM was asked. A body that
+        // stops at its call has the VM's loop make it, and that has a body run it.
+        let (([made, back, _], _), [returned, stopped, _]) = did;
+        let calls = made + back + returned + stopped;
         assert!((1..4_000).contains(&calls), "{}: {did:?}", style.0);
     }
 }
@@ -228,9 +230,9 @@ fn every_body_is_credited_with_the_steps_it_counted_itself() {
         let body = native.held_body(func_named(&p, name));
         body.expect("a body").own_steps()
     };
-    // What the VM entered counts its steps through it. The others count their
-    // own: one a call, and four and eight a turn.
-    assert_eq!((own("inc"), own("many")), (99, 9 * 84));
+    // Each counts its own steps, whoever called it: one a call, and four and eight a
+    // turn.
+    assert_eq!((own("inc"), own("many")), (100, 10 * 84));
     // A call that comes right after a step of the caller's, which nobody has
     // asked the runtime about: `one` takes nothing.
     let src = "pull one() {\n  snuff 1\n}\npull many(n) {\n  roll t = 0\n  for i in 0..n {\n    t = one()\n  }\n  snuff t\n}\nroll u = 0\nfor k in 0..10 {\n  u = many(10)\n}\nexhale u\n";
@@ -243,7 +245,9 @@ fn every_body_is_credited_with_the_steps_it_counted_itself() {
             .held_body(func_named(&p, name))
             .map(|b| b.own_steps())
     };
-    assert_eq!((own("one"), own("many")), (Some(99), Some(9 * 22)));
+    // The first call of `many` is the VM's, which counts all of it. The last step of any
+    // other is the caller's: nobody asks the runtime about it before that one goes on.
+    assert_eq!((own("one"), own("many")), (Some(100), Some(23 + 9 * 22)));
 }
 
 #[test]
@@ -638,7 +642,7 @@ fn the_loop_calls_a_body_with_no_frame() {
         // each is entered at its start as well.
         if style.0 == CALLED[2].0 {
             assert_eq!(returned, 0, "{}", style.0);
-            assert_eq!((stopped, entered), (110 - 3, 110 + 19 + 3));
+            assert_eq!((stopped, entered), (110 - 3, 110 + 20 + 3));
         }
     }
     // With bodies that make no call so, no row is open.
