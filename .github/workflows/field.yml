@@ -11,6 +11,9 @@
 #            the sides that could be the best of their tier go on.
 # `board`    one board from every row, every machine by its class.
 #
+# With `limits` the last two are about memory instead: whole first runs of every side with the same
+# megabytes for each (SPEC.md B9), and one page of who still runs and how fast.
+#
 # Nothing is committed: the board, the gaps and the rows are artifacts. Nothing measured leaves the
 # runner any other way. bench/field/README.md and SPEC.md say the rest.
 name: field
@@ -39,10 +42,18 @@ on:
         description: "Rounds inside one process."
         type: string
         default: "30"
+      budget:
+        description: "Seconds the rounds of one process may take. Long starts (2000 rounds, 600 s, 3 passes, dry) say how many rounds a board needs."
+        type: string
+        default: "20"
       dry:
         description: "A dry run: fewer passes allowed, every row and the board marked."
         type: boolean
         default: false
+      limits:
+        description: "Memory limits in megabytes, with commas, for a page about those (empty: the board)."
+        type: string
+        default: ""
       cig-compile:
         description: "The branch, tag or commit of cig-compile that is measured, with the cig and the cigar it pins."
         type: string
@@ -177,6 +188,8 @@ jobs:
       SIZE: ${{ inputs.size }}
       PASSES: ${{ inputs.passes }}
       ROUNDS: ${{ inputs.rounds }}
+      BUDGET: ${{ inputs.budget }}
+      LIMITS: ${{ inputs.limits }}
       DRY: ${{ inputs.dry && '--dry' || '' }}
       ARCH: ${{ matrix.arch }}
     steps:
@@ -188,6 +201,7 @@ jobs:
         run: tar -C .. --zstd -xf tools.tar.zst && rm tools.tar.zst
 
       - name: check and measure, with no network
+        if: inputs.limits == ''
         run: |
           set -euo pipefail
           # One namespace for the whole session needs unprivileged user namespaces, which the
@@ -197,7 +211,21 @@ jobs:
           sudo sysctl -w kernel.perf_event_paranoid=2 || true
           # shellcheck disable=SC2086
           python3 bench/field/field.py measure $LANGUAGES --only "$PROGRAM" --size "$SIZE" \
-            --passes "$PASSES" --rounds "$ROUNDS" $DRY --no-network \
+            --passes "$PASSES" --rounds "$ROUNDS" --budget "$BUDGET" $DRY --no-network \
+            --session "$ARCH-${PROGRAM//\//-}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+
+      # A limit is a cgroup, which root makes here: the runner's user has no systemd of its own. The
+      # programs run as that user. (Inside a user namespace nobody is root, so the network stays.)
+      - name: check, and measure under each memory limit
+        if: inputs.limits != ''
+        run: |
+          set -euo pipefail
+          sudo sysctl -w kernel.perf_event_paranoid=2 || true
+          CIG_FIELD_LIMIT="sudo systemd-run --scope --quiet --collect -p MemoryMax={mb}M -p MemorySwapMax=0 -p OOMPolicy=continue --uid=$(id -u) --gid=$(id -g) --"
+          export CIG_FIELD_LIMIT
+          # shellcheck disable=SC2086
+          python3 bench/field/field.py limits $LANGUAGES --only "$PROGRAM" --size "$SIZE" \
+            --passes "$PASSES" --limits "$LIMITS" $DRY \
             --session "$ARCH-${PROGRAM//\//-}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
       # The upload takes no path with `..` in it.
@@ -226,13 +254,22 @@ jobs:
         with:
           pattern: rows-*
           path: machines
-      - name: one board from every machine's rows
+      - name: every machine's rows
+        run: mkdir rows && find machines -name '*.jsonl' -exec cp {} rows/ \;
+      - name: one board from them
+        if: inputs.limits == ''
         run: |
           set -euo pipefail
-          mkdir rows
-          find machines -name '*.jsonl' -exec cp {} rows/ \;
           python3 bench/field/field.py --field "$RUNNER_TEMP/field" board --rows rows --out "$RUNNER_TEMP/board"
           cat "$RUNNER_TEMP/board/docs/field/BOARD.md" >> "$GITHUB_STEP_SUMMARY"
+          python3 bench/field/settled.py rows/*.jsonl --out "$RUNNER_TEMP/board/SETTLED.md"
+      - name: one page about memory from them
+        if: inputs.limits != ''
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/board"
+          python3 bench/field/limits.py rows/*.jsonl --out "$RUNNER_TEMP/board/LIMITS.md"
+          cat "$RUNNER_TEMP/board/LIMITS.md" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: field-board

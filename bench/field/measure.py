@@ -45,6 +45,9 @@ REPORT = ("wall_ns", "user_us", "sys_us", "own_kb", "minor_faults", "major_fault
           "instructions", "cycles", "cache_misses", "branch_misses", "energy_before", "energy_after",
           "after_ns", "tree_kb", "processes", "ended")
 LEFT_MOST = 60          # seconds that what a program leaves running gets before it's ended
+# A container goes on when the kernel ends one of its processes for want of memory; systemd by itself would end the rest.
+LIMITED = "systemd-run --user --scope --quiet --collect -p MemoryMax={mb}M -p MemorySwapMax=0 -p OOMPolicy=continue --"
+SLOWER_MOST = 20        # under a limit a start is given up when it takes this many times what it takes without one
 
 
 class Stop(Exception):
@@ -154,6 +157,17 @@ def absent(field, here, asked):
     return out
 
 
+def limited(mb):
+    """What puts a program and everything it starts under one memory limit, page cache and all: a cgroup without swap.
+    CIG_FIELD_LIMIT is another way to do that, with `{mb}` in it, for a machine whose users have no systemd of their own."""
+    if mb is None:
+        return []
+    text = os.environ.get("CIG_FIELD_LIMIT") or LIMITED
+    if "{mb}" not in text:
+        raise F.Refuse("CIG_FIELD_LIMIT doesn't say where the limit goes: it wants `{mb}` in it")
+    return [word.replace("{mb}", str(mb)) for word in shlex.split(text)]
+
+
 def network_wrap():
     """The command that makes the session's one network namespace: CIG_FIELD_NO_NETWORK, or unshare as
     this user (the user keeps its number inside, so homes and files are its own)."""
@@ -222,8 +236,9 @@ class Session:
                             "a cpuset keeps it on others. A measurement on a slow core says so with --dry")
         cores, self.core_kind, view = placed(a.cores, cores, self.core_kind)
         self.machine = (a.machine or f"{field.arch.replace('_', '-')} machine") + view
-        self.dry = bool(a.dry) or "measure" not in parts    # a check alone waits for nothing and times nothing
-        self.why_dry = [] if "measure" in parts else ["a check, not a measurement"]
+        timed = {"measure", "limits"} & set(parts)
+        self.dry = bool(a.dry) or not timed     # a check alone waits for nothing and times nothing
+        self.why_dry = [] if timed else ["a check, not a measurement"]
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         self.name = a.session or f"{re.sub(r'[^a-z0-9]+', '-', self.machine.lower()).strip('-')}-{stamp}"
         folder = os.path.join(field.root, "run", "rows")
@@ -351,16 +366,17 @@ class Session:
             tools[name] = exe
         return tools
 
-    def launch(self, cmd, env, tag, seconds, count=1, cwd=None, memory=True):
+    def launch(self, cmd, env, tag, seconds, count=1, cwd=None, memory=True, limit=None):
         """`cmd` through the ceiling (CIG_FIELD_UNDER) and the launcher. Returns (reports, out, err, why):
         one report a run, the files' text, and why there is no report where there is none. Without `memory` nobody
-        looks at what the processes of a run hold together: a start whose memory isn't read runs undisturbed."""
+        looks at what the processes of a run hold together: a start whose memory isn't read runs undisturbed.
+        `limit` is the megabytes that the launcher and all of the run get together."""
         base = os.path.join(self.runs, tag)
         out, err, report = base + ".out", base + ".err", base + ".report"
         for path in (out, err, report):
             if os.path.lexists(path):
                 os.remove(path)
-        argv = [*F.under(), self.tools["launch"], "-c", cpu_text(self.cores), "-o", out, "-e", err, "-r", report,
+        argv = [*F.under(), *limited(limit), self.tools["launch"], "-c", cpu_text(self.cores), "-o", out, "-e", err, "-r", report,
                 "-n", str(count), "-t", str(seconds), "-w", str(LEFT_MOST), "-p", *(["-m"] if memory else [])]
         if self.energy:
             argv += ["-j", RAPL]
@@ -390,7 +406,7 @@ class Session:
             r["cpu_us"] = r["user_us"] + r["sys_us"]
             r["heat_c"] = warm
             # Cycles are counted in user mode, so the clock is that over the time in user mode.
-            r["mhz"] = round(r["cycles"] / r["user_us"]) if r["cycles"] > 0 and r["user_us"] >= 1000 else None
+            r["mhz"] = clock(r["cycles"], r["user_us"])
             # A program that is one process has the kernel's own figure. Where there were several at a time, what they
             # held together counts, unless one of them alone once held more.
             r["peak_kb"] = max(r["own_kb"], r["tree_kb"]) if r["processes"] > 1 else r["own_kb"]
@@ -703,6 +719,68 @@ class Session:
                     out.append((*first[:3], dict(first[3], again=True)))
         return out if self.a.twice else []
 
+    # ---- the same memory for everybody (SPEC.md B9)
+
+    def limit_holds(self, limits):
+        """Each limit held to a program that takes a known amount: three quarters of it fit, five quarters don't."""
+        for mb in limits:
+            for amount, fits in ((mb * 3 // 4, True), (mb * 5 // 4, False)):
+                reports, out, err, why = self.launch([self.tools["known"], str(amount)], {}, "known", 120, limit=mb)
+                ran = why is None and reports[0]["status"] == 0 and out == f"known {amount}: ok\n"
+                self.row("limit-known", limit_mb=mb, amount_kb=amount * 1024, ran=ran, status="ok" if ran == fits else "wrong")
+                if ran != fits:
+                    raise F.Refuse(f"the limit of {mb} MB doesn't hold: a program that takes {amount} MB "
+                                   f"{'ran' if ran else 'did not run'} under it ({why or err.strip()[-200:] or 'no word of why'}). Nothing is measured")
+
+    def one_limited(self, unit, mb, seconds, **about):
+        """A whole first run under `mb` megabytes, or without a limit. Once more where it failed: only what fails twice
+        counts as not running. Returns (why it failed, its time)."""
+        s, p, n, m = unit
+        for attempt in (1, 2):
+            self.quiet()
+            c = self.commands(s, p, n, m)
+            self.field.home(n, c["places"], fresh=True)
+            reports, out, err, why = self.launch(c["run"], c["env"], "limit", seconds, cwd=c["places"]["home"], limit=mb)
+            if why is None:
+                why = wrong(reports[0]["status"], out, err, self.suites[s].expect(p, self.a.size), None)
+            values = {k: v for k, v in (reports[0] if reports else {}).items() if k != "status"}
+            self.row("limit", **self.unit(s, p, n, m), **about, attempt=attempt, limit_mb=mb,
+                     status="ok" if why is None else "failed", why=why, **values)
+            if why is None:
+                return None, values["wall_ns"]
+        return why, None
+
+    def under_limits(self, live):
+        """Whole first runs without a limit and under each, in passes with an order of their own. What a side can't do
+        with so much memory in the first pass isn't asked of it with less."""
+        try:
+            limits = sorted({int(word) for word in self.a.limits.split(",") if word.strip()}, reverse=True)
+        except ValueError:
+            limits = []
+        if not limits or limits[-1] < 4:
+            raise F.Refuse(f"--limits {self.a.limits}: megabytes with commas, at least 4")
+        self.limit_holds(limits)
+        free, least = {}, {}         # a unit's place in `live` -> its longest time without a limit; the least it's asked with
+        for number in range(1, self.a.passes + 1):
+            todo = [(at, mb) for at in range(len(live)) for mb in (None, *limits)]
+            random.Random(f"{self.a.seed}:limits:{number}").shuffle(todo)
+            if number == 1:
+                todo.sort(key=lambda one: -(one[1] or 1 << 40))
+            done = 0
+            for order, (at, mb) in enumerate(todo, 1):
+                if (mb or 1 << 40) <= least.get(at, 0):
+                    continue
+                seconds = self.a.seconds if mb is None else min(self.a.seconds, max(10, SLOWER_MOST * free[at] // 10 ** 9 + 1))
+                why, took = self.one_limited(live[at], mb, seconds, **{"pass": number}, order=order)
+                done += 1
+                if mb is None and took:
+                    free[at] = max(free.get(at, 0), took)
+                if why and number == 1:
+                    least[at] = max(least.get(at, 0), mb or 1 << 40)
+            self.row("pass", **{"pass": number}, pairs=done, limits=limits)
+            F.say(f"limits: pass {number} of {self.a.passes} done, {done} starts")
+        F.say(f"limits: rows are in {self.path}; `limits.py {self.path}` makes a page of them")
+
     def say_look(self, live, units, goes):
         """What the look came to, a row and a line a program."""
         for s, p in self.programs:
@@ -731,10 +809,13 @@ class Session:
             why = self.check(s, p, n, m)
             bad += why is not None
             F.say(f"check: {s}/{p} {n} {m['name']} at {a.size}: " + ("ok" if why is None else f"FAILED: {why}"))
+        live = [u for u in units if self.checked[(u[2], u[3]["name"], u[0], u[1])]]
+        if "limits" in parts:
+            self.under_limits(live)
+            return 1 if bad else 0
         if "measure" not in parts:
             return 1 if bad else 0
         self.sizes()
-        live = [u for u in units if self.checked[(u[2], u[3]["name"], u[0], u[1])]]
         for unit in self.twins(live):       # the first side of each tier, once more under another name
             units.append(unit)
             live.append(unit)
@@ -758,6 +839,13 @@ class Session:
         shutil.rmtree(self.places, ignore_errors=True)
         F.say(f"measure: rows are in {self.path}")
         return 1 if bad or len(live) < len(units) else 0
+
+
+def clock(cycles, user_us):
+    """The processor's clock over a start in MHz, by its cycles in user mode and its time there. The kernel splits a
+    process's time by its ticks, some milliseconds apart, so a short start has none: from 1 to 50 ms this gave
+    515 to 8769 MHz on one machine that runs at 3600."""
+    return round(cycles / user_us) if cycles > 0 and user_us >= 50_000 else None
 
 
 def heat(sys_root="/sys"):
@@ -812,6 +900,8 @@ def wrong(status, out, err, expect, rounds):
 
 def run(field, suites, a, parts):
     """`field.py check` (parts = ["check"]) and `field.py measure` (["check", "measure"])."""
+    if "limits" in parts and a.passes < 5 and not a.dry:
+        raise F.Refuse(f"--passes {a.passes}: at least 5 under each limit (--dry for fewer; the page is marked)")
     if a.passes < 11 and "measure" in parts and not a.dry:
         raise F.Refuse(f"--passes {a.passes}: a cell is judged on at least 11 passes (--dry for fewer; its board is marked)")
     if a.rounds < 20 and "measure" in parts and not a.dry:
