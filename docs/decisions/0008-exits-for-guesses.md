@@ -78,6 +78,8 @@ This bound is needed as soon as a held guess exists. It is part of slice 3 of #2
 
 **What it does not do.** A guard that fails inside the loop that pays, no more than once in 16 of that loop's steps, is kept as before: the steps are that point's own. And a function keeps its body when its points close; whether a body should go with its last open point is counted again before it is decided ([exits-and-demotion.md](../research/exits-and-demotion.md)).
 
+**An error out of a call counts as well (amended 2026-12-30).** What an instruction of the body's own raises comes through `again`, so it was counted all along: a loop that reads past a list's end in each turn is given back to the bytecode after some 130 turns. What a function lets out that the body called was no guess of the body's and wasn't counted, though it costs more: the frame that machine code had left out is made, both bodies are left, and one is entered again at the catch. A loop whose every turn calls a function that divides by zero took 1.65 of what its bytecode takes, for as long as it ran. Now it's one failure at the point the body was entered at, and the same bound holds: a loop that counts 16 steps for each such error keeps its machine code.
+
 ### 5. The mark is a bit of the context's flags
 
 The runtime has to tell a guess's leave from a body that stopped at a call, at a return or at anything it has no code for. Only the first is a miss.

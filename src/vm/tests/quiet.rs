@@ -568,6 +568,35 @@ fn a_catch_is_in_as_many_loops_as_its_try_from_its_first_instruction_on() {
     }
 }
 
+/// A function that a body calls lets an error out in each turn. The body is left for it
+/// and entered again in the next turn. That is no guess that failed, and costs more than
+/// one: so it is counted as one, and the way in is given up where the body has little to
+/// do between two of them.
+#[test]
+fn a_way_in_behind_a_call_that_raises_each_time_is_given_up() {
+    let turn = "  try {\n    t += f(i, 0)\n  } ashtray {\n    t += 1\n  }\n  t += 1\n";
+    let f = "pull f(x, y) { snuff x / y }";
+    let src = format!("{f}\nroll t = 0\nfor i in 0..500 {{\n{turn}}}\nexhale t\n");
+    let m = lowered(&src);
+    // The body has the frame from the first instruction of the `try` on.
+    let at = m.main.handlers[0].pc_start;
+    let entries = |steps: i64, impatient: bool| {
+        leaving(None, Some((at, steps, false)), impatient, || {
+            let before = entered();
+            let p = program_resuming_at(&m, 0, &[at]);
+            let (out, r) = vm_run_bare(&p, Vec::new());
+            r.expect("ran");
+            assert_eq!(out, "1000\n");
+            entered() - before
+        })
+    };
+    // A body that is there to be tested is entered whatever it's left for.
+    assert_eq!(entries(0, false), 500);
+    // Two steps of its own for each error, and sixteen.
+    assert_eq!(entries(2, true), 64);
+    assert_eq!(entries(16, true), 500);
+}
+
 /// `f(x)`: where `x` is true the `try` is opened, and either way the code goes on to
 /// its body. The run's own way says whether its error is caught, so no table can.
 #[test]

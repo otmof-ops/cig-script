@@ -1124,6 +1124,15 @@ impl Program {
         self.held().map(Native::marks).unwrap_or_default()
     }
 
+    /// Whether function `index` is quiet (`cig_bytecode::quiet`), so that this VM keeps
+    /// no record of its tries: what a compiler that leaves `try.enter` and `try.leave`
+    /// out of the function's machine code is held to. The function is loaded for the
+    /// answer. `None` where the program has no such function, or it doesn't load.
+    pub fn is_quiet(&self, index: usize) -> Option<bool> {
+        self.ready(index, Span::default()).ok()?;
+        Some(self.funcs.get(index)?.quiet.is_some())
+    }
+
     /// Whether the program holds native code: offered, asked for and
     /// loaded. One look at a cell, for a run that says what its native
     /// code did ([`Self::native_worked`]) only where it had some.
@@ -1882,6 +1891,7 @@ impl $Host<'_, '_, '_> {
                 if let Some(f) = self.m.frames.last_mut() {
                     f.pc = pc as usize;
                 }
+                self.a_call_raised(pc);
                 Err(self.raised.take().unwrap_or_else(|| {
                     Box::new(
                         internal(format!(
@@ -1897,6 +1907,22 @@ impl $Host<'_, '_, '_> {
                 ))
                 .at(span_at(self.proto, pc)),
             )),
+        }
+    }
+
+    /// An error ended the body at `pc`. One that a function let out which the body called
+    /// is counted as a guess that failed ([`Native::missed`]): the body is left for it,
+    /// and entered again behind the catch, which costs more than such a guess does. (What
+    /// an instruction of its own raises [`Host::again`] has counted.)
+    #[inline(never)]
+    fn a_call_raised(&mut self, pc: u32) {
+        let calls = |d: &DecodedInstr| {
+            matches!(d.op, Op::CALL | Op::CALLF | Op::CALLM | Op::CALLM_L)
+        };
+        let at = self.proto.code.get(pc as usize);
+        if !self.patient && at.is_some_and(|d| d.as_ref().is_some_and(calls)) {
+            let func = self.function();
+            self.native.missed(&self.program.functions, func, self.body, self.at);
         }
     }
 
