@@ -1,9 +1,12 @@
 [
-    {
-        "name": "soon3-now",
-        "repository": "cig-compile",
-        "commit": "e55b49de28daea050ba44958cedb6c6f2b0a349e",
-        "bins": "cigcompile cig-runtime cig-cherry",
-        "trained": false
+  {
+    "name": "soon3-cig-before",
+    "repository": "cig-script",
+    "commit": "87585b4ab92742e48ca5ec1431a2b81ca5654d54",
+    "bins": "cig",
+    "trained": true,
+    "layouts": {
+      "plain": []
     }
+  }
 ]
