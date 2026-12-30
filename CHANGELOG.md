@@ -42,6 +42,13 @@ the release does not publish without one (`tests/release_corpus.rs`,
   quarter of the time and one that does half, a script that makes a page from a template
   0.70, and one that counts words 0.59. A script that makes its patterns while it runs no
   longer keeps all of them: there are 256 at the most.
+- **A list that loses its first item moves nothing** (#388, decision 0043). `xs.remove(0)`
+  moved all the others by one place, so a queue took time by the square of its length. Now
+  the list begins one further on, and `xs.insert(0, x)` puts a value in front the same way.
+  Emptying a list of 80,000 from the front took 1.1 seconds and takes 3 milliseconds,
+  building one from the front 1.1 seconds and takes 5 milliseconds, and a queue that grows
+  to 80,000 took 1.1 seconds and takes 7 milliseconds. Taking one out in the middle moves
+  those on the shorter side of it. A list of up to 32 items is moved as before.
 - **Machine code begins a loop over a map or a text without a frame** (#388). For each
   loop that it begins over anything but a list which nobody writes to in it, a call's
   frame was stood up and taken down again. The runtime does it where the body stands now,
