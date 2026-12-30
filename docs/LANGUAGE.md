@@ -248,6 +248,13 @@ stdout. Strings print raw; everything else prints as its literal form, so
 `exhale [1, "a"]` shows `[1, "a"]`. Use `log.info` and friends for commentary
 on stderr, keeping stdout for the program's real output.
 
+A script that says a lot, and not to a terminal, has its lines gathered and
+written in blocks, which takes a tenth of the time for a pipe. Nothing else is
+different. The lines are out before anything that the script does where
+somebody could see it: a file, a child process, a line on stderr, a question
+that `stdin()` waits for. And none waits longer than five milliseconds, so a
+script that's killed has said what it said.
+
 ## Burn blocks
 
 `burn { }` is the effect fence: the only place the world changes. `burn unlit
