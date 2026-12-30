@@ -1,26 +1,34 @@
 [
   {
-    "name": "arm-generator",
+    "name": "x7-own-tests",
     "repository": "cig-compile",
-    "commit": "18c2a1c78c0b43e9c75a3aa03a3328a586d10e44",
-    "os": "ubuntu-24.04-arm",
+    "commit": "53e8a53f17221d273787f620933cb0e732fd6384",
+    "os": "ubuntu-latest",
     "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\ncargo test --release --no-fail-fast -p cig-codegen"
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e\ncargo test --manifest-path $CIGSCRIPT_SRC/Cargo.toml --locked --lib --test warm --test native_programs --test native_cache --test tin_native --test feedback --test docs --test steps\ncargo test --no-fail-fast -p cig-codegen\ncargo clippy --workspace --all-targets -- -D warnings"
   },
   {
-    "name": "arm-walk",
+    "name": "x7-learns",
     "repository": "cig-compile",
-    "commit": "18c2a1c78c0b43e9c75a3aa03a3328a586d10e44",
-    "os": "ubuntu-24.04-arm",
+    "commit": "53e8a53f17221d273787f620933cb0e732fd6384",
+    "os": "ubuntu-latest",
     "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nDIFF_AUDIT=1 DIFF_BODIES=loops,every DIFF_PROFILE=seen DIFF_WARMED=0 DIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_FILTER=corpus/walk cargo test --release --features count-values --test differential"
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e\ncargo build --release --manifest-path $CIGSCRIPT_SRC/Cargo.toml --bin cig\nCIG_LEARNS_CIG=$CIGSCRIPT_SRC/target/release/cig cargo test --release --test learns -- --nocapture"
   },
   {
-    "name": "arm-grids",
+    "name": "x7-as-it-ships",
     "repository": "cig-compile",
-    "commit": "18c2a1c78c0b43e9c75a3aa03a3328a586d10e44",
-    "os": "ubuntu-24.04-arm",
+    "commit": "53e8a53f17221d273787f620933cb0e732fd6384",
+    "os": "ubuntu-latest",
     "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nDIFF_AUDIT=1 DIFF_BODIES=loops,every DIFF_WARMED=0 DIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_FILTER=random/ DIFF_GRIDS_RANDOM=7870000:700 cargo test --release --features count-values --test differential"
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e\nDIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_LATE=0 DIFF_WARMED=0 DIFF_BODIES=loops DIFF_AUDIT=1 DIFF_PROFILE=seen,lies DIFF_FILTER=corpus/ cargo test --release --features fence-heap --test differential\nDIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_LATE=0 DIFF_WARMED=0 DIFF_BODIES=loops DIFF_AUDIT=1 DIFF_PROFILE=seen,lies DIFF_FILTER=random/ DIFF_TURNING_RANDOM=325001:500 DIFF_TREES_RANDOM=325001:200 DIFF_LOOPED_RANDOM=325001:700 cargo test --release --features fence-heap --test differential"
+  },
+  {
+    "name": "x7-corpora",
+    "repository": "cig-compile",
+    "commit": "53e8a53f17221d273787f620933cb0e732fd6384",
+    "os": "ubuntu-latest",
+    "minutes": 90,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e\nDIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_LATE=0 DIFF_PROFILE=seen,some DIFF_FILTER=corpus/ cargo test --release --features fence-heap --test differential\nDIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_LATE=0 DIFF_WARMED=0 DIFF_BODIES=every DIFF_PROFILE=seen,lies DIFF_FILTER=corpus/ cargo test --release --features fence-heap --test differential"
   }
 ]
