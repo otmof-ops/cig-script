@@ -1,6 +1,6 @@
 ; module: errors.cig
 
-fn 0 <anonymous> (0 args, 10 regs, main, 9 consts, 1 callees, 2 lists, 1 children, 0 upvals, 2 handlers, 28 lines, 0 regions, 0 region rows):
+fn 0 <anonymous> (0 args, 10 regs, main, 9 consts, 1 callees, 2 lists, 1 children, 0 upvals, 2 handlers, 30 lines, 0 regions, 0 region rows):
   0000   closure   R0, Fn0
   0001   mov       R1, R0
   0002   steps     0, 1
@@ -10,80 +10,96 @@ fn 0 <anonymous> (0 args, 10 regs, main, 9 consts, 1 callees, 2 lists, 1 childre
   0006   mov       R4, R0
   0007   iterprep  R4
   0008   steps     1, 0
-  0009   iternext  R4, -> 31
+  0009   iternext  R4, -> 39
   0010   steps     1, 1
   0011   steps     1, 1
   0012   try.enter 0, H0
   0013   steps     1, 1
-  0014   nej       R7, R2, -> 18
+  0014   nej       R7, R2, -> 22
   0015   steps     1, 1
-  0016   try.leave 0
-  0017   jmp       0, -> 31
-  0018   steps     1, 1
+  0016   try.leave 1
+  0017   steps     1, 1
+  0018   mov       R8, R3
   0019   mov       R9, R7
-  0020   callf     R8, n=1, C0 (fn 1 safe)
-  0021   mov       R9, R8
-  0022   exhale    R9, x1
-  0023   try.leave 0
-  0024   jmp       0, -> 30
-  0025   steps     1, 1
-  0026   mov       R8, R3
-  0027   mov       R9, R7
-  0028   exhale    R8, x2
-  0029   try.leave 0
-  0030   loop      0, -> 9
-  0031   steps     0, 1
-  0032   loadg     R0, K3 ("len")
-  0033   mov       R2, R0
-  0034   steps     0, 1
-  0035   try.enter 0, H1
-  0036   steps     0, 1
-  0037   mapof     R4, L1 [K4 ("message"), K5 ("no"), K6 ("code"), K0 (int 2)]
-  0038   throw     R4
+  0020   exhale    R8, x2
+  0021   jmp       0, -> 39
+  0022   steps     1, 1
+  0023   mov       R9, R7
+  0024   callf     R8, n=1, C0 (fn 1 safe)
+  0025   mov       R9, R8
+  0026   exhale    R9, x1
+  0027   try.leave 1
+  0028   steps     1, 1
+  0029   mov       R8, R3
+  0030   mov       R9, R7
+  0031   exhale    R8, x2
+  0032   jmp       0, -> 38
+  0033   steps     1, 1
+  0034   mov       R8, R3
+  0035   mov       R9, R7
+  0036   exhale    R8, x2
+  0037   try.leave 0
+  0038   loop      0, -> 9
   0039   steps     0, 1
-  0040   getfield  R5, R3, K4 ("message")
-  0041   mov       R4, R0
-  0042   call      R4, n=1, n=0
-  0043   getfield  R0, R3, K6 ("code")
-  0044   mov       R5, R4
-  0045   mov       R6, R0
-  0046   exhale    R5, x2
-  0047   try.leave 0
-  0048   newmap    R0, 2
-  0049   loadk     R4, K7 ("safe")
-  0050   insertmap R0, R4, R1
-  0051   loadk     R4, K8 ("f")
-  0052   insertmap R0, R4, R2
-  0053   ret       R0
+  0040   loadg     R0, K3 ("len")
+  0041   mov       R2, R0
+  0042   steps     0, 1
+  0043   try.enter 0, H1
+  0044   steps     0, 1
+  0045   mapof     R4, L1 [K4 ("message"), K5 ("no"), K6 ("code"), K0 (int 2)]
+  0046   throw     R4
+  0047   steps     0, 1
+  0048   getfield  R5, R3, K4 ("message")
+  0049   mov       R4, R0
+  0050   call      R4, n=1, n=0
+  0051   getfield  R0, R3, K6 ("code")
+  0052   mov       R5, R4
+  0053   mov       R6, R0
+  0054   exhale    R5, x2
+  0055   try.leave 0
+  0056   newmap    R0, 2
+  0057   loadk     R4, K7 ("safe")
+  0058   insertmap R0, R4, R1
+  0059   loadk     R4, K8 ("f")
+  0060   insertmap R0, R4, R2
+  0061   ret       R0
 
-  fn 1 safe (1 args, 7 regs, pull, 3 consts, 0 callees, 0 lists, 0 children, 0 upvals, 1 handlers, 17 lines, 0 regions, 0 region rows):
+  fn 1 safe (1 args, 6 regs, pull, 3 consts, 0 callees, 0 lists, 0 children, 0 upvals, 1 handlers, 25 lines, 0 regions, 0 region rows):
     0000   steps     0, 1
     0001   try.enter 0, H0
     0002   steps     0, 1
     0003   loadint   R2, 10
     0004   div       R3, R2, R0
-    0005   mov       R4, R3
-    0006   try.leave 0
-    0007   ret       R4
-    0008   steps     0, 1
-    0009   loadk     R2, K0 ("caught")
-    0010   getfield  R3, R1, K1 ("message")
-    0011   mov       R5, R2
-    0012   mov       R6, R3
-    0013   exhale    R5, x2
-    0014   steps     0, 1
-    0015   loadint   R2, -1
-    0016   mov       R4, R2
-    0017   try.leave 0
-    0018   ret       R4
-    0019   steps     0, 1
-    0020   loadk     R2, K2 ("checked")
-    0021   mov       R5, R2
-    0022   mov       R6, R0
-    0023   exhale    R5, x2
-    0024   try.leave 0
-    0025   loadnull  R2
+    0005   try.leave 1
+    0006   steps     0, 1
+    0007   loadk     R2, K0 ("checked")
+    0008   mov       R4, R2
+    0009   mov       R5, R0
+    0010   exhale    R4, x2
+    0011   ret       R3
+    0012   steps     0, 1
+    0013   loadk     R2, K1 ("caught")
+    0014   getfield  R3, R1, K2 ("message")
+    0015   mov       R4, R2
+    0016   mov       R5, R3
+    0017   exhale    R4, x2
+    0018   steps     0, 1
+    0019   loadint   R2, -1
+    0020   try.leave 1
+    0021   steps     0, 1
+    0022   loadk     R3, K0 ("checked")
+    0023   mov       R4, R3
+    0024   mov       R5, R0
+    0025   exhale    R4, x2
     0026   ret       R2
+    0027   steps     0, 1
+    0028   loadk     R2, K0 ("checked")
+    0029   mov       R3, R2
+    0030   mov       R4, R0
+    0031   exhale    R3, x2
+    0032   try.leave 0
+    0033   loadnull  R2
+    0034   ret       R2
 
-; fn 0 lines: 0@1:1 2@11:1 3@11:10 4@11:1 11@12:3 13@13:5 14@13:8 15@14:7 18@16:5 19@16:12 21@16:5 23@12:3 25@18:5 29@12:3 30@11:1 31@21:1 32@21:11 33@21:1 34@22:1 36@23:3 37@23:9 38@23:3 39@25:3 40@25:12 41@25:10 43@25:24 44@25:3 47@22:1
-; fn 1 lines: 0@2:3 2@3:5 3@3:11 4@3:11 5@3:5 8@5:5 9@5:12 10@5:22 11@5:5 14@6:5 15@6:11 16@6:5 19@8:5 20@8:12 21@8:5 24@2:3 25@1:1
+; fn 0 lines: 0@1:1 2@11:1 3@11:10 4@11:1 11@12:3 13@13:5 14@13:8 15@14:7 17@18:5 21@14:7 22@16:5 23@16:12 25@16:5 27@12:3 28@18:5 37@12:3 38@11:1 39@21:1 40@21:11 41@21:1 42@22:1 44@23:3 45@23:9 46@23:3 47@25:3 48@25:12 49@25:10 51@25:24 52@25:3 55@22:1
+; fn 1 lines: 0@2:3 2@3:5 3@3:11 4@3:11 5@3:5 6@8:5 7@8:12 8@8:5 11@3:5 12@5:5 13@5:12 14@5:22 15@5:5 18@6:5 19@6:11 20@6:5 21@8:5 22@8:12 23@8:5 26@6:5 27@8:5 28@8:12 29@8:5 32@2:3 33@1:1

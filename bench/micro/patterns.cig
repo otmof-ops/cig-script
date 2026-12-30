@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# Patterns of the kinds that scripts write, asked of lines of ASCII and of lines that aren't,
+# since each has a form of a pattern of its own. The release build is trained on this
+# (decision 0014).
+stick patterns = [
+  "[0-9]+",
+  "\\w+",
+  "^\\s*(\\w+)\\s*=\\s*(.*?)\\s*$",
+  "[\\w.+-]+@[\\w-]+\\.[\\w.]+",
+  "(?i)error|warning",
+  "\\b(\\d{4})-(\\d{2})-(\\d{2})\\b",
+  "[^,]+",
+  "\"([^\"]*)\"",
+]
+stick plain = [
+  "name = Ann Smith",
+  "2026-12-30 09:15:02 ERROR disk full on /srv/data",
+  "to: ann@example.org, bob.b@mail.example.com",
+  "a, b, \"c\", d",
+  "nothing of note here",
+]
+stick others = [
+  "name = Zoé Müller",
+  "2026-12-30 09:15:02 ERROR Festplatte für /srv/data ist voll",
+  "an: zoé@example.org, bö@mail.example.com",
+  "ä, ö, \"ü\", ß",
+  "nichts Schönes dabei",
+]
+roll found = 0
+roll kept = ""
+for lines in [plain, others] {
+  for pattern in patterns {
+    for line in lines {
+      if text.matches(line, pattern) { found += 1 }
+      stick first = text.find(line, pattern)
+      if first != null { found += len(first) }
+      found += text.find_all(line, pattern).len()
+      stick groups = text.captures(line, pattern)
+      if groups != null { found += groups.len() }
+      found += text.split(line, pattern).len()
+      kept = text.replace(line, pattern, "<$0>")
+      found += kept.len()
+    }
+  }
+}
+exhale found, kept, text.template("{{ who }} has {{n}} of é", {who: "Zoé", n: 3})

@@ -109,6 +109,8 @@ pub struct Interp {
     /// The bytecode VM's register vectors, kept between two runs of it
     /// (each callback from a builtin into a compiled function is one).
     pub(crate) vm_regs: Option<crate::vm::Regs>,
+    /// Registers for the functions that builtins call back.
+    pub(crate) vm_windows: crate::vm::Windows,
     /// The process ends when this interpreter's run is over
     /// ([`Interp::ends_with_the_process`]).
     pub(crate) last: bool,
@@ -205,6 +207,7 @@ impl Interp {
             recs: Vec::new(),
             script_path: None,
             vm_regs: None,
+            vm_windows: Default::default(),
             last: false,
             recordings: None,
             samples: None,

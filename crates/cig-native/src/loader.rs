@@ -371,6 +371,12 @@ pub struct Helpers {
     /// other while the interpreter runs; a view reached from it ends with
     /// that, as one reached from a register does when the register is
     /// written.
+    ///
+    /// With [`layout::OWN_CELL`] in `up` it is a variable that the body's own
+    /// function shares with one made in it: the address of the value in the
+    /// cell that the register of that number carries, or 0 where it carries
+    /// none. That one stands for as long as the register carries the cell: until
+    /// a `cellnew` gives it another, or an instruction of a loop writes it.
     pub captured: native!(fn(ctx: *mut Context, up: u32) -> u64),
     /// Offset 88. `run_in(ctx, from, to)`: [`run`](Helpers::run) in the
     /// function of the call in place the context names ([`Context::within`]).
@@ -645,8 +651,9 @@ pub trait Host {
     fn look(&mut self, ctx: &mut Context, value: &Self::Value) -> Item;
     /// Where the value lies that the variable captured as upvalue `up` of
     /// the body's closure holds: an address that stands for as long as the
-    /// body's frame does ([`Helpers::captured`]). Null when there is no such
-    /// capture. It runs no instruction and changes nothing.
+    /// body's frame does ([`Helpers::captured`]), or in the cell that a register
+    /// of the frame carries ([`layout::OWN_CELL`]). Null when there is no such
+    /// capture or cell. It runs no instruction and changes nothing.
     fn captured(&mut self, up: u32) -> *const Self::Value;
     /// Stand in the call in place the context names ([`Context::within`]), with
     /// the frames made of it and of the ones around it: the next [`Host::run`]
@@ -1348,6 +1355,90 @@ impl Code {
         }
         Some(what)
     }
+
+    /// [`Code::enter_called`] on [`Record::Ours`], for one of the `calls` after another as long
+    /// as they go on and each comes to its return. What is the same for all of them is done
+    /// once: the context has the helpers and the host throughout.
+    ///
+    /// `None` where the calls are over. Otherwise what the last one gave back, which has no
+    /// result: [`REFUSED`](crate::layout::REFUSED), with nothing done for it, or the bits of a
+    /// stop.
+    #[inline(always)]
+    pub fn enter_each<H: Host>(
+        &self,
+        body: usize,
+        closure: Option<*const u8>,
+        calls: &mut impl InTurn<H>,
+        ctx: &mut Context,
+        host: &mut H,
+    ) -> Option<u64> {
+        let can_be = value::is_laid_out::<H::Value>() && !ctx.top.is_null();
+        let Some(b) = self.bodies.get(body).filter(|_| can_be) else {
+            return Some(layout::REFUSED);
+        };
+        // SAFETY: `b.offset` is a body of the tables this mapping was armed
+        // with, so `arm`'s caller vouched that it starts a body, and that every
+        // body can be called so.
+        let code =
+            unsafe { core::mem::transmute::<*const u8, BodyFn>(self.inner.address(b.offset)) };
+        // The host is this function's alone until it returns. While a body runs it is the
+        // helpers', and in between it is `calls`', each time by this one pointer.
+        let host: *mut H = host;
+        ctx.helpers = &Table::<H>::HELPERS;
+        ctx.host = host.cast();
+        let on = Record::Ours(closure);
+        let stop = loop {
+            let how = u64::from(on.begins(ctx)) << layout::MARKS;
+            let (mut how, mut words) = (how | u64::from(layout::CALLED), [0; layout::ARGUMENTS]);
+            for (n, arg) in calls.lent().iter().enumerate() {
+                let (tag, its) = value::taken_apart(arg);
+                how |= u64::from(tag) << (8 * n);
+                if let Some(word) = words.get_mut(n) {
+                    *word = its;
+                }
+            }
+            let ([a, b, c, d], r0) = (words, ctx.frame);
+            // SAFETY: the body signature's own terms.
+            let gave = unsafe { code(ctx, how, r0, a, b, c, d) };
+            on.is_over(ctx, gave.what);
+            let Some(tag) = layout::returned(gave.what) else {
+                break Some(gave.what);
+            };
+            // SAFETY: a function's result, which has a holder for whoever called, and
+            // `can_be` says that such a value is laid out so.
+            let v = unsafe { value::made_of::<H::Value>(tag, gave.word) };
+            // SAFETY: the body has returned, so nobody has the host but this one.
+            let host = unsafe { &mut *host };
+            if glue::has_a_panic() || !calls.gave(v, ctx, host) {
+                break None;
+            }
+        };
+        // What `entered` does behind one call.
+        // SAFETY: no body runs any more, and `ctx.top` is a record.
+        let host = unsafe { &mut *host };
+        if unsafe { (*ctx.top).marks } & frames::HERE == 0 {
+            host.stand(ctx);
+        }
+        ctx.helpers = core::ptr::null();
+        ctx.host = core::ptr::null_mut();
+        if let Some(payload) = glue::take_panic() {
+            std::panic::resume_unwind(payload);
+        }
+        stop
+    }
+}
+
+/// Calls of one body, one after another ([`Code::enter_each`]).
+pub trait InTurn<H: Host> {
+    /// What the next call is lent: the function's arguments, as many as it takes and no more
+    /// than [`ARGUMENTS`](crate::layout::ARGUMENTS).
+    fn lent(&self) -> &[H::Value];
+    /// The call is over, and gave `v`. Whether there is another call to make.
+    ///
+    /// The host stands where it stood when it was last asked for something, if it was at all
+    /// while the body ran: at the call that asked, which may be over. Before it is asked for
+    /// anything here it has to come back ([`Host::stand`]).
+    fn gave(&mut self, v: H::Value, ctx: &mut Context, host: &mut H) -> bool;
 }
 
 /// The record a body begins on that is called ([`Code::enter_called`]).
@@ -1553,8 +1644,8 @@ mod glue {
         }
     }
 
-    /// Whether this thread's next entry has a panic to look for.
-    #[cfg(test)]
+    /// Whether a helper left a panic behind that nobody has taken yet.
+    #[inline(always)]
     pub(super) fn has_a_panic() -> bool {
         HAS_ONE.get()
     }

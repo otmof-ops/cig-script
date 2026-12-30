@@ -222,20 +222,31 @@ fn a_frame_that_holds_more_than_registers_is_never_in_place() {
     let shared = of("  roll n = x\n  stick g = pack() => n\n  n = n + 1\n  snuff g()\n");
     let a_burn = of("  burn {\n    snuff x\n  }\n");
     let a_loop = of("  roll s = 0\n  for k in 0..x {\n    s += k\n  }\n  snuff s\n");
-    // And a caller with a shared register, whose calls take cells away.
-    let caller = "pull f(x) {\n  snuff x\n}\npull g(n) {\n  roll t = 0\n  stick see = pack() => t\n  for i in 0..n {\n    t = t + f(i)\n  }\n  snuff see()\n}\nroll had = []\nhad.push(1)\nexhale 0\nif had.len() == 1 {\n  exhale g(5)\n}\n";
     for (what, src, others) in [
         ("a try", &a_try, 0),
-        ("a shared register", &shared, 0),
+        // `f` isn't, and its own call of `g` is.
+        ("a shared register", &shared, 5),
         ("a burn", &a_burn, 0),
         ("a loop", &a_loop, 0),
-        // `g` itself has a shared register too.
-        ("a caller with one", &caller.to_string(), 0),
     ] {
         script_agrees_under_bodies(src, 0);
         let (_, (made, _)) = placed(src, PLACED[0]);
         assert_eq!(made, others, "{what}: {src}");
     }
+}
+
+/// A call ends the cells of its caller that lie from its first argument on, and one in
+/// place ends none: it is there where there is none to end.
+#[test]
+fn a_call_in_place_ends_no_cell_of_its_caller() {
+    // `t` is shared, and lies below every call.
+    let below = "pull f(x) {\n  snuff x + 1\n}\npull g(n) {\n  roll t = 0\n  stick see = pack() => t\n  for i in 0..n {\n    t = f(t) + f(i)\n  }\n  snuff see()\n}\nexhale g(5)\n";
+    script_agrees_under_bodies(below, 0);
+    let (_, (made, _)) = placed(below, PLACED[0]);
+    assert_eq!(made, 11, "two calls a turn, and `g`'s own `see`");
+    // `k` is another variable in each turn, with a cell of its own.
+    let anew = "pull f(x) {\n  snuff x + 1\n}\npull g(n) {\n  roll t = f(n)\n  for i in 0..n {\n    roll k = i\n    stick see = pack() => k\n    k = k + 1\n    t = t + see()\n  }\n  snuff t\n}\nexhale g(5)\n";
+    script_agrees_under_bodies(anew, 0);
 }
 
 /// The pcs of the calls by index of function `f`.
@@ -351,6 +362,15 @@ fn a_body_with_a_call_in_place_that_cannot_be_is_not_used() {
     let p = program(&module(f));
     assert!(p.can_be_in_place(1));
     assert!(!has_body_with(&p, &[(0, 0, 1)]));
+    // A call that ends a cell of the caller's, and one that ends none.
+    for (celled, is_used) in [(1, true), (2, true), (3, false), (4, false)] {
+        let call = abc(Op::CALLF, 2, 1, 0);
+        let mut f = main_fn(5, vec![abc(Op::CELLNEW, celled, 0, 0), call, ret(2)]);
+        f.children = vec![child_fn("f", 1, 2, vec![ret(0)])];
+        f.callees = vec![1];
+        let p = program(&module(f));
+        assert_eq!(has_body_with(&p, &[(0, 1, 1)]), is_used, "R{celled}");
+    }
     // And a call of a function whose frame holds more than registers.
     for body in [
         "  try {\n    snuff x\n  } ashtray e {\n    snuff 0\n  }\n",
