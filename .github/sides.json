@@ -1,26 +1,9 @@
 [
-  {
-    "name": "cig-handed",
-    "repository": "cig-script",
-    "commit": "38fc9d97a1e7002ffdbe082697df23e53749bc33",
-    "bins": "cig",
-    "trained": true,
-    "layouts": {
-      "plain": [],
-      "n32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5"
-      ],
-      "l64": [
-        "-Cllvm-args=-align-loops=64"
-      ],
-      "n16-l32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=4",
-        "-Cllvm-args=-align-loops=32"
-      ],
-      "n32-l64": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5",
-        "-Cllvm-args=-align-loops=64"
-      ]
+    {
+        "name": "pair-sort",
+        "repository": "cig-compile",
+        "commit": "cf0d60dc31754f360bab2fae4d7d4de2273ad508",
+        "bins": "cigcompile cig-runtime cig-cherry",
+        "trained": false
     }
-  }
 ]
