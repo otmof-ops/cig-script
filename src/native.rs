@@ -901,10 +901,12 @@ pub(crate) mod tests {
         ));
     }
 
-    /// So do `cig_native::block`'s, of a list, of a map and of every block a
-    /// value points to: native code finds items and counts holders by them.
-    /// Where this fails no result is wrong, and no program of this build runs
-    /// native code ([`super::Unused::Unlike`]).
+    /// So do `cig_native::block`'s, of every block of the library's that a value
+    /// points to: native code counts the holders of a function, a builtin, a module
+    /// and a chain by them, and finds what a closure shares. Where this fails no
+    /// result is wrong, and no program of this build runs native code
+    /// ([`super::Unused::Unlike`]). A list's block, a map's and a text's are cig's
+    /// own, and held to them when it is compiled.
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn cigs_blocks_lie_where_cig_natives_constants_say() {
@@ -918,14 +920,42 @@ pub(crate) mod tests {
             name: "m",
             items: indexmap::IndexMap::new(),
         })));
-        let Value::List(list) = Value::list(vec![Value::Null]) else {
-            unreachable!("a list is a list")
-        };
-        assert!(counts(&list));
         // Nothing of a function's or a chain's block asks for more room in
         // front of it than the two counts take.
         assert!(std::mem::align_of::<crate::value::Function>() <= 16);
         assert!(std::mem::align_of::<crate::value::Chain>() <= 16);
+    }
+
+    /// With a library that has the two counts of a counted pointer the other way round,
+    /// native code would count a function's holders where nobody looks for them. No
+    /// native code is loaded then, whatever else is right.
+    #[test]
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    fn a_library_that_counts_elsewhere_gets_no_native_code() {
+        use super::{Kind, Source, Unused};
+        use crate::vm::COUNTS_ELSEWHERE;
+        let load = || {
+            let file = tempfile::tempfile().expect("a file");
+            let (offset, len, sha256) = (0, 0, [0; 32]);
+            let image = Kind::Image {
+                file,
+                offset,
+                len,
+                sha256,
+            };
+            Source(image).load(&[0; 32], |_| None)
+        };
+        // It comes as far as the section, which is none.
+        let as_it_is = load();
+        assert!(as_it_is.is_err() && !matches!(as_it_is, Err(Unused::Unlike)));
+        COUNTS_ELSEWHERE.set(true);
+        assert!(!crate::value::blocks_agree());
+        let other = load();
+        COUNTS_ELSEWHERE.set(false);
+        assert!(matches!(other, Err(Unused::Unlike)));
     }
 
     /// What the tests of a target with a loader use.

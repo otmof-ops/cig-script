@@ -160,24 +160,23 @@ fn range(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic
 
 fn keys(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let m = expect_map(args, 0, "keys", span)?;
-    let v = m.borrow().keys().map(|k| Value::Str(k.clone())).collect();
-    Ok(Value::list(v))
+    let m = m.borrow();
+    Ok(Value::list_of(m.keys().map(|k| Value::Str(k.clone()))))
 }
 
 fn values(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let m = expect_map(args, 0, "values", span)?;
-    let v = m.borrow().values().cloned().collect();
-    Ok(Value::list(v))
+    let m = m.borrow();
+    Ok(Value::list_of(m.values().map(|v| v.copy())))
 }
 
 fn entries(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let m = expect_map(args, 0, "entries", span)?;
-    let v = m
-        .borrow()
-        .iter()
-        .map(|(k, v)| Value::list(vec![Value::Str(k.clone()), v.clone()]))
-        .collect();
-    Ok(Value::list(v))
+    let m = m.borrow();
+    let entry = |(k, v): (&crate::value::Text, &Value)| {
+        Value::list_of([Value::Str(k.clone()), v.copy()].into_iter())
+    };
+    Ok(Value::list_of(m.iter().map(entry)))
 }
 
 fn assert(interp: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> {

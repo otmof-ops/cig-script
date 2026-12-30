@@ -240,21 +240,29 @@ pub fn getup(ctx: &Context, to: usize, (up, ups): (usize, usize)) -> bool {
 /// owns memory, and asked for as much room.
 pub fn fills(block: u64, items: &[(u8, u64)], shape: Option<u32>) {
     let block = block as usize as *mut u8;
-    // SAFETY: the block is the caller's alone, and lies as `block::agrees` says one
-    // does: its items begin where it says, with room for so many.
+    let first = match shape {
+        Some(_) => block::MAP_ITEMS,
+        None => block::LIST_ITEMS,
+    };
+    // SAFETY: the block is the caller's alone, and lies as `mod@block` says one of its
+    // kind does: its items begin where it says, with room for so many.
     unsafe {
-        let first = block.byte_add(block::ITEMS).cast::<*mut u8>().read();
+        let first = block.byte_add(first).cast::<*mut u8>().read();
         for (n, (tag, word)) in items.iter().enumerate() {
             let at = first.byte_add(n * value::SIZE);
             at.byte_add(value::TAG).write(*tag);
             at.byte_add(value::PAYLOAD).cast::<u64>().write(*word);
         }
-        block
-            .byte_add(block::LEN)
-            .cast::<usize>()
-            .write(items.len());
-        if let Some(shape) = shape {
-            block.byte_add(block::SHAPE).cast::<u32>().write(shape);
+        match shape {
+            Some(shape) => {
+                let len = block.byte_add(block::MAP_LEN).cast::<u32>();
+                len.write(items.len() as u32);
+                block.byte_add(block::SHAPE).cast::<u32>().write(shape);
+            }
+            None => {
+                let len = block.byte_add(block::LIST_LEN).cast::<usize>();
+                len.write(items.len());
+            }
         }
     }
 }

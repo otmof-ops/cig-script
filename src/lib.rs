@@ -28,6 +28,7 @@ pub mod diagnostics;
 pub mod doctor;
 mod drops;
 pub mod errors;
+pub mod held;
 mod holds;
 pub mod humidor;
 pub mod installer;
@@ -46,6 +47,8 @@ pub mod since;
 pub(crate) mod stack;
 pub mod stdlib;
 pub mod syntax;
+#[cfg(test)]
+mod test_heap;
 pub mod timings;
 pub mod tracker;
 pub mod trial;

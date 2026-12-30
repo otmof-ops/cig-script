@@ -1,0 +1,1096 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! What [`Held`] and the block behind it keep to. Under Miri too
+//! (`cargo +nightly miri test --lib held::`), which sees a value that is dropped
+//! twice or never, and every byte that is read or written where it may not be.
+
+use super::*;
+use crate::drops::alive;
+use crate::interp::env::{Env, Scope};
+use crate::shape::{AMap, DataKeys, Entries, NewEntries, RECORD};
+use crate::syntax::ast::{Block, Pending};
+use crate::syntax::span::Span;
+use crate::test_heap::living;
+use crate::value::{AList, FnCode, Function, List, Map, Text};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::rc::Rc;
+
+/// A roll of numbers that is the same each time.
+struct Rolls(u64);
+
+impl Rolls {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as usize % n
+    }
+}
+
+fn text(s: &str) -> (Value, Text) {
+    let text = Text::new(s);
+    (Value::Str(Text::clone(&text)), text)
+}
+
+/// A list with this much room in its block, and these items.
+fn list(own: usize, items: &[Value]) -> New<AList> {
+    let mut made: New<AList> = New::with_room(own);
+    made.extend(items.iter().cloned());
+    made
+}
+
+/// A function that holds these values, in the scope it was made in.
+fn function(root: &Env, holds: &[Value]) -> Value {
+    let scope = Scope::child(root);
+    for (n, value) in holds.iter().enumerate() {
+        scope.declare(&format!("n{n}"), value.clone(), false);
+    }
+    let nothing = FnCode::Block(Rc::new(Block {
+        stmts: Vec::new(),
+        span: Span::default(),
+        pending: Pending::default(),
+    }));
+    let made = Function::walked(None, &Rc::from([]), nothing, &scope);
+    Value::Func(Rc::new(made))
+}
+
+fn shown(items: &[Value]) -> Vec<String> {
+    items.iter().map(Value::repr).collect()
+}
+
+/// Whether a row's values lie in the block they are held by.
+fn in_the_block<K: Kind>(held: &Held<K>) -> bool {
+    let reading = held.borrow();
+    reading.row.as_ptr() as usize == Held::address(held) + size_of::<Head<K>>()
+}
+
+#[test]
+fn a_block_is_a_head_and_its_values() {
+    if cfg!(target_pointer_width = "64") {
+        assert_eq!(
+            (size_of::<Head<AList>>(), size_of::<Head<AMap>>()),
+            (48, 48)
+        );
+    }
+    for own in [0, 1, 2, 31, OWN] {
+        let of_list = layout::<AList>(own);
+        assert_eq!(of_list.size(), size_of::<Head<AList>>() + 16 * own);
+        assert_eq!(of_list.align(), align_of::<Value>());
+    }
+    // A part is another name for the end of a head, as long as that.
+    let made = New::<AList>::with_room(3);
+    assert_eq!(std::mem::size_of_val(&*made), size_of::<PartHead<AList>>());
+    assert_eq!(
+        std::mem::size_of_val(&made.row),
+        size_of::<RowHead<usize>>()
+    );
+    let map = NewEntries::with_room(3);
+    assert_eq!(std::mem::size_of_val(&*map), size_of::<PartHead<AMap>>());
+    assert_eq!(std::mem::size_of_val(&map.row), size_of::<RowHead<u32>>());
+    // What is asked for and goes in lies in it, and no more than that.
+    for (room, own) in [
+        (0, false),
+        (1, true),
+        (OWN, true),
+        (OWN + 1, false),
+        (1000, false),
+    ] {
+        let made = List::from(New::with_room(room));
+        assert_eq!(made.borrow().capacity(), room);
+        assert_eq!(in_the_block(&made) && room > 0, own, "{room}");
+        assert!(made.borrow().is_empty());
+    }
+}
+
+/// The words of a list's block and of a map's are where native code reads them.
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn native_code_finds_a_list_and_a_map_by_their_words() {
+    use cig_native::block;
+    let word = |at: usize, of: usize| {
+        // SAFETY: a head has its 48 bytes, and `of` is a word of it.
+        unsafe { ((at + of) as *const u64).read() }
+    };
+    for own in [0, 2, 4] {
+        let made = List::from(list(own, &[Value::Int(1), Value::Int(2), Value::Int(3)]));
+        let more = made.clone();
+        let at = List::address(&made);
+        assert_eq!(word(at, block::COUNT), 2);
+        assert_eq!((word(at, block::BUSY), block::STATE - block::BUSY), (0, 4));
+        let reading = more.borrow();
+        assert_ne!(word(at, block::BUSY), 0);
+        assert_eq!(word(at, block::LIST_ITEMS), reading.as_ptr() as u64);
+        assert_eq!(word(at, block::LIST_LEN), 3);
+        assert_eq!(word(at, block::LIST_ROOM), reading.capacity() as u64);
+        if own == 4 {
+            assert_eq!(word(at, block::LIST_ITEMS), (at + block::VALUES) as u64);
+        }
+        drop(reading);
+        let changing = more.borrow_mut();
+        assert_ne!(word(at, block::BUSY), 0);
+        drop(changing);
+        assert_eq!(word(at, block::BUSY), 0);
+    }
+    let mut made = Entries::with_capacity(2);
+    made.add_field("x", Value::Int(7));
+    made.add_field("y", Value::Int(8));
+    let made = Map::from(made);
+    let at = Map::address(&made);
+    let reading = made.borrow();
+    assert_eq!(word(at, block::COUNT), 1);
+    // SAFETY: twice four bytes of the head.
+    let (shape, len) = unsafe {
+        (
+            ((at + block::SHAPE) as *const u32).read(),
+            ((at + block::MAP_LEN) as *const u32).read(),
+        )
+    };
+    assert_eq!((shape, len), (reading.shape(), 2));
+    assert_eq!(word(at, block::MAP_ITEMS), (at + block::VALUES) as u64);
+}
+
+/// A map's word says by a bit that its values lie elsewhere than in its block, and by another
+/// that it has no shape, whatever was done to it: native code holds that word to a shape it
+/// knows and goes to the block if they are the same.
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn native_code_is_told_when_the_values_of_a_map_lie_elsewhere() {
+    use crate::shape::{keys, NONE};
+    use cig_native::block::{ELSEWHERE, MAP_ITEMS, SHAPE, SHAPELESS, SHAPE_BITS, VALUES};
+    // Whether its values lie elsewhere, and whether it has a shape.
+    let told = |map: NewEntries, what: &str| {
+        let shape = map.shape();
+        let map = Map::from(map);
+        let at = Map::address(&map);
+        // SAFETY: both are words of the head.
+        let (word, first) = unsafe {
+            (
+                ((at + SHAPE) as *const u32).read(),
+                ((at + MAP_ITEMS) as *const u64).read(),
+            )
+        };
+        let elsewhere = first != (at + VALUES) as u64;
+        assert_eq!(word & SHAPE_BITS, shape, "{what}: the shape");
+        assert_eq!(word & ELSEWHERE != 0, elsewhere, "{what}: where they lie");
+        assert_eq!(word & SHAPELESS != 0, shape == NONE, "{what}: no shape");
+        assert!(word != 0, "{what}: a site that has met no map says that");
+        assert_eq!(map.borrow().is_elsewhere(), elsewhere, "{what}");
+        // Each value is read where it lies. (By the row: a list of a shape's keys is never
+        // given back.)
+        let read = map.borrow().row().iter().map(Value::repr).count();
+        assert_eq!(read, map.borrow().len(), "{what}");
+        (elsewhere, shape != NONE)
+    };
+    let names = ["a", "b", "c", "d", "e", "f", "g"];
+    let with = |mut map: NewEntries, names: &[&str]| {
+        for (n, name) in (0..).zip(names) {
+            map.add_field(*name, Value::Int(n));
+        }
+        map
+    };
+    let whole = || with(Entries::with_capacity(7), &names);
+    let grown = || with(Entries::of_literal(0), &names);
+    let (here, there) = ((false, true), (true, true));
+    assert_eq!(told(Entries::new(), "one with no key"), here);
+    assert_eq!(told(Entries::of_literal(0), "`{}`"), here);
+    assert_eq!(told(whole(), "one made whole"), here);
+    assert_eq!(
+        told(with(Entries::of_literal(0), &names[..4]), "four"),
+        here
+    );
+    assert_eq!(
+        told(with(Entries::of_literal(0), &names[..5]), "five"),
+        there
+    );
+    assert_eq!(told(grown(), "one that grew"), there);
+    assert_eq!(whole().shape(), grown().shape());
+    // A copy has a block of its own, and that has room for all.
+    assert_eq!(told(grown().copied(), "a copy"), here);
+    assert_eq!(told(grown().like(|_| Value::Null), "one like it"), here);
+    // The keys of another map, and the values where they were.
+    let mut map = grown();
+    map.repeats(&whole());
+    assert_eq!(told(map, "one that grew and has a whole one's keys"), there);
+    let mut map = whole();
+    map.repeats(&grown());
+    assert_eq!(
+        told(map, "a whole one with the keys of one that grew"),
+        here
+    );
+    let mut map = Entries::new();
+    map.fill_like(&whole(), (0..7).map(Value::Int).collect());
+    assert_eq!(told(map, "a vector's values"), there);
+    let mut map = Entries::with_capacity(7);
+    map.fill_like(&grown(), (0..7).map(Value::Int).collect());
+    assert_eq!(told(map, "a vector's values put into the block"), here);
+    // Emptied, it goes on where its values lay.
+    let mut map = grown();
+    map.clear();
+    assert_eq!(told(with(map, &names[..2]), "one that was emptied"), there);
+    let mut map = whole();
+    map.clear();
+    assert_eq!(
+        told(with(map, &names), "a whole one that was emptied"),
+        here
+    );
+    // Taken apart, too: the values lie in neither place until there are some again.
+    let mut map = grown();
+    assert_eq!(map.into_inner().len(), 7);
+    assert_eq!(
+        told(with(map, &names[..2]), "one whose values were taken"),
+        there
+    );
+    let mut map = whole();
+    assert_eq!(map.into_inner().len(), 7);
+    assert_eq!(told(with(map, &names[..2]), "a whole one, taken"), here);
+    // Without a shape it has the bit as well, and keeps it when it gets one.
+    let of_data = |room: usize| {
+        let mut map = Entries::unshaped(room);
+        for (n, name) in (0..).zip(names) {
+            map.insert(Text::from(name), Value::Int(n));
+        }
+        map
+    };
+    for (room, elsewhere) in [(7, false), (2, true)] {
+        assert_eq!(told(of_data(room), "one of data"), (elsewhere, false));
+        let mut map = of_data(room);
+        map.read_by_name();
+        assert_eq!(map.shape(), whole().shape());
+        assert_eq!(told(map, "one of data, asked"), (elsewhere, true));
+        let mut map = of_data(room);
+        map.read_by_name();
+        map.shift_remove("c");
+        assert_eq!(told(map, "a key taken out"), (elsewhere, false));
+        let mut map = of_data(room);
+        map.read_by_name();
+        map.reshape();
+        assert_eq!(told(map, "its shape taken"), (elsewhere, false));
+        // A list's block that becomes a map's, as the JSON reader makes one.
+        let data = DataKeys::of(keys(whole().shape()));
+        for data in [data.asked(), data] {
+            let map = Entries::came_with(&data, {
+                let mut values = New::<AList>::with_room(room);
+                (0..7).for_each(|n| values.push(Value::Int(n)));
+                values
+            });
+            assert_eq!(told(map, "a list's").0, elsewhere);
+        }
+    }
+    let mut map = Entries::new();
+    map.for_data(3);
+    assert!(told(with(map, &names[..3]), "one of data, where it lies").0);
+    // A table has no shape, whatever the bit says.
+    for mut map in [whole(), grown()] {
+        for n in 0..=RECORD {
+            map.add_field(&*format!("k{n}"), Value::Null);
+        }
+        assert!(!told(map, "a table").1);
+    }
+}
+
+#[test]
+fn a_thing_goes_with_its_last_holder_and_once() {
+    let before = alive();
+    let (word, ours) = text("ours");
+    let one = List::from(list(1, &[word]));
+    let two = List::clone(&one);
+    let other = List::from(list(0, &[]));
+    assert!(List::ptr_eq(&one, &two) && !List::ptr_eq(&one, &other));
+    assert_eq!(List::address(&one), List::address(&two));
+    assert_ne!(List::address(&one), List::address(&other));
+    assert_eq!((List::strong_count(&one), alive() - before), (2, 2));
+    drop(one);
+    assert_eq!((List::strong_count(&two), Text::count(&ours)), (1, 2));
+    drop(two);
+    assert_eq!((Text::count(&ours), alive() - before), (1, 1));
+    // What it holds goes with it, and what somebody else holds too stays.
+    let inner = Value::List(List::clone(&other));
+    let outer = List::from(list(2, &[inner, Value::list(vec![Value::Int(1)])]));
+    assert_eq!((List::strong_count(&other), alive() - before), (2, 3));
+    drop(outer);
+    assert_eq!((List::strong_count(&other), alive() - before), (1, 1));
+    drop(other);
+    assert_eq!(alive(), before);
+    // One that nobody finished goes too.
+    let (word, ours) = text("ours");
+    drop(list(1, &[word]));
+    assert_eq!((Text::count(&ours), alive()), (1, before));
+}
+
+#[test]
+fn it_is_changed_by_one_or_read_by_any_number() {
+    let one = List::from(list(1, &[Value::Int(1)]));
+    let two = List::clone(&one);
+    {
+        let (a, b) = (one.borrow(), two.borrow());
+        assert_eq!((a.len(), b.len()), (1, 1));
+        assert!(one.try_borrow_mut().is_err());
+        drop(a);
+        assert!(one.try_borrow_mut().is_err(), "somebody reads it still");
+        assert!(two.try_borrow().is_ok());
+    }
+    {
+        let mut a = one.borrow_mut();
+        a.push(Value::Int(2));
+        assert!(two.try_borrow().is_err() && two.try_borrow_mut().is_err());
+        assert_eq!(a.len(), 2);
+    }
+    assert_eq!(shown(&two.borrow()), ["1", "2"]);
+    // A reader more than 31 bits can count is refused, and changes nothing.
+    one.at.busy().set(i32::MAX);
+    assert!(one.try_borrow().is_err() && one.try_borrow_mut().is_err());
+    assert_eq!(one.at.busy().get(), i32::MAX);
+    one.at.busy().set(i32::MAX - 1);
+    drop(one.borrow());
+    one.at.busy().set(0);
+    // The clash is an error of ours: it panics, and leaves everything as it was.
+    let clashes: [&dyn Fn(); 3] = [
+        &|| drop((one.borrow(), two.borrow_mut())),
+        &|| drop((one.borrow_mut(), two.borrow())),
+        &|| drop((one.borrow_mut(), two.borrow_mut())),
+    ];
+    for clash in clashes {
+        assert!(catch_unwind(AssertUnwindSafe(clash)).is_err());
+        assert!(one.try_borrow_mut().is_ok());
+    }
+}
+
+/// Nobody gives a block a state yet. One that has one is read like any other. Whoever
+/// wants to change it comes to the door, by each of the ways there are, and the VM's
+/// loops leave it alone.
+#[test]
+fn a_block_with_a_state_is_changed_by_no_way_but_the_door() {
+    use cig_native::block::{LENDS, WALKED};
+    let mut one = List::from(list(1, &[Value::Int(1)]));
+    for state in [WALKED, LENDS] {
+        // Whoever sets one is a reader too.
+        one.at.state().set(state);
+        one.at.busy().set(1);
+        assert_eq!(shown(&one.borrow()), ["1"]);
+        assert!(one.plain_mut().is_none());
+        let ways: [&mut dyn FnMut(&mut List); 3] = [
+            &mut |one| drop(one.borrow_mut()),
+            &mut |one| drop(one.try_borrow_mut()),
+            &mut |one| assert!(List::get_mut(one).is_some()),
+        ];
+        for way in ways {
+            let said = catch_unwind(AssertUnwindSafe(|| way(&mut one))).expect_err("the door");
+            let said = said.downcast::<String>().expect("words");
+            assert!(said.contains("has the state"), "{said}");
+            assert_eq!((one.at.busy().get(), one.at.state().get()), (1, state));
+        }
+        // Somebody else who reads it is the error it always was.
+        let reading = one.borrow();
+        assert!(one.try_borrow_mut().is_err());
+        drop(reading);
+        one.at.state().set(0);
+        assert!(one.try_borrow_mut().is_err() && List::get_mut(&mut one).is_none());
+        one.at.busy().set(0);
+        one.borrow_mut().push(Value::Int(2));
+        drop(one.borrow_mut().pop());
+    }
+}
+
+#[test]
+fn a_failure_while_it_is_read_or_changed_leaves_it_free_and_whole() {
+    let (word, ours) = text("ours");
+    for own in [0, 1, 2] {
+        let one = List::from(list(own, std::slice::from_ref(&word)));
+        let read = catch_unwind(AssertUnwindSafe(|| {
+            let _reading = one.borrow();
+            panic!("while it is read");
+        }));
+        assert!(read.is_err() && one.try_borrow_mut().is_ok());
+        // In the middle of values that are put there, and while they are elsewhere.
+        let changed = catch_unwind(AssertUnwindSafe(|| {
+            let mut from = 0;
+            one.borrow_mut().extend(std::iter::from_fn(|| {
+                from += 1;
+                assert!(from < 6, "while it is changed");
+                Some(word.clone())
+            }));
+        }));
+        assert!(changed.is_err() && one.try_borrow_mut().is_ok());
+        assert_eq!(one.borrow().len(), 6);
+        let elsewhere = catch_unwind(AssertUnwindSafe(|| {
+            one.borrow_mut().elsewhere(9, |all| {
+                all.pop();
+                panic!("while they are elsewhere");
+            });
+        }));
+        assert!(elsewhere.is_err() && one.try_borrow_mut().is_ok());
+        assert_eq!(one.borrow().len(), 5);
+        assert_eq!(Text::count(&ours), 7);
+        drop(one);
+        assert_eq!(Text::count(&ours), 2);
+    }
+    // No place, and the row is as it was.
+    let one = List::from(list(2, &[word.clone(), word.clone()]));
+    let nowhere: [&dyn Fn(); 3] = [
+        &|| one.borrow_mut().insert(3, Value::Null),
+        &|| drop(one.borrow_mut().remove(2)),
+        &|| one.borrow_mut().take_from(&mut vec![word.clone()], 2),
+    ];
+    for wrong in nowhere {
+        assert!(catch_unwind(AssertUnwindSafe(wrong)).is_err());
+        assert_eq!((one.borrow().len(), Text::count(&ours)), (2, 4));
+    }
+    drop(one);
+    // No memory, and the row is as it was: in the block and elsewhere.
+    for own in [2, 1] {
+        let one = List::from(list(own, &[word.clone(), word.clone()]));
+        let room = one.borrow().capacity();
+        let too_much: [&dyn Fn(); 4] = [
+            &|| one.borrow_mut().reserve(usize::MAX),
+            &|| one.borrow_mut().reserve_exact(usize::MAX / 2),
+            &|| assert!(one.borrow_mut().fill(usize::MAX, |_| None).is_none()),
+            &|| {
+                one.borrow_mut()
+                    .extend((0..usize::MAX).map(|_| Value::Null))
+            },
+        ];
+        for much in too_much {
+            assert!(catch_unwind(AssertUnwindSafe(much)).is_err());
+            let row = one.try_borrow_mut().expect("nobody has it");
+            assert_eq!((row.len(), row.capacity()), (2, room));
+            assert_eq!((shown(&row), Text::count(&ours)), (vec![word.repr(); 2], 4));
+        }
+    }
+}
+
+/// A map's row says in two bytes how much room it has. One that is asked for more than that
+/// refuses, whoever asks, before anything is written, and keeps what it has.
+#[test]
+fn a_row_that_cannot_say_so_much_refuses_it_and_stays_as_it_was() {
+    const MOST: usize = u16::MAX as usize;
+    let many = MOST + 5_000;
+    let (word, ours) = text("ours");
+    let one = || {
+        let mut map = Entries::new();
+        map.row.push(word.clone());
+        map
+    };
+    for way in [
+        "fill",
+        "append",
+        "take_from",
+        "put",
+        "reserve",
+        "reserve_exact",
+    ] {
+        let mut map = one();
+        let mut other = New::<AList>::with_room(0);
+        let mut stack = Vec::new();
+        match way {
+            "append" => assert!(other.fill(many, |_| Some(Value::Null)).is_some()),
+            _ => stack.resize_with(many, || Value::Null),
+        }
+        let asked = catch_unwind(AssertUnwindSafe(|| match way {
+            "fill" => assert!(map.row.fill(many, |_| Some(Value::Null)).is_some()),
+            "append" => map.row.append(&mut other.row),
+            "take_from" => map.row.take_from(&mut stack, 0),
+            "put" => map.row.put(std::mem::take(&mut stack)),
+            "reserve" => map.row.reserve(many),
+            _ => map.row.reserve_exact(many),
+        }));
+        assert!(asked.is_err(), "{way}");
+        assert_eq!(
+            (shown(&map.row), Text::count(&ours)),
+            (vec![word.repr()], 3)
+        );
+        let left = if way == "append" {
+            other.len()
+        } else {
+            stack.len()
+        };
+        assert_eq!(left, if way == "put" { 0 } else { many }, "{way}");
+    }
+    // As many as it can say it takes, one by one, and grows past the half of that. The next
+    // one is refused.
+    let mut map = one();
+    map.row.extend((1..MOST as i64).map(Value::Int));
+    assert_eq!((map.row.len(), map.row.capacity()), (MOST, MOST));
+    for more in [1, many] {
+        let asked = catch_unwind(AssertUnwindSafe(|| match more {
+            1 => map.row.push(word.clone()),
+            _ => map
+                .row
+                .extend(std::iter::repeat_with(|| word.clone()).take(more)),
+        }));
+        assert!(asked.is_err());
+        assert_eq!((map.row.len(), Text::count(&ours)), (MOST, 3));
+    }
+    assert!(
+        map.row[0].equals(&word)
+            && matches!(map.row[MOST - 1], Value::Int(n) if n == MOST as i64 - 1)
+    );
+    // The memory of many with a few values in it: it has as much room as it can say.
+    let mut few = Vec::with_capacity(many);
+    few.push(word.clone());
+    let mut map = one();
+    map.row.put(few);
+    assert_eq!((map.row.len(), map.row.capacity()), (1, MOST));
+    drop(map);
+    // Nor is one made with so much.
+    let made = || drop(New::<AMap>::with_room(many));
+    assert!(catch_unwind(AssertUnwindSafe(made)).is_err());
+}
+
+/// A copy is the same value and one holder more, whatever the kind.
+#[test]
+fn a_copy_of_any_kind_is_one_holder_more() {
+    use crate::value::{Chain, Module};
+    let root = Scope::root();
+    let func = Rc::new(Function::walked(
+        None,
+        &Rc::from([]),
+        FnCode::Block(Rc::new(Block {
+            stmts: Vec::new(),
+            span: Span::default(),
+            pending: Pending::default(),
+        })),
+        &root,
+    ));
+    let builtin = Rc::new(*crate::stdlib::builtin_catalogue()[0]);
+    let module = Rc::new(Module {
+        name: "m",
+        items: indexmap::IndexMap::new(),
+    });
+    let chain = Rc::new(Chain {
+        name: "c".to_string(),
+        steps: Vec::new(),
+    });
+    let words = Text::new("words");
+    let one = List::from(list(1, &[Value::Int(1)]));
+    let map = Map::from(Entries::with_capacity(1));
+    let holders: [(Value, &dyn Fn() -> usize); 7] = [
+        (Value::Str(words.clone()), &|| Text::count(&words)),
+        (Value::List(one.clone()), &|| List::strong_count(&one)),
+        (Value::Map(map.clone()), &|| Map::strong_count(&map)),
+        (Value::Func(func.clone()), &|| Rc::strong_count(&func)),
+        (Value::Builtin(builtin.clone()), &|| {
+            Rc::strong_count(&builtin)
+        }),
+        (Value::Module(module.clone()), &|| Rc::strong_count(&module)),
+        (Value::Chain(chain.clone()), &|| Rc::strong_count(&chain)),
+    ];
+    for (value, count) in &holders {
+        assert_eq!(count(), 2, "{}", value.repr());
+        let copy = value.copy();
+        assert_eq!((count(), copy.tag()), (3, value.tag()), "{}", value.repr());
+        assert!(copy.equals(value));
+        drop(copy);
+        assert_eq!(count(), 2, "{}", value.repr());
+    }
+    for value in [
+        Value::Null,
+        Value::bool(true),
+        Value::Int(-7),
+        Value::float(0.5),
+    ] {
+        assert_eq!(value.copy().repr(), value.repr());
+    }
+}
+
+#[test]
+fn only_one_holder_gets_at_it_without_a_borrow() {
+    let mut one = List::from(list(1, &[Value::Int(1)]));
+    List::get_mut(&mut one)
+        .expect("one holder")
+        .push(Value::Int(2));
+    let two = List::clone(&one);
+    assert!(List::get_mut(&mut one).is_none());
+    drop(two);
+    assert_eq!(List::get_mut(&mut one).expect("one again").len(), 2);
+    let ((), all) = one.borrow_mut().let_go();
+    assert_eq!(shown(&all), ["1", "2"]);
+    assert!(one.borrow().is_empty());
+}
+
+/// A row does what a `Vec` does, wherever its values lie: in the block until one
+/// doesn't fit, and elsewhere from then on.
+#[test]
+fn a_row_goes_as_a_vector_does_through_any_history() {
+    let mut rolls = Rolls(0x9e37_79b9_7f4a_7c15);
+    let (histories, steps) = if cfg!(miri) { (12, 40) } else { (1500, 80) };
+    let (word, ours) = text("ours");
+    let (before, taken) = (alive(), living());
+    let (mut moved, mut stayed) = (0, 0);
+    for history in 0..histories {
+        let own = [0, 1, 2, 3, 4, 7, OWN - 1, OWN, OWN + 1][history % 9];
+        let held = List::from(New::with_room(own));
+        let mut model: Vec<Value> = Vec::new();
+        let mut was_moved = own > OWN;
+        for step in 0..steps {
+            let value = match rolls.below(3) {
+                0 => Value::Int(step),
+                1 => word.clone(),
+                _ => Value::list(vec![word.clone(), Value::Int(step)]),
+            };
+            let len = model.len();
+            let (mut row, at) = (held.borrow_mut(), rolls.below(len + 1));
+            let room = row.capacity();
+            match rolls.below(15) {
+                0..=3 => {
+                    row.push(value.clone());
+                    model.push(value);
+                }
+                4 => {
+                    let (a, b) = (row.pop(), model.pop());
+                    assert_eq!(a.map(|v| v.repr()), b.map(|v| v.repr()));
+                }
+                5 => {
+                    row.insert(at, value.clone());
+                    model.insert(at, value);
+                }
+                6 if at < len => {
+                    let (a, b) = (row.remove(at), model.remove(at));
+                    assert_eq!(a.repr(), b.repr());
+                }
+                7 => {
+                    row.truncate(at);
+                    model.truncate(at);
+                }
+                8 => {
+                    let more: Vec<Value> = (0..rolls.below(6)).map(|_| value.clone()).collect();
+                    row.extend(more.iter().cloned());
+                    model.extend(more);
+                }
+                9 => {
+                    // The end of a stack of values.
+                    let mut stack: Vec<Value> =
+                        (0..rolls.below(6)).map(|_| value.clone()).collect();
+                    let from = rolls.below(stack.len() + 1);
+                    model.extend(stack[from..].iter().cloned());
+                    row.take_from(&mut stack, from);
+                    assert_eq!(stack.len(), from);
+                }
+                10 => {
+                    let all: Vec<Value> = (0..rolls.below(5)).map(|_| value.clone()).collect();
+                    model = all.clone();
+                    row.put(all);
+                }
+                11 => {
+                    let n = rolls.below(9);
+                    if n < 5 {
+                        row.reserve(n);
+                    } else {
+                        row.reserve_exact(n - 5);
+                    }
+                    assert!(row.capacity() - len >= n % 5);
+                }
+                13 => {
+                    // All that another row has, wherever that has it.
+                    let more: Vec<Value> = (0..rolls.below(6)).map(|_| value.clone()).collect();
+                    let mut other = list(rolls.below(6), &more);
+                    row.append(&mut other.row);
+                    assert!(other.is_empty());
+                    model.extend(more);
+                }
+                12 if step % 3 == 0 => {
+                    let all = row.take();
+                    assert_eq!(shown(&all), shown(&model));
+                    model.clear();
+                }
+                12 => {
+                    let order = |a: &Value, b: &Value| a.repr().cmp(&b.repr());
+                    row.sort_by(order);
+                    model.sort_by(order);
+                }
+                _ => {
+                    row.shrink_to(rolls.below(9));
+                }
+            }
+            assert_eq!(row.len(), model.len());
+            assert!(row.capacity() >= row.len());
+            // It is made longer only where there is no room.
+            assert!(
+                row.capacity() <= room.max(len).max(4) * 2 + 9,
+                "{room} {}",
+                row.capacity()
+            );
+            drop(row);
+            assert_eq!(shown(&held.borrow()), shown(&model));
+            // Where it was made, or for good somewhere else.
+            was_moved |= !in_the_block(&held);
+            assert_eq!(
+                !in_the_block(&held),
+                was_moved && own > 0 || own == 0 && !in_the_block(&held)
+            );
+        }
+        drop(held);
+        drop(model);
+        assert_eq!(
+            (Text::count(&ours), alive()),
+            (2, before),
+            "all of it is gone"
+        );
+        assert_eq!(living(), taken, "and all the memory it had");
+        moved += usize::from(was_moved);
+        stayed += usize::from(!was_moved);
+    }
+    assert!(
+        moved > histories / 4 && stayed > 0,
+        "{moved} moved, {stayed} stayed"
+    );
+}
+
+/// A block that values were put together in for a list is a map's as well as one that was
+/// made for a map: with all that is in it, and no more is taken for it.
+#[test]
+fn a_block_becomes_another_kinds_with_all_that_is_in_it() {
+    let (word, ours) = text("ours");
+    let round = || {
+        for (own, many) in [(0, 0), (1, 1), (4, 3), (2, 5), (OWN, OWN), (OWN + 1, 4)] {
+            let made = list(own, &vec![word.clone(); many]);
+            let at = List::address(&made.0);
+            let own = made.capacity() > 0 && own <= OWN && many <= own;
+            let keys = (0..many).map(|n| Text::from(format!("k{n}"))).collect();
+            let map = Map::from(Entries::came_with(&DataKeys::of(keys), made));
+            assert_eq!((Map::address(&map), Map::strong_count(&map)), (at, 1));
+            assert_eq!((map.borrow().len(), Text::count(&ours)), (many, many + 2));
+            assert!(in_the_block(&map) == own || many == 0);
+            // It goes on like any other, and goes like one.
+            map.borrow_mut().insert("more".into(), word.clone());
+            let read = map.borrow().get("more").map(Value::repr);
+            assert_eq!(read, Some(word.repr()), "{many} of {own}");
+            drop(map);
+            assert_eq!(Text::count(&ours), 2);
+        }
+        // More room than a map's row can say. It isn't made, and nothing is lost.
+        let large = New::<AList>::with_room(70_000);
+        let made = catch_unwind(AssertUnwindSafe(|| {
+            large.becomes::<AMap>(Default::default());
+        }));
+        assert!(made.is_err());
+        (alive(), living())
+    };
+    assert_eq!(round(), round());
+}
+
+/// Lists, maps and functions that hold each other in any way, against a model that is a
+/// table of who holds whom: the same values in each, the same number of holders, and
+/// exactly those blocks living that somebody holds. In half of the histories a thing can hold
+/// itself, in any number of steps. Those keep a list of all they made, by which each is
+/// emptied at the end, or it would stay.
+#[test]
+fn any_history_leaves_the_blocks_that_somebody_holds() {
+    /// A list, a map or a function of the model: what it holds, by number, and how many
+    /// hold it.
+    struct Node {
+        what: &'static str,
+        keys: Vec<u64>,
+        holds: Vec<Kept>,
+        holders: usize,
+    }
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Kept {
+        Int(i64),
+        Word,
+        Node(usize),
+    }
+    #[derive(Default)]
+    struct Model {
+        nodes: Vec<Node>,
+        words: usize,
+        living: i64,
+    }
+    impl Model {
+        fn make(&mut self, what: &'static str) -> usize {
+            self.nodes.push(Node {
+                what,
+                keys: Vec::new(),
+                holds: Vec::new(),
+                holders: 0,
+            });
+            self.living += 1;
+            self.nodes.len() - 1
+        }
+        fn hold(&mut self, part: Kept) {
+            match part {
+                Kept::Int(_) => {}
+                Kept::Word => self.words += 1,
+                Kept::Node(n) => self.nodes[n].holders += 1,
+            }
+        }
+        fn let_go(&mut self, part: Kept) {
+            let mut gone = vec![part];
+            while let Some(part) = gone.pop() {
+                match part {
+                    Kept::Int(_) => {}
+                    Kept::Word => self.words -= 1,
+                    Kept::Node(n) => {
+                        self.nodes[n].holders -= 1;
+                        if self.nodes[n].holders == 0 {
+                            self.living -= 1;
+                            gone.append(&mut self.nodes[n].holds);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let (word, ours) = text("ours");
+    let before = alive();
+    let mut rolls = Rolls(0x1234_5678_9abc_def1);
+    let (histories, steps) = if cfg!(miri) { (6, 60) } else { (800, 150) };
+    let (mut most, mut rings) = (0, 0);
+    let root = Scope::root();
+    let before = before + 1;
+    let taken = living();
+    for history in 0..histories {
+        let may_ring = history % 2 == 1;
+        let mut all: Vec<(Value, usize)> = Vec::new();
+        let mut model = Model::default();
+        // What the history has in its hands: a value, and what the model calls it.
+        let mut hands: Vec<(Value, Kept)> = Vec::new();
+        for step in 0..steps {
+            let at = rolls.below(hands.len().max(1));
+            let pick = |rolls: &mut Rolls, hands: &[(Value, Kept)]| match rolls.below(4) {
+                0 => (Value::Int(step), Kept::Int(step)),
+                1 => (word.clone(), Kept::Word),
+                _ if hands.is_empty() => (Value::Int(step), Kept::Int(step)),
+                _ => hands[rolls.below(hands.len())].clone(),
+            };
+            match rolls.below(13) {
+                0 | 1 => {
+                    // One with room for some, of which not all may be used.
+                    let own = [0, 1, 2, 5, OWN + 3][rolls.below(5)];
+                    let n = model.make("list");
+                    let mut made = New::<AList>::with_room(own);
+                    for _ in 0..rolls.below(own.min(5) + 1) {
+                        let (value, part) = pick(&mut rolls, &hands);
+                        model.hold(part);
+                        model.nodes[n].holds.push(part);
+                        made.push(value);
+                    }
+                    model.hold(Kept::Node(n));
+                    hands.push((Value::List(made.into()), Kept::Node(n)));
+                    if may_ring {
+                        model.hold(Kept::Node(n));
+                        all.push((hands[hands.len() - 1].0.clone(), n));
+                    }
+                }
+                2 => {
+                    let n = model.make("map");
+                    let made =
+                        Entries::with_capacity([0, 1, 3, RECORD, RECORD + 1][rolls.below(5)]);
+                    model.hold(Kept::Node(n));
+                    hands.push((Value::record(made), Kept::Node(n)));
+                    if may_ring {
+                        model.hold(Kept::Node(n));
+                        all.push((hands[hands.len() - 1].0.clone(), n));
+                    }
+                }
+                12 => {
+                    let n = model.make("function");
+                    let mut holds = Vec::new();
+                    for _ in 0..rolls.below(4) {
+                        let (value, part) = pick(&mut rolls, &hands);
+                        model.hold(part);
+                        model.nodes[n].holds.push(part);
+                        holds.push(value);
+                    }
+                    model.hold(Kept::Node(n));
+                    hands.push((function(&root, &holds), Kept::Node(n)));
+                }
+                _ if hands.is_empty() => {}
+                3 => {
+                    let more = hands[at].clone();
+                    model.hold(more.1);
+                    hands.push(more);
+                }
+                4 => {
+                    let (value, part) = hands.swap_remove(at);
+                    drop(value);
+                    model.let_go(part);
+                }
+                // Something is put into one: into itself too, or into what it holds.
+                5..=8 => {
+                    let (value, part) = pick(&mut rolls, &hands);
+                    let (into, Kept::Node(n)) = &hands[at] else {
+                        continue;
+                    };
+                    let n = *n;
+                    // Without rings, nothing holds what is younger than it.
+                    match part {
+                        Kept::Node(younger) if younger >= n && !may_ring => continue,
+                        Kept::Node(younger) if younger >= n => rings += 1,
+                        _ => {}
+                    }
+                    match into {
+                        Value::List(list) => {
+                            model.hold(part);
+                            model.nodes[n].holds.push(part);
+                            list.borrow_mut().push(value);
+                        }
+                        Value::Map(map) => {
+                            let key = rolls.below(40) as u64;
+                            let name = Text::from(format!("k{key}"));
+                            let old = map.borrow_mut().set(&name, value);
+                            model.hold(part);
+                            let keys = &mut model.nodes[n].keys;
+                            let was = match keys.iter().position(|k| *k == key) {
+                                Some(i) => {
+                                    Some(std::mem::replace(&mut model.nodes[n].holds[i], part))
+                                }
+                                None => {
+                                    keys.push(key);
+                                    model.nodes[n].holds.push(part);
+                                    None
+                                }
+                            };
+                            assert_eq!(old.is_some(), was.is_some());
+                            drop(old);
+                            if let Some(was) = was {
+                                model.let_go(was);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                // Something is taken out, in the middle of a walk.
+                9 => {
+                    let (Value::List(list), Kept::Node(n)) = &hands[at] else {
+                        continue;
+                    };
+                    let (list, n) = (List::clone(list), *n);
+                    let walk = list.borrow().to_vec();
+                    model.nodes[n].holders += 1;
+                    for (i, value) in walk.iter().enumerate() {
+                        if i % 2 == 0 && !list.borrow().is_empty() {
+                            let gone = list.borrow_mut().remove(0);
+                            let part = model.nodes[n].holds.remove(0);
+                            assert_eq!(gone.type_name(), value_of(part, &model.nodes));
+                            drop(gone);
+                            model.let_go(part);
+                        }
+                        assert!(!value.type_name().is_empty());
+                    }
+                    drop(walk);
+                    drop(list);
+                    model.let_go(Kept::Node(n));
+                }
+                // A copy of one, with the same parts.
+                10 => {
+                    let (of, Kept::Node(n)) = &hands[at] else {
+                        continue;
+                    };
+                    let made = match of {
+                        Value::List(list) => Value::list(list.borrow().to_vec()),
+                        Value::Map(map) => Value::record(map.borrow().copied()),
+                        _ => continue,
+                    };
+                    let copy = model.make(model.nodes[*n].what);
+                    model.nodes[copy].keys = model.nodes[*n].keys.clone();
+                    for part in model.nodes[*n].holds.clone() {
+                        model.hold(part);
+                        model.nodes[copy].holds.push(part);
+                    }
+                    model.hold(Kept::Node(copy));
+                    hands.push((made, Kept::Node(copy)));
+                    if may_ring {
+                        model.hold(Kept::Node(copy));
+                        all.push((hands[hands.len() - 1].0.clone(), copy));
+                    }
+                }
+                // One is emptied, as a search does it with what holds itself.
+                _ => {
+                    let (of, Kept::Node(n)) = &hands[at] else {
+                        continue;
+                    };
+                    match of {
+                        Value::List(list) => {
+                            let gone = list.borrow_mut().let_go();
+                            drop(gone);
+                        }
+                        Value::Map(map) => {
+                            let gone = map.borrow_mut().let_go();
+                            drop(gone);
+                        }
+                        _ => {}
+                    }
+                    if model.nodes[*n].what != "function" {
+                        model.nodes[*n].keys.clear();
+                        for part in std::mem::take(&mut model.nodes[*n].holds) {
+                            model.let_go(part);
+                        }
+                    }
+                }
+            }
+            assert_eq!(alive() - before, model.living, "step {step}: living blocks");
+            assert_eq!(Text::count(&ours), 2 + model.words, "step {step}: texts");
+            for (value, part) in &hands {
+                same(value, *part, &model.nodes);
+            }
+            most = most.max(model.living);
+        }
+        for (value, part) in hands.drain(..) {
+            drop(value);
+            model.let_go(part);
+        }
+        for (value, n) in all.drain(..) {
+            match &value {
+                Value::List(list) => drop(list.borrow_mut().let_go()),
+                Value::Map(map) => drop(map.borrow_mut().let_go()),
+                _ => {}
+            }
+            for part in std::mem::take(&mut model.nodes[n].holds) {
+                model.let_go(part);
+            }
+            drop(value);
+            model.let_go(Kept::Node(n));
+        }
+        assert_eq!(
+            (alive() - before, model.living),
+            (0, 0),
+            "all of it is gone"
+        );
+        assert_eq!(Text::count(&ours), 2);
+    }
+    assert!(
+        most > 5 && rings > 0,
+        "{most} living at once, {rings} rings"
+    );
+    // What scopes had is kept for the next ones, up to a number, and so are the shapes.
+    let left = living() - taken;
+    assert!(left < 1000, "{left} blocks of memory that nobody has");
+
+    fn value_of(part: Kept, nodes: &[Node]) -> &'static str {
+        match part {
+            Kept::Int(_) => "int",
+            Kept::Word => "string",
+            Kept::Node(n) => nodes[n].what,
+        }
+    }
+
+    fn same(value: &Value, part: Kept, nodes: &[Node]) {
+        assert_eq!(value.type_name(), value_of(part, nodes));
+        let Kept::Node(n) = part else {
+            return;
+        };
+        let node = &nodes[n];
+        match value {
+            Value::List(list) => {
+                assert_eq!(List::strong_count(list), node.holders);
+                let items = list.borrow();
+                assert_eq!(items.len(), node.holds.len());
+                for (value, part) in items.iter().zip(&node.holds) {
+                    assert_eq!(value.type_name(), value_of(*part, nodes));
+                }
+            }
+            Value::Map(map) => {
+                assert_eq!(Map::strong_count(map), node.holders);
+                let map = map.borrow();
+                assert_eq!(map.len(), node.keys.len());
+                for (((key, value), want), part) in map.iter().zip(&node.keys).zip(&node.holds) {
+                    assert_eq!(**key, *format!("k{want}"));
+                    assert_eq!(value.type_name(), value_of(*part, nodes));
+                }
+            }
+            Value::Func(function) => assert_eq!(Rc::strong_count(function), node.holders),
+            _ => {}
+        }
+    }
+}

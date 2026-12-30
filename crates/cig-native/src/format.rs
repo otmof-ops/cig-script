@@ -91,8 +91,12 @@ pub const VERSION: u32 = 4;
 /// ([`Helpers::compares`](crate::Helpers::compares)). And in it a function that
 /// returns leaves nothing in its registers, and nothing is left above a body's when
 /// it is entered or a helper comes back ([`mod@frames`](crate::frames)): before that
-/// whoever was called there next let go of what it found.
-pub const INTERFACE: u32 = 15;
+/// whoever was called there next let go of what it found. In interface 16 the blocks
+/// of lists and of maps are cig's own and lie otherwise: the values of either can be
+/// in the block itself, and the second half of the word that says whether somebody
+/// has it open is its state ([`block::STATE`](crate::block::STATE)). The word that has a
+/// map's shape says by a bit whether they are ([`block::ELSEWHERE`](crate::block::ELSEWHERE)).
+pub const INTERFACE: u32 = 16;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64
