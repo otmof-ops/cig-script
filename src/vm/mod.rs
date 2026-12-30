@@ -9937,7 +9937,7 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
                     let Value::Str(name) = proto.consts.get(d.b_u as usize)? else {
                         return None;
                     };
-                    match map.find_value(name) {
+                    match map.under_a_methods_name(name) {
                         Some(Value::Func(_) | Value::Builtin(_)) => return None,
                         Some(_) => {}
                         None if shape != shape::NONE => site.set(u64::from(shape)),
@@ -10379,7 +10379,7 @@ fn fast_callm_l<R: FrameRegs + ?Sized>(
             let Value::Str(name) = proto.consts.get(d.b_u as usize)? else {
                 return None;
             };
-            match map.find_value(name) {
+            match map.under_a_methods_name(name) {
                 // The function is called instead: the general path's
                 // case.
                 Some(Value::Func(_) | Value::Builtin(_)) => return None,
