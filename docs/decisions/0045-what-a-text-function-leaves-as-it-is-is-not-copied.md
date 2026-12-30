@@ -40,7 +40,7 @@ One operation in a loop over 64 different inputs, in machine code, in nanosecond
 | `trim` | 91 | 69 | 0.76 |
 | `split` by a comma | 93 | 72 | 0.78 |
 
-Ten small programs of the kind that scripts are written for, on the interpreter alone, each build in five layouts of the heap: 0.93 of the instructions and 0.90 of the cycles in the mean, with the hash of [0044](0044-a-maps-hash-is-two-multiplications.md) in it. A page from a template takes 0.63 of the cycles, and counting words 0.71. With machine code the same two take 0.70 and 0.59 of the time. None of the ten takes more than 1.01 of the cycles, and none of the 65 other programs that we count takes more than its own runs differ by.
+Ten small programs of the kind that scripts are written for, on the interpreter alone, each build in five layouts of the heap: 0.93 of the instructions and 0.90 of the cycles in the mean, with the hash of [0044](0044-a-maps-hash-is-two-multiplications.md) in it. A page from a template takes 0.63 of the cycles, and counting words 0.71. With machine code the same two take 0.70 and 0.59 of the time. None of the ten takes more than 1.01 of the cycles, and of all 75 programs that we count the worst takes 1.012 of the instructions.
 
 ## What holds it
 
