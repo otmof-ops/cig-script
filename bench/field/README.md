@@ -13,6 +13,8 @@ Every language cig is held against (issue #388), fetched at a pinned version, ch
 | `launch.c`, `floor.c`, `known.c` | what starts every measured program, the program that measures the launcher itself, and the one that takes a known amount of memory |
 | `board.py` | the three files of the board from the rows |
 | `check_board.py` | the three files again, without a line of `board.py`; the two have to agree byte for byte |
+| `limits.py` | a page from the rows of `field.py limits`: what every side does with the same memory |
+| `settled.py` | a page from the rows of long starts: is a side as fast after a board's rounds as it ever gets? (`SPEC.md`, B10) |
 | `gaps.toml` | optional, kept by hand: a note for a cell of `GAPS.md`, and its `at the edge` mark |
 | `test_field.py` | the tests: no network, under a minute |
 | `THIRD-PARTY.md` | what is fetched and what was ported, from where, under which licence |
@@ -35,6 +37,7 @@ python3 bench/field/field.py --field /path/to/field --ours /path/to/bin all --ma
 | `check` | every program of every side, once at the size and once with two rounds, against the suite's expected output |
 | `measure` | the conditions, the builds, the check again, then the passes; rows into `<field>/run/rows/<session>.jsonl` |
 | `board` | `board.csv`, `BOARD.md`, `GAPS.md` from the rows; then `check_board.py` makes them again and the two are compared |
+| `limits` | whole first runs under the same memory limit for every side (`SPEC.md`, B9); its rows make a page of their own: `limits.py ROWS`. Not part of `all` |
 | `programs` | names every program |
 | `holdout` | makes every draw of `holdout.toml` again and refuses a file that does not agree; `--draw` draws new programs, `--spent WHY` marks a set as worked on |
 
@@ -72,6 +75,8 @@ Write it for every language of the suite by the suite's rules, started as `NAME 
 ## On GitHub's machines
 
 `.github/workflows/field.yml` runs by hand (`workflow_dispatch`) on the x86-64 and the aarch64 runner. One job a machine builds cig's tools from cig-compile's `main` and what that pins, and installs the field. Then a job for each program on each machine checks it and measures every side of it with `--no-network`: the board takes a program whole from one session, so one job, on one runner, is what it needs. A last job makes one board from every row. The board, the gaps and the rows are the run's artifacts; nothing is committed.
+
+With `limits` (`16,32,64,128,256,512`) the same jobs run `field.py limits` instead, and the last one makes a page about memory. With `rounds` 2000 and `budget` 600 the page `SETTLED.md` says how many rounds a board needs.
 
 ## Tests
 

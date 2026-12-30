@@ -273,6 +273,9 @@ the release does not publish without one (`tests/release_corpus.rs`,
   - **It says what one would get:** each of cig's sides also stands beside every
     single side of its tiers, all dimensions in one line, and the board prints
     the build, the command and the environment of every side.
+  - **The same memory for everybody:** `field.py limits` gives each side as many
+    megabytes as the others, as a container does, and `limits.py` makes a page of who
+    still runs and how fast. It's shown and not judged.
   - **A session looks first:** after three passes over everybody only the sides
     that could still be the best of their tier go on, so a program's session
     fits in one job of GitHub's runners.

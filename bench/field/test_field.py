@@ -38,7 +38,9 @@ sys.path.insert(0, HERE)
 import board  # noqa: E402
 import check_board  # noqa: E402
 import field  # noqa: E402
+import limits  # noqa: E402
 import measure  # noqa: E402
+import settled  # noqa: E402
 
 UNDER = field.under()       # the ceiling every start of a program goes under, where the machine asks for one
 
@@ -456,6 +458,12 @@ class Arithmetic(unittest.TestCase):
         self.assertEqual(board.orders(11, 11), check_board.gaussian(11, 11))
         self.assertEqual(sum(board.orders(11, 11)), 705432)        # C(22, 11)
 
+    def test_a_clock_is_read_from_starts_that_are_long_enough(self):
+        self.assertEqual(measure.clock(180_000_000, 50_000), 3600)
+        self.assertEqual(measure.clock(5_000_000_000, 1_400_000), 3571)
+        for cycles, user_us in ((8_900_303, 1015), (179_000_000, 49_999), (-1, 900_000), (0, 900_000)):
+            self.assertIsNone(measure.clock(cycles, user_us))
+
     def test_the_interval_is_the_textbooks(self):
         # One more than the critical values of the rank test's published tables, 0.1% a side.
         for n, m, critical in ((7, 7, 1), (8, 8, 4), (11, 11, 15), (15, 15, 40), (20, 20, 88)):
@@ -525,6 +533,27 @@ class Arithmetic(unittest.TestCase):
             t = Fraction(text)                                              # to its three places it is the root
             self.assertTrue((t + Fraction(1, 2000)) ** len(pairs) > product, pairs)
             self.assertTrue(t == 0 or (t - Fraction(1, 2000)) ** len(pairs) <= product, pairs)
+
+    def test_a_long_start_says_what_a_board_missed(self):
+        flat = [1000, 1002, 998, 1001] * 500
+        later = [1100, 1101, 1099, 1100] * 75 + [1000, 1001, 999, 1000] * 425      # quicker from round 301 on
+        self.assertEqual(settled.as_a_board(flat, 30, 120), 1000)
+        self.assertEqual(settled.needs(flat, 1000, 30), 30)
+        self.assertEqual(settled.as_a_board(later, 30, 120), 1100)
+        self.assertEqual(settled.needs(later, 1000, 30), 480)          # of 240 rounds none is quick yet, of 480 the last 180 are
+        self.assertIsNone(settled.needs([1100] * 1500 + [1000] * 500, 1000, 30))
+        row = dict(part="time", reading="rounds", status="ok", machine="m", tier="dynamic", mode="jit", program="p")
+        rows = [dict(row, name="Late", rounds_ns=later), dict(row, name="Flat", rounds_ns=[2 * v for v in flat]),
+                dict(row, name="Short", rounds_ns=flat[:100])]          # a board's own start says nothing here
+        page = settled.page(rows)
+        self.assertIn("2 sides and programs, 2 long starts of 2000 rounds and more. A board has 1 of them slower", page)
+        self.assertIn("| dynamic | Late jit | p | 1.10 | 480 | 0 of 1 |", page)
+        self.assertIn("| p | 480 | Late jit |", page)
+        self.assertNotIn("Short", page)
+        self.assertIn("No start here has 200 rounds.", settled.page(rows[2:]))
+        # A side that's far behind the best of its tier asks for nothing.
+        rows = [dict(row, name="Best", rounds_ns=flat), dict(row, name="Late", rounds_ns=[3 * v for v in later])]
+        self.assertIn("| p | 30 | nobody needs more |", settled.page(rows))
 
     def test_settled_rounds(self):
         ms = 1000000
@@ -1113,6 +1142,76 @@ class Runner(Case):
                               "--holdout", holdout, "--against", out], capture_output=True, text=True)
         self.assertEqual(got.returncode, 1)
         self.assertIn("BOARD.md is not what the rows give", got.stdout)
+
+    @unittest.skipUnless(shutil.which("cc") or shutil.which("gcc"), "the launcher needs a C compiler")
+    def test_a_side_that_needs_more_than_the_limit_does_not_run(self):
+        """A whole session under limits. The shell's own limit on a process's addresses stands in for a cgroup, so that
+        the test runs everywhere."""
+        base, root, holdout = self.a_field_of_shell_scripts()
+        suite = base[-1]
+        program = os.path.join(suite, "sh", "good.sh")
+        with open(program, encoding="utf-8") as f:
+            ends = f.read()
+        # Some fifty megabytes while the shell reads it.
+        self.write(program, 'x=$(head -c 24000000 /dev/zero | tr "\\0" x)\ntest ${#x} = 24000000 || exit 8\n' + ends)
+        with contextlib.redirect_stdout(io.StringIO()):
+            field.holdout(holdout, field.load_suites([suite]), draw=True, seed=1)
+        only = ["--only", "made/good", "--holdout", holdout, "--size", "full", "--machine", "test machine"]
+        os.environ["CIG_FIELD_LIMIT"] = "/bin/sh -c 'ulimit -v $(({mb} * 1024)) && exec \"$@\"' limit"
+        try:
+            status, said = run_field(*base, "limits", "cig", "shell", *only, "--passes", "4")
+            self.assertEqual(status, 2, said)
+            self.assertIn("at least 5 under each limit", said)
+            status, said = run_field(*base, "limits", "cig", "shell", *only, "--passes", "2", "--dry", "--limits", "16,32,1024", "--session", "limits")
+            self.assertEqual(status, 0, said)
+            # A limit that doesn't hold is found before anything is measured.
+            os.environ["CIG_FIELD_LIMIT"] = "/usr/bin/env THERE_IS={mb}"
+            status, said = run_field(*base, "limits", "cig", "shell", *only, "--passes", "2", "--dry", "--limits", "32", "--session", "loose")
+            self.assertEqual(status, 2, said)
+            self.assertIn("the limit of 32 MB doesn't hold: a program that takes 40 MB ran under it", said)
+        finally:
+            del os.environ["CIG_FIELD_LIMIT"]
+        path = os.path.join(root, "run", "rows", "limits.jsonl")
+        rows = limits.load([path])
+        self.assertEqual([(r["limit_mb"], r["ran"]) for r in rows if r["part"] == "limit-known"],
+                         [(1024, True), (1024, False), (32, True), (32, False), (16, True), (16, False)])
+        tried = {}
+        for r in rows:
+            if r["part"] == "limit":
+                tried.setdefault((r["language"], r["limit_mb"]), []).append((r["pass"], r["attempt"], r["status"]))
+        fine = [(1, 1, "ok"), (2, 1, "ok")]
+        self.assertEqual(tried, {("cig", None): fine, ("cig", 1024): fine, ("cig", 32): fine, ("cig", 16): fine,
+                                 ("shell", None): fine, ("shell", 1024): fine, ("shell", 32): [(1, 1, "failed"), (1, 2, "failed")]},
+                         "what fails twice isn't asked again, nor under less")
+        page = limits.page(rows)
+        self.assertTrue(page.startswith("**Dry run, times mean nothing:**"))
+        self.assertRegex(page, r"\| Shell default \| 0 of 1 \| 0 of 1 \| 1 of 1, \d+\.\d\d \|")
+        self.assertRegex(page, r"\| 16 MB \| 1 of 1 \| 1 \|  \|  \|")
+        self.assertRegex(page, r"\| 1024 MB \| 1 of 1 \| 0 \| \d+\.\d\d \| Shell default \(1\) \|")
+        self.assertRegex(page, r"\| no limit \| 1 of 1 \| 0 \| \d+\.\d\d \| Shell default \(1\) \|")
+
+    def test_the_page_of_the_limits_on_rows_made_for_it(self):
+        def row(name, mode, tier, program, limit, times, **more):
+            return [{"part": "limit", "name": name, "mode": mode, "tier": tier, "bar": more.get("bar"), "machine": "m", "session": "s",
+                     "program": program, "limit_mb": limit, "pass": n, "attempt": 1, "status": "ok" if t else "failed", "wall_ns": t}
+                    for n, t in enumerate(times, 1)]
+        ours = {"bar": "dynamic"}
+        rows = (row("Cig", "run", "ours", "a", None, [100, 300, 200], **ours) + row("Cig", "run", "ours", "a", 32, [400, 400, 100], **ours)
+                + row("Cig", "run", "ours", "b", None, [100] * 3, **ours) + row("Cig", "run", "ours", "b", 32, [50] * 3, **ours)
+                + row("X", "jit", "dynamic", "a", None, [100] * 3) + row("X", "jit", "dynamic", "a", 32, [None, 5, 5])
+                + row("X", "jit", "dynamic", "b", None, [400] * 3) + row("X", "jit", "dynamic", "b", 32, [800] * 3)
+                + row("Y", "jit", "dynamic", "b", None, [200] * 3) + row("Y", "jit", "dynamic", "b", 32, [100] * 3)
+                + row("Z", "best", "compiled", "a", None, [1] * 3))
+        page = limits.page(rows)
+        self.assertIn("| Cig run | 2 of 2, 1.00 |", page)            # 400 over 200 and 50 over 100
+        self.assertIn("| X jit | 1 of 2, 2.00 |", page)              # a pass that failed: `a` doesn't run under 32 MB
+        self.assertIn("| Y jit | 1 of 1, 0.50 |", page)
+        self.assertIn("| Z best | 0 of 1 |", page)                   # never asked under a limit
+        self.assertIn("| 32 MB | 2 of 2 | 1 | 0.50 | Y jit (1) |", page)
+        self.assertIn("| no limit | 2 of 2 | 0 | 1.00 | X jit (1) |", page)      # 200 over 100 and 100 over 200
+        # A start that failed and then ran counts as one that ran.
+        again = rows + [dict(r, attempt=2, status="ok", wall_ns=800) for r in rows if r["name"] == "X" and r["program"] == "a" and r["status"] == "failed"]
+        self.assertIn("| X jit | 2 of 2, 0.32 |", limits.page(again))            # 5 over 100 and 800 over 400
 
 
 if __name__ == "__main__":
