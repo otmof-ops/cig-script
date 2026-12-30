@@ -9,6 +9,7 @@
 //! where the interpreter's `tick` counts.
 
 use super::effects::kind_of;
+use super::finally::Written;
 use super::ir::*;
 use crate::lower::ids::{IdMap, New as _};
 use crate::stdlib::{self, Member, Named};
@@ -114,6 +115,33 @@ struct Builder {
     scopes: Vec<HashMap<String, Entry>>,
     vals: Vec<ValueInfo>,
     captures: Vec<VarId>,
+    /// The tries around the statement, the innermost last.
+    tries: Vec<OpenTry>,
+    /// For each loop around it, how many of them are around the loop.
+    loops: Vec<usize>,
+    /// How many burns are around it.
+    burns: usize,
+}
+
+/// A `try` whose body, `ashtray` or errors' `finally` is being lowered.
+struct OpenTry {
+    id: TryId,
+    /// Each way that leaves it gets a copy of its `finally` ([`super::finally`]).
+    is_written: bool,
+}
+
+impl Builder {
+    fn of(id: FuncId, scopes: Vec<HashMap<String, Entry>>) -> Builder {
+        Builder {
+            id,
+            scopes,
+            vals: Vec::new(),
+            captures: Vec::new(),
+            tries: Vec::new(),
+            loops: Vec::new(),
+            burns: 0,
+        }
+    }
 }
 
 struct Lowerer {
@@ -122,6 +150,9 @@ struct Lowerer {
     vars: Vec<VarInfo>,
     next_instr: u32,
     next_region: u32,
+    next_try: u32,
+    /// Which `finally`s have a copy for each way out of their `try`.
+    written: Written,
     stack: Vec<Builder>,
     /// Set when the lowering stops because it does not take the script
     /// (not because it found its own bug): what, and where.
@@ -141,6 +172,8 @@ pub fn lower(program: &ast::Program, file: &str) -> Result<Module, Fail> {
         vars: Vec::new(),
         next_instr: 0,
         next_region: 0,
+        next_try: 0,
+        written: Written::default(),
         stack: Vec::new(),
         refused: None,
     };
@@ -150,12 +183,7 @@ pub fn lower(program: &ast::Program, file: &str) -> Result<Module, Fail> {
         .map(|s| s.span())
         .unwrap_or(Span::new(0, 0, 1, 1));
     let span = Span::new(span.start, span.end, span.line.max(1), span.col.max(1));
-    l.stack.push(Builder {
-        id: FuncId(0),
-        scopes: Vec::new(),
-        vals: Vec::new(),
-        captures: Vec::new(),
-    });
+    l.stack.push(Builder::of(FuncId(0), Vec::new()));
     let mut body = Block::default();
     if let Err(e) = l.block(&program.body, &mut body, None) {
         return Err(match l.refused.take() {
@@ -249,6 +277,68 @@ impl Lowerer {
             Const::Str(_) => Ty::Str,
         };
         self.value(out, span, Kind::Const(c), ty)
+    }
+
+    /// The body of a loop.
+    fn turns(
+        &mut self,
+        stmts: &[Stmt],
+        out: &mut Block,
+        pre: Option<(&str, VarId)>,
+    ) -> Result<(), Error> {
+        let around = self.cur().tries.len();
+        self.cur().loops.push(around);
+        self.block(stmts, out, pre)?;
+        self.cur().loops.pop();
+        Ok(())
+    }
+
+    /// A `break` or a `continue` leaves the tries in its loop.
+    fn leaves_the_turn(&mut self, out: &mut Block, span: Span) {
+        let around = self.cur().loops.last().copied().unwrap_or(0);
+        self.leaves_tries(out, span, around);
+    }
+
+    /// The way that goes on behind this leaves all tries but the first ones, `around` of
+    /// them. If one of them has its `finally` written out, it says so of each.
+    fn leaves_tries(&mut self, out: &mut Block, span: Span, around: usize) {
+        let left = self.cur().tries.get(around..).unwrap_or_default();
+        if left.iter().any(|open| open.is_written) {
+            let ids: Vec<TryId> = left.iter().rev().map(|open| open.id).collect();
+            for of in ids {
+                self.emit(out, span, Kind::LeaveTry { of, run: None }, None);
+            }
+        }
+    }
+
+    /// The body or the `ashtray` of the `try` `id`, in `out`: it's left at the end, if the
+    /// run comes there.
+    fn comes_to_its_end(&mut self, out: &mut Block, id: TryId, is_written: bool, span: Span) {
+        let ends = out.instrs.last().is_some_and(|i| i.kind.is_terminator());
+        if is_written && !ends {
+            self.emit(out, span, Kind::LeaveTry { of: id, run: None }, None);
+        }
+    }
+
+    /// Each place in `into` where the `try` `id` is left gets its own copy of the `finally`:
+    /// lowered again, as if it stood where the `try` ends. The names in it are the ones that
+    /// can be seen there, and its ways out leave what is around the `try`.
+    fn write_out(&mut self, finally: &[Stmt], id: TryId, into: &mut Block) -> Result<(), Error> {
+        for i in &mut into.instrs {
+            match &mut i.kind {
+                Kind::LeaveTry { of, run } if *of == id => {
+                    let mut copy = Block::default();
+                    self.block(finally, &mut copy, None)?;
+                    *run = Some(copy);
+                }
+                kind => {
+                    for inner in kind.blocks_mut() {
+                        self.write_out(finally, id, inner)?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Stop the lowering because it does not take this script. The error
@@ -436,12 +526,7 @@ impl Lowerer {
         body: FnBody,
         span: Span,
     ) -> Result<(), Error> {
-        self.stack.push(Builder {
-            id: fid,
-            scopes: vec![HashMap::new()],
-            vals: Vec::new(),
-            captures: Vec::new(),
-        });
+        self.stack.push(Builder::of(fid, vec![HashMap::new()]));
         let mut ps = Vec::new();
         for p in params {
             let v = self.new_var(p, true, span);
@@ -729,6 +814,7 @@ impl Lowerer {
                     Some(e) => self.expr(e, out)?,
                     None => self.konst(out, *span, Const::Null),
                 };
+                self.leaves_tries(out, *span, 0);
                 self.emit(out, *span, Kind::Ret(v), None);
             }
             Stmt::Exhale { values, span } => {
@@ -754,7 +840,7 @@ impl Lowerer {
                 // One step per iteration, once the condition held.
                 let mut b = Block::default();
                 self.emit(&mut b, *span, Kind::Step(StepSite::Iter), None);
-                self.block(&body.stmts, &mut b, None)?;
+                self.turns(&body.stmts, &mut b, None)?;
                 self.emit(out, *span, Kind::Loop { cond: c, body: b }, None);
             }
             Stmt::For {
@@ -768,7 +854,7 @@ impl Lowerer {
                 // One step per item, before the body.
                 let mut b = Block::default();
                 self.emit(&mut b, *span, Kind::Step(StepSite::Iter), None);
-                self.block(&body.stmts, &mut b, Some((var, v)))?;
+                self.turns(&body.stmts, &mut b, Some((var, v)))?;
                 self.emit(
                     out,
                     *span,
@@ -781,9 +867,11 @@ impl Lowerer {
                 );
             }
             Stmt::Break(span) => {
+                self.leaves_the_turn(out, *span);
                 self.emit(out, *span, Kind::Break, None);
             }
             Stmt::Continue(span) => {
+                self.leaves_the_turn(out, *span);
                 self.emit(out, *span, Kind::Continue, None);
             }
             Stmt::Try {
@@ -793,15 +881,24 @@ impl Lowerer {
                 finally,
                 span,
             } => {
+                self.next_try += 1;
+                let id = TryId(self.next_try);
+                // A burn around it is closed by whoever leaves the function or a loop.
+                let its = finally.as_ref().filter(|_| self.cur().burns == 0);
+                let written = its.filter(|f| self.written.is(body, handler.as_ref(), f));
+                let is_written = written.is_some();
+                self.cur().tries.push(OpenTry { id, is_written });
                 let mut b = Block::default();
                 self.block(&body.stmts, &mut b, None)?;
-                let catch = match handler {
+                self.comes_to_its_end(&mut b, id, is_written, *span);
+                let mut catch = match handler {
                     Some(h) => {
                         let var = catch_var
                             .as_ref()
                             .map(|n| (n.as_str(), self.new_var(n, false, *span)));
                         let mut hb = Block::default();
                         self.block(&h.stmts, &mut hb, var)?;
+                        self.comes_to_its_end(&mut hb, id, is_written, *span);
                         Some((var.map(|v| v.1), hb))
                     }
                     None => None,
@@ -814,10 +911,18 @@ impl Lowerer {
                     }
                     None => None,
                 };
+                self.cur().tries.pop();
+                if let Some(written) = written {
+                    self.write_out(&written.stmts, id, &mut b)?;
+                    if let Some((_, hb)) = &mut catch {
+                        self.write_out(&written.stmts, id, hb)?;
+                    }
+                }
                 self.emit(
                     out,
                     *span,
                     Kind::Try {
+                        id,
                         body: b,
                         catch,
                         finally,
@@ -845,6 +950,7 @@ impl Lowerer {
                 let state_var = state
                     .as_ref()
                     .map(|n| (n.as_str(), self.new_var(n, false, *span)));
+                self.cur().burns += 1;
                 let mut b = Block::default();
                 self.block(&body.stmts, &mut b, state_var)?;
                 let compensate = match unburn {
@@ -855,6 +961,7 @@ impl Lowerer {
                     }
                     None => None,
                 };
+                self.cur().burns -= 1;
                 let node = BurnNode {
                     region,
                     class: *class,
