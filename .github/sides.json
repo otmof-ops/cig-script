@@ -1,9 +1,9 @@
 [
-  {
-    "name": "cig-texts1",
-    "repository": "cig-script",
-    "commit": "633f5b1e8dbf1c5cb31f9f6a957d8c065994ff67",
-    "bins": "cig",
-    "trained": true
-  }
+    {
+        "name": "tries-base2",
+        "repository": "cig-compile",
+        "commit": "6db77ef9d2c2321c0b1be2354ad5f5f93fb2ded6",
+        "bins": "cigcompile cig-runtime cig-cherry",
+        "trained": false
+    }
 ]
