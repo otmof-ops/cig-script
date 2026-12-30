@@ -21238,7 +21238,7 @@ fn a_run_that_burns_nothing_makes_no_flush_and_is_still_listed() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_run_that_burns_flushes_its_record_before_its_first_burn_in_the_old_order() {
+fn a_run_that_burns_flushes_its_record_and_then_its_folder_before_its_first_burn() {
     let sb = Sandbox::new();
     // A run that burned before: the home, the tin's key and the ledger
     // are there, as on any machine after its first burn.
@@ -21278,22 +21278,12 @@ fn a_run_that_burns_flushes_its_record_before_its_first_burn_in_the_old_order() 
         .iter()
         .filter_map(|l| flushed(l, &home, &run))
         .collect();
-    // What the start used to flush (the record, the run's folder,
-    // the index, the folder again), then the journal's first line and the
-    // folder, then the op's own line: all of it before the effect. The
-    // record is flushed by its name now; the start flushed it as
-    // `run.json.tmp` before the rename, the same inode and bytes.
+    // The record, then the run's folder with the names of the record and the
+    // journal in it, then the journal's first line and the op's own in one:
+    // all of it before the effect (decision 0049).
     assert_eq!(
         before,
-        [
-            "run.json",
-            "<run>",
-            "runs-index.jsonl",
-            "<run>",
-            "journal.jsonl",
-            "<run>",
-            "journal.jsonl"
-        ],
+        ["run.json", "<run>", "journal.jsonl"],
         "the flushes before the burn's effect:\n{}",
         lines.join("\n")
     );
@@ -21303,18 +21293,15 @@ fn a_run_that_burns_flushes_its_record_before_its_first_burn_in_the_old_order() 
         .iter()
         .filter_map(|l| flushed(l, &home, &run))
         .collect();
-    // The end of a run that burned is as durable as it was: the finished
-    // record, its name, its index line, in that order, after the ledger.
+    // The end of a run that burned: the finished record and then its name,
+    // after the ledger. The index isn't waited for: a line that a power cut
+    // took is found again by the first look after the boot.
     let tail: Vec<&str> = after.iter().map(String::as_str).collect();
     let at = tail
         .iter()
         .position(|f| *f == "run.json.tmp")
         .unwrap_or_else(|| panic!("the finished record was not flushed: {tail:?}"));
-    assert_eq!(
-        &tail[at..at + 3],
-        ["run.json.tmp", "<run>", "runs-index.jsonl"],
-        "{tail:?}"
-    );
+    assert_eq!(&tail[at..], ["run.json.tmp", "<run>"], "{tail:?}");
 }
 
 /// A run that burned nothing, its id, and its folder.
@@ -21541,13 +21528,13 @@ fn a_reads_hop_that_writes_into_the_pack_flushes_the_record_before_it_starts() {
         .filter_map(|l| flushed(l, &home, &run))
         .collect();
     assert!(
-        before.len() >= 4,
+        before.len() >= 2,
         "the record was not flushed before the hop started:\n{}",
         lines.join("\n")
     );
     assert_eq!(
-        &before[..4],
-        ["run.json", "<run>", "runs-index.jsonl", "<run>"],
+        &before[..2],
+        ["run.json", "<run>"],
         "the record's flushes before the hop:\n{}",
         lines.join("\n")
     );
