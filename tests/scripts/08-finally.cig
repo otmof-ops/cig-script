@@ -50,3 +50,19 @@ try {
 }
 stick m = {finally: 1}
 exhale m.finally
+# A value on its way out waits for each finally, whatever is snuffed and dropped in there.
+pull waits(n) {
+  try {
+    snuff n
+  } finally {
+    for i in 0..3 {
+      try {
+        snuff "dropped ${i}"
+      } finally {
+        if i == 1 { break }
+        continue
+      }
+    }
+  }
+}
+exhale waits(1), waits("two")

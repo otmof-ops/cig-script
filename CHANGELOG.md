@@ -33,6 +33,21 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A `snuff` that a `finally` drops leaves the first one alone** (#388). Here the `break`
+  drops the second `snuff`, and the function gives `n`:
+
+  ```
+  pull f(n) {
+    try { snuff n } finally {
+      for i in 0..2 { try { snuff 100 } finally { break } }
+    }
+  }
+  ```
+
+  1.26.0 gave 100, without a word, and so did 1.25.0 with `--engine vm`. It took a `finally`
+  with a `snuff` in it that didn't count in the end, since a `break`, a `continue` or an error
+  that was caught in there came after it. Both values waited in the same place. The
+  tree-walker was always right.
 - **A pattern is found in a fiftieth of the time, and text functions copy only what they
   change** (#388, decision 0045). `text.matches` and the others compiled a pattern once and
   then copied it for each call, which took two microseconds. It's lent now, and a search in
