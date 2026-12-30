@@ -33,6 +33,10 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **Machine code begins a loop over a map or a text without a frame** (#388). For each
+  loop that it begins over anything but a list which nobody writes to in it, a call's
+  frame was stood up and taken down again. The runtime does it where the body stands now,
+  as it does a builtin's call.
 - **Six more things that took time by the square of their length don't any more** (#388).
   They were found by asking of each thing that a script does all day how long it takes for
   four times as much.

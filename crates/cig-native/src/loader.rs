@@ -313,12 +313,13 @@ pub struct Helpers {
     /// is one the runtime can run that way with the operands it has: a
     /// field or an element read or written, an upvalue read, a call of
     /// a builtin that calls no script function, a string built, a list
-    /// or a map added to. Never one that jumps, counts a step or ends
-    /// the frame. Returns 1 when it ran: the bytecode goes on at the
-    /// next instruction (past the `nop`s that follow an index
-    /// instruction). 0, with nothing changed, when it did not: the body
-    /// has the interpreter run it ([`Helpers::again`]). 2 when the
-    /// instruction raised: the body returns [`Stop::Raised`]`(pc)`.
+    /// or a map added to, a loop over one begun. Never one that jumps,
+    /// counts a step or ends the frame. Returns 1 when it ran: the
+    /// bytecode goes on at the next instruction (past the `nop`s that
+    /// follow an index instruction). 0, with nothing changed, when it
+    /// did not: the body has the interpreter run it
+    /// ([`Helpers::again`]). 2 when the instruction raised: the body
+    /// returns [`Stop::Raised`]`(pc)`.
     ///
     /// Every register the instruction reads is read from the frame, so
     /// the body writes there what it holds of them first. It is not a

@@ -2548,7 +2548,8 @@ impl<'p> $Host<'_, '_, 'p> {
             | byte::CALLM_L
             | byte::INTERP_L
             | byte::LISTOF
-            | byte::MAPOF => return self.quick_second(at),
+            | byte::MAPOF
+            | byte::ITERPREP => return self.quick_second(at),
             _ => return self.quick_rest(at),
         };
         match done {
@@ -3129,9 +3130,10 @@ fn lies_from(d: &DecodedInstr, proto: &Proto) -> Option<(usize, usize)> {
 /// Whether [`Host::quick`] may run an instruction of this kind: one the
 /// fast path runs that goes on at the next instruction and nowhere
 /// else, counts no step and ends no frame. What jumps, `steps` and the
-/// loops' own instructions change what the body itself keeps (its
-/// place in the bytecode, the steps left, the loop's registers), and
-/// are the body's or the interpreter's.
+/// instructions that count a loop's turns change what the body itself
+/// keeps (its place in the bytecode, the steps left, the loop's
+/// registers), and are the body's or the interpreter's. `iterprep` is
+/// none of them: it leaves a list and a zero, and goes on.
 fn quick_runs(op: Op) -> bool {
     !matches!(
         op,
@@ -3147,7 +3149,6 @@ fn quick_runs(op: Op) -> bool {
             | Op::STEPS
             | Op::FORPREP
             | Op::FORLOOP
-            | Op::ITERPREP
             | Op::ITERNEXT
             | Op::CALL
             | Op::CALLF
@@ -9438,7 +9439,7 @@ mod byte {
         GETUP CELLGET SETUP CELLSET GETINDEX GETFIELD SETFIELD SETINDEX
         CALL CALLF RET TAILCALL WIDE
         CALLB CALLM INTERP NEWLIST NEWMAP APPENDLIST INSERTMAP
-        CALLB_L CALLM_L INTERP_L LISTOF MAPOF
+        CALLB_L CALLM_L INTERP_L LISTOF MAPOF ITERPREP
     }
 }
 

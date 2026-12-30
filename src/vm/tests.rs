@@ -1539,6 +1539,43 @@ fn steps_a_body_counted_before_quick_raised_are_the_runs() {
     assert_eq!(steps_after(5), 5);
 }
 
+/// `iterprep` leaves a list and a zero, and goes on. The first time a loop walks a list
+/// somebody has to look what it does with it, which is the interpreter's.
+#[test]
+fn the_hosts_quick_begins_a_walk() {
+    let walks = |what: &str, turn: &str, turns: u32| {
+        let source = format!("stick xs = {what}\nroll s = []\nfor i in 0..{turns} {{\n  for x in xs {{\n    {turn}\n    s = [x, len(s)]\n  }}\n}}\nexhale s\n");
+        let program = crate::syntax::parse(&source).expect("parses");
+        let bytes = crate::lower::module_bytes(&program, "").expect("lowers");
+        let m = cig_bytecode::parse_module(&bytes).expect("reads");
+        let p = program_with_test_bodies(&m);
+        let main = p.funcs.get(0).expect("loaded");
+        let mut code = main.code.iter().flatten();
+        let d = code.find(|d| d.op == Op::ITERPREP).expect("a walk");
+        let (pc, next) = (d.pc, d.pc + d.width);
+        super::native::QUICK.with(|q| q.set(None));
+        super::native::ASK_AT.with(|c| c.set(Some((pc, super::native::Ask::Quick, next))));
+        let got = vm_run_bare(&p, Vec::new());
+        super::native::ASK_AT.with(|c| c.set(None));
+        got.1.expect("ran");
+        (got.0, super::native::QUICK.with(std::cell::Cell::take))
+    };
+    for (what, turn, said) in [
+        ("\"abc\"", "", "[\"c\", 2]\n"),
+        ("{a: 1, b: 2}", "", "[\"b\", 2]\n"),
+        ("[5, 6]", "", "[6, 2]\n"),
+        ("[5, 6]", "xs.push(x)", "[6, 2]\n"),
+    ] {
+        let is_a_list = what.starts_with('[');
+        for turns in [1, 2] {
+            let answer = u32::from(!is_a_list || turns > 1);
+            let got = walks(what, turn, turns);
+            let want = (said.to_string(), Some(answer));
+            assert_eq!(got, want, "{what} {turn} {turns}");
+        }
+    }
+}
+
 #[test]
 fn the_hosts_quick_runs_nothing_that_jumps_counts_a_step_or_ends_a_frame() {
     // A counted loop: its `steps`, its `forprep`, its `forloop`, its
