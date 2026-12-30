@@ -22,18 +22,6 @@ pub fn asks<H: Host>(ctx: &mut Context, host: &mut H) {
     }
 }
 
-/// What the caller says before it enters the other body: how many loops it is
-/// in, in its own record, where its function `has_loops`. It gets the number
-/// back, and puts it into the context again when the call has returned.
-pub fn calls(ctx: &mut Context, has_loops: bool) -> u32 {
-    let nest = core::mem::take(&mut ctx.nest);
-    if has_loops {
-        // SAFETY: the caller's own record.
-        unsafe { (*ctx.top).nest = nest };
-    }
-    nest
-}
-
 /// What the caller does before it makes a call inside calls it has in place,
 /// which are at `pcs` in their callers, the outermost first: they have no frame,
 /// and get a record each. `false` where there is no room for them, and nothing
@@ -186,6 +174,28 @@ pub fn holds(r0: *const u8, reg: usize) -> (u8, u64) {
             value::BOOL => (tag, at.byte_add(value::PAYLOAD).read().into()),
             _ => (tag, at.byte_add(value::PAYLOAD).cast::<u64>().read()),
         }
+    }
+}
+
+/// Item number `n` of the list that register `reg` of the function whose `R(0)` is at `r0`
+/// holds, with a holder of its own: `None` where there are no so many, and where no list is.
+pub fn item(r0: *const u8, reg: usize, n: usize) -> Option<Handed> {
+    let (value::LIST, block) = holds(r0, reg) else {
+        return None;
+    };
+    let block = block as usize as *const u8;
+    // SAFETY: the register holds the list, which lies as `mod@block` says one does. Item `n`
+    // is one of its own, and what that says is a block is one with a count.
+    unsafe {
+        let len = block.byte_add(block::LIST_LEN).cast::<usize>().read();
+        let items = block.byte_add(block::LIST_ITEMS).cast::<*const u8>().read();
+        let (tag, word) = (n < len).then(|| holds(items, n))?;
+        if tag >= value::OWNS {
+            let count = word as usize as *mut u8;
+            let count = count.byte_add(block::COUNT).cast::<u64>();
+            count.write(count.read() + 1);
+        }
+        Some((tag, word))
     }
 }
 

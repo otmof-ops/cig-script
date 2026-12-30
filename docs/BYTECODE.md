@@ -984,7 +984,7 @@ open. A lowering writes to them.
   `R(A+3)`, or jumps to `pc + 1 + sBx` when there is none. A change to
   the collection during the loop does not change what it visits.
   `R(A+1)` is for `iternext` alone: in a loop in which nothing writes to
-  a list it holds the list itself, and no snapshot (decision 0039).
+  that list it holds the list itself, and no snapshot (decision 0039).
   The loop instructions write `R(A+3)` as a plain register: a cell
   there stays with the closures that captured it.
 - **Data.** `getfield`, `getindex`, `setfield`, `setindex`, `insertmap`
