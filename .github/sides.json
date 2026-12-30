@@ -1,8 +1,8 @@
 [
   {
-    "name": "cig-common2",
+    "name": "cig-common3",
     "repository": "cig-script",
-    "commit": "e0c43d57282c905fd5ddd0d5a82e4b9cb3e6b44c",
+    "commit": "001452b9540f529bf3b43152444ef5cb6cc73a7f",
     "bins": "cig",
     "trained": true
   }
