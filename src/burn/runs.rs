@@ -300,8 +300,11 @@ impl RunRecord {
     }
 
     /// Write the record and its line in the run index. `durable` flushes
-    /// both (`save`); without it neither is flushed (`save_unsynced`).
+    /// the record (`save`); without it nothing is flushed
+    /// (`save_unsynced`). The line is flushed only on a system where one
+    /// that a power cut took would not be found again.
     fn save_as(&self, durable: bool) -> io::Result<()> {
+        let flush_line = durable && !super::runs_good::finds_lost_lines();
         let dir = self.dir();
         let there = dir.is_dir();
         let write = || -> io::Result<()> {
@@ -330,7 +333,7 @@ impl RunRecord {
             // Keep the run index in step (#149). A failure here is noted but
             // does not fail the save: the folder is the source of truth, and
             // the index is rebuilt from it when it is missing or damaged.
-            if durable {
+            if flush_line {
                 super::runs_index::upsert(self);
             } else {
                 super::runs_index::upsert_unsynced(self);
@@ -340,7 +343,7 @@ impl RunRecord {
             // The run's first save makes its folder, and makes it under
             // the index lock with the run's line: a start never finds a
             // run folder the index is about to name (#299).
-            super::runs_index::upsert_new(self, durable, write)
+            super::runs_index::upsert_new(self, flush_line, write)
         }
     }
 
@@ -348,8 +351,9 @@ impl RunRecord {
     /// nothing. Written whole and renamed into place, as `save` does, so a
     /// process that dies never leaves a torn record; but not flushed, and
     /// its line in the run index not flushed either. `cig runs` lists the
-    /// run as soon as this returns. The run's first burn flushes all of it
-    /// (`Journal::open_new_run`), before anything of the burn happens. A
+    /// run as soon as this returns. The run's first burn flushes the record
+    /// and its folder (`Journal::open_new_run`), before anything of the burn
+    /// happens. A
     /// power cut before that can lose the record, keep an older one (the
     /// run then reads as `interrupted`), or leave it empty or torn: the run
     /// burned nothing, and `cig runs` says so (`RunRecord::unreadable`).
@@ -480,7 +484,7 @@ pub fn newer_format(what: &str, (format, most): (u32, u32), version: &str) -> io
 /// `(name, started)`, or None when there is no such process (or it cannot
 /// be asked). Read-only: no signal is sent. The start time is an opaque
 /// string compared for equality.
-fn process_identity(pid: u32) -> Option<(String, String)> {
+pub(crate) fn process_identity(pid: u32) -> Option<(String, String)> {
     #[cfg(target_os = "linux")]
     {
         // A file of `/proc` says no length: room for all of it, or it comes
@@ -936,9 +940,9 @@ mod tests {
         assert_eq!(r.status, "interrupted");
     }
 
-    /// A quiet run's index lines are written unflushed, but any other
-    /// flush of the index file (another run's first burn or end, a
-    /// compaction, `--pin`) makes them durable. A power cut that then keeps
+    /// A run's index lines are written unflushed, but any flush of the
+    /// index file (a compaction, `--pin`, another system's write-back)
+    /// makes them durable. A power cut that then keeps
     /// the record written at the start leaves an index line its record did
     /// not keep: the default table does not show it, and the full listing
     /// reads the record.
@@ -958,9 +962,8 @@ mod tests {
         assert_eq!(table[0].id, r.id);
         r.finish("ok", None);
         r.save_unsynced().unwrap();
-        // Another process's flush of the index carries this run's lines.
-        super::super::runs_index::sync_index().unwrap();
-        // The power cut keeps the start's record (the rename was lost).
+        // The power cut keeps the index's line (another process flushed the
+        // file) and the start's record (the rename was lost).
         fs::write(r.dir().join("run.json"), &start_bytes).unwrap();
         assert!(
             super::super::runs_index::list_recent(50).is_none(),

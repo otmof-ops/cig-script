@@ -386,25 +386,20 @@ pub fn upsert(rec: &RunRecord) {
     upsert_with(rec, true);
 }
 
-/// `upsert` without the flush, for the record of a run that has burned
-/// nothing yet (`RunRecord::save_unsynced`). The line is written under the
-/// lock as every line is; it reaches the disk with the next flush of the
-/// index (`sync_index`, which the run's first burn calls) or when the
-/// system writes it back. A power cut before then can lose it or leave the
-/// file ending mid-line: the next writer cuts the index back to its last
-/// whole line.
+/// `upsert` without the flush, as a run saves its record at its start and
+/// at its end. The line is written under the lock as every line is; it
+/// reaches the disk when the system writes it back. A power cut before then
+/// can lose it, or leave the file ending mid-line. Both are found again:
+///
+/// - the line of a run the index does not name at all: its folder is there,
+///   and the runs folder's stamp is not the index's last ([`Held::names`]);
+/// - a run's last line, where its first is there: the first look after the
+///   boot reads the record of each run that the index's last lines still
+///   call running ([`Held::ended`]);
+/// - a line that was cut: the next writer cuts the index back to its last
+///   whole line and does the same ([`Held::repair`]).
 pub fn upsert_unsynced(rec: &RunRecord) {
     upsert_with(rec, false);
-}
-
-/// Flush the index file to the disk: what an unflushed `upsert_unsynced`
-/// left is made durable. A missing index has nothing to flush.
-pub fn sync_index() -> io::Result<()> {
-    match fs::OpenOptions::new().append(true).open(path()) {
-        Ok(f) => f.sync_all(),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-    }
 }
 
 /// The `set` line of a record, with what its folder holds now. A folder that
@@ -483,7 +478,9 @@ fn stat_run_json(run_dir: &Path) -> Option<(u64, u64)> {
 /// appended; an index that cannot be locked or written is noted and does
 /// not fail the removal. Every caller removes a batch and ends it with
 /// one `compact()` (#178), which also gives a script whose newest good
-/// run went its next one.
+/// run went its next one. The line is not flushed: where a power cut takes
+/// it, or keeps it and brings the folder back, the runs folder's stamp is
+/// not the index's last, and the next look holds one against the other.
 pub fn remove_with(id: &str, remove: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     let held = hold();
     let mut mark = held.as_ref().ok().and_then(Held::level);
@@ -494,7 +491,7 @@ pub fn remove_with(id: &str, remove: impl FnOnce() -> io::Result<()>) -> io::Res
         dir_nlink: 0,
     };
     let done = match &held {
-        Ok(held) => held.append(&mut mark, &line, true),
+        Ok(held) => held.append(&mut mark, &line, false),
         Err(e) => Err(io::Error::new(e.kind(), e.to_string())),
     };
     if let Err(e) = done {
@@ -1154,7 +1151,8 @@ pub(crate) struct Start {
     /// and before them, behind a mark from before this boot, the index's
     /// last 64 KiB, read again.
     pending: String,
-    /// Where in `pending` the lines past the mark begin.
+    /// Where in `pending` the lines past the mark begin. More than 0 only
+    /// behind a mark from before this boot.
     past: usize,
     /// Which file the index is, and when it was last written.
     index: (u64, u64),
@@ -1186,6 +1184,27 @@ impl Start {
             by_text: true,
             ..Start::empty()
         }
+    }
+
+    /// Behind a mark from before this boot: the runs whose last line there
+    /// calls them running. No run lived through the boot, so each of them
+    /// was cut short, or its last line never reached the disk.
+    fn were_running(&self) -> Vec<String> {
+        if self.past == 0 {
+            return Vec::new();
+        }
+        let mut last = std::collections::BTreeMap::new();
+        for line in self.pending[..self.past].lines().filter_map(runs_good::said) {
+            match line {
+                Said::Set { id, running, .. } => last.insert(id, running),
+                Said::Rm { id } => last.insert(id, false),
+                Said::Box { .. } | Said::Blank => None,
+            };
+        }
+        last.into_iter()
+            .filter(|(_, running)| *running)
+            .map(|(id, _)| id.to_string())
+            .collect()
     }
 }
 
@@ -1353,6 +1372,9 @@ pub(crate) fn start() -> Start {
         Seen::Level(level) if !level.pending.is_empty() && runs_good::refused() => {
             return Start::by_text();
         }
+        // The first look after a boot, with a run in the index's last lines
+        // that never ended there: its record is asked, under the lock.
+        Seen::Level(level) if !level.were_running().is_empty() => {}
         Seen::Level(level) => return level,
         Seen::Empty => return Start::empty(),
         Seen::Stamp(_) | Seen::Off => {}
@@ -1421,10 +1443,14 @@ impl Held {
             // There is something to write, and the script files were
             // given up on: they are not tried again here.
             _ if runs_good::refused() => None,
-            Seen::Level(level) => match Self::fold(level) {
-                Ok(mark) => self.written(mark),
-                Err(e) => self.mend(&e),
-            },
+            Seen::Level(level) => {
+                let ended = Self::ended(&level.were_running());
+                match Self::fold(level) {
+                    Ok(mark) if ended.is_empty() => self.written(mark),
+                    Ok(mark) => self.append_all(mark, &ended),
+                    Err(e) => self.mend(&e),
+                }
+            }
             Seen::Stamp(level) => self.names(level),
             Seen::Off => self.repair(),
         }
@@ -1530,15 +1556,38 @@ impl Held {
     /// The folder's names are listed once and held against the index's;
     /// no script file is read for it.
     fn names(&self, level: Start) -> Option<Mark> {
+        let after_boot = level.past > 0;
         let mark = match Self::fold(level) {
             Ok(mark) => mark,
             Err(e) => return self.mend(&e),
         };
         let text = fs::read_to_string(path()).ok()?;
         match runs_good::replay(&text) {
-            Some(replayed) => self.reconcile(mark, &replayed, false),
+            Some(replayed) => self.reconcile(mark, &replayed, after_boot),
             None => self.repair(),
         }
+    }
+
+    /// The lines of those of these runs whose own records say that they
+    /// ended: the index lost the line that said so.
+    fn ended<S: AsRef<str>>(running: &[S]) -> Vec<Line> {
+        running
+            .iter()
+            .filter_map(|id| RunRecord::load(&runs_dir().join(id.as_ref())).ok())
+            .filter(|rec| rec.status != "running")
+            .map(|rec| set_line(&rec, false))
+            .collect()
+    }
+
+    /// Append these lines, each of which moves the mark with it; where one
+    /// cannot be written the mark stays where it was, and the next look
+    /// repairs again.
+    fn append_all(&self, mark: Mark, lines: &[Line]) -> Option<Mark> {
+        let mut mark = Some(mark);
+        for line in lines {
+            self.append(&mut mark, line, false).ok()?;
+        }
+        mark
     }
 
     /// The mark does not fit the index. The script files are made again
@@ -1567,6 +1616,13 @@ impl Held {
             f.set_len(keep as u64).ok()?;
             bytes.truncate(keep);
         }
+        // Whole lines may be gone from its end as well: where one was cut,
+        // where the mark accounts for more than there is, and where the
+        // mark is from before this boot.
+        let lost = torn
+            || runs_good::read_mark().is_none_or(|(mark, before_boot)| {
+                before_boot || mark.len > bytes.len() as u64
+            });
         let replayed = match std::str::from_utf8(&bytes) {
             Ok(text) if !text.is_empty() => runs_good::replay(text),
             _ => None,
@@ -1578,34 +1634,29 @@ impl Held {
             return self.mend(&e);
         }
         let mark = Self::mark_of(&replayed, &bytes).ok()?;
-        self.reconcile(mark, &replayed, torn)
+        self.reconcile(mark, &replayed, lost)
     }
 
     /// Hold the runs folder against the index (`replayed`) where its
     /// stamp is not the index's last: list the folder's names once, give
     /// a folder the index does not name its line (its record is the one
     /// run folder opened), and a run the index names whose folder is gone
-    /// its `rm` line. After a line was cut short (`torn`), a run the index
+    /// its `rm` line. Where the index may have lost its last lines (`lost`:
+    /// one was cut short, or the mark is from before this boot), a run it
     /// still calls running is read from its record too. Then the mark is
     /// written, with the folder's stamp as it is now.
     fn reconcile(
         &self,
         mut mark: Mark,
         replayed: &runs_good::Replayed<'_>,
-        torn: bool,
+        lost: bool,
     ) -> Option<Mark> {
         let (now, home) = dir_look();
-        let mut lines: Vec<Line> = Vec::new();
-        if torn {
-            // The line that was cut may have been a run's last.
-            for id in &replayed.running {
-                if let Ok(rec) = RunRecord::load(&runs_dir().join(id)) {
-                    if rec.status != "running" {
-                        lines.push(set_line(&rec, false));
-                    }
-                }
-            }
-        }
+        let mut lines: Vec<Line> = if lost {
+            Self::ended(&replayed.running)
+        } else {
+            Vec::new()
+        };
         if replayed.stamp != Some(now) || now.0 == 0 {
             #[cfg(test)]
             NAME_LISTS.with(|c| c.set(c.get() + 1));
@@ -1650,13 +1701,7 @@ impl Held {
         if lines.is_empty() {
             return self.written(mark);
         }
-        // Each line moves the mark with it; where one cannot be written
-        // the mark stays where it was, and the next look repairs again.
-        let mut mark = Some(mark);
-        for line in &lines {
-            self.append(&mut mark, line, false).ok()?;
-        }
-        mark
+        self.append_all(mark, &lines)
     }
 
     /// The index written again from the run folders, with the script

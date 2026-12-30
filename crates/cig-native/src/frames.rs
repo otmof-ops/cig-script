@@ -18,11 +18,9 @@
 //!   how deep it is. The runtime works that out for a record it has to look at,
 //!   and most are gone before it looks. Beside the word lies how many steps
 //!   were left ([`Frame::entered`]), which cannot be found out later.
-//! - **How many loops the caller is in**, in its own record
-//!   ([`Frame::nest`]), and in the context none, which is how many the
-//!   function is in when it starts. A caller whose function has no loop
-//!   writes nothing: the number there may be an earlier call's, and the
-//!   runtime does not go by it.
+//!
+//! How many loops the caller is in ([`Frame::nest`]) nobody says: the pc of the call
+//! does, since the code of a loop lies together. The runtime looks there.
 //!
 //! When the function returns, its body moves [`Context::top`] back.
 //!
@@ -82,7 +80,7 @@ use core::cell::Cell;
 
 /// One call that has not returned: 64 bytes that own nothing.
 ///
-/// Where `marks`, `nest` and `entered` lie is part of the interface:
+/// Where `marks` and `entered` lie is part of the interface:
 /// [`mod@layout`](crate::layout) states it as constants, which are held to the
 /// fields below. The rest is the runtime's own.
 #[repr(C)]
@@ -108,7 +106,8 @@ pub struct Frame {
     /// Calls this frame holds on the interpreter's depth count: its own
     /// call, and each tail call that replaced a frame in it.
     pub held_calls: u32,
-    /// The frame's loop nesting now, as its last `steps` set it.
+    /// The frame's loop nesting, as the last `steps` set it that the VM ran, or as it
+    /// is where a body was when the runtime last had to know.
     pub nest: u32,
     /// Loop nesting held for frames a tail call replaced.
     pub held_nest: u32,
@@ -314,8 +313,16 @@ impl Frames {
     /// Machine code made calls or ended some: the innermost is record `number`
     /// now ([`Frames::number_of`]). `false`, with nothing changed, where no
     /// record was ever written there.
+    ///
+    /// Where calls have only ended, that needs no room behind the last one: the
+    /// VM may have made so many meanwhile that the records lie elsewhere now, and
+    /// nobody has asked for the room there.
     #[inline(always)]
     pub fn set_innermost(&mut self, number: usize) -> bool {
+        if number < self.all.len() {
+            self.all.truncate(number + 1);
+            return true;
+        }
         if number >= self.written || self.written != self.all.capacity() {
             return false;
         }
@@ -490,7 +497,6 @@ const _: () = {
     use core::mem::{offset_of, size_of};
     assert!(size_of::<Frame>() == layout::FRAME_SIZE);
     assert!(offset_of!(Frame, marks) == layout::FRAME_MARKS);
-    assert!(offset_of!(Frame, nest) == layout::FRAME_NEST);
     assert!(offset_of!(Frame, entered) == layout::FRAME_ENTERED);
     assert!(size_of::<Row>() == layout::FUNCTION_SIZE);
     assert!(offset_of!(Row, code) == layout::FUNCTION_CODE);
@@ -556,6 +562,30 @@ mod tests {
         assert_eq!(left, [0, 1]);
     }
 
+    /// The VM makes calls of its own while machine code waits, more than there was room for.
+    /// They end, and so does the one before them: that needs no room.
+    #[test]
+    fn calls_have_ended_wherever_the_records_lie() {
+        let mut all = frames(3);
+        let _ = all.room(2, 100);
+        let room = all.all.capacity();
+        for func in 3..=room as u32 {
+            all.push(Frame {
+                func,
+                ..Frame::default()
+            });
+        }
+        assert!(all.all.capacity() > room, "they lie elsewhere");
+        assert!(all.set_innermost(1));
+        let left: Vec<_> = all.iter().map(|f| f.func).collect();
+        assert_eq!(left, [0, 1]);
+        // What machine code calls is a record in the room that it was told of, and there
+        // it knows of none.
+        assert!(!all.set_innermost(2));
+        let _ = all.room(1, 100);
+        assert!(all.set_innermost(2));
+    }
+
     #[test]
     fn the_room_is_as_many_records_as_may_be_and_as_there_is_memory_for() {
         let mut all = frames(5);
@@ -606,7 +636,7 @@ mod tests {
         // Of memory nobody was told of there is no record behind the last.
         let last: *const Frame = &all[1];
         assert_eq!(all.number_of(last.wrapping_add(1)), None);
-        assert!(!all.set_innermost(1) && all.len() == 2);
+        assert!(!all.set_innermost(2) && all.len() == 2);
         let (top, end) = all.room(1, usize::MAX);
         let top = top.cast_const();
         for wrong in [

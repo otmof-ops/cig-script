@@ -417,9 +417,10 @@ fn a_closure_is_held_for_as_long_as_a_call_of_it_lasts() {
 
 #[test]
 fn a_call_inside_a_call_in_place_leaves_a_word_for_each() {
-    // `sum` has a loop, so nobody has it in place, and `twice` and `more` have
-    // none: the top level has those in place, one in the other, and calls `sum`
-    // from inside the inner one.
+    // `sum` has a loop, and stays a call here. `twice` and `more` have none: the top
+    // level has those in place, one in the other, and calls `sum` from inside the
+    // inner one.
+    let _apart = native::LoopsApart::from_here();
     let functions = "pull sum(xs) {\n  roll t = 0\n  for x in xs {\n    t += x\n  }\n  snuff t\n}\npull twice(xs) {\n  stick a = sum(xs)\n  snuff a + sum(xs)\n}\npull more(xs, n) {\n  stick a = twice(xs)\n  snuff a + n\n}\n";
     let src =
         format!("{functions}roll t = 0\nfor i in 0..9 {{\n  t += more([i, 1], i)\n}}\nexhale t\n");
@@ -443,6 +444,38 @@ fn a_call_inside_a_call_in_place_leaves_a_word_for_each() {
     script_agrees_under_bodies(&raised, 0);
     for budget in (1..90).step_by(7) {
         script_agrees_under_bodies(&raised, budget);
+    }
+}
+
+/// What a body calls from inside of a call in place may stop, and the bytecode may go so deep
+/// from there that the machine's records lie elsewhere when that is over. The call in place has
+/// ended with it, and the body returns to the bytecode with nobody asked in between.
+#[test]
+fn a_call_in_place_ends_with_what_it_called_however_deep_that_went() {
+    let src = "pull deep(n) {\n  if n == 0 {\n    snuff 0\n  }\n  stick under = deep(n - 1)\n  snuff under + 1\n}\npull sum(n) {\n  roll t = 0\n  for i in 0..3 {\n    t = t + i\n  }\n  snuff t + deep(n)\n}\npull between(n) {\n  snuff sum(n)\n}\nfor i in 0..5 {\n  exhale between(60 * i)\n}\n";
+    let want = walked(src, 0).0;
+    assert_eq!(want, "3\n63\n123\n183\n243\n");
+    let first = script_program(src);
+    let _ = run_script(&mut interp(), &first);
+    let sum = func_named(&first, "sum");
+    // The top level is entered at each instruction up to its call, and `sum` at its first one
+    // alone: the bytecode has what is behind that.
+    let code = first.funcs.get(0).expect("it ran").code.iter().flatten();
+    let call = code.clone().find(|d| d.op == Op::CALLF).expect("a call").pc;
+    let up_to: Vec<u32> = code.map(|d| d.pc).filter(|pc| *pc <= call).collect();
+    for place in [Place::Inside(None), Place::Inside(Some(3))] {
+        let p = script_program(src);
+        super::super::stack_starts_here(2 << 20);
+        p.attach_test_bodies_resuming(&[(0, &up_to), (sum, &[0])]);
+        let (buf, mut i) = (Buf::default(), interp());
+        i.out = Box::new(buf.clone());
+        let style: Style = ("inside, and left", Turn::One, false, None, place);
+        let (end, (calls, _)) = counted(|| in_style(style, || run_script(&mut i, &p)));
+        assert!(end.is_ok(), "{:?}", end.err().map(|e| e.message));
+        assert_eq!(buf.text(), want, "{place:?}: {calls:?}");
+        // The VM makes the first call of `sum`.
+        let left = usize::from(matches!(place, Place::Inside(Some(_))));
+        assert_eq!(calls[left], 4, "{place:?}: {calls:?}");
     }
 }
 
@@ -747,7 +780,8 @@ fn a_call_that_the_runtime_carries_finds_nothing_of_one_in_place() {
     let (lists, numbers): (String, String) = (each("[i]"), each("i"));
     // The top level has `outer` in place, and `keeps` in that. `shares` is the runtime's to
     // call: a function inside it writes its variable. The body of `goes_on` has `between` in
-    // place, and calls `deep` from there by itself, since that has a loop.
+    // place, and calls `deep` from there by itself, since that has a loop and stays a call.
+    let _apart = native::LoopsApart::from_here();
     let src = format!(
         "pull keeps(i) {{\n{lists}  snuff len(v0) + len(v19)\n}}\n\
          pull deep(i) {{\n{numbers}  for j in 0..2 {{ v19 = v19 + j }}\n  snuff i + v19\n}}\n\
