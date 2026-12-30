@@ -4,7 +4,7 @@
 //! CSV (RFC 4180 quoting). Rows are lists of strings, or maps when a header
 //! row is used.
 
-use super::b;
+use super::{alone, b};
 use crate::burn::{Decision, Op};
 use crate::diagnostics::{runtime, type_error, Diagnostic};
 use crate::interp::Interp;
@@ -14,8 +14,8 @@ use crate::value::{expect_list, expect_str, opt_map, Builtin, Effect, Value};
 use std::path::PathBuf;
 
 pub static TABLE: &[Builtin] = &[
-    b("csv.parse", Effect::Pure, 1, Some(2), parse),
-    b("csv.stringify", Effect::Pure, 1, Some(2), stringify),
+    alone("csv.parse", 1, Some(2), parse),
+    alone("csv.stringify", 1, Some(2), stringify),
     b("csv.read", Effect::Read, 1, Some(2), read),
     b("csv.write", Effect::Write, 2, Some(3), write),
 ];
@@ -196,13 +196,13 @@ pub(crate) fn rows_to_text(
     Ok(out)
 }
 
-fn parse(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn parse(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_str(a, 0, "csv.parse", s)?;
     let o = opts(a, 1, "csv.parse", s)?;
     Ok(rows_to_value(parse_rows(text, o.sep), o.header))
 }
 
-fn stringify(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn stringify(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     expect_list(a, 0, "csv.stringify", s)?;
     let o = opts(a, 1, "csv.stringify", s)?;
     let header = a.get(1).is_none() || o.header || matches!(a.get(1), Some(Value::Null));

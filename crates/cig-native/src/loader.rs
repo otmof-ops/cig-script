@@ -465,6 +465,27 @@ pub struct Helpers {
     /// script's code, so all that the body knows stands. A panic is no order.
     pub compares:
         native!(fn(ctx: *mut Context, how: u32, tag_x: u32, x: u64, tag_y: u32, y: u64) -> u32),
+    /// Offset 176. `builtin(ctx, which, tags, a, b, c)`: what a builtin or a method of the
+    /// runtime's gives that is handed its arguments and nothing else. `which` names it: a number
+    /// that the runtime told whoever made the code. `a`, `b` and `c` are the words of up to
+    /// [`layout::BUILTIN_TAKES`] values. The bytes of `tags` are their tags, the first one's
+    /// lowest, and the highest is how many there are ([`layout::BUILTIN_COUNT`]).
+    ///
+    /// It gives the tag and the word of the result, which has a holder for whoever asked. Or
+    /// [`layout::RAISED`]: the builtin has an error, and the host keeps it. The body returns
+    /// [`Stop::Raised`] with the pc of the instruction then, and by that the error gets its
+    /// place. So nothing is called twice. Or [`layout::ANOTHER_WAY`], with nothing done: the
+    /// runtime runs that instruction where a frame stands, as for a map with a function of
+    /// its own under a method's name.
+    ///
+    /// **The values are lent.** Somebody holds each for as long as this runs, and a builtin
+    /// counts a holder of what it keeps or gives back.
+    ///
+    /// This one asks nothing of the frame either, and none of a script's code runs in it. It
+    /// may change a list or a map that it is lent, if the builtin is one that does. All else
+    /// that the body knows stands.
+    pub builtin:
+        native!(fn(ctx: *mut Context, which: u32, tags: u32, a: u64, b: u64, c: u64) -> Gave),
 }
 
 /// What [`Helpers::look`] found, as it answers.
@@ -488,7 +509,7 @@ impl Item {
     pub const LIST: u32 = Item::List as u32;
 }
 
-// The layout the body is compiled against: twenty pointers of eight bytes,
+// The layout the body is compiled against: pointers of eight bytes,
 // which `layout` states as constants. Each constant is held to its field
 // on every target with 64-bit pointers, as the context's are and for the
 // same reason (`context.rs`); with narrower pointers each slot is four
@@ -521,6 +542,7 @@ const _: () = {
     assert!(core::mem::offset_of!(Helpers, let_go) == layout::HELPERS_LET_GO);
     assert!(core::mem::offset_of!(Helpers, repeated) == layout::HELPERS_REPEATED);
     assert!(core::mem::offset_of!(Helpers, compares) == layout::HELPERS_COMPARES);
+    assert!(core::mem::offset_of!(Helpers, builtin) == layout::HELPERS_BUILTIN);
 
     // Every helper by name, with no `..`, as the context's fields are.
     const _: fn(&Helpers) = |it| {
@@ -547,6 +569,7 @@ const _: () = {
             let_go: _,
             repeated: _,
             compares: _,
+            builtin: _,
         } = it;
     };
 };
@@ -573,6 +596,17 @@ impl Compare {
             _ => None,
         }
     }
+}
+
+/// What came of a builtin that a body asked for ([`Host::builtin`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Came<V> {
+    /// This, with a holder for the body.
+    Back(V),
+    /// An error, which the host has.
+    Raised,
+    /// Nothing was done: the instruction is run where a frame stands.
+    AnotherWay,
 }
 
 /// What the helpers are on the runtime's side: safe code the crate's
@@ -712,6 +746,13 @@ pub trait Host {
     /// script has an error there.
     fn compares(_how: Compare, _x: &Self::Value, _y: &Self::Value) -> Option<bool> {
         None
+    }
+    /// What the builtin that `which` names gives for these arguments, which it is lent
+    /// ([`Helpers::builtin`]). An error stays with the host until the body has returned: the
+    /// pc it returns with is the call's. The host stands where it stood, which may be
+    /// anywhere: nothing of a frame is looked at.
+    fn builtin(&mut self, _which: u32, _args: &[Self::Value]) -> Came<Self::Value> {
+        Came::AnotherWay
     }
 }
 
@@ -1184,6 +1225,7 @@ macro_rules! helpers_of {
             let_go: glue::let_go_c::<$host>,
             repeated: glue::repeated_c::<$host>,
             compares: glue::compares_c::<$host>,
+            builtin: glue::builtin_c::<$host>,
         }
     };
 }
@@ -1601,7 +1643,7 @@ mod glue {
     //! its host by the context, asks it, and catches a panic: none
     //! crosses a frame of native code.
 
-    use super::{Compare, Host, Item, Stop};
+    use super::{Came, Compare, Gave, Host, Item, Stop};
     use crate::frames::HERE;
     use crate::{layout, value, Context};
     use core::mem::{align_of, size_of};
@@ -1970,6 +2012,51 @@ mod glue {
                 said = H::compares(how, x, y).map_or(layout::NO_ORDER, u32::from);
             });
             said
+        }
+    }
+
+    native! {
+        /// The glue for `Host::builtin`. A panic is an error, and is resumed where the body has
+        /// returned.
+        pub(super) unsafe fn builtin_c<H: Host>(
+            ctx: *mut Context,
+            which: u32,
+            tags: u32,
+            a: u64,
+            b: u64,
+            c: u64,
+        ) -> Gave {
+            // As in `let_go_c`: no body knows the values of such a host.
+            if !value::is_laid_out::<H::Value>() {
+                return Gave { what: layout::ANOTHER_WAY, word: 0 };
+            }
+            let given = [Given::of(tags, a), Given::of(tags >> 8, b), Given::of(tags >> 16, c)];
+            let n = (tags >> layout::BUILTIN_COUNT) as usize;
+            // SAFETY: as in `asked`. The host is told of no frame.
+            let host = unsafe { &mut *((*ctx).host as *mut H) };
+            let came = catch_unwind(AssertUnwindSafe(|| {
+                // SAFETY: as in `compares_c`, side by side in an array: each of the first `n` is
+                // a value of the host's that somebody holds for as long as this runs, and they
+                // are no more than there are places. The host is lent them, and none is dropped
+                // here.
+                let args = unsafe {
+                    core::slice::from_raw_parts(given.as_ptr().cast::<H::Value>(), n.min(given.len()))
+                };
+                match host.builtin(which, args) {
+                    Came::Back(value) => {
+                        // What it holds goes to the body.
+                        let value = core::mem::ManuallyDrop::new(value);
+                        let (tag, word) = value::taken_apart::<H::Value>(&value);
+                        Gave { what: u64::from(tag), word }
+                    }
+                    Came::Raised => Gave { what: layout::RAISED, word: 0 },
+                    Came::AnotherWay => Gave { what: layout::ANOTHER_WAY, word: 0 },
+                }
+            }));
+            came.unwrap_or_else(|payload| {
+                store_panic(payload);
+                Gave { what: layout::RAISED, word: 0 }
+            })
         }
     }
 

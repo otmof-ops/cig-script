@@ -1481,6 +1481,97 @@ fn the_hosts_quick_reads_an_upvalue_and_calls_a_builtin() {
     );
 }
 
+/// A builtin that looks at nothing but its arguments is called where no frame stands for it. Its
+/// error comes to the VM without a place, and gets the one of the instruction that the body
+/// returns with: in the function that called it, also where that isn't the one the VM entered.
+#[test]
+fn a_builtins_error_gets_its_place_when_the_body_has_returned() {
+    use super::native::{Ask, ASK_IN, ASK_STEPS};
+    // `pull f(x) { snuff len(x) }`, called by the top level with an int.
+    let len = catalogue_index("len");
+    let mut f = child_fn(
+        "f",
+        1,
+        3,
+        vec![
+            abc(Op::MOV, 2, 0, 0),
+            abc(Op::CALLB, 1, len as u8, 1),
+            ret(1),
+        ],
+    );
+    f.span_base = SpanBase {
+        byte_offset: 100,
+        line: 20,
+        col: 1,
+    };
+    f.lines = vec![LineEntry {
+        pc: 1,
+        span_off: 4,
+        span_len: 5,
+        line_off: 1,
+        col: 9,
+    }];
+    let mut main = main_fn(
+        3,
+        vec![
+            Instr::abx(Op::CLOSURE, 0, 0),
+            Instr::asbx(Op::LOADINT, 1, 3),
+            abc(Op::CALL, 0, 1, 0),
+            ret(0),
+        ],
+    );
+    main.children = vec![f];
+    let m = module(main);
+    let which = crate::stdlib::Alone::function(len as u32, 1).expect("it is alone");
+    let ask = Ask::Builtin(which.number(), 1);
+    let given = |v: Value| Value::list(vec![v]);
+    ASK_IN.with(|c| c.set(Some(1)));
+    let want = err(&m);
+    let e = handed(&m, 1, ask, 2, &given(Value::Int(3)))
+        .err()
+        .expect("raised");
+    assert_eq!(
+        (e.code, &e.message, e.span, e.line, e.col),
+        (want.code, &want.message, want.span, want.line, want.col)
+    );
+    assert_eq!(want.span, Some(Span::new(104, 109, 21, 9)));
+    // Where it gives something the body goes on with that.
+    let got = handed(&m, 1, ask, 2, &given(Value::str("four")));
+    assert_eq!(got.expect("ran").repr(), "4");
+    // And where there is no such builtin nothing was done: the bytecode makes the call.
+    let none = Ask::Builtin(
+        crate::stdlib::Alone::method("get", 2)
+            .expect("two")
+            .number(),
+        1,
+    );
+    let e = handed(&m, 1, none, 2, &given(Value::Int(3)))
+        .err()
+        .expect("raised");
+    assert_eq!(
+        (e.code, &e.message, e.span),
+        (want.code, &want.message, want.span)
+    );
+    ASK_IN.with(|c| c.set(None));
+    // The steps that the body took up to the call are the run's.
+    let steps = |taken: i64| {
+        ASK_STEPS.with(|c| c.set(taken));
+        super::native::ASK_AT.with(|c| c.set(Some((1, ask, 2))));
+        super::native::ASK_IN.with(|c| c.set(Some(1)));
+        super::native::HANDED.with(|h| *h.borrow_mut() = Some(given(Value::Int(3))));
+        let mut i = interp();
+        let before = i.steps();
+        let r = run(&mut i, &program_with_test_bodies(&m));
+        super::native::HANDED.with(|h| *h.borrow_mut() = None);
+        super::native::ASK_IN.with(|c| c.set(None));
+        super::native::ASK_AT.with(|c| c.set(None));
+        ASK_STEPS.with(|c| c.set(0));
+        assert!(r.is_err(), "the call raises");
+        i.steps() - before
+    };
+    assert_eq!(steps(5) - steps(0), 5);
+}
+
 #[test]
 fn the_hosts_quick_writes_a_captured_variable() {
     // `v = "b"` in a closure over `v = 1`: a value that owns memory is the
@@ -9100,9 +9191,10 @@ fn mark_value() -> Value {
         effect: crate::value::Effect::Pure,
         min_args: 0,
         max_args: Some(0),
-        func: mark,
+        func: crate::value::BuiltinFn::With(mark),
         calls_back: false,
         repeats: true,
+        changes: false,
     }))
 }
 
@@ -13961,9 +14053,10 @@ fn no_fast_arm_counts_a_step_while_a_recording_is_open() {
             effect: crate::value::Effect::Pure,
             min_args: 0,
             max_args: Some(0),
-            func: probe,
+            func: crate::value::BuiltinFn::With(probe),
             calls_back: false,
             repeats: true,
+            changes: false,
         }))
     };
     let lefts = |record: bool| {
@@ -14219,9 +14312,10 @@ fn ask_value() -> Value {
         effect: crate::value::Effect::Pure,
         min_args: 0,
         max_args: Some(0),
-        func: ask,
+        func: crate::value::BuiltinFn::With(ask),
         calls_back: false,
         repeats: true,
+        changes: false,
     }))
 }
 
