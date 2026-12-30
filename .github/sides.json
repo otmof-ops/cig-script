@@ -1,8 +1,8 @@
 [
     {
-        "name": "s18-words",
+        "name": "s19-base",
         "repository": "cig-compile",
-        "commit": "3e88818fcf981beb1d30edf79eabeb72d4eed363",
+        "commit": "cdefb1c32b9345ad818e8a8c0d60a4d02c9e103c",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
