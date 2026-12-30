@@ -1,9 +1,9 @@
 [
-    {
-        "name": "calls-new3",
-        "repository": "cig-compile",
-        "commit": "8013bfc275d4e223bfa1f8e9bef4892468c98a78",
-        "bins": "cigcompile cig-runtime cig-cherry",
-        "trained": false
-    }
+  {
+    "name": "cig-433",
+    "repository": "cig-script",
+    "commit": "96c63d84a6902b8a08e49315083b20a1fbc2f495",
+    "bins": "cig",
+    "trained": true
+  }
 ]
