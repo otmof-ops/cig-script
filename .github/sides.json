@@ -1,8 +1,8 @@
 [
     {
-        "name": "tries-base3",
+        "name": "tries-new3",
         "repository": "cig-compile",
-        "commit": "90134c5632f87d2f3a9a21d8066e4eb00548a3fd",
+        "commit": "1eedb06242a043579fac6eec1e292a5b60a2461a",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
