@@ -46,6 +46,14 @@ the release does not publish without one (`tests/release_corpus.rs`,
   half of a lookup was the library's SipHash. A key's hash is two multiplications now, with a
   secret that each thread draws at random, so that nobody can choose keys that pile up. If
   keys pile up all the same, the map notices and goes over to SipHash.
+- **On a busy machine a script's first run gets its machine code, too** (#388, decision
+  0015). The compiler that a running script asks gave way to everything else. Where every
+  processor has something to compute, as on a build server, it never got its turn, and the
+  script stayed on its bytecode. It has an ordinary priority now until the run is over, and
+  the lowest from then on. First runs of seven programs on four processors, with four others
+  computing there, take 0.71 of the time in the mean, and two that go on for a second 0.22
+  and 0.41. It isn't build servers alone: on a desktop with a browser open, 19 of 90 starts
+  of three programs ran 1.7 to 12 times slower than the others, and now none of 90 does.
 - **A list that loses its first item moves nothing** (#388, decision 0043). `xs.remove(0)`
   moved all the others by one place, so a queue took time by the square of its length. Now
   the list begins one further on, and `xs.insert(0, x)` puts a value in front the same way.
