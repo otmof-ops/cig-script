@@ -71,6 +71,29 @@ fn int_from_float(f: f64, span: Span) -> Result<Value, Diagnostic> {
     Ok(Value::Int(t as i64))
 }
 
+/// The number that `text` says in at most eighteen digits and nothing else but a
+/// minus, as nearly every number that a script reads does. No more of them fit in
+/// an int for certain.
+#[inline]
+fn plain_int(text: &[u8]) -> Option<i64> {
+    let (is_less, digits) = match text {
+        [b'-', digits @ ..] => (true, digits),
+        digits => (false, digits),
+    };
+    if !(1..=18).contains(&digits.len()) {
+        return None;
+    }
+    let mut int = 0;
+    for byte in digits {
+        let digit = byte.wrapping_sub(b'0');
+        if digit > 9 {
+            return None;
+        }
+        int = int * 10 + i64::from(digit);
+    }
+    Some(if is_less { -int } else { int })
+}
+
 pub(super) fn to_int(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     match &args[0] {
         Value::Int(i) => Ok(Value::Int(*i)),
@@ -78,6 +101,9 @@ pub(super) fn to_int(_: &mut Interp, args: &[Value], span: Span) -> Result<Value
         Value::Float(_) => Err(runtime("int: cannot convert a non-finite float").at(span)),
         Value::Bool(b) => Ok(Value::Int(i64::from(b.get()))),
         Value::Str(s) => {
+            if let Some(i) = plain_int(s.as_bytes()) {
+                return Ok(Value::Int(i));
+            }
             let t = s.trim();
             if let Ok(i) = t.parse::<i64>() {
                 return Ok(Value::Int(i));
@@ -221,4 +247,33 @@ fn stdin(i: &mut Interp, _: &[Value], span: Span) -> Result<Value, Diagnostic> {
         .read_to_string(&mut buf)
         .map_err(|e| runtime(format!("stdin: {e}")).at(span))?;
     Ok(Value::str(buf))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plain_int_is_what_the_library_reads() {
+        let nines = "9".repeat(18);
+        for text in [
+            "0",
+            "7",
+            "-7",
+            "0042",
+            "-0",
+            "123456789",
+            &nines,
+            &format!("-{nines}"),
+        ] {
+            assert_eq!(plain_int(text.as_bytes()), text.parse().ok(), "{text}");
+        }
+        // These are for the slower way, which knows spaces, signs, points and errors.
+        for text in [
+            "", "-", "+7", " 7", "7 ", "1.5", "1e3", "x", "/", ":", "--7", "९",
+        ] {
+            assert_eq!(plain_int(text.as_bytes()), None, "{text}");
+        }
+        assert_eq!(plain_int("9".repeat(19).as_bytes()), None);
+    }
 }

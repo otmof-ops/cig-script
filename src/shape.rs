@@ -85,6 +85,7 @@
 //! shape: it has its own list of keys, or is a table, and a field of it
 //! is looked for by its name.
 
+mod hash;
 mod table;
 mod word;
 
