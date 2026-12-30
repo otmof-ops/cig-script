@@ -350,7 +350,7 @@ There are twenty helper functions a body calls, through its
 | 56 | `quick(ctx, pc) -> u32`     | runs the one instruction at `pc` where the frame stands, without the interpreter's loop, when it is one the runtime can run that way with the operands it has; 1 when it ran, 0 with nothing changed, 2 when it raised |
 | 64 | `take(ctx, dst, at) -> u32` | register `dst` takes the value that lies at the address `at`, which is in view; 1 when done, 0 with nothing changed |
 | 72 | `look(ctx, at) -> u32`      | a view on what the value at the address `at` holds: 1 for a map that has a shape and 2 for a list, with `ctx.left` and `ctx.right` set as `fields` and `list` set them; 0 for anything else |
-| 80 | `captured(ctx, up) -> u64`  | the address of what the captured variable `up` of the body's closure holds, for as long as the body runs; 0 when there is none |
+| 80 | `captured(ctx, up) -> u64`  | the address of what the captured variable `up` of the body's closure holds, for as long as the body runs; 0 when there is none. With `OWN_CELL` in `up`: of what the cell holds that the body's register of that number carries, for as long as it carries that one |
 | 88 | `run_in(ctx, from, to) -> u64` | `run`, in the call in place that `ctx.within` names |
 | 96 | `again_in(ctx, pc) -> u64`  | `again`, in there |
 | 104 | `quick_in(ctx, pc) -> u32` | `quick`, in there |

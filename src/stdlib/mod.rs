@@ -24,6 +24,7 @@ mod pass;
 mod path;
 mod pieces;
 pub(crate) mod proc;
+mod sorting;
 mod text;
 mod time;
 mod unique;
