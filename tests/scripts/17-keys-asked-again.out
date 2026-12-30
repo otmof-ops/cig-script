@@ -1,0 +1,22 @@
+45 [2, 2] [3, 3]
+45 22 [22, 22, 22, 22]
+45 28 116 22 22
+["k0", "k7", "k14", "k21", "k28", "k35"] ["k28", "k29", "k35", "k42", "k32", "k39"]
+7 true 7 false gone
+back ["k58", "k59", "k7"] 60
+0 back 59
+9 back 50
+["k38", "k49"] false
+40 780 false false
+[9, 9, "right", "right", "right", 0, 0, 0, 1] 1 2
+0 true false
+49 true false
+50 true false
+99 true false
+100 mine, k1 mine, none
+149 mine, k1 mine, none
+150 true false
+198 true false
+199 true false
+as long as I like 60 as long as I like as long as I like
+60
