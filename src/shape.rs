@@ -1461,6 +1461,17 @@ impl Entries {
         self.value_at(self.find_field(name)?)
     }
 
+    /// What lies under `name`, the name of one of a map's methods: a function there is
+    /// called in the method's place. A table that was never given a key of such a name isn't
+    /// looked through.
+    #[inline]
+    pub fn under_a_methods_name(&self, name: &str) -> Option<&Value> {
+        match self.table() {
+            Some(many) if !many.has_a_methods_name() => None,
+            _ => self.find_value(name),
+        }
+    }
+
     /// The value under `key`, looked for as [`Entries::get_index_of`] does.
     /// Called, not inlined: the VM's loop has one call for this and no
     /// question, which leaves it its registers. There is nothing here but the
@@ -2274,6 +2285,23 @@ mod tests {
             assert!(e.add_field(k, Value::Int(n as i64)).is_none());
         }
         e
+    }
+
+    #[test]
+    fn a_methods_name_is_found_in_a_map_of_any_size() {
+        for n in [0, 3, RECORD, 3 * RECORD] {
+            let mut e = Entries::new();
+            for i in 0..n {
+                e.insert(format!("key {i}").into(), Value::Null);
+            }
+            assert_eq!(e.table().is_some(), n > RECORD);
+            for (at, name) in ["inc", "get", "has"].into_iter().enumerate() {
+                assert!(e.under_a_methods_name(name).is_none(), "{name} of {n}");
+                e.insert(name.into(), Value::Int(at as i64));
+                let found = e.under_a_methods_name(name).map(Value::repr);
+                assert_eq!(found, Some(at.to_string()), "{name} of {n}");
+            }
+        }
     }
 
     #[test]

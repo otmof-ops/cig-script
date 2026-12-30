@@ -33,6 +33,33 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **`range` at the ends of the ints** (#388). `range(-9223372036854775807, 9223372036854775807)`
+  is an error now (E512, more than 10,000,000 numbers), and `range(9223372036854775806,
+  9223372036854775807, 2)` has one number. Both went on without an end in every release and
+  took memory until the process was ended: the first one's size was reckoned in ints that
+  don't hold it, and the second one looked for the number behind the last.
+- **`json.stringify` writes texts by the word** (#388). Each key and each text was looked
+  at byte by byte for what JSON writes another way, and copied by a call. Now that goes
+  eight bytes at a time, and a short one is written where it belongs in two moves. Long
+  texts take 0.69 of the cycles, a list of short words 0.89, a list of records 0.92.
+  Not a byte of any output is another.
+- **`join` writes a text once** (#388). It was put together in a buffer that grew as it
+  went, and copied from there. Now the parts say how long they are, and each is written
+  where it stays. Only a list with a float, a list or a map in it goes by way of the
+  buffer. Joining forty numbers takes 0.79 of the cycles, and five texts 0.93.
+- **A method of a large map costs one lookup less** (#388). `counts.inc(word)`, `m.has(k)`
+  and `m.get(k, 0)` looked for a function of the map's own under the method's name first,
+  at each call. A map of more than 32 keys knows now whether it was ever given such a key.
+  Those three take 0.86 to 0.90 of the instructions.
+- **A long list is sorted in a quarter of the time** (#388, decision 0046). `sort` and `sort_by`
+  compared two whole values some thirteen times for each item of a list of ten thousand.
+  Now each key is made into a number that goes where the key goes: a number's own value, a
+  text's first eleven bytes. The numbers are sorted, and the values are asked only where
+  two numbers are equal and don't say it all. That goes for keys of one kind and for lists
+  of such parts: `people.sort_by(pack(p) => [p.city, -p.age])` sorts by city, and then the
+  people of each city by age. The order is what it was. Ten thousand numbers or names take
+  0.23 to 0.24 of the cycles, as many records sorted by two keys 0.40, ten numbers 0.63 to
+  0.69, and lists of two or three items what they took.
 - **A `snuff` that a `finally` drops leaves the first one alone** (#388). Here the `break`
   drops the second `snuff`, and the function gives `n`:
 
