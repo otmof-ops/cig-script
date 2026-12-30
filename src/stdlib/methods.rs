@@ -275,29 +275,19 @@ fn s_find(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 /// `s.slice(start[, end])`, by characters. The whole text is the string
 /// itself, shared; one character is [`crate::value::char_str`]'s; a text
 /// of one-byte characters is cut where its bytes lie, and is read for that
-/// at its first slice alone ([`Text::is_one_byte`]); any other is walked
-/// once for its length and once more as far as the slice's end. No list of
-/// the characters is made.
+/// at its first slice alone ([`Text::is_one_byte`]); any other says where a
+/// character begins ([`Text::byte_of`]). No list of the characters is made.
 fn s_slice(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "slice", s)?;
-    let one_byte = Text::is_one_byte(text);
     let count = Text::characters(text);
     let (start, end) = slice_bounds(a, count, "slice", s)?;
     if start == 0 && end == count {
         return Ok(a[0].clone());
     }
-    // Where the characters `start` and `end` begin, in bytes.
-    let (from, to) = if one_byte {
-        (start, end)
-    } else {
-        let mut starts = text.char_indices().map(|(at, _)| at);
-        let from = starts.nth(start).unwrap_or(text.len());
-        let to = match end - start {
-            0 => from,
-            n => starts.nth(n - 1).unwrap_or(text.len()),
-        };
-        (from, to)
-    };
+    // Where the characters `start` and `end` begin, in bytes. Neither is past
+    // the text's end.
+    let from = Text::byte_of(text, start).unwrap_or(text.len());
+    let to = Text::byte_of(text, end).unwrap_or(text.len());
     let mut chars = text[from..to].chars();
     Ok(match (chars.next(), chars.next()) {
         (Some(one), None) => crate::value::char_str(one),
@@ -639,13 +629,7 @@ fn l_join(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 }
 fn l_unique(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "unique", s)?.borrow().clone();
-    let mut out: Vec<Value> = Vec::new();
-    for item in items {
-        if !out.iter().any(|v| v.equals(&item)) {
-            out.push(item);
-        }
-    }
-    Ok(Value::list(out))
+    Ok(Value::list(super::unique::unique(items)))
 }
 fn l_flatten(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "flatten", s)?.borrow().clone();

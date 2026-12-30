@@ -21,6 +21,21 @@ use std::rc::Rc;
 pub type List = Rc<RefCell<Items>>;
 pub type Map = Rc<RefCell<crate::shape::Entries>>;
 
+/// Puts `more`'s items behind those of `list`, where it lies, for `list = list +
+/// more`. Only the one holder of a list can do that: nobody can tell then that it
+/// isn't a new one. So a list that grows by a little each time is copied a few times
+/// in all, and not each time.
+///
+/// `false`, and nothing is changed, where somebody else holds the list too. `more`
+/// is another list then: two registers would hold it if it were the same.
+pub(crate) fn takes_items(list: &mut List, more: &List) -> bool {
+    let (Some(list), Ok(more)) = (Rc::get_mut(list), more.try_borrow()) else {
+        return false;
+    };
+    list.get_mut().extend(more.iter().map(Value::copy));
+    true
+}
+
 /// A list's items. It reads and is changed as the `Vec` it holds (it
 /// derefs to it); what it adds is its drop, which is no deeper on the
 /// stack however deep the list is nested ([`crate::drops`]).
