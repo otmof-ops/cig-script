@@ -1,8 +1,8 @@
 [
     {
-        "name": "s19-all",
+        "name": "soon3-now",
         "repository": "cig-compile",
-        "commit": "5f8055c0cd9a6dda3b9c7e4a731f25c7856effba",
+        "commit": "e55b49de28daea050ba44958cedb6c6f2b0a349e",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
