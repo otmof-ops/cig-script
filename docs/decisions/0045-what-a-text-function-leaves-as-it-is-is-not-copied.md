@@ -24,6 +24,7 @@ We timed some sixty things that scripts do all day, one at a time, beside seven 
 4. **A compiled pattern is there once, and is lent.** It's found by the address of the text it stands in, which is the same each time in a script, and else by what it says. A thread keeps 128 patterns, and up to 128 older ones until as many new ones have come: a script that makes its patterns while it runs no longer keeps them all.
 5. **`int(text)` reads up to 18 digits by itself** and leaves everything else (spaces, a plus, a point, an error) to the slower way.
 6. **A pattern has two forms** (since 2026-12-30). `\w` stands for some 140,000 letters and digits, and to compile a pattern with one in it for all of them takes 0.3 to 0.9 milliseconds, up to three quarters of what cig takes to start. In a text of ASCII it finds the same if it stands for 63, and that takes ten microseconds. cig knows of each text whether it's ASCII. So a pattern is compiled in the plain form when the first such text comes, and in the whole form when another one does. It has the whole one alone if it's not ASCII itself, names characters by number or by kind (`\x`, `\u`, `\p`), or turns Unicode on or off (`(?u)`). With `(?i)`, `\u{17f}` is an `s`. One thing can be seen: a pattern that's too large in whole (`\w{1000}`) was an error for every text, and is one now only for a text beyond ASCII.
+7. **What is read lies where it stays** (since 2026-12-31). `fs.read_text`, `fs.read_lines` and `stdin()` had the library read into a buffer of its own, which grew as the input came, and then copied that into a text. Now the system writes into the text's own block. A file says how long it is, and gets a block of that size and a byte more, so that its end shows without another look. So does standard input where that is a file. A pipe begins with 8 KB and doubles. The bytes are looked at once: whether they are UTF-8, and whether each is a character. And `lines` finds the ends of lines thirty-two bytes at a time.
 
 What the functions give is what they gave.
 
@@ -43,10 +44,15 @@ One operation in a loop over 64 different inputs, in machine code, in nanosecond
 
 Ten small programs of the kind that scripts are written for, on the interpreter alone, each build in five layouts of the heap: 0.93 of the instructions and 0.90 of the cycles in the mean, with the hash of [0044](0044-a-maps-hash-is-two-multiplications.md) in it. A page from a template takes 0.63 of the cycles, and counting words 0.71. With machine code the same two take 0.70 and 0.59 of the time. None of the ten takes more than 1.01 of the cycles, and of all 75 programs that we count the worst takes 1.012 of the instructions.
 
+A file of 6.6 MB with 100,000 lines, whole scripts from their start to their end, as shipped (user mode and the system's, over five layouts of the code):
+
+@READ@
+
 ## What holds it
 
 - `first`, `count`, `split`, `replace`, `lower` and `upper` against the library's own over 630 pairs of texts, of all lengths around the edges of a search, with capitals and characters of one to four bytes, and texts made of one or two different characters, in which what's looked for nearly comes again and again.
 - What is all of a text is that text, asked by its address.
 - A pattern in use stays while 2,560 others come and go, and no more than 256 are kept.
 - Both forms find the same: 3,000 random patterns with groups, flags, classes and edges, each asked of twelve random texts of ASCII with control characters in them, for the first place, every place, the groups and a replacement. Those that must have the whole form alone are named in a test.
+- What is read, in pieces of one byte, seven, 4,096 and all at once: texts of ten lengths around the first room there is, with the right length expected, a wrong one and none. What is no UTF-8 gives no text, and an error in the middle goes on. A file says what the library's `read_to_string` says, with the same words where it can't be read. The lines of 5,000 random texts are the library's. @FAULTS@
 - The scripts of the suite on both engines, and 13 mistakes planted in these functions and in the store of patterns, each of which the tests see. Two had got past the first set of tests, which then got capitals and patterns of one length.
