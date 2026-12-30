@@ -111,7 +111,9 @@ impl Head {
 /// The block is as long as the text needs, and on to the next of the sizes that
 /// blocks have. It lies at a multiple of eight, as this does: whoever compares
 /// texts a word at a time reads a few bytes behind the end of one, in the last
-/// word that has a byte of it, and leaves them out.
+/// word that has a byte of it, and leaves them out. And whoever wants the first
+/// byte may read it before it's known that there is one: an empty text has room
+/// for it.
 pub const BYTES: usize = size_of::<Head>();
 
 // The header is what the page above says, on every target cig is built
@@ -144,10 +146,12 @@ pub struct Text {
 /// next of the sizes that blocks have. Those are 16 bytes apart up to 128, and four for
 /// each doubling from there on. They are the allocator's own sizes, so this takes no memory
 /// that a shorter block wouldn't take, and a text that is made longer again and again
-/// ([`Text::push`]) moves once for each of them. `None` where there is no such block: its
-/// size is past what an allocation may have.
+/// ([`Text::push`]) moves once for each of them. An empty text's block is as long as one of a
+/// single byte. `None` where there is no such block: its size is past what an allocation may
+/// have.
 #[inline]
 const fn size_of_block(len: usize) -> Option<usize> {
+    let len = if len == 0 { 1 } else { len };
     let size = match BYTES.checked_add(len) {
         Some(size) if size <= LARGEST.size() => size,
         _ => return None,
@@ -277,8 +281,9 @@ fn measured<'a>(
     Some((len, known))
 }
 
-/// So many bytes lie behind the head in the block of any text that isn't empty, whether or
-/// not all are the text's: a block has a multiple of sixteen ([`size_of_block`]).
+/// So many bytes lie behind the head in the block of any text, whether or not all are the
+/// text's: a block has a multiple of sixteen, and an empty text's is no shorter than another's
+/// ([`size_of_block`]).
 const PIECE: usize = 16 - BYTES % 16;
 
 /// `s` into `place`, which is as long. Most parts of a text are short, and calling the C
@@ -360,10 +365,10 @@ impl<'b> Rest<'b> {
     fn text(&mut self, text: &Text) {
         let len = text.len();
         match self.0.first_chunk_mut::<PIECE>() {
-            Some(piece) if (1..=PIECE).contains(&len) => {
-                // SAFETY: the text isn't empty, so its block has a piece behind the head. It may
-                // have bytes that nobody wrote, as `MaybeUninit` may. No text that is lent to be
-                // read lies in the block of one that isn't written yet.
+            Some(piece) if len <= PIECE => {
+                // SAFETY: a text's block has a piece behind the head. It may have bytes that
+                // nobody wrote, as `MaybeUninit` may. No text that is lent to be read lies in the
+                // block of one that isn't written yet.
                 *piece = unsafe {
                     let first = text.at.as_ptr().cast::<u8>().add(BYTES);
                     first.cast::<[MaybeUninit<u8>; PIECE]>().read()
@@ -1285,6 +1290,9 @@ mod tests {
         for len in (0..up_to).chain([1 << 20, (1 << 20) + 1, 123_456_789]) {
             let (needs, size) = (BYTES + len, size_of_block(len).expect("a size"));
             assert!(size >= needs && size % 16 == 0, "{len}");
+            // Machine code reads the first byte of a text that may be empty.
+            assert!(size > BYTES, "{len}");
+            let needs = needs.max(BYTES + 1);
             assert!(
                 size - needs < 16 || size * 4 <= needs * 5,
                 "{size} for {needs}"
