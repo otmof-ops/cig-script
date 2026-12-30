@@ -15,9 +15,14 @@ to, the C library's and the standard library's too, in 0.2 seconds and without a
 link has those functions side by side, and the constants they refer to. The linker is told so by a
 script that adds to its own: what the script names and is not there costs nothing.
 
+A run that goes on for more than some milliseconds comes to 300 functions more, half a megabyte
+that lay in 30 other pieces. So behind those of a start lie the ones that the programs of
+bench/compute come to, those first that most of them do.
+
 Linux, on x86-64 and 64-bit ARM, with GNU's linker or LLVM's.
 """
 
+import collections
 import ctypes
 import hashlib
 import json
@@ -35,6 +40,9 @@ import tempfile
 # In how many pieces of 64 KB the code of a start may lie in the end. It is 12; far above that
 # the linker did not take the order.
 PIECES = 20
+
+# The programs that tell what a longer run comes to.
+LONGER = pathlib.Path(__file__).resolve().parent.parent / "bench" / "compute"
 
 # A script of the everyday kind, for what a start runs beyond a greeting's.
 EVERYDAY = """\
@@ -345,6 +353,16 @@ class Starts:
         shutil.rmtree(self.dir / ".cigscript")
         return list(dict.fromkeys(order + self.of("run", hello)))
 
+    def longer(self, start):
+        """The functions that longer runs come to beyond those of a start: first the ones that most
+        of the programs do, and among those that as many do, the ones that come first in a run."""
+        runs = [self.of("run", program) for program in sorted(LONGER.glob("*.cig"))]
+        if not runs:
+            fail(f"no program in {LONGER}")
+        shared = collections.Counter(f for met in runs for f in met)
+        place = {f: n for met in runs for n, f in enumerate(met)}
+        return sorted(shared.keys() - set(start), key=lambda f: (-shared[f], place[f], f))
+
 
 def constants(path, functions):
     """The sections of constants in the object `path` that the functions in `functions` refer to,
@@ -370,21 +388,22 @@ def constants(path, functions):
     return [name for name in dict.fromkeys(names[n] for n in found) if not name.startswith(merged)]
 
 
-def in_front(program, order, objects):
-    """What tells the linker to put the functions of `order` in front of the rest of the code, and
-    their constants in front of the other constants."""
+def in_front(program, start, longer, objects):
+    """What tells the linker to put the functions of `start` in front of the rest of the code, those
+    of `longer` behind them, and the constants of both in front of the others in the same way."""
     # Copies of one function are told apart by a number, which may be another one the next time.
     plain = lambda name: re.sub(r"\.\d+$", "", name)
     several = {plain(n) for names in program.names.values() for n in names if plain(n) != n}
-    functions = list(dict.fromkeys(plain(name) for f in order for name in program.names[f]))
+    first = list(dict.fromkeys(plain(name) for f in start for name in program.names[f]))
+    functions = list(dict.fromkeys(first + [plain(name) for f in longer for name in program.names[f]]))
     lines = []
     for name in functions:
         # A section has its function's name. One that is hot, cold or for the start says so first.
         sections = [f".text.{kind}{name}" for kind in ("", "unlikely.", "hot.", "startup.")]
         copies = [f"{section}.[0-9]*" for section in sections if name in several]
         lines.append(" ".join(sections + copies))
-    texts = [name for path in objects for name in constants(path, set(functions))]
-    texts += [".rodata.cst*", ".rodata.str*"]
+    texts = [name for of in (first, functions) for path in objects for name in constants(path, set(of))]
+    texts = [*dict.fromkeys(texts), ".rodata.cst*", ".rodata.str*"]
     script = ""
     # `.text` alone is assembly that nobody named: 3 KB in all. The constants begin on a page of
     # their own: without that they lie behind the code, and can be run as it can.
@@ -436,7 +455,8 @@ def main(args):
     with Starts(out) as starts:
         # The one object that is all of cig's Rust.
         objects = [a for a in args if a.endswith(".rcgu.o")]
-        script = in_front(starts.program, starts.all(), objects)
+        start = starts.all()
+        script = in_front(starts.program, start, starts.longer(start), objects)
     order = out.with_name(f"{out.name}.ld")
     order.write_text(script, encoding="utf-8")
     subprocess.run([*link, f"-Wl,-T,{order}"], check=True)
