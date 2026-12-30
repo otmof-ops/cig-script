@@ -1,10 +1,10 @@
 [
   {
-    "name": "o-tests",
+    "name": "w-tests",
     "repository": "cig-compile",
-    "commit": "726b2e71a33aebc515df9d9ad831ccbe1f62b758",
-    "os": "macos-latest",
+    "commit": "f89aabe70735909001416e9ba9c9449ebba85052",
+    "os": "windows-latest",
     "minutes": 60,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\ncargo test --locked --release --workspace --no-fail-fast -- --skip differential"
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\ncargo test --locked --release --workspace --no-fail-fast -- --skip differential"
   }
 ]
