@@ -32,6 +32,12 @@
 //! came of it is the run's to say at its end ([`refused`]), and the kept
 //! profile's mark is made of that.
 //!
+//! **The native code as a whole is checked in parts of a run** ([`Check`]; decision 0012).
+//! Whether a script is faster with its native code its own runs say, and somebody has to
+//! have run on the bytecode for that. A whole run takes thirty times as long there where the
+//! native code is good. So a run has all of it off for a moment now and then, a fiftieth of
+//! its time at the most, and reckons what it would have taken without.
+//!
 //! **Nothing is held up and no frame is lost.** A function is only tried whose
 //! frame meets a way back into its body in every turn of every loop
 //! ([`super::native::BodyEntry::share`]), so whichever way it goes, it is there
@@ -64,18 +70,22 @@ pub(crate) struct Rule {
     /// Every trial ends with the function given up, at its first look and
     /// whatever the clock says. For the suites.
     gives_up: bool,
+    /// No function is tried: the whole of the native code is off and on again,
+    /// one part right after the other to the run's end. For the suites.
+    whole: bool,
 }
 
 impl Rule {
-    /// The rule of a suite's runs, `<turn>:<first>` or `<turn>:<first>:give-up`
-    /// ([`Rule`]'s fields of these names): every function that can be tried is,
-    /// one right after the other.
+    /// The rule of a suite's runs, `<turn>:<first>`, `<turn>:<first>:give-up` or
+    /// `<turn>:<first>:whole` ([`Rule`]'s fields of these names): every function
+    /// that can be tried is, one right after the other, or all are at once.
     pub(crate) fn read(said: &str) -> Option<Rule> {
         let mut parts = said.split(':');
         let (turn, first) = (parts.next()?, parts.next()?);
-        let gives_up = match (parts.next(), parts.next()) {
-            (None, _) => false,
-            (Some("give-up"), None) => true,
+        let (gives_up, whole) = match (parts.next(), parts.next()) {
+            (None, _) => (false, false),
+            (Some("give-up"), None) => (true, false),
+            (Some("whole"), None) => (false, true),
             _ => return None,
         };
         let first = first.parse().ok()?;
@@ -86,6 +96,7 @@ impl Rule {
             rests: 0,
             worth: u64::MAX,
             gives_up,
+            whole,
         })
     }
 }
@@ -109,6 +120,7 @@ const RULE: Rule = Rule {
     rests: 200,
     worth: 50,
     gives_up: false,
+    whole: false,
 };
 
 /// The turns each side has when they are compared, and at the last of these the
@@ -123,7 +135,7 @@ const LAST_LOOK: usize = 14;
 /// stops more (the one that ends it comes up to a sample late, and one more
 /// passes before the other side's code is all that runs).
 pub(crate) const A_WHOLE_TRIAL: u64 =
-    RULE.soon + 2 * (LAST_LOOK as u64) * (RULE.turn as u64 + 2 * super::feedback::QUANTUM);
+    RULE.soon + 2 * (LAST_LOOK as u64) * (RULE.turn as u64 + 2 * super::feedback::APART);
 
 /// A run of `steps` steps holds a whole trial twice: one as long has a trial's
 /// answer by its middle, and is on the faster path for the rest. A try is asked
@@ -136,6 +148,42 @@ pub(crate) const fn holds_a_trial_twice(steps: u64) -> bool {
 /// turn made this much longer; and a refused function's is faster where the run
 /// is faster with it, the turns with it made so much longer.
 const MARGIN: f64 = 1.01;
+
+/// The steps a body is given at a time where a run that is checked begins, and the most it's
+/// given: as many as take half a millisecond, so that the run comes by often enough for a
+/// stretch without native code to begin ([`goes_by_time`]). A step that has the runtime
+/// do much takes a hundred times as long as one that adds two numbers.
+pub(crate) const CHECKED: u32 = 1 << 14;
+const MOST_CHECKED: u32 = 1 << 17;
+
+/// When the first stretch may begin: so many milliseconds into the run, and up to twice as
+/// many more, as is drawn.
+const FIRST_STRETCH: f64 = 10.0;
+
+/// A stretch times so many parts of so many steps, and the middle one of them counts. A step
+/// that takes as long as thousands of others is work of the runtime's, which takes as long with
+/// the native code. The bytecode is not to look dearer for it.
+///
+/// The steps have to be the same count wherever a stretch begins: if it went by the clock, or by
+/// what a step took just before, the dear steps would speak for more than there are of them.
+/// There are fewer only where a step takes long with the native code too: as many in a stretch
+/// as take so many milliseconds there, and never fewer in a part than the least.
+const PARTS: u64 = 8;
+const PART: u64 = 1 << 10;
+const LONGEST: f64 = 0.3;
+const FEWEST: u64 = 1 << 5;
+
+/// In front of them so many parts go by untimed. The native code had the caches for
+/// itself, and the bytecode's own code and data have to come back: a step takes twice as long at
+/// first, and still a fifth longer after 8,000 steps where a script does many different things.
+const UNTIMED: u64 = 16;
+
+/// Behind a stretch the run has so many times as long for itself as it cost, or an eighth of its
+/// time so far where that is more; give or take half of it, as is drawn. What it cost is what it
+/// took beyond what the native code takes, but no less than a fifth of it all.
+const APART: f64 = 50.0;
+const OF_ITS_TIME: f64 = 8.0;
+const COSTS: f64 = 0.2;
 
 /// How seldom two sides that are the same may look as far apart: for giving the
 /// native code up, and for keeping it.
@@ -153,7 +201,57 @@ pub(crate) struct Trying {
     /// The entry the run started with holds a body to be tried: the first look
     /// comes soon.
     expects: bool,
+    /// The native code as a whole is checked, in parts of the run.
+    check: Option<Box<Check>>,
     state: Option<Box<State>>,
+}
+
+/// A run's check of its native code as a whole (decision 0012). At places that are drawn all
+/// of it is off for a stretch, and what a step takes there is what each step since the last
+/// stretch would have taken. What they took with the native code the run knows of itself.
+///
+/// The places are drawn by the count of steps and not by the clock, or the dear steps would
+/// speak for the cheap ones. A script may do one thing first and another later, so the
+/// stretches go on, further and further apart the longer the run goes on.
+#[derive(Default)]
+struct Check {
+    /// The build that is checked.
+    build: usize,
+    /// The count at which the next stretch begins, or the clock where that comes first: the
+    /// steps may have got much dearer. 0 before the run was looked at, and no count before
+    /// [`FIRST_STRETCH`].
+    due: (u64, u64),
+    off: Option<Stretch>,
+    /// What the next sample was owed when that began.
+    owed: u64,
+    /// The count and the clock at the first look, and at the end of the last stretch.
+    began: (u64, u64),
+    until: (u64, u64),
+    /// How much longer the time between the two would have been without native code, by the
+    /// stretches in it, and how many these are.
+    longer: f64,
+    stretches: usize,
+    /// The run goes on for so long that it tries its functions one by one from here on, or it
+    /// can have no stretches.
+    is_over: bool,
+}
+
+/// A stretch of a run without its native code.
+struct Stretch {
+    /// The functions that are off.
+    funcs: Vec<usize>,
+    /// The count and the clock when they went off.
+    off: (u64, u64),
+    /// The steps of a part.
+    part: u64,
+    /// The count and the clock where this part began. What ran before the first belongs to
+    /// neither side.
+    since: Option<(u64, u64)>,
+    /// What a step took in each part that is over.
+    paces: Vec<f64>,
+    /// The count where the timing began, and what the functions' native code had counted
+    /// there: a frame may have stayed in it.
+    counted: (u64, u64),
 }
 
 #[derive(Default)]
@@ -241,8 +339,22 @@ impl Trying {
             may,
             due: 0,
             expects: false,
+            check: rule.filter(|rule| rule.whole).map(|_| Box::default()),
             state: None,
         }
+    }
+
+    /// The whole of the run's native code is being checked.
+    pub(crate) fn is_checked(&self) -> bool {
+        self.check.as_ref().is_some_and(|check| !check.is_over)
+    }
+
+    /// [`Trying::new`], for a run whose native code as a whole is to be `checked`.
+    pub(crate) fn checking(mut self, checked: bool) -> Trying {
+        if checked {
+            self.check.get_or_insert_with(Default::default);
+        }
+        self
     }
 
     /// [`Trying::new`], for a run whose entry holds a body to be tried
@@ -272,13 +384,38 @@ impl Trying {
 #[inline]
 pub(super) fn at_a_stop(interp: &mut Interp, program: &Rc<Program>) -> bool {
     match &interp.trying {
-        Some(trying) if interp.steps() >= trying.due => {}
+        Some(trying) if trying.is_checked() || interp.steps() >= trying.due => {}
         _ => return false,
     }
     // Whatever asks for more puts it back.
     let Some(mut trying) = interp.trying.take() else {
         return false;
     };
+    // One thing at a time: no function is tried while the whole is checked.
+    if let Some(check) = trying.check.as_mut().filter(|check| !check.is_over) {
+        let was_off = check.is_off();
+        let changed = check.look(interp.steps(), program, &trying.rule);
+        if check.is_over && !trying.rule.whole {
+            program.in_slices(SLICE);
+        }
+        // Without its native code the run takes no samples, and comes by after a stretch.
+        // Nothing else moves the stop on that it stands at. What the next sample was owed in
+        // front of that it's owed behind it, so a stretch costs them its own steps and no more.
+        match (check.stops_after(&trying.rule), was_off) {
+            (Some(steps), true) => interp.comes_by_after(steps),
+            (Some(steps), false) => {
+                check.owed = interp.sample_owed();
+                interp.comes_by_after(steps);
+            }
+            (None, true) => interp.comes_by_after(check.owed),
+            (None, false) => {}
+        }
+        if let Some(at) = check.has_to_come_by(interp.steps(), &trying.rule) {
+            interp.comes_by_at(at);
+        }
+        interp.trying = Some(trying);
+        return changed;
+    }
     // How the kept profile says the trial of a refused function stands: read
     // once, when its trial is due.
     let kept = trying
@@ -493,6 +630,207 @@ impl Trying {
     }
 }
 
+impl Check {
+    /// What is due at the count `steps`: whether the functions have other code than before.
+    #[cold]
+    #[inline(never)]
+    fn look(&mut self, steps: u64, program: &Program, rule: &Rule) -> bool {
+        let build = program.builds.get();
+        let Some(now) = clock(steps, !self.is_off()) else {
+            self.is_over = true;
+            return false;
+        };
+        if self.due == (0, 0) || self.build != build {
+            // Another build has all of its functions, and is checked from the start. The clock
+            // is the thread's, and began with the run.
+            let first = (FIRST_STRETCH * crate::burn::paces::A_MILLISECOND as f64) as u64;
+            let from = if self.due == (0, 0) { 0 } else { now };
+            *self = Check {
+                build,
+                due: match rule.whole {
+                    true => (rule.first, u64::MAX),
+                    false => (u64::MAX, from + first),
+                },
+                began: (steps, now),
+                until: (steps, now),
+                ..Check::default()
+            };
+            return false;
+        }
+        let Some(stretch) = &mut self.off else {
+            let a_step = self.takes((steps, now));
+            if !rule.whole {
+                goes_by_time(a_step, program);
+                self.is_over = steps >= rule.first;
+            }
+            if self.due.0 == u64::MAX && now >= self.due.1 {
+                let first = FIRST_STRETCH * crate::burn::paces::A_MILLISECOND as f64;
+                self.due = in_a_while((steps, now), 2.0 * first * drawn_part(), a_step);
+            }
+            let waits = steps < self.due.0 && now < self.due.1;
+            if waits || self.is_over || !program.native_loaded() {
+                return false;
+            }
+            let Some(funcs) = program.to_check() else {
+                self.is_over = true;
+                return false;
+            };
+            if funcs.is_empty() {
+                return false;
+            }
+            #[cfg(test)]
+            tests::LATE.with(|all| all.borrow_mut().push(steps.saturating_sub(self.due.0)));
+            program.all_run_native(&funcs, None);
+            let fits = LONGEST * crate::burn::paces::A_MILLISECOND as f64 / a_step;
+            self.off = Some(Stretch {
+                funcs,
+                off: (steps, now),
+                part: PART.min(fits as u64 / PARTS).max(FEWEST),
+                since: None,
+                paces: Vec::new(),
+                counted: (0, 0),
+            });
+            return true;
+        };
+        let Some((from, then)) = stretch.since else {
+            stretch.counted = (steps, program.counted_by_all(&stretch.funcs));
+            // The count itself takes a little, where there are many functions.
+            stretch.since = clock(steps, false).map(|now| (steps, now));
+            return false;
+        };
+        // The run comes by behind a part ([`Check::stops_after`]), or later.
+        let ran = steps.saturating_sub(from);
+        if rule.whole && ran < u64::from(rule.turn) {
+            return false;
+        }
+        let pace = now.saturating_sub(then) as f64 / ran.max(1) as f64;
+        stretch.paces.push(pace);
+        if !rule.whole && (stretch.paces.len() as u64) < PARTS {
+            stretch.since = Some((steps, now));
+            return false;
+        }
+        stretch.paces.sort_by(f64::total_cmp);
+        let middle = (stretch.paces.len() - 1) / 2;
+        let without = stretch.paces.get(middle).copied().unwrap_or(pace);
+        let (from, before) = stretch.counted;
+        let ran = steps.saturating_sub(from);
+        #[cfg(test)]
+        tests::STRETCHES.with(|all| all.borrow_mut().push(ran));
+        let counted = program.counted_by_all(&stretch.funcs);
+        if counted.saturating_sub(before) <= ran / 10 {
+            let (steps_before, before) = self.until;
+            let took = now.saturating_sub(before) as f64;
+            self.longer += steps.saturating_sub(steps_before) as f64 * without - took;
+            self.until = (steps, now);
+            self.stretches += 1;
+        }
+        program.all_run_native(&stretch.funcs, Some(program.slice.get()));
+        let off = stretch.off;
+        self.off = None;
+        self.due = match rule.whole {
+            true => (steps.saturating_add(u64::from(rule.turn)), u64::MAX),
+            false => self.rests(off, (steps, now)),
+        };
+        true
+    }
+
+    /// What a step has taken in this run so far.
+    fn takes(&self, (steps, now): (u64, u64)) -> f64 {
+        let lived = now.saturating_sub(self.began.1).max(1) as f64;
+        lived / steps.saturating_sub(self.began.0).max(1) as f64
+    }
+
+    /// When the stretch behind one that began at `off` is due.
+    fn rests(&self, off: (u64, u64), (steps, now): (u64, u64)) -> (u64, u64) {
+        let took = now.saturating_sub(off.1) as f64;
+        let with = steps.saturating_sub(off.0) as f64 * self.takes(off);
+        let cost = (took - with).max(took * COSTS);
+        let lived = now.saturating_sub(self.began.1) as f64;
+        let rests = (cost * APART).max(lived / OF_ITS_TIME) * (0.5 + drawn_part());
+        in_a_while((steps, now), rests, self.takes((steps, now)))
+    }
+
+    /// The count behind `steps` at which the run has to come by, in the middle of whatever it
+    /// does then. A stretch that was due and could not begin, since no function had been in its
+    /// machine code, holds none of them back: the run looks again in a while.
+    fn has_to_come_by(&self, steps: u64, rule: &Rule) -> Option<u64> {
+        let waits = !self.is_over && self.off.is_none() && self.due.0 != u64::MAX;
+        let a_while = match rule.whole {
+            true => rule.turn,
+            false => CHECKED,
+        };
+        waits.then_some(match self.due.0 > steps {
+            true => self.due.0,
+            false => steps.saturating_add(u64::from(a_while)),
+        })
+    }
+
+    /// All of the native code is off.
+    fn is_off(&self) -> bool {
+        self.off.is_some()
+    }
+
+    /// How many steps the run goes on for before it comes by again while its native code is off.
+    /// `None` while it's on.
+    fn stops_after(&self, rule: &Rule) -> Option<u64> {
+        let stretch = self.off.as_ref()?;
+        Some(match (rule.whole, stretch.since) {
+            (true, _) => u64::from(rule.turn),
+            (false, None) => stretch.part * UNTIMED,
+            (false, Some(_)) => stretch.part,
+        })
+    }
+}
+
+/// The count of steps that is reached in `a_while`, where one takes `a_step`, and the clock when
+/// it takes far longer than that.
+fn in_a_while((steps, now): (u64, u64), a_while: f64, a_step: f64) -> (u64, u64) {
+    let after = (a_while / a_step) as u64;
+    // One less than all there are: that says no count is known.
+    let at = steps.saturating_add(after).min(u64::MAX - 1);
+    (at, now.saturating_add((a_while * 4.0) as u64))
+}
+
+/// The machine code is given as many steps at a time as take half a millisecond, where one takes
+/// `a_step`.
+fn goes_by_time(a_step: f64, program: &Program) {
+    let fits = crate::burn::paces::A_MILLISECOND as f64 / 2.0 / a_step;
+    let fits = (fits as u32).clamp(CHECKED, MOST_CHECKED);
+    let has = program.slice.get();
+    // Each body is told, so not for a little.
+    if fits / 2 >= has || fits <= has / 2 {
+        program.in_slices(fits);
+    }
+}
+
+/// All of the run's native code is off for a moment.
+pub(super) fn has_all_off(interp: &Interp) -> bool {
+    let check = interp
+        .trying
+        .as_ref()
+        .and_then(|trying| trying.check.as_ref());
+    check.is_some_and(|check| check.is_off())
+}
+
+/// How much longer this run would have taken without its native code, by the stretches it had
+/// without: nanoseconds, or on Windows cycles. `None` where it had none.
+pub(crate) fn longer_without(interp: &Interp) -> Option<f64> {
+    let check = interp.trying.as_ref()?.check.as_ref()?;
+    let now = clock(interp.steps(), !check.is_off())?;
+    let known = check.until.1.saturating_sub(check.began.1) as f64;
+    let all = now.saturating_sub(check.began.1) as f64;
+    (check.stretches != 0 && known > 0.0).then(|| check.longer * all / known)
+}
+
+/// Evenly drawn between 0 and 1, and 0 where the system gives no random number.
+fn drawn_part() -> f64 {
+    let mut bytes = [0u8; 4];
+    match getrandom::getrandom(&mut bytes) {
+        Ok(()) => f64::from(u32::from_le_bytes(bytes)) / f64::from(u32::MAX),
+        Err(_) => 0.0,
+    }
+}
+
 impl Trial {
     /// Where the turns have come to a look: `Some` with whether the run is
     /// slower with the native code, when that is decided.
@@ -602,7 +940,7 @@ fn draw() -> bool {
 /// cycles ([`crate::burn::paces::worked`]): a trial holds one turn's to
 /// another's, whatever the unit. A test's clock goes by the steps, `steps` of
 /// them so far, and by whether the function that is tried is `open`.
-fn clock(steps: u64, open: bool) -> Option<u64> {
+pub(super) fn clock(steps: u64, open: bool) -> Option<u64> {
     #[cfg(test)]
     if let Some(now) = tests::clock_now(steps, open) {
         return Some(now);
@@ -627,6 +965,12 @@ pub(crate) mod tests {
     }
 
     thread_local! {
+        /// The steps of each stretch that a check timed without native code.
+        pub(crate) static STRETCHES: std::cell::RefCell<Vec<u64>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+        /// How many steps behind its count each stretch began.
+        pub(crate) static LATE: std::cell::RefCell<Vec<u64>> =
+            const { std::cell::RefCell::new(Vec::new()) };
         /// What [`drawn_below`] draws on this thread, where a test says.
         pub(crate) static DRAWN: Cell<Option<u64>> = const { Cell::new(None) };
         static CLOCK: Cell<Option<Clock>> = const { Cell::new(None) };
@@ -673,7 +1017,32 @@ pub(crate) mod tests {
             rests: 0,
             worth,
             gives_up: false,
+            whole: false,
         };
+        by(rule, (open, closed), f)
+    }
+
+    /// `f` with all of the native code off and on again in turns of `turn` steps, one after the
+    /// other from the first step to the last.
+    pub(crate) fn trying_the_whole<T>(turn: u32, paces: (u64, u64), f: impl FnOnce() -> T) -> T {
+        let rule = Rule {
+            turn,
+            first: 0,
+            whole: true,
+            ..RULE
+        };
+        by(rule, paces, f)
+    }
+
+    /// `f` by the rule of a user's runs, with a clock on which a step takes `paces.0` nanoseconds
+    /// with native code and `paces.1` without.
+    pub(crate) fn by_the_clock<T>(paces: (u64, u64), f: impl FnOnce() -> T) -> T {
+        by(RULE, paces, f)
+    }
+
+    /// `f` with trials by `rule`, and a clock on which a step takes `open` with native code and
+    /// `closed` without.
+    pub(crate) fn by<T>(rule: Rule, (open, closed): (u64, u64), f: impl FnOnce() -> T) -> T {
         RULE_NOW.with(|r| r.set(Some(rule)));
         let clock = Clock {
             open,
@@ -730,7 +1099,7 @@ pub(crate) mod tests {
     #[test]
     fn the_shortest_run_a_try_is_asked_of_holds_a_whole_trial_twice() {
         // The wait and 28 turns, with two stops' slack each.
-        let turn = u64::from(RULE.turn) + 2 * crate::vm::feedback::QUANTUM;
+        let turn = u64::from(RULE.turn) + 2 * crate::vm::feedback::APART;
         assert_eq!(A_WHOLE_TRIAL, RULE.soon + 28 * turn);
         assert_eq!(A_WHOLE_TRIAL, 5_635_928);
         let twice = |steps: u64| holds_a_trial_twice(steps);
@@ -766,6 +1135,12 @@ pub(crate) mod tests {
         let read = |said: &str| Rule::read(said).map(|r| (r.turn, r.first, r.gives_up));
         assert_eq!(read("5:10"), Some((5, 10, false)));
         assert_eq!(read("1:0:give-up"), Some((1, 0, true)));
+        assert_eq!(read("3:2:whole"), Some((3, 2, false)));
+        let whole = |said: &str| Rule::read(said).map(|r| r.whole);
+        assert_eq!(
+            (whole("3:2:whole"), whole("3:2")),
+            (Some(true), Some(false))
+        );
         for wrong in [
             "",
             "5",

@@ -3136,7 +3136,16 @@ pub(crate) enum Looked {
 ///
 /// `running` is what the run that asked has a frame of, where it is not over
 /// ([`How::running`]).
-pub(crate) fn warm_unasked(script: &Path, running: &[u32]) -> Looked {
+///
+/// With `again` the run that starts it has ended and asked before, and the process of that
+/// question may be at work still. This one waits for it to end, and then looks at the profile
+/// as the run left it (decision 0015, section 5).
+pub(crate) fn warm_unasked(script: &Path, running: &[u32], again: bool) -> Looked {
+    if again && !nativecache::wait_until_free() {
+        return Looked::NotAsked("another is at work");
+    }
+    // What is left of the memory is looked at behind that: a compiler that ended gave its own
+    // back.
     warm_unasked_as(script, crate::program::privileged(), room(), running)
 }
 
@@ -3996,6 +4005,8 @@ pub struct WeighedFunction {
     /// least two to this power. `None` for a function no run sampled
     /// warm.
     pub bucket: Option<u8>,
+    /// What the runs counted of it that its samples don't say.
+    pub counted: Option<Counted>,
     /// What the compiler made of it.
     pub weighed: Verdict,
     /// How a trial of its native code stands, where the compiler's rule
@@ -4004,6 +4015,16 @@ pub struct WeighedFunction {
     pub tried: cig_native::profile::Tried,
     /// The native code that is kept holds its body to be tried.
     pub trying: bool,
+}
+
+/// What a run counts of a function where its steps say nothing ([`cig_native::profile::Loop`]):
+/// the most in one run, at least so often.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Counted {
+    /// Builtins called it. It counts no step.
+    Called(u64),
+    /// Its bytecode made one of its calls, and went into machine code for it.
+    IntoCode(u64),
 }
 
 /// What the compiler made of one function.
@@ -4117,16 +4138,43 @@ pub(crate) fn report_of(text: &str) -> Report {
 /// its indexes: its name (`None` for the top level and a lambda) and
 /// the line it starts at.
 fn functions_in(module: &cig_bytecode::Module) -> Vec<(Option<String>, u32)> {
-    fn walk(f: &cig_bytecode::Function, top: bool, out: &mut Vec<(Option<String>, u32)>) {
-        let named = !top && f.kind != cig_bytecode::FuncKind::Lambda && !f.name.is_empty();
-        out.push((named.then(|| f.name.clone()), f.span_base.line));
-        for child in &f.children {
-            walk(child, false, out);
-        }
+    let all = every_function(module).into_iter().enumerate();
+    all.map(|(index, f)| {
+        let is_named = index != 0 && f.kind != cig_bytecode::FuncKind::Lambda;
+        let named = is_named && !f.name.is_empty();
+        (named.then(|| f.name.clone()), f.span_base.line)
+    })
+    .collect()
+}
+
+/// The functions of `module`, each at its index.
+fn every_function(module: &cig_bytecode::Module) -> Vec<&cig_bytecode::Function> {
+    fn walk<'m>(f: &'m cig_bytecode::Function, out: &mut Vec<&'m cig_bytecode::Function>) {
+        out.push(f);
+        f.children.iter().for_each(|child| walk(child, out));
     }
     let mut out = Vec::new();
-    walk(&module.main, true, &mut out);
+    walk(&module.main, &mut out);
     out
+}
+
+/// What the runs counted of `function` where its steps say nothing: its places that are no
+/// `steps` in its code `instrs`.
+fn counted_in(
+    function: &cig_native::profile::Function,
+    instrs: &[cig_bytecode::Instr],
+) -> Option<Counted> {
+    let is_steps = |pc: u32| {
+        let d = cig_bytecode::decode(instrs, pc);
+        d.is_ok_and(|d| d.op == cig_bytecode::Op::STEPS)
+    };
+    let others = function.loops.iter().filter(|at| !is_steps(at.pc));
+    let others = others.map(|at| (at.pc, 1u64 << at.bucket.min(63)));
+    let first = others.clone().find(|(pc, _)| *pc == 0);
+    let most = others.map(|(_, times)| times).max();
+    first.map_or(most.map(Counted::IntoCode), |(_, times)| {
+        Some(Counted::Called(times))
+    })
 }
 
 /// Does the file at `path` end as a compiled program ends? Only its
@@ -4356,9 +4404,8 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
         }
     };
     let report = report_of(&report);
-    let heads = cig_bytecode::parse_module(&module)
-        .map(|module| functions_in(&module))
-        .map_err(|e| unreadable(e.to_string()))?;
+    let read = cig_bytecode::parse_module(&module).map_err(|e| unreadable(e.to_string()))?;
+    let heads = functions_in(&read);
     use cig_native::profile::Bucket;
     let sampled = |index: u32| {
         let function = kept.functions.iter().find(|f| f.index == index)?;
@@ -4366,6 +4413,11 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
             Bucket::Samples(k) => Some(k),
             Bucket::Reached => None,
         }
+    };
+    let all = every_function(&read);
+    let counted = |index: u32| {
+        let function = kept.functions.iter().find(|f| f.index == index)?;
+        counted_in(function, &all.get(index as usize)?.instrs)
     };
     // A trial's mark is one compiler's, and so is the body an entry holds
     // to be tried.
@@ -4398,6 +4450,7 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
                 name: head.and_then(|head| head.0.clone()),
                 line: head.map(|head| head.1),
                 bucket: sampled(index),
+                counted: counted(index),
                 weighed: match (weighed, unplanned) {
                     (Some((_, saves, carries, left_out)), _) => Verdict::Weighed {
                         saves: *saves,

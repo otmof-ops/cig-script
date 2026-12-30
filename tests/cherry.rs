@@ -3856,7 +3856,7 @@ mod with_a_stand_in {
     // start; what follows is the whole way once, and the two things a run
     // owes whoever started it, with the stand-in program.
 
-    /// `sum` turns its loop 250,000 times: 30 samples in one run, which is
+    /// `sum` turns its loop 250,000 times: 500,000 steps in one run, which is
     /// hot enough for a compiler to be asked (`tests/warm.rs` has it too).
     const HOT: &str =
         "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(250000)\n";
