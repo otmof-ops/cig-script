@@ -263,6 +263,7 @@ fn kind_tag(k: &Kind) -> &'static str {
         Kind::Exhale(_) => "exhale",
         Kind::Burn(_) => "burn",
         Kind::Try { .. } => "try",
+        Kind::LeaveTry { .. } => "leave",
         Kind::If { .. } => "if",
         Kind::Loop { .. } => "loop",
         Kind::ForEach { .. } => "foreach",

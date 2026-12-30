@@ -105,8 +105,12 @@ pub const VERSION: u32 = 4;
 /// `interp.l` that writes the register of its first operand may make a text or a list
 /// longer in the place into which the next instruction puts it (cig-script's decision 0033,
 /// point 9). So a body that has the VM run one has the registers that the next instruction
-/// reads in the frame, too.
-pub const INTERFACE: u32 = 16;
+/// reads in the frame, too. In interface 17
+/// [`Helpers::captured`](crate::Helpers::captured) says where the value of a cell lies that a
+/// register of the body's own function carries
+/// ([`layout::OWN_CELL`](crate::layout::OWN_CELL)), and a function that has such registers
+/// may have calls in place, which was no body before.
+pub const INTERFACE: u32 = 17;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64
