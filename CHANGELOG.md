@@ -51,6 +51,13 @@ the release does not publish without one (`tests/release_corpus.rs`,
   and `m.get(k, 0)` looked for a function of the map's own under the method's name first,
   at each call. A map of more than 32 keys knows now whether it was ever given such a key.
   Those three take 0.86 to 0.90 of the instructions.
+- **Machine code asks where a shared variable lies** (#388, decision 0018). A variable
+  that a function shares with one made inside it lives in a cell, and the VM had to read
+  and write it for machine code each time. Now the runtime says once where its value is
+  (`captured`, as for what a closure captured), and such a function may have the calls it
+  makes in place. Nothing in cig asks for it yet; the next cig-compile does.
+  `cig-native`'s interface is 17, so machine code that was made for an older one is made
+  again.
 - **A long list is sorted in a quarter of the time** (#388, decision 0046). `sort` and `sort_by`
   compared two whole values some thirteen times for each item of a list of ten thousand.
   Now each key is made into a number that goes where the key goes: a number's own value, a

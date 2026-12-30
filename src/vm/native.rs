@@ -2553,10 +2553,13 @@ impl Placing {
         };
         let calls = |func: usize| {
             let _ = program.ready(func, Span::default());
-            let of = program.funcs.get(func).filter(|of| of.plain);
-            let code = of.into_iter().flat_map(|of| of.code.iter().flatten());
+            let of = program.funcs.get(func);
+            let code = of.map(|of| of.code.iter().flatten().map(move |d| (of, d)));
             let mut calls = Vec::new();
-            for d in code {
+            for (of, d) in code.into_iter().flatten() {
+                if of.ends_a_cell(d) {
+                    continue;
+                }
                 let named = d.c as usize;
                 let funcs = match d.op {
                     Op::CALLF if program.can_be_in_place(named) => vec![named],
