@@ -33,6 +33,30 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A builtin makes its calls of a function in one go** (#388, decision 0047). `xs.map(f)`,
+  `filter`, `each`, `any`, `all`, `find`, `reduce` and `sort_by` had the VM set up for each
+  call of `f`, and once more for each item. Now that's done once for all of them. An item
+  costs 25 to 43 cycles for a short function, where it was 95 to 114, and in a compiled
+  program 26 to 41 instead of 130 to 270. Ten items through `x + 1` take 0.44 of the time,
+  and compiled 0.41. Of ten everyday programs `sort` takes 0.66 of the cycles, and all of
+  them 0.93 in the mean. What the function sees of the list, errors, `E506` and the step
+  budget are what they were.
+- **`json.stringify` writes records in two thirds of the time** (#388, decision 0035, amended).
+  Most JSON is records with the same keys, one after another. cig put each key in quotes
+  anew. Now it keeps the keys of a kind of record as they're written, from its second record
+  on, and it holds nothing while it walks the first 32 levels of a value. A document of 300
+  people takes 43 microseconds where it took 66. Not a byte of any output is another.
+- **A loop that hands a function to `map` gets better while it runs** (#388, decision 0017,
+  amended). A run that lasts tries whether its native code is faster than its bytecode, and
+  takes a better build when there is one. In a loop that has `map`, `filter`, `sort` or
+  another builtin call a function in every turn it never came to either, however long it
+  went on. Now it does, as any other loop.
+- **A pattern is compiled for the texts it meets** (#388, decision 0045, amended). In a
+  pattern, `\w` is any letter of the world. To compile one for all of them took up to a
+  millisecond, nearly as long as cig takes to start, and so for each pattern of a script.
+  Most texts are ASCII, and for those a pattern has a form of its own now, which takes ten
+  microseconds. A script that asks ten patterns once each takes 0.35 of the cycles from its
+  start to its end, and one with a single pattern 0.61.
 - **`range` at the ends of the ints** (#388). `range(-9223372036854775807, 9223372036854775807)`
   is an error now (E512, more than 10,000,000 numbers), and `range(9223372036854775806,
   9223372036854775807, 2)` has one number. Both went on without an end in every release and
@@ -51,6 +75,13 @@ the release does not publish without one (`tests/release_corpus.rs`,
   and `m.get(k, 0)` looked for a function of the map's own under the method's name first,
   at each call. A map of more than 32 keys knows now whether it was ever given such a key.
   Those three take 0.86 to 0.90 of the instructions.
+- **Machine code asks where a shared variable lies** (#388, decision 0018). A variable
+  that a function shares with one made inside it lives in a cell, and the VM had to read
+  and write it for machine code each time. Now the runtime says once where its value is
+  (`captured`, as for what a closure captured), and such a function may have the calls it
+  makes in place. Nothing in cig asks for it yet; the next cig-compile does.
+  `cig-native`'s interface is 17, so machine code that was made for an older one is made
+  again.
 - **A long list is sorted in a quarter of the time** (#388, decision 0046). `sort` and `sort_by`
   compared two whole values some thirteen times for each item of a list of ten thousand.
   Now each key is made into a number that goes where the key goes: a number's own value, a
@@ -193,13 +224,23 @@ the release does not publish without one (`tests/release_corpus.rs`,
   an entry below says of a `try`: a loop with one in each turn takes 0.35 to 0.49 of
   the cycles it took after that, a call of a function with one 0.69, a script that
   turns texts into numbers 0.63, and a loop that catches an error in each turn 0.89 to
-  0.93. A `try` with a `finally` or with a burn inside keeps its record, and so does
-  every other one of its function.
+  0.93. A `try` with a burn inside keeps its record, and so does every other one of its
+  function.
 - **Machine code calls a function that has a `try`** (#388, decision 0038, amended). Such a
   function was the VM's to call, so a loop that calls one hardly ever got machine code. An
   error in it is found by where it was raised, so there is nothing to make for the call now.
-  It takes a compiler that knows of it, the next cig-compile. One with a `finally` is called
-  as before.
+  It takes a compiler that knows of it, the next cig-compile.
+- **A `finally` costs nothing beside what it does** (#388, decision 0038, amended). One kept
+  records for every `try` of its function, since it goes on behind whoever came into it. The
+  lowering writes it out now: once for the end of the `try`, for the end of its `ashtray`,
+  and for each `snuff`, `break` and `continue` that leaves it, and once for errors. So what
+  comes next is always known, and only an error that waits in one is recorded. On the
+  interpreter a call of a function with a `finally` takes 0.52 of the cycles it took, a loop
+  with one in each turn 0.18, and an error that goes through one 0.91. Machine code has such
+  functions from the next cig-compile on: 0.05, 0.02 and, where every turn raises, 1.09.
+  One stays in one place, with records as before, where its copies would have more than 256
+  statements and expressions together, where a function is written in it, or where a burn is
+  around it or inside.
 - **A `cig` that was put into another folder finds its compiler again** (#388, decision 0009,
   amended). A home remembers where the compiler lay that it trusts. If that file was gone,
   every run said "no compiler is there" from then on and stayed with the bytecode, though the

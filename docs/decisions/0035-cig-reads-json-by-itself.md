@@ -13,7 +13,7 @@ It also stopped at 128 levels. A value that a script had made and written itself
 
 ## The decision
 
-One pass over the text makes cig's values where they stay: `src/stdlib/json/reader.rs`, and three files beside it. `json.stringify` stays as it is.
+One pass over the text makes cig's values where they stay: `src/stdlib/json/reader.rs`, and three files beside it. `json.stringify` stayed as it was at first (section 8).
 
 ### 1. No function calls itself for a level
 
@@ -56,6 +56,19 @@ If `serde_json` takes the text after all, the defect is ours: a test build stops
 ### 7. An indented text ends its indentation at level 64
 
 A text of any depth can be read, so it can be written again, and `json.save` indents by two blanks a level. That is a text by the square of the depth: 20 KB of brackets were 200 MB when they were saved again, and 100 KB were 5 GB. What lies deeper than level 64 is indented like level 64. The value is the same, and the text is as long as the value is large.
+
+### 8. What is written goes the same ways
+
+(Since 30 December 2026.) `json.stringify` walked by a list of what is open, too, held each list and each map while it was in there, and put every key in quotes anew.
+
+- **The walk goes into the first 32 levels by calls,** and holds nothing: whoever has the outermost value has them all. What lies deeper goes by a list, as before. So a value may still be nested as deep as memory goes, and one that contains itself is found on both sides of that border.
+- **A record's keys are ready made.** All maps of a shape have one list of keys, and so do the objects that came one behind the other as data. When such a list is met the second time, each of its keys is kept as it's written: `,"name":`, in 24 bytes that are copied at once. Up to sixteen kinds of records have that, in one call of `json.stringify`. A longer key, a table and an indented text go key by key.
+- **A text is looked at by words of eight bytes** for what JSON writes another way.
+- **The text is put together in the buffer that the thread keeps** for the texts that scripts build, and is read as it's copied out: a text of ASCII needs no other check that it is one.
+
+A document of 300 people (45 KB) takes 43 microseconds to write where it took 66. Both builds as they ship, the interpreter alone, the middle of the layouts of the code: records 0.65 of the cycles, short words 0.78, long texts 0.95.
+
+Three more things were tried in one go and taken out again, since together they cost 4 to 13% more instructions in a quick build: the digits of a number and the short pieces between two special characters moved as sixteen bytes at once, and a record's values read from their row without the walk over its entries.
 
 ## What it gives
 
