@@ -1,34 +1,18 @@
 [
   {
-    "name": "t-70",
-    "repository": "cig-compile",
-    "commit": "993e22508d2fd93fdcdc466ac86a81e1bbc2e395",
+    "name": "k-lints",
+    "repository": "cigar-script",
+    "commit": "967b8a18c0dc9780a1d94ae71ab8327a1ec18ccd",
     "os": "ubuntu-latest",
-    "minutes": 120,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nDIFF_FILTER=random/ DIFF_PROFILE=some DIFF_BACKENDS=flint DIFF_AUDIT=1 DIFF_BUDGETS=0 DIFF_WARMED=0 DIFF_WRAPPED_RANDOM=70001:150 DIFF_OBJECTS_RANDOM=70001:50 DIFF_HELD_RANDOM=70001:50 DIFF_SHARED_RANDOM=70001:50 DIFF_MIXED_RANDOM=70001:50 DIFF_FIELDS_RANDOM=70001:50 DIFF_PLACED_RANDOM=70001:50 DIFF_THROUGH_RANDOM=70001:50 DIFF_CALLED_RANDOM=70001:50 DIFF_NESTED_RANDOM=70001:50 DIFF_BUILTINS_RANDOM=70001:50 cargo test --locked --release --test differential 2>&1 | grep -vE \"^(same|left out) \""
+    "minutes": 60,
+    "run": "cargo fmt --all --check\ncargo clippy --locked --workspace --all-targets -- -D warnings"
   },
   {
-    "name": "t-71",
-    "repository": "cig-compile",
-    "commit": "993e22508d2fd93fdcdc466ac86a81e1bbc2e395",
+    "name": "k-all",
+    "repository": "cigar-script",
+    "commit": "967b8a18c0dc9780a1d94ae71ab8327a1ec18ccd",
     "os": "ubuntu-latest",
-    "minutes": 120,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nDIFF_FILTER=random/ DIFF_PROFILE=some DIFF_BACKENDS=flint DIFF_AUDIT=1 DIFF_BUDGETS=0 DIFF_WARMED=0 DIFF_WRAPPED_RANDOM=71001:150 DIFF_OBJECTS_RANDOM=71001:50 DIFF_HELD_RANDOM=71001:50 DIFF_SHARED_RANDOM=71001:50 DIFF_MIXED_RANDOM=71001:50 DIFF_FIELDS_RANDOM=71001:50 DIFF_PLACED_RANDOM=71001:50 DIFF_THROUGH_RANDOM=71001:50 DIFF_CALLED_RANDOM=71001:50 DIFF_NESTED_RANDOM=71001:50 DIFF_BUILTINS_RANDOM=71001:50 cargo test --locked --release --test differential 2>&1 | grep -vE \"^(same|left out) \""
-  },
-  {
-    "name": "t-72",
-    "repository": "cig-compile",
-    "commit": "993e22508d2fd93fdcdc466ac86a81e1bbc2e395",
-    "os": "ubuntu-latest",
-    "minutes": 120,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nDIFF_FILTER=random/ DIFF_PROFILE=some DIFF_BACKENDS=flint DIFF_AUDIT=1 DIFF_BUDGETS=0 DIFF_WARMED=0 DIFF_WRAPPED_RANDOM=72001:150 DIFF_OBJECTS_RANDOM=72001:50 DIFF_HELD_RANDOM=72001:50 DIFF_SHARED_RANDOM=72001:50 DIFF_MIXED_RANDOM=72001:50 DIFF_FIELDS_RANDOM=72001:50 DIFF_PLACED_RANDOM=72001:50 DIFF_THROUGH_RANDOM=72001:50 DIFF_CALLED_RANDOM=72001:50 DIFF_NESTED_RANDOM=72001:50 DIFF_BUILTINS_RANDOM=72001:50 cargo test --locked --release --test differential 2>&1 | grep -vE \"^(same|left out) \""
-  },
-  {
-    "name": "t-73",
-    "repository": "cig-compile",
-    "commit": "993e22508d2fd93fdcdc466ac86a81e1bbc2e395",
-    "os": "ubuntu-latest",
-    "minutes": 120,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nDIFF_FILTER=random/ DIFF_PROFILE=some DIFF_BACKENDS=flint DIFF_AUDIT=1 DIFF_BUDGETS=0 DIFF_WARMED=0 DIFF_WRAPPED_RANDOM=73001:150 DIFF_OBJECTS_RANDOM=73001:50 DIFF_HELD_RANDOM=73001:50 DIFF_SHARED_RANDOM=73001:50 DIFF_MIXED_RANDOM=73001:50 DIFF_FIELDS_RANDOM=73001:50 DIFF_PLACED_RANDOM=73001:50 DIFF_THROUGH_RANDOM=73001:50 DIFF_CALLED_RANDOM=73001:50 DIFF_NESTED_RANDOM=73001:50 DIFF_BUILTINS_RANDOM=73001:50 cargo test --locked --release --test differential 2>&1 | grep -vE \"^(same|left out) \""
+    "minutes": 60,
+    "run": "mkdir -p ../CigScript && git -C ../CigScript init -q && git -C ../CigScript fetch -q --depth 1 https://github.com/otmof-ops/cig-script 9944edefe548fd79fbeff3570d3a1134c8ac577e && git -C ../CigScript checkout -q FETCH_HEAD\ncargo test --locked --no-fail-fast --workspace"
   }
 ]
