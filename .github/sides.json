@@ -1,9 +1,9 @@
 [
-    {
-        "name": "s15-walk",
-        "repository": "cig-compile",
-        "commit": "af8817486f84c1bf8ae3f7cb2458beed26cb44c8",
-        "bins": "cigcompile cig-runtime cig-cherry",
-        "trained": false
-    }
+  {
+    "name": "undo-1",
+    "repository": "cig-script",
+    "commit": "ee8b246885f9a6843e0ea1543e55d2f9209f4d5f",
+    "bins": "cig",
+    "trained": true
+  }
 ]
