@@ -1,8 +1,8 @@
 [
     {
-        "name": "pair-436",
+        "name": "finally-new",
         "repository": "cig-compile",
-        "commit": "f18087ac7ca9affa48b2171edc0e2cf8c32d42cb",
+        "commit": "eaf0cacdcba37037a6362ceb3aec0bb733e34ad8",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
