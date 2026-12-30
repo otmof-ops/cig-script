@@ -742,6 +742,38 @@ fn a_register_with_a_cell_is_read_and_written_through_it() {
         (got.expect("ran").repr().as_str(), answer),
         ("[9, 4]", Some(0))
     );
+    // The text that a part is put behind lies in a field, too, and goes back there. Only
+    // the field and the register hold it, so it's made longer where it is, and by what's in
+    // the cell.
+    let field = |more: Operand| {
+        let mut main = main_fn(
+            7,
+            vec![
+                Instr::asbx(Op::LOADINT, 2, 12345),
+                callb(3, "str", 0),
+                abc(Op::MAPOF, 0, 1, 0),
+                abc(Op::LOADNULL, 3, 0, 0),
+                loadint(1, 5),
+                abc(Op::CELLNEW, 1, 0, 0),
+                loadint(1, 9),
+                abc(Op::GETFIELD, 3, 0, 0),
+                abc(Op::INTERP_L, 3, 2, 0),
+                abc(Op::SETFIELD, 0, 0, 3),
+                abc(Op::GETFIELD, 4, 0, 0),
+                ret(4),
+            ],
+        );
+        main.constants = vec![s("k"), Constant::Int(7)];
+        main.lists = vec![vec![Reg(2)], vec![Const(0), Reg(3)], vec![Reg(3), more]];
+        module(main)
+    };
+    for (more, want) in [(Reg(1), "\"123459\""), (Const(1), "\"123457\"")] {
+        let m = field(more);
+        let (got, _) = quickly(&m, 8, 5);
+        assert_eq!(got.expect("ran").repr(), want);
+        assert_eq!(ok(&m), want);
+        assert_eq!(no_quick(|| ok(&m)), want);
+    }
     // A form of the same function that names no register with a cell
     // keeps its word: the fast loop runs it.
     let m = with_a_cell(

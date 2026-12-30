@@ -32,3 +32,18 @@ xs.extend([3, 4])
 exhale xs
 xs.extend(xs)
 exhale xs
+
+# any two values have an order: a list goes item by item, a map entry by entry
+stick people = [
+  {name: "Ada", city: "Perth", age: 9},
+  {name: "Bo", city: "Albany", age: 10},
+  {name: "Cy", city: "Perth", age: 10},
+  {name: "Di", city: "Albany", age: 10},
+]
+exhale people.sort_by(pack(p) => [p.city, -p.age]).map(pack(p) => p.name)
+exhale [[10], [9, 1], [9], []].sort(), [{a: 10}, {a: 9}].sort()
+exhale [[1, [2, 3]], [1, [2]], [1, 2]].min(), [[1, [2, 3]], [1, [2]], [1, 2]].max()
+exhale [{}, [], "b", "B", 2, 1.5, true, null].sort()
+stick nan = float("nan")
+exhale [nan, 2, nan, 1.5].sort(), [nan, 2].min(), [2, nan, 3].max()
+exhale [9007199254740993, 9007199254740992.0, 9007199254740992].sort()

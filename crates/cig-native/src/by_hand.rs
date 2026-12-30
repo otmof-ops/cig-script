@@ -10,7 +10,7 @@
 //! one its host keeps records for ([`Context::top`]).
 
 use crate::frames::{Functions, HERE, IN_PLACE, NEW};
-use crate::layout::{self, CALLED};
+use crate::layout::{self, ARGUMENTS};
 use crate::{block, value, Context, Host};
 
 /// What every helper does before it asks its host for anything: the host is
@@ -61,7 +61,13 @@ pub fn comes_out(ctx: &mut Context, deep: usize) {
     ctx.top = ctx.top.wrapping_byte_sub(deep * layout::FRAME_SIZE);
 }
 
-/// What a body does that is entered with [`CALLED`]: function `func`'s, whose
+/// A tag and a word: a value as a call hands it over.
+pub type Handed = (u8, u64);
+
+/// The first arguments of a call, null where there are fewer.
+pub type Arguments = [Handed; ARGUMENTS];
+
+/// What a body does that is called: function `func`'s, whose
 /// `R(0)` is at `r0` and which has `regs` registers, called where `marks` says.
 /// `false` where there is no room for the call, and nothing is changed then.
 pub fn enters(
@@ -71,7 +77,6 @@ pub fn enters(
     (r0, regs): (*mut u8, usize),
     marks: u32,
 ) -> bool {
-    const { assert!(CALLED == u32::MAX) };
     let new = ctx.top.wrapping_byte_add(layout::FRAME_SIZE);
     let end = r0.wrapping_add(regs * value::SIZE).cast_const();
     if new.cast_const() >= ctx.top_end || end > ctx.regs_end {
@@ -91,6 +96,68 @@ pub fn enters(
     }
     (ctx.top, ctx.frame) = (new, r0);
     true
+}
+
+/// What the function does with the arguments it was lent, `takes` of them at most:
+/// each lies in its register, with a holder of its own. A body that a generator made
+/// has them where it likes, and does this only where somebody looks at the frame.
+pub fn finds(ctx: &Context, args: &Arguments, takes: usize) {
+    for (reg, (tag, word)) in args.iter().enumerate().take(takes) {
+        if *tag >= value::OWNS {
+            // SAFETY: the word is the address of a block, which whoever called
+            // holds, and the count of its holders lies there.
+            unsafe {
+                let count = (*word as usize as *mut u8).byte_add(block::COUNT);
+                *count.cast::<u64>() += 1;
+            }
+        }
+        puts(ctx.frame, reg, (*tag, *word));
+    }
+}
+
+/// The same of values that lie in no register: what the runtime lends a body.
+pub fn lends<T>(args: &[T]) -> Arguments {
+    let mut lent = [(value::NULL, 0); ARGUMENTS];
+    for (arg, lent) in args.iter().zip(&mut lent) {
+        *lent = value::taken_apart(arg);
+    }
+    lent
+}
+
+/// What a call gave becomes a value of the runtime's: `to`, which was null.
+pub fn becomes<T>(to: &mut T, (tag, word): Handed) {
+    // SAFETY: a function's result, which has a holder for whoever called.
+    unsafe { value::put_together(to, tag, word) };
+}
+
+/// What the caller hands over: the first arguments, in its registers from `first` on,
+/// of `takes` in all. They lie there no more, and it holds them until the call is
+/// over ([`holds_again`]).
+pub fn hands_over(ctx: &Context, first: usize, takes: usize) -> Arguments {
+    let mut args = [(value::NULL, 0); ARGUMENTS];
+    for (reg, arg) in (first..).zip(&mut args).take(takes) {
+        let at = ctx.frame.wrapping_add(reg * value::SIZE);
+        // SAFETY: a register of the frame that the caller has written. Its word is
+        // read where the kind says that there is one.
+        unsafe {
+            let tag = at.byte_add(value::TAG).read();
+            let word = match tag {
+                value::NULL => 0,
+                value::BOOL => u64::from(at.byte_add(value::PAYLOAD).read()),
+                _ => at.byte_add(value::PAYLOAD).cast::<u64>().read(),
+            };
+            *arg = (tag, word);
+            at.byte_add(value::TAG).write(value::NULL);
+        }
+    }
+    args
+}
+
+/// The call is over, and the arguments lie in the caller's registers again.
+pub fn holds_again(ctx: &Context, first: usize, takes: usize, args: &Arguments) {
+    for (reg, arg) in (first..).zip(args).take(takes) {
+        puts(ctx.frame, reg, *arg);
+    }
 }
 
 /// None of these registers of the function whose `R(0)` the context says owns
@@ -136,32 +203,21 @@ pub fn is_null_now(r0: *mut u8, reg: usize) -> bool {
     }
 }
 
-/// What the function's `ret` does: the value of its register `reg` goes to the
-/// one below its `R(0)`, and its record is gone. What that one held is let go of
-/// first, by the host in `reg`, and so is what any other of its `regs` registers
-/// has: nobody looks for that later.
-///
-/// The host stands at the record before the two change places: which function
-/// was called is what the one below holds.
-pub fn returns<H: Host>(ctx: &mut Context, host: &mut H, reg: usize, regs: usize) {
-    let owns = |reg: usize| {
-        let at = ctx.frame.wrapping_add(reg * value::SIZE);
-        // SAFETY: the tag of a register of the stack, counted from the one below.
-        unsafe { at.wrapping_sub(value::SIZE - value::TAG).read() >= value::OWNS }
-    };
-    if (0..=regs).any(owns) {
-        asks(ctx, host);
-    }
-    // The registers may lie elsewhere since.
-    let r0 = ctx.frame;
-    let from = r0.wrapping_add(reg * value::SIZE).cast::<[u64; 2]>();
-    let to = r0.wrapping_sub(value::SIZE).cast::<[u64; 2]>();
-    // SAFETY: two registers of the stack, of 16 bytes each, which are laid out
-    // for two words. Both hold what the other held after it: no value is made or
-    // lost.
-    unsafe { core::ptr::swap(from, to) };
+/// What the function's `ret` does: the value of its register `reg` is what the call
+/// gives, with the holder that it has there, and the function's record is gone. What
+/// any other of its `regs` registers has is let go of: nobody looks for that later.
+pub fn returns<H: Host>(ctx: &mut Context, host: &mut H, reg: usize, regs: usize) -> Handed {
+    let [gives, ..] = hands_over(ctx, reg, 1);
     lets_go(ctx, host, 0..regs);
     ctx.top = ctx.top.wrapping_byte_sub(layout::FRAME_SIZE);
+    gives
+}
+
+/// Register `reg` of the caller gets what the call gave. What it held goes first: the
+/// function's value, where it was called through one.
+pub fn gets<H: Host>(ctx: &mut Context, host: &mut H, reg: usize, gives: Handed) {
+    lets_go(ctx, host, reg..reg + 1);
+    puts(ctx.frame, reg, gives);
 }
 
 /// What machine code finds in a function value about the call of it.
@@ -199,20 +255,25 @@ pub fn function(r0: *mut u8, reg: usize, functions: &Functions) -> Option<Functi
     Some(Function { func, arity })
 }
 
+/// The closure in the register below the function's own, whose `R(0)` the context
+/// says: where the call found it.
+pub fn closure_below(ctx: &Context) -> *const u8 {
+    let below = ctx.frame.wrapping_sub(value::SIZE - value::PAYLOAD);
+    // SAFETY: a register of the runtime's, below the one a call of a value begins at.
+    unsafe { below.cast::<*const u8>().read() }
+}
+
 /// `getup`: register `to` of the function whose `R(0)` the context says takes
-/// what its closure captured, variable `up` of so many. The closure is in the
-/// register below, where the call found it. `false`, with nothing changed,
-/// where the value there or the one in `to` owns memory: a share is counted,
-/// and what is taken out is let go of, by whoever can.
-pub fn getup(ctx: &Context, to: usize, (up, ups): (usize, usize)) -> bool {
+/// what its `closure` captured, variable `up` of so many. `false`, with nothing
+/// changed, where the value there or the one in `to` owns memory: a share is
+/// counted, and what is taken out is let go of, by whoever can.
+pub fn getup(ctx: &Context, closure: *const u8, to: usize, (up, ups): (usize, usize)) -> bool {
     let r0 = ctx.frame;
-    let below = r0.wrapping_sub(value::SIZE - value::PAYLOAD);
-    // SAFETY: the register below the frame holds the closure whose function
-    // runs, with so many variables, and `to` is one of the frame's. A shared
-    // variable's block lives as long as the closure does.
+    let captured = closure.wrapping_byte_add(block::CAPTURED);
+    // SAFETY: `closure` is the one whose function runs, with so many variables, and
+    // `to` is one of the frame's. A shared variable's block lives as long as the
+    // closure does.
     unsafe {
-        let held = below.cast::<*const u8>().read();
-        let captured = held.byte_add(block::CAPTURED);
         let first = match ups {
             1 => captured,
             _ => captured.cast::<*const u8>().read(),
@@ -240,21 +301,29 @@ pub fn getup(ctx: &Context, to: usize, (up, ups): (usize, usize)) -> bool {
 /// owns memory, and asked for as much room.
 pub fn fills(block: u64, items: &[(u8, u64)], shape: Option<u32>) {
     let block = block as usize as *mut u8;
-    // SAFETY: the block is the caller's alone, and lies as `block::agrees` says one
-    // does: its items begin where it says, with room for so many.
+    let first = match shape {
+        Some(_) => block::MAP_ITEMS,
+        None => block::LIST_ITEMS,
+    };
+    // SAFETY: the block is the caller's alone, and lies as `mod@block` says one of its
+    // kind does: its items begin where it says, with room for so many.
     unsafe {
-        let first = block.byte_add(block::ITEMS).cast::<*mut u8>().read();
+        let first = block.byte_add(first).cast::<*mut u8>().read();
         for (n, (tag, word)) in items.iter().enumerate() {
             let at = first.byte_add(n * value::SIZE);
             at.byte_add(value::TAG).write(*tag);
             at.byte_add(value::PAYLOAD).cast::<u64>().write(*word);
         }
-        block
-            .byte_add(block::LEN)
-            .cast::<usize>()
-            .write(items.len());
-        if let Some(shape) = shape {
-            block.byte_add(block::SHAPE).cast::<u32>().write(shape);
+        match shape {
+            Some(shape) => {
+                let len = block.byte_add(block::MAP_LEN).cast::<u32>();
+                len.write(items.len() as u32);
+                block.byte_add(block::SHAPE).cast::<u32>().write(shape);
+            }
+            None => {
+                let len = block.byte_add(block::LIST_LEN).cast::<usize>();
+                len.write(items.len());
+            }
         }
     }
 }
