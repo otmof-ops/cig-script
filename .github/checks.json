@@ -1,34 +1,42 @@
 [
   {
-    "name": "k-lints",
-    "repository": "cig-compile",
-    "commit": "dc97c8ca387e2018e69aa7244b5d760f438402df",
+    "name": "c-lints",
+    "repository": "cig-script",
+    "commit": "e7a5e1ebec53f52c19cee6ea4cb9c81b2eb330c1",
     "os": "ubuntu-latest",
-    "minutes": 100,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\ncargo fmt --all --check\ncargo clippy --locked --workspace --all-targets -- -D warnings"
+    "minutes": 60,
+    "run": "cargo fmt --all --check\ncargo clippy --locked --workspace --all-targets -- -D warnings"
   },
   {
-    "name": "k-generator",
-    "repository": "cig-compile",
-    "commit": "dc97c8ca387e2018e69aa7244b5d760f438402df",
+    "name": "c-units",
+    "repository": "cig-script",
+    "commit": "e7a5e1ebec53f52c19cee6ea4cb9c81b2eb330c1",
     "os": "ubuntu-latest",
-    "minutes": 100,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\ncargo test --locked --release --no-fail-fast -p cig-codegen"
+    "minutes": 60,
+    "run": "cargo test --locked --no-fail-fast --workspace --lib --bins"
   },
   {
-    "name": "k-steps",
-    "repository": "cig-compile",
-    "commit": "dc97c8ca387e2018e69aa7244b5d760f438402df",
+    "name": "c-files",
+    "repository": "cig-script",
+    "commit": "e7a5e1ebec53f52c19cee6ea4cb9c81b2eb330c1",
     "os": "ubuntu-latest",
-    "minutes": 100,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nCIG_STEPS=write cargo test --locked --release --test steps || true\necho ===STEPS; cat tests/steps.tsv; echo ===END\ncargo test --locked --release --test steps"
+    "minutes": 60,
+    "run": "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true\ncargo test --locked --no-fail-fast --workspace --test '*'"
   },
   {
-    "name": "k-walk",
-    "repository": "cig-compile",
-    "commit": "dc97c8ca387e2018e69aa7244b5d760f438402df",
+    "name": "c-release",
+    "repository": "cig-script",
+    "commit": "e7a5e1ebec53f52c19cee6ea4cb9c81b2eb330c1",
     "os": "ubuntu-latest",
-    "minutes": 100,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nDIFF_AUDIT=1 DIFF_BODIES=every DIFF_PROFILE=seen,some DIFF_WARMED=0 DIFF_FILTER=corpus/ cargo test --locked --release --test differential 2>&1 | grep -vE '^(same|left out) '"
+    "minutes": 60,
+    "run": "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true\ncargo test --locked --no-fail-fast --release"
+  },
+  {
+    "name": "c-miri",
+    "repository": "cig-script",
+    "commit": "e7a5e1ebec53f52c19cee6ea4cb9c81b2eb330c1",
+    "os": "ubuntu-latest",
+    "minutes": 60,
+    "run": "rustup toolchain install nightly --profile minimal --component miri,rust-src\ncargo +nightly miri setup\nMIRIFLAGS=-Zmiri-disable-isolation cargo +nightly miri test --locked -p cig-native --lib -- text::\nMIRIFLAGS=\"-Zmiri-disable-isolation -Zmiri-tree-borrows\" cargo +nightly miri test --locked -p cig-native --lib -- text::"
   }
 ]
