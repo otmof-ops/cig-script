@@ -556,6 +556,11 @@ impl BodyEntry {
         self.pairs.iter().map(|pair| pair.pc).filter(closed)
     }
 
+    /// Whether the give-up rule has closed the last way in.
+    pub(super) fn is_given_up(&self) -> bool {
+        self.closed() == self.pairs.len()
+    }
+
     /// How many of the body's resume points the give-up rule closed
     /// ([`Self::missed`]), read when a run has ended from the table the
     /// driver reads, where a closed point is [`NO_RESUME`] and an open
@@ -603,6 +608,11 @@ impl Has {
     /// This, of a function whose registers carry cells or not.
     pub(super) fn with_cells(self, cells: bool) -> Has {
         Has(self.0 & !Has::CELLS | if cells { Has::CELLS } else { 0 })
+    }
+
+    /// This, of a function whose body is entered nowhere any more.
+    pub(super) fn with_no_body(self) -> Has {
+        Has(self.0 & !Has::BODY)
     }
 
     /// The function's frame may be the driver's to run: it has a body, or
