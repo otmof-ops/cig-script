@@ -199,6 +199,8 @@ pub enum Part<'a> {
     Int(i64),
     /// This word, of one byte a character.
     Word(&'static str),
+    /// What was written for it: a float, or all of a list.
+    Written(&'a str),
 }
 
 /// How many bytes `i` takes in decimal, with its sign.
@@ -262,6 +264,10 @@ fn measured<'a>(
             }
             Part::Int(i) => width(i),
             Part::Word(word) => word.len(),
+            Part::Written(said) => {
+                known &= said.is_ascii();
+                said.len()
+            }
         };
         len = match len.checked_add(more) {
             Some(len) => len,
@@ -363,6 +369,7 @@ impl<'b> Rest<'b> {
                 Part::Text(text) => self.put(text.as_bytes()),
                 Part::Int(i) => self.int(i),
                 Part::Word(word) => self.put(word.as_bytes()),
+                Part::Written(said) => self.put(said.as_bytes()),
             }
         }
         Some(())
@@ -652,14 +659,13 @@ impl Text {
         this.len() >= places::LONG && !Text::is_known_one_byte(this)
     }
 
-    /// Whether nobody else holds the text but its marks, so that it may grow
+    /// How many hold the text beside its marks. Where that's one, it may grow
     /// ([`Text::push`]).
     #[inline]
-    pub fn is_alone(this: &Text) -> bool {
+    pub fn holders(this: &Text) -> usize {
         match Text::count(this) {
-            1 => true,
-            2 => Text::may_have_marks(this) && places::has(this),
-            _ => false,
+            1 => 1,
+            n => n - usize::from(Text::may_have_marks(this) && places::has(this)),
         }
     }
 

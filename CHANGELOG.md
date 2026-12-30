@@ -33,12 +33,16 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
-- **Four more things that took time by the square of their length don't any more** (#388).
+- **Five more things that took time by the square of their length don't any more** (#388).
   They were found by asking of each thing that a script does all day how long it takes for
   four times as much.
   - `a = a + [x]` and `a += [x]` copied the whole list each time. If nobody else holds the
     list, it's made longer where it lies (decision 0033): 80,000 times took 3.5 seconds and
     takes 0.004.
+  - `m.out = m.out + x`, `xs[i] = xs[i] + x`, and `out = out + x` in a function that shares
+    `out` copied the text or the list each time as well. It's made longer in its place now
+    (decision 0033): two characters 80,000 times took @PLACE@ ms and take @PLACENEW@, and an
+    item put behind a list 32,000 times @LIST@ and @LISTNEW@.
   - `xs.unique()` compared each item with all that it had kept. It asks by a hash from the
     seventeenth kept item on, and says the same: 16,000 records took 1.7 seconds and take
     0.002.
@@ -64,8 +68,7 @@ the release does not publish without one (`tests/release_corpus.rs`,
   building one took time by the square of its length. If nobody else holds the text, it's
   made longer where it lies now. A script that appends two characters 200,000 times took
   855 ms and takes 9, and one that puts a number and a comma behind the rest as often took
-  11.6 seconds and takes 0.01. A field (`m.out = m.out + x`) and a variable that a function
-  shares are copied as before.
+  11.6 seconds and takes 0.01.
 - **A text that's put together from parts is written once** (#388, decision 0033).
   `"item-${i}"` went into a buffer and was copied from there into its own memory. Texts,
   whole numbers, `true`, `false` and `null` say how long they are, so the text is made

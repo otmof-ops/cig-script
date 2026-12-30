@@ -12,7 +12,8 @@
 //! says as little as it does of a number (`1 == 1.0`), of a map (whose keys may
 //! come in another order) and of what lies deep in a value.
 
-use crate::value::Value;
+use crate::value::{List, Map, Value};
+use std::collections::HashSet;
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 
 /// As long as so few are kept, an item is compared with each of them. That's
@@ -29,6 +30,14 @@ const WIDE: usize = 16;
 /// How deep a value is read for its hash: a list in a list, and no further. So
 /// one that holds itself has an end.
 const DEEP: usize = 2;
+
+/// A list or a map with so many items is known by its address when it comes again, and
+/// isn't read another time. A list that has one long list a thousand times would have it
+/// read as often.
+const LARGE: usize = 64;
+
+/// The same for a text, in bytes.
+const LONG: usize = 1024;
 
 /// The items of `items` that are equal to none before them, in their order.
 pub(super) fn unique(items: Vec<Value>) -> Vec<Value> {
@@ -52,10 +61,16 @@ struct Kept {
     /// What the hashes are made with. Drawn at random, as a map's is: a list
     /// from outside can't be made of items that all have one hash.
     state: RandomState,
+    /// Where the large ones lie that were taken, kept or not. All items are there from the
+    /// start, so no other one ever lies at such an address.
+    large: HashSet<usize>,
 }
 
 impl Kept {
     fn take(&mut self, item: Value) {
+        if address_of_large(&item).is_some_and(|at| !self.large.insert(at)) {
+            return;
+        }
         if self.items.len() < FEW {
             if !self.items.iter().any(|kept| kept.equals(&item)) {
                 self.items.push(item);
@@ -99,8 +114,20 @@ impl Kept {
     }
 }
 
+/// Where `v` lies, if it's one that takes long to read.
+fn address_of_large(v: &Value) -> Option<usize> {
+    match v {
+        Value::Str(text) if text.len() >= LONG => Some(text.as_ptr() as usize),
+        Value::List(list) if list.borrow().len() >= LARGE => Some(List::address(list)),
+        Value::Map(map) if map.borrow().len() >= LARGE => Some(Map::address(map)),
+        _ => None,
+    }
+}
+
 /// A number that two equal values share.
 fn hash_of(v: &Value, state: &RandomState) -> u64 {
+    #[cfg(test)]
+    tests::READ.with(|n| n.set(n.get() + 1));
     let mut into = state.build_hasher();
     read_into(v, state, &mut into, 0);
     into.finish()
@@ -156,7 +183,13 @@ fn number_into(f: f64, into: &mut impl Hasher) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::value::{List, Map, Text};
+    use crate::value::Text;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many items this thread has read for their hashes.
+        pub(super) static READ: Cell<usize> = const { Cell::new(0) };
+    }
 
     /// What `unique` did before: each item compared with all that were kept.
     fn one_by_one(items: &[Value]) -> Vec<Value> {
@@ -320,6 +353,31 @@ mod tests {
         hashes.sort_unstable();
         hashes.dedup();
         assert_eq!(hashes.len(), 200);
+    }
+
+    /// A long text, a long list and a large map, each there a hundred times, and an equal
+    /// one of each as often: that's six that are read, and not six hundred.
+    #[test]
+    fn what_takes_long_to_read_is_read_once() {
+        let made = |_| {
+            let ints = || (0..LARGE as i64).map(Value::Int);
+            [
+                Value::str("x".repeat(LONG)),
+                Value::list(ints().collect()),
+                Value::map(ints().map(|i| (i.repr(), i)).collect()),
+            ]
+        };
+        let large: Vec<Value> = (0..2).flat_map(made).collect();
+        for few in [0, FEW as i64 + 4] {
+            let mut items: Vec<Value> = (0..few).map(Value::Int).collect();
+            items.extend((0..100).flat_map(|_| large.iter().cloned()));
+            let want = one_by_one(&items);
+            READ.with(|n| n.set(0));
+            let got = unique(items);
+            assert_eq!(got.len(), few as usize + 3);
+            assert!(got.iter().zip(&want).all(|(a, b)| a.equals(b)));
+            assert!(READ.with(Cell::get) <= FEW + 4 + 6);
+        }
     }
 
     /// A list that holds itself has a hash too.

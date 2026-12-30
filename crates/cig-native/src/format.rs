@@ -101,7 +101,11 @@ pub const VERSION: u32 = 4;
 /// values of either can be in the block itself, and the second half of the word that says
 /// whether somebody has it open is its state ([`block::STATE`](crate::block::STATE)). The
 /// word that has a map's shape says by a bit whether they are
-/// ([`block::ELSEWHERE`](crate::block::ELSEWHERE)).
+/// ([`block::ELSEWHERE`](crate::block::ELSEWHERE)). And an `add`, an `addk` or an
+/// `interp.l` that writes the register of its first operand may make a text or a list
+/// longer in the place into which the next instruction puts it (cig-script's decision 0033,
+/// point 9). So a body that has the VM run one has the registers that the next instruction
+/// reads in the frame, too.
 pub const INTERFACE: u32 = 16;
 
 /// A `native` body starts at a file offset that is a multiple of this:

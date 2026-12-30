@@ -972,6 +972,60 @@ pub fn part_of(v: Option<&Value>) -> Option<Part<'_>> {
     }
 }
 
+/// Makes `text` longer by `parts`, where it lies ([`Text::push`]). `false`, and nothing has
+/// changed, where somebody else holds it, too, and where a part is none.
+#[inline]
+pub fn grows<'a>(text: &mut Text, parts: impl Iterator<Item = Option<&'a Value>> + Clone) -> bool {
+    Text::push(text, parts.clone().map(part_of))
+        || (Text::holders(text) == 1 && grows_by_what_is_written(text, parts))
+}
+
+/// [`grows`] by what doesn't say how long it is before it's written: a float, a list. Only
+/// that is written into the buffer, and not what the text says already: a script that puts a
+/// float behind a text a hundred thousand times would copy it as often.
+#[inline(never)]
+fn grows_by_what_is_written<'a>(
+    text: &mut Text,
+    parts: impl Iterator<Item = Option<&'a Value>>,
+) -> bool {
+    let grown = written(parts).map(|said| {
+        let grown = Text::push(text, std::iter::once(Some(Part::Written(&said))));
+        no_longer_needed(said);
+        grown
+    });
+    grown == Some(true)
+}
+
+/// What `parts` say, one behind the other, in the thread's buffer ([`no_longer_needed`] gets
+/// it back). `None` where a part is none.
+pub fn written<'a>(parts: impl Iterator<Item = Option<&'a Value>>) -> Option<String> {
+    // In use further up the stack: a buffer of its own.
+    let mut said = SCRATCH.with(|buffer| {
+        let buffer = buffer.try_borrow_mut();
+        buffer.map_or_else(|_| String::new(), |mut it| std::mem::take(&mut *it))
+    });
+    said.clear();
+    for part in parts {
+        let Some(part) = part else {
+            no_longer_needed(said);
+            return None;
+        };
+        part.write_display(&mut said);
+    }
+    Some(said)
+}
+
+/// The buffer that [`written`] gave is the thread's again.
+pub fn no_longer_needed(said: String) {
+    if said.capacity() <= SCRATCH_KEEP {
+        SCRATCH.with(|buffer| {
+            if let Ok(mut buffer) = buffer.try_borrow_mut() {
+                *buffer = said;
+            }
+        });
+    }
+}
+
 /// The text of this one value.
 #[inline]
 pub fn shown(v: &Value) -> Value {
