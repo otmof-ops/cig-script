@@ -20,9 +20,10 @@
 //! **What lies with a way is never more than a guess,** but for the keys: where
 //! the text goes on otherwise, the key is read and looked for by its hash.
 
-use super::fit;
+use super::{fit, FEW};
+use crate::held::New;
 use crate::shape::{takes, DataKeys, Key};
-use crate::value::Value;
+use crate::value::{AList, Value};
 
 /// Where every way begins, which is no key. It is the first in [`Ways::all`].
 pub(super) const START: u32 = 0;
@@ -162,8 +163,8 @@ impl Way {
             before,
             first: 0,
             keys,
-            items: 4,
-            values: 4,
+            items: FEW as u8,
+            values: FEW as u8,
             is_mixed: false,
             unasked: None,
             asked: None,
@@ -389,7 +390,7 @@ impl Ways {
     /// and the next one there has the room from the start.
     #[cold]
     #[inline(never)]
-    pub(super) fn grow_list(&mut self, items: &mut Vec<Value>, item: Value, place: u32) {
+    pub(super) fn grow_list(&mut self, items: &mut New<AList>, item: Value, place: u32) {
         items.push(item);
         self.keep_items(place, items.capacity());
     }
@@ -403,9 +404,9 @@ impl Ways {
     /// The list at `place` is whole. It has to have the room that it would have if it had grown
     /// item by item. More than that it has where the last one there was longer.
     #[inline(always)]
-    pub(super) fn fit_list(&mut self, items: &mut Vec<Value>, place: u32) {
-        if items.capacity() > 4 && items.len() <= items.capacity() / 2 {
-            let room = items.len().next_power_of_two().max(4);
+    pub(super) fn fit_list(&mut self, items: &mut New<AList>, place: u32) {
+        if items.capacity() > FEW && items.len() <= items.capacity() / 2 {
+            let room = items.len().next_power_of_two().max(FEW);
             self.keep_items(place, room);
             fit(items, room);
         }
@@ -414,12 +415,12 @@ impl Ways {
     /// The map at `place` is whole. It may have as much room as it would have if it had grown
     /// value by value.
     #[inline(always)]
-    pub(super) fn fit_map(&mut self, values: &mut Vec<Value>, place: u32) {
+    pub(super) fn fit_map(&mut self, values: &mut New<AList>, place: u32) {
         if values.len() != values.capacity() {
             if let Some(way) = self.get_mut(place) {
                 way.values = values.len().min(ROOM) as u8;
             }
-            if values.capacity() > values.len().next_power_of_two().max(4) {
+            if values.capacity() > values.len().next_power_of_two().max(FEW) {
                 fit(values, values.len());
             }
         }

@@ -1,0 +1,273 @@
+# A `for` sees each item as it was when the loop began, whatever anybody does to the list meanwhile. Each function here
+# walks a list, changes it in one way, and says what it saw and what the list is then.
+pull made(n) {
+  stick xs = []
+  for i in 0..n { xs.push([i]) }
+  snuff xs
+}
+# In the loop itself: grown, made shorter at either end, written over, emptied, filled again.
+pull grows(n) {
+  stick xs = made(n)
+  stick seen = []
+  for x in xs {
+    if len(xs) < 40 { xs.push([x[0] + 100]) }
+    seen.push(x)
+  }
+  snuff [seen, len(xs)]
+}
+pull gets_shorter(n) {
+  stick xs = made(n)
+  stick seen = []
+  for x in xs {
+    if len(xs) > 0 { xs.pop() }
+    seen.push(x)
+  }
+  snuff [seen, xs]
+}
+pull loses_its_first(n) {
+  stick xs = made(n)
+  stick seen = []
+  for x in xs {
+    seen.push([x, xs.remove(0)])
+  }
+  snuff [seen, xs]
+}
+pull is_written_over(n) {
+  stick xs = made(n)
+  stick seen = []
+  for x in xs {
+    for i in 0..len(xs) { xs[i] = [x[0], i] }
+    seen.push(x)
+  }
+  snuff [seen, xs]
+}
+pull is_emptied(n) {
+  stick xs = made(n)
+  stick seen = []
+  for x in xs {
+    while len(xs) > 0 { xs.pop() }
+    seen.push(x)
+    if len(seen) == 2 { xs.extend([7, 8]) }
+  }
+  snuff [seen, xs]
+}
+pull gets_more_in_front(n) {
+  stick xs = made(n)
+  stick seen = []
+  for x in xs {
+    xs.insert(0, x[0])
+    seen.push(x)
+    if len(xs) > 30 { break }
+  }
+  snuff [seen, len(xs), xs.slice(0, 2)]
+}
+# By a function that runs in place, by one that doesn't, by one that calls another, and by one that calls itself.
+pull adds(xs, v) { xs.push(v) }
+pull adds_guarded(xs, v) {
+  try { xs.push(v) } ashtray e { snuff e }
+}
+pull adds_further(xs, v) { adds_guarded(xs, [v]) }
+pull adds_deep(xs, n) {
+  if n > 0 { adds_deep(xs, n - 1) } else { xs.push("deep") }
+}
+pull by_functions(n) {
+  stick xs = made(n)
+  stick seen = []
+  for x in xs {
+    if len(xs) < 50 {
+      adds(xs, 1)
+      adds_guarded(xs, 2)
+      adds_further(xs, 3)
+      adds_deep(xs, 3)
+    }
+    seen.push(x)
+  }
+  snuff [seen, xs]
+}
+# Under another name, as a field, as an item, and as what a function gives.
+pull by_other_names(n) {
+  stick xs = made(n)
+  stick other = xs
+  stick o = {l: xs, own: pack(self) => self.l}
+  stick all = [xs]
+  stick seen = []
+  for x in xs {
+    if len(xs) < 30 {
+      other.push("a")
+      o.l.push("b")
+      all[0].push("c")
+      o.own(o).push("d")
+      o.l[0] = "e"
+    }
+    seen.push(x)
+  }
+  snuff [seen, xs]
+}
+# By a closure, and by what a builtin calls: for each item of another list, and while one is sorted.
+pull by_closures(n) {
+  stick xs = made(n)
+  stick seen = []
+  stick put = pack(v) { xs.push(v) }
+  for x in xs {
+    if len(xs) < 40 {
+      put("f")
+      [1, 2].each(pack(v) => xs.push(v))
+      [3, 2, 1].sort_by(pack(v) { xs.push("s")
+        snuff v })
+      stick more = [5].map(put)
+      seen.push(len(more))
+    }
+    seen.push(x)
+  }
+  snuff [seen, xs]
+}
+# In a loop over the same list in a loop over it, and in two that begin at different times.
+pull walked_twice(n) {
+  stick xs = made(n)
+  stick seen = []
+  for x in xs {
+    for y in xs {
+      if len(xs) < 12 { xs.push([y[0] + 10]) }
+      seen.push([x[0], y[0]])
+    }
+    for z in xs { if z[0] == x[0] { xs[0] = [x[0] + 50] } }
+  }
+  snuff [seen, xs]
+}
+# Behind an error that is caught in the loop, behind one that is caught around it, and at the end of a try.
+pull fails(x) { cough "no ${x[0]}" }
+pull behind_errors(n) {
+  stick xs = made(n)
+  stick seen = []
+  for x in xs {
+    try {
+      if x[0] % 2 == 0 { fails(x) }
+      seen.push(x)
+    } ashtray e {
+      if len(xs) < 20 { xs.push(e.message) }
+      xs[0] = "first"
+    } finally {
+      if len(xs) < 20 { xs.push("after") }
+    }
+  }
+  try {
+    for x in xs {
+      xs.pop()
+      seen.push(x)
+      if len(xs) == 2 { fails(x) }
+    }
+  } ashtray e { xs.push(e.message) }
+  snuff [seen, xs]
+}
+# Left before its end, and gone on with at the next item.
+pull is_left(n) {
+  stick xs = made(n)
+  stick seen = []
+  for x in xs {
+    if x[0] == 1 {
+      xs.push("skipped")
+      continue
+    }
+    seen.push(x)
+    if x[0] == 3 {
+      xs.pop()
+      break
+    }
+  }
+  for x in xs { if x == "none" { snuff "never" } }
+  snuff [seen, xs]
+}
+pull is_left_by_a_function(n) {
+  stick xs = made(n)
+  for x in xs {
+    xs.pop()
+    if x[0] == 2 { snuff [x, xs] }
+  }
+  snuff xs
+}
+# The name gets another list, or none, and the loop goes on over the one that it began with.
+pull is_named_otherwise(n) {
+  roll xs = made(n)
+  stick seen = []
+  for x in xs {
+    xs = [x, "new"]
+    xs.push(1)
+    seen.push(x)
+  }
+  roll ys = made(n)
+  for y in ys {
+    ys = null
+    seen.push(y)
+  }
+  snuff [seen, xs, ys]
+}
+# What is seen is kept, and what is kept is written to: it's the list's own item, not a copy of it.
+pull keeps_its_items(n) {
+  stick xs = made(n)
+  roll last = null
+  for x in xs {
+    x.push("seen")
+    xs[x[0]] = null
+    last = x
+  }
+  snuff [last, xs]
+}
+# A list that nobody else has: made for the loop, or given by a function.
+pull of_nobodys(n) {
+  stick seen = []
+  for x in [n, [n], "n"] { seen.push(x) }
+  for x in made(3) { seen.push(x) }
+  for w in "a few words".split(" ") { seen.push(w) }
+  for x in made(4).slice(1) { seen.push(x) }
+  snuff seen
+}
+# Where the change is behind something that nobody expects, so that the bytecode makes it: a number that is a text once.
+pull behind_a_guess(n, odd) {
+  stick xs = made(n)
+  stick seen = []
+  for x in xs {
+    roll v = x[0]
+    if v == odd { v = "odd" }
+    if type_of(v) == "string" { xs.push(v + "!") } else { v = v + 1 }
+    seen.push([x, v])
+  }
+  snuff [seen, xs]
+}
+# An object whose list is walked by one of its methods, which calls others that write to it.
+stick shelf = {
+  items: [],
+  put: pack(self, v) { self.items.push(v) },
+  take: pack(self) => self.items.pop(),
+  all: pack(self) {
+    stick seen = []
+    for x in self.items {
+      if len(self.items) < 9 { self.put(self, x) }
+      if len(self.items) > 7 { self.take(self) }
+      seen.push(x)
+    }
+    snuff seen
+  }
+}
+# A list in itself.
+pull holds_itself(n) {
+  stick xs = made(n)
+  xs.push(xs)
+  roll t = 0
+  for x in xs {
+    xs.push(x)
+    t += len(x)
+  }
+  snuff [t, len(xs)]
+}
+pull each_of(n) {
+  shelf.items = made(n)
+  snuff [grows(n), gets_shorter(n), loses_its_first(n), is_written_over(n), is_emptied(n), gets_more_in_front(n), by_functions(n), by_other_names(n), by_closures(n),
+    walked_twice(n), behind_errors(n), is_left(n), is_left_by_a_function(n), is_named_otherwise(n), keeps_its_items(n), of_nobodys(n), behind_a_guess(n, 2), shelf.all(shelf), shelf.items, holds_itself(n)]
+}
+for n in 0..5 { for r in each_of(n) { exhale r } }
+# Often enough for machine code, and once more behind it.
+roll same = 0
+stick wanted = str(each_of(4))
+for turn in 0..70 { if str(each_of(4)) == wanted { same += 1 } }
+exhale same
+for r in each_of(6) { exhale r }

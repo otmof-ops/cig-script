@@ -249,13 +249,15 @@ mod tests {
         i.looks_at(100);
         let _ = i.run_program(&program);
         assert!(i.starts_over());
-        let held = match i.globals.get("held") {
-            Some(Value::List(list)) => std::rc::Rc::downgrade(&list),
+        // Something of ours in the list says whether that is still there.
+        let ours = crate::value::Text::new("ours");
+        match i.globals.get("held") {
+            Some(Value::List(list)) => list.borrow_mut().push(Value::Str(ours.clone())),
             _ => panic!("no list under that name"),
-        };
-        assert!(held.upgrade().is_some());
+        }
+        assert_eq!(crate::value::Text::count(&ours), 2);
         i.start_over();
-        assert!(held.upgrade().is_none());
+        assert_eq!(crate::value::Text::count(&ours), 1);
         assert!(i.globals.get("held").is_none());
         assert!(i.globals.get("int").is_some(), "what every script has");
     }

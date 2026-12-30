@@ -65,6 +65,8 @@
 //! nobody else holds may be another one at the same address a moment later,
 //! as an address that was given back may be.
 
+mod places;
+
 use core::borrow::Borrow;
 use core::cell::Cell;
 use core::cmp::Ordering;
@@ -490,9 +492,21 @@ impl Text {
         this: &mut Text,
         parts: impl Iterator<Item = Option<Part<'a>>> + Clone,
     ) -> bool {
-        if Text::count(this) != 1 {
-            return false;
+        match Text::count(this) {
+            1 => Text::push_alone(this, parts),
+            2 if Text::may_have_marks(this) => {
+                places::growing(this, |this| Text::push_alone(this, parts))
+            }
+            _ => false,
         }
+    }
+
+    /// [`Text::push`] where nobody else holds the text.
+    #[inline]
+    fn push_alone<'a>(
+        this: &mut Text,
+        parts: impl Iterator<Item = Option<Part<'a>>> + Clone,
+    ) -> bool {
         let had = this.len();
         let before = (had, Text::is_known_one_byte(this));
         let Some((len, known)) = measured(before, parts.clone()) else {
@@ -527,7 +541,9 @@ impl Text {
     #[inline]
     pub fn push_text(this: &mut Text, more: &Text) -> bool {
         if Text::count(this) != 1 {
-            return false;
+            return Text::count(this) == 2
+                && Text::may_have_marks(this)
+                && places::growing(this, |this| Text::push_text(this, more));
         }
         let had = this.len();
         // Two texts that are there are shorter together than an address can say.
@@ -587,9 +603,13 @@ impl Text {
         this.head().said.get() & ONE_BYTE != 0
     }
 
-    /// The text is read, and the answer yes is kept.
+    /// The text is read, and the answer yes is kept. One that has marks of its
+    /// characters isn't read again: only the others get those.
     #[inline(never)]
     fn find_out(this: &Text) -> bool {
+        if places::has(this) {
+            return false;
+        }
         let is = this.is_ascii();
         if is {
             this.is_known();
@@ -604,12 +624,41 @@ impl Text {
         said.set(said.get() | ONE_BYTE);
     }
 
-    /// How many characters the text has.
+    /// How many characters the text has. One that isn't one byte a character is
+    /// walked for it, a long one twice at the most ([`mod@places`]).
     #[inline]
     pub fn characters(this: &Text) -> usize {
         match Text::is_one_byte(this) {
             true => this.len(),
-            false => this.chars().count(),
+            false => places::characters(this),
+        }
+    }
+
+    /// The byte at which character `i` begins, and the text's end for as many as it
+    /// has. `None` past that. Found without a walk from an end, as
+    /// [`Text::characters`] is.
+    #[inline]
+    pub fn byte_of(this: &Text, i: usize) -> Option<usize> {
+        match Text::is_one_byte(this) {
+            true => (i <= this.len()).then_some(i),
+            false => places::byte_of(this, i),
+        }
+    }
+
+    /// Whether the text can have marks of its characters, which hold it too
+    /// ([`mod@places`]).
+    #[inline]
+    fn may_have_marks(this: &Text) -> bool {
+        this.len() >= places::LONG && !Text::is_known_one_byte(this)
+    }
+
+    /// How many hold the text beside its marks. Where that's one, it may grow
+    /// ([`Text::push`]).
+    #[inline]
+    pub fn holders(this: &Text) -> usize {
+        match Text::count(this) {
+            1 => 1,
+            n => n - usize::from(Text::may_have_marks(this) && places::has(this)),
         }
     }
 
