@@ -17,7 +17,8 @@
 pub(crate) enum Room {
     /// No compiler.
     None,
-    /// One that makes a function at a time.
+    /// One that makes a function at a time. (Only Linux says how much is left.)
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     One,
     /// One that makes as many as there are processors.
     Many,
