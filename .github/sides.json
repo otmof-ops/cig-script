@@ -1,9 +1,9 @@
 [
-  {
-    "name": "cig-join16a",
-    "repository": "cig-script",
-    "commit": "c96a5d6fab3a4a74c60551aaf2dbd4940f1bc051",
-    "bins": "cig",
-    "trained": true
-  }
+    {
+        "name": "tries-base3",
+        "repository": "cig-compile",
+        "commit": "90134c5632f87d2f3a9a21d8066e4eb00548a3fd",
+        "bins": "cigcompile cig-runtime cig-cherry",
+        "trained": false
+    }
 ]
