@@ -33,6 +33,18 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A loop that raises in each turn goes on as bytecode** (#388, decision 0008, amended).
+  An error that ends machine code and is caught beside it costs the way out and a way in
+  again. After 64 of them in a loop that does little else, the loop is the bytecode's.
+  Only an error that machine code raised by one of its ways counted for that. Now each
+  does: whoever raised it, and out of a function that machine code called too. And a
+  function whose machine code was given up altogether runs as one that never had any. It
+  went on in the loop that stops where machine code can be entered, which took 5 to 9%
+  more instructions in such a loop.
+- **Machine code opens and closes no `try`** (#388, decision 0038). It asked the VM for
+  both ends of each one. An error that leaves machine code says where it was raised, and
+  by that the VM finds the `try` that takes it. `cig-native`'s interface is 17, so machine
+  code that was made for an older one is made again.
 - **A run outlives its compiler** (#388, decision 0015). A run asks a compiler for machine
   code while it goes on, and that one takes as much memory as a small script, or more. In a
   container with little memory the kernel ended one of the two, which could be the script:
