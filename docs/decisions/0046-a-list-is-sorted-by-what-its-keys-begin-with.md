@@ -15,10 +15,11 @@ But the comparison was the slow way before that as well. To compare two values m
 
 1. **Each key becomes a number that goes where the key goes, and the numbers are sorted.** A whole number is its own, with the sign turned round. A float is its bits, with negative ones turned round, minus zero as zero, and a NaN behind all others. A text is eleven bytes, and a twelfth that says how long the rest is. If all of the texts begin with the same eight bytes or more, the key starts behind those. That's 96 bits, and the key's place in the list makes them 128.
 2. **The values are asked only where two numbers are equal and don't say it all.** That's two texts of more than eleven bytes that begin alike. If no key is such a text, the numbers are sorted as numbers, with no comparison of ours at all.
-3. **A key of several parts goes part by part.** The first part is in the number, the others beside it. `people.sort_by(pack(p) => [p.city, -p.age])` compares two cities by their number and two ages by theirs.
-4. **Only where the keys are of one kind:** whole numbers, numbers, texts, or lists that are as long as one another with parts of one kind each. Whole numbers and floats together are one kind if each whole number is a float too, so up to 2^53. All other keys are sorted by comparing them, as before, and so are fewer than twelve.
+3. **A key of several parts goes part by part.** All are sorted by the first part's numbers, then each run of equal ones by the second part's, and so on. `people.sort_by(pack(p) => [p.city, -p.age])` sorts by eight cities, and then eight times by age. Nobody compares two people.
+4. **Only where the keys are of one kind:** whole numbers, numbers, texts, or lists that are as long as one another with parts of one kind each. Whole numbers and floats together are one kind if each whole number is a float too, so up to 2^53. All other keys are sorted by comparing them, as before. So are a few: fewer than four whole numbers, eight lists or twelve of anything else.
 5. **Equal keys stay as they stand,** since the place is in the number.
 6. **A list of whole numbers needs no places.** Two equal ones are the same, so the numbers alone are sorted.
+7. **The numbers of up to 24 keys lie on the stack.** Most lists that a script sorts are short, and a block of memory for them would cost as much as the rest of the sort.
 
 ## What it gives
 

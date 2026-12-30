@@ -12,15 +12,27 @@
 //!
 //! That goes for keys that are all of one kind: ints, numbers, texts, or lists of
 //! such parts that are as long as one another, where each part is of one kind
-//! ([`Column`]). Any others are sorted by comparing them.
+//! ([`Column`]). Lists are sorted by their first parts, and then each run of those that
+//! are equal by the second ones, and so on. Any other keys are sorted by comparing them.
 
 use super::order::compare;
 use crate::value::{Text, Value};
 use std::cmp::Ordering;
 
-/// Fewer keys than this are sorted by comparing them: that costs less than to make
-/// a row for each.
-const FEW: usize = 12;
+/// Fewer ints than this are sorted by comparing them, fewer lists, and fewer of any other
+/// kind: that costs less than to make a number of each. (Two lists take longest to
+/// compare.)
+const INTS: usize = 4;
+const LISTS: usize = 8;
+const OTHERS: usize = 12;
+
+/// So many keys, or fewer, have their numbers on the stack. A block for them would
+/// cost as much as the rest of a short sort.
+const FEW: usize = 24;
+
+/// Keys that are lists of more parts than this are sorted by comparing them. A script
+/// writes two or three, and each part is a call of [`Keys::order`] in the one before.
+const PARTS: usize = 16;
 
 /// So many bytes of a text are in its key.
 const BYTES: usize = 11;
@@ -30,49 +42,81 @@ const EXACT: u64 = 1 << 53;
 
 /// The items of a list in their order, as a list of its own.
 pub(super) fn sorted(items: &[Value]) -> Vec<Value> {
-    let compared = || {
+    // Two equal ints are the same, so nothing but the ints is needed.
+    if items.len() >= INTS && matches!(items.first(), Some(Value::Int(_))) {
+        let int = |v: &Value| match v {
+            Value::Int(x) => Some(*x),
+            _ => None,
+        };
+        let ints = in_place(items, int, |ints| {
+            ints.sort_unstable();
+            ints.iter().map(|x| Value::Int(*x)).collect()
+        });
+        if let Some(ints) = ints {
+            return ints;
+        }
+    }
+    let taken = |rows: &[u128]| {
+        let mut all = Vec::with_capacity(rows.len());
+        all.extend(
+            rows.iter()
+                .filter_map(|row| items.get(place(*row)).cloned()),
+        );
+        all
+    };
+    by_rows(items, taken).unwrap_or_else(|| {
         let mut items = items.to_vec();
         items.sort_by(compare);
         items
-    };
-    if items.len() < FEW {
-        return compared();
-    }
-    // Two equal ints are the same, so nothing but the ints is needed.
-    let int = |v: &Value| match v {
-        Value::Int(x) => Some(*x),
-        _ => None,
-    };
-    if let Some(mut ints) = items.iter().map(int).collect::<Option<Vec<i64>>>() {
-        ints.sort_unstable();
-        return ints.into_iter().map(Value::Int).collect();
-    }
-    match places(items) {
-        Some(places) => {
-            let at = |place: u32| items.get(place as usize).cloned();
-            places.into_iter().filter_map(at).collect()
-        }
-        None => compared(),
-    }
+    })
 }
 
 /// `items` in the order of `keys`, one of them for each.
 pub(super) fn sorted_by(keys: Vec<Value>, mut items: Vec<Value>) -> Vec<Value> {
-    if let Some(places) = places(&keys) {
-        let mut taken = |place: u32| {
-            let item = items.get_mut(place as usize)?;
+    let taken = |rows: &[u128]| {
+        let mut take = |row: &u128| {
+            let item = items.get_mut(place(*row))?;
             Some(std::mem::replace(item, Value::Null))
         };
-        return places.into_iter().filter_map(&mut taken).collect();
+        let mut all = Vec::with_capacity(rows.len());
+        all.extend(rows.iter().filter_map(&mut take));
+        all
+    };
+    if let Some(all) = by_rows(&keys, taken) {
+        return all;
     }
     let mut keyed: Vec<(Value, Value)> = keys.into_iter().zip(items).collect();
     keyed.sort_by(|x, y| compare(&x.0, &y.0));
     keyed.into_iter().map(|(_, item)| item).collect()
 }
 
+/// What `f` makes of the numbers that `number` gives these values, side by side and to be
+/// changed: on the stack where there are few. `None` where one of them has none.
+fn in_place<N: Copy + Default, T>(
+    of: &[Value],
+    number: impl Fn(&Value) -> Option<N>,
+    f: impl FnOnce(&mut [N]) -> T,
+) -> Option<T> {
+    let (mut few, mut many);
+    let numbers = match of.len() <= FEW {
+        true => {
+            few = [N::default(); FEW];
+            few.get_mut(..of.len())?
+        }
+        false => {
+            many = vec![N::default(); of.len()];
+            &mut many[..]
+        }
+    };
+    for (to, v) in numbers.iter_mut().zip(of) {
+        *to = number(v)?;
+    }
+    Some(f(numbers))
+}
+
 /// What a value begins with, as a number. Of two values of one kind the one that
 /// goes first has the smaller one, or both have the same.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
 struct Key(u64, u32);
 
 /// What all keys are, or one part of them all.
@@ -173,154 +217,162 @@ fn number(x: f64) -> u64 {
 /// alike and end in there, the one that ends first goes first. All longer ones say
 /// the same, one more than there is room for.
 fn text(s: &[u8]) -> Key {
-    let mut first = [0; BYTES + 1];
-    for (to, from) in first.iter_mut().zip(s.iter().take(BYTES)) {
-        *to = *from;
-    }
-    let [a, b, c, d, e, f, g, h, rest @ ..] = first;
-    let [i, j, k, _] = rest;
-    let long = s.len().min(BYTES + 1) as u8;
-    Key(
-        u64::from_be_bytes([a, b, c, d, e, f, g, h]),
-        u32::from_be_bytes([i, j, k, long]),
-    )
+    let long = s.len().min(BYTES + 1) as u32;
+    let four = |of: Option<&[u8; 4]>| of.map_or(0, |b| u64::from(u32::from_be_bytes(*b)));
+    let some = |of: &[u8]| of.iter().fold(0, |all, b| all << 8 | u32::from(*b));
+    let (first, behind) = match s.split_first_chunk::<8>() {
+        Some((first, behind)) => {
+            let behind = behind.get(..3).unwrap_or(behind);
+            let behind = some(behind) << (8 * (3 - behind.len()));
+            (u64::from_be_bytes(*first), behind)
+        }
+        // The last four bytes may be some of the first ones too, and say the same there.
+        None if s.len() >= 4 => {
+            let end = 8 * (8 - s.len());
+            (four(s.first_chunk()) << 32 | four(s.last_chunk()) << end, 0)
+        }
+        None if s.is_empty() => (0, 0),
+        None => (u64::from(some(s)) << (8 * (8 - s.len())), 0),
+    };
+    Key(first, behind << 8 | long)
 }
 
 /// A key and its place among the others, as one number: the key's bits in front.
-fn row(key: Key, place: u32) -> u128 {
-    u128::from(key.0) << 64 | u128::from(key.1) << 32 | u128::from(place)
+fn row(key: Key, place: usize) -> u128 {
+    u128::from(key.0) << 64 | u128::from(key.1) << 32 | place as u128
+}
+
+/// The key in a [`row`].
+fn key(row: u128) -> Key {
+    Key((row >> 64) as u64, (row >> 32) as u32)
 }
 
 /// The place in a [`row`].
-fn place(row: u128) -> u32 {
-    row as u32
+fn place(row: u128) -> usize {
+    row as u32 as usize
 }
 
-/// The places of `keys` in their order, equal ones as they stand. `None` where there
-/// are few, or where they aren't of one kind.
-fn places(keys: &[Value]) -> Option<Vec<u32>> {
-    if keys.len() < FEW || u32::try_from(keys.len()).is_err() {
+/// What `f` makes of the [`row`]s of `keys` in their order, equal ones as they stand. `None`
+/// where there are very few, or where they aren't of one kind.
+fn by_rows<T>(keys: &[Value], f: impl FnOnce(&[u128]) -> T) -> Option<T> {
+    let first = keys.first()?;
+    let least = match first {
+        Value::List(_) => LISTS,
+        _ => OTHERS,
+    };
+    if keys.len() < least || u32::try_from(keys.len()).is_err() {
         return None;
     }
-    let rows = match keys.first()? {
+    let (one, several);
+    let columns: &[Column] = match first {
         Value::List(first) => {
             let width = first.borrow().len();
-            by_parts(keys, width)?
+            let fits =
+                |key: &Value| matches!(key, Value::List(parts) if parts.borrow().len() == width);
+            if width == 0 || width > PARTS || !keys.iter().all(fits) {
+                return None;
+            }
+            several = (0..width)
+                .map(|n| column(keys, |key, seen| with_part(key, n, |part| seen.add(part))))
+                .collect::<Option<Vec<_>>>()?;
+            &several
         }
         _ => {
-            let mut seen = Seen::default();
-            let column = match keys.iter().all(|key| seen.add(key)) {
-                true => seen.column()?,
-                false => return None,
-            };
-            let key = |v| column.key(v);
-            let ties = |a: u32, b: u32| both(keys, a, b).map_or(Ordering::Equal, by_comparing);
-            in_order(keys.iter().map(key), |key| column.says_all(key), ties)
+            one = [column(keys, |key, seen| Some(seen.add(key)))?];
+            &one
         }
     };
-    Some(rows.into_iter().map(place).collect())
-}
-
-/// The two keys at these places.
-fn both(keys: &[Value], a: u32, b: u32) -> Option<(&Value, &Value)> {
-    keys.get(a as usize).zip(keys.get(b as usize))
-}
-
-fn by_comparing((a, b): (&Value, &Value)) -> Ordering {
-    compare(a, b)
-}
-
-/// The rows of `keys`, in order. Where two keys are equal and don't say all
-/// (`says_all`), `ties` compares what is at the two places. Where that's equal too, the
-/// first stays the first.
-fn in_order(
-    keys: impl Iterator<Item = Key>,
-    says_all: impl Fn(Key) -> bool,
-    ties: impl Fn(u32, u32) -> Ordering,
-) -> Vec<u128> {
-    let mut all = true;
-    let rows = keys.zip(0..).map(|(key, place)| {
-        all &= says_all(key);
-        row(key, place)
-    });
-    let mut rows: Vec<u128> = rows.collect();
-    if all {
-        rows.sort_unstable();
-        return rows;
+    let keys = Keys { keys, columns };
+    let (mut few, mut many);
+    let rows = match keys.keys.len() <= FEW {
+        true => {
+            few = [0; FEW];
+            few.get_mut(..keys.keys.len())?
+        }
+        false => {
+            many = vec![0; keys.keys.len()];
+            &mut many[..]
+        }
+    };
+    for (at, to) in rows.iter_mut().enumerate() {
+        *to = keys.row(at, 0);
     }
-    rows.sort_unstable_by(|a, b| {
-        if (a ^ b) >> 32 != 0 {
-            return a.cmp(b);
-        }
-        ties(place(*a), place(*b)).then(a.cmp(b))
-    });
-    rows
+    keys.order(rows, 0);
+    Some(f(rows))
 }
 
-/// The rows of keys that are lists of `width` parts, each part of one kind.
-fn by_parts(keys: &[Value], width: usize) -> Option<Vec<u128>> {
-    let fits = |key: &Value| matches!(key, Value::List(parts) if parts.borrow().len() == width);
-    if width == 0 || !keys.iter().all(fits) {
-        return None;
-    }
-    let columns: Vec<Column> = (0..width)
-        .map(|n| column_of_parts(keys, n))
-        .collect::<Option<_>>()?;
-    let (first, behind) = columns.split_first()?;
-    let key_of = |column: &Column, key: &Value, n: usize| match key {
-        Value::List(parts) => parts.borrow().get(n).map(|part| column.key(part)),
-        _ => None,
-    };
-    // The keys of the parts behind the first, those of one list side by side.
-    let mut parts = Vec::with_capacity(keys.len() * behind.len());
-    for key in keys {
-        for (n, column) in behind.iter().enumerate() {
-            parts.push(key_of(column, key, n + 1)?);
-        }
-    }
-    let part = |place: u32, n: usize| parts.get(place as usize * behind.len() + n).copied();
-    let whole = |a: u32, b: u32, n: usize| match both(keys, a, b) {
-        Some((Value::List(x), Value::List(y))) => {
-            let (x, y) = (x.borrow(), y.borrow());
-            x.get(n).zip(y.get(n)).map_or(Ordering::Equal, by_comparing)
-        }
-        _ => Ordering::Equal,
-    };
-    let ties = |a: u32, b: u32| {
-        // The first part's keys are equal.
-        let shared = keys.get(a as usize).and_then(|key| key_of(first, key, 0));
-        if !shared.is_some_and(|key| first.says_all(key)) {
-            let found = whole(a, b, 0);
-            if found.is_ne() {
-                return found;
-            }
-        }
-        for (n, column) in behind.iter().enumerate() {
-            let (x, y) = (part(a, n), part(b, n));
-            let mut found = x.cmp(&y);
-            if found.is_eq() && !x.is_some_and(|key| column.says_all(key)) {
-                found = whole(a, b, n + 1);
-            }
-            if found.is_ne() {
-                return found;
-            }
-        }
-        Ordering::Equal
-    };
-    let firsts = keys.iter().filter_map(|key| key_of(first, key, 0));
-    let alone = behind.is_empty();
-    Some(in_order(firsts, |key| alone && first.says_all(key), ties))
-}
-
-/// What part `n` of all these lists is.
-fn column_of_parts(keys: &[Value], n: usize) -> Option<Column> {
+/// What all of `keys` are, or one part of each, which `add` adds to what was seen.
+fn column(
+    keys: &[Value],
+    mut add: impl FnMut(&Value, &mut Seen) -> Option<bool>,
+) -> Option<Column> {
     let mut seen = Seen::default();
-    let mut fits = |key: &Value| match key {
-        Value::List(parts) => parts.borrow().get(n).is_some_and(|part| seen.add(part)),
-        _ => false,
-    };
+    let mut fits = |key| add(key, &mut seen) == Some(true);
     keys.iter().all(&mut fits).then_some(())?;
     seen.column()
+}
+
+/// What `f` says of part `n` of a key that is a list.
+fn with_part<T>(key: &Value, n: usize, f: impl FnOnce(&Value) -> T) -> Option<T> {
+    match key {
+        Value::List(parts) => parts.borrow().get(n).map(f),
+        _ => None,
+    }
+}
+
+/// Keys, and what each part of them is: of one that is no list there is one.
+struct Keys<'a> {
+    keys: &'a [Value],
+    columns: &'a [Column],
+}
+
+impl Keys<'_> {
+    /// The row of the key at `place`, by its part `n`.
+    fn row(&self, place: usize, n: usize) -> u128 {
+        let of = self.keys.get(place).zip(self.columns.get(n));
+        let of = of.and_then(|(key, column)| match key {
+            Value::List(_) => with_part(key, n, |part| column.key(part)),
+            _ => Some(column.key(key)),
+        });
+        row(of.unwrap_or_default(), place)
+    }
+
+    /// Put `rows` in order, whose keys are the same in all parts before `n`: by that part,
+    /// and then each run of equal ones by the next.
+    fn order(&self, rows: &mut [u128], n: usize) {
+        let Some(column) = self.columns.get(n) else {
+            return;
+        };
+        let is_last = n + 1 == self.columns.len();
+        match is_last {
+            // The place stands behind the key: equal ones stay as they stand.
+            true => rows.sort_unstable(),
+            false => rows.sort_unstable_by_key(|row| row >> 32),
+        }
+        if is_last && !matches!(column, Column::Texts(_)) {
+            return;
+        }
+        for run in rows.chunk_by_mut(|a, b| a >> 32 == b >> 32) {
+            let [first, _, ..] = run else {
+                continue;
+            };
+            if !column.says_all(key(*first)) {
+                run.sort_unstable_by(|a, b| self.compare(*a, *b).then(a.cmp(b)));
+            } else if !is_last {
+                for row in run.iter_mut() {
+                    *row = self.row(place(*row), n + 1);
+                }
+                self.order(run, n + 1);
+            }
+        }
+    }
+
+    /// The keys of two rows, compared as values.
+    #[inline(never)]
+    fn compare(&self, a: u128, b: u128) -> Ordering {
+        let both = self.keys.get(place(a)).zip(self.keys.get(place(b)));
+        both.map_or(Ordering::Equal, |(a, b)| compare(a, b))
+    }
 }
 
 #[cfg(test)]
@@ -459,7 +511,7 @@ mod tests {
                 let got: Vec<String> = sorted(&keys).iter().map(exactly).collect();
                 let want: Vec<String> = want.iter().map(|(key, _)| exactly(key)).collect();
                 assert_eq!(got, want, "{kinds}, {many}");
-                by_keys += usize::from(super::places(&keys).is_some());
+                by_keys += usize::from(super::by_rows(&keys, |_| ()).is_some());
             }
             assert_eq!(by_keys > 25, of_one, "{kinds}: {by_keys} by their keys");
         }
@@ -469,21 +521,21 @@ mod tests {
     fn lists_that_are_not_alike_are_compared() {
         let ints = |of: &[i64]| Value::list(of.iter().copied().map(Value::Int).collect());
         let mut keys = vec![ints(&[1, 2]); 20];
-        assert!(places(&keys).is_some());
+        assert!(by_rows(&keys, |_| ()).is_some());
         for odd in [ints(&[1]), ints(&[]), ints(&[1, 2, 3]), Value::Int(1)] {
             keys[7] = odd;
-            assert!(places(&keys).is_none());
+            assert!(by_rows(&keys, |_| ()).is_none());
             keys.rotate_left(7);
-            assert!(places(&keys).is_none());
+            assert!(by_rows(&keys, |_| ()).is_none());
             keys = vec![ints(&[1, 2]); 20];
         }
-        assert!(places(&vec![ints(&[]); 20]).is_none());
+        assert!(by_rows(&vec![ints(&[]); 20], |_| ()).is_none());
         // An int that no float is, beside a float.
         let mut long = vec![Value::Int(1); 20];
         long[3] = Value::Int((1 << 53) + 1);
-        assert!(places(&long).is_some());
+        assert!(by_rows(&long, |_| ()).is_some());
         long[4] = Value::float(0.5);
-        assert!(places(&long).is_none());
+        assert!(by_rows(&long, |_| ()).is_none());
     }
 
     #[test]
