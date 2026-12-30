@@ -10,11 +10,17 @@
 //! it.
 
 use super::chunk::{self, Chunk};
+use super::words::Words;
 use crate::value::{Text, Value};
 
 /// The value that begins at `at`, or behind blanks there.
 #[inline(always)]
-pub(super) fn scalar(text: &str, at: &mut usize, spare: &mut String) -> Option<Value> {
+pub(super) fn scalar(
+    text: &str,
+    at: &mut usize,
+    spare: &mut String,
+    words: &mut Words,
+) -> Option<Value> {
     let bytes = text.as_bytes();
     let mut first = *bytes.get(*at)?;
     if first <= b' ' {
@@ -26,7 +32,7 @@ pub(super) fn scalar(text: &str, at: &mut usize, spare: &mut String) -> Option<V
         let to = plain(bytes, from + 1);
         let value = match bytes.get(to)? {
             b'"' => {
-                let value = Text::new(text.get(from + 1..to)?);
+                let value = words.text(bytes, from + 1, text.get(from + 1..to)?);
                 *at = to + 1;
                 value
             }

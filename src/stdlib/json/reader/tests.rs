@@ -1417,3 +1417,50 @@ fn no_map_has_more_room_than_it_had() {
     }
     assert!(all_are < all_were, "{all_are} of {all_were}");
 }
+
+/// A script that reads a list of objects often gives each of them another key. The maps have no
+/// room for that the first time. Those of the next text do, and for as many as they got.
+#[test]
+fn a_text_leaves_room_for_the_keys_that_the_last_ones_maps_got() {
+    let one = |n| format!(r#"{{"a":{n},"b":1,"c":2,"d":3,"e":4}}"#);
+    let text = format!("[{},{},{}]", one(1), one(2), one(3));
+    let got: [&'static [&'static str]; 8] = [
+        &[],
+        &[],
+        &["f"],
+        &["f"],
+        &["f"],
+        &["f", "g"],
+        &["f", "g"],
+        &["f", "g"],
+    ];
+    let all = alone(move || {
+        got.map(|names| {
+            let read = read(&text).expect("a list of objects");
+            let mut has = Vec::new();
+            rooms(&read, &mut has);
+            if let Value::List(all) = &read {
+                for one in all.borrow().iter() {
+                    let Value::Map(one) = one else { continue };
+                    let mut one = one.borrow_mut();
+                    for name in names {
+                        one.add_field(*name, Value::Null);
+                    }
+                }
+            }
+            has
+        })
+    });
+    let rooms = [
+        [8, 5, 5],
+        [5, 5, 5],
+        [5, 5, 5],
+        // The first one's room is what the last one at its place had.
+        [5, 6, 6],
+        [6, 6, 6],
+        [6, 6, 6],
+        [6, 7, 7],
+        [7, 7, 7],
+    ];
+    assert_eq!(all, rooms.map(Vec::from));
+}

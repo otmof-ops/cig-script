@@ -34,6 +34,7 @@
 mod chunk;
 mod scalar;
 mod ways;
+mod words;
 
 use crate::held::New;
 use crate::shape::{DataKeys, Entries, Key};
@@ -41,6 +42,7 @@ use crate::value::{AList, List, Map, Value};
 use scalar::{blanks, plain, scalar, string};
 use std::cell::Cell;
 use ways::{Ways, ROOM, START};
+use words::Words;
 
 thread_local! {
     /// This thread's reader, while it reads nothing.
@@ -66,6 +68,8 @@ pub(super) fn read(text: &str) -> Result<Value, Stuck> {
     // (There is none the first time, and none while the thread ends.)
     let kept = READER.try_with(Cell::take).ok().flatten();
     let mut reader = kept.unwrap_or_default();
+    reader.ways.begin();
+    reader.words.begin(text.len());
     let read = reader.all(text).map_err(|at| Stuck {
         at,
         inside: match reader.open.get(reader.deep).map(|open| open.way) {
@@ -89,6 +93,8 @@ struct Reader {
     ways: Ways,
     /// A string with escapes is put together here.
     spare: String,
+    /// Short texts that stood in this document or in one before it.
+    words: Words,
 }
 
 /// So many levels, and so many bytes of a string with escapes, a reader has room for from one text
@@ -104,6 +110,7 @@ impl Default for Reader {
             own: Vec::new(),
             ways: Ways::default(),
             spare: String::new(),
+            words: Words::default(),
         }
     }
 }
@@ -269,6 +276,7 @@ impl Reader {
     /// The text is read. What the next one can use stays, as far as it isn't much.
     #[inline(always)]
     fn rest(&mut self) {
+        self.words.rest();
         if self.deep > 0 {
             // It was no JSON, and what was read of it is still here.
             self.open.truncate(1);
@@ -298,7 +306,7 @@ impl Reader {
             let open = self.open.get_mut(self.deep).ok_or(at)?;
             let mut step = if open.way == LIST {
                 loop {
-                    let Some(item) = scalar(text, &mut at, &mut self.spare) else {
+                    let Some(item) = scalar(text, &mut at, &mut self.spare, &mut self.words) else {
                         break Step::Enter;
                     };
                     add(open, item, &mut self.ways);
@@ -314,7 +322,8 @@ impl Reader {
                 }
             } else if open.way < TEXT {
                 loop {
-                    let Some(value) = scalar(text, &mut at, &mut self.spare) else {
+                    let Some(value) = scalar(text, &mut at, &mut self.spare, &mut self.words)
+                    else {
                         break Step::Enter;
                     };
                     add(open, value, &mut self.ways);
@@ -417,7 +426,7 @@ impl Reader {
         match text.as_bytes().get(*at) {
             Some(b'{') => self.enter_map(text, at),
             Some(b'[') => self.enter_list(text, at),
-            _ => match scalar(text, at, &mut self.spare) {
+            _ => match scalar(text, at, &mut self.spare, &mut self.words) {
                 Some(value) => Ok(Some(value)),
                 None => Err(*at),
             },
@@ -433,7 +442,10 @@ impl Reader {
         let there = self.ways.get(place).ok_or(*at)?;
         // As many values as the one it repeats has, or the last one at this place.
         let (is_row, room) = match &like {
-            Some(like) => (like.borrow().is_row(), like.borrow().len().min(ROOM)),
+            Some(like) => {
+                let room = like.borrow().len() + usize::from(there.spare);
+                (like.borrow().is_row(), room.min(ROOM))
+            }
             None => (true, there.values.into()),
         };
         // It most likely begins as the last one at this place.
@@ -476,7 +488,7 @@ impl Reader {
         }
         // As long as the items are scalars it needs no level.
         let mut items = New::<AList>::with_room(room);
-        while let Some(item) = scalar(text, at, &mut self.spare) {
+        while let Some(item) = scalar(text, at, &mut self.spare, &mut self.words) {
             if let Err(item) = items.push_in_room(item) {
                 self.ways.grow_list(&mut items, item, place);
             }
@@ -703,7 +715,7 @@ impl Reader {
         if way >= TEXT {
             return self.own_map(values, way, like);
         }
-        self.ways.fit_map(&mut values, open.place);
+        self.ways.fit_map(&mut values, open.place, way);
         if let Some(like) = &like {
             // The first of them asks for its shape when a second one repeats it.
             if like.borrow().is_unasked() {
