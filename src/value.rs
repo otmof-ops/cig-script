@@ -286,7 +286,7 @@ impl Drop for Chain {
     /// A step can be a chain, so a chain's steps are dropped as a list's
     /// items are ([`crate::drops`]).
     fn drop(&mut self) {
-        let _leave = crate::drops::Leave::new();
+        let _level = crate::drops::Level::new();
         if crate::drops::enter() {
             self.steps.clear();
         } else {
@@ -499,7 +499,20 @@ impl Effect {
     }
 }
 
-pub type BuiltinFn = fn(&mut Interp, &[Value], Span) -> Result<Value, Diagnostic>;
+/// A builtin's function, by what it is given beside its arguments and the call's position.
+#[derive(Clone, Copy)]
+pub enum BuiltinFn {
+    /// The interpreter: to run a function of the script's, to change the world, or to note
+    /// what it read.
+    With(fn(&mut Interp, &[Value], Span) -> Result<Value, Diagnostic>),
+    /// Nothing. So what it does is done to its arguments alone, and it can't know who calls it:
+    /// machine code does by itself, and no frame has to stand for that
+    /// (`cig_native::Helpers::builtin`).
+    Alone(AloneFn),
+}
+
+/// The function of a builtin that is given its arguments and nothing else.
+pub type AloneFn = fn(&[Value], Span) -> Result<Value, Diagnostic>;
 
 #[derive(Clone, Copy)]
 pub struct Builtin {
@@ -519,6 +532,10 @@ pub struct Builtin {
     /// ([`crate::interp`]'s `over`). Without it: a line of standard input, a
     /// wait, a line of the log, a chain, a pass.
     pub repeats: bool,
+    /// It may change the list or the map that is its first argument: `push`, `set`. One
+    /// without it leaves every argument as it was, so whoever has read something of theirs
+    /// can go on with that. A test holds those that are [`BuiltinFn::Alone`] to it.
+    pub changes: bool,
 }
 
 impl Builtin {
@@ -536,6 +553,33 @@ impl Builtin {
             calls_back: true,
             ..self
         }
+    }
+
+    /// The same builtin, marked as one that changes what it is called on.
+    pub const fn changing(self) -> Builtin {
+        Builtin {
+            changes: true,
+            ..self
+        }
+    }
+
+    /// Call it. Whoever does has asked whether it takes so many arguments, and what it may do.
+    #[inline(always)]
+    pub fn run(
+        &self,
+        interp: &mut Interp,
+        args: &[Value],
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        match self.func {
+            BuiltinFn::With(f) => f(interp, args, span),
+            BuiltinFn::Alone(f) => f(args, span),
+        }
+    }
+
+    /// It is given its arguments and nothing else.
+    pub fn is_alone(&self) -> bool {
+        matches!(self.func, BuiltinFn::Alone(_))
     }
 
     /// `n` arguments are within the builtin's arity.
@@ -1048,7 +1092,45 @@ pub fn no_longer_needed(said: String) {
 /// The text of this one value.
 #[inline]
 pub fn shown(v: &Value) -> Value {
+    match v {
+        Value::Int(i @ 0..=255) => Value::Str(small_int(*i as u8)),
+        v => alone(v),
+    }
+}
+
+/// The text of a value that isn't a small int.
+#[inline(never)]
+fn alone(v: &Value) -> Value {
     text_of(std::iter::once(Some(v))).unwrap_or_else(|| Value::str(v.display()))
+}
+
+thread_local! {
+    /// The texts of the ints below 256, each made when the thread asks for it the first time:
+    /// what [`small_int`] hands out. A word each lies in the thread's own storage, and a run
+    /// that never writes such a number has no more than that.
+    static SMALL: [std::cell::OnceCell<Text>; 256] =
+        const { [const { std::cell::OnceCell::new() }; 256] };
+}
+
+/// The text of a small int. It's the thread's one text for that, shared as one character's is
+/// ([`char_str`]): no block is taken for it and none is given back.
+#[inline(never)]
+fn small_int(i: u8) -> Text {
+    // No table while the thread's own storage is being torn down.
+    let shared = SMALL.try_with(|all| {
+        let text = all.get(usize::from(i))?;
+        Some(Text::clone(text.get_or_init(|| small_text(i))))
+    });
+    shared.ok().flatten().unwrap_or_else(|| small_text(i))
+}
+
+/// A text of its own for a small int.
+#[cold]
+#[inline(never)]
+fn small_text(i: u8) -> Text {
+    let text = Text::new(&i.to_string());
+    let _ = Text::is_one_byte(&text);
+    text
 }
 
 /// [`text_of`] what has another part: how long that is is known when it's written. So all
@@ -1625,9 +1707,10 @@ mod tests {
             effect: Effect::Pure,
             min_args: 0,
             max_args: Some(0),
-            func: placeholder_builtin,
+            func: BuiltinFn::With(placeholder_builtin),
             calls_back: false,
             repeats: true,
+            changes: false,
         });
         let module = Rc::new(Module {
             name: "noop",
@@ -1751,6 +1834,41 @@ mod writer_tests {
         assert_eq!(word(&"x".repeat(SCRATCH_KEEP)).len(), SCRATCH_KEEP + 2);
         assert_eq!(word("").len(), 2);
         assert!(Text::from_bytes(b"\xc3").is_err());
+    }
+
+    #[test]
+    fn a_small_int_has_one_text_for_all_who_ask() {
+        for i in [0, 1, 7, 9, 10, 99, 100, 128, 254, 255] {
+            let (Value::Str(one), Value::Str(other)) =
+                (shown(&Value::Int(i)), shown(&Value::Int(i)))
+            else {
+                panic!("two texts")
+            };
+            assert_eq!(&*one, i.to_string().as_str());
+            assert!(
+                Text::ptr_eq(&one, &other) && Text::is_known_one_byte(&one),
+                "{i}"
+            );
+        }
+        // Any other is a text of its own, and so is a number that isn't an int.
+        for v in [
+            Value::Int(256),
+            Value::Int(-1),
+            Value::Int(i64::MIN),
+            Value::float(7.0),
+        ] {
+            let (Value::Str(one), Value::Str(other)) = (shown(&v), shown(&v)) else {
+                panic!("two texts")
+            };
+            assert_eq!(&*one, v.display().as_str());
+            assert!(!Text::ptr_eq(&one, &other), "{}", v.repr());
+        }
+        // Who makes it longer has another one.
+        let Value::Str(mut mine) = shown(&Value::Int(42)) else {
+            panic!("a text")
+        };
+        assert!(!grows(&mut mine, std::iter::once(Some(&Value::Int(7)))));
+        assert_eq!(shown(&Value::Int(42)).display(), "42");
     }
 
     #[test]
