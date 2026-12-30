@@ -1,10 +1,34 @@
 [
   {
-    "name": "lints",
+    "name": "c-lints",
     "repository": "cig-script",
-    "commit": "60a3c2a9f2ccc6251b3840ffe9973d6ff94a4881",
+    "commit": "b52bd6fdada8385a3973e169023a5973c52b470e",
     "os": "ubuntu-latest",
-    "minutes": 60,
-    "run": "cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings"
+    "minutes": 100,
+    "run": "cargo fmt --all --check\ncargo clippy --locked --workspace --all-targets -- -D warnings"
+  },
+  {
+    "name": "c-units",
+    "repository": "cig-script",
+    "commit": "b52bd6fdada8385a3973e169023a5973c52b470e",
+    "os": "ubuntu-latest",
+    "minutes": 100,
+    "run": "CARGO_PROFILE_DEV_OPT_LEVEL=1 cargo test --locked --no-fail-fast --workspace --lib --bins"
+  },
+  {
+    "name": "c-files",
+    "repository": "cig-script",
+    "commit": "b52bd6fdada8385a3973e169023a5973c52b470e",
+    "os": "ubuntu-latest",
+    "minutes": 100,
+    "run": "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true\ncargo test --locked --no-fail-fast --workspace --test '*'"
+  },
+  {
+    "name": "c-zero",
+    "repository": "cig-script",
+    "commit": "b52bd6fdada8385a3973e169023a5973c52b470e",
+    "os": "ubuntu-latest",
+    "minutes": 100,
+    "run": "sed -i \"s/^const LONG_TEXT: usize = [0-9]*;/const LONG_TEXT: usize = 0;/; s/^const LONG_LIST: usize = [0-9]*;/const LONG_LIST: usize = 0;/\" src/vm/mod.rs\ngit diff --stat; [ \"$(git diff --numstat | cut -f1)\" = 2 ]\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\ncargo test --locked --no-fail-fast --release --lib -- vm:: value:: stdlib::\ncargo test --locked --no-fail-fast --release --test programs --test engines --test native_programs --test differential --test cli"
   }
 ]
