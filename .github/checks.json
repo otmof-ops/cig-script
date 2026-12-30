@@ -1,34 +1,26 @@
 [
   {
-    "name": "c-lints",
-    "repository": "cig-script",
-    "commit": "97bb5eba7248545c636a4a4ca0faa8aabfb83ee3",
+    "name": "y-same",
+    "repository": "cig-compile",
+    "commit": "aada38ed156fd2f0d08cffe6abb2a9dad65ffadc",
     "os": "ubuntu-latest",
-    "minutes": 100,
-    "run": "cargo fmt --all --check\ncargo clippy --locked --workspace --all-targets -- -D warnings"
+    "minutes": 90,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 DIFF_AUDIT=1 DIFF_BODIES=every DIFF_PROFILE=seen,some DIFF_WARMED=0 DIFF_FILTER=random/\nDIFF_SHARED_RANDOM=1000000:120 DIFF_MIXED_RANDOM=1000000:120 DIFF_OBJECTS_RANDOM=1000000:120 cargo test --locked --release --test differential 2>&1 | grep -vE \"^(same|left out) \"; exit ${PIPESTATUS[0]}"
   },
   {
-    "name": "c-units",
-    "repository": "cig-script",
-    "commit": "97bb5eba7248545c636a4a4ca0faa8aabfb83ee3",
+    "name": "y-new",
+    "repository": "cig-compile",
+    "commit": "aada38ed156fd2f0d08cffe6abb2a9dad65ffadc",
     "os": "ubuntu-latest",
-    "minutes": 100,
-    "run": "CARGO_PROFILE_DEV_OPT_LEVEL=1 cargo test --locked --no-fail-fast --workspace --lib --bins"
+    "minutes": 90,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 DIFF_AUDIT=1 DIFF_BODIES=every DIFF_PROFILE=seen,some DIFF_WARMED=0 DIFF_FILTER=random/\nDIFF_MIXED_RANDOM=2000000:300 cargo test --locked --release --test differential 2>&1 | grep -vE \"^(same|left out) \"; exit ${PIPESTATUS[0]}"
   },
   {
-    "name": "c-files",
-    "repository": "cig-script",
-    "commit": "97bb5eba7248545c636a4a4ca0faa8aabfb83ee3",
+    "name": "y-lists",
+    "repository": "cig-compile",
+    "commit": "aada38ed156fd2f0d08cffe6abb2a9dad65ffadc",
     "os": "ubuntu-latest",
-    "minutes": 100,
-    "run": "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true\ncargo test --locked --no-fail-fast --workspace --test '*'"
-  },
-  {
-    "name": "c-release",
-    "repository": "cig-script",
-    "commit": "97bb5eba7248545c636a4a4ca0faa8aabfb83ee3",
-    "os": "ubuntu-latest",
-    "minutes": 100,
-    "run": "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true\ncargo test --locked --no-fail-fast --release"
+    "minutes": 90,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 DIFF_AUDIT=1 DIFF_BODIES=every DIFF_PROFILE=seen,some DIFF_WARMED=0 DIFF_FILTER=random/\nDIFF_WALKS_RANDOM=2000000:150 DIFF_LISTS_RANDOM=2000000:150 cargo test --locked --release --test differential 2>&1 | grep -vE \"^(same|left out) \"; exit ${PIPESTATUS[0]}"
   }
 ]
