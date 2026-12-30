@@ -5184,6 +5184,121 @@ impl<T: Tier> Machine<'_, T> {
         }
     }
 
+    /// [`Machine::grows_by`] where `R(a)` has one more holder, and that's the field, the
+    /// item or the shared variable into which the next instruction puts `R(a)`. That place
+    /// is about to have the longer one anyway, and has it an instruction early: nobody looks
+    /// in between. So `m.out = m.out + x` copies nothing.
+    ///
+    /// `d` is an `add`, an `addk` or an `interp.l` that writes the register of its first
+    /// operand, and `more` what comes behind that one.
+    #[inline(never)]
+    fn grows_where_it_goes(
+        &mut self,
+        proto: &Proto,
+        d: &DecodedInstr,
+        base: usize,
+        more: More<'_>,
+    ) -> bool {
+        let i = base.saturating_add(d.a as usize);
+        if self.cells.get(i).is_some_and(Option::is_some) {
+            // What it has lies in its cell, and in its place anything.
+            return false;
+        }
+        let has_one_more = match self.stack.get(i) {
+            Some(Value::Str(text)) => Text::holders(text) == 2,
+            Some(Value::List(list)) => List::strong_count(list) == 2,
+            _ => false,
+        };
+        let Some(own) = self.stack.get_mut(i).filter(|_| has_one_more) else {
+            return false;
+        };
+        // Out of its register for that long, and back.
+        let mut own = std::mem::replace(own, Value::Null);
+        let regs = self.stack.get(base..).unwrap_or_default();
+        let grown = self.where_it_goes(proto, base, d, |place| match (&mut own, &more) {
+            (Value::Str(text), _) if matches!(place, Value::Str(is) if Text::ptr_eq(is, text)) => {
+                // It may move when it grows. So the place lets go of it for that.
+                *place = Value::Null;
+                let grown = match more {
+                    More::One(Value::Str(more)) => Text::push_text(text, more),
+                    More::One(_) => false,
+                    More::Parts(parts) => {
+                        let parts = parts.iter().map(|o| operand(regs, &proto.consts, *o));
+                        Text::push(text, parts.map(crate::value::part_of))
+                    }
+                };
+                *place = Value::Str(Text::clone(text));
+                grown
+            }
+            (Value::List(list), More::One(Value::List(more))) => {
+                let is_there = matches!(place, Value::List(is) if List::ptr_eq(is, list));
+                match (list.try_borrow_mut(), more.try_borrow()) {
+                    (Ok(mut items), Ok(more)) if is_there => {
+                        items.extend(more.iter().map(Value::copy));
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        });
+        if let Some(place) = self.stack.get_mut(i) {
+            *place = own;
+        }
+        grown == Some(true)
+    }
+
+    /// What `f` says of the place into which the instruction behind `d` puts what `d` makes:
+    /// a field or an item that is there, or a variable that closures share. `None` where it
+    /// does anything else.
+    fn where_it_goes<A>(
+        &self,
+        proto: &Proto,
+        base: usize,
+        d: &DecodedInstr,
+        f: impl FnOnce(&mut Value) -> A,
+    ) -> Option<A> {
+        let next = proto.code.get(d.pc as usize + d.width as usize)?.as_ref()?;
+        if !puts_away(next, d.a) {
+            return None;
+        }
+        let at = |r: u32| self.get(base, r, Span::default()).ok();
+        match next.op {
+            Op::SETFIELD => {
+                let Value::Str(name) = proto.consts.get(next.b_u as usize)? else {
+                    return None;
+                };
+                let Value::Map(map) = at(next.a)? else {
+                    return None;
+                };
+                let mut map = map.try_borrow_mut().ok()?;
+                map.get_mut(name).map(f)
+            }
+            Op::SETINDEX => match (at(next.a)?, at(next.b_u)?) {
+                (Value::List(list), Value::Int(i)) => {
+                    let mut list = list.try_borrow_mut().ok()?;
+                    let i = normalize_index(i, list.len())?;
+                    list.get_mut(i).map(f)
+                }
+                (Value::Map(map), Value::Str(key)) => {
+                    let mut map = map.try_borrow_mut().ok()?;
+                    map.get_mut(&key).map(f)
+                }
+                _ => None,
+            },
+            Op::SETUP | Op::CELLSET => match self.frame_captures().get(next.a as usize)? {
+                Capture::Cell(cell) => Some(f(&mut *cell.try_borrow_mut().ok()?)),
+                Capture::Value(_) => None,
+            },
+            Op::MOV => {
+                let cell = self.cells.get(base.checked_add(next.a as usize)?)?;
+                let mut held = cell.as_ref()?.try_borrow_mut().ok()?;
+                Some(f(&mut held))
+            }
+            _ => None,
+        }
+    }
+
     /// `R(r) = v` as a plain register: a cell it carried stays with the
     /// closures that captured it. The loop instructions write their item
     /// this way, so each turn starts free of the last turn's cell.
@@ -6082,7 +6197,11 @@ impl<T: Tier> Machine<'_, T> {
             // ----- arithmetic, comparison, logic ------------------------------
             Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD | Op::EQ | Op::LT | Op::LE => {
                 let r = self.get(base, d.c, span)?;
-                if d.op == Op::ADD && d.a == d.b_u && self.grows_by(base, d.a, &r) {
+                if d.op == Op::ADD
+                    && d.a == d.b_u
+                    && (self.grows_by(base, d.a, &r)
+                        || self.grows_where_it_goes(proto, d, base, More::One(&r)))
+                {
                     return Ok(Flow::Next(d.pc as usize + d.width as usize));
                 }
                 let l = self.get(base, d.b_u, span)?;
@@ -6091,7 +6210,11 @@ impl<T: Tier> Machine<'_, T> {
             }
             Op::ADDK | Op::SUBK | Op::MULK | Op::DIVK | Op::MODK | Op::EQK | Op::LTK | Op::LEK => {
                 let r = konst(proto, d.c, span)?;
-                if d.op == Op::ADDK && d.a == d.b_u && self.grows_by(base, d.a, &r) {
+                if d.op == Op::ADDK
+                    && d.a == d.b_u
+                    && (self.grows_by(base, d.a, &r)
+                        || self.grows_where_it_goes(proto, d, base, More::One(&r)))
+                {
                     return Ok(Flow::Next(d.pc as usize + d.width as usize));
                 }
                 let l = self.get(base, d.b_u, span)?;
@@ -6385,6 +6508,12 @@ impl<T: Tier> Machine<'_, T> {
             .list()
             .and_then(|l| proto.lists.get(l as usize))
             .ok_or_else(|| broken("a list past the function's table", span))?;
+        if d.op == Op::INTERP_L && is_its_own(d, list) {
+            let rest = More::Parts(list.get(1..).unwrap_or_default());
+            if self.grows_where_it_goes(proto, d, base, rest) {
+                return Ok(Flow::Next(next));
+            }
+        }
         let carries = |o: &Operand| match o {
             Operand::Reg(r) => matches!(
                 self.cells.get(base.saturating_add(usize::from(*r))),
@@ -10009,6 +10138,9 @@ fn fast_add<R: FrameRegs + ?Sized>(
             if Text::push_text(text, more) {
                 return Some(Ok(next));
             }
+            if text.len() >= LONG_TEXT && goes_back(proto, next, d.a) {
+                return None;
+            }
         }
     }
     let right = match d.op {
@@ -10044,6 +10176,13 @@ fn fast_join<R: FrameRegs + ?Sized>(
         if let Some((Value::List(list), Value::List(more))) = regs.pair(d.a, d.c) {
             if takes_items(list, more) {
                 return Some(Ok(next));
+            }
+            let is_long = || {
+                list.try_borrow()
+                    .is_ok_and(|items| items.len() >= LONG_LIST)
+            };
+            if List::strong_count(list) == 2 && is_long() && goes_back(proto, next, d.a) {
+                return None;
             }
         }
     }
@@ -10182,15 +10321,57 @@ fn fast_interp_l<R: FrameRegs + ?Sized>(
     let list = proto.lists.get(d.b_u as usize)?;
     let next = d.pc as usize + d.width as usize;
     // `t = "${t}..."` makes `t`'s text longer where it lies, if nobody else holds that.
-    if let Some((Operand::Reg(first), rest)) = list.split_first() {
-        let is_its_own = u32::from(*first) == d.a && !rest.contains(&Operand::Reg(*first));
-        if is_its_own && takes_in(regs, &proto.consts, d.a, rest)? {
+    if is_its_own(d, list) {
+        if takes_in(regs, &proto.consts, d.a, list.get(1..)?)? {
             return Some(Ok(next));
+        }
+        let is_long = matches!(regs.reg(d.a), Some(Value::Str(text)) if text.len() >= LONG_TEXT);
+        if is_long && goes_back(proto, next, d.a) {
+            return None;
         }
     }
     let made = interpolate_list(regs, &proto.consts, list)?;
     put_result(regs, d.a, made);
     Some(Ok(next))
+}
+
+/// What a text or a list is made longer by ([`Machine::grows_where_it_goes`]).
+enum More<'a> {
+    One(&'a Value),
+    Parts(&'a [Operand]),
+}
+
+/// Whether the parts of the `interp.l` `d` begin with the register that it writes, and it's
+/// none of the others.
+fn is_its_own(d: &DecodedInstr, parts: &[Operand]) -> bool {
+    let is_own = |o: &Operand| matches!(o, Operand::Reg(r) if u32::from(*r) == d.a);
+    parts
+        .split_first()
+        .is_some_and(|(first, rest)| is_own(first) && !rest.iter().any(is_own))
+}
+
+/// From so many bytes on, a text that grows is looked for where it goes
+/// ([`Machine::grows_where_it_goes`]). A shorter one is copied in less time.
+const LONG_TEXT: usize = 2048;
+/// The same for a list, in items.
+const LONG_LIST: usize = 32;
+
+/// Whether the instruction at `next` puts `R(a)` where it may have come from.
+#[inline]
+fn goes_back(proto: &Proto, next: usize, a: u32) -> bool {
+    matches!(proto.code.get(next), Some(Some(d)) if puts_away(d, a))
+}
+
+/// Whether the instruction `d` puts `R(a)` into a field, an item or a variable.
+#[inline]
+fn puts_away(d: &DecodedInstr, a: u32) -> bool {
+    match d.op {
+        Op::SETFIELD => d.c == a && d.a != a,
+        Op::SETINDEX => d.c == a && d.a != a && d.b_u != a,
+        Op::SETUP | Op::CELLSET => d.b_u == a,
+        Op::MOV => d.b_u == a && d.a != a,
+        _ => false,
+    }
 }
 
 /// Whether the text in `R(a)` was made longer by `rest`, none of which is that register
@@ -10203,7 +10384,7 @@ fn takes_in<R: FrameRegs + ?Sized>(
     rest: &[Operand],
 ) -> Option<bool> {
     let place = regs.reg_mut(a)?;
-    if !matches!(place, Value::Str(text) if Text::is_alone(text)) {
+    if !matches!(place, Value::Str(text) if Text::holders(text) == 1) {
         return Some(false);
     }
     // Taken out, so that the others can be read meanwhile.

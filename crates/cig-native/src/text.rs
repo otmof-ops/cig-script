@@ -652,14 +652,13 @@ impl Text {
         this.len() >= places::LONG && !Text::is_known_one_byte(this)
     }
 
-    /// Whether nobody else holds the text but its marks, so that it may grow
+    /// How many hold the text beside its marks. Where that's one, it may grow
     /// ([`Text::push`]).
     #[inline]
-    pub fn is_alone(this: &Text) -> bool {
+    pub fn holders(this: &Text) -> usize {
         match Text::count(this) {
-            1 => true,
-            2 => Text::may_have_marks(this) && places::has(this),
-            _ => false,
+            1 => 1,
+            n => n - usize::from(Text::may_have_marks(this) && places::has(this)),
         }
     }
 
