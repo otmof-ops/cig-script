@@ -1241,19 +1241,30 @@ open. A lowering writes to them.
   `handler_pc`. A `ret` or a tail call closes the frame's tries without
   running anything, so a lowering does not tail-call inside a try.
 
+  A lowering may as well write a finally out: at each end of the body and
+  the catch, and at each `break`, `continue` and `snuff` that crosses the
+  try, a `try.leave 1` and a copy of the finally's code behind it, which is
+  in none of the try's loops. Then only an error comes into the finally, and
+  the `try.leave 0` at its end always raises that again. cig's own does so
+  where the copies stay small (decision 0038).
+
   **Tries that need no record.** Where an error was raised mostly says all
   that a record of the open tries would. A function is *quiet* where, on
   every way through it, each instruction is reached with the same tries open
-  and each `try.enter` in as many loops; no try has a finally; no burn is
-  opened in a try, and no `pack` stands in one; each handler is opened by
-  one `try.enter`; and a try's body is inside its range for as long as it is
-  open. Then `try.enter` and `try.leave` do nothing, and an error goes to the
-  handler that a table gives for its pc, which is the one the rules above
-  lead to. `cig_bytecode::Quiet::of` decides it and makes the table, for the
-  VM when it loads the function and for a compiler that leaves the two
-  instructions out of its machine code: the two always agree. Every function
-  a lowering writes with no `finally` and no burn in a try is quiet. Any
-  other runs by its records, as above.
+  and each `try.enter` in as many loops; no `try.leave 0` leads from a body
+  or a catch into a finally; no burn is opened in a try, and no `pack` stands
+  in one; each handler is opened by one `try.enter`; and a try's body is
+  inside its range for as long as it is open, and that range inside the one
+  of the body around it. Then `try.enter` and `try.leave` do nothing, and an
+  error goes to the handler that a table gives for its pc, which is the one
+  the rules above lead to. Only an error that comes into a finally leaves a
+  record, and the `try.leave` at the finally's end, or at a way out of it,
+  finds that; an error that lands further out drops the records of the
+  finallys it comes out of. `cig_bytecode::Quiet::of` decides it and makes
+  the table, for the VM when it loads the function and for a compiler that
+  leaves the two instructions out of its machine code: the two always agree.
+  Every function a lowering writes with no burn in a try, and with each
+  finally written out, is quiet. Any other runs by its records, as above.
 - **`throw A`** is `cough R(A)`: a map's `message` (or the map shown) is
   the message, any other value is shown, and the value is the payload
   the catch reads.
