@@ -29,7 +29,9 @@ mod text;
 mod time;
 mod unique;
 
-use crate::value::{Builtin, Effect, Module, Value};
+use crate::diagnostics::Diagnostic;
+use crate::syntax::span::Span;
+use crate::value::{AloneFn, Builtin, BuiltinFn, Effect, Module, Value};
 use indexmap::IndexMap;
 use std::rc::Rc;
 
@@ -39,16 +41,36 @@ pub(crate) const fn b(
     effect: Effect,
     min_args: usize,
     max_args: Option<usize>,
-    func: crate::value::BuiltinFn,
+    func: fn(&mut crate::interp::Interp, &[Value], Span) -> Result<Value, Diagnostic>,
 ) -> Builtin {
     Builtin {
         name,
         effect,
         min_args,
         max_args,
-        func,
+        func: BuiltinFn::With(func),
         calls_back: false,
         repeats: true,
+        changes: false,
+    }
+}
+
+/// The same for one that is given its arguments and nothing else.
+pub(crate) const fn alone(
+    name: &'static str,
+    min_args: usize,
+    max_args: Option<usize>,
+    func: AloneFn,
+) -> Builtin {
+    Builtin {
+        name,
+        effect: Effect::Pure,
+        min_args,
+        max_args,
+        func: BuiltinFn::Alone(func),
+        calls_back: false,
+        repeats: true,
+        changes: false,
     }
 }
 
@@ -259,6 +281,17 @@ pub fn method(recv: &Value, name: &str) -> Option<&'static Builtin> {
     table.get(row)
 }
 
+/// Whether the method `name` writes to the list that it's called on: the others give a list of
+/// their own. Nothing is said where a method of that name, a list's or a text's, may run a function
+/// of the script's.
+pub fn writes_by_a_method(name: &str) -> Option<bool> {
+    let list = methods::list_row(name).and_then(|row| methods::LIST.get(row));
+    let text = methods::str_row(name).and_then(|row| methods::STR.get(row));
+    let calls_back = [list, text].into_iter().flatten().any(|b| b.calls_back);
+    let writes = matches!(name, "push" | "pop" | "insert" | "remove" | "extend");
+    (!calls_back).then_some(writes)
+}
+
 /// The receiver types that have methods, as a call site keeps them. A site that
 /// calls a map's own function keeps its place in the map there instead, and
 /// those are the numbers below [`FIRST_SLOT`]: no place reads as a method.
@@ -306,6 +339,131 @@ pub fn method_at(recv: &Value, slot: u32) -> Option<&'static Builtin> {
         return None;
     }
     table.get((slot & 0xFFFF) as usize)
+}
+
+/// A call of a builtin that is given its arguments and nothing else ([`BuiltinFn::Alone`]),
+/// as machine code makes it with no frame (`cig_native::Helpers::builtin`): whoever makes
+/// the code asks for it here, and the runtime finds it again by its number.
+///
+/// A method goes by its name. What it is called on often shows when the code runs, so the
+/// number has its row for a text, for a list and for a map, a byte for each: one more than
+/// the row, and zero where that kind has no such method, or one that is called another way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Alone(u32);
+
+/// In an [`Alone`]'s number: the rest is a function's place in [`builtin_catalogue`].
+const FUNCTION: u32 = 1 << 31;
+
+/// In an [`Alone`]'s number: a text is put together from parts, and the rest says from which
+/// ([`Parts`]).
+const TEXT: u32 = 1 << 30;
+
+/// Under [`TEXT`]: from this bit on lies the function's number, and below it the list's.
+const OF_FUNCTION: u32 = 15;
+
+/// What a text is put together from that machine code asks for ([`Alone::text`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Parts {
+    /// The arguments, one after another.
+    All,
+    /// The operands of a list of a function's: its number and the list's. The registers among
+    /// them are the arguments, in their order, and the runtime has the constants.
+    List(usize, usize),
+}
+
+/// The parts of the text that machine code asks for by this number. `None` for a builtin's.
+#[inline(always)]
+pub(crate) fn parts_by_their_number(which: u32) -> Option<Parts> {
+    if which & (TEXT | FUNCTION) != TEXT {
+        return None;
+    }
+    if which == Alone::TEXT_OF_ALL.0 {
+        return Some(Parts::All);
+    }
+    let of = which & (TEXT - 1);
+    let list = of & ((1 << OF_FUNCTION) - 1);
+    Some(Parts::List((of >> OF_FUNCTION) as usize, list as usize))
+}
+
+impl Alone {
+    /// The function at `index` of [`builtin_catalogue`], called with `n` arguments.
+    pub fn function(index: u32, n: usize) -> Option<Alone> {
+        let b = builtin_catalogue().get(index as usize)?;
+        (b.is_alone() && b.arity_ok(n)).then_some(Alone(FUNCTION | index))
+    }
+
+    /// The method `name`, called with `n` values: what it is called on is the first.
+    pub fn method(name: &str, n: usize) -> Option<Alone> {
+        let row = |table: &[Builtin], row: Option<usize>| {
+            let at = row.filter(|row| {
+                let b = table.get(*row);
+                b.is_some_and(|b| b.is_alone() && b.arity_ok(n))
+            });
+            at.map_or(0, |row| row as u32 + 1)
+        };
+        let (of_a_text, of_a_list) = (methods::str_row(name), methods::list_row(name));
+        let all = row(methods::STR, of_a_text)
+            | row(methods::LIST, of_a_list) << 8
+            | row(methods::MAP, methods::map_row(name)) << 16;
+        (all != 0).then_some(Alone(all))
+    }
+
+    /// The text that the arguments make, one after another (`interp`).
+    pub const TEXT_OF_ALL: Alone = Alone(TEXT | (TEXT - 1));
+
+    /// The text that the operands of list `list` of function `func` make (`interp.l`): the
+    /// registers among them are the arguments, in their order. `None` where the numbers are
+    /// too large for one.
+    pub fn text(func: u32, list: u32) -> Option<Alone> {
+        let most = (1 << OF_FUNCTION) - 1;
+        (func < most && list <= most).then_some(Alone(TEXT | func << OF_FUNCTION | list))
+    }
+
+    /// What machine code says for it.
+    pub fn number(self) -> u32 {
+        self.0
+    }
+
+    /// The builtin that is called where the first argument is of the kind with this tag
+    /// ([`mod@cig_native::value`]). `None` where a method is called on a kind that has none
+    /// which is called so, and for a text that is put together.
+    #[inline]
+    pub fn on(self, tag: u8) -> Option<&'static Builtin> {
+        if self.0 & (TEXT | FUNCTION) == TEXT {
+            return None;
+        }
+        if self.0 & FUNCTION != 0 {
+            let at = (self.0 & !FUNCTION) as usize;
+            return builtin_catalogue().get(at).copied();
+        }
+        let (table, row) = match tag {
+            cig_native::value::STR => (methods::STR, self.0),
+            cig_native::value::LIST => (methods::LIST, self.0 >> 8),
+            cig_native::value::MAP => (methods::MAP, self.0 >> 16),
+            _ => return None,
+        };
+        table.get(((row & 0xFF) as usize).checked_sub(1)?)
+    }
+}
+
+/// The function that machine code calls by this number with these arguments
+/// ([`Alone::number`]). `None` where there is none, and for a map that has something to call
+/// under the method's name: that is called instead, and it needs a frame.
+#[inline]
+pub(crate) fn alone_by_its_number(which: u32, args: &[Value]) -> Option<AloneFn> {
+    let first = args.first().unwrap_or(&Value::Null);
+    let b = Alone(which).on(first.tag())?;
+    if let (0, Value::Map(map)) = (which & FUNCTION, first) {
+        let map = map.try_borrow().ok()?;
+        let own = map.under_a_methods_name(b.name.strip_prefix("map.")?);
+        if matches!(own, Some(Value::Func(_) | Value::Builtin(_))) {
+            return None;
+        }
+    }
+    match b.func {
+        BuiltinFn::Alone(f) => Some(f),
+        BuiltinFn::With(_) => None,
+    }
 }
 
 pub fn method_names(recv: &Value) -> impl Iterator<Item = &'static str> {
@@ -363,11 +521,11 @@ mod tests {
     #[test]
     fn a_clamp_to_no_range_is_an_error() {
         let clamp = builtin_catalogue().iter().find(|b| b.name == "math.clamp");
-        let clamp = clamp.expect("math.clamp").func;
+        let clamp = clamp.expect("math.clamp");
         let mut interp = Interp::new(Kernel::ephemeral(Mode::Run));
         let mut said = |args: [f64; 3]| {
             let args = args.map(Value::float);
-            match clamp(&mut interp, &args, Span::default()) {
+            match clamp.run(&mut interp, &args, Span::default()) {
                 Ok(v) => v.repr(),
                 Err(e) => e.message,
             }
@@ -961,12 +1119,12 @@ mod tests {
             Value::list(vec![Value::str("q")]),
         ]);
         let join = method(&items, "join").expect("join");
-        let with = (join.func)(&mut i, &[items.clone(), Value::str(", ")], Span::default());
+        let with = join.run(&mut i, &[items.clone(), Value::str(", ")], Span::default());
         assert_eq!(
             with.ok().map(|v| v.display()).as_deref(),
             Some("a, -12, 2.0, null, [\"q\"]")
         );
-        let bare = (join.func)(&mut i, &[items], Span::default());
+        let bare = join.run(&mut i, &[items], Span::default());
         assert_eq!(
             bare.ok().map(|v| v.display()).as_deref(),
             Some("a-122.0null[\"q\"]")
@@ -1117,6 +1275,326 @@ mod tests {
         }
     }
 
+    /// What makes a value to call a method on, for one that needs it.
+    type Of = Option<fn() -> Value>;
+
+    /// Every builtin and method, those of a text, a list and a map with a value to call them on.
+    fn everything() -> Vec<(&'static Builtin, Of)> {
+        let functions = builtin_catalogue().iter().map(|b| (*b, None));
+        let texts = methods::STR
+            .iter()
+            .map(|b| (b, Some((|| Value::str("a, b")) as fn() -> Value)));
+        let lists = methods::LIST.iter().map(|b| {
+            let of = || {
+                Value::list(vec![
+                    Value::Int(3),
+                    Value::str("b"),
+                    Value::list(Vec::new()),
+                ])
+            };
+            (b, Some(of as fn() -> Value))
+        });
+        let maps = methods::MAP.iter().map(|b| {
+            let of = || {
+                let pairs = [("a", Value::Int(1)), ("b", Value::str("two"))];
+                Value::map(pairs.map(|(k, v)| (k.to_string(), v)).into_iter().collect())
+            };
+            (b, Some(of as fn() -> Value))
+        });
+        functions.chain(texts).chain(lists).chain(maps).collect()
+    }
+
+    /// What needs no interpreter is no more than that: it does nothing to the world, runs no
+    /// function of a script's, and a pass that is being recorded has nothing to note of it. So
+    /// whoever calls one need ask for none of these ([`crate::vm`], where machine code does).
+    #[test]
+    fn a_builtin_that_is_given_no_interpreter_needs_none() {
+        use crate::interp::record::{class_of, Class};
+        let (mut alone, mut others) = (0, 0);
+        for (b, on) in everything() {
+            if !b.is_alone() {
+                assert!(!b.changes, "{}", b.name);
+                others += 1;
+                continue;
+            }
+            alone += 1;
+            assert!(
+                b.effect == Effect::Pure && b.repeats && !b.calls_back,
+                "{}",
+                b.name
+            );
+            // A method is called with nothing asked of the recording.
+            let is_pure = on.is_some() || class_of(b) == Class::Pure;
+            assert!(is_pure, "{}", b.name);
+        }
+        assert_eq!((alone, others), (109, 69));
+    }
+
+    /// Machine code says which one it calls by a number, and gets that one. A method's is the
+    /// same for a text, a list and a map, and names none where that kind has no such method,
+    /// takes another number of arguments, or needs more than its arguments.
+    #[test]
+    fn a_builtin_is_found_again_by_the_number_that_machine_code_says() {
+        for (at, b) in builtin_catalogue().iter().enumerate() {
+            for n in 0..=5 {
+                let its = Alone::function(at as u32, n);
+                assert_eq!(
+                    its.is_some(),
+                    b.is_alone() && b.arity_ok(n),
+                    "{} {n}",
+                    b.name
+                );
+                for (recv, _) in receivers() {
+                    let found = its.map(|its| its.on(recv.tag()).expect("a function"));
+                    assert!(
+                        found.is_none_or(|found| std::ptr::eq(found, *b)),
+                        "{}",
+                        b.name
+                    );
+                }
+            }
+        }
+        let mut names: Vec<&str> = Vec::new();
+        for (recv, _) in receivers() {
+            names.extend(method_names(&recv));
+        }
+        names.extend(["", "no_such_method", "cough"]);
+        for name in names {
+            for n in 0..=5 {
+                let its = Alone::method(name, n);
+                for (recv, _) in receivers() {
+                    let want = method(&recv, name).filter(|b| b.is_alone() && b.arity_ok(n));
+                    let found = its.and_then(|its| its.on(recv.tag()));
+                    let is = |b: Option<&Builtin>| b.map_or("none", |b| b.name);
+                    assert_eq!(is(found), is(want), "{name} {n}");
+                }
+                for other in [Value::Null, Value::Int(1), Value::bool(true)] {
+                    assert!(
+                        its.is_none_or(|its| its.on(other.tag()).is_none()),
+                        "{name}"
+                    );
+                }
+            }
+        }
+        assert!(builtin_catalogue().len() < FUNCTION as usize);
+        assert!([methods::STR, methods::LIST, methods::MAP]
+            .iter()
+            .all(|t| t.len() < 0xFF));
+    }
+
+    #[test]
+    fn a_text_is_asked_for_by_its_function_and_its_list() {
+        let most = (1 << OF_FUNCTION) - 1;
+        for (func, list) in [(0, 0), (1, 0), (0, 1), (300, 70), (most - 1, most)] {
+            let its = Alone::text(func, list).expect("a number");
+            let parts = Parts::List(func as usize, list as usize);
+            assert_eq!(parts_by_their_number(its.number()), Some(parts));
+            assert!((0..=u8::MAX).all(|tag| its.on(tag).is_none()), "no builtin");
+        }
+        assert_eq!(Alone::text(most, 0), None);
+        assert_eq!(Alone::text(0, most + 1), None);
+        let all = Alone::TEXT_OF_ALL.number();
+        assert_eq!(parts_by_their_number(all), Some(Parts::All));
+        // And what goes by a builtin's number is no text.
+        let functions = (0..builtin_catalogue().len() as u32).map(|at| Alone(FUNCTION | at));
+        let methods = methods::STR.iter().chain(methods::LIST).chain(methods::MAP);
+        let names = methods.filter_map(|b| b.name.split_once('.'));
+        let methods = names.flat_map(|(_, name)| (1..=3).filter_map(|n| Alone::method(name, n)));
+        let numbers: Vec<u32> = functions.chain(methods).map(Alone::number).collect();
+        assert!(numbers.len() > 150, "{}", numbers.len());
+        assert!(numbers.iter().all(|n| parts_by_their_number(*n).is_none()));
+    }
+
+    /// A map that has a function, or a builtin, under the name of a method has that called. With
+    /// anything else there the method is the runtime's.
+    #[test]
+    fn a_maps_own_function_is_no_builtin_that_machine_code_calls() {
+        let which = |name: &str, n: usize| Alone::method(name, n).expect("a method").number();
+        let with = |v: Value| Value::map([("get".to_string(), v)].into_iter().collect());
+        let builtin = Value::Builtin(Rc::new(*builtin_catalogue()[0]));
+        let key = Value::str("get");
+        for (map, is_there) in [
+            (with(Value::Int(1)), true),
+            (with(Value::Null), true),
+            (with(builtin), false),
+            (Value::map(IndexMap::new()), true),
+        ] {
+            let args = [map, key.clone()];
+            let found = alone_by_its_number(which("get", 2), &args);
+            assert_eq!(found.is_some(), is_there, "{}", args[0].repr());
+            // Another method's name is another key.
+            assert!(alone_by_its_number(which("has", 2), &args).is_some());
+        }
+        // On a value of a kind that has no such method, there is none.
+        for on in [Value::Null, Value::Int(3), Value::str("get")] {
+            assert!(alone_by_its_number(which("get", 2), &[on, key.clone()]).is_none());
+        }
+        assert!(alone_by_its_number(which("get", 2), &[]).is_none());
+    }
+
+    /// Who holds what in a value: the count of its block, and of every one inside of it.
+    fn holders(v: &Value, all: &mut Vec<usize>) {
+        match v {
+            Value::Str(s) => all.push(crate::value::Text::holders(s)),
+            Value::List(l) => {
+                all.push(crate::value::List::strong_count(l));
+                l.borrow().iter().for_each(|v| holders(v, all));
+            }
+            Value::Map(m) => {
+                all.push(crate::value::Map::strong_count(m));
+                m.borrow().iter().for_each(|(k, v)| {
+                    all.push(crate::value::Text::holders(k));
+                    holders(v, all);
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// Machine code lends a builtin its arguments, and the last holder of one may be the very
+    /// register it was read from. So whoever gives back an argument, or a part of one, or keeps
+    /// it in something, takes a holder for that; and leaves none behind. And one that isn't said
+    /// to change what it is called on leaves every argument as it was.
+    ///
+    /// Each of them with values of every kind in every place, each with the one holder it needs.
+    #[test]
+    fn a_builtin_takes_a_holder_of_what_it_gives_back_and_leaves_no_other() {
+        let of = |pairs: Vec<(&str, Value)>| {
+            Value::map(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+        };
+        let wide = "\u{e9}t\u{e9} \u{1f600} ";
+        let values: Vec<Box<dyn Fn() -> Value>> = vec![
+            Box::new(|| Value::Null),
+            Box::new(|| Value::bool(true)),
+            Box::new(|| Value::Int(0)),
+            Box::new(|| Value::Int(-1)),
+            Box::new(|| Value::Int(2)),
+            Box::new(|| Value::Int(i64::MAX)),
+            Box::new(|| Value::float(1.5)),
+            Box::new(|| Value::float(f64::NAN)),
+            Box::new(|| Value::str("")),
+            Box::new(|| Value::str("b")),
+            Box::new(|| Value::str("a, b, a")),
+            Box::new(|| Value::str("one text of ASCII ".repeat(200))),
+            // From 2 KB on such a text knows where its characters lie.
+            Box::new(move || Value::str(wide.repeat(300))),
+            Box::new(|| Value::list(Vec::new())),
+            Box::new(|| Value::list(vec![Value::Int(2), Value::Int(1), Value::Int(2)])),
+            Box::new(|| {
+                let inside = Value::list(vec![Value::str("x"), Value::str("yy")]);
+                Value::list(vec![Value::str("b"), inside, Value::Null])
+            }),
+            Box::new(move || of(Vec::new())),
+            Box::new(move || {
+                let inside = Value::list(vec![Value::str("two")]);
+                of(vec![
+                    ("a", Value::Int(1)),
+                    ("b", Value::str("one")),
+                    ("c", inside),
+                ])
+            }),
+        ];
+        let (mut calls, mut gave, mut same) = (0u64, 0u64, 0u64);
+        for (b, on) in everything() {
+            let BuiltinFn::Alone(f) = b.func else {
+                continue;
+            };
+            let most = b.max_args.unwrap_or(3).min(3);
+            for n in b.min_args..=most {
+                // Every way to fill so many places.
+                let mut at = vec![0usize; n];
+                loop {
+                    let args: Vec<Value> = at
+                        .iter()
+                        .enumerate()
+                        .map(|(place, at)| match (place, on) {
+                            (0, Some(on)) if *at == 0 => on(),
+                            _ => values[*at](),
+                        })
+                        .collect();
+                    let look = |args: &[Value]| {
+                        let mut all = Vec::new();
+                        args.iter().for_each(|v| holders(v, &mut all));
+                        let shown: Vec<String> = args.iter().map(Value::repr).collect();
+                        (all, shown)
+                    };
+                    let before = look(&args);
+                    let said = || format!("{}({})", b.name, before.1.join(", "));
+                    let came = f(&args, Span::default());
+                    calls += 1;
+                    if let Ok(got) = &came {
+                        gave += 1;
+                        // What is one of the arguments, or lies in one, has a holder more.
+                        let is = |x: &Value| match (x, got) {
+                            (Value::Str(x), Value::Str(y)) => crate::value::Text::ptr_eq(x, y),
+                            (Value::List(x), Value::List(y)) => crate::value::List::ptr_eq(x, y),
+                            (Value::Map(x), Value::Map(y)) => crate::value::Map::ptr_eq(x, y),
+                            _ => false,
+                        };
+                        if args.iter().any(is) {
+                            same += 1;
+                            let mut all = Vec::new();
+                            holders(got, &mut all);
+                            assert!(all[0] >= 2, "{}: {}", said(), all[0]);
+                        }
+                    }
+                    if !b.changes {
+                        assert_eq!(look(&args).1, before.1, "{} changes an argument", said());
+                        drop(came);
+                        // The library remembers its last patterns, and holds their texts.
+                        if b.name.starts_with("text.") {
+                            text::forget_patterns();
+                        }
+                        assert_eq!(look(&args).0, before.0, "{} keeps a holder", said());
+                    }
+                    // The next of them.
+                    let Some(place) = at.iter().rposition(|at| at + 1 < values.len()) else {
+                        break;
+                    };
+                    at[place] += 1;
+                    at[place + 1..].fill(0);
+                }
+            }
+        }
+        assert!(
+            calls > 100_000 && gave > 5_000 && same > 500,
+            "{calls} {gave} {same}"
+        );
+    }
+
+    /// An error says the position that its call was made at, whatever builtin has it: whoever
+    /// calls one with no position to tell puts it there afterwards.
+    #[test]
+    fn an_error_of_a_builtin_has_the_position_it_was_told_or_none() {
+        let here = Span::new(3, 9, 2, 4);
+        let mut errors = 0;
+        for (b, on) in everything() {
+            let BuiltinFn::Alone(f) = b.func else {
+                continue;
+            };
+            for wrong in [Value::Null, Value::Int(-1), Value::list(vec![Value::Null])] {
+                let n = b.min_args.max(1);
+                let mut args = vec![wrong; n];
+                if let (Some(on), true) = (on, n > 1) {
+                    args[0] = on();
+                }
+                if !b.arity_ok(n) {
+                    continue;
+                }
+                let of = |at: Span| f(&args, at).err().map(|e| (e.message, e.span));
+                let (Some((said, at)), Some((again, nowhere))) = (of(here), of(Span::default()))
+                else {
+                    continue;
+                };
+                errors += 1;
+                assert_eq!(said, again, "{}", b.name);
+                assert!(at.is_none_or(|at| at == here), "{}: {said}", b.name);
+                assert!(nowhere.is_none_or(|at| at == Span::default()), "{}", b.name);
+            }
+        }
+        assert!(errors > 100, "{errors}");
+    }
+
     #[test]
     fn str_of_a_value_is_what_exhale_shows_and_a_string_is_itself() {
         let mut i = Interp::new(Kernel::ephemeral(Mode::Run));
@@ -1157,7 +1635,9 @@ mod tests {
             values.push(Value::Int(n));
         }
         for v in &values {
-            let got = (to_str.func)(&mut i, std::slice::from_ref(v), Span::default()).expect("str");
+            let got = to_str
+                .run(&mut i, std::slice::from_ref(v), Span::default())
+                .expect("str");
             let Value::Str(text) = &got else {
                 panic!("str({}) is no string", v.repr());
             };
