@@ -1,18 +1,18 @@
 [
   {
-    "name": "m-late",
+    "name": "m-generator",
     "repository": "cig-compile",
-    "commit": "28723d629bd99a150086b3c9d114c3b0597b97c5",
+    "commit": "c55deb071e45036e9726c44a01e17efbb9ee36e6",
     "os": "ubuntu-latest",
-    "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nDIFF_WARMED=only DIFF_BUDGETS=0 cargo test --locked --release --test differential 2>&1 | grep -vE '^(same|left out) '"
+    "minutes": 100,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\ncargo test --locked --release --no-fail-fast -p cig-codegen"
   },
   {
-    "name": "m-fenced",
+    "name": "m-steps",
     "repository": "cig-compile",
-    "commit": "28723d629bd99a150086b3c9d114c3b0597b97c5",
+    "commit": "c55deb071e45036e9726c44a01e17efbb9ee36e6",
     "os": "ubuntu-latest",
-    "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nexport DIFF_BODIES=every DIFF_PROFILE=seen,lies DIFF_BACKENDS=flint DIFF_WARMED=0 DIFF_BUDGETS=0\nDIFF_FILTER=corpus/ cargo test --locked --release --features fence-heap --test differential 2>&1 | grep -vE '^(same|left out) '\nDIFF_FILTER=random/ DIFF_LOOPED_RANDOM=1:120 cargo test --locked --release --features fence-heap --test differential 2>&1 | grep -vE '^(same|left out) '"
+    "minutes": 100,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nCIG_STEPS=write cargo test --locked --release --test steps || true\necho ===STEPS; cat tests/steps.tsv; echo ===END\ncargo test --locked --release --test steps"
   }
 ]
