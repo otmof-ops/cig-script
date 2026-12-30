@@ -1,9 +1,9 @@
 [
-  {
-    "name": "cig-out1",
-    "repository": "cig-script",
-    "commit": "fce372da2775bae2d26f312ff39377fe57e57b96",
-    "bins": "cig",
-    "trained": true
-  }
+    {
+        "name": "calls-h2",
+        "repository": "cig-compile",
+        "commit": "8b5c34249b611ef440779e2f632148053d4eaf0b",
+        "bins": "cigcompile cig-runtime cig-cherry",
+        "trained": false
+    }
 ]
