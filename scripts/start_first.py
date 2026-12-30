@@ -15,9 +15,14 @@ to, the C library's and the standard library's too, in 0.2 seconds and without a
 link has those functions side by side, and the constants they refer to. The linker is told so by a
 script that adds to its own: what the script names and is not there costs nothing.
 
+A run that goes on for more than some milliseconds comes to 300 functions more, half a megabyte
+that lay in 30 other pieces. So behind those of a start lie the ones that the programs of
+bench/compute come to, those first that most of them do.
+
 Linux, on x86-64 and 64-bit ARM, with GNU's linker or LLVM's.
 """
 
+import collections
 import ctypes
 import hashlib
 import json
@@ -35,6 +40,9 @@ import tempfile
 # In how many pieces of 64 KB the code of a start may lie in the end. It is 12; far above that
 # the linker did not take the order.
 PIECES = 20
+
+# What tells the functions of a longer run: each of these is run once.
+LONGER = pathlib.Path(__file__).resolve().parent.parent / "bench" / "compute"
 
 # A script of the everyday kind, for what a start runs beyond a greeting's.
 EVERYDAY = """\
@@ -343,7 +351,18 @@ class Starts:
         for args in (["--version"], ["check", hello], ["runs"], ["--help"]):
             order += self.of(*args)
         shutil.rmtree(self.dir / ".cigscript")
-        return list(dict.fromkeys(order + self.of("run", hello)))
+        order = list(dict.fromkeys(order + self.of("run", hello)))
+        return order + self.longer(set(order))
+
+    def longer(self, start):
+        """The functions that programs come to beyond those of a start: first the ones that most
+        programs do, and of those that as many do, the ones that come first in a run."""
+        runs = [self.of("run", program) for program in sorted(LONGER.glob("*.cig"))]
+        if not runs:
+            fail(f"no program in {LONGER}")
+        shared = collections.Counter(f for met in runs for f in met if f not in start)
+        place = {f: n for met in runs for n, f in enumerate(met)}
+        return sorted(shared, key=lambda f: (-shared[f], place[f]))
 
 
 def constants(path, functions):
