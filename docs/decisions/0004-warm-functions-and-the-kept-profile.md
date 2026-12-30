@@ -52,6 +52,13 @@ Native code is given the distance to the budget's end, as today, and never the d
 
 **Amended 2026-12-23.** It matters now, and one sample for a stretch was one too many. The interpreter's next `steps` is the caller's, so a loop that calls a compiled function looked as hot as that function is, up to a thousand times what it runs itself, and the next profile was judged on that. The steps native code counts lead to no sample: the point moves on by them (`Interp::sample_is_the_vms`), and a sample falls where a quantum of the VM's own steps ends. What runs as machine code is known to be compiled and is not looked for again.
 
+**Amended 31 December 2026: what the steps say nothing of is counted.** Two kinds of code had no sample however hot they were, and stayed on the bytecode for good:
+
+- **A function that counts no step.** `pack(p) => [p.city, p.name]` is one expression. As a sort key it is called 200,000 times in a run, and the count of steps stands still. Now each call that a builtin has the bytecode make counts as a step would. At each quantum of them the function takes a sample, at its first instruction, and a recording lasts as many calls as it lasts steps. The profile has the number of calls. Where the script calls such a function itself, the samples of its caller say how often, and a compiler reads it there.
+- **A loop that only calls what is hot.** `for i in 0..20000 { advance(0.01) }` counts two steps a turn, and `advance` counts 167. So `advance` became machine code, and the loop had two samples and stayed bytecode. Each of its turns went into machine code from there, which takes some 850 instructions, and 220 where the function has a typed entry. Machine code calls machine code in thirty. Now the VM counts these calls, each at its own instruction. One that was made 4,096 times in a run is in the profile of the function that makes it, and the next build has that function too.
+
+Neither costs much. A call of the first kind takes one comparison more, and they are added up once for all that a builtin makes in one go: `[1, 2, 3].map(f)` takes 1.01 of the instructions it took. The second is one addition beside 220 instructions or more.
+
 ### 3. Only `cig run` samples
 
 A program `cigcompile build` made (stage `b` or stage `c`) takes no sample, makes no samples table and writes no profile. The profile of its script comes from `cig run` of the script.
@@ -126,6 +133,7 @@ Counted on 2026-12-22 on the prototype, which had no settling: in 200 runs of ci
 ### 8. What is kept for a function
 
 - **The most samples a run took in it, as a power-of-two bucket.** A merge of two profiles is a maximum, so two runs merging in either order agree, and a run that does not write (because it took fewer samples than the kept maximum) loses nothing.
+- **How often it ran an instruction that section 2 counts,** as such a bucket too: a call that went into machine code, and the first instruction of a function that counts no step.
 - **Its recorded sites** as decision 0003 names them.
 - **Nothing a script computed.** No value, no string, no map. Tags (see decision (i), record 0005), shapes, function indices and counts only.
 
@@ -178,7 +186,7 @@ As first written the sweep also removed a profile "of another build". A profile 
 - **Sums of samples across runs.** Either a write at every sampled run (which section 7 avoids) or a count that silently caps, which a compiler reader cannot tell from a hot function.
 - **A profile that says which module it is for by `cig`'s build digest,** as the module cache's key does. No other executable can compute that digest. The module's own hash says it to anyone.
 - **A MAC under the tin's master key.** That key is loaded only by a run that burns; the module cache keeps a key file of its own for that reason, and the profile does the same.
-- **Hit counts a site.** A write at every execution; hotness is a function's, from samples.
+- **Hit counts a site.** A write at every execution; hotness is a function's, from samples. (Calls that go from the bytecode into machine code have one since: section 2.)
 - **Sampling under a compiled program.** A compiled program's profile is the profile from its `cig run`; samples under the program would be a second source and a second format cherry would have to merge.
 
 ## What would change it

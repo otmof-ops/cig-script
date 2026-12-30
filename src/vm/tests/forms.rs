@@ -11,6 +11,7 @@
 
 use super::loops::{first_tier, mixed_items, second_tier, shown};
 use super::*;
+use crate::stdlib::{parts_by_their_number, Alone, Parts};
 
 /// `add R2, R0, R1` and a `ret`: the program and the instruction.
 fn sum() -> (Rc<Program>, DecodedInstr) {
@@ -390,4 +391,120 @@ fn a_register_moved_to_itself_is_as_it_was_and_one_that_is_not_there_is_refused(
         assert_eq!(first_tier(&mut short[..], proto, &d), None, "R{a} = R{b}");
         assert_eq!(short[0].repr(), "\"only\"");
     }
+}
+
+/// A text whose parts machine code has in registers is the one that the interpreter puts
+/// together from the frame, whatever the parts are, and nobody is counted for it.
+#[test]
+fn a_text_made_with_no_frame_is_the_one_the_frame_gives() {
+    let wide = "\u{e9}t\u{e9} ".repeat(700);
+    let long = "x".repeat(3000);
+    let each = [
+        Value::Null,
+        Value::bool(true),
+        Value::Int(i64::MIN),
+        Value::Int(40),
+        Value::float(-0.0),
+        Value::float(1e300),
+        Value::str(""),
+        Value::str("text"),
+        Value::str(&wide),
+        Value::str(&long),
+        Value::list(vec![Value::Int(1), Value::str("two")]),
+        Value::map(Default::default()),
+    ];
+    let mut main = main_fn(4, vec![abc(Op::INTERP_L, 0, 0, 0), ret(0)]);
+    main.constants = vec![Constant::Str("a \u{fc}".into()), Constant::Int(-7)];
+    let list = [
+        Operand::Const(0),
+        Operand::Reg(1),
+        Operand::Const(1),
+        Operand::Reg(2),
+        Operand::Reg(3),
+    ];
+    main.lists = vec![list.to_vec()];
+    let program = program(&module(main));
+    let consts = &program.funcs.get(0).expect("a function").consts;
+    let parts = Alone::text(0, 0).expect("a number").number();
+    let parts = parts_by_their_number(parts).expect("a list");
+    for x in &each {
+        for y in &each {
+            // Three values, none of them like another: their order is in the text.
+            let z = Value::str("the last one");
+            let regs = [Value::Null, x.copy(), y.copy(), z.copy()];
+            let want = interpolate_list(&regs[..], consts, &list).expect("a text");
+            let args = [x.copy(), y.copy(), z];
+            let made = made_text(&program, parts, &args).expect("a text");
+            assert_eq!(made.repr(), want.repr());
+            let want = text_of(args.iter().map(Some)).expect("a text");
+            let all = made_text(&program, Parts::All, &args).expect("a text");
+            assert_eq!(all.repr(), want.repr());
+            // One that has to be there and isn't, and none that nobody asks for.
+            assert!(made_text(&program, parts, &args[..2]).is_none());
+        }
+    }
+    for none in [(0, 1), (1, 0)] {
+        let parts = Alone::text(none.0, none.1).expect("a number").number();
+        let parts = parts_by_their_number(parts).expect("a list");
+        assert!(made_text(&program, parts, &[]).is_none(), "{none:?}");
+    }
+}
+
+/// Where the value under a key lies, for machine code to read it and to write another one: in
+/// a row, in a table and in one that lost keys. For a write a key that isn't there is made.
+#[test]
+fn the_value_under_a_key_lies_where_the_map_has_it() {
+    use cig_native::{ByKey, Lies};
+    // (`Lies` compares and prints as what lies there does, and a value does neither.)
+    let at_key = |how: ByKey, on: &Value, key: &Value| {
+        let lies = <BodyHost<'_, '_, '_> as Host>::at_key(how, on, key);
+        match lies {
+            Lies::At(value) => Ok(value),
+            Lies::Nowhere => Err("nowhere"),
+            Lies::AnotherWay => Err("another way"),
+        }
+    };
+    for n in [0, 3, 9, 40, 1000] {
+        let mut entries = crate::shape::Entries::new();
+        for i in 0..n {
+            entries.insert(Text::from(format!("k{i}").as_str()), Value::Int(i));
+        }
+        for i in (0..n).filter(|i| i % 5 == 3) {
+            entries.shift_remove(&format!("k{i}"));
+        }
+        let on = Value::record(entries);
+        let Value::Map(map) = &on else { unreachable!() };
+        let len = map.borrow().len();
+        for i in 0..n + 1 {
+            let key = Value::str(format!("k{i}"));
+            let there = map.borrow().get(&format!("k{i}")).map(std::ptr::from_ref);
+            let want = there.ok_or("nowhere");
+            for how in [ByKey::Item, ByKey::Has, ByKey::Get] {
+                assert_eq!(at_key(how, &on, &key), want, "k{i} of {n}");
+            }
+        }
+        assert_eq!(map.borrow().len(), len, "nobody made one");
+        for (how, name, first) in [(ByKey::Set, "x", "null"), (ByKey::Inc, "y", "0")] {
+            let made = at_key(how, &on, &Value::str(name));
+            let there = map.borrow().get(name).map(std::ptr::from_ref);
+            assert_eq!(made, there.ok_or("nowhere"), "{name} of {n}");
+            let is = map.borrow().get(name).map(Value::repr);
+            assert_eq!(is.as_deref(), Some(first), "{name} of {n}");
+            // It's there now, and isn't made again.
+            assert_eq!(at_key(how, &on, &Value::str(name)), made);
+        }
+        assert_eq!(map.borrow().len(), len + 2);
+    }
+    // A function of its own under a method's name is called in its place.
+    let mut entries = crate::shape::Entries::new();
+    let builtin = Value::Builtin(Rc::new(*crate::stdlib::builtin_catalogue()[0]));
+    entries.insert(Text::from("has"), builtin);
+    let on = Value::record(entries);
+    let key = Value::str("has");
+    assert_eq!(at_key(ByKey::Has, &on, &key), Err("another way"));
+    assert!(at_key(ByKey::Get, &on, &key).is_ok());
+    assert!(at_key(ByKey::Item, &on, &key).is_ok());
+    // What is no map, and what is no text.
+    assert_eq!(at_key(ByKey::Item, &key, &key), Err("another way"));
+    assert_eq!(at_key(ByKey::Item, &on, &Value::Int(1)), Err("another way"));
 }
