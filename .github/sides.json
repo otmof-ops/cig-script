@@ -1,9 +1,1 @@
-[
-    {
-        "name": "tries-base",
-        "repository": "cig-compile",
-        "commit": "6dec271e6b709b6a925857f89d7f731bdbef61a3",
-        "bins": "cigcompile cig-runtime cig-cherry",
-        "trained": false
-    }
-]
+[]
