@@ -1,9 +1,9 @@
 [
-    {
-        "name": "frameless-own",
-        "repository": "cig-compile",
-        "commit": "7c4e5b5b7a0a10da19816a161ae999b3975e087b",
-        "bins": "cigcompile cig-runtime cig-cherry",
-        "trained": false
-    }
+  {
+    "name": "cig-out2",
+    "repository": "cig-script",
+    "commit": "5911f6e780624be060df96bcf6f7b98b1f61396d",
+    "bins": "cig",
+    "trained": true
+  }
 ]
