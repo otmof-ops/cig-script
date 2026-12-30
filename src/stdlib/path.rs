@@ -4,7 +4,7 @@
 //! Pure path manipulation. Nothing here touches the disk except `abs`,
 //! which needs the current directory.
 
-use super::b;
+use super::{alone, b};
 use crate::diagnostics::{runtime, Diagnostic};
 use crate::interp::Interp;
 use crate::syntax::span::Span;
@@ -12,19 +12,19 @@ use crate::value::{expect_str, Builtin, Effect, Value};
 use std::path::{Component, Path, PathBuf};
 
 pub static TABLE: &[Builtin] = &[
-    b("path.join", Effect::Pure, 1, None, join),
-    b("path.base", Effect::Pure, 1, Some(1), base),
-    b("path.dir", Effect::Pure, 1, Some(1), dir),
-    b("path.ext", Effect::Pure, 1, Some(1), ext),
-    b("path.stem", Effect::Pure, 1, Some(1), stem),
-    b("path.with_ext", Effect::Pure, 2, Some(2), with_ext),
-    b("path.normalize", Effect::Pure, 1, Some(1), normalize),
-    b("path.is_abs", Effect::Pure, 1, Some(1), is_abs),
+    alone("path.join", 1, None, join),
+    alone("path.base", 1, Some(1), base),
+    alone("path.dir", 1, Some(1), dir),
+    alone("path.ext", 1, Some(1), ext),
+    alone("path.stem", 1, Some(1), stem),
+    alone("path.with_ext", 2, Some(2), with_ext),
+    alone("path.normalize", 1, Some(1), normalize),
+    alone("path.is_abs", 1, Some(1), is_abs),
     b("path.abs", Effect::Read, 1, Some(1), abs),
-    b("path.parts", Effect::Pure, 1, Some(1), parts),
+    alone("path.parts", 1, Some(1), parts),
 ];
 
-fn join(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn join(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let mut out = PathBuf::new();
     for i in 0..a.len() {
         out.push(expect_str(a, i, "path.join", s)?);
@@ -32,7 +32,7 @@ fn join(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::str(out.to_string_lossy()))
 }
 
-fn base(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn base(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let p = expect_str(a, 0, "path.base", s)?;
     Ok(Value::str(
         Path::new(p)
@@ -42,7 +42,7 @@ fn base(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     ))
 }
 
-fn dir(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn dir(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let p = expect_str(a, 0, "path.dir", s)?;
     Ok(Value::str(
         Path::new(p)
@@ -53,7 +53,7 @@ fn dir(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     ))
 }
 
-fn ext(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn ext(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let p = expect_str(a, 0, "path.ext", s)?;
     Ok(Value::str(
         Path::new(p)
@@ -63,7 +63,7 @@ fn ext(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     ))
 }
 
-fn stem(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn stem(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let p = expect_str(a, 0, "path.stem", s)?;
     Ok(Value::str(
         Path::new(p)
@@ -73,7 +73,7 @@ fn stem(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     ))
 }
 
-fn with_ext(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn with_ext(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let p = expect_str(a, 0, "path.with_ext", s)?;
     let e = expect_str(a, 1, "path.with_ext", s)?.trim_start_matches('.');
     Ok(Value::str(Path::new(p).with_extension(e).to_string_lossy()))
@@ -98,12 +98,12 @@ pub(crate) fn normalize_path(p: &Path) -> PathBuf {
     out
 }
 
-fn normalize(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn normalize(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let p = expect_str(a, 0, "path.normalize", s)?;
     Ok(Value::str(normalize_path(Path::new(p)).to_string_lossy()))
 }
 
-fn is_abs(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn is_abs(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::bool(
         Path::new(expect_str(a, 0, "path.is_abs", s)?).is_absolute(),
     ))
@@ -124,7 +124,7 @@ fn abs(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::str(normalize_path(&joined).to_string_lossy()))
 }
 
-fn parts(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn parts(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let p = expect_str(a, 0, "path.parts", s)?;
     Ok(Value::list(
         Path::new(p)

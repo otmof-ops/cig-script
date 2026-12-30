@@ -1720,7 +1720,7 @@ pub(crate) fn found(
 
 /// The kept profile as the run read it, with `news` in it: what a run that
 /// asks while it runs asks about. `None` where it read none and has none.
-pub(super) fn stands(interp: &Interp, news: Option<&Profile>) -> Option<Profile> {
+pub(crate) fn stands(interp: &Interp, news: Option<&Profile>) -> Option<Profile> {
     let Kept::Read(kept) = &interp.samples.as_deref()?.kept else {
         return None;
     };
