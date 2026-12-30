@@ -83,6 +83,11 @@ the release does not publish without one (`tests/release_corpus.rs`,
   both ends of each one. An error that leaves machine code says where it was raised, and
   by that the VM finds the `try` that takes it. `cig-native`'s interface is 16, so machine
   code that was made for an older one is made again.
+- **A body is called with values, not with registers** (#388, decision 0041). Machine
+  code hands a function its first four arguments in registers of the machine's and
+  lends them, and gets the result in one. The VM calls bodies in the same way.
+  `cig-native`'s interface is 16, so machine code that was made for an older one is made
+  again.
 - **A run outlives its compiler** (#388, decision 0015). A run asks a compiler for machine
   code while it goes on, and that one takes as much memory as a small script, or more. In a
   container with little memory the kernel ended one of the two, which could be the script:
