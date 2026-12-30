@@ -1,8 +1,8 @@
 [
     {
-        "name": "shared-new2",
+        "name": "alone-new",
         "repository": "cig-compile",
-        "commit": "46f038b50f886fdebe47a1ab6ee96a8a766116da",
+        "commit": "596c28344966dbca54ed1821d758109a3f89b15c",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
