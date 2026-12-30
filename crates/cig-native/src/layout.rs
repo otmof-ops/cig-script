@@ -68,9 +68,6 @@ pub const CONTEXT_HELPERS: usize = 48;
 /// name every field.
 pub const CONTEXT_HOST: usize = 56;
 
-/// Where [`Context::nest`](crate::Context::nest) is: a `u32`.
-pub const CONTEXT_NEST: usize = 64;
-
 /// Where [`Context::within`](crate::Context::within) is: a `u32`.
 pub const CONTEXT_WITHIN: usize = 68;
 
@@ -108,9 +105,6 @@ pub const FRAME_SIZE: usize = 64;
 
 /// Where, in a record, [`Frame::marks`](crate::Frame::marks) is: a `u32`.
 pub const FRAME_MARKS: usize = 4;
-
-/// Where, in a record, [`Frame::nest`](crate::Frame::nest) is: a `u32`.
-pub const FRAME_NEST: usize = 36;
 
 /// Where, in a record, [`Frame::entered`](crate::Frame::entered) is: a `u64`.
 pub const FRAME_ENTERED: usize = 56;
@@ -275,9 +269,8 @@ pub const fn field_cell(shape: u32, offset: u16, place: u16) -> u64 {
         | (place as u64) << (8 * FIELD_PLACE)
 }
 
-/// The size of the helpers' table: 160 bytes, twenty function pointers
-/// of eight bytes each.
-pub const HELPERS_SIZE: usize = 176;
+/// The size of the helpers' table: 23 function pointers of eight bytes each.
+pub const HELPERS_SIZE: usize = 192;
 
 /// Where [`Helpers::run`](crate::Helpers::run) is.
 pub const HELPERS_RUN: usize = 0;
@@ -345,6 +338,49 @@ pub const HELPERS_REPEATED: usize = 160;
 /// Where [`Helpers::compares`](crate::Helpers::compares) is.
 pub const HELPERS_COMPARES: usize = 168;
 
+/// Where [`Helpers::builtin`](crate::Helpers::builtin) is.
+pub const HELPERS_BUILTIN: usize = 176;
+
+/// Where [`Helpers::at_key`](crate::Helpers::at_key) is.
+pub const HELPERS_AT_KEY: usize = 184;
+
+/// What `at_key` is asked for: `m[k]`, to read it.
+pub const BY_KEY: u32 = 0;
+
+/// What `at_key` is asked for: `m.has(k)`.
+pub const HAS: u32 = 1;
+
+/// What `at_key` is asked for: `m.get(k)`.
+pub const GET: u32 = 2;
+
+/// What `at_key` is asked for: `m.inc(k)`. A key that isn't there is made, with 0 under it.
+pub const INC: u32 = 3;
+
+/// What `at_key` is asked for: `m[k] = v`. A key that isn't there is made, with null under it.
+pub const SET: u32 = 4;
+
+/// What `at_key` answers where the map has no such key.
+pub const NO_KEY: u64 = 0;
+
+/// What `at_key` answers where it can't say, and nothing was done: the runtime runs the
+/// instruction. No value lies at such an address.
+pub const NOT_BY_KEY: u64 = 1;
+
+/// How many values [`Helpers::builtin`](crate::Helpers::builtin) takes.
+pub const BUILTIN_TAKES: usize = 3;
+
+/// In `builtin`'s `tags`, from this bit on: how many values there are.
+pub const BUILTIN_COUNT: u32 = 24;
+
+/// What `builtin` gives in the place of a tag where there is an error, which the host
+/// keeps. No tag is as large, so one comparison says whether there is a value.
+pub const RAISED: u64 = 0x100;
+
+/// What `builtin` gives there where it did nothing: the runtime runs the instruction
+/// another way ([`Helpers::quick`](crate::Helpers::quick),
+/// [`Helpers::run`](crate::Helpers::run)).
+pub const ANOTHER_WAY: u64 = 0x101;
+
 /// What `compares` is asked: whether the two are equal.
 pub const EQUAL: u32 = 0;
 
@@ -394,8 +430,8 @@ const _: () = {
     assert!(CONTEXT_FRAME == CONTEXT_RIGHT + 8);
     assert!(CONTEXT_HELPERS == CONTEXT_FRAME + 8);
     assert!(CONTEXT_HOST == CONTEXT_HELPERS + 8);
-    assert!(CONTEXT_NEST == CONTEXT_HOST + 8);
-    assert!(CONTEXT_WITHIN == CONTEXT_NEST + 4);
+    // Four bytes between the two are nobody's.
+    assert!(CONTEXT_WITHIN == CONTEXT_HOST + 8 + 4);
     assert!(CONTEXT_WAYS == CONTEXT_WITHIN + 4);
     assert!(CONTEXT_FUNCTIONS == CONTEXT_WAYS + 8);
     assert!(CONTEXT_TOP == CONTEXT_FUNCTIONS + 8);
@@ -409,8 +445,7 @@ const _: () = {
     // and one of eight, of which native code writes the second, the eighth and
     // the last.
     assert!(FRAME_MARKS == 4);
-    assert!(FRAME_NEST == FRAME_MARKS + 4 + 2 * 8 + 3 * 4);
-    assert!(FRAME_ENTERED == FRAME_NEST + 5 * 4);
+    assert!(FRAME_ENTERED == FRAME_MARKS + 4 + 2 * 8 + 8 * 4);
     assert!(FRAME_SIZE == FRAME_ENTERED + 8);
 
     // A function's row: four words, and half a word.
@@ -451,5 +486,8 @@ const _: () = {
     assert!(HELPERS_LET_GO == HELPERS_NEW_LIST + 8);
     assert!(HELPERS_REPEATED == HELPERS_LET_GO + 8);
     assert!(HELPERS_COMPARES == HELPERS_REPEATED + 8);
-    assert!(HELPERS_SIZE == HELPERS_COMPARES + 8);
+    assert!(HELPERS_BUILTIN == HELPERS_COMPARES + 8);
+    assert!(HELPERS_SIZE == HELPERS_AT_KEY + 8);
+    // A byte for each value's tag, and one for how many there are.
+    assert!(BUILTIN_COUNT as usize == 8 * BUILTIN_TAKES);
 };
