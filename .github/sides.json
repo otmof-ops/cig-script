@@ -1,9 +1,9 @@
 [
-    {
-        "name": "tries-new2",
-        "repository": "cig-compile",
-        "commit": "c98656f4f5863c42316cf108bcd3ea06b7589455",
-        "bins": "cigcompile cig-runtime cig-cherry",
-        "trained": false
-    }
+  {
+    "name": "cig-grow1",
+    "repository": "cig-script",
+    "commit": "894ae0d1f5cc6e5aabed860cb9e705814df578c5",
+    "bins": "cig",
+    "trained": true
+  }
 ]
